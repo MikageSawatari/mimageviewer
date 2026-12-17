@@ -2109,6 +2109,9 @@ request 内の最大 4 本の受け取りバッファで渡し、変換と blend
 ORT 出力から推論スレッドで変換する従来の形を維持する。送信は `sync_channel(2)`、返却は容量 4 の
 待たない送信で、blender の失敗時には返却側も閉じて producer の空き待ちを解除する。
 fallback では raw pool を退役し、DirectML のキューと不要な raw の保持を重ねない。
+blender は blend の直前に診断だけの出力検査を行う (推論スレッドの時間には加えない)。崩れの疑いがあった要求だけ、
+タイルの処理の後にセッションのロックの外で `GetDeviceRemovedReason` を 1 回照会してログへ残す。挙動は変えない。
+詳細は [出力の崩れの計装](ai-output-suspect-1128-plan.md)。
 blend / finalize の行の帯はプロセス共通の遅延作成する AI 用 Rayon pool で処理する。本数は
 `max(1, min(4, 論理コア数 / 2))`、タイル間の加算順は直列のまま。UI・サムネイルの pool は使わない。
 作成できないまれな失敗は一度だけログと既存の AI 通知 poll から Warning feedback を出し、直列で続ける。

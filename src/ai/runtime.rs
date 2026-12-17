@@ -49,6 +49,10 @@ pub mod footprint_bench;
 #[path = "device_loss_tests.rs"]
 mod device_loss_tests;
 
+#[cfg(all(test, windows))]
+#[path = "session_identity_tests.rs"]
+mod session_identity_tests;
+
 #[cfg(test)]
 #[path = "transient_session_tests.rs"]
 mod transient_session_tests;
@@ -786,8 +790,33 @@ impl SessionExecutionProviders {
     }
 }
 
+static NEXT_SESSION_SERIAL: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SessionIdentity {
+    pub serial: u64,
+    pub runs: u64,
+    pub registration_target: directml::RegistrationRoute,
+}
+
+impl SessionIdentity {
+    fn new(registration_target: directml::RegistrationRoute) -> Self {
+        Self {
+            serial: NEXT_SESSION_SERIAL.fetch_add(1, Ordering::Relaxed),
+            runs: 0,
+            registration_target,
+        }
+    }
+
+    fn begin_run(&mut self) -> Self {
+        self.runs += 1;
+        *self
+    }
+}
+
 struct ModelSession {
     session: Session,
+    identity: SessionIdentity,
     providers: SessionExecutionProviders,
     // Read once with session construction; never maintained in a separate cache.
     input_element_type: Option<ort::value::TensorElementType>,
@@ -795,6 +824,14 @@ struct ModelSession {
 
 impl ModelSession {
     fn new(session: Session, providers: SessionExecutionProviders) -> Self {
+        Self::with_target(session, providers, directml::RegistrationRoute::None)
+    }
+
+    fn with_target(
+        session: Session,
+        providers: SessionExecutionProviders,
+        target: directml::RegistrationRoute,
+    ) -> Self {
         let input_element_type = session
             .inputs()
             .first()
@@ -804,6 +841,7 @@ impl ModelSession {
             });
         Self {
             session,
+            identity: SessionIdentity::new(target),
             providers,
             input_element_type,
         }
@@ -1353,10 +1391,11 @@ impl AiRuntime {
             backend_label
         ));
 
-        let (session, providers) = self.create_session(model_path, force_cpu, kind.builtin())?;
+        let (session, providers, target) =
+            self.create_session(model_path, force_cpu, kind.builtin())?;
 
         crate::logger::log(format!("[AI] Model {:?} loaded successfully", kind));
-        Ok(ModelSession::new(session, providers))
+        Ok(ModelSession::with_target(session, providers, target))
     }
 
     /// Share optimization, provider registration and loading with fixed models.
@@ -1366,7 +1405,14 @@ impl AiRuntime {
         model_path: &Path,
         force_cpu: bool,
         kind: Option<ModelKind>,
-    ) -> Result<(Session, SessionExecutionProviders), AiError> {
+    ) -> Result<
+        (
+            Session,
+            SessionExecutionProviders,
+            directml::RegistrationRoute,
+        ),
+        AiError,
+    > {
         let initialized = ensure_ort_initialized(self.backend.effective)?;
         let use_directml = !force_cpu
             && match self.backend.effective {
@@ -1385,6 +1431,7 @@ impl AiRuntime {
             (
                 session,
                 SessionExecutionProviders::from_registered_backend(AiBackend::TensorRt),
+                directml::RegistrationRoute::None,
             )
         })
     }
@@ -1451,7 +1498,7 @@ impl AiRuntime {
                     model_path.display(),
                     backend
                 ));
-                let (session, _) = self.create_session(&model_path, false, None)?;
+                let (session, _, _) = self.create_session(&model_path, false, None)?;
                 prepare.cache = "loaded";
                 Ok::<_, AiError>(session)
             },
@@ -1629,7 +1676,9 @@ impl AiRuntime {
             SessionExecutionProviders,
         ) -> Result<R, AiError>,
     {
-        self.with_session_inner(kind.into(), None, f)
+        self.with_session_inner(kind.into(), None, |session, element_type, providers, _| {
+            f(session, element_type, providers)
+        })
     }
 
     /// A request must never switch to a replacement session after device loss.
@@ -1641,7 +1690,29 @@ impl AiRuntime {
             SessionExecutionProviders,
         ) -> Result<R, AiError>,
     {
-        self.with_session_inner(lease.kind, Some(lease), f)
+        self.with_session_inner(
+            lease.kind,
+            Some(lease),
+            |session, element_type, providers, _| f(session, element_type, providers),
+        )
+    }
+
+    /// Tiled inference reads identity in the very same lock hold as its run.
+    pub(crate) fn with_session_identity<F, R>(
+        &self,
+        kind: UpscaleModelRef,
+        lease: Option<&ModelLease>,
+        f: F,
+    ) -> Result<R, AiError>
+    where
+        F: FnOnce(
+            &mut Session,
+            Option<ort::value::TensorElementType>,
+            SessionExecutionProviders,
+            SessionIdentity,
+        ) -> Result<R, AiError>,
+    {
+        self.with_session_inner(kind, lease, f)
     }
 
     fn with_session_inner<F, R>(
@@ -1655,6 +1726,7 @@ impl AiRuntime {
             &mut Session,
             Option<ort::value::TensorElementType>,
             SessionExecutionProviders,
+            SessionIdentity,
         ) -> Result<R, AiError>,
     {
         let wait = crate::perf::close_nav::Wait::new(
@@ -1681,10 +1753,12 @@ impl AiRuntime {
                 AiError::ImageProcessing("Registered upscale session is unavailable".into())
             }
         })?;
+        let identity = session.identity.begin_run();
         let result = f(
             &mut session.session,
             session.input_element_type,
             session.providers,
+            identity,
         );
         self.finish_inference(&result);
         drop(sessions);

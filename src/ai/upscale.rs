@@ -73,7 +73,12 @@ fn tensor_element_type(precision: ModelPrecision) -> ort::value::TensorElementTy
     }
 }
 
+mod output_check;
 mod tensor_contract;
+pub use output_check::OutputCheckSummary;
+#[cfg(all(test, windows))]
+#[path = "upscale/output_check_pipeline_tests.rs"]
+mod output_check_pipeline_tests;
 pub(crate) use tensor_contract::validate_tile_output_shape;
 pub use tensor_contract::{TileOutputError, validate_tile_output};
 
@@ -377,6 +382,14 @@ pub fn checked_tile_output_tensor(
 #[derive(Debug, Clone, Copy, Default, serde::Serialize)]
 pub struct TileTiming {
     pub route: &'static str,
+    #[serde(skip)]
+    pub session_serial: Option<u64>,
+    #[serde(skip)]
+    pub session_run: u64,
+    #[serde(skip)]
+    pub session_target: Option<super::runtime::directml::RegistrationRoute>,
+    /// Diagnostic work on the concurrent blender, excluded from inference time.
+    pub output_check_ms: f64,
     pub ms: f64,
     /// RgbImage → Array4<f32> コピー (CPU)
     pub extract_ms: f64,
@@ -452,6 +465,7 @@ pub fn upscale_unaccounted_ms(
 /// `upscale_with_timings` が返す全体タイミング内訳。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct UpscaleTimings {
+    pub output_check: OutputCheckSummary,
     pub route: &'static str,
     pub total_ms: f64,
     pub prep_ms: f64,
@@ -885,7 +899,7 @@ fn run_tiled_pipeline(
     let used_upscale = scale > 1;
 
     crate::logger::log(format!(
-        "[AI] Upscaling {}x{} → model {}x{} ({}x) → target {}x{} with {:?}, tile={}px overlap={}px",
+        "[AI] Upscaling {}x{} → model {}x{} ({}x) → target {}x{} with {}, tile={}px overlap={}px",
         in_w,
         in_h,
         full_out_w,
@@ -893,7 +907,7 @@ fn run_tiled_pipeline(
         scale,
         out_w,
         out_h,
-        model_kind,
+        model_kind.as_saved(),
         tile_size,
         TILE_OVERLAP
     ));
@@ -994,7 +1008,7 @@ fn run_tiled_pipeline(
     } else {
         (None, TileBufferPool::Retired)
     };
-    let blend_wait_ms = std::thread::scope(|s| -> Result<f64, AiError> {
+    let (blend_wait_ms, mut output_check) = std::thread::scope(|s| -> Result<_, AiError> {
         type Msg = (usize, TileRect, TileMessage);
         let (tx, rx) = std::sync::mpsc::sync_channel::<Msg>(2);
         let accum_r_ref = &mut accum_r;
@@ -1002,7 +1016,10 @@ fn run_tiled_pipeline(
         let accum_b_ref = &mut accum_b;
         let accum_w_ref = &mut accum_w;
         let slots_ref = &timing_slots;
-        let blender = s.spawn(move || -> Result<(), AiError> {
+        let rgb_ref = &rgb;
+        let blender = s.spawn(move || -> Result<OutputCheckSummary, AiError> {
+            let mut output_check = OutputCheckSummary::default();
+            let mut check_scratch = output_check::Scratch::default();
             let mut scratch = TileOutput {
                 data: Vec::new(),
                 width: 0,
@@ -1012,6 +1029,12 @@ fn run_tiled_pipeline(
                 * (tile_size.min(in_w) as usize * scale as usize)
                 * (tile_size.min(in_h) as usize * scale as usize);
             let mut blend = |idx: usize, tile: &TileRect, output: &TileOutput, convert_ms: f64| {
+                let t_check = std::time::Instant::now();
+                output_check.record(
+                    idx,
+                    output_check::check(rgb_ref, tile, output, scale, &mut check_scratch),
+                );
+                let output_check_ms = t_check.elapsed().as_secs_f64() * 1000.0;
                 let t_blend = std::time::Instant::now();
                 parallel::blend_tile(
                     cpu_pool,
@@ -1031,6 +1054,7 @@ fn run_tiled_pipeline(
                 );
                 let blend_ms = t_blend.elapsed().as_secs_f64() * 1000.0;
                 let mut slots = slots_ref.lock().unwrap();
+                slots[idx].output_check_ms = output_check_ms;
                 slots[idx].blend_ms = blend_ms;
                 slots[idx].convert_ms = convert_ms;
             };
@@ -1074,7 +1098,7 @@ fn run_tiled_pipeline(
                     }
                 }
             }
-            Ok(())
+            Ok(output_check)
         });
         let loop_result = (|| -> Result<(), AiError> {
             let mut last_route = route;
@@ -1120,6 +1144,7 @@ fn run_tiled_pipeline(
                 last_route = timing.route;
                 {
                     let mut slots = timing_slots.lock().unwrap();
+                    timing.output_check_ms = slots[tile_idx].output_check_ms;
                     timing.blend_ms = slots[tile_idx].blend_ms;
                     timing.convert_ms = slots[tile_idx].convert_ms;
                     slots[tile_idx] = timing;
@@ -1155,16 +1180,24 @@ fn run_tiled_pipeline(
         {
             return Err(AiError::Cancelled);
         }
-        blender_result?;
+        let output_check = blender_result?;
         loop_result?;
-        Ok(wait_ms)
+        Ok((wait_ms, output_check))
     })?;
 
-    crate::logger::log(format!(
-        "[AI] Upscale complete: {} tiles, {}x scale",
-        tiles.len(),
-        scale
-    ));
+    // The inference callbacks have returned; no session lock is held here.
+    let query_device = output_check.finish(&timing_slots.lock().unwrap());
+    if query_device {
+        output_check.device_removed_reason = Some(
+            super::runtime::directml::output_check_device_removed_reason(
+                output_check.query_target.unwrap(),
+            ),
+        );
+    }
+    crate::logger::log(output_check.complete_line(scale, &model_kind.as_saved()));
+    if let Some(line) = output_check.suspect_line(&model_kind.as_saved()) {
+        crate::logger::log(line);
+    }
     if perf_enabled {
         let total_ms = t_upscale.elapsed().as_secs_f64() * 1000.0;
         crate::perf::event(
@@ -1220,6 +1253,7 @@ fn run_tiled_pipeline(
     let total_ms = t_all.elapsed().as_secs_f64() * 1000.0;
     let blend_ms_sum = tile_timings.iter().map(|t| t.blend_ms).sum();
     let convert_ms_sum = tile_timings.iter().map(|t| t.convert_ms).sum();
+    let output_check_ms_sum: f64 = tile_timings.iter().map(|t| t.output_check_ms).sum();
     let tiles_ms = tile_timings.iter().map(TileTiming::accounted_ms).sum();
     let unaccounted_ms = upscale_unaccounted_ms(
         total_ms,
@@ -1244,6 +1278,10 @@ fn run_tiled_pipeline(
                 ("alloc_ms", serde_json::Value::from(alloc_ms)),
                 ("blend_ms_sum", serde_json::Value::from(blend_ms_sum)),
                 ("convert_ms_sum", serde_json::Value::from(convert_ms_sum)),
+                (
+                    "output_check_ms_sum",
+                    serde_json::Value::from(output_check_ms_sum),
+                ),
                 ("blend_wait_ms", serde_json::Value::from(blend_wait_ms)),
                 ("finalize_ms", serde_json::Value::from(finalize_ms)),
                 ("cleanup_ms", serde_json::Value::from(cleanup_ms)),
@@ -1254,6 +1292,7 @@ fn run_tiled_pipeline(
     }
 
     let timings = UpscaleTimings {
+        output_check,
         route,
         prep_rgb_ms,
         alpha_ms: alpha_resample_ms,
@@ -1292,7 +1331,7 @@ fn emit_tile_timing(tile_idx: usize, timing: &TileTiming) {
     };
     let mut fields: Vec<(&str, serde_json::Value)> = object
         .iter()
-        .filter(|(key, _)| !matches!(key.as_str(), "blend_ms" | "convert_ms"))
+        .filter(|(key, _)| !matches!(key.as_str(), "blend_ms" | "convert_ms" | "output_check_ms"))
         .map(|(key, value)| (key.as_str(), value.clone()))
         .collect();
     fields.push(("tile", serde_json::Value::from(tile_idx)));
@@ -1653,7 +1692,10 @@ fn run_tile_inference(
     }
     {
         // ローカル DirectML 経路 (既存)
-        let infer = |session: &mut ort::session::Session, _element_type, providers| {
+        let infer = |session: &mut ort::session::Session,
+                     _element_type,
+                     providers,
+                     identity: super::runtime::SessionIdentity| {
             let t0 = std::time::Instant::now();
             let input_tensor =
                 tile_input_tensor(input, Some(tensor_element_type(tensors.input_precision)))?;
@@ -1677,6 +1719,9 @@ fn run_tile_inference(
             Ok((
                 TileMessage::Converted(output),
                 InferBreakdown {
+                    session_serial: Some(identity.serial),
+                    session_run: identity.runs,
+                    session_target: Some(identity.registration_target),
                     tensor_build_ms,
                     session_run_ms,
                     tensor_extract_ms,
@@ -1685,10 +1730,7 @@ fn run_tile_inference(
                 },
             ))
         };
-        match model_lease.as_ref() {
-            Some(lease) => runtime.with_leased_session(lease, infer),
-            None => runtime.with_typed_session_and_providers(model_kind, infer),
-        }
+        runtime.with_session_identity(model_kind, model_lease.as_ref(), infer)
     }
 }
 
