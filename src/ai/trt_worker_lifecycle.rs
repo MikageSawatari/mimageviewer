@@ -595,7 +595,10 @@ impl TrtWorkerLifecycleOwner {
 
     /// Update completion preserves backend, revision, pool and existing leases.
     pub fn pack_updated(&self, engines: BuiltinEngineSet) {
+        // Serialize replacement with a request's predicate read and Condvar wait.
+        let inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         self.replace_builtin_engine_set(Some(Arc::new(engines)));
+        drop(inner);
         self.changed.notify_all();
     }
 
@@ -809,6 +812,7 @@ impl TrtWorkerLifecycleOwner {
             inner.requested_backend = requested;
             inner.notice = None;
             let state = if requested == TrtRequestedBackend::TensorRt {
+                self.replace_builtin_engine_set(None);
                 let ticket = inner.allocate_ticket(revision, TrtStartCause::BackendEnabled);
                 TrtWorkerState::Starting {
                     ticket,
@@ -890,6 +894,7 @@ impl TrtWorkerLifecycleOwner {
             {
                 return false;
             }
+            self.replace_builtin_engine_set(None);
             let (revision, retired_group) = inner.advance_revision();
             inner.notice = None;
             let ticket = inner.allocate_ticket(revision, TrtStartCause::ManualRestart);
@@ -1078,9 +1083,6 @@ impl TrtWorkerLifecycleOwner {
         source: Option<&TrtModelSource>,
         cancel: &AtomicBool,
     ) -> Result<TrtInferenceRoute, AiError> {
-        if !cancel.load(Ordering::Acquire) && self.builtin_engine_set().is_none() {
-            self.compute_builtin_engine_set();
-        }
         let mut wait_started = None;
         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         let (result, outcome, reason) = loop {
@@ -1089,16 +1091,42 @@ impl TrtWorkerLifecycleOwner {
             if cancel.load(Ordering::Acquire) {
                 break (Err(AiError::Cancelled), "cancelled", "cancelled".to_owned());
             }
-            let engines = match self.builtin_engine_set() {
-                Some(engines) => engines,
-                None => {
-                    drop(inner);
-                    self.compute_builtin_engine_set();
-                    inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-                    continue;
+            // Terminal states do not need pack metadata, even if the cache is empty.
+            match &inner.state {
+                TrtWorkerState::Disabled { reason, .. } => {
+                    break (
+                        Ok(TrtInferenceRoute::direct_ml_at_revision(
+                            inner.state.revision(),
+                        )),
+                        "direct_ml",
+                        format!("disabled: {reason:?}"),
+                    );
                 }
+                TrtWorkerState::Failed { failure, .. } => {
+                    break (
+                        Ok(TrtInferenceRoute::direct_ml_at_revision(
+                            inner.state.revision(),
+                        )),
+                        "direct_ml",
+                        format!("start failed: {}", failure.detail()),
+                    );
+                }
+                _ => {}
+            }
+            let engines = if model_uses_trt_worker(kind) {
+                match self.builtin_engine_set() {
+                    Some(engines) => Some(engines),
+                    None => {
+                        drop(inner);
+                        self.compute_builtin_engine_set();
+                        inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+                        continue;
+                    }
+                }
+            } else {
+                None
             };
-            let route_source = TrtModelSource::for_route(kind, source, Some(&engines));
+            let route_source = TrtModelSource::for_route(kind, source, engines.as_deref());
             if route_source.is_none() {
                 break (
                     Ok(TrtInferenceRoute::direct_ml_at_revision(
@@ -1149,23 +1177,8 @@ impl TrtWorkerLifecycleOwner {
                         .unwrap_or_else(|error| error.into_inner())
                         .0;
                 }
-                TrtWorkerState::Disabled { reason, .. } => {
-                    break (
-                        Ok(TrtInferenceRoute::direct_ml_at_revision(
-                            inner.state.revision(),
-                        )),
-                        "direct_ml",
-                        format!("disabled: {reason:?}"),
-                    );
-                }
-                TrtWorkerState::Failed { failure, .. } => {
-                    break (
-                        Ok(TrtInferenceRoute::direct_ml_at_revision(
-                            inner.state.revision(),
-                        )),
-                        "direct_ml",
-                        format!("start failed: {}", failure.detail()),
-                    );
+                TrtWorkerState::Disabled { .. } | TrtWorkerState::Failed { .. } => {
+                    unreachable!("terminal states are handled before model routing")
                 }
             }
         };
@@ -2367,6 +2380,7 @@ mod tests {
 
     struct FakeFactory {
         starts: AtomicUsize,
+        computations: AtomicUsize,
         outcomes: Mutex<VecDeque<FactoryOutcome>>,
         pack_status: Mutex<PackStatus>,
         engines: Mutex<BuiltinEngineSet>,
@@ -2377,6 +2391,7 @@ mod tests {
         fn new(outcomes: impl IntoIterator<Item = FactoryOutcome>) -> Arc<Self> {
             Arc::new(Self {
                 starts: AtomicUsize::new(0),
+                computations: AtomicUsize::new(0),
                 outcomes: Mutex::new(outcomes.into_iter().collect()),
                 pack_status: Mutex::new(PackStatus::Valid),
                 engines: Mutex::new(BuiltinEngineSet::for_test(None)),
@@ -2387,6 +2402,7 @@ mod tests {
 
     impl TrtPoolFactory for FakeFactory {
         fn builtin_engine_set(&self) -> BuiltinEngineSet {
+            self.computations.fetch_add(1, Ordering::AcqRel);
             let hook = self.compute_hook.lock().unwrap().clone();
             let engines = self.engines.lock().unwrap().clone();
             if let Some(hook) = hook {
@@ -2978,7 +2994,7 @@ mod tests {
     }
 
     #[test]
-    fn request_route_missing_pack_releases_waiter_without_starting_endpoint() {
+    fn request_route_missing_pack_stays_eligible_without_starting_worker() {
         let factory = FakeFactory::new([]);
         *factory.pack_status.lock().unwrap() = PackStatus::Missing;
         let spawner = QueuedSpawner::new();
@@ -2988,6 +3004,158 @@ mod tests {
         assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Eligible);
         assert_eq!(spawner.pending(), 0);
         assert_eq!(factory.starts.load(Ordering::Acquire), 0);
+        assert!(!route(&owner, anime_kind()).uses_worker());
+        assert_eq!(factory.computations.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn request_route_terminal_states_do_not_compute_builtin_engines() {
+        for terminal in ["direct_ml", "uninstalling", "failed", "retired"] {
+            let factory =
+                FakeFactory::new([FactoryOutcome::Failure(WorkerStartFailureKind::RuntimeInit)]);
+            let owner =
+                TrtWorkerLifecycleOwner::new_for_test(factory.clone(), InlineSpawner::success());
+            owner.configure_at_app_start(if terminal == "direct_ml" {
+                AiBackend::DirectMl
+            } else {
+                AiBackend::TensorRt
+            });
+            let _permit = match terminal {
+                "uninstalling" => owner.begin_pack_uninstall(),
+                "failed" => {
+                    assert!(!route(&owner, anime_kind()).uses_worker());
+                    owner.replace_builtin_engine_set(None);
+                    None
+                }
+                "retired" => {
+                    owner.retire();
+                    None
+                }
+                _ => None,
+            };
+            factory.computations.store(0, Ordering::Release);
+            let before = owner.snapshot();
+            let starts = factory.starts.load(Ordering::Acquire);
+            let manga_kind = ModelKind::UpscaleMangaJaNai2x1200p;
+            let source = manga_source(manga_kind, "admitted");
+            for _ in 0..3 {
+                assert!(!route(&owner, anime_kind()).uses_worker());
+                assert!(!route_source(&owner, manga_kind, Some(&source)).uses_worker());
+                assert!(!route(&owner, ModelKind::SubjectMatte).uses_worker());
+            }
+            assert_eq!(
+                factory.computations.load(Ordering::Acquire),
+                0,
+                "{terminal}"
+            );
+            assert_eq!(factory.starts.load(Ordering::Acquire), starts);
+            assert_eq!(owner.snapshot(), before);
+            assert!(owner.builtin_engine_set().is_none());
+        }
+    }
+
+    #[test]
+    fn request_route_nonbuiltin_models_do_not_compute_builtin_engines() {
+        let factory = FakeFactory::new([FactoryOutcome::Success(FakeEndpoint::healthy())]);
+        let spawner = QueuedSpawner::new();
+        let owner = TrtWorkerLifecycleOwner::new_for_test(factory.clone(), spawner.clone());
+        owner.configure_at_app_start(AiBackend::TensorRt);
+        assert!(!route(&owner, ModelKind::SubjectMatte).uses_worker());
+        let kind = ModelKind::UpscaleMangaJaNai2x1200p;
+        assert!(!route(&owner, kind).uses_worker());
+        let source = manga_source(kind, "admitted");
+        let (_, request) = spawn_source_request(&owner, kind, Some(source.clone()));
+        spawner.wait_for_pending(1);
+        assert_request_waiting(&request);
+        assert_eq!(factory.computations.load(Ordering::Acquire), 0);
+        spawner.run_next();
+        assert!(receive_route(&request).uses_worker());
+        assert_eq!(factory.computations.load(Ordering::Acquire), 1);
+        owner.replace_builtin_engine_set(None);
+        assert!(route_source(&owner, kind, Some(&source)).uses_worker());
+        assert_eq!(factory.computations.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn explicit_start_and_manga_demand_disable_unavailable_pack_without_worker_start() {
+        for status in [
+            PackStatus::Missing,
+            PackStatus::Stale(2),
+            PackStatus::Corrupt("broken".into()),
+        ] {
+            for manga_demand in [false, true] {
+                let factory = FakeFactory::new([]);
+                *factory.pack_status.lock().unwrap() = status.clone();
+                let spawner = QueuedSpawner::new();
+                let owner = TrtWorkerLifecycleOwner::new_for_test(factory.clone(), spawner.clone());
+                owner.configure_at_app_start(AiBackend::TensorRt);
+                let request = if manga_demand {
+                    let kind = ModelKind::UpscaleMangaJaNai2x1200p;
+                    let (_, request) =
+                        spawn_source_request(&owner, kind, Some(manga_source(kind, "admitted")));
+                    spawner.wait_for_pending(1);
+                    assert_request_waiting(&request);
+                    Some(request)
+                } else {
+                    owner.select_backend(AiBackend::TensorRt);
+                    None
+                };
+                assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Starting);
+                spawner.run_next();
+                if let Some(request) = request {
+                    assert!(!receive_route(&request).uses_worker());
+                }
+                assert!(matches!(
+                    &owner.inner.lock().unwrap().state,
+                    TrtWorkerState::Disabled {
+                        reason: TrtDisabledReason::PackUnavailable(actual),
+                        ..
+                    } if *actual == status
+                ));
+                assert!(!route(&owner, anime_kind()).uses_worker());
+                assert_eq!(factory.computations.load(Ordering::Acquire), 1);
+                assert_eq!(factory.starts.load(Ordering::Acquire), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_restart_invalidates_empty_cache_and_waits_for_fresh_engines() {
+        for manual in [false, true] {
+            let factory = FakeFactory::new([
+                FactoryOutcome::Failure(WorkerStartFailureKind::RuntimeInit),
+                FactoryOutcome::Success(FakeEndpoint::healthy()),
+            ]);
+            let spawner = QueuedSpawner::new();
+            let owner = TrtWorkerLifecycleOwner::new_for_test(factory.clone(), spawner.clone());
+            owner.configure_at_app_start(AiBackend::TensorRt);
+            owner.select_backend(AiBackend::TensorRt);
+            spawner.run_next();
+            let failed = owner.snapshot();
+            assert_eq!(failed.phase, TrtWorkerPhase::Failed);
+            owner.pack_updated(BuiltinEngineSet::default());
+            let old_epoch = owner.builtin_engine_epoch();
+            *factory.engines.lock().unwrap() = BuiltinEngineSet::for_test(Some(2));
+            if manual {
+                assert!(owner.manual_restart(failed.revision));
+            } else {
+                owner.select_backend(AiBackend::TensorRt);
+            }
+            assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Starting);
+            assert!(owner.builtin_engine_set().is_none());
+            assert_ne!(owner.builtin_engine_epoch(), old_epoch);
+            owner.publish_builtin_engine_set(old_epoch, BuiltinEngineSet::default());
+            assert!(
+                owner.builtin_engine_set().is_none(),
+                "pre-restart computation is stale"
+            );
+            let (_, request) = spawn_source_request(&owner, ModelKind::UpscaleNomosUni2x, None);
+            assert_request_waiting(&request);
+            spawner.run_next();
+            assert!(receive_route(&request).uses_worker());
+            assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Attached);
+            assert_eq!(factory.starts.load(Ordering::Acquire), 2);
+        }
     }
 
     #[test]
@@ -3569,6 +3737,43 @@ mod tests {
             assert_eq!(owner.builtin_engine_set().unwrap().usable_kinds.len(), 7);
             assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Attached);
         }
+    }
+
+    #[test]
+    fn builtin_engine_cache_update_synchronizes_with_waiter_inner_lock() {
+        let factory = FakeFactory::new([]);
+        let owner = TrtWorkerLifecycleOwner::new_for_test(factory, InlineSpawner::success());
+        owner.configure_at_app_start(AiBackend::TensorRt);
+        owner.pack_updated(BuiltinEngineSet::for_test(None));
+        let inner = owner.inner.lock().unwrap();
+        let kind = ModelKind::UpscaleNomosUni2x;
+        assert!(!owner.builtin_engine_set().unwrap().contains(kind));
+        let updating = owner.clone();
+        let (begun_tx, begun_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let join = std::thread::spawn(move || {
+            begun_tx.send(()).unwrap();
+            updating.pack_updated(BuiltinEngineSet::for_test(Some(2)));
+            done_tx.send(()).unwrap();
+        });
+        begun_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        // Replacement/notification cannot pass the waiter's last predicate read.
+        assert!(matches!(
+            done_rx.recv_timeout(Duration::from_millis(20)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        assert!(!owner.builtin_engine_set().unwrap().contains(kind));
+        let (inner, timeout) = owner
+            .changed
+            .wait_timeout_while(inner, Duration::from_secs(1), |_| {
+                !owner.builtin_engine_set().unwrap().contains(kind)
+            })
+            .unwrap();
+        assert!(!timeout.timed_out());
+        assert!(owner.builtin_engine_set().unwrap().contains(kind));
+        drop(inner);
+        done_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        join.join().unwrap();
     }
 
     #[test]

@@ -190,16 +190,21 @@
   - 計算する場所 (どれも UI の thread ではない):
     1. `run_attempt` (worker の起動の task、背景 thread)。今の `pack_status` の確認と同じ所で計算し、`Attached` を公開する前に cache に入れる。
        したがって `Attached` のときは、その epoch の結果が必ず cache にある。
-    2. `request_route` (AI の要求の thread)。cache が空なら `inner` を取る前に計算して入れる。`Eligible` から `Starting` に進む前に結果が分かるので、
+    2. `request_route` (AI の要求の thread)。cancel と `Disabled` / `Failed` を先に判定する。`Eligible` / `Starting` / `Attached` の
+       組み込み worker 対象モデルだけ cache を読み、空なら `inner` を離して計算してから取り直す。MangaJaNai・利用者モデルの分岐ではこの計算をしない。
+       `Eligible` から `Starting` に進む前に結果が分かるので、
        述語を満たさない種類で worker を起動することは無い。
     3. パックの更新の完了 (取得の thread)。`INSTALL_OK` を書いた後に計算し、App が lifecycle へ渡す (§3.2)。
   - **epoch の規則 (R2 P1-1)**: cache の中身を外から変える操作は、すべて cache の lock の中で epoch を 1 つ進める。
     - 新規の取得の完了 (`pack_installed()`)・削除の開始 (`begin_pack_uninstall()`)・削除の完了: epoch を進めて空にする。
+    - `select_backend(TensorRt)` / 受理された `manual_restart` が `Starting` に移るときも、同じ `inner` の lock 内で epoch を進めて空にする。
+      明示の操作では外部で入れ替わったファイルを再計算し、古い空集合で待機を抜けない。
     - 更新の完了: epoch を進め、同じ lock の中で新しい結果を入れる (空の時間を作らない)。
+      `pack_updated` は `inner` → cache の順で置き換え、`inner` を離してから待機中の要求を起こす。
     - 上の 1・2 と UI の頼みの背景の計算: 計算を始める前に epoch を読み、lock の外で計算し、入れるときに epoch が同じときだけ入れる。
       違えば捨てる (更新の後に、更新の前の 5 種の結果が遅れて入ることは無い)。
   - **`request_route` の判定 (R2 P1-1)**: `inner` を取る前に決めた判定を、待ちのループの間ずっと使い続けない。`inner` を持って経路を決めるたびに
-    (待ちから戻ったときを含む) cache の今の集合を読む (lock の順は `inner` → cache)。cache が空なら `inner` を離し、lock の外で計算して入れてから、
+    (待ちから戻ったときを含む) 対象の状態・モデルを確認して cache の今の集合を読む (lock の順は `inner` → cache)。cache が空なら `inner` を離し、lock の外で計算して入れてから、
     最初からやり直す。すでに渡した route の lease はそのまま (今と同じ)。
   - `route_generation` (`inner` の lock の中) は cache を読むだけで計算しない。空なら組み込みのモデルを対象外として扱う。`Attached` のときは
     上の 1・3 から空にならないので、`Attached` と食い違う答えは返らない。
