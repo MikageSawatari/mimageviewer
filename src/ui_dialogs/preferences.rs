@@ -513,6 +513,23 @@ mod child_backdrop_tests {
     };
     use egui_kittest::kittest::Queryable;
 
+    #[test]
+    fn transfer_child_request_discards_held_parent_ok_release() {
+        for action in [
+            transfer::PreferencesTransferAction::Export,
+            transfer::PreferencesTransferAction::Import,
+        ] {
+            crate::ui_dialogs::modal_backdrop::test_support::check_held_parent_ok_release_after_child_request(
+                move |app| {
+                    app.show_settings_restore = true;
+                    app.start_preferences_transfer(action);
+                },
+                |app, ctx| app.show_preferences_transfer_dialog(ctx),
+                |app| app.preferences_transfer_dialog_open(),
+            );
+        }
+    }
+
     fn check_backdrop_cancels_only_child(
         page: PreferencesPage,
         modal_id: &str,
@@ -4382,6 +4399,22 @@ impl App {
                     }
                 });
             });
+
+        // A child can be requested after its renderer ran on the previous
+        // pass. Discard parent click/close results even before egui's retained
+        // modal layer can block an already-held pointer's release.
+        if transfer_dialog_open
+            || user_models_block_keys
+            || operation_script_confirm_open
+            || folder_background_confirm_open
+            || registration_dialog_open
+            || vlm_dialog_open
+            || tagger_dialog_open
+        {
+            apply = false;
+            cancel = false;
+            open = true;
+        }
 
         if let Some(started) = dialog_started {
             let dialog_ms = started.elapsed().as_secs_f64() * 1000.0;

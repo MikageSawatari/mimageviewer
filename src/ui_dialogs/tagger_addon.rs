@@ -773,10 +773,20 @@ mod backdrop_tests {
     use crate::ui_dialogs::modal_backdrop::test_support::check_child;
 
     #[test]
+    fn tagger_child_request_discards_held_parent_ok_release() {
+        crate::ui_dialogs::modal_backdrop::test_support::check_held_parent_ok_release_after_child_request(
+            |app| app.tagger_setup.dialog = Some(Dialog::RemoveConfirm),
+            |app, ctx| app.show_tagger_setup_dialog(ctx),
+            |app| app.tagger_setup.modal_open(),
+        );
+    }
+
+    #[test]
     fn tagger_confirmation_without_preferences_keeps_progress_peer_clickable() {
         crate::ui_dialogs::modal_backdrop::test_support::check_model_confirmation_without_preferences(
             |app| app.tagger_setup.dialog = Some(Dialog::Confirm),
             |app, ctx| app.show_tagger_setup_dialog(ctx),
+            "取得するもの: haruka-tagger (約 0.84 GB)",
         );
     }
 

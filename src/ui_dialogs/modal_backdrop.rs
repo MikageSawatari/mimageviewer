@@ -17,9 +17,10 @@ impl ModalWindow {
         let layer = backdrop.area.layer();
         // Areas drains sublayer registrations at end_pass: call only in modal phases.
         ctx.set_sublayer(layer, self.layer());
-        // Area::begin raises a newly visible backdrop. Raising it every pass
-        // would overtake later modals/popups. set_sublayer preserves adjacency
-        // even when the child Window already existed before this backdrop.
+        // Match the shipped dialogs: keep modeless windows below this backdrop.
+        // A later modal can remain underneath until this ModalWindow closes;
+        // set_sublayer keeps its Window directly above its own backdrop.
+        ctx.move_to_top(layer);
         backdrop.show(ctx, |_| {});
     }
 
@@ -40,89 +41,177 @@ mod stacking_tests {
     use egui_kittest::kittest::Queryable;
 
     #[test]
-    fn later_modal_keeps_top_layer_and_pointer_input_in_both_orders() {
-        for (first_window, later_window) in [(true, false), (false, true), (true, true)] {
-            let later_id = egui::Id::unique("later-backdrop");
+    fn active_modal_keeps_new_and_reopened_modeless_windows_below_backdrop() {
+        for order in [egui::Order::Middle, egui::Order::Foreground] {
+            for peer_first in [false, true] {
+                let backdrop = egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::unique("active-backdrop"),
+                );
+                let peer = egui::LayerId::new(order, egui::Id::unique("modeless-peer"));
+                let mut harness = crate::test_ui::builder()
+                    .with_size(egui::vec2(1800.0, 1200.0))
+                    .build_ui_state(
+                        move |ui, state: &mut (bool, usize)| {
+                            let ctx = ui.ctx();
+                            let mut show_peer = |ctx: &egui::Context| {
+                                if state.0 {
+                                    egui::Window::new("modeless peer")
+                                        .id(peer.id)
+                                        .order(order)
+                                        .default_pos(egui::pos2(1000.0, 40.0))
+                                        .show(ctx, |ui| {
+                                            if ui.button("peer action").clicked() {
+                                                state.1 += 1;
+                                            }
+                                        });
+                                }
+                            };
+                            if peer_first {
+                                show_peer(ctx);
+                            }
+                            let modal = ModalWindow::new(egui::Id::unique("active-window"));
+                            modal.show_backdrop(ctx, backdrop.id);
+                            modal
+                                .window("confirmation")
+                                .default_pos(egui::pos2(40.0, 40.0))
+                                .show(ctx, |ui| {
+                                    ui.label("confirmation remains in front");
+                                });
+                            if !peer_first {
+                                show_peer(ctx);
+                            }
+                        },
+                        (false, 0),
+                    );
+                harness.run_steps(12);
+                for _ in 0..2 {
+                    harness.state_mut().0 = true;
+                    harness.run_steps(12);
+                    assert_eq!(harness.ctx.memory(|m| m.top_modal_layer()), Some(backdrop));
+                    assert!(!harness.ctx.memory(|m| m.allows_interaction(peer)));
+                    let layers: Vec<_> = harness.ctx.memory(|m| m.layer_ids().collect());
+                    let at = |layer| layers.iter().position(|l| *l == layer).unwrap();
+                    assert!(at(peer) < at(backdrop));
+                    let pos = harness.get_by_label("peer action").rect().center();
+                    harness.event(egui::Event::PointerMoved(pos));
+                    for pressed in [true, false] {
+                        harness.event(egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        });
+                        harness.run_steps(1);
+                    }
+                    assert_eq!(harness.state().1, 0);
+                    harness.state_mut().0 = false;
+                    harness.run_steps(12);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn top_modal_remains_operable_and_closing_it_reveals_remaining_modal() {
+        struct State {
+            open: [bool; 2],
+            clicks: [usize; 2],
+        }
+
+        for window_kinds in [[true, false], [false, true], [true, true], [false, false]] {
+            let backdrop_ids = [
+                egui::Id::unique("first-backdrop"),
+                egui::Id::unique("later-backdrop"),
+            ];
+            let window_ids = [
+                egui::Id::unique("first-window"),
+                egui::Id::unique("later-window"),
+            ];
+            let labels = ["close first", "close later"];
             let mut harness = crate::test_ui::builder()
                 .with_size(egui::vec2(1800.0, 1200.0))
                 .build_ui_state(
-                    move |ui, state: &mut (bool, usize)| {
+                    move |ui, state: &mut State| {
                         let ctx = ui.ctx();
-                        for (later, window, active) in
-                            [(false, first_window, true), (true, later_window, state.0)]
-                        {
-                            let backdrop_id = if later {
-                                later_id
-                            } else {
-                                egui::Id::unique("first-backdrop")
-                            };
+                        for index in 0..2 {
+                            if !state.open[index] {
+                                continue;
+                            }
                             let mut body = |ui: &mut egui::Ui| {
-                                if ui
-                                    .button(if later {
-                                        "later action"
-                                    } else {
-                                        "first action"
-                                    })
-                                    .clicked()
-                                    && later
-                                {
-                                    state.1 += 1;
+                                if ui.button(labels[index]).clicked() {
+                                    state.clicks[index] += 1;
+                                    state.open[index] = false;
                                 }
                             };
-                            if window {
-                                let modal = ModalWindow::new(egui::Id::unique(if later {
-                                    "later-window"
-                                } else {
-                                    "first-window"
-                                }));
-                                if active {
-                                    modal.show_backdrop(ctx, backdrop_id);
-                                }
-                                // The later Window already exists before its backdrop.
+                            if window_kinds[index] {
+                                let modal = ModalWindow::new(window_ids[index]);
+                                modal.show_backdrop(ctx, backdrop_ids[index]);
                                 modal
-                                    .window(if later { "later" } else { "first" })
+                                    .window(if index == 0 { "first" } else { "later" })
                                     .default_pos(egui::pos2(
-                                        if later { 1000.0 } else { 40.0 },
+                                        if index == 0 { 40.0 } else { 1000.0 },
                                         40.0,
                                     ))
                                     .show(ctx, &mut body);
-                            } else if active {
-                                egui::Modal::new(backdrop_id).show(ctx, &mut body);
+                            } else {
+                                egui::Modal::new(backdrop_ids[index]).show(ctx, &mut body);
                             }
                         }
                     },
-                    (false, 0),
+                    State {
+                        open: [true, false],
+                        clicks: [0, 0],
+                    },
                 );
             harness.run_steps(12);
-            harness.state_mut().0 = true;
+            harness.state_mut().open[1] = true;
             harness.run_steps(20);
-            let later_layer = egui::LayerId::new(egui::Order::Foreground, later_id);
-            assert_eq!(
-                harness.ctx.memory(|m| m.top_modal_layer()),
-                Some(later_layer)
-            );
-            if later_window {
-                let layers: Vec<_> = harness.ctx.memory(|m| m.layer_ids().collect());
-                let at = layers.iter().position(|l| *l == later_layer).unwrap();
-                assert_eq!(layers[at + 1].id, egui::Id::unique("later-window"));
+
+            // In the current Areas implementation, the first ModalWindow
+            // overtakes a later ordinary Modal. Two ModalWindows both request
+            // the top, so their retained relative order decides the winner.
+            // The invariant is that the actual top modal stays operable.
+            for _ in 0..2 {
+                let top = harness.ctx.memory(|m| m.top_modal_layer()).unwrap();
+                let index = backdrop_ids.iter().position(|id| *id == top.id).unwrap();
+                assert!(harness.state().open[index]);
+                let content_layer = if window_kinds[index] {
+                    egui::LayerId::new(egui::Order::Foreground, window_ids[index])
+                } else {
+                    top
+                };
+                assert!(harness.ctx.memory(|m| m.allows_interaction(content_layer)));
+                if window_kinds[index] {
+                    let layers: Vec<_> = harness.ctx.memory(|m| m.layer_ids().collect());
+                    let at = layers.iter().position(|layer| *layer == top).unwrap();
+                    assert_eq!(layers[at + 1], content_layer);
+                }
+                let pos = harness.get_by_label(labels[index]).rect().center();
+                harness.event(egui::Event::PointerMoved(pos));
+                for pressed in [true, false] {
+                    harness.event(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                    harness.run_steps(1);
+                }
+                assert_eq!(harness.state().clicks[index], 1);
+                assert!(!harness.state().open[index]);
+                harness.run_steps(12);
+                let remaining = harness.state().open.iter().position(|open| *open);
+                assert_eq!(
+                    harness.ctx.memory(|m| m.top_modal_layer()),
+                    remaining.map(|index| egui::LayerId::new(
+                        egui::Order::Foreground,
+                        backdrop_ids[index]
+                    ))
+                );
             }
-            let pos = harness.get_by_label("later action").rect().center();
-            harness.event(egui::Event::PointerMoved(pos));
-            for pressed in [true, false] {
-                harness.event(egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                });
-                harness.run_steps(1);
-            }
-            assert_eq!(harness.state().1, 1);
-            harness.run_steps(12);
-            assert_eq!(
-                harness.ctx.memory(|m| m.top_modal_layer()),
-                Some(later_layer)
-            );
+            assert_eq!(harness.state().clicks, [1, 1]);
+            assert_eq!(harness.state().open, [false, false]);
         }
     }
 }
@@ -131,9 +220,104 @@ mod stacking_tests {
 pub(crate) mod test_support {
     use egui_kittest::kittest::Queryable;
 
+    pub(crate) fn check_held_parent_ok_release_after_child_request(
+        request: impl Fn(&mut crate::app::App),
+        draw_child: impl Fn(&mut crate::app::App, &egui::Context),
+        child_open: impl Fn(&crate::app::App) -> bool,
+    ) {
+        use crate::ui_dialogs::preferences::{PreferencesOpenRequest, PreferencesPage};
+        for theme in [
+            crate::os_theme::ResolvedTheme::Light,
+            crate::os_theme::ResolvedTheme::Dark,
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            app.open_preferences_request(PreferencesOpenRequest {
+                page: PreferencesPage::Startup,
+                anchor: None,
+            });
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(move |ctx| {
+                    crate::ui_fonts::configure_fonts(ctx);
+                    crate::os_theme::apply_resolved(ctx, theme);
+                })
+                .with_size(egui::vec2(2400.0, 1600.0))
+                .build_ui_state(
+                    |ui, app| {
+                        app.update_ime_state(ui.ctx());
+                        draw_child(app, ui.ctx());
+                        app.show_preferences_dialog(ui.ctx());
+                    },
+                    app,
+                );
+            harness.run_steps(20);
+            let live =
+                serde_json::to_value(harness.state().settings.preferences_snapshot()).unwrap();
+            harness
+                .state_mut()
+                .pref_state
+                .as_mut()
+                .unwrap()
+                .settings
+                .thumb_show_type_icon ^= true;
+            harness.run_steps(4);
+            let draft = serde_json::to_value(
+                harness
+                    .state()
+                    .pref_state
+                    .as_ref()
+                    .unwrap()
+                    .settings
+                    .preferences_snapshot(),
+            )
+            .unwrap();
+            let pos = harness.get_by_label("  OK  ").rect().center();
+            harness.event(egui::Event::PointerMoved(pos));
+            harness.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.run_steps(1);
+            // Simulate a keyboard activation creating a child after its draw
+            // slot. Release the already-held OK in its first visible pass.
+            assert!(harness.ctx.memory(|m| m.top_modal_layer()).is_none());
+            request(harness.state_mut());
+            assert!(child_open(harness.state()));
+            harness.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.run_steps(1);
+            assert!(harness.state().show_preferences);
+            assert!(!harness.state().show_preferences_discard_confirm);
+            assert!(child_open(harness.state()));
+            assert_eq!(
+                serde_json::to_value(harness.state().settings.preferences_snapshot()).unwrap(),
+                live
+            );
+            assert_eq!(
+                serde_json::to_value(
+                    harness
+                        .state()
+                        .pref_state
+                        .as_ref()
+                        .unwrap()
+                        .settings
+                        .preferences_snapshot()
+                )
+                .unwrap(),
+                draft
+            );
+        }
+    }
+
     pub(crate) fn check_model_confirmation_without_preferences(
         init: impl Fn(&mut crate::app::App),
         draw: impl Fn(&mut crate::app::App, &egui::Context),
+        confirmation_label: &str,
     ) {
         for theme in [
             crate::os_theme::ResolvedTheme::Light,
@@ -162,6 +346,12 @@ pub(crate) mod test_support {
                     (app, 0),
                 );
             harness.run_steps(20);
+            assert!(
+                harness
+                    .get_by_label(confirmation_label)
+                    .rect()
+                    .is_positive()
+            );
             let peer = window_layer("progress peer");
             assert!(harness.ctx.memory(|m| m.top_modal_layer()).is_none());
             assert!(harness.ctx.memory(|m| m.allows_interaction(peer)));

@@ -1128,10 +1128,20 @@ mod backdrop_tests {
     use crate::ui_dialogs::modal_backdrop::test_support::check_child;
 
     #[test]
+    fn vlm_child_request_discards_held_parent_ok_release() {
+        crate::ui_dialogs::modal_backdrop::test_support::check_held_parent_ok_release_after_child_request(
+            |app| app.vlm_setup.dialog = Some(Dialog::RemoveConfirm),
+            |app, ctx| app.show_vlm_addon_dialog(ctx),
+            |app| app.vlm_setup.modal_open(),
+        );
+    }
+
+    #[test]
     fn vlm_confirmation_without_preferences_keeps_progress_peer_clickable() {
         crate::ui_dialogs::modal_backdrop::test_support::check_model_confirmation_without_preferences(
             |app| app.vlm_setup.dialog = Some(Dialog::Confirm(Vec::new().into())),
             |app, ctx| app.show_vlm_addon_dialog(ctx),
+            "取得するもの: Qwen3.5-4B のモデル (約 3.4 GB)",
         );
     }
 
