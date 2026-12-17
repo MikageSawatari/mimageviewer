@@ -49,6 +49,10 @@ pub mod footprint_bench;
 #[path = "device_loss_tests.rs"]
 mod device_loss_tests;
 
+#[cfg(all(test, windows))]
+#[path = "session_identity_tests.rs"]
+mod session_identity_tests;
+
 #[cfg(test)]
 #[path = "transient_session_tests.rs"]
 mod transient_session_tests;
@@ -786,8 +790,31 @@ impl SessionExecutionProviders {
     }
 }
 
+static NEXT_SESSION_SERIAL: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SessionIdentity {
+    pub serial: u64,
+    pub runs: u64,
+}
+
+impl SessionIdentity {
+    fn new() -> Self {
+        Self {
+            serial: NEXT_SESSION_SERIAL.fetch_add(1, Ordering::Relaxed),
+            runs: 0,
+        }
+    }
+
+    fn begin_run(&mut self) -> Self {
+        self.runs += 1;
+        *self
+    }
+}
+
 struct ModelSession {
     session: Session,
+    identity: SessionIdentity,
     providers: SessionExecutionProviders,
     // Read once with session construction; never maintained in a separate cache.
     input_element_type: Option<ort::value::TensorElementType>,
@@ -804,6 +831,7 @@ impl ModelSession {
             });
         Self {
             session,
+            identity: SessionIdentity::new(),
             providers,
             input_element_type,
         }
@@ -845,7 +873,7 @@ pub struct AiRuntime {
     /// ModelKind → Session のキャッシュ (DirectML ローカルセッション)。
     /// Session::run() は &mut self なので Mutex が必要。
     sessions: Arc<Mutex<ModelSessions<ModelSession>>>,
-    external_sessions: Mutex<ExternalModelCache<Session>>,
+    external_sessions: Mutex<ExternalModelCache<ModelSession>>,
     /// Covers one matte session creation, inference and destruction. Never used by the UI.
     subject_matte_lock: Mutex<()>,
     /// 現プロセスで実際にロードされたバックエンド情報。
@@ -862,7 +890,7 @@ impl AiRuntime {
         sessions
     }
 
-    fn lock_external_sessions(&self) -> MutexGuard<'_, ExternalModelCache<Session>> {
+    fn lock_external_sessions(&self) -> MutexGuard<'_, ExternalModelCache<ModelSession>> {
         let mut sessions = self.external_sessions.lock().unwrap();
         sessions.sync(self.device_epoch.load(Ordering::Acquire));
         sessions
@@ -1451,9 +1479,9 @@ impl AiRuntime {
                     model_path.display(),
                     backend
                 ));
-                let (session, _) = self.create_session(&model_path, false, None)?;
+                let (session, providers) = self.create_session(&model_path, false, None)?;
                 prepare.cache = "loaded";
-                Ok::<_, AiError>(session)
+                Ok::<_, AiError>(ModelSession::new(session, providers))
             },
             f,
         )
@@ -1463,7 +1491,7 @@ impl AiRuntime {
         &self,
         key: ExternalModelKey,
         mut prepare: ExternalSessionPreparePerf,
-        create: impl FnOnce(&mut ExternalSessionPreparePerf) -> Result<Session, AiError>,
+        create: impl FnOnce(&mut ExternalSessionPreparePerf) -> Result<ModelSession, AiError>,
         f: F,
     ) -> Result<R, AiError>
     where
@@ -1482,7 +1510,8 @@ impl AiRuntime {
             self.sync_all_stores();
             return Err(AiError::SessionDiscardedAfterDeviceLoss);
         }
-        let result = f(session);
+        session.identity.begin_run();
+        let result = f(&mut session.session);
         self.finish_inference(&result);
         drop(sessions);
         if self.device_epoch.load(Ordering::Acquire) != epoch {
@@ -1629,7 +1658,9 @@ impl AiRuntime {
             SessionExecutionProviders,
         ) -> Result<R, AiError>,
     {
-        self.with_session_inner(kind.into(), None, f)
+        self.with_session_inner(kind.into(), None, |session, element_type, providers, _| {
+            f(session, element_type, providers)
+        })
     }
 
     /// A request must never switch to a replacement session after device loss.
@@ -1641,7 +1672,29 @@ impl AiRuntime {
             SessionExecutionProviders,
         ) -> Result<R, AiError>,
     {
-        self.with_session_inner(lease.kind, Some(lease), f)
+        self.with_session_inner(
+            lease.kind,
+            Some(lease),
+            |session, element_type, providers, _| f(session, element_type, providers),
+        )
+    }
+
+    /// Tiled inference reads identity in the very same lock hold as its run.
+    pub(crate) fn with_session_identity<F, R>(
+        &self,
+        kind: UpscaleModelRef,
+        lease: Option<&ModelLease>,
+        f: F,
+    ) -> Result<R, AiError>
+    where
+        F: FnOnce(
+            &mut Session,
+            Option<ort::value::TensorElementType>,
+            SessionExecutionProviders,
+            SessionIdentity,
+        ) -> Result<R, AiError>,
+    {
+        self.with_session_inner(kind, lease, f)
     }
 
     fn with_session_inner<F, R>(
@@ -1655,6 +1708,7 @@ impl AiRuntime {
             &mut Session,
             Option<ort::value::TensorElementType>,
             SessionExecutionProviders,
+            SessionIdentity,
         ) -> Result<R, AiError>,
     {
         let wait = crate::perf::close_nav::Wait::new(
@@ -1681,10 +1735,12 @@ impl AiRuntime {
                 AiError::ImageProcessing("Registered upscale session is unavailable".into())
             }
         })?;
+        let identity = session.identity.begin_run();
         let result = f(
             &mut session.session,
             session.input_element_type,
             session.providers,
+            identity,
         );
         self.finish_inference(&result);
         drop(sessions);

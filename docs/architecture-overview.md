@@ -93,6 +93,8 @@ TensorRT worker の要求は `WorkerRequest { seq, command }`、応答は `@miv-
 共有メモリを読む前に出力の要素数・容量・要求のタイル契約を検証する。
 次の worker は別名の共有メモリを持つ。タイル単位の DirectML 切り替えと連続失敗の上限は維持する。
 詳細は [応答ずれ・device 喪失設計](ai-worker-desync-and-device-loss-1125-1126-plan.md)。
+エラーを出さずに崩れた出力は、タイルごとの診断の検査と `ai_output_suspect` のログで見分ける (記録だけ)。
+詳細は [出力の崩れの計装](ai-output-suspect-1128-plan.md)。
 
 §1.1051: `hq_model_addon` が高画質モデルの固定 hash 契約と組単位のパス解決を持つ。
 起動時はモデル展開直後・設定読込み前にメタデータ判定と必要な旧モデルの一度の hash を済ませる。

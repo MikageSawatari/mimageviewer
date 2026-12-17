@@ -242,6 +242,100 @@ pub fn last_registration_route() -> RegistrationRoute {
     read_route(&LAST_ROUTE)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static OUTPUT_CHECK_DEVICE_QUERY: std::cell::RefCell<Option<Box<dyn Fn() -> String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Request-end diagnostic only, outside the session lock and off the UI thread.
+pub(crate) fn output_check_device_removed_reason() -> String {
+    #[cfg(test)]
+    {
+        // CPU fixtures must never accidentally reach a real adapter.
+        return OUTPUT_CHECK_DEVICE_QUERY.with(|slot| match slot.borrow().as_ref() {
+            Some(query) => query(),
+            None => "query_failed(test query not injected)".into(),
+        });
+    }
+    #[cfg(not(test))]
+    match query_device_removed_reason() {
+        Ok(code) => format_device_removed_reason(code),
+        Err(reason) => format!("query_failed({reason})"),
+    }
+}
+
+fn format_device_removed_reason(code: i32) -> String {
+    let name = match code as u32 {
+        0 => "S_OK",
+        0x887A0005 => "DXGI_ERROR_DEVICE_REMOVED",
+        0x887A0006 => "DXGI_ERROR_DEVICE_HUNG",
+        0x887A0007 => "DXGI_ERROR_DEVICE_RESET",
+        0x887A0020 => "DXGI_ERROR_DRIVER_INTERNAL_ERROR",
+        0x887A0001 => "DXGI_ERROR_INVALID_CALL",
+        _ => "UNKNOWN",
+    };
+    format!("0x{:08X} {name}", code as u32)
+}
+
+#[cfg(test)]
+#[test]
+fn ai_1128_device_removed_reason_names() {
+    for (code, name) in [
+        (0_u32, "S_OK"),
+        (0x887A0005, "DXGI_ERROR_DEVICE_REMOVED"),
+        (0x887A0006, "DXGI_ERROR_DEVICE_HUNG"),
+        (0x887A0007, "DXGI_ERROR_DEVICE_RESET"),
+        (0x887A0020, "DXGI_ERROR_DRIVER_INTERNAL_ERROR"),
+        (0x887A0001, "DXGI_ERROR_INVALID_CALL"),
+        (0x80004005, "UNKNOWN"),
+    ] {
+        assert_eq!(
+            format_device_removed_reason(code as i32),
+            format!("0x{code:08X} {name}")
+        );
+    }
+}
+
+#[cfg(all(not(test), not(windows)))]
+fn query_device_removed_reason() -> Result<i32, String> {
+    Err("D3D12 is only available on Windows".into())
+}
+
+#[cfg(all(not(test), windows))]
+fn query_device_removed_reason() -> Result<i32, String> {
+    use windows::Win32::Foundation::LUID;
+    use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+    use windows::Win32::Graphics::Direct3D12::{D3D12CreateDevice, ID3D12Device};
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory4};
+    unsafe {
+        let factory: IDXGIFactory4 = CreateDXGIFactory1().map_err(|e| e.to_string())?;
+        let adapter: IDXGIAdapter1 = match last_registration_route() {
+            RegistrationRoute::Selected(_) => {
+                let selected = SELECTED_ADAPTER
+                    .get()
+                    .ok_or_else(|| "selected adapter unavailable".to_owned())?
+                    .as_ref()
+                    .map_err(Clone::clone)?;
+                factory.EnumAdapterByLuid(LUID {
+                    LowPart: selected.luid.low,
+                    HighPart: selected.luid.high,
+                })
+            }
+            RegistrationRoute::OrtDefault => factory.EnumAdapters1(0),
+            route => return Err(format!("no registered DirectML adapter: {route:?}")),
+        }
+        .map_err(|e| e.to_string())?;
+        let mut device: Option<ID3D12Device> = None;
+        D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device)
+            .map_err(|e| e.to_string())?;
+        let device = device.ok_or_else(|| "D3D12CreateDevice returned no device".to_owned())?;
+        Ok(match device.GetDeviceRemovedReason() {
+            Ok(()) => 0,
+            Err(error) => error.code().0,
+        })
+    }
+}
+
 fn read_route(route: &AtomicI64) -> RegistrationRoute {
     match route.load(Ordering::Acquire) {
         -1 => RegistrationRoute::None,
