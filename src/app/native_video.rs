@@ -5829,7 +5829,9 @@ impl App {
             // Both producers are user input (Ctrl+wheel and the HUD column buttons), but neither
             // has requested activation while parked since R2. Telling them apart needs provenance
             // in the payload, which is a change this fix does not need; see backlog §1.131.
-            Ev::TileColumnsDelta { .. } | Ev::NormalWheel { .. } => false,
+            Ev::TileColumnsDelta { .. } | Ev::NormalWheel { .. } | Ev::StepPlaybackSpeed { .. } => {
+                false
+            }
             // Events that carry their own cause: ask the cause, not the variant. The presenter
             // converts a plain wheel into `NavigateItem`; an explicit strip close carries its
             // own dismissal cause, while transient HUD visibility is classified above.
@@ -7173,6 +7175,9 @@ impl App {
             }
             crate::video::NativeVideoOutputEvent::SetPlaybackSpeed { speed } => {
                 self.handle_video_playback_speed_command(ctx, fs_idx, speed);
+            }
+            crate::video::NativeVideoOutputEvent::StepPlaybackSpeed { delta } => {
+                self.step_video_playback_speed(ctx, fs_idx, delta);
             }
             crate::video::NativeVideoOutputEvent::CopyFrameToClipboard => {
                 self.copy_video_frame_to_clipboard(fs_idx);
@@ -8809,6 +8814,28 @@ impl App {
                 self.settings.save();
             }
             self.mark_native_video_hud_activity(ctx);
+        }
+    }
+
+    #[cfg(windows)]
+    /// Apply relative input at the App owner, never against a presenter metadata snapshot.
+    pub(super) fn step_video_playback_speed(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        delta: i32,
+    ) {
+        let mut current = match self.fs_cache.get(&fs_idx) {
+            Some(FsCacheEntry::Video { player, .. }) => player.playback_speed(),
+            _ => self.video_playback_speed,
+        };
+        for _ in 0..delta.unsigned_abs() {
+            let Some(next) = crate::video::clock::step_playback_speed(current, delta.signum())
+            else {
+                break;
+            };
+            self.handle_video_playback_speed_command(ctx, fs_idx, next);
+            current = next;
         }
     }
 
@@ -14819,6 +14846,7 @@ impl App {
                 // (Codex Medium)。
                 | Ev::SetVolume { .. }
                 | Ev::SetPlaybackSpeed { .. }
+                | Ev::StepPlaybackSpeed { .. }
                 | Ev::SelectAudioTrack { .. }
                 | Ev::TogglePerfOverlay
                 | Ev::ToggleSidePanelMode

@@ -1365,6 +1365,9 @@ pub enum NativeVideoOutputEvent {
     SetPlaybackSpeed {
         speed: f64,
     },
+    StepPlaybackSpeed {
+        delta: i32,
+    },
     CopyFrameToClipboard,
     FrameStep {
         direction: i32,
@@ -5920,6 +5923,7 @@ fn send_native_overlay_command(
         }
         Command::RemeasureVideoAnime4k => NativeVideoOutputEvent::RemeasureVideoAnime4k,
         Command::SetPlaybackSpeed { speed } => NativeVideoOutputEvent::SetPlaybackSpeed { speed },
+        Command::StepPlaybackSpeed { delta } => NativeVideoOutputEvent::StepPlaybackSpeed { delta },
         Command::CopyFrameToClipboard => NativeVideoOutputEvent::CopyFrameToClipboard,
         Command::FrameStep { direction } => NativeVideoOutputEvent::FrameStep { direction },
         Command::ToggleLoop => NativeVideoOutputEvent::ToggleLoop,
@@ -10628,6 +10632,10 @@ fn run_native_video_output(
                                         event_epoch,
                                         NativeVideoOutputEvent::SetPlaybackSpeed { speed },
                                     );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::StepPlaybackSpeed { delta } => {
+                                    send_native_output_event(&ui_event_tx, event_epoch,
+                                        NativeVideoOutputEvent::StepPlaybackSpeed { delta });
                                 }
                                 crate::video::native_presenter::NativeOverlayCommand::CopyFrameToClipboard => {
                                     send_native_output_event(

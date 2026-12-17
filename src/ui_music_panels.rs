@@ -2864,6 +2864,7 @@ fn draw_music_playback_row(
                     hud_rect.left(),
                     hud_rect.width(),
                     hud_rect.top(),
+                    hud_rect.top(),
                     speed_popup_open,
                     &mut speed_popup_rect,
                 )

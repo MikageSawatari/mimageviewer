@@ -1101,6 +1101,9 @@ fn consume_seek_strip_wheel_at(
             .events
             .retain(|event| !matches!(event, egui::Event::MouseWheel { modifiers, .. } if accepts(*modifiers)));
         if input.events.len() < before {
+            if !input.events.iter().any(|event| matches!(event, egui::Event::MouseWheel { .. })) {
+                input.smooth_scroll_delta = egui::Vec2::ZERO;
+            }
             crate::wheel_input::finish_raw_wheel_consumption(input);
         }
     });
@@ -3100,6 +3103,7 @@ struct NativeEguiOverlayState {
     seek_status_visible_since: Option<Instant>,
     seek_status_visible: bool,
     playback_popup: PlaybackPopup,
+    speed_wheel_remainder: f32,
     bottom_control_placements: NativeControlPlacements,
     last_drawn_overflow_panel_rect: Option<egui::Rect>,
     panorama_projection_popup_open: bool,
@@ -6935,6 +6939,9 @@ pub enum NativeOverlayCommand {
     RemeasureVideoAnime4k,
     SetPlaybackSpeed {
         speed: f64,
+    },
+    StepPlaybackSpeed {
+        delta: i32,
     },
     CopyFrameToClipboard,
     FrameStep {
@@ -12381,6 +12388,7 @@ impl NativeEguiOverlayState {
             seek_status_visible_since: None,
             seek_status_visible: false,
             playback_popup: PlaybackPopup::Closed,
+            speed_wheel_remainder: 0.0,
             bottom_control_placements: NativeControlPlacements::default(),
             last_drawn_overflow_panel_rect: None,
             panorama_projection_popup_open: false,
@@ -13088,6 +13096,35 @@ impl NativeEguiOverlayState {
         };
     }
 
+    fn speed_wheel_target(&self, pos: egui::Pos2, modifiers: egui::Modifiers) -> bool {
+        if modifiers.alt
+            || modifiers.ctrl
+            || modifiers.shift
+            || modifiers.command
+            || modifiers.mac_cmd
+            || self.hud_dimmed
+            || matches!(
+                self.normalize_state.ui_state,
+                crate::video::normalize_types::NormalizeUiState::Scanning
+            )
+        {
+            return false;
+        }
+        let front = self.bottom_front_regions();
+        if front.child.is_some_and(|rect| rect.contains(pos)) {
+            return false;
+        }
+        if let Some(panel) = front.panel
+            && panel.contains(pos)
+        {
+            return self
+                .bottom_control_placements
+                .speed_button
+                .is_some_and(|rect| rect.intersect(panel).contains(pos));
+        }
+        front.bar_speed.is_some_and(|rect| rect.contains(pos))
+    }
+
     fn push_native_wheel_event(
         &mut self,
         wheel: crate::video::native_window::NativeVideoMouseWheelEvent,
@@ -13098,6 +13135,28 @@ impl NativeEguiOverlayState {
         self.modifiers = modifiers;
         self.pending_events
             .push(egui::Event::ModifiersChanged(self.modifiers));
+        if self.speed_wheel_target(pos, modifiers) {
+            let delta = f32::from(wheel.delta);
+            if delta != 0.0 {
+                if self.speed_wheel_remainder.signum() != delta.signum() {
+                    self.speed_wheel_remainder = 0.0;
+                }
+                self.speed_wheel_remainder += delta;
+                while self.speed_wheel_remainder.abs() >= 120.0 {
+                    let direction = self.speed_wheel_remainder.signum();
+                    self.speed_wheel_remainder -= direction * 120.0;
+                    self.pending_overlay_commands
+                        .push(NativeOverlayCommand::StepPlaybackSpeed {
+                            delta: direction as i32,
+                        });
+                }
+            }
+            self.pending_events.push(egui::Event::PointerMoved(pos));
+            self.dirty = true;
+            return NativeOverlayInputDisposition::OverlayRegion;
+        }
+        self.speed_wheel_remainder = 0.0;
+
         if matches!(
             self.normalize_state.ui_state,
             crate::video::normalize_types::NormalizeUiState::Scanning
@@ -13183,6 +13242,20 @@ impl NativeEguiOverlayState {
             NativeVideoImeEvent, NativeVideoMouseButton, NativeVideoWindowEvent as NativeEvent,
         };
 
+        match &event {
+            NativeEvent::MouseMove(mouse) => {
+                if !self.speed_wheel_target(self.native_pos(mouse.x, mouse.y), self.modifiers) {
+                    self.speed_wheel_remainder = 0.0;
+                }
+            }
+            NativeEvent::MouseButton(mouse) => {
+                if !self.speed_wheel_target(self.native_pos(mouse.x, mouse.y), self.modifiers) {
+                    self.speed_wheel_remainder = 0.0;
+                }
+            }
+            NativeEvent::MouseLeave => self.speed_wheel_remainder = 0.0,
+            _ => {}
+        }
         self.event_count = self.event_count.saturating_add(1);
         if self.hud_dimmed && Self::hud_dimmed_suppresses_overlay_pointer_event(&event) {
             let was_visible = self.dimmed_hover_chrome_visible();
@@ -13814,6 +13887,7 @@ impl NativeEguiOverlayState {
     }
 
     fn close_playback_popup(&mut self) {
+        self.speed_wheel_remainder = 0.0;
         self.playback_popup = PlaybackPopup::Closed;
         self.last_drawn_overflow_panel_rect = None;
         self.last_drawn_speed_popup_rect = None;
@@ -14739,7 +14813,6 @@ impl NativeEguiOverlayState {
     fn wants_periodic_tick(&self) -> bool {
         let hud_visible = self.hud_visible();
         hud_visible
-            || self.bottom_popup_open()
             || seek_strip_requires_periodic_tick(self.seek_strip.is_some(), hud_visible)
             || self.jump_panel_visible()
             || self.top_bar_visible()
@@ -14783,7 +14856,7 @@ impl NativeEguiOverlayState {
                 || self.right_panel_visible()
                 || self.jump_panel_visible()
                 || self.vst3_panel_visible()
-                || self.bottom_popup_open()
+                || self.playback_popup.is_open()
                 || self.hover_preview_target_secs.is_some())
     }
 
@@ -15494,7 +15567,7 @@ impl NativeEguiOverlayState {
     ///    わずかに越えても即閉じない (項目クリックへ移動する動線を確保)。
     /// egui / 音楽ビュー側の二段ラッチと同じモデル。`render_once` の先頭で 1 回だけ呼ぶ。
     fn update_side_panel_hover_latches(&mut self) {
-        if self.side_panel_mode.normalized() != FsSidePanelMode::Hover || self.bottom_popup_open() {
+        if self.side_panel_mode.normalized() != FsSidePanelMode::Hover {
             self.right_panel_hover_latched = false;
             self.jump_panel_hover_latched = false;
             return;
@@ -15564,7 +15637,7 @@ impl NativeEguiOverlayState {
             external_drag_in_progress: self.external_drag_in_progress,
             vst3_panel_visible: self.vst3_panel_visible(),
             metadata_available,
-            video_speed_popup_open: self.bottom_popup_open(),
+            video_speed_popup_open: self.playback_popup.is_open(),
             hover_preview_active: self.hover_preview_target_secs.is_some(),
             tag_picker_open: self.tag_picker_open,
             motion_view_active: self.side_panels_suppressed_by_motion_view(),
@@ -15595,7 +15668,7 @@ impl NativeEguiOverlayState {
         native_jump_panel_visible_from_inputs(NativeJumpPanelVisibilityInputs {
             shortcut_help_open: self.shortcut_help_open,
             vst3_panel_visible: self.vst3_panel_visible(),
-            video_speed_popup_open: self.bottom_popup_open(),
+            video_speed_popup_open: self.playback_popup.is_open(),
             hover_preview_active: self.hover_preview_target_secs.is_some(),
             pointer_in_hover_rect: self.jump_panel_hover_latched,
             motion_view_active: self.side_panels_suppressed_by_motion_view(),
@@ -15629,7 +15702,7 @@ impl NativeEguiOverlayState {
                     || self.external_drag_in_progress
                     || self.shortcut_help_open
                     || self.vst3_panel_visible()
-                    || self.bottom_popup_open()
+                    || self.playback_popup.is_open()
                     || self.hover_preview_target_secs.is_some()
                     || self.side_panels_suppressed_by_motion_view()
                     || self.tile_overlay.is_some()
@@ -15649,7 +15722,7 @@ impl NativeEguiOverlayState {
             || self.external_drag_in_progress
             || self.shortcut_help_open
             || self.vst3_panel_visible()
-            || self.bottom_popup_open()
+            || self.playback_popup.is_open()
             || self.hover_preview_target_secs.is_some()
             || self.tile_overlay.is_some()
             || (self.bottom_hud_visible && self.seek_strip.is_some())
@@ -16127,6 +16200,8 @@ impl NativeEguiOverlayState {
         let mut last_thumbnail_request_at = self.last_thumbnail_request_at;
         let mut hover_preview_target_secs = self.hover_preview_target_secs;
         let mut hover_preview_anchor_x = self.hover_preview_anchor_x;
+        let previous_speed_place =
+            self.bottom_control_placements.places[super::bottom_hud::Item::Speed as usize];
         let mut playback_popup = self.playback_popup;
         let mut last_drawn_overflow_panel_rect = self.last_drawn_overflow_panel_rect;
         let mut panorama_projection_popup_open = self.panorama_projection_popup_open;
@@ -17015,11 +17090,7 @@ impl NativeEguiOverlayState {
                             let seek_preview_allowed = native_seek_preview_requests_allowed(
                                 position_controls_available,
                                 audio_only,
-                                native_bottom_popup_open(
-                                    playback_popup,
-                                    audio_track_menu_open,
-                                    seek_strip_menu_open,
-                                ),
+                                playback_popup.is_open(),
                                 seek_hover_preview_mode,
                                 thumbnail_strip_visible_for_preview_policy,
                             );
@@ -17514,6 +17585,12 @@ impl NativeEguiOverlayState {
                 &mut commands,
             );
             frame_step_hold = None;
+        }
+        if previous_speed_place
+            != self.bottom_control_placements.places[super::bottom_hud::Item::Speed as usize]
+            || self.bottom_control_placements.speed_button.is_none()
+        {
+            self.speed_wheel_remainder = 0.0;
         }
         self.playback_popup = playback_popup;
         self.last_drawn_overflow_panel_rect = last_drawn_overflow_panel_rect;
@@ -19386,6 +19463,7 @@ fn draw_native_falling_control(
                 native_speed_popup_id(place),
                 0.0,
                 overlay_width_points,
+                view.hud_rect.top(),
                 popup_top,
                 &mut speed_open,
                 last_drawn_speed_popup_rect,
