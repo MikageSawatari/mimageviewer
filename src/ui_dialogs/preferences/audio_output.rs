@@ -275,12 +275,12 @@ pub(super) fn draw_with_rate(
             })
             .response
             .labelled_by(label.id);
-    }
-    if let Some(rate) = reset_rate {
-        ui.label(format!(
-            "{} kHz はこの機器では排他で使えないため、「機器の既定」に戻しました。",
-            *rate as f64 / 1000.0
-        ));
+        if let Some(rate) = reset_rate {
+            ui.label(format!(
+                "{} kHz を排他で使えない機器が選ばれたため、「機器の既定」に戻しました。",
+                *rate as f64 / 1000.0
+            ));
+        }
     }
     if let Some(running) = running {
         ui.label(format!(
@@ -559,7 +559,8 @@ mod tests {
             is_default: true,
         }
     }
-    const RESET_48: &str = "48 kHz はこの機器では排他で使えないため、「機器の既定」に戻しました。";
+    const RESET_48: &str =
+        "48 kHz を排他で使えない機器が選ばれたため、「機器の既定」に戻しました。";
 
     #[test]
     fn exclusive_device_selection_resets_unoffered_rate_and_keeps_notice() {
@@ -615,6 +616,40 @@ mod tests {
                 .is_some()
         );
         harness.run_steps(3);
+        assert!(harness.query_by_label(RESET_48).is_some());
+        for (mode, visible) in [("Windows の共有", false), ("WASAPI 排他", true)] {
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::RadioButton, mode)
+                .click();
+            harness.run();
+            assert_eq!(harness.query_by_label(RESET_48).is_some(), visible);
+            assert_eq!(harness.state().1.reset_rate, Some(48_000));
+        }
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "出力機器:")
+            .click();
+        harness.run();
+        harness.get_by_label("wide").click();
+        harness.run();
+        assert_eq!(harness.state().0.audio_output_sample_rate, None);
+        assert!(harness.query_by_label(RESET_48).is_some());
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "サンプルレート:")
+            .click();
+        harness.run();
+        harness.get_by_label("48 kHz").click();
+        harness.run();
+        assert!(harness.query_by_label(RESET_48).is_none());
+        assert_eq!(harness.state().0.audio_output_sample_rate, Some(48_000));
+        // Windows default is the narrow device, not the previously selected wide device.
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "出力機器:")
+            .click();
+        harness.run();
+        harness.get_by_label("Windows の既定").click();
+        harness.run();
+        assert_eq!(harness.state().0.audio_output_device_id, None);
+        assert_eq!(harness.state().0.audio_output_sample_rate, None);
         assert!(harness.query_by_label(RESET_48).is_some());
     }
 
