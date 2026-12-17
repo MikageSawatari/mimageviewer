@@ -129,6 +129,7 @@ pub struct BuiltinModelDescriptor {
     pub menu_order: Option<usize>,
     pub allows_light: bool,
     pub upscale_session: bool,
+    /// Worker capability only; the lifecycle pack snapshot decides actual routing.
     pub trt_worker: bool,
     pub direct_action: Option<KeyAction>,
     pub auto_light: &'static [ImageCategory],
@@ -237,7 +238,7 @@ pub const BUILTIN_MODELS: [BuiltinModelDescriptor; 7] = [
         menu_order: Some(5),
         allows_light: true,
         upscale_session: true,
-        trt_worker: false,
+        trt_worker: true,
         direct_action: Some(KeyAction::FsAiModelRealEsrGeneralV3),
         auto_light: &[
             ImageCategory::Illustration,
@@ -325,7 +326,7 @@ pub const BUILTIN_MODELS: [BuiltinModelDescriptor; 7] = [
         menu_order: Some(4),
         allows_light: false,
         upscale_session: true,
-        trt_worker: false,
+        trt_worker: true,
         direct_action: None,
         auto_light: &[],
         auto_high_quality: &[],
@@ -405,8 +406,8 @@ const fn denoise_models() -> [ModelKind; 1] {
 
 pub const DENOISE_MODELS: [ModelKind; 1] = denoise_models();
 
-const fn worker_models() -> [ModelKind; 5] {
-    let mut result = [ModelKind::UpscaleRealEsrganX4Plus; 5];
+const fn worker_models() -> [ModelKind; 7] {
+    let mut result = [ModelKind::UpscaleRealEsrganX4Plus; 7];
     let mut source = 0;
     let mut target = 0;
     while source < BUILTIN_MODELS.len() {
@@ -419,7 +420,7 @@ const fn worker_models() -> [ModelKind; 5] {
     result
 }
 
-pub const TRT_WORKER_MODELS: [ModelKind; 5] = worker_models();
+pub const TRT_WORKER_MODELS: [ModelKind; 7] = worker_models();
 
 pub fn auto_model(mode: AiFeatureMode, category: ImageCategory) -> Option<ModelKind> {
     BUILTIN_MODELS
@@ -474,9 +475,9 @@ mod tests {
         assert_eq!((entry.memory_mib, entry.processing_ms), (425.0, 3512.0));
         assert!(!entry.allows_light);
         assert!(entry.upscale_session);
-        assert!(!entry.trt_worker);
+        assert!(entry.trt_worker);
         assert!(entry.direct_action.is_none());
-        assert!(!TRT_WORKER_MODELS.contains(&kind));
+        assert!(TRT_WORKER_MODELS.contains(&kind));
         for mode in [
             AiFeatureMode::Disabled,
             AiFeatureMode::Light,
@@ -536,7 +537,7 @@ mod tests {
                 Some(5),
                 true,
                 true,
-                false,
+                true,
                 Some(KeyAction::FsAiModelRealEsrGeneralV3),
                 353.0,
                 1053.0,
@@ -693,8 +694,10 @@ mod tests {
             [
                 UpscaleRealEsrganX4Plus,
                 UpscaleRealEsrganAnime6B,
+                UpscaleRealEsrGeneralV3,
                 UpscaleRealCugan4x,
                 UpscaleNmkdSiax4x,
+                UpscaleNomosUni2x,
                 DenoiseRealplksr
             ]
         );

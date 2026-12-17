@@ -82,7 +82,7 @@ fn prepare_selected(
 }
 
 #[test]
-fn nomosuni_selection_uses_local_route_without_starting_the_fake_trt_worker() {
+fn nomosuni_selection_without_engine_set_uses_local_route_without_starting_the_fake_trt_worker() {
     let test_support::FakePipeline { owner, starts, .. } = test_support::fake_pipeline();
     let files = tempfile::tempdir().unwrap();
     let path = files.path().join("nomosuni.onnx");
@@ -98,12 +98,39 @@ fn nomosuni_selection_uses_local_route_without_starting_the_fake_trt_worker() {
     );
     assert_eq!(prepared.tensors.scale, 2);
     assert!(!prepared.route.uses_worker());
+    assert_eq!(prepared.tensors.tile_size, 192);
     assert_eq!(
         *local_loads.lock().unwrap(),
         vec![(ModelKind::UpscaleNomosUni2x, path)]
     );
     assert_eq!(starts.load(Ordering::Acquire), 0);
     assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Eligible);
+}
+
+#[test]
+fn first_request_950_updated_pack_routes_nomosuni_with_worker_tile_and_scale() {
+    let test_support::FakePipeline { owner, starts, .. } = test_support::fake_pipeline();
+    let cancel = AtomicBool::new(false);
+    owner
+        .request_route(ModelKind::UpscaleRealEsrganAnime6B, None, &cancel)
+        .unwrap();
+    owner.pack_updated(crate::ai::tensorrt_pack::BuiltinEngineSet::for_test(Some(
+        2,
+    )));
+    let progress = LoadingProgress::default();
+    let local_loads = Mutex::new(Vec::new());
+    let prepared = prepare_selected(
+        ModelKind::UpscaleNomosUni2x,
+        "nomosuni.onnx".into(),
+        &owner,
+        &progress,
+        &local_loads,
+    );
+    assert!(prepared.route.uses_worker());
+    assert_eq!(prepared.tensors.tile_size, 256);
+    assert_eq!(prepared.tensors.scale, 2);
+    assert!(local_loads.lock().unwrap().is_empty());
+    assert_eq!(starts.load(Ordering::Acquire), 1);
 }
 
 #[test]

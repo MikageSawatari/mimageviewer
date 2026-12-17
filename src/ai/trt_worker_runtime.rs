@@ -504,6 +504,33 @@ fn prepare_worker_model(
     ),
     super::AiError,
 > {
+    prepare_worker_model_at(
+        runtime,
+        mm,
+        loaded_sources,
+        kind_str,
+        onnx_path,
+        engine_dir,
+        &super::tensorrt_pack::engine_cache_dir(),
+    )
+}
+
+fn prepare_worker_model_at(
+    runtime: &super::runtime::AiRuntime,
+    mm: &super::model_manager::ModelManager,
+    loaded_sources: &mut LoadedTrtSources,
+    kind_str: &str,
+    onnx_path: Option<PathBuf>,
+    engine_dir: Option<PathBuf>,
+    builtin_engine_root: &std::path::Path,
+) -> Result<
+    (
+        super::runtime::ModelLease,
+        u64,
+        super::upscale::TileTensorContract,
+    ),
+    super::AiError,
+> {
     let kind = ModelKind::from_str(kind_str).ok_or_else(|| {
         super::AiError::ImageProcessing(format!("unknown model_kind: {kind_str}"))
     })?;
@@ -531,6 +558,9 @@ fn prepare_worker_model(
             let (onnx_path, engine_dir) = source.worker_paths();
             let validated = worker_model_source(kind_str, onnx_path, engine_dir)
                 .map_err(super::AiError::ImageProcessing)?;
+            if matches!(validated, TrtModelSource::Builtin(_)) {
+                require_builtin_engine(kind, &builtin_engine_root.join(kind.as_str()))?;
+            }
             runtime.unload_model(kind);
             let t0 = std::time::Instant::now();
             let lease = match &validated {
@@ -557,6 +587,17 @@ fn prepare_worker_model(
         || runtime.acquire_loaded_model(kind).map(|lease| (lease, 0)),
     )?;
     Ok((lease, elapsed_ms, tensors))
+}
+
+fn require_builtin_engine(
+    kind: ModelKind,
+    directory: &std::path::Path,
+) -> Result<(), super::AiError> {
+    if super::tensorrt_pack::builtin_engine_files_present(kind, directory) {
+        Ok(())
+    } else {
+        Err(super::AiError::BuiltinTrtEngineMissing(kind))
+    }
 }
 
 /// レスポンスを stdout に行単位 JSON で書く。flush も毎回。
@@ -618,6 +659,54 @@ pub fn is_worker_invocation() -> bool {
 #[cfg(test)]
 mod mangajanai_tests {
     use super::*;
+
+    #[test]
+    fn builtin_missing_engine_rejects_before_session_creation_and_after_eviction() {
+        let runtime = super::super::runtime::AiRuntime::empty_for_test();
+        let temp = tempfile::tempdir().unwrap();
+        let manager = super::super::model_manager::ModelManager::at_for_test(temp.path().into());
+        let mut loaded = LoadedTrtSources::default();
+        for entry in super::super::trt_engine_table::ENGINES {
+            let directory = temp.path().join(entry.kind.as_str());
+            std::fs::create_dir_all(&directory).unwrap();
+            // A remembered source with no live session must recheck files too.
+            loaded
+                .load_if_needed(
+                    &TrtModelSource::Builtin(entry.kind),
+                    || false,
+                    || Ok::<_, ()>(()),
+                )
+                .unwrap();
+            for missing_profile in [false, true] {
+                if missing_profile {
+                    if entry.profile_filename.is_none() {
+                        continue;
+                    }
+                    std::fs::write(directory.join(entry.engine_filename), b"engine").unwrap();
+                }
+                let error = prepare_worker_model_at(
+                    &runtime,
+                    &manager,
+                    &mut loaded,
+                    entry.kind.as_str(),
+                    None,
+                    None,
+                    temp.path(),
+                )
+                .err()
+                .expect("missing files");
+                assert!(
+                    matches!(error, super::super::AiError::BuiltinTrtEngineMissing(kind) if kind == entry.kind)
+                );
+                assert_eq!(
+                    worker_failure(&error).failure_kind,
+                    Some(WorkerFailureKind::CommandRejected)
+                );
+                assert!(!runtime.is_loaded(entry.kind));
+                // Model resolution/session creation would fail differently on this empty runtime.
+            }
+        }
+    }
 
     #[test]
     fn load_model_command_applies_resident_limit_before_loading() {

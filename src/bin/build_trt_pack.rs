@@ -1012,6 +1012,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pack_table_matches_all_worker_capabilities() {
+        let expected: std::collections::HashSet<_> =
+            mimageviewer::ai::trt_worker_lifecycle::TRT_WORKER_MODEL_KINDS
+                .into_iter()
+                .collect();
+        assert_eq!(
+            ENGINES
+                .iter()
+                .map(|entry| entry.kind)
+                .collect::<std::collections::HashSet<_>>(),
+            expected
+        );
+        assert_eq!(expected.len(), 7);
+    }
+
+    #[test]
     fn hex_encode_basic() {
         assert_eq!(hex_encode(&[0x00, 0xff, 0xab]), "00ffab");
         assert_eq!(hex_encode(&[]), "");

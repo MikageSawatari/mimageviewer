@@ -62,11 +62,7 @@ fn run_worker_with_args(args: Vec<String>) -> ! {
         }
     };
 
-    // pack v3 以降、`UpscaleRealEsrGeneralV3` は in-process DirectML 経路に固定で、
-    // 配布 pack には含めない方針 (`model_uses_trt_worker` / `TRT_WORKER_MODEL_KINDS`)。
-    // ここでも build を拒否しておかないと、ユーザが `--tensorrt-build realesr_general_v3`
-    // を打つと無意味な engine を生成し、`build_trt_pack` 検証で「想定外の engine が
-    // 余分にある」状態を作ってしまう。
+    // Build capabilities follow the catalog, independently of installed engines.
     if !supports_model(kind) {
         eprintln!(
             "[skip] {kind_str}: TRT pack v3 ではこのモデルは DirectML 専用です。\n\
@@ -232,7 +228,8 @@ mod exit_tests {
             (UpscaleRealEsrganAnime6B, true),
             (UpscaleRealCugan4x, true),
             (UpscaleNmkdSiax4x, true),
-            (UpscaleRealEsrGeneralV3, false),
+            (UpscaleRealEsrGeneralV3, true),
+            (UpscaleNomosUni2x, true),
             (DenoiseRealplksr, true),
             (InpaintMiGan, true),
             (SubjectMatte, true),
@@ -294,7 +291,7 @@ mod exit_tests {
         match mode.as_str() {
             "usage" => {}
             "invalid" => args.push("invalid-kind".into()),
-            "skip" => args.push("realesr_general_v3".into()),
+            "skip" => args.push("depth_da3_mono_large".into()),
             "mangajanai" => args.push("mangajanai_2x_1200p".into()),
             _ => panic!("bad fixture"),
         }

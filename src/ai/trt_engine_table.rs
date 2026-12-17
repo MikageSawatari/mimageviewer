@@ -1,4 +1,4 @@
-//! Fixed standard pack identities. Stage 1: tooling only; runtime routes are unchanged.
+//! Fixed standard pack identities shared by distribution and worker routing.
 use super::ModelKind;
 
 pub const ENGINE_SET_ALL_STANDARD: u32 = 2;
@@ -170,13 +170,13 @@ mod tests {
     fn trt_engine_table_sets_preserve_current_worker_models() {
         let published: HashSet<_> = engines_for_set(None).map(|e| e.kind).collect();
         assert_eq!(published.len(), 5);
-        assert_eq!(
-            published,
-            super::super::trt_worker_lifecycle::TRT_WORKER_MODEL_KINDS
-                .iter()
-                .copied()
-                .collect()
-        );
+        let workers: HashSet<_> = super::super::trt_worker_lifecycle::TRT_WORKER_MODEL_KINDS
+            .iter()
+            .copied()
+            .collect();
+        assert_eq!(workers.len(), 7);
+        assert!(published.is_subset(&workers));
+        assert_eq!(workers, ENGINES.iter().map(|entry| entry.kind).collect());
         assert_eq!(
             published,
             engines_for_set(Some(999)).map(|e| e.kind).collect()

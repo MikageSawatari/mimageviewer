@@ -126,8 +126,14 @@ impl TrtModelSource {
         }
     }
 
-    pub(crate) fn for_route(kind: ModelKind, source: Option<&Self>) -> Option<Self> {
-        if super::trt_worker_lifecycle::model_uses_trt_worker(kind) {
+    pub(crate) fn for_route(
+        kind: ModelKind,
+        source: Option<&Self>,
+        engines: Option<&super::tensorrt_pack::BuiltinEngineSet>,
+    ) -> Option<Self> {
+        if super::trt_worker_lifecycle::model_uses_trt_worker(kind)
+            && engines.is_some_and(|engines| engines.contains(kind))
+        {
             Some(Self::Builtin(kind))
         } else if kind.is_mangajanai() {
             source.filter(|source| matches!(source, Self::MangaJaNai { kind: source_kind, .. } if *source_kind == kind)).cloned()
@@ -207,31 +213,40 @@ mod tests {
     }
 
     #[test]
-    fn worker_948_source_routes_only_matching_manga_and_preserves_builtin_five() {
+    fn worker_948_source_routes_only_matching_manga_and_preserves_builtin_seven() {
+        let engines = super::super::tensorrt_pack::BuiltinEngineSet::for_test(Some(2));
         for entry in crate::mangajanai_addon::MODELS {
             let source = TrtModelSource::MangaJaNai {
                 kind: entry.kind,
                 onnx_path: PathBuf::from(entry.filename),
                 engine_dir: PathBuf::from("admitted-engines"),
             };
-            assert!(TrtModelSource::for_route(entry.kind, None).is_none());
+            assert!(TrtModelSource::for_route(entry.kind, None, Some(&engines)).is_none());
             assert_eq!(
-                TrtModelSource::for_route(entry.kind, Some(&source)),
+                TrtModelSource::for_route(entry.kind, Some(&source), Some(&engines)),
+                Some(source.clone())
+            );
+            assert_eq!(
+                TrtModelSource::for_route(entry.kind, Some(&source), None),
                 Some(source.clone())
             );
             for other in crate::mangajanai_addon::MODELS {
                 assert_eq!(
-                    TrtModelSource::for_route(other.kind, Some(&source)).is_some(),
+                    TrtModelSource::for_route(other.kind, Some(&source), Some(&engines)).is_some(),
                     entry.kind == other.kind
                 );
             }
             for builtin in super::super::trt_worker_lifecycle::TRT_WORKER_MODEL_KINDS {
+                assert!(TrtModelSource::for_route(builtin, Some(&source), None).is_none());
                 assert_eq!(
-                    TrtModelSource::for_route(builtin, Some(&source)),
+                    TrtModelSource::for_route(builtin, Some(&source), Some(&engines)),
                     Some(TrtModelSource::Builtin(builtin))
                 );
             }
-            assert!(TrtModelSource::for_route(ModelKind::InpaintMiGan, Some(&source)).is_none());
+            assert!(
+                TrtModelSource::for_route(ModelKind::InpaintMiGan, Some(&source), Some(&engines))
+                    .is_none()
+            );
         }
     }
 

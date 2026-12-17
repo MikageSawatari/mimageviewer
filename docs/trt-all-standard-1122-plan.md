@@ -509,6 +509,21 @@
 
 ---
 
+### 段 2a 実装記録 (2026-12-17、検証は設計担当の runner 待ち)
+
+- カタログは 7 種の worker 対応能力を表し、実際の経路は `BuiltinEngineSet`
+  (`engine_set` と `usable_kinds`) で判定する。固定名の stat のみで、ハッシュは読まない。
+- lifecycle に独立した epoch 付き cache を置いた。`pack_updated` は取得側が計算した結果を
+  置き換える公開入口で、backend / revision / pool を変更しない。UI 用の読取入口は
+  `builtin_engine_set`、背景計算の依頼は `request_builtin_engine_set`。段 2b で接続する。
+- `request_route` は待ちから戻るたびに cache を読み直す。空なら lock を離して計算する。
+  `run_attempt` も lock 外で計算し、更新より前の結果は epoch 比較で捨てる。
+- worker のセッション生成・再生成の前に固定名の engine / profile を確認し、欠ければ
+  `AiError::BuiltinTrtEngineMissing` を既存の `CommandRejected` 応答へ渡す。
+  開発用の in-process 経路にはこの確認を追加していない。
+- 組合せ・epoch・待機中の置換・背景計算の一本化・worker の型付き失敗・Remote の経路世代の
+  回帰テストを追加した。cargo / 製品 exe / bench / GPU の実行、コミットは実施していない。
+
 ## 9. 範囲外で見つけたもの (統括へ報告し、この項目では直さない)
 
 - 削除 (`uninstall_trt_pack_now`) の待ちが、バックエンドの切り替えをまたいで残る古い世代の pool の終了を待たない (Astra の R1 P1-2)。
