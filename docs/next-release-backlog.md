@@ -129,7 +129,7 @@
 
 - 状態: 起票。v6.4 以降。§1.1115 の範囲外として残した、入力の持ち主を 1 か所で決める構造の課題。調査と再現のテスト (`#[ignore]`) はブランチ `claude/zen-archimedes-def920` の `docs/text-edit-press-order-1115-plan.md` と `src/app/tests/typing/click_then_type.rs`。
 - あわせて残す件 (§1.1115 の実装レビューで agy が指摘、変更前からある): 前の pass から focus を持つ欄を押した後、同じ pass のうちにポインタが欄の外へ出ると、入力位置が動かない。§1.1115 の前の版でも同じで、§1.1115 の範囲外として今のままにした。
-- あわせて残す件 (§1.1115 r6、2026-12-17。コードの読みと headless のテスト): 文字のある欄をクリックし、同じ pass に文字と `Tab` が届くと (後ろに別の欄がある)、`Tab` で付いた「次の欄へ渡す」印 (`give_to_next`) がクリックの `request_focus` の後も残り、focus はどの欄にも残らない。元の欄の文字は `xabc` ではなく `abcx` になり (IME オンでは変換中の `t` が残る)、文字が focus の無い欄に残る。変更前 (v6.3.0) からある動きで、§1.1115 r6 はこの pass を変更前の処理に戻すだけにした。テスト `click_then_type_tab_after_press_moves_focus`・`click_then_type_tab_with_second_field_whole_unchanged`・`click_then_type_ime_tab_with_second_field_whole_unchanged`。
+- あわせて記録 (§1.1115 r6、2026-12-17。コードの読みと headless のテスト): mIV 本体は Tab の focus 移動を毎 pass 打ち消す (`install_tab_shortcut_focus_policy`、v6.3.0 から。タグ欄の出る窓はすべて対象) ので、実アプリでは文字のある欄をクリックし同じ pass に文字と `Tab` が届いても focus は元の欄に残り、§1.1115 の修正どおり `xabc` になる。このポリシーの無い素の egui (テストの Context) では、`Tab` で付いた「次の欄へ渡す」印 (`give_to_next`) がクリックの `request_focus` の後も残り、focus はどの欄にも残らず、文字は `abcx` で focus の無い欄に残る (v6.3.0 の egui と同じ)。§1.1116 の同じ pass の入力の持ち主を直すときに、ポリシーの無い Context で同じ形が残らないかを見る。テスト `click_then_type_tab_with_second_field_whole_unchanged`・`click_then_type_ime_tab_with_second_field_whole_unchanged` (ポリシーなし) と r6 の最終の版で足すポリシーありのテスト。
 
 ### 1.1115 タグの欄をクリックした直後に入力すると、1 文字目が末尾へ回ることがある — サブ PC の確認 (2026-12-16)
 
