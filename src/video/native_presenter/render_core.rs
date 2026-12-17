@@ -16077,832 +16077,1009 @@ impl NativeEguiOverlayState {
         let mut seek_strip_area_ran = false;
         let mut seek_strip_preview_hover = NativeSeekStripPreviewHover::Outside;
         let egui_run_t0 = Instant::now();
-        let full_output = self.egui_ctx.run_ui(raw_input, |root_ui| {
-            let ctx = root_ui.ctx();
-            let full_rect = egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(overlay_width_points, overlay_height_points),
-            );
-            // Local producers register their actual painted bounds in this pass's
-            // layout; mode-specific free space is resolved after the HUD is drawn.
-            crate::cvd_sim::publish_indicator_layout(
-                ctx,
-                crate::cvd_sim::IndicatorLayout {
-                    free: full_rect,
-                    obstacles: Vec::new(),
-                },
-            );
-            let mut tile_indicator_free = None;
-            // The mode-specific early returns finish the HUD only. The passive label is
-            // painted afterwards, using the rectangles produced by this same pass.
-            (|| {
-                draw_facts = NativeOverlayDrawFacts::default();
-                if !overlay_visible {
-                    return;
-                }
-                // タイルモード中は perf overlay を描かない。タイルグリッドは全画面を
-                // 不透明黒で塗るので、grid が `Order::Background`・perf が `Order::Middle`
-                // だと perf がグリッドの上に乗ってサムネイルとクリック (seek) を塞いでしまう。
-                // 旧実装 (grid = Foreground) でも grid の不透明塗りで perf は隠れていたので、
-                // タイルモードで perf を出さないのは元の見た目と一致する。
-                if perf_visible && tile_overlay.is_none() && navigation_preview.is_none() {
-                    draw_native_perf_overlay(
-                        ctx,
-                        overlay_width_points,
-                        overlay_height_points,
-                        &perf_history,
-                        perf_latest,
-                        perf_origin,
-                    );
-                }
-                if let Some(tile_overlay) = tile_overlay.as_ref() {
-                    draw_native_tile_overlay(
-                        ctx,
-                        overlay_width_points,
-                        overlay_height_points,
-                        tile_overlay,
-                        &tile_texture_ids,
-                        &mut commands,
-                    );
-                    let top_layout = draw_native_top_bar_tile(
-                        ctx,
-                        overlay_width_points,
-                        video_metadata.as_ref(),
-                        tile_overlay,
-                        display_color_snapshot
-                            .as_ref()
-                            .map(|snapshot| snapshot.label.as_str()),
-                        hud_dimmed,
-                        &mut commands,
-                    );
-                    tile_indicator_free = top_layout.cvd_indicator_free;
-                    if record_draw_rects {
-                        draw_facts.top_rect = top_layout.painted_rect;
+        let full_output =
+            self.egui_ctx.run_ui(raw_input, |root_ui| {
+                let ctx = root_ui.ctx();
+                let full_rect = egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(overlay_width_points, overlay_height_points),
+                );
+                // Local producers register their actual painted bounds in this pass's
+                // layout; mode-specific free space is resolved after the HUD is drawn.
+                crate::cvd_sim::publish_indicator_layout(
+                    ctx,
+                    crate::cvd_sim::IndicatorLayout {
+                        free: full_rect,
+                        obstacles: Vec::new(),
+                    },
+                );
+                let mut tile_indicator_free = None;
+                // The mode-specific early returns finish the HUD only. The passive label is
+                // painted afterwards, using the rectangles produced by this same pass.
+                (|| {
+                    draw_facts = NativeOverlayDrawFacts::default();
+                    if !overlay_visible {
+                        return;
                     }
-                    // タイル表示中も境界トースト (= 「末尾です」「次のフォルダが見つかりません」
-                    // 等) は出す。元実装は早期 return で line 4342 の draw_native_toast に
-                    // 到達しなかったため、タイル末尾に達してもユーザーへの feedback がゼロだった。
-                    if let Some(toast) = toast.as_ref() {
-                        last_drawn_toast_rect = draw_native_toast(
+                    // タイルモード中は perf overlay を描かない。タイルグリッドは全画面を
+                    // 不透明黒で塗るので、grid が `Order::Background`・perf が `Order::Middle`
+                    // だと perf がグリッドの上に乗ってサムネイルとクリック (seek) を塞いでしまう。
+                    // 旧実装 (grid = Foreground) でも grid の不透明塗りで perf は隠れていたので、
+                    // タイルモードで perf を出さないのは元の見た目と一致する。
+                    if perf_visible && tile_overlay.is_none() && navigation_preview.is_none() {
+                        draw_native_perf_overlay(
                             ctx,
                             overlay_width_points,
                             overlay_height_points,
-                            toast,
+                            &perf_history,
+                            perf_latest,
+                            perf_origin,
                         );
                     }
-                    if let Some(picker) = ring_picker_overlay.as_ref() {
-                        last_drawn_ring_picker_rect = draw_native_ring_picker_overlay(
+                    if let Some(tile_overlay) = tile_overlay.as_ref() {
+                        draw_native_tile_overlay(
                             ctx,
                             overlay_width_points,
                             overlay_height_points,
-                            picker,
-                        );
-                    } else if let Some(guide) = ring_guide_overlay.as_ref() {
-                        last_drawn_ring_guide_rect = draw_native_ring_guide_overlay(
-                            ctx,
-                            overlay_width_points,
-                            overlay_height_points,
-                            ppp,
-                            guide,
-                        );
-                    }
-                    if shortcut_help_open {
-                        if let Some(metadata) = video_metadata.as_ref() {
-                            last_drawn_shortcut_help_rect = draw_native_shortcut_help_dialog(
-                                ctx,
-                                overlay_width_points,
-                                overlay_height_points,
-                                metadata.shortcut_help.as_ref(),
-                                video_zoom_scale.is_some(),
-                                !audio_only,
-                                &mut shortcut_help_open,
-                            );
-                        } else {
-                            shortcut_help_open = false;
-                        }
-                    }
-                    if touch_first_run_help_visible {
-                        draw_native_video_touch_first_run_help(
-                            ctx,
-                            overlay_width_points,
-                            overlay_height_points,
-                            ui_scale,
-                        );
-                    }
-                    return;
-                }
-                if let Some(preview) = navigation_preview.as_ref() {
-                    let top_layout = draw_native_navigation_preview(
-                        ctx,
-                        overlay_width_points,
-                        overlay_height_points,
-                        navigation_preview_content_rect,
-                        preview,
-                        navigation_preview_texture_id,
-                        &mut commands,
-                    );
-                    if record_draw_rects {
-                        draw_facts.top_rect = top_layout.painted_rect;
-                    }
-                    if let Some(toast) = toast.as_ref() {
-                        last_drawn_toast_rect = draw_native_toast(
-                            ctx,
-                            overlay_width_points,
-                            overlay_height_points,
-                            toast,
-                        );
-                    }
-                    if let Some(picker) = ring_picker_overlay.as_ref() {
-                        last_drawn_ring_picker_rect = draw_native_ring_picker_overlay(
-                            ctx,
-                            overlay_width_points,
-                            overlay_height_points,
-                            picker,
-                        );
-                    } else if let Some(guide) = ring_guide_overlay.as_ref() {
-                        last_drawn_ring_guide_rect = draw_native_ring_guide_overlay(
-                            ctx,
-                            overlay_width_points,
-                            overlay_height_points,
-                            ppp,
-                            guide,
-                        );
-                    }
-                    if shortcut_help_open {
-                        if let Some(metadata) = video_metadata.as_ref() {
-                            last_drawn_shortcut_help_rect = draw_native_shortcut_help_dialog(
-                                ctx,
-                                overlay_width_points,
-                                overlay_height_points,
-                                metadata.shortcut_help.as_ref(),
-                                video_zoom_scale.is_some(),
-                                !audio_only,
-                                &mut shortcut_help_open,
-                            );
-                        } else {
-                            shortcut_help_open = false;
-                        }
-                    }
-                    if touch_first_run_help_visible {
-                        draw_native_video_touch_first_run_help(
-                            ctx,
-                            overlay_width_points,
-                            overlay_height_points,
-                            ui_scale,
-                        );
-                    }
-                    return;
-                }
-                if let Some(error) = video_error.as_deref() {
-                    draw_native_center_status(
-                        ctx,
-                        overlay_width_points,
-                        overlay_height_points,
-                        "動画を再生できません",
-                        Some(error),
-                        true,
-                    );
-                } else if !first_frame_presented {
-                    // フェーズ + 累積バイト数で文言を切り替え (Codex P2 への補足対応):
-                    // 「メタデータ読込中... NN MB / YY MB」「ストリーム解析中...」など。
-                    // moov atom 末尾配置の遅い動画でフリーズと誤認されないようにする。
-                    let title =
-                        crate::video::avio_progress::build_preparing_message(preparing_status);
-                    draw_native_center_status(
-                        ctx,
-                        overlay_width_points,
-                        overlay_height_points,
-                        &title,
-                        None,
-                        false,
-                    );
-                } else if seek_status_visible {
-                    draw_native_center_status(
-                        ctx,
-                        overlay_width_points,
-                        overlay_height_points,
-                        "シーク中...",
-                        None,
-                        false,
-                    );
-                }
-                if panel_chrome_visible {
-                    let top_layout = draw_native_top_bar(
-                        ctx,
-                        overlay_width_points,
-                        overlay_height_points,
-                        position_secs,
-                        duration_secs,
-                        video_metadata.as_ref(),
-                        panorama_pose,
-                        video_zoom_scale,
-                        &mut panorama_projection_popup_open,
-                        &mut last_drawn_panorama_projection_popup_rect,
-                        &mut more_popup_open,
-                        &mut last_drawn_more_popup_rect,
-                        &fallback_file_name,
-                        perf_visible,
-                        vst3_available,
-                        vst3_panel_visible,
-                        audio_only,
-                        side_panel_mode,
-                        top_bar_locked,
-                        top_bar_locked && !resolved_chrome.top_locked,
-                        hud_dimmed,
-                        &mut commands,
-                        #[cfg(feature = "test-script")]
-                        &mut ui_smoke_native_top_panorama,
-                        #[cfg(feature = "test-script")]
-                        ui_smoke_button_up_metadata,
-                        #[cfg(feature = "test-script")]
-                        &mut ui_smoke_command_attribution,
-                    );
-                    if record_draw_rects {
-                        draw_facts.top_rect = top_layout.painted_rect;
-                    }
-                    last_drawn_vst_button_rect = top_layout.vst_button_rect;
-                }
-                if checked {
-                    draw_native_checkmark(
-                        ctx,
-                        overlay_width_points,
-                        if panel_chrome_visible { 68.0 } else { 28.0 },
-                    );
-                }
-                if vst3_panel_visible && let Some(panel) = vst3_panel.as_ref() {
-                    last_drawn_vst3_panel_rect = draw_native_vst3_panel(
-                        ctx,
-                        overlay_width_points,
-                        overlay_height_points,
-                        bottom_bar_height,
-                        panel,
-                        &mut commands,
-                        &mut last_emitted_vst3_panel_pos,
-                    );
-                }
-                if let Some(toast) = toast.as_ref() {
-                    last_drawn_toast_rect =
-                        draw_native_toast(ctx, overlay_width_points, overlay_height_points, toast);
-                }
-                if let Some(picker) = ring_picker_overlay.as_ref() {
-                    last_drawn_ring_picker_rect = draw_native_ring_picker_overlay(
-                        ctx,
-                        overlay_width_points,
-                        overlay_height_points,
-                        picker,
-                    );
-                } else if let Some(guide) = ring_guide_overlay.as_ref() {
-                    last_drawn_ring_guide_rect = draw_native_ring_guide_overlay(
-                        ctx,
-                        overlay_width_points,
-                        overlay_height_points,
-                        ppp,
-                        guide,
-                    );
-                }
-                let tag_picker_enter_pressed =
-                    tag_picker_enter_allowed && ctx.input(|i| i.key_pressed(egui::Key::Enter));
-                // Escape はピッカーを閉じる (静止画右パネルのタグピッカーと挙動を揃える)。
-                // IME 変換キャンセルの Escape は `tag_picker_enter_allowed` で除外済み。
-                let tag_picker_escape_pressed =
-                    tag_picker_enter_allowed && ctx.input(|i| i.key_pressed(egui::Key::Escape));
-                if right_panel_visible && let Some(metadata) = video_metadata.as_ref() {
-                    draw_native_metadata_panel(
-                        ctx,
-                        overlay_width_points,
-                        overlay_height_points,
-                        bottom_bar_height,
-                        metadata,
-                        &transcript_snapshot,
-                        &mut self.tag_picker_open,
-                        &mut self.tag_picker_input,
-                        &mut self.tag_picker_focus_request,
-                        &mut self.tag_panel_sticky_item_key,
-                        &mut self.tag_panel_sticky_tags,
-                        &mut self.tag_picker_recent_tab,
-                        tag_picker_enter_pressed,
-                        tag_picker_escape_pressed,
-                        &mut commands,
-                        self.side_panel_mode.normalized() == FsSidePanelMode::ClickToShow,
-                        self.info_panel_locked,
-                        effective_info_panel_locked,
-                        record_draw_rects.then_some(&mut draw_facts.right_rect),
-                    );
-                }
-                if jump_panel_visible {
-                    let close_left = draw_native_video_left_panel(
-                        ctx,
-                        overlay_height_points,
-                        bottom_bar_height,
-                        position_secs,
-                        &jump_entries,
-                        &jump_texture_ids,
-                        shortcut_labels,
-                        &mut bookmark_title_edit,
-                        &mut bulk_bookmark_dialog,
-                        &mut video_left_panel_tab,
-                        &transcript_snapshot,
-                        &mut transcript_panel_state,
-                        &mut video_adjustment_tab,
-                        &mut video_adjustments,
-                        &mut video_scale_filter,
-                        &mut video_downscale_smoothing_percent,
-                        video_scale_outside_note.as_deref(),
-                        &mut video_anime4k_budget,
-                        &video_anime4k_status,
-                        &video_preset_slots,
-                        &creative_lut_choices,
-                        &mut commands,
-                        self.side_panel_mode.normalized() == FsSidePanelMode::ClickToShow,
-                        record_draw_rects.then_some(&mut draw_facts.left_rect),
-                    );
-                    if close_left {
-                        left_panel_open = crate::ui_helpers::MetadataPanelOpenState::Closed;
-                    }
-                }
-                // Panel より後に描いて、開いている panel の端でも callout をクリック可能にする。
-                if left_callout_visible
-                    && draw_native_panel_callout(
-                        ctx,
-                        overlay_width_points,
-                        overlay_height_points,
-                        true,
-                        left_panel_open.is_open(),
-                    )
-                {
-                    left_panel_open = crate::ui_helpers::toggle_side_panel_by_pointer(
-                        self.side_panel_mode,
-                        left_panel_open,
-                    );
-                }
-                if right_callout_visible
-                    && draw_native_panel_callout(
-                        ctx,
-                        overlay_width_points,
-                        overlay_height_points,
-                        false,
-                        crate::ui_helpers::metadata_panel_explicit_shown(
-                            self.side_panel_mode,
-                            self.info_panel_open,
-                        ),
-                    )
-                {
-                    self.tag_picker_open = false;
-                    commands.push(NativeOverlayCommand::ToggleClickInfoOpen);
-                }
-                // Touch handles are separate widgets from the unchanged mouse
-                // callouts. Their rects are also published to the HUD HWND region,
-                // so HUD-source widget passthrough completes these as normal clicks.
-                if let Some(rect) = touch_panel_handle_rects[0]
-                    && draw_native_touch_panel_handle(ctx, rect, true)
-                {
-                    left_panel_open = crate::ui_helpers::open_side_panel_by_touch(left_panel_open);
-                }
-                if let Some(rect) = touch_panel_handle_rects[1]
-                    && draw_native_touch_panel_handle(ctx, rect, false)
-                {
-                    commands.push(NativeOverlayCommand::OpenTouchInfoPanel);
-                }
-                if bookmark_title_edit.is_some() {
-                    last_drawn_bookmark_editor_rect = draw_native_bookmark_title_editor(
-                        ctx,
-                        overlay_width_points,
-                        overlay_height_points,
-                        &mut bookmark_title_edit,
-                        &mut commands,
-                    );
-                }
-                if bulk_bookmark_dialog.is_some() {
-                    last_drawn_bulk_bookmark_dialog_rect = draw_native_bulk_bookmark_dialog(
-                        ctx,
-                        overlay_width_points,
-                        overlay_height_points,
-                        "動画",
-                        &mut bulk_bookmark_dialog,
-                        &mut commands,
-                    );
-                }
-                if shortcut_help_open {
-                    if let Some(metadata) = video_metadata.as_ref() {
-                        last_drawn_shortcut_help_rect = draw_native_shortcut_help_dialog(
-                            ctx,
-                            overlay_width_points,
-                            overlay_height_points,
-                            metadata.shortcut_help.as_ref(),
-                            video_zoom_scale.is_some(),
-                            !audio_only,
-                            &mut shortcut_help_open,
-                        );
-                    } else {
-                        shortcut_help_open = false;
-                    }
-                }
-                // Codex 4周目 P1: 旧コードは `if !bottom_hud_visible { return; }` で
-                // 早期 return していたが、それだと bottom HUD 非表示時に下の
-                // `draw_native_normalize_progress` まで届かない (= スキャン中に HUD が
-                // フェードアウトすると進捗 UI も消える)。bottom HUD だけを条件分岐し、
-                // progress UI 描画は必ず実行する。
-                // 「現在再生中のチャプター/ブックマーク」バナー (= P10-2)。
-                // ジャンプパネル (= 左パネル) が表示されている間だけ、シークバー直上に
-                // 直近マーカーのタイトルを 1 行で出す。
-                //
-                // 「直近」= 現在再生位置の手前にある最後のマーカー (Chapter / Bookmark)。
-                // Pin は除外 (= フレームピンであって「再生中の区間」を表さないため)。
-                // 種別優先順位は無し: pts_secs が最大のものを採用 (= 直近の方を表示)。
-                // 詳細は `find_now_playing_marker` の doc を参照。
-                if bottom_hud_visible
-                    && jump_panel_visible_for_banner
-                    && let Some(now_marker) =
-                        super::overlay_draw::find_now_playing_marker(&jump_entries, position_secs)
-                {
-                    let (kind_label, kind_color) = match now_marker.kind {
-                        NativeOverlayTimelineMarkerKind::Bookmark => {
-                            ("BM", egui::Color32::from_rgb(255, 220, 82))
-                        }
-                        NativeOverlayTimelineMarkerKind::Chapter => {
-                            ("CH", egui::Color32::from_rgb(115, 210, 255))
-                        }
-                        NativeOverlayTimelineMarkerKind::Pin => {
-                            // find_now_playing_marker が Pin を弾くのでここには来ない。
-                            // 防御的に PIN 色を使う。
-                            ("PIN", egui::Color32::from_rgb(140, 245, 170))
-                        }
-                    };
-                    let title_text = now_marker
-                        .title
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                        .unwrap_or_else(|| match now_marker.kind {
-                            NativeOverlayTimelineMarkerKind::Bookmark => "(無題)".to_string(),
-                            NativeOverlayTimelineMarkerKind::Chapter => "(無題)".to_string(),
-                            _ => "(無題)".to_string(),
-                        });
-                    let banner_height = 26.0;
-                    let banner_gap = 6.0;
-                    let banner_y =
-                        (overlay_height_points - bottom_bar_height - banner_height - banner_gap)
-                            .max(0.0);
-                    // 左パネル幅の右端から 12pt 右、シークバー直上に配置。
-                    // ユーザー案の図 (左パネル + 動画 + シークバー上にバナー) に合わせる。
-                    let banner_x = native_jump_panel_width() + 12.0;
-                    let banner =
-                        egui::Area::new(egui::Id::unique("native_video_now_playing_banner"))
-                            .order(egui::Order::Foreground)
-                            .fixed_pos(egui::pos2(banner_x, banner_y))
-                            .interactable(false)
-                            .show(ctx, |ui| {
-                                egui::Frame::popup(ui.style())
-                                    .fill(egui::Color32::from_rgba_premultiplied(0, 0, 0, 200))
-                                    .stroke(egui::Stroke::NONE)
-                                    .corner_radius(4.0)
-                                    .inner_margin(egui::Margin::symmetric(8, 4))
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 6.0;
-                                            ui.label(
-                                                egui::RichText::new(kind_label)
-                                                    .size(11.0)
-                                                    .strong()
-                                                    .color(kind_color),
-                                            );
-                                            ui.label(
-                                                egui::RichText::new(title_text)
-                                                    .size(13.0)
-                                                    .color(egui::Color32::from_rgb(230, 230, 230)),
-                                            );
-                                        });
-                                    });
-                            });
-                    crate::cvd_sim::add_indicator_obstacle(ctx, banner.response.rect);
-                }
-
-                if let Some(strip) = seek_strip.as_ref() {
-                    if bottom_hud_visible {
-                        seek_strip_area_ran = true;
-                        seek_strip_preview_hover = draw_native_seek_strip(
-                            ctx,
-                            seek_strip_layout,
-                            crate::video::seek_strip_layout::SeekStripMarker::for_span(
-                                strip.span,
-                                position_secs,
-                                duration_secs,
-                            ),
-                            visibility_hover_pos,
-                            !bookmark_title_edit_visible
-                                && !bulk_bookmark_dialog_visible
-                                && !shortcut_help_open
-                                && !seek_strip_menu_open,
-                            strip,
-                            bottom_lock.strip_locked(),
-                            bottom_lock.strip_locked()
-                                && !resolved_chrome.bottom_lock.strip_locked(),
-                            &seek_strip_texture_ids,
-                            seek_strip_wave_texture_id,
-                            &mut seek_strip_drag,
-                            pointer_termination,
+                            tile_overlay,
+                            &tile_texture_ids,
                             &mut commands,
-                            record_draw_rects.then_some(&mut draw_facts.strip_rect),
+                        );
+                        let top_layout = draw_native_top_bar_tile(
+                            ctx,
+                            overlay_width_points,
+                            video_metadata.as_ref(),
+                            tile_overlay,
+                            display_color_snapshot
+                                .as_ref()
+                                .map(|snapshot| snapshot.label.as_str()),
+                            hud_dimmed,
+                            &mut commands,
+                        );
+                        tile_indicator_free = top_layout.cvd_indicator_free;
+                        if record_draw_rects {
+                            draw_facts.top_rect = top_layout.painted_rect;
+                        }
+                        // タイル表示中も境界トースト (= 「末尾です」「次のフォルダが見つかりません」
+                        // 等) は出す。元実装は早期 return で line 4342 の draw_native_toast に
+                        // 到達しなかったため、タイル末尾に達してもユーザーへの feedback がゼロだった。
+                        if let Some(toast) = toast.as_ref() {
+                            last_drawn_toast_rect = draw_native_toast(
+                                ctx,
+                                overlay_width_points,
+                                overlay_height_points,
+                                toast,
+                            );
+                        }
+                        if let Some(picker) = ring_picker_overlay.as_ref() {
+                            last_drawn_ring_picker_rect = draw_native_ring_picker_overlay(
+                                ctx,
+                                overlay_width_points,
+                                overlay_height_points,
+                                picker,
+                            );
+                        } else if let Some(guide) = ring_guide_overlay.as_ref() {
+                            last_drawn_ring_guide_rect = draw_native_ring_guide_overlay(
+                                ctx,
+                                overlay_width_points,
+                                overlay_height_points,
+                                ppp,
+                                guide,
+                            );
+                        }
+                        if shortcut_help_open {
+                            if let Some(metadata) = video_metadata.as_ref() {
+                                last_drawn_shortcut_help_rect = draw_native_shortcut_help_dialog(
+                                    ctx,
+                                    overlay_width_points,
+                                    overlay_height_points,
+                                    metadata.shortcut_help.as_ref(),
+                                    video_zoom_scale.is_some(),
+                                    !audio_only,
+                                    &mut shortcut_help_open,
+                                );
+                            } else {
+                                shortcut_help_open = false;
+                            }
+                        }
+                        if touch_first_run_help_visible {
+                            draw_native_video_touch_first_run_help(
+                                ctx,
+                                overlay_width_points,
+                                overlay_height_points,
+                                ui_scale,
+                            );
+                        }
+                        return;
+                    }
+                    if let Some(preview) = navigation_preview.as_ref() {
+                        let top_layout = draw_native_navigation_preview(
+                            ctx,
+                            overlay_width_points,
+                            overlay_height_points,
+                            navigation_preview_content_rect,
+                            preview,
+                            navigation_preview_texture_id,
+                            &mut commands,
+                        );
+                        if record_draw_rects {
+                            draw_facts.top_rect = top_layout.painted_rect;
+                        }
+                        if let Some(toast) = toast.as_ref() {
+                            last_drawn_toast_rect = draw_native_toast(
+                                ctx,
+                                overlay_width_points,
+                                overlay_height_points,
+                                toast,
+                            );
+                        }
+                        if let Some(picker) = ring_picker_overlay.as_ref() {
+                            last_drawn_ring_picker_rect = draw_native_ring_picker_overlay(
+                                ctx,
+                                overlay_width_points,
+                                overlay_height_points,
+                                picker,
+                            );
+                        } else if let Some(guide) = ring_guide_overlay.as_ref() {
+                            last_drawn_ring_guide_rect = draw_native_ring_guide_overlay(
+                                ctx,
+                                overlay_width_points,
+                                overlay_height_points,
+                                ppp,
+                                guide,
+                            );
+                        }
+                        if shortcut_help_open {
+                            if let Some(metadata) = video_metadata.as_ref() {
+                                last_drawn_shortcut_help_rect = draw_native_shortcut_help_dialog(
+                                    ctx,
+                                    overlay_width_points,
+                                    overlay_height_points,
+                                    metadata.shortcut_help.as_ref(),
+                                    video_zoom_scale.is_some(),
+                                    !audio_only,
+                                    &mut shortcut_help_open,
+                                );
+                            } else {
+                                shortcut_help_open = false;
+                            }
+                        }
+                        if touch_first_run_help_visible {
+                            draw_native_video_touch_first_run_help(
+                                ctx,
+                                overlay_width_points,
+                                overlay_height_points,
+                                ui_scale,
+                            );
+                        }
+                        return;
+                    }
+                    if let Some(error) = video_error.as_deref() {
+                        draw_native_center_status(
+                            ctx,
+                            overlay_width_points,
+                            overlay_height_points,
+                            "動画を再生できません",
+                            Some(error),
+                            true,
+                        );
+                    } else if !first_frame_presented {
+                        // フェーズ + 累積バイト数で文言を切り替え (Codex P2 への補足対応):
+                        // 「メタデータ読込中... NN MB / YY MB」「ストリーム解析中...」など。
+                        // moov atom 末尾配置の遅い動画でフリーズと誤認されないようにする。
+                        let title =
+                            crate::video::avio_progress::build_preparing_message(preparing_status);
+                        draw_native_center_status(
+                            ctx,
+                            overlay_width_points,
+                            overlay_height_points,
+                            &title,
+                            None,
+                            false,
+                        );
+                    } else if seek_status_visible {
+                        draw_native_center_status(
+                            ctx,
+                            overlay_width_points,
+                            overlay_height_points,
+                            "シーク中...",
+                            None,
+                            false,
                         );
                     }
-                }
-
-                if bottom_hud_visible && bottom_bar_height > 0.0 {
-                    egui::Area::new(egui::Id::unique("native_video_seek_hud"))
-                        .order(egui::Order::Foreground)
-                        .fixed_pos(seek_geometry.normal_bar_rect.min)
-                        .show(ctx, |ui| {
-                            ui.set_min_size(seek_geometry.normal_bar_rect.size());
-                            let hud_rect = ui.min_rect();
-                            if record_draw_rects {
-                                draw_facts.bottom_rect = Some(hud_rect);
-                            }
-                            let (hud_painter, preview_painter) =
-                                native_seek_hud_painters(ui, hud_rect);
-                            let painter = &hud_painter;
-                            painter.rect_filled(
-                                hud_rect,
-                                0.0,
-                                egui::Color32::from_rgba_premultiplied(0, 0, 0, 176),
+                    if panel_chrome_visible {
+                        let top_layout = draw_native_top_bar(
+                            ctx,
+                            overlay_width_points,
+                            overlay_height_points,
+                            position_secs,
+                            duration_secs,
+                            video_metadata.as_ref(),
+                            panorama_pose,
+                            video_zoom_scale,
+                            &mut panorama_projection_popup_open,
+                            &mut last_drawn_panorama_projection_popup_rect,
+                            &mut more_popup_open,
+                            &mut last_drawn_more_popup_rect,
+                            &fallback_file_name,
+                            perf_visible,
+                            vst3_available,
+                            vst3_panel_visible,
+                            audio_only,
+                            side_panel_mode,
+                            top_bar_locked,
+                            top_bar_locked && !resolved_chrome.top_locked,
+                            hud_dimmed,
+                            &mut commands,
+                            #[cfg(feature = "test-script")]
+                            &mut ui_smoke_native_top_panorama,
+                            #[cfg(feature = "test-script")]
+                            ui_smoke_button_up_metadata,
+                            #[cfg(feature = "test-script")]
+                            &mut ui_smoke_command_attribution,
+                        );
+                        if record_draw_rects {
+                            draw_facts.top_rect = top_layout.painted_rect;
+                        }
+                        last_drawn_vst_button_rect = top_layout.vst_button_rect;
+                    }
+                    if checked {
+                        draw_native_checkmark(
+                            ctx,
+                            overlay_width_points,
+                            if panel_chrome_visible { 68.0 } else { 28.0 },
+                        );
+                    }
+                    if vst3_panel_visible && let Some(panel) = vst3_panel.as_ref() {
+                        last_drawn_vst3_panel_rect = draw_native_vst3_panel(
+                            ctx,
+                            overlay_width_points,
+                            overlay_height_points,
+                            bottom_bar_height,
+                            panel,
+                            &mut commands,
+                            &mut last_emitted_vst3_panel_pos,
+                        );
+                    }
+                    if let Some(toast) = toast.as_ref() {
+                        last_drawn_toast_rect = draw_native_toast(
+                            ctx,
+                            overlay_width_points,
+                            overlay_height_points,
+                            toast,
+                        );
+                    }
+                    if let Some(picker) = ring_picker_overlay.as_ref() {
+                        last_drawn_ring_picker_rect = draw_native_ring_picker_overlay(
+                            ctx,
+                            overlay_width_points,
+                            overlay_height_points,
+                            picker,
+                        );
+                    } else if let Some(guide) = ring_guide_overlay.as_ref() {
+                        last_drawn_ring_guide_rect = draw_native_ring_guide_overlay(
+                            ctx,
+                            overlay_width_points,
+                            overlay_height_points,
+                            ppp,
+                            guide,
+                        );
+                    }
+                    let tag_picker_enter_pressed =
+                        tag_picker_enter_allowed && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+                    // Escape はピッカーを閉じる (静止画右パネルのタグピッカーと挙動を揃える)。
+                    // IME 変換キャンセルの Escape は `tag_picker_enter_allowed` で除外済み。
+                    let tag_picker_escape_pressed =
+                        tag_picker_enter_allowed && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+                    if right_panel_visible && let Some(metadata) = video_metadata.as_ref() {
+                        draw_native_metadata_panel(
+                            ctx,
+                            overlay_width_points,
+                            overlay_height_points,
+                            bottom_bar_height,
+                            metadata,
+                            &transcript_snapshot,
+                            &mut self.tag_picker_open,
+                            &mut self.tag_picker_input,
+                            &mut self.tag_picker_focus_request,
+                            &mut self.tag_panel_sticky_item_key,
+                            &mut self.tag_panel_sticky_tags,
+                            &mut self.tag_picker_recent_tab,
+                            tag_picker_enter_pressed,
+                            tag_picker_escape_pressed,
+                            &mut commands,
+                            self.side_panel_mode.normalized() == FsSidePanelMode::ClickToShow,
+                            self.info_panel_locked,
+                            effective_info_panel_locked,
+                            record_draw_rects.then_some(&mut draw_facts.right_rect),
+                        );
+                    }
+                    if jump_panel_visible {
+                        let close_left = draw_native_video_left_panel(
+                            ctx,
+                            overlay_height_points,
+                            bottom_bar_height,
+                            position_secs,
+                            &jump_entries,
+                            &jump_texture_ids,
+                            shortcut_labels,
+                            &mut bookmark_title_edit,
+                            &mut bulk_bookmark_dialog,
+                            &mut video_left_panel_tab,
+                            &transcript_snapshot,
+                            &mut transcript_panel_state,
+                            &mut video_adjustment_tab,
+                            &mut video_adjustments,
+                            &mut video_scale_filter,
+                            &mut video_downscale_smoothing_percent,
+                            video_scale_outside_note.as_deref(),
+                            &mut video_anime4k_budget,
+                            &video_anime4k_status,
+                            &video_preset_slots,
+                            &creative_lut_choices,
+                            &mut commands,
+                            self.side_panel_mode.normalized() == FsSidePanelMode::ClickToShow,
+                            record_draw_rects.then_some(&mut draw_facts.left_rect),
+                        );
+                        if close_left {
+                            left_panel_open = crate::ui_helpers::MetadataPanelOpenState::Closed;
+                        }
+                    }
+                    // Panel より後に描いて、開いている panel の端でも callout をクリック可能にする。
+                    if left_callout_visible
+                        && draw_native_panel_callout(
+                            ctx,
+                            overlay_width_points,
+                            overlay_height_points,
+                            true,
+                            left_panel_open.is_open(),
+                        )
+                    {
+                        left_panel_open = crate::ui_helpers::toggle_side_panel_by_pointer(
+                            self.side_panel_mode,
+                            left_panel_open,
+                        );
+                    }
+                    if right_callout_visible
+                        && draw_native_panel_callout(
+                            ctx,
+                            overlay_width_points,
+                            overlay_height_points,
+                            false,
+                            crate::ui_helpers::metadata_panel_explicit_shown(
+                                self.side_panel_mode,
+                                self.info_panel_open,
+                            ),
+                        )
+                    {
+                        self.tag_picker_open = false;
+                        commands.push(NativeOverlayCommand::ToggleClickInfoOpen);
+                    }
+                    // Touch handles are separate widgets from the unchanged mouse
+                    // callouts. Their rects are also published to the HUD HWND region,
+                    // so HUD-source widget passthrough completes these as normal clicks.
+                    if let Some(rect) = touch_panel_handle_rects[0]
+                        && draw_native_touch_panel_handle(ctx, rect, true)
+                    {
+                        left_panel_open =
+                            crate::ui_helpers::open_side_panel_by_touch(left_panel_open);
+                    }
+                    if let Some(rect) = touch_panel_handle_rects[1]
+                        && draw_native_touch_panel_handle(ctx, rect, false)
+                    {
+                        commands.push(NativeOverlayCommand::OpenTouchInfoPanel);
+                    }
+                    if bookmark_title_edit.is_some() {
+                        last_drawn_bookmark_editor_rect = draw_native_bookmark_title_editor(
+                            ctx,
+                            overlay_width_points,
+                            overlay_height_points,
+                            &mut bookmark_title_edit,
+                            &mut commands,
+                        );
+                    }
+                    if bulk_bookmark_dialog.is_some() {
+                        last_drawn_bulk_bookmark_dialog_rect = draw_native_bulk_bookmark_dialog(
+                            ctx,
+                            overlay_width_points,
+                            overlay_height_points,
+                            "動画",
+                            &mut bulk_bookmark_dialog,
+                            &mut commands,
+                        );
+                    }
+                    if shortcut_help_open {
+                        if let Some(metadata) = video_metadata.as_ref() {
+                            last_drawn_shortcut_help_rect = draw_native_shortcut_help_dialog(
+                                ctx,
+                                overlay_width_points,
+                                overlay_height_points,
+                                metadata.shortcut_help.as_ref(),
+                                video_zoom_scale.is_some(),
+                                !audio_only,
+                                &mut shortcut_help_open,
                             );
-
-                            // - シーク行 (上段、`HUD_SEEK_ROW_HEIGHT` = 24pt): bar + hover サムネ trigger
-                            // - コントロール行 (下段、`HUD_CONTROLS_ROW_HEIGHT` = 40pt): ボタン群 + 音量
-                            // `center_y` はコントロール行内の縦中央 (= ボタン群の Y 基準) として使う。
-                            // 旧 1 段構造の bar Y 共有から外し、bar は seek_row_rect 内に独立配置する。
-                            let rows = native_bottom_hud_rows(hud_rect, normal_seek_bar_visible);
-                            let seek_row_rect = rows.seek_row_rect;
-                            let controls_row_rect = rows.controls_row_rect;
-
-                            let btn_size = rows.button_size;
-                            let ordinal = video_metadata
-                                .as_ref()
-                                .filter(|m| m.audio_track_rows.len() >= 2)
-                                .map(|m| {
-                                    m.audio_track_rows
-                                        .iter()
-                                        .find(|r| r.is_current)
-                                        .map_or(1, |r| r.ordinal)
+                        } else {
+                            shortcut_help_open = false;
+                        }
+                    }
+                    // Codex 4周目 P1: 旧コードは `if !bottom_hud_visible { return; }` で
+                    // 早期 return していたが、それだと bottom HUD 非表示時に下の
+                    // `draw_native_normalize_progress` まで届かない (= スキャン中に HUD が
+                    // フェードアウトすると進捗 UI も消える)。bottom HUD だけを条件分岐し、
+                    // progress UI 描画は必ず実行する。
+                    // 「現在再生中のチャプター/ブックマーク」バナー (= P10-2)。
+                    // ジャンプパネル (= 左パネル) が表示されている間だけ、シークバー直上に
+                    // 直近マーカーのタイトルを 1 行で出す。
+                    //
+                    // 「直近」= 現在再生位置の手前にある最後のマーカー (Chapter / Bookmark)。
+                    // Pin は除外 (= フレームピンであって「再生中の区間」を表さないため)。
+                    // 種別優先順位は無し: pts_secs が最大のものを採用 (= 直近の方を表示)。
+                    // 詳細は `find_now_playing_marker` の doc を参照。
+                    if bottom_hud_visible
+                        && jump_panel_visible_for_banner
+                        && let Some(now_marker) = super::overlay_draw::find_now_playing_marker(
+                            &jump_entries,
+                            position_secs,
+                        )
+                    {
+                        let (kind_label, kind_color) = match now_marker.kind {
+                            NativeOverlayTimelineMarkerKind::Bookmark => {
+                                ("BM", egui::Color32::from_rgb(255, 220, 82))
+                            }
+                            NativeOverlayTimelineMarkerKind::Chapter => {
+                                ("CH", egui::Color32::from_rgb(115, 210, 255))
+                            }
+                            NativeOverlayTimelineMarkerKind::Pin => {
+                                // find_now_playing_marker が Pin を弾くのでここには来ない。
+                                // 防御的に PIN 色を使う。
+                                ("PIN", egui::Color32::from_rgb(140, 245, 170))
+                            }
+                        };
+                        let title_text = now_marker
+                            .title
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .unwrap_or_else(|| match now_marker.kind {
+                                NativeOverlayTimelineMarkerKind::Bookmark => "(無題)".to_string(),
+                                NativeOverlayTimelineMarkerKind::Chapter => "(無題)".to_string(),
+                                _ => "(無題)".to_string(),
+                            });
+                        let banner_height = 26.0;
+                        let banner_gap = 6.0;
+                        let banner_y = (overlay_height_points
+                            - bottom_bar_height
+                            - banner_height
+                            - banner_gap)
+                            .max(0.0);
+                        // 左パネル幅の右端から 12pt 右、シークバー直上に配置。
+                        // ユーザー案の図 (左パネル + 動画 + シークバー上にバナー) に合わせる。
+                        let banner_x = native_jump_panel_width() + 12.0;
+                        let banner =
+                            egui::Area::new(egui::Id::unique("native_video_now_playing_banner"))
+                                .order(egui::Order::Foreground)
+                                .fixed_pos(egui::pos2(banner_x, banner_y))
+                                .interactable(false)
+                                .show(ctx, |ui| {
+                                    egui::Frame::popup(ui.style())
+                                        .fill(egui::Color32::from_rgba_premultiplied(0, 0, 0, 200))
+                                        .stroke(egui::Stroke::NONE)
+                                        .corner_radius(4.0)
+                                        .inner_margin(egui::Margin::symmetric(8, 4))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                ui.label(
+                                                    egui::RichText::new(kind_label)
+                                                        .size(11.0)
+                                                        .strong()
+                                                        .color(kind_color),
+                                                );
+                                                ui.label(
+                                                    egui::RichText::new(title_text)
+                                                        .size(13.0)
+                                                        .color(egui::Color32::from_rgb(
+                                                            230, 230, 230,
+                                                        )),
+                                                );
+                                            });
+                                        });
                                 });
-                            let row_layout = super::bottom_hud::Layout::resolve(
-                                controls_row_rect,
-                                btn_size,
-                                self.bottom_hud_text.measure(
-                                    painter,
-                                    btn_size,
+                        crate::cvd_sim::add_indicator_obstacle(ctx, banner.response.rect);
+                    }
+
+                    if let Some(strip) = seek_strip.as_ref() {
+                        if bottom_hud_visible {
+                            seek_strip_area_ran = true;
+                            seek_strip_preview_hover = draw_native_seek_strip(
+                                ctx,
+                                seek_strip_layout,
+                                crate::video::seek_strip_layout::SeekStripMarker::for_span(
+                                    strip.span,
                                     position_secs,
                                     duration_secs,
-                                    playback_speed,
-                                    volume,
-                                    ordinal,
-                                    !audio_only,
                                 ),
+                                visibility_hover_pos,
+                                !bookmark_title_edit_visible
+                                    && !bulk_bookmark_dialog_visible
+                                    && !shortcut_help_open
+                                    && !seek_strip_menu_open,
+                                strip,
+                                bottom_lock.strip_locked(),
+                                bottom_lock.strip_locked()
+                                    && !resolved_chrome.bottom_lock.strip_locked(),
+                                &seek_strip_texture_ids,
+                                seek_strip_wave_texture_id,
+                                &mut seek_strip_drag,
+                                pointer_termination,
+                                &mut commands,
+                                record_draw_rects.then_some(&mut draw_facts.strip_rect),
                             );
-                            normalize_file_nav_rects = Some(row_layout.navigation());
-                            let (track_button, strip_button) = draw_native_bottom_controls(
-                                ui,
+                        }
+                    }
+
+                    if bottom_hud_visible && bottom_bar_height > 0.0 {
+                        egui::Area::new(egui::Id::unique("native_video_seek_hud"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(seek_geometry.normal_bar_rect.min)
+                    .show(ctx, |ui| {
+                        ui.set_min_size(seek_geometry.normal_bar_rect.size());
+                        let hud_rect = ui.min_rect();
+                        if record_draw_rects {
+                            draw_facts.bottom_rect = Some(hud_rect);
+                        }
+                        let (hud_painter, preview_painter) = native_seek_hud_painters(ui, hud_rect);
+                        let painter = &hud_painter;
+                        painter.rect_filled(
+                            hud_rect,
+                            0.0,
+                            egui::Color32::from_rgba_premultiplied(0, 0, 0, 176),
+                        );
+
+                        // - シーク行 (上段、`HUD_SEEK_ROW_HEIGHT` = 24pt): bar + hover サムネ trigger
+                        // - コントロール行 (下段、`HUD_CONTROLS_ROW_HEIGHT` = 40pt): ボタン群 + 音量
+                        // `center_y` はコントロール行内の縦中央 (= ボタン群の Y 基準) として使う。
+                        // 旧 1 段構造の bar Y 共有から外し、bar は seek_row_rect 内に独立配置する。
+                        let rows = native_bottom_hud_rows(hud_rect, normal_seek_bar_visible);
+                        let seek_row_rect = rows.seek_row_rect;
+                        let controls_row_rect = rows.controls_row_rect;
+
+                        let btn_size = rows.button_size;
+                        let ordinal = video_metadata
+                            .as_ref()
+                            .filter(|m| m.audio_track_rows.len() >= 2)
+                            .map(|m| {
+                                m.audio_track_rows
+                                    .iter()
+                                    .find(|r| r.is_current)
+                                    .map_or(1, |r| r.ordinal)
+                            });
+                        let row_layout = super::bottom_hud::Layout::resolve(
+                            controls_row_rect,
+                            btn_size,
+                            self.bottom_hud_text.measure(
                                 painter,
-                                &row_layout,
-                                NativeBottomControls {
-                                    hud_rect,
-                                    is_playing,
-                                    loop_mode,
-                                    ab_repeat,
-                                    continuous_mode,
-                                    markers_present: !timeline_markers.is_empty(),
-                                    volume,
-                                    playback_speed,
-                                    muted,
-                                    limiter_ceiling_hit,
-                                    normalize_ui_state: normalize_state_snap.ui_state,
-                                    bottom_lock,
-                                    effective_bottom_lock: resolved_chrome.bottom_lock,
-                                    seek_strip_view: seek_strip.as_ref().map_or(
-                                        crate::video::seek_strip_layout::SeekStripView::Hidden,
-                                        |strip| {
-                                            crate::video::seek_strip_layout::SeekStripView::showing(
-                                                strip.center.mode(),
-                                                strip.span,
-                                            )
-                                        },
+                                btn_size,
+                                position_secs,
+                                duration_secs,
+                                playback_speed,
+                                volume,
+                                ordinal,
+                                !audio_only,
+                            ),
+                        );
+                        normalize_file_nav_rects = Some(row_layout.navigation());
+                        let (track_button, strip_button) = draw_native_bottom_controls(
+                            ui,
+                            painter,
+                            &row_layout,
+                            NativeBottomControls {
+                                hud_rect,
+                                is_playing,
+                                loop_mode,
+                                ab_repeat,
+                                continuous_mode,
+                                markers_present: !timeline_markers.is_empty(),
+                                volume,
+                                playback_speed,
+                                muted,
+                                limiter_ceiling_hit,
+                                normalize_ui_state: normalize_state_snap.ui_state,
+                                bottom_lock,
+                                effective_bottom_lock: resolved_chrome.bottom_lock,
+                                seek_strip_view: seek_strip.as_ref().map_or(
+                                    crate::video::seek_strip_layout::SeekStripView::Hidden,
+                                    |strip| {
+                                        crate::video::seek_strip_layout::SeekStripView::showing(
+                                            strip.center.mode(),
+                                            strip.span,
+                                        )
+                                    },
+                                ),
+                                seek_strip_unavailable_tooltip,
+                                video_metadata: video_metadata.as_ref(),
+                            },
+                            NativeBottomControlOwners {
+                                text_cache: &mut self.bottom_hud_text,
+                                frame_step_hold: &mut frame_step_hold,
+                                last_volume_target: &mut self.last_volume_target,
+                                video_speed_popup_open: &mut video_speed_popup_open,
+                                last_drawn_speed_popup_rect: &mut last_drawn_speed_popup_rect,
+                                audio_track_menu_open: &mut audio_track_menu_open,
+                                seek_strip_menu_open: &mut seek_strip_menu_open,
+                                commands: &mut commands,
+                                #[cfg(feature = "test-script")]
+                                ui_smoke_audio_controls: &mut ui_smoke_audio_controls,
+                            },
+                        );
+                        audio_track_button_rect = track_button;
+                        seek_strip_menu_button_rect = strip_button;
+                        let seek_row_geometry = native_seek_row_rects(seek_row_rect);
+                        let bar_rect = seek_row_geometry.bar_rect;
+                        let hit_rect = seek_row_geometry.hit_rect;
+                        let seek_row_available = normal_seek_bar_visible
+                            && hit_rect.width() > 0.0
+                            && hit_rect.height() > 0.0;
+
+                        if seek_row_available {
+                            painter.rect_filled(bar_rect, 2.0, egui::Color32::from_gray(74));
+                            if position_controls_available {
+                                let progress =
+                                    (position_secs / duration_secs).clamp(0.0, 1.0) as f32;
+                                let filled = egui::Rect::from_min_max(
+                                    bar_rect.min,
+                                    egui::pos2(
+                                        bar_rect.min.x + bar_rect.width() * progress,
+                                        bar_rect.max.y,
                                     ),
-                                    seek_strip_unavailable_tooltip,
-                                    video_metadata: video_metadata.as_ref(),
-                                },
-                                NativeBottomControlOwners {
-                                    text_cache: &mut self.bottom_hud_text,
-                                    frame_step_hold: &mut frame_step_hold,
-                                    last_volume_target: &mut self.last_volume_target,
-                                    video_speed_popup_open: &mut video_speed_popup_open,
-                                    last_drawn_speed_popup_rect: &mut last_drawn_speed_popup_rect,
-                                    audio_track_menu_open: &mut audio_track_menu_open,
-                                    seek_strip_menu_open: &mut seek_strip_menu_open,
-                                    commands: &mut commands,
-                                    #[cfg(feature = "test-script")]
-                                    ui_smoke_audio_controls: &mut ui_smoke_audio_controls,
-                                },
-                            );
-                            audio_track_button_rect = track_button;
-                            seek_strip_menu_button_rect = strip_button;
-                            let seek_row_geometry = native_seek_row_rects(seek_row_rect);
-                            let bar_rect = seek_row_geometry.bar_rect;
-                            let hit_rect = seek_row_geometry.hit_rect;
-                            let seek_row_available = normal_seek_bar_visible
-                                && hit_rect.width() > 0.0
-                                && hit_rect.height() > 0.0;
-
-                            if seek_row_available {
-                                painter.rect_filled(bar_rect, 2.0, egui::Color32::from_gray(74));
-                                if position_controls_available {
-                                    let progress =
-                                        (position_secs / duration_secs).clamp(0.0, 1.0) as f32;
-                                    let filled = egui::Rect::from_min_max(
-                                        bar_rect.min,
-                                        egui::pos2(
-                                            bar_rect.min.x + bar_rect.width() * progress,
-                                            bar_rect.max.y,
-                                        ),
-                                    );
-                                    painter.rect_filled(
-                                        filled,
-                                        2.0,
-                                        egui::Color32::from_rgb(228, 228, 228),
-                                    );
-                                }
-                                for tick in crate::seek_ruler::duration_ruler_ticks(
-                                    duration_secs,
-                                    bar_rect.width(),
-                                    crate::seek_ruler::SEEK_RULER_TIME_MIN_SPACING,
-                                ) {
-                                    let x = bar_rect.min.x + bar_rect.width() * tick.fraction;
-                                    let top = bar_rect.bottom() + crate::seek_ruler::SEEK_RULER_GAP;
-                                    let (height, gray) = if tick.major {
-                                        (
-                                            crate::seek_ruler::SEEK_RULER_MAJOR_HEIGHT,
-                                            crate::seek_ruler::SEEK_RULER_MAJOR_GRAY,
-                                        )
-                                    } else {
-                                        (
-                                            crate::seek_ruler::SEEK_RULER_MINOR_HEIGHT,
-                                            crate::seek_ruler::SEEK_RULER_MINOR_GRAY,
-                                        )
-                                    };
-                                    painter.line_segment(
-                                        [egui::pos2(x, top), egui::pos2(x, top + height)],
-                                        egui::Stroke::new(
-                                            crate::seek_ruler::SEEK_RULER_STROKE_WIDTH,
-                                            egui::Color32::from_gray(gray),
-                                        ),
-                                    );
-                                }
-                                if position_controls_available {
-                                    super::overlay_draw::draw_ab_repeat_range(
-                                        painter,
-                                        bar_rect,
-                                        duration_secs,
-                                        ab_repeat,
-                                    );
-                                    for marker in &timeline_markers {
-                                        draw_timeline_marker(
-                                            painter,
-                                            bar_rect,
-                                            duration_secs,
-                                            *marker,
-                                        );
-                                    }
-                                }
+                                );
+                                painter.rect_filled(
+                                    filled,
+                                    2.0,
+                                    egui::Color32::from_rgb(228, 228, 228),
+                                );
                             }
-
-                            let seek_resp = ui.interact(
-                                if seek_row_available {
-                                    hit_rect
-                                } else {
-                                    egui::Rect::NOTHING
-                                },
-                                egui::Id::unique("native_video_seek_hit"),
-                                if seek_row_available && position_controls_available {
-                                    egui::Sense::click_and_drag()
-                                } else {
-                                    egui::Sense::hover()
-                                },
-                            );
-                            if seek_row_available
-                                && position_controls_available
-                                && seek_resp.hovered()
-                            {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-                            }
-                            if seek_row_available && position_controls_available {
-                                let target_at = |pos: egui::Pos2| {
-                                    let x = pos.x.clamp(bar_rect.min.x, bar_rect.max.x);
-                                    let frac =
-                                        ((x - bar_rect.min.x) / bar_rect.width()).clamp(0.0, 1.0);
-                                    duration_secs * frac as f64
-                                };
-                                if seek_resp.drag_started()
-                                    && let Some(pointer) = seek_resp.interact_pointer_pos()
-                                    && let origin =
-                                        pointer - seek_resp.total_drag_delta().unwrap_or_default()
-                                {
-                                    seek_row_gesture =
-                                        Some(crate::video::seek_strip::SeekRowGesture::new(origin));
-                                }
-                                if let Some(termination) = pointer_termination
-                                    && let Some(gesture) = seek_row_gesture.take()
-                                {
-                                    commands.extend(finish_native_seek_row(
-                                        gesture,
-                                        termination,
-                                        target_at,
-                                        last_seek_target_secs,
-                                        seek_strip_material_available && !seek_strip_visible,
-                                    ));
-                                    last_seek_target_secs = None;
-                                } else if seek_resp.clicked()
-                                    && !matches!(
-                                        pointer_termination,
-                                        Some(NativePointerTermination::Cancelled { .. })
+                            for tick in crate::seek_ruler::duration_ruler_ticks(
+                                duration_secs,
+                                bar_rect.width(),
+                                crate::seek_ruler::SEEK_RULER_TIME_MIN_SPACING,
+                            ) {
+                                let x = bar_rect.min.x + bar_rect.width() * tick.fraction;
+                                let top = bar_rect.bottom() + crate::seek_ruler::SEEK_RULER_GAP;
+                                let (height, gray) = if tick.major {
+                                    (
+                                        crate::seek_ruler::SEEK_RULER_MAJOR_HEIGHT,
+                                        crate::seek_ruler::SEEK_RULER_MAJOR_GRAY,
                                     )
-                                    && let Some(pos) = seek_resp.interact_pointer_pos()
-                                {
-                                    let target_secs = target_at(pos);
-                                    last_seek_target_secs = Some(target_secs);
-                                    commands.push(NativeOverlayCommand::Seek { target_secs });
-                                } else if seek_resp.dragged()
-                                    && let Some(pos) = seek_resp.interact_pointer_pos()
-                                    && let Some(gesture) = seek_row_gesture.as_mut()
-                                {
-                                    let was_open = matches!(
-                                        gesture,
-                                        crate::video::seek_strip::SeekRowGesture::OpenStrip { .. }
-                                    );
-                                    match gesture.update(pos) {
-                                        crate::video::seek_strip::SeekRowDecision::OpenStrip => {
-                                            if seek_strip_material_available
-                                                && !seek_strip_visible
-                                                && !was_open
-                                            {
-                                                last_seek_target_secs = None;
-                                                commands.push(NativeOverlayCommand::OpenSeekStrip);
-                                            }
-                                        }
-                                        crate::video::seek_strip::SeekRowDecision::Scrub => {
-                                            let target_secs = target_at(pos);
-                                            let should_emit = last_seek_target_secs
-                                                .map(|previous| {
-                                                    (previous - target_secs).abs() >= 0.10
-                                                })
-                                                .unwrap_or(true);
-                                            if should_emit {
-                                                last_seek_target_secs = Some(target_secs);
-                                                commands.push(NativeOverlayCommand::Seek {
-                                                    target_secs,
-                                                });
-                                            }
-                                        }
-                                        crate::video::seek_strip::SeekRowDecision::Undecided => {}
-                                    }
-                                }
-                            } else {
-                                seek_row_gesture = None;
-                                last_seek_target_secs = None;
+                                } else {
+                                    (
+                                        crate::seek_ruler::SEEK_RULER_MINOR_HEIGHT,
+                                        crate::seek_ruler::SEEK_RULER_MINOR_GRAY,
+                                    )
+                                };
+                                painter.line_segment(
+                                    [egui::pos2(x, top), egui::pos2(x, top + height)],
+                                    egui::Stroke::new(
+                                        crate::seek_ruler::SEEK_RULER_STROKE_WIDTH,
+                                        egui::Color32::from_gray(gray),
+                                    ),
+                                );
                             }
-                            // 速度 popup が開いているときは、popup 内のアイテムを選びに行く
-                            // カーソル動線が seek_row を横切るため preview を抑止する。ストリップは
-                            // 別の抑止理由ではなく、seek row と同じ単一 target の producer になる。
-                            let seek_preview_allowed = native_seek_preview_requests_allowed(
-                                position_controls_available,
-                                audio_only,
-                                video_speed_popup_open,
-                                seek_hover_preview_mode,
-                                thumbnail_strip_visible_for_preview_policy,
+                            if position_controls_available {
+                                draw_ab_repeat_range(painter, bar_rect, duration_secs, ab_repeat);
+                                for marker in &timeline_markers {
+                                    draw_timeline_marker(painter, bar_rect, duration_secs, *marker);
+                                }
+                            }
+                        }
+
+                        let seek_resp = ui.interact(
+                            if seek_row_available {
+                                hit_rect
+                            } else {
+                                egui::Rect::NOTHING
+                            },
+                            egui::Id::unique("native_video_seek_hit"),
+                            if seek_row_available && position_controls_available {
+                                egui::Sense::click_and_drag()
+                            } else {
+                                egui::Sense::hover()
+                            },
+                        );
+                        if seek_row_available && position_controls_available && seek_resp.hovered()
+                        {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                        }
+                        if seek_row_available && position_controls_available {
+                            let target_at = |pos: egui::Pos2| {
+                                let x = pos.x.clamp(bar_rect.min.x, bar_rect.max.x);
+                                let frac =
+                                    ((x - bar_rect.min.x) / bar_rect.width()).clamp(0.0, 1.0);
+                                duration_secs * frac as f64
+                            };
+                            if seek_resp.drag_started()
+                                && let Some(pointer) = seek_resp.interact_pointer_pos()
+                                && let origin =
+                                    pointer - seek_resp.total_drag_delta().unwrap_or_default()
+                            {
+                                seek_row_gesture =
+                                    Some(crate::video::seek_strip::SeekRowGesture::new(origin));
+                            }
+                            if let Some(termination) = pointer_termination
+                                && let Some(gesture) = seek_row_gesture.take()
+                            {
+                                commands.extend(finish_native_seek_row(
+                                    gesture,
+                                    termination,
+                                    target_at,
+                                    last_seek_target_secs,
+                                    seek_strip_material_available && !seek_strip_visible,
+                                ));
+                                last_seek_target_secs = None;
+                            } else if seek_resp.clicked()
+                                && !matches!(
+                                    pointer_termination,
+                                    Some(NativePointerTermination::Cancelled { .. })
+                                )
+                                && let Some(pos) = seek_resp.interact_pointer_pos()
+                            {
+                                let target_secs = target_at(pos);
+                                last_seek_target_secs = Some(target_secs);
+                                commands.push(NativeOverlayCommand::Seek { target_secs });
+                            } else if seek_resp.dragged()
+                                && let Some(pos) = seek_resp.interact_pointer_pos()
+                                && let Some(gesture) = seek_row_gesture.as_mut()
+                            {
+                                let was_open = matches!(
+                                    gesture,
+                                    crate::video::seek_strip::SeekRowGesture::OpenStrip { .. }
+                                );
+                                match gesture.update(pos) {
+                                    crate::video::seek_strip::SeekRowDecision::OpenStrip => {
+                                        if seek_strip_material_available
+                                            && !seek_strip_visible
+                                            && !was_open
+                                        {
+                                            last_seek_target_secs = None;
+                                            commands.push(NativeOverlayCommand::OpenSeekStrip);
+                                        }
+                                    }
+                                    crate::video::seek_strip::SeekRowDecision::Scrub => {
+                                        let target_secs = target_at(pos);
+                                        let should_emit = last_seek_target_secs
+                                            .map(|previous| (previous - target_secs).abs() >= 0.10)
+                                            .unwrap_or(true);
+                                        if should_emit {
+                                            last_seek_target_secs = Some(target_secs);
+                                            commands
+                                                .push(NativeOverlayCommand::Seek { target_secs });
+                                        }
+                                    }
+                                    crate::video::seek_strip::SeekRowDecision::Undecided => {}
+                                }
+                            }
+                        } else {
+                            seek_row_gesture = None;
+                            last_seek_target_secs = None;
+                        }
+                        // 速度 popup が開いているときは、popup 内のアイテムを選びに行く
+                        // カーソル動線が seek_row を横切るため preview を抑止する。ストリップは
+                        // 別の抑止理由ではなく、seek row と同じ単一 target の producer になる。
+                        let seek_preview_allowed = native_seek_preview_requests_allowed(
+                            position_controls_available,
+                            audio_only,
+                            video_speed_popup_open,
+                            seek_hover_preview_mode,
+                            thumbnail_strip_visible_for_preview_policy,
+                        );
+                        let strip_preview_active = if seek_preview_allowed {
+                            match seek_strip_preview_hover {
+                                NativeSeekStripPreviewHover::Target(target) => {
+                                    // ストリップは自分が指されている x をそのまま渡す。
+                                    // 時刻からシークバー上の x を引き直すと、軸が違うので
+                                    // ポインタから離れた場所へ出る。
+                                    let anchor = pointer_pos
+                                        .map(|pos| pos.x)
+                                        .unwrap_or(overlay_width_points * 0.5);
+                                    set_seek_preview_target(
+                                        &mut hover_preview_target_secs,
+                                        &mut hover_preview_anchor_x,
+                                        Some((target.clamp(0.0, duration_secs), anchor)),
+                                    );
+                                    true
+                                }
+                                NativeSeekStripPreviewHover::Suppress => {
+                                    set_seek_preview_target(
+                                        &mut hover_preview_target_secs,
+                                        &mut hover_preview_anchor_x,
+                                        None,
+                                    );
+                                    false
+                                }
+                                NativeSeekStripPreviewHover::Outside => false,
+                            }
+                        } else {
+                            set_seek_preview_target(
+                                &mut hover_preview_target_secs,
+                                &mut hover_preview_anchor_x,
+                                None,
                             );
-                            let strip_preview_active = if seek_preview_allowed {
-                                match seek_strip_preview_hover {
-                                    NativeSeekStripPreviewHover::Target(target) => {
-                                        // ストリップは自分が指されている x をそのまま渡す。
-                                        // 時刻からシークバー上の x を引き直すと、軸が違うので
-                                        // ポインタから離れた場所へ出る。
-                                        let anchor = pointer_pos
-                                            .map(|pos| pos.x)
-                                            .unwrap_or(overlay_width_points * 0.5);
-                                        set_seek_preview_target(
-                                            &mut hover_preview_target_secs,
-                                            &mut hover_preview_anchor_x,
-                                            Some((target.clamp(0.0, duration_secs), anchor)),
-                                        );
-                                        true
+                            false
+                        };
+                        if seek_preview_allowed
+                            && !strip_preview_active
+                            && seek_resp.hovered()
+                            && let Some(pos) = pointer_pos
+                        {
+                            let x = pos.x.clamp(bar_rect.min.x, bar_rect.max.x);
+                            let frac = ((x - bar_rect.min.x) / bar_rect.width()).clamp(0.0, 1.0);
+                            set_seek_preview_target(
+                                &mut hover_preview_target_secs,
+                                &mut hover_preview_anchor_x,
+                                Some((duration_secs * frac as f64, x)),
+                            );
+                        }
+                        if position_controls_available
+                            && let Some(target) = hover_preview_target_secs
+                        {
+                            // プレビューは「指している物の上」に出す。anchor が無い経路
+                            // (状態復元など) だけ、従来どおりシークバー上の位置へ落とす。
+                            let x = hover_preview_anchor_x.unwrap_or_else(|| {
+                                let frac = (target / duration_secs).clamp(0.0, 1.0) as f32;
+                                bar_rect.min.x + bar_rect.width() * frac
+                            });
+                            let hover_preview_bookmarked = target_has_marker(
+                                &timeline_markers,
+                                target,
+                                duration_secs,
+                                |kind| kind == NativeOverlayTimelineMarkerKind::Bookmark,
+                            );
+                            let strip_rect = seek_strip_visible.then_some(seek_strip_layout.rect);
+                            if let Some(preview_layout) = native_seek_preview_layout(
+                                overlay_width_points,
+                                x,
+                                hud_rect,
+                                strip_rect,
+                                bar_visibility.top_bar_visible,
+                                seek_preview_size,
+                                seek_preview_size_values,
+                            ) {
+                                let preview_rect = preview_layout.preview_rect;
+                                let action_rect = preview_layout.action_rect;
+                                // 動画 HUD 2 段化リデザイン (実機フィードバック反映 #1):
+                                // corridor の下端は **seek_row (シーク行) 底辺** まで。
+                                // 旧 1 段の名残で hud_rect.max.y まで伸ばすと、controls 行に
+                                // カーソルを降ろした瞬間も「まだ corridor 内」と判定されて
+                                // hover preview が居座り、下のボタン (frame step / camera / 音量
+                                // 等) を押しに行くときに preview が被さってしまう。
+                                // corridor を seek_row 内に限定することで、controls 行に
+                                // カーソルが入った瞬間 preview を即座に隠す。
+                                let preview_corridor_rect = egui::Rect::from_min_max(
+                                    egui::pos2(preview_rect.min.x - 8.0, preview_rect.max.y),
+                                    egui::pos2(preview_rect.max.x + 8.0, seek_row_rect.max.y),
+                                );
+                                let pointer_in_preview = pointer_pos.is_some_and(|pos| {
+                                    preview_rect.expand(8.0).contains(pos)
+                                        || preview_corridor_rect.contains(pos)
+                                });
+                                if !seek_resp.hovered()
+                                    && !strip_preview_active
+                                    && !pointer_in_preview
+                                {
+                                    set_seek_preview_target(
+                                        &mut hover_preview_target_secs,
+                                        &mut hover_preview_anchor_x,
+                                        None,
+                                    );
+                                } else {
+                                    // 実機修正 (2026-05-12 P1 #2): 実描画 rect を記録。
+                                    // `compute_hud_regions` が region 計算で読む。
+                                    last_drawn_preview_rect = Some(preview_rect);
+                                    let request_due = last_thumbnail_request_secs
+                                        .map(|previous| (previous - target).abs() >= 0.25)
+                                        .unwrap_or(true)
+                                        || last_thumbnail_request_at
+                                            .map(|last| {
+                                                last.elapsed() >= Duration::from_millis(250)
+                                            })
+                                            .unwrap_or(true);
+                                    if request_due {
+                                        last_thumbnail_request_secs = Some(target);
+                                        last_thumbnail_request_at = Some(Instant::now());
+                                        commands.push(NativeOverlayCommand::RequestSeekThumbnail {
+                                            target_secs: target,
+                                            bar_width_points: bar_rect.width() as f64,
+                                            pixels_per_point: self.pixels_per_point as f64,
+                                        });
                                     }
-                                    NativeSeekStripPreviewHover::Suppress => {
-                                        set_seek_preview_target(
-                                            &mut hover_preview_target_secs,
-                                            &mut hover_preview_anchor_x,
-                                            None,
-                                        );
-                                        false
+                                    // 動画 HUD 2 段化リデザイン (Phase 3): hover カーソル縦線は
+                                    // **シーク行内のみ** に描く (旧 1 段では HUD 全体に伸びていた)。
+                                    // 2 段化後に HUD 全体へ伸ばすとコントロール行のボタン上に線が
+                                    // 重なって視認性が下がる。
+                                    painter.line_segment(
+                                        [
+                                            egui::pos2(x, seek_row_rect.min.y + 4.0),
+                                            egui::pos2(x, seek_row_rect.max.y - 4.0),
+                                        ],
+                                        egui::Stroke::new(
+                                            1.5,
+                                            egui::Color32::from_rgb(255, 88, 88),
+                                        ),
+                                    );
+
+                                    let thumbnail_matches =
+                                        hover_thumbnail.as_ref().is_some_and(|thumb| {
+                                            crate::video::thumbnail::is_within_tolerance(
+                                                target,
+                                                thumb.target_secs,
+                                                thumb.match_tolerance_secs,
+                                            )
+                                        });
+                                    let [pin_rect, bookmark_rect] =
+                                        native_seek_preview_action_rects(action_rect);
+                                    let pin_resp = ui.interact(
+                                        pin_rect,
+                                        egui::Id::unique("native_video_hover_pin"),
+                                        egui::Sense::click(),
+                                    );
+                                    let bookmark_resp = ui.interact(
+                                        bookmark_rect,
+                                        egui::Id::unique("native_video_hover_bookmark"),
+                                        egui::Sense::click(),
+                                    );
+                                    paint_native_seek_preview(
+                                        &preview_painter,
+                                        preview_layout,
+                                        NativeSeekPreviewVisualState {
+                                            thumbnail: hover_texture_id
+                                                .zip(hover_thumbnail.as_ref())
+                                                .map(|(texture_id, thumb)| {
+                                                    (
+                                                        texture_id,
+                                                        egui::vec2(
+                                                            thumb.width as f32,
+                                                            thumb.height as f32,
+                                                        ),
+                                                    )
+                                                }),
+                                            thumbnail_matches,
+                                            pin_hovered: pin_resp.hovered(),
+                                            pin_active: hover_preview_pinned,
+                                            bookmark_hovered: bookmark_resp.hovered(),
+                                            bookmark_active: hover_preview_bookmarked,
+                                            target_secs: target,
+                                        },
+                                    );
+                                    let pin_resp =
+                                        pin_resp.hover_tip_dark(native_label_with_shortcut(
+                                            if hover_preview_pinned {
+                                                "この位置でピン留めを上書き"
+                                            } else {
+                                                "この位置をピン留め"
+                                            },
+                                            shortcut_labels.and_then(|s| s.pin.as_deref()),
+                                        ));
+                                    if pin_resp.clicked() {
+                                        commands.push(NativeOverlayCommand::SetPinAt {
+                                            target_secs: target,
+                                        });
                                     }
-                                    NativeSeekStripPreviewHover::Outside => false,
+                                    let bookmark_resp =
+                                        bookmark_resp.hover_tip_dark(native_label_with_shortcut(
+                                            if hover_preview_bookmarked {
+                                                "ブックマーク済み"
+                                            } else {
+                                                "ブックマークを追加"
+                                            },
+                                            shortcut_labels.and_then(|s| s.bookmark.as_deref()),
+                                        ));
+                                    if bookmark_resp.clicked() {
+                                        commands.push(NativeOverlayCommand::AddBookmarkAt {
+                                            target_secs: target,
+                                        });
+                                    }
                                 }
                             } else {
                                 set_seek_preview_target(
@@ -16910,361 +17087,173 @@ impl NativeEguiOverlayState {
                                     &mut hover_preview_anchor_x,
                                     None,
                                 );
-                                false
-                            };
-                            if seek_preview_allowed
-                                && !strip_preview_active
-                                && seek_resp.hovered()
-                                && let Some(pos) = pointer_pos
-                            {
-                                let x = pos.x.clamp(bar_rect.min.x, bar_rect.max.x);
-                                let frac =
-                                    ((x - bar_rect.min.x) / bar_rect.width()).clamp(0.0, 1.0);
-                                set_seek_preview_target(
-                                    &mut hover_preview_target_secs,
-                                    &mut hover_preview_anchor_x,
-                                    Some((duration_secs * frac as f64, x)),
-                                );
                             }
-                            if position_controls_available
-                                && let Some(target) = hover_preview_target_secs
-                            {
-                                // プレビューは「指している物の上」に出す。anchor が無い経路
-                                // (状態復元など) だけ、従来どおりシークバー上の位置へ落とす。
-                                let x = hover_preview_anchor_x.unwrap_or_else(|| {
-                                    let frac = (target / duration_secs).clamp(0.0, 1.0) as f32;
-                                    bar_rect.min.x + bar_rect.width() * frac
-                                });
-                                let hover_preview_bookmarked = target_has_marker(
-                                    &timeline_markers,
-                                    target,
-                                    duration_secs,
-                                    |kind| kind == NativeOverlayTimelineMarkerKind::Bookmark,
-                                );
-                                let strip_rect =
-                                    seek_strip_visible.then_some(seek_strip_layout.rect);
-                                if let Some(preview_layout) = native_seek_preview_layout(
-                                    overlay_width_points,
-                                    x,
-                                    hud_rect,
-                                    strip_rect,
-                                    bar_visibility.top_bar_visible,
-                                    seek_preview_size,
-                                    seek_preview_size_values,
-                                ) {
-                                    let preview_rect = preview_layout.preview_rect;
-                                    let action_rect = preview_layout.action_rect;
-                                    // 動画 HUD 2 段化リデザイン (実機フィードバック反映 #1):
-                                    // corridor の下端は **seek_row (シーク行) 底辺** まで。
-                                    // 旧 1 段の名残で hud_rect.max.y まで伸ばすと、controls 行に
-                                    // カーソルを降ろした瞬間も「まだ corridor 内」と判定されて
-                                    // hover preview が居座り、下のボタン (frame step / camera / 音量
-                                    // 等) を押しに行くときに preview が被さってしまう。
-                                    // corridor を seek_row 内に限定することで、controls 行に
-                                    // カーソルが入った瞬間 preview を即座に隠す。
-                                    let preview_corridor_rect = egui::Rect::from_min_max(
-                                        egui::pos2(preview_rect.min.x - 8.0, preview_rect.max.y),
-                                        egui::pos2(preview_rect.max.x + 8.0, seek_row_rect.max.y),
-                                    );
-                                    let pointer_in_preview = pointer_pos.is_some_and(|pos| {
-                                        preview_rect.expand(8.0).contains(pos)
-                                            || preview_corridor_rect.contains(pos)
-                                    });
-                                    if !seek_resp.hovered()
-                                        && !strip_preview_active
-                                        && !pointer_in_preview
-                                    {
-                                        set_seek_preview_target(
-                                            &mut hover_preview_target_secs,
-                                            &mut hover_preview_anchor_x,
-                                            None,
-                                        );
-                                    } else {
-                                        // 実機修正 (2026-05-12 P1 #2): 実描画 rect を記録。
-                                        // `compute_hud_regions` が region 計算で読む。
-                                        last_drawn_preview_rect = Some(preview_rect);
-                                        let request_due = last_thumbnail_request_secs
-                                            .map(|previous| (previous - target).abs() >= 0.25)
-                                            .unwrap_or(true)
-                                            || last_thumbnail_request_at
-                                                .map(|last| {
-                                                    last.elapsed() >= Duration::from_millis(250)
-                                                })
-                                                .unwrap_or(true);
-                                        if request_due {
-                                            last_thumbnail_request_secs = Some(target);
-                                            last_thumbnail_request_at = Some(Instant::now());
-                                            commands.push(
-                                                NativeOverlayCommand::RequestSeekThumbnail {
-                                                    target_secs: target,
-                                                    bar_width_points: bar_rect.width() as f64,
-                                                    pixels_per_point: self.pixels_per_point as f64,
-                                                },
-                                            );
-                                        }
-                                        // 動画 HUD 2 段化リデザイン (Phase 3): hover カーソル縦線は
-                                        // **シーク行内のみ** に描く (旧 1 段では HUD 全体に伸びていた)。
-                                        // 2 段化後に HUD 全体へ伸ばすとコントロール行のボタン上に線が
-                                        // 重なって視認性が下がる。
-                                        painter.line_segment(
-                                            [
-                                                egui::pos2(x, seek_row_rect.min.y + 4.0),
-                                                egui::pos2(x, seek_row_rect.max.y - 4.0),
-                                            ],
-                                            egui::Stroke::new(
-                                                1.5,
-                                                egui::Color32::from_rgb(255, 88, 88),
-                                            ),
-                                        );
+                        }
 
-                                        let thumbnail_matches =
-                                            hover_thumbnail.as_ref().is_some_and(|thumb| {
-                                                crate::video::thumbnail::is_within_tolerance(
-                                                    target,
-                                                    thumb.target_secs,
-                                                    thumb.match_tolerance_secs,
-                                                )
-                                            });
-                                        let [pin_rect, bookmark_rect] =
-                                            native_seek_preview_action_rects(action_rect);
-                                        let pin_resp = ui.interact(
-                                            pin_rect,
-                                            egui::Id::unique("native_video_hover_pin"),
-                                            egui::Sense::click(),
-                                        );
-                                        let bookmark_resp = ui.interact(
-                                            bookmark_rect,
-                                            egui::Id::unique("native_video_hover_bookmark"),
-                                            egui::Sense::click(),
-                                        );
-                                        paint_native_seek_preview(
-                                            &preview_painter,
-                                            preview_layout,
-                                            NativeSeekPreviewVisualState {
-                                                thumbnail: hover_texture_id
-                                                    .zip(hover_thumbnail.as_ref())
-                                                    .map(|(texture_id, thumb)| {
-                                                        (
-                                                            texture_id,
-                                                            egui::vec2(
-                                                                thumb.width as f32,
-                                                                thumb.height as f32,
-                                                            ),
-                                                        )
-                                                    }),
-                                                thumbnail_matches,
-                                                pin_hovered: pin_resp.hovered(),
-                                                pin_active: hover_preview_pinned,
-                                                bookmark_hovered: bookmark_resp.hovered(),
-                                                bookmark_active: hover_preview_bookmarked,
-                                                target_secs: target,
-                                            },
-                                        );
-                                        let pin_resp =
-                                            pin_resp.hover_tip_dark(native_label_with_shortcut(
-                                                if hover_preview_pinned {
-                                                    "この位置でピン留めを上書き"
-                                                } else {
-                                                    "この位置をピン留め"
-                                                },
-                                                shortcut_labels.and_then(|s| s.pin.as_deref()),
-                                            ));
-                                        if pin_resp.clicked() {
-                                            commands.push(NativeOverlayCommand::SetPinAt {
-                                                target_secs: target,
-                                            });
-                                        }
-                                        let bookmark_resp = bookmark_resp.hover_tip_dark(
-                                            native_label_with_shortcut(
-                                                if hover_preview_bookmarked {
-                                                    "ブックマーク済み"
-                                                } else {
-                                                    "ブックマークを追加"
-                                                },
-                                                shortcut_labels.and_then(|s| s.bookmark.as_deref()),
-                                            ),
-                                        );
-                                        if bookmark_resp.clicked() {
-                                            commands.push(NativeOverlayCommand::AddBookmarkAt {
-                                                target_secs: target,
-                                            });
-                                        }
-                                    }
-                                } else {
-                                    set_seek_preview_target(
-                                        &mut hover_preview_target_secs,
-                                        &mut hover_preview_anchor_x,
-                                        None,
-                                    );
-                                }
-                            }
-
-                            if cfg!(debug_assertions) {
-                                let pointer = pointer_pos
-                                    .map(|p| format!("{:.0},{:.0}", p.x, p.y))
-                                    .unwrap_or_else(|| "outside".to_string());
-                                painter.text(
-                                    egui::pos2(hud_rect.max.x - 12.0, hud_rect.min.y + 10.0),
-                                    egui::Align2::RIGHT_TOP,
-                                    format!(
-                                        "native overlay events={event_count} pointer={pointer}"
-                                    ),
-                                    egui::FontId::proportional(10.0),
-                                    egui::Color32::from_rgb(150, 150, 150),
-                                );
-                            }
-                            if hud_dimmed {
-                                painter.rect_filled(
-                                    hud_rect,
-                                    0.0,
-                                    egui::Color32::from_rgba_unmultiplied(0, 0, 0, 86),
-                                );
-                            }
-                        });
-                    // ストリップのメニューはボタンを描いた後、同じ pass の中で吊るす。
-                    // 下 HUD の Area の外に出すのは、Area 内では上へはみ出せないため。
-                    if let Some(button_rect) = seek_strip_menu_button_rect {
-                        let seek_strip_view = seek_strip.as_ref().map_or(
-                            crate::video::seek_strip_layout::SeekStripView::Hidden,
-                            |strip| {
-                                crate::video::seek_strip_layout::SeekStripView::showing(
-                                    strip.center.mode(),
-                                    strip.span,
-                                )
-                            },
-                        );
-                        draw_native_seek_strip_menu(
-                            ctx,
-                            egui::Rect::from_min_size(
-                                egui::Pos2::ZERO,
-                                egui::vec2(overlay_width_points, overlay_height_points),
-                            ),
-                            button_rect,
-                            seek_strip_view,
-                            seek_strip_height,
-                            seek_strip_height_values,
-                            seek_preview_size,
-                            seek_preview_size_values,
-                            seek_strip.as_ref().map(|strip| strip.stamp),
-                            &mut seek_strip_menu_open,
-                            &mut seek_strip_menu_rect,
-                            &mut commands,
-                        );
-                    } else {
-                        seek_strip_menu_open = false;
-                    }
-                    if let Some(button_rect) = audio_track_button_rect {
-                        if let Some(metadata) = video_metadata.as_ref() {
-                            draw_native_audio_track_menu(
+                        if cfg!(debug_assertions) {
+                            let pointer = pointer_pos
+                                .map(|p| format!("{:.0},{:.0}", p.x, p.y))
+                                .unwrap_or_else(|| "outside".to_string());
+                            painter.text(
+                                egui::pos2(hud_rect.max.x - 12.0, hud_rect.min.y + 10.0),
+                                egui::Align2::RIGHT_TOP,
+                                format!("native overlay events={event_count} pointer={pointer}"),
+                                egui::FontId::proportional(10.0),
+                                egui::Color32::from_rgb(150, 150, 150),
+                            );
+                        }
+                        if hud_dimmed {
+                            painter.rect_filled(
+                                hud_rect,
+                                0.0,
+                                egui::Color32::from_rgba_unmultiplied(0, 0, 0, 86),
+                            );
+                        }
+                    });
+                        // ストリップのメニューはボタンを描いた後、同じ pass の中で吊るす。
+                        // 下 HUD の Area の外に出すのは、Area 内では上へはみ出せないため。
+                        if let Some(button_rect) = seek_strip_menu_button_rect {
+                            let seek_strip_view = seek_strip.as_ref().map_or(
+                                crate::video::seek_strip_layout::SeekStripView::Hidden,
+                                |strip| {
+                                    crate::video::seek_strip_layout::SeekStripView::showing(
+                                        strip.center.mode(),
+                                        strip.span,
+                                    )
+                                },
+                            );
+                            draw_native_seek_strip_menu(
                                 ctx,
                                 egui::Rect::from_min_size(
                                     egui::Pos2::ZERO,
                                     egui::vec2(overlay_width_points, overlay_height_points),
                                 ),
                                 button_rect,
-                                &metadata.audio_track_rows,
-                                native_audio_track_menu_id(),
-                                &mut audio_track_menu_open,
-                                &mut audio_track_menu_rect,
+                                seek_strip_view,
+                                seek_strip_height,
+                                seek_strip_height_values,
+                                seek_preview_size,
+                                seek_preview_size_values,
+                                seek_strip.as_ref().map(|strip| strip.stamp),
+                                &mut seek_strip_menu_open,
+                                &mut seek_strip_menu_rect,
                                 &mut commands,
-                                #[cfg(feature = "test-script")]
-                                Some(&mut ui_smoke_audio_controls),
+                            );
+                        } else {
+                            seek_strip_menu_open = false;
+                        }
+                        if let Some(button_rect) = audio_track_button_rect {
+                            if let Some(metadata) = video_metadata.as_ref() {
+                                draw_native_audio_track_menu(
+                                    ctx,
+                                    egui::Rect::from_min_size(
+                                        egui::Pos2::ZERO,
+                                        egui::vec2(overlay_width_points, overlay_height_points),
+                                    ),
+                                    button_rect,
+                                    &metadata.audio_track_rows,
+                                    native_audio_track_menu_id(),
+                                    &mut audio_track_menu_open,
+                                    &mut audio_track_menu_rect,
+                                    &mut commands,
+                                    #[cfg(feature = "test-script")]
+                                    Some(&mut ui_smoke_audio_controls),
+                                );
+                            }
+                        } else {
+                            audio_track_menu_open = false;
+                        }
+                    } // ← `if bottom_hud_visible {` の閉じ (Codex 4周目 P1)
+                    // 進捗パネルは通常操作UIの後に置き、HUD↑↓だけを同じproducerでさらに後に描く。
+                    // 同じOrder::ForegroundのAreaは描画順 = z-orderなので、
+                    // metadata panel / jump panel / bookmark editor / bottom HUD より後に描けば
+                    // 全画面 blocker がそれらより前面に出てクリックを完全にキャプチャできる。
+                    // Codex 4周目 P1: bottom_hud_visible == false でも必ず実行 (HUD フェードアウト中も
+                    // 進捗 UI は出続ける)。
+                    if matches!(
+                        normalize_state_snap.ui_state,
+                        crate::video::normalize_types::NormalizeUiState::Scanning
+                    ) {
+                        if let Some(progress) = normalize_state_snap.progress.as_ref() {
+                            draw_native_normalize_progress(
+                                ctx,
+                                overlay_width_points,
+                                overlay_height_points,
+                                progress,
+                                normalize_file_nav_rects,
+                                &mut commands,
                             );
                         }
-                    } else {
-                        audio_track_menu_open = false;
                     }
-                } // ← `if bottom_hud_visible {` の閉じ (Codex 4周目 P1)
-                // 進捗パネルは通常操作UIの後に置き、HUD↑↓だけを同じproducerでさらに後に描く。
-                // 同じOrder::ForegroundのAreaは描画順 = z-orderなので、
-                // metadata panel / jump panel / bookmark editor / bottom HUD より後に描けば
-                // 全画面 blocker がそれらより前面に出てクリックを完全にキャプチャできる。
-                // Codex 4周目 P1: bottom_hud_visible == false でも必ず実行 (HUD フェードアウト中も
-                // 進捗 UI は出続ける)。
-                if matches!(
-                    normalize_state_snap.ui_state,
-                    crate::video::normalize_types::NormalizeUiState::Scanning
-                ) {
-                    if let Some(progress) = normalize_state_snap.progress.as_ref() {
-                        draw_native_normalize_progress(
+                    if normalize_scanning {
+                        if let Some(rects) = normalize_file_nav_rects {
+                            draw_native_scan_file_navigation(
+                                ctx,
+                                rects,
+                                shortcut_labels,
+                                &mut commands,
+                            );
+                        }
+                    }
+                    if touch_first_run_help_visible {
+                        draw_native_video_touch_first_run_help(
                             ctx,
                             overlay_width_points,
                             overlay_height_points,
-                            progress,
-                            normalize_file_nav_rects,
-                            &mut commands,
+                            ui_scale,
                         );
                     }
-                }
-                if normalize_scanning {
-                    if let Some(rects) = normalize_file_nav_rects {
-                        draw_native_scan_file_navigation(
-                            ctx,
-                            rects,
-                            shortcut_labels,
-                            &mut commands,
-                        );
+                })();
+                if let Some(snapshot) = &display_color_snapshot {
+                    let mut free = full_rect;
+                    if tile_overlay_visible {
+                        // The tile grid starts directly under the header. Never fall back to
+                        // a label over its cells when the header has no room.
+                        free = tile_indicator_free.unwrap_or(egui::Rect::NOTHING);
+                    } else {
+                        if let Some(rect) = draw_facts.left_rect {
+                            free.min.x = free.min.x.max(rect.right());
+                        }
+                        if let Some(rect) = draw_facts.right_rect {
+                            free.max.x = free.max.x.min(rect.left());
+                        }
                     }
-                }
-                if touch_first_run_help_visible {
-                    draw_native_video_touch_first_run_help(
+                    let mut layout = crate::cvd_sim::current_indicator_layout(ctx);
+                    layout.free = free;
+                    layout.obstacles.extend(
+                        [
+                            (!tile_overlay_visible)
+                                .then_some(draw_facts.top_rect)
+                                .flatten(),
+                            draw_facts.bottom_rect,
+                            draw_facts.strip_rect,
+                            last_drawn_preview_rect,
+                            last_drawn_toast_rect,
+                            last_drawn_vst3_panel_rect,
+                            last_drawn_speed_popup_rect,
+                            last_drawn_panorama_projection_popup_rect,
+                            last_drawn_more_popup_rect,
+                            last_drawn_bookmark_editor_rect,
+                            last_drawn_bulk_bookmark_dialog_rect,
+                            last_drawn_shortcut_help_rect,
+                            last_drawn_ring_picker_rect,
+                            last_drawn_ring_guide_rect,
+                            seek_strip_menu_rect,
+                            audio_track_menu_rect,
+                        ]
+                        .into_iter()
+                        .flatten(),
+                    );
+                    crate::cvd_sim::collect_floating_indicator_obstacles(ctx, &mut layout);
+                    crate::cvd_sim::publish_indicator_layout(ctx, layout.clone());
+                    let _ = crate::cvd_sim::paint_indicator_label(
                         ctx,
-                        overlay_width_points,
-                        overlay_height_points,
-                        ui_scale,
+                        &snapshot.label,
+                        &crate::cvd_sim::short_label(&snapshot.label),
+                        &layout,
                     );
                 }
-            })();
-            if let Some(snapshot) = &display_color_snapshot {
-                let mut free = full_rect;
-                if tile_overlay_visible {
-                    // The tile grid starts directly under the header. Never fall back to
-                    // a label over its cells when the header has no room.
-                    free = tile_indicator_free.unwrap_or(egui::Rect::NOTHING);
-                } else {
-                    if let Some(rect) = draw_facts.left_rect {
-                        free.min.x = free.min.x.max(rect.right());
-                    }
-                    if let Some(rect) = draw_facts.right_rect {
-                        free.max.x = free.max.x.min(rect.left());
-                    }
-                }
-                let mut layout = crate::cvd_sim::current_indicator_layout(ctx);
-                layout.free = free;
-                layout.obstacles.extend(
-                    [
-                        (!tile_overlay_visible)
-                            .then_some(draw_facts.top_rect)
-                            .flatten(),
-                        draw_facts.bottom_rect,
-                        draw_facts.strip_rect,
-                        last_drawn_preview_rect,
-                        last_drawn_toast_rect,
-                        last_drawn_vst3_panel_rect,
-                        last_drawn_speed_popup_rect,
-                        last_drawn_panorama_projection_popup_rect,
-                        last_drawn_more_popup_rect,
-                        last_drawn_bookmark_editor_rect,
-                        last_drawn_bulk_bookmark_dialog_rect,
-                        last_drawn_shortcut_help_rect,
-                        last_drawn_ring_picker_rect,
-                        last_drawn_ring_guide_rect,
-                        seek_strip_menu_rect,
-                        audio_track_menu_rect,
-                    ]
-                    .into_iter()
-                    .flatten(),
-                );
-                crate::cvd_sim::collect_floating_indicator_obstacles(ctx, &mut layout);
-                crate::cvd_sim::publish_indicator_layout(ctx, layout.clone());
-                let _ = crate::cvd_sim::paint_indicator_label(
-                    ctx,
-                    &snapshot.label,
-                    &crate::cvd_sim::short_label(&snapshot.label),
-                    &layout,
-                );
-            }
-        });
+            });
         let egui_run_ms = egui_run_t0.elapsed().as_secs_f64() * 1000.0;
         let egui_hover_pos = self.egui_ctx.pointer_hover_pos();
         crate::video::cursor_debug::log(format_args!(
