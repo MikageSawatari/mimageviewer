@@ -73278,69 +73278,185 @@ mod tests {
 
     #[test]
     fn progress_raw_small_window_large_strip_uses_standard_box_position() {
-        let ctx = egui::Context::default();
-        let mut app = still_seek_edge_test_app();
-        app.settings.still_seek_strip_height = crate::settings::StillSeekStripHeight::Maximum;
-        let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 90.0));
-        let output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(full),
-                ..Default::default()
-            },
-            |ui| {
-                let geometry = app.still_seek_geometry_for_idx(full, 3, false);
-                let (front, _) = app.capture_fs_front_pointer_input(&ctx, full);
-                app.draw_fullscreen_seek_overlay_with_geometry(
-                    ui, &ctx, full, 3, geometry, false, false, front,
-                );
-                assert!(app.fs_seek_overlay_visible);
-                let top = geometry.panel_rect(full).top();
-                assert!(top < 25.0, "{top}");
-                for style in [FsProgressStyle::LineOnly, FsProgressStyle::LineAndDetails] {
-                    let label = crate::ui_raw::RawLoadingStatus::Unsupported.label();
-                    let standard =
-                        crate::ui_raw::paint_processing_status_overlay(ui.painter(), full, &label);
-                    let mut line = FsProgressLine::Empty;
-                    let actual = crate::ui_raw::paint_progress_status_overlay(
-                        ui.painter(),
-                        full,
-                        Some(crate::ui_raw::RawLoadingStatus::Unsupported),
-                        "",
-                        style,
-                        &mut line,
-                        Some(top),
-                    )
-                    .unwrap();
-                    assert_eq!(actual, standard);
-                    assert!(full.contains_rect(actual));
-                    assert_eq!(line, FsProgressLine::Empty);
-                }
-            },
-        );
-        output.drop_without_applying_deltas();
+        // Fixed bars with sufficient image space, and hover-only bars both with
+        // and without room above the strip. A nearly empty reserved image is an
+        // existing Standard limitation and deliberately not a case to repair here.
+        for (locked, height) in [(true, 1200.0), (false, 1200.0), (false, 90.0)] {
+            let ctx = egui::Context::default();
+            let mut app = still_seek_edge_test_app();
+            app.settings.fullscreen_top_bar_locked = false;
+            app.settings.fullscreen_fixed_bar_gap_px = 0;
+            app.settings.still_seek_strip_height = crate::settings::StillSeekStripHeight::Maximum;
+            app.settings.set_still_bottom_lock(if locked {
+                crate::settings::BottomBarLock::BarAndStrip
+            } else {
+                crate::settings::BottomBarLock::None
+            });
+            let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, height));
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(full),
+                    events: vec![egui::Event::PointerMoved(egui::pos2(160.0, height - 2.0))],
+                    ..Default::default()
+                },
+                |ui| {
+                    let geometry = app.still_seek_geometry_for_idx(full, 3, false);
+                    let image = app.fullscreen_media_rect_with_geometry(full, 3, false, geometry);
+                    assert!(image.height() > 50.0);
+                    if locked {
+                        assert!(image.bottom() < full.bottom());
+                    } else {
+                        assert_eq!(image, full);
+                    }
+                    let (front, _) = app.capture_fs_front_pointer_input(&ctx, full);
+                    app.draw_fullscreen_seek_overlay_with_geometry(
+                        ui, &ctx, full, 3, geometry, false, false, front,
+                    );
+                    assert!(app.fs_seek_overlay_visible);
+                    let top = geometry.panel_rect(full).top();
+                    for style in [
+                        FsProgressStyle::Standard,
+                        FsProgressStyle::LineOnly,
+                        FsProgressStyle::LineAndDetails,
+                    ] {
+                        let label = crate::ui_raw::RawLoadingStatus::Unsupported.label();
+                        let standard = crate::ui_raw::paint_processing_status_overlay(
+                            ui.painter(),
+                            image,
+                            &label,
+                        );
+                        let mut line = FsProgressLine::Empty;
+                        let actual = crate::ui_raw::paint_progress_status_overlay(
+                            ui.painter(),
+                            image,
+                            Some(crate::ui_raw::RawLoadingStatus::Unsupported),
+                            "",
+                            style,
+                            &mut line,
+                            Some(top),
+                        )
+                        .unwrap();
+                        assert!(image.contains_rect(actual));
+                        assert_eq!(line, FsProgressLine::Empty);
+                        if style == FsProgressStyle::Standard || !locked && height == 90.0 {
+                            assert_eq!(actual, standard);
+                        } else {
+                            assert!(actual.bottom() < top);
+                        }
+                        if !locked && height == 1200.0 && style != FsProgressStyle::Standard {
+                            assert!(actual.top() < standard.top());
+                        }
+                    }
+                },
+            );
+            output.drop_without_applying_deltas();
+        }
     }
 
     #[test]
     fn progress_raw_detail_top_is_the_ai_avoidance_boundary() {
+        use crate::app::raw_page_store::{
+            RawDevelopBlocked, RawDevelopPhase, RawInstalledStage, RawPreviewPhase,
+        };
         let ctx = egui::Context::default();
-        let image = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 400.0));
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let mut line = FsProgressLine::Empty;
-            let bg = crate::ui_raw::paint_progress_status_overlay(
-                ui.painter(),
-                image,
-                Some(crate::ui_raw::RawLoadingStatus::Developing(40)),
-                "",
-                FsProgressStyle::LineAndDetails,
-                &mut line,
-                Some(300.0),
-            )
-            .unwrap();
-            assert!(bg.bottom() < 300.0);
-            let offset = fs_ai_status_bottom_offset(Some(300.0), Some(bg.top()), 400.0);
-            assert!(400.0 + offset < bg.top());
-        });
-        output.drop_without_applying_deltas();
+        crate::ui_fonts::configure_fonts(&ctx);
+        install_fs_navigator_input_tracking(&ctx);
+        let mut app = crate::app::raw_page_store::tests::app_with_raw_and_jpeg();
+        app.fullscreen_idx = Some(0);
+        app.native_video_in_window_active = true;
+        app.settings.page_turn_animation_enabled = false;
+        app.settings.fullscreen_progress_style = crate::settings::FullscreenProgressStyle::Subtle;
+        app.settings.fullscreen_processing_status_visible = true;
+        app.settings.fullscreen_prefetch_status_visible = false;
+        app.settings.fullscreen_top_bar_locked = false;
+        app.settings.set_still_seek_strip_visible(true);
+        app.settings
+            .set_still_bottom_lock(crate::settings::BottomBarLock::BarAndStrip);
+        app.settings.still_seek_strip_height = crate::settings::StillSeekStripHeight::Large;
+        app.settings.global_preset = Default::default();
+        app.settings.global_preset.upscale_model = Some("auto".into());
+        app.ai_upscale_enabled = true;
+        app.thumbnails = vec![ThumbnailState::Failed; 2];
+        app.image_metas = vec![Some((12000, 8000)); 2];
+        let pixels = Arc::new(egui::ColorImage::filled([3, 2], egui::Color32::GRAY));
+        let tex = ctx.load_texture(
+            "progress-raw-handoff-preview",
+            pixels.clone(),
+            egui::TextureOptions::LINEAR,
+        );
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::RawPreview {
+                preview: Some(crate::fs_animation::RawPreviewTexture {
+                    tex,
+                    pixels: pixels.clone(),
+                }),
+                developed_dims: [12000, 8000],
+                load_seq: 1,
+            },
+        );
+        let page = app.raw_pages.page_mut(0).unwrap();
+        page.stage = RawInstalledStage::PreviewShown;
+        page.preview = RawPreviewPhase::Done;
+        *page.develop.lock().unwrap() = RawDevelopPhase::Blocked(RawDevelopBlocked::Unsupported);
+        let raw_label = app.raw_loading_label(0).unwrap();
+        assert_eq!(raw_label, crate::ui_raw::RAW_BLOCKED_PREVIEW_NOTICE);
+        app.erase_base_cache
+            .insert(0, crate::app::EraseBaseSource::raster(pixels));
+        app.mask_pages.insert(0);
+        assert!(app.fs_erase_complete(0));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 900.0));
+        for pass in 0..5 {
+            let output = crate::test_ui::headless_paint_output(ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![egui::Event::PointerMoved(egui::pos2(450.0, 20.0))],
+                    ..Default::default()
+                },
+                |ctx| {
+                    ctx.root_ui(|root| app.render_fullscreen_viewport(root));
+                },
+            ));
+            if pass == 4 {
+                fn flatten<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
+                    if let egui::Shape::Vec(children) = shape {
+                        for child in children {
+                            flatten(child, out);
+                        }
+                    } else {
+                        out.push(shape);
+                    }
+                }
+                let mut shapes = Vec::new();
+                for clipped in &output.shapes {
+                    flatten(&clipped.shape, &mut shapes);
+                }
+                let raw_text = shapes
+                    .iter()
+                    .find_map(|shape| match shape {
+                        egui::Shape::Text(t) if t.galley.text() == raw_label => Some(t),
+                        _ => None,
+                    })
+                    .expect("the real fullscreen renderer painted the RAW result notification");
+                let raw_box =
+                    egui::Rect::from_min_size(raw_text.pos, raw_text.galley.size()).expand(4.0);
+                assert!(shapes.iter().any(|shape| matches!(shape, egui::Shape::Rect(r) if r.rect == raw_box && r.fill == egui::Color32::from_rgba_unmultiplied(0,0,0,200))));
+                // This value must be published by #9's production draw, never by
+                // this test. Removing its assignment or feeding None to #10 fails.
+                assert_eq!(app.fs_loading_label_top, Some(raw_box.top()));
+                assert!(shapes.iter().any(|shape| matches!(shape, egui::Shape::Text(t) if t.galley.text() == "消去補完済み")));
+                let status = ctx
+                    .memory(|m| m.area_rect(egui::Id::unique("fs_ai_status_overlay")))
+                    .expect("#10 was painted after the RAW box");
+                assert!(screen.contains_rect(raw_box) && screen.contains_rect(status));
+                assert!(!status.intersects(raw_box));
+                assert!(
+                    status.bottom() <= raw_box.top() - 5.0,
+                    "status={status:?}, RAW={raw_box:?}"
+                );
+            }
+            output.drop_without_applying_deltas();
+        }
     }
 
     #[test]
@@ -73431,7 +73547,6 @@ mod tests {
                                         );
                                         assert!(app.fs_seek_overlay_visible);
                                         panel = geometry.panel_rect(full);
-                                        app.fs_loading_label_top = Some(panel.top() - 45.0);
                                         let visible = fs_ai_status_seek_avoidance(
                                             false,
                                             app.fs_seek_overlay_visible,
@@ -73480,7 +73595,7 @@ mod tests {
                             .memory(|m| m.area_rect(egui::Id::unique("fs_ai_status_overlay")))
                             .unwrap();
                         assert!(screen.contains_rect(area));
-                        assert!(area.bottom() < app.fs_loading_label_top.unwrap());
+                        assert!(area.bottom() <= panel.top() - 19.0);
                     }
                     output.drop_without_applying_deltas();
                 }
@@ -73495,40 +73610,87 @@ mod tests {
         app.settings.fullscreen_progress_style = crate::settings::FullscreenProgressStyle::Subtle;
         app.settings.fullscreen_navigator_visible = true;
         app.settings.fullscreen_navigator_corner = FullscreenNavigatorCorner::TopRight;
-        app.fs_zoom = 2.0;
-        app.text_mode = true;
-        let (_tx, rx) = std::sync::mpsc::channel();
-        app.stamp_embed_pending = Some(crate::app::StampEmbedPending {
-            fs_idx: 0,
-            key: "overview".into(),
-            src_dims: (1.0, 1.0),
-            replace_target: None,
-            rx,
-            cancel: Arc::new(AtomicBool::new(false)),
-        });
+        app.settings
+            .set_still_bottom_lock(crate::settings::BottomBarLock::None);
+        app.settings.fullscreen_top_bar_locked = false;
         let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
-        let output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(full),
-                events: vec![egui::Event::PointerMoved(egui::pos2(780.0, 20.0))],
-                ..Default::default()
+        let transform = DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+            mirror_x: false,
+            pixel_fit: RectPixelFit::Texels,
+            page_idx: 0,
+            viewport_rect: full,
+            source_size: egui::vec2(1600.0, 1200.0),
+            texture_size: egui::vec2(800.0, 600.0),
+            rotation: crate::rotation_db::Rotation::None,
+            free_rotation_rad: 0.0,
+            content_bbox: None,
+            fit_mode: FullscreenFitInput::legacy(FullscreenFitMode::Page),
+            fit_scale_limits: FullscreenFitScaleLimits::default(),
+            pixels_per_point: 1.0,
+            placement: ResolvedDisplayPlacement::Normal {
+                zoom_pan: Some((2.0, egui::Vec2::ZERO)),
             },
-            |ui| {
-                assert_eq!(
-                    app.fullscreen_progress_presentation(&ctx, Some(full)),
-                    FsProgressStyle::LineOnly
-                );
-                app.draw_page_overview_progress_overlays(ui, full, &ctx);
+        })
+        .unwrap();
+        app.fullscreen_page_layout
+            .begin(FullscreenPageLayoutKind::Single);
+        app.fullscreen_page_layout.push(transform);
+        app.fs_zoom = 2.0;
+        assert!(!app.text_mode && !app.is_overlay_edit_mode_active());
+        let excluded = app
+            .fullscreen_navigator_edge_exclusion(&ctx, full)
+            .expect("the retained magnified still image really has a navigator exclusion");
+        let pointer = egui::pos2(excluded.center().x, excluded.top() + 10.0);
+        assert!(excluded.contains(pointer) && pointer.y < TOP_BAR_HOVER_Y);
+        // Animation expansion requires no editing mode and remains visible to
+        // shared overview overlays while the previous image layout is retained.
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let pending = crate::app::FsPendingValue::new(
+            Arc::new(AtomicBool::new(false)),
+            rx,
+            app.input_seq,
+            crate::app::FsLoadPurpose::AnimationPromotion {
+                target_idx: 0,
+                started_at: std::time::Instant::now() - std::time::Duration::from_secs(1),
             },
         );
-        let mut texts = Vec::new();
-        for shape in &output.shapes {
-            ai_status_text_lines(&shape.shape, &mut texts);
+        app.fs_pending.insert(0, pending);
+        for overview in [false, true] {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(full),
+                    events: vec![egui::Event::PointerMoved(pointer)],
+                    ..Default::default()
+                },
+                |ui| {
+                    let exclusion = app
+                        .fullscreen_navigator_edge_exclusion(&ctx, full)
+                        .expect("pending animation does not remove navigator eligibility");
+                    assert!(exclusion.contains(pointer));
+                    let still = app.fullscreen_progress_presentation(&ctx, Some(exclusion));
+                    assert_eq!(still, FsProgressStyle::LineOnly);
+                    if overview {
+                        app.draw_page_overview_progress_overlays(ui, full, &ctx);
+                    } else {
+                        let mut line = FsProgressLine::Empty;
+                        app.draw_viewer_shared_overlays(ui, full, &ctx, still, &mut line, None);
+                        line.paint(&ctx, full);
+                    }
+                },
+            );
+            let mut texts = Vec::new();
+            for shape in &output.shapes {
+                ai_status_text_lines(&shape.shape, &mut texts);
+            }
+            assert_eq!(
+                texts
+                    .iter()
+                    .any(|t| t.starts_with("アニメーションを読み込み中")),
+                overview
+            );
+            output.drop_without_applying_deltas();
         }
-        assert!(texts.iter().any(|t| t == "スタンプ読み込み中…"));
-        output.drop_without_applying_deltas();
     }
-
     #[test]
     fn progress_ai_completion_clock_runs_without_details_and_does_not_restart() {
         let ctx = egui::Context::default();

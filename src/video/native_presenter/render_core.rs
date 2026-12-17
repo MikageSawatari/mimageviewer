@@ -22397,13 +22397,28 @@ mod chrome_suppression_interaction_tests {
             crate::settings::FullscreenProgressStyle::Subtle,
         ] {
             let (mut overlay, mut chrome) = fixture(false);
+            // Apply bars and the opposite style before isolating style dirty.
+            chrome.policy.bars = Default::default();
+            chrome.policy.progress_style =
+                if style == crate::settings::FullscreenProgressStyle::Standard {
+                    crate::settings::FullscreenProgressStyle::Subtle
+                } else {
+                    crate::settings::FullscreenProgressStyle::Standard
+                };
+            overlay.set_chrome_state(chrome);
             overlay.dirty = false;
             chrome.policy.progress_style = style;
-            chrome.policy.bars = Default::default();
             overlay.set_chrome_state(chrome);
-            if style == crate::settings::FullscreenProgressStyle::Subtle {
-                assert!(overlay.dirty);
-            }
+            assert!(
+                overlay.dirty,
+                "changing only progress style must request a paint"
+            );
+            overlay.dirty = false;
+            overlay.set_chrome_state(chrome);
+            assert!(
+                !overlay.dirty,
+                "reapplying the same style must remain clean"
+            );
             overlay.video_is_seeking = true;
             overlay.seek_status_started_at = Some(Instant::now() - Duration::from_secs(1));
             prepare_native_seek_status_area(&mut overlay);
