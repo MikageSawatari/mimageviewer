@@ -155,7 +155,13 @@ mod tests {
                     identity.profile_sha256.is_some(),
                     entry.profile_filename.is_some()
                 );
-                assert_eq!(identity.engine_sha256.len(), 64);
+                for hash in std::iter::once(identity.engine_sha256).chain(identity.profile_sha256) {
+                    assert_eq!(hash.len(), 64);
+                    assert!(
+                        hash.bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    );
+                }
             }
         }
     }

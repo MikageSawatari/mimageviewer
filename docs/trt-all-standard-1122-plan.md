@@ -444,7 +444,8 @@
   - DLL 17 個と `LICENSE-onnxruntime.txt` は、`--same-runtime-as <v3 の manifest.json>` で指定した manifest の bytes / sha256 と一致しなければ失敗
     (DLL を変えない、の機械的な保証)。
   - `pack_version` は 3 のまま。エンジンの項目に `engine_set: 2`。NOTICE は Q1 の決定に従う (決まるまで段 1 では今の文面のまま、新しいファイルも足さない)。
-  - `DYNAMIC_SHAPE_MODELS` / `FIXED_SHAPE_MODELS` に 2 つ (動的) を足す。
+  - 形が動的か固定かは固定の表の `profile_filename` (有無) を正本にし、`DYNAMIC_SHAPE_MODELS` / `FIXED_SHAPE_MODELS` は廃止する
+    (実装で二重の定義をなくした。独立レビューで妥当と判断された。R0 の「2 つを足す」から変更)。
 - テスト: 偽のフォルダで、名前の表との照合・13 ファイルちょうど・profile の必須・既存 5 種の bytes の照合・新しい 2 種の summary との照合・
   DLL の照合・`pack_version`・`engine_set`・`--out` が空でないときの拒否。`build_trt_pack.rs` の既存のテスト (必須のエンジンが
   `model_uses_trt_worker` の種類と一致する、の検査など) を表に合わせて改める。

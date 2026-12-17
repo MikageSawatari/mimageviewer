@@ -1,5 +1,33 @@
 # §1.1122 段1 道具の実装引き継ぎ
 
+## 独立レビュー修正1（検証は共有runner待ち）
+
+- r2の既定出力は `dist/trt-pack-v3-r2`。`--same-runtime-as` は必須。
+- 出力先作成前にDLLの収集・ハッシュ・静的依存・PE、エンジンとsummary、
+  NOTICE/LICENSE、参照manifestの同一性と版情報の検査を終える。
+  PE reportは従来の `target/vcrt-pe-reports/trt-pack-v3.json` に出す。
+- `INSTALL_OK.version` は3のみ受理する。参照manifestの `versions` も照合する。
+- summaryはbuilderの完全な形式を読み、標準モデルのタイルとONNX同一性も照合する。
+- 成果物の相対パスを検査する。標準は種類別ディレクトリ直下、MangaJaNaiは
+  ルート直下のみ。混在指定ではMangaJaNaiを先に実行し、その作成中のサブフォルダを拒否する。
+- manifest生成は本番とテストで `assemble_manifest` を共有する。
+- 固定表のSHA-256検査を64桁の小文字16進へ強化した。
+
+追加テスト:
+
+```text
+builder_rejects_artifacts_in_wrong_or_split_directories
+builder_preserves_sibling_files_with_valid_new_artifacts
+pack_requires_reference_even_with_valid_summary_before_output
+pack_preflight_failures_leave_output_absent_or_empty
+pack_validated_output_uses_production_manifest_assembly
+pack_summary_full_schema_and_tile_onnx_identity
+pack_distinct_artifacts_reject_swapped_engine_and_profile_payloads
+```
+
+既存の引数・成果物検査・summary読込・zip内容・manifest・runtime照合のテストも
+新しい本番経路に合わせて改訂。下記filterで両binの全件と固定表を再実行する。
+
 製品の経路・カタログの worker フラグ・インストーラは変更していない。
 並行改訂中の `trt-all-standard-1122-plan.md` は編集していない。
 
