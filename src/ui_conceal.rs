@@ -3222,7 +3222,7 @@ impl App {
                                         ui.add(
                                             egui::Label::new(
                                                 egui::RichText::new(
-                                                    "フルスクリーン中 F9/F10 で隠蔽保存 1/2 を即適用",
+                                                    self.keymap.ui_action_group_label(&[crate::keymap::KeyAction::FsApplyConceal1,crate::keymap::KeyAction::FsApplyConceal2], "/", false).map(|keys| format!("フルスクリーン中 {keys} で隠蔽保存 1/2 を即適用")).unwrap_or_default(),
                                                 )
                                                 .size(10.0)
                                                 .color(egui::Color32::from_gray(150)),

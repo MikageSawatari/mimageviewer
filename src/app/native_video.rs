@@ -12357,12 +12357,19 @@ impl App {
         ctx: &egui::Context,
         fs_idx: usize,
     ) -> bool {
-        if self.video_tile_mode_active {
+        let music_view = self.fs_music_view_active(fs_idx);
+        if !music_view && self.video_tile_mode_active {
             self.handle_native_video_set_tile_pin_command(ctx, fs_idx)
         } else {
             let target_secs = self
                 .fs_video_player(fs_idx)
-                .map(|player| player.current_marker_secs())
+                .map(|player| {
+                    if music_view {
+                        player.position()
+                    } else {
+                        player.current_marker_secs()
+                    }
+                })
                 .unwrap_or(0.0);
             self.handle_native_video_set_pin_command(ctx, fs_idx, target_secs);
             true
@@ -19486,6 +19493,12 @@ mod configurable_video_seek_dispatch_tests {
         }
         app.handle_native_video_set_pin_command(&ctx, idx, 10.0);
         assert!(app.pending_pin_thumb_refresh.is_some());
+        assert_eq!(
+            app.fs_video_player(idx)
+                .unwrap()
+                .pending_marker_thumbnail_target_for_test(),
+            Some(10.0)
+        );
         app.fs_video_player(idx)
             .unwrap()
             .settle_marker_thumbnail_for_test(10.0, Some(10.04));
@@ -19519,6 +19532,7 @@ mod configurable_video_seek_dispatch_tests {
             "explicit-pin",
             "explicit-bookmark",
             "music",
+            "music-pin",
         ] {
             let (mut app, idx) = setup_seek_app();
             let ctx = egui::Context::default();
@@ -19584,6 +19598,10 @@ mod configurable_video_seek_dispatch_tests {
                         Ev::AddBookmarkAt { target_secs: 9.0 },
                     );
                 }
+                "music-pin" => {
+                    app.video_audio_mode = Some(idx);
+                    app.pin_current_native_video_frame_for_input(&ctx, idx);
+                }
                 "music" => {
                     app.video_audio_mode = Some(idx);
                     app.add_music_bookmark_at_current(idx);
@@ -19591,11 +19609,11 @@ mod configurable_video_seek_dispatch_tests {
                 _ => unreachable!(),
             }
             let expected = match route {
-                "music" => 10.0,
+                "music" | "music-pin" => 10.0,
                 "explicit-pin" | "explicit-bookmark" => 9.0,
                 _ => 10.04,
             };
-            if matches!(route, "p" | "jump-pin" | "explicit-pin") {
+            if matches!(route, "p" | "jump-pin" | "explicit-pin" | "music-pin") {
                 assert_eq!(
                     app.video_pin_db.as_ref().unwrap().lookup_pts(&path),
                     Some(expected),

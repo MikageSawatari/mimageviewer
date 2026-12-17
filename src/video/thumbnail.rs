@@ -193,6 +193,15 @@ pub(crate) fn cache_lookup_tolerance(tolerance_secs: f64, _avg_fps: f64) -> f64 
     }
 }
 
+fn choose_decoded_frame<T>(reached: Option<T>, last: Option<T>) -> Option<T> {
+    reached.or(last)
+}
+
+fn decoded_frame_is_allowed(request: ThumbnailRequest, pts: f64) -> bool {
+    request.tolerance_secs == 0.0
+        || is_within_tolerance(request.target_secs, pts, request.lookup_tolerance_secs)
+}
+
 fn decode_reached_target(pts_secs: f64, target_secs: f64, tolerance_secs: f64) -> bool {
     pts_secs
         >= target_secs
@@ -356,6 +365,15 @@ impl ThumbnailWorker {
             cancel: Arc::new(AtomicBool::new(false)),
             thread: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_target_for_test(&self) -> Option<f64> {
+        self.requests
+            .lock()
+            .unwrap()
+            .pending
+            .map(|request| request.target_secs)
     }
 
     #[cfg(test)]
@@ -661,7 +679,7 @@ impl SeekThumbnailDecoder {
             return Ok(DecodeOutcome::Superseded);
         }
 
-        let Some(frame) = got_frame.or(last_frame) else {
+        let Some(frame) = choose_decoded_frame(got_frame, last_frame) else {
             return Ok(DecodeOutcome::NoFrame);
         };
         let frame_pts_secs = crate::video::decoder::video_frame_timestamp(&frame)
@@ -670,9 +688,7 @@ impl SeekThumbnailDecoder {
                     .raw_to_media_secs(pts as f64 * self.tb_num / self.tb_den)
             })
             .unwrap_or(target_secs);
-        if request.tolerance_secs > 0.0
-            && !is_within_tolerance(target_secs, frame_pts_secs, request.lookup_tolerance_secs)
-        {
+        if !decoded_frame_is_allowed(request, frame_pts_secs) {
             return Ok(DecodeOutcome::NoFrame);
         }
 
@@ -898,7 +914,7 @@ mod tests {
             for target in fixture.targets() {
                 // Zero landing tolerance retains the existing first-at/after
                 // rule. Lookup tolerance also permits the final frame at EOF.
-                let request = ThumbnailRequest::new(target, 0.0, 0.08).unwrap();
+                let request = request(target, 0.0);
                 let expected = fixture.first_at_or_after(target);
                 let DecodeOutcome::Ready(image) = decoder
                     .decode_thumbnail(request, &requests, &cancel)
@@ -977,7 +993,12 @@ mod tests {
     }
 
     fn request(target_secs: f64, tolerance_secs: f64) -> ThumbnailRequest {
-        ThumbnailRequest::new(target_secs, tolerance_secs, tolerance_secs).unwrap()
+        ThumbnailRequest::new(
+            target_secs,
+            tolerance_secs,
+            cache_lookup_tolerance(tolerance_secs, 25.0),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -1052,6 +1073,12 @@ mod tests {
         for delta in [-0.04, 0.04, -0.5, 0.8, -0.000002, 0.000002] {
             let mut state = ThumbnailState::new();
             state.insert_for_request(request(10.0 + delta, 0.0), thumbnail(10.0 + delta));
+            if delta == -0.04 || delta == 0.04 {
+                assert!(
+                    state.get_nearest(10.0, 1.0 / 25.0 + 1.0e-12).is_some(),
+                    "old frame-width cache path"
+                );
+            }
             assert!(state.lookup(request(10.0, 0.0)).is_none(), "{delta}");
         }
         for delta in [0.0, -0.0000005, 0.0000005] {
@@ -1069,13 +1096,18 @@ mod tests {
 
     #[test]
     fn exact_request_retains_decoded_vfr_and_eof_final_frame() {
-        for actual in [9.7, 10.8] {
+        for (frames, expected) in [(vec![9.7, 10.8, 11.3], 10.8), (vec![9.0, 9.7], 9.7)] {
+            let req = request(10.0, 0.0);
+            let reached = frames
+                .iter()
+                .copied()
+                .find(|pts| decode_reached_target(*pts, req.target_secs, req.tolerance_secs));
+            let actual = choose_decoded_frame(reached, frames.last().copied()).unwrap();
+            assert_eq!(actual, expected);
+            assert!(decoded_frame_is_allowed(req, actual));
             let mut state = ThumbnailState::new();
-            state.insert_for_request(request(10.0, 0.0), thumbnail(actual));
-            assert_eq!(
-                state.lookup(request(10.0, 0.0)).unwrap().target_secs,
-                actual
-            );
+            state.insert_for_request(req, thumbnail(actual));
+            assert_eq!(state.lookup(req).unwrap().target_secs, actual);
             assert!(state.lookup(request(10.1, 0.0)).is_none());
         }
     }

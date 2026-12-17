@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 // participate in module balancing. Code after a test module is still scanned.
 fn tokens(source: &str) -> Vec<(usize, &str)> {
     let token = regex::Regex::new(
-        r####"(?s)//[^\n]*|/\*.*?\*/|r###".*?"###|r##".*?"##|r#".*?"#|r".*?"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])'|\#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]|[{}]|\b(?:mod|fn)\b"####,
+        r####"(?s)//[^\n]*|/\*.*?\*/|r###".*?"###|r##".*?"##|r#".*?"#|r".*?"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])'|\#\s*\[\s*cfg\s*\(\s*(?:test|all\s*\(\s*(?:[A-Za-z_][A-Za-z_0-9]*\s*,\s*)*test\s*(?:,[^)]*)?\))\s*\)\s*\]|[{}();,:=\[\]]|'[A-Za-z_][A-Za-z_0-9]*|\b(?:mod|fn|impl|const|static|let|struct|enum|trait|union|if|match|for|while|loop)\b"####,
     ).unwrap();
     token
         .find_iter(source)
@@ -16,34 +16,65 @@ fn tokens(source: &str) -> Vec<(usize, &str)> {
 fn production_literals(source: &str) -> Vec<&str> {
     let tokens = tokens(source);
     let mut literals = Vec::new();
-    let mut depth = 0usize;
-    let mut test_depth = None;
-    let mut test_attribute = false;
-    let mut test_module = false;
-    for (_, token) in tokens {
-        if token.starts_with("//") || token.starts_with("/*") {
+    let mut index = 0;
+    while index < tokens.len() {
+        let token = tokens[index].1;
+        if token.starts_with('#') {
+            // cfg(test) owns exactly the next item. A declaration ending in `;`
+            // must not donate its exclusion to the following impl/function.
+            index += 1;
+            let mut stack = Vec::new();
+            let mut block_item = true;
+            let mut declaration = false;
+            let mut declaration_type = false;
+            let mut item_kind_seen = false;
+            let mut expression_block = false;
+            while index < tokens.len() {
+                let token = tokens[index].1;
+                index += 1;
+                if token.starts_with("//") || token.starts_with("/*") {
+                    continue;
+                }
+                if stack.is_empty() {
+                    if matches!(token, "if" | "match" | "for" | "while" | "loop") {
+                        expression_block = true;
+                        item_kind_seen = true;
+                    }
+                    if matches!(
+                        token,
+                        "mod" | "fn" | "impl" | "struct" | "enum" | "trait" | "union"
+                    ) {
+                        item_kind_seen = true;
+                    }
+                    if !expression_block && matches!(token, "const" | "static" | "let") {
+                        item_kind_seen = true;
+                        declaration = true;
+                        block_item = false;
+                    } else if matches!(token, ":" | "=") && declaration {
+                        declaration_type = true;
+                    } else if token == "fn" && declaration && !declaration_type {
+                        block_item = true; // const fn, as opposed to a const fn-pointer value
+                    }
+                }
+                match token {
+                    "(" | "[" | "{" => stack.push(token),
+                    ")" | "]" | "}" => {
+                        stack.pop();
+                        if token == "}" && stack.is_empty() && block_item {
+                            break;
+                        }
+                    }
+                    ";" if stack.is_empty() => break,
+                    "," if stack.is_empty() && !item_kind_seen => break,
+                    _ => {}
+                }
+            }
             continue;
         }
-        if token.starts_with('#') {
-            test_attribute = true;
-        } else if token == "mod" || token == "fn" {
-            test_module = test_attribute;
-            test_attribute = false;
-        } else if token == "{" {
-            depth += 1;
-            if test_module && test_depth.is_none() {
-                test_depth = Some(depth);
-            }
-            test_module = false;
-            test_attribute = false;
-        } else if token == "}" {
-            if test_depth == Some(depth) {
-                test_depth = None;
-            }
-            depth -= 1;
-        } else if test_depth.is_none() && (token.starts_with('"') || token.starts_with('r')) {
+        if token.starts_with('"') || token.starts_with('r') {
             literals.push(token);
         }
+        index += 1;
     }
     literals
 }
@@ -53,17 +84,58 @@ fn scanner_keeps_production_after_test_module_and_ignores_literal_braces() {
     let source = r####"#[cfg(test)] mod tests { fn test() { let _ = r#"}"#; } }
         fn production() { let _ = "hint [X]"; }"####;
     assert_eq!(production_literals(source), vec!["\"hint [X]\""]);
+    assert_eq!(
+        production_literals(
+            "#[cfg(all(windows, feature = \"test-script\"))] fn production() { let _ = \"[X]\"; }"
+        ),
+        vec!["\"test-script\"", "\"[X]\""]
+    );
+    assert_eq!(
+        production_literals(
+            "struct A { #[cfg(test)] field: usize, live: &'static str } fn f() { let _ = \"[X]\"; }"
+        ),
+        vec!["\"[X]\""]
+    );
+    assert_eq!(
+        production_literals(
+            "fn f() { #[cfg(test)] if let Some(x) = x { let _ = \"[Y]\"; } let _ = \"[X]\"; }"
+        ),
+        vec!["\"[X]\""]
+    );
+}
+
+fn shortcut_pattern() -> regex::Regex {
+    regex::Regex::new(
+        r"\[(?:(?:Ctrl|Shift|Alt)\+[^\]\n]+|[A-Z0-9](?::[^\]\n]*)?|F(?:[1-9]|1[0-9]|2[0-4])|PageUp|PageDown|BS|Home|End|Esc|Ctrl|Shift|Alt)\]|\((?:Ctrl|Shift|Alt)\+[^)\n]+\)|(?:Ctrl|Shift|Alt)\+\S|[A-Z0-9] キー|\b(?:F(?:[1-9]|1[0-9]|2[0-4])|PageUp|PageDown|Home|End)\b",
+    ).unwrap()
+}
+
+#[test]
+fn scanner_detects_function_navigation_and_colon_shortcuts() {
+    let pattern = shortcut_pattern();
+    for literal in [
+        "F7/F8",
+        "F9/F10",
+        "F24",
+        "PageUp／PageDown",
+        "Home / End",
+        "[U:アップスケール]",
+        "[N:デノイズ無効]",
+    ] {
+        assert!(pattern.is_match(literal), "{literal}");
+    }
+    assert!(!pattern.is_match("F25"));
 }
 
 #[test]
 fn ui_shortcut_literals_are_dynamic_or_explicitly_fixed() {
-    let pattern = regex::Regex::new(
-        r"\[(?:(?:Ctrl|Shift|Alt)\+[^\]\n]+|[A-Z0-9]|BS|Home|End|Esc|Ctrl|Shift|Alt)\]|\((?:Ctrl|Shift|Alt)\+[^)\n]+\)|(?:Ctrl|Shift|Alt)\+\S|[A-Z0-9] キー",
-    ).unwrap();
+    let pattern = shortcut_pattern();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut found = BTreeMap::new();
     for path in SCANNED_FILES {
-        let source = std::fs::read_to_string(root.join(path)).unwrap();
+        let source = std::fs::read_to_string(root.join(path))
+            .unwrap()
+            .replace("\r\n", "\n");
         for literal in production_literals(&source) {
             if pattern.is_match(literal) {
                 *found
@@ -192,6 +264,54 @@ fn navigation_notices_use_current_or_unassigned_shortcuts() {
     );
 }
 
+#[test]
+fn scanner_cfg_test_excludes_one_item_and_resumes_after_semicolon() {
+    for item in [
+        "mod tests;",
+        "const X: &str = \"[Y]\";",
+        "const X: () = { let _ = \"[Y]\"; };",
+        "impl T { fn x() { let _ = \"[Y]\"; } }",
+        "fn x() { let _ = \"[Y]\"; }",
+    ] {
+        let source = format!(
+            "#[cfg(test)] {item} impl App {{ fn production() {{ let _ = \"操作 [X]\"; }} }}"
+        );
+        assert_eq!(production_literals(&source), vec!["\"操作 [X]\""]);
+    }
+}
+
+#[test]
+fn unassigned_hints_preserve_sentences_and_fixed_escape() {
+    use super::{KeyAction as A, Keymap};
+    let map = Keymap::from_ini_str(
+        "[Global]\nGlobalLocalSearch = none\nGlobalFavSearch = none\nGlobalMetadataSearch = none\n[Grid]\nGridTreeFolderPrev = none\nGridTreeFolderNext = none\n[Erase]\nEraseConfirm = none\n",
+    );
+    assert!(map.snapshot_scope_hint().contains("(★ の結果"));
+    assert!(!map.tree_navigation_hint().starts_with(" と同じく"));
+    assert!(map.erase_exit_hint().starts_with("Esc:"));
+    assert_eq!(Keymap::default().erase_delete_hint(), "Del:選択削除");
+    assert_eq!(
+        Keymap::from_ini_str("[Erase]\nEraseDeleteShape = F13\n").erase_delete_hint(),
+        "F13:選択削除"
+    );
+    let mut empty = Keymap::default();
+    for action in super::KeyAction::all() {
+        empty.overrides.insert(*action, vec![]);
+    }
+    assert_eq!(empty.container_rating_phrase(), "への");
+    assert!(empty.folder_advance_hint().starts_with("次のフォルダ"));
+    assert!(
+        map.empty_folder_hint_lines(A::GridTreeFolderNext)
+            .is_empty()
+    );
+    assert_eq!(
+        Keymap::default()
+            .empty_folder_hint_lines(A::GridTreeFolderNext)
+            .len(),
+        2
+    );
+}
+
 fn shortcut_labels_snapshot(name: &str, keymap: super::Keymap) {
     use super::KeyAction as A;
     let mut harness = crate::test_ui::builder()
@@ -257,8 +377,16 @@ const SCANNED_FILES: &[&str] = &[
     "src/context_menu_model.rs",
     "src/ui_dialogs/context_menu.rs",
     "src/app.rs",
+    "src/global_search_ui.rs",
+    "src/app/snapshot_ops.rs",
 ];
 const FIXED_LITERALS: &[(&str, &str, &str, usize)] = &[
+    (
+        "src/ui_fullscreen.rs",
+        r####""見開き [V]""####,
+        "スナップショットの fixture",
+        1,
+    ),
     (
         "src/ui_fullscreen.rs",
         r####""閉じる [Esc]""####,
@@ -270,12 +398,6 @@ const FIXED_LITERALS: &[(&str, &str, &str, usize)] = &[
         r####""クリック: クリップボードにコピー\nCtrl+クリック: 範囲を選んでコピー""####,
         "固定のマウス修飾・ドラッグ・ホイール操作。変更可能なキーは補間する",
         1,
-    ),
-    (
-        "src/ui_fullscreen.rs",
-        r####""[Esc] でサムネイル一覧に戻り\n{key} で空フォルダを越えて移動できます""####,
-        "固定 Esc。変更可能なキーは補間する",
-        2,
     ),
     (
         "src/ui_fullscreen.rs",
@@ -293,6 +415,12 @@ const FIXED_LITERALS: &[(&str, &str, &str, usize)] = &[
         "src/ui_fullscreen.rs",
         r####""video Shift+Enter pressed → external player""####,
         "診断ログまたはエラー分類用の識別文字列。操作案内ではない",
+        1,
+    ),
+    (
+        "src/app/native_video.rs",
+        r####""[native-video] detached F11 ignored by non-context toggle path""####,
+        "診断ログ。操作案内ではない",
         1,
     ),
     (
@@ -417,14 +545,62 @@ const FIXED_LITERALS: &[(&str, &str, &str, usize)] = &[
     ),
     (
         "src/ui_dialogs/preferences/pages.rs",
+        r####""例: F11 / Numpad9""####,
+        "割り当て文法の設定例",
+        1,
+    ),
+    (
+        "src/ui_dialogs/preferences/pages.rs",
         r####""Esc / 修飾なし矢印 / サムネイル一覧の Shift+矢印は解除できない固定操作です。競合をなくすには、割り当てた側を変更または解除してください。""####,
         "固定 Esc・矢印・一覧の Shift+矢印範囲選択",
         1,
     ),
     (
         "src/ui_dialogs/preferences/pages.rs",
+        r####""PageUp""####,
+        "キーボード図のキー寸法分類用の名前。操作案内ではない",
+        1,
+    ),
+    (
+        "src/ui_dialogs/preferences/pages.rs",
+        r####""PageDown""####,
+        "キーボード図のキー寸法分類用の名前。操作案内ではない",
+        1,
+    ),
+    (
+        "src/ui_dialogs/preferences/pages.rs",
         r####""例: Ctrl+F / F13 / none""####,
         "キー割り当て文法の設定例。実行操作の案内ではない",
+        1,
+    ),
+    (
+        "src/ui_dialogs/preferences/pages.rs",
+        r####""F1""####,
+        "既定ラベルを範囲へ短縮できるか比較する名前。表示は実効割り当てから生成",
+        1,
+    ),
+    (
+        "src/ui_dialogs/preferences/pages.rs",
+        r####""F2""####,
+        "既定ラベルを範囲へ短縮できるか比較する名前。表示は実効割り当てから生成",
+        1,
+    ),
+    (
+        "src/ui_dialogs/preferences/pages.rs",
+        r####""F3""####,
+        "既定ラベルを範囲へ短縮できるか比較する名前。表示は実効割り当てから生成",
+        1,
+    ),
+    (
+        "src/ui_dialogs/preferences/pages.rs",
+        r####""F4""####,
+        "既定ラベルを範囲へ短縮できるか比較する名前。表示は実効割り当てから生成",
+        1,
+    ),
+    (
+        "src/ui_dialogs/preferences/pages.rs",
+        r####""F5""####,
+        "既定ラベルを範囲へ短縮できるか比較する名前。表示は実効割り当てから生成",
         1,
     ),
     (
@@ -467,6 +643,12 @@ const FIXED_LITERALS: &[(&str, &str, &str, usize)] = &[
         "src/app.rs",
         r####""一覧画面で Ctrl+V を押すと開けます""####,
         "grid_clipboard_requests の固定貼り付け入力。KeyAction ではない",
+        1,
+    ),
+    (
+        "src/app.rs",
+        r####""[detached-viewer] ignore F12 toggle while owned source-swap is pending""####,
+        "診断ログ。操作案内ではない",
         1,
     ),
 ];

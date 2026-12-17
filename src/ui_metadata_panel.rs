@@ -5711,10 +5711,30 @@ fn draw_similar_state_message(ui: &mut egui::Ui, headline: &str, detail: Option<
     }
 }
 
-/// 1 件ぶんの操作ボタン。/// 1 件ぶんの操作ボタン。
+/// 比較画像を設定した後に使う操作の案内。
 ///
 /// 以前はホバー中に X を押す設計だったが、mIV に「ホバーしたまま打鍵する」操作は他に無く、
 /// どの候補が対象なのか画面から読み取れなかった。押した対象が曖昧にならないボタンにする。
+fn similar_compare_shortcut_hint(keymap: &crate::keymap::Keymap) -> String {
+    let hints = [
+        (crate::keymap::KeyAction::FsCompareCycle, "表示"),
+        (crate::keymap::KeyAction::FsCompareWipe, "ワイプ"),
+        (crate::keymap::KeyAction::FsCompareDiff, "差分"),
+    ]
+    .iter()
+    .filter_map(|(action, desc)| {
+        keymap
+            .ui_chord_label(*action)
+            .map(|key| format!("{key} で{desc}"))
+    })
+    .collect::<Vec<_>>();
+    if hints.is_empty() {
+        "比較画像に設定する。".to_owned()
+    } else {
+        format!("比較画像に設定する。設定後は {}", hints.join("、"))
+    }
+}
+
 fn draw_similar_hit_buttons(
     keymap: &crate::keymap::Keymap,
     ui: &mut egui::Ui,
@@ -5753,25 +5773,9 @@ fn draw_similar_hit_buttons(
         let (label, hover) = match compare_state {
             SimilarCompareState::Pinned => ("比較解除", "比較画像の設定を解除する".to_owned()),
             SimilarCompareState::Preparing => ("準備中", "比較画像を準備しています".to_owned()),
-            SimilarCompareState::Idle => ("比較に設定", {
-                let hints = [
-                    (crate::keymap::KeyAction::FsCompareToggle, "表示"),
-                    (crate::keymap::KeyAction::FsCompareWipe, "ワイプ"),
-                    (crate::keymap::KeyAction::FsCompareDiff, "差分"),
-                ]
-                .iter()
-                .filter_map(|(action, desc)| {
-                    keymap
-                        .ui_chord_label(*action)
-                        .map(|key| format!("{key} で{desc}"))
-                })
-                .collect::<Vec<_>>();
-                if hints.is_empty() {
-                    "比較画像に設定する。".to_owned()
-                } else {
-                    format!("比較画像に設定する。設定後は {}", hints.join("、"))
-                }
-            }),
+            SimilarCompareState::Idle => {
+                ("比較に設定", { similar_compare_shortcut_hint(keymap) })
+            }
         };
         let pin = ui.add_enabled(
             !matches!(compare_state, SimilarCompareState::Preparing),
@@ -11267,5 +11271,18 @@ mod resident_texture_accounting_tests {
         );
         assert_eq!(panel.resident_thumbnail_textures().count(), 1);
         assert_eq!(panel.thumbnails.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod compare_shortcut_review_tests {
+    #[test]
+    fn comparison_display_hint_uses_cycle_not_pin_toggle() {
+        let keymap = crate::keymap::Keymap::from_ini_str(
+            "[FsImage]\nFsCompareToggle = F13\nFsCompareCycle = F14\n",
+        );
+        let hint = super::similar_compare_shortcut_hint(&keymap);
+        assert!(hint.contains("F14 で表示"));
+        assert!(!hint.contains("F13"));
     }
 }

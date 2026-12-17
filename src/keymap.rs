@@ -9350,6 +9350,81 @@ impl Keymap {
         }
     }
 
+    pub fn ui_hint_prefix(&self, action: KeyAction, before: &str, after: &str) -> String {
+        self.ui_chord_label(action)
+            .map(|key| format!("{before}{key}{after}"))
+            .unwrap_or_default()
+    }
+
+    pub fn ui_colon_label(&self, label: &str, action: KeyAction) -> String {
+        self.ui_chord_label(action)
+            .map(|key| format!("[{key}:{label}]"))
+            .unwrap_or_else(|| label.to_owned())
+    }
+
+    pub fn container_rating_phrase(&self) -> String {
+        self.rating_chord_summary_label(true)
+            .map(|keys| format!("の {keys} による"))
+            .unwrap_or_else(|| "への".to_owned())
+    }
+
+    pub fn folder_advance_hint(&self) -> String {
+        format!(
+            "{}次のフォルダや本を開きます。先頭で前へ送ったときは止まります。",
+            self.ui_hint_prefix(KeyAction::FsCtrlNavNext, "", " と同じ順で、")
+        )
+    }
+
+    pub fn snapshot_scope_hint(&self) -> String {
+        let keys = self
+            .ui_action_group_label(
+                &[
+                    KeyAction::GlobalLocalSearch,
+                    KeyAction::GlobalFavSearch,
+                    KeyAction::GlobalMetadataSearch,
+                ],
+                "/",
+                false,
+            )
+            .map(|keys| format!("/{keys}"))
+            .unwrap_or_default();
+        format!("現在の絞り込み結果をスナップショットに固定\n(★{keys} の結果範囲内のみで巡回)")
+    }
+
+    pub fn tree_navigation_hint(&self) -> String {
+        let prefix = self
+            .ui_action_group_label(
+                &[KeyAction::GridTreeFolderPrev, KeyAction::GridTreeFolderNext],
+                "/",
+                false,
+            )
+            .map(|keys| format!("{keys} と同じく、"))
+            .unwrap_or_default();
+        format!("{prefix}深さ優先のツリー順で前後のフォルダへ移動します。")
+    }
+
+    pub fn empty_folder_hint_lines(&self, action: KeyAction) -> Vec<String> {
+        self.ui_key_parts(action)
+            .map(|key| {
+                vec![
+                    "[Esc] でサムネイル一覧に戻り".to_owned(),
+                    format!("{key} で空フォルダを越えて移動できます"),
+                ]
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn erase_delete_hint(&self) -> String {
+        self.ui_chord_label(KeyAction::EraseDeleteShape)
+            .map(|key| format!("{}:選択削除", if key == "Delete" { "Del" } else { &key }))
+            .unwrap_or_default()
+    }
+
+    pub fn erase_exit_hint(&self) -> String {
+        let prefix = self.ui_hint_prefix(KeyAction::EraseConfirm, "", "/");
+        format!("{prefix}Esc:補完して終了 (選択中Esc:解除)")
+    }
+
     pub fn ui_action_label(&self, label: &str, action: KeyAction) -> String {
         self.ui_chord_label(action)
             .map(|key| format!("{label} [{key}]"))

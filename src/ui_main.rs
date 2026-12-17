@@ -15207,7 +15207,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     } else if let Some(r) = disabled_reason {
                         r.to_string()
                     } else {
-                        format!("現在の絞り込み結果をスナップショットに固定\n(★/{search_keys} の結果範囲内のみで巡回)", search_keys = self.keymap.ui_action_group_label(&[KeyAction::GlobalLocalSearch,KeyAction::GlobalFavSearch,KeyAction::GlobalMetadataSearch], "/", false).unwrap_or_default()).to_string()
+                        self.keymap.snapshot_scope_hint()
                     };
                     let resp = ui
                         .add_enabled(enabled, egui::Button::new(rich).small())
@@ -16407,17 +16407,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             self.settings.show_toolbar_prev_folder || self.settings.show_toolbar_next_folder;
         if ui
             .checkbox(&mut show_tree_nav, "ツリー順の前/次フォルダ (▲/▼)")
-            .on_hover_text(format!(
-                "{tree_keys} と同じく、深さ優先のツリー順で前後のフォルダへ移動します。",
-                tree_keys = self
-                    .keymap
-                    .ui_action_group_label(
-                        &[KeyAction::GridTreeFolderPrev, KeyAction::GridTreeFolderNext],
-                        "/",
-                        false
-                    )
-                    .unwrap_or_default()
-            ))
+            .on_hover_text(self.keymap.tree_navigation_hint())
             .changed()
         {
             self.settings.show_toolbar_prev_folder = show_tree_nav;

@@ -11891,6 +11891,14 @@ impl VideoPlayer {
     }
 
     #[cfg(test)]
+    pub(crate) fn pending_marker_thumbnail_target_for_test(&self) -> Option<f64> {
+        self.thumb_worker
+            .as_ref()
+            .unwrap()
+            .pending_target_for_test()
+    }
+
+    #[cfg(test)]
     pub(crate) fn settle_marker_thumbnail_for_test(&self, target: f64, actual: Option<f64>) {
         self.thumb_worker
             .as_ref()
@@ -13480,12 +13488,12 @@ impl VideoPlayer {
         // engine の published Eof を使う。drain 後に tick が Eof を確定する。
         // user の Space 入力は明示的な seek 経路で epoch を一度だけ進める。
         if self.is_at_eof() {
+            self.clear_frame_step_target();
             #[cfg(windows)]
             if self.begin_dsp_acquisition(LocalDspPosition::Exact(0.0)) {
                 return;
             }
             self.clear_pending_user_seek();
-            self.clear_frame_step_target();
             self.clock.request_seek(0.0);
             self.record_issued_seek(0.0);
             self.clear_audio_output_buffer();
@@ -14170,7 +14178,6 @@ impl VideoPlayer {
         playback: SeekPlayback,
         origin: SeekOrigin,
     ) -> RelativeSeekOutcome {
-        self.clear_frame_step_target();
         let cur = self.user_seek_base_secs();
         let raw = (cur + delta_secs).max(0.0);
         let target = self.clamp_seek_target(raw);
@@ -14195,6 +14202,7 @@ impl VideoPlayer {
         } else if delta_secs < 0.0 && cur <= SEEK_START_BOUNDARY_TOLERANCE_SECS {
             RelativeSeekOutcome::AtStart
         } else {
+            self.clear_frame_step_target();
             let should_play = self.seek_play_intent(playback);
             if should_play {
                 self.register_seek_playback_start(origin);
@@ -17284,6 +17292,7 @@ mod tests {
         worker.settle_for_marker_test(10.0, 0.0, None);
         assert!(!player.request_marker_thumbnail_warmup(10.0));
         assert!(player.request_marker_thumbnail_warmup(11.0));
+        assert_eq!(worker.pending_target_for_test(), Some(11.0));
         #[cfg(windows)]
         {
             *player.native_hover_thumbnail_request.lock().unwrap() =
@@ -17294,6 +17303,7 @@ mod tests {
             worker.settle_for_marker_test(9.0, 0.5, None);
             assert!(!player.request_marker_thumbnail_warmup(10.0));
             assert!(player.request_marker_thumbnail_warmup(11.0));
+            assert_eq!(worker.pending_target_for_test(), Some(11.0));
         }
         worker.settle_for_marker_test(11.0, 0.0, Some(11.04));
         assert!(!player.request_marker_thumbnail_warmup(11.0));
@@ -17370,6 +17380,92 @@ mod tests {
                 player.user_seek_base_secs(),
                 if has_audio { 10.0 } else { 10.04 }
             );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn eof_toggle_clears_frame_step_before_dsp_acquisition() {
+        let mut player =
+            super::VideoPlayer::stream_ready_disconnected_for_test("marker-dsp.mp4".into());
+        player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
+            super::audio::AudioDspChain {
+                user: None,
+                effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
+                coordinator: std::sync::Arc::new(
+                    super::dsp::coordinator::DspProcessingCoordinator::default(),
+                ),
+            },
+            true,
+        ));
+        player.set_last_displayed_pts_for_test(10.0);
+        player.set_position_for_test(10.0);
+        player.step_frame(1);
+        assert!(player.is_frame_step_active());
+        player.mark_eof_for_test(30.0);
+        player.toggle_play();
+        assert!(!player.is_frame_step_active());
+        assert_eq!(player.current_marker_secs(), player.user_seek_base_secs());
+    }
+
+    #[test]
+    fn relative_seek_boundaries_preserve_frame_step_marker_position() {
+        for (clock, displayed, delta, expected) in [
+            (0.5, 0.54, -3.0, super::RelativeSeekOutcome::AtStart),
+            (29.95, 29.96, 3.0, super::RelativeSeekOutcome::AtEnd),
+        ] {
+            let player = super::VideoPlayer::stream_ready_disconnected_for_test(
+                "marker-boundary.mp4".into(),
+            );
+            player.set_position_for_test(clock);
+            player.set_last_displayed_pts_for_test(clock);
+            player.step_frame(1);
+            player.set_last_displayed_pts_for_test(displayed);
+            assert!(player.is_frame_step_active());
+            assert_eq!(
+                player.seek_relative(delta, SeekPlayback::PreserveIntent, super::SeekOrigin::User),
+                expected
+            );
+            assert!(player.is_frame_step_active());
+            assert_eq!(player.current_marker_secs(), displayed);
+            assert_eq!(player.current_marker_secs_or(12.0), displayed);
+        }
+    }
+
+    #[test]
+    fn frame_step_marker_returns_to_transport_after_play_seek_eof_or_new_source() {
+        for route in ["play", "seek", "eof", "source"] {
+            let mut player = super::VideoPlayer::stream_ready_disconnected_for_test(
+                "marker-transition.mp4".into(),
+            );
+            player.set_position_for_test(10.0);
+            player.set_last_displayed_pts_for_test(10.0);
+            player.step_frame(1);
+            player.set_last_displayed_pts_for_test(10.04);
+            assert!(player.is_frame_step_active());
+            match route {
+                "play" => {
+                    player.set_playing_with_origin(true, super::PlaybackStartOrigin::UserPlay)
+                }
+                "seek" => player.seek(15.0, SeekPlayback::PreserveIntent, super::SeekOrigin::User),
+                "eof" => {
+                    player.set_playing_with_origin(true, super::PlaybackStartOrigin::UserPlay);
+                    player.mark_eof_for_test(30.0);
+                }
+                "source" => {
+                    player = super::VideoPlayer::stream_ready_disconnected_for_test(
+                        "next-marker.mp4".into(),
+                    );
+                }
+                _ => unreachable!(),
+            }
+            assert!(!player.is_frame_step_active(), "{route}");
+            assert_eq!(
+                player.current_marker_secs(),
+                player.user_seek_base_secs(),
+                "{route}"
+            );
+            assert_eq!(player.current_marker_secs_or(4.0), 4.0, "{route}");
         }
     }
 

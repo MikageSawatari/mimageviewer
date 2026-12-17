@@ -260,6 +260,8 @@ fn draw_image_folder_book_setting(
 }
 
 pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    let shortcut_cache = state.command_keymap();
+    let shortcut_keymap = &shortcut_cache.keymap;
     if state.transfer_feedback.is_some() {
         super::transfer::render_transfer_feedback(ui, state.transfer_feedback.as_ref());
         ui.separator();
@@ -330,9 +332,7 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.label(
         egui::RichText::new(format!(
             "画像の余白色と動画の余白色は「表示 › 閲覧表示」で変更できます。{}",
-            state
-                .command_keymap()
-                .keymap
+            shortcut_keymap
                 .ui_chord_label(crate::keymap::KeyAction::FsBgCycle)
                 .map(|key| format!(
                     "\n{key} キーは透過画像内の背景だけを循環します (黒 → 白 → 市松)。"
@@ -386,7 +386,7 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
         ui.indent("viewer_mode_full_feature", |ui| {
         ui.label(
             egui::RichText::new(
-                "フル機能を使えますが、画像/動画はメインウィンドウまたは 1 つの別ウィンドウ表示（F12 で切り替え）します。フルスクリーンへの切り替え（F11）も可能です。",
+                format!("フル機能を使えますが、画像/動画はメインウィンドウまたは 1 つの別ウィンドウ表示{window_key}します。フルスクリーンへの切り替え{fullscreen_key}も可能です。", window_key = shortcut_keymap.ui_hint_prefix(KeyAction::ToggleDetachedViewerMode, "（", " で切り替え）"), fullscreen_key = shortcut_keymap.ui_hint_prefix(KeyAction::FsToggleWindowMode, "（", "）")),
             )
             .weak(),
         );
@@ -417,7 +417,7 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
             );
             ui.label(
                 egui::RichText::new(
-                    "動画/音声を独立したメディアウィンドウで再生し、再生を続けたままメインウィンドウで画像を閲覧できます。F12 でメインウィンドウ表示との切り替えができます。",
+                    format!("動画/音声を独立したメディアウィンドウで再生し、再生を続けたままメインウィンドウで画像を閲覧できます。{window_hint}", window_hint = shortcut_keymap.ui_hint_prefix(KeyAction::ToggleDetachedViewerMode, "", " でメインウィンドウ表示との切り替えができます。")),
                 )
                 .weak(),
             );
@@ -434,7 +434,7 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
         ui.indent("viewer_mode_multi_window", |ui| {
         ui.label(
             egui::RichText::new(
-                "画像を開くたびに、新しいウィンドウで開きます。閲覧中心の方のためのモードです。動画/音声は 1 つのメディアウィンドウで再生します。フルスクリーンへの切り替え（F11）も可能です。",
+                "画像を開くたびに、新しいウィンドウで開きます。閲覧中心の方のためのモードです。動画/音声は 1 つのメディアウィンドウで再生します。フルスクリーンへの切り替え{fullscreen_key}も可能です。",
             )
             .weak(),
         );
@@ -2196,7 +2196,8 @@ pub(super) fn draw_page_count_settings(ui: &mut egui::Ui, settings: &mut setting
 }
 
 pub(super) fn page_slideshow(ui: &mut egui::Ui, state: &mut PreferencesState) {
-    let shortcut_keymap = crate::keymap::Keymap::from_settings(&state.settings.keymap);
+    let shortcut_cache = state.command_keymap();
+    let shortcut_keymap = &shortcut_cache.keymap;
 
     anchored(ui, state, "slideshow/interval", |ui, state| {
         ui.horizontal(|ui| {
@@ -2339,6 +2340,8 @@ fn bake_stage_rows() -> [(&'static str, BakeStageField, &'static str); 5] {
 }
 
 fn page_bake_stage_body(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    let shortcut_cache = state.command_keymap();
+    let shortcut_keymap = &shortcut_cache.keymap;
     use crate::bake_stage::BakeStage;
 
     ui.heading("書き出しの焼き込み");
@@ -2373,7 +2376,7 @@ fn page_bake_stage_body(ui: &mut egui::Ui, state: &mut PreferencesState) {
                     _ => None,
                 };
                 let hint = action
-                    .and_then(|action| state.command_keymap().keymap.ui_chord_label(action))
+                    .and_then(|action| shortcut_keymap.ui_chord_label(action))
                     .map(|key| format!("{hint}の {key}"))
                     .unwrap_or_else(|| hint.to_owned());
                 ui.label(name).on_hover_text(hint);
@@ -2576,10 +2579,10 @@ fn page_clipboard_capture_controls(
 }
 
 pub(super) fn page_capture(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    let shortcut_cache = state.command_keymap();
+    let shortcut_keymap = &shortcut_cache.keymap;
     ui.label(
-        state
-            .command_keymap()
-            .keymap
+        shortcut_keymap
             .ui_chord_label(crate::keymap::KeyAction::FsCapture)
             .map(|key| format!("{key} で保存するキャプチャの形式と保存先を設定します。"))
             .unwrap_or_default(),
@@ -9286,6 +9289,8 @@ pub(super) fn page_cache(ui: &mut egui::Ui, state: &mut PreferencesState) {
 /// 値の変更は **次回起動時に反映** される (ランタイム差し替えは `sync_with_favorites`
 /// でも反映されないので現状は再起動が必要)。
 pub(super) fn page_indexer_speed(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    let shortcut_cache = state.command_keymap();
+    let shortcut_keymap = &shortcut_cache.keymap;
     use crate::settings::IndexerSpeedProfile;
     anchored(ui, state, "indexer/offline-change-scan", |ui, state| {
         crate::ui_helpers::draw_offline_change_scan_setting(
@@ -9304,7 +9309,7 @@ pub(super) fn page_indexer_speed(ui: &mut egui::Ui, state: &mut PreferencesState
 
     anchored(ui, state, "indexer/speed", |ui, state| {
         ui.label(
-        state.command_keymap().keymap.ui_chord_label(crate::keymap::KeyAction::GlobalMetadataSearch).map(|key| format!("{key} グローバルメタ検索用のバックグラウンドインデクサの速度を設定します。\n\
+        shortcut_keymap.ui_chord_label(crate::keymap::KeyAction::GlobalMetadataSearch).map(|key| format!("{key} グローバルメタ検索用のバックグラウンドインデクサの速度を設定します。\n\
          I/O 同時実行数 (permit 数) を切り替えて、UI 応答性とインデックス速度のバランスを調整します。")).unwrap_or_default(),
     );
         ui.add_space(8.0);
@@ -9401,12 +9406,19 @@ pub(super) fn page_tray_residency(ui: &mut egui::Ui, state: &mut PreferencesStat
 /// レーティング ★ の XMP 書き込み設定ページ。opt-in。
 /// ファイル書き換えを伴う機能なので、タグ設定と同じく UI で明示的に ON にしないと動かない。
 pub(super) fn page_rating(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    let shortcut_cache = state.command_keymap();
+    let shortcut_keymap = &shortcut_cache.keymap;
     anchored(ui, state, "rating/xmp", |ui, state| {
         let s = &mut state.settings;
 
         ui.label(
-            "F1〜F5 で付与する★をファイル内の XMP `xmp:Rating` にも書き込むか設定します。\n\
-         ファイル移動後もレーティングを保持したい場合に有効にしてください。",
+            format!("{}★をファイル内の XMP `xmp:Rating` にも書き込むか設定します。\nファイル移動後もレーティングを保持したい場合に有効にしてください。", {
+                let keys = (1..=5).filter_map(|stars| shortcut_keymap.first_rating_chord_label(false, stars)).collect::<Vec<_>>();
+                if keys.is_empty() { String::new() } else {
+                    let text = if keys == ["F1", "F2", "F3", "F4", "F5"] { format!("{}〜{}", keys[0], keys[4]) } else { keys.join("/") };
+                    format!("{text} で付与する")
+                }
+            }),
         );
         ui.add_space(10.0);
 
@@ -9432,14 +9444,9 @@ pub(super) fn page_rating(ui: &mut egui::Ui, state: &mut PreferencesState) {
          それ以外 (RAW / HEIC / AVIF / TIFF / ZIP 内画像 / PDF ページ等) は従来通り\n  \
          アプリ内データベースだけに保存されるため、別フォルダへ移動すると★は失われます。\n\
          ・★ を付け外しするたびにファイル本体が書き換わり、更新日時が新しくなります。\n\
-         ・フォルダやコンテナ (ZIP / PDF) 本体の {rating_keys}による★は、\n  \
+         ・フォルダやコンテナ (ZIP / PDF) 本体{rating_keys}★は、\n  \
          書き込み先が無いため常にアプリ内データベースのみです (この設定と無関係)。",
-            rating_keys = state
-                .command_keymap()
-                .keymap
-                .rating_chord_summary_label(true)
-                .map(|key| format!("{key} "))
-                .unwrap_or_default()
+            rating_keys = shortcut_keymap.container_rating_phrase()
         ));
 
         ui.add_space(10.0);
@@ -10664,7 +10671,8 @@ pub(super) fn draw_folder_thumb_layout_settings(ui: &mut egui::Ui, settings: &mu
 }
 
 pub(super) fn page_folder(ui: &mut egui::Ui, state: &mut PreferencesState) {
-    let shortcut_keymap = crate::keymap::Keymap::from_settings(&state.settings.keymap);
+    let shortcut_cache = state.command_keymap();
+    let shortcut_keymap = &shortcut_cache.keymap;
 
     anchored(ui, state, "folder/organize-destinations", |ui, state| {
         draw_file_organize_destinations_settings(ui, &mut state.settings);
@@ -12004,7 +12012,8 @@ pub(super) fn draw_top_bar_name_display_setting(
 }
 
 pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) {
-    let shortcut_keymap = crate::keymap::Keymap::from_settings(&state.settings.keymap);
+    let shortcut_cache = state.command_keymap();
+    let shortcut_keymap = &shortcut_cache.keymap;
 
     anchored(ui, state, "spread/top-bar-name-display", |ui, state| {
         draw_top_bar_name_display_setting(ui, &mut state.settings.top_bar_name_display);
@@ -12073,7 +12082,7 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
     ui.label(egui::RichText::new("前後移動").strong());
     anchored(ui, state, "spread/manual-nav-wrap", |ui, state| {
         draw_fullscreen_manual_nav_wrap_setting(
-            &crate::keymap::Keymap::from_settings(&state.settings.keymap),
+            shortcut_keymap,
             ui,
             &mut state.settings.fullscreen_manual_nav_wrap,
             &mut state.settings.fullscreen_manual_nav_advance_folder,
@@ -12367,7 +12376,7 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
                 .response
                 .labelled_by(ui.label("カーソルキー左右の方向").id);
         });
-        ui.small(format!("通常の左右キーによるページ移動だけに適用します。前／次コマンド、{video_keys}、{spread_keys}、PageUp／PageDown、画面端クリック、ホイールの方向は変わりません。", spread_keys = shortcut_keymap.ui_action_group_label(&[KeyAction::FsSpreadShiftLeft,KeyAction::FsSpreadShiftRight], "", true).unwrap_or_else(|| "前後移動".to_owned()), video_keys = shortcut_keymap.ui_action_group_label(&[KeyAction::FsFixedJumpPrev,KeyAction::FsFixedJumpNext], "", true).unwrap_or_else(|| "前後移動".to_owned())));
+        ui.small(format!("通常の左右キーによるページ移動だけに適用します。前／次コマンド、{video_keys}、{spread_keys}、{page_keys}画面端クリック、ホイールの方向は変わりません。", page_keys = shortcut_keymap.ui_action_group_label(&[KeyAction::FsFixedJumpPrevNoRtl,KeyAction::FsFixedJumpNextNoRtl], "／", false).map(|keys| format!("{keys}、")).unwrap_or_default(), spread_keys = shortcut_keymap.ui_action_group_label(&[KeyAction::FsSpreadShiftLeft,KeyAction::FsSpreadShiftRight], "", true).unwrap_or_else(|| "前後移動".to_owned()), video_keys = shortcut_keymap.ui_action_group_label(&[KeyAction::FsFixedJumpPrev,KeyAction::FsFixedJumpNext], "", true).unwrap_or_else(|| "前後移動".to_owned())));
     });
     anchored(ui, state, "spread/up-down-key-action", |ui, state| {
         draw_fullscreen_up_down_key_action_setting(
@@ -12380,7 +12389,7 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
     });
     anchored(ui, state, "spread/wheel-zoom-step", |ui, state| {
         draw_fullscreen_wheel_zoom_step_setting(
-            &crate::keymap::Keymap::from_settings(&state.settings.keymap),
+            shortcut_keymap,
             ui,
             &mut state.settings.fullscreen_wheel_zoom_step,
         );
@@ -13086,9 +13095,7 @@ pub(super) fn draw_fullscreen_manual_nav_wrap_setting(
             ui.small("一覧のカーソル移動、スライドショー、動画・音声の連続再生のループとは別の設定です。");
         }
         FsManualNavEndAction::AdvanceFolder => {
-            ui.small(
-                format!("{next_key} と同じ順で、次のフォルダや本を開きます。先頭で前へ送ったときは止まります。", next_key = shortcut_keymap.ui_chord_label(KeyAction::FsCtrlNavNext).unwrap_or_default()),
-            );
+            ui.small(shortcut_keymap.folder_advance_hint());
             ui.small(
                 "連結読みではスクロールで末尾に着いても進まず、縦連結の左右キーや横連結の上下キーなどでさらに次の画像へ送ると進みます。",
             );
@@ -13803,7 +13810,8 @@ pub(super) fn draw_singleton_spread_placement_setting(
 }
 
 pub(super) fn page_playback_resume(ui: &mut egui::Ui, state: &mut PreferencesState) {
-    let shortcut_keymap = crate::keymap::Keymap::from_settings(&state.settings.keymap);
+    let shortcut_cache = state.command_keymap();
+    let shortcut_keymap = &shortcut_cache.keymap;
 
     use crate::settings::ResumeMode;
     anchored(ui, state, "resume/modes", |ui, state| {

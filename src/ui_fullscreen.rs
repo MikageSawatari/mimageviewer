@@ -21874,9 +21874,7 @@ pub fn draw_spread_shift_hud_snapshot_fixture(ui: &mut egui::Ui, unresolved: boo
         memory: true,
         marker: Some(!unresolved),
     };
-    let response = ui.button(
-        crate::keymap::Keymap::default().ui_action_label("見開き", KeyAction::FsViewSpread),
-    );
+    let response = ui.button("見開き [V]");
     draw_spread_shift_marker(ui, response.rect, &shift);
     let view = FsOverflowPanelView {
         state: FsOverflowPanelState::SpreadAdjustment,
@@ -37305,7 +37303,7 @@ impl App {
         fs_idx: usize,
         model_key: Option<&str>,
         label: &str,
-        shortcut_label: &'static str,
+        shortcut_label: &str,
     ) {
         let allowed = match model_key {
             None => true,
@@ -37404,7 +37402,7 @@ impl App {
         &mut self,
         fs_idx: usize,
         next: PostFilter,
-        shortcut_label: &'static str,
+        shortcut_label: &str,
         pixels_per_point: f32,
     ) {
         let pages = self.shortcut_adjust_pages(fs_idx);
@@ -38487,7 +38485,10 @@ impl App {
                 let direction = self.reading_direction.next();
                 self.set_reading_direction_for_fullscreen(ctx, fs_idx, direction);
                 if self.reading_direction == direction {
-                    self.show_feedback_toast(format!("[7:{}]", direction.label()));
+                    self.show_feedback_toast(
+                        self.keymap
+                            .ui_colon_label(direction.label(), KeyAction::FsReadingDirectionToggle),
+                    );
                 } else {
                     return false;
                 }
@@ -40905,7 +40906,10 @@ impl App {
             let flow = self.reading_flow.next();
             self.set_reading_flow_for_fullscreen(ctx, fs_idx, flow);
             if self.reading_flow == flow {
-                self.show_feedback_toast(format!("[6:{}]", flow.label()));
+                self.show_feedback_toast(
+                    self.keymap
+                        .ui_colon_label(flow.label(), KeyAction::FsReadingFlowCycle),
+                );
             }
         }
         if key_7 && display_mode_keys_supported {
@@ -40951,7 +40955,15 @@ impl App {
             //     full モードへ戻したときに選択が失われるため、変更せず維持する。
             if items.len() <= 1 || cur.is_none() {
                 self.show_feedback_warning(format!(
-                    "[U:アップスケール]\nこの AI モード ({}) では変更しません (保存済み選択を維持)",
+                    "{}\nこの AI モード ({}) では変更しません (保存済み選択を維持)",
+                    self.keymap.ui_colon_label(
+                        "アップスケール",
+                        if key_u_shift {
+                            KeyAction::FsAiModelPrev
+                        } else {
+                            KeyAction::FsAiModelNext
+                        }
+                    ),
                     self.settings.ai_feature_mode.label()
                 ));
             } else {
@@ -40962,7 +40974,15 @@ impl App {
                     (cur + 1) % items.len()
                 };
                 let (label, key) = &items[next];
-                self.apply_fullscreen_ai_model_selection(fs_idx, key.as_deref(), label, "U");
+                let shortcut = self
+                    .keymap
+                    .ui_chord_label(if key_u_shift {
+                        KeyAction::FsAiModelPrev
+                    } else {
+                        KeyAction::FsAiModelNext
+                    })
+                    .unwrap_or_default();
+                self.apply_fullscreen_ai_model_selection(fs_idx, key.as_deref(), label, &shortcut);
             }
         }
 
@@ -40974,7 +40994,9 @@ impl App {
         if key_n {
             if !self.settings.ai_feature_mode.allows_denoise() {
                 self.show_feedback_warning(format!(
-                    "[N:デノイズ無効]\nAI 機能: {}",
+                    "{}\nAI 機能: {}",
+                    self.keymap
+                        .ui_colon_label("デノイズ無効", KeyAction::FsDenoiseCycle),
                     self.settings.ai_feature_mode.label()
                 ));
             } else {
@@ -40986,11 +41008,15 @@ impl App {
                     "AI デノイズの切替".to_owned(),
                     |params| params.denoise_model = next.clone(),
                 );
-                self.show_feedback_toast(
-                    outcome.toast(crate::app::ShortcutAdjustToast::Value, |scope| {
-                        format!("[N:{scope}デノイズ {}]", if enabled { "ON" } else { "OFF" })
-                    }),
-                );
+                self.show_feedback_toast(outcome.toast(
+                    crate::app::ShortcutAdjustToast::Value,
+                    |scope| {
+                        self.keymap.ui_colon_label(
+                            &format!("{scope}デノイズ {}", if enabled { "ON" } else { "OFF" }),
+                            KeyAction::FsDenoiseCycle,
+                        )
+                    },
+                ));
             }
         }
 
@@ -41020,7 +41046,22 @@ impl App {
                 (cur + 1) % all.len()
             };
             let next = all[next_idx];
-            self.apply_fullscreen_post_filter_selection(fs_idx, next, "T", ctx.pixels_per_point());
+            let shortcut = self
+                .keymap
+                .ui_chord_label(if key_t_alt {
+                    KeyAction::FsPostFilterReset
+                } else if key_t_shift {
+                    KeyAction::FsPostFilterPrev
+                } else {
+                    KeyAction::FsPostFilterNext
+                })
+                .unwrap_or_default();
+            self.apply_fullscreen_post_filter_selection(
+                fs_idx,
+                next,
+                &shortcut,
+                ctx.pixels_per_point(),
+            );
         }
 
         // Ctrl+数字: パネルの左右選択によらず、表示中のページへ個別として適用。
@@ -52291,9 +52332,9 @@ impl App {
             &self.settings.fullscreen_fit_cycle_excluded,
         );
         self.set_fullscreen_fit_mode_for_current(ctx, fs_idx, next);
-        self.show_feedback_toast(format!(
-            "[0:{}]",
-            self.effective_fullscreen_fit_mode().label()
+        self.show_feedback_toast(self.keymap.ui_colon_label(
+            self.effective_fullscreen_fit_mode().label(),
+            KeyAction::FsFitModeCycle,
         ));
         true
     }
@@ -62278,102 +62319,189 @@ impl App {
             } => (FsBoundaryEdgeScope::ListOrder.title(at_end), Vec::new()),
             FsBoundaryHint::Edge { at_end: true, .. } => (
                 fullscreen_boundary_edge_title(true),
-                vec![self.keymap.ui_chord_label(KeyAction::FsJumpFirst).map(|key| format!("[{key}] 最初に戻る")), self.keymap.ui_key_parts(KeyAction::FsCtrlNavNext).map(|key| format!("{key} ツリー順で次へ"))].into_iter().flatten().collect(),
+                vec![
+                    self.keymap
+                        .ui_chord_label(KeyAction::FsJumpFirst)
+                        .map(|key| format!("[{key}] 最初に戻る")),
+                    self.keymap
+                        .ui_key_parts(KeyAction::FsCtrlNavNext)
+                        .map(|key| format!("{key} ツリー順で次へ")),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
             ),
             FsBoundaryHint::Edge { at_end: false, .. } => (
                 fullscreen_boundary_edge_title(false),
-                vec![self.keymap.ui_chord_label(KeyAction::FsJumpLast).map(|key| format!("[{key}] 最後に移動")), self.keymap.ui_key_parts(KeyAction::FsCtrlNavPrev).map(|key| format!("{key} ツリー順で前へ"))].into_iter().flatten().collect(),
+                vec![
+                    self.keymap
+                        .ui_chord_label(KeyAction::FsJumpLast)
+                        .map(|key| format!("[{key}] 最後に移動")),
+                    self.keymap
+                        .ui_key_parts(KeyAction::FsCtrlNavPrev)
+                        .map(|key| format!("{key} ツリー順で前へ")),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
             ),
             FsBoundaryHint::NoImageFolder { forward: true, .. } => (
                 "次のフォルダに画像・動画が見つかりません",
-                vec![
-                    self.keymap.ui_key_parts(KeyAction::GridTreeFolderNext).map(|key| format!("[Esc] でサムネイル一覧に戻り\n{key} で空フォルダを越えて移動できます")),
-                ].into_iter().flatten().collect(),
+                self.keymap
+                    .empty_folder_hint_lines(KeyAction::GridTreeFolderNext),
             ),
             FsBoundaryHint::NoImageFolder { forward: false, .. } => (
                 "前のフォルダに画像・動画が見つかりません",
-                vec![
-                    self.keymap.ui_key_parts(KeyAction::GridTreeFolderPrev).map(|key| format!("[Esc] でサムネイル一覧に戻り\n{key} で空フォルダを越えて移動できます")),
-                ].into_iter().flatten().collect(),
+                self.keymap
+                    .empty_folder_hint_lines(KeyAction::GridTreeFolderPrev),
             ),
             FsBoundaryHint::NoSiblingFolder { forward: true, .. } => (
                 "次の兄弟フォルダはありません",
-                vec![self.keymap.ui_key_parts(KeyAction::GridParentFolder).map(|key| format!("[Esc] で一覧に戻り {key} で親フォルダへ")), self.keymap.ui_key_parts(KeyAction::FsCtrlNavNext).map(|key| format!("{key} ツリー順で次へ"))].into_iter().flatten().collect(),
+                vec![
+                    self.keymap
+                        .ui_key_parts(KeyAction::GridParentFolder)
+                        .map(|key| format!("[Esc] で一覧に戻り {key} で親フォルダへ")),
+                    self.keymap
+                        .ui_key_parts(KeyAction::FsCtrlNavNext)
+                        .map(|key| format!("{key} ツリー順で次へ")),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
             ),
             FsBoundaryHint::NoSiblingFolder { forward: false, .. } => (
                 "前の兄弟フォルダはありません",
-                vec![self.keymap.ui_key_parts(KeyAction::GridParentFolder).map(|key| format!("[Esc] で一覧に戻り {key} で親フォルダへ")), self.keymap.ui_key_parts(KeyAction::FsCtrlNavPrev).map(|key| format!("{key} ツリー順で前へ"))].into_iter().flatten().collect(),
+                vec![
+                    self.keymap
+                        .ui_key_parts(KeyAction::GridParentFolder)
+                        .map(|key| format!("[Esc] で一覧に戻り {key} で親フォルダへ")),
+                    self.keymap
+                        .ui_key_parts(KeyAction::FsCtrlNavPrev)
+                        .map(|key| format!("{key} ツリー順で前へ")),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
             ),
             FsBoundaryHint::SearchEnd { forward: true, .. } => (
                 "最後の検索結果です",
-                vec![Some("[Esc] で検索を閉じると".to_owned()), Some("通常のフォルダ移動に戻ります".to_owned())].into_iter().flatten().collect(),
+                vec![
+                    Some("[Esc] で検索を閉じると".to_owned()),
+                    Some("通常のフォルダ移動に戻ります".to_owned()),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
             ),
             FsBoundaryHint::SearchEnd { forward: false, .. } => (
                 "最初の検索結果です",
-                vec![Some("[Esc] で検索を閉じると".to_owned()), Some("通常のフォルダ移動に戻ります".to_owned())].into_iter().flatten().collect(),
+                vec![
+                    Some("[Esc] で検索を閉じると".to_owned()),
+                    Some("通常のフォルダ移動に戻ります".to_owned()),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
             ),
             FsBoundaryHint::NavNoOp {
                 reason: FsNavNoOpReason::LocalFilterActive,
                 ..
             } => (
                 nav_title.as_str(),
-                vec![Some("現在の一覧フィルタを維持します".to_owned())].into_iter().flatten().collect(),
+                vec![Some("現在の一覧フィルタを維持します".to_owned())]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
             ),
             FsBoundaryHint::NavNoOp {
                 reason: FsNavNoOpReason::SearchResultList,
                 ..
             } => (
                 nav_title.as_str(),
-                vec![Some("結果を開くと検索スコープ内で移動できます".to_owned())].into_iter().flatten().collect(),
+                vec![Some("結果を開くと検索スコープ内で移動できます".to_owned())]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
             ),
             FsBoundaryHint::NavNoOp {
                 reason: FsNavNoOpReason::SearchSiblingUnsupported,
                 ..
             } => (
                 nav_title.as_str(),
-                vec![Some("検索を閉じると通常フォルダで移動できます".to_owned())].into_iter().flatten().collect(),
+                vec![Some("検索を閉じると通常フォルダで移動できます".to_owned())]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
             ),
             FsBoundaryHint::NavNoOp {
                 reason: FsNavNoOpReason::SubfolderExpansion,
                 ..
             } => (
                 nav_title.as_str(),
-                vec![Some("サブ展開を解除すると通常フォルダで移動できます".to_owned())].into_iter().flatten().collect(),
+                vec![Some(
+                    "サブ展開を解除すると通常フォルダで移動できます".to_owned(),
+                )]
+                .into_iter()
+                .flatten()
+                .collect(),
             ),
             FsBoundaryHint::NavNoOp {
                 reason: FsNavNoOpReason::SmartFolder,
                 ..
             } => (
                 nav_title.as_str(),
-                vec![Some("一覧へ戻ると通常フォルダで移動できます".to_owned())].into_iter().flatten().collect(),
+                vec![Some("一覧へ戻ると通常フォルダで移動できます".to_owned())]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
             ),
             FsBoundaryHint::NavNoOp {
                 reason: FsNavNoOpReason::DetachedIndependent,
                 ..
             } => (
                 nav_title.as_str(),
-                vec![Some("メイン一覧のフォルダ移動とは連動しません".to_owned())].into_iter().flatten().collect(),
+                vec![Some("メイン一覧のフォルダ移動とは連動しません".to_owned())]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
             ),
             FsBoundaryHint::NavNoOp {
                 reason: FsNavNoOpReason::DetachedVideoUnsupported,
                 ..
             } => (
                 nav_title.as_str(),
-                vec![Some("メインウィンドウから開き直してください".to_owned())].into_iter().flatten().collect(),
+                vec![Some("メインウィンドウから開き直してください".to_owned())]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
             ),
             FsBoundaryHint::NavNoOp {
                 reason: FsNavNoOpReason::DetachedEditUnavailable,
                 ..
             } => (
                 nav_title.as_str(),
-                vec![Some("通常の連動ウィンドウ、またはメイン側で編集してください".to_owned())].into_iter().flatten().collect(),
+                vec![Some(
+                    "通常の連動ウィンドウ、またはメイン側で編集してください".to_owned(),
+                )]
+                .into_iter()
+                .flatten()
+                .collect(),
             ),
             FsBoundaryHint::NavNoOp {
                 reason: FsNavNoOpReason::PanoramaEditUnavailable,
                 ..
             } => (
                 nav_title.as_str(),
-                vec![self.keymap.ui_chord_label(KeyAction::FsPanorama).map(|key| format!("{key} キーで 360° ビューを終了してから編集してください"))].into_iter().flatten().collect(),
+                vec![
+                    self.keymap
+                        .ui_chord_label(KeyAction::FsPanorama)
+                        .map(|key| {
+                            format!("{key} キーで 360° ビューを終了してから編集してください")
+                        }),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
             ),
             FsBoundaryHint::NavNoOp {
                 reason: FsNavNoOpReason::PlaneEntry(_),
@@ -62381,8 +62509,7 @@ impl App {
             } => (nav_title.as_str(), Vec::new()),
             FsBoundaryHint::NavNoOp {
                 reason:
-                    FsNavNoOpReason::RawDevelopmentPending
-                    | FsNavNoOpReason::RawDevelopmentUnavailable,
+                    FsNavNoOpReason::RawDevelopmentPending | FsNavNoOpReason::RawDevelopmentUnavailable,
                 ..
             } => (nav_title.as_str(), Vec::new()),
             FsBoundaryHint::NavNoOp {
@@ -62390,7 +62517,12 @@ impl App {
                 ..
             } => (
                 nav_title.as_str(),
-                vec![Some("表示モードを「ページ単位」に切り替えてください".to_owned())].into_iter().flatten().collect(),
+                vec![Some(
+                    "表示モードを「ページ単位」に切り替えてください".to_owned(),
+                )]
+                .into_iter()
+                .flatten()
+                .collect(),
             ),
         };
 
