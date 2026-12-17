@@ -12,7 +12,6 @@ pub(crate) mod agent_integration;
 mod clear_history;
 pub(crate) mod depth_addon;
 pub(crate) mod hq_model_addon;
-pub(crate) mod modeless_reshow;
 pub(crate) mod user_upscale_models;
 #[doc(hidden)]
 pub use hq_model_addon::draw_hq_model_snapshot_fixture;

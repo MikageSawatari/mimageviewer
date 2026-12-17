@@ -18415,16 +18415,20 @@ impl App {
         }
         let mut dialog_open = MainWindowDialogOpen::Refused;
         if manga_engine_preferences_requested {
-            dialog_open =
-                self.request_main_window_dialog_from_viewer(MainWindowDialogRequest::Preferences(
-                    PreferencesOpenRequest::page(PreferencesPage::MangaAddon),
-                ));
+            dialog_open = self.request_main_window_dialog_from_viewer(
+                ui.ctx(),
+                MainWindowDialogRequest::Preferences(PreferencesOpenRequest::page(
+                    PreferencesPage::MangaAddon,
+                )),
+            );
         }
         if model_management_requested && !dialog_open.closes_viewer() {
-            dialog_open =
-                self.request_main_window_dialog_from_viewer(MainWindowDialogRequest::Preferences(
-                    PreferencesOpenRequest::page(PreferencesPage::AiBackend),
-                ));
+            dialog_open = self.request_main_window_dialog_from_viewer(
+                ui.ctx(),
+                MainWindowDialogRequest::Preferences(PreferencesOpenRequest::page(
+                    PreferencesPage::AiBackend,
+                )),
+            );
         }
         if sana_setup_requested {
             self.request_sana_colorize_setup(ui.ctx(), Some(self.edit_request_owner_context()));

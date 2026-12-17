@@ -459,7 +459,7 @@ fn draw_progress(
 ) -> bool {
     let mut stop = false;
     egui::Window::new("文字起こしを作成")
-        .id(*crate::ui_dialogs::modeless_reshow::TRANSCRIPT_PROGRESS_ID)
+        .id(egui::Id::unique("transcript_job_progress"))
         .default_pos(ctx.content_rect().min + egui::vec2(60.0, 40.0))
         .default_width(380.0)
         .max_width((ctx.content_rect().width() - 32.0).max(180.0))

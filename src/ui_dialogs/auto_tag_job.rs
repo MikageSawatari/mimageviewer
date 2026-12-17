@@ -85,7 +85,7 @@ impl App {
                     .last()
             }) == Some(egui::LayerId::new(
                 egui::Order::Middle,
-                *crate::ui_dialogs::modeless_reshow::AUTO_TAG_PROGRESS_ID,
+                egui::Id::unique("auto_tag_job_progress"),
             ))
             && matches!(
                 self.keyboard_owner_for_pass(ctx),
@@ -149,7 +149,7 @@ fn draw_progress_with_elapsed(
     let mut stop = false;
     let mut close = false;
     egui::Window::new("AI でタグを付ける")
-        .id(*crate::ui_dialogs::modeless_reshow::AUTO_TAG_PROGRESS_ID)
+        .id(egui::Id::unique("auto_tag_job_progress"))
         .open(open)
         .default_pos(ctx.content_rect().min + egui::vec2(16.0, 16.0))
         .default_width(420.0)

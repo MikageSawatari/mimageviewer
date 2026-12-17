@@ -10,7 +10,7 @@ fn preferences() -> MainWindowDialogRequest {
 fn section1129_entry_decision_table_and_refusal_preserves_flags() {
     let mut app = setup_app();
     assert_eq!(
-        app.request_main_window_dialog_from_viewer(preferences()),
+        app.request_main_window_dialog_from_viewer(&egui::Context::default(), preferences()),
         MainWindowDialogOpen::Opened
     );
     assert!(app.show_preferences);
@@ -18,7 +18,7 @@ fn section1129_entry_decision_table_and_refusal_preserves_flags() {
     app.fullscreen_idx = Some(0);
     app.viewer_presentation = ViewerPresentation::Fullscreen;
     assert_eq!(
-        app.request_main_window_dialog_from_viewer(preferences()),
+        app.request_main_window_dialog_from_viewer(&egui::Context::default(), preferences()),
         MainWindowDialogOpen::OpenedCloseViewer
     );
     assert_eq!(
@@ -29,7 +29,7 @@ fn section1129_entry_decision_table_and_refusal_preserves_flags() {
     app.show_preferences = false;
     app.show_favorites_editor = true;
     assert_eq!(
-        app.request_main_window_dialog_from_viewer(preferences()),
+        app.request_main_window_dialog_from_viewer(&egui::Context::default(), preferences()),
         MainWindowDialogOpen::Refused
     );
     assert!(!app.show_preferences);
@@ -40,7 +40,7 @@ fn section1129_entry_decision_table_and_refusal_preserves_flags() {
         !app.open_preferences_request(PreferencesOpenRequest::page(PreferencesPage::AiBackend))
     );
     assert_eq!(
-        app.request_main_window_dialog_from_viewer(preferences()),
+        app.request_main_window_dialog_from_viewer(&egui::Context::default(), preferences()),
         MainWindowDialogOpen::Refused
     );
     assert!(!app.show_preferences);
@@ -64,7 +64,8 @@ fn section1129_detached_reads_parked_main_root_without_closing_either_context() 
         });
         app.with_active_viewer_context(|mounted| {
             assert!(!mounted.viewer_session_blocks_main_window());
-            let result = mounted.request_main_window_dialog_from_viewer(preferences());
+            let result = mounted
+                .request_main_window_dialog_from_viewer(&egui::Context::default(), preferences());
             assert_eq!(
                 result,
                 if main_presentation.is_some() {
@@ -95,8 +96,10 @@ fn section1129_embedded_requester_closes_but_detached_requester_stays_open() {
         let mut app = setup_app();
         app.fullscreen_idx = Some(0);
         app.viewer_presentation = presentation;
-        let result =
-            app.request_main_window_dialog_from_viewer(MainWindowDialogRequest::FavoritesEditor);
+        let result = app.request_main_window_dialog_from_viewer(
+            &egui::Context::default(),
+            MainWindowDialogRequest::FavoritesEditor,
+        );
         assert_eq!(
             result,
             if presentation == ViewerPresentation::MainWindow {
@@ -327,6 +330,232 @@ fn section1129_menu_close_and_panel_request_share_one_close() {
         assert_eq!(menu.calls().len(), 1);
         assert!(app.fullscreen_idx.is_none());
         assert!(app.show_preferences);
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn section1129_hidden_or_minimized_root_refuses_detached_request() {
+    for minimized in [false, true] {
+        let mut app = setup_app();
+        app.window_visible = minimized;
+        app.fullscreen_idx = Some(0);
+        app.viewer_presentation = ViewerPresentation::DetachedWindow;
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .minimized = Some(minimized);
+        ctx.run_ui(input, |ui| {
+            assert_eq!(
+                app.request_main_window_dialog_from_viewer(ui.ctx(), preferences()),
+                MainWindowDialogOpen::Refused
+            );
+        })
+        .drop_without_applying_deltas();
+        assert!(!app.show_preferences);
+        assert_eq!(app.fullscreen_idx, Some(0));
+        assert!(app.fs_feedback_toast.is_some());
+    }
+}
+
+#[test]
+fn section1129_embedded_frame_handoff_wins_over_context_navigation() {
+    std::thread::spawn(|| {
+        for (embedded, ctrl) in [(false, true), (false, false), (true, true), (true, false)] {
+            let mut app = setup_app();
+            let parent = directory(&app, "embedded-dialog");
+            mount_pdf_reader(&mut app, &parent.join("book.pdf"));
+            app.settings.auto_fullscreen_zip_pdf = false;
+            let ctx = egui::Context::default();
+            let _driver = close_grid_driver(&mut app, &ctx);
+            if embedded {
+                app.viewer_presentation = ViewerPresentation::MainWindow;
+                app.native_video_in_window_active = true;
+                assert!(app.fullscreen_embedded_still_active());
+            }
+            inject_panel(&mut app, &ctx, false);
+            if ctrl {
+                ctx.data_mut(|data| {
+                    data.insert_temp(egui::Id::unique("section1129_ctrl_nav"), 1i32)
+                });
+            } else {
+                ctx.data_mut(|data| {
+                    data.insert_temp(egui::Id::unique("section1129_mouse_nav"), true)
+                });
+            }
+            frame(&mut app, &ctx);
+            assert!(app.fullscreen_idx.is_none());
+            assert!(app.show_preferences);
+            assert!(app.mouse_ring_nav.is_none());
+        }
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn section1129_native_menu_production_admission_keeps_first_preferences_page() {
+    std::thread::spawn(|| {
+        let mut app = setup_app();
+        let parent = directory(&app, "native-menu-dialog");
+        mount_pdf_reader(&mut app, &parent.join("book.pdf"));
+        app.settings.auto_fullscreen_zip_pdf = false;
+        let ctx = egui::Context::default();
+        let _driver = close_grid_driver(&mut app, &ctx);
+        let menu = crate::app::native_video_context_menu_tests::ExternalToolsMenuSelection::new();
+        app.main_hwnd = Some(1); // The lower-level OS pump is replaced before this handle is read.
+        app.fs_context_menu_idx = Some(0);
+        inject_panel(&mut app, &ctx, false);
+        assert_eq!(frame(&mut app, &ctx), 1);
+        assert_eq!(menu.calls(), 1);
+        assert!(app.fullscreen_idx.is_none());
+        assert!(app.show_preferences);
+        assert_eq!(
+            app.preferences_requested_page.as_ref().unwrap().page,
+            PreferencesPage::AiBackend
+        );
+        assert!(!app.dialog_entry_allowed());
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn section1129_detached_panel_refuses_embedded_main_and_enumeration_reopens() {
+    std::thread::spawn(|| {
+        for pending in [false, true] {
+            let mut app = setup_app();
+            let parent = directory(&app, "embedded-sibling");
+            let book = parent.join("book.pdf");
+            std::fs::write(&book, b"%PDF-1.4\n").unwrap();
+            mount_pdf_reader(&mut app, &book);
+            app.settings.video_in_window_mode = true;
+            let ctx = egui::Context::default();
+            let _driver = close_grid_driver(&mut app, &ctx);
+            app.viewer_presentation = ViewerPresentation::MainWindow;
+            app.native_video_in_window_active = true;
+            if pending {
+                app.fullscreen_idx = None;
+                app.fs_nav_after_pdf_enumerate = Some(DeferredFsReopen {
+                    viewer_adoption: ViewerOpenAdoption::ContextContinuation,
+                    history_trigger: HistoryTrigger::UserChosen,
+                    resume_slideshow: false,
+                    target: DeferredFsTarget::First(ArchiveBookEntry::Activation),
+                    position: true.into(),
+                    from_explicit_open: true,
+                    preserve_after_password_prompt: true,
+                });
+                assert!(app.main_embedded_fullscreen_reopen_pending());
+            } else {
+                assert!(app.fullscreen_embedded_still_active());
+            }
+            app.build_active_context_for_test(Some(91), DetachedSource::Book, |bundle| {
+                bundle.items = vec![GridItem::Image(PathBuf::from("detached.png"))];
+                bundle.thumbnails = vec![ThumbnailState::Pending];
+                bundle.image_metas = vec![None];
+                bundle.visible_indices = vec![0];
+                bundle.fullscreen_idx = Some(0);
+                bundle.viewer_presentation = ViewerPresentation::DetachedWindow;
+                bundle.detached_viewer_independent_active = true;
+            });
+            let detached = app.active_viewer_context_id();
+            app.with_active_viewer_context(|mounted| {
+                inject_panel(mounted, &ctx, false);
+                ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let rect =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 720.0));
+                    let result = mounted.draw_adjustment_panel(
+                        ui,
+                        rect,
+                        Some((400, 600)),
+                        Default::default(),
+                    );
+                    assert_eq!(result, MainWindowDialogOpen::Refused);
+                })
+                .drop_without_applying_deltas();
+                assert_eq!(mounted.fullscreen_idx, Some(0));
+                assert!(mounted.fs_feedback_toast.is_some());
+            })
+            .unwrap();
+            assert!(!app.show_preferences);
+            assert_eq!(app.active_viewer_context_id(), detached);
+            assert_eq!(app.fullscreen_idx, if pending { None } else { Some(0) });
+            if pending {
+                let pages = vec![crate::pdf_loader::PdfPageEntry {
+                    page_num: 0,
+                    mtime: 0,
+                    file_size: 9,
+                }];
+                app.pdf_enumerate_pending = Some(Box::new((
+                    book.clone(),
+                    None,
+                    crate::pdf_loader::completed_enumerate_handle_for_test(&book, Ok(pages)),
+                    Box::new(OpenRequestOwner::Navigation),
+                    None,
+                    PdfOpenPhase::ColdCandidate {
+                        auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
+                        retained_source: None,
+                        restore_intent: StartupListIntent::ExplicitList,
+                    },
+                    crate::pdf_loader::LeasedEpubPath::try_new(book.clone()).unwrap(),
+                )));
+                app.poll_pdf_enumerate();
+                app.finish_page_identity_preparation_for_test();
+                assert_eq!(app.fullscreen_idx, Some(0));
+                assert!(app.fullscreen_embedded_still_active());
+                assert!(!app.show_preferences);
+                assert_eq!(app.active_viewer_context_id(), detached);
+            }
+        }
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn section1129_dialog_handoff_blocks_late_page_overview() {
+    let mut app = setup_app();
+    let parent = directory(&app, "late-overview");
+    mount_pdf_reader(&mut app, &parent.join("book.pdf"));
+    let ctx = egui::Context::default();
+    let accepted = app.request_main_window_dialog_from_viewer(&ctx, preferences());
+    assert_eq!(accepted, MainWindowDialogOpen::OpenedCloseViewer);
+    app.execute_page_overview_key_action(&ctx, &crate::keymap::KeyAction::FsPageOverviewToggle);
+    assert!(app.page_overview.session().is_none());
+    assert!(app.show_preferences);
+    assert!(accepted.closes_viewer());
+}
+
+#[test]
+fn section1129_deferred_secondary_overview_cannot_drop_handoff() {
+    std::thread::spawn(|| {
+        let mut app = setup_app();
+        let parent = directory(&app, "deferred-overview-dialog");
+        mount_pdf_reader(&mut app, &parent.join("book.pdf"));
+        app.settings.auto_fullscreen_zip_pdf = false;
+        let ctx = egui::Context::default();
+        let _driver = close_grid_driver(&mut app, &ctx);
+        inject_panel(&mut app, &ctx, false);
+        // Replace recognition only; the real proposal application, command admission,
+        // and frame footer still execute in their production order.
+        ctx.data_mut(|data| {
+            data.insert_temp(egui::Id::unique("section1129_deferred_overview"), true)
+        });
+        frame(&mut app, &ctx);
+        assert!(app.show_preferences);
+        assert!(app.fullscreen_idx.is_none());
+        assert!(app.mouse_ring_nav.is_none());
+        assert!(app.page_overview.session().is_none());
+        assert!(
+            ctx.data(
+                |data| data.get_temp::<bool>(egui::Id::unique("section1129_deferred_overview"))
+            )
+            .is_none()
+        );
     })
     .join()
     .unwrap();

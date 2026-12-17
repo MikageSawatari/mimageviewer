@@ -3082,6 +3082,7 @@ impl App {
         let close_viewer = similar_actions.open_favorites
             && self
                 .request_main_window_dialog_from_viewer(
+                    ctx,
                     crate::app::MainWindowDialogRequest::FavoritesEditor,
                 )
                 .closes_viewer();

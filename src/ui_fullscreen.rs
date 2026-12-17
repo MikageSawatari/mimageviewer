@@ -29803,6 +29803,7 @@ impl App {
 
         let mut close_fs = false;
         let mut presentation_close_requested = false;
+        let mut main_dialog_handoff_close = false;
         let mut close_to_page_list = false;
         let mut page_nav = FsPageNavRequest::default();
         let mut ctrl_nav: Option<i32> = None;
@@ -31801,7 +31802,8 @@ impl App {
                                 state.image_dims,
                                 overflow_pointer_input.clone(),
                             );
-                            close_fs |= adjustment_output.closes_viewer();
+                            main_dialog_handoff_close |= adjustment_output.closes_viewer();
+                            close_fs |= main_dialog_handoff_close;
                             metadata_panel_demand_checked = true;
                             let metadata_output = self.draw_metadata_panel(
                                 ui,
@@ -31811,7 +31813,8 @@ impl App {
                                 still_seek_height,
                                 overflow_pointer_input.clone(),
                             );
-                            close_fs |= metadata_output.close_viewer;
+                            main_dialog_handoff_close |= metadata_output.close_viewer;
+                            close_fs |= main_dialog_handoff_close;
                             right_panel_visible = metadata_output.visible;
                             side_panel_visible |= right_panel_visible;
                         } else if self.fs_exclusive_view.is_depth() {
@@ -31841,7 +31844,8 @@ impl App {
                                 still_seek_height,
                                 overflow_pointer_input.clone(),
                             );
-                            close_fs |= metadata_output.close_viewer;
+                            main_dialog_handoff_close |= metadata_output.close_viewer;
+                            close_fs |= main_dialog_handoff_close;
                             right_panel_visible = metadata_output.visible;
                             side_panel_visible = right_panel_visible;
                         }
@@ -33001,6 +33005,34 @@ impl App {
                 close_to_page_list = false;
                 close_fs = presentation_close_requested;
             }
+        }
+        #[cfg(test)]
+        if let Some(delta) =
+            ctx.data_mut(|data| data.remove_temp::<i32>(egui::Id::unique("section1129_ctrl_nav")))
+        {
+            ctrl_nav = Some(delta);
+        }
+        #[cfg(test)]
+        if ctx
+            .data_mut(|data| data.remove_temp::<bool>(egui::Id::unique("section1129_mouse_nav")))
+            .unwrap_or(false)
+        {
+            mouse_nav = Some(crate::ui_main::AddressBarNav::Direct(
+                std::path::PathBuf::from("coexisting-nav"),
+                crate::app::StartupListIntent::ExplicitList,
+            ));
+        }
+        // A main-dialog handoff owns this frame's destination, including delayed secondary
+        // input. Ordinary x/right-click arbitration is unchanged.
+        if main_dialog_handoff_close {
+            close_fs = true;
+            close_to_page_list = false;
+            page_nav = FsPageNavRequest::default();
+            jump_to = None;
+            ctrl_nav = None;
+            book_nav = None;
+            mouse_nav = None;
+            self.mouse_ring_nav = None;
         }
         outcome.exit_accepted |= close_fs || close_to_page_list;
         let footer_action = FsKeyAction {
@@ -45644,6 +45676,31 @@ impl App {
             _ => page_nav,
         };
         let mixed_navigation = accepted_wheel.len() > 1 && wheel_navigation_produced;
+        #[cfg(test)]
+        let deferred_overview = ctx
+            .data_mut(|data| {
+                data.remove_temp::<bool>(egui::Id::unique("section1129_deferred_overview"))
+            })
+            .unwrap_or(false);
+        #[cfg(test)]
+        let secondary_action = if deferred_overview {
+            use crate::ring_shortcut::{
+                RightDragCommand, RightDragContext, RightDragRecognition, RingActionId,
+            };
+            FsSecondaryAction::Recognized {
+                context: RightDragContext::ImageFullscreen,
+                pos: full_rect.center(),
+                egui_click: false,
+                recognition: RightDragRecognition::command(RightDragCommand::MouseGesture {
+                    context: RightDragContext::ImageFullscreen,
+                    action: RingActionId::ImagePageOverview,
+                    pattern_label: "section1129 deferred secondary".into(),
+                    show_result_toast: false,
+                }),
+            }
+        } else {
+            secondary_action
+        };
         let proposal = FsWheelFrameProposal {
             context: ctx.clone(),
             viewport: ctx.viewport_id(),
@@ -45672,7 +45729,10 @@ impl App {
             continuous_touch_delta,
             continuous_pointer_delta,
         };
-        if merge_at_frame_tail && mixed_navigation {
+        let defer_to_tail = merge_at_frame_tail && mixed_navigation;
+        #[cfg(test)]
+        let defer_to_tail = defer_to_tail || deferred_overview;
+        if defer_to_tail {
             FsWheelFrameResult {
                 close_results: crate::app::ViewerCloseResults::default(),
                 script_slot: middle_script_slot,
