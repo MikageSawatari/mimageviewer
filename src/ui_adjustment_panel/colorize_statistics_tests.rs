@@ -88,7 +88,7 @@ fn ai_colorize_lut_hint_uses_selected_spread_page_and_rejects_old_results() {
         .build_ui_state(
             |root, app| {
                 crate::test_ui::full_viewport_ui(root, |ui| {
-                    app.draw_adjustment_panel(
+                    let _ = app.draw_adjustment_panel(
                         ui,
                         egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 1700.0)),
                         Some((16, 16)),
@@ -358,7 +358,7 @@ fn ai_colorize_lut_hint_slot_load_invalidates_statistics_and_requests_next_frame
         .build_ui_state(
             |root, app| {
                 crate::test_ui::full_viewport_ui(root, |ui| {
-                    app.draw_adjustment_panel(
+                    let _ = app.draw_adjustment_panel(
                         ui,
                         egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 1700.0)),
                         Some((16, 16)),

@@ -1793,6 +1793,13 @@ impl TagPanelRow {
     }
 }
 
+#[must_use]
+#[derive(Default)]
+pub(crate) struct MetadataPanelOutput {
+    pub(crate) visible: bool,
+    pub(crate) close_viewer: bool,
+}
+
 impl App {
     fn dispatch_similar_panel_open_actions(
         &mut self,
@@ -2196,7 +2203,7 @@ impl App {
         lock_effective: bool,
         seek_height: f32,
         overflow_pointer_input: crate::ui_fullscreen::FsFrontPointerFrameInput,
-    ) -> bool {
+    ) -> MetadataPanelOutput {
         self.draw_metadata_panel_inner(
             ui,
             ctx,
@@ -2449,7 +2456,7 @@ impl App {
         lock_effective: bool,
         seek_height: f32,
         overflow_pointer_input: crate::ui_fullscreen::FsFrontPointerFrameInput,
-    ) -> bool {
+    ) -> MetadataPanelOutput {
         let navigator_exclusion = self.fullscreen_navigator_edge_exclusion(ctx, full_rect);
         let tag_picker_open = self.fullscreen_tag_picker_open;
         let Some(content_rect) = self.begin_metadata_panel_frame(
@@ -2462,7 +2469,7 @@ impl App {
             navigator_exclusion,
         ) else {
             reset_caption_panel_visits(ctx);
-            return false;
+            return MetadataPanelOutput::default();
         };
 
         let similar_feature_capability = self.similar_feature_capability();
@@ -3064,9 +3071,20 @@ impl App {
         {
             self.begin_similar_preview_from_panel(ctx, &hit, full_rect);
         }
-        if similar_actions.open_favorites {
-            self.show_favorites_editor = true;
+        #[cfg(test)]
+        {
+            similar_actions.open_favorites |= ctx
+                .data_mut(|data| {
+                    data.remove_temp::<bool>(egui::Id::unique("section1129_metadata_request"))
+                })
+                .unwrap_or(false);
         }
+        let close_viewer = similar_actions.open_favorites
+            && self
+                .request_main_window_dialog_from_viewer(
+                    crate::app::MainWindowDialogRequest::FavoritesEditor,
+                )
+                .closes_viewer();
         self.dispatch_similar_panel_open_actions(ctx, &mut similar_actions);
 
         // ★ レーティングの後処理 (draw_rating_stars が「同★再クリック=0」を解決済み)。
@@ -3125,7 +3143,10 @@ impl App {
             self.apply_image_color_filter_from_swatch(rgb, ctx);
         }
 
-        true
+        MetadataPanelOutput {
+            visible: true,
+            close_viewer,
+        }
     }
 
     /// 音楽ビュー右パネル (Inc 5) 用のタグセクションを描く。
@@ -7273,14 +7294,17 @@ mod metadata_info_target_tests {
                         return;
                     }
                     egui::CentralPanel::default().show(root_ui, |ui| {
-                        assert!(app.draw_metadata_panel(
-                            ui,
-                            &ctx,
-                            ctx.content_rect(),
-                            true,
-                            0.0,
-                            Default::default()
-                        ));
+                        assert!(
+                            app.draw_metadata_panel(
+                                ui,
+                                &ctx,
+                                ctx.content_rect(),
+                                true,
+                                0.0,
+                                Default::default()
+                            )
+                            .visible
+                        );
                     });
                 },
                 app,

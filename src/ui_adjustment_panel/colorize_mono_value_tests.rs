@@ -166,7 +166,7 @@ fn colorize_mono_panel_uses_the_selected_spread_page_and_rejects_stale_keys() {
         .build_ui_state(
             |root_ui, app| {
                 crate::test_ui::full_viewport_ui(root_ui, |ui| {
-                    app.draw_adjustment_panel(
+                    let _ = app.draw_adjustment_panel(
                         ui,
                         egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 1500.0)),
                         Some((16, 16)),
