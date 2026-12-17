@@ -472,7 +472,7 @@ struct SourceBasis {
 ### 7.7 寸法と縦横比 (第 1 回レビュー #11)
 
 - 書き出しの縦横比: 素材に合わせる / 16:9 / 9:16 / 1:1 / 4:5 (パラパラ再生 §22.3 と同じ選択肢)。素材に合わせる以外は、中央を切り取る固定の枠で画像を切り取る。カメラがあるときはcamera.aspectが正本で、出力設定もその値を使う。
-- **書き出しに使える寸法**: 作業の寸法とcamera.aspect（カメラが無いときは出力のaspect）から画素単位の基準cropの辺長を直接計算し、`max(start.zoom, middle.zoom)`で割った寸法を `E` とする（カメラが無ければ拡大率は1）。生成した矩形のmax−minを画素へ戻す計算は使わず、centerの位置で候補寸法が変わらないようにする。整数への切り捨ては共通helperで行い、f32で保存したzoomの表現誤差に由来する差だけを考慮する。候補・validate・preview・available_sizeはこの同じhelperを通す。誤差予算は各辺の`E × u / (1-u)`（`u = f32::EPSILON / 2`）。保存zoomが意図したzoomの`1+d`倍（`|d|≤u`）なら、計算した辺Eと意図した辺`E×(1+d)`の差は高々`E×u`であり、除算の相対誤差の保守的な上限として上式を使う。画像全体の上限から一律に許容を与えず、小さい辺にはその辺だけの予算を使う。1080pxでは約0.000064373px。zoomが1以上で辺がMAX_WORK_EDGE以下なので、最大でも2560pxで約0.000152588pxとなり、1pxより十分小さい。新しい一般的な画像一致の許容差ではなく、保存したf32のzoomを整数寸法へ変える一箇所だけの規則とする。長辺の候補は、この規則で求めた使える整数長辺以下のものだけ出す。候補が1つも残らないときは、その長辺を「実寸」として1つだけ出す。
+- **書き出しに使える寸法**: 作業の寸法とcamera.aspect（カメラが無いときは出力のaspect）から、拡大前の画素単位crop辺長`B`を直接計算する。両poseの最大拡大率を保存されたf32の`zoom`とする（カメラが無ければ1）。生成した矩形のmax−minを画素へ戻す計算は使わず、centerの位置で候補寸法を変えない。整数化は共通helperで行い、整数辺Nが使える条件は`zoom <= (B / f64::from(N)) as f32`とする。整数境界に対応する拡大率を、つまみと同じf32に丸めて比較する。画素不足量への許容値・許容の定数は持たない。helperは`floor(B / f64::from(zoom))`を求め、次の整数N+1が上記条件を満たせば1増やす。作業辺はMAX_WORK_EDGE以下・zoomは1以上なので、f32丸めが辺長へ及ぼす差は1pxより十分小さく、補正候補はN+1だけで足りる。候補・validate・preview・available_sizeはこの一箇所を通す。長辺の候補は、この規則で求めた使える整数長辺以下のものだけ出す。候補が1つも残らないときは、その長辺を「実寸」として1つだけ出す。
 - 丸め: 短辺 = round(長辺 × 比)。MP4 は各辺を偶数に切り下げ、最低 2。GIF は各辺を最低 1。編集中の「書き出しの枠で見る」とマスクjobを受け付けたフレームの背景表示は、設定が未確定なので同じEから求める最大の整数長辺を使う。書き出し画面は選択中のdialog設定、書き出し中はoperationの設定のcanvas_size、完了画面は実際に書き出したsummary.sizeを使う。選択済みの長辺を最大値へ置き換えない。描画用のcrop矩形を整数へ切り捨てて表示の比を作らない。パラパラ再生の寸法の規則 (`src/flipbook/export_model.rs:377` の `canvas_size`) と同じ考え方。
 - 例: 2560×1440 の素材を 9:16 で切ると、枠は 810×1440。1.3 倍のカメラなら `E` は約 623×1108 で、MP4 の候補は 720 と 1080 だけになる。
 
@@ -1492,3 +1492,21 @@ fixC6実装の引き継ぎ:
 変更ファイル: `src/loop_anim/model.rs`、`src/ui_loop_anim/preview_size_tests.rs`、本正本。製品の描画経路・GPU uniform・通知文言は変更しない。PNGの追加/更新は行わない。cargo（fmt/checkを含む）・ビルド・テスト・製品起動・コミット・ブランチ切替は実行しない。直接rustfmtとgit diff --checkの静的検査だけを行う。
 
 統括向けfilter: `test(camera_zoom_f32_integer_boundary_rounding_is_shared_by_size_consumers) | test(fixed_export_phases_preview_selected_output_size_instead_of_available_size)`。関連全体は`test(loop_anim) | test(anim_export) | test(depth_export) | test(ime_focus) | test(panel_slider)`。
+
+
+#### カメラの値保持・再レビュー4回目への対応（fixC8）
+
+fixC7は統括により0e7b66fcaでコミットされた。Astraの再レビューで、1584×891/Sourceの境界zoom=1.2375に対し、その直上のf32も辺ごとの許容へ収まることが指摘された。実装担当はソースで、floor_available_edgeが保存zoomのスロットではなく画素不足量を判定していることを追跡した。以下は実装担当による実行観測ではない。
+
+- 画素差の許容幅による判定を撤去した。共通floor_available_edgeは拡大前のcrop辺Bと保存zoomを受け、整数境界のzoomをf32へ丸めた値と直接比較する。条件は`zoom <= (B / f64::from(N)) as f32`。1.2375f32は境界そのものに一致し、直上のf32は必ず大きいので1280を除外する。画素不足量が小さいという理由で隣のスロットを含めない。
+- 基準cropの計算をbase_size_pixelsとし、available_sizeが最大zoomと一緒にhelperへ渡す。候補・validate・最大preview・available_sizeの整数化の持ち主は変更しない。カメラ無しではzoom=1を渡す。同じhelperでSourceの整数辺と他aspectの分数辺を扱う。
+- §7.7を境界zoomの直接比較へ更新した。§28のfixC6/fixC7の誤差予算の式は当時の履歴であり、このfixC8で撤去・置換する。保存poseの検査やGPU契約、表示phaseの寸法選択は変更しない。
+
+変更/追加テスト（いずれも非GPU、実装担当未実行）:
+
+| 名前 | 内容 |
+| --- | --- |
+| 変更: `camera_zoom_f32_integer_boundary_rounding_is_shared_by_size_consumers` | 1584×891/1.2375/1280を追加。1408×792/1.1、1536×864/1.2、1188×660/1.1も維持し、境界zoomでは含み直上では除外、中心に依存せず候補・validate・available_size・previewが一致することを検査 |
+| 追加: `camera_zoom_one_and_no_camera_preserve_integer_size_consumers` | 1584×891と2560×1、全aspect、MP4/GIFで明示した従前の整数寸法を照合。カメラ無しと初期カメラ（zoom=1）で候補・previewが一致し、設定の検査を通ることを検査 |
+
+変更ファイル: `src/loop_anim/model.rs`、本正本。直接rustfmtとgit diff --checkのみ実施し、cargo（fmt/checkを含む）・ビルド・テスト・製品起動・コミット・ブランチ切替は実行しない。統括向けfilterは`test(camera_zoom)`、関連全体は`test(loop_anim) | test(anim_export) | test(depth_export) | test(ime_focus) | test(panel_slider)`。

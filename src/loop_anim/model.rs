@@ -1977,12 +1977,12 @@ mod tests {
             ([1408, 792], 1.1_f32, 1280),
             ([1536, 864], 1.2_f32, 1280),
             ([1188, 660], 1.1_f32, 1080),
+            ([1584, 891], 1.2375_f32, 1280),
         ] {
-            // The decimal knob values are inside each edge's f32 rounding
-            // budget, but their next representable zooms are outside it.
-            // In particular, 1188/next_up(1.1) undershoots 1080 by ~0.000140px:
-            // below the old MAX_WORK_EDGE budget, above this edge's ~0.000064px.
-            // A small frame must not inherit the error budget of a larger one.
+            // Each decimal value is the f32-rounded zoom at this integer
+            // boundary. Its next representable value must exclude the boundary,
+            // even if its pixel deficit is below a relative error budget (1584 /
+            // next_up(1.2375) is ~1279.999926). Compare zoom slots, not deficits.
             for (zoom, accepted) in [(zoom, true), (f32::from_bits(zoom.to_bits() + 1), false)] {
                 for x in [0., 0.5, 1.] {
                     let mut doc = doc();
@@ -2012,6 +2012,43 @@ mod tests {
                         options.preview_size(&doc)[0],
                         if accepted { boundary } else { boundary - 2 }
                     );
+                }
+            }
+        }
+    }
+    #[test]
+    fn camera_zoom_one_and_no_camera_preserve_integer_size_consumers() {
+        for (size, sizes) in [
+            (
+                [1584, 891],
+                [[1584, 891], [1584, 891], [501, 891], [891, 891], [712, 891]],
+            ),
+            ([2560, 1], [[2560, 1], [1, 1], [0, 1], [1, 1], [0, 1]]),
+        ] {
+            for (aspect, expected) in [
+                AspectRatio::Source,
+                AspectRatio::Wide,
+                AspectRatio::Portrait,
+                AspectRatio::Square,
+                AspectRatio::FourFive,
+            ]
+            .into_iter()
+            .zip(sizes)
+            {
+                for format in [ExportFormat::Mp4, ExportFormat::Gif] {
+                    let mut doc = doc();
+                    doc.work_size = size;
+                    doc.camera = None;
+                    let options = LoopAnimExportOptions::for_document(&doc, format, aspect);
+                    assert_eq!(options.available_size(&doc), expected.map(|v| v as f32));
+                    options.validate(&doc).unwrap();
+                    let candidates = options.long_edge_candidates(&doc);
+                    let preview = options.preview_size(&doc);
+                    doc.camera = Some(CameraMotion::new(aspect));
+                    assert_eq!(options.available_size(&doc), expected.map(|v| v as f32));
+                    assert_eq!(options.long_edge_candidates(&doc), candidates);
+                    assert_eq!(options.preview_size(&doc), preview);
+                    options.validate(&doc).unwrap();
                 }
             }
         }
@@ -2087,18 +2124,19 @@ mod tests {
     }
 }
 
-/// An f32 zoom in [1, 1.3] has relative representation error at most
-/// u = EPSILON/2. If the stored zoom is z*(1+d), |d| <= u, the computed edge
-/// E differs from the intended edge E*(1+d) by at most E*u. Use E*u/(1-u)
-/// as a conservative division-error bound, local to this edge rather than
-/// MAX_WORK_EDGE: a small frame must not absorb a different f32 zoom using a
-/// larger frame's budget. The bound is ~0.000064px at 1080, and at most
-/// ~0.000153px for MAX_WORK_EDGE=2560 (over 6500 times smaller than 1 pixel).
-/// This belongs only to quantizing pixel extents, never to pose validation.
-fn floor_available_edge(edge: f64) -> u32 {
-    let u = f64::from(f32::EPSILON) * 0.5;
-    let allowance = edge * u / (1. - u);
-    (edge + allowance).floor().max(0.) as u32
+/// Integer N fits exactly when the stored f32 zoom is no greater than the
+/// f32-rounded boundary zoom base_edge/N. This uses the knob's own precision,
+/// not a pixel tolerance that could also admit the next representable zoom.
+/// For validated work sizes <= MAX_WORK_EDGE and zoom >= 1, f32 rounding can
+/// move the quotient by much less than one pixel, so only floor+1 needs testing.
+fn floor_available_edge(base_edge: f64, zoom: f32) -> u32 {
+    let floor = (base_edge / f64::from(zoom)).floor().max(0.) as u32;
+    let next = floor + 1;
+    if zoom <= (base_edge / f64::from(next)) as f32 {
+        next
+    } else {
+        floor
+    }
 }
 
 #[allow(dead_code)] // Stage A previews the aspect; encoding settings are used in Stage C.
@@ -2156,10 +2194,10 @@ impl LoopAnimExportOptions {
         }
         Ok(())
     }
-    fn available_size_pixels(&self, doc: &LoopAnimDoc) -> [f64; 2] {
+    fn base_size_pixels(&self, doc: &LoopAnimDoc) -> [f64; 2] {
         let aspect = doc.camera.map_or(self.aspect, |c| c.aspect);
         let [w, h] = doc.work_size.map(f64::from);
-        let base = match aspect {
+        match aspect {
             AspectRatio::Source => [w, h],
             _ => {
                 let (n, d) = match aspect {
@@ -2175,15 +2213,12 @@ impl LoopAnimExportOptions {
                     [w, w * d / n]
                 }
             }
-        };
-        let zoom = doc
-            .camera
-            .map_or(1., |c| f64::from(c.start.zoom.max(c.middle.zoom)));
-        base.map(|edge| edge / zoom)
+        }
     }
     pub fn available_size(&self, doc: &LoopAnimDoc) -> [f32; 2] {
-        self.available_size_pixels(doc)
-            .map(|edge| floor_available_edge(edge) as f32)
+        let zoom = doc.camera.map_or(1., |c| c.start.zoom.max(c.middle.zoom));
+        self.base_size_pixels(doc)
+            .map(|edge| floor_available_edge(edge, zoom) as f32)
     }
     /// Natural-size framing, using the export aspect, rounding and format rules.
     /// Position/phase cannot change the presentation aspect through bound rounding.
