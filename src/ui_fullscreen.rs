@@ -21423,6 +21423,22 @@ pub(crate) struct FsKeyAction {
     pub(crate) music_ctrl_wheel_gate_reached: bool,
 }
 
+/// Only frame-local candidates participate; App-global navigation has a separate owner.
+fn arbitrate_main_dialog_handoff(action: &mut FsKeyAction, handoff: bool) {
+    if handoff {
+        action.close = true;
+        action.close_to_page_list = false;
+        action.page_nav = FsPageNavRequest::default();
+        action.jump_to = None;
+        action.ctrl_nav = None;
+        action.book_nav = None;
+        action.mouse_nav = None;
+    }
+}
+
+#[cfg(test)]
+mod main_dialog_handoff_1129_tests;
+
 impl FsKeyAction {
     /// Test projection of an ordinary (non-Last) book move. Production code
     /// passes the typed request intact to the finisher.
@@ -33006,36 +33022,7 @@ impl App {
                 close_fs = presentation_close_requested;
             }
         }
-        #[cfg(test)]
-        if let Some(delta) =
-            ctx.data_mut(|data| data.remove_temp::<i32>(egui::Id::unique("section1129_ctrl_nav")))
-        {
-            ctrl_nav = Some(delta);
-        }
-        #[cfg(test)]
-        if ctx
-            .data_mut(|data| data.remove_temp::<bool>(egui::Id::unique("section1129_mouse_nav")))
-            .unwrap_or(false)
-        {
-            mouse_nav = Some(crate::ui_main::AddressBarNav::Direct(
-                std::path::PathBuf::from("coexisting-nav"),
-                crate::app::StartupListIntent::ExplicitList,
-            ));
-        }
-        // A main-dialog handoff owns this frame's destination, including delayed secondary
-        // input. Ordinary x/right-click arbitration is unchanged.
-        if main_dialog_handoff_close {
-            close_fs = true;
-            close_to_page_list = false;
-            page_nav = FsPageNavRequest::default();
-            jump_to = None;
-            ctrl_nav = None;
-            book_nav = None;
-            mouse_nav = None;
-            self.mouse_ring_nav = None;
-        }
-        outcome.exit_accepted |= close_fs || close_to_page_list;
-        let footer_action = FsKeyAction {
+        let mut footer_action = FsKeyAction {
             close: close_fs,
             close_to_page_list,
             page_nav,
@@ -33045,19 +33032,20 @@ impl App {
             jump_to,
             ..Default::default()
         };
+        arbitrate_main_dialog_handoff(&mut footer_action, main_dialog_handoff_close);
+        outcome.exit_accepted |= footer_action.close || footer_action.close_to_page_list;
         outcome.navigation_accepted |=
             self.fs_frame_navigation_accepted(&footer_action, &script_frame, false);
-        mouse_nav = footer_action.mouse_nav;
         let navigation_idx = self.fullscreen_idx.unwrap_or(fs_idx);
         let close_results = self.handle_fs_navigation_with_render_perf(
             ctx,
-            close_fs,
-            close_to_page_list,
-            ctrl_nav,
+            footer_action.close,
+            footer_action.close_to_page_list,
+            footer_action.ctrl_nav,
             footer_action.book_nav,
-            mouse_nav,
-            page_nav,
-            jump_to,
+            footer_action.mouse_nav,
+            footer_action.page_nav,
+            footer_action.jump_to,
             navigation_idx,
             navigation_operation,
             slideshow_timer_pass,
@@ -45676,31 +45664,6 @@ impl App {
             _ => page_nav,
         };
         let mixed_navigation = accepted_wheel.len() > 1 && wheel_navigation_produced;
-        #[cfg(test)]
-        let deferred_overview = ctx
-            .data_mut(|data| {
-                data.remove_temp::<bool>(egui::Id::unique("section1129_deferred_overview"))
-            })
-            .unwrap_or(false);
-        #[cfg(test)]
-        let secondary_action = if deferred_overview {
-            use crate::ring_shortcut::{
-                RightDragCommand, RightDragContext, RightDragRecognition, RingActionId,
-            };
-            FsSecondaryAction::Recognized {
-                context: RightDragContext::ImageFullscreen,
-                pos: full_rect.center(),
-                egui_click: false,
-                recognition: RightDragRecognition::command(RightDragCommand::MouseGesture {
-                    context: RightDragContext::ImageFullscreen,
-                    action: RingActionId::ImagePageOverview,
-                    pattern_label: "section1129 deferred secondary".into(),
-                    show_result_toast: false,
-                }),
-            }
-        } else {
-            secondary_action
-        };
         let proposal = FsWheelFrameProposal {
             context: ctx.clone(),
             viewport: ctx.viewport_id(),
@@ -45729,10 +45692,7 @@ impl App {
             continuous_touch_delta,
             continuous_pointer_delta,
         };
-        let defer_to_tail = merge_at_frame_tail && mixed_navigation;
-        #[cfg(test)]
-        let defer_to_tail = defer_to_tail || deferred_overview;
-        if defer_to_tail {
+        if merge_at_frame_tail && mixed_navigation {
             FsWheelFrameResult {
                 close_results: crate::app::ViewerCloseResults::default(),
                 script_slot: middle_script_slot,

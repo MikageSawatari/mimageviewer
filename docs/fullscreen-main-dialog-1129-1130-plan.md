@@ -80,14 +80,11 @@ Astra の設計レビュー 1 回目 (P1・P2) の指摘どおり、close が即
    - 断ったら何も変えず `Refused` を返す。
    - 要求した閲覧が閉じてよいもの (`viewer_session_blocks_main_window()`、detached ではない全画面・埋め込み
      全画面) なら、表示フラグを立てて `OpenedCloseViewer` を返す。
-   - 要求した閲覧が detached で、メインの窓 (ROOT) のダイアログの面が使える (メインの context の閲覧が ROOT を
-     覆っていない) なら、表示フラグを立てて `Opened` を返す。detached の窓は閉じない。
-   - 要求した閲覧が detached で、メインの context の閲覧が ROOT を占めている (埋め込み全画面・専用全画面、
-     `src/app/tests.rs` の 2 context の fixture が示す併存) なら `Refused` とし、表示フラグは立てない。
-     関係のないメインの閲覧は閉じない。トーストで「メインの窓の閲覧を閉じてから開いてください」と出す
-     (Astra の設計レビュー 2 回目 P2)。
-   - 「閉じてよいか」(要求した閲覧) と「メインのダイアログの面が使えるか」(メインの context) は別の問いとして
-     別の述語で問う。全画面の外 (メニューバー等) からの入口はこの入口を通らない。
+   - detached / 切り替え中の要求元は、受付後に表示フラグを立てて `Opened` を返し、窓を閉じない。
+     2026-12-17 の設計担当の範囲決定により、detached の挙動は本ブランチ以前のままとする。
+     sibling main の ROOT 使用・非表示・最小化は調べず、追加のトーストも出さない。
+     これらの既存問題は detached rework / §1.1111 の対象として §5 に残す。
+   - 全画面の外 (メニューバー等) からの入口はこの入口を通らない。
 2. 補正パネル (`draw_adjustment_panel`) と情報パネル (`draw_metadata_panel` の類似画像の 2 ボタン) は、
    自分で `open_preferences_page` / `show_favorites_editor = true` を呼ばず、この入口を呼ぶ。結果の
    `OpenedCloseViewer` を、そのフレームのパネルの出力として全画面のフレームへ返し、全画面のフレームは
@@ -98,6 +95,9 @@ Astra の設計レビュー 1 回目 (P1・P2) の指摘どおり、close が即
    既存の編集・設定の後処理を最後まで行う。これで操作スクリプト・ホイールの裁定も close の意図を見る。close を出すのはこの
    1 回だけで、以後のフレームでは出し直さない。close の実行は × ・右クリックと同じ既存の経路
    (親へ戻る走査・ページ一覧の受け付けを含む) に任せ、その所有を変えない。
+   遅延ホイール処理後、既存のフレーム候補 `FsKeyAction` に対する純粋関数で handoff を裁定する。
+   handoff があると close を復元し、同フレームの page / jump / Ctrl / book / mouse / ページ一覧への戻りを落とす。
+   App-global の `mouse_ring_nav` にはフレーム・viewer の来歴がないため触れない。
 3. 右クリックの `native_menu_command_closes_fullscreen` (外部ツールの設定) は残す。動画の全画面では
    通常の再生中も `ui_fullscreen.rs` の native video の早期 return (`native_video_backdrop_target_for_fs`) で
    footer を通らないため。補正パネルと類似画像のボタンは動画の全画面の経路には描かれない
@@ -133,8 +133,11 @@ ACCEPT_WITH_CHANGES。
 - 断った場合 (`dialog_entry_allowed()` が偽・`open_preferences_request` の断り) は何も変えず閉じないこと。
 - ダイアログが開いている間に別の経路で開いた全画面が、次のフレームで閉じないこと。
 - detached では閉じないこと (正負の対照)。埋め込み全画面でも閉じること。
-- メインの context の埋め込みの本と detached の本が併存する fixture で、detached の補正パネルから開くと
-  `Refused` になり、フラグが立たず、どちらの閲覧も閉じないこと。
+- detached の要求は受付後に `Opened`、フラグあり、窓を閉じないという従来挙動を検査する。
+- 純粋な handoff 裁定を直接検査する。close が reset 済みでも復元し、競合候補をすべて落とす。
+  handoff がなければ通常の ×・右クリックを含む全候補を変更しない。
+- 実 Ctrl+Down と実 Ctrl+PageDown をそれぞれパネル要求と同じ embedded フレームに配送し、
+  競合する folder navigation を開始せず、親へ戻る要求が複数フレーム維持されて一度だけ完了すること。
 - 走査の失敗で閲覧が残った場合に、次のフレーム以降で close を自動で出し直さないこと。
 - 同じフレームで右クリックの「外部ツールの設定」とパネルの要求が重なっても close は 1 回。
 
@@ -176,6 +179,19 @@ AI の進捗の窓・付箋の一覧・履歴など) ので、報告者への確
 
 棚卸しで見つかったが、実機の確認が要る、または入口の性質が違うもの:
 
+- detached の要求から main 専用ダイアログを開くときの sibling-context 問題は今回の報告以前からある。
+  main に埋め込み閲覧または deferred reopen が残るケースは、`src/app/tests.rs` の
+  `main_embedded_fullscreen_still_renders_while_detached_context_is_active` と
+  `main_embedded_transition_results_are_polled_before_render` が併存と列挙前の描画を示す。
+  `main_embedded_fullscreen_reopen_pending()` は `fs_nav_deferred_reopen_wait_active()` を使い、
+  列挙以外に本の許可・変換・sidecar の継続も含む。parked main にもこの完全な述語を読む設計が必要。
+- ROOT のトレイ非表示・最小化中にも detached は継続する。
+  `ui_heartbeat_should_stay_active_while_hidden()` と `window_visible`、ROOT の viewport 入力情報が根拠。
+  その状態で main 専用モーダルを開く問題は detached rework / §1.1111 で扱う。
+- App-global の `mouse_ring_nav` はフレーム・viewer の来歴を持たず、別 context の navigation かもしれない。
+  `handle_fs_navigation_with_render_perf` が発行し、`poll_main_viewport_close_return_before_grid` は
+  値の存在で CloseReturn の走査を取り消す。今回の裁定では消去せず、所有の整理を後続に残す。
+
 - 全画面の右クリック「名前の変更」: Windows 標準の名前入力 (owner はメインの HWND)。専用の静止画全画面では
   開くが、全画面との重なり順は未確認。動画の全画面と埋め込み全画面ではメインの描画の段が走らないので
   起動されず、`show_rename_dialog` (`"rename"`) が全画面の入力を止めたままになる (コード読み、Astra も
@@ -191,15 +207,12 @@ AI の進捗の窓・付箋の一覧・履歴など) ので、報告者への確
 
 ## 6. 実装引き継ぎ (2026-12-17)
 
-- §1.1129 の入口は `src/app/main_window_dialog.rs`。要求元の close 可否と、メイン context の
-  ROOT 使用を別に読む。後者は registry の読み取りだけで、mount や detached の状態を変更しない。
-  パネル出力は同じフレームの `close_fs` にだけ合流させる。
-- 修正ラウンド1: parked main の PDF/ZIP 列挙待ちは registry の既存の
-  `native_video_in_window_active` と `fs_nav_after_pdf_enumerate` から読む。
-  ROOT が非表示または入力情報上で最小化中なら、型付きの surface 判定で受け付けを断る。
-- 既存の ×・右クリックの close 後も context navigation は処理されるため、ダイアログ要求の
-  close はフレーム末尾で一度だけ優先し、競合する navigation をまとめて破棄する。
-  この裁定は遅延ホイール処理の後に置き、canvas 交代による close の上書きにも影響されない。
-- 回帰テストは `src/app/tests/section1129_main_dialog_from_viewer.rs` に追加。
-  同フレームのメニュー close は既存の OS メニュー置換を使う。
-  ビルド・テスト・整形・実機確認は実装担当への今回の指示で未実行。設計担当が後続で実施する。
+- `src/app/main_window_dialog.rs` は既存の受付条件と、要求元の
+  `viewer_session_blocks_main_window()` による close 判断を維持する。
+  detached は従来どおり `Opened`。ラウンド1の sibling surface 判定はラウンド2で撤去した。
+- `arbitrate_main_dialog_handoff` は遅延ホイール処理後、フレーム内の `FsKeyAction` だけを裁定する。
+  handoff close を復元し、ローカルの競合候補を落とす。App-global の `mouse_ring_nav` は読み書きしない。
+- 裁定の直接テストは reset・競合・handoff なしを扱う。headless の衝突テストは既存の
+  physical/logical 入力境界へ Ctrl+Down と Ctrl+PageDown を配送し、パネル要求と同じフレームで処理する。
+  受理された親へ戻る走査を保留し、複数フレームにわたる要求の維持と一度だけの完了を検査する。
+- ラウンド2の cargo・バイナリ実行・整形・実機確認は指示により未実行。

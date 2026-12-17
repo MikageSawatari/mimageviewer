@@ -3505,16 +3505,6 @@ impl<'a> ContextRef<'a> {
         }
     }
 
-    /// PDF/ZIP enumeration retains the embedded surface before an item can be mounted.
-    pub(in crate::app) fn embedded_enumeration_reopen_pending(self) -> bool {
-        match self.source {
-            ContextRefSource::Mounted(app) => app.main_embedded_fullscreen_reopen_pending(),
-            ContextRefSource::AtRest(bundle) => {
-                bundle.native_video_in_window_active && bundle.fs_nav_after_pdf_enumerate.is_some()
-            }
-        }
-    }
-
     pub(in crate::app) fn main_archive_dialog_viewport(
         self,
         viewport_generation: u64,
