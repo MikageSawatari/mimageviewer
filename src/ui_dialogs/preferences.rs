@@ -4161,6 +4161,7 @@ impl App {
         let mut dialog_page = None;
         egui::Window::new("環境設定")
             .drag_area(egui::WindowDrag::Anywhere)
+            .close_button_enabled(!child_blocks_parent)
             .open(&mut open)
             .resizable(true)
             .collapsible(false)

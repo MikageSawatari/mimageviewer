@@ -435,6 +435,7 @@ impl App {
 
         egui::Window::new("設定の復元")
             .drag_area(egui::WindowDrag::Anywhere)
+            .close_button_enabled(!preferences_transfer_open)
             .open(&mut open)
             .resizable(true)
             .collapsible(false)

@@ -303,7 +303,7 @@ mod stacking_tests {
 
 #[cfg(test)]
 pub(crate) mod test_support {
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
 
     pub(crate) fn check_held_history_clear_release_after_child_request(
         existing_child: Option<egui::Id>,
@@ -658,6 +658,17 @@ pub(crate) mod test_support {
                 let layer = window_layer("設定の復元");
                 assert_opaque(&harness, layer);
                 assert!(!harness.ctx.memory(|m| m.allows_interaction(layer)));
+            }
+            for layer in [Some(parent), restore.then_some(window_layer("設定の復元"))]
+                .into_iter()
+                .flatten()
+            {
+                let rect = harness.ctx.memory(|m| m.area_rect(layer.id)).unwrap();
+                let close = harness
+                    .get_all_by_label("Close window")
+                    .find(|node| rect.contains_rect(node.rect()))
+                    .unwrap();
+                assert!(close.accesskit_node().is_disabled());
             }
             let color = egui::Modal::new(modal.id).backdrop_color;
             assert!(
