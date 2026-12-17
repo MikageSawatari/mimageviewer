@@ -327,6 +327,7 @@ pub(crate) trait TestAudioProcessor: Send + Sync {
     fn reset(&self) -> Result<(), String>;
     fn process(&self, input: &[f32], output: &mut [f32]) -> Result<(), String>;
     fn latency(&self) -> u32;
+    fn flush(&self) {}
 }
 
 /// DspBridge — 1 本の VST3 チェーンホスト bridge との対話を管理する。
@@ -1919,6 +1920,11 @@ impl DspBridge {
     /// fail した時点で打ち切り (= 既にシャットダウン中の bridge をキックして
     /// 待機しないようにする)。
     pub fn flush_silence(&self, block_size: u32, blocks: u32) {
+        #[cfg(test)]
+        if let Some(processor) = self.test_audio_processor.get() {
+            processor.flush();
+            return;
+        }
         if !self.is_enabled() {
             return;
         }

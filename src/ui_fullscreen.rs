@@ -65657,7 +65657,7 @@ impl App {
 
     /// Resolve media keys through the same executor used by scripts.
     #[cfg(windows)]
-    pub(crate) fn execute_egui_media_key_action(
+    fn execute_egui_media_key_action(
         &mut self,
         ctx: &egui::Context,
         fs_idx: usize,

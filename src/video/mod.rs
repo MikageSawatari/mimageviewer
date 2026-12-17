@@ -19893,6 +19893,68 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn effects_bypass_player_tick_does_not_request_handoff_or_seek() {
+        use crate::video::{audio, dsp};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        struct Processor;
+        impl dsp::TestAudioProcessor for Processor {
+            fn reset(&self) -> Result<(), String> {
+                Ok(())
+            }
+            fn latency(&self) -> u32 {
+                0
+            }
+            fn process(&self, input: &[f32], output: &mut [f32]) -> Result<(), String> {
+                output.copy_from_slice(input);
+                Ok(())
+            }
+        }
+        let bypass = Arc::new(AtomicBool::new(false));
+        let bridge = dsp::DspBridge::new();
+        let mut player = super::VideoPlayer::stream_ready_disconnected_for_test(
+            std::path::PathBuf::from("fx-tick.mp4"),
+        );
+        player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
+            audio::AudioDspChain {
+                effects_bypass: bypass.clone(),
+                user: Some(bridge.clone()),
+                effetune: Arc::new(crate::effetune::EffetuneAudioSlot::default()),
+                coordinator: Arc::new(dsp::coordinator::DspProcessingCoordinator::default()),
+            },
+            false,
+        ));
+        player.set_playing(true);
+        player
+            .audio
+            .as_ref()
+            .unwrap()
+            .set_handoff_spawn_failure_for_test(true);
+        bridge.install_audio_processor_for_test(Arc::new(Processor));
+        let ctx = egui::Context::default();
+        player.tick(&ctx);
+        let before = (
+            player.audio.as_ref().unwrap().handoff_attempts_for_test(),
+            player.current_seek_serial(),
+        );
+        assert_eq!(before.0, 1);
+        for value in [true, false, true, false] {
+            bypass.store(value, Ordering::Release);
+            player.tick(&ctx);
+            assert_eq!(
+                (
+                    player.audio.as_ref().unwrap().handoff_attempts_for_test(),
+                    player.current_seek_serial()
+                ),
+                before
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn handoff_worker_spawn_failure_is_terminal_for_one_activation() {
         use crate::video::audio::AudioDspChain;
         use crate::video::dsp::coordinator::DspProcessingCoordinator;

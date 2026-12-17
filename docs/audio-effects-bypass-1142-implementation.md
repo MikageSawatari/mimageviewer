@@ -4,7 +4,7 @@
 
 ## 変更
 
-App の保存しない AtomicBool をローカル chain だけに共有。通常ブロックの両段を一度の読み取りで飛ばし、復帰は既存 block permit で共通 reset を実施する。seek 初回の条件・世代更新・失敗報告は呼出側に残す。tail は開始時の値、flush は各段を最後の実ブロックで通したかで判定する。DSP 取得・handoff は変更しない。
+App の保存しない AtomicBool をローカル chain だけに共有。通常ブロックの両段を一度の読み取りで飛ばし、復帰は既存 block permit で共通 reset を実施する。seek 初回の条件・世代更新・失敗報告は呼出側に残す。tail は開始時の値、flush は最後の実ブロックが FX 一時オフだった場合だけ抑止する (実装指摘 r1 に対応)。DSP 取得・handoff は変更しない。
 
 キーは VideoAudioEffectsToggle / FsVideo / Shift+M。既存表示名は変更せず、新規表示名は正本の設計書にある mIV Sound・VST3 入りの文言を使用。両 HUD の FX と通常スクリプトを同じ App 入口へ接続。同期イベントと RingActionId には追加しない。native metadata の既存比較で HUD を dirty にする。
 
@@ -33,7 +33,7 @@ App の保存しない AtomicBool をローカル chain だけに共有。通常
 | `src/video/audio.rs:3000` | tail の bridge 世代/有効性/スロット/遅延検査を維持 |
 | `src/video/audio.rs:3039` | EOS 完了遷移。維持 |
 | `src/video/audio.rs:3167` | 処理した chunk の遅延公開。既存の経路を維持 |
-| `src/video/audio.rs:3753` | 終了 flush。最後のブロックで各段を通したか個別に判定 |
+| `src/video/audio.rs:3753` | 終了 flush。最後の実ブロックが FX による素通しだった場合だけ抑止 |
 | `src/video/audio.rs:4025` | 出力で採用する chunk 遅延。維持 |
 | `src/video/audio.rs:4096` | 出力時の時計補正。維持 |
 | `src/video/mod.rs:13211` | ローカル取得要求。変更しない |

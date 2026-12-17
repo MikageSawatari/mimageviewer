@@ -2891,6 +2891,23 @@ mod tests {
     }
 
     #[test]
+    fn audio_effects_hud_state_derives_unconfigured_configured_and_bypassed() {
+        let mut app = crate::app::setup_app_for_test();
+        let state = app.audio_effects_hud_state();
+        assert!(!state.configured && !state.bypassed);
+        app.effetune.runtime = EffetuneRuntime::Running { generation: 7 };
+        app.effetune.captures.latest.lock().unwrap().effective = Some(EffectiveState::Effective);
+        let state = app.audio_effects_hud_state();
+        assert!(state.configured && !state.bypassed);
+        app.toggle_audio_effects_bypass(&egui::Context::default());
+        let state = app.audio_effects_hud_state();
+        assert!(state.configured && state.bypassed);
+        app.effetune.runtime = EffetuneRuntime::Idle;
+        let state = app.audio_effects_hud_state();
+        assert!(!state.configured && state.bypassed);
+    }
+
+    #[test]
     fn audio_effects_toolbar_bypass_replaces_running_status_and_covers_idle() {
         let mut app = crate::app::setup_app_for_test();
         let ctx = egui::Context::default();

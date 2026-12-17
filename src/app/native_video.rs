@@ -7252,6 +7252,7 @@ impl App {
             }
             crate::video::NativeVideoOutputEvent::ToggleAudioEffects => {
                 self.toggle_audio_effects_bypass(ctx);
+                self.mark_native_video_hud_activity(ctx);
             }
             crate::video::NativeVideoOutputEvent::ToggleNormalize => {
                 self.handle_toggle_normalize(ctx, fs_idx);
@@ -13436,7 +13437,7 @@ impl App {
         close_owner: &mut Option<super::DetachedCloseOwner>,
     ) -> NativeVideoKeyOutcome {
         // 音声 VST シェル (Inc 6 ②-3): Escape はモード離脱、他キーは動画専用 (tile / frame step 等)
-        // が多く audio に不適なので無視する。再生操作は HUD のマウス操作で行う。
+        // が多く audio に不適なので無視する。FX のキーだけは共通の操作として許可する。
         if self
             .music_vst_shell
             .as_ref()
@@ -13448,6 +13449,22 @@ impl App {
                 return NativeVideoKeyOutcome::FixedAction(
                     NativeVideoFixedKeyAction::ExitMusicVstShell,
                 );
+            }
+            if !key.repeat
+                && self
+                    .keymap
+                    .matches_vk_action(KeyAction::VideoAudioEffectsToggle, &key)
+                && !self.native_video_script_input_blocked()
+                && !self.normalize_scan_is_modal_for_current_player(fs_idx)
+                && self.fs_context_menu_idx.is_none()
+            {
+                self.execute_video_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoAudioEffectsToggle,
+                    VideoKeyActionSurface::Native,
+                );
+                return NativeVideoKeyOutcome::Action(KeyAction::VideoAudioEffectsToggle);
             }
             return NativeVideoKeyOutcome::Blocked(NativeVideoKeyBlockReason::MusicVstShell);
         }
@@ -18201,7 +18218,7 @@ mod configurable_video_seek_dispatch_tests {
     }
 
     #[test]
-    fn audio_effects_toggle_native_repeat_and_egui_surfaces_share_app_value() {
+    fn audio_effects_toggle_native_repeat_and_script_share_app_value() {
         let _input = crate::key_input::lock_test_input();
         let (mut app, idx) = setup_seek_app();
         let ctx = egui::Context::default();
@@ -18224,42 +18241,6 @@ mod configurable_video_seek_dispatch_tests {
         assert!(main.effects_bypass.load(Ordering::Acquire));
         assert!(!app.effetune_toolbar_active());
         assert!(app.effetune_toolbar_tooltip().contains("一時的にオフ"));
-        for surface in [
-            VideoKeyActionSurface::EguiVideo,
-            VideoKeyActionSurface::EguiMusic,
-        ] {
-            for repeat in [true, false] {
-                let previous = app.audio_effects_bypassed();
-                let input = egui::RawInput {
-                    events: vec![egui::Event::Key {
-                        key: egui::Key::F16,
-                        physical_key: None,
-                        pressed: true,
-                        repeat,
-                        modifiers: egui::Modifiers::NONE,
-                    }],
-                    ..Default::default()
-                };
-                let output = ctx.run_ui(input, |_ui| {
-                    if app
-                        .keymap
-                        .consume_action_no_repeat(&ctx, KeyAction::VideoAudioEffectsToggle)
-                    {
-                        app.execute_egui_media_key_action(
-                            &ctx,
-                            idx,
-                            KeyAction::VideoAudioEffectsToggle,
-                            surface,
-                        );
-                    }
-                });
-                crate::egui_output::discard_headless_output(output);
-                assert_eq!(
-                    app.audio_effects_bypassed(),
-                    if repeat { previous } else { !previous }
-                );
-            }
-        }
         assert!(app.audio_effects_bypassed());
         assert_eq!(native_control_state(&app, idx), before);
         set_native_script_action(&mut app, idx, KeyAction::VideoAudioEffectsToggle);
@@ -18279,6 +18260,34 @@ mod configurable_video_seek_dispatch_tests {
             epoch,
             crate::video::NativeVideoOutputEvent::ToggleAudioEffects,
         );
+        assert!(app.audio_effects_bypassed());
+    }
+
+    #[test]
+    fn audio_effects_music_vst_shell_key_allows_only_fx_without_repeat() {
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        app.music_vst_shell = Some(super::super::MusicVstShell {
+            fs_idx: idx,
+            activated: true,
+        });
+        app.keymap =
+            crate::keymap::Keymap::from_ini_str("[FsVideo]\nVideoAudioEffectsToggle = F16\n");
+        assert_eq!(
+            app.dispatch_native_video_key_event(&ctx, idx, native_key(0x7f, false, false)),
+            NativeVideoKeyOutcome::Action(KeyAction::VideoAudioEffectsToggle)
+        );
+        assert!(app.audio_effects_bypassed());
+        let mut repeat = native_key(0x7f, false, false);
+        repeat.repeat = true;
+        assert!(matches!(
+            app.dispatch_native_video_key_event(&ctx, idx, repeat),
+            NativeVideoKeyOutcome::Blocked(_)
+        ));
+        assert!(matches!(
+            app.dispatch_native_video_key_event(&ctx, idx, native_key(0x4d, false, false)),
+            NativeVideoKeyOutcome::Blocked(_)
+        ));
         assert!(app.audio_effects_bypassed());
     }
 

@@ -2029,6 +2029,25 @@ fn boost_audio_pump_priority() {
     }
 }
 
+#[cfg(all(test, windows))]
+#[derive(Clone, Copy)]
+enum EffectsPumpTestPoint {
+    Raw,
+    TailStarted,
+}
+#[cfg(all(test, windows))]
+thread_local! {
+    static EFFECTS_PUMP_TEST_HOOK: std::cell::RefCell<Option<Box<dyn Fn(EffectsPumpTestPoint)>>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(all(test, windows))]
+fn effects_pump_test_point(point: EffectsPumpTestPoint) {
+    EFFECTS_PUMP_TEST_HOOK.with(|hook| {
+        if let Some(hook) = hook.borrow().as_ref() {
+            hook(point);
+        }
+    });
+}
+
 // A new seek serial already has the intake/handoff reset; only restore within one serial.
 fn effects_restore_needed(history: &mut Option<(u64, bool)>, serial: u64, bypassed: bool) -> bool {
     let restoring = *history == Some((serial, true)) && !bypassed;
@@ -2170,7 +2189,8 @@ fn run_pump(
     #[cfg(windows)]
     let mut effects_history: Option<(u64, bool)> = None;
     #[cfg(windows)]
-    let mut last_effects_processed = (false, false);
+    // No real block means legacy flush; only an FX-dry real block suppresses it.
+    let mut last_real_block_effects_bypassed = false;
     #[cfg(windows)]
     let mut tail_effects_bypassed = false;
     let mut epoch_trace = AudioEpochTrace::default();
@@ -2672,6 +2692,8 @@ fn run_pump(
                 };
                 #[cfg(windows)]
                 let block_effects_bypassed = effects_bypass.load(Ordering::Acquire);
+                #[cfg(all(test, windows))]
+                effects_pump_test_point(EffectsPumpTestPoint::Raw);
                 #[cfg(windows)]
                 {
                     let restoring = effects_restore_needed(
@@ -2693,7 +2715,7 @@ fn run_pump(
                         );
                         if let Some(error) = user_error {
                             crate::logger::log(format!(
-                                "[VST3] CRITICAL: reset_plugins_sync failed: {error}; pre-seek audio may leak briefly"
+                                "[VST3] CRITICAL: reset_plugins_sync failed: {error}; effects restore reset failed; old effect history may remain briefly"
                             ));
                         }
                         if let Some((generation, error)) = sound_error {
@@ -2702,14 +2724,14 @@ fn run_pump(
                                 slot.report_failure_once(
                                     generation,
                                     crate::effetune::EffetuneFailure::ProcessFailed(format!(
-                                        "seek reset: {error}"
+                                        "effects restore reset: {error}"
                                     )),
                                 );
                             }
                         }
                         effetune_input_limiter.reset();
                     }
-                    last_effects_processed = (false, false);
+                    last_real_block_effects_bypassed = block_effects_bypassed;
                 }
                 if snap_next_normalize_gain
                     || last_processed_normalize_stream != Some(raw.stream_index)
@@ -2742,7 +2764,6 @@ fn run_pump(
                         && b.active_slot_count() > 0
                     {
                         fx_out.resize(stretched.samples.len(), 0.0);
-                        last_effects_processed.0 = true;
                         let process_result = b.process_block(&stretched.samples, &mut fx_out);
                         let success = process_result.is_ok();
                         if success {
@@ -2876,7 +2897,6 @@ fn run_pump(
                                             generation,
                                             slot.pre_limiter_enabled(),
                                         );
-                                    last_effects_processed.1 = true;
                                     match bridge.process_block(input, &mut effetune_out) {
                                         Ok(()) => {
                                             effetune_applied = true;
@@ -3021,9 +3041,8 @@ fn run_pump(
                         {
                             tail_effects_bypassed = effects_bypass.load(Ordering::Acquire);
                             dsp_tail.start_local(eos_serial, tail_effects_bypassed);
-                            if tail_effects_bypassed {
-                                last_effects_processed = (false, false);
-                            }
+                            #[cfg(test)]
+                            effects_pump_test_point(EffectsPumpTestPoint::TailStarted);
                         }
                         #[cfg(not(windows))]
                         dsp_tail.start(eos_serial);
@@ -3814,7 +3833,7 @@ fn run_pump(
     // 通常終了 (= 動画 EOF / 停止) では tail silence を吐き切る価値があるが、cancel 経由
     // (= 動画切替 / Drop) では即 exit したいので skip。
     #[cfg(windows)]
-    if (last_effects_processed.0 || last_effects_processed.1)
+    if !last_real_block_effects_bypassed
         && !cancel.load(Ordering::Acquire)
         && let Some(_flush_permit) = dsp_control
             .as_ref()
@@ -3827,12 +3846,12 @@ fn run_pump(
             })
     {
         if let Some(b) = &dsp_bridge {
-            if last_effects_processed.0 && b.is_enabled() && b.active_slot_count() > 0 {
+            if b.is_enabled() && b.active_slot_count() > 0 {
                 b.flush_silence(480, 10);
             }
         }
         if let Some((_, bridge)) = effetune_slot.as_ref().and_then(|slot| slot.snapshot()) {
-            if last_effects_processed.1 && bridge.is_enabled() && bridge.active_slot_count() > 0 {
+            if bridge.is_enabled() && bridge.active_slot_count() > 0 {
                 bridge.flush_silence(480, 10);
             }
         }
@@ -4604,6 +4623,8 @@ mod tests {
         calls: AtomicU64,
         delay: Mutex<std::collections::VecDeque<f32>>,
         flip_during_process: Option<Arc<AtomicBool>>,
+        flushes: AtomicU64,
+        latency: u32,
     }
 
     #[cfg(windows)]
@@ -4614,6 +4635,8 @@ mod tests {
                 calls: AtomicU64::new(0),
                 delay: Mutex::new(std::collections::VecDeque::from(vec![0.0; 8])),
                 flip_during_process: None,
+                flushes: AtomicU64::new(0),
+                latency: 4,
             }
         }
     }
@@ -4622,11 +4645,15 @@ mod tests {
     impl crate::video::dsp::TestAudioProcessor for EffectsTestProcessor {
         fn reset(&self) -> Result<(), String> {
             self.resets.fetch_add(1, Ordering::AcqRel);
-            *self.delay.lock().unwrap() = std::collections::VecDeque::from(vec![0.0; 8]);
+            *self.delay.lock().unwrap() =
+                std::collections::VecDeque::from(vec![0.0; self.latency as usize * 2]);
             Ok(())
         }
         fn latency(&self) -> u32 {
-            4
+            self.latency
+        }
+        fn flush(&self) {
+            self.flushes.fetch_add(1, Ordering::AcqRel);
         }
         fn process(&self, input: &[f32], output: &mut [f32]) -> Result<(), String> {
             self.calls.fetch_add(1, Ordering::AcqRel);
@@ -4893,6 +4920,273 @@ mod tests {
             user: None,
             effetune: Arc::new(crate::effetune::EffetuneAudioSlot::default()),
             coordinator,
+        }
+    }
+
+    #[cfg(windows)]
+    struct EffectsPumpFixture {
+        tx: Sender<AudioFrame>,
+        shutdown: Sender<()>,
+        cancel: Arc<AtomicBool>,
+        buffer: Arc<Mutex<AudioBuffer>>,
+        clock: Arc<AvClock>,
+        chain: AudioDspChain,
+        user: Arc<EffectsTestProcessor>,
+        sound: Arc<EffectsTestProcessor>,
+        worker: Option<std::thread::JoinHandle<()>>,
+    }
+    #[cfg(windows)]
+    impl EffectsPumpFixture {
+        fn new(
+            bypassed: bool,
+            latency: u32,
+            hook: impl FnOnce(AudioDspChain, Arc<AvClock>) -> Box<dyn Fn(EffectsPumpTestPoint) + Send>,
+        ) -> Self {
+            use crate::video::dsp::{
+                DspBridge,
+                coordinator::{DspOwner, DspProcessingCoordinator},
+            };
+            let coordinator = Arc::new(DspProcessingCoordinator::default());
+            let mut chain = test_chain(coordinator.clone());
+            chain.effects_bypass.store(bypassed, Ordering::Release);
+            chain.effetune.set_pre_limiter_enabled(false);
+            let user = Arc::new(EffectsTestProcessor::default());
+            let sound = Arc::new(EffectsTestProcessor {
+                latency,
+                delay: Mutex::new(std::collections::VecDeque::from(vec![
+                    0.0;
+                    latency as usize * 2
+                ])),
+                ..Default::default()
+            });
+            let bridge = DspBridge::new();
+            bridge.install_audio_processor_for_test(user.clone());
+            chain.user = Some(bridge);
+            let bridge = DspBridge::new();
+            bridge.install_audio_processor_for_test(sound.clone());
+            chain.effetune.publish_audio_for_test(7, bridge);
+            let request = coordinator
+                .reserve(DspOwner::Local {
+                    pump_instance: 1142,
+                    epoch: 1,
+                })
+                .unwrap();
+            assert!(
+                coordinator
+                    .wait_handoff(
+                        request,
+                        std::time::Instant::now() + std::time::Duration::from_secs(2),
+                        &AtomicBool::new(false)
+                    )
+                    .unwrap()
+                    .grant()
+            );
+            let control = Arc::new(LocalDspControl {
+                pump_instance: 1142,
+                epoch: AtomicU64::new(1),
+                chain: chain.clone(),
+                dsp_armed: AtomicBool::new(true),
+                applicable_seen: AtomicBool::new(true),
+                test_applicable: AtomicBool::new(false),
+                test_handoff_spawn_failure: AtomicBool::new(false),
+                test_handoff_attempts: AtomicU64::new(0),
+                before_dry_commit: None,
+            });
+            let clock = make_clock();
+            let buffer = make_buffer(48_000);
+            let cancel = Arc::new(AtomicBool::new(false));
+            let (tx, rx) = bounded(2);
+            let (shutdown, shutdown_rx) = bounded(1);
+            let (events, _rx) = bounded(32);
+            let events = crate::video::EngineEventSender::new(
+                events,
+                Arc::new(crate::video::VideoUiWake::default()),
+            );
+            let callback = hook(chain.clone(), clock.clone());
+            let (c, b, k, ch) = (clock.clone(), buffer.clone(), cancel.clone(), chain.clone());
+            let worker = std::thread::spawn(move || {
+                EFFECTS_PUMP_TEST_HOOK.with(|slot| *slot.borrow_mut() = Some(callback));
+                run_pump(
+                    rx,
+                    shutdown_rx,
+                    b,
+                    k,
+                    c,
+                    events,
+                    playing_state(),
+                    make_diag(),
+                    Some(ch),
+                    Some(control),
+                );
+                EFFECTS_PUMP_TEST_HOOK.with(|slot| slot.borrow_mut().take());
+            });
+            Self {
+                tx,
+                shutdown,
+                cancel,
+                buffer,
+                clock,
+                chain,
+                user,
+                sound,
+                worker: Some(worker),
+            }
+        }
+        fn send(&self, pts: f64) {
+            self.tx
+                .send(AudioFrame {
+                    samples: vec![0.25; 1920],
+                    pts_secs: pts,
+                    stream_index: 0,
+                    seek_serial: self.clock.current_seek_serial(),
+                    duration_secs: 0.02,
+                    queued_wall_secs: 0.02,
+                    audio_tx_accounting_epoch: 0,
+                    seek_target_secs: None,
+                })
+                .unwrap();
+        }
+        fn finish(&mut self) {
+            self.shutdown.send(()).unwrap();
+            self.worker.take().unwrap().join().unwrap();
+        }
+    }
+    #[cfg(windows)]
+    impl Drop for EffectsPumpFixture {
+        fn drop(&mut self) {
+            self.cancel.store(true, Ordering::Release);
+            let _ = self.shutdown.try_send(());
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
+        }
+    }
+    #[cfg(windows)]
+    fn wait_effects_test(mut ready: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !ready() {
+            assert!(std::time::Instant::now() < deadline, "pump deadline");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn effects_flush_preserves_normal_and_empty_exit_but_skips_fx_dry_exit() {
+        for last_bypassed in [None, Some(false), Some(true)] {
+            let mut fixture =
+                EffectsPumpFixture::new(last_bypassed.unwrap_or(true), 4, |_, _| Box::new(|_| {}));
+            if last_bypassed.is_some() {
+                fixture.send(1.0);
+                assert!(processed_reaches(&fixture.buffer, 1));
+            }
+            // Current flag is intentionally different: flush follows the last real block, or the legacy default if none.
+            fixture
+                .chain
+                .effects_bypass
+                .store(!last_bypassed.unwrap_or(true), Ordering::Release);
+            fixture.finish();
+            let expected = u64::from(last_bypassed != Some(true));
+            assert_eq!(fixture.user.flushes.load(Ordering::Acquire), expected);
+            assert_eq!(fixture.sound.flushes.load(Ordering::Acquire), expected);
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn effects_real_pump_seek_restore_resets_each_stage_once() {
+        let mut fixture = EffectsPumpFixture::new(true, 4, |_, _| Box::new(|_| {}));
+        fixture.send(1.0);
+        assert!(processed_reaches(&fixture.buffer, 1));
+        let before = (
+            fixture.user.resets.load(Ordering::Acquire),
+            fixture.sound.resets.load(Ordering::Acquire),
+        );
+        fixture.buffer.lock().unwrap().processed.clear();
+        fixture.clock.request_seek(2.0);
+        fixture.clock.notify_seek_completed(2.0);
+        fixture.chain.effects_bypass.store(false, Ordering::Release);
+        fixture.send(2.0);
+        assert!(processed_reaches(&fixture.buffer, 1));
+        assert_eq!(fixture.user.resets.load(Ordering::Acquire), before.0 + 1);
+        assert_eq!(fixture.sound.resets.load(Ordering::Acquire), before.1 + 1);
+        fixture.finish();
+    }
+    #[cfg(windows)]
+    #[test]
+    fn effects_real_pump_restore_keeps_permit_when_another_owner_reserves() {
+        let mut fixture = EffectsPumpFixture::new(true, 4, |chain, _| {
+            let blocks = std::cell::Cell::new(0);
+            Box::new(move |point| {
+                if matches!(point, EffectsPumpTestPoint::Raw) {
+                    blocks.set(blocks.get() + 1);
+                    if blocks.get() == 2 {
+                        chain
+                            .coordinator
+                            .reserve(crate::video::dsp::coordinator::DspOwner::Local {
+                                pump_instance: 1143,
+                                epoch: 1,
+                            })
+                            .unwrap();
+                        assert!(chain.coordinator.local_permit(1142).is_none());
+                    }
+                }
+            })
+        });
+        fixture.send(1.0);
+        assert!(processed_reaches(&fixture.buffer, 1));
+        fixture.buffer.lock().unwrap().processed.clear();
+        let before = fixture.user.resets.load(Ordering::Acquire);
+        fixture.chain.effects_bypass.store(false, Ordering::Release);
+        fixture.send(1.02);
+        wait_effects_test(|| fixture.sound.resets.load(Ordering::Acquire) == 1);
+        assert_eq!(fixture.user.resets.load(Ordering::Acquire), before + 1);
+        fixture.finish();
+    }
+    #[cfg(windows)]
+    #[test]
+    fn effects_real_pump_tail_latches_switch_and_completes_clock_eos() {
+        for (last_bypassed, tail_bypassed) in [(false, true), (false, false), (true, false)] {
+            let mut fixture = EffectsPumpFixture::new(last_bypassed, 4800, |chain, _| {
+                Box::new(move |point| {
+                    if matches!(point, EffectsPumpTestPoint::TailStarted) {
+                        chain
+                            .effects_bypass
+                            .store(!tail_bypassed, Ordering::Release);
+                    }
+                })
+            });
+            fixture.send(1.0);
+            assert!(processed_reaches(&fixture.buffer, 1));
+            let before = fixture.sound.calls.load(Ordering::Acquire);
+            fixture.buffer.lock().unwrap().processed.clear();
+            fixture
+                .chain
+                .effects_bypass
+                .store(tail_bypassed, Ordering::Release);
+            fixture.clock.note_audio_decoded_eos(0);
+            let mut emitted = 0;
+            wait_effects_test(|| {
+                let mut buffer = fixture.buffer.lock().unwrap();
+                emitted += buffer
+                    .processed
+                    .drain(..)
+                    .map(|chunk| chunk.samples.len())
+                    .sum::<usize>();
+                fixture.clock.audio_tail_complete()
+            });
+            assert!(emitted > 0);
+            assert!(fixture.clock.audio_tail_complete());
+            assert_eq!(
+                fixture.chain.effects_bypass.load(Ordering::Acquire),
+                !tail_bypassed
+            );
+            assert!(!fixture.clock.begin_audio_tail(0));
+            let tail_calls = fixture.sound.calls.load(Ordering::Acquire) - before;
+            if last_bypassed || tail_bypassed {
+                assert_eq!(tail_calls, 0);
+            } else {
+                assert!(tail_calls >= 10);
+            }
+            fixture.finish();
         }
     }
 
@@ -5332,7 +5626,7 @@ mod tests {
     }
 
     #[test]
-    fn effects_bypass_tail_freezes_at_start_and_keeps_final_limiter_drain() {
+    fn effects_tail_plan_preserves_final_limiter_drain() {
         for bypassed in [true, false] {
             let mut pre = EffetuneInputLimiter::new(1_000);
             let mut limiter = SafetyLimiter::new(1_000, 2);
@@ -5345,8 +5639,7 @@ mod tests {
             tail.start_local(0, bypassed);
             let mut calls = 0;
             let mut output = Vec::new();
-            // Changing the app flag after start must not affect this plan.
-            let flag = AtomicBool::new(bypassed);
+            // Pure plan coverage complements the real-pump latch regression below.
             while let Some(chunk) = tail.next(
                 1_000,
                 &mut pre,
@@ -5359,7 +5652,6 @@ mod tests {
                 },
                 || {},
             ) {
-                flag.store(!bypassed, Ordering::Release);
                 output.extend(chunk.samples);
             }
             assert!(tail.complete());

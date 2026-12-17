@@ -2256,3 +2256,5 @@ viewport に未終了の IME 変換がある間は内側の × を無効にす�
 | 動画 フルスクリーン (`FsVideo`) | `VideoAudioEffectsToggle` | Shift+M |
 
 動画→音声モード / 音楽ビューでも同じ操作。native は repeat を除外し、egui は `consume_action_no_repeat` を使う。通常の操作スクリプトでは利用可、同期イベントとゲームパッドのリングには追加しない。保存しない App 共通値でローカルの両効果段を通すかを切り替える。詳細は [設計](audio-effects-bypass-1142-plan.md)。
+
+音楽の VST 表示中は Escape に加え `VideoAudioEffectsToggle` だけをキーから許可し、repeat は無視する。他のキーの制限は維持する。
