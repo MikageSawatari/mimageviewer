@@ -389,10 +389,10 @@ PointerButton{pressed} → PointerButton{released} → Ime(Enabled) → Ime(Pree
   (上流の「新しい押下は入力位置を動かすので、進行中の変換を終える」) のは、**押下の時点で進行中の変換**のためにある。
   届いた順では、押下の時点にまだ変換は無い。
 
-### 9.4 直し方 (r2 案)
+### 9.4 直し方 (r4 案)
 
 §4 の `press_order_plan` の範囲を、**押下と離しが同じ pass にそろい、押下の後に新しい変換が始まった pass**
-(押下より後は IME とポインタの入力だけ) へ広げる。
+(押下より後は IME・ポインタ・キーの離しと、それに付く時刻などの付帯情報だけ) へ広げる。
 前の pass から続く変換、押下の前に始まった変換、離しが次の pass になる押下は、今のまま範囲外にする。
 
 r1 からの変更 (Astra ime-r1、REVISE):
@@ -410,7 +410,7 @@ r1 からの変更 (Astra ime-r1、REVISE):
   - 8a: この欄が変換中でない (`cursor_purpose` が `ImeComposition` でない。今と同じ)。
   - 8b: 押下の境目 (条件 3 のフィルタ前の押下) **より前**に `Event::Ime` が 1 つも無い。
   - 8c: `Event::MiddleClickPaste` が pass のどこにも無い (今と同じ)。
-- **押下より後に `Event::Ime` がある pass (IME の経路) は、さらに次の 3 つが全部そろうこと**。どれかが外れたら、
+- **押下より後に `Event::Ime` がある pass (IME の経路) は、さらに次の 4 つが全部そろうこと**。どれかが外れたら、
   今と同じく範囲外 (部分 1・2 とも効かせず、今の 1 回の処理と打ち切り):
   - 9a: この欄が IME のイベントの持ち主 (`owns_ime_events`、`builder.rs` の始めで取った値を使う)。
   - 9b: 押下より後の最初の `Event::Ime` が `ImeEvent::Enabled`。`Disabled`・空の `Preedit`・`Commit`・`DeleteSurrounding` から
@@ -419,8 +419,11 @@ r1 からの変更 (Astra ime-r1、REVISE):
   - 9c: 条件 4・5 の離しが同じ pass にある (§4.1 の `release == true`)。離しの側の `click` が `Some((_, 1))` であることは
     条件 5 のまま。離しと `Enabled`・`Preedit` の前後は問わない (`押下 → Enabled → Preedit → 離し` も対象。どちらでも離しは
     この pass で処理済みになり、ime-r1 P1 の経路は起きない)。
-  - 9d: 押下より後のフィルタ後の入力が、`Event::Ime`・ポインタの移動 (`PointerMoved`・`MouseMoved`・`PointerGone`)・この押下の離し
-    (条件 4 の辺)・キーの離し (`Event::Key { pressed: false }`) だけでできている (許す種類を列挙し、ほかは全部外す。外れた
+  - 9d: 押下より後のフィルタ後の入力 (境目の押下そのものは除く。`i.events[split + 1..]`。今の `suffix` は境目の押下を含むので、
+    同じ配列にそのまま当てない) が、次のものだけでできている: `Event::Ime`、ポインタの移動 (`PointerMoved`・`MouseMoved`・
+    `PointerGone`)、この押下の離し (条件 4 の辺)、その離しの付帯情報 (同じボタンで `pressed: false` の `PointerButtonTime`。
+    Windows では §1.919 の入力時刻の取得が押下と離しのそれぞれの直前に入れる。ime-r3 P1)、`PointerInputProvenance` (付帯情報で、
+    ふつうの処理は無視する)、キーの離し (`Event::Key { pressed: false }`) (許す種類を列挙し、ほかは全部外す。外れた
     pass は今の挙動に戻るだけなので、迷う種類は外す側に置く)。`Text`・`Paste`・`Cut`・`Copy`・押された
     `Key` (Ctrl+A などの選択の変更)・AccessKit の要求 (`SetTextSelection` など) が 1 つでも混ざれば外す (ime-r2 P2)。
     変換が始まった後に変換の範囲をふつうの選択で置き換える入力を、新しい経路に持ち込まないため。押下より後の
@@ -500,6 +503,9 @@ vendor テストがあればそこ)。
 - ime-r2 P2 の固定 (9d で範囲外): 前の pass から focus のある `abcdef` で、`abc|def` を押下 → 離し → `Enabled` → `Preedit "z"` →
   同じ pass の後半に、この欄への AccessKit の `SetTextSelection(1..2)`。次の pass で取り消しの `Preedit("")`。`b` が消えず、
   今の版と同じ結果になること。押された `Ctrl+A` を後半に混ぜた形も同じ。
+- Windows の実際の列 (ime-r3 P1): `PointerButtonTime(pressed=true)` → 押下 → `PointerButtonTime(pressed=false)` → 離し →
+  `Enabled` → `Preedit "t"` を、短いふつうのクリックの時間で 1 pass に与える (`click_then_type.rs` の既存の時刻付きの入力を
+  参考にする)。打ち切りを頼まず、確定で `たぎ` になること。時刻の無い合成の列だけでは、実機の経路を確かめたことにならない。
 - 離しが変換の後に来る形 (9c で対象): 押下 → `Enabled` → `Preedit "t"` → 離しを 1 pass で与えても、1 本目と同じく打ち切りを
   頼まず、確定で `たぎ` になること。
 - ほかの打ち切りの要求が残ること: IME の経路が成立した pass で、別の経路が打ち切りを頼むと、`should_interrupt_composition`
@@ -528,6 +534,10 @@ vendor テストがあればそこ)。
 - 設計 r2 の独立レビュー (同じ会話の続き、対象 5908c5b02): REVISE。ime-r1 の 3 件は解消。P2 1 件 (変換の始まりの後、同じ
   pass で AccessKit の `SetTextSelection` や Ctrl+A がふつうの選択に置き換えると、次の取り消しが元の文字を消す)、P3 2 件
   (範囲外の drag のテストの期待値、離しと `Enabled` の前後)。r3 で 9d を足し、9c に前後を問わないと書き、§9.7 を直した。
+- 設計 r3 の独立レビュー (同じ会話の続き、対象 96d89ec36): REVISE。ime-r2 の指摘は解消。P1 1 件 (Windows のふつうのクリックは
+  離しの直前に `PointerButtonTime` が入るので、9d が直したいクリックそのものを外す)、P3 1 件 (9d は境目の押下を除いた範囲に
+  当てる、見出しと条件の数)。r4 で 9d に離しの `PointerButtonTime` と `PointerInputProvenance` を足し、判定の範囲を明記し、
+  §9.7 に時刻付きの列のテストを足した。
 
 ## 8. 上流 egui へ出せる形の要約 (提出しない、英語)
 
