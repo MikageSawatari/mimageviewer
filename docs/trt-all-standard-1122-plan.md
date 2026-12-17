@@ -1,15 +1,36 @@
 # §1.1122 標準のモデルをすべて TensorRT で動かす — 設計
 
-状態: **設計の初版 (R0)。独立設計レビュー前。** 起票は [next-release-backlog.md §1.1122](next-release-backlog.md)。収録予定は v6.4。
+状態: **設計の改訂版 (R1)。独立設計レビュー R1 (Astra、REVISE) の指摘を反映し、再レビュー前。** 起票は [next-release-backlog.md §1.1122](next-release-backlog.md)。収録予定は v6.4。
 
 - 前提として読む設計: [tensorrt-pack-distribution.md](tensorrt-pack-distribution.md)、[licensing-tensorrt.md](licensing-tensorrt.md)、
   [mangajanai-trt-948-plan.md](mangajanai-trt-948-plan.md) (エンジンの作り方・S0 の成立条件・配布の検証の手本)、
-  [native-dependencies.md](native-dependencies.md)、[archive/ai/tensorrt-batching-feasibility.md](archive/ai/tensorrt-batching-feasibility.md) (高速汎用を外した経緯)。
+  [tensorrt-worker-lifecycle-plan.md](tensorrt-worker-lifecycle-plan.md)、[native-dependencies.md](native-dependencies.md)、
+  [archive/ai/tensorrt-batching-feasibility.md](archive/ai/tensorrt-batching-feasibility.md) (高速汎用を外した経緯)。
 - 本書の事実文の出どころは (a) コードの参照、(b) 観測者つきの計測・記録、(c)「未確認」の 3 つだけ。
   エージェントは製品の exe を起動していない。計測は開発用の `bench_ai.exe` (`--features dev-tools`) を隔離フォルダで動かしたもの。
 - **配り方の前提 (利用者の方針、2026-12-17、統括経由)**: 「2 つのパックに分けず、前のパックの更新版として、全標準アップスケールモデルが入った
   TensorRT パックを出す」。2 つのエンジンだけを別に配る案は採らない。MangaJaNai の TensorRT エンジンはライセンスの都合で別のアドオン
   (`mangajanai-trt-v1`) のままにし、このパックに混ぜない。
+- まれな失敗 (ディスクの書き込み失敗・ディスクフル・処理の途中の強制終了など) は既定の割り切り (ログ + 取得の画面のエラー表示。
+  パックの更新は「もう一度更新する」で直る) とし、失敗ごとの回復の仕組みは作らない。
+
+### R0 → R1 の主な変更
+
+| R1 の指摘 | R1 の扱い |
+| --- | --- |
+| P1-1 新規の取得の完了は再起動ではなくその場の切り替え | 誤りを直した (§3.2)。新規の取得は今のまま。更新は worker を止めず再起動もしない形に改めた |
+| P1-2 削除の待ちがバックエンドの切り替えをまたぐ古い pool を待たない | 更新は削除の経路を使わず、ファイルを消さない形にしたので、この経路に乗らない (§3.2)。削除そのものの既存の問題は範囲外として §9 に記録 |
+| P1-3 取得の画面を閉じても取得の thread が止まるまで待たない。取得は最初に `INSTALL_OK` を消す | 更新は `INSTALL_OK` を最後に差し替えるだけにし、キャンセルで今のパックが壊れない (§3.2)。取得の画面は thread が終わるまで閉じない (新規の取得にも当てる) |
+| P1-4 ファイルの有無だけでは v2 の頃の古いファイルと区別できない | `INSTALL_OK` にエンジンの組の番号 (`engine_set`) を足す (§2.2) |
+| P2-1 `for_route` を lifecycle の lock の中で stat しない | 判定の結果を lifecycle の lock の外の cache に持ち、計算は UI 以外の thread (§2.2) |
+| P2-2 worker でもファイルを確かめる | worker の `LoadModel` の前に確かめる (§2.3) |
+| P2-3 同じ zip 名の古い `.partial` を続きとして使ってしまう | `.partial` の名前に期待する SHA-256 を入れる (§3.2) |
+| P2-4 profile の外の形の確認が無い。最終の zip の検証 | S0 に追加し通過 (§1.2 の 5)。段 3 で最終の zip を検証する (§8) |
+| P2-5 段 1 の `build_trt_pack` が 7 種を得られない。埋め込みの ONNX の同一性 | 固定の表から取る。埋め込みのモデルは埋め込みのバイト列の SHA-256 (§8) |
+| P2-6 `test_trt_install` が本物の `INSTALL_OK` に触れ得る。`--out` の再帰削除 | 隔離の取得の確認の道具を段 2 で作る。`--out` は新規か空のフォルダだけ (§8) |
+| P2-7 速さの計測の範囲。Q3 の前提との矛盾 | §6.2・§7 Q3 を改めた |
+| P2-8 / P2-9 直すテスト・文書・スクリプトの一覧 | §8 に一覧を置いた |
+| P3 | 大きさを十進の GB に統一 (§4)、タイルより小さい入力の記述・差の大きい画像の名前・ノイズ除去のタイル・通知の記述・重複文を直した |
 
 ---
 
@@ -17,19 +38,21 @@
 
 1. 対象は `trt_worker: false` の標準のモデル 2 つ: 「高速汎用」(`realesr_general_v3`、4 倍、DirectML / TensorRT のタイル 512) と
    「写真 (2 倍)」(`nomosuni_2x`、§1.1072、v6.3 で追加、TensorRT のタイル 256)。どちらも今は TensorRT を選んでいても本体の DirectML で動く
-   (`runtime.rs` の `create_session` はメインプロセスが常に DirectML、`trt_model_source.rs` の `for_route` が worker の対象外とする)。
+   (本体プロセスの AI のセッションは DirectML。TensorRT の EP を登録するのは worker と開発用の `--legacy-direct-trt` だけ。
+   `trt_model_source.rs` の `for_route` がカタログのフラグで worker の対象外とする。コード)。
 2. エンジンは今のパックと同じ作り方 (AMPERE_PLUS のハードウェア互換・FP16・builder opt level 3・本体と同じ EP の設定)。**S0 は通過** (§1):
-   配布の 17 DLL だけで読み込め、全ノードが TensorRT、同じタイルでの DirectML との差は最大 5 (0〜255)。エンジンが無いときは約 3 秒で失敗し、何も書かない。
-   速さはまだ測っていない (§6.2)。
-3. **配り方: パックの版 (`EXPECTED_TRT_PACK_VERSION = 3`) は上げない。ランタイムの DLL 17 個は変えず、エンジンの zip だけを 7 モデル入りに改めた
+   配布の 17 DLL だけで読み込め、全ノードが TensorRT、同じタイルでの DirectML との差は最大 5 (0〜255)。エンジンが無いときや profile の外の形の
+   ときは約 3〜4 秒で失敗し、エンジンのフォルダに何も書かない。速さはまだ測っていない (§6.2)。
+3. **配り方: パックの版 (`EXPECTED_TRT_PACK_VERSION = 3`) は上げない。ランタイムの DLL 17 個は変えず、エンジンの zip を 7 モデル入りに改めた
    新しいタグ (例 `trt-pack-v3-r2`) を出す**。既存の 5 個のエンジンは公開済みの zip の中身をバイト単位でそのまま入れる。
    v6.4 の取得先をこのタグに変える。公開済みの `trt-pack-v3` は残し、変えない (v6.3 の取得先)。
 4. v6.3 で今のパックを入れている人は、v6.4 に上げても**何もしなくてよい** (5 モデルは今までどおり TensorRT、2 つは今までどおり DirectML)。
-   環境設定の TensorRT の欄に「パックの更新 (約 156 MB)」の案内とボタンを出す。押すと既存の取得の画面で更新する。DLL は手元のものと
-   SHA-256 が一致するので取得を省き、実際に取るのはエンジンの zip だけ (§3)。
-5. **worker に回すかは「その種類のエンジンのファイルがあるか」で決める** (固定のファイル名の表をコードに持つ。7 種で 1 つの述語)。
-   エンジンが無ければ worker を起動せず DirectML (今の v6.3 と同じ動き)。エンジンが無いのに worker で作り直しを試みて失敗する経路を作らない。
-6. 大きさ: エンジンの zip が 約 110 MB → 約 156 MB、パック全体が 約 2.16 GB → 約 2.21 GB (§4)。ライセンス: §5 (**利用者の判断が要る**)。GPU で行うことと時間: §6。
+   環境設定の TensorRT の欄に「パックの更新 (約 156 MB)」の案内とボタンを出す。更新は新しいファイルを足して最後に `INSTALL_OK` を差し替える
+   だけで、動いている worker を止めない。途中でキャンセルしても今のパックはそのまま使える (§3.2)。
+5. **worker に回すかは「`INSTALL_OK` のエンジンの組がその種類を含み、かつ固定の名前のファイルがある」で決める** (7 種で 1 つの述語、§2.2)。
+   満たさなければ worker を起動せず DirectML (今の v6.3 と同じ動き)。判定の結果は lifecycle の lock の外に持ち、UI の thread で stat しない。
+6. 大きさ: エンジンの zip が 約 110 MB → 約 156 MB、パック全体が 約 2.32 GB → 約 2.36 GB (§4)。ライセンス: §5 (**利用者の判断が要る**)。
+   GPU で行うことと時間: §6。
 
 ---
 
@@ -43,14 +66,15 @@
   - `data-dml\` = DirectML 用。
   - 3 つとも、モデルは利用者の手元の高画質の追加モデル (`addons\hq-models\packs\hq-model-v1`、カタログの SHA-256 と同じもの) と
     `realesr_general_x4v3.onnx` の複製。ONNX は `data-full` と `data-runtime` で別のフォルダ (同じファイル名) に置く。
-- 入力 (公開されている 360 度の写真のサンプルを切り出したもの 2 枚・イラスト 1 枚・小さい写真 1 枚。設計担当が中身を見て選んだ):
-  `photo_alma_1920x1080` / `photo_psv_1280x720` / `illust_960x600` / `photo_small_300x200` (タイルより小さい)。
+- 入力 (公開されている 360 度の写真のサンプルを切り出したもの 2 枚・イラスト 1 枚・小さい写真 2 枚。設計担当が中身を見て選んだ):
+  `photo_alma_1920x1080` / `photo_psv_1280x720` / `illust_960x600` / `photo_small_300x200` / `photo_tiny_200x150`。
 - 道具: `bench_ai --backend tensorrt --legacy-direct-trt` (プロセス内の TensorRT、worker なし) と `bench_ai --backend directml`。
   GPU の処理は `run-heavy.ps1 -Gpu -Priority next` 経由 (GPU の使用率の関門 60%、利用者の普段のアプリと GPU を共有した状態)。
 - **速さは測っていない**。共有した GPU の下の時間は設計書の数値に使わない (利用者の方針 2026-12-17、統括経由)。速さは §6.2 で、
-  空いたメイン PC かサブ PC2 で測る。
-- 成立条件 (§1.948 §4.3 の 1〜4 と同じ): (1) 配布の 17 DLL だけでエンジンがデシリアライズされる、(2) 全ノードが TensorRT の EP、
-  (3) 推論の前後でエンジンのフォルダが変わらない、(4) エンジンが無いときは短時間で失敗を返し、フォルダに何も書かない。
+  空いたメイン PC かサブ PC2 で測る。下の秒数は失敗の速さの目安で、速さの計測ではない。
+- 成立条件 (§1.948 §4.3 の 1〜4 と同じ + 5): (1) 配布の 17 DLL だけでエンジンがデシリアライズされる、(2) 全ノードが TensorRT の EP、
+  (3) 推論の前後でエンジンのフォルダが変わらない、(4) エンジンが無いときは短時間で失敗を返し、フォルダに何も書かない、
+  (5) profile の外の形を渡したときも短時間で失敗を返し、フォルダに何も書かない。
 
 ### 1.2 結果 (2026-12-17、メイン PC RTX 4090、実行と集計: ClaudeCode。製品の exe は起動していない)
 
@@ -66,7 +90,7 @@
    | 〃 | `…_4512576452533796509_0_0_fp16_sm80+.profile` | 42 | `d1cfb669…` |
 
    これは S0 の候補。配布するエンジンは段 3 で、段 1 の道具が空のフォルダに作り直したものにする (名前は同じになる見込み。bytes は作り直しで
-   変わり得るので、表には名前だけを固定する、§2.2)。
+   変わり得るので、新しい 2 つは表に名前だけを固定する、§2.2)。
 2. **配布の 17 DLL だけの環境** (`data-runtime`、ONNX は作成時と別のフォルダ):
    1. 2 つのエンジンと profile が `[TensorRT EP] DeSerialized <data-runtime>\tensorrt-engines\<kind>\…` でデシリアライズされた。満たす。
    2. 2 つとも全ノードが TensorRT の EP。満たす。
@@ -74,8 +98,7 @@
    4. エンジンを外すと、空のフォルダで高速汎用 約 2.7 秒・写真 (2 倍) 約 3.0 秒で
       `Unable to load library: nvinfer_builder_resource_sm89_10.dll` → `TensorRT EP failed to create engine from network` の失敗を返した。
       フォルダは作られる (`register_tensorrt_eps` の `create_dir_all`) が空のまま。満たす (作り直しには成功しない)。
-3. **タイルより小さい画像** (300×200): 2 つとも通った (端のゼロ詰めで形は profile のまま)。
-4. **出力の差** (0〜255、画素ごとの RGB の差。DirectML は本体と同じ DirectML の経路):
+3. **出力の差** (0〜255、画素ごとの RGB の差。DirectML は本体と同じ DirectML の経路):
 
    | モデル | 比べたもの | 平均 | 最大 | 差 > 8 の画素 |
    | --- | --- | ---: | ---: | ---: |
@@ -84,10 +107,18 @@
    | 写真 (2 倍) | TensorRT 256 と DirectML 192 (どちらも今の既定) | 0.346〜1.155 | 14〜51 | 0.001〜0.605% |
 
    TensorRT (FP16) そのものの差はとても小さい。写真 (2 倍) の既定どうしの差は、タイルの大きさが違うため (継ぎ目の位置と端の扱いが変わる)。
-   今の 5 つのモデルも DirectML 192 / TensorRT 256 で同じ性質を持つ。差の最も大きい所 (草地、差 37) の拡大の切り出しを設計担当が見た範囲では
-   見分けがつかなかった (`G:\home\mimageviewer-trt1122-assets\s0\crops\`)。**タイルは今のカタログの値のまま変えない**。
+   今の 5 つのうちノイズ除去以外の 4 つも DirectML 192 / TensorRT 256 で同じ性質を持つ (ノイズ除去はどちらも 256、カタログ)。
+   最大 51 は `photo_small_300x200`。設計担当が拡大して見た切り出しは `photo_psv_1280x720` の草地 (差 37) で、見分けがつかなかった
+   (`G:\home\mimageviewer-trt1122-assets\s0\crops\`)。**タイルは今のカタログの値のまま変えない**。
+4. **小さい入力**:
+   - `photo_small_300x200`: 2 つとも通った。高速汎用では 2 辺ともタイル (512) より小さい。写真 (2 倍) では高さだけがタイル (256) より小さい。
+   - `photo_tiny_200x150` (2 辺ともどちらのタイルより小さい): 2 つとも通った (端のゼロ詰めで形は profile のまま)。DirectML 256 との差は
+     写真 (2 倍) が平均 0.254・最大 3、高速汎用が平均 0.082・最大 2 (どちらも 1 タイルに収まるので、タイルの大きさの違いは効かない)。
+5. **profile の外の形** (P2-4): `--tile-size` で高速汎用に 256、写真 (2 倍) に 192 を渡すと、エンジンはデシリアライズされた後、作り直しを試みて
+   `nvinfer_builder_resource_sm89_10.dll` が無いため失敗した (約 3.7 秒・約 4.0 秒)。推論の前後でエンジンのフォルダの sha256 と一覧は同じ。
+   満たす。アプリはカタログのタイルの値 (= profile の形) しか渡さないので、通常はこの経路に入らない。
 
-**関門 S0: 通過** (成立条件 1〜4 を満たし、出力の差は丸め程度)。速さの関門は §6.2。
+**関門 S0: 通過** (成立条件 1〜5 を満たし、出力の差は丸め程度)。速さの関門は §6.2。
 
 ---
 
@@ -95,28 +126,50 @@
 
 ### 2.1 カタログ
 
-- `model_catalog.rs` の 2 つを `trt_worker: true` にする。`TRT_WORKER_MODELS` は 5 → 7。`TRT_WORKER_MODEL_KINDS` (パックに入るモデルの正本、
-  `build_trt_pack` が必須のエンジンをここから取る) も 7 になる。
-- タイルは今の値 (高速汎用 512 / 512 / 512、写真 (2 倍) 192 / 256 / 192) のまま (§1.2 の 4)。エンジンの profile はこの TensorRT の値で作る。
+- `model_catalog.rs` の 2 つを `trt_worker: true` にする。`TRT_WORKER_MODELS` は 5 → 7。`TRT_WORKER_MODEL_KINDS` も 7 になる。
+- タイルは今の値 (高速汎用 512 / 512 / 512、写真 (2 倍) 192 / 256 / 192) のまま (§1.2 の 3)。エンジンの profile はこの TensorRT の値で作る。
+- カタログのフラグは「worker で動かせるモデルか」の意味だけになる。実際に worker に回すかは §2.2 の述語で決める。
 
-### 2.2 経路の述語 (エンジンのファイルの有無)
+### 2.2 経路の述語 (エンジンの組とファイル)
 
 - 今: 組み込みのモデルは `TrtModelSource::for_route` が `model_uses_trt_worker(kind)` (カタログのフラグ) だけで worker の対象にする。パックが Valid なら
   エンジンがあるという前提で、エンジンの有無は見ていない (コード)。
 - v6.4 で 2 つを対象に加えると、v6.3 のパック (5 個のエンジン) のまま v6.4 に上げた人では、2 つのエンジンが無いまま worker に回る。
-  §1.948 の S0 では、エンジンが無いと `nvinfer_builder_resource_*` が無いため作成に失敗して約 2.5 秒で終わった (MangaJaNai での観測、ClaudeCode)。
-  その後はタイルごとの DirectML への切り替え (T51) と通知になり、**要求のたびに失敗の時間と通知が出る**。これは v6.3 より悪い。
-- **決定案: 組み込みの 7 種それぞれについて、エンジン (と、形が動的なモデルは `.profile`) の固定のファイル名をコードの表に持つ。
-  worker の対象にするのは「カタログが `trt_worker` で、かつ `tensorrt-engines/<kind>/` に表のファイルがある」ときだけ**。
-  - 表の名前は ORT がモデルのファイル名・グラフ・ORT / TensorRT / CUDA の版から決める (§1.948 §1)。既存の 5 個は公開済みの zip の名前、
-    新しい 2 個は S0 で作った名前。`build_trt_pack` は zip に入れる名前が表と一致しなければ失敗にする (MangaJaNai の `ENGINES` の表と同じ考え方)。
-  - 5 種にも同じ述語を当てる (述語を 1 つにする)。5 種で動きが変わるのは、利用者がエンジンのフォルダを消した場合だけ
-    (今: worker で失敗してからタイルごとに DirectML。v6.4: 最初から DirectML)。
-  - 判定はファイルの有無 (stat) だけで、ハッシュは見ない (信頼の起点は取得時の SHA-256 の検証、今と同じ)。
-  - **どのスレッドで判定するか**: `for_route` は `request_route` (AI の要求のスレッド) と `route_generation` から呼ばれる。実装担当は
-    `route_generation` の呼び出し元を列挙し、UI スレッドから同期で届かないことを確かめる。届くなら、判定の結果を lifecycle の起動時
-    (`run_attempt` の `pack_status` と同じ箇所、または AI の要求のスレッドで最初に 1 回) に取って持つ形にし、UI スレッドで stat しない。
-  - 判定の結果を「失敗したら次回から外す」状態として持たない。グローバルな登録表も作らない (§1.948 §4.2 と同じ)。
+  S0 (§1.2 の 2-4) のとおり、エンジンが無いと約 3 秒で失敗する。その後はタイルごとの DirectML への切り替え (T51) になり、要求のたびに
+  失敗の時間がかかる。これは v6.3 より悪い。
+- **固定の表 (段 1 で作る。段 2 と道具が同じ定数を使う)**: 組み込みの 7 種それぞれについて、エンジンのファイル名と、形が動的なモデルは
+  `.profile` のファイル名。既存の 5 種は公開済みの zip の bytes と sha256 も持つ (道具の照合用)。表の名前は ORT がモデルのファイル名・グラフ・
+  ORT / TensorRT / CUDA の版から決める (§1.948 §1)。`build_trt_pack` は zip に入れる名前が表と一致しなければ失敗にする
+  (MangaJaNai の `ENGINES` の表と同じ考え方)。
+- **エンジンの組 (`engine_set`、P1-4)**: v2 の頃のパックには高速汎用が入っていた (`tensorrt_pack.rs` の版の履歴)。v3 の取得はその古い
+  フォルダを消さないので、同じ名前の古いファイルが残っている可能性を否定できない。ファイルの有無だけでは区別できないので、
+  - 新しいタグの manifest の `engines[]` の項目に `engine_set: 2` を足し、取得が `INSTALL_OK` にそのまま写す。
+  - アプリの固定の対応: `engine_set` が無い (今の v3 の `INSTALL_OK`) → 既存の 5 種、`2` → 7 種。知らない値 → 既存の 5 種 (ログを 1 行)。
+  - `engine_set: 2` を書くのは、zip の 13 ファイルをすべて zip の中身と同じバイト列にした後だけ (§3.2)。
+- **述語**: 組み込みのモデルを worker に回すのは、(1) カタログが `trt_worker`、(2) パックが Valid で `INSTALL_OK` の `engine_set` がその種類を含む、
+  (3) `tensorrt-engines/<kind>/` に表のファイル (エンジンと、要るなら profile) がある、のすべてを満たすときだけ。7 種に同じ述語を当てる。
+  - 5 種で動きが変わるのは、利用者がエンジンのフォルダを消した場合だけ (今: worker で失敗してからタイルごとに DirectML。v6.4: 最初から DirectML)。
+  - (3) はファイルの有無 (stat) だけで、ハッシュは見ない (信頼の起点は取得時の SHA-256 の検証、今と同じ)。
+- **判定の結果の置き場所と計算する thread (P2-1)**:
+  - 判定の結果 (`BuiltinEngineSet`: 述語を満たす種類の集合) は lifecycle が持つ。ただし lifecycle の `inner` の lock の中ではなく、別の小さな
+    cache (`epoch` と `Option<Arc<BuiltinEngineSet>>`) に置く。lock の順は「`inner` → cache」だけを許し、cache の lock を持ったまま `inner` を取らない。
+    ファイルの読み取り (`INSTALL_OK` と最大 13 個の stat) はどの lock も持たずに行う。
+  - 計算する場所 (どれも UI の thread ではない):
+    1. `run_attempt` (worker の起動の task、背景 thread)。今の `pack_status` の確認と同じ所で計算し、`Attached` を公開する前に cache に入れる。
+       したがって `Attached` のときは、その epoch の結果が必ず cache にある。
+    2. `request_route` (AI の要求の thread)。cache が空なら `inner` を取る前に計算して入れる。`Eligible` から `Starting` に進む前に結果が分かるので、
+       述語を満たさない種類で worker を起動することは無い。
+    3. パックの更新の完了 (取得の thread)。`INSTALL_OK` を書いた後に計算し、App が lifecycle へ渡す (§3.2)。
+  - 結果を入れるときは、計算を始める前に読んだ epoch が変わっていなければ入れる (取得・削除と重なった古い結果を入れない)。
+  - 消す (epoch を進めて空にする) のは、新規の取得の完了 (`pack_installed()`)・削除の開始 (`begin_pack_uninstall()`)・削除の完了。
+    更新の完了は消すのではなく新しい結果に置き換える (空の時間を作らない)。
+  - `route_generation` (`inner` の lock の中) は cache を読むだけで計算しない。空なら組み込みのモデルを対象外として扱う。`Attached` のときは
+    上の 1・3 から空にならないので、`Attached` と食い違う答えは返らない。
+  - UI (環境設定の TensorRT の欄の案内・注記) は cache を読むだけ。空なら背景で計算を 1 回頼み、分かるまで案内を出さない。
+  - 呼び出し元 (R1 のレビューで Astra が列挙した `request_route` / `route_generation` の呼び出し元: `app.rs`、`books.rs`、`final_pipeline.rs`、
+    `video_upscale.rs`、`job.rs`、Remote の `ai_job.rs` / `container.rs`) はどれも UI の thread から同期で届かない (Astra の確認)。実装担当は
+    段 2 で同じことを確かめ直す。
+- 判定の結果を「失敗したら次回から外す」状態として持たない。グローバルな登録表も作らない (§1.948 §4.2 と同じ)。
 - ほかの分岐は変えない: MangaJaNai はアドオンの snapshot から source を作る今の経路のまま (`TrtModelSource::MangaJaNai`)。
   利用者が追加したモデル (DirectML / CPU のみ) は対象外のまま。
 
@@ -124,18 +177,20 @@
 
 - worker の `LoadModel` は今の組み込みの経路 (`TrtModelSource::Builtin`、`ModelManager::model_path`) をそのまま使う。
   写真 (2 倍) は高画質の追加モデル (`HqPackExtra`、取得したパックの場合だけ解決される) の ONNX を読む。高画質の追加モデルが無ければ
-  モデル自体を選べない (今と同じ)。エンジンだけあってモデルが無い組み合わせは、worker でモデルの解決に失敗する前に、本体の選択の段で起きない。
-  実装担当はこの前提を確かめる。
+  モデル自体を選べない (今と同じ)。実装担当はこの前提を確かめる。
+- **worker でもファイルを確かめる (P2-2)**: worker の組み込みのモデルの準備 (`prepare_worker_model`) で、ORT のセッションを作る前に、表のファイルが
+  エンジンのフォルダにあることを確かめる。無ければ ORT に渡さず型つきの失敗 (エンジンが無い) を返す (今のタイルごとの DirectML への切り替えに乗る)。
+  本体の判定の後に利用者がファイルを消した場合だけの経路。セッションを作り直すとき (VRAM の解放の後など) も同じ確認を通す。
+  開発用の経路 (エンジンを作る `--tensorrt-build`・段 1 の道具・`bench_ai --legacy-direct-trt`) はこの確認を通らない (エンジンを作る側のため)。
 - 入出力は f32 のまま (2 つのモデルの入出力は Fp32、カタログ)。worker のプロトコルは変えない。
 - `--tensorrt-build` (製品の exe) の `supports_model` はカタログの `trt_worker` を見るので、自動で 2 つも作れるようになる
   (パックの作り直し・DLL の trim の再検証の手順で使う)。メイン PC ではこの経路は使わず、開発用の exe で作る (§6)。
 
 ### 2.4 UI・公開文書
 
-- `pages.rs` の「※「高速汎用」と 2 倍の写真モデルは TensorRT を選択しても DirectML で動作します。」は、パックのエンジンの有無で出し分ける
-  (更新前: 「パックを更新すると TensorRT で動きます」、更新後: 出さない)。
-- `tensorrt-pack-distribution.md` の「`realesr_general_v3` を含めない理由」の節と `--tensorrt-build` のループ、`tensorrt_pack.rs` の v3 の説明、
-  `build_trt_pack.rs` の除外のコメントと `DYNAMIC_SHAPE_MODELS` / `FIXED_SHAPE_MODELS` を改める。
+- `pages.rs` の「※「高速汎用」と 2 倍の写真モデルは TensorRT を選択しても DirectML で動作します。」は、§2.2 の結果で出し分ける
+  (2 つが含まれない: 「パックを更新すると TensorRT で動きます」と更新のボタン、含まれる: 出さない)。
+- 文書・スクリプトの更新の一覧は §8 の段 2 / 段 3。
 - マニュアル (`settings.html` の AI バックエンド)・製品ページに版固有の説明は書かない。大きさの表記 (「約 1.97 GB」等、`pages.rs` と取得の画面)
   は §4 の実測で直す。更新履歴の文案は統括へ渡す。
 
@@ -152,56 +207,77 @@
 | C. 2 つのエンジンだけ別に配る | 別アドオンなど | | 利用者の方針で採らない |
 
 - 案 B が成り立つ条件: エンジンはパックの ORT / TensorRT / CUDA の版に縛られる (§1.948 §2.2) が、DLL を変えないので版は同じ。S0 で、
-  配布の 17 DLL の環境で新しい 2 つのエンジンがデシリアライズされることを確かめる (§1)。
-- 新しいタグ: `trt-pack-v3-r2` (仮。prerelease、latest にしない、`trt-pack-v3` と同じ形)。資産は `trt-pack-v3` の 21 個と同じ名前で、
-  DLL 17 個・`LICENSE-onnxruntime.txt` は**同じバイト列**、`engines-ampere_plus.zip` と `manifest.json` と NOTICE (§5) だけが変わる。
+  配布の 17 DLL の環境で新しい 2 つのエンジンがデシリアライズされることを確かめた (§1.2 の 2)。
+- 新しいタグ: `trt-pack-v3-r2` (仮。prerelease、latest にしない、`trt-pack-v3` と同じ形)。DLL 17 個・`LICENSE-onnxruntime.txt` は
+  **同じバイト列**、`engines-ampere_plus.zip` と `manifest.json` と NOTICE (§5) が変わる。資産の数は今と同じ 21 個 (Q1 で 2 ファイルを足すなら 23 個)。
   公開済みの資産は上書きしない (`trt-pack-v3` はそのまま)。
-- アプリ: `DEFAULT_PACK_BASE_URL` を新しいタグにする。`INSTALL_OK` の形は変えない (`version: 3`)。v6.4 の判定は §2.2 のファイルの有無だけなので、
-  `INSTALL_OK` に新しい項目は要らない。
+- アプリ: `DEFAULT_PACK_BASE_URL` を新しいタグにする。`INSTALL_OK` は `version: 3` のまま、`engine_set` を足す (§2.2)。
+  `pack_status()` は `version` しか見ず、知らない項目は無視する (コード) ので、v6.3 も新しい `INSTALL_OK` を `Valid` と読む。
 
 ### 3.2 v6.3 で今のパックを入れている人が v6.4 で何をするか
 
-- **何もしなければ**: パックは `Valid` のまま。5 モデルは今までどおり TensorRT、2 つはエンジンが無いので DirectML (v6.3 と同じ)。
-  worker を 2 つのために起動することもない (§2.2)。
+- **何もしなければ**: パックは `Valid` のまま。`engine_set` が無いので §2.2 の結果は 5 種。5 モデルは今までどおり TensorRT、2 つは DirectML
+  (v6.3 と同じ)。worker を 2 つのために起動することもない。
 - **案内**: 環境設定の AI の TensorRT の欄に「パックの更新があります。更新すると「高速汎用」と「写真 (2 倍)」も TensorRT で動きます (約 156 MB)」と
-  「パックを更新」のボタンを出す (条件: パックが Valid で、7 種のどれかのエンジンが無い)。**自動では取得しない**。起動時の通知やトーストは出さない
-  (案。出すなら一度だけの表示の記録が増える。§7 Q2)。
-- **更新の操作**: ボタンで今の取得の画面 (`trt_install.rs`) を開く。中身は新規の取得と同じ処理 (`tensorrt_installer.rs`):
-  1. manifest を新しいタグから取る。
-  2. 各ファイルは既存の SHA-256 が一致すれば取得を省く (`download_and_verify` の (1)、コード)。DLL 17 個 (約 2.05 GB) は一致するので、
-     **実際に取るのはエンジンの zip だけ** (§4)。手元の DLL のハッシュの計算に時間がかかる (約 2 GB を読む。未計測)。
-  3. zip を展開し (`extract_engine_zip`)、`INSTALL_OK` を書き直す。
-- **更新中・更新後の worker**: 新規の取得は今も「完了後の TensorRT の有効化は再起動」の作り (`preferences.rs` の取得の要求のコメント)。
-  更新は**削除と同じ手順で worker を止めてから**始め (`uninstall_trt_pack_now` の lifecycle の retire と同じ待ち。ファイルは消さない)、
-  取得の画面を閉じた後は**再起動するまで DirectML** とする。理由: 取得は最初に `INSTALL_OK` を消し、エンジンのファイルを置き換える
-  (`extract_engine_zip` は既存のファイルを消して rename する)。worker が動いたまま置き換えると、使用中のファイルの削除の失敗・
-  `INSTALL_OK` の無い間の起動の失敗などの組み合わせが出る。止めてから行い、再起動で反映すれば、この組み合わせを扱わなくてよい
-  (CLAUDE.md の「状態の組み合わせを減らす」)。費用は、更新の操作から再起動までの間 AI が DirectML になることだけ。
-- 更新に失敗したとき (まれな失敗): 今の取得と同じく `INSTALL_OK` が無い状態で終わり、パックは `Missing` になる。取得の画面のエラーと、
-  もう一度取得すれば続きから再開する今の仕組みで閉じる (既定の割り切り)。
+  「パックを更新」のボタンを出す (条件: パックが Valid で、§2.2 の結果が 7 種のどれかを欠く)。**自動では取得しない**。起動時の通知やトーストは
+  出さない (案。§7 Q2)。今のパックが入っているときの TensorRT の欄の取得の入口は削除のボタンだけ (コード) なので、入口は更新のボタンが 1 つ増えるだけ。
+- **新規の取得 (パックが無い人) は今のまま**。完了すると `activate_tensorrt_after_install` が保存されたバックエンドを TensorRT にし、
+  `pack_installed()` で worker をその場で起動し直す (再起動は要らない、`trt_install.rs`。R0 の「再起動」は古いコメントを読んだ誤り)。
+  新しいタグから取るので `engine_set: 2` が書かれる。
+- **更新の操作**: ボタンで今の取得の画面 (`trt_install.rs`) を更新の形で開く。取得の処理 (`tensorrt_installer.rs`) に更新の形を足す:
+  1. manifest を新しいタグから取る。`pack_version` が 3 で、選んだエンジンの項目が `engine_set: 2` を持つことを確かめる。
+  2. **今の `INSTALL_OK` は消さない**。DLL 17 個と `LICENSE-onnxruntime.txt` の手元のファイルの SHA-256 が manifest と一致することを読むだけで確かめる
+     (約 2.2 GB を読む。時間は未計測)。一致しなければ何も変えずにエラー (「パックを削除してから入れ直してください」)。動いている worker が
+     読み込んでいる DLL を消したり置き換えたりしない。
+  3. 中身が変わるファイル (エンジンの zip と、Q1 で変わる NOTICE) を、最終の名前ではなく SHA-256 を入れた仮の名前に取って検証する。
+     ここまではいつキャンセルしても、今のパックはそのまま使える。
+  4. **適用** (キャンセルを受け付けない短い段。約 85 MB の書き込みと名前の変更): zip の各ファイルを、同じ名前のファイルが同じ SHA-256 なら飛ばし、
+     違えば (新しい 2 種、または v2 の頃の古いファイル) 置き換える。既存の 5 種のファイルは公開済みの zip と同じバイト列なので触らない。
+     次に仮の名前のファイルを最終の名前に変える。最後に `INSTALL_OK` を `engine_set: 2` で書き直す。書き直しは仮のファイルに書いてから
+     名前を変えて置き換え、先に消さない (Rust の `fs::rename` は Windows で既存のファイルを置き換える。標準ライブラリの説明)。
+     適用の途中で失敗したとき (まれな失敗) は `INSTALL_OK` が古いままなので §2.2 の結果は 5 種のまま。もう一度更新すれば直る。
+  5. 完了: 取得の thread が §2.2 の結果を計算し、App が lifecycle の cache を新しい結果に置き換える。**worker は止めず、起動し直さず、保存された
+     バックエンドも変えない**。TensorRT を選んでいて worker が動いていれば、次の要求から 2 つのモデルが worker の `LoadModel` で読まれる。
+     DirectML を選んでいる人はそのまま DirectML。
+- 更新で worker を止めない理由 (P1-1・P1-2): 更新は動いている worker が使うファイル (DLL と既存の 5 種のエンジン) を変えず、ファイルを消さない。
+  したがって削除の待ち (`begin_pack_uninstall` の retire の待ち) も、worker の起動し直しも要らない。止めて起動し直す案 (R0) より状態の組み合わせが少ない
+  (CLAUDE.md の「状態の組み合わせを減らす」)。
+- **取得の画面の持ち主 (P1-3)**: 今は取得の画面を閉じると `TrtInstallState` を捨て、取得の thread はキャンセルの印を見て後から終わる (止まるまで待たない)。
+  その間は `trt_install_state` が空なので、削除などが始まり得る。新規の取得と更新の両方で次のようにする:
+  - 実行中に閉じる操作はキャンセルの依頼にし、画面は「キャンセルしています」を出して、取得の thread が終わる (`InstallHandle::is_finished`) まで
+    `TrtInstallState` を持ち続ける。thread が終わってから閉じる。
+  - `TrtInstallState` がある間は、削除 (今も `uninstall_trt_pack_now` が拒否する、コード) と、もう 1 つの取得・更新を始めない。
+  - 取得の画面はモーダルにしない (更新中も AI は今のパックで動いてよい)。上の持ち主の規則で、取得と削除の重なりは起きない。
+- **`.partial` の名前 (P2-3)**: 今は `<name>.partial` なので、同じ名前の zip の古い途中のファイル (前のタグのもの) を続きとして使ってしまう
+  (最後の SHA-256 の検証で失敗するが、取り直しが要る)。名前に期待する SHA-256 の先頭 16 文字を入れる (`<name>.<sha16>.partial`)。
+  同じファイル名の別の SHA-256 の途中のファイルは始める前に消す。新規の取得と更新の両方に当てる。
+- 進捗の表示: 更新では DLL の確認 (読むだけ) と取得を分けて表示し、取得の進捗の分母は実際に取るファイルの合計 (約 156 MB) にする
+  (今の分母は全ファイルの合計で、取得を省いたファイルの分も含む。コード)。
 
 ### 3.3 v6.3 のアプリが新しいパックに触れたとき
 
 - v6.3 の取得先は `trt-pack-v3` に固定 (`DEFAULT_PACK_BASE_URL`、リリースビルドは環境変数の上書きを無視する)。v6.3 が新しいタグを取ることは無い。
-- v6.4 で更新したパックのまま v6.3 に戻した場合: `INSTALL_OK` は `version: 3` で v6.3 も `Valid`。v6.3 は 2 つを worker に回さない
-  (カタログが false) ので、増えた 2 つのフォルダは使われないだけ。5 個のエンジンは同じバイト列。v6.3 の削除はフォルダごと消す (今と同じ)。
-  壊れる経路は無い (コードから。実機では未確認)。
-- 新しい manifest の形は `trt-pack-v3` と同じ (`manifest_format: 3`、`engines` の 1 項目)。v6.3 のパーサが仮に読んでも受理する形にする。
+- v6.4 で更新したパックのまま v6.3 に戻した場合: `INSTALL_OK` は `version: 3` で、v6.3 は `engine_set` を無視するので `Valid`。v6.3 は 2 つを
+  worker に回さない (カタログが false) ので、増えた 2 つのフォルダは使われないだけ。5 個のエンジンは同じバイト列。v6.3 の削除はフォルダごと消す
+  (今と同じ)。壊れる経路は無い (コードから。実機では未確認)。
+- 新しい manifest の形は `trt-pack-v3` と同じ (`manifest_format: 3`) に、エンジンの項目の `engine_set` だけを足す。v6.3 の manifest のパーサは
+  知らない項目を拒まない (`deny_unknown_fields` が無い、コード) ので、仮に読んでも受理する。
 
 ---
 
 ## 4. 大きさ
 
+大きさは十進 (1 GB = 10^9 bytes) で書く。
+
 - 今の `engines-ampere_plus.zip` は 109,933,471 bytes (中身 9 ファイル 235,575,636 bytes、公開済みの資産と手元の `dist\trt-pack-v3` で一致、
-  `gh release view` による)。パック全体はおよそ 2.16 GB (tensorrt-pack-distribution.md)。
+  `gh release view` による)。パック全体はおよそ 2.316 GB (2.157 GiB)。
 - 増える分 (S0 の候補のエンジン): 中身 84,682,316 bytes (高速汎用 4.0 MB、写真 (2 倍) 80.7 MB)。公開済みの zip の 9 ファイルとこの 4 ファイルを
-  Deflate の level 3 で試しにまとめると **155,947,651 bytes** (今の zip より +46,014,180 bytes、約 +44 MiB。中身は 320,257,952 bytes)。
+  Deflate の level 3 で試しにまとめると **155,947,651 bytes** (今の zip より +46,014,180 bytes。中身は 320,257,952 bytes)。
   圧縮は Python の zipfile による試算で、`build_trt_pack` (Rust の zip crate、level 3) の値とは少し違い得る。
-- パック全体: 約 2.16 GB → 約 2.21 GB (+2%)。新規に取る人の増え方はこれだけ。
+- パック全体: 約 2.32 GB → 約 2.36 GB (+2%)。新規に取る人の増え方はこれだけ。
 - v6.3 のパックの人の更新で取るのは**新しい zip 全体 約 156 MB** (5 個の分を含む)。DLL は取らない (§3.2)。差分だけの zip にすると
   「パックの更新版」の形が 2 つの zip に分かれるので、採らない。
-- 展開後のエンジンのフォルダ: 235.6 MB → 320.3 MB。パックのフォルダに残る zip も 110 MB → 156 MB (今の作りでは展開後も zip を残す。コード)。
-- v6.3 のパックの人の更新で取るのは新しい zip 全体 (5 個の分も含む)。差分だけの zip にすると「パックの更新版」の形が 2 つの zip に分かれるので、採らない。
+- 展開後のエンジンのフォルダ: 約 236 MB → 約 320 MB。パックのフォルダに残る zip も 約 110 MB → 約 156 MB (今の作りでは展開後も zip を残す。コード)。
 
 ---
 
@@ -212,13 +288,17 @@
   と同じ扱いになる。高画質の追加モデルの NOTICE は「Changes: none」と書いている (ONNX は作者の配布物のまま)。
 - エンジンは ONNX を TensorRT で変換したもの。MangaJaNai では利用者が「CC 2(a)(4) の技術的な変更として扱い、NOTICE に変換したことと内容を書く」と
   決めた (§1.948 §6)。
-- **今のパックの不足 (既存の事項)**: パックの `NOTICE-NVIDIA.txt` はエンジンの元のモデルの名前を並べるだけで、BSD-3-Clause の著作権表示の再掲、
-  CC BY 4.0 の作者・ライセンス・変更の表示が無い (`build_trt_pack.rs` の `NOTICE_NVIDIA`)。写真 (2 倍) を足すと、同じ不足が 1 つ増える。
+- **今のパックの不足 (既存の事項)**:
+  - パックの `NOTICE-NVIDIA.txt` はエンジンの元のモデルの名前を並べるだけで、BSD-3-Clause の著作権表示の再掲、CC BY 4.0 の作者・ライセンス・
+    変更の表示が無い (`build_trt_pack.rs` の `NOTICE_NVIDIA`)。写真 (2 倍) を足すと、同じ不足が 1 つ増える。文面は「pack v2」と書いたまま。
+  - 高画質の追加モデルの `LICENSE` に、Real-CUGAN の MIT の全文と WTFPL の全文が無い (Astra の R1 の指摘。設計担当は未確認)。
+  - 公開文書の「ONNX を変換・変更せずに使用」(`htdocs/mimageviewer/index.html`、`src/ui_dialogs/about.rs`) は、エンジンを配るパックと
+    合わない書き方になっている (今の 5 種でも同じ)。
 - 提案 (判断は利用者): 新しいタグに `NOTICE-models.txt` を足し、7 つの元のモデルの作者・ライセンス・出どころと「TensorRT のエンジンに変換した
   (TensorRT 10.16.1.11、ONNX Runtime 1.24.2、FP16、sm80 以上のハードウェア互換、入力の形)。重みは学習し直していない」を書く。
-  BSD-3-Clause・MIT・WTFPL の全文と CC BY 4.0 の URL を `LICENSE-models.txt` に入れる (高画質の追加モデルの `LICENSE` と同じ文)。
+  BSD-3-Clause・MIT・WTFPL の全文と CC BY 4.0 の URL を `LICENSE-models.txt` に入れる。`NOTICE-NVIDIA.txt` の「pack v2」を直す。
   エンジンの再配布そのものの NVIDIA 側の扱いは今のパックのエンジンと同じ (SLA に明示が無い状態のまま、§1.948 §6.1)。
-- `NOTICE-models.txt` を足すと manifest の `notices` が 2 → 3 になる。v6.3 のアプリはこのタグを読まないので影響しない (§3.3)。
+- 2 ファイルを足すと manifest の `notices` が 2 → 4、資産が 21 → 23 個になる。v6.3 のアプリはこのタグを読まないので影響しない (§3.3)。
 
 ---
 
@@ -228,16 +308,21 @@
 
 | 何を | 道具 | 時間の目安 |
 | --- | --- | --- |
-| S0 (済み): 2 つのエンジンの作成、配布の 17 DLL での成立条件、出力の差 | `bench_ai` (プロセス内) | 作成 約 1〜1.5 分 × 2、確認 約 1 分 |
+| S0 (済み): 2 つのエンジンの作成、配布の 17 DLL での成立条件、出力の差、profile の外の形、小さい入力 | `bench_ai` (プロセス内) | 作成 約 1〜1.5 分 × 2、確認 数分 |
 | 段 3: 配布するエンジンを段 1 の道具で空のフォルダに作り直す | 段 1 の開発用の exe | 約 3 分 |
+| 段 3: 最終の zip を展開した配布の 17 DLL の環境で、7 種のデシリアライズ・全ノード TensorRT・エンジンのフォルダが変わらないこと (P2-4) | `bench_ai` (プロセス内) | 数分 |
 | 段 3: worker 経由で正しく動くか (全タイルの経路が `trt`、`trt_fallback_dml` が 0、出力が S0 と同程度) | `bench_ai --backend tensorrt` (worker = 隔離 data dir の `mimageviewer-core.exe`、§1.948 §7.3 と同じ承認の形) | 数分 |
-| 段 3: 取得から展開までの検証 (ローカルの HTTP サーバー、隔離 data dir、DLL の取得が省かれること) | 開発用の取得の道具 (`test_trt_install` 等) | DLL のハッシュの計算 (約 2 GB) と zip の展開で数分 (未計測) |
+| 段 3: 取得と更新の検証 (ローカルの HTTP サーバー、隔離 data dir。v3 → r2 の更新で DLL を取らないこと・キャンセルで今のパックが Valid のままなこと) | 段 2 の隔離の取得の確認の道具 | DLL の確認 (約 2.2 GB を読む) と zip の展開で数分 (未計測) |
 | 関連する GPU テスト | `run-heavy -Gpu` の nextest | 数分 |
 
 ### 6.2 速さの計測 (60% の関門の下では測らない)
 
-- 測るもの: worker 経由の TensorRT と DirectML の比 (2 モデル × 入力 4 枚、warmup 1・runs 3)。特に高速汎用は 2026-05 に worker 経由で
-  DirectML とほぼ互角〜遅いとされたので (§7 Q3)、ここで決める。
+- 測るもの (P2-7。2 モデルとも、worker 経由の TensorRT と本体の DirectML):
+  1. 1 枚目の時間 (worker の起動とモデルの読み込みを含む)。
+  2. 定常の時間 (入力 4 枚、warmup 1・runs 3)。
+  3. VRAM (worker の CUDA の文脈の分を含む)。
+  4. 動画の書き出しの連続処理 (高速汎用は動画の書き出しの既定のモデル。1 本の短い動画で、フレームあたりの時間)。
+- 高速汎用は 2026-05 に worker 経由で DirectML とほぼ互角〜遅いとされた (§7 Q3) ので、ここで確かめる。
 - 場所: (a) 利用者にアプリを止めてもらい空いたメイン PC、または (b) サブ PC2 (RTX 3080 Laptop、Ampere)。**段 3 の前に統括へ、どちらにするかと
   要るもの (コマンド・エンジン・入力の画像) を知らせる**。(b) なら Ampere でエンジンが読めることの確認も同時に済む。
 - RTX 3080 Laptop (サブ PC2) での取得から表示までの確認は、どちらの場合も統括へ依頼する。
@@ -246,51 +331,90 @@
 
 ## 7. 統括・利用者に確かめること
 
-- Q1 ライセンス (§5): `NOTICE-models.txt` / `LICENSE-models.txt` を足すか。足すなら文面。
+- Q1 ライセンス (§5): `NOTICE-models.txt` / `LICENSE-models.txt` を足すか。足すなら文面。`NOTICE-NVIDIA.txt` の「pack v2」を直すか。
+  公開文書の「ONNX を変換・変更せずに使用」を直すか。
 - Q2 案内: 環境設定の欄だけでよいか、起動時に一度だけ知らせるか。
-- Q3 高速汎用の速さ: 2026-05 の計測では worker 経由で DirectML とほぼ互角〜遅い (1920×1080 で 0.91 倍、archive の記録)。§6.2 の計測で
-  DirectML より明らかに速くならなければ、高速汎用を対象に入れるかを利用者に確かめる (入れないなら zip にも入れない)。
-  なお高速汎用は軽量モードの既定のモデル (カタログの `auto_light`)。対象に入れると、軽量モードだけを使う人でも TensorRT のときは worker
-  (別プロセス、CUDA の文脈の分の VRAM) が起動するようになる。
-- Q4 速さの計測の場所 (§6.2): (a) 空いたメイン PC か (b) サブ PC2 か。
+- Q3 高速汎用の速さ: 利用者の方針は「全標準アップスケールモデルを入れる」。§6.2 の計測で高速汎用が DirectML より明らかに速くならなかった場合に、
+  (i) 方針どおり入れる (TensorRT を選んだ人は worker で動く。軽量モードの既定のモデルなので、軽量モードだけを使う人でも worker が起動し、
+  CUDA の文脈の分の VRAM を使う)、(ii) 高速汎用だけ外す (パックは 6 種、方針から外れる)、のどちらにするかを利用者に確かめる。
+  計測の前は (i) で進める。
+- Q4 速さの計測の場所 (§6.2): (a) 空いたメイン PC か (b) サブ PC2 か。設計担当の推奨は (b) (Ampere での確認を兼ねる)。
 
 ---
 
 ## 8. 段の分け方
 
-### 段 1 (実装: Codex) — 道具だけ。製品の挙動は変えない
+### 段 1 (実装: Codex) — 道具と固定の表。製品の挙動は変えない
 
-- 開発用のエンジン作成の道具 (`build_mangajanai_trt`) を、組み込みの 7 種も作れるように広げる (または同じ中身を共有する新しい bin。
-  名前は実装担当が決める)。§1.948 §2.3 の検査 (空の出力先・新しいエンジンがちょうど 1 つ・profile 0 か 1・既存のファイルの変化は失敗・
-  EP の設定は本体と同じ関数・summary の JSON) をそのまま当てる。組み込みのモデルは `ModelManager` の解決ではなく `--onnx-dir` の明示の
-  ONNX (カタログのファイル名と SHA-256 が一致するものだけ) を読む。
-- `build_trt_pack`:
-  - 入力のエンジンのフォルダ (`--engines-dir`、省略時は今と同じ data dir) と出力先 (`--out`、例 `dist/trt-pack-v3-r2/`) を受け取る。
-  - 7 種の固定の名前の表 (§2.2、段 2 と同じ定数) と zip に入れる名前が一致しなければ失敗。既存の 5 種は**公開済みの v3 の zip の中身と
-    bytes / sha256 が一致**しなければ失敗 (表に bytes / sha256 も持つ)。
+- **固定の表** (§2.2): 新しいモジュールに、組み込みの 7 種の (種類、エンジンのファイル名、profile のファイル名 (無ければ None)、既存の 5 種は
+  公開済みの bytes / sha256) と、エンジンの組の対応 (`engine_set` 無し → 5 種、`2` → 7 種) を置く。段 1 ではアプリの経路から使わない。
+  表と `TRT_WORKER_MODEL_KINDS` (段 1 では 5 のまま) の関係はテストで固定する (表の 5 種 = 今の 5 種)。
+- **エンジン作成の道具**: 開発用の `build_mangajanai_trt` を組み込みの 7 種も作れるように広げる (または同じ中身を共有する新しい bin。名前は実装担当)。
+  §1.948 §2.3 の検査 (空の出力先・新しいエンジンがちょうど 1 つ・profile 0 か 1・既存のファイルの変化は失敗・EP の設定は本体と同じ関数・
+  summary の JSON) をそのまま当てる。出力は `--out/<kind>/`。
+  - ONNX は `ModelManager` の解決ではなく `--onnx-dir` の明示のファイルを読み、同一性を確かめる: ダウンロードのモデルはカタログの
+    `DownloadIdentity` の SHA-256、埋め込みのモデル (高速汎用・Real-CUGAN) は埋め込みのバイト列の SHA-256 と一致するものだけ (P2-5)。
+  - 作ったファイルの名前が固定の表と一致しなければ失敗。
+- **`build_trt_pack`**:
+  - 入力のエンジンのフォルダ (`--engines-dir`) とパックのフォルダ (`--pack-dir`)、出力先 (`--out`) を受け取る。**`--out` は存在しないか空のフォルダだけ**
+    (今は出力先を再帰的に消す。コード。P2-6)。
+  - 必須のエンジンは `TRT_WORKER_MODEL_KINDS` ではなく固定の表の 7 種から取る (P2-5)。zip の中身はちょうど 13 ファイル (エンジン 7 + profile 6)。
+    形が動的な種類は profile が必須 (P2-4)。名前が表と一致しなければ失敗。既存の 5 種は**公開済みの v3 の zip の中身と bytes / sha256 が一致**
+    しなければ失敗。新しい 2 種は、エンジン作成の道具の summary の JSON (`--build-summary`) の bytes / sha256 と一致しなければ失敗 (P2-4)。
   - DLL 17 個と `LICENSE-onnxruntime.txt` は、`--same-runtime-as <v3 の manifest.json>` で指定した manifest の bytes / sha256 と一致しなければ失敗
     (DLL を変えない、の機械的な保証)。
-  - `pack_version` は 3 のまま。`NOTICE-models.txt` / `LICENSE-models.txt` は Q1 の決定に従う (決まるまで段 1 には入れない)。
+  - `pack_version` は 3 のまま。エンジンの項目に `engine_set: 2`。NOTICE は Q1 の決定に従う (決まるまで段 1 では今の文面のまま、新しいファイルも足さない)。
   - `DYNAMIC_SHAPE_MODELS` / `FIXED_SHAPE_MODELS` に 2 つ (動的) を足す。
-- テスト: 偽のフォルダで、名前の表との照合・既存 5 種の bytes の照合・DLL の照合・`pack_version`・zip の中身を検査する。
+- テスト: 偽のフォルダで、名前の表との照合・13 ファイルちょうど・profile の必須・既存 5 種の bytes の照合・新しい 2 種の summary との照合・
+  DLL の照合・`pack_version`・`engine_set`・`--out` が空でないときの拒否。`build_trt_pack.rs` の既存のテスト (必須のエンジンが
+  `model_uses_trt_worker` の種類と一致する、の検査など) を表に合わせて改める。
 
 ### 段 2 (実装: Codex) — アプリ
 
-- カタログ (§2.1)、経路の述語と名前の表 (§2.2)、取得先のタグ (§3.1)、更新の案内と操作 (§3.2)、UI の文言・大きさの表記 (§2.4)、
-  関連する設計文書・マニュアルの更新。
-- テスト: 経路の述語 (7 種 × エンジンの有無 × パックの状態 × バックエンド)、エンジンが無い 2 種で worker を起動しないこと
-  (`request_route` が `model outside pack` 相当で DirectML を返し、lifecycle が Starting にならない)、`TRT_WORKER_MODEL_KINDS` と
-  名前の表とカタログの一致、更新の操作が worker を止めてから取得を始めること、更新の案内の出る条件、v6.3 の `INSTALL_OK` での `Valid`。
-  `model_catalog.rs` の既存のテスト (`trt_worker` の期待値、`nomosuni_catalog_contract_and_automatic_exclusion` の `!entry.trt_worker`) を改める。
+- カタログ (§2.1)、固定の表を使う経路の述語・判定の結果の cache (§2.2)、worker の確認 (§2.3)、取得先のタグ・`engine_set` (§3.1)、
+  更新の形の取得・取得の画面の持ち主・`.partial` の名前・進捗の分母 (§3.2)、UI の文言・大きさの表記 (§2.4)。
+- **隔離の取得の確認の道具** (P2-6): 開発用 (`dev-tools`) の bin。`--data-dir` (既定の `%APPDATA%\mimageviewer` と同じなら拒否) と
+  `--base-url` (`http://127.0.0.1:<port>/` だけを受け付ける) を取り、新規の取得と更新を製品と同じ関数で行う。`test_trt_install` は `data_dir::init()` を
+  呼ばず本物の `INSTALL_OK` に触れ得るので、段 3 の確認には使わない (直すか、新しい道具に置き換えるかは実装担当)。
+- テスト (P2-8):
+  - 述語: 7 種 × `engine_set` (無し / 2 / 知らない値) × ファイル (ある / エンジンが無い / profile が無い) × パックの状態 × バックエンド。
+  - エンジンの組が 2 つを含まないとき、2 つで worker を起動しない (`request_route` が `model outside pack` 相当で DirectML を返し、lifecycle が
+    `Starting` にならない)。`Eligible` で cache が空のとき、`request_route` が `inner` を取る前に計算する。
+  - cache: epoch が変わった後の古い結果を入れない。`Attached` のとき `route_generation` の答えが `request_route` と食い違わない。
+    更新の完了で worker の状態と保存されたバックエンドが変わらない。lifecycle の偽の factory にエンジンの状態を注入できるようにする。
+  - worker の確認: 表のファイルが無いとき、ORT のセッションを作る前に型つきの失敗を返す。
+  - 取得: 更新の形で `INSTALL_OK` を始めに消さない・DLL の SHA-256 が違えば何も変えずに失敗・キャンセルの後も `Valid` で `engine_set` が古いまま・
+    適用で同じ SHA-256 のファイルを書かない・`.partial` の名前に SHA-256 が入り別の SHA-256 の途中のファイルを使わない・
+    取得の画面を閉じても thread が終わるまで `TrtInstallState` が残り、その間は削除を始めない。
+  - `TRT_WORKER_MODEL_KINDS` と固定の表とカタログの一致。v6.3 の `INSTALL_OK` (`engine_set` 無し) での `Valid` と 5 種。
+  - 既存のテストを改める (Astra の R1 の列挙): `model_catalog.rs` の `trt_worker` の期待値と `nomosuni_catalog_contract_and_automatic_exclusion`、
+    `first_request_950_tests.rs`、`trt_worker_lifecycle.rs` のテスト、`tensorrt_builder.rs`、`mangajanai_addon/tests.rs`、`build_trt_pack.rs`、
+    `bench_ai/footprint.rs`、`remote_ipc/container_route_generation_tests.rs`、`trt_model_source.rs` のテスト。
+- 文書・スクリプト (P2-9): `docs/tensorrt-pack-distribution.md` (「`realesr_general_v3` を含めない理由」の節・`--tensorrt-build` のループ)、
+  `docs/tensorrt-pack-release-notes.md`、`docs/release-checklist.md`、`docs/tensorrt-worker-lifecycle-plan.md`、`tensorrt_pack.rs` の版の説明、
+  `build_trt_pack.rs` の除外のコメント、`tensorrt_builder.rs` のコメント、`preferences.rs` の「再起動」のコメント、`scripts/upload-trt-pack.ps1`
+  (固定のタグと 21 個の資産)、`htdocs/mimageviewer/index.html` と `manual/settings.html` の TensorRT の大きさ・対象のモデルの記述
+  (Q1 で決まる「変換・変更せずに使用」の文言は Q1 の後)。
 
 ### 段 3 (ClaudeCode) — エンジンと配布物 (公開はしない)
 
 - 段 1 の道具で 2 つのエンジンを空のフォルダに作る。名前が表と一致することを確かめる。
 - 公開済みの v3 の zip の 9 ファイルとあわせて `build_trt_pack` で `dist/trt-pack-v3-r2/` を作る。
+- **最終の zip の検証** (P2-4): `dist/trt-pack-v3-r2/` の zip を配布の 17 DLL だけの隔離の環境に展開し、7 種すべてで §1.1 の成立条件 1〜3 を確かめる。
 - §6.1 の確認と、§6.2 の速さの計測 (統括経由)。サブ PC2 の確認 (統括経由)。
 - `tensorrt-pack-distribution.md` に r2 の作り方と公開の手順を書く (公開は利用者の了承の後、公開担当)。
 
 ### 公開 (利用者の了承の後、統括)
 
-- タグ `trt-pack-v3-r2` (仮) の Release を作り、`dist/trt-pack-v3-r2/` の 21 個 (+ Q1 で足すファイル) を上げる。
-- 公開の後、公開 URL の manifest の `pack_version` と zip の sha256 を確かめる。v6.4 の公開より前に上げる (v6.4 の取得先になるため)。
+- タグ `trt-pack-v3-r2` (仮) の Release を作り、`dist/trt-pack-v3-r2/` の 21 個 (Q1 で足すなら 23 個) を上げる。
+- 公開の後、公開 URL から manifest と zip を取り直し、`pack_version`・`engine_set`・zip の sha256 が手元と一致することを確かめる。
+  v6.4 の公開より前に上げる (v6.4 の取得先になるため)。
+
+---
+
+## 9. 範囲外で見つけたもの (統括へ報告し、この項目では直さない)
+
+- 削除 (`uninstall_trt_pack_now`) の待ちが、バックエンドの切り替えをまたいで残る古い世代の pool の終了を待たない (Astra の R1 P1-2)。
+  更新はこの経路を使わないが、削除そのものの既存の問題として残る。
+- 環境設定を開くとき、UI の thread でパックのフォルダとエンジンのフォルダの大きさを再帰的に数えている (`preferences.rs` の `dir_size_bytes`、コード)。
+  UI の thread の同期 I/O (CLAUDE.md の規則) に当たる既存の問題。
