@@ -5207,6 +5207,7 @@ pub struct NativeOverlayTagDef {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct NativeOverlayMetadata {
+    pub(crate) audio_effects: crate::video::audio::AudioEffectsHudState,
     pub audio_output_status: String,
     pub item_key: String,
     pub file_name: String,
@@ -5278,6 +5279,7 @@ pub struct NativeOverlayShortcutLabels {
     pub next_file: Option<String>,
     pub prev_file: Option<String>,
     pub mute: Option<String>,
+    pub audio_effects: Option<String>,
     pub loop_mode: Option<String>,
     pub ab_repeat: Option<String>,
     pub marker_prev: Option<String>,
@@ -5317,6 +5319,7 @@ pub struct NativeOverlayShortcutHelpRow {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct NativeOverlayVst3Panel {
+    pub effects_bypassed: bool,
     pub visible: bool,
     pub video_compact: bool,
     pub panel_pos: Option<[f32; 2]>,
@@ -6900,6 +6903,7 @@ pub enum NativeOverlayCommand {
     },
     /// 音量ノーマライズボタンの左クリック (3 状態モデルでトグル動作)。
     ToggleNormalize,
+    ToggleAudioEffects,
     /// 音量ノーマライズボタンの右クリック (どの状態からでもグローバル OFF 化)。
     DisableNormalize,
     /// スキャン中の進捗パネル × / ESC でキャンセル。
@@ -18469,6 +18473,66 @@ struct NativeBottomControlOwners<'a> {
     )>,
 }
 
+#[doc(hidden)]
+pub fn draw_audio_effects_snapshot_fixture(ui: &mut egui::Ui) {
+    let painter = ui.painter();
+    for (index, state) in [
+        crate::video::audio::AudioEffectsHudState {
+            configured: true,
+            bypassed: false,
+        },
+        crate::video::audio::AudioEffectsHudState {
+            configured: true,
+            bypassed: true,
+        },
+        crate::video::audio::AudioEffectsHudState {
+            configured: false,
+            bypassed: false,
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rect = egui::Rect::from_min_size(
+            ui.min_rect().min + egui::vec2(12.0 + index as f32 * 60.0, 12.0),
+            egui::vec2(28.0, 28.0),
+        );
+        draw_audio_effects_button(painter, rect, state, false);
+    }
+    ui.allocate_space(egui::vec2(200.0, 52.0));
+}
+
+pub(crate) fn draw_audio_effects_button(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    state: crate::video::audio::AudioEffectsHudState,
+    hovered: bool,
+) {
+    let active = !state.bypassed && state.configured;
+    draw_overlay_button_bg(painter, rect, hovered, active);
+    let color = if active {
+        egui::Color32::from_rgb(255, 198, 62)
+    } else {
+        egui::Color32::from_gray(180)
+    };
+    painter.text(
+        rect.center() + egui::vec2(0.0, 4.0),
+        egui::Align2::CENTER_CENTER,
+        "FX",
+        crate::ui_fonts::hud_text_font(11.0),
+        color,
+    );
+    if state.bypassed {
+        painter.line_segment(
+            [
+                rect.left_bottom() + egui::vec2(5.0, -5.0),
+                rect.right_top() + egui::vec2(-5.0, 5.0),
+            ],
+            egui::Stroke::new(1.5, color),
+        );
+    }
+}
+
 fn draw_native_bottom_controls(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
@@ -18963,6 +19027,30 @@ fn draw_native_bottom_controls(
 
             // ── 音量ノーマライズボタン (mute と vol_slider の間) ──
         }
+        if let Some(rect) = layout.get(HudItem::Fx) {
+            let state =
+                video_metadata.map_or_else(Default::default, |metadata| metadata.audio_effects);
+            let response = ui
+                .interact(
+                    rect,
+                    egui::Id::unique("native_video_fx"),
+                    egui::Sense::click(),
+                )
+                .hover_tip_dark(
+                    state.tooltip(
+                        shortcut_labels.and_then(|labels| labels.audio_effects.as_deref()),
+                    ),
+                );
+            draw_audio_effects_button(
+                &base_painter.with_clip_rect(rect),
+                rect,
+                state,
+                response.hovered(),
+            );
+            if response.clicked() {
+                commands.push(NativeOverlayCommand::ToggleAudioEffects);
+            }
+        }
         if let Some(norm_rect) = layout.get(HudItem::Norm) {
             let painter = &base_painter.with_clip_rect(norm_rect);
             use crate::video::normalize_types::NormalizeUiState;
@@ -19138,6 +19226,7 @@ fn draw_native_bottom_controls(
 
 fn native_hud_multitrack_fixture_metadata() -> NativeOverlayMetadata {
     NativeOverlayMetadata {
+        audio_effects: Default::default(),
         audio_output_status: String::new(),
         item_key: "test-video".to_owned(),
         file_name: "test-video.mp4".to_owned(),

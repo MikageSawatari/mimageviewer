@@ -5914,6 +5914,7 @@ impl App {
             | Ev::RemoveTag { .. }
             | Ev::OpenTagViewForTag { .. }
             | Ev::ToggleNormalize
+            | Ev::ToggleAudioEffects
             | Ev::DisableNormalize
             | Ev::CancelNormalizeScan => true,
         }
@@ -7264,6 +7265,10 @@ impl App {
             }
             crate::video::NativeVideoOutputEvent::OpenTagViewForTag { name } => {
                 self.open_tag_view_for_tag(&name);
+                self.mark_native_video_hud_activity(ctx);
+            }
+            crate::video::NativeVideoOutputEvent::ToggleAudioEffects => {
+                self.toggle_audio_effects_bypass(ctx);
                 self.mark_native_video_hud_activity(ctx);
             }
             crate::video::NativeVideoOutputEvent::ToggleNormalize => {
@@ -9334,6 +9339,9 @@ impl App {
             next_file: self.keymap.first_chord_label(KeyAction::VideoNextFile),
             prev_file: self.keymap.first_chord_label(KeyAction::VideoPrevFile),
             mute: self.keymap.first_chord_label(KeyAction::VideoMute),
+            audio_effects: self
+                .keymap
+                .ui_chord_label(KeyAction::VideoAudioEffectsToggle),
             loop_mode: self.keymap.first_chord_label(KeyAction::VideoLoop),
             ab_repeat: self.keymap.first_chord_label(KeyAction::VideoAbRepeat),
             marker_prev: self.keymap.first_chord_label(KeyAction::VideoMarkerPrev),
@@ -9951,6 +9959,7 @@ impl App {
             );
             let interlace_detected = info.dynamic.interlace_detected.load(Ordering::Acquire);
             crate::video::native_presenter::NativeOverlayMetadata {
+                audio_effects: self.audio_effects_hud_state(),
                 audio_output_status: player.audio_output_status(),
                 item_key: item_key.clone(),
                 file_name,
@@ -10005,6 +10014,7 @@ impl App {
             }
         } else {
             crate::video::native_presenter::NativeOverlayMetadata {
+                audio_effects: self.audio_effects_hud_state(),
                 audio_output_status: player.audio_output_status(),
                 item_key,
                 file_name,
@@ -10175,6 +10185,7 @@ impl App {
             .collect();
 
         Some(NativeOverlayVst3Panel {
+            effects_bypassed: self.audio_effects_bypassed(),
             visible: true,
             video_compact: self.settings.vst3_video_compact,
             panel_pos: self.settings.vst3_panel_pos,
@@ -13070,6 +13081,7 @@ impl App {
                 action,
                 KeyAction::VideoPlayPause
                     | KeyAction::VideoMute
+                    | KeyAction::VideoAudioEffectsToggle
                     | KeyAction::VideoVolumeUp
                     | KeyAction::VideoVolumeDown
                     | KeyAction::VideoLoop
@@ -13311,6 +13323,9 @@ impl App {
                     self.settings.save();
                 }
             }
+            KeyAction::VideoAudioEffectsToggle => {
+                self.toggle_audio_effects_bypass(ctx);
+            }
             KeyAction::VideoMute => {
                 if self.toggle_video_session_mute_for_fs_idx(fs_idx) && surface == Native {
                     self.request_native_video_hud_repaint(ctx);
@@ -13498,7 +13513,7 @@ impl App {
         close_owner: &mut Option<super::DetachedCloseOwner>,
     ) -> NativeVideoKeyOutcome {
         // 音声 VST シェル (Inc 6 ②-3): Escape はモード離脱、他キーは動画専用 (tile / frame step 等)
-        // が多く audio に不適なので無視する。再生操作は HUD のマウス操作で行う。
+        // が多く audio に不適なので無視する。FX のキーだけは共通の操作として許可する。
         if self
             .music_vst_shell
             .as_ref()
@@ -13510,6 +13525,22 @@ impl App {
                 return NativeVideoKeyOutcome::FixedAction(
                     NativeVideoFixedKeyAction::ExitMusicVstShell,
                 );
+            }
+            if !key.repeat
+                && self
+                    .keymap
+                    .matches_vk_action(KeyAction::VideoAudioEffectsToggle, &key)
+                && !self.native_video_script_input_blocked()
+                && !self.normalize_scan_is_modal_for_current_player(fs_idx)
+                && self.fs_context_menu_idx.is_none()
+            {
+                self.execute_video_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoAudioEffectsToggle,
+                    VideoKeyActionSurface::Native,
+                );
+                return NativeVideoKeyOutcome::Action(KeyAction::VideoAudioEffectsToggle);
             }
             return NativeVideoKeyOutcome::Blocked(NativeVideoKeyBlockReason::MusicVstShell);
         }
@@ -14090,6 +14121,20 @@ impl App {
                 );
                 hud_activity = false;
                 NativeVideoKeyOutcome::Action(KeyAction::VideoVolumeDown)
+            }
+            _ if !key.repeat
+                && self
+                    .keymap
+                    .matches_vk_action(KeyAction::VideoAudioEffectsToggle, &key) =>
+            {
+                self.execute_video_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoAudioEffectsToggle,
+                    VideoKeyActionSurface::Native,
+                );
+                hud_activity = false;
+                NativeVideoKeyOutcome::Action(KeyAction::VideoAudioEffectsToggle)
             }
             // M: mute
             _ if !key.repeat && self.keymap.matches_vk_action(KeyAction::VideoMute, &key) => {
@@ -14924,6 +14969,7 @@ impl App {
                 | Ev::Vst3LoadChainSlot { .. }
                 | Ev::Vst3SaveChainSlot { .. }
                 | Ev::ToggleNormalize
+            | Ev::ToggleAudioEffects
                 | Ev::DisableNormalize
                 | Ev::CancelNormalizeScan
         )
@@ -18279,6 +18325,80 @@ mod configurable_video_seek_dispatch_tests {
             app.settings.video_muted,
             app.settings.video_loop_mode,
         )
+    }
+
+    #[test]
+    fn audio_effects_toggle_native_repeat_and_script_share_app_value() {
+        let _input = crate::key_input::lock_test_input();
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        assert!(!app.audio_effects_bypassed());
+        let main = app.local_audio_dsp_chain();
+        let sibling = app.local_audio_dsp_chain();
+        assert!(Arc::ptr_eq(&main.effects_bypass, &sibling.effects_bypass));
+        app.keymap =
+            crate::keymap::Keymap::from_ini_str("[FsVideo]\nVideoAudioEffectsToggle = F16\n");
+        let before = native_control_state(&app, idx);
+        assert_eq!(
+            app.dispatch_native_video_key_event(&ctx, idx, native_key(0x7f, false, false)),
+            NativeVideoKeyOutcome::Action(KeyAction::VideoAudioEffectsToggle)
+        );
+        assert!(app.audio_effects_bypassed());
+        let mut repeat = native_key(0x7f, false, false);
+        repeat.repeat = true;
+        app.dispatch_native_video_key_event(&ctx, idx, repeat);
+        assert!(app.audio_effects_bypassed());
+        assert!(main.effects_bypass.load(Ordering::Acquire));
+        assert!(!app.effetune_toolbar_active());
+        assert!(app.effetune_toolbar_tooltip().contains("一時的にオフ"));
+        assert!(app.audio_effects_bypassed());
+        assert_eq!(native_control_state(&app, idx), before);
+        set_native_script_action(&mut app, idx, KeyAction::VideoAudioEffectsToggle);
+        assert!(run_native_action_script(&mut app, &ctx));
+        assert!(!app.audio_effects_bypassed());
+        if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&idx) {
+            player.install_native_ui_probe_for_test();
+        }
+        let epoch = app
+            .fs_video_player(idx)
+            .unwrap()
+            .native_source_epoch()
+            .unwrap();
+        app.handle_native_video_output_event(
+            &ctx,
+            idx,
+            epoch,
+            crate::video::NativeVideoOutputEvent::ToggleAudioEffects,
+        );
+        assert!(app.audio_effects_bypassed());
+    }
+
+    #[test]
+    fn audio_effects_music_vst_shell_key_allows_only_fx_without_repeat() {
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        app.music_vst_shell = Some(super::super::MusicVstShell {
+            fs_idx: idx,
+            activated: true,
+        });
+        app.keymap =
+            crate::keymap::Keymap::from_ini_str("[FsVideo]\nVideoAudioEffectsToggle = F16\n");
+        assert_eq!(
+            app.dispatch_native_video_key_event(&ctx, idx, native_key(0x7f, false, false)),
+            NativeVideoKeyOutcome::Action(KeyAction::VideoAudioEffectsToggle)
+        );
+        assert!(app.audio_effects_bypassed());
+        let mut repeat = native_key(0x7f, false, false);
+        repeat.repeat = true;
+        assert!(matches!(
+            app.dispatch_native_video_key_event(&ctx, idx, repeat),
+            NativeVideoKeyOutcome::Blocked(_)
+        ));
+        assert!(matches!(
+            app.dispatch_native_video_key_event(&ctx, idx, native_key(0x4d, false, false)),
+            NativeVideoKeyOutcome::Blocked(_)
+        ));
+        assert!(app.audio_effects_bypassed());
     }
 
     #[test]

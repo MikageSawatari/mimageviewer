@@ -635,6 +635,7 @@ fn operation_script_media_resolved_bodies_match_real_video_and_music_key_handler
         for action in [
             KeyAction::VideoPlayPause,
             KeyAction::VideoMute,
+            KeyAction::VideoAudioEffectsToggle,
             KeyAction::VideoVolumeUp,
             KeyAction::VideoVolumeDown,
             KeyAction::VideoLoop,
@@ -703,6 +704,7 @@ fn operation_script_media_resolved_bodies_match_real_video_and_music_key_handler
                                     player.user_seek_base_secs()
                                 ),
                                 (
+                                    app.audio_effects_bypassed(),
                                     app.settings.video_muted,
                                     app.settings.video_volume,
                                     app.settings.video_loop_mode,
@@ -900,6 +902,52 @@ fn operation_script_media_close_keeps_immediate_video_and_deferred_music_results
                     "already-closed video must not close a second time"
                 );
             }
+        })
+        .drop_without_applying_deltas();
+        crate::key_input::clear_test_frame();
+    }
+}
+
+#[test]
+fn audio_effects_real_egui_handlers_ignore_held_key_in_all_media_views() {
+    let _input = crate::key_input::lock_test_input();
+    for mode in 0..3 {
+        let ctx = egui::Context::default();
+        let mut app = ready(&ctx, Some(mode == 1), "[]");
+        app.video_audio_mode = if mode == 2 { Some(0) } else { None };
+        let path = match &app.items[0] {
+            GridItem::Video(p) | GridItem::Audio(p) => p.clone(),
+            _ => unreachable!(),
+        };
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::Video {
+                player: Box::new(
+                    crate::video::VideoPlayer::stream_ready_disconnected_for_test(path),
+                ),
+                load_seq: 0,
+            },
+        );
+        app.keymap =
+            crate::keymap::Keymap::from_ini_str("[FsVideo]\nVideoAudioEffectsToggle = F17\n");
+        for pressed in [true, true, false] {
+            ctx.run_pass(raw(vec![key(pressed)]), |ctx| {
+                app.handle_fs_key_input(ctx, 0, false);
+            })
+            .drop_without_applying_deltas();
+            assert!(
+                app.audio_effects_bypassed(),
+                "mode={mode}, pressed={pressed}"
+            );
+            crate::key_input::clear_test_frame();
+        }
+        ctx.run_pass(raw(vec![key(true)]), |ctx| {
+            app.handle_fs_key_input(ctx, 0, false);
+        })
+        .drop_without_applying_deltas();
+        assert!(!app.audio_effects_bypassed());
+        ctx.run_pass(raw(vec![key(false)]), |ctx| {
+            app.handle_fs_key_input(ctx, 0, false);
         })
         .drop_without_applying_deltas();
         crate::key_input::clear_test_frame();

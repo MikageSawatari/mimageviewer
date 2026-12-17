@@ -15,6 +15,8 @@ use super::{
     NativeOverlayVst3SlotState,
 };
 
+const NATIVE_VST3_EFFECTS_NOTE_HEIGHT: f32 = 22.0;
+
 const NATIVE_PERF_GRAPH_SECS: f32 = 6.0;
 const NATIVE_PERF_AV_OFFSET_NORMAL_MS: f32 = 100.0;
 const NATIVE_PERF_AV_OFFSET_SEVERE_MS: f32 = 500.0;
@@ -5832,8 +5834,17 @@ pub(super) fn draw_native_vst3_panel(
     let saved_pos = panel.panel_pos.and_then(finite_panel_pos);
     let requested_pos = saved_pos.unwrap_or(rect.min);
     let default_pos = clamp_panel_pos_to_bounds(requested_pos, rect.size(), overlay_bounds);
+    let persistent_size = native_vst3_panel_rect_with_note(
+        overlay_width_points,
+        overlay_height_points,
+        bottom_bar_height,
+        panel,
+        false,
+    )
+    .size();
+    let persistent_pos = clamp_panel_pos_to_bounds(requested_pos, persistent_size, overlay_bounds);
     let saved_pos_was_clamped = saved_pos
-        .map(|pos| (pos - default_pos).length_sq() > 0.25)
+        .map(|pos| (pos - persistent_pos).length_sq() > 0.25)
         .unwrap_or(false);
     let inner = egui::Area::new(egui::Id::unique("native_video_vst3_panel"))
         .order(egui::Order::Foreground)
@@ -5869,6 +5880,25 @@ pub(super) fn draw_native_vst3_panel(
                             .color(egui::Color32::from_rgb(178, 188, 202)),
                     );
                 });
+
+                if panel.effects_bypassed {
+                    // This slot includes all added spacing: label font metrics must not
+                    // change the increment shared with native_vst3_panel_rect_with_note.
+                    let item_spacing = ui.spacing().item_spacing;
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let (note_rect, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), NATIVE_VST3_EFFECTS_NOTE_HEIGHT),
+                        egui::Sense::hover(),
+                    );
+                    ui.spacing_mut().item_spacing = item_spacing;
+                    ui.painter_at(note_rect).text(
+                        note_rect.left_center(),
+                        egui::Align2::LEFT_CENTER,
+                        "音響調整を一時的にオフにしています",
+                        egui::TextStyle::Body.resolve(ui.style()),
+                        ui.visuals().text_color(),
+                    );
+                }
 
                 if let Some(reason) = panel.disabled_reason.as_ref() {
                     ui.add_space(6.0);
@@ -5969,7 +5999,11 @@ pub(super) fn draw_native_vst3_panel(
                 });
             });
         });
-    let actual_pos = inner.response.rect.min;
+    let actual_pos = if inner.response.drag_stopped() {
+        inner.response.rect.min
+    } else {
+        persistent_pos
+    };
     if (inner.response.drag_stopped() || saved_pos_was_clamped)
         && panel_pos_changed(panel.panel_pos, actual_pos)
         && panel_pos_changed(*last_emitted_panel_pos, actual_pos)
@@ -7332,9 +7366,31 @@ pub(super) fn native_vst3_panel_rect(
     bottom_bar_height: f32,
     panel: &NativeOverlayVst3Panel,
 ) -> egui::Rect {
+    native_vst3_panel_rect_with_note(
+        overlay_width_points,
+        overlay_height_points,
+        bottom_bar_height,
+        panel,
+        panel.effects_bypassed,
+    )
+}
+
+fn native_vst3_panel_rect_with_note(
+    overlay_width_points: f32,
+    overlay_height_points: f32,
+    bottom_bar_height: f32,
+    panel: &NativeOverlayVst3Panel,
+    effects_bypassed: bool,
+) -> egui::Rect {
     let width = 380.0_f32.min((overlay_width_points - 32.0).max(260.0));
     let row_count = panel.slots.len().max(1).min(10) as f32;
-    let desired_height = 154.0 + row_count * 28.0;
+    let desired_height = 154.0
+        + row_count * 28.0
+        + if effects_bypassed {
+            NATIVE_VST3_EFFECTS_NOTE_HEIGHT
+        } else {
+            0.0
+        };
     // パネル下端 = 解決済みの通常バー上端 - 10pt の隙間。
     // 通常バーを隠す場合も、同じ bottom_bar_height から最大高を解く。
     let max_height =
@@ -8998,6 +9054,7 @@ pub(crate) mod tests {
         >,
     ) -> NativeOverlayMetadata {
         NativeOverlayMetadata {
+            audio_effects: Default::default(),
             audio_output_status: "出力: 共有 / テスト機器 / 48 kHz 32 bit float".into(),
             item_key: "test-video".to_owned(),
             file_name: "test-video.mp4".to_owned(),
@@ -10764,6 +10821,163 @@ mod panel_slider_g_tests {
                     );
                 },
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod effects_panel_tests {
+    use super::*;
+    fn panel() -> NativeOverlayVst3Panel {
+        NativeOverlayVst3Panel {
+            effects_bypassed: false,
+            visible: true,
+            video_compact: false,
+            panel_pos: None,
+            state_text: String::new(),
+            disabled_reason: None,
+            chain_slots: vec![],
+            slots: (0..4)
+                .map(|idx| NativeOverlayVst3Slot {
+                    idx,
+                    path: String::new(),
+                    name: "test".into(),
+                    state: super::super::NativeOverlayVst3SlotState::Loaded,
+                    bypass: false,
+                    gui_visible: false,
+                    latency_ms: None,
+                    auto_bypassed_for_latency: false,
+                    placeholder: false,
+                })
+                .collect(),
+        }
+    }
+    #[test]
+    fn effects_vst_panel_note_height_is_22_points_when_unconstrained() {
+        let mut panel = panel();
+        let normal = native_vst3_panel_rect(1280.0, 900.0, 64.0, &panel);
+        panel.effects_bypassed = true;
+        assert_eq!(
+            native_vst3_panel_rect(1280.0, 900.0, 64.0, &panel).height(),
+            normal.height() + 22.0
+        );
+    }
+    #[test]
+    fn effects_vst_panel_note_is_drawn_when_disabled_and_matches_height() {
+        fn label_count(shape: &egui::Shape, label: &str) -> usize {
+            match shape {
+                egui::Shape::Text(text) => usize::from(text.galley.text() == label),
+                egui::Shape::Vec(children) => {
+                    children.iter().map(|shape| label_count(shape, label)).sum()
+                }
+                _ => 0,
+            }
+        }
+        for disabled in [false, true] {
+            let mut actual_heights = [0.0; 2];
+            let mut calculated_heights = [0.0; 2];
+            for (index, bypassed) in [false, true].into_iter().enumerate() {
+                let ctx = egui::Context::default();
+                crate::ui_fonts::configure_fonts(&ctx);
+                let mut panel = panel();
+                panel.effects_bypassed = bypassed;
+                panel.disabled_reason = disabled.then(|| "Test stop reason".to_string());
+                let expected = native_vst3_panel_rect(1280.0, 900.0, 64.0, &panel);
+                calculated_heights[index] = expected.height();
+                let mut last = None;
+                // Let the Area sizing pass finish before inspecting painted text.
+                for pass in 0..3 {
+                    let mut commands = vec![];
+                    let mut actual_rect = None;
+                    let output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(1280.0, 900.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |_ui| {
+                            actual_rect = draw_native_vst3_panel(
+                                &ctx,
+                                1280.0,
+                                900.0,
+                                64.0,
+                                &panel,
+                                &mut commands,
+                                &mut last,
+                            );
+                        },
+                    );
+                    if pass == 2 {
+                        let count = |label| {
+                            output
+                                .shapes
+                                .iter()
+                                .map(|shape| label_count(&shape.shape, label))
+                                .sum::<usize>()
+                        };
+                        assert_eq!(
+                            count("音響調整を一時的にオフにしています"),
+                            usize::from(bypassed)
+                        );
+                        assert_eq!(count("Test stop reason"), usize::from(disabled));
+                        actual_heights[index] = actual_rect.unwrap().height();
+                    }
+                    crate::egui_output::discard_headless_output(output);
+                }
+            }
+            // Existing Frame/content layout can exceed the nominal panel height.
+            // Compare only the note's increment under the same disabled state.
+            let calculated_increment = calculated_heights[1] - calculated_heights[0];
+            assert_eq!(calculated_increment, 22.0);
+            assert_eq!(
+                actual_heights[1] - actual_heights[0],
+                calculated_increment,
+                "disabled={disabled}"
+            );
+        }
+    }
+
+    #[test]
+    fn effects_vst_panel_bottom_toggle_does_not_emit_saved_position() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let mut panel = panel();
+        let height = native_vst3_panel_rect(1280.0, 900.0, 64.0, &panel).height();
+        panel.panel_pos = Some([18.0, 900.0 - height]);
+        let mut last = None;
+        for bypassed in [false, true, false] {
+            panel.effects_bypassed = bypassed;
+            for _ in 0..3 {
+                let mut commands = vec![];
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1280.0, 900.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |_ui| {
+                        draw_native_vst3_panel(
+                            &ctx,
+                            1280.0,
+                            900.0,
+                            64.0,
+                            &panel,
+                            &mut commands,
+                            &mut last,
+                        );
+                    },
+                );
+                crate::egui_output::discard_headless_output(output);
+                assert!(
+                    !commands
+                        .iter()
+                        .any(|cmd| matches!(cmd, NativeOverlayCommand::SetVst3PanelPos { .. }))
+                );
+            }
         }
     }
 }

@@ -76,8 +76,8 @@
 
 ### 1.1142 再生中に音響調整の効果 (mIV Sound・VST3) を一括でオン・オフする (操作バーのボタンとショートカット) (v6.4 に間に合えば) — 5ch >>194・>>195 の要望 (2026-12-18)
 
-- 状態: 番号の確保のみ。
-- 今 (コードの読み): mIV Sound の画面の中の「全体バイパス」(`masterBypass`) と MCP の `sound_chain` の bypass だけ。再生 HUD のボタン・KeyAction は無い。VST3 はプラグインごとのチェックボックスだけ。
+- 状態: 実装済み・実機確認待ち (2026-12-18、ブランチ `claude/fx-bypass-1142-703180`、master 未取り込み)。設計 [audio-effects-bypass-1142-plan.md](audio-effects-bypass-1142-plan.md) (独立設計レビュー 2 回、r2 ACCEPT WITH CHANGES)、実装 Codex Sol、独立実装レビュー 1 回目 Astra REVISE・agy ACCEPT WITH CHANGES → 2 回目 Astra ACCEPT WITH CHANGES (P3 のみ、対応済み)。HUD の FX ボタンと Shift+M (`VideoAudioEffectsToggle`) で mIV Sound と VST3 の効果を一時的に素通しにする。保存しない (再起動でオン)、mIV Sound の全体バイパスとは別の値、配信 (Remote) の音は対象外。利用者の聞き比べの確認は未実施。
+- 着手前 (コードの読み): mIV Sound の画面の中の「全体バイパス」(`masterBypass`) と MCP の `sound_chain` の bypass だけ。再生 HUD のボタン・KeyAction は無い。VST3 はプラグインごとのチェックボックスだけ。
 - 手間: 中。切り替えの経路 (`SoundRequest::Select`) はある。mIV Sound の画面を開いている間の lock との関係・点灯の即時反映・VST3 全体のバイパスが要る。
 
 ### 1.1141 再生速度をホイールで 1 段ずつ変える、再生速度のショートカット (上げる・下げる・x1・決めた速度の順送り) (v6.4 に間に合えば) — 5ch >>194・>>195 の要望 (2026-12-18)

@@ -5150,3 +5150,7 @@ Ready / NoFrame は確定済み、Superseded は未確定。同じ worker の確
 相対シークが先頭・末尾で何も発行しない場合は frame step の表示基準を保持する。
 実シーク・再生の開始時に解除し、EOF 再生では DSP の取得待ちへ入る前に解除する。
 音楽ビューのブックマークは従来の seek 基準、右クリックの現在位置ピンは従来の position() を保つ。
+
+## 音響調整の FX (§1.1142)
+
+native HUD と音楽 HUD は Norm の隣に FX を置き、狭幅では Limiter より先に落とす。App から渡す一時オフ / 有効な設定を確認済みの状態で点灯・斜線・消灯を導く。native は既存 metadata の比較で dirty にする。ブロックごとに一度読んだ値をローカルの両段で共有し、復帰 reset はそのブロックの permit を使う。権利・handoff・再生意図は変えない。詳細は [設計](audio-effects-bypass-1142-plan.md)。

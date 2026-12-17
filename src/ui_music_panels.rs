@@ -733,13 +733,14 @@ enum MusicHudItem {
     Track,
     Mute,
     Norm,
+    Fx,
     Volume,
     Db,
     Limiter,
 }
 
 #[cfg(windows)]
-const MUSIC_HUD_ITEMS: [MusicHudItem; 17] = [
+const MUSIC_HUD_ITEMS: [MusicHudItem; 18] = [
     MusicHudItem::Start,
     MusicHudItem::Play,
     MusicHudItem::Loop,
@@ -754,6 +755,7 @@ const MUSIC_HUD_ITEMS: [MusicHudItem; 17] = [
     MusicHudItem::Track,
     MusicHudItem::Mute,
     MusicHudItem::Norm,
+    MusicHudItem::Fx,
     MusicHudItem::Volume,
     MusicHudItem::Db,
     MusicHudItem::Limiter,
@@ -761,7 +763,7 @@ const MUSIC_HUD_ITEMS: [MusicHudItem; 17] = [
 
 #[cfg(windows)]
 struct MusicHudRowLayout {
-    rects: [Option<egui::Rect>; 17],
+    rects: [Option<egui::Rect>; 18],
     time_text: String,
 }
 
@@ -779,7 +781,7 @@ impl MusicHudRowLayout {
 #[cfg(windows)]
 #[derive(Clone)]
 struct MusicHudRowMetrics {
-    widths: [Option<f32>; 17],
+    widths: [Option<f32>; 18],
     time_text: String,
     short_time: String,
     short_width: f32,
@@ -795,7 +797,7 @@ impl MusicHudRowMetrics {
         has_tracks: bool,
     ) -> Self {
         use MusicHudItem::*;
-        let mut widths = [Some(28.0); 17];
+        let mut widths = [Some(28.0); 18];
         widths[Time as usize] = Some(time_width.max(132.0));
         widths[Speed as usize] = Some(28.0 * 1.55);
         widths[Track as usize] = has_tracks.then_some(62.0);
@@ -883,7 +885,7 @@ fn music_hud_legacy_playback_layout(
     let cy = (hud.top() + 22.0 + hud.bottom()) * 0.5;
     let rect =
         |x, width| egui::Rect::from_min_size(egui::pos2(x, cy - 14.0), egui::vec2(width, 28.0));
-    let mut slots = [None; 17];
+    let mut slots = [None; 18];
     let mut x = hud.left() + 10.0;
     for item in MUSIC_HUD_ITEMS.into_iter().take(9) {
         if matches!(item, Loop | PrevMarker) {
@@ -928,12 +930,13 @@ fn music_hud_row_layout(hud: egui::Rect, metrics: MusicHudRowMetrics) -> MusicHu
     let core_count = 4.0 + usize::from(metrics.widths[Track as usize].is_some()) as f32;
     let gap = 8.0_f32.min(available / (core_count + 1.0));
     let mut widths = metrics.widths;
-    let total = |widths: &[Option<f32>; 17]| {
+    let total = |widths: &[Option<f32>; 18]| {
         widths.iter().flatten().sum::<f32>()
             + gap * widths.iter().flatten().count().saturating_sub(1) as f32
     };
     let drop_order = [
-        Limiter, Db, Speed, Norm, Continuous, AbRepeat, Loop, Volume, NextMarker, PrevMarker, Start,
+        Fx, Limiter, Db, Speed, Norm, Continuous, AbRepeat, Loop, Volume, NextMarker, PrevMarker,
+        Start,
     ];
     for item in drop_order {
         if total(&widths) <= available {
@@ -956,7 +959,7 @@ fn music_hud_row_layout(hud: egui::Rect, metrics: MusicHudRowMetrics) -> MusicHu
         }
     }
     let cy = (hud.top() + 22.0 + hud.bottom()) * 0.5;
-    let mut rects = [None; 17];
+    let mut rects = [None; 18];
     let mut x = hud.left() + padding;
     for item in MUSIC_HUD_ITEMS.into_iter().take(9) {
         if let Some(width) = widths[item as usize] {
@@ -2130,6 +2133,7 @@ impl App {
             selected_audio_track,
             nav_file,
             toggle_normalize,
+            toggle_effects,
         } = draw_music_playback_row(
             ui,
             hud_rect,
@@ -2162,6 +2166,9 @@ impl App {
         let ctx = ui.ctx().clone();
         if let Some(s) = set_speed {
             self.video_playback_speed = s;
+        }
+        if toggle_effects {
+            self.toggle_audio_effects_bypass(ui.ctx());
         }
         if toggle_mute {
             self.video_session_muted = !muted;
@@ -2323,6 +2330,7 @@ struct MusicHudRowActions {
     selected_audio_track: Option<usize>,
     nav_file: Option<i32>,
     toggle_normalize: bool,
+    toggle_effects: bool,
 }
 
 /// Actual playback widgets, shared with snapshots. App applies the returned
@@ -2378,6 +2386,7 @@ fn draw_music_playback_row(
     let mut set_speed = None;
     let mut selected_audio_track = None;
     let mut toggle_normalize = false;
+    let mut toggle_effects = false;
     let nav_file;
     let sc_seek_start = keymap.first_chord_label(crate::keymap::KeyAction::VideoSeekStart);
     let sc_play = keymap.first_chord_label(crate::keymap::KeyAction::VideoPlayPause);
@@ -2740,6 +2749,25 @@ fn draw_music_playback_row(
         vol_persist = true;
     }
 
+    if let Some(rect) = layout.rects[MusicHudItem::Fx as usize] {
+        let state = chrome.audio_effects;
+        let shortcut = keymap.ui_chord_label(crate::keymap::KeyAction::VideoAudioEffectsToggle);
+        let response = ui
+            .interact(
+                rect,
+                ui.scope_id().with(("music_hud_fx", fs_idx)),
+                button_sense,
+            )
+            .hover_tip_dark(state.tooltip(shortcut.as_deref()));
+        crate::video::native_presenter::draw_audio_effects_button(
+            &painter,
+            rect,
+            state,
+            response.hovered(),
+        );
+        toggle_effects = response.clicked();
+    }
+
     // 音量ノーマライズボタン (Norm、音量スライダーとミュートの間)。動画 native HUD と
     // 同じ 5 状態・配色・ラベルで描く。左クリックのみ (右クリックは背後 FS と二重動作の
     // ため不使用): Off→ON / OnApplied・ProvisionalApplied→OFF / OnUnmeasured→OFF (末尾の
@@ -2920,6 +2948,7 @@ fn draw_music_playback_row(
         selected_audio_track,
         nav_file,
         toggle_normalize,
+        toggle_effects,
     }
 }
 
@@ -3048,6 +3077,7 @@ fn music_hud_snapshot_chrome() -> MusicChromeViewState {
         ab_repeat: crate::video::AbRepeatState::Off,
         continuous_mode: crate::video::VideoContinuousMode::Off,
         row_secs: 30.0,
+        audio_effects: Default::default(),
         normalize_ui_state: crate::video::normalize_types::NormalizeUiState::Scanning,
         bookmark_secs: vec![],
         bookmarks_loaded: false,
@@ -3693,7 +3723,9 @@ mod tests {
     #[cfg(windows)]
     fn music_hud_layout_wide_playback_keeps_released_pixel_positions() {
         use MusicHudItem::*;
-        for width in [860.0, 1200.0, 2000.0] {
+        // With both A-B (left cluster) and FX (right cluster) the released row needs
+        // about 885.4pt (left end 342 + 8 + right cluster 535.4); narrower rows use the resolver.
+        for width in [900.0, 1200.0, 2000.0] {
             let hud =
                 egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, MUSIC_HUD_HEIGHT));
             let layout = music_hud_row_layout(
@@ -3714,10 +3746,11 @@ mod tests {
                 );
             }
             for (item, left, right) in [
-                (Time, 499.4, 367.4),
-                (Speed, 359.4, 316.0),
-                (Mute, 308.0, 280.0),
-                (Norm, 272.0, 244.0),
+                (Time, 535.4, 403.4),
+                (Speed, 395.4, 352.0),
+                (Mute, 344.0, 316.0),
+                (Norm, 308.0, 280.0),
+                (Fx, 272.0, 244.0),
                 (Volume, 236.0, 92.0),
                 (Db, 84.0, 24.0),
                 (Limiter, 24.0, 10.0),
@@ -3727,6 +3760,73 @@ mod tests {
                 assert!((rect.right() - (width - right)).abs() < 0.001);
             }
         }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn music_hud_fx_click_returns_toggle_intent() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let mut chrome = music_hud_snapshot_chrome();
+        chrome.normalize_ui_state = crate::video::normalize_types::NormalizeUiState::Off;
+        let mut last_volume = None;
+        let mut speed_open = false;
+        let mut clicked = false;
+        let mut center = egui::Pos2::ZERO;
+        for step in 0..6 {
+            let events = if step == 4 || step == 5 {
+                vec![
+                    egui::Event::PointerMoved(center),
+                    egui::Event::PointerButton {
+                        pos: center,
+                        button: egui::PointerButton::Primary,
+                        pressed: step == 4,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            } else {
+                vec![]
+            };
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400.0, 360.0),
+                    )),
+                    time: Some(step as f64 / 60.0),
+                    events,
+                    ..Default::default()
+                },
+                |root| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        let hud = egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1400.0, MUSIC_HUD_HEIGHT),
+                        );
+                        let layout =
+                            music_hud_row_layout(hud, measure_music_hud_row(ui, &chrome, &[]));
+                        center = layout.rects[MusicHudItem::Fx as usize].unwrap().center();
+                        let actions = draw_music_playback_row(
+                            ui,
+                            hud,
+                            0,
+                            &chrome,
+                            &layout,
+                            &[],
+                            egui::Id::unique("fx_test_tracks"),
+                            false,
+                            MusicHudPresentation::Interactive,
+                            &crate::keymap::Keymap::empty(),
+                            &mut last_volume,
+                            &mut speed_open,
+                        );
+                        clicked |= actions.toggle_effects;
+                    });
+                },
+            );
+            crate::egui_output::discard_headless_output(output);
+        }
+        assert!(clicked);
     }
 
     #[test]
@@ -4246,11 +4346,11 @@ mod tests {
         let metrics = metrics.unwrap();
         // Track selection is retained; every optional control follows this order.
         let order = [
-            Limiter, Db, Speed, Norm, Continuous, AbRepeat, Loop, Volume, NextMarker, PrevMarker,
-            Start,
+            Fx, Limiter, Db, Speed, Norm, Continuous, AbRepeat, Loop, Volume, NextMarker,
+            PrevMarker, Start,
         ];
 
-        let mut previous = [true; 17];
+        let mut previous = [true; 18];
         let mut descending = Vec::new();
         for width in (1..=950).rev() {
             let hud = egui::Rect::from_min_size(
