@@ -790,6 +790,12 @@ fn upload_script_preserves_prerelease_and_lookup_safety_contract() {
     assert!(script.contains("$matchingReleases.Count -gt 1"));
     assert!(script.contains("if ($existing.draft)"));
     assert!(script.contains("--draft=false --prerelease --latest=false"));
+    assert!(script.contains(
+        "$probeInfo.StandardOutputEncoding = New-Object System.Text.UTF8Encoding($false)"
+    ));
+    assert!(script.contains(
+        "$probeInfo.StandardErrorEncoding = New-Object System.Text.UTF8Encoding($false)"
+    ));
 }
 
 #[test]
@@ -837,9 +843,7 @@ fn install_and_update_reject_thirteen_valid_entries_plus_duplicate_fourteenth() 
     }
 }
 
-#[test]
-fn engine_archive_entry_count_supports_zip64_eocd() {
-    let temp = tempfile::tempdir().unwrap();
+fn zip64_engine_body() -> Vec<u8> {
     let mut body = make_zip(&engine_bodies());
     let end = body.len() - 22;
     assert_eq!(&body[end..end + 4], b"PK\x05\x06");
@@ -862,10 +866,91 @@ fn engine_archive_entry_count_supports_zip64_eocd() {
     eocd[8..12].fill(255);
     eocd[12..20].fill(255);
     body.extend_from_slice(&eocd);
+    body
+}
+
+#[test]
+fn engine_archive_entry_count_supports_zip64_eocd() {
+    let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("zip64.zip");
-    fs::write(&path, body).unwrap();
+    fs::write(&path, zip64_engine_body()).unwrap();
     assert_eq!(
         super::update::checked_engine_archive(&path).unwrap().len(),
         13
     );
+}
+
+#[test]
+fn engine_archive_accepts_comment_free_thirteen_entry_distribution() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("normal.zip");
+    fs::write(&path, make_zip(&engine_bodies())).unwrap();
+    let archive = super::update::checked_engine_archive(&path).unwrap();
+    assert_eq!(archive.len(), 13);
+    assert!(archive.comment().is_empty());
+    assert!(archive.zip64_comment().is_none());
+}
+
+#[test]
+fn engine_archive_rejects_comments_trailing_data_and_disk_count_disagreement() {
+    let normal = make_zip(&engine_bodies());
+    let end = normal.len() - 22;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("invalid.zip");
+    for case in ["comment", "eocd_in_comment", "trailing", "counts", "disk"] {
+        let mut body = normal.clone();
+        match case {
+            "comment" | "eocd_in_comment" => {
+                let comment = if case == "comment" {
+                    b"comment".to_vec()
+                } else {
+                    let mut fake_end = vec![0; 22];
+                    fake_end[..4].copy_from_slice(b"PK\x05\x06");
+                    fake_end[8..12].copy_from_slice(&[13, 0, 13, 0]);
+                    fake_end
+                };
+                body[end + 20..end + 22].copy_from_slice(&(comment.len() as u16).to_le_bytes());
+                body.extend(comment);
+            }
+            "trailing" => body.extend_from_slice(b"trailing bytes"),
+            "counts" => body[end + 10..end + 12].copy_from_slice(&14u16.to_le_bytes()),
+            "disk" => body[end + 4..end + 6].copy_from_slice(&1u16.to_le_bytes()),
+            _ => unreachable!(),
+        }
+        fs::write(&path, body).unwrap();
+        assert!(
+            super::update::checked_engine_archive(&path).is_err(),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn engine_archive_rejects_zip64_length_location_counts_and_comments() {
+    let normal = zip64_engine_body();
+    let end = normal.len() - 22;
+    let locator = end - 20;
+    let record = locator - 56;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("invalid64.zip");
+    for case in ["length", "location", "counts", "locator_disk", "comment"] {
+        let mut body = normal.clone();
+        match case {
+            "length" => body[record + 4..record + 12].copy_from_slice(&43u64.to_le_bytes()),
+            "location" => body[locator + 8..locator + 16]
+                .copy_from_slice(&((record + 1) as u64).to_le_bytes()),
+            "counts" => body[record + 24..record + 32].copy_from_slice(&12u64.to_le_bytes()),
+            "locator_disk" => body[locator + 16..locator + 20].copy_from_slice(&2u32.to_le_bytes()),
+            "comment" => {
+                body[record + 4..record + 12].copy_from_slice(&45u64.to_le_bytes());
+                body.insert(locator, b'x');
+            }
+            _ => unreachable!(),
+        }
+        fs::write(&path, body).unwrap();
+        assert!(
+            super::update::checked_engine_archive(&path).is_err(),
+            "{case}"
+        );
+    }
 }

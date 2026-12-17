@@ -694,6 +694,50 @@ cargo nextest run -p mimageviewer --features dev-tools --bin probe_trt_pack --bi
 
 cargo・exe・GPU・ネットワーク・補助レビュー・コミットは実施していない。Rust 型検査・テスト・整形は runner 待ち。
 
+#### 段 2b 修正 3 (2026-12-18、独立レビュー r3 対応。runner 検証待ち)
+
+- r3 を全文読了。利用者の指定に従い、汎用の EOCD 探索を廃止し、配布 zip の形を限定した。
+  `archive.comment()` と ZIP64 comment は空だけを許容。EOCD は末尾の固定 22 bytes に限定し、
+  シグネチャ・コメント長 0・ディスク番号 0・ディスク別と総項目数の一致を確認する。
+  ZIP64 は直前 20 bytes の locator (単一ディスク) が指すレコードを読むだけにし、
+  44 bytes の宣言長 / 合計 56 bytes のレコードと locator の位置、両ディスク番号と両項目数を照合する。
+  ZIP64 の項目数と、sentinel でない通常 EOCD の項目数も照合する。
+  central directory の開始位置は crate と一致し、その終端が固定 footer の開始位置と一致することを確認。
+  その上で従来の raw 項目数 / `archive.len()` 比較を行う。後方探索や別候補への fallback は追加しない。
+- `build_trt_pack::write_engine_zip` と依存 zip 2.4.2 の writer をソースで確認した。
+  新規作成した writer にコメントを設定せず、13 項目を Deflate level 3 / `large_file(true)` で出力する。
+  `large_file(true)` は項目ごとの ZIP64 extra field であり、それ自体では ZIP64 EOCD を作らない。
+  writer の ZIP64 footer 条件は項目数 > 65535、central directory の開始位置またはサイズ > 32-bit の上限、
+  または ZIP64 comment の指定。現行の約156 MB・13項目の配布想定は通常 EOCD、コメントなし・末尾22 bytes。
+  将来 ZIP64 footer が必要な容量でも、writer は長さ44・単一ディスク・件数一致・直後locatorの形を出す。
+  今回の限定形との前提の食い違いは見つからなかった (実際の配布物生成はしていない)。
+- 既存 `pack_zip_contains_exact_thirteen_table_paths` に writer 出力のコメントなし・通常 EOCD・
+  件数13・ディスク番号・central directory 終端の検査を追加した (既存どおり non-portable テスト)。
+- upload の stdout / stderr は `test-tools-common.ps1` と同じ `New-Object System.Text.UTF8Encoding($false)`
+  を ProcessStartInfo に明示。スクリプトは ASCII のまま。Release の照会方式は変更していない。
+
+追加テスト (未実行):
+
+- `engine_archive_accepts_comment_free_thirteen_entry_distribution`
+- `engine_archive_rejects_comments_trailing_data_and_disk_count_disagreement`
+- `engine_archive_rejects_zip64_length_location_counts_and_comments`
+
+変更テスト:
+
+- `engine_archive_entry_count_supports_zip64_eocd` (fixture 作成を共有 helper に整理、正常 ZIP64 を引き続き受理)
+- `upload_script_preserves_prerelease_and_lookup_safety_contract` (stdout / stderr の UTF-8 明示を確認)
+- `pack_zip_contains_exact_thirteen_table_paths` (上記の配布形を確認)
+
+削除したテストはなし。後方 EOCD 探索を前提とするテストも従来なかった。
+runner (features `dev-tools`、builder テストは portable を付けない):
+
+```powershell
+cargo nextest run -p mimageviewer --features dev-tools --lib -E 'test(ai::tensorrt_installer::)'
+cargo nextest run -p mimageviewer --features dev-tools --bin build_trt_pack -E 'test(pack_zip_contains_exact_thirteen_table_paths)'
+```
+
+Rust の型検査・テスト・整形は runner 待ち。cargo / exe / GPU / 通信 / 補助レビュー / コミットは実行していない。
+
 ### 段 1・段 2a のレビュー記録 (2026-12-18)
 
 - 段 1 (`d8d1086b5` と修正 `5453f796d`・`0809f26f4`・`88bfb46e8`): 独立レビュー (Astra) の 4 回目で ACCEPT。途中で直したもの: `--same-runtime-as` の必須化、

@@ -1629,8 +1629,22 @@ $json = ConvertTo-Json -InputObject $InputPaths -Compress
         assert_eq!(files.len(), 13);
         let dst = temp.path().join("engines.zip");
         write_engine_zip(&dst, &files).unwrap();
-        let mut zip = zip::ZipArchive::new(fs::File::open(dst).unwrap()).unwrap();
+        let mut zip = zip::ZipArchive::new(fs::File::open(&dst).unwrap()).unwrap();
         assert_eq!(zip.len(), 13);
+        assert!(zip.comment().is_empty());
+        // large_file(true) adds per-file ZIP64 fields, not a ZIP64 footer for small packs.
+        assert!(zip.zip64_comment().is_none());
+        let bytes = fs::read(&dst).unwrap();
+        let end = &bytes[bytes.len() - 22..];
+        assert_eq!(&end[..4], b"PK\x05\x06");
+        assert_eq!(&end[4..8], &[0; 4]);
+        assert_eq!(u16::from_le_bytes(end[8..10].try_into().unwrap()), 13);
+        assert_eq!(&end[8..10], &end[10..12]);
+        assert_eq!(&end[20..22], &[0; 2]);
+        let directory_start = u32::from_le_bytes(end[16..20].try_into().unwrap()) as u64;
+        let directory_size = u32::from_le_bytes(end[12..16].try_into().unwrap()) as u64;
+        assert_eq!(directory_start, zip.central_directory_start());
+        assert_eq!(directory_start + directory_size, bytes.len() as u64 - 22);
         let mut names = HashSet::new();
         for i in 0..zip.len() {
             let mut file = zip.by_index(i).unwrap();

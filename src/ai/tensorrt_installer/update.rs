@@ -239,61 +239,108 @@ fn hash_reader(reader: &mut impl Read, cancel: &Arc<AtomicBool>) -> Result<Strin
 pub(super) fn checked_engine_archive(path: &Path) -> Result<zip::ZipArchive<fs::File>, String> {
     let file = fs::File::open(path).map_err(|e| e.to_string())?;
     let archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
-    let count = raw_zip_entry_count(path, archive.offset())?;
+    if !archive.comment().is_empty()
+        || archive
+            .zip64_comment()
+            .is_some_and(|comment| !comment.is_empty())
+    {
+        return Err("engine zip のコメントは許可されません".into());
+    }
+    let count = raw_zip_entry_count(
+        path,
+        archive.offset(),
+        archive.central_directory_start(),
+        archive.zip64_comment().is_some(),
+    )?;
     if count != archive.len() as u64 {
         return Err("engine zip に重複した central directory 項目があります".into());
     }
     Ok(archive)
 }
 
-fn raw_zip_entry_count(path: &Path, archive_offset: u64) -> Result<u64, String> {
+/// Distribution-only format: no comments, no trailing bytes, one disk.
+/// Read the fixed footer locations; never search for alternative EOCD candidates.
+fn raw_zip_entry_count(
+    path: &Path,
+    archive_offset: u64,
+    central_start: u64,
+    zip64: bool,
+) -> Result<u64, String> {
     let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
     let length = file.metadata().map_err(|e| e.to_string())?.len();
-    let size = length.min(22 + u16::MAX as u64) as usize;
-    let start = length - size as u64;
-    file.seek(SeekFrom::Start(start))
+    let eocd = length.checked_sub(22).ok_or("Missing zip EOCD")?;
+    file.seek(SeekFrom::Start(eocd))
         .map_err(|e| e.to_string())?;
-    let mut tail = vec![0; size];
-    file.read_exact(&mut tail).map_err(|e| e.to_string())?;
-    let end = (0..size.saturating_sub(21))
-        .rev()
-        .find(|&i| {
-            tail[i..].starts_with(b"PK\x05\x06")
-                && i + 22 + u16::from_le_bytes([tail[i + 20], tail[i + 21]]) as usize == size
-        })
-        .ok_or("Missing zip EOCD")?;
-    let eocd = start + end as u64;
-    // A ZIP64 locator immediately precedes the ordinary EOCD, including when
-    // small archives voluntarily use ZIP64 rather than overflowing u16 fields.
-    if eocd >= 20 {
-        file.seek(SeekFrom::Start(eocd - 20))
+    let mut end = [0; 22];
+    file.read_exact(&mut end).map_err(|e| e.to_string())?;
+    if !end.starts_with(b"PK\x05\x06")
+        || end[20..22] != [0, 0]
+        || end[4..8] != [0; 4]
+        || end[8..10] != end[10..12]
+    {
+        return Err("Invalid single-disk, comment-free zip EOCD".into());
+    }
+    let count16 = u16::from_le_bytes(end[10..12].try_into().unwrap());
+    let (count, directory_size, directory_offset, directory_end) = if zip64 {
+        let locator_pos = eocd.checked_sub(20).ok_or("Missing ZIP64 locator")?;
+        file.seek(SeekFrom::Start(locator_pos))
             .map_err(|e| e.to_string())?;
         let mut locator = [0; 20];
         file.read_exact(&mut locator).map_err(|e| e.to_string())?;
-        if locator.starts_with(b"PK\x06\x07") {
-            let offset = u64::from_le_bytes(locator[8..16].try_into().unwrap())
-                .checked_add(archive_offset)
-                .ok_or("ZIP64 offset overflow")?;
-            if offset > eocd.saturating_sub(76) {
-                return Err("Invalid ZIP64 EOCD offset".into());
-            }
-            file.seek(SeekFrom::Start(offset))
-                .map_err(|e| e.to_string())?;
-            let mut record = [0; 56];
-            file.read_exact(&mut record).map_err(|e| e.to_string())?;
-            if !record.starts_with(b"PK\x06\x06")
-                || u64::from_le_bytes(record[4..12].try_into().unwrap()) < 44
-            {
-                return Err("Invalid ZIP64 EOCD".into());
-            }
-            return Ok(u64::from_le_bytes(record[32..40].try_into().unwrap()));
+        if !locator.starts_with(b"PK\x06\x07")
+            || locator[4..8] != [0; 4]
+            || u32::from_le_bytes(locator[16..20].try_into().unwrap()) != 1
+        {
+            return Err("Invalid single-disk ZIP64 locator".into());
         }
+        let offset = u64::from_le_bytes(locator[8..16].try_into().unwrap())
+            .checked_add(archive_offset)
+            .ok_or("ZIP64 offset overflow")?;
+        // No extensible data/comment: record length is 44, plus signature/length (12).
+        if offset.checked_add(56) != Some(locator_pos) {
+            return Err("ZIP64 EOCD length/location mismatch".into());
+        }
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|e| e.to_string())?;
+        let mut record = [0; 56];
+        file.read_exact(&mut record).map_err(|e| e.to_string())?;
+        if !record.starts_with(b"PK\x06\x06")
+            || u64::from_le_bytes(record[4..12].try_into().unwrap()) != 44
+            || record[16..24] != [0; 8]
+            || record[24..32] != record[32..40]
+        {
+            return Err("Invalid single-disk, comment-free ZIP64 EOCD".into());
+        }
+        let count = u64::from_le_bytes(record[32..40].try_into().unwrap());
+        if count16 != u16::MAX && u64::from(count16) != count {
+            return Err("ZIP64 and EOCD entry counts disagree".into());
+        }
+        (
+            count,
+            u64::from_le_bytes(record[40..48].try_into().unwrap()),
+            u64::from_le_bytes(record[48..56].try_into().unwrap()),
+            offset,
+        )
+    } else {
+        if count16 == u16::MAX {
+            return Err("Missing ZIP64 EOCD".into());
+        }
+        (
+            u64::from(count16),
+            u64::from(u32::from_le_bytes(end[12..16].try_into().unwrap())),
+            u64::from(u32::from_le_bytes(end[16..20].try_into().unwrap())),
+            eocd,
+        )
+    };
+    let physical_start = directory_offset
+        .checked_add(archive_offset)
+        .ok_or("Directory offset overflow")?;
+    if physical_start != central_start
+        || physical_start.checked_add(directory_size) != Some(directory_end)
+    {
+        return Err("Zip central directory does not end at the fixed footer".into());
     }
-    let count = u16::from_le_bytes([tail[end + 10], tail[end + 11]]);
-    if count == u16::MAX {
-        return Err("Missing ZIP64 EOCD".into());
-    }
-    Ok(count as u64)
+    Ok(count)
 }
 
 pub(super) fn expected_engine_files() -> BTreeMap<String, super::super::ModelKind> {

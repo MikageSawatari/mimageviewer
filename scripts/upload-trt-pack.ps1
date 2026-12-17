@@ -118,6 +118,8 @@ $probeInfo.UseShellExecute = $false
 $probeInfo.CreateNoWindow = $true
 $probeInfo.RedirectStandardOutput = $true
 $probeInfo.RedirectStandardError = $true
+$probeInfo.StandardOutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$probeInfo.StandardErrorEncoding = New-Object System.Text.UTF8Encoding($false)
 $probe = New-Object System.Diagnostics.Process
 $probe.StartInfo = $probeInfo
 try {
