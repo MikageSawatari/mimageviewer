@@ -409,6 +409,9 @@
 - **Q1 ライセンス (§5)**: `NOTICE-models.txt` と `LICENSE-models.txt` を足す (資産は 23 個)。文面の案は設計担当が作って統括へ送り、利用者が見る。
   `NOTICE-NVIDIA.txt` の「pack v2」と runtime distribution clause の断定、公開文書の「ONNX を変換・変更せずに使用」も、推奨どおり事実の記載に直す案を
   同じ文面の案に入れる (最終の文面は利用者の確認の後)。
+  - **文面の承認 (2026-12-17、統括経由)**: 利用者の言葉「ライセンスはその文面でOKです。」。[trt-all-standard-1122-notice-draft.md](trt-all-standard-1122-notice-draft.md)
+    (127d612ee) の `NOTICE-models.txt`・`LICENSE-models.txt`・`NOTICE-NVIDIA.txt` の改訂をこのまま使う。高速汎用を外す場合は `NOTICE-models.txt` の
+    その 1 段を外すだけで、再確認は要らない。段 2 (`build_trt_pack` の NOTICE) でこの文面を入れる。
 - **Q2 案内**: 環境設定の TensorRT の欄だけ (§3.2)。起動時の知らせは出さない。
 - **Q3 高速汎用**: 速さを測ってから決める。§6.2 の計測で **DirectML より明らかに速くなければ入れず、写真 (2 倍) だけを足す**。測った結果は統括へ送り、
   利用者が確かめる。入れない場合は、固定の表から高速汎用を外し (`engine_set: 2` は 6 種)、zip は 11 ファイル、カタログの高速汎用は `trt_worker: false`
