@@ -627,6 +627,7 @@ pub(super) fn draw_native_video_left_panel(
                     commands,
                 ),
                 NativeVideoLeftPanelTab::Adjustment => draw_native_video_adjustment_body(
+                    shortcut_labels,
                     ui,
                     content_rect,
                     adjustment_tab,
@@ -674,6 +675,7 @@ fn register_native_combo_indicator_obstacle(combo: &egui::InnerResponse<Option<(
 }
 
 fn draw_native_video_adjustment_body(
+    shortcut_labels: Option<&NativeOverlayShortcutLabels>,
     ui: &mut egui::Ui,
     rect: egui::Rect,
     tab: &mut NativeVideoAdjustmentTab,
@@ -1056,7 +1058,7 @@ fn draw_native_video_adjustment_body(
                     let response = ui
                         .add_enabled(name.is_some(), egui::Button::new(key.clone()).small())
                         .on_hover_text(match name {
-                            Some(name) => format!("{name}\nCtrl+{key} で読み込む"),
+                            Some(name) => shortcut_labels.and_then(|labels| labels.adjust_slots.get(slot_idx)).and_then(|key| key.as_deref()).map(|key| format!("{name}\n{key} で読み込む")).unwrap_or_else(|| name.to_owned()),
                             None => format!("スロット{key} は空です"),
                         });
                     if response.clicked() {
@@ -1225,8 +1227,8 @@ pub(crate) fn draw_native_jump_panel_body(
             shortcut_labels.and_then(|s| s.pin.as_deref()),
         ));
         if pin_resp.clicked() {
-            commands.push(NativeOverlayCommand::SetPinAt {
-                target_secs: position_secs,
+            commands.push(NativeOverlayCommand::SetPinCurrent {
+                clicked_secs: position_secs,
             });
         }
     }
@@ -10524,6 +10526,7 @@ mod panel_slider_g_tests {
                         adjustments.brightness = if row { 1.0 } else { 0.0 };
                     }
                     draw_native_video_adjustment_body(
+                        None,
                         ui,
                         egui::Rect::from_min_size(
                             ui.next_widget_position(),
@@ -10568,6 +10571,7 @@ mod panel_slider_g_tests {
                         error: None,
                     }];
                     draw_native_video_adjustment_body(
+                        None,
                         ui,
                         egui::Rect::from_min_size(
                             ui.next_widget_position(),

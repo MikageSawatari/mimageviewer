@@ -9056,8 +9056,11 @@ impl App {
             self.bump_input_seq(source, Some(detail));
             self.cancel_pending_folder_nav();
             self.show_feedback_warning(
-                Self::nav_noop_title(crate::ui_fullscreen::FsNavNoOpReason::DetachedIndependent)
-                    .to_string(),
+                Self::nav_noop_title(
+                    &self.keymap,
+                    crate::ui_fullscreen::FsNavNoOpReason::DetachedIndependent,
+                )
+                .to_string(),
             );
             return true;
         }

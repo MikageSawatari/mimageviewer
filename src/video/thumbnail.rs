@@ -37,6 +37,7 @@ use crossbeam_channel::{Sender, bounded};
 /// Phase 5.2 で 160x90 → 320x180 に 2x 拡大 (見た目改善)。
 pub const THUMB_W: u32 = 320;
 pub const THUMB_H: u32 = 180;
+const EXACT_FRAME_EPSILON_SECS: f64 = 1.0e-6;
 const PTS_KEY_UNITS_PER_SECOND: f64 = 1_000_000_000.0;
 
 /// 1 件のサムネイル (RGBA、`THUMB_W x THUMB_H` 固定とは限らないので w/h を持つ)。
@@ -71,6 +72,11 @@ impl ThumbnailState {
             return None;
         }
 
+        let tolerance_secs = if tolerance_secs == 0.0 {
+            EXACT_FRAME_EPSILON_SECS
+        } else {
+            tolerance_secs
+        };
         let target_key = pts_key(target_secs);
         let min_key = pts_key((target_secs - tolerance_secs).max(0.0)).saturating_sub(1);
         let max_key = pts_key(target_secs + tolerance_secs).saturating_add(1);
@@ -107,8 +113,14 @@ impl ThumbnailState {
             self.resolved_requests.remove(&request_key);
         }
 
-        let (cache_key, thumbnail) =
-            self.get_nearest(request.target_secs, request.lookup_tolerance_secs)?;
+        let (cache_key, thumbnail) = self.get_nearest(
+            request.target_secs,
+            if request.tolerance_secs == 0.0 {
+                0.0
+            } else {
+                request.lookup_tolerance_secs
+            },
+        )?;
         self.resolved_requests.insert(request_key, cache_key);
         Some(thumbnail)
     }
@@ -173,16 +185,22 @@ pub(crate) fn effective_tolerance_from_physical_pixels(
 }
 
 /// 0.0 要求だけは同一フレームとみなせる幅を cache reuse に認める。
-pub(crate) fn cache_lookup_tolerance(tolerance_secs: f64, avg_fps: f64) -> f64 {
+pub(crate) fn cache_lookup_tolerance(tolerance_secs: f64, _avg_fps: f64) -> f64 {
     if tolerance_secs == 0.0 {
-        if avg_fps.is_finite() && avg_fps > 1.0 {
-            (1.0 / avg_fps).clamp(1.0 / 1000.0, 1.0)
-        } else {
-            1.0 / 30.0
-        }
+        EXACT_FRAME_EPSILON_SECS
     } else {
         tolerance_secs
     }
+}
+
+fn decode_reached_target(pts_secs: f64, target_secs: f64, tolerance_secs: f64) -> bool {
+    pts_secs
+        >= target_secs
+            - if tolerance_secs == 0.0 {
+                EXACT_FRAME_EPSILON_SECS
+            } else {
+                0.0
+            }
 }
 
 /// backward seek で着地した frame をそのまま採用できるかを決める純関数。
@@ -203,7 +221,7 @@ struct ThumbnailRequest {
     target_secs: f64,
     /// backward seek の着地点を採用してよい距離。利用者の要求をそのまま保持する。
     tolerance_secs: f64,
-    /// cache hit と seeking indicator に使う距離。要求が 0.0 の場合だけ 1 frame 再利用を含む。
+    /// cache hit と seeking indicator に使う距離。要求が 0.0 の場合は丸め誤差 1µs だけを認める。
     lookup_tolerance_secs: f64,
 }
 
@@ -329,6 +347,38 @@ impl ThumbnailWorker {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn idle_for_marker_test() -> Self {
+        Self {
+            requests: Arc::new(Mutex::new(ThumbnailRequestState::default())),
+            wake_tx: bounded(1).0,
+            state: Arc::new(Mutex::new(ThumbnailState::new())),
+            cancel: Arc::new(AtomicBool::new(false)),
+            thread: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn settle_for_marker_test(&self, target: f64, tolerance: f64, actual: Option<f64>) {
+        let request =
+            ThumbnailRequest::new(target, tolerance, cache_lookup_tolerance(tolerance, 30.0))
+                .unwrap();
+        let mut state = self.state.lock().unwrap();
+        if let Some(actual) = actual {
+            state.insert_for_request(
+                request,
+                Thumbnail {
+                    target_secs: actual,
+                    width: 1,
+                    height: 1,
+                    rgba: Arc::new(vec![0, 0, 0, 255]),
+                },
+            );
+        } else {
+            state.mark_attempted(request);
+        }
+    }
+
     /// 「この `target_secs` のサムネが欲しい」と要求ごとの許容付きで通知する。
     /// 上書きセマンティクスなので、マウス連続移動でも最新の要求だけが残る。
     pub fn request(&self, target_secs: f64, tolerance_secs: f64, lookup_tolerance_secs: f64) {
@@ -350,6 +400,21 @@ impl ThumbnailWorker {
 
     /// 実 PTS cache を要求ごとの許容範囲で検索する。過去側を優先し、同じ要求について
     /// 一度選んだ picture は後から別 consumer が cache を増やしても差し替えない。
+    pub fn is_settled(
+        &self,
+        target_secs: f64,
+        tolerance_secs: f64,
+        lookup_tolerance_secs: f64,
+    ) -> bool {
+        let Some(request) =
+            ThumbnailRequest::new(target_secs, tolerance_secs, lookup_tolerance_secs)
+        else {
+            return true;
+        };
+        let mut state = self.state.lock().unwrap();
+        state.lookup(request).is_some() || state.was_attempted(request)
+    }
+
     pub fn nearest(
         &self,
         target_secs: f64,
@@ -581,7 +646,7 @@ impl SeekThumbnailDecoder {
                         break;
                     }
                 }
-                if pts_secs >= target_secs {
+                if decode_reached_target(pts_secs, target_secs, request.tolerance_secs) {
                     got_frame = Some(frame);
                     break;
                 }
@@ -605,7 +670,9 @@ impl SeekThumbnailDecoder {
                     .raw_to_media_secs(pts as f64 * self.tb_num / self.tb_den)
             })
             .unwrap_or(target_secs);
-        if !is_within_tolerance(target_secs, frame_pts_secs, request.lookup_tolerance_secs) {
+        if request.tolerance_secs > 0.0
+            && !is_within_tolerance(target_secs, frame_pts_secs, request.lookup_tolerance_secs)
+        {
             return Ok(DecodeOutcome::NoFrame);
         }
 
@@ -981,11 +1048,57 @@ mod tests {
     }
 
     #[test]
-    fn zero_tolerance_reuses_only_within_one_frame() {
-        let lookup = cache_lookup_tolerance(0.0, 25.0);
-        assert_eq!(lookup, 0.04);
-        assert!(is_within_tolerance(10.0, 9.961, lookup));
-        assert!(!is_within_tolerance(10.0, 9.959, lookup));
+    fn zero_tolerance_cache_reuse_is_symmetric_and_fps_independent() {
+        for delta in [-0.04, 0.04, -0.5, 0.8, -0.000002, 0.000002] {
+            let mut state = ThumbnailState::new();
+            state.insert_for_request(request(10.0 + delta, 0.0), thumbnail(10.0 + delta));
+            assert!(state.lookup(request(10.0, 0.0)).is_none(), "{delta}");
+        }
+        for delta in [0.0, -0.0000005, 0.0000005] {
+            let mut state = ThumbnailState::new();
+            state.insert_for_request(request(10.0 + delta, 0.0), thumbnail(10.0 + delta));
+            assert_eq!(
+                state.lookup(request(10.0, 0.0)).unwrap().target_secs,
+                10.0 + delta
+            );
+        }
+        for fps in [0.0, 25.0, 1000.0] {
+            assert_eq!(cache_lookup_tolerance(0.0, fps), EXACT_FRAME_EPSILON_SECS);
+        }
+    }
+
+    #[test]
+    fn exact_request_retains_decoded_vfr_and_eof_final_frame() {
+        for actual in [9.7, 10.8] {
+            let mut state = ThumbnailState::new();
+            state.insert_for_request(request(10.0, 0.0), thumbnail(actual));
+            assert_eq!(
+                state.lookup(request(10.0, 0.0)).unwrap().target_secs,
+                actual
+            );
+            assert!(state.lookup(request(10.1, 0.0)).is_none());
+        }
+    }
+
+    #[test]
+    fn exact_decode_reach_absorbs_only_microsecond_rounding() {
+        assert!(decode_reached_target(10.0 - 0.0000005, 10.0, 0.0));
+        assert!(!decode_reached_target(10.0 - 0.000002, 10.0, 0.0));
+        assert!(!decode_reached_target(10.0 - 0.0000005, 10.0, 0.5));
+    }
+
+    #[test]
+    fn settled_no_frame_does_not_prevent_later_marker_or_pin_resolution() {
+        let mut state = ThumbnailState::new();
+        let hover = request(10.0, 0.5);
+        let marker = request(11.0, 0.0);
+        state.mark_attempted(hover);
+        state.mark_attempted(request(10.0, 0.0));
+        assert!(state.was_attempted(hover));
+        assert!(!state.was_attempted(marker));
+        state.insert_for_request(marker, thumbnail(11.0));
+        assert_eq!(state.lookup(marker).unwrap().target_secs, 11.0);
+        assert!(state.was_attempted(marker));
     }
 
     #[test]

@@ -4946,3 +4946,22 @@ latest-value で pump が一度も採用しなかった ID／途中の状態は�
 設計担当が共有ランナーで関連テスト 173 件を実行し全件成功。App の dispatch と presenter の CPU 論理描画では
 再現しない。その後、44041ff3f の関連 196 件も設計担当が実行し全件成功。今回の P2 対応で追加した
 置換・矩形・raise 順序・region・可視性の観測テストは未実行。原因と修正要否は実機ログを得るまで未確定。
+
+## 現在フレームのマーカーと厳密サムネイル (§1.1146)
+
+動画の現在位置ブックマーク・ピンは VideoPlayer::current_marker_secs を使う。
+frame step が有効な間は最後に表示公開した PTS を優先し、未公開なら position() を使う。
+それ以外は従来の user_seek_base_secs（未完了の利用者 seek の target を含む）を使う。
+ジャンプパネルの SetPinCurrent { clicked_secs } だけは、frame step 以外でクリック時刻を保つ。
+音楽ビューは従来の時計／seek 基準を保ち、明示の AddBookmarkAt / SetPinAt は置換しない。
+この規則は presenter の表示公開直後と、音声 readiness が停止 anchor を設定した後の両方に適用する。
+
+thumbnail.rs の EXACT_FRAME_EPSILON_SECS は 1µs。許容 0 秒の別要求キャッシュ再利用は
+実際の PTS と要求位置の差がこの値以下の場合だけ認める。fps による1フレーム幅への拡張はしない。
+同一要求の resolved_requests は decode が選んだ結果を再利用し、VFR の次のフレームや
+EOF の最後のフレームを保持する。厳密 decode の到達判定は pts >= target - epsilon。
+正の許容の過去側優先は変えない。
+
+マーカー warmup は未処理・処理中の要求だけが枠を占める。マーカー自身と hover/Remote の
+Ready / NoFrame は確定済み、Superseded は未確定。同じ worker の確定結果は pending pin の
+後追い取得からも読める。永続 DB 形式を変えず、保存済みサムネイルの作り直しは行わない。

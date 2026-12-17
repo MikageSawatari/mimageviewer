@@ -638,8 +638,8 @@ impl App {
                                 .color(ui.visuals().weak_text_color()),
                             )
                             .on_hover_text(
-                                "コンテナ索引のディスク使用量 (WAL/SHM 込み) と総件数。\n\
-                                 お気に入り配下のフォルダ / ZIP / PDF を名前で横断検索 (Ctrl+S)。",
+                                format!("コンテナ索引のディスク使用量 (WAL/SHM 込み) と総件数。\n\
+                                 お気に入り配下のフォルダ / ZIP / PDF を名前で横断検索{GlobalFavSearch_suffix}。", GlobalFavSearch_suffix = self.keymap.ui_chord_label(crate::keymap::KeyAction::GlobalFavSearch).map(|key| format!(" ({key})")).unwrap_or_default()),
                             );
                             ui.separator();
                             ui.label(
@@ -653,9 +653,9 @@ impl App {
                                 .color(ui.visuals().weak_text_color()),
                             )
                             .on_hover_text(
-                                "アイテム索引のディスク使用量 (WAL/SHM 込み)。\n\
+                                format!("アイテム索引のディスク使用量 (WAL/SHM 込み)。\n\
                                  お気に入り配下の画像 / PDF / 動画を、ファイル名・タグ・\n\
-                                 EXIF・AI プロンプト等で横断検索 (Ctrl+G)。",
+                                 EXIF・AI プロンプト等で横断検索{GlobalMetadataSearch_suffix}。", GlobalMetadataSearch_suffix = self.keymap.ui_chord_label(crate::keymap::KeyAction::GlobalMetadataSearch).map(|key| format!(" ({key})")).unwrap_or_default()),
                             );
                         });
                     });
@@ -731,15 +731,15 @@ impl App {
                     ui.add_space(4.0);
                 } else {
                     let indexing_description = if similar_feature_enabled {
-                        "お気に入りは以下を索引化して、コンテナ検索 (Ctrl+S) ・\
-                         アイテム検索 (Ctrl+G) と別バージョン検索ができます。\
+                        format!("お気に入りは以下を索引化して、コンテナ検索{GlobalFavSearch_suffix} ・\
+                         アイテム検索{GlobalMetadataSearch_suffix} と別バージョン検索ができます。\
                          チェックを入れた項目はこの場で 1 回全走査し、以降は\
-                         ファイルの変更監視で自動更新します。起動時の確認は上の設定で選べます。"
+                         ファイルの変更監視で自動更新します。起動時の確認は上の設定で選べます。", GlobalFavSearch_suffix = self.keymap.ui_chord_label(crate::keymap::KeyAction::GlobalFavSearch).map(|key| format!(" ({key})")).unwrap_or_default(), GlobalMetadataSearch_suffix = self.keymap.ui_chord_label(crate::keymap::KeyAction::GlobalMetadataSearch).map(|key| format!(" ({key})")).unwrap_or_default())
                     } else {
-                        "お気に入りは以下を索引化して、コンテナ検索 (Ctrl+S) ・\
-                         アイテム検索 (Ctrl+G) ができます。\
+                        format!("お気に入りは以下を索引化して、コンテナ検索{GlobalFavSearch_suffix} ・\
+                         アイテム検索{GlobalMetadataSearch_suffix} ができます。\
                          チェックを入れた項目はこの場で 1 回全走査し、以降は\
-                         ファイルの変更監視で自動更新します。起動時の確認は上の設定で選べます。"
+                         ファイルの変更監視で自動更新します。起動時の確認は上の設定で選べます。", GlobalFavSearch_suffix = self.keymap.ui_chord_label(crate::keymap::KeyAction::GlobalFavSearch).map(|key| format!(" ({key})")).unwrap_or_default(), GlobalMetadataSearch_suffix = self.keymap.ui_chord_label(crate::keymap::KeyAction::GlobalMetadataSearch).map(|key| format!(" ({key})")).unwrap_or_default())
                     };
                     ui.label(
                         egui::RichText::new(indexing_description)
@@ -776,13 +776,13 @@ impl App {
                                     let cover_auto_crop_label = ui
                                         .label(egui::RichText::new("表紙の自動切り出し").strong())
                                         .on_hover_text("綴じ方向などは環境設定の値を使います");
-                                    let structure_index_label = ui.label(egui::RichText::new("コンテナ索引 (Ctrl+S)").strong())
+                                    let structure_index_label = ui.label(egui::RichText::new(format!("コンテナ索引{GlobalFavSearch_suffix}", GlobalFavSearch_suffix = self.keymap.ui_chord_label(crate::keymap::KeyAction::GlobalFavSearch).map(|key| format!(" ({key})")).unwrap_or_default())).strong())
                                         .on_hover_text(
                                             "フォルダ / ZIP / PDF を名前で横断検索\n\
                                          ✅ 監視中 = Full 完了または確認省略後の監視\n\
                                          ⚠ 作成失敗 = 最後の Full が失敗 / ⏳ = 作成中",
                                         );
-                                    let metadata_index_label = ui.label(egui::RichText::new("アイテム索引 (Ctrl+G)").strong())
+                                    let metadata_index_label = ui.label(egui::RichText::new(format!("アイテム索引{GlobalMetadataSearch_suffix}", GlobalMetadataSearch_suffix = self.keymap.ui_chord_label(crate::keymap::KeyAction::GlobalMetadataSearch).map(|key| format!(" ({key})")).unwrap_or_default())).strong())
                                         .on_hover_text(
                                             "画像 / PDF / 動画をファイル名・タグ・EXIF・\n\
                                          AI プロンプト等で横断検索\n\
@@ -1883,14 +1883,30 @@ mod tests {
         let mut harness = editor_harness(app);
         harness.run_steps(3);
         for label in [
-            "標準設定を分ける",
-            "コンテナ索引 (Ctrl+S)",
-            "アイテム索引 (Ctrl+G)",
-            "別バージョン索引",
+            "標準設定を分ける".to_owned(),
+            format!(
+                "コンテナ索引{GlobalFavSearch_suffix}",
+                GlobalFavSearch_suffix = harness
+                    .state()
+                    .keymap
+                    .ui_chord_label(crate::keymap::KeyAction::GlobalFavSearch)
+                    .map(|key| format!(" ({key})"))
+                    .unwrap_or_default()
+            ),
+            format!(
+                "アイテム索引{GlobalMetadataSearch_suffix}",
+                GlobalMetadataSearch_suffix = harness
+                    .state()
+                    .keymap
+                    .ui_chord_label(crate::keymap::KeyAction::GlobalMetadataSearch)
+                    .map(|key| format!(" ({key})"))
+                    .unwrap_or_default()
+            ),
+            "別バージョン索引".to_owned(),
         ] {
             assert_eq!(
                 harness
-                    .get_all_by_label(label)
+                    .get_all_by_label(&label)
                     .filter(|node| node.accesskit_node().role() == egui::accesskit::Role::CheckBox)
                     .count(),
                 6,

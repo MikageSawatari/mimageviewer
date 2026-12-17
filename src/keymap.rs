@@ -1320,6 +1320,49 @@ impl Chord {
         self.format_name(false)
     }
 
+    /// UI spelling is built from physical chord parts (the plus key is one part).
+    fn ui_parts(self, short_backspace: bool) -> Vec<String> {
+        let Self::Key {
+            ctrl,
+            shift,
+            alt,
+            key,
+        } = self
+        else {
+            return vec![self.display_name()];
+        };
+        let plus = shift && key == KeyName::Semicolon;
+        let question = shift && key == KeyName::Slash;
+        let mut parts = Vec::new();
+        if ctrl {
+            parts.push("Ctrl".to_owned());
+        }
+        if shift && !plus && !question {
+            parts.push("Shift".to_owned());
+        }
+        if alt {
+            parts.push("Alt".to_owned());
+        }
+        parts.push(
+            if plus {
+                "+"
+            } else if question {
+                "?"
+            } else {
+                match key {
+                    KeyName::Left => "←",
+                    KeyName::Right => "→",
+                    KeyName::Up => "↑",
+                    KeyName::Down => "↓",
+                    KeyName::Backspace if short_backspace => "BS",
+                    _ => key.display_name(),
+                }
+            }
+            .to_owned(),
+        );
+        parts
+    }
+
     pub fn settings_name(self) -> String {
         self.format_name(true)
     }
@@ -9225,6 +9268,119 @@ impl Keymap {
             return false;
         }
         key_held_via_os(permit.viewport(), name)
+    }
+
+    pub fn ui_chord_label(&self, action: KeyAction) -> Option<String> {
+        self.effective_chords(action)
+            .first()
+            .map(|chord| chord.ui_parts(false).join("+"))
+    }
+
+    pub fn ui_key_parts(&self, action: KeyAction) -> Option<String> {
+        self.effective_chords(action).first().map(|chord| {
+            chord
+                .ui_parts(true)
+                .iter()
+                .map(|part| format!("[{part}]"))
+                .collect::<Vec<_>>()
+                .join("+")
+        })
+    }
+
+    pub fn ui_cycle_label(&self, label: &str, actions: &[(KeyAction, &str)]) -> String {
+        let hints = actions
+            .iter()
+            .filter_map(|(action, desc)| {
+                self.ui_chord_label(*action)
+                    .map(|key| format!("{key}: {desc}"))
+            })
+            .collect::<Vec<_>>();
+        if hints.is_empty() {
+            label.to_owned()
+        } else {
+            format!("{label} [{}]", hints.join(" / "))
+        }
+    }
+
+    /// Compress a group with identical modifiers without parsing display strings.
+    pub fn ui_action_group_label(
+        &self,
+        actions: &[KeyAction],
+        separator: &str,
+        word_arrows: bool,
+    ) -> Option<String> {
+        let chords = actions
+            .iter()
+            .filter_map(|action| self.effective_chords(*action).first().copied())
+            .collect::<Vec<_>>();
+        let first = *chords.first()?;
+        let mut prefix = first.ui_parts(false);
+        prefix.pop();
+        if chords.iter().all(|chord| {
+            let mut parts = chord.ui_parts(false);
+            parts.pop();
+            chord.key_name().is_some() && parts == prefix
+        }) {
+            let mut parts = first.ui_parts(false);
+            parts.pop();
+            let keys = chords
+                .iter()
+                .map(|chord| {
+                    if word_arrows {
+                        match chord.key_name() {
+                            Some(KeyName::Left) => return "左".to_owned(),
+                            Some(KeyName::Right) => return "右".to_owned(),
+                            _ => {}
+                        }
+                    }
+                    chord.ui_parts(false).pop().unwrap()
+                })
+                .collect::<Vec<_>>()
+                .join(separator);
+            parts.push(keys);
+            Some(parts.join("+"))
+        } else {
+            Some(
+                chords
+                    .iter()
+                    .map(|chord| chord.ui_parts(false).join("+"))
+                    .collect::<Vec<_>>()
+                    .join(" / "),
+            )
+        }
+    }
+
+    pub fn ui_action_label(&self, label: &str, action: KeyAction) -> String {
+        self.ui_chord_label(action)
+            .map(|key| format!("{label} [{key}]"))
+            .unwrap_or_else(|| label.to_owned())
+    }
+
+    pub fn ui_action_parenthesis_label(&self, label: &str, action: KeyAction) -> String {
+        self.ui_chord_label(action)
+            .map(|key| format!("{label} ({key})"))
+            .unwrap_or_else(|| label.to_owned())
+    }
+
+    pub fn clear_adjust_label(&self, action: KeyAction) -> String {
+        let chords = self.effective_chords(action);
+        let chord = chords
+            .iter()
+            .find(|chord| {
+                matches!(
+                    chord,
+                    Chord::Key {
+                        ctrl: false,
+                        shift: false,
+                        alt: false,
+                        ..
+                    }
+                )
+            })
+            .or_else(|| chords.first());
+        chord
+            .map(|chord| format!("個別設定を解除 [{}]", chord.ui_parts(false).join("+")))
+            .unwrap_or_else(|| "個別設定を解除".to_owned())
     }
 
     pub fn first_chord_label(&self, action: KeyAction) -> Option<String> {
@@ -20413,3 +20569,7 @@ mod local_search_history_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "keymap/shortcut_literal_tests.rs"]
+mod shortcut_literal_tests;

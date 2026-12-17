@@ -1373,6 +1373,9 @@ pub enum NativeVideoOutputEvent {
     AddBookmarkAt {
         target_secs: f64,
     },
+    SetPinCurrent {
+        clicked_secs: f64,
+    },
     SetPinAt {
         target_secs: f64,
     },
@@ -5927,6 +5930,9 @@ fn send_native_overlay_command(
         Command::AddBookmarkCurrent => NativeVideoOutputEvent::AddBookmarkCurrent,
         Command::AddBookmarkAt { target_secs } => {
             NativeVideoOutputEvent::AddBookmarkAt { target_secs }
+        }
+        Command::SetPinCurrent { clicked_secs } => {
+            NativeVideoOutputEvent::SetPinCurrent { clicked_secs }
         }
         Command::SetPinAt { target_secs } => NativeVideoOutputEvent::SetPinAt { target_secs },
         Command::JumpMarker { next } => NativeVideoOutputEvent::JumpMarker { next },
@@ -10661,6 +10667,13 @@ fn run_native_video_output(
                                         NativeVideoOutputEvent::AddBookmarkAt { target_secs },
                                     );
                                 }
+                                crate::video::native_presenter::NativeOverlayCommand::SetPinCurrent { clicked_secs } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::SetPinCurrent { clicked_secs },
+                                    );
+                                }
                                 crate::video::native_presenter::NativeOverlayCommand::SetPinAt {
                                     target_secs,
                                 } => {
@@ -11873,6 +11886,19 @@ impl VideoPlayer {
     }
 
     #[cfg(test)]
+    pub(crate) fn install_marker_thumbnail_worker_for_test(&mut self) {
+        self.thumb_worker = Some(thumbnail::ThumbnailWorker::idle_for_marker_test());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn settle_marker_thumbnail_for_test(&self, target: f64, actual: Option<f64>) {
+        self.thumb_worker
+            .as_ref()
+            .unwrap()
+            .settle_for_marker_test(target, 0.0, actual);
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_last_displayed_pts_for_test(&self, position_secs: f64) {
         self.last_displayed_pts_bits
             .store(position_secs.to_bits(), Ordering::Release);
@@ -12664,13 +12690,19 @@ impl VideoPlayer {
         }
     }
 
-    /// Native jump panel の marker サムネ warmup 枠を 1 件消費する。
-    /// hover preview と worker を共有しているため、hover が **まだ満たされていない間** は
-    /// marker 側から割り込まない (= 現在見ようとしているプレビューを最優先)。hover thumb
-    /// がすでに worker キャッシュに入っていれば worker は idle なので、marker warmup を
-    /// 進めてよい。worker 自身が同一要求を一度だけ処理する。
-    /// 戻り値 true は「この marker を処理対象にしたので、このフレームでは後続 marker を
-    /// 要求しない」という意味。hover 未満足の場合も true を返す。
+    fn seek_thumbnail_is_settled(&self, target_secs: f64, tolerance_secs: f64) -> bool {
+        self.thumb_worker.as_ref().is_some_and(|worker| {
+            let fps = self.info.as_ref().map(|info| info.avg_fps).unwrap_or(0.0);
+            worker.is_settled(
+                target_secs,
+                tolerance_secs,
+                thumbnail::cache_lookup_tolerance(tolerance_secs, fps),
+            )
+        })
+    }
+
+    /// Only unfinished marker, hover or Remote work consumes the warmup slot.
+    /// Ready and NoFrame are settled; Superseded remains unfinished.
     pub fn request_marker_thumbnail_warmup(&self, target_secs: f64) -> bool {
         if !target_secs.is_finite() || target_secs < 0.0 {
             return false;
@@ -12691,8 +12723,8 @@ impl VideoPlayer {
             .ok()
             .and_then(|request| *request)
             && self
-                .nearest_seek_thumbnail(hover_request.target_secs, hover_request.tolerance_secs)
-                .is_none()
+                .seek_thumbnail_is_settled(hover_request.target_secs, hover_request.tolerance_secs)
+                == false
         {
             return true;
         }
@@ -12701,11 +12733,15 @@ impl VideoPlayer {
             .lock()
             .ok()
             .and_then(|request| *request)
-            && self
-                .nearest_seek_thumbnail(remote_request.target_secs, remote_request.tolerance_secs)
-                .is_none()
+            && self.seek_thumbnail_is_settled(
+                remote_request.target_secs,
+                remote_request.tolerance_secs,
+            ) == false
         {
             return true;
+        }
+        if self.seek_thumbnail_is_settled(target_secs, 0.0) {
+            return false;
         }
         self.request_seek_thumbnail(target_secs, 0.0);
         true
@@ -13684,6 +13720,21 @@ impl VideoPlayer {
             return issued.target_secs;
         }
         self.position()
+    }
+
+    /// Position of the frame the user is marking. Keep click-time fallbacks for
+    /// snapshot commands, but frame stepping always follows the published picture.
+    pub(crate) fn current_marker_secs(&self) -> f64 {
+        self.current_marker_secs_or(self.user_seek_base_secs())
+    }
+
+    pub(crate) fn current_marker_secs_or(&self, fallback: f64) -> f64 {
+        if self.is_frame_step_active() {
+            self.last_displayed_pts_secs()
+                .unwrap_or_else(|| self.position())
+        } else {
+            fallback
+        }
     }
 
     #[cfg(windows)]
@@ -17217,6 +17268,127 @@ mod tests {
                 "{interrupt}"
             );
         }
+    }
+
+    #[test]
+    fn marker_warmup_only_unsettled_hover_remote_and_markers_consume_slot() {
+        let mut player = playback_start_test_player();
+        player.thumb_worker = Some(super::thumbnail::ThumbnailWorker::idle_for_marker_test());
+        *player.remote_seek_thumbnail_request.lock().unwrap() = Some(super::SeekThumbnailRequest {
+            target_secs: 8.0,
+            tolerance_secs: 0.5,
+        });
+        assert!(player.request_marker_thumbnail_warmup(10.0));
+        let worker = player.thumb_worker.as_ref().unwrap();
+        worker.settle_for_marker_test(8.0, 0.5, None);
+        worker.settle_for_marker_test(10.0, 0.0, None);
+        assert!(!player.request_marker_thumbnail_warmup(10.0));
+        assert!(player.request_marker_thumbnail_warmup(11.0));
+        #[cfg(windows)]
+        {
+            *player.native_hover_thumbnail_request.lock().unwrap() =
+                Some(super::SeekThumbnailRequest {
+                    target_secs: 9.0,
+                    tolerance_secs: 0.5,
+                });
+            worker.settle_for_marker_test(9.0, 0.5, None);
+            assert!(!player.request_marker_thumbnail_warmup(10.0));
+            assert!(player.request_marker_thumbnail_warmup(11.0));
+        }
+        worker.settle_for_marker_test(11.0, 0.0, Some(11.04));
+        assert!(!player.request_marker_thumbnail_warmup(11.0));
+        assert_eq!(
+            player
+                .nearest_seek_thumbnail(11.0, 0.0)
+                .unwrap()
+                .target_secs,
+            11.04
+        );
+    }
+
+    #[test]
+    fn current_marker_frame_step_published_picture_wins_before_clock_update() {
+        let player = playback_start_test_player();
+        player.set_last_displayed_pts_for_test(10.0);
+        player.set_position_for_test(10.0);
+        player.step_frame(1);
+        player.set_last_displayed_pts_for_test(10.04);
+        assert_eq!(player.user_seek_base_secs(), 10.0);
+        assert_eq!(player.current_marker_secs(), 10.04);
+        assert_eq!(player.current_marker_secs_or(9.0), 10.04);
+    }
+
+    #[test]
+    fn current_marker_after_frame_step_readiness_with_and_without_audio() {
+        use super::engine::state::{AudioEvent, DecoderEvent};
+        for has_audio in [true, false] {
+            let mut player =
+                super::VideoPlayer::stream_ready_disconnected_for_test("marker.mp4".into());
+            player.info.as_mut().unwrap().has_audio = has_audio;
+            if !has_audio {
+                player.audio = None;
+            }
+            {
+                let mut engine = player.engine.lock().unwrap();
+                engine.begin_loading();
+                engine.handle_decoder_event(DecoderEvent::InfoReceived {
+                    epoch: 0,
+                    duration_secs: 30.0,
+                    has_audio,
+                    has_video: true,
+                });
+            }
+            player.set_playing_with_origin(false, super::PlaybackStartOrigin::UserPlay);
+            player.set_position_for_test(10.0);
+            player.set_last_displayed_pts_for_test(10.0);
+            player.step_frame(1);
+            let request = player.clock.take_seek_request().unwrap();
+            player.set_last_displayed_pts_for_test(10.04);
+            player.clock.set_paused_position(10.04);
+            player.clock.clear_seek_target_override(request.serial);
+            {
+                let mut engine = player.engine.lock().unwrap();
+                engine.handle_decoder_event(DecoderEvent::SeekCompleted {
+                    epoch: request.serial,
+                    actual_pts: 10.0,
+                });
+                engine.handle_decoder_event(DecoderEvent::FirstFrameReady {
+                    epoch: request.serial,
+                    pts: 10.04,
+                });
+                if has_audio {
+                    engine.handle_audio_event(AudioEvent::BufferReady {
+                        epoch: request.serial,
+                        pts: 10.0,
+                        wall_now: std::time::Instant::now(),
+                    });
+                }
+            }
+            assert_eq!(player.engine_state_name(), "Paused");
+            assert_eq!(player.current_marker_secs(), 10.04);
+            assert_eq!(
+                player.user_seek_base_secs(),
+                if has_audio { 10.0 } else { 10.04 }
+            );
+        }
+    }
+
+    #[test]
+    fn current_marker_outside_frame_step_preserves_seek_clock_and_click() {
+        let player = playback_start_test_player();
+        for position in [0.0, 7.0, 30.0] {
+            player.set_position_for_test(position);
+            assert_eq!(player.current_marker_secs(), player.user_seek_base_secs());
+            assert_eq!(player.current_marker_secs_or(4.0), 4.0);
+        }
+        player.seek(8.0, SeekPlayback::PreserveIntent, super::SeekOrigin::User);
+        assert_eq!(player.current_marker_secs(), player.user_seek_base_secs());
+        assert_eq!(player.current_marker_secs_or(4.0), 4.0);
+        let player = playback_start_test_player();
+        player.set_playing_with_origin(true, super::PlaybackStartOrigin::UserPlay);
+        assert_eq!(player.current_marker_secs(), player.user_seek_base_secs());
+        player.mark_eof_for_test(30.0);
+        assert_eq!(player.current_marker_secs(), player.user_seek_base_secs());
     }
 
     #[test]

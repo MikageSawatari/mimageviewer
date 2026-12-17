@@ -52720,10 +52720,17 @@ impl App {
             if !has_webp {
                 // 2 行の操作ガイドなので既定 1.2 秒では読み切れない。長め (5 秒) で表示。
                 self.show_feedback_warning_with_duration(
-                    "動画内でピン留めされた画像がないため、設定できません\n\
-                     先にフルスクリーンで動画を開き、HUD のピンボタン (または P キー) で\
-                     フレームを保存してください"
-                        .to_string(),
+                    format!(
+                        "動画内でピン留めされた画像がないため、設定できません\n\
+                     先にフルスクリーンで動画を開き、HUD のピンボタン {pin_key} で\
+                     フレームを保存してください",
+                        pin_key = self
+                            .keymap
+                            .ui_chord_label(KeyAction::VideoPin)
+                            .map(|key| format!("(または {key} キー)"))
+                            .unwrap_or_default()
+                    )
+                    .to_string(),
                     5.0,
                 );
                 crate::logger::log(format!(
@@ -105743,11 +105750,14 @@ impl App {
         // Auto (XMP 検出済み) と Hint (aspect のみ) で文言を分けると、ユーザーに
         // 「強いシグナル / 弱いシグナル」が伝わる。Phase 1 では同じ文言で運用し、
         // 後で必要なら強調差を出す。
+        let Some(key) = self.keymap.ui_chord_label(KeyAction::FsPanorama) else {
+            return false;
+        };
         let msg = match trigger {
             crate::panorama::PanoramaTrigger::Auto => {
-                "V キーで 360° ビューワー (XMP 検出)".to_string()
+                format!("{key} キーで 360° ビューワー (XMP 検出)")
             }
-            crate::panorama::PanoramaTrigger::Hint => "V キーで 360° ビューワー".to_string(),
+            crate::panorama::PanoramaTrigger::Hint => format!("{key} キーで 360° ビューワー"),
         };
         self.show_feedback_warning(msg);
         self.pano_toast_shown_for_current_fs = true;
@@ -109017,11 +109027,19 @@ impl App {
             self.finish_local_now_playing_eof(fs_idx, seek_serial);
             #[cfg(windows)]
             self.show_native_video_overlay_toast(
-                "フォルダ末尾です (Ctrl+↓ で次フォルダ)".to_string(),
+                self.keymap
+                    .ui_chord_label(KeyAction::FsCtrlNavNext)
+                    .map(|key| format!("フォルダ末尾です ({key} で次フォルダ)"))
+                    .unwrap_or_else(|| "フォルダ末尾です".to_owned()),
                 false,
             );
             #[cfg(not(windows))]
-            self.show_feedback_toast("フォルダ末尾です (Ctrl+↓ で次フォルダ)".to_string());
+            self.show_feedback_toast(
+                self.keymap
+                    .ui_chord_label(KeyAction::FsCtrlNavNext)
+                    .map(|key| format!("フォルダ末尾です ({key} で次フォルダ)"))
+                    .unwrap_or_else(|| "フォルダ末尾です".to_owned()),
+            );
             return;
         };
 
@@ -109173,7 +109191,12 @@ impl App {
         let Some(next_idx) = target_idx else {
             #[cfg(windows)]
             self.finish_local_now_playing_eof(fs_idx, seek_serial);
-            self.show_feedback_toast("フォルダ末尾です (Ctrl+↓ で次フォルダ)".to_string());
+            self.show_feedback_toast(
+                self.keymap
+                    .ui_chord_label(KeyAction::FsCtrlNavNext)
+                    .map(|key| format!("フォルダ末尾です ({key} で次フォルダ)"))
+                    .unwrap_or_else(|| "フォルダ末尾です".to_owned()),
+            );
             return;
         };
         if next_idx == fs_idx {
@@ -109485,7 +109508,12 @@ impl App {
         let Some(next_idx) = target_idx else {
             #[cfg(windows)]
             self.finish_local_now_playing_eof(fs_idx, seek_serial);
-            self.show_feedback_toast("フォルダ末尾です (Ctrl+↓ で次フォルダ)".to_string());
+            self.show_feedback_toast(
+                self.keymap
+                    .ui_chord_label(KeyAction::FsCtrlNavNext)
+                    .map(|key| format!("フォルダ末尾です ({key} で次フォルダ)"))
+                    .unwrap_or_else(|| "フォルダ末尾です".to_owned()),
+            );
             return;
         };
         if next_idx == fs_idx {

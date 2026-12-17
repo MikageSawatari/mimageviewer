@@ -5263,6 +5263,9 @@ pub struct NativeOverlayMetadata {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NativeOverlayShortcutLabels {
+    pub adjust_slots: Vec<Option<String>>,
+    pub frame_step_back: Option<String>,
+    pub frame_step_forward: Option<String>,
     pub play_pause: Option<String>,
     pub seek_start: Option<String>,
     pub volume_up: Option<String>,
@@ -6833,6 +6836,9 @@ pub enum NativeOverlayCommand {
     AddBookmarkCurrent,
     AddBookmarkAt {
         target_secs: f64,
+    },
+    SetPinCurrent {
+        clicked_secs: f64,
     },
     SetPinAt {
         target_secs: f64,
@@ -18676,7 +18682,10 @@ fn draw_native_bottom_controls(
                 prev_frame_rect,
                 "native_video_prev_frame",
                 -1,
-                "前のフレーム [Ctrl+Shift+←]",
+                &native_label_with_shortcut(
+                    "前のフレーム",
+                    shortcut_labels.and_then(|labels| labels.frame_step_back.as_deref()),
+                ),
                 frame_step_hold,
                 commands,
             );
@@ -18715,7 +18724,10 @@ fn draw_native_bottom_controls(
                 next_frame_rect,
                 "native_video_next_frame",
                 1,
-                "次のフレーム [Ctrl+Shift+→]",
+                &native_label_with_shortcut(
+                    "次のフレーム",
+                    shortcut_labels.and_then(|labels| labels.frame_step_forward.as_deref()),
+                ),
                 frame_step_hold,
                 commands,
             );
