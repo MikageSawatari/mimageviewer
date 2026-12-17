@@ -24,9 +24,9 @@ cargo、製品exe、GPU、ネットワーク、補助レビュー、コミット
 | `docs/tensorrt-worker-lifecycle-plan.md` | pack_updated接続と取得画面/環境設定の所有、使用量の背景取得 |
 | `docs/ui-responsiveness.md` | UIがcacheと受信口だけを読み、既存の同期表示初期化を再利用しないことを記録 |
 | `docs/ui-snapshot-policy.md` | 新規6枚と生成・目視・通常比較の引継ぎ |
-| `htdocs/mimageviewer/index.html` | 容量、標準全モデル、更新の案内、写真2倍の変換説明、NOTICE/LICENSEの案内 |
-| `htdocs/mimageviewer/manual/settings.html` | 容量・更新ボタン・対象・閉じる操作と成功の反映・ライセンス文書の場所 |
-| `htdocs/mimageviewer/manual/changelog.html` | 過去のTensorRT紹介にも残っていた約1.97 GBを指定どおり約2.36 GBへ訂正 |
+| `htdocs/mimageviewer/index.html` | 容量、標準全モデル、写真2倍の変換説明、NOTICE/LICENSEの案内。修正1で移行期の更新案内を削除 |
+| `htdocs/mimageviewer/manual/settings.html` | 容量・更新ボタン・対象・ライセンス文書の場所。修正1で閉じる操作の実装詳細を削除 |
+| `htdocs/mimageviewer/manual/changelog.html` | 初回作業の容量訂正は設計担当が取り消し。過去の版の更新履歴は書き換えない。修正1では触れていない |
 | 本書 | runner・文言変更・判断の記録 |
 
 UIの進捗表示用のphaseと、取得threadの終端結果を分けた。新規成功は既存の
@@ -97,14 +97,14 @@ cargo nextest run -p mimageviewer --features dev-tools --lib -E 'test(trt_stage2
 
 | 場所 | 変更前 → 変更後 |
 | --- | --- |
-| index・settingsの新規取得・changelogのTensorRT紹介 | 「約 1.97 GB」→「約 2.36 GB」 |
-| indexの高速化説明 | 「専用ランタイム」→「高速化パック」。標準の拡大・ノイズ除去すべてに対応し、表示された「パックを更新」で必要分だけ取得できる (最大 約151 MB)、を追加 |
+| index・settingsの新規取得 | 「約 1.97 GB」→「約 2.36 GB」。changelogの訂正は設計担当が取り消し、過去の表記を維持 |
+| indexの高速化説明 | 「専用ランタイム」→「高速化パック」。標準の拡大・ノイズ除去すべてに対応する説明を追加。移行期の「パックを更新」案内は修正1で削除 |
 | indexの写真2倍ライセンス欄 | 「作者が配布した ONNX を変換・変更せずに使用します」→「DirectML では作者が配布したモデルを変換・変更せずに使い、TensorRT では mImageViewer が変換したものを使います。追加の学習は行っていません」 |
 | indexのライセンス一覧 | なし→「標準モデル用の TensorRT パック」。変換したものを含む・再学習なし・帰属と変更はNOTICE-models.txt・全文はLICENSE-models.txt、を追加 |
 | settingsの取得ボタン行 | 「TensorRT バックエンドが未インストール」「専用ランタイム + 事前ビルド済みエンジンを自動取得」→「TensorRT パックが未インストール」「高速化パックを取得」。容量以外の即時有効化・中断再開は維持 |
 | settingsの設定一覧 | なし→「パックを更新」行。更新/ファイル不足の案内、必要分だけ最大約151 MB、今のパック使用継続、backendと未保存編集の保持 |
 | settingsの前提 | 「初回利用時に…自動ダウンロード」→「初回利用時に…ダウンロード」。高速汎用・写真2倍を含む標準全モデルと更新案内を追加 |
-| settingsの前提 | なし→閉じる操作はキャンセル依頼、処理の終了まで画面を保持、直前に成功した場合は成功を反映する説明 |
+| settingsの前提 | 初回作業で足した閉じる操作・終了待ち・成功反映の説明は、実装の細部のため修正1で削除 |
 | settingsの保存場所一覧 | 「CUDA / cuDNN / TensorRT / OnnxRuntime GPU 版 DLL + 事前ビルド済みエンジン」→「高速化に必要なファイル」。取得量とNOTICE-models.txt / LICENSE-models.txtの説明を追加。保存パスは同じ |
 
 公開文書にはengine_set・版固有の説明・thread/cache等の実装用語を足していない。
@@ -149,3 +149,69 @@ CLIだけの文言も1件訂正: `tensorrt_builder` の「TRT pack v3ではこ�
 - PNG6枚の生成・目視・通常比較、Rustの型/借用/整形/テスト結果はrunner待ち。実機確認・配布物による隔離取得は段3。
 - r2の作成・公開の具体手順は指定どおり「段3で記入」にした。旧手順の通常profile退避・製品起動を使うE2E手順は置き換えた。
 - 今回は版・NOTICE/LICENSE本文・DLL・配布物・uploadスクリプトを変更していない。
+
+## 段2c 修正1 (2026-12-18)
+
+設計担当からのrunner結果: 通常/portableのcore型検査は成功、`binary(build_trt_pack)` は24件成功、
+UIグリフとカード検査も成功。libテストのコンパイルは15件のエラーで失敗した。
+以下の修正後のRustコンパイル・テスト・PNG生成/比較はまだ実行していない。
+
+- `trt_install.rs` の入れ子の `gpu_tests` に `use super::*;` を追加。
+  親モジュールがimportした型・関数は子へ自動で取り込まれないため、13件の名前解決エラーになっていた。
+- `app/tests.rs` の新規テスト2箇所を、既存のテストと同じ
+  `ctx.run_pass(...).drop_without_applying_deltas()` に変更。
+  vendorのeguiで、Contextを受ける入口は `run_pass`、`run_ui` はUiを受けることを確認した。
+- 新規テスト全体のContext入口・入れ子モジュールの参照も読み直した。
+  preferences側のGPUテストは `super::state` / `super::draw_trt_pack_update` と完全修飾名を使っており、
+  同型のimport漏れはない。対象ファイルの `ctx.run(` も残っていない。
+- 製品ページから「環境設定に『パックを更新』が表示される場合は…最大 約151 MB」の一文を削除。
+  マニュアルから閉じる操作・キャンセルの終了待ち・成功反映の一文を削除。
+  changelogは設計担当が戻した状態から変更していない。
+- runnerのnextest filterは前回と同じ (本書「テストとrunner」)。6枚のPNG生成/目視/通常比較も引き続き必要。
+  この修正でもcargo・整形・コミット・補助レビュー・exe/GPU/ネットワーク実行はしていない。
+- 修正後の `git diff --check` は成功、カード検査は61件・違反0。changelogの差分がないことも確認した。
+
+## Q3で高速汎用を外す場合の文言・文書の照合一覧
+
+**今は7種のまま。下表は将来の変更箇所の一覧で、Q3の判断や変更を先取りしない。**
+判断の正本は `trt-all-standard-1122-plan.md` §7 Q3。
+採用しない場合は6種・zip11ファイルになり、環境設定には高速汎用だけのDirectML注記を残す。
+「標準すべて」「2つとも」「7種/13ファイル」の記述を、写真2倍だけを追加する説明へ照合する。
+
+| 場所 | 照合する文言・項目 |
+| --- | --- |
+| `src/ui_dialogs/preferences/pages.rs` `trt_pack_update_message` | 古いパック案内の「『高速汎用』と『写真 (2 倍)』も TensorRT」。同ファイルの `trt_update_guidance_distinguishes_legacy_missing_files_complete_and_pending` の期待文字列も同時に直す |
+| 同 `page_ai_backend` | 削除した注記のうち、高速汎用だけについてDirectMLで動く注記を戻す (§7 Q3の指示)。完全な組の判定は `TRT_WORKER_MODELS` を使うので集合の変更に追従する |
+| `src/ui_dialogs/trt_install.rs` `draw_done_phase` | 更新成功のTensorRT選択済み/未選択の2文とも「『高速汎用』と『写真 (2 倍)』も TensorRT」。新規成功の「アップスケール / デノイズは…TensorRT経由」も高速汎用の例外を含めて照合 |
+| `src/ui_dialogs/about.rs` 標準モデル用のTensorRTパック欄 | 「標準モデルをTensorRT用に変換したエンジンを含みます」。全種とは明記していないため、高速汎用を除いても必ず偽になる文ではないが、対象とモデルNOTICEの説明を照合。写真2倍の変換説明は引き続き成立 |
+| `htdocs/mimageviewer/index.html` 高速化説明 | 「標準の拡大・ノイズ除去モデルすべてに対応します」 |
+| 同 ライセンス一覧の「標準モデル用のTensorRTパック」 | aboutと同じく対象・モデルNOTICEの説明を照合。写真2倍の変換説明は維持できる |
+| `htdocs/mimageviewer/manual/settings.html` 「TensorRT利用の前提」 | 「『高速汎用』と『写真 (2 倍)』を含む標準の拡大・ノイズ除去モデルすべてに対応します」および続く更新対象の説明 |
+| `docs/tensorrt-pack-release-notes.md` 「構成」 | 「7モデル分」、高速汎用の列挙、「標準の拡大・ノイズ除去モデルをすべて含みます」 |
+| `docs/tensorrt-pack-distribution.md` §2・§3・§4・DLL trim付録 | 7種の作成ループ中の `realesr_general_v3`、見出し「標準7種」、2種とも作成対象とする説明、7種/13ファイル、次のtrimで検証する集合 |
+| `docs/release-checklist.md` 「標準モデルのTensorRTパック更新 (§1.1122)」 | 7種/13ファイルと次のtrimの対象。23資産という数はモデル数とは別なので、必要性を照合し機械的には減らさない |
+| `docs/tensorrt-worker-lifecycle-plan.md` §5.2・§9 | 7種の表の高速汎用行、engine_set 2を7種とする説明、自動回帰の組み込み7種。§6の取得画面の所有規則は変わらない |
+| `docs/trt-all-standard-1122-plan.md` 題名・§0 | 「標準のモデルをすべて」、2種を追加する要約・7種の配布/述語 |
+| 同 §2.1・§2.2・§2.4 | カタログ/固定表/engine_set 2の7種、7種共通の述語、旧注記を出さなくする条件 |
+| 同 §3.2 | 7種不足を条件とする案内と表示文、新規取得の説明、適用対象「新しい2種」、完了後「2つのモデル」等の対象 |
+| 同 §4・§5 | 7種で作った配布物の容量と新規/更新の案内量、収録モデルとNOTICEの対象。容量は6種の配布物を作って測り直す |
+| 同 §6.1・§6.2 | 最終zip/worker検証を7種とする範囲。高速汎用の採否を決める計測の目的・結果自体は記録として残す |
+| 同 §8の段1〜3 | 7種固定表・13ファイル・2種を追加する作成/検証/テスト条件。§7 Q3の利用者決定はそのまま残す |
+| `docs/next-release-backlog.md` §1.1122 | 「標準のモデルを、すべて」の題名と現行状態を更新する際にQ3の結論を添える。起票時の観測を新しい事実として書き換えない |
+| `src/ai/tensorrt_pack.rs` 版のコメント・`src/ai/tensorrt_builder.rs` 先頭コメント | r2が「標準7種」「高速汎用・写真2倍を含む」という説明 |
+| `src/bin/build_trt_pack.rs` 先頭コメント・`NOTICE_MODELS` / `LICENSE_MODELS` | seven/7種・13ファイル・変換元7モデルの説明、高速汎用の帰属段、BSDライセンスの見出し中の `realesr-general-x4v3`。共有するBSD本文はほかのReal-ESRGANにも必要。§7 Q1と承認草案の除外手順を照合して扱う |
+
+関連する見た目/期待値は、更新案内の `trt_stage2c_legacy_update_light` と更新完了の
+`trt_stage2c_update_done_dark` のPNG、Appの7種期待値、既存のカタログ/固定表/installerの
+7種・13ファイルのテスト。Q3で対象を変更する担当が揃えて更新する。
+
+**容量も連動して再照合する場所**: `trt_install.rs` の新規/更新確認、`pages.rs` の新規説明・tooltip・更新案内、
+indexの容量、settingsの取得行/前提/保存先の説明、配布手順・release notes・release checklist・設計書§4。
+今回の2.36 GB/151 MBは7種の実測なので、6種の値をここで推測して差し替えない。
+
+**履歴として残すもの**: 設計書§1のS0結果・過去レビュー/各段の実装記録、
+`trt-all-standard-1122-stage1-handoff.md` の7種/13ファイルの作成・照合記録、本書の初回実装時点の記録。
+Q3後の現行仕様を追記し、当時6種だったように書き換えない。本書の文言対照表にはQ3後の最終状態を追記する。
+`trt-all-standard-1122-notice-draft.md` は承認文面の記録と除外手順 (§「高速汎用を入れない場合」) として保持する。
+changelogの過去の版も変更しない。aboutの写真2倍・MangaJaNaiの説明、ほかの設計書にある
+MangaJaNaiの「7種」、過去時点の「高速汎用はDirectML専用」の観測は、今回の7種の確約とは別である。

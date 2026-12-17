@@ -587,6 +587,8 @@ mod trt_stage2c_tests {
     }
 
     mod gpu_tests {
+        use super::*;
+
         fn snapshot(
             name: &str,
             operation: InstallOperation,

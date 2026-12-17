@@ -83227,8 +83227,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 app.settings.ai_backend.as_deref(),
                 Some(edited.unwrap_or("tensorrt"))
             );
-            let db =
-                crate::settings_db::SettingsDb::open(&app.tmp.path().join("settings.db")).unwrap();
+            let db = crate::settings_db::SettingsDb::open(app.tmp.path()).unwrap();
             assert_eq!(
                 db.load_into_settings().unwrap().ai_backend,
                 app.settings.ai_backend
@@ -83305,7 +83304,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             app.ai_runtime_init.trt_worker_lifecycle().snapshot(),
             before
         );
-        let db = crate::settings_db::SettingsDb::open(&app.tmp.path().join("settings.db")).unwrap();
+        let db = crate::settings_db::SettingsDb::open(app.tmp.path()).unwrap();
         assert_eq!(
             db.load_into_settings().unwrap().ai_backend.as_deref(),
             Some("directml")
@@ -83336,9 +83335,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             ),
         );
         let ctx = egui::Context::default();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        ctx.run_pass(egui::RawInput::default(), |ctx| {
             app.show_trt_install_dialog(ctx)
-        });
+        })
+        .drop_without_applying_deltas();
         for operation in [InstallOperation::Install, InstallOperation::Update] {
             let preferences = app.pref_state.as_mut().unwrap();
             preferences.trt_install_requested = Some(operation);
@@ -83354,9 +83354,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while app.trt_install_state.is_some() {
             assert!(std::time::Instant::now() < deadline);
-            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            ctx.run_pass(egui::RawInput::default(), |ctx| {
                 app.show_trt_install_dialog(ctx)
-            });
+            })
+            .drop_without_applying_deltas();
             std::thread::yield_now();
         }
         assert!(app.pref_state.as_ref().unwrap().trt_pack_installed);
