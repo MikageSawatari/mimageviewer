@@ -2816,7 +2816,7 @@ pub(super) fn page_mouse_buttons(ui: &mut egui::Ui, state: &mut PreferencesState
         crate::settings::FullscreenPrimaryClickMode::DoubleClickClose,
         "クリックでは送らず、ダブルクリックで閉じる",
     );
-    ui.small("画像の閲覧中のマウスの左クリックに適用します。動画・編集中・360 度表示のクリックと、タッチのタップは変わりません。拡大・移動・回転した表示では、ダブルクリックでまず表示を戻します。");
+    ui.small("画像の閲覧中のマウスの左クリックに適用します。動画・編集中・360 度表示のクリックと、タッチのタップは変わりません。拡大・移動・回転した表示では、ダブルクリックでまず表示を戻します。動画のクリックは 環境設定 → 動画 で変えられます。");
     ui.add_space(8.0);
     ui.separator();
     ui.add_space(8.0);
@@ -9541,6 +9541,14 @@ pub(super) fn draw_video_bar_visibility_settings(
     });
 }
 
+pub(super) fn draw_video_click_play_pause_setting(ui: &mut egui::Ui, settings: &mut Settings) {
+    ui.checkbox(
+        &mut settings.video_click_toggles_playback,
+        "動画の画面のクリックで再生 / 一時停止する",
+    );
+    ui.small("OFF にすると、画面のクリック・タップでは再生 / 一時停止しません。操作バーの再生ボタン、キー、リング、ゲームパッドはそのまま使えます。");
+}
+
 pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
     anchored(ui, state, "video/audio-output", |ui, state| {
         super::audio_output::draw(ui, &mut state.settings, &mut state.audio_output_devices);
@@ -9597,6 +9605,10 @@ pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
 
         ui.label(egui::RichText::new("再生").strong());
         ui.add_space(4.0);
+        anchored(ui, state, "video/click-play-pause", |ui, state| {
+            draw_video_click_play_pause_setting(ui, &mut state.settings);
+        });
+        ui.add_space(8.0);
         anchored(ui, state, "video/seek-steps", |ui, state| {
             let s = &mut state.settings;
             ui.label("相対シークの秒数");
@@ -12049,8 +12061,27 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
             "先読み状況を表示",
         );
     });
+    anchored(ui, state, "spread/progress-style", |ui, state| {
+        ui.horizontal(|ui| {
+            let label = ui.label("進み具合の表示:");
+            egui::ComboBox::from_id_salt("fullscreen_progress_style")
+                .selected_text(state.settings.fullscreen_progress_style.label())
+                .show_ui(ui, |ui| {
+                    for &value in crate::settings::FullscreenProgressStyle::all() {
+                        ui.selectable_value(
+                            &mut state.settings.fullscreen_progress_style,
+                            value,
+                            value.label(),
+                        );
+                    }
+                })
+                .response
+                .labelled_by(label.id);
+        });
+        ui.small("控えめでは、画面の上端の細い線で進み具合を示します。カーソルを画面の上のほうへ動かすと詳しい表示が出ます。");
+    });
     ui.small("「処理状況」は現在のページ、「先読み状況」は前後ページの準備を示します。OFF にしても処理自体は変わりません。");
-    ui.small("まだ表示できる画像がない間の「読込中...」は、どちらの設定でも表示されます。");
+    ui.small("まだ表示できる画像がない間の「読込中...」は、これらの設定にかかわらず表示されます。");
     ui.add_space(8.0);
     ui.label(
         "フルスクリーンで画像を開いたときの初期表示。\n数字キー 1-5 でページ構成、6 で連結方式、7 で横方向、0 でズーム/フィットを切り替えできます。",

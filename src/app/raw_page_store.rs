@@ -3052,6 +3052,10 @@ impl App {
     }
 
     pub(crate) fn raw_loading_label(&self, idx: usize) -> Option<String> {
+        self.raw_loading_status(idx).map(|status| status.label())
+    }
+
+    pub(crate) fn raw_loading_status(&self, idx: usize) -> Option<crate::ui_raw::RawLoadingStatus> {
         use crate::ui_raw::RawLoadingStatus as Status;
         if !self.is_raw_page(idx) {
             return None;
@@ -3059,7 +3063,7 @@ impl App {
         if self.raw_development_blocked(idx)
             && self.raw_pages.classify(idx) == RawPageLoadState::PreviewShown
         {
-            return Some(crate::ui_raw::RAW_BLOCKED_PREVIEW_NOTICE.into());
+            return Some(Status::BlockedPreview);
         }
         let status = if let Some(page) = self.raw_pages.page(idx) {
             match &*page.develop.lock().unwrap() {
@@ -3086,7 +3090,7 @@ impl App {
         } else {
             Status::Reading
         };
-        Some(status.label())
+        Some(status)
     }
 
     pub(crate) fn observe_raw_presentation(&mut self, idx: usize) {

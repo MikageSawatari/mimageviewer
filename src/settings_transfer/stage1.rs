@@ -449,6 +449,11 @@ impl Stage1Value for FullscreenSeekDirection {
         ])
     }
 }
+impl Stage1Value for FullscreenProgressStyle {
+    fn candidates() -> Option<Vec<(Self, String)>> {
+        Some(Self::all().iter().map(|&v| (v, v.label().into())).collect())
+    }
+}
 impl Stage1Value for FullscreenSeekPageLabelPosition {
     fn candidates() -> Option<Vec<(Self, String)>> {
         Some(
@@ -1307,9 +1312,9 @@ mod tests {
         assert_eq!(rows.len(), keys.len());
         let (export, issues) = project(capture_export(&settings));
         assert!(issues.is_empty(), "{issues:?}");
-        assert_eq!(export.len(), 194); // §1.1073 adds the five upscale selection rules.
-        assert_eq!(STAGE1_MARKED_ANCHORS.len(), 67);
-        assert_eq!(rows.len(), 254); // §1.1073 adds one read-only MCP row.
+        assert_eq!(export.len(), 196); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one transferable video preference.
+        assert_eq!(STAGE1_MARKED_ANCHORS.len(), 68);
+        assert_eq!(rows.len(), 256); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one writable MCP row.
         for key in export.keys() {
             assert!(keys.contains(key.as_str()), "{key}");
         }

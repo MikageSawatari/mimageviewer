@@ -5887,6 +5887,7 @@ impl App {
             | Ev::TogglePlay
             | Ev::ToggleMute
             | Ev::ToggleLoop
+            | Ev::AdvanceAbRepeat
             | Ev::ToggleContinuous
             | Ev::SetVolume { .. }
             | Ev::SetVideoAdjustments { .. }
@@ -7092,6 +7093,14 @@ impl App {
             crate::video::NativeVideoOutputEvent::ToggleMute => {
                 self.handle_native_video_toggle_mute_command(ctx, fs_idx);
             }
+            crate::video::NativeVideoOutputEvent::AdvanceAbRepeat => {
+                self.execute_video_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoAbRepeat,
+                    VideoKeyActionSurface::Native,
+                );
+            }
             crate::video::NativeVideoOutputEvent::ToggleLoop => {
                 self.handle_native_video_toggle_loop_command(ctx, fs_idx);
             }
@@ -7710,6 +7719,14 @@ impl App {
             self.mark_native_video_hud_activity(ctx);
             return;
         }
+        if !self.player_ab_repeat(fs_idx).is_off() {
+            self.show_native_video_overlay_warning(
+                "A-B リピート中はループを切り替えられません".into(),
+                false,
+            );
+            self.mark_native_video_hud_activity(ctx);
+            return;
+        }
         // Phase 1: チャプター / ブックマークの有無を取得 (player から snapshot)
         let (path, has_ch) = match self.fs_cache.get(&fs_idx) {
             Some(FsCacheEntry::Video { player, .. }) => {
@@ -7750,10 +7767,23 @@ impl App {
     /// 各種 seek 後 (J/K, ←/→, シークバー, タイル seek, マーカージャンプ),
     /// ブックマーク CRUD 直後, ナビゲーション後。
     pub(crate) fn apply_loop_mode_to_player(&mut self, fs_idx: usize) {
-        if self.video_continuous_mode.is_enabled() {
+        let ab = self.player_ab_repeat(fs_idx);
+        let playback = crate::video::ab_repeat::effective_loop_playback(
+            self.video_continuous_mode.is_enabled(),
+            ab,
+            self.settings.video_loop_mode,
+            false,
+            false,
+        );
+        // Applying loop intent must not consume a crossing before the boundary tick.
+        if self.video_continuous_mode.is_enabled() || playback.ab_target.is_some() {
             if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
-                player.set_loop_enabled(false);
-                player.set_native_loop_enabled(false);
+                player.set_loop_enabled(playback.enabled);
+                if let Some(a) = playback.ab_target {
+                    player.set_loop_target_secs(a);
+                }
+                player.set_native_ab_repeat(ab);
+                player.set_native_loop_enabled(playback.enabled);
                 player.set_native_loop_mode(self.settings.video_loop_mode);
                 player.set_native_continuous_mode(self.video_continuous_mode);
             }
@@ -7791,10 +7821,18 @@ impl App {
                 crate::settings::start_at(&bookmark_starts, seek_base).unwrap_or(0.0)
             }
         };
-        let enabled = !matches!(eff, crate::settings::VideoLoopMode::Off);
+        let enabled = crate::video::ab_repeat::effective_loop_playback(
+            false,
+            ab,
+            display_mode,
+            has_ch,
+            has_bm,
+        )
+        .enabled;
 
         // Phase 3: 再度 player を借りて状態を push
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
+            player.set_native_ab_repeat(ab);
             player.set_loop_enabled(enabled);
             player.set_loop_target_secs(target);
             #[cfg(windows)]
@@ -7818,30 +7856,16 @@ impl App {
         if self.video_continuous_mode.is_enabled() {
             return None;
         }
-        let display_mode = self.settings.video_loop_mode;
-        // 早期 return: HUD 表示は CH/BM でも、effective が Off/Full なら何もしない
-        // (= データ無し動画では境界 tick が発火しない)。
-        if matches!(
-            display_mode,
-            crate::settings::VideoLoopMode::Off | crate::settings::VideoLoopMode::Full
-        ) {
-            return None;
-        }
         // Phase 1: player + cache から必要データを snapshot。再生中でなければ何もしない。
         // 一時停止 / scrub 中は baseline だけ最新位置に更新 (Codex P2 第7ラウンド —
         // 一時停止中に境界手前へ scrub すると即ループ開始点へ戻されるのを防ぐ)。
-        let (cur, serial, chapters_owned, is_playing, speed) = {
+        let (cur, serial, is_playing, speed) = {
             let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) else {
                 return None;
             };
-            let chapters = player
-                .info()
-                .map(|i| i.chapters.clone())
-                .unwrap_or_default();
             (
                 player.position_secs(),
                 player.current_seek_serial(),
-                chapters,
                 player.is_playing(),
                 player.playback_speed(),
             )
@@ -7851,6 +7875,18 @@ impl App {
             return None;
         }
 
+        if let crate::video::AbRepeatState::Active { a, b } = self.player_ab_repeat(fs_idx) {
+            return self.tick_ab_repeat_boundary(fs_idx, cur, serial, speed, a, b);
+        }
+        let display_mode = self.settings.video_loop_mode;
+        // 早期 return: HUD 表示は CH/BM でも、effective が Off/Full なら何もしない
+        // (= データ無し動画では境界 tick が発火しない)。
+        if matches!(
+            display_mode,
+            crate::settings::VideoLoopMode::Off | crate::settings::VideoLoopMode::Full
+        ) {
+            return None;
+        }
         // bookmarks は cache 直読み (DB fallback しない)
         let bookmarks = match self
             .fullscreen_video_marker_cache
@@ -7861,6 +7897,13 @@ impl App {
             None => return None,
         };
 
+        let chapters_owned = match self.fs_cache.get(&fs_idx) {
+            Some(FsCacheEntry::Video { player, .. }) => player
+                .info()
+                .map(|i| i.chapters.clone())
+                .unwrap_or_default(),
+            _ => return None,
+        };
         let chapter_starts = crate::video::decoder::boundary_starts_from_chapters(&chapters_owned);
         let bookmark_starts = crate::video_bookmarks::boundary_starts_from_bookmarks(&bookmarks);
         let has_ch = !chapter_starts.is_empty();
@@ -9304,6 +9347,7 @@ impl App {
             prev_file: self.keymap.first_chord_label(KeyAction::VideoPrevFile),
             mute: self.keymap.first_chord_label(KeyAction::VideoMute),
             loop_mode: self.keymap.first_chord_label(KeyAction::VideoLoop),
+            ab_repeat: self.keymap.first_chord_label(KeyAction::VideoAbRepeat),
             marker_prev: self.keymap.first_chord_label(KeyAction::VideoMarkerPrev),
             marker_next: self.keymap.first_chord_label(KeyAction::VideoMarkerNext),
             pin: self.keymap.first_chord_label(KeyAction::VideoPin),
@@ -9835,6 +9879,7 @@ impl App {
                 info_locked: self.fs_info_panel.locked,
                 suppression: self.settings.fullscreen_chrome_suppression,
                 notification_duration: self.settings.notification_duration,
+                progress_style: self.settings.fullscreen_progress_style.normalized(),
             },
             detached,
         }
@@ -12998,7 +13043,10 @@ impl App {
             && !self.normalize_scan_is_modal_for_current_player(fs_idx)
             && !self.native_video_script_input_blocked()
             && self.fs_context_menu_idx.is_none()
-            && !(action == KeyAction::VideoLoop && self.video_continuous_mode.is_enabled())
+            && !(action == KeyAction::VideoLoop
+                && (self.video_continuous_mode.is_enabled()
+                    || !self.player_ab_repeat(fs_idx).is_off()))
+            && !(action == KeyAction::VideoAbRepeat && self.video_continuous_mode.is_enabled())
     }
 
     pub(crate) fn execute_video_key_action(
@@ -13030,6 +13078,7 @@ impl App {
                     | KeyAction::VideoVolumeUp
                     | KeyAction::VideoVolumeDown
                     | KeyAction::VideoLoop
+                    | KeyAction::VideoAbRepeat
                     | KeyAction::VideoSeekStart
                     | KeyAction::VideoSeekBackSmall
                     | KeyAction::VideoSeekForwardSmall
@@ -13270,6 +13319,11 @@ impl App {
             KeyAction::VideoMute => {
                 if self.toggle_video_session_mute_for_fs_idx(fs_idx) && surface == Native {
                     self.request_native_video_hud_repaint(ctx);
+                }
+            }
+            KeyAction::VideoAbRepeat => {
+                if !self.advance_ab_repeat(ctx, fs_idx, surface) {
+                    return rejected();
                 }
             }
             KeyAction::VideoLoop => {
@@ -14054,6 +14108,20 @@ impl App {
                 NativeVideoKeyOutcome::Action(KeyAction::VideoMute)
             }
             // L: loop (4 段階サイクル: Off → Full → Chapter → Bookmark)
+            _ if !key.repeat
+                && self
+                    .keymap
+                    .matches_vk_action(KeyAction::VideoAbRepeat, &key) =>
+            {
+                self.execute_video_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoAbRepeat,
+                    VideoKeyActionSurface::Native,
+                );
+                hud_activity = false;
+                NativeVideoKeyOutcome::Action(KeyAction::VideoAbRepeat)
+            }
             _ if !key.repeat && self.keymap.matches_vk_action(KeyAction::VideoLoop, &key) => {
                 self.execute_video_key_action(
                     ctx,
@@ -17266,7 +17334,10 @@ impl App {
         let started_at = context_menu_tests::PressTimeForTest(started_at);
         let click_like =
             moved_sq <= 36 && started_at.elapsed() <= std::time::Duration::from_millis(500);
-        if !click_like || self.dsp_bridge.has_visible_editor() {
+        if !click_like
+            || !self.settings.video_click_toggles_playback
+            || self.dsp_bridge.has_visible_editor()
+        {
             return None;
         }
         self.handle_native_video_toggle_play_command(ctx, fs_idx);
@@ -19261,6 +19332,47 @@ mod configurable_video_seek_dispatch_tests {
         reset_seek_player(&mut app, idx);
         app.fullscreen_idx = Some(idx);
         (app, idx)
+    }
+
+    #[test]
+    fn ab_repeat_native_key_dispatch_ignores_repeat_and_uses_rebound_action() {
+        use crate::video::AbRepeatState;
+        let (mut app, idx) = setup_seek_app();
+        app.settings.audio_normalize_enabled = false;
+        app.video_continuous_mode = crate::video::VideoContinuousMode::Off;
+        app.fs_video_player(idx)
+            .unwrap()
+            .set_playing_with_origin(false, crate::video::PlaybackStartOrigin::UserPlay);
+        app.fs_video_player(idx).unwrap().set_position_for_test(2.0);
+        app.keymap = crate::keymap::Keymap::from_ini_str("[FsVideo]\nVideoAbRepeat = Shift+L\n");
+        let ctx = egui::Context::default();
+        let mut key = crate::video::native_window::NativeVideoKeyEvent {
+            receipt: crate::mouse_seek_debug::test_receipt(1),
+            virtual_key: 0x4c,
+            scan_code: 0,
+            extended: false,
+            shift: true,
+            ctrl: false,
+            alt: false,
+            repeat: true,
+        };
+        app.dispatch_native_video_key_event(&ctx, idx, key);
+        assert_eq!(app.player_ab_repeat(idx), AbRepeatState::Off);
+        key.repeat = false;
+        app.dispatch_native_video_key_event(&ctx, idx, key);
+        assert_eq!(
+            app.player_ab_repeat(idx),
+            AbRepeatState::APending { a: 2.0 }
+        );
+        app.keymap = crate::keymap::Keymap::from_ini_str("[FsVideo]\nVideoAbRepeat = F16\n");
+        key.virtual_key = 0x7f;
+        key.shift = false;
+        app.fs_video_player(idx).unwrap().set_position_for_test(8.0);
+        app.dispatch_native_video_key_event(&ctx, idx, key);
+        assert_eq!(
+            app.player_ab_repeat(idx),
+            AbRepeatState::Active { a: 2.0, b: 8.0 }
+        );
     }
 
     #[test]

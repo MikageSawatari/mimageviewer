@@ -29,6 +29,31 @@ use egui_kittest::kittest::NodeT;
 use egui_kittest::{Harness, kittest::Queryable};
 
 #[test]
+fn fullscreen_progress_line_fixed_phase() {
+    snapshot_with_theme(
+        "fullscreen_progress_line_fixed_phase",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        mimageviewer::draw_progress_line_snapshot_fixture,
+    );
+}
+
+#[test]
+fn fullscreen_progress_details_narrow() {
+    let mut harness = test_ui::builder()
+        .with_size(egui::vec2(320.0, 360.0))
+        .with_context_setup(|ctx| {
+            install_app_fonts(ctx);
+            mimageviewer::os_theme::apply_resolved(
+                ctx,
+                mimageviewer::os_theme::ResolvedTheme::Dark,
+            );
+        })
+        .build_ui(mimageviewer::draw_progress_details_snapshot_fixture);
+    harness.run_steps(6);
+    harness.snapshot("fullscreen_progress_details_narrow");
+}
+
+#[test]
 fn name_part_dialog_small_screen() {
     let mut h = test_ui::builder()
         .with_size(egui::vec2(1093.0, 614.0))
@@ -4338,6 +4363,18 @@ fn preferences_video_bar_visibility_dark() {
 }
 
 #[test]
+fn preferences_video_click_play_pause_dark() {
+    snapshot_with_theme(
+        "preferences_video_click_play_pause_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        |ui| {
+            ui.set_width(440.0);
+            mimageviewer::draw_video_click_play_pause_snapshot_fixture(ui);
+        },
+    );
+}
+
+#[test]
 fn preferences_effetune_input_limit_dark() {
     snapshot_with_theme(
         "preferences_effetune_input_limit_dark",
@@ -6436,6 +6473,52 @@ fn tracks_hud_native_543pt_dark() {
         egui::vec2(543.0, 360.0),
         None,
         mimageviewer::video::native_presenter::draw_native_multitrack_bottom_snapshot_fixture,
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn ab_repeat_native_active_hud_dark() {
+    snapshot_with_theme_at_size(
+        "ab_repeat_native_active_hud_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(1200.0, 180.0),
+        None,
+        mimageviewer::video::native_presenter::draw_native_ab_repeat_snapshot_fixture,
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn ab_repeat_music_pending_hud_dark() {
+    snapshot_with_theme_at_size(
+        "ab_repeat_music_pending_hud_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(1000.0, 180.0),
+        None,
+        mimageviewer::ui_music_panels::draw_music_ab_repeat_snapshot_fixture,
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn ab_repeat_native_continuous_hud_dark() {
+    snapshot_with_theme_at_size(
+        "ab_repeat_native_continuous_hud_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(1200.0, 180.0), None,
+        mimageviewer::video::native_presenter::draw_native_ab_repeat_continuous_snapshot_fixture,
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn ab_repeat_music_continuous_hud_dark() {
+    snapshot_with_theme_at_size(
+        "ab_repeat_music_continuous_hud_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(1000.0, 180.0), None,
+        mimageviewer::ui_music_panels::draw_music_ab_repeat_continuous_snapshot_fixture,
     );
 }
 

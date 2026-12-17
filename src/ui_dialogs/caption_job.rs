@@ -737,6 +737,34 @@ mod tests {
         (CaptionJob::new(worker, cancel), commands, events)
     }
 
+    #[test]
+    fn caption_job_progress_stop_with_preferences_and_tagger_confirmation() {
+        use crate::ui_dialogs::preferences::{PreferencesOpenRequest, PreferencesPage};
+        for remove in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let (mut job, _commands, _events) = job();
+            job.append(window_targets(2));
+            job.advance().unwrap();
+            app.caption_job = Some(job);
+            app.show_caption_progress = true;
+            app.open_preferences_request(PreferencesOpenRequest {
+                page: PreferencesPage::Startup,
+                anchor: None,
+            });
+            app.tagger_setup.set_confirmation_for_test(remove);
+            crate::ui_dialogs::modal_backdrop::test_support::check_real_progress_peer(
+                app,
+                |app, ctx| {
+                    app.show_caption_job_progress(ctx);
+                    app.show_tagger_setup_dialog(ctx);
+                    app.show_preferences_dialog(ctx);
+                },
+                |app| app.caption_job.as_ref().unwrap().state == JobState::Stopping,
+                egui::Id::unique("tagger_model_dialog"),
+            );
+        }
+    }
+
     fn assert_item(commands: &mpsc::Receiver<CaptionWorkerCommand>, expected: &str) {
         match commands.try_recv().unwrap() {
             CaptionWorkerCommand::Item(path) => {

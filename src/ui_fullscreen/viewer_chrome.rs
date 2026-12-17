@@ -507,6 +507,9 @@ impl App {
         ui: &mut egui::Ui,
         full_rect: egui::Rect,
         ctx: &egui::Context,
+        presentation: FsProgressStyle,
+        line: &mut FsProgressLine,
+        top_bar: Option<egui::Rect>,
     ) {
         // ── 右上フィードバックトースト ──
         let ring_surface_context =
@@ -526,15 +529,23 @@ impl App {
             full_rect,
             crate::app::ActionSurface::Viewer,
         );
-        self.draw_feedback_toast(ui, full_rect, ctx, crate::app::ActionSurface::Viewer);
+        self.draw_feedback_toast_progress(
+            ui,
+            full_rect,
+            ctx,
+            crate::app::ActionSurface::Viewer,
+            presentation,
+            line,
+            top_bar,
+        );
 
-        self.draw_colorize_wait_overlay(ui, full_rect, ctx);
+        self.draw_colorize_wait_overlay_progress(ui, full_rect, ctx, presentation, line);
 
         // ── スタンプ埋め込み worker の進行表示 (中央「読み込み中」) ──
-        self.draw_stamp_embed_overlay(ui, full_rect, ctx);
+        self.draw_stamp_embed_overlay_progress(ui, full_rect, ctx, presentation, line);
 
         // ── 注釈ベイク worker の進行表示 (中央「テキスト処理中…」) ──
-        self.draw_comic_bake_overlay(ui, full_rect, ctx);
+        self.draw_comic_bake_overlay_progress(ui, full_rect, ctx, presentation, line);
 
         // 動画ブックマーク名編集ダイアログは native presenter overlay の
         // 中で描画される (= `native_presenter/overlay_draw.rs::draw_native_*`)。

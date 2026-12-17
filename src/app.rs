@@ -727,6 +727,7 @@ thread_local! {
     /// Exercise the boundary between a complete read and installing its cache.
     pub(crate) static RATING_AFTER_MATERIALIZE_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce(&mut App)>>> = const { std::cell::RefCell::new(None) };
 }
+mod ab_repeat;
 #[cfg(windows)]
 mod native_video;
 #[cfg(all(test, windows))]
@@ -4560,6 +4561,7 @@ pub(crate) struct ParkedLiveMusicWindowInfo {
     pub(crate) volume: f64,
     pub(crate) muted: bool,
     pub(crate) loop_mode: crate::settings::VideoLoopMode,
+    pub(crate) ab_repeat: crate::video::AbRepeatState,
     pub(crate) continuous_mode: crate::video::VideoContinuousMode,
     pub(crate) row_secs: f64,
     pub(crate) normalize_ui_state: crate::video::normalize_types::NormalizeUiState,
@@ -20613,6 +20615,9 @@ pub struct App {
     pub(crate) auto_tag: Option<Box<crate::auto_tag_job::AutoTagActivity>>,
     pub(crate) auto_tag_dictionary: Option<Box<crate::auto_tags::AutoTagDisplayStartup>>,
     pub(crate) tagger_setup: Box<crate::ui_dialogs::tagger_addon::TaggerSetup>,
+    /// Rewritten by the tagger draw slot; keeps preferences blocked on its closing pass.
+    /// Requires show_tagger_setup_dialog before preferences on every pass.
+    pub(crate) tagger_modal_before_draw: bool,
     #[cfg(windows)]
     pub(crate) show_auto_tag_progress: bool,
     #[cfg(windows)]
@@ -23538,6 +23543,7 @@ impl App {
             auto_tag: None,
             auto_tag_dictionary: None,
             tagger_setup: Default::default(),
+            tagger_modal_before_draw: false,
             #[cfg(windows)]
             show_auto_tag_progress: false,
             #[cfg(windows)]
@@ -72894,6 +72900,10 @@ impl App {
             volume,
             muted,
             loop_mode: self.settings.video_loop_mode,
+            ab_repeat: match context.fs_cache().get(&idx) {
+                Some(FsCacheEntry::Video { player, .. }) => player.ab_repeat(),
+                _ => crate::video::AbRepeatState::Off,
+            },
             continuous_mode: self.video_continuous_mode,
             row_secs: self.music_timeline_row_secs,
             normalize_ui_state: context.normalize_ui_state(idx).unwrap_or_default(),
@@ -79811,11 +79821,14 @@ impl App {
         // owner's scan here; resolver requests, failed candidates, and superseded targets leave
         // its scan and provisional gain untouched. The same owner cleanup is used when the old
         // player is evicted or the fullscreen session closes.
-        #[cfg(windows)]
         if let Some(previous_idx) = self
             .fullscreen_idx
             .filter(|&previous_idx| previous_idx != idx)
         {
+            if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&previous_idx) {
+                player.clear_ab_repeat();
+            }
+            #[cfg(windows)]
             self.cleanup_normalize_state_for_fs_idx(previous_idx);
         }
         if self.fullscreen_idx.is_none() {
@@ -108922,16 +108935,7 @@ impl App {
             self.settings.video_continuous_mode = mode;
             self.settings.save();
         }
-        if mode.is_enabled() {
-            if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
-                player.set_loop_enabled(false);
-                #[cfg(windows)]
-                player.set_native_loop_enabled(false);
-            }
-        } else {
-            #[cfg(windows)]
-            self.apply_loop_mode_to_player(fs_idx);
-        }
+        self.apply_current_media_loop_mode(fs_idx);
         #[cfg(windows)]
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
             player.set_native_continuous_mode(mode);
@@ -108939,7 +108943,11 @@ impl App {
         let toast = mode.label().to_string();
         #[cfg(windows)]
         {
-            self.show_native_video_overlay_toast(toast, false);
+            if self.fs_music_view_active(fs_idx) {
+                self.show_feedback_toast(toast);
+            } else {
+                self.show_native_video_overlay_toast(toast, false);
+            }
             self.mark_native_video_hud_activity(ctx);
         }
         #[cfg(not(windows))]
@@ -109243,9 +109251,21 @@ impl App {
         if self.fullscreen_idx != Some(fs_idx) {
             return;
         }
-        if self.video_continuous_mode.is_enabled() {
+        let ab = self.player_ab_repeat(fs_idx);
+        let playback = crate::video::ab_repeat::effective_loop_playback(
+            self.video_continuous_mode.is_enabled(),
+            ab,
+            self.settings.video_loop_mode,
+            false,
+            false,
+        );
+        // Applying loop intent must not consume a crossing before the boundary tick.
+        if self.video_continuous_mode.is_enabled() || playback.ab_target.is_some() {
             if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
-                player.set_loop_enabled(false);
+                player.set_loop_enabled(playback.enabled);
+                if let Some(a) = playback.ab_target {
+                    player.set_loop_target_secs(a);
+                }
             }
             return;
         }
@@ -109268,7 +109288,14 @@ impl App {
             // Off / Full / (Chapter は音声で Full に降格) はすべて先頭ループ (target=0.0)。
             _ => 0.0,
         };
-        let enabled = !matches!(eff, crate::settings::VideoLoopMode::Off);
+        let enabled = crate::video::ab_repeat::effective_loop_playback(
+            false,
+            ab,
+            display_mode,
+            false,
+            has_bm,
+        )
+        .enabled;
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
             player.set_loop_enabled(enabled);
             player.set_loop_target_secs(target);
@@ -109287,13 +109314,6 @@ impl App {
         if self.video_continuous_mode.is_enabled() {
             return None;
         }
-        let starts = self.music_bookmark_starts_for(fs_idx);
-        let has_bm = !starts.is_empty();
-        let eff =
-            crate::settings::effective_loop_mode(self.settings.video_loop_mode, false, has_bm);
-        if !matches!(eff, crate::settings::VideoLoopMode::Bookmark) {
-            return None;
-        }
         let (cur, serial, is_playing, speed) = match self.fs_cache.get(&fs_idx) {
             Some(FsCacheEntry::Video { player, .. }) => (
                 player.position_secs(),
@@ -109305,6 +109325,16 @@ impl App {
         };
         if !is_playing {
             self.last_loop_pos.insert(fs_idx, (cur, serial));
+            return None;
+        }
+        if let crate::video::AbRepeatState::Active { a, b } = self.player_ab_repeat(fs_idx) {
+            return self.tick_ab_repeat_boundary(fs_idx, cur, serial, speed, a, b);
+        }
+        let starts = self.music_bookmark_starts_for(fs_idx);
+        let has_bm = !starts.is_empty();
+        let eff =
+            crate::settings::effective_loop_mode(self.settings.video_loop_mode, false, has_bm);
+        if !matches!(eff, crate::settings::VideoLoopMode::Bookmark) {
             return None;
         }
         let (prev_pos, prev_serial) = self
@@ -109376,6 +109406,10 @@ impl App {
             self.show_feedback_warning("連続再生中はループ無効".to_string());
             return;
         }
+        if !self.player_ab_repeat(fs_idx).is_off() {
+            self.show_feedback_warning("A-B リピート中はループを切り替えられません".into());
+            return;
+        }
         let has_bm = !self.music_bookmark_starts_for(fs_idx).is_empty();
         let next = crate::settings::cycle_loop_mode(self.settings.video_loop_mode, false, has_bm);
         self.settings.video_loop_mode = next;
@@ -109411,13 +109445,7 @@ impl App {
             self.settings.video_continuous_mode = mode;
             self.settings.save();
         }
-        if mode.is_enabled() {
-            if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
-                player.set_loop_enabled(false);
-            }
-        } else {
-            self.apply_music_loop_mode(fs_idx);
-        }
+        self.apply_current_media_loop_mode(fs_idx);
         self.show_feedback_toast(mode.label().to_string());
     }
 
@@ -109792,9 +109820,14 @@ impl App {
                         .map(|c| !c.bookmarks.is_empty())
                         .unwrap_or(false)
                 };
-                let eff = crate::settings::effective_loop_mode(display_mode, has_ch, has_bm);
-                let enabled =
-                    !continuous_enabled && !matches!(eff, crate::settings::VideoLoopMode::Off);
+                let enabled = crate::video::ab_repeat::effective_loop_playback(
+                    continuous_enabled,
+                    player.ab_repeat(),
+                    display_mode,
+                    has_ch,
+                    has_bm,
+                )
+                .enabled;
                 player.set_loop_enabled(enabled);
                 #[cfg(windows)]
                 player.set_native_loop_enabled(enabled);
@@ -109802,6 +109835,8 @@ impl App {
                 player.set_native_loop_mode(display_mode); // HUD は user intent
                 #[cfg(windows)]
                 player.set_native_continuous_mode(continuous_mode);
+                #[cfg(windows)]
+                player.set_native_ab_repeat(player.ab_repeat());
                 // loop_target_secs は apply_loop_mode_to_player / boundary tick で維持済み。
                 // ここでは触らない (毎 tick 上書きすると再生中のセクションループが崩れる)。
                 active_video_indices.push(*idx);
@@ -110128,6 +110163,12 @@ impl App {
                         merge_repaint_deadline(&mut next_repaint, deadline);
                     }
                 }
+            }
+        } else {
+            // No baseline while boundaries are disabled. The first enabled tick
+            // resumes from its current position instead of crossing the disabled interval.
+            for idx in &active_video_indices {
+                self.last_loop_pos.remove(idx);
             }
         }
         // ピン留め時に thumb worker キャッシュが空だった場合、後続フレームで完了を

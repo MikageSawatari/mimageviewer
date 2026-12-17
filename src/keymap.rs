@@ -2035,6 +2035,7 @@ pub enum KeyAction {
     VideoPrevFile,
     VideoMute,
     VideoLoop,
+    VideoAbRepeat,
     VideoRotateCw,
     VideoRotateCcw,
     VideoMarkerPrev,
@@ -2765,6 +2766,7 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::VideoPrevFile,
     KeyAction::VideoMute,
     KeyAction::VideoLoop,
+    KeyAction::VideoAbRepeat,
     KeyAction::VideoRotateCw,
     KeyAction::VideoRotateCcw,
     KeyAction::VideoMarkerPrev,
@@ -5219,6 +5221,7 @@ impl KeyAction {
             VideoPrevFile => "VideoPrevFile",
             VideoMute => "VideoMute",
             VideoLoop => "VideoLoop",
+            VideoAbRepeat => "VideoAbRepeat",
             VideoRotateCw => "VideoRotateCw",
             VideoRotateCcw => "VideoRotateCcw",
             VideoMarkerPrev => "VideoMarkerPrev",
@@ -6112,6 +6115,7 @@ impl KeyAction {
             VideoPrevFile => "前のファイルへ移動する",
             VideoMute => "動画のミュートを切り替える",
             VideoLoop => "動画のループ方式を順に切り替える",
+            VideoAbRepeat => "A-B リピートの A・B を決める / 解除する",
             VideoRotateCw => "現在の動画を右に90度回転する",
             VideoRotateCcw => "現在の動画を左に90度回転する",
             VideoMarkerPrev => "前のチャプター/ブックマーク/ピンへ移動する",
@@ -6793,6 +6797,7 @@ impl KeyAction {
             | VideoPrevFile
             | VideoMute
             | VideoLoop
+            | VideoAbRepeat
             | VideoRotateCw
             | VideoRotateCcw
             | VideoMarkerPrev
@@ -7470,6 +7475,7 @@ impl KeyAction {
             | VideoPrevFile
             | VideoMute
             | VideoLoop
+            | VideoAbRepeat
             | VideoRotateCw
             | VideoRotateCcw
             | VideoMarkerPrev
@@ -8162,6 +8168,7 @@ impl KeyAction {
             VideoPrevFile => ChordList::one(Chord::key(Up)),
             VideoMute => ChordList::one(Chord::key(M)),
             VideoLoop => ChordList::one(Chord::key(L)),
+            VideoAbRepeat => ChordList::one(Chord::shift(L)),
             VideoRotateCw => ChordList::one(Chord::key(R)),
             VideoRotateCcw => ChordList::one(Chord::shift(R)),
             VideoMarkerPrev => ChordList::one(Chord::key(J)),
@@ -13457,6 +13464,35 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn video_ab_repeat_default_and_ini_roundtrip_without_conflicts() {
+        let action = KeyAction::VideoAbRepeat;
+        let chord = Chord::shift(KeyName::L);
+        assert!(KeyAction::all().contains(&action));
+        assert_eq!(action.ini_name(), "VideoAbRepeat");
+        assert_eq!(KeyAction::parse_ini_name(action.ini_name()), Some(action));
+        assert_eq!(action.context(), KeyContext::FsVideo);
+        assert_eq!(action.trigger(), KeyTrigger::Press);
+        assert_eq!(
+            action.default_chords().iter().collect::<Vec<_>>(),
+            vec![chord]
+        );
+        assert!(
+            KeyAction::all()
+                .iter()
+                .copied()
+                .filter(|&other| other != action)
+                .all(|other| !other.default_chords().iter().any(|other| other == chord))
+        );
+        let keymap = Keymap::from_ini_str("[FsVideo]\nVideoAbRepeat = Shift+L\n");
+        assert!(keymap.warnings().is_empty());
+        assert_eq!(keymap.effective_chords(action), vec![chord]);
+        let restored = Keymap::from_settings(&KeymapSettings::from_keymap(&keymap));
+        assert_eq!(restored.effective_chords(action), vec![chord]);
+        // A-B is deliberately keyboard / HUD only; no ring action is introduced.
+        assert!(!ring_action_enum_names_from_source().contains("VideoAbRepeat"));
     }
 
     /// 一覧の一括書き出しは、フルスクリーンの書き出しと**別の action** として持つ。

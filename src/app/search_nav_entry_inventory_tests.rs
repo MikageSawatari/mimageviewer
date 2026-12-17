@@ -615,6 +615,7 @@ fn key_entry(action: KeyAction) -> Entry {
         | VideoVolumeDown
         | VideoMute
         | VideoLoop
+        | VideoAbRepeat
         | VideoRotateCw
         | VideoRotateCcw
         | VideoMarkerPrev

@@ -1990,6 +1990,12 @@ F12 は F11 のフルスクリーン / ウィンドウ内選択を変更せず�
   チャプター開始へ自動 seek する。ブックマークループも同様にブックマーク区間を繰り返す。
   当該動画にデータが無い場合は全体ループとして動作 (ボタン表示はユーザー設定モードを維持)。
   ループボタンの上には現モードを示す「CH」テキストまたはブックマークアイコンが重ねて描画される。
+- 動画・音楽の一時的な A-B リピートは Shift+L / HUD「A-B」で A 指定 → B 指定 → 解除。
+  通常ループ設定を変えず、連続再生 → Active A-B → 通常ループの順で実効動作を決める。
+  APending も含め L の切り替えは拒否する。連続再生中は A/B を保持して無効として扱い、
+  灰色で表示する。連続再生を切ると同じ区間が再び有効になる。
+  状態は player の寿命と別 item への open 受理で消え、同 item の refresh では保持する。
+  詳細は [動画設計の A-B リピート](video-architecture.md#a-b-リピート-11143) を正本とする。
 - 動画連続再生は HUD の連続再生ボタンで 3 段階サイクル切替する
   (オフ → 連続再生 → 連続再生 + ループ → オフ)。設定キー
   `video_continuous_mode` に保存され、動画切替とアプリ再起動後も維持される。
@@ -3162,6 +3168,7 @@ typed event の送信だけを行い、前面化しない。受付できない�
 | `video_start_muted` | bool | false | 起動時にセッション初期ミュートを true にする安全スイッチ。起動後の動画切替では `video_muted` / HUD の現在状態を優先する |
 | `video_muted` | bool | false | HUD のミュートボタン / M キーで最後に選んだミュート状態。動画切替と次回起動へ引き継ぐ |
 | `video_hw_decode` | bool | true | Windows D3D11VA ハードウェアデコードを試みる。D3D11VA 非対応 codec は CPU デコード、D3D11VA 対応 codec の HW 経路失敗は再生エラー |
+| `video_click_toggles_playback` | bool | true | 動画の画面の左クリック (egui の動画・動画→音声モードではタップも) で再生 / 一時停止する。OFF でも操作バー・キー・リング・ゲームパッドの明示操作は有効。環境設定 → 動画 (`video/click-play-pause`) |
 | `video_deinterlace` | VideoDeinterlaceMode | Auto | 動画再生時のデインターレース（Off / Auto / On）。Auto は frame interlaced flag と stream field_order を参照し、Auto/On は FFmpeg bwdif を表示前に適用 |
 | `video_scale_filter` | VideoScaleFilter | Standard | 動画の拡大方法。OsDefault / Standard / Sharp / Nearest / Anime |
 | `video_downscale_smoothing_percent` | u32 | 0 | 動画専用の「縮小時のなめらかさ」。0〜100・10刻みに正規化し、Lanczos3 の blur 1.00〜1.30 へ対応させる。静止画側の同名設定とは共有しない |
@@ -4188,3 +4195,13 @@ agent IPCは8→9、版8の型・tool/schema・出力を凍結する。データ
 前回値・プリセットはCombineOptionsだけで、画像ごとのラベル・出力名は含めず、設定の持ち運びから除外する。
 操作はCombineSessionが所有し、Dialog中は一覧と外からの開くを停止する。書き出し中は共通進捗へ移る。
 構成保存・再編集・置き換えはstage Cに分離しており、この段ではDBを作らない。詳細は[設計](image-combine-plan.md)。
+
+
+### 全画面の進み具合の表示
+
+全画面の `fullscreen_progress_style` は `FullscreenProgressStyle::Standard` (既定) / `Subtle`。
+控えめでは対象の待ち・処理と動画シークを上端 3 論理 px の線に集約し、不定を優先、割合は最小を使う。
+上部ホバーまたはタッチのクロム表示で従来の詳細も描く。固定だけでは詳細を出さない。
+処理状況・先読み状況の既存 ON/OFF と遅延は維持する。先読みだけ・完了は線にしない。
+RAW の結果通知、仮表示、最初の動画フレームまでの準備、スライドショー等は従来どおり。
+未知の保存値は標準へ正規化し、取り込みの未知値・欠落値は取り込み先を保つ。
