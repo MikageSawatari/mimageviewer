@@ -109255,16 +109255,13 @@ impl App {
             false,
             false,
         );
+        // Applying loop intent must not consume a crossing before the boundary tick.
         if self.video_continuous_mode.is_enabled() || playback.ab_target.is_some() {
             if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
                 player.set_loop_enabled(playback.enabled);
                 if let Some(a) = playback.ab_target {
                     player.set_loop_target_secs(a);
                 }
-                self.last_loop_pos.insert(
-                    fs_idx,
-                    (player.position_secs(), player.current_seek_serial()),
-                );
             }
             return;
         }
@@ -110164,12 +110161,10 @@ impl App {
                 }
             }
         } else {
-            // Disabled boundary detection still owns a live position/serial baseline.
+            // No baseline while boundaries are disabled. The first enabled tick
+            // resumes from its current position instead of crossing the disabled interval.
             for idx in &active_video_indices {
-                if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(idx) {
-                    self.last_loop_pos
-                        .insert(*idx, (player.position_secs(), player.current_seek_serial()));
-                }
+                self.last_loop_pos.remove(idx);
             }
         }
         // ピン留め時に thumb worker キャッシュが空だった場合、後続フレームで完了を

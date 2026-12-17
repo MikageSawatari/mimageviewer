@@ -3874,6 +3874,10 @@ L の循環に A/B を決める操作を混ぜることもできない。
   - 停止中・コマ送りは `!is_playing` の baseline 更新を先に通るので、内部の `StartPlayback` を出さない。
     seek の coalesce で serial がまだ変わらない間の扱いは今の CH/BM ループと同じ (A-B のために変えない)。
 - **A だけの状態 (APending)** は再生に影響しない (今のループ設定のまま)。シークバーに A の印だけ出す。
+- 連続再生で境界判定が無効の間は baseline を持たない。`poll_video` Phase 3 で各 player の
+  `last_loop_pos` の entry を消し、有効に戻った最初の tick で現在位置と serial を取り直す。
+  Active 中の通常の apply は baseline を変えず、ブックマーク操作などの再適用で B 通過を取りこぼさない。
+  通常の CH/BM も同じ仕組みで、連続再生を切った直後に無効中の境界へ遡って戻らない。
 - 排他は各ボタンでなく **操作の確定する所** で行う:
   - ループの切り替え: `cycle_native_video_loop_common` と `cycle_music_loop_mode` (L・HUD・ゲームパッドの
     リングがここに集まる) で、A-B が Active か APending なら切り替えず「A-B リピート中はループを切り替え

@@ -7770,16 +7770,13 @@ impl App {
             false,
             false,
         );
+        // Applying loop intent must not consume a crossing before the boundary tick.
         if self.video_continuous_mode.is_enabled() || playback.ab_target.is_some() {
             if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
                 player.set_loop_enabled(playback.enabled);
                 if let Some(a) = playback.ab_target {
                     player.set_loop_target_secs(a);
                 }
-                self.last_loop_pos.insert(
-                    fs_idx,
-                    (player.position_secs(), player.current_seek_serial()),
-                );
                 player.set_native_ab_repeat(ab);
                 player.set_native_loop_enabled(playback.enabled);
                 player.set_native_loop_mode(self.settings.video_loop_mode);

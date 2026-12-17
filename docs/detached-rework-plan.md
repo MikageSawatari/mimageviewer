@@ -10141,7 +10141,7 @@ ROOT の `render_main_conversion_dialogs` と update の早期 return で確認�
 [video-architecture.md の「A-B リピート (§1.1143)」](video-architecture.md#a-b-リピート-11143) による。
 A-B の状態は再生中の `VideoPlayer` が持ち (viewer context ごとの `fs_cache` にある)、連続再生の設定は App に 1 つ。
 連続再生中は A-B を消さずに無効として導く (今のループ設定と同じ扱い)。この表示のために
-`src/ui_fullscreen.rs::draw_parked_live_music_window` で、park の時点で写した snapshot の `continuous_mode` を
+`src/ui_fullscreen.rs::draw_parked_live_music_window` で、非操作表示の描画時に対象 context から取得する snapshot の `continuous_mode` を
 描画のたびに App の今の値で上書きし、snapshot に A-B の状態 (`ab_repeat`) を足した。
 それぞれの値をその持ち主 (player / App) から導く変更で、別の context の player を書き換えない。追加の
 フラグ・時間窓・一括 reset・毎 tick の掃除は入れていない。detached の述語、viewport の生成・切り替え、
