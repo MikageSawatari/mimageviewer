@@ -44,7 +44,7 @@ fn remaining_wheel_ordinals(input: &egui::InputState) -> Vec<Option<u32>> {
     ordinals
 }
 
-fn project_wheel_event(
+pub(crate) fn project_wheel_event(
     event: &egui::Event,
     options: egui::InputOptions,
     viewport_height: f32,

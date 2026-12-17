@@ -2194,9 +2194,52 @@ fn decode_composite_source_for_materialization_with_priority_and_target(
     epub_read: Option<&crate::pdf_loader::ReadTarget>,
     priority: crate::pdf_loader::JobPriority,
 ) -> Result<egui::ColorImage, String> {
+    decode_composite_source_checked(
+        source,
+        pdf_long_edge,
+        cancel,
+        raw,
+        epub_read,
+        priority,
+        false,
+    )
+}
+
+/// Same decoder/composition source contract, rejecting animated material.
+pub(crate) fn decode_composite_source_for_materialization_still(
+    source: &CompositeSource,
+    pdf_long_edge: u32,
+    cancel: Arc<AtomicBool>,
+    raw: Option<&crate::raw::RawDecodeContext>,
+) -> Result<egui::ColorImage, String> {
+    decode_composite_source_checked(
+        source,
+        pdf_long_edge,
+        cancel,
+        raw,
+        None,
+        crate::pdf_loader::JobPriority::HighNormal,
+        true,
+    )
+}
+
+fn decode_composite_source_checked(
+    source: &CompositeSource,
+    pdf_long_edge: u32,
+    cancel: Arc<AtomicBool>,
+    raw: Option<&crate::raw::RawDecodeContext>,
+    epub_read: Option<&crate::pdf_loader::ReadTarget>,
+    priority: crate::pdf_loader::JobPriority,
+    reject_animation: bool,
+) -> Result<egui::ColorImage, String> {
     ensure_materialization_not_cancelled(cancel.as_ref())?;
     match source {
         CompositeSource::File { path } => {
+            if reject_animation
+                && crate::canonical_image_loader::materialization_is_animated(path, None)
+            {
+                return Err("アニメーション画像は素材にできません".into());
+            }
             let image = decode_file_color_image(path, raw, &cancel)?;
             ensure_materialization_not_cancelled(cancel.as_ref())?;
             Ok(image)
@@ -2208,6 +2251,14 @@ fn decode_composite_source_for_materialization_with_priority_and_target(
             let bytes = crate::zip_loader::read_entry_bytes(zip_path, entry_name)
                 .map_err(|e| format!("ZIP 内画像を読み取れません: {entry_name}: {e}"))?;
             ensure_materialization_not_cancelled(cancel.as_ref())?;
+            if reject_animation
+                && crate::canonical_image_loader::materialization_is_animated(
+                    Path::new(entry_name),
+                    Some(&bytes),
+                )
+            {
+                return Err("アニメーション画像は素材にできません".into());
+            }
             let image = decode_bytes_color_image(entry_name, &bytes, raw, &cancel)?;
             ensure_materialization_not_cancelled(cancel.as_ref())?;
             Ok(image)

@@ -506,6 +506,16 @@ musicは同じbuilderとrendererを使い、panelの一時状態をnativeと共�
 
 ## 3D 写真の書き出し worker（2026-11-07、段 C）
 
+`DepthExportWorkers::spawn_typed<T>` は進捗と `Finished(Result<T, String>)` / `Cancelled` を
+同一の要求channelへ順に送る。型にかかわらず同じprocess ownerのworker一覧へ登録し、
+受付・retire・終了時joinの所有関係を共有する。従来の `spawn` / `spawn_publishing` は
+worker上で公開後のサイズを取得して `DepthExportSummary` を返すadapterで、UIの結果型は変えない。
+パラパラ再生は `anim_export::encode_with_workers` へステップ→RGBAと並行数を渡す。
+8ステップの受付上限、順序付き消費、子workerの取消とscope joinは切り出し前と同じ。
+画像結合のworkerは `export_material` にPDF注釈準備・出力許可確認・decode/合成を委ね、
+同じ編集snapshotとAI着色export leaseを下見から保存まで保持する。resolverのPDF認証取得の
+差し替えはUIでsnapshotを捕捉する既存位置のままで、同期I/Oの呼び出しは増やさない。
+
 `depth_export.rs` はモーダル操作ごとに `depth-export` thread を1本作る。App の単一
 `depth_export::Operation` が設定画面→実行中→終端表示を所有し、表示素材・設定・回転・UV・
 寸法・下地を凍結する。Remote の local-modal lease は設定画面を開く前に取得し、終端表示を
@@ -3236,6 +3246,28 @@ installer shutdown はこの遮断を迂回して通常終了する。
 - キャンセル遅延: 最大 1 枚デコード分 (数百 ms)
 
 ---
+
+## ループアニメーションのworker・lease・終了所有 (§1.1094)
+
+UIは一つのセッションphaseを進め、workerの終端を非待機pollする。Loading・派生・MaskJobPending・Exportingの各jobには取消と終端があり、UIはjoin/sleepで待たない。ReadingはAI leaseを持たず、Loading/被写体/書き出しはUIで受付を確定した時点で活動leaseを取り、workerの終端まで保持する。領域分割は非AIなのでleaseを取らない。
+
+- 素材: UIで開く時1件の編集snapshotを捕捉し、共通export_materialのworkerでPDF認証のresolve・注釈準備・出力許可・RAW/decode・合成・縮小・hashを行う。snapshotの既存同期読み込みは§1.177の制限で、追加のDB/I/OをUIへ持ち込まない。
+- 派生: immutableなdoc全体のsnapshotをworkerで評価し、freezeはdoc.freezeがある場合だけ評価要求に含める。revision/世代の一致した結果を採用する。source/派生textureのupload枠は出力frame番号で共有し、再passで複数枚を載せない。viewerのfs_upload_backlogとは独立する。
+- 筆/面: strokeはbefore/workと独立previewを持ち、UIでは円/線分のdirty矩形だけ編集・評価・uploadする。各層のpending previewはその層の新revision適用まで保持する。確定後の拡張/ぼかし/場は派生worker、バケツ/囲み/多角形/1px処理は補正レイヤーと同じ同期処理。gradient/vectorのドラッグは輪郭のみ更新する。
+- 被写体/領域: MaskJobPendingがkind/job/対象/編集状態/leaseを所有する。キャンセルは取消を立てて終端を待ち、同時到着の成功も捨ててEditingへ戻る。正常採用は1 Undo、呼吸プリセットのsubject完了はExtendPresetにより追加時の1手へ含める。
+- 色と光/粒子: 既存uniformと評価済みmaskだけを使う。きらめきはGPUで素材を読み、粒子はタイル/寿命/世代をWGSLで評価するため、新しい場・textureを派生workerへ足さない。
+
+ConfirmClearFixedはConfirmResetと同じ採用後の編集状態を所有し、確認中も既存の派生poll・状態/通知帯・自動保存・close経路へ乗る。確認を開く/やめる操作は文書を変えず、削除確定の1回だけadoptし、自動保存対象とする。
+
+AppのLoopAnimDraftWriterはセッションより長く生き、Save/Delete/Readを1本の列で処理する。同じ鍵の待ち命令は最新だけ、Readは待ち内容を優先して検査付きJSON境界を通す。ROOTのrepaint contextは起動時の引渡しで設定する。採用前は保存せず、採用後の確定変更から1.5秒かcloseでenqueueする。process ownerがrun_native後に書き切ってjoinし、UI側close/on_exit/DropはDB I/Oやjoinをしない。保存失敗はログと1回の通知で扱う。
+
+ExportingはEditingと型付きOperationを所有する。UI側のexporting::Operationがallocation_bytes（描画先・readback bufferの予約量）を所有し、Session::vram_bytesが会計に含める。workerへ渡すLoopAnimExportRequestはfrozen doc/gpu・設定・device/queue等を持つが、予約量は持たない。受付で取得したAI活動leaseはArcでOperationとworker closureが共有し、workerはGPU/DB処理終了まで、UI側は終端回収まで保持する。offscreen描画→並行数1の共通anim_export→公開→recipe保存を1jobで行う。進捗と終端はDepthExportEvent<LoopAnimExportOutcome>の1channel、公開後の取消でPublishedをCancelledへ戻さない。通常/Remote tailともpoll_loop_anim_export→apply_loop_anim_export_outcomeを通り、索引失効を適用してから解放する。session/tailの未回収Exportingも書き手busyに含める。
+
+Remote取得時はstroke確定・job取消・最終保存enqueueの後、未完了jobとGPU資源を1つのloop_anim_tailへ移す。全終端までleaseとVramSubsystem::LoopAnimationの会計を維持し、その間は再受付しない。App-global logicがRemote barrier前にpollする。通常終了では取消後に受信口を手放し、workerが独立に持つleaseとprocess ownerが終端/joinを担当する。
+
+LoopAnimIndexは世代付きworkerで出力鍵を読み、通常/tailの書き出し終端を回収した後に失効を読み直す。失敗は以前の鍵集合を保ちログ/通知で扱う。新規/Reopenとも改名移行の待ち/実行中はRead前に受付を断る。Reopenはrecipeだけを読み、work_sizeを維持し、素材採用後にだけ元画像のdraftを置き換える。
+
+[正本](sns-animation-tool-plan.md) §5/§6/§8/§10/§11/§13、[段B記録](sns-animation-tool-stage-b-implementation.md)、[段C記録](sns-animation-tool-stage-c-implementation.md)、[段D記録](sns-animation-tool-stage-d-implementation.md)を参照。A〜Dの関連検証と独立レビューの完了は統括報告に基づく。見た目の利用者確認は別に扱う。
 
 ## 7. パフォーマンス計装 (perf.rs)
 

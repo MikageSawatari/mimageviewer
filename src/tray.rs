@@ -379,6 +379,12 @@ impl TrayController {
         controller
     }
 
+    pub(crate) fn quitting_controller_for_test() -> Self {
+        let controller = Self::controller_for_test();
+        controller.quit_flag.store(true, Ordering::SeqCst);
+        controller
+    }
+
     pub(crate) fn controller_with_events_for_test() -> (Self, Sender<TrayEvent>) {
         let (controller, _commands, events) = Self::new_for_test();
         (controller, events)

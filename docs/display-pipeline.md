@@ -4713,6 +4713,14 @@ edit/final の clone は生存するが、raw cache がある証明には使わ�
 
 ---
 
+## ループアニメーションの独立描画経路 (§1.1094)
+
+ループアニメーションはROOT内の専用モーダルで、通常viewerの表示変換・補正結果cache・detached viewport経路を使わない。保存済み編集のsnapshotを共通export_materialへ渡し、workerで素材を合成・縮小して専用GPU資源へ載せる。PDF認証のresolveと注釈準備もworkerが所有する。
+
+プレビューとoffscreen書き出しは同じrender.wgslを使う。符号化sRGBのpremultiplied素材に変位/流れを適用→下地を合成→色と光→粒子→編集中マスクoverlayの順に描く。色と光・粒子のmaskは出力位置pで評価し、freezeは変位/流れにだけ効く。freeze/cameraはOption<AnimMask>/Option<CameraMotion>で、設定を削除するとNoneになり、無効な保持値は持たない。内容がある設定の削除はConfirmClearFixedで確認し、確定前の描画は元のdocのまま保つ。Layer160 bytes/Frame1376 bytesのuniformと既存mask/fieldを共用し、点/粒はshader内で評価する。VRAMはVramSubsystem::LoopAnimationへ計上する。
+
+stroke_previewは採用済みresident/appliedと独立し、書き出しでは未確定strokeを受け付けない。frame renderer/readbackの資源も同じ会計に含め、Remote tailは全job終端までGPUのArcを保持する。[正本](sns-animation-tool-plan.md) §7/§8と[段D記録](sns-animation-tool-stage-d-implementation.md)を参照。
+
 ## 4. 分岐チェックリスト
 
 修正時、以下の観点で漏れが出やすい。どれかを触るなら全部を確認する:

@@ -136,13 +136,14 @@ pub(crate) enum VramSubsystem {
     DepthParallax,
     PlaneView,
     Flipbook,
+    LoopAnimation,
     Thumbnails,
     ThumbTextures,
     ThumbAdjustTex,
 }
 
 impl VramSubsystem {
-    pub(crate) const ALL: [Self; 18] = [
+    pub(crate) const ALL: [Self; 19] = [
         Self::FsCache,
         Self::FinalCompositeCache,
         Self::AdjustmentCache,
@@ -158,6 +159,7 @@ impl VramSubsystem {
         Self::DepthParallax,
         Self::PlaneView,
         Self::Flipbook,
+        Self::LoopAnimation,
         Self::Thumbnails,
         Self::ThumbTextures,
         Self::ThumbAdjustTex,
@@ -180,6 +182,7 @@ impl VramSubsystem {
             Self::DepthParallax => "depth_parallax",
             Self::PlaneView => "plane_view",
             Self::Flipbook => "flipbook",
+            Self::LoopAnimation => "loop_animation",
             Self::Thumbnails => "thumbnails",
             Self::ThumbTextures => "thumb_textures",
             Self::ThumbAdjustTex => "thumb_adjust_tex",

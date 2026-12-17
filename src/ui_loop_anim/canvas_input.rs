@@ -1,0 +1,365 @@
+//! Sequential transport. Dispatch each sample before considering the next one;
+//! only the dispatcher can accept a press against its current canvas transform.
+use super::*;
+use crate::app::canvas_gesture::CanvasPointerInput as I;
+use crate::keymap::KeyAction;
+
+const BUTTONS: [egui::PointerButton; 2] =
+    [egui::PointerButton::Primary, egui::PointerButton::Middle];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct PointerScope {
+    pub slot: SlotId,
+    pub tool: crate::app::LocalAdjustMaskTool,
+    pub target: crate::app::LocalAdjustMaskEditTarget,
+    pub mask_active: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct PointerOwner {
+    frame: Option<u64>,
+    captures: [Option<Capture>; 2],
+    focused: bool,
+    position: Option<egui::Pos2>,
+}
+impl Default for PointerOwner {
+    fn default() -> Self {
+        Self {
+            frame: None,
+            captures: [None, None],
+            focused: true,
+            position: None,
+        }
+    }
+}
+#[derive(Clone)]
+struct Capture {
+    scope: PointerScope,
+    position: egui::Pos2,
+    modifiers: egui::Modifiers,
+}
+impl PointerOwner {
+    pub(super) fn processed(&self, frame: u64) -> bool {
+        self.frame == Some(frame)
+    }
+    pub(super) fn cancel(&mut self) {
+        self.captures = [None, None];
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ViewHolds {
+    pub pan: bool,
+    pub scrub: bool,
+}
+pub(super) enum Sample {
+    Pointer {
+        button: egui::PointerButton,
+        input: I,
+        click_count: Option<u32>,
+        holds: ViewHolds,
+    },
+    Wheel {
+        position: Option<egui::Pos2>,
+        input: crate::wheel_input::WheelInput,
+        ordinal: u32,
+    },
+}
+
+impl ViewHolds {
+    fn read(ctx: &egui::Context, keymap: &crate::keymap::Keymap) -> Self {
+        // Match the released adjustment canvas: one effective KeyHold level
+        // per frame, with the keymap's physical slot and modifier semantics.
+        let permit = crate::keyboard_input::focused_key_state_permit(ctx);
+        Self {
+            pan: permit.is_some_and(|p| keymap.key_held_action(ctx, p, KeyAction::LaSpacePan)),
+            scrub: permit
+                .is_some_and(|p| keymap.key_held_action(ctx, p, KeyAction::LaScrubZoomHold)),
+        }
+    }
+}
+
+// Retain each remaining pointer/wheel event's raw ordinal for wheel consumption.
+// Claimed keys are not restored: KeyHold is a frame-level keymap observation.
+fn remaining_events(ctx: &egui::Context) -> Vec<(u32, egui::Event)> {
+    ctx.input(|i| {
+        let mut delivered = vec![false; i.raw.events.len()];
+        let mut end = i.raw.events.len();
+        for event in i.events.iter().rev() {
+            if let Some(index) = i.raw.events[..end].iter().rposition(|raw| raw == event) {
+                delivered[index] = true;
+                end = index;
+            }
+        }
+        i.raw
+            .events
+            .iter()
+            .enumerate()
+            .filter_map(|(ordinal, event)| {
+                delivered[ordinal].then(|| (ordinal as u32, event.clone()))
+            })
+            .collect()
+    })
+}
+
+fn emit(
+    dispatch: &mut impl FnMut(Sample) -> Result<bool, String>,
+    emitted: &mut bool,
+    button: egui::PointerButton,
+    input: I,
+    click_count: Option<u32>,
+    holds: ViewHolds,
+) -> Result<bool, String> {
+    *emitted = true;
+    dispatch(Sample::Pointer {
+        button,
+        input,
+        click_count,
+        holds,
+    })
+}
+
+/// `dispatch` accepts a press against the current canvas, or consumes a wheel.
+/// No future capture exists while an old terminal is being dispatched.
+pub(super) fn pointer_inputs(
+    ctx: &egui::Context,
+    owner: &mut PointerOwner,
+    scope: PointerScope,
+    enabled: bool,
+    keymap: &crate::keymap::Keymap,
+    mut dispatch: impl FnMut(Sample) -> Result<bool, String>,
+) -> Result<(), String> {
+    let frame = ctx.cumulative_frame_nr();
+    if owner.processed(frame) {
+        return Ok(());
+    }
+    owner.frame = Some(frame);
+    let events = remaining_events(ctx);
+    // With no position observation in this frame, the context's position is
+    // a stable inherited level. Never borrow a later event's final position.
+    if owner.position.is_none()
+        && !events.iter().any(|(_, e)| {
+            matches!(
+                e,
+                egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. }
+            )
+        })
+    {
+        owner.position = ctx.input(|i| i.pointer.interact_pos());
+    }
+    let mut clicks = ctx.input(|i| {
+        i.pointer
+            .released_buttons_with_click_counts()
+            .collect::<std::collections::VecDeque<_>>()
+    });
+    let holds = ViewHolds::read(ctx, keymap);
+    let mut modifiers = ctx.input(|i| i.modifiers);
+    let mut focused = if events
+        .iter()
+        .any(|(_, e)| matches!(e, egui::Event::WindowFocused(_)))
+    {
+        owner.focused
+    } else {
+        ctx.input(|i| i.focused)
+    };
+    let mut emitted = false;
+    for (button, capture) in BUTTONS.into_iter().zip(&mut owner.captures) {
+        if capture.as_ref().is_some_and(|c| c.scope != scope) || !enabled || !focused {
+            if capture.take().is_some() {
+                emit(&mut dispatch, &mut emitted, button, I::Cancel, None, holds)?;
+            }
+        }
+    }
+    // A release belongs to the current capture only. The next press is not
+    // inspected until dispatch has applied this sample's document/view changes.
+    for (ordinal, event) in events {
+        let click_count = match &event {
+            egui::Event::PointerButton {
+                button,
+                pressed: false,
+                ..
+            }
+            | egui::Event::PointerButtonReleased { button, .. } => clicks
+                .pop_front()
+                .filter(|(b, _)| b == button)
+                .and_then(|(_, click)| click.map(|(_, count)| count)),
+            _ => None,
+        };
+        match event {
+            egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers,
+            } if BUTTONS.contains(&button) => {
+                owner.position = Some(pos);
+                let index = BUTTONS.iter().position(|b| *b == button).unwrap();
+                if pressed {
+                    if enabled
+                        && focused
+                        && emit(
+                            &mut dispatch,
+                            &mut emitted,
+                            button,
+                            I::Press(pos, modifiers),
+                            None,
+                            holds,
+                        )?
+                    {
+                        owner.captures[index] = Some(Capture {
+                            scope,
+                            position: pos,
+                            modifiers,
+                        });
+                    }
+                } else if owner.captures[index].take().is_some() {
+                    emit(
+                        &mut dispatch,
+                        &mut emitted,
+                        button,
+                        I::Move(pos, modifiers),
+                        None,
+                        holds,
+                    )?;
+                    emit(
+                        &mut dispatch,
+                        &mut emitted,
+                        button,
+                        I::Release(pos, modifiers),
+                        click_count,
+                        holds,
+                    )?;
+                }
+            }
+            egui::Event::PointerMoved(pos) => {
+                owner.position = Some(pos);
+                for (button, capture) in BUTTONS.into_iter().zip(&mut owner.captures) {
+                    if let Some(c) = capture {
+                        c.position = pos;
+                        emit(
+                            &mut dispatch,
+                            &mut emitted,
+                            button,
+                            I::Move(pos, c.modifiers),
+                            None,
+                            holds,
+                        )?;
+                    }
+                }
+            }
+            egui::Event::ModifiersChanged(changed) => {
+                modifiers = changed;
+                for (button, capture) in BUTTONS.into_iter().zip(&mut owner.captures) {
+                    if let Some(c) = capture {
+                        c.modifiers = modifiers;
+                        emit(
+                            &mut dispatch,
+                            &mut emitted,
+                            button,
+                            I::Move(c.position, c.modifiers),
+                            None,
+                            holds,
+                        )?;
+                    }
+                }
+            }
+            egui::Event::PointerButtonReleased { button, .. } if BUTTONS.contains(&button) => {
+                let index = BUTTONS.iter().position(|b| *b == button).unwrap();
+                if owner.captures[index].take().is_some() {
+                    emit(&mut dispatch, &mut emitted, button, I::Cancel, None, holds)?;
+                }
+            }
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed: true,
+                modifiers,
+            } if enabled && focused => {
+                owner.position = Some(pos);
+                emit(
+                    &mut dispatch,
+                    &mut emitted,
+                    egui::PointerButton::Primary,
+                    I::Secondary(pos, modifiers),
+                    None,
+                    holds,
+                )?;
+            }
+            egui::Event::WindowFocused(true) => focused = true,
+            egui::Event::WindowFocused(false) | egui::Event::PointerGone => {
+                if matches!(event, egui::Event::WindowFocused(false)) {
+                    focused = false;
+                } else {
+                    owner.position = None;
+                }
+                for (button, capture) in BUTTONS.into_iter().zip(&mut owner.captures) {
+                    if capture.take().is_some() {
+                        emit(&mut dispatch, &mut emitted, button, I::Cancel, None, holds)?;
+                    }
+                }
+            }
+            egui::Event::MouseWheel { .. } if enabled && focused => {
+                let options = ctx.options(|o| o.input_options);
+                if let Some(input) = crate::wheel_input::project_wheel_event(
+                    &event,
+                    options,
+                    ctx.input(|i| i.viewport_rect().height()),
+                ) {
+                    if dispatch(Sample::Wheel {
+                        position: owner.position,
+                        input,
+                        ordinal,
+                    })? {
+                        // Reproject a held pointer after this exact view/radius
+                        // change. Batching wheel with Press must equal two frames.
+                        for (button, capture) in BUTTONS.into_iter().zip(&mut owner.captures) {
+                            if let Some(c) = capture {
+                                emit(
+                                    &mut dispatch,
+                                    &mut emitted,
+                                    button,
+                                    I::Move(c.position, c.modifiers),
+                                    None,
+                                    holds,
+                                )?;
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for (button, capture) in BUTTONS.into_iter().zip(&mut owner.captures) {
+        if (!ctx.input(|i| i.pointer.button_down(button)) || !focused) && capture.take().is_some() {
+            emit(&mut dispatch, &mut emitted, button, I::Cancel, None, holds)?;
+        }
+    }
+    if !emitted && enabled && focused {
+        for (button, capture) in BUTTONS.into_iter().zip(&mut owner.captures) {
+            if let Some(c) = capture {
+                c.modifiers = modifiers;
+                emit(
+                    &mut dispatch,
+                    &mut emitted,
+                    button,
+                    I::Move(c.position, c.modifiers),
+                    None,
+                    holds,
+                )?;
+            }
+        }
+        if !emitted {
+            emit(
+                &mut dispatch,
+                &mut emitted,
+                egui::PointerButton::Primary,
+                I::Hover(owner.position, modifiers),
+                None,
+                holds,
+            )?;
+        }
+    }
+    owner.focused = focused;
+    Ok(())
+}

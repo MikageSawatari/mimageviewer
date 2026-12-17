@@ -1075,6 +1075,8 @@ synthetic keyもlogical registration／key単位で終端権限を持ち、physi
 | `addon.rs` / `vlm_addon_download.rs` | VLM / 深度アドオン共通の schema・HTTP・分割結合・SHA-256・一時ファイルからの配置・取消・再開。`AddonKind` と App 所有の管理 owner が導入／取消／削除を完了通知まで排他にし、状態確認・HTTP・配置・削除は worker 上だけで行う。リンクの拒否は追加モデルの置き場所の根から下に限る (根そのものも拒否、データフォルダ・`addons` を含む根より上は許す。§1.1081)。起動時の確認失敗は未導入 (TRT は破損) とし、削除の印を確認した後の削除失敗だけを削除待ちにする |
 | `vlm_addon.rs` / `depth_addon.rs` | 種別ごとの配布契約。VLM の GGUF / model ID / 4 ファイル検証と互換 API を残し、深度は固定 ONNX / LICENSE / NOTICE を検証。深度保存先は `<data_dir>/addons/depth/` |
 | `depth_export.rs` / `depth_parallax_wgpu/export.rs` / `app/depth_export.rs` / `ui_depth_export.rs` | 3D写真のモーダル書き出し。操作 owner が表示素材・設定とRemote leaseを保持し、workerが画面と同じWGSLでGPU描画・読み戻し・GIF/APNG/映像だけのMP4出力を行う。進行通知で再描画し、一時ファイルは完了時だけ公開する |
+| `anim_export.rs` | セッション非依存のMP4/GIFエンコード。ステップ→RGBA、寸法・時間、呼び出し側の並行数を受け、最大8ステップの順序付き読込とRename/Skip/Replace公開を所有する。パラパラ再生は最大4本（AI時1本）のまま使う |
+| `export_material.rs` | App非依存のworker用素材準備。PDF注釈の座標基準を確定し、出力許可・RAW decode・保存済み編集snapshotの合成を既存順で行う。AI着色のexport leaseを素材準備の所有者の寿命まで保持する |
 | `depth_estimation.rs` | 3D 写真の要求ごとの pending / cancel / reply と process 共通 worker。Condvar と最新 1 件の slot、context 別の supersession、共通 runtime の初期化待ち・固定 504² DA3 推論・要求元 viewport の repaint。段 A は viewer 状態未接続 |
 | `depth_preprocess.rs` | worker 専用の視差正規化・bicubic・guided filter・長辺比例の膨張とぼかし・中央値。R16Float 用 f16 を返し、ガンマ・焦点は描画側へ残す |
 | `ui_dialogs/depth_addon.rs` / `ui_dialogs/model_addon.rs` | App の導入状態 cache から深度の設定ページ・取得／削除 UI を描く。VLM とボタン・進捗を共用し、UI にファイル I/O を追加しない。深度・VLM・ASR・白黒漫画の取得は量の判明後、段階と量を一緒に受け取り、バーと下の段階行を常に描く |
@@ -1173,6 +1175,38 @@ detachedは既存の共通パネルを使い、述語・viewport・bundleの交�
 詳細は [画像の設計 §21.11.2](local-vlm-caption-plan.md#21112-v1-4a-画像の説明文の表示) と
 [本の設計 §21.13](local-vlm-caption-plan.md#2113-v1-4b-の設計-2026-11-03)。
 
+### ループアニメーション (§1.1094)
+
+Appの`Option<LoopAnimSession>`がROOT内のモーダルを1つ所有し、未完了処理の後片付けは`Option<LoopAnimTail>`が1つ所有する。通常viewer・detachedの表示変換や既存の補正文書とは別の所有者である。
+
+| モジュール | 責務 |
+| --- | --- |
+| `loop_anim/model`・`timing` | 最大8効果層、freeze/camera、マスク、出力設定、検査付きrecipe/draft JSON、周期と位相 |
+| `loop_anim/source` / `export_material` | 画像の結合と同じ編集snapshotから素材を準備し、PDF認証解決・注釈・RAW・縮小・hashをworkerで処理 |
+| `loop_anim/derive`（UploadStateを含む）・`render` | 文書全体の派生snapshot、世代/revisionの採用、GPU資源、プレビュー/書き出し共通WGSL |
+| `loop_anim/history`・`autosave` | 50手/512 MiBの履歴、直前リセット1手の保護、採用後のdocの自動保存期限 |
+| `loop_anim/store`（LoopAnimIndexを含む）・`draft_writer` | `loop_animation.db`の検査付き読み書き、プロセス寿命のSave/Delete/Read列、出力鍵の世代付き索引 |
+| `loop_anim/export` / `anim_export`・`anim_export_ui` | 位相ごとのoffscreen描画、MP4/GIFの符号化と公開、公開後のrecipe保存、保存先/命名/警告の共通UI |
+| `loop_anim/presets` | 8つの組み込みプリセットの文書操作。既存層を残して追加し、上限超過は組全体を拒否 |
+| `ui_loop_anim`と子module | phase、開く/閉じる/リセット/書き出し/開き直し、固定パネル、選択、入力、popup、jobと結果適用 |
+| `mask_edit::input` / `mask_edit` / `vector_edit` | 補正レイヤーと共有する入力判断、対象選択、alpha編集と図形変換 |
+
+phaseはReading→必要時ChooseDraft→Loading→Editingを基本に、MaskJobPending・ConfirmReset・ConfirmClearFixed・ExportDialog・Exporting・ExportDoneを同じセッションへ含める。閉じる入口は`close_loop_anim`で、stroke確定→job取消→最終自動保存enqueue→閉鎖。トレイ格納では窓とstrokeを維持し、通常終了を止めない。Remote取得では未完了job・GPUのArc・lease・VRAM会計をtailへ移し、App-global pollが全終端を回収する。
+
+固定のfreeze/cameraはOption<AnimMask>/Option<CameraMotion>で、有効な設定か未設定だけを持つ。CameraMotionはaspectと開始/途中のCameraPose（zoom/center）を正本とし、絶対矩形を保存しない。カメラがある間のUI/出力のaspectはcamera.aspectを読み、比の変更も文書履歴へ入る。Undo/Redoはaspectと両poseを一緒に戻す。カメラ無しではUIの選択値を使う。矩形への変換はmodel::camera_frameだけで、描画・書き出し・枠線・検査が共有する。保存poseはconstrainedと一致することを必須とし、編集側で制約し、検査では不一致を拒否する。描画時に黙って保存値を補正しない。出力候補と枠の表示寸法はwork_size/aspectの画素crop辺長と最大zoomから直接求め、矩形の丸め済みの幅を逆算しない。矩形からのzoom/aspect候補の逆算は無い。初期値は両poseのzoom=1.0/center=crop中心との完全一致。チェックOFFは削除で、初期値から変更がある場合だけConfirmClearFixed { edit, target }で確認する。取消は文書・履歴を変えず、削除確定はedit.adoptで1 Undoにする。無効な保持値という状態は持たない。リセットはNone/Noneへ戻し、SlowZoomはパラメーターのcameraを置換する。未リリースのJSONは新形式だけを読み、旧矩形形式の読み替え・DB移行を加えない。
+
+確定doc、編集中stroke、採用済みGPUを分離する。筆はbefore/work/layer/stroke_previewを持ち、dirty矩形だけ評価・uploadする。保留previewは層別mapで保持し、その層の派生適用または非stroke編集で外す。履歴・削除・取消・closeはdraw側参照も外し、VRAM計上は重複を除く。ベクター/gradientのドラッグは輪郭を更新し、確定時に派生要求を出す。バケツ・囲み/多角形・1px処理は補正レイヤーと同じ同期処理である。
+
+11効果のうち色と光4種は変位/流れと下地合成の後、粒子はその上、編集中マスクは最後に描く。色と光・粒子にはfreezeを掛けない。Layer160 bytes/Frame1376 bytesを維持し、seedは上下16bitを有限f32で渡す。きらめきの要求長さは独立に保存し、実際の支持範囲だけmin(length,grain)とする。追加の場/textureは持たない。
+
+素材snapshotは開く時にUIで1件だけ取得する（画像の結合と同じ§1.177の既知の同期読み込み）。PDF復号と新DBのI/Oはworkerだけが行う。採用後の確定変更から1.5秒、またはcloseでdraft writerへ渡す。Reopenは出力recipeだけを読み、保存したwork_sizeで採用後に元画像のdraftを置き換える。
+
+書き出しは`DepthExportWorkers::spawn_typed`とprocess ownerのjoinを共用し、並行数1で符号化する。通常/tailの結果は`apply_loop_anim_export_outcome`へ集め、公開済みrecipeの索引失効を適用してから資源を解放する。draft writerとsession/tailの未回収Exportingは共通`loop_anim_writes_pending`で書き手busyに数える。改名/削除/移行との順序は既存STORESと共通受付が所有する。
+
+固定通知帯はスクロール外の1行、状態/noticeの有無で本文やpopupを動かさない。wheel所有はパネル先頭で1回決め、popup所有中は本文のmouse_wheelを無効にする。loop専用Pluginのinput_hookが、新RawInputの取込み前に終わった所有者のpendingだけを破棄する。共有keyboard policyのviewport/pass snapshotを参照し、他機能のpopupには作用しない。
+
+正本は[設計書](sns-animation-tool-plan.md)、経緯と統括による検証記録は[段A](sns-animation-tool-stage-a-implementation.md)・[段B](sns-animation-tool-stage-b-implementation.md)・[段C](sns-animation-tool-stage-c-implementation.md)・[段D](sns-animation-tool-stage-d-implementation.md)を参照。A〜Dの実装と関連検証/独立レビューの完了は統括報告に基づく。名称・つまみ・プリセットの見た目の利用者確認は確認用ビルド2で扱う。
+
 ### UI オーバーレイ / ダイアログ
 
 パラパラ再生 (§1.995) は `flipbook/model.rs` の時刻・並び・寸法・GPU 予算の純粋な計算と、
@@ -1201,6 +1235,9 @@ UI の texture 登録は出力フレームごとに 32 MiB / 8 枚まで (最初
 各コマの spec が見えている元パスと名前の材料を保持し、除外後の先頭から保存先と名前を決める。
 名前の展開と元ファイルの実体パス照合は画像エクスポートと共有する。
 保存ファイルは `PartialOutput` で確定し、公開時の連番・スキップ・上書きを worker が扱う。
+エンコードは `anim_export::encode_with_workers` に集約し、再生順・保存先・名前・UIはパラパラ再生側に残す。
+`depth_export::spawn_typed<T>` は進捗と型付き結果を1本のchannelで返す。同じprocess ownerへ登録し、
+既存の3D写真・パラパラ再生は既定型 `DepthExportSummary` と従来のメタデータ取得を保つ。
 AI 拡大 (§23) はセッションの元画像 / AI 拡大の variant と、既存の準備に属する Open / Switch の目的で所有する。
 開くたびに元画像から始め、全画面の自動 AI 拡大の ON/OFF とは連動しない。
 切り替え中は再生操作を止め、専用 worker 1 本から本の AI runner を呼ぶ。runtime の準備待ちから実終了まで活動 lease を保持する。
@@ -1215,6 +1252,9 @@ App は `image_combine: Box<ImageCombineState>` の1ポインタを持ち、sess
 (テスト時の作業量カウンタも含む) をその中にまとめる。`image_combine.session` が
 ReopenLoading / ReopenMissing / Dialog / Writing の単独所有者で、書き出し以外は共通モーダルと document-open admission の両方へ登録する。
 専用スレッド1本が batch の編集snapshotを下見から出力まで保持し、共通 `ExportPending` へ Step / Completed / 終端を送る。
+1件の準備は `export_material::prepare_export_material` と `ExportMaterializer::load` を呼び、
+受け付けたsnapshotは保存時も再利用する。resolverのPDF認証取得は呼び出し側が渡せるが、
+画像の結合は従来の `image_combine_pdf_password` を渡す。
 `ExportOrigin::Combine` の終端・切断・完了後の閉じるは同じ finish handlerへ入り、sessionのtakeで1回だけ採用する。
 保存通知の OpenInViewer は既存の明示パス activation へ渡す。前回値とプリセットは Settings 内にあり、
 構成は worker が `combine.db` へ保存し、画像・フォルダ側サイドカー・設定の持ち運び・メタ情報転送には入れない。
@@ -1234,6 +1274,7 @@ ReopenLoading / ReopenMissing / Dialog / Writing の単独所有者で、書き�
 
 | モジュール | 役割 |
 | --- | --- |
+| `mask_edit/` | Appに依存しないf32 alpha編集・編集対象選択・図形変換。`input.rs`は押下の優先順・対象／道具の切替・継続／終了・頂点戻しの所有の純粋な判断。文書Redo／Undoのキー順は`undo_ops`が所有。入力判断の第2段で補正レイヤーとループ側を同じ判断へ接続（第2段は実行検証待ち） |
 | `ui_adjustment_panel.rs` | 画像フルスクリーン左パネル。`画像補正 / 表示トリム / ブックマーク` の 3 タブを持つ。画像補正はプリセット切替・AI 設定・保存スロットを扱い、ヘッダーの 消しゴム / 補正レイヤー / 隠蔽加工 / 切り取り アイコンからそれぞれ `×` 付き独立左パネルを開く。ブックマークは現在の本のサムネイル一覧、ページ移動、DB 行削除を扱う。エクスポートアイコンは `Ctrl+E` と同じダイアログへ合流する。補正レイヤーは `local_adjust_lab` と同じ左パネル + 右ツールパネル構成で、効果 UI、マスク編集、U²-Netp 被写体生成、クラシック領域分割生成を UI thread 外の worker 経由で扱う |
 | `ui_crop.rs` | 切り取り (crop) モードの独立左パネル。比率選択 / 有効化・解除 / 自動クロップ / X・Y・W・H 数値入力、crop 外暗転 overlay、ハンドルドラッグ、見開きから Single への pivot を扱う。実際の切り出しは capture / export の最終段 (`export_crop.rs`) |
 | `ui_view_trim.rs` / `view_trim.rs` / `view_trim_db.rs` | 表示トリム (読みながら使う表示専用の余白カット)。フルスクリーン左ホバーパネルの `画像補正 / 表示トリム / ブックマーク` タブから、`トリムなし / 自動余白カット（本全体） / 手動設定` をラジオで選ぶ。`手動設定` のときだけスライダーの直上に `適用範囲：[本全体][このページ]` を出し、enabled なページ個別行の有無から選択を導出する。手動設定では単ページ / 見開き連動 / 見開き左右別の 0〜20% トリムを調整する。`draw_fs_image` / `draw_fs_spread` の fit 基準 bbox と描画 UV を変え、bbox 外は背景に落とす。見開き中央側のトリムは左右の見える端を gap に合わせて再配置し、操作判定は見える rect を使う。モード / 本全体設定は本キー、ページ個別設定は `page_path_key` で `view_trim.db` に保存する。表示解決は `idx` ごとにページ個別設定を優先し、無ければ本全体へ戻す。トリムなし / 自動余白カットはページ個別設定を参照しない。mIV Remote の Page worker は DB を read-only で開き、container address・物理表示 slot・見開き相手から同じキーと `None` / `Book` / `Page` / `Auto` の bbox を解決して、端末用 JPEG の resize 前だけ crop する。Remote の変更要求は既存要求ownerがreceiptを待ち、composition serviceのFIFO workerから既存 `ViewTrimDb` へ正規の `ViewTrimBookState` のまま保存し、core の clamp と共通 generation 無効化を通す。Remote からページ個別設定は作らない。Auto の見開き相手は待たず raw decode し、上下を本体と同じ規則で調停する。保存 / エクスポート / crop DB には影響しない |

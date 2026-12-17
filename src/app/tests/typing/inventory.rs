@@ -106,6 +106,12 @@ const INPUT_TESTS: &[Entry] = &[
 
 const EXEMPTIONS: &[Entry] = &[
     exempt(
+        "src/ui_loop_anim.rs",
+        "show_singleline(ui, &mut layer.name,",
+        1,
+        "ループアニメーションの効果名。名前の変更だけで検索や候補更新は起こさず、セッション内の構成へ反映する",
+    ),
+    exempt(
         "src/ui_dialogs/preferences/upscale_select.rs",
         "add_singleline(ui, &mut slot.name,",
         1,

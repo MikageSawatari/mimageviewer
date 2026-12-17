@@ -61,6 +61,7 @@
         <a href="annotation.html">テキスト注釈</a>
         <a href="export.html">エクスポート</a>
         <a href="image-combine.html">画像の結合</a>
+        <a href="loop-animation.html">ループアニメーション</a>
         <a href="clipboard-capture.html">クリップボード取り込み</a>
         <a href="browser-integration.html">ブラウザ連携</a>
         <a href="ref-board.html">付箋ボード</a>
@@ -109,6 +110,7 @@
             <li><a href="#grid-history">検索欄・アドレス欄の履歴</a></li>
           </ul>
         </li>
+        <li><a href="#loop-animation">ループアニメーション</a></li>
         <li><a href="#fullscreen">フルスクリーン表示</a>
           <ul>
             <li><a href="#fs-page-list">本のページ一覧</a></li>
@@ -457,6 +459,17 @@
         </tbody>
       </table>
     </div>
+
+    <h2 id="loop-animation">ループアニメーション</h2>
+    <p>一覧の右クリック「ループアニメーションを作る...」から開きます。マスクの道具・表示・塗る/消す・多角形の確定・図形の削除・パンとズームは、補正レイヤーのマスクの実際のキー割り当てを共通に使います。変更や割り当ての解除も共通です。<a href="loop-animation.html#keys">操作の詳細</a>をご覧ください。</p>
+    <div class="table-wrap"><table><thead><tr><th>キー</th><th>操作</th></tr></thead><tbody>
+      <tr><td>Space（短く押して離す）</td><td>再生・停止。押したままドラッグしてパンした場合は再生を切り替えません。</td></tr>
+      <tr><td>Esc</td><td>メニュー・入力欄・子の画面を優先して閉じる/取り消す。キャンバスでは筆の取り消し、多角形の取り消し、図形の選択の解除、画面を閉じる、の順です。</td></tr>
+      <tr><td>元に戻す（標準Ctrl+Z）</td><td>アプリの割り当てを使い、変更・解除できます。多角形の作成中はCtrl+Zで頂点を戻します。</td></tr>
+      <tr><td>やり直し（Ctrl+Y / Ctrl+Shift+Z）</td><td>固定のキーです。元に戻した編集をやり直します。</td></tr>
+      <tr><td>Shift+ホイール</td><td>マスクの筆の大きさを変えます。</td></tr>
+    </tbody></table></div>
+    <p>ドラッグ中と「書き出しの枠で見る」の間は、構成の元に戻す・やり直しを受け付けません。キャンバスでSpaceやEscをマスクの操作に割り当てた場合、その操作が優先されます。文字や数値の入力中は画面の再生・道具のキーを受け付けません。</p>
 
     <h2 id="fullscreen">フルスクリーン表示</h2>
 

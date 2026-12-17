@@ -387,6 +387,18 @@ disabled だった頃は顕在化していなかった 2 点を併せて修正�
 
 ---
 
+## ループアニメーションと補正レイヤーの境界 (§1.1094)
+
+アニメーションの文書・mask・履歴・保存DBは専用セッションが所有し、補正文書や補正DBへ書かない。素材は共通export_materialにより保存済み編集を反映する。local-adjust-core::MaskSpecと評価関数を共有し、元mask→手動追加/削除→反転→拡張→ぼかしの順を保つ。補正側の不透明度は既存wrapperに残る。
+
+App非依存のf32 alpha編集・対象選択・図形変換をmask_edit/vector_editから呼び、押下優先順、対象/道具切替時の後始末、捕捉・継続・終端、polygon頂点Undoの判断はmask_edit::inputを両側が使う。App/Sessionが状態の読み書き・文書履歴・保存を持つ。未完の囲み/図形作成は正常releaseだけで採用し、中断時は適用済み筆/vector/gradientを確定する。編集OFFは点列/選択を外す。消しゴム・隠蔽のキャンバス入力は変更しない。
+
+全体・手動・線形・円形・輝度・カラーに加えて、被写体は既存subject推論、領域は既存非AI分割を使う。バケツ/囲み/多角形/1px処理は補正レイヤーと同じ同期処理。strokeと層別GPU previewは専用編集状態が所有し、resident/appliedとは分離する。編集対象の元の範囲はmanualならBase、それ以外はNoneで表す。固定のfreeze/cameraは有無だけを持ち、チェックOFFで削除する。初期値から変更があればConfirmClearFixedで確認し、確定だけを1 Undoにする。通常の効果層のenabledとは意味が異なり、無効中の設定やマスクの保持状態を持たない。
+
+loop_anim::presetsの8種は既存層を残して上へ追加する。最大8層を超える組全体は拒否し、カメラは1つを置き換える。新しい層に合うmask対象を選び、呼吸のsubject結果はプリセット追加と同じ1 Undoに含める。アドオンなしの呼吸は全体maskのまま案内し、水面は独立した2つの空manual maskを作り、編集表示/Brushへ戻す。利用者によるプリセット保存は持たず、補正のプリセットDBとは共有しない。名称・つまみ・見た目の利用者確認は確認用ビルド2で扱う。
+
+[正本](sns-animation-tool-plan.md)、[段Bの分岐対応表](sns-animation-tool-stage-b-implementation.md#第2段の分岐対応表-b)、[段D記録](sns-animation-tool-stage-d-implementation.md)を参照。
+
 ## 2. AdjustParams の中身
 
 `manga_upscale: Option<String>` は白黒漫画モデルの重ね方。`None` は使わないで倍率も持たず、

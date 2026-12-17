@@ -6,30 +6,7 @@ use crate::rotation_db::Rotation;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum ExportFormat {
-    #[default]
-    Mp4,
-    Gif,
-}
-
-impl ExportFormat {
-    pub(crate) const ALL: [Self; 2] = [Self::Mp4, Self::Gif];
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Mp4 => "MP4",
-            Self::Gif => "GIF",
-        }
-    }
-
-    pub(crate) fn extension(self) -> &'static str {
-        match self {
-            Self::Mp4 => "mp4",
-            Self::Gif => "gif",
-        }
-    }
-}
+pub(crate) use crate::anim_export::ExportFormat;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum ExportAspect {
@@ -309,37 +286,18 @@ impl ExportPlan {
     }
 
     pub(crate) fn warnings(&self, bytes: Option<u64>) -> Vec<&'static str> {
-        let mut warnings = Vec::new();
-        match self.format {
-            ExportFormat::Mp4 => {
-                if self.duration_secs < 3.0 || self.duration_secs > 140.0 {
-                    warnings.push("投稿先によっては受け付けられない長さです");
-                }
-                if bytes.is_some_and(|bytes| bytes > 300_000_000) {
-                    warnings
-                        .push("投稿先によっては受け付けられないファイルの大きさです (300 MB 超)");
-                }
-            }
-            ExportFormat::Gif => {
-                if self.steps > 350 {
-                    warnings.push("投稿先によっては受け付けられないコマ数です (350 コマ超)");
-                }
-                if (u64::from(self.size[0]) * u64::from(self.size[1]))
-                    .saturating_mul(u64::from(self.steps))
-                    > 300_000_000
-                {
-                    warnings.push("投稿先によっては受け付けられない寸法とコマ数です");
-                }
-                if bytes.is_some_and(|bytes| bytes > 15_000_000) {
-                    warnings
-                        .push("投稿先によっては受け付けられないファイルの大きさです (15 MB 超)");
-                }
-                if self.playback.mode == FlipbookMode::Loop
-                    && self.playback.order == FlipbookOrder::Shuffle
-                {
-                    warnings.push("GIF は同じ並びを繰り返します");
-                }
-            }
+        let mut warnings = crate::anim_export_ui::warnings(
+            self.format,
+            self.size,
+            self.steps,
+            self.duration_secs,
+            bytes,
+        );
+        if self.format == ExportFormat::Gif
+            && self.playback.mode == FlipbookMode::Loop
+            && self.playback.order == FlipbookOrder::Shuffle
+        {
+            warnings.push("GIF は同じ並びを繰り返します");
         }
         warnings
     }

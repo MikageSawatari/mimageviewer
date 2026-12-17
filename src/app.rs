@@ -18635,6 +18635,13 @@ pub struct App {
     /// Grid image-combine state stays off the App stack, including menu snapshots.
     pub(crate) image_combine: Box<crate::ui_dialogs::image_combine::ImageCombineState>,
     pub(crate) flipbook: Option<crate::ui_flipbook::FlipbookSession>,
+    pub(crate) loop_anim: Option<crate::ui_loop_anim::LoopAnimSession>,
+    pub(crate) loop_anim_tail: Option<crate::ui_loop_anim::LoopAnimTail>,
+    pub(crate) loop_anim_draft_writer: Option<crate::loop_anim::draft_writer::LoopAnimDraftWriter>,
+    pub(crate) loop_anim_index_stale: bool,
+    pub(crate) loop_anim_index: crate::loop_anim::store::LoopAnimIndex,
+    pub(crate) loop_anim_last_export_options:
+        Option<crate::loop_anim::model::LoopAnimExportOptions>,
     /// Ctrl+E / 編集済み画像エクスポートの worker 完了待ち。単ページと一括の両方が使う。
     pub(crate) export_pending: Option<crate::export_dialog::ExportPending>,
     /// OS-global clipboard output; intentionally stays outside viewer context bundles.
@@ -21456,6 +21463,8 @@ pub struct App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        self.close_loop_anim(crate::ui_loop_anim::LoopAnimCloseReason::AppExit);
+
         self.ref_board_service.retire();
         // Export workers may retain an Arc; application shutdown still closes admission now.
         if let Some(service) = self.sana_colorize.service() {
@@ -22776,6 +22785,12 @@ impl App {
             export_batch_dialog: None,
             image_combine: Default::default(),
             flipbook: None,
+            loop_anim: None,
+            loop_anim_tail: None,
+            loop_anim_draft_writer: None,
+            loop_anim_index_stale: true,
+            loop_anim_index: Default::default(),
+            loop_anim_last_export_options: None,
             export_pending: None,
             edited_clipboard_copy: None,
             folder_refresh_pending: None,
@@ -25958,6 +25973,7 @@ impl App {
             self.export_batch_dialog.is_some() => "export_batch_dialog",
             self.combine_dialog_modal() => "image_combine",
             self.flipbook.is_some() => "flipbook",
+            self.loop_anim.is_some() => "loop_anim",
             self.export_pending.is_some() => "export_pending",
             self.mask_detect_dialog_visible() => "mask_detect",
             self.local_adjust_add_layer_dialog_open => "local_adjust_add_layer",
@@ -48141,6 +48157,7 @@ impl App {
         }
         self.combine_dialog_modal()
             || self.flipbook.is_some()
+            || self.loop_anim.is_some()
             || self.book_structural_op.is_some()
             || self.depth_export_dialog_open()
             || self.depth_independent_addon_modal_owner().is_some()
@@ -56734,6 +56751,12 @@ impl App {
 
     /// Called only at mIV-owned filesystem mutation producers, before a worker or viewer release.
     pub(crate) fn admit_rename_migration_source_change(&mut self, ctx: &egui::Context) -> bool {
+        if self.loop_anim_writes_pending() {
+            self.show_feedback_warning(
+                "ループアニメーションの保存が終わるまでお待ちください".into(),
+            );
+            return false;
+        }
         if self.rename_pending.is_some() {
             self.show_feedback_warning("名前の変更が完了するまでお待ちください".into());
             return false;
@@ -56925,7 +56948,8 @@ impl App {
         // Previously XMP imports completed synchronously during result adoption.
         // Their new DB worker is a writer too; read-only prewarm and composition
         // editor tickets retain their existing, separate admission contracts.
-        self.rating_xmp_hydration.is_busy()
+        self.loop_anim_writes_pending()
+            || self.rating_xmp_hydration.is_busy()
             || tag_busy
             || self
                 .spread_shift_service
@@ -112466,6 +112490,7 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         self.ref_board_service.retire();
         self.close_flipbook(crate::ui_flipbook::FlipbookCloseReason::AppExit);
+        self.close_loop_anim(crate::ui_loop_anim::LoopAnimCloseReason::AppExit);
         self.retire_depth_export_for_exit();
         #[cfg(windows)]
         self.stop_caption_job_for_exit();

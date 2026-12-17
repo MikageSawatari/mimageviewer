@@ -890,3 +890,12 @@ resolver の規則、帯付きの式、矩形の検査、形式の固定、索�
 - 独立実装レビュー (Codex gpt-6.1-sol / xhigh / read-only、セッション `01a2179e-eae7-7a40-9fb9-1bdeb822687e`): **1 回目 ACCEPT** (指摘なし)。
   detached の凍結ルールについて、レビュー担当・設計担当とも「症状パッチではなく構造的な修正で、detached の述語・viewport の経路を変えない」
   ことに同意した (独立 reader の投影中は既存の早期 return で止まり、その保留の動きも変わらない)。
+
+### 共通素材準備への切り出し (§1.1094 C1、2026-12-15)
+
+1件の準備を `export_material::prepare_export_material` / `ExportMaterializer::load` へ移した。
+PDF注釈の基準寸法の確定→AI着色export lease→取消と出力許可→4096上限decode→保存済み編集の合成、
+という順序とRAW材料を保つ。下見で受け付けたsnapshotを保存でも使い、RGBA変換と結合描画は結合workerに残す。
+resolverの認証取得を引数で差し替えられる入口を追加し、結合からは既存の取得方法を渡す。
+UI・構成の保存・注釈座標のエラー条件は変更しない。検証待ちのテストと共通化の対応は
+[段Cの実装記録](sns-animation-tool-stage-c-implementation.md)を参照。

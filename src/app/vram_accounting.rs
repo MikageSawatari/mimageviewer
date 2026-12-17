@@ -485,6 +485,7 @@ impl App {
         for texture in self.flipbook_textures() {
             accountant.add_texture(VramSubsystem::Flipbook, texture, false);
         }
+        accountant.add_native_bytes(VramSubsystem::LoopAnimation, self.loop_anim_vram_bytes());
         // Weak inventory includes context-local resting units and submitted
         // batches after cache eviction. Existing stores keep attribution first;
         // the common TextureId accountant deduplicates shared sources/outputs.

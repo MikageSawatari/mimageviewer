@@ -72,6 +72,62 @@ AI 拡大・元に戻す準備中は、再生・コマ送り・スライダー�
 AI 拡大中の Esc も egui / native の両経路で消費し、discard の再 pass で再生画面を閉じない。
 詳細は [パラパラ再生の設計](flipbook-995-plan.md) §7〜§10・§14・§22.9・§23.7。
 
+## ループアニメーション (§1.1094)
+
+補正レイヤーとループアニメーションで共有するキャンバス入力では、`mask_edit::mask_polygon_vertex_undo_key`が
+道具が多角形かつ未確定頂点があるときだけ、固定Ctrl+Zを頂点戻しとして消費する判断を返す。
+文書Redo→文書Undoのキー順は`undo_ops`が所有する。FSは頂点戻しを先に処理し、未一致なら文書履歴へ進む。
+FSの入力所有権・permit・native/egui両方の消費は既存App側に残す。Ctrl+Shift+Zは頂点戻しに一致せず
+Redoへ進む。対象変更は保留の確定後に図形選択を外し、道具変更だけでは図形選択を外さない。
+ループ側も同じ判断を使う。未確定Polygonの頂点戻しをtool変更・文書履歴より先に扱う。
+ループの編集OFFでは点列と選択を外し、LaDeleteShape／LaConfirmPolygonで文書を変更しない。
+塗る／消すの変更は進行中の筆を打ち切らず、筆は押下時のpaintを離上まで保持する。
+道具変更やfocus喪失は適用済みを確定し、未完の囲み／図形作成を捨てる。Escはworkの取消。
+詳しくは[段Bの対応表](sns-animation-tool-stage-b-implementation.md#第2段の分岐対応表-b)を参照。
+
+入口は一覧の右クリックだけ。新しい KeyAction は追加しない。
+出力MP4/GIFの右クリックから構成を開く入口も持つが、キー操作は追加しない。
+書き出しWindowはpopupと文字/数値/IMEを先に扱い、Esc/タイトル×/キャンセルでEditingへ戻る。
+書き出し中のEscは取消要求だけで、終端まで画面を保持する。ExportDoneのEsc/×/閉じるはEditingへ戻る。
+これらの子画面ではLa*へ配送しない。ExportDialogはSpace/Enter/Escを、Exporting・ExportDone・ConfirmReset・ConfirmClearFixedはSpace/Escをeguiとnativeの両配送で消費し、背面の再生・道具へ渡さない。後者はEnterを消費せず、専用のEnter確定操作を設けない。ConfirmClearFixedのEsc/×/「やめる」は削除取消でEditingへ戻り、背面のモーダルを閉じない。Spaceは背面の再生へ渡さない。
+
+LaShowMask・LaPaintAdd/Erase・LaToolBrush〜Ellipse・LaConfirmPolygon・LaDeleteShape・LaSpacePan・
+LaScrubZoomHold は、App の実効 Keymap をそのまま使う。利用者の変更と `none` に従う。
+元に戻すは `UndoLastAction` の実効割当。やり直しは既存アプリの固定 Ctrl+Y / Ctrl+Shift+Z。
+筆／図形のドラッグ・ビューのドラッグ・ポインター保持中は履歴を操作しない。
+
+固定入力は Space の短い押しと Esc の二つ。アプリ全体のモーダルの中だけの局所操作のため
+KeyAction の対象外とする。popup→文字／数値／IME→子画面 (MaskJobPending・ConfirmReset・ConfirmClearFixed・書き出しWindow・Exporting・ExportDone)→キャンバスの順に入力を所有する。
+キャンバスでは La* と重なった固定キーを実行しない。たとえば LaToolBrush=Esc なら筆を選び、
+popup の中の Esc は popup が先に使う。Loading／MaskJobPending の取消は La* の割当で妨げない。
+Space が LaSpacePan のときだけは、短い押下の再生と保持ドラッグのパンを両立する。
+LaSpacePan を解除した場合、Space によるパンは無い。中ボタンは引き続き使える。
+
+Space は押してから0.5秒以内、ポインターを5pt超動かさずに離したときだけ再生／停止する。
+押下と離上の両方をEditingが所有した場合だけ有効。子画面では入力を消費してもshort_spaceを開始せず、子画面中に始まった押下の離上をEditingへ持ち越さない。
+パンを捕捉した押下は、ポインターが原点へ戻っても再生へ渡さない。
+パン／左右ズームは押下位置を基準にし、保持キーを離した後は移動を止め、ボタンの離上まで道具へ渡さない。
+同frameのpointer・wheelは入力順に反映し、その後のPressは変更後の画像で判定する。
+パン／ズームの保持キーは補正レイヤーと同じ、フレーム単位の実効KeyHoldを読む。
+同frameのキーedgeとpointerの前後は扱わない。物理slotの区別を再実装せず、状態の組合せを増やさないため。
+repeat は消費するだけで切り替えを繰り返さない。固定キーは egui / native の両配送から消費する。
+Esc は筆の途中なら取消→多角形の頂点列の取消→選択中の図形の選択解除→閉じる。面処理の専用待機状態は持たない。
+MaskJobPendingのEscは取消を立て、終端を待ってEditingへ戻る。同時に届いた結果も捨て、repeatで繰り返さない。
+処理中は×を出さず、キャンセルだけを受け付ける。Space・La*・Undoは編集へ渡さない。
+実際の閉じる入口は `close_loop_anim` のままとし、筆はそこで確定する。
+
+ホイールでズーム、中ボタン／LaSpacePan の保持ドラッグでパン、LaScrubZoomHold の保持ドラッグで
+左右ズーム。筆系の Shift+ホイールは既存の半径変更 helper を使う。
+書き出しの枠で見る間は画像上の道具、wheelズーム、中ボタンpan、文書Undo/Redoを受け付けない。
+名前は IME helper を使い、その編集中は La*・固定キー・画面の Undo を受け付けない。
+数値の文字編集は `track_drag_value_focus` の wrapper へ登録する。描画前の所有を保持して、
+Esc で数値の focus 契約が消えた後もモーダルを閉じず、Space は欄へ残す。
+レールだけのフォーカスは数値の文字編集として扱わない。
+
+設計からの調整と統括による検証の経緯は [段 B の記録](sns-animation-tool-stage-b-implementation.md) を参照。
+
+wheelはパネル先頭で開始時のpopup所有を1回決め、popupが所有するパスは本文のmouse_wheelを無効にする。loop専用Pluginのinput_hookで、新RawInputの取込み前に終了したpopupのpendingだけを破棄する。通知の固定帯と固定scopeにより、派生状態の出入りで編集中の部品やpopupを動かさない。
+
 ## 付箋にする (§1.975 P2c-2)
 
 `GridRefBoardPlaceImage` は Grid、`FsRefBoardPlaceImage` は FsImage の Press 操作で、

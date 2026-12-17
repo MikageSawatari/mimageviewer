@@ -528,6 +528,12 @@ egui の描画結果を PNG スナップショットとして保存し、意図�
 - パフォーマンステスト → `bench_scroll` 等のベンチマークで行う
 - E2E シナリオテスト → `docs/e2e-smoke-test.md` の Computer Use 手動実行で行う
 
+## ループアニメーションのsnapshot範囲 (§1.1094)
+
+`ui_loop_anim::stage_d_tests::gpu_tests`は5効果（明滅/きらめき/光の走り/色の循環/粒子）のdark 1093×614、light 200%相当と、プリセットメニューdarkの11件を持つ。`ui_loop_anim::export_dialog::tests::gpu_tests`はMP4/GIF設定と置換の3件（`loop_anim_export_mp4_settings_small_screen` / `loop_anim_export_gif_settings_small_screen` / `loop_anim_export_replace_small_screen_200_percent`）を持つ。固定帯・本文・フッターやpickerの到達性は別のScrollLayout/入力回帰でも検査する。
+
+これらのPNG生成/更新と関連テストは統括が担当し、A〜Dの独立レビュー完了が報告されている。経緯とbaseline名は[段C](sns-animation-tool-stage-c-implementation.md)・[段D](sns-animation-tool-stage-d-implementation.md)を参照。既存パラパラ再生/3D写真のPNGは共通化で期待を緩めない。利用者による見た目の確認は確認用ビルド2で扱う。段Eの文書更新では製品起動・PNGの生成/流用を行わない。
+
 ## 実行
 
 通常フォルダの既定ページ構成（§1.425）は、本体と共通のチェック項目・説明文を描く

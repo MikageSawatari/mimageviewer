@@ -373,6 +373,10 @@ tooltip の幅・Label と文字列は従来の `on_hover_text` と同じにす�
 通常モデルの循環とリング候補は維持する。`FsAiModelReset` は実効キーから2項目をモード別に戻す。
 詳細とhandler-level回帰は [MangaJaNai設計](mangajanai-925-plan.md) §5.7・§11。
 
+## ループアニメーションの局所入力 (§1.1094)
+
+新しいKeyAction/設定項目は追加せず、補正レイヤーのLa*を実効割当で共有する。Spaceの短い押しとEscはモーダル内の固定入力として扱い、popup→文字/数値/IME→子画面→キャンバスの順に所有する。キャンバスではLa*が固定キーに優先し、repeatで操作を繰り返さない。書き出しWindowのEsc/×は編集へ戻り、書き出し中のEscは取消、完了のEsc/×は編集へ戻る。保持キーは補正側と同じフレーム単位のKeyHoldで、物理slotを独自変換しない。詳しい所有・条件・wheel境界は[keymap-spec](keymap-spec.md#ループアニメーション-11094)と[段D記録](sns-animation-tool-stage-d-implementation.md)を参照。
+
 ## 0. スコープ確定 (前提)
 
 ユーザー合意済みの割り切り (詳細は design doc §8):

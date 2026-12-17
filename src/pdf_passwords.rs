@@ -52,15 +52,29 @@ pub(crate) struct PdfPasswordSnapshot {
     paths: Vec<PathBuf>,
     current_pdf: Option<PathBuf>,
     current_password: Option<String>,
+    #[cfg(test)]
+    resolve_thread: Option<std::sync::Arc<std::sync::Mutex<Vec<std::thread::ThreadId>>>>,
 }
 
 impl PdfPasswordSnapshot {
     /// Must run on a worker. Each selected PDF is resolved exactly once before
     /// its pages are distributed to decoding threads.
     pub(crate) fn resolve(self) -> HashMap<String, Option<String>> {
+        #[cfg(test)]
+        if let Some(observer) = &self.resolve_thread {
+            observer.lock().unwrap().push(std::thread::current().id());
+        }
         self.resolve_with(pdf_open_password)
     }
 
+    #[cfg(test)]
+    pub(crate) fn observe_resolution_thread(
+        mut self,
+        observer: std::sync::Arc<std::sync::Mutex<Vec<std::thread::ThreadId>>>,
+    ) -> Self {
+        self.resolve_thread = Some(observer);
+        self
+    }
     fn resolve_with(
         self,
         mut resolve: impl FnMut(&PdfPasswordStore, Option<&Path>, Option<&str>, &Path) -> Option<String>,
@@ -131,6 +145,8 @@ impl PdfPasswordStore {
             paths: unique.into_values().collect(),
             current_pdf: current_pdf.map(Path::to_path_buf),
             current_password: current_password.map(str::to_owned),
+            #[cfg(test)]
+            resolve_thread: None,
         }
     }
 

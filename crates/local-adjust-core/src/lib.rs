@@ -4655,44 +4655,154 @@ pub fn evaluate_layer_mask(
     Ok(alpha)
 }
 
+/// Borrowed mask settings, independent of an adjustment effect and its opacity.
+#[derive(Debug, Clone, Copy)]
+pub struct MaskSpec<'a> {
+    pub source: &'a LocalMask,
+    pub manual_override: &'a ManualMaskOverride,
+    pub inverted: bool,
+    pub expand_px: f32,
+    pub feather_px: f32,
+}
+
+impl<'a> From<&'a LocalAdjustmentLayer> for MaskSpec<'a> {
+    fn from(layer: &'a LocalAdjustmentLayer) -> Self {
+        Self {
+            source: &layer.mask,
+            manual_override: &layer.manual_override,
+            inverted: layer.mask_inverted,
+            expand_px: layer.mask_expand_px,
+            feather_px: layer.mask_feather_px,
+        }
+    }
+}
+
+/// A clipped, half-open image rectangle. Returned alpha is row-major within it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaskRect {
+    pub x: usize,
+    pub y: usize,
+    pub width: usize,
+    pub height: usize,
+}
+
+impl MaskRect {
+    pub fn full(width: usize, height: usize) -> Self {
+        Self {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        }
+    }
+
+    fn clipped(self, width: usize, height: usize) -> Self {
+        let x = self.x.min(width);
+        let y = self.y.min(height);
+        Self {
+            x,
+            y,
+            width: self.width.min(width - x),
+            height: self.height.min(height - y),
+        }
+    }
+
+    fn image_index(self, index: usize, image_width: usize) -> usize {
+        (self.y + index / self.width) * image_width + self.x + index % self.width
+    }
+}
+
+pub fn evaluate_mask(image: RgbaImageRef<'_>, spec: &MaskSpec<'_>) -> Result<Vec<f32>> {
+    evaluate_mask_with_cancel(image, spec, None)
+}
+
+pub fn evaluate_mask_with_cancel(
+    image: RgbaImageRef<'_>,
+    spec: &MaskSpec<'_>,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<f32>> {
+    let image = image.validate()?;
+    check_cancel(cancel)?;
+    let alpha = evaluate_mask_before_feather(image, spec, cancel)?;
+    let alpha = apply_layer_mask_feather(alpha, image.width, image.height, spec.feather_px);
+    check_cancel(cancel)?;
+    Ok(alpha)
+}
+
+/// Evaluate source, manual add/subtract, then inversion. Expansion and feather
+/// deliberately belong to the committed evaluation, not a brush preview.
+/// Every current source kind is point-local (including shape coverage), so the
+/// required source halo is zero. Gradient coordinates remain image-relative.
+pub fn evaluate_mask_before_expand_rect(
+    image: RgbaImageRef<'_>,
+    spec: &MaskSpec<'_>,
+    rect: MaskRect,
+) -> Result<Vec<f32>> {
+    let image = image.validate()?;
+    let rect = rect.clipped(image.width, image.height);
+    let mut alpha = evaluate_raw_mask_rect(image, spec.source, rect)?;
+    for (mask, value) in [
+        (&spec.manual_override.add, 1.0),
+        (&spec.manual_override.subtract, 0.0),
+    ] {
+        if let Some(mask) = mask {
+            mask.validate(image.width, image.height)?;
+            if mask.shapes.is_empty() {
+                // Bitmap-only overrides need no extra image-sized allocation.
+                alpha.par_iter_mut().enumerate().for_each(|(i, a)| {
+                    if mask.alpha[rect.image_index(i, image.width)].clamp(0.0, 1.0) >= 0.5 {
+                        *a = value;
+                    }
+                });
+            } else {
+                let overlay = eval_raster_vector_mask_rect(mask, image.width, image.height, rect)?;
+                alpha.par_iter_mut().zip(overlay).for_each(|(a, v)| {
+                    if v >= 0.5 {
+                        *a = value;
+                    }
+                });
+            }
+        }
+    }
+    if spec.inverted {
+        alpha.par_iter_mut().for_each(|a| *a = 1.0 - *a);
+    }
+    Ok(alpha)
+}
+
 fn evaluate_layer_mask_without_opacity(
     image: RgbaImageRef<'_>,
     layer: &LocalAdjustmentLayer,
 ) -> Result<Vec<f32>> {
-    let image = image.validate()?;
-    let alpha = evaluate_layer_mask_before_feather(image, layer)?;
-    Ok(apply_layer_mask_feather(
-        alpha,
-        image.width,
-        image.height,
-        layer.mask_feather_px,
-    ))
+    evaluate_mask(image, &MaskSpec::from(layer))
 }
 
 fn evaluate_layer_mask_before_feather(
     image: RgbaImageRef<'_>,
     layer: &LocalAdjustmentLayer,
 ) -> Result<Vec<f32>> {
+    evaluate_mask_before_feather(image, &MaskSpec::from(layer), None)
+}
+
+fn evaluate_mask_before_feather(
+    image: RgbaImageRef<'_>,
+    spec: &MaskSpec<'_>,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<f32>> {
     let image = image.validate()?;
-    let mut alpha = evaluate_raw_mask(image, &layer.mask)?;
-    apply_manual_override(
-        &mut alpha,
-        image.width,
-        image.height,
-        &layer.manual_override,
-    )?;
-    if layer.mask_inverted {
-        alpha.par_iter_mut().for_each(|a| {
-            *a = 1.0 - *a;
-        });
-    }
-    if layer.mask_expand_px.abs() >= 0.5 {
-        alpha = morph_alpha(
+    let mut alpha =
+        evaluate_mask_before_expand_rect(image, spec, MaskRect::full(image.width, image.height))?;
+    if spec.expand_px.abs() >= 0.5 {
+        let radius = spec.expand_px.round() as i32;
+        alpha = morph_alpha_disk(
             &alpha,
             image.width,
             image.height,
-            layer.mask_expand_px.round() as i32,
-        );
+            radius.unsigned_abs() as i32,
+            radius > 0,
+            cancel,
+            |_| {},
+        )?;
     }
     Ok(alpha)
 }
@@ -4715,53 +4825,6 @@ fn apply_mask_opacity(alpha: &mut [f32], opacity: f32) {
     alpha.par_iter_mut().for_each(|a| {
         *a = (*a * opacity).clamp(0.0, 1.0);
     });
-}
-
-fn apply_manual_override(
-    alpha: &mut [f32],
-    width: usize,
-    height: usize,
-    manual_override: &ManualMaskOverride,
-) -> Result<()> {
-    if let Some(add) = &manual_override.add {
-        apply_raster_vector_override(alpha, width, height, add, 1.0)?;
-    }
-    if let Some(subtract) = &manual_override.subtract {
-        apply_raster_vector_override(alpha, width, height, subtract, 0.0)?;
-    }
-    Ok(())
-}
-
-fn apply_raster_vector_override(
-    alpha: &mut [f32],
-    width: usize,
-    height: usize,
-    mask: &RasterVectorMask,
-    value: f32,
-) -> Result<()> {
-    mask.validate(width, height)?;
-    if mask.shapes.is_empty() {
-        alpha
-            .par_iter_mut()
-            .zip(mask.alpha.par_iter())
-            .for_each(|(a, &mask_alpha)| {
-                if mask_alpha.clamp(0.0, 1.0) >= 0.5 {
-                    *a = value;
-                }
-            });
-        return Ok(());
-    }
-
-    let mask_alpha = eval_raster_vector_mask(mask, width, height)?;
-    alpha
-        .par_iter_mut()
-        .zip(mask_alpha.into_par_iter())
-        .for_each(|(a, mask_alpha)| {
-            if mask_alpha >= 0.5 {
-                *a = value;
-            }
-        });
-    Ok(())
 }
 
 fn apply_layer<F>(
@@ -5272,24 +5335,36 @@ fn add_rgb_effect_delta(base: &mut [u8], effected: &[u8], input: &[u8], opacity:
         });
 }
 
-fn evaluate_raw_mask(image: RgbaImageRef<'_>, mask: &LocalMask) -> Result<Vec<f32>> {
-    let len = image.width * image.height;
+fn evaluate_raw_mask_rect(
+    image: RgbaImageRef<'_>,
+    mask: &LocalMask,
+    rect: MaskRect,
+) -> Result<Vec<f32>> {
+    let gather = |values: &[f32]| -> Vec<f32> {
+        if rect == MaskRect::full(image.width, image.height) {
+            return values.par_iter().map(|v| v.clamp(0.0, 1.0)).collect();
+        }
+        (0..rect.width * rect.height)
+            .into_par_iter()
+            .map(|i| values[rect.image_index(i, image.width)].clamp(0.0, 1.0))
+            .collect()
+    };
     match mask {
-        LocalMask::Full => Ok(vec![1.0; len]),
+        LocalMask::Full => Ok(vec![1.0; rect.width * rect.height]),
         LocalMask::Raster(mask) => {
             mask.validate(image.width, image.height)?;
-            Ok(mask.alpha.par_iter().map(|v| v.clamp(0.0, 1.0)).collect())
+            Ok(gather(&mask.alpha))
         }
         LocalMask::Subject(mask) => {
             mask.validate(image.width, image.height)?;
-            Ok(mask.alpha.par_iter().map(|v| v.clamp(0.0, 1.0)).collect())
+            Ok(gather(&mask.alpha))
         }
         LocalMask::Segmentation(mask) => {
             mask.validate(image.width, image.height)?;
-            Ok(mask
-                .labels
-                .par_iter()
-                .map(|&label| {
+            Ok((0..rect.width * rect.height)
+                .into_par_iter()
+                .map(|i| {
+                    let label = mask.labels[rect.image_index(i, image.width)];
                     if mask.selected.get(label as usize).copied().unwrap_or(false) {
                         1.0
                     } else {
@@ -5298,16 +5373,42 @@ fn evaluate_raw_mask(image: RgbaImageRef<'_>, mask: &LocalMask) -> Result<Vec<f3
                 })
                 .collect())
         }
-        LocalMask::RasterVector(mask) => eval_raster_vector_mask(mask, image.width, image.height),
+        LocalMask::RasterVector(mask) => {
+            eval_raster_vector_mask_rect(mask, image.width, image.height, rect)
+        }
         LocalMask::LinearGradient(mask) => {
-            Ok(eval_linear_gradient(image.width, image.height, *mask))
+            Ok(eval_linear_gradient(image.width, image.height, *mask, rect))
         }
         LocalMask::RadialGradient(mask) => {
-            Ok(eval_radial_gradient(image.width, image.height, *mask))
+            Ok(eval_radial_gradient(image.width, image.height, *mask, rect))
         }
-        LocalMask::LumaRange(mask) => Ok(eval_luma_range(image, *mask)),
-        LocalMask::ColorRange(mask) => Ok(eval_color_range(image, *mask)),
+        LocalMask::LumaRange(mask) => Ok(eval_luma_range(image, *mask, rect)),
+        LocalMask::ColorRange(mask) => Ok(eval_color_range(image, *mask, rect)),
     }
+}
+
+fn eval_raster_vector_mask_rect(
+    mask: &RasterVectorMask,
+    width: usize,
+    height: usize,
+    rect: MaskRect,
+) -> Result<Vec<f32>> {
+    mask.validate(width, height)?;
+    // Preserve the scanline path for committed full-image evaluation.
+    if rect == MaskRect::full(width, height) {
+        return eval_raster_vector_mask(mask, width, height);
+    }
+    Ok((0..rect.width * rect.height)
+        .into_par_iter()
+        .map(|i| {
+            let index = rect.image_index(i, width);
+            let x = index % width;
+            let y = index / width;
+            rasterized_shapes_override_at(width, height, &mask.shapes, x, y)
+                .map(|v| if v { 1.0 } else { 0.0 })
+                .unwrap_or_else(|| mask.alpha[index].clamp(0.0, 1.0))
+        })
+        .collect())
 }
 
 fn eval_raster_vector_mask(
@@ -5356,8 +5457,18 @@ pub fn rasterized_shapes_value_at(
     x: usize,
     y: usize,
 ) -> bool {
+    rasterized_shapes_override_at(width, height, shapes, x, y).unwrap_or(base)
+}
+
+fn rasterized_shapes_override_at(
+    width: usize,
+    height: usize,
+    shapes: &[MaskShape],
+    x: usize,
+    y: usize,
+) -> Option<bool> {
     if x >= width || y >= height {
-        return base;
+        return None;
     }
     for shape in shapes.iter().rev() {
         let covers = match *shape {
@@ -5402,10 +5513,10 @@ pub fn rasterized_shapes_value_at(
             }
         };
         if covers {
-            return shape.op().is_add();
+            return Some(shape.op().is_add());
         }
     }
-    base
+    None
 }
 
 #[derive(Clone, Copy)]
@@ -5812,9 +5923,14 @@ fn point_in_polygon(x: f32, y: f32, points: &[[f32; 2]]) -> bool {
 #[cfg(test)]
 mod raster_scanline_tests;
 
-fn eval_linear_gradient(width: usize, height: usize, mask: LinearGradientMask) -> Vec<f32> {
+fn eval_linear_gradient(
+    width: usize,
+    height: usize,
+    mask: LinearGradientMask,
+    rect: MaskRect,
+) -> Vec<f32> {
     if !mask.initialized {
-        return vec![0.0; width * height];
+        return vec![0.0; rect.width * rect.height];
     }
     let sx = mask.start[0];
     let sy = mask.start[1];
@@ -5822,14 +5938,14 @@ fn eval_linear_gradient(width: usize, height: usize, mask: LinearGradientMask) -
     let dy = mask.end[1] - sy;
     let denom = dx * dx + dy * dy;
     if denom <= f32::EPSILON {
-        return vec![1.0; width * height];
+        return vec![1.0; rect.width * rect.height];
     }
-    let mut out = vec![0.0; width * height];
+    let mut out = vec![0.0; rect.width * rect.height];
     let wf = width.max(1) as f32;
     let hf = height.max(1) as f32;
     out.par_iter_mut().enumerate().for_each(|(i, alpha)| {
-        let x = i % width;
-        let y = i / width;
+        let x = rect.x + i % rect.width;
+        let y = rect.y + i / rect.width;
         let nx = (x as f32 + 0.5) / wf;
         let ny = (y as f32 + 0.5) / hf;
         *alpha = (((nx - sx) * dx + (ny - sy) * dy) / denom).clamp(0.0, 1.0);
@@ -5908,18 +6024,23 @@ pub fn normalize_luma_range(a: f32, b: f32) -> (f32, f32) {
     if a <= b { (a, b) } else { (b, a) }
 }
 
-fn eval_radial_gradient(width: usize, height: usize, mask: RadialGradientMask) -> Vec<f32> {
+fn eval_radial_gradient(
+    width: usize,
+    height: usize,
+    mask: RadialGradientMask,
+    rect: MaskRect,
+) -> Vec<f32> {
     if !mask.initialized {
-        return vec![0.0; width * height];
+        return vec![0.0; rect.width * rect.height];
     }
-    let mut out = vec![0.0; width * height];
+    let mut out = vec![0.0; rect.width * rect.height];
     let wf = width.max(1) as f32;
     let hf = height.max(1) as f32;
     let (inner_x, outer_x) = normalize_radial_mask_radii(mask.inner_radius, mask.outer_radius);
     let (inner_y, outer_y) = normalize_radial_mask_radii(mask.inner_radius_y, mask.outer_radius_y);
     out.par_iter_mut().enumerate().for_each(|(i, alpha)| {
-        let x = i % width;
-        let y = i / width;
+        let x = rect.x + i % rect.width;
+        let y = rect.y + i / rect.width;
         let nx = (x as f32 + 0.5) / wf;
         let ny = (y as f32 + 0.5) / hf;
         let dx = nx - mask.center[0];
@@ -5952,42 +6073,41 @@ fn ellipse_radius_for_direction(rx: f32, ry: f32, ux: f32, uy: f32) -> f32 {
     }
 }
 
-fn eval_luma_range(image: RgbaImageRef<'_>, mask: RangeMask) -> Vec<f32> {
-    let mut out = vec![0.0; image.width * image.height];
+fn eval_luma_range(image: RgbaImageRef<'_>, mask: RangeMask, rect: MaskRect) -> Vec<f32> {
+    let mut out = vec![0.0; rect.width * rect.height];
     let (min, max) = normalize_luma_range(mask.min, mask.max);
-    out.par_iter_mut()
-        .zip(image.pixels.par_chunks_exact(4))
-        .for_each(|(alpha, px)| {
-            let luma =
-                (0.2126 * px[0] as f32 + 0.7152 * px[1] as f32 + 0.0722 * px[2] as f32) / 255.0;
-            *alpha = range_alpha(luma, min, max, mask.feather);
-        });
+    out.par_iter_mut().enumerate().for_each(|(i, alpha)| {
+        let index = rect.image_index(i, image.width) * 4;
+        let px = &image.pixels[index..index + 4];
+        let luma = (0.2126 * px[0] as f32 + 0.7152 * px[1] as f32 + 0.0722 * px[2] as f32) / 255.0;
+        *alpha = range_alpha(luma, min, max, mask.feather);
+    });
     out
 }
 
-fn eval_color_range(image: RgbaImageRef<'_>, mask: ColorRangeMask) -> Vec<f32> {
+fn eval_color_range(image: RgbaImageRef<'_>, mask: ColorRangeMask, rect: MaskRect) -> Vec<f32> {
     if !mask.initialized {
-        return vec![0.0; image.width * image.height];
+        return vec![0.0; rect.width * rect.height];
     }
-    let mut out = vec![0.0; image.width * image.height];
+    let mut out = vec![0.0; rect.width * rect.height];
     let tr = mask.target_rgb[0] as f32 / 255.0;
     let tg = mask.target_rgb[1] as f32 / 255.0;
     let tb = mask.target_rgb[2] as f32 / 255.0;
     let tol = mask.tolerance.max(0.0);
     let feather = mask.feather.max(0.0001);
-    out.par_iter_mut()
-        .zip(image.pixels.par_chunks_exact(4))
-        .for_each(|(alpha, px)| {
-            let dr = px[0] as f32 / 255.0 - tr;
-            let dg = px[1] as f32 / 255.0 - tg;
-            let db = px[2] as f32 / 255.0 - tb;
-            let dist = ((dr * dr + dg * dg + db * db) / 3.0).sqrt();
-            *alpha = if dist <= tol {
-                1.0
-            } else {
-                (1.0 - (dist - tol) / feather).clamp(0.0, 1.0)
-            };
-        });
+    out.par_iter_mut().enumerate().for_each(|(i, alpha)| {
+        let index = rect.image_index(i, image.width) * 4;
+        let px = &image.pixels[index..index + 4];
+        let dr = px[0] as f32 / 255.0 - tr;
+        let dg = px[1] as f32 / 255.0 - tg;
+        let db = px[2] as f32 / 255.0 - tb;
+        let dist = ((dr * dr + dg * dg + db * db) / 3.0).sqrt();
+        *alpha = if dist <= tol {
+            1.0
+        } else {
+            (1.0 - (dist - tol) / feather).clamp(0.0, 1.0)
+        };
+    });
     out
 }
 
@@ -6000,15 +6120,6 @@ fn range_alpha(value: f32, min: f32, max: f32, feather: f32) -> f32 {
     } else {
         (1.0 - (value - max) / feather).clamp(0.0, 1.0)
     }
-}
-
-fn morph_alpha(src: &[f32], width: usize, height: usize, radius: i32) -> Vec<f32> {
-    let r = radius.unsigned_abs() as i32;
-    if r == 0 {
-        return src.to_vec();
-    }
-    morph_alpha_disk(src, width, height, r, radius > 0, None, |_| {})
-        .expect("morph_alpha without cancellation cannot fail")
 }
 
 fn morph_alpha_disk<F>(
@@ -17140,6 +17251,162 @@ mod tests {
     }
 
     #[test]
+    fn mask_spec_keeps_opacity_in_layer_wrapper() {
+        let src = solid(4, 2, [128, 128, 128, 255]);
+        let mut layer = LocalAdjustmentLayer::new("mask", LocalMask::Full, LocalEffect::None);
+        layer.opacity = 0.25;
+        assert_eq!(
+            evaluate_mask(src.as_ref(), &MaskSpec::from(&layer)).unwrap(),
+            vec![1.0; 8]
+        );
+        assert_eq!(
+            evaluate_layer_mask(src.as_ref(), &layer).unwrap(),
+            vec![0.25; 8]
+        );
+        let cancel = AtomicBool::new(true);
+        assert_eq!(
+            evaluate_mask_with_cancel(src.as_ref(), &MaskSpec::from(&layer), Some(&cancel)),
+            Err(LocalAdjustError::Cancelled)
+        );
+    }
+
+    #[test]
+    fn mask_rect_add_subtract_then_invert_matches_committed_front_half() {
+        let src = solid(4, 1, [64, 64, 64, 255]);
+        let mut layer = LocalAdjustmentLayer::new(
+            "mask",
+            LocalMask::Raster(RasterMask {
+                width: 4,
+                height: 1,
+                alpha: MaskAlpha::new(vec![0.2, 0.4, 0.6, 0.8]),
+            }),
+            LocalEffect::None,
+        );
+        let mut add = RasterVectorMask::empty(4, 1);
+        *add.alpha_mut() = vec![0.0, 1.0, 1.0, 0.0];
+        let mut subtract = RasterVectorMask::empty(4, 1);
+        *subtract.alpha_mut() = vec![0.0, 0.0, 1.0, 0.0];
+        layer.manual_override = ManualMaskOverride {
+            add: Some(add),
+            subtract: Some(subtract),
+        };
+        layer.mask_inverted = true;
+        let spec = MaskSpec::from(&layer);
+        let expected = vec![0.8, 0.0, 1.0, 0.19999999];
+        let full = evaluate_mask(src.as_ref(), &spec).unwrap();
+        for (a, b) in full.iter().zip(expected) {
+            assert!((a - b).abs() < 1.0e-6);
+        }
+        let rect = MaskRect {
+            x: 1,
+            y: 0,
+            width: 2,
+            height: 1,
+        };
+        assert_eq!(
+            evaluate_mask_before_expand_rect(src.as_ref(), &spec, rect).unwrap(),
+            full[1..3]
+        );
+        layer.mask_expand_px = 2.0;
+        layer.mask_feather_px = 3.0;
+        assert_eq!(
+            evaluate_mask_before_expand_rect(src.as_ref(), &MaskSpec::from(&layer), rect).unwrap(),
+            full[1..3]
+        );
+    }
+
+    #[test]
+    fn mask_rect_all_source_kinds_match_full_image_without_halo() {
+        let src = patterned(17, 13);
+        let raster = RasterMask {
+            width: 17,
+            height: 13,
+            alpha: MaskAlpha::new((0..221).map(|i| (i % 7) as f32 / 6.0).collect()),
+        };
+        let mut vector = RasterVectorMask::empty(17, 13);
+        *vector.alpha_mut() = raster.alpha.to_vec();
+        vector.shapes = vec![
+            MaskShape::Rect {
+                op: ShapeOp::Add,
+                center: [7.3, 6.1],
+                half_w: 4.3,
+                half_h: 2.7,
+                rotation_rad: 0.3,
+            },
+            MaskShape::Ellipse {
+                op: ShapeOp::Subtract,
+                center: [9.5, 4.2],
+                rx: 3.0,
+                ry: 2.1,
+                rotation_rad: -0.4,
+            },
+            MaskShape::Line {
+                op: ShapeOp::Add,
+                kind: LineKind::Diagonal,
+                p0: [0.0, 12.0],
+                p1: [17.0, 1.0],
+                thickness: 1.5,
+            },
+        ];
+        let mut region = RegionMask::empty(17, 13);
+        region.selected = vec![false, true];
+        *region.labels_mut() = (0..221).map(|i| (i % 2) as u32).collect();
+        let masks = vec![
+            LocalMask::Full,
+            LocalMask::Raster(raster.clone()),
+            LocalMask::Subject(SubjectMask::from_raster(raster)),
+            LocalMask::Segmentation(region),
+            LocalMask::RasterVector(vector.clone()),
+            LocalMask::LinearGradient(LinearGradientMask {
+                initialized: true,
+                start: [0.1, 0.2],
+                end: [0.8, 0.9],
+            }),
+            LocalMask::RadialGradient(RadialGradientMask {
+                initialized: true,
+                ..Default::default()
+            }),
+            LocalMask::LumaRange(RangeMask::default()),
+            LocalMask::ColorRange(ColorRangeMask {
+                initialized: true,
+                ..Default::default()
+            }),
+        ];
+        for source in masks {
+            let mut layer = LocalAdjustmentLayer::new("mask", source, LocalEffect::None);
+            layer.manual_override.add = Some(vector.clone());
+            layer.mask_inverted = true;
+            let spec = MaskSpec::from(&layer);
+            let full = evaluate_mask(src.as_ref(), &spec).unwrap();
+            for rect in [
+                MaskRect {
+                    x: 3,
+                    y: 2,
+                    width: 7,
+                    height: 6,
+                },
+                MaskRect {
+                    x: 14,
+                    y: 11,
+                    width: 99,
+                    height: 99,
+                },
+            ] {
+                let clipped = rect.clipped(17, 13);
+                let expected: Vec<_> = (0..clipped.width * clipped.height)
+                    .map(|i| full[clipped.image_index(i, 17)])
+                    .collect();
+                assert_eq!(
+                    evaluate_mask_before_expand_rect(src.as_ref(), &spec, rect).unwrap(),
+                    expected,
+                    "{:?}",
+                    layer.mask
+                );
+            }
+        }
+    }
+
+    #[test]
     fn tone_brightness_changes_full_mask() {
         let src = solid(1, 1, [64, 64, 64, 255]);
         let layer = LocalAdjustmentLayer::new(
@@ -24780,8 +25047,8 @@ mod numeric_pair_1031_tests {
         (effective.inner_radius_y, effective.outer_radius_y) =
             normalize_radial_mask_radii(mask.inner_radius_y, mask.outer_radius_y);
         assert_eq!(
-            eval_radial_gradient(40, 40, mask),
-            eval_radial_gradient(40, 40, effective)
+            eval_radial_gradient(40, 40, mask, MaskRect::full(40, 40)),
+            eval_radial_gradient(40, 40, effective, MaskRect::full(40, 40))
         );
         assert_eq!(normalize_radial_mask_radii(0.3, 0.1), (0.3, 0.3 + 0.0001));
         assert_eq!(normalize_radial_effect_radii(0.8, 0.2), (0.2, 0.8));

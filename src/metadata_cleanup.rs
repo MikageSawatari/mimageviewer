@@ -1270,6 +1270,7 @@ fn store_label_for_file(file: &str) -> Option<&'static str> {
         "local_adjust.db" => "部分補正",
         "comic.db" => "テキスト注釈",
         "combine.db" => "画像の結合の設定",
+        "loop_animation.db" => "ループアニメーションの設定",
         "export_crop.db" => "書き出し範囲",
         "edit_preview_cache.db" => "編集後の表示キャッシュ",
         "tags.db" => "タグ",
@@ -3010,5 +3011,31 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+    #[test]
+    fn loop_animation_orphan_cleanup_removes_draft_and_recipe_and_marks_output_index() {
+        use crate::loop_anim::store;
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let absent = tmp.path().join("absent.png");
+        let doc = store::test_doc(&absent);
+        let key = crate::adjustment_db::normalize_path(&absent);
+        store::save_draft(&data, &key, &doc).unwrap();
+        store::save_recipe(&data, &absent, &store::test_recipe(doc.clone())).unwrap();
+        let cancel = AtomicBool::new(false);
+        let books = tmp.path().join("Books");
+        let scan = run_scan_at(&data, &books, &cancel, &progress(PHASE_SCANNING)).unwrap();
+        assert!(scan.errors.is_empty(), "{:?}", scan.errors);
+        assert_eq!(scan.orphan_total(), 2);
+        let report = run_delete_at(&data, &books, &scan, &cancel, &progress(PHASE_DELETING));
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.deleted_total(), 2);
+        assert!(report.store_mutations.loop_anim_index_stale());
+        assert!(
+            store::read_draft(&data, &key, doc.source)
+                .unwrap()
+                .is_none()
+        );
+        assert!(store::read_recipe(&data, &absent).unwrap().is_none());
     }
 }

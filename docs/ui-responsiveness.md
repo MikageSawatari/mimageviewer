@@ -1316,6 +1316,18 @@ intent sequence で関連する操作を照合する。navigation の再試行�
 
 ---
 
+### ループアニメーション (§1.1094、正本§13)
+
+入口は選択走査を2件目で打ち切り、スタックを展開しない。UIは既存snapshot APIで開く時1件だけ保存済み編集を捕捉する。この同期読み込みは画像の結合と同じ§1.177の既知の制限で、snapshotの捕捉と読み出しを分ける共通化は持たない。PDF認証は保存済みの暗号文と、すでに開いているPDFのセッション認証情報をsnapshotへ捕捉し、workerでresolveする。UIでは保存済みパスワードを復号しない。
+
+新しいloop_animation.dbのopen/読み書き、素材のmetadata、デコード・注釈準備・編集合成・縮小・hash、maskの派生評価・場、エンコード/公開/recipe保存/索引読込みはworkerが行う。UIは非待機poll・編集・世代の採用・GPU upload・paint callbackを行い、join/sleep/再試行を入れない。本棚パスは書き出しWindowを開く時だけ解決してDialogへ保持し、毎フレーム解決しない。
+
+筆の画素コピーは開始時1回。円/線分の矩形だけ編集し、previewは同じdirtyのunionを1フレーム1回評価・部分uploadする。隙間補完は探索halo込みのscratchへ限定する。previewの初期内容はstroke.beforeの同じ層に一致させ、resident/appliedはドラッグ中に変更しない。層別pendingを保持し、GPUの参照を重複除外して会計する。バケツ/囲み/多角形/1px処理は補正レイヤーと同じ同期処理で、perf区間と2560×1440の比較計測テストを置く。拡張/ぼかし/場は派生worker、gradient/vectorドラッグは輪郭だけを更新する。
+
+状態/通知は固定1行帯、本文は固定領域内のScrollAreaとする。popupのwheel所有はパネル先頭で1回確定し、終了した所有者のpendingはloop専用Pluginのinput_hookで新RawInputの取込み前に破棄する。popup内の平滑スクロールは保持し、本文やcanvasへの流入を防ぐ。失敗時はログと通知で扱い、再試行や復帰状態を増やさない。
+
+計装はloop_anim/open・derive・upload・frame・export、stroke_rect、mask_editの面処理を使う。[正本](sns-animation-tool-plan.md)と[段B](sns-animation-tool-stage-b-implementation.md)・[段C](sns-animation-tool-stage-c-implementation.md)・[段D](sns-animation-tool-stage-d-implementation.md)の記録を参照。過去の「未検証」印は統括によるA〜Dの関連テスト/独立レビュー完了報告に伴い整理した。実機の見た目・既定値の利用者判断は確認用ビルド2で扱う。
+
 ## 5. 既知のパターン: Ctrl+↑↓ 引っかかり (2026-04 解決済み)
 
 ユーザー報告: 「Ctrl+↑↓ を長押ししていると時々引っかかる」。最大 535ms のフレームギャップ、

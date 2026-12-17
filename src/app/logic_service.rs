@@ -33,6 +33,7 @@ impl App {
         self.poll_user_upscale_models(ctx);
         self.service_sana_colorize_setup(ctx);
         self.reconcile_sana_colorize_service(ctx);
+        self.poll_loop_anim_tail(ctx);
         self.service_remote_session(ctx);
         self.service_folder_watch(ctx);
         self.service_periodic_folder_work(ctx);

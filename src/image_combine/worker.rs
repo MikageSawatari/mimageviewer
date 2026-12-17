@@ -4,6 +4,7 @@ use crate::export_batch::BatchExportItem;
 use crate::export_dialog::{
     ExportEvent, ExportFailure, ExportOrigin, ExportPending, ExportSuccess,
 };
+use crate::export_material::PdfAnalyzer;
 use image::RgbaImage;
 use std::collections::HashMap;
 use std::io::Write;
@@ -126,25 +127,28 @@ pub(crate) fn spawn(
         .name("image-combine".into())
         .spawn(move || {
             let _lease = lease;
-            // One guard spans preview commands and the final write on this connection.
-            let mut ai_colorize_lease = None;
+            let mut materializer = crate::export_material::ExportMaterializer::new(raw);
             let mut worker = Worker {
                 items: HashMap::new(),
                 load: Box::new(move |item, cancel| {
-                    if ai_colorize_lease.is_none() {
-                        ai_colorize_lease = item
-                            .edits
-                            .ai_colorize
-                            .as_ref()
-                            .and_then(|snapshot| snapshot.export_lease());
-                    }
-                    materialize(item, raw.as_ref(), cancel)
+                    let loaded = materializer.load(item, cancel)?;
+                    let pixels = loaded.pixels;
+                    let image = RgbaImage::from_raw(
+                        pixels.resolution()[0] as u32,
+                        pixels.resolution()[1] as u32,
+                        crate::save_with_metadata::color_image_to_rgba(&pixels),
+                    )
+                    .ok_or("画像の寸法が無効です")?;
+                    Ok(LoadedPixels {
+                        info: pixels.info,
+                        image,
+                        decode_ms: loaded.decode_ms,
+                        compose_ms: loaded.compose_ms,
+                        #[cfg(test)]
+                        guard: None,
+                    })
                 }),
-                analyze_pdf: Box::new(|path, page, password, cancel| {
-                    crate::pdf_loader::analyze_page_content_type(path, page, password, Some(cancel))
-                        .map(|analysis| analysis.content_type)
-                        .map_err(|error| format!("PDF ページを解析できません: {error}"))
-                }),
+                analyze_pdf: crate::export_material::pdf_analyzer(),
                 cancel: worker_cancel,
                 #[cfg(test)]
                 before_encode: None,
@@ -167,16 +171,6 @@ struct LoadedItem {
 
 type Materializer =
     Box<dyn FnMut(&BatchExportItem, &Arc<AtomicBool>) -> Result<LoadedPixels, String> + Send>;
-
-type PdfAnalyzer = Box<
-    dyn FnMut(
-            &Path,
-            u32,
-            Option<&str>,
-            Arc<AtomicBool>,
-        ) -> Result<crate::pdf_loader::PdfPageContentType, String>
-        + Send,
->;
 
 struct LoadedPixels {
     info: crate::ai::upscale_selection::AiResultInfo,
@@ -218,91 +212,7 @@ fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
     }
 }
 
-fn materialize(
-    item: &BatchExportItem,
-    raw: Option<&crate::raw::RawDecodeContext>,
-    cancel: &Arc<AtomicBool>,
-) -> Result<LoadedPixels, String> {
-    check_cancel(cancel)?;
-    if let Some(check) = &item.composition_check {
-        if !check.permits()? {
-            return Err(crate::book_composition::COMPOSITION_OUTPUT_HIDDEN_NOTICE.into());
-        }
-    }
-    let start = Instant::now();
-    let pixels = crate::books::decode_composite_source_for_materialization(
-        &item.source,
-        4096,
-        cancel.clone(),
-        raw,
-    )
-    .map_err(|message| source_load_error(&item.source, message))?;
-    let decode_ms = start.elapsed().as_secs_f64() * 1000.0;
-    let start = Instant::now();
-    let pixels =
-        crate::books::compose_book_page_for_materialization(pixels, &item.edits, cancel.clone())?;
-    check_cancel(cancel)?;
-    let compose_ms = start.elapsed().as_secs_f64() * 1000.0;
-    let rgba = RgbaImage::from_raw(
-        pixels.resolution()[0] as u32,
-        pixels.resolution()[1] as u32,
-        crate::save_with_metadata::color_image_to_rgba(&pixels),
-    )
-    .ok_or("画像の寸法が無効です")?;
-    Ok(LoadedPixels {
-        info: pixels.info,
-        image: rgba,
-        decode_ms,
-        compose_ms,
-        #[cfg(test)]
-        guard: None,
-    })
-}
-
-fn source_load_error(source: &crate::books::CompositeSource, message: String) -> String {
-    if matches!(
-        source,
-        crate::books::CompositeSource::PdfPage { password: None, .. }
-    ) && (message.to_ascii_lowercase().contains("password") || message.contains("パスワード"))
-    {
-        "パスワードが必要です (一度 PDF を開いて入力してください)".to_string()
-    } else {
-        message
-    }
-}
-
 impl Worker {
-    /// Complete an absent page's annotation coordinate space once, before the
-    /// snapshot is accepted. Preview and output then keep that same snapshot.
-    fn prepare_pdf_comic_snapshot(&mut self, item: &mut BatchExportItem) -> Result<(), String> {
-        if item.edits.comic.is_none() || item.edits.comic_source_dims.is_some() {
-            return Ok(());
-        }
-        let crate::books::CompositeSource::PdfPage {
-            pdf_path,
-            page_num,
-            password,
-        } = &item.source
-        else {
-            return Ok(());
-        };
-        check_cancel(&self.cancel)?;
-        let content_type = (self.analyze_pdf)(
-            pdf_path,
-            *page_num,
-            password.as_deref(),
-            self.cancel.clone(),
-        )
-        .map_err(|message| source_load_error(&item.source, message))?;
-        check_cancel(&self.cancel)?;
-        item.edits.comic_source_dims = crate::pdf_loader::canonical_pdf_raster_dims(content_type)
-            .map(|[width, height]| [width as usize, height as usize]);
-        if item.edits.comic_source_dims.is_none() {
-            return Err("注釈の位置を再現できません。一覧から結合し直してください".into());
-        }
-        Ok(())
-    }
-
     fn run(
         &mut self,
         commands: mpsc::Receiver<Command>,
@@ -317,9 +227,12 @@ impl Worker {
                 match command {
                     Command::Prepare { id, mut item } => {
                         let start = Instant::now();
-                        let loaded = self
-                            .prepare_pdf_comic_snapshot(&mut item)
-                            .and_then(|()| (self.load)(&item, &self.cancel));
+                        let loaded = crate::export_material::prepare_export_material(
+                            &mut item,
+                            &self.cancel,
+                            &mut self.analyze_pdf,
+                            self.load.as_mut(),
+                        );
                         let event = match loaded {
                             Ok(pixels) => {
                                 let image = &pixels.image;
