@@ -15,6 +15,8 @@ use super::{
     NativeOverlayVst3SlotState,
 };
 
+const NATIVE_VST3_EFFECTS_NOTE_HEIGHT: f32 = 22.0;
+
 const NATIVE_PERF_GRAPH_SECS: f32 = 6.0;
 const NATIVE_PERF_AV_OFFSET_NORMAL_MS: f32 = 100.0;
 const NATIVE_PERF_AV_OFFSET_SEVERE_MS: f32 = 500.0;
@@ -5878,7 +5880,22 @@ pub(super) fn draw_native_vst3_panel(
                 });
 
                 if panel.effects_bypassed {
-                    ui.label("音響調整を一時的にオフにしています");
+                    // This slot includes all added spacing: label font metrics must not
+                    // change the increment shared with native_vst3_panel_rect_with_note.
+                    let item_spacing = ui.spacing().item_spacing;
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let (note_rect, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), NATIVE_VST3_EFFECTS_NOTE_HEIGHT),
+                        egui::Sense::hover(),
+                    );
+                    ui.spacing_mut().item_spacing = item_spacing;
+                    ui.painter_at(note_rect).text(
+                        note_rect.left_center(),
+                        egui::Align2::LEFT_CENTER,
+                        "音響調整を一時的にオフにしています",
+                        egui::TextStyle::Body.resolve(ui.style()),
+                        ui.visuals().text_color(),
+                    );
                 }
 
                 if let Some(reason) = panel.disabled_reason.as_ref() {
@@ -7365,7 +7382,13 @@ fn native_vst3_panel_rect_with_note(
 ) -> egui::Rect {
     let width = 380.0_f32.min((overlay_width_points - 32.0).max(260.0));
     let row_count = panel.slots.len().max(1).min(10) as f32;
-    let desired_height = 154.0 + row_count * 28.0 + if effects_bypassed { 22.0 } else { 0.0 };
+    let desired_height = 154.0
+        + row_count * 28.0
+        + if effects_bypassed {
+            NATIVE_VST3_EFFECTS_NOTE_HEIGHT
+        } else {
+            0.0
+        };
     // パネル下端 = 解決済みの通常バー上端 - 10pt の隙間。
     // 通常バーを隠す場合も、同じ bottom_bar_height から最大高を解く。
     let max_height =
