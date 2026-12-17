@@ -37,6 +37,23 @@ focus filter の次 pass、範囲外の旧結果、押下座標・フィルタ�
 タグ確定と予約 focus の回帰を追加・強化。2026-12-16、`click_then_type` 46 件で 45 件成功 (失敗は §1.1116 の ignore 1 件)。同じ 46 件を変更前の builder.rs (4e9771586) でも流し、変更前でも成功する 26 件 (範囲外の固定 24 件と対照 2 件) を確かめた。
 実装の 3 回目の独立レビューで ACCEPT。2026-12-17、ブランチの本体 lib 全件 26414 件成功 (run-heavy `-FullTest`)、UI スナップショット 317 件成功。
 
+## §1.1115 IME: 同じ pass のクリック後に始まる変換を押下の後に処理する (2026-12-17)
+
+正本は [IME 設計 r4 §9](../../docs/text-edit-press-order-1115-plan.md#9-ime-オンのとき-再開2026-12-17)。
+`src/widgets/text_edit/builder.rs` の既存 `press_order_plan` の条件8を8a〜8cへ狭め、
+押下後に IME がある場合は9a〜9d (入口の IME owner、最初の Enabled、同じ pass の単一クリックの離し、
+通常の編集・選択が混ざらないフィルタ後の後半) を追加。離しの `PointerButtonTime` と
+`PointerInputProvenance` も許す。IME の有無を条件9にも反映する。
+plan が対象とした IME 経路だけ、押下自身の `interrupt_ime()` を省き、後半の変換を維持する。
+ほかの中断要求は消さず、IME オフ・範囲外の Whole 経路は従来どおり。
+
+回帰は `src/app/tests/typing/click_then_type.rs` に19テストを追加し、既存の持ち越し変換のテストを強化。
+文字列・caret・押下 pass の `platform_output.ime.should_interrupt_composition`、
+実時刻付き単一クリック、正規化後の取消イベント列、次 pass の候補窓位置、実 App のタグ下書きを検査する。
+範囲外の期待値は変更前のソースから導出し、実測値ではない (§9.8 に記録)。
+実装担当は利用者の指示により cargo・ビルド・テストを実行しておらず、コミットもしていない。
+共有 runner による検証・今回の実装レビュー・実機確認は未実施。
+
 ## §1.1031: live の数値入力を focus 喪失後に再解析して書かない (2026-12-16)
 
 `src/widgets/drag_value.rs` の focus 喪失後の再解析による書き込みを

@@ -27,7 +27,7 @@ fn raw(events: Vec<egui::Event>) -> egui::RawInput {
     }
 }
 
-/// A bare egui Context with one single-line TextEdit; no App, no IME helper.
+/// One TextEdit without App; bare Context by default, optional shared IME policy.
 struct Field {
     ctx: egui::Context,
     text: String,
@@ -44,12 +44,25 @@ struct Field {
     consume_during_layout: bool,
     focus_during_pass: bool,
     accesskit_selection: Option<(usize, usize)>,
+    ime_output: Option<egui::output::IMEOutput>,
+    interrupt_before_edit: bool,
+    focus_during_layout: bool,
 }
 
 impl Field {
     fn new(initial: &str, hint: bool, focused: bool) -> Self {
+        Self::with_context(initial, hint, focused, egui::Context::default())
+    }
+
+    fn with_ime_policy(initial: &str, hint: bool) -> Self {
+        let ctx = egui::Context::default();
+        crate::ime_focus::install_ime_input_policy(&ctx);
+        Self::with_context(initial, hint, true, ctx)
+    }
+
+    fn with_context(initial: &str, hint: bool, focused: bool, ctx: egui::Context) -> Self {
         let mut field = Self {
-            ctx: egui::Context::default(),
+            ctx,
             text: initial.to_owned(),
             hint,
             id: egui::Id::NULL,
@@ -64,6 +77,9 @@ impl Field {
             consume_during_layout: false,
             focus_during_pass: false,
             accesskit_selection: None,
+            ime_output: None,
+            interrupt_before_edit: false,
+            focus_during_layout: false,
         };
         field.pass(Vec::new());
         if focused {
@@ -89,6 +105,8 @@ impl Field {
         let mut neighbor_id = egui::Id::NULL;
         let requested_id = self.id;
         let focus_during_pass = std::mem::take(&mut self.focus_during_pass);
+        let interrupt_before_edit = std::mem::take(&mut self.interrupt_before_edit);
+        let focus_during_layout = std::mem::take(&mut self.focus_during_layout);
         let mut id = egui::Id::NULL;
         let mut rect = egui::Rect::NOTHING;
         let mut output = None;
@@ -99,9 +117,19 @@ impl Field {
             if focus_during_pass {
                 ui.memory_mut(|m| m.request_focus(requested_id));
             }
+            if interrupt_before_edit {
+                ui.memory_mut(|m| m.interrupt_ime());
+            }
+            if focus_during_layout {
+                // Exercise the top-of-show IME owner snapshot, before handle_events.
+                ui.memory_mut(|m| m.surrender_focus(requested_id));
+            }
             let mut layouts = 0;
             let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _: f32| {
                 layouts += 1;
+                if focus_during_layout && layouts == 1 {
+                    ui.memory_mut(|m| m.request_focus(requested_id));
+                }
                 if layouts == 2 {
                     ui.input_mut(|i| {
                         i.consume_key(egui::Modifiers::NONE, egui::Key::F1);
@@ -128,7 +156,7 @@ impl Field {
             if hint {
                 edit = edit.hint_text(HINT);
             }
-            if consume_during_layout {
+            if consume_during_layout || focus_during_layout {
                 edit = edit.layouter(&mut layouter);
             }
             let result = edit.show(ui);
@@ -158,6 +186,7 @@ impl Field {
                     .and_then(|(_, node)| node.text_selection())
                     .map(|s| (s.focus.character_index, s.anchor.character_index))
             });
+        self.ime_output = frame.platform_output.ime;
         frame.drop_without_applying_deltas();
         self.neighbor_id = neighbor_id;
         self.id = id;
@@ -181,6 +210,15 @@ impl Field {
                 egui::text::CharIndex(primary),
                 egui::text::CharIndex(secondary)
             )
+        );
+    }
+
+    fn assert_ime_interrupt(&self, expected: bool) {
+        assert_eq!(
+            self.ime_output
+                .expect("focused field must publish IME output")
+                .should_interrupt_composition,
+            expected
         );
     }
 
@@ -1069,6 +1107,7 @@ fn click_then_type_carried_ime_composition_press_unchanged() {
     // Old Text replaces the selected preedit t, then the press maps to the end of x.
     assert_eq!(f.text, "x");
     f.assert_cursor(1, 1);
+    f.assert_ime_interrupt(true);
 }
 
 #[test]
@@ -1200,4 +1239,511 @@ fn click_then_type_tag_enter_before_press_commits_old_draft() {
         .map(|pending| pending.summary.split_whitespace().next().unwrap())
         .collect();
     assert_eq!(labels, ["#rzz"]);
+}
+
+// §1.1115 §9: Enabled is the Windows start-composition witness. Bare Context
+// tests do not simulate the OS reacting to should_interrupt_composition.
+#[allow(deprecated)]
+fn ime_enabled() -> egui::Event {
+    egui::Event::Ime(egui::ImeEvent::Enabled)
+}
+
+#[allow(deprecated)]
+fn ime_disabled() -> egui::Event {
+    egui::Event::Ime(egui::ImeEvent::Disabled)
+}
+
+fn ime_preedit(text: &str) -> egui::Event {
+    egui::Event::Ime(egui::ImeEvent::Preedit {
+        text: text.into(),
+        active_range_chars: None,
+    })
+}
+
+fn ime_commit(text: &str) -> egui::Event {
+    egui::Event::Ime(egui::ImeEvent::Commit(text.into()))
+}
+
+fn ime_click(pos: egui::Pos2, preedit: &str) -> Vec<egui::Event> {
+    vec![
+        pointer(pos, true),
+        pointer(pos, false),
+        ime_enabled(),
+        ime_preedit(preedit),
+    ]
+}
+
+fn finish_tagi(f: &mut Field) {
+    for text in ["た", "たg", "たぎ"] {
+        f.pass(vec![ime_preedit(text)]);
+        assert_eq!(f.text, text);
+        f.assert_cursor(text.chars().count(), 0);
+    }
+    f.pass(vec![ime_preedit(""), ime_commit("たぎ")]);
+    assert_eq!(f.text, "たぎ");
+    f.assert_cursor(2, 2);
+    f.pass(vec![ime_disabled()]);
+    assert_eq!(f.text, "たぎ");
+    f.assert_cursor(2, 2);
+}
+
+#[test]
+fn click_then_type_ime_empty_hint_composition_continues() {
+    let mut f = Field::new("", true, true);
+    let p = f.rect.center();
+    f.hover(p);
+    f.pass(ime_click(p, "t"));
+    assert_eq!(f.text, "t");
+    f.assert_cursor(1, 0);
+    f.assert_ime_interrupt(false);
+    finish_tagi(&mut f);
+}
+
+#[test]
+fn click_then_type_ime_two_preedits_in_press_pass() {
+    let mut f = Field::new("", true, true);
+    let p = f.rect.center();
+    f.hover(p);
+    let mut events = ime_click(p, "t");
+    events.push(ime_preedit("た"));
+    f.pass(events);
+    assert_eq!(f.text, "た");
+    f.assert_cursor(1, 0);
+    f.assert_ime_interrupt(false);
+    f.pass(vec![ime_preedit("たぐ")]);
+    assert_eq!(f.text, "たぐ");
+    f.assert_cursor(2, 0);
+    f.pass(vec![ime_preedit(""), ime_commit("たぐ"), ime_disabled()]);
+    assert_eq!(f.text, "たぐ");
+    f.assert_cursor(2, 2);
+}
+
+#[test]
+fn click_then_type_ime_existing_text_inserts_at_press() {
+    let mut f = Field::new("abcdef", false, true);
+    let p = f.position(3);
+    f.hover(p);
+    f.pass(ime_click(p, "z"));
+    assert_eq!(f.text, "abczdef");
+    f.assert_cursor(4, 3);
+    f.assert_ime_interrupt(false);
+    f.pass(vec![ime_commit("ず")]);
+    assert_eq!(f.text, "abcずdef");
+    f.assert_cursor(4, 4);
+}
+
+#[test]
+fn click_then_type_ime_enabled_only_after_press() {
+    let mut f = Field::new("abcdef", false, true);
+    let p = f.position(3);
+    f.hover(p);
+    f.pass(vec![pointer(p, true), pointer(p, false), ime_enabled()]);
+    assert_eq!(f.text, "abcdef");
+    f.assert_cursor(3, 3);
+    f.assert_ime_interrupt(false);
+    f.pass(vec![ime_preedit("z")]);
+    assert_eq!(f.text, "abczdef");
+    f.assert_cursor(4, 3);
+    f.pass(vec![ime_commit("ず")]);
+    assert_eq!(f.text, "abcずdef");
+    f.assert_cursor(4, 4);
+}
+
+#[test]
+fn click_then_type_ime_before_press_unchanged() {
+    // Derived from the old Whole path, not measured: preedit first, then the
+    // empty hint galley collapses the range and turns it into Selection.
+    let mut f = Field::new("", true, true);
+    let p = f.rect.center();
+    f.hover(p);
+    f.pass(vec![
+        ime_enabled(),
+        ime_preedit("t"),
+        pointer(p, true),
+        pointer(p, false),
+    ]);
+    assert_eq!(f.text, "t");
+    f.assert_cursor(0, 0);
+    f.assert_ime_interrupt(true);
+    f.pass(vec![ime_preedit(""), ime_disabled()]);
+    assert_eq!(f.text, "t");
+    f.assert_cursor(0, 0);
+}
+
+#[test]
+fn click_then_type_ime_nonowner_snapshot_unchanged() {
+    let mut f = Field::new("abcdef", false, true);
+    let p = f.position(3);
+    f.hover(p);
+    // The layouter restores focus after show_returning_text snapshots false.
+    // Both old and new ignore the Ime events; request_focus still interrupts.
+    f.focus_during_layout = true;
+    f.pass(ime_click(p, "z"));
+    assert_eq!(f.text, "abcdef");
+    f.assert_cursor(3, 3);
+    f.assert_ime_interrupt(true);
+    f.pass(vec![ime_preedit("")]);
+    assert_eq!(f.text, "abcdef");
+    f.assert_cursor(3, 3);
+}
+
+#[test]
+fn click_then_type_ime_off_press_still_interrupts() {
+    let mut f = Field::new("", true, true);
+    let p = f.rect.center();
+    f.hover(p);
+    f.click_and_type_in_one_pass(p, "t");
+    assert_eq!(f.text, "t");
+    f.assert_cursor(1, 1);
+    f.assert_ime_interrupt(true);
+}
+
+#[test]
+fn click_then_type_ime_release_next_pass_unchanged() {
+    // Derived old result: no same-pass release => Whole. A later click clears
+    // the purpose again, and bare Disabled does not remove ordinary text.
+    let mut f = Field::new("", true, true);
+    let p = f.rect.center();
+    f.hover(p);
+    f.pass(vec![pointer(p, true), ime_enabled(), ime_preedit("t")]);
+    assert_eq!(f.text, "t");
+    f.assert_cursor(0, 0);
+    f.assert_ime_interrupt(true);
+    f.pass(vec![pointer(p, false)]);
+    assert!(f.output.as_ref().unwrap().response.clicked());
+    assert_eq!(f.text, "t");
+    f.assert_cursor(0, 0);
+    f.pass(vec![ime_disabled()]);
+    assert_eq!(f.text, "t");
+    f.assert_cursor(0, 0);
+}
+
+#[test]
+fn click_then_type_ime_held_drag_unchanged() {
+    // Derived old result: z is appended before press at 3; the later drag
+    // selects defz. The next preedit replaces that selection even on old code.
+    let mut f = Field::new("abcdef", false, true);
+    let p = f.position(3);
+    f.hover(p);
+    f.pass(vec![pointer(p, true), ime_enabled(), ime_preedit("z")]);
+    assert_eq!(f.text, "abcdefz");
+    f.assert_cursor(3, 3);
+    f.assert_ime_interrupt(true);
+    let end = f.position(7);
+    f.pass(vec![egui::Event::PointerMoved(end)]);
+    assert_eq!(f.text, "abcdefz");
+    f.assert_cursor(7, 3);
+    f.pass(vec![ime_preedit("zu")]);
+    assert_eq!(f.text, "abczu");
+    f.assert_cursor(5, 3);
+}
+
+#[test]
+fn click_then_type_ime_selected_stale_preedit_commit_unchanged() {
+    let mut f = Field::new("", true, true);
+    let p = f.rect.center();
+    f.hover(p);
+    f.pass(vec![pointer(p, true)]);
+    assert_eq!(f.text, "");
+    f.assert_cursor(0, 0);
+    f.assert_ime_interrupt(true);
+    f.pass(vec![pointer(p, false), ime_enabled(), ime_preedit("t")]);
+    // Whole inserts a selected preedit, then clicked() changes its purpose
+    // to Selection without collapsing it. The next press must stay Whole.
+    assert_eq!(f.text, "t");
+    f.assert_cursor(1, 0);
+    let q = egui::pos2(f.rect.left() + 1.0, f.rect.center().y);
+    f.hover(q);
+    f.pass(vec![
+        pointer(q, true),
+        pointer(q, false),
+        ime_preedit(""),
+        ime_commit("た"),
+    ]);
+    // Derived old result: empty preedit is ignored; Commit replaces t, then
+    // pointer_interaction collapses at q. Moving the press first would leave t.
+    assert_eq!(f.text, "た");
+    f.assert_cursor(0, 0);
+    f.assert_ime_interrupt(true);
+}
+
+fn ime_selection_request(id: egui::Id) -> egui::Event {
+    use egui::accesskit::{Action, ActionData, ActionRequest, TextPosition, TextSelection, TreeId};
+    let position = |character_index| TextPosition {
+        node: id.with(0_usize).with(0_usize).accesskit_id(),
+        character_index,
+    };
+    egui::Event::AccessKitActionRequest(ActionRequest {
+        action: Action::SetTextSelection,
+        target_node: id.accesskit_id(),
+        target_tree: TreeId::ROOT,
+        data: Some(ActionData::SetTextSelection(TextSelection {
+            anchor: position(1),
+            focus: position(2),
+        })),
+    })
+}
+
+#[test]
+fn click_then_type_ime_mixed_selection_unchanged() {
+    for accesskit in [true, false] {
+        let mut f = Field::new("abcdef", false, true);
+        f.ctx.enable_accesskit();
+        f.pass(vec![]);
+        let p = f.position(3);
+        f.hover(p);
+        let mut events = ime_click(p, "z");
+        events.push(if accesskit {
+            ime_selection_request(f.id)
+        } else {
+            key(egui::Key::A, true, egui::Modifiers::COMMAND)
+        });
+        f.pass(events);
+        // Derived old result: Whole appends z, changes selection, then the
+        // press collapses at 3 and sets Selection. Cancel must leave b intact.
+        assert_eq!(f.text, "abcdefz");
+        f.assert_cursor(3, 3);
+        f.assert_ime_interrupt(true);
+        f.pass(vec![ime_preedit("")]);
+        assert_eq!(f.text, "abcdefz");
+        f.assert_cursor(3, 3);
+    }
+}
+
+#[test]
+fn click_then_type_ime_first_event_not_enabled_unchanged() {
+    let first_events = [
+        ime_disabled(),
+        ime_preedit(""),
+        ime_preedit("t"),
+        ime_commit("た"),
+        egui::Event::Ime(egui::ImeEvent::DeleteSurrounding {
+            before_chars: 0,
+            after_chars: 0,
+        }),
+    ];
+    for (first, expected) in first_events.into_iter().zip(["", "", "t", "た", ""]) {
+        let mut f = Field::new("", true, true);
+        let p = f.rect.center();
+        f.hover(p);
+        f.pass(vec![pointer(p, true), pointer(p, false), first]);
+        // Whole's empty paint galley maps to 0 even after Preedit/Commit.
+        assert_eq!(f.text, expected);
+        f.assert_cursor(0, 0);
+        f.assert_ime_interrupt(true);
+    }
+    // Enabled in an earlier pass is not a new-composition witness for this click.
+    let mut f = Field::new("", true, true);
+    f.pass(vec![ime_enabled()]);
+    let p = f.rect.center();
+    f.hover(p);
+    f.pass(vec![pointer(p, true), pointer(p, false), ime_preedit("t")]);
+    assert_eq!(f.text, "t");
+    f.assert_cursor(0, 0);
+    f.assert_ime_interrupt(true);
+}
+
+#[test]
+fn click_then_type_ime_timed_windows_click() {
+    let mut f = Field::new("", true, true);
+    let p = f.rect.center();
+    f.time = Some(9.9);
+    f.hover(p);
+    // As in the long-hold test, Field::time sets both clocks; these edges
+    // describe a 50ms click, not the age of the pass or a synthetic untimed click.
+    f.time = Some(10.06);
+    f.pass(vec![
+        egui::Event::PointerButtonTime {
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            time: 10.0,
+        },
+        pointer(p, true),
+        egui::Event::PointerButtonTime {
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            time: 10.05,
+        },
+        pointer(p, false),
+        ime_enabled(),
+        ime_preedit("t"),
+    ]);
+    assert!(f.output.as_ref().unwrap().response.clicked());
+    assert!(!f.output.as_ref().unwrap().response.double_clicked());
+    assert!(f.ctx.input(|i| i.pointer.button_edges().any(|edge| {
+        !edge.pressed
+            && matches!(edge.click, Some((_, 1)))
+            && edge
+                .time
+                .input
+                .is_some_and(|time| (time - 10.05).abs() < 1e-6)
+    })));
+    assert_eq!(f.text, "t");
+    f.assert_cursor(1, 0);
+    f.assert_ime_interrupt(false);
+    finish_tagi(&mut f);
+}
+
+#[test]
+fn click_then_type_ime_release_after_preedit_same_pass() {
+    let mut f = Field::new("", true, true);
+    let p = f.rect.center();
+    f.hover(p);
+    f.pass(vec![
+        pointer(p, true),
+        ime_enabled(),
+        ime_preedit("t"),
+        pointer(p, false),
+    ]);
+    assert_eq!(f.text, "t");
+    f.assert_cursor(1, 0);
+    f.assert_ime_interrupt(false);
+    finish_tagi(&mut f);
+}
+
+#[test]
+fn click_then_type_ime_preserves_other_interrupt_request() {
+    let mut f = Field::new("", true, true);
+    let p = f.rect.center();
+    f.hover(p);
+    f.interrupt_before_edit = true;
+    f.pass(ime_click(p, "t"));
+    assert_eq!(f.text, "t");
+    f.assert_cursor(1, 0);
+    f.assert_ime_interrupt(true);
+    f.pass(vec![ime_preedit("")]);
+    assert_eq!(f.text, "");
+    f.assert_cursor(0, 0);
+}
+
+#[test]
+fn click_then_type_ime_normalized_commit() {
+    let mut f = Field::with_ime_policy("", true);
+    let p = f.rect.center();
+    f.hover(p);
+    f.pass(ime_click(p, "t"));
+    assert_eq!(f.text, "t");
+    f.assert_cursor(1, 0);
+    f.assert_ime_interrupt(false);
+    for text in ["た", "たg", "たぎ"] {
+        f.pass(vec![ime_preedit(text)]);
+        assert_eq!(f.text, text);
+        f.assert_cursor(text.chars().count(), 0);
+    }
+    let events = vec![ime_commit("たぎ"), ime_disabled()];
+    f.pass(events.clone());
+    assert_eq!(f.ctx.input(|i| i.events.clone()), events);
+    assert_eq!(f.text, "たぎ");
+    f.assert_cursor(2, 2);
+}
+
+#[test]
+fn click_then_type_ime_normalized_cancel() {
+    for initial in ["", "abcdef"] {
+        for disabled in [true, false] {
+            let mut f = Field::with_ime_policy(initial, initial.is_empty());
+            let index = if initial.is_empty() { 0 } else { 3 };
+            let p = if initial.is_empty() {
+                f.rect.center()
+            } else {
+                f.position(index)
+            };
+            f.hover(p);
+            f.pass(ime_click(p, "t"));
+            assert_eq!(f.text, if initial.is_empty() { "t" } else { "abctdef" });
+            f.assert_cursor(index + 1, index);
+            f.assert_ime_interrupt(false);
+            f.pass(vec![ime_preedit("た")]);
+            assert_eq!(
+                f.text,
+                if initial.is_empty() {
+                    "た"
+                } else {
+                    "abcたdef"
+                }
+            );
+            f.assert_cursor(index + 1, index);
+            let end = if disabled {
+                ime_disabled()
+            } else {
+                ime_commit("")
+            };
+            f.pass(vec![end.clone()]);
+            // Check the normalization itself, not just empty Commit's own cancel.
+            assert_eq!(
+                f.ctx.input(|i| i.events.clone()),
+                vec![ime_preedit(""), end]
+            );
+            assert_eq!(f.text, initial);
+            f.assert_cursor(index, index);
+        }
+    }
+}
+
+#[test]
+fn click_then_type_ime_candidate_rect_catches_up_next_pass() {
+    let mut f = Field::new("", true, true);
+    let p = f.rect.center();
+    f.hover(p);
+    f.pass(ime_click(p, "t"));
+    assert_eq!(f.text, "t");
+    f.assert_cursor(1, 0);
+    f.assert_ime_interrupt(false);
+    let first_rect = f.ime_output.unwrap().cursor_rect;
+    f.pass(vec![]);
+    assert_eq!(f.text, "t");
+    f.assert_cursor(1, 0);
+    let rect = f.ime_output.unwrap().cursor_rect;
+    assert!(rect.center().x > first_rect.center().x);
+    assert!((rect.center().x - f.position(1).x).abs() <= 1.0);
+    assert!((rect.center().y - f.position(1).y).abs() <= 1.0);
+}
+
+#[test]
+fn typing_tag_apply_click_then_type_ime_same_pass() {
+    let mut h = dialogs::tag_apply_absent_harness();
+    let p = probe::fields()
+        .into_iter()
+        .rev()
+        .find(|field| field.id == h.id)
+        .map(|field| egui::pos2(field.rect.right() - 20.0, field.rect.center().y))
+        .expect("tag field drawn");
+    h.tick(vec![egui::Event::PointerMoved(p)]);
+    // Capture platform output on the actual App press frame; tick() otherwise
+    // drops it. Later frames use the harness's normal composition assertions.
+    h.frame += 1;
+    probe::begin_frame();
+    let mut input = raw(ime_click(p, "t"));
+    input.screen_rect = Some(egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(1600.0, 900.0),
+    ));
+    input
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .focused = Some(true);
+    let frame = h.backend.update(&mut h.env.app, input);
+    assert!(
+        !frame
+            .platform_output
+            .ime
+            .unwrap()
+            .should_interrupt_composition
+    );
+    frame.drop_without_applying_deltas();
+    assert!(
+        probe::take_actions().is_empty(),
+        "IME input became an App shortcut"
+    );
+    h.expected = "t".into();
+    h.composition_start = Some(0);
+    h.assert_field();
+    for text in ["た", "たg", "たぎ"] {
+        h.expected = text.into();
+        h.tick(vec![ime_preedit(text)]);
+    }
+    h.composition_start = None;
+    h.tick(vec![ime_preedit(""), ime_commit("たぎ"), ime_disabled()]);
+    assert_eq!(h.env.tag_apply_input, "たぎ");
 }

@@ -654,7 +654,15 @@ impl<'t> TextEdit<'t> {
             // §1.1115 plan §4.1: decide once, after widget_style has read the response.
             // Context reads stay outside input's lock (no Context re-entry).
             press_order = if interactive {
-                press_order_plan(ui, id, multiline, &state, event_filter, return_key)
+                press_order_plan(
+                    ui,
+                    id,
+                    multiline,
+                    &state,
+                    event_filter,
+                    return_key,
+                    owns_ime_events,
+                )
             } else {
                 None
             };
@@ -937,7 +945,13 @@ impl<'t> TextEdit<'t> {
                 let new_press = ui.input(|i| i.pointer.any_pressed());
                 ui.memory_mut(|mem| {
                     mem.request_focus(response.id);
-                    if new_press {
+                    // §1.1115 §9: a composition that starts after this click has
+                    // nothing to interrupt at the press. Keep all other requests.
+                    if new_press
+                        && press_order
+                            .as_ref()
+                            .is_none_or(|p| p.interrupt_ime_on_press)
+                    {
                         mem.interrupt_ime();
                     }
                 });
@@ -1280,6 +1294,7 @@ struct PressOrderPlan {
     pos: Pos2,
     prefix: Vec<Event>,
     suffix: Option<Vec<Event>>,
+    interrupt_ime_on_press: bool,
 }
 
 fn press_order_plan(
@@ -1289,6 +1304,7 @@ fn press_order_plan(
     state: &TextEditState,
     filter: EventFilter,
     return_key: Option<KeyboardShortcut>,
+    owns_ime_events: bool,
 ) -> Option<PressOrderPlan> {
     // Conditions 1, 2, 8: preserve multiline, focus acquisition and IME ordering.
     if multiline
@@ -1375,11 +1391,14 @@ fn press_order_plan(
         {
             return None;
         }
-        // Conditions 7-8: do not cross a terminating key or another insertion protocol.
+        // Conditions 7, 8b-8c: IME before the boundary and PRIMARY paste stay Whole.
+        let ime_before_press = i.events[..*split]
+            .iter()
+            .any(|e| matches!(e, Event::Ime(_)));
         let other_insertion = i
             .events
             .iter()
-            .any(|e| matches!(e, Event::Ime(_) | Event::MiddleClickPaste { .. }));
+            .any(|e| matches!(e, Event::MiddleClickPaste { .. }));
         let terminating_key = i.events[..*split]
             .iter()
             .filter(|e| filter.matches(e))
@@ -1397,8 +1416,51 @@ fn press_order_plan(
                     *key == r.logical_key && modifiers.matches_logically(r.modifiers)
                 })
             });
-        if other_insertion || terminating_key {
+        if ime_before_press || other_insertion || terminating_key {
             return None;
+        }
+        let first_ime_after_press = i.events[*split + 1..].iter().find_map(|e| {
+            if let Event::Ime(ime) = e {
+                Some(ime)
+            } else {
+                None
+            }
+        });
+        let ime_after_press = first_ime_after_press.is_some();
+        if let Some(first_ime) = first_ime_after_press {
+            // §9.4 9a-9d: only a new composition after a completed click, with
+            // no ordinary editing/selection mixed into the filtered suffix.
+            #[expect(deprecated)]
+            let starts_composition = matches!(first_ime, ImeEvent::Enabled);
+            let allowed_suffix = i.events[*split + 1..]
+                .iter()
+                .filter(|e| filter.matches(e))
+                .all(|e| match e {
+                    Event::Ime(_)
+                    | Event::PointerMoved(_)
+                    | Event::MouseMoved(_)
+                    | Event::PointerGone
+                    | Event::PointerInputProvenance(_)
+                    | Event::Key { pressed: false, .. } => true,
+                    Event::PointerButton {
+                        button: release_button,
+                        pressed: false,
+                        ..
+                    }
+                    | Event::PointerButtonReleased {
+                        button: release_button,
+                        ..
+                    }
+                    | Event::PointerButtonTime {
+                        button: release_button,
+                        pressed: false,
+                        ..
+                    } => *release_button == button,
+                    _ => false,
+                });
+            if !owns_ime_events || !starts_composition || !release || !allowed_suffix {
+                return None;
+            }
         }
         // Condition 9 only splits passes with edit input after the raw press boundary.
         let suffix = i.events[*split..]
@@ -1411,6 +1473,7 @@ fn press_order_plan(
                         | Event::Paste(_)
                         | Event::Cut
                         | Event::Copy
+                        | Event::Ime(_)
                         | Event::Key { pressed: true, .. }
                 )
             });
@@ -1430,6 +1493,7 @@ fn press_order_plan(
                 Vec::new()
             },
             suffix: suffix.then(|| filtered(&i.events[*split..])),
+            interrupt_ime_on_press: !ime_after_press,
         })
     })
 }

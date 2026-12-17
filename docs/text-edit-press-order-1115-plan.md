@@ -544,6 +544,54 @@ vendor テストがあればそこ)。
   `input_clock` を設定し、単一のクリックの成立も確かめる) は実装の補足で、§9.7 に入れた。OS 側の取り消しの推論と、直した後の
   実機の結果は未確認のまま。
 
+- 2026-12-17、r4 の実装を `claude/1115-ime-on` (基点 `4041d85a7`) に追加。
+  `press_order_plan` は入口の `owns_ime_events` を引数で受け、8b・8c と9a〜9dを判定し、
+  IME の後半も分割する。押下自身の中断の要否を同じ plan に保持し、他の要求は消さない。
+  新しい pass 間の状態・補正・遅延は追加していない。
+- `click_then_type.rs` の既存 Field に IME 出力の保存・UI closure 内での別の中断要求・
+  入口後の focus 取得を検査する layouter・正規化 policy 付き Context の構築を追加。
+  新しい raw TextEdit は無いので `RAW_TEXT_EDIT_EXEMPTIONS` の追加は不要。
+  `press_click_count()` は `pub(crate)` のため、時刻付きのテストは公開の release edge の
+  `click == Some((_, 1))` と `time.input`、Response の click / 非 double-click で確認する。
+  `Field::time` は `time` と `input_clock` の両方を設定する。
+- 次表の **旧結果はすべて基点ソースからの導出で、実行結果ではない**。
+  根拠は旧 `press_order_plan` が IME をすべて外し、Whole の `events()` → `pointer_interaction` →
+  `cursor_purpose = Selection` / 新押下の中断、の順になること。空の hint 配置は位置0、
+  通常配置は適用済み文字を使う。空 Preedit は Selection では無視され、非空 Commit / Preedit は
+  現在の選択を置き換える。drag は primary だけ動かす。以下の C は `(primary, secondary)`、I は押下 pass の中断要求。
+  テスト名は `click_then_type_ime_` の後半 (最後の App テストだけ全名)。
+
+| 追加テスト | 検査・旧結果 (導出) | 新期待値 |
+| --- | --- | --- |
+| `empty_hint_composition_continues` | 最初 t / C(0,0) / I=true、最後たぎt / C(2,2) | 最初 t / C(1,0) / I=false、最後たぎ / C(2,2) |
+| `two_preedits_in_press_pass` | 最初た / C(0,0) / I=true、最後たぐた / C(2,2) | 最初た / C(1,0) / I=false、最後たぐ / C(2,2) |
+| `existing_text_inserts_at_press` | 最初 abcdefz / C(3,3) / I=true、最後 abcずdefz / C(4,4) | 最初 abczdef / C(4,3) / I=false、最後 abcずdef / C(4,4) |
+| `enabled_only_after_press` | abcdef / C(3,3) / I=true、次からの変換・確定は abcずdef | 同じ文字・位置、押下時 I=false |
+| `before_press_unchanged` | t / C(0,0) / I=true、空 Preedit + Disabled 後も t / C(0,0) | 同じ (8b、Whole) |
+| `nonowner_snapshot_unchanged` | 入口の owner は false、layouter が focus を復帰。abcdef / C(3,3) / I=true、取消後も同じ | 同じ (9a、Whole)。focus 取得の中断も維持 |
+| `off_press_still_interrupts` | t / C(1,1) / I=true | 同じ (既存 IME オフ経路) |
+| `release_next_pass_unchanged` | t / C(0,0) / I=true、次 pass の離し・その後の Disabled でも同じ | 同じ (9c、Whole) |
+| `held_drag_unchanged` | abcdefz / C(3,3) / I=true → drag C(7,3) → Preedit zu で abczu / C(5,3) | 同じ (9c、元の defz が置換される旧挙動も固定) |
+| `selected_stale_preedit_commit_unchanged` | 前押下 I=true。離し + 変換で t / C(1,0) が Selection のまま残る。次押下の空 Preedit + Commit はた / C(0,0) / I=true | 同じ (9b、Whole) |
+| `mixed_selection_unchanged` | AccessKit 1..2 と Ctrl+A の各形: abcdefz / C(3,3) / I=true、次の空 Preedit でも b を含め全体が残る | 同じ (9d、Whole) |
+| `first_event_not_enabled_unchanged` | Disabled / 空 Preedit / Preedit t / Commit た / DeleteSurrounding(0,0) の順に文字は空・空・t・た・空、すべて C(0,0) / I=true。前 pass Enabled でも t / C(0,0) / I=true | 同じ (9b、Whole) |
+| `timed_windows_click` | 10.0〜10.05 の単一クリック、離しの input 時刻あり。t / C(0,0) / I=true → 最後たぎt | 同じ単一クリック、t / C(1,0) / I=false → 最後たぎ |
+| `release_after_preedit_same_pass` | t / C(0,0) / I=true → 最後たぎt | t / C(1,0) / I=false → 最後たぎ (離しの前後不問) |
+| `preserves_other_interrupt_request` | closure で先に別の中断を要求。t / C(0,0) / I=true、空 Preedit 後も t | t / C(1,0) / I=true、空 Preedit 後は空 / C(0,0) |
+| `normalized_commit` | t / C(0,0) / I=true → 最後たぎt / C(2,2)。非空 Commit + Disabled に補完なし | t / C(1,0) / I=false → 最後たぎ / C(2,2)、同じく補完なし |
+| `normalized_cancel` | 空欄は t / C(0,0)、既存欄は abcdeft / C(3,3)、I=true。Preedit たの後の Disabled / 空 Commit は空 Preedit が補われ、最終 t / C(0,0) または abcdeft / C(3,3) | 押下時は t / C(1,0) または abctdef / C(4,3)、I=false。補完列自体を検査し、最終は元の空欄 / C(0,0) または abcdef / C(3,3) |
+| `candidate_rect_catches_up_next_pass` | t / C(0,0) / I=true、次 pass の候補窓も文字の前 | t / C(1,0) / I=false、次 pass の候補窓は文字の後ろ (公開 galley 位置と一致) |
+| `typing_tag_apply_click_then_type_ime_same_pass` | 実 App の下書き t / C(0,0) / I=true → たぎt、KeyAction は無し | t / C(1,0) / I=false → たぎ、後続フレームも既存 harness で選択・IME owner・KeyAction 無しを検査 |
+
+- 既存 `click_then_type_carried_ime_composition_press_unchanged` に押下 pass の I=true の検査を追加。
+  持ち越し変換 t を Text x で置換し、押下で C(1,1) になる旧期待値は変更していない (8a、Whole)。
+- 設計とコードの矛盾は見つからなかった。現行 `Memory::owns_ime_events` は `has_focus` を返すため、
+  9a のテストは入口で非 owner、配置時に focus を戻す形で snapshot の取り違えを検査する。
+  OS が中断要求にどう応答するかは、この headless テストからは判定しない。
+- 利用者の指示により cargo・nextest・ビルド・テスト・製品起動は実行していない。
+  変更した Rust 2ファイルを standalone rustfmt で整形しただけで、コンパイル結果・テスト結果・
+  今回の実装レビュー結果は無い。コミットなし。共有 runner の検証と実装レビュー、実機確認は未実施。
+
 ## 8. 上流 egui へ出せる形の要約 (提出しない、英語)
 
 上流の egui へは報告しない (利用者の判断、2026-12-16)。要約は記録として残す。
