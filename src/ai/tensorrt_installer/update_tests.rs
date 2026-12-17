@@ -783,7 +783,89 @@ fn upload_script_preserves_prerelease_and_lookup_safety_contract() {
     let create = script.split("& gh release create $Tag").nth(1).unwrap();
     assert!(create.contains("--prerelease"));
     assert!(create.contains("--latest=false"));
-    assert!(script.contains("if ($status -ne 404)"));
+    assert!(script.contains("api --paginate repos/$Repo/releases --jq .[]"));
+    assert!(script.contains("if ($probeExit -ne 0)"));
+    assert!(script.contains("ConvertFrom-Json -InputObject $line -ErrorAction Stop"));
+    assert!(script.contains("[System.StringComparison]::Ordinal"));
+    assert!(script.contains("$matchingReleases.Count -gt 1"));
     assert!(script.contains("if ($existing.draft)"));
     assert!(script.contains("--draft=false --prerelease --latest=false"));
+}
+
+#[test]
+fn install_and_update_reject_thirteen_valid_entries_plus_duplicate_fourteenth() {
+    for installed in [false, true] {
+        let mut f = Fixture::new(installed);
+        let bodies = engine_bodies();
+        let (first, bytes) = bodies.first_key_value().unwrap();
+        let alias = format!("X{}", &first[1..]);
+        let mut entries = bodies.clone();
+        entries.insert(alias.clone(), bytes.clone());
+        let mut body = make_zip(&entries);
+        let positions: Vec<_> = body
+            .windows(alias.len())
+            .enumerate()
+            .filter_map(|(i, part)| (part == alias.as_bytes()).then_some(i))
+            .collect();
+        assert_eq!(positions.len(), 2);
+        for i in positions {
+            body[i..i + alias.len()].copy_from_slice(first.as_bytes());
+        }
+        let archive = zip::ZipArchive::new(Cursor::new(&body)).unwrap();
+        assert_eq!(
+            archive.len(),
+            13,
+            "zip crate has folded 14 raw entries to 13 names"
+        );
+        let name = "engines-ampere_plus.zip";
+        f.source.manifest["engines"][0]["files"][0] = asset(name, &body);
+        f.source.bodies.insert(name.into(), body);
+        let before = f.active();
+        let result = f.run(if installed {
+            InstallOperation::Update
+        } else {
+            InstallOperation::Install
+        });
+        assert!(
+            matches!(result, InstallOutcome::Failed(message) if message.contains("central directory"))
+        );
+        if installed {
+            assert_eq!(f.active(), before);
+        } else {
+            assert!(!f.paths.pack.join("INSTALL_OK").exists());
+        }
+    }
+}
+
+#[test]
+fn engine_archive_entry_count_supports_zip64_eocd() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut body = make_zip(&engine_bodies());
+    let end = body.len() - 22;
+    assert_eq!(&body[end..end + 4], b"PK\x05\x06");
+    let mut eocd = body.split_off(end);
+    let size = u32::from_le_bytes(eocd[12..16].try_into().unwrap()) as u64;
+    let offset = u32::from_le_bytes(eocd[16..20].try_into().unwrap()) as u64;
+    body.extend_from_slice(b"PK\x06\x06");
+    body.extend_from_slice(&44u64.to_le_bytes());
+    body.extend_from_slice(&45u16.to_le_bytes());
+    body.extend_from_slice(&45u16.to_le_bytes());
+    body.extend_from_slice(&0u64.to_le_bytes()); // disk numbers
+    body.extend_from_slice(&13u64.to_le_bytes());
+    body.extend_from_slice(&13u64.to_le_bytes());
+    body.extend_from_slice(&size.to_le_bytes());
+    body.extend_from_slice(&offset.to_le_bytes());
+    body.extend_from_slice(b"PK\x06\x07");
+    body.extend_from_slice(&0u32.to_le_bytes());
+    body.extend_from_slice(&(end as u64).to_le_bytes());
+    body.extend_from_slice(&1u32.to_le_bytes());
+    eocd[8..12].fill(255);
+    eocd[12..20].fill(255);
+    body.extend_from_slice(&eocd);
+    let path = temp.path().join("zip64.zip");
+    fs::write(&path, body).unwrap();
+    assert_eq!(
+        super::update::checked_engine_archive(&path).unwrap().len(),
+        13
+    );
 }

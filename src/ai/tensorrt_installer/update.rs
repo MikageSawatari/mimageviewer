@@ -234,6 +234,68 @@ fn hash_reader(reader: &mut impl Read, cancel: &Arc<AtomicBool>) -> Result<Strin
     Ok(hex_encode(&hash.finalize()))
 }
 
+/// zip 2.x folds duplicate central-directory names. Compare its view with EOCD
+/// (or ZIP64 EOCD) before trusting len() as the complete file inventory.
+pub(super) fn checked_engine_archive(path: &Path) -> Result<zip::ZipArchive<fs::File>, String> {
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    let count = raw_zip_entry_count(path, archive.offset())?;
+    if count != archive.len() as u64 {
+        return Err("engine zip に重複した central directory 項目があります".into());
+    }
+    Ok(archive)
+}
+
+fn raw_zip_entry_count(path: &Path, archive_offset: u64) -> Result<u64, String> {
+    let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let length = file.metadata().map_err(|e| e.to_string())?.len();
+    let size = length.min(22 + u16::MAX as u64) as usize;
+    let start = length - size as u64;
+    file.seek(SeekFrom::Start(start))
+        .map_err(|e| e.to_string())?;
+    let mut tail = vec![0; size];
+    file.read_exact(&mut tail).map_err(|e| e.to_string())?;
+    let end = (0..size.saturating_sub(21))
+        .rev()
+        .find(|&i| {
+            tail[i..].starts_with(b"PK\x05\x06")
+                && i + 22 + u16::from_le_bytes([tail[i + 20], tail[i + 21]]) as usize == size
+        })
+        .ok_or("Missing zip EOCD")?;
+    let eocd = start + end as u64;
+    // A ZIP64 locator immediately precedes the ordinary EOCD, including when
+    // small archives voluntarily use ZIP64 rather than overflowing u16 fields.
+    if eocd >= 20 {
+        file.seek(SeekFrom::Start(eocd - 20))
+            .map_err(|e| e.to_string())?;
+        let mut locator = [0; 20];
+        file.read_exact(&mut locator).map_err(|e| e.to_string())?;
+        if locator.starts_with(b"PK\x06\x07") {
+            let offset = u64::from_le_bytes(locator[8..16].try_into().unwrap())
+                .checked_add(archive_offset)
+                .ok_or("ZIP64 offset overflow")?;
+            if offset > eocd.saturating_sub(76) {
+                return Err("Invalid ZIP64 EOCD offset".into());
+            }
+            file.seek(SeekFrom::Start(offset))
+                .map_err(|e| e.to_string())?;
+            let mut record = [0; 56];
+            file.read_exact(&mut record).map_err(|e| e.to_string())?;
+            if !record.starts_with(b"PK\x06\x06")
+                || u64::from_le_bytes(record[4..12].try_into().unwrap()) < 44
+            {
+                return Err("Invalid ZIP64 EOCD".into());
+            }
+            return Ok(u64::from_le_bytes(record[32..40].try_into().unwrap()));
+        }
+    }
+    let count = u16::from_le_bytes([tail[end + 10], tail[end + 11]]);
+    if count == u16::MAX {
+        return Err("Missing ZIP64 EOCD".into());
+    }
+    Ok(count as u64)
+}
+
 pub(super) fn expected_engine_files() -> BTreeMap<String, super::super::ModelKind> {
     let mut expected = BTreeMap::new();
     for entry in trt_engine_table::ENGINES {
@@ -251,8 +313,7 @@ fn inspect_engine_zip(
     cancel: &Arc<AtomicBool>,
 ) -> Result<Vec<VerifiedEngine>, String> {
     let mut expected = expected_engine_files();
-    let file = fs::File::open(zip).map_err(|e| format!("open verified zip: {e}"))?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("read engine zip: {e}"))?;
+    let mut archive = checked_engine_archive(zip)?;
     if archive.len() != expected.len() {
         return Err("engine zip の 13 ファイルが揃っていません".into());
     }

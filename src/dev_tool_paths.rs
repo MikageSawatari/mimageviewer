@@ -62,49 +62,90 @@ fn path_key(path: &Path) -> String {
         .to_lowercase()
 }
 
-fn reject_default_data_dir(path: &Path, forbidden: &[PathBuf]) -> Result<(), String> {
-    let key = path_key(&absolute_normalized(path)?);
-    for default in forbidden {
-        let default_key = path_key(&absolute_normalized(default)?);
-        if key == default_key || key.starts_with(&format!("{default_key}/")) {
-            return Err("--data-dir must be outside the default mImageViewer profile".into());
+/// Prepared once per tool invocation. Traversal only compares cached keys.
+pub struct Isolation {
+    forbidden_keys: Vec<String>,
+}
+impl Isolation {
+    pub fn for_path(path: &Path, forbidden: &[PathBuf]) -> Result<Self, String> {
+        let mut keys: Vec<_> = forbidden
+            .iter()
+            .map(|p| absolute_normalized(p).map(|p| path_key(&p)))
+            .collect::<Result<_, _>>()?;
+        Self {
+            forbidden_keys: keys.clone(),
         }
-        // Do not canonicalize a missing default (or enumerate its contents).
-        // Existing aliases must also protect their physical target.
-        match std::fs::symlink_metadata(default) {
-            Ok(_) => {
-                let physical = std::fs::canonicalize(default)
-                    .map_err(|e| format!("Resolve forbidden profile: {e}"))?;
-                let physical_key = path_key(&physical);
-                if key == physical_key || key.starts_with(&format!("{physical_key}/")) {
-                    return Err(
-                        "--data-dir reaches the physical default mImageViewer profile".into(),
-                    );
-                }
+        .reject(path)?;
+        for default in forbidden {
+            match std::fs::symlink_metadata(default) {
+                Ok(_) => keys.push(path_key(
+                    &std::fs::canonicalize(default)
+                        .map_err(|e| format!("Resolve forbidden profile: {e}"))?,
+                )),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("Inspect forbidden profile: {e}")),
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("Inspect forbidden profile: {e}")),
         }
+        Ok(Self {
+            forbidden_keys: keys,
+        })
     }
-    Ok(())
+    fn reject(&self, path: &Path) -> Result<(), String> {
+        let key = path_key(&absolute_normalized(path)?);
+        if self
+            .forbidden_keys
+            .iter()
+            .any(|root| key == *root || key.starts_with(&format!("{root}/")))
+        {
+            return Err("Write path reaches the default mImageViewer profile".into());
+        }
+        Ok(())
+    }
+    pub fn data_dir(&self, path: &Path) -> Result<PathBuf, String> {
+        self.resolve_data_dir(path)
+    }
+    pub fn output_dir(&self, path: &Path) -> Result<PathBuf, String> {
+        self.resolve_output_dir(path)
+    }
 }
 
 /// Resolve existing ancestors too, so a junction/alias cannot hide the real profile.
 /// The textual default check happens first and never opens the default directory.
 pub fn isolated_data_dir(path: &Path, forbidden: &[PathBuf]) -> Result<PathBuf, String> {
-    let path = absolute_normalized(path)?;
-    reject_default_data_dir(&path, forbidden)?;
-    let resolved = resolve_existing_ancestor(&path)?;
-    reject_default_data_dir(&resolved, forbidden)?;
-    for name in ["tensorrt", "tensorrt-engines"] {
-        validate_write_tree(
-            &resolved.join(name),
-            &resolved,
-            forbidden,
-            &mut std::collections::HashSet::new(),
-        )?;
+    Isolation::for_path(path, forbidden)?.data_dir(path)
+}
+
+impl Isolation {
+    fn resolve_data_dir(&self, path: &Path) -> Result<PathBuf, String> {
+        let path = absolute_normalized(path)?;
+        self.reject(&path)?;
+        let resolved = resolve_existing_ancestor(&path)?;
+        self.reject(&resolved)?;
+        for name in ["tensorrt", "tensorrt-engines", "logs"] {
+            validate_write_tree(
+                &resolved.join(name),
+                &resolved,
+                self,
+                &mut std::collections::HashSet::new(),
+            )?;
+        }
+        // Runtime fallback can extract DirectML files before the builder rejects fallback.
+        for dll in [
+            "onnxruntime.dll",
+            "onnxruntime_providers_shared.dll",
+            "DirectML.dll",
+        ] {
+            for suffix in ["", ".tmp", ".sha256", ".sha256.tmp"] {
+                validate_write_tree(
+                    &resolved.join(format!("{dll}{suffix}")),
+                    &resolved,
+                    self,
+                    &mut std::collections::HashSet::new(),
+                )?;
+            }
+        }
+        Ok(resolved)
     }
-    Ok(resolved)
 }
 
 /// Check an existing write tree without following an escaping reparse point.
@@ -112,7 +153,7 @@ pub fn isolated_data_dir(path: &Path, forbidden: &[PathBuf]) -> Result<PathBuf, 
 fn validate_write_tree(
     path: &Path,
     boundary: &Path,
-    forbidden: &[PathBuf],
+    isolation: &Isolation,
     visited: &mut std::collections::HashSet<String>,
 ) -> Result<(), String> {
     let metadata = match std::fs::symlink_metadata(path) {
@@ -127,7 +168,7 @@ fn validate_write_tree(
     if key != root && !key.starts_with(&format!("{root}/")) {
         return Err(format!("Write path escapes isolation: {}", path.display()));
     }
-    reject_default_data_dir(&resolved, forbidden)?;
+    isolation.reject(&resolved)?;
     if !visited.insert(key) {
         return Ok(());
     }
@@ -136,7 +177,7 @@ fn validate_write_tree(
             validate_write_tree(
                 &entry.map_err(|e| e.to_string())?.path(),
                 boundary,
-                forbidden,
+                isolation,
                 visited,
             )?;
         }
@@ -146,17 +187,30 @@ fn validate_write_tree(
 
 /// Builder output may intentionally be outside data_dir, but never inside a normal profile.
 pub fn isolated_output_dir(path: &Path, forbidden: &[PathBuf]) -> Result<PathBuf, String> {
-    let absolute = absolute_normalized(path)?;
-    reject_default_data_dir(&absolute, forbidden)?;
-    let resolved = resolve_existing_ancestor(&absolute)?;
-    reject_default_data_dir(&resolved, forbidden)?;
-    validate_write_tree(
-        &resolved,
-        &resolved,
-        forbidden,
-        &mut std::collections::HashSet::new(),
-    )?;
-    Ok(resolved)
+    Isolation::for_path(path, forbidden)?.output_dir(path)
+}
+impl Isolation {
+    fn resolve_output_dir(&self, path: &Path) -> Result<PathBuf, String> {
+        let absolute = absolute_normalized(path)?;
+        self.reject(&absolute)?;
+        let resolved = resolve_existing_ancestor(&absolute)?;
+        self.reject(&resolved)?;
+        // No recursive traversal: the builder requires an empty output directory.
+        match std::fs::read_dir(&resolved) {
+            Ok(mut entries) => match entries.next() {
+                None => {}
+                Some(Ok(_)) => {
+                    return Err(
+                        "--out must be nonexistent or empty (including hidden files)".into(),
+                    );
+                }
+                Some(Err(e)) => return Err(e.to_string()),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Read --out: {e}")),
+        }
+        Ok(resolved)
+    }
 }
 
 fn resolve_existing_ancestor(path: &Path) -> Result<PathBuf, String> {
@@ -257,6 +311,75 @@ mod junction_tests {
     }
 
     #[test]
+    fn isolation_rejects_logs_junction_before_logger_can_write() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let outside = temp.path().join("outside");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let original = outside.join("mimageviewer.log");
+        std::fs::write(&original, b"preserve").unwrap();
+        let mut junctions = Junctions::default();
+        junctions.create(&data.join("logs"), &outside);
+        assert!(isolated_data_dir(&data, &[]).is_err());
+        assert_eq!(std::fs::read(original).unwrap(), b"preserve");
+    }
+
+    #[test]
+    fn isolation_rejects_log_file_and_fallback_dll_symlinks() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        std::fs::create_dir_all(data.join("logs")).unwrap();
+        let outside = temp.path().join("original");
+        std::fs::write(&outside, b"preserve").unwrap();
+        for relative in [
+            "logs/mimageviewer.log",
+            "logs/mimageviewer.log.prev",
+            "logs/mimageviewer.log.bak",
+            "DirectML.dll.tmp",
+            "onnxruntime.dll.sha256.tmp",
+        ] {
+            let link = relative
+                .split('/')
+                .fold(data.clone(), |p, name| p.join(name));
+            match std::os::windows::fs::symlink_file(&outside, &link) {
+                Ok(()) => {}
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::PermissionDenied
+                        || e.raw_os_error() == Some(1314) =>
+                {
+                    eprintln!("[skip] file symlink privilege unavailable: {e}");
+                    return;
+                }
+                Err(e) => panic!("create file symlink: {e}"),
+            }
+            let result = isolated_data_dir(&data, &[]);
+            std::fs::remove_file(link).unwrap();
+            assert!(result.is_err(), "{relative}");
+            assert_eq!(std::fs::read(&outside).unwrap(), b"preserve");
+        }
+    }
+
+    #[test]
+    fn isolation_reuses_forbidden_snapshot_and_rejects_nonempty_output_before_walk() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let forbidden = temp.path().join("default");
+        std::fs::create_dir_all(&forbidden).unwrap();
+        let isolation = Isolation::for_path(&data, std::slice::from_ref(&forbidden)).unwrap();
+        assert_eq!(isolation.forbidden_keys.len(), 2);
+        // Removing the forbidden path cannot make traversal re-resolve it.
+        std::fs::remove_dir(&forbidden).unwrap();
+        assert!(isolation.data_dir(&data).is_ok());
+        let output = temp.path().join("output");
+        std::fs::create_dir_all(&output).unwrap();
+        let mut junctions = Junctions::default();
+        junctions.create(&output.join("child"), temp.path());
+        let error = isolation.output_dir(&output).unwrap_err();
+        assert!(error.contains("empty"), "{error}");
+    }
+
+    #[test]
     fn isolation_rejects_pack_and_nested_engine_junction_escapes() {
         let temp = tempfile::tempdir().unwrap();
         for relative in [
@@ -297,7 +420,7 @@ mod junction_tests {
     }
 
     #[test]
-    fn isolation_allows_internal_junction_but_rejects_builder_output_escape() {
+    fn isolation_allows_internal_junction_and_rejects_nonempty_builder_output() {
         let temp = tempfile::tempdir().unwrap();
         let data = temp.path().join("data");
         let internal = data.join("internal");

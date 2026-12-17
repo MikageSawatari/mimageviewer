@@ -648,6 +648,52 @@ cargo nextest run -p mimageviewer --features dev-tools --bin probe_trt_pack --bi
 旧名の feature 単独での型確認は runner 側で `cargo check -p mimageviewer --features manual-e2e --bin test_trt_install`。
 この修正では cargo / exe / GPU / ネットワーク / 補助レビュー / コミットは実施していない。
 
+#### 段 2b 修正 2 (2026-12-18、独立レビュー r2 対応。runner 検証待ち)
+
+- レビュー r2 を全文読了。P1-1 / P2-1 / P2-2 / P3-2 を修正。
+- 書き込み先の棚卸し: builder は `logger::init()` により `logs/mimageviewer.log` と `.prev`、
+  ローテーション先 `.bak` / `.bakN` を書く。logs 全体とファイル symlink を隔離検査に追加。
+  ORT 初期化の TensorRT 不成立時は、builder が fallback を拒否する前に data dir 直下の
+  `onnxruntime.dll` / `onnxruntime_providers_shared.dll` / `DirectML.dll` を展開し得る。
+  それぞれの `.tmp` / `.sha256` / `.sha256.tmp` も同じ隔離検査に含めた (portable では DLL 展開なし)。
+  成功時の engine / profile と build-summary は空検査済みの `--out` 配下。
+  `tensorrt` / `tensorrt-engines` は従来の検査を維持する。
+  probe と旧名は logger を初期化せず、`logger::log` は未構成ならファイルを開かず戻る。
+  これらは pack 資産・途中ファイル・INSTALL_OK・engine のみを書き、settings / DB は開かない。
+  builder も settings / DB を開かず、perf の初期化も行わない。
+- `Isolation` が禁止先の論理・実体の比較キーを一度だけ計算する。builder は data dir と out の両検査に
+  同じ snapshot を渡し、走査では比較だけ。out は自身の実体と禁止先を照合した後、非空なら直ちに拒否する。
+- Release は認証済み `gh api --paginate repos/<repo>/releases --jq .[]` の全ページを取る。
+  1 行 1 JSON として PowerShell 5.1 で読み、失敗・不正 JSON / 必須項目・同タグ複数は中止。
+  完全一致は Ordinal で比較し、公開済み / 下書きは変更せず中止 (下書きは id を表示)。
+  全ページ成功で一致なしの場合だけ作成へ進む。prerelease / latest=false は維持。
+- 新規・更新で共通の `checked_engine_archive` を通す。EOCD の生の総項目数 (ZIP64 の場合は
+  locator が指す ZIP64 EOCD の総項目数) と zip crate が名前を畳んだ後の len を比較し、不一致を拒否。
+  13 正規項目 + 14 番目の同名項目でも拒否する。名前の表と単一展開の既存検査は維持。
+- P3-1 は利用者指示により割り切り: 自分で作った隔離先で使う開発ツールについて、意図的に作った
+  ファイルのハードリンクは検出しない。DLL 配布用の読み取りハードリンクにも制限を足さない。
+
+追加テスト (未実行):
+
+- `isolation_rejects_logs_junction_before_logger_can_write` (junction 作成失敗は失敗として扱う)
+- `isolation_rejects_log_file_and_fallback_dll_symlinks` (権限不足の場合だけ明示して skip)
+- `isolation_reuses_forbidden_snapshot_and_rejects_nonempty_output_before_walk`
+- `install_and_update_reject_thirteen_valid_entries_plus_duplicate_fourteenth`
+- `engine_archive_entry_count_supports_zip64_eocd`
+
+変更テスト: `upload_script_preserves_prerelease_and_lookup_safety_contract` を全ページ照会に更新。
+`isolation_allows_internal_junction_and_rejects_nonempty_builder_output` は旧 output escape テストの意図を
+即時の非空拒否へ変更して改名した。
+
+runner (Windows、features `dev-tools`):
+
+```powershell
+cargo nextest run -p mimageviewer --features dev-tools --lib -E 'test(dev_tool_paths::) | test(ai::tensorrt_installer::)'
+cargo nextest run -p mimageviewer --features dev-tools --bin probe_trt_pack --bin build_mangajanai_trt -E 'test(probe_trt_pack_requires_isolated_explicit_arguments) | test(builder_rejects_default_data_dir_spellings_and_descendants) | test(builder_output_must_be_empty_including_non_engine_files)'
+```
+
+cargo・exe・GPU・ネットワーク・補助レビュー・コミットは実施していない。Rust 型検査・テスト・整形は runner 待ち。
+
 ### 段 1・段 2a のレビュー記録 (2026-12-18)
 
 - 段 1 (`d8d1086b5` と修正 `5453f796d`・`0809f26f4`・`88bfb46e8`): 独立レビュー (Astra) の 4 回目で ACCEPT。途中で直したもの: `--same-runtime-as` の必須化、

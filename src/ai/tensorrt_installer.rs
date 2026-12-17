@@ -903,8 +903,12 @@ fn extract_engine_zip(
 ) -> Result<(), String> {
     fs::create_dir_all(&engine_root).map_err(|e| format!("create engine_root: {e}"))?;
 
-    let file = fs::File::open(zip_path).map_err(|e| format!("open engine zip: {e}"))?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("read zip: {e}"))?;
+    let mut archive = if all_standard {
+        update::checked_engine_archive(zip_path)?
+    } else {
+        let file = fs::File::open(zip_path).map_err(|e| format!("open engine zip: {e}"))?;
+        zip::ZipArchive::new(file).map_err(|e| format!("read zip: {e}"))?
+    };
     let mut expected = all_standard.then(update::expected_engine_files);
     if expected
         .as_ref()

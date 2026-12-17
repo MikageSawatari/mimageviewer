@@ -110,10 +110,10 @@ if ($LASTEXITCODE -ne 0) {
 
 # --- Pre-flight: tag must not already exist ---------------------------------
 # Capture both streams without PowerShell 5.1 NativeCommandError wrapping.
-# Only an explicit HTTP 404 permits creation; ambiguous failures abort.
+# Fetch all pages (including authenticated drafts); every failure aborts.
 $probeInfo = New-Object System.Diagnostics.ProcessStartInfo
 $probeInfo.FileName = (Get-Command gh -ErrorAction Stop).Source
-$probeInfo.Arguments = "api --include repos/$Repo/releases/tags/$Tag"
+$probeInfo.Arguments = "api --paginate repos/$Repo/releases --jq .[]"
 $probeInfo.UseShellExecute = $false
 $probeInfo.CreateNoWindow = $true
 $probeInfo.RedirectStandardOutput = $true
@@ -132,27 +132,35 @@ try {
 finally {
     $probe.Dispose()
 }
-$statusMatch = [regex]::Match($probeText, '(?m)^HTTP/\S+\s+(\d{3})')
-if (-not $statusMatch.Success) {
-    throw "Cannot determine existing release status. Aborting. $probeError"
+if ($probeExit -ne 0) {
+    throw "Release listing failed (exit $probeExit). Aborting. $probeError"
 }
-$status = [int]$statusMatch.Groups[1].Value
-if ($status -eq 200 -and $probeExit -eq 0) {
-    $body = ([regex]::new('\r?\n\r?\n')).Split($probeText, 2)[1]
-    $existing = $body | ConvertFrom-Json
-    if ($existing.draft -isnot [bool]) { throw 'Missing release draft status. Aborting.' }
+# gh --jq .[] emits one compact JSON object per line, across all pages.
+$matchingReleases = @()
+foreach ($line in ($probeText -split '\r?\n')) {
+    if ([string]::IsNullOrWhiteSpace($line)) { continue }
+    try { $release = ConvertFrom-Json -InputObject $line -ErrorAction Stop }
+    catch { throw "Invalid release JSON. Aborting. $_" }
+    if ($release.tag_name -isnot [string] -or $release.draft -isnot [bool] -or
+        $null -eq $release.id) { throw 'Invalid release fields. Aborting.' }
+    if ([string]::Equals($release.tag_name, $Tag, [System.StringComparison]::Ordinal)) {
+        $matchingReleases += $release
+    }
+}
+if ($matchingReleases.Count -gt 1) {
+    Write-Warning "Multiple releases match $Tag. Inspect their IDs manually; no changes made."
+    $matchingReleases | ForEach-Object { Write-Host "  id=$($_.id) draft=$($_.draft)" }
+    exit 1
+}
+if ($matchingReleases.Count -eq 1) {
+    $existing = $matchingReleases[0]
     if ($existing.draft) {
-        Write-Warning "$Tag already exists as a draft. Aborting."
-        Write-Warning 'Only if this draft is stale, remove it with:'
-        Write-Warning "  gh release delete $Tag --repo $Repo --yes --cleanup-tag"
+        Write-Warning "$Tag already exists as draft id=$($existing.id). Aborting without changes."
     }
     else {
         Write-Warning "$Tag is already published. Aborting without changing it."
     }
     exit 1
-}
-if ($status -ne 404) {
-    throw "Release lookup failed (HTTP $status, exit $probeExit). Aborting. $probeError"
 }
 
 # --- Upload -----------------------------------------------------------------
