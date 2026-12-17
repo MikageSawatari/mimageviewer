@@ -389,7 +389,16 @@ PointerButton{pressed} → PointerButton{released} → Ime(Enabled) → Ime(Pree
   (上流の「新しい押下は入力位置を動かすので、進行中の変換を終える」) のは、**押下の時点で進行中の変換**のためにある。
   届いた順では、押下の時点にまだ変換は無い。
 
-### 9.4 直し方 (r5 案)
+### 9.4 直し方 (r6 案)
+
+r6 の変更 (実装の 1 回目のレビュー、Astra と agy の第 3 の意見から。範囲を狭める変更だけ):
+
+- 9d の許す種類の検査は、**フィルタを通す前**の `events[split + 1..]` に当てる。1 行の欄のフィルタは `Tab`・矢印などの押下を外すので、
+  フィルタの後で数えると、押下の後の `Tab` がすり抜ける。`Focus::begin_pass` はまさにフィルタで外れたキーで focus の移動を
+  決めるので、同じ pass で focus が別の欄へ移るのに打ち切りを省き、変換中の文字が元の欄に残り得る (agy P1)。
+- 9e を足す: IME の経路では、この pass に focus の移動の要求が無い (`Memory::focus_direction() == FocusDirection::None`)。
+  押下より前の `Tab` (9d の範囲の外) もこれで外す。
+- 9a に「書き換えのできる欄 (`text.is_mutable()`)」を足す。読み取り専用の欄は IME の経路に入れない (agy P3)。
 
 §4 の `press_order_plan` の範囲を、**押下と離しが同じ pass にそろい、押下の後に新しい変換が始まった pass**
 (押下より後は IME・ポインタ・キーの離しと、それに付く時刻などの付帯情報だけ) へ広げる。
@@ -410,16 +419,16 @@ r1 からの変更 (Astra ime-r1、REVISE):
   - 8a: この欄が変換中でない (`cursor_purpose` が `ImeComposition` でない。今と同じ)。
   - 8b: 押下の境目 (条件 3 のフィルタ前の押下) **より前**に `Event::Ime` が 1 つも無い。
   - 8c: `Event::MiddleClickPaste` が pass のどこにも無い (今と同じ)。
-- **押下より後に `Event::Ime` がある pass (IME の経路) は、さらに次の 4 つが全部そろうこと**。どれかが外れたら、
+- **押下より後に `Event::Ime` がある pass (IME の経路) は、さらに次の 5 つが全部そろうこと**。どれかが外れたら、
   今と同じく範囲外 (部分 1・2 とも効かせず、今の 1 回の処理と打ち切り):
-  - 9a: この欄が IME のイベントの持ち主 (`owns_ime_events`、`builder.rs` の始めで取った値を使う)。
+  - 9a: この欄が IME のイベントの持ち主 (`owns_ime_events`、`builder.rs` の始めで取った値を使う) で、書き換えのできる欄 (`text.is_mutable()`、r6)。
   - 9b: 押下より後の最初の `Event::Ime` が `ImeEvent::Enabled`。`Disabled`・空の `Preedit`・`Commit`・`DeleteSurrounding` から
     始まる列は、新しい変換の始まりの証拠にならないので外す。Linux の egui-winit は `Enabled` を落とすので、この経路は
     Windows だけで効く (mIV は Windows 専用)。
   - 9c: 条件 4・5 の離しが同じ pass にある (§4.1 の `release == true`)。離しの側の `click` が `Some((_, 1))` であることは
     条件 5 のまま。離しと `Enabled`・`Preedit` の前後は問わない (`押下 → Enabled → Preedit → 離し` も対象。どちらでも離しは
     この pass で処理済みになり、ime-r1 P1 の経路は起きない)。
-  - 9d: 押下より後のフィルタ後の入力 (境目の押下そのものは除く。`i.events[split + 1..]`。今の `suffix` は境目の押下を含むので、
+  - 9d: 押下より後の入力 (r6: フィルタを通す前の列で数える。境目の押下そのものは除く。`i.events[split + 1..]`。今の `suffix` は境目の押下を含むので、
     同じ配列にそのまま当てない) が、次のものだけでできている: `Event::Ime`、ポインタの移動 (`PointerMoved`・`MouseMoved`・
     `PointerGone`)、この押下の離し (条件 4 の辺)、その離しの付帯情報 (同じボタンで `pressed: false` の `PointerButtonTime`。
     Windows では §1.919 の入力時刻の取得が押下と離しのそれぞれの直前に入れる。ime-r3 P1)、`PointerInputProvenance` (付帯情報で、
@@ -431,6 +440,9 @@ r1 からの変更 (Astra ime-r1、REVISE):
     `Key` (Ctrl+A などの選択の変更)・AccessKit の要求 (`SetTextSelection` など) が 1 つでも混ざれば外す (ime-r2 P2)。
     変換が始まった後に変換の範囲をふつうの選択で置き換える入力を、新しい経路に持ち込まないため。押下より後の
     `cursor_range.on_event()` の選択の変更は `cursor_purpose` を更新しないので、混ざると次の取り消しが元の文字を消す。
+    押された `Tab`・矢印・`Escape` は欄のフィルタで外れても、ここでは外す (r6、agy P1)。
+  - 9e: この pass に focus の移動の要求が無い (`Memory::focus_direction() == FocusDirection::None`、r6)。押下より前の `Tab` など、
+    9d の範囲の外のキーで focus が動く pass も外す。
 - **条件 9 に `Event::Ime(_)` を足す**: IME の経路では、後半を押下の後に適用する。`Enabled` だけの場合も含める
   (打ち切りの判断に使うため)。`events()` の中で `Enabled` は何もしない。
 
