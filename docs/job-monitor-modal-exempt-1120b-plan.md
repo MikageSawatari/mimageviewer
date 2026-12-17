@@ -110,6 +110,13 @@ modeless の Window のまま。環境設定の止め方は §1.1120 の bool (�
 - 第 4 版 r4: REVISE (P1 1 件: リモートの操作権が移った最初の pass を止められない。P2 3 件: 同じ pass で窓ごとに判定が
   分かれる、Middle に戻した pass のタイトルバーの継続ドラッグ、Shift+Tab の前回候補)。第 5 版に替えたので対応しない。
 - 第 5 版 r5: ACCEPT (P1 なし。P2 2 件・P3 3 件は §2・§4 に反映)。
+- 実装 (0aa9cf183) の 1 回目: Astra REVISE (製品コードの指摘なし。テストの P1 2 件: egui_kittest は 1 イベント 1 フレームで
+  子のキャンセルと親への入力が別の pass に届く、履歴クリアのボタンが harness を作った後の履歴登録では描かれない。P2 1 件:
+  新しい窓の最初の pass は sizing pass で AccessKit のノードが無い。P3 1 件: backlog の旧仕様の記述)。agy ACCEPT
+  (P3 3 件: 子の窓と押す位置の重なり・陽性対照・Anywhere の座標)。27acc48c6 で対応。
+- 2 回目: Astra REVISE (P2 1 件: 既定の 0.25 秒刻みでは押してから離すまでが max_click_duration 0.8 秒を超え、閉じる pass
+  の遮断の検査が空振りする)。c9ba12489 で 1/60 秒刻みにし、解放の前後でクリックとして成立することを表明。
+- 3 回目: Astra ACCEPT。
 
 ## 6. まれな失敗
 
