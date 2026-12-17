@@ -5877,6 +5877,10 @@ pub(super) fn draw_native_vst3_panel(
                     );
                 });
 
+                if panel.effects_bypassed {
+                    ui.label("音響調整を一時的にオフにしています");
+                }
+
                 if let Some(reason) = panel.disabled_reason.as_ref() {
                     ui.add_space(6.0);
                     ui.colored_label(
@@ -5911,9 +5915,6 @@ pub(super) fn draw_native_vst3_panel(
                 });
 
                 ui.separator();
-                if panel.effects_bypassed {
-                    ui.label("音響調整を一時的にオフにしています");
-                }
                 egui::ScrollArea::vertical()
                     .scroll_source(egui::scroll_area::ScrollSource {
                         drag: egui::scroll_area::DragScroll::Always,
@@ -10660,6 +10661,76 @@ mod effects_panel_tests {
             normal.height() + 22.0
         );
     }
+    #[test]
+    fn effects_vst_panel_note_is_drawn_when_disabled_and_matches_height() {
+        fn label_count(shape: &egui::Shape, label: &str) -> usize {
+            match shape {
+                egui::Shape::Text(text) => usize::from(text.galley.text() == label),
+                egui::Shape::Vec(children) => {
+                    children.iter().map(|shape| label_count(shape, label)).sum()
+                }
+                _ => 0,
+            }
+        }
+        for disabled in [false, true] {
+            for bypassed in [false, true] {
+                let ctx = egui::Context::default();
+                crate::ui_fonts::configure_fonts(&ctx);
+                let mut panel = panel();
+                panel.effects_bypassed = bypassed;
+                panel.disabled_reason = disabled.then(|| "Test stop reason".to_string());
+                let expected = native_vst3_panel_rect(1280.0, 900.0, 64.0, &panel);
+                let normal = native_vst3_panel_rect_with_note(1280.0, 900.0, 64.0, &panel, false);
+                assert_eq!(
+                    expected.height() - normal.height(),
+                    if bypassed { 22.0 } else { 0.0 }
+                );
+                let mut last = None;
+                // Let the Area sizing pass finish before inspecting painted text.
+                for pass in 0..3 {
+                    let mut commands = vec![];
+                    let mut actual_rect = None;
+                    let output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(1280.0, 900.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |_ui| {
+                            actual_rect = draw_native_vst3_panel(
+                                &ctx,
+                                1280.0,
+                                900.0,
+                                64.0,
+                                &panel,
+                                &mut commands,
+                                &mut last,
+                            );
+                        },
+                    );
+                    if pass == 2 {
+                        let count = |label| {
+                            output
+                                .shapes
+                                .iter()
+                                .map(|shape| label_count(&shape.shape, label))
+                                .sum::<usize>()
+                        };
+                        assert_eq!(
+                            count("音響調整を一時的にオフにしています"),
+                            usize::from(bypassed)
+                        );
+                        assert_eq!(count("Test stop reason"), usize::from(disabled));
+                        assert_eq!(actual_rect.unwrap().height(), expected.height());
+                    }
+                    crate::egui_output::discard_headless_output(output);
+                }
+            }
+        }
+    }
+
     #[test]
     fn effects_vst_panel_bottom_toggle_does_not_emit_saved_position() {
         let ctx = egui::Context::default();
