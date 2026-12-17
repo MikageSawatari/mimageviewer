@@ -249,8 +249,8 @@ thread_local! {
 
 /// Request-end diagnostic only, outside the session lock and off the UI thread.
 pub(crate) fn output_check_device_removed_reason(target: RegistrationRoute) -> String {
-    if adapter_for_target(target) == OutputCheckAdapter::Cpu {
-        return "not_queried(cpu)".into();
+    if let Some(reason) = non_directml_query_reason(target) {
+        return reason.into();
     }
     #[cfg(test)]
     {
@@ -272,14 +272,44 @@ enum OutputCheckAdapter {
     Selected,
     OrtDefault,
     Cpu,
+    NoDirectMlTarget,
 }
 
 fn adapter_for_target(target: RegistrationRoute) -> OutputCheckAdapter {
     match target {
         RegistrationRoute::Selected(_) => OutputCheckAdapter::Selected,
         RegistrationRoute::OrtDefault => OutputCheckAdapter::OrtDefault,
-        RegistrationRoute::Cpu | RegistrationRoute::None => OutputCheckAdapter::Cpu,
+        RegistrationRoute::Cpu => OutputCheckAdapter::Cpu,
+        RegistrationRoute::None => OutputCheckAdapter::NoDirectMlTarget,
     }
+}
+
+pub(crate) fn non_directml_query_reason(target: RegistrationRoute) -> Option<&'static str> {
+    match adapter_for_target(target) {
+        OutputCheckAdapter::Cpu => Some("not_queried(cpu)"),
+        OutputCheckAdapter::NoDirectMlTarget => Some("not_queried(no_directml_target)"),
+        OutputCheckAdapter::Selected | OutputCheckAdapter::OrtDefault => None,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn ai_1128_non_directml_targets_have_distinct_reasons() {
+    for (target, reason) in [
+        (RegistrationRoute::Cpu, "not_queried(cpu)"),
+        (RegistrationRoute::None, "not_queried(no_directml_target)"),
+    ] {
+        assert_eq!(non_directml_query_reason(target), Some(reason));
+        assert_eq!(output_check_device_removed_reason(target), reason);
+    }
+    assert_eq!(
+        non_directml_query_reason(RegistrationRoute::Selected(2)),
+        None
+    );
+    assert_eq!(
+        non_directml_query_reason(RegistrationRoute::OrtDefault),
+        None
+    );
 }
 
 fn single_line(message: &str) -> String {
@@ -411,7 +441,9 @@ fn query_device_removed_reason(target: RegistrationRoute) -> Result<i32, String>
             OutputCheckAdapter::OrtDefault => factory
                 .EnumAdapters1(0)
                 .map_err(|e| query_api_failure("EnumAdapters1", e.code().0)),
-            OutputCheckAdapter::Cpu => return Err("CPU session has no DirectML adapter".into()),
+            OutputCheckAdapter::Cpu | OutputCheckAdapter::NoDirectMlTarget => {
+                return Err("session has no DirectML adapter".into());
+            }
         }?;
         let mut device: Option<ID3D12Device> = None;
         D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device)

@@ -109,6 +109,8 @@ pub struct OutputCheckSummary {
     pub session_serial: Option<u64>,
     pub first_run: u64,
     pub last_run: u64,
+    /// First suspect tile's identity, formatted once after the tile loop.
+    pub suspect_session: Option<String>,
     pub device_removed_reason: Option<String>,
     #[serde(skip)]
     pub query_target: Option<RegistrationRoute>,
@@ -150,15 +152,23 @@ impl OutputCheckSummary {
         // If sessions/targets were mixed, diagnose the session that produced
         // the first suspect tile, never a later session or process-global route.
         let first = &timings[self.first_tile.unwrap()];
+        self.suspect_session = Some(if first.route == "trt" {
+            "trt".into()
+        } else if let Some(serial) = first.session_serial {
+            format!("#{serial} run={}", first.session_run)
+        } else {
+            "unknown".into()
+        });
         if first.route == "trt" {
             self.device_removed_reason = Some("not_queried(trt)".into());
         } else {
-            match first.session_target {
-                Some(target @ (RegistrationRoute::Selected(_) | RegistrationRoute::OrtDefault)) => {
-                    self.query_target = Some(target);
-                    return true;
-                }
-                _ => self.device_removed_reason = Some("not_queried(cpu)".into()),
+            let target = first.session_target.unwrap_or(RegistrationRoute::None);
+            if let Some(reason) = super::super::runtime::directml::non_directml_query_reason(target)
+            {
+                self.device_removed_reason = Some(reason.into());
+            } else {
+                self.query_target = Some(target);
+                return true;
             }
         }
         false
@@ -191,10 +201,10 @@ impl OutputCheckSummary {
 
     pub(super) fn suspect_line(&self, model: &str) -> Option<String> {
         self.device_removed_reason.as_ref().map(|reason| format!(
-            "[AI] ai_output_suspect: model={}, route={}, tiles={}/{} first_tile={}, max_cell_diff={:.1}, max_rough={:.1}/{:.1}, nan={}, session={}, device_removed_reason={}",
+            "[AI] ai_output_suspect: model={}, route={}, tiles={}/{} first_tile={}, max_cell_diff={:.1}, max_rough={:.1}/{:.1}, nan={}, session={}, suspect_session={}, device_removed_reason={}",
             model, self.route, self.suspect, self.tiles, self.first_tile.unwrap_or(0),
             self.max_cell_diff, self.max_out_rough, self.paired_in_rough, self.nan,
-            self.session(), reason
+            self.session(), self.suspect_session.as_deref().unwrap_or("unknown"), reason
         ))
     }
 }
@@ -313,6 +323,7 @@ mod tests {
             session_serial: Some(3),
             first_run: 41,
             last_run: 52,
+            suspect_session: Some("#3 run=41".into()),
             device_removed_reason: Some("0x887A0006 DXGI_ERROR_DEVICE_HUNG".into()),
             query_target: None,
         };
@@ -322,7 +333,7 @@ mod tests {
         );
         assert_eq!(
             summary.suspect_line("MangaJaNai").unwrap(),
-            "[AI] ai_output_suspect: model=MangaJaNai, route=dml, tiles=12/12 first_tile=0, max_cell_diff=87.3, max_rough=84.0/3.1, nan=0, session=#3 runs=41..52, device_removed_reason=0x887A0006 DXGI_ERROR_DEVICE_HUNG"
+            "[AI] ai_output_suspect: model=MangaJaNai, route=dml, tiles=12/12 first_tile=0, max_cell_diff=87.3, max_rough=84.0/3.1, nan=0, session=#3 runs=41..52, suspect_session=#3 run=41, device_removed_reason=0x887A0006 DXGI_ERROR_DEVICE_HUNG"
         );
     }
 

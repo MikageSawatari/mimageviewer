@@ -89,11 +89,14 @@ blend が既に 1 回なめているのと同じ量。測った時間は `TileTi
 ### 3.2 崩れの疑いの行 (疑いがあった要求だけ、1 要求 1 行)
 
 ```
-[AI] ai_output_suspect: model=MangaJaNai..., route=dml, tiles=12/12 first_tile=0, max_cell_diff=87.3, max_rough=84.0/3.1, nan=0, session=#3 runs=41..52, device_removed_reason=0x887A0005 DXGI_ERROR_DEVICE_HUNG
+[AI] ai_output_suspect: model=MangaJaNai..., route=dml, tiles=12/12 first_tile=0, max_cell_diff=87.3, max_rough=84.0/3.1, nan=0, session=#3 runs=41..52, suspect_session=#3 run=41, device_removed_reason=0x887A0006 DXGI_ERROR_DEVICE_HUNG
 ```
 
 `ai_output_suspect` は型付きの理由の名前として固定し、grep で探せるようにする。
+`suspect_session` は最初の疑いタイル自身のセッション (`#<番号> run=<実行番号>` または `trt`)。
+複数セッションが混じっても、照会対象のセッションが分かる。従来の `session` は完了行と同じ最後のセッション範囲を保つ。
 `device_removed_reason` は §5 の照会結果。照会しない経路では `not_queried(trt)` / `not_queried(cpu)`。
+登録先が `None` の本体内 TensorRT 等は `not_queried(no_directml_target)` と記録し、CPU と区別する。
 
 ## 4. セッションの作成番号と実行回数
 
@@ -148,6 +151,18 @@ blend が既に 1 回なめているのと同じ量。測った時間は `TileTi
 
 費用の計測: `#[ignore]` のテストで 256 px × 4 倍のタイルを 50 回検査して 1 タイルの平均 ms を表示する。
 開発機で 1 回流して結果をこの文書に追記する。
+
+計測結果 (2026-12-17、開発機、`ai_1128_measure_output_check`、合成の入力):
+
+| ビルド | 1 タイルの平均 |
+| --- | --- |
+| `dev-runtime` (opt-level 2、製品の速さの目安) | 3.83 ms |
+| テスト既定 (最適化なし) | 46.4 ms (参考。製品の速さではない) |
+
+256 px を 4 倍したタイル (出力 1024²) での値。検査は blender で推論と並行に走り、既存の記録では TensorRT の
+1 タイルは約 42 ms、blend は約 13 ms ([高速化の計画](upscale-speed-926-plan.md))。blender の合計は推論より短いので、
+途中のタイルでは隠れる。壁時計に残るのは最後のタイルの検査の分 (1 要求あたり数 ms) だけと見込む。
+実機の値は perf の `upscale_finalize.output_check_ms_sum` と `blend_wait_ms` で確かめられる (実機では未計測)。
 
 ## 7. 簡素化の検討
 

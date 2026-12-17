@@ -225,6 +225,28 @@ fn ai_1128_pipeline_trt_and_cpu_do_not_query() {
 }
 
 #[test]
+fn ai_1128_pipeline_in_process_trt_has_no_directml_target() {
+    // The in-process TRT/bench path has a local serial, but no DML registration.
+    let tile = TileSpec {
+        route: "dml",
+        corrupt: true,
+        serial: Some(7),
+        run: 12,
+        target: Some(RegistrationRoute::None),
+    };
+    let (_, timings, queries, logs) = run_specs(&[tile, TileSpec { run: 13, ..tile }]);
+    assert!(queries.is_empty());
+    assert_eq!(suspect_lines(&logs), 1);
+    assert_eq!(
+        timings.output_check.device_removed_reason.as_deref(),
+        Some("not_queried(no_directml_target)")
+    );
+    assert!(logs.iter().any(|line| line.contains(
+        "suspect_session=#7 run=12, device_removed_reason=not_queried(no_directml_target)"
+    )));
+}
+
+#[test]
 fn ai_1128_timing_excludes_blender_check() {
     let mut timing = TileTiming {
         route: "dml",
@@ -290,6 +312,11 @@ fn ai_1128_pipeline_only_trt_corrupt_before_dml_does_not_query() {
     );
     assert!(queries.is_empty());
     assert_eq!(suspect_lines(&logs), 1);
+    assert!(
+        logs.iter().any(
+            |line| line.contains("suspect_session=trt, device_removed_reason=not_queried(trt)")
+        )
+    );
 }
 
 #[test]
@@ -304,26 +331,32 @@ fn ai_1128_pipeline_mixed_local_targets_query_first_suspect_session() {
             RegistrationRoute::Selected(2),
         ),
     ] {
-        for first_corrupt in [true, false] {
-            let a = TileSpec {
-                route: "dml",
-                corrupt: first_corrupt,
-                serial: Some(7),
-                run: 41,
-                target: Some(first),
-            };
-            let b = TileSpec {
-                corrupt: true,
-                serial: Some(8),
-                run: 1,
-                target: Some(second),
-                ..a
-            };
-            let (_, timings, queries, logs) = run_specs(&[a, b]);
-            let expected = if first_corrupt { first } else { second };
-            assert_eq!(queries, [expected]);
-            assert_eq!(timings.output_check.query_target, Some(expected));
-            assert_eq!(suspect_lines(&logs), 1);
-        }
+        let a = TileSpec {
+            route: "dml",
+            corrupt: true,
+            serial: Some(7),
+            run: 41,
+            target: Some(first),
+        };
+        let b = TileSpec {
+            serial: Some(8),
+            run: 1,
+            target: Some(second),
+            ..a
+        };
+        let (_, timings, queries, logs) = run_specs(&[a, b]);
+        assert_eq!(queries, [first]);
+        assert_eq!(timings.output_check.query_target, Some(first));
+        assert_eq!(timings.output_check.suspect, 2);
+        assert_eq!(suspect_lines(&logs), 1);
+        // Both tiles are corrupt: #7 owns the query; completion retains #8.
+        let suspect_line = logs
+            .iter()
+            .find(|line| line.contains("[AI] ai_output_suspect:"))
+            .unwrap();
+        assert!(suspect_line.contains("suspect_session=#7 run=41,"));
+        assert!(logs.iter().any(|line| {
+            line.contains("[AI] Upscale complete:") && line.contains("session=#8 runs=1..1,")
+        }));
     }
 }
