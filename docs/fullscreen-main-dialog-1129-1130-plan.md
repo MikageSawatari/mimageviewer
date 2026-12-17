@@ -198,3 +198,15 @@ AI の進捗の窓・付箋の一覧・履歴など) ので、報告者への確
 - 全画面を閉じてからメイン専用ダイアログを開く書き方が 4 通りある (右クリックの close 結果、
   `close_fullscreen_to_completion`、`close_fullscreen` の直接呼び出し、今回の footer)。
   §1.1111 (ダイアログの受け付けの共通化) でまとめる候補。
+
+## 6. 実装引き継ぎ (2026-12-17)
+
+- §1.1129 の入口は `src/app/main_window_dialog.rs`。要求元の close 可否と、メイン context の
+  ROOT 使用を別に読む。後者は registry の読み取りだけで、mount や detached の状態を変更しない。
+  パネル出力は同じフレームの `close_fs` にだけ合流させる。
+- §1.1130 は `src/ui_dialogs/modeless_reshow.rs`。4 窓の Id を一か所に置き、既に開いている窓だけを
+  ログ・前面化する。結果の確認は窓 Id に属する egui temp data に保持し、次フレームに一度だけ行う。
+  再表示の改善と調査用の計装であり、報告された「一覧が出なくなる」原因の特定・修正ではない。
+- 回帰テストは `src/app/tests/section1129_main_dialog_from_viewer.rs` と
+  `src/ui_dialogs/modeless_reshow.rs` に追加。同フレームのメニュー close は既存の OS メニュー置換を使う。
+  ビルド・テスト・整形・実機確認は実装担当への今回の指示で未実行。設計担当が後続で実施する。

@@ -7,6 +7,9 @@ use super::*;
 #[path = "fullscreen_close_focus_853.rs"]
 mod focus;
 
+#[path = "section1129_main_dialog_from_viewer.rs"]
+mod section1129;
+
 fn directory(app: &AppTestEnv, relative: &str) -> PathBuf {
     let path = app.tmp.path().join(relative);
     std::fs::create_dir_all(&path).unwrap();

@@ -125,14 +125,14 @@ impl Drop for MirrorMenuSelection {
     }
 }
 
-struct MenuCapture;
+pub(crate) struct MenuCapture;
 
 impl MenuCapture {
     fn new() -> Self {
         Self::with_result(FsContextMenuResult::default())
     }
 
-    fn with_result(result: FsContextMenuResult) -> Self {
+    pub(crate) fn with_result(result: FsContextMenuResult) -> Self {
         MENU_CAPTURE.with(|capture| {
             assert!(
                 capture
@@ -147,7 +147,7 @@ impl MenuCapture {
         Self
     }
 
-    fn calls(&self) -> Vec<(usize, egui::Pos2)> {
+    pub(crate) fn calls(&self) -> Vec<(usize, egui::Pos2)> {
         MENU_CAPTURE.with(|capture| capture.borrow().as_ref().unwrap().calls.clone())
     }
 }

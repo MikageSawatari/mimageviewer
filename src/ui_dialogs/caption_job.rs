@@ -556,7 +556,7 @@ impl App {
                     .last()
             }) == Some(egui::LayerId::new(
                 egui::Order::Middle,
-                egui::Id::unique("caption_job_progress"),
+                *crate::ui_dialogs::modeless_reshow::CAPTION_PROGRESS_ID,
             ))
             && matches!(
                 self.keyboard_owner_for_pass(ctx),
@@ -616,7 +616,7 @@ fn draw_caption_progress_with_elapsed(
     let mut stop = false;
     let mut close = false;
     egui::Window::new("AI 説明文を作成")
-        .id(egui::Id::unique("caption_job_progress"))
+        .id(*crate::ui_dialogs::modeless_reshow::CAPTION_PROGRESS_ID)
         .open(open)
         .default_pos(ctx.content_rect().min + egui::vec2(16.0, 16.0))
         .default_width(420.0)

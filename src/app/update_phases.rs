@@ -832,6 +832,7 @@ impl App {
     }
 
     pub(super) fn render_main_title(&mut self, ctx: &egui::Context) {
+        crate::ui_dialogs::modeless_reshow::check_pending(ctx);
         // タイトルバーに現在のフォルダパスを表示する。
         // フォルダ未選択時や読み込み途中はアプリ名のみ。
         // 変換済みアーカイブを開いているときは元 (RAR/7z/LZH) のパスを表示する。

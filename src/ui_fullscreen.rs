@@ -31795,15 +31795,24 @@ impl App {
                                 full_rect,
                                 still_seek_height,
                             );
-                            self.draw_adjustment_panel(ui, panel_rect, state.image_dims, overflow_pointer_input.clone());
+                            let adjustment_output = self.draw_adjustment_panel(
+                                ui,
+                                panel_rect,
+                                state.image_dims,
+                                overflow_pointer_input.clone(),
+                            );
+                            close_fs |= adjustment_output.closes_viewer();
                             metadata_panel_demand_checked = true;
-                            right_panel_visible = self.draw_metadata_panel(
+                            let metadata_output = self.draw_metadata_panel(
                                 ui,
                                 ctx,
                                 full_rect,
                                 info_panel_lock_effective,
                                 still_seek_height,
-                             overflow_pointer_input.clone(), );
+                                overflow_pointer_input.clone(),
+                            );
+                            close_fs |= metadata_output.close_viewer;
+                            right_panel_visible = metadata_output.visible;
                             side_panel_visible |= right_panel_visible;
                         } else if self.fs_exclusive_view.is_depth() {
                             // The depth panel was painted before canvas input.
@@ -31824,13 +31833,16 @@ impl App {
                             // 低下を避けるためメタデータ右パネル全体を抑制する。
                             // ZipPla ズーム中も右パネルは抑止する (パン操作を邪魔しない)。
                             metadata_panel_demand_checked = true;
-                            right_panel_visible = self.draw_metadata_panel(
+                            let metadata_output = self.draw_metadata_panel(
                                 ui,
                                 ctx,
                                 full_rect,
                                 info_panel_lock_effective,
                                 still_seek_height,
-                             overflow_pointer_input.clone(), );
+                                overflow_pointer_input.clone(),
+                            );
+                            close_fs |= metadata_output.close_viewer;
+                            right_panel_visible = metadata_output.visible;
                             side_panel_visible = right_panel_visible;
                         }
                         if !metadata_panel_demand_checked {
@@ -68402,7 +68414,7 @@ mod tests {
                                         app.draw_fs_music_right_panel(ui, ctx, panel, 0);
                                     } else {
                                         let lock = app.resolved_still_chrome().info_locked;
-                                        app.draw_metadata_panel(
+                                        let _ = app.draw_metadata_panel(
                                             ui,
                                             ctx,
                                             rect,
@@ -84195,14 +84207,17 @@ mod tests {
             .run_pass(navigator_ordered_input(Vec::new(), 0.6), |ctx| {
                 ctx.root_ui(|root_ui| {
                     egui::CentralPanel::default().show(root_ui, |ui| {
-                        assert!(app.draw_metadata_panel(
-                            ui,
-                            ctx,
-                            full_rect,
-                            true,
-                            0.0,
-                            Default::default()
-                        ));
+                        assert!(
+                            app.draw_metadata_panel(
+                                ui,
+                                ctx,
+                                full_rect,
+                                true,
+                                0.0,
+                                Default::default()
+                            )
+                            .visible
+                        );
                     })
                 });
             })

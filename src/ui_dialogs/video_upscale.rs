@@ -342,7 +342,7 @@ impl App {
 
         egui::Window::new("アップスケールタスク")
             .drag_area(egui::WindowDrag::Anywhere)
-            .id(egui::Id::unique("video_upscale_tasks_window"))
+            .id(*crate::ui_dialogs::modeless_reshow::VIDEO_UPSCALE_TASKS_ID)
             .open(&mut open)
             .resizable(true)
             .default_size(egui::vec2(620.0, 420.0))

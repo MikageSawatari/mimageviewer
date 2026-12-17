@@ -12380,10 +12380,10 @@ impl App {
                                     MenuCommandId::SettingsRefBoard => self.open_ref_board_settings(),
                                     MenuCommandId::ToolsCreateAiCaptions => self.request_create_ai_captions(ctx, false),
                                     MenuCommandId::ToolsCreateAutoTags => self.request_auto_tags_from_ui(ctx, false),
-                                    MenuCommandId::ToolsShowAutoTagProgress => self.show_auto_tag_progress = true,
-                                    MenuCommandId::ToolsShowCaptionProgress => self.show_caption_progress = true,
+                                    MenuCommandId::ToolsShowAutoTagProgress => crate::ui_dialogs::modeless_reshow::show(ctx, &mut self.show_auto_tag_progress, *crate::ui_dialogs::modeless_reshow::AUTO_TAG_PROGRESS_ID, "ToolsShowAutoTagProgress"),
+                                    MenuCommandId::ToolsShowCaptionProgress => crate::ui_dialogs::modeless_reshow::show(ctx, &mut self.show_caption_progress, *crate::ui_dialogs::modeless_reshow::CAPTION_PROGRESS_ID, "ToolsShowCaptionProgress"),
                                     MenuCommandId::ToolsCreateTranscripts => self.request_create_transcripts(ctx, false),
-                                    MenuCommandId::ToolsShowTranscriptProgress => self.show_transcript_progress = true,
+                                    MenuCommandId::ToolsShowTranscriptProgress => crate::ui_dialogs::modeless_reshow::show(ctx, &mut self.show_transcript_progress, *crate::ui_dialogs::modeless_reshow::TRANSCRIPT_PROGRESS_ID, "ToolsShowTranscriptProgress"),
                                     MenuCommandId::VideoRegisterUpscale => {
                                         if let Some(path) = selected_video_path.clone() {
                                             self.request_video_upscale(path);
@@ -12394,7 +12394,7 @@ impl App {
                                             self.request_video_upscale_artifact_delete(path);
                                         }
                                     }
-                                    MenuCommandId::VideoShowUpscaleTasks => self.show_video_upscale_tasks = true,
+                                    MenuCommandId::VideoShowUpscaleTasks => crate::ui_dialogs::modeless_reshow::show(ctx, &mut self.show_video_upscale_tasks, *crate::ui_dialogs::modeless_reshow::VIDEO_UPSCALE_TASKS_ID, "VideoShowUpscaleTasks"),
                                     _ => {}
                                 }
                             }
