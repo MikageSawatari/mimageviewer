@@ -934,9 +934,13 @@ pub(crate) mod test_support {
         harness: &mut egui_kittest::Harness<'_, crate::app::AppTestEnvForTest>,
         pos: egui::Pos2,
     ) {
-        harness.event(egui::Event::PointerMoved(pos));
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(pos));
+        harness.run_steps(1);
         for pressed in [true, false] {
-            harness.event(egui::Event::PointerButton {
+            harness.input_mut().events.push(egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,
                 pressed,

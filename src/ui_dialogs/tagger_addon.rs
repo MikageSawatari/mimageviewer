@@ -784,13 +784,24 @@ mod backdrop_tests {
         pos: egui::Pos2,
         pressed: bool,
     ) {
-        harness.event(egui::Event::PointerMoved(pos));
-        harness.event(egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        });
+        // Establish hover before pressing. RawInput keeps each intended frame
+        // intact; Harness::event queues one frame per event.
+        if pressed {
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(pos));
+            harness.run_steps(1);
+        }
+        harness.input_mut().events.extend([
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
         harness.run_steps(1);
     }
 
@@ -818,8 +829,24 @@ mod backdrop_tests {
     }
 
     fn parent_harness(vlm: bool) -> egui_kittest::Harness<'static, crate::app::AppTestEnvForTest> {
+        use crate::reading_history_db::{ReadingHistoryEntry, ReadingHistoryKind};
         use crate::ui_dialogs::preferences::{PreferencesOpenRequest, PreferencesPage};
         let mut app = crate::app::setup_app_for_test();
+        app.reading_history_db
+            .as_ref()
+            .unwrap()
+            .upsert(
+                ReadingHistoryEntry::new(
+                    "C:/test-history/book.zip".into(),
+                    ReadingHistoryKind::Zip,
+                    None,
+                    "book.zip".into(),
+                    Some(1),
+                    Some(2),
+                ),
+                1000,
+            )
+            .unwrap();
         app.open_preferences_request(PreferencesOpenRequest {
             page: PreferencesPage::PlaybackResume,
             anchor: Some("resume/history-enabled"),
@@ -842,26 +869,9 @@ mod backdrop_tests {
 
     #[test]
     fn tagger_closing_pass_blocks_held_release_and_accesskit_parent_actions() {
-        use crate::reading_history_db::{ReadingHistoryEntry, ReadingHistoryKind};
         for label in ["  OK  ", "閲覧履歴をすべてクリア"] {
             for accesskit in [false, true] {
                 let mut h = parent_harness(false);
-                h.state()
-                    .reading_history_db
-                    .as_ref()
-                    .unwrap()
-                    .upsert(
-                        ReadingHistoryEntry::new(
-                            "C:/test-history/book.zip".into(),
-                            ReadingHistoryKind::Zip,
-                            None,
-                            "book.zip".into(),
-                            Some(1),
-                            Some(2),
-                        ),
-                        1000,
-                    )
-                    .unwrap();
                 h.run_steps(20);
                 let live = serde_json::to_value(h.state().settings.preferences_snapshot()).unwrap();
                 h.state_mut()
@@ -886,18 +896,41 @@ mod backdrop_tests {
                     pointer(&mut h, pos, true);
                 }
                 h.state_mut().tagger_setup.dialog = Some(Dialog::Confirm);
-                // Request cancellation and a parent activation in the same pass.
-                // The child is rendered first, so its current state is already None
-                // when preferences sees the held release / AccessKit Click.
-                h.run_steps(1);
-                let cancel = click_request(&h.get_by_label("今はしない"));
-                h.event(cancel);
-                if accesskit {
-                    h.event(parent_action);
-                    h.run_steps(1);
-                } else {
-                    pointer(&mut h, pos, false);
+                // Allow the new Window's invisible sizing frame to finish,
+                // then move it clear of the held parent target before release.
+                h.run_steps(4);
+                let child = egui::Id::unique("tagger_model_dialog");
+                let mut area = egui::AreaState::load(&h.ctx, child).unwrap();
+                area.set_left_top_pos(egui::pos2(1300.0, 40.0));
+                h.ctx.memory_mut(|m| {
+                    m.areas_mut()
+                        .set_state(egui::LayerId::new(egui::Order::Foreground, child), area);
+                });
+                h.run_steps(4);
+                assert!(!h.ctx.memory(|m| m.area_rect(child)).unwrap().contains(pos));
+                assert_eq!(h.get_by_label(label).rect().center(), pos);
+                if !accesskit {
+                    assert!(h.ctx.input(|i| i.pointer.primary_down()));
                 }
+                let cancel = click_request(&h.get_by_label("今はしない"));
+                // Both actions enter exactly one RawInput / closing pass. The
+                // child closes before preferences reads the pre-draw record.
+                let mut events = vec![cancel];
+                if accesskit {
+                    events.push(parent_action);
+                } else {
+                    events.extend([
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ]);
+                }
+                h.input_mut().events.extend(events);
+                h.run_steps(1);
                 assert!(!h.state().tagger_setup.modal_open());
                 assert!(h.state().tagger_modal_before_draw);
                 assert!(h.state().show_preferences);
@@ -922,10 +955,16 @@ mod backdrop_tests {
                 h.run_steps(1);
                 assert!(!h.state().tagger_modal_before_draw);
                 assert!(!h.get_by_label(label).accesskit_node().is_disabled());
-                // The identical accessibility request works after the closing pass.
-                let action = click_request(&h.get_by_label(label));
-                h.event(action);
-                h.run_steps(1);
+                // Positive control uses the same input route after unblocking.
+                if accesskit {
+                    let action = click_request(&h.get_by_label(label));
+                    h.input_mut().events.push(action);
+                    h.run_steps(1);
+                } else {
+                    let pos = h.get_by_label(label).rect().center();
+                    pointer(&mut h, pos, true);
+                    pointer(&mut h, pos, false);
+                }
                 if label == "閲覧履歴をすべてクリア" {
                     assert_eq!(h.state().reading_history_db.as_ref().unwrap().count(), 0);
                 } else {
@@ -960,7 +999,7 @@ mod backdrop_tests {
                 h.run_steps(4);
                 assert!(h.get_by_label(label).accesskit_node().is_disabled());
                 let event = click_request(&h.get_by_label(label));
-                h.event(event);
+                h.input_mut().events.push(event);
                 h.run_steps(1);
                 assert!(h.state().show_preferences);
                 assert_eq!(
@@ -970,6 +1009,26 @@ mod backdrop_tests {
                 let pref = h.state().pref_state.as_ref().unwrap();
                 assert!(!pref.reading_history_clear_requested);
                 assert!(pref.reading_history_clear_result.is_none());
+                assert_eq!(h.state().reading_history_db.as_ref().unwrap().count(), 1);
+                let draft = serde_json::to_value(pref.settings.preferences_snapshot()).unwrap();
+                let cancel = click_request(&h.get_by_label("今はしない"));
+                h.input_mut().events.push(cancel);
+                h.run_steps(4);
+                assert!(!h.state().tagger_setup.modal_open());
+                assert!(!h.state().vlm_setup.modal_open());
+                assert!(!h.get_by_label(label).accesskit_node().is_disabled());
+                let event = click_request(&h.get_by_label(label));
+                h.input_mut().events.push(event);
+                h.run_steps(1);
+                if label == "閲覧履歴をすべてクリア" {
+                    assert_eq!(h.state().reading_history_db.as_ref().unwrap().count(), 0);
+                } else {
+                    assert!(!h.state().show_preferences);
+                    assert_eq!(
+                        serde_json::to_value(h.state().settings.preferences_snapshot()).unwrap(),
+                        draft
+                    );
+                }
             }
         }
     }
@@ -992,9 +1051,15 @@ mod backdrop_tests {
         });
         h.run_steps(12);
         let rect = preferences_rect(&h);
+        // Blank footer space, beside OK/Cancel and outside the scrolling body.
+        // Use the identical relative point again after closing the child.
+        let body_offset = egui::pos2(
+            rect.right() - 40.0,
+            h.get_by_label("  OK  ").rect().center().y,
+        ) - rect.min;
         for pos in [
-            rect.min + egui::vec2(100.0, 12.0),            // title bar
-            rect.left_bottom() + egui::vec2(220.0, -45.0), // Anywhere body
+            rect.min + egui::vec2(100.0, 12.0), // title bar
+            rect.min + body_offset,             // Anywhere body
             rect.left_center(),
             rect.right_center(),
             rect.center_top(),
@@ -1005,7 +1070,9 @@ mod backdrop_tests {
             rect.right_top(),
         ] {
             pointer(&mut h, pos, true);
-            h.event(egui::Event::PointerMoved(pos + egui::vec2(60.0, 50.0)));
+            h.input_mut()
+                .events
+                .push(egui::Event::PointerMoved(pos + egui::vec2(60.0, 50.0)));
             h.run_steps(3);
             pointer(&mut h, pos + egui::vec2(60.0, 50.0), false);
             assert_eq!(preferences_rect(&h), rect);
@@ -1013,25 +1080,35 @@ mod backdrop_tests {
         h.state_mut().tagger_setup.dialog = None;
         h.run_steps(12);
         assert_eq!(preferences_rect(&h).size(), original.size());
-        let pos = rect.min + egui::vec2(100.0, 12.0);
-        pointer(&mut h, pos, true);
-        h.event(egui::Event::PointerMoved(pos + egui::vec2(60.0, 50.0)));
-        h.run_steps(3);
-        pointer(&mut h, pos + egui::vec2(60.0, 50.0), false);
-        assert_ne!(preferences_rect(&h).min, rect.min);
+        for offset in [egui::vec2(100.0, 12.0), body_offset] {
+            let before = preferences_rect(&h);
+            let pos = before.min + offset;
+            assert!(before.shrink(8.0).contains(pos));
+            pointer(&mut h, pos, true);
+            h.input_mut()
+                .events
+                .push(egui::Event::PointerMoved(pos + egui::vec2(60.0, 50.0)));
+            h.run_steps(3);
+            pointer(&mut h, pos + egui::vec2(60.0, 50.0), false);
+            assert_ne!(preferences_rect(&h).min, before.min, "offset: {offset:?}");
+        }
 
         // Open a confirmation during an active resize. egui may adopt the
         // already accepted request once; later pointer movement must do nothing.
         let before = preferences_rect(&h);
         let pos = before.max - egui::vec2(2.0, 2.0);
         pointer(&mut h, pos, true);
-        h.event(egui::Event::PointerMoved(pos + egui::vec2(40.0, 40.0)));
+        h.input_mut()
+            .events
+            .push(egui::Event::PointerMoved(pos + egui::vec2(40.0, 40.0)));
         h.run_steps(1);
         h.state_mut().tagger_setup.dialog = Some(Dialog::Confirm);
         h.run_steps(3);
         let settled = preferences_rect(&h);
         assert!(settled.width() > before.width() || settled.height() > before.height());
-        h.event(egui::Event::PointerMoved(pos + egui::vec2(120.0, 120.0)));
+        h.input_mut()
+            .events
+            .push(egui::Event::PointerMoved(pos + egui::vec2(120.0, 120.0)));
         h.run_steps(3);
         assert_eq!(preferences_rect(&h), settled);
         pointer(&mut h, pos + egui::vec2(120.0, 120.0), false);
