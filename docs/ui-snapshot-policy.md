@@ -437,6 +437,12 @@ ON・100%・1行のフォルダ代表画像あり／なし、ZIP、VIDEO表示�
 新規一覧52,855 bytesと更新設定ページ75,586 bytes（計128,441 bytes）を生成後に目視し、
 形式と名前・評価・長さの分離、設定の説明・既存操作が表示範囲に収まることを確認した。
 
+§1.1120 (2026-12-17): VLM の確認の状態に modal の backdrop を足したため、
+`ui_dialogs::vlm_addon::tests::vlm_setup_confirm_snapshot` の `vlm_setup_confirm_dark.png` を更新した。
+目視で、ダイアログの見た目は同じで、背面 (以前は白) が backdrop の灰色になっただけであることを確かめた。
+`preferences_transfer_*` と `agent_registration_confirmation_small_light.png` は変わらなかった。
+親の窓の不透明度・backdrop・入力の止め方は handler-level テスト (`modal_backdrop::test_support::check_child` ほか) で確かめる。
+
 ## 目的
 
 §1.925 段Cは `tests/ui_snapshot.rs` の `mangajanai_panel_dark`、

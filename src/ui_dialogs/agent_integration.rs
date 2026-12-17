@@ -1209,20 +1209,10 @@ fn draw_registration_dialog(
         return;
     };
     egui::Popup::close_all(ctx);
-    // Use egui's native modal input/focus boundary and its default backdrop.
-    // The empty frame is only a host: retain the resizable Window above it.
-    let backdrop =
-        egui::Modal::new(egui::Id::unique("agent_registration_backdrop")).frame(egui::Frame::NONE);
-    let backdrop_layer = backdrop.area.layer();
-    let confirmation_layer = egui::LayerId::new(
-        egui::Order::Foreground,
-        egui::Id::unique("agent_registration_confirmation"),
-    );
-    // Unlike successive move_to_top calls, a sublayer guarantees adjacency
-    // even when the Window already existed before this modal was opened.
-    ctx.set_sublayer(backdrop_layer, confirmation_layer);
-    ctx.move_to_top(backdrop_layer);
-    backdrop.show(ctx, |_| {});
+    let modal = super::modal_backdrop::ModalWindow::new(egui::Id::unique(
+        "agent_registration_confirmation",
+    ));
+    modal.show_backdrop(ctx, egui::Id::unique("agent_registration_backdrop"));
     let writing = matches!(operation, RegistrationOperation::Writing { .. });
     // A sizing/layout pass can show the new window again within the opening
     // frame. Its initiating key must never double as confirmation/cancellation.
@@ -1235,9 +1225,7 @@ fn draw_registration_dialog(
     #[cfg(test)]
     let mut measured_scroll = None;
     let screen = ctx.content_rect();
-    egui::Window::new("AI アプリへの登録の確認")
-        .id(egui::Id::unique("agent_registration_confirmation"))
-        .order(egui::Order::Foreground)
+    modal.window("AI アプリへの登録の確認")
         .default_pos(screen.min + egui::vec2(24.0, 24.0))
         .default_width((screen.width() - 80.0).clamp(160.0, 540.0))
         .max_size((screen.size() - egui::vec2(48.0, 48.0)).max(egui::vec2(100.0, 100.0)))
@@ -1343,6 +1331,11 @@ fn registration_action_requested(
 /// Fixed confirmation summary; no environment capture, filesystem access or workers.
 #[doc(hidden)]
 pub fn draw_agent_registration_snapshot_fixture(ui: &mut egui::Ui) {
+    let mut state = registration_fixture_state(ui.ctx());
+    draw_registration_dialog(ui.ctx(), &mut state, false, false, false);
+}
+
+fn registration_fixture_state(ctx: &egui::Context) -> AgentIntegrationState {
     let mut state = AgentIntegrationState::new();
     state.operation = Some(RegistrationOperation::Confirming {
         env: backend::RegistrationEnvironment {
@@ -1365,9 +1358,9 @@ pub fn draw_agent_registration_snapshot_fixture(ui: &mut egui::Ui) {
             },
             change: backend::RegistrationChange::Add,
         },
-        opened_frame: ui.ctx().cumulative_frame_nr(),
+        opened_frame: ctx.cumulative_frame_nr(),
     });
-    draw_registration_dialog(ui.ctx(), &mut state, false, false, false);
+    state
 }
 
 /// Manual-only permission section. All optional exposure remains at its default (off).
@@ -1537,3 +1530,35 @@ pub fn draw_agent_integration_snapshot_fixture(ui: &mut egui::Ui, level: u8) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod backdrop_tests {
+    use super::*;
+
+    #[test]
+    fn registration_modal_keeps_preferences_opaque_and_blocks_pointer_until_cancel() {
+        crate::ui_dialogs::modal_backdrop::test_support::check_child(
+            |app| {
+                app.agent_integration_dialog = Some(Box::new(registration_fixture_state(
+                    &egui::Context::default(),
+                )))
+            },
+            |app, ctx| {
+                if let Some(state) = app.agent_integration_dialog.as_mut() {
+                    draw_registration_dialog(ctx, state, false, false, false);
+                }
+            },
+            |app| app.agent_registration_dialog_open(),
+            egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("agent_registration_backdrop"),
+            ),
+            egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("agent_registration_confirmation"),
+            ),
+            "キャンセル",
+            false,
+        );
+    }
+}

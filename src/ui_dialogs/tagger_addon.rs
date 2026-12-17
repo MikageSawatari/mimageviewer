@@ -20,6 +20,12 @@ enum Dialog {
     Error(String),
 }
 
+impl Dialog {
+    fn is_modal(&self) -> bool {
+        matches!(self, Self::Checking | Self::Confirm | Self::RemoveConfirm)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct TaggerSetup {
     addon: TaggerAddon,
@@ -39,10 +45,7 @@ pub(crate) struct TaggerPreferencesView {
 
 impl TaggerSetup {
     pub(crate) fn modal_open(&self) -> bool {
-        matches!(
-            self.dialog,
-            Some(Dialog::Checking | Dialog::Confirm | Dialog::RemoveConfirm)
-        )
+        self.dialog.as_ref().is_some_and(Dialog::is_modal)
     }
 
     pub(crate) fn blocks_auto_tag_deletion(&self) -> bool {
@@ -415,9 +418,11 @@ fn draw_dialog(
     let mut action = Action::None;
     let screen = ctx.content_rect();
     let margin = 16.0;
-    egui::Window::new("AI タグ付けの追加モデル")
-        .id(egui::Id::unique("tagger_model_dialog"))
-        .order(egui::Order::Foreground)
+    let modal = super::modal_backdrop::ModalWindow::new(egui::Id::unique("tagger_model_dialog"));
+    if dialog.is_modal() {
+        modal.show_backdrop(ctx, egui::Id::unique("tagger_model_dialog_backdrop"));
+    }
+    modal.window("AI タグ付けの追加モデル")
         .open(&mut open)
         .collapsible(false)
         .resizable(true)
@@ -755,5 +760,117 @@ mod footprint_tests {
         assert_test_table_rendered(FootprintKey::Tagger, |ui| {
             let _ = draw_preferences(ui, &TaggerPreferencesView::default());
         });
+    }
+}
+
+#[cfg(test)]
+mod backdrop_tests {
+    use super::*;
+    use crate::ui_dialogs::modal_backdrop::test_support::check_child;
+
+    #[test]
+    fn tagger_setup_modal_keeps_preferences_opaque_and_blocks_pointer_until_cancel() {
+        check_child(
+            |app| app.tagger_setup.dialog = Some(Dialog::Confirm),
+            |app, ctx| app.show_tagger_setup_dialog(ctx),
+            |app| app.tagger_setup.modal_open(),
+            egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("tagger_model_dialog_backdrop"),
+            ),
+            egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("tagger_model_dialog"),
+            ),
+            "今はしない",
+            false,
+        );
+    }
+
+    #[test]
+    fn tagger_setup_backdrop_follows_modal_modeless_transitions() {
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        let modal = egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("tagger_model_dialog_backdrop"),
+        );
+        let child = egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("tagger_model_dialog"),
+        );
+        let other = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("modeless-peer"));
+        let progress = InstallProgress::default();
+        for dialog in [
+            Dialog::Checking,
+            Dialog::Confirm,
+            Dialog::RemoveConfirm,
+            Dialog::Running,
+            Dialog::Done,
+            Dialog::Cancelled,
+            Dialog::Error("injected".into()),
+            Dialog::Confirm,
+        ] {
+            let expected = dialog.is_modal();
+            // Two frames account for egui's documented previous-frame modal memory.
+            for frame in 0..2 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1600.0, 1200.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let ctx = ui.ctx();
+                        let _ = draw_dialog(
+                            ctx,
+                            &dialog,
+                            &progress,
+                            AddonOperation::None,
+                            std::path::Path::new("test-model"),
+                        );
+                        if !expected {
+                            egui::Window::new("peer")
+                                .id(other.id)
+                                .order(other.order)
+                                .show(ctx, |ui| {
+                                    ui.label("peer");
+                                });
+                            ctx.move_to_top(other);
+                        }
+                        assert_eq!(
+                            ctx.memory(|m| m.areas().parent_layer(child)),
+                            expected.then_some(modal)
+                        );
+                    },
+                );
+                // This CPU-only test has no renderer to apply texture deltas.
+                output.textures_delta.clear();
+                let color = egui::Modal::new(modal.id).backdrop_color;
+                if !expected || frame == 1 {
+                    assert_eq!(
+                        crate::ui_dialogs::modal_backdrop::test_support::painted_rects(&output)
+                            .iter()
+                            .any(|r| r.rect == ctx.content_rect() && r.fill == color),
+                        expected
+                    );
+                }
+            }
+            assert_eq!(
+                ctx.memory(|m| m.top_modal_layer()),
+                expected.then_some(modal)
+            );
+            if !expected {
+                assert!(ctx.memory(|m| m.allows_interaction(
+                    crate::ui_dialogs::modal_backdrop::test_support::window_layer("parent")
+                )));
+                assert_eq!(
+                    ctx.memory(|m| m.areas().top_layer_id(egui::Order::Foreground)),
+                    Some(other)
+                );
+            }
+        }
     }
 }

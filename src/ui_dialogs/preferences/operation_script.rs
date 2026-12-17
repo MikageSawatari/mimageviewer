@@ -529,12 +529,9 @@ mod tests {
                 let draft = &harness.state().pref_state.as_ref().unwrap().settings;
                 assert!(!draft.operation_script_enabled);
                 assert!(!draft.operation_script_notice_confirmed);
-                for label in ["  OK  ", "キャンセル", "Close window"] {
-                    assert!(
-                        harness.get_by_label(label).accesskit_node().is_disabled(),
-                        "{label}"
-                    );
-                }
+                assert!(!harness.ctx.memory(|memory| memory.allows_interaction(
+                    crate::ui_dialogs::modal_backdrop::test_support::window_layer("環境設定")
+                )));
                 harness.key_press(egui::Key::Enter);
                 harness.run_steps(2);
                 assert_eq!(
@@ -610,9 +607,9 @@ mod tests {
                     Some(confirmation),
                     "{confirmation:?}: {target}"
                 );
-                for label in ["  OK  ", "キャンセル", "Close window"] {
-                    assert!(harness.get_by_label(label).accesskit_node().is_disabled());
-                }
+                assert!(!harness.ctx.memory(|memory| memory.allows_interaction(
+                    crate::ui_dialogs::modal_backdrop::test_support::window_layer("環境設定")
+                )));
                 if target == "backdrop" {
                     let pos = egui::pos2(5.0, 5.0);
                     harness.event(egui::Event::PointerMoved(pos));

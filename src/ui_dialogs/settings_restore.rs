@@ -438,7 +438,6 @@ impl App {
             .open(&mut open)
             .resizable(true)
             .collapsible(false)
-            .enabled(!preferences_transfer_open)
             .default_pos(dialog_pos)
             .default_width(860.0)
             .default_height((ctx.content_rect().height() - 80.0).max(1.0))
