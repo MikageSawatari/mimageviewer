@@ -346,3 +346,93 @@ P3 2 件 (`SetToolbar` の回数の試験の条件、開いた間の外枠の当
 
 統括の指示 (「6 回目が ACCEPT にならなかったら止めて報告」、別の窓にしたことで直すたびに別の組み合わせが出ているため) により、ここで改訂を止めた。
 外の帯の比較の材料 (別窓・付箋の窓を広げる・v6.4 では入れない) は統括へ報告した。
+
+## 14. 実装記録
+
+2026-12-17。§1〜§5・§6 以降の第 3 版の範囲を実装。§5A は実装していない。
+
+### 前提の照合と実装
+
+- 開始時は指定どおり `claude/objective-brahmagupta-6a3118` / `e204e3895`、差分なし。編集はこの worktree のみ。
+- `Mark`、名指しで鍵を読む JSON、固定の赤・幅 3、文字の配置時の倍率換算、`Gesture::Marking` の再構築 (確定・release_pointer・capture_lost)、DPI 変更の取消をコードで確認した。設計と異なる前提は見つからなかった。
+- `ToolbarView` 全体の比較による `SetToolbar`、帯の左押下経路、メニューの子メニュー、文字の既存モーダルと確定経路、保存・複製経路も確認した。recording host は `item_host.rs` でなく `board_contract_tests.rs` に実装されているため、こちらを更新した (入口のファイル位置の補足、設計の変更なし)。
+- 選択肢は `marks` の表に集約し、帯とメニューは同じ `apply_mark_style` を使う。メニュー命令は採用時の `can_edit()` とモーダルを確認し、帯は所有付箋の左押下・drag なしだけを受け付ける。範囲外の番号は無視する。
+- これから置く値は `BoardState.mark_style`、開閉は `Gesture::Marking.style_open` が持つ。文字の色・大きさは配置時に `TextMark` に写す。設定や DB に選択中の値を保存しない。
+- JSON の版 1 / DB の版 3 を維持。欠落だけを legacy 定数へ読み替え、明示 null は拒否する。任意 RGB と範囲内の幅を保存・描画する。描画は可変色の brush 2 個 (本文と縁) を使い回す。
+- 内側の帯の道具の位置を固定し、収まる場合だけ右に書き方ボタンを足す。開いた間は 226×54 全体を帯として扱う。値を選んでも閉じず、確定・capture 喪失は開閉を引き継ぐ。
+- 消しゴムには描いた幅を渡し、可視判定と輪郭の許容を幅から求める。既定以外の書き込みの複製・再表示・見るだけは既存 driver 契約テストも拡張した。
+- 実装上の設計逸脱なし。新しいキー・worker・再試行・回復処理なし。マニュアルとバックログは担当外として編集していない。
+
+### 変更ファイル
+
+- `src/ref_board/board_contract_tests.rs`
+- `src/ref_board/board_input.rs`
+- `src/ref_board/board_item_menu.rs`
+- `src/ref_board/board_marks.rs`
+- `src/ref_board/board_marks_contract_tests.rs`
+- `src/ref_board/board_marks_tests.rs`
+- `src/ref_board/board_state.rs`
+- `src/ref_board/item_render.rs`
+- `src/ref_board/marks.rs`
+- `src/ref_board/memo.rs`
+- `src/ref_board/notices.rs`
+- `src/ref_board/render_plan.rs`
+- `src/ref_board/store.rs`
+- `src/ref_board/mark_styles_tests.rs`
+- `docs/ref-board-mark-styles-1117-plan.md` (本節)
+- `docs/ref-board-marks-1113-plan.md` (§3.1 / §10 の参照)
+
+### 追加・修正したテストの完全名
+
+以下は実行結果ではなく、共有 runner への引き継ぎ用一覧。型の拡張に伴う既存 fixture / match の更新も含む。
+recording host の変更は `board_driver::contracts` 全体にも共通する。
+
+- `ref_board::board_state::item_menu::tests::style_submenus_project_shared_options_checks_and_commands`
+- `ref_board::board_driver::contracts::marks::text_mark_edit_uses_production_driver_commit_focus_outside_empty_and_cancel_paths`
+- `ref_board::board_driver::contracts::marks::driver_moves_preview_without_saving_then_release_or_capture_loss_clears_it`
+- `ref_board::board_driver::contracts::marks::pointer_toolbar_double_clicks_and_text_and_menu_entry_raise_once`
+- `ref_board::board_driver::contracts::marks::marks_remain_in_view_only_and_roundtrip_hide_reload_and_duplicate`
+- `ref_board::board_state::tests::marks::style_toolbar_values_toggle_and_capture_preserve_open_without_redundant_effects`
+- `ref_board::board_state::tests::marks::style_toolbar_fixed_buttons_toggle_each_tool_and_closed_image_point_accepts_ink`
+- `ref_board::board_state::tests::marks::text_style_double_clicks_stay_in_toolbar_and_click_captures_color_and_size`
+- `ref_board::board_state::tests::marks::style_commands_reject_invalid_indices_stale_modes_and_active_sessions`
+- `ref_board::board_state::tests::marks::styled_marks_and_session_values_survive_lifecycle_and_deletion_paths`
+- `ref_board::board_state::tests::marks::toolbar_click_enters_switches_exits_and_background_never_starts_a_drag`
+- `ref_board::board_state::tests::marks::mark_release_uses_up_position_without_move_and_commits_each_shape_once`
+- `ref_board::board_state::tests::marks::four_pixel_release_without_move_is_drag_at_rounding_sensitive_origin`
+- `ref_board::board_state::tests::marks::cropped_rotated_marks_use_the_same_rounded_window_map_for_press_and_release`
+- `ref_board::board_state::tests::marks::text_exits_marking_into_memo_target_and_empty_invalid_limit_and_stop_are_rejected`
+- `ref_board::board_state::tests::marks::mark_hit_checks_owner_tool_revision_and_deletes_only_the_returned_index`
+- `ref_board::marks::review_tests::fractional_crop_full_and_outside_drags_and_oversized_click_never_invert_clamp`
+- `ref_board::marks::review_tests::outside_endpoints_preserve_anchor_edges_for_rotations_and_flips`
+- `ref_board::marks::review_tests::click_boundary_uses_physical_deltas_at_different_origins`
+- `ref_board::marks::review_tests::integer_drag_ellipse_center_roundtrip_stays_outside_eraser_tolerance`
+- `ref_board::marks::review_tests::enclosing_outline_contact_is_hidden_but_positive_clip_overlap_is_visible`
+- `ref_board::marks::review_tests::hidden_new_outline_does_not_mask_visible_old_outline`
+- `ref_board::marks::review_tests::thin_ellipse_distance_accepts_six_pixels_near_both_tips`
+- `ref_board::marks::review_tests::noncircular_ellipse_clip_contact_uses_shared_physical_boundary_allowance`
+- `ref_board::marks::review_tests::minor_axis_six_pixel_boundary_hits_in_both_orientations`
+- `ref_board::marks::review_tests::eraser_box_inner_outer_and_small_boundaries_share_the_allowance`
+- `ref_board::marks::tests::json_roundtrip_limits_and_invalid_values`
+- `ref_board::marks::tests::click_axis_minimum_reverse_and_outside_drags_fit_crop`
+- `ref_board::marks::tests::toolbar_shared_layout_reserves_grips_and_rejects_small_images`
+- `ref_board::marks::tests::hit_uses_drawn_shapes_newest_first_clip_and_drawn_revision`
+- `ref_board::memo::tests::text_mark_char_suppression_and_editor_dpi_leave_memo_and_ime_unchanged`
+- `ref_board::memo::tests::text_mark_target_uses_single_line_limit_enter_and_transformed_anchor`
+- `ref_board::render_plan::tests::styled_mark_ops_and_toolbar_samples_share_values_order_and_layout`
+- `ref_board::render_plan::tests::marks_follow_cropped_source_and_draw_before_overlays_then_toolbar`
+- `ref_board::store::tests::marks_migration_preserves_memo_and_dedicated_writes_survive_late_geometry_saves`
+- `ref_board::store::tests::invalid_marks_reject_the_board_load_and_invalid_writes_leave_saved_marks`
+- `ref_board::store::tests::legacy_v3_marks_load_and_styled_marks_save_reload_duplicate`
+- `ref_board::marks::styles_tests::legacy_json_and_arbitrary_styles_roundtrip_keep_v1_keys`
+- `ref_board::marks::styles_tests::present_null_malformed_and_out_of_range_styles_are_rejected`
+- `ref_board::marks::styles_tests::halo_uses_luminance_for_presets_and_arbitrary_rgb`
+- `ref_board::marks::styles_tests::toolbar_layout_keeps_tools_fixed_and_hits_whole_open_frame`
+- `ref_board::marks::styles_tests::eraser_visibility_and_tolerance_use_each_outline_width`
+
+### 検証と未確認の点
+
+- `python scripts/check_ui_glyphs.py`: 成功 (危険な UI グリフ 0)。`git diff --check` で空白エラーなし。
+- 利用者の指示に従い cargo・rustfmt は実行していない。ビルド・テスト実行・整形は設計担当の共有 runner で未確認。テストの成功を主張するものではない。
+- Windows ネイティブの brush / DirectWrite の実描画、開いた帯の見た目・縁・DPI 別表示は未確認。製品バイナリの起動・外部ファイルの取得・コミット・ブランチ切り替えはしていない。
+- Native の付箋描画なので、PNG の生成を行わず、共通の描画命令・順序・座標・値を headless テストに追加した。実描画の確認は設計担当へ引き継ぐ。

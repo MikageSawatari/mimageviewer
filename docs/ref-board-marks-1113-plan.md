@@ -44,6 +44,8 @@ Discord <https://support-apps.discord.com/hc/en-us/articles/26502097657879-Jamsp
 
 ### 3.1 値
 
+色・太さの保存と文字の大きさの選択は [§1.1117 の設計](ref-board-mark-styles-1117-plan.md) で追加する (JSON は `v:1` のまま、省略できる `c` / `w` を追加し、以下の固定値の記述を拡張する)。
+
 ```text
 Mark = Ellipse { rect: NormRect }        // 丸。rect に内接する楕円
      | Box     { rect: NormRect }        // 四角
@@ -236,6 +238,8 @@ MarkDrag { token: CaptureToken, anchor: NormPoint, current: NormPoint, physical_
 読めない marks は §3.2 のとおり既存の不正な行の扱い。
 
 ## 10. 後回し
+
+このうち色・太さの選択と文字の大きさは [§1.1117 の設計](ref-board-mark-styles-1117-plan.md) で実装する。
 
 線・矢印・手描きのペン・蛍光ペン、色と太さの選択、チェック印などのスタンプ・連番、書き込みの選択・移動・大きさの変更・文字の書き直し、
 取り消し / やり直し (Ctrl+Z)、正円・正方形にそろえる修飾キー、帯の道具の専用キーとホバーの説明、書き込み込みのコピー・ファイルへの保存、元画像への焼き込み、

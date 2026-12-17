@@ -261,8 +261,8 @@ impl BoardState {
         }
         if let Some(layout) = self.toolbar_at(item, point) {
             if button == PointerButton::Left {
-                if let Some(tool) = layout.tool_at(point) {
-                    self.select_mark_tool_pressed(item, tool, effects, true);
+                if let Some(hit) = layout.hit(point) {
+                    self.press_toolbar(item, hit, effects);
                 }
             }
             return;
