@@ -275,6 +275,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn playback_speed_cycle_override_sanitizes() {
+        let mut settings = Settings::default();
+        apply(
+            &mut settings,
+            &overlay(r#"{"video_speed_cycle":[3,0.5,0.5,0.6]}"#),
+            true,
+        )
+        .unwrap();
+        assert_eq!(settings.video_speed_cycle, vec![0.5, 3.0]);
+        apply(
+            &mut settings,
+            &overlay(r#"{"video_speed_cycle":[1]}"#),
+            true,
+        )
+        .unwrap();
+        assert_eq!(settings.video_speed_cycle, vec![1.0, 1.5, 2.0]);
+    }
+
     fn overlay(json: &str) -> OsString {
         OsString::from(json)
     }

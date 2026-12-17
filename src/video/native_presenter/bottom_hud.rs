@@ -285,8 +285,10 @@ mod tests {
                             assert!(!retained, "drop order at {width}: {item:?}");
                         }
                     }
-                    for (&now, &before) in visible.iter().zip(&previous) {
-                        assert!(!now || before, "reappeared on shrink at {width}");
+                    for (item, (&now, &before)) in visible.iter().zip(&previous).enumerate() {
+                        if item != More as usize {
+                            assert!(!now || before, "reappeared on shrink at {width}");
+                        }
                     }
                     previous = visible;
                     descending.push(visible);
@@ -575,5 +577,103 @@ impl Layout {
             time,
             labels: metrics.labels,
         }
+    }
+}
+
+#[cfg(test)]
+mod overflow_tests {
+    use super::*;
+
+    #[test]
+    fn playback_overflow_more_and_one_extra_group_width_sweep() {
+        use Item::*;
+        let groups: &[&[Item]] = &[
+            &[Limiter],
+            &[Db],
+            &[Speed],
+            &[Norm],
+            &[Continuous],
+            &[AbRepeat],
+            &[Loop],
+            &[Volume],
+            &[PrevFrame, CopyFrame, SaveFrame, NextFrame],
+            &[PrevMarker, NextMarker],
+            &[Replay],
+        ];
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let output = ctx.run_ui(Default::default(), |root| {
+            let metrics = Metrics::measure(
+                root.painter(),
+                28.0,
+                "0:05 / 0:30".into(),
+                "0:05".into(),
+                "x1",
+                "0.0dB",
+                Some(1),
+                true,
+            );
+            for width in 1..=2000 {
+                let layout = Layout::resolve(
+                    Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, 40.0)),
+                    28.0,
+                    metrics.clone(),
+                );
+                let actionable = layout
+                    .hidden
+                    .iter()
+                    .any(|item| !matches!(item, Db | Limiter | Time));
+                assert_eq!(layout.full_time.text(), "0:05 / 0:30");
+                if !Arc::ptr_eq(&layout.time, &layout.full_time) {
+                    assert!(layout.hidden.iter().any(|item| matches!(item, Time)));
+                }
+                assert_eq!(layout.get(More).is_some(), actionable, "More at {width}");
+                if let Some(more) = layout.get(More) {
+                    for item in ITEMS.into_iter().filter(|i| *i as usize != More as usize) {
+                        if let Some(rect) = layout.get(item) {
+                            assert!(
+                                !more.intersect(rect).is_positive(),
+                                "More overlaps {item:?} at {width}"
+                            );
+                        }
+                    }
+                }
+                // Independent pre-More compaction oracle: remove whole groups until
+                // their nominal widths fit. The extra 36pt can remove only the next group.
+                if width >= 200 && !layout.hidden.is_empty() {
+                    let mut nominal = metrics.widths;
+                    let total = |values: &[Option<f32>; 24]| {
+                        values.iter().flatten().sum::<f32>()
+                            + 8.0 * values.iter().flatten().count().saturating_sub(1) as f32
+                    };
+                    let mut old_count = 0;
+                    for group in groups {
+                        if total(&nominal) <= width as f32 - 20.0 {
+                            break;
+                        }
+                        for item in *group {
+                            nominal[*item as usize] = None;
+                        }
+                        old_count += 1;
+                    }
+                    let new_count = groups
+                        .iter()
+                        .take_while(|g| layout.get(g[0]).is_none())
+                        .count();
+                    assert!(
+                        new_count >= old_count && new_count <= old_count + 1,
+                        "groups {old_count}->{new_count} at {width}"
+                    );
+                }
+                // The master drop order remains Continuous, A-B, Loop.
+                if layout.get(Loop).is_none() {
+                    assert!(layout.get(AbRepeat).is_none());
+                }
+                if layout.get(AbRepeat).is_none() {
+                    assert!(layout.get(Continuous).is_none());
+                }
+            }
+        });
+        crate::egui_output::discard_headless_output(output);
     }
 }

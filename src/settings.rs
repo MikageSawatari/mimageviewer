@@ -7256,6 +7256,8 @@ pub struct Settings {
     /// 動画再生速度。HUD の速度ボタンから変更され、動画切替 / アプリ再起動後も維持する。
     #[serde(default = "default_video_playback_speed")]
     pub video_playback_speed: f64,
+    /// 順送りのキーで使う再生速度。既定は [1.0, 1.5, 2.0]。
+    /// 読み込み時は選択肢以外を除き、重複のない昇順にする。2 個未満なら既定に戻す。
     #[serde(default = "default_video_speed_cycle")]
     pub video_speed_cycle: Vec<f64>,
     /// Relative seek distances selected by the Small / Medium / Large input
@@ -25718,5 +25720,29 @@ mod numeric_1031_filter_range_tests {
             preset.matches_mtime(now, now),
             preset.sanitized().matches_mtime(now, now)
         );
+    }
+}
+
+#[cfg(test)]
+mod playback_speed_cycle_tests {
+    use super::*;
+
+    #[test]
+    fn playback_speed_cycle_sanitize_and_missing_legacy_field() {
+        for invalid in [vec![], vec![1.0], vec![1.0, 1.0], vec![f64::NAN, 0.6, 9.0]] {
+            assert_eq!(sanitized_video_speed_cycle(&invalid), vec![1.0, 1.5, 2.0]);
+        }
+        assert_eq!(
+            sanitized_video_speed_cycle(&[3.0, 1.5, f64::NAN, 0.6, 0.5, 1.5]),
+            vec![0.5, 1.5, 3.0]
+        );
+        let mut legacy = serde_json::to_value(Settings::default()).unwrap();
+        legacy.as_object_mut().unwrap().remove("video_speed_cycle");
+        let loaded: Settings = serde_json::from_value(legacy).unwrap();
+        assert_eq!(loaded.video_speed_cycle, vec![1.0, 1.5, 2.0]);
+        let mut loaded = loaded;
+        loaded.video_speed_cycle = vec![3.0, 0.5, 0.5, 0.6];
+        loaded.sanitize();
+        assert_eq!(loaded.video_speed_cycle, vec![0.5, 3.0]);
     }
 }

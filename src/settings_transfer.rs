@@ -5647,3 +5647,24 @@ mod tests {
         assert!(read_preferences(&dir.path().join("absent.json")).is_err());
     }
 }
+
+#[cfg(test)]
+mod playback_speed_cycle_tests {
+    use super::*;
+
+    #[test]
+    fn playback_speed_cycle_preferences_roundtrip() {
+        let source = Settings {
+            video_speed_cycle: vec![0.5, 1.25, 3.0],
+            ..Default::default()
+        };
+        let exported = export_preferences(&source).unwrap();
+        assert!(exported.issues.is_empty());
+        let mut destination = Settings::default();
+        let report = parse_preferences(&exported.json)
+            .unwrap()
+            .apply_to(&mut destination);
+        assert!(report.issues.is_empty());
+        assert_eq!(destination.video_speed_cycle, source.video_speed_cycle);
+    }
+}

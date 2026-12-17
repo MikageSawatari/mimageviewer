@@ -86,7 +86,7 @@ pub(crate) fn cycle_playback_speed(current: f64, cycle: &[f64]) -> Option<f64> {
     cycle
         .iter()
         .copied()
-        .find(|speed| *speed > current)
+        .find(|speed| *speed > current + 1.0e-6)
         .or_else(|| cycle.first().copied())
 }
 
@@ -1858,6 +1858,25 @@ mod tests {
 #[cfg(test)]
 mod playback_speed_step_tests {
     use super::*;
+
+    #[test]
+    fn playback_speed_cycle_off_grid_wrap_and_tolerance() {
+        let cycle = [1.0, 1.5, 2.0];
+        for (current, expected) in [
+            (0.5, 1.0),
+            (1.0, 1.5),
+            (1.25, 1.5),
+            (1.5, 2.0),
+            (2.0, 1.0),
+            (3.0, 1.0),
+            (1.5 - 0.5e-6, 2.0),
+            (1.5000000001, 2.0),
+            (2.0 - 0.5e-6, 1.0),
+        ] {
+            assert_eq!(cycle_playback_speed(current, &cycle), Some(expected));
+        }
+        assert_eq!(cycle_playback_speed(1.0, &[]), None);
+    }
 
     #[test]
     fn adjacent_presets_stop_at_endpoints() {

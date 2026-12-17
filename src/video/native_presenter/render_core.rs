@@ -19957,6 +19957,46 @@ fn draw_native_bottom_snapshot(
     ab_repeat: crate::video::AbRepeatState,
     continuous: bool,
 ) {
+    draw_native_bottom_snapshot_with_popup(ui, scan, ab_repeat, continuous, PlaybackPopup::Closed);
+}
+
+pub fn draw_native_overflow_snapshot_fixture(ui: &mut egui::Ui) {
+    draw_native_bottom_snapshot_with_popup(
+        ui,
+        false,
+        crate::video::AbRepeatState::Off,
+        false,
+        PlaybackPopup::Overflow,
+    );
+}
+
+pub fn draw_native_bar_speed_snapshot_fixture(ui: &mut egui::Ui) {
+    draw_native_bottom_snapshot_with_popup(
+        ui,
+        false,
+        crate::video::AbRepeatState::Off,
+        false,
+        PlaybackPopup::BarSpeed,
+    );
+}
+
+pub fn draw_native_overflow_speed_snapshot_fixture(ui: &mut egui::Ui) {
+    draw_native_bottom_snapshot_with_popup(
+        ui,
+        false,
+        crate::video::AbRepeatState::Off,
+        false,
+        PlaybackPopup::OverflowSpeed,
+    );
+}
+
+fn draw_native_bottom_snapshot_with_popup(
+    ui: &mut egui::Ui,
+    scan: bool,
+    ab_repeat: crate::video::AbRepeatState,
+    continuous: bool,
+    initial_popup: PlaybackPopup,
+) {
     let rect = ui.max_rect();
     ui.set_min_size(rect.size());
     let hud = egui::Rect::from_min_max(
@@ -20003,8 +20043,17 @@ fn draw_native_bottom_snapshot(
     let mut commands = Vec::new();
     let mut frame_hold = None;
     let mut volume_target = None;
-    let mut speed_open = PlaybackPopup::Closed;
+    let mut speed_open = initial_popup;
     let mut placements = NativeControlPlacements::default();
+    for item in NATIVE_FALLING_ITEMS {
+        placements.places[item as usize] = if layout.get(item).is_some() {
+            Some(NativeControlPlace::Bar)
+        } else if initial_popup.overflow_open() {
+            Some(NativeControlPlace::Panel)
+        } else {
+            None
+        };
+    }
     let mut overflow_rect = None;
     let mut speed_rect = None;
     let mut track_open = false;
@@ -20082,6 +20131,534 @@ fn draw_native_bottom_snapshot(
 
 #[cfg(test)]
 mod chrome_suppression_interaction_tests {
+
+    mod playback_overflow_tests {
+        use super::*;
+        use crate::video::native_presenter::bottom_hud::Item;
+        use crate::video::native_window::NativeVideoMouseWheelEvent;
+
+        fn narrow() -> NativeEguiOverlayState {
+            let (mut state, _) = fixture(false);
+            state.set_metadata(Some(native_hud_multitrack_fixture_metadata()));
+            state.resize_dimensions(543, 720);
+            for _ in 0..4 {
+                frame(&mut state);
+            }
+            state
+        }
+
+        fn click(state: &mut NativeEguiOverlayState, pos: egui::Pos2) -> Vec<NativeOverlayCommand> {
+            pointer(state, pos);
+            frame(state);
+            button(state, pos, true);
+            let mut commands = frame(state).commands.clone();
+            button(state, pos, false);
+            commands.extend(frame(state).commands.clone());
+            commands
+        }
+
+        fn open_panel(state: &mut NativeEguiOverlayState) {
+            let more = state
+                .egui_ctx
+                .read_response(egui::Id::unique("native_video_bottom_more"))
+                .unwrap()
+                .rect
+                .center();
+            click(state, more);
+            assert_eq!(state.playback_popup, PlaybackPopup::Overflow);
+            for _ in 0..4 {
+                frame(state);
+            }
+        }
+
+        fn control(
+            state: &NativeEguiOverlayState,
+            item: Item,
+            place: NativeControlPlace,
+        ) -> egui::Pos2 {
+            state
+                .egui_ctx
+                .read_response(native_falling_control_id(item, place))
+                .unwrap()
+                .rect
+                .center()
+        }
+
+        #[test]
+        fn playback_overflow_native_more_child_selection_regions_and_toggle() {
+            let mut state = narrow();
+            open_panel(&mut state);
+            let speed = control(&state, Item::Speed, NativeControlPlace::Panel);
+            click(&mut state, speed);
+            assert_eq!(state.playback_popup, PlaybackPopup::OverflowSpeed);
+            for _ in 0..4 {
+                frame(&mut state);
+            }
+            for rect in [
+                state.last_drawn_overflow_panel_rect.unwrap(),
+                state.last_drawn_speed_popup_rect.unwrap(),
+            ] {
+                assert!(state.compute_hud_regions().iter().any(|r| r.left as f32
+                    <= rect.left() + 0.51
+                    && r.top as f32 <= rect.top() + 0.51
+                    && r.right as f32 >= rect.right() - 0.51
+                    && r.bottom as f32 >= rect.bottom() - 0.51));
+            }
+            let first_choice =
+                state.last_drawn_speed_popup_rect.unwrap().min + egui::vec2(30.0, 20.0);
+            let commands = click(&mut state, first_choice);
+            assert_eq!(
+                commands
+                    .iter()
+                    .filter(|c| matches!(c, NativeOverlayCommand::SetPlaybackSpeed { .. }))
+                    .count(),
+                1
+            );
+            assert_eq!(state.playback_popup, PlaybackPopup::Overflow);
+            let more = state
+                .egui_ctx
+                .read_response(egui::Id::unique("native_video_bottom_more"))
+                .unwrap()
+                .rect
+                .center();
+            click(&mut state, more);
+            assert_eq!(state.playback_popup, PlaybackPopup::Closed);
+            open_panel(&mut state);
+            click(&mut state, egui::pos2(10.0, 300.0));
+            assert_eq!(state.playback_popup, PlaybackPopup::Closed);
+            open_panel(&mut state);
+            state.resize_dimensions(2000, 720);
+            frame(&mut state);
+            assert_eq!(state.playback_popup, PlaybackPopup::Closed);
+        }
+
+        #[test]
+        fn playback_overflow_native_panel_loop_ab_frame_volume_and_norm() {
+            let mut state = narrow();
+            open_panel(&mut state);
+            for (item, expected) in [(Item::Loop, 0), (Item::AbRepeat, 1), (Item::NextFrame, 2)] {
+                let pos = control(&state, item, NativeControlPlace::Panel);
+                let commands = click(&mut state, pos);
+                assert_eq!(
+                    commands
+                        .iter()
+                        .filter(|c| match expected {
+                            0 => matches!(c, NativeOverlayCommand::ToggleLoop),
+                            1 => matches!(c, NativeOverlayCommand::AdvanceAbRepeat),
+                            _ => matches!(c, NativeOverlayCommand::FrameStep { .. }),
+                        })
+                        .count(),
+                    1,
+                    "{item:?}: {commands:?}"
+                );
+            }
+            let pos = control(&state, Item::Volume, NativeControlPlace::Panel);
+            pointer(&mut state, pos);
+            frame(&mut state);
+            button(&mut state, pos, true);
+            frame(&mut state);
+            pointer(&mut state, pos + egui::vec2(20.0, 0.0));
+            frame(&mut state);
+            button(&mut state, pos + egui::vec2(20.0, 0.0), false);
+            let released = frame(&mut state);
+            assert_eq!(
+                released
+                    .commands
+                    .iter()
+                    .filter(|c| matches!(c, NativeOverlayCommand::SetVolume { persist: true, .. }))
+                    .count(),
+                1
+            );
+            assert!(state.last_volume_target.is_none());
+            assert!(
+                frame(&mut state)
+                    .commands
+                    .iter()
+                    .all(|c| !matches!(c, NativeOverlayCommand::SetVolume { persist: true, .. }))
+            );
+            // Compare the complete native secondary-button path on both placements.
+            let mut counts = Vec::new();
+            for panel in [true, false] {
+                if !panel {
+                    state.resize_dimensions(2000, 720);
+                    for _ in 0..4 {
+                        frame(&mut state);
+                    }
+                }
+                let pos = control(
+                    &state,
+                    Item::Norm,
+                    if panel {
+                        NativeControlPlace::Panel
+                    } else {
+                        NativeControlPlace::Bar
+                    },
+                );
+                pointer(&mut state, pos);
+                frame(&mut state);
+                let mut commands = Vec::new();
+                for pressed in [true, false] {
+                    state.pending_events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Secondary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                    commands.extend(frame(&mut state).commands.clone());
+                }
+                assert!(
+                    !commands
+                        .iter()
+                        .any(|c| matches!(c, NativeOverlayCommand::ToggleNormalize))
+                );
+                counts.push(
+                    commands
+                        .iter()
+                        .filter(|c| matches!(c, NativeOverlayCommand::DisableNormalize))
+                        .count(),
+                );
+            }
+            assert_eq!(counts, vec![1, 1]);
+        }
+
+        #[test]
+        fn playback_overflow_native_volume_move_finishes_once_before_and_after_drag_threshold() {
+            for drag in [false, true] {
+                let (mut state, _) = fixture(false);
+                state.resize_dimensions(2000, 720);
+                for _ in 0..4 {
+                    frame(&mut state);
+                }
+                let old_id = native_falling_control_id(Item::Volume, NativeControlPlace::Bar);
+                let pos = control(&state, Item::Volume, NativeControlPlace::Bar);
+                pointer(&mut state, pos);
+                frame(&mut state);
+                button(&mut state, pos, true);
+                frame(&mut state);
+                if drag {
+                    pointer(&mut state, pos + egui::vec2(20.0, 0.0));
+                    frame(&mut state);
+                }
+                let mut persisted = 0;
+                for width in [543, 2000] {
+                    state.resize_dimensions(width, 720);
+                    state.playback_popup = PlaybackPopup::Overflow;
+                    let output = frame(&mut state);
+                    persisted += output
+                        .commands
+                        .iter()
+                        .filter(|c| {
+                            matches!(c, NativeOverlayCommand::SetVolume { persist: true, .. })
+                        })
+                        .count();
+                    assert_ne!(state.egui_ctx.dragged_id(), Some(old_id));
+                    pointer(&mut state, pos + egui::vec2(40.0, 0.0));
+                    assert!(
+                        frame(&mut state)
+                            .commands
+                            .iter()
+                            .all(|c| !matches!(c, NativeOverlayCommand::SetVolume { .. }))
+                    );
+                }
+                button(&mut state, pos, false);
+                persisted += frame(&mut state)
+                    .commands
+                    .iter()
+                    .filter(|c| matches!(c, NativeOverlayCommand::SetVolume { persist: true, .. }))
+                    .count();
+                assert_eq!(persisted, usize::from(drag));
+            }
+        }
+
+        #[test]
+        fn playback_overflow_native_touch_toggle_direct_audio_switch_and_lifecycle_close() {
+            let mut state = narrow();
+            let more = state
+                .egui_ctx
+                .read_response(egui::Id::unique("native_video_bottom_more"))
+                .unwrap()
+                .rect
+                .center();
+            for expected in [PlaybackPopup::Overflow, PlaybackPopup::Closed] {
+                for phase in [NativeVideoTouchPhase::Start, NativeVideoTouchPhase::End] {
+                    touch(&mut state, more, phase);
+                    frame(&mut state);
+                }
+                assert_eq!(state.playback_popup, expected);
+            }
+            open_panel(&mut state);
+            let speed = control(&state, Item::Speed, NativeControlPlace::Panel);
+            click(&mut state, speed);
+            assert_eq!(state.playback_popup, PlaybackPopup::OverflowSpeed);
+            let track = state
+                .egui_ctx
+                .read_response(egui::Id::unique("native_video_audio_track_button"))
+                .unwrap()
+                .rect
+                .center();
+            click(&mut state, track);
+            assert!(state.audio_track_menu_open);
+            assert_eq!(state.playback_popup, PlaybackPopup::Closed);
+            for cause in ["source", "audio-mode", "tile", "preview", "scan", "hidden"] {
+                let mut state = narrow();
+                open_panel(&mut state);
+                state.playback_popup = PlaybackPopup::OverflowSpeed;
+                match cause {
+                    "source" => state.set_metadata(None),
+                    "audio-mode" => state.set_audio_only(true),
+                    "tile" => state.set_tile_overlay(Some(NativeOverlayTileOverlay::preparing())),
+                    "preview" => {
+                        state.set_navigation_preview(Some(NativeOverlayNavigationPreview {
+                            file_name: "next.mp4".into(),
+                            subtitle: String::new(),
+                            thumbnail: None,
+                        }))
+                    }
+                    "scan" => state.set_normalize_state(
+                        crate::video::normalize_types::NormalizeOverlayState {
+                            ui_state: crate::video::normalize_types::NormalizeUiState::Scanning,
+                            progress: Some(Default::default()),
+                        },
+                    ),
+                    _ => {
+                        // Exercise the final hidden-HUD cleanup independently of the
+                        // tile-entry setter tested above. No native HWND is created.
+                        state.tile_overlay = Some(NativeOverlayTileOverlay::preparing());
+                        frame(&mut state);
+                    }
+                }
+                assert_eq!(state.playback_popup, PlaybackPopup::Closed, "{cause}");
+                assert!(state.last_drawn_overflow_panel_rect.is_none(), "{cause}");
+                assert!(state.last_drawn_speed_popup_rect.is_none(), "{cause}");
+            }
+        }
+
+        #[test]
+        fn playback_overflow_native_strip_does_not_hover_drag_or_wheel_under_panel() {
+            let (mut state, _) = fixture(true);
+            state.resize_dimensions(543, 720);
+            for _ in 0..4 {
+                frame(&mut state);
+            }
+            open_panel(&mut state);
+            let panel = state.last_drawn_overflow_panel_rect.unwrap();
+            let strip = state.seek_strip_layout(egui::vec2(543.0, 720.0)).rect;
+            let covered = panel.intersect(strip);
+            assert!(covered.is_positive());
+            let pos = covered.min + egui::vec2(2.0, 2.0);
+            pointer(&mut state, pos);
+            let hovered = frame(&mut state);
+            assert!(
+                hovered
+                    .commands
+                    .iter()
+                    .all(|c| !matches!(c, NativeOverlayCommand::RequestSeekThumbnail { .. }))
+            );
+            assert!(state.hover_preview_target_secs.is_none());
+            button(&mut state, pos, true);
+            frame(&mut state);
+            pointer(&mut state, pos + egui::vec2(15.0, 0.0));
+            frame(&mut state);
+            assert!(state.seek_strip_drag.is_none());
+            button(&mut state, pos, false);
+            frame(&mut state);
+            for modifiers in [
+                egui::Modifiers::NONE,
+                egui::Modifiers::ALT,
+                egui::Modifiers::CTRL,
+                egui::Modifiers::SHIFT,
+            ] {
+                state.pending_overlay_commands.clear();
+                state.push_native_wheel_event(NativeVideoMouseWheelEvent {
+                    delta: 120,
+                    x: pos.x as i32,
+                    y: pos.y as i32,
+                    shift: modifiers.shift,
+                    ctrl: modifiers.ctrl,
+                    alt: modifiers.alt,
+                });
+                assert!(state.pending_overlay_commands.is_empty());
+            }
+        }
+
+        #[test]
+        fn playback_overflow_native_gate_preserves_audio_and_strip_locked_panel_reservation() {
+            let (mut state, _) = fixture(false);
+            let mut metadata = native_hud_multitrack_fixture_metadata();
+            metadata.probe_info_available = true;
+            state.set_metadata(Some(metadata));
+            state.info_panel_locked = true;
+            assert!(state.right_panel_visible());
+            assert!(state.right_panel_reserves_space());
+            for (audio, strip) in [(true, false), (false, true), (false, false)] {
+                state.audio_track_menu_open = audio;
+                state.seek_strip_menu_open = strip;
+                assert!(state.right_panel_visible());
+                assert!(state.right_panel_reserves_space());
+            }
+            for popup in [
+                PlaybackPopup::BarSpeed,
+                PlaybackPopup::Overflow,
+                PlaybackPopup::OverflowSpeed,
+            ] {
+                state.playback_popup = popup;
+                assert!(!state.right_panel_visible());
+                assert!(!state.right_panel_reserves_space());
+            }
+        }
+
+        #[test]
+        fn playback_overflow_native_frame_hold_ends_on_bar_to_panel_move() {
+            let (mut state, _) = fixture(false);
+            state.resize_dimensions(2000, 720);
+            for _ in 0..4 {
+                frame(&mut state);
+            }
+            let pos = control(&state, Item::NextFrame, NativeControlPlace::Bar);
+            pointer(&mut state, pos);
+            frame(&mut state);
+            button(&mut state, pos, true);
+            frame(&mut state);
+            assert!(state.frame_step_hold.is_some());
+            state.resize_dimensions(543, 720);
+            state.playback_popup = PlaybackPopup::Overflow;
+            frame(&mut state);
+            assert!(state.frame_step_hold.is_none());
+            pointer(&mut state, pos + egui::vec2(20.0, 0.0));
+            assert!(
+                frame(&mut state)
+                    .commands
+                    .iter()
+                    .all(|c| !matches!(c, NativeOverlayCommand::FrameStep { .. }))
+            );
+        }
+
+        #[test]
+        fn playback_speed_native_modifiers_child_priority_and_panel_clipping() {
+            let (mut state, _) = fixture(false);
+            state.resize_dimensions(2000, 720);
+            for _ in 0..4 {
+                frame(&mut state);
+            }
+            let speed = control(&state, Item::Speed, NativeControlPlace::Bar);
+            for modifiers in [
+                egui::Modifiers::ALT,
+                egui::Modifiers::CTRL,
+                egui::Modifiers::SHIFT,
+            ] {
+                state.pending_overlay_commands.clear();
+                state.push_native_wheel_event(NativeVideoMouseWheelEvent {
+                    delta: 120,
+                    x: speed.x as i32,
+                    y: speed.y as i32,
+                    shift: modifiers.shift,
+                    ctrl: modifiers.ctrl,
+                    alt: modifiers.alt,
+                });
+                assert!(
+                    state
+                        .pending_overlay_commands
+                        .iter()
+                        .all(|c| !matches!(c, NativeOverlayCommand::StepPlaybackSpeed { .. }))
+                );
+                assert_eq!(state.speed_wheel_remainder, 0.0);
+            }
+            let mut state = narrow();
+            open_panel(&mut state);
+            let speed_rect = state.bottom_control_placements.speed_button.unwrap();
+            let speed = speed_rect.center();
+            for modifiers in [
+                egui::Modifiers::ALT,
+                egui::Modifiers::CTRL,
+                egui::Modifiers::SHIFT,
+            ] {
+                state.pending_overlay_commands.clear();
+                assert_eq!(
+                    state.push_native_wheel_event(NativeVideoMouseWheelEvent {
+                        delta: 120,
+                        x: speed.x as i32,
+                        y: speed.y as i32,
+                        shift: modifiers.shift,
+                        ctrl: modifiers.ctrl,
+                        alt: modifiers.alt
+                    }),
+                    NativeOverlayInputDisposition::OverlayRegion
+                );
+                assert!(state.pending_overlay_commands.is_empty());
+            }
+            // The child takes priority even if its actual frame overlaps the speed button.
+            state.playback_popup = PlaybackPopup::OverflowSpeed;
+            state.last_drawn_speed_popup_rect = Some(speed_rect);
+            assert!(!state.speed_wheel_target(speed, egui::Modifiers::NONE));
+            state.playback_popup = PlaybackPopup::Overflow;
+            let panel = state.last_drawn_overflow_panel_rect.unwrap();
+            state.last_drawn_overflow_panel_rect = Some(egui::Rect::from_min_max(
+                panel.min,
+                egui::pos2(panel.right(), speed_rect.top()),
+            ));
+            assert!(
+                !state.speed_wheel_target(speed, egui::Modifiers::NONE),
+                "off-clip portion cannot change speed"
+            );
+        }
+
+        #[test]
+        fn playback_speed_native_raw_wheel_quantizes_in_order_and_never_leaks() {
+            let (mut state, _) = fixture(false);
+            state.resize_dimensions(2000, 720);
+            for _ in 0..4 {
+                frame(&mut state);
+            }
+            let pos = control(&state, Item::Speed, NativeControlPlace::Bar);
+            for (deltas, expected, remainder) in [
+                (vec![30, 30, 30], vec![], 90.0),
+                (vec![30], vec![1], 0.0),
+                (vec![240, -120], vec![1, 1, -1], 0.0),
+                (vec![90, -30], vec![], -30.0),
+                (vec![-90], vec![-1], 0.0),
+            ] {
+                state.pending_overlay_commands.clear();
+                for delta in deltas {
+                    assert_eq!(
+                        state.push_native_wheel_event(NativeVideoMouseWheelEvent {
+                            delta,
+                            x: pos.x as i32,
+                            y: pos.y as i32,
+                            shift: false,
+                            ctrl: false,
+                            alt: false
+                        }),
+                        NativeOverlayInputDisposition::OverlayRegion
+                    );
+                }
+                assert_eq!(
+                    state
+                        .pending_overlay_commands
+                        .iter()
+                        .map(
+                            |c| if let NativeOverlayCommand::StepPlaybackSpeed { delta } = c {
+                                *delta
+                            } else {
+                                panic!("leaked {c:?}")
+                            }
+                        )
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+                assert_eq!(state.speed_wheel_remainder, remainder);
+            }
+            state.push_native_wheel_event(NativeVideoMouseWheelEvent {
+                delta: 30,
+                x: pos.x as i32,
+                y: pos.y as i32,
+                shift: false,
+                ctrl: false,
+                alt: false,
+            });
+            pointer(&mut state, egui::pos2(20.0, 300.0));
+            assert_eq!(state.speed_wheel_remainder, 0.0);
+        }
+    }
     mod transcript_native_tests {
         use super::*;
 
@@ -32811,6 +33388,118 @@ let ctx = &root_ui.ctx().clone();
                     );
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod playback_front_input_tests {
+    use super::*;
+
+    #[test]
+    fn playback_overflow_front_priority_modifiers_and_menu_exclusion() {
+        let rect = |x| egui::Rect::from_min_size(egui::pos2(x, 10.0), egui::vec2(40.0, 28.0));
+        let (child, panel, speed) = (rect(10.0), rect(60.0), rect(110.0));
+        for popup in [
+            PlaybackPopup::Closed,
+            PlaybackPopup::BarSpeed,
+            PlaybackPopup::Overflow,
+            PlaybackPopup::OverflowSpeed,
+        ] {
+            let front = native_bottom_front_regions(popup, Some(child), Some(panel), Some(speed));
+            for modifiers in [
+                egui::Modifiers::NONE,
+                egui::Modifiers::ALT,
+                egui::Modifiers::CTRL,
+                egui::Modifiers::SHIFT,
+            ] {
+                for (pos, owns) in [
+                    (child.center(), popup.speed_open()),
+                    (panel.center(), popup.overflow_open()),
+                    (speed.center(), modifiers == egui::Modifiers::NONE),
+                ] {
+                    assert_eq!(
+                        native_wheel_region_owns(
+                            false, false, false, false, None, pos, front, modifiers
+                        ),
+                        owns
+                    );
+                }
+                assert!(
+                    front.owns(speed.center(), None),
+                    "hover/drag exclude the bar with every modifier"
+                );
+            }
+        }
+        for opening in [
+            NativeBottomMenu::Playback,
+            NativeBottomMenu::Audio,
+            NativeBottomMenu::Strip,
+            NativeBottomMenu::TopMore,
+        ] {
+            let (mut popup, mut audio, mut strip, mut top) =
+                (PlaybackPopup::OverflowSpeed, true, true, true);
+            open_native_bottom_menu(opening, &mut popup, &mut audio, &mut strip, &mut top);
+            assert_eq!(
+                popup.is_open(),
+                matches!(opening, NativeBottomMenu::Playback)
+            );
+            assert_eq!(audio, matches!(opening, NativeBottomMenu::Audio));
+            assert_eq!(strip, matches!(opening, NativeBottomMenu::Strip));
+            assert_eq!(top, matches!(opening, NativeBottomMenu::TopMore));
+        }
+    }
+
+    #[test]
+    fn playback_overflow_strip_partial_consumption_preserves_front_wheel_and_smoothing() {
+        for partial in [false, true] {
+            let ctx = egui::Context::default();
+            let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(80.0, 28.0));
+            let wheel = |modifiers| egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: egui::vec2(0.0, 1.0),
+                modifiers,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            };
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    events: vec![wheel(egui::Modifiers::NONE), wheel(egui::Modifiers::ALT)],
+                    ..Default::default()
+                },
+                |_| {
+                    ctx.data_mut(|d| {
+                        d.insert_temp(
+                            egui::Id::unique("native_bottom_front_regions"),
+                            NativeBottomFrontRegions {
+                                bar_speed: partial.then_some(rect),
+                                ..Default::default()
+                            },
+                        )
+                    });
+                    ctx.input_mut(|i| i.smooth_scroll_delta = egui::vec2(0.0, 17.0));
+                    let steps = consume_seek_strip_wheel_at(&ctx, true, Some(rect.center()));
+                    assert_eq!(steps.len(), if partial { 1 } else { 2 });
+                    ctx.input(|i| {
+                        assert_eq!(
+                            i.events
+                                .iter()
+                                .filter(|e| matches!(e, egui::Event::MouseWheel { .. }))
+                                .count(),
+                            usize::from(partial)
+                        );
+                        assert_eq!(
+                            i.smooth_scroll_delta,
+                            if partial {
+                                egui::vec2(0.0, 17.0)
+                            } else {
+                                egui::Vec2::ZERO
+                            }
+                        );
+                    });
+                },
+            );
+            crate::egui_output::discard_headless_output(output);
         }
     }
 }

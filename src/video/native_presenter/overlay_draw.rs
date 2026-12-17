@@ -10829,3 +10829,65 @@ mod panel_slider_g_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod playback_speed_popup_tests {
+    use super::*;
+
+    #[test]
+    fn playback_speed_popup_measured_rows_stay_above_bar_or_use_scroll_fallback() {
+        for (width, height) in [(120.0, 140.0), (200.0, 180.0), (800.0, 400.0)] {
+            for from_panel in [false, true] {
+                let ctx = egui::Context::default();
+                crate::ui_fonts::configure_fonts(&ctx);
+                let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+                let hud_top = height - 40.0;
+                let popup_top = if from_panel { hud_top - 60.0 } else { hud_top };
+                let button =
+                    egui::Rect::from_min_size(egui::pos2(10.0, popup_top), egui::vec2(43.4, 28.0));
+                let mut open = true;
+                let mut drawn = None;
+                for _ in 0..4 {
+                    let output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(full),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            assert_eq!(
+                                draw_overlay_speed_control(
+                                    &ctx,
+                                    ui,
+                                    ui.painter(),
+                                    button,
+                                    button.center().y + 4.0,
+                                    1.0,
+                                    None,
+                                    egui::Id::unique("popup_test_button"),
+                                    egui::Id::unique("popup_test_area"),
+                                    0.0,
+                                    width,
+                                    hud_top,
+                                    popup_top,
+                                    None,
+                                    &mut open,
+                                    &mut drawn
+                                ),
+                                None
+                            );
+                        },
+                    );
+                    crate::egui_output::discard_headless_output(output);
+                }
+                let drawn = drawn.unwrap();
+                assert!(open);
+                assert!(drawn.width() <= 356.0_f32.min(width - 16.0) + 0.01);
+                assert!(drawn.top() >= 7.99);
+                assert!(drawn.bottom() <= hud_top - 5.99);
+                if width == 800.0 {
+                    assert!(drawn.bottom() <= popup_top - 5.99);
+                }
+            }
+        }
+    }
+}

@@ -3956,6 +3956,56 @@ fn draw_music_playback_snapshot(
     ab_repeat: crate::video::AbRepeatState,
     continuous: bool,
 ) {
+    draw_music_playback_snapshot_with_popup(
+        ui,
+        multitrack,
+        ab_repeat,
+        continuous,
+        PlaybackPopup::Closed,
+    );
+}
+
+#[cfg(windows)]
+pub fn draw_music_overflow_snapshot_fixture(ui: &mut egui::Ui) {
+    draw_music_playback_snapshot_with_popup(
+        ui,
+        true,
+        crate::video::AbRepeatState::Off,
+        false,
+        PlaybackPopup::Overflow,
+    );
+}
+
+#[cfg(windows)]
+pub fn draw_music_bar_speed_snapshot_fixture(ui: &mut egui::Ui) {
+    draw_music_playback_snapshot_with_popup(
+        ui,
+        true,
+        crate::video::AbRepeatState::Off,
+        false,
+        PlaybackPopup::BarSpeed,
+    );
+}
+
+#[cfg(windows)]
+pub fn draw_music_overflow_speed_snapshot_fixture(ui: &mut egui::Ui) {
+    draw_music_playback_snapshot_with_popup(
+        ui,
+        true,
+        crate::video::AbRepeatState::Off,
+        false,
+        PlaybackPopup::OverflowSpeed,
+    );
+}
+
+#[cfg(windows)]
+fn draw_music_playback_snapshot_with_popup(
+    ui: &mut egui::Ui,
+    multitrack: bool,
+    ab_repeat: crate::video::AbRepeatState,
+    continuous: bool,
+    mut initial_popup: PlaybackPopup,
+) {
     let rect = ui.max_rect();
     ui.set_min_size(rect.size());
     let hud = egui::Rect::from_min_max(
@@ -3993,7 +4043,17 @@ fn draw_music_playback_snapshot(
         vec![]
     };
     let layout = music_hud_row_layout(hud, measure_music_hud_row(ui, &chrome, &rows));
-    let _ = draw_music_playback_row(
+    let mut runtime = MusicHudRuntime::default();
+    for item in MUSIC_FALLING {
+        runtime.places[item as usize] = if layout.rects[item as usize].is_some() {
+            Some(MusicControlPlace::Bar)
+        } else if initial_popup.overflow_open() {
+            Some(MusicControlPlace::Panel)
+        } else {
+            None
+        };
+    }
+    let _ = draw_music_playback_row_with_popup(
         ui,
         hud,
         0,
@@ -4005,7 +4065,10 @@ fn draw_music_playback_snapshot(
         MusicHudPresentation::Interactive,
         &crate::keymap::Keymap::empty(),
         &mut None,
-        &mut false,
+        &mut initial_popup,
+        &mut runtime,
+        &mut 0.0,
+        None,
     );
 }
 
@@ -5111,7 +5174,7 @@ mod tests {
 
         let mut previous = [true; 18];
         let mut descending = Vec::new();
-        for width in (1..=950).rev() {
+        for width in (1..=2000).rev() {
             let hud = egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(width as f32, MUSIC_HUD_HEIGHT),
@@ -5127,6 +5190,9 @@ mod tests {
                 }
             }
             for (item, (&now, &before)) in visible.iter().zip(&previous).enumerate() {
+                if item == More as usize {
+                    continue;
+                }
                 assert!(
                     !now || before,
                     "item {item} reappeared on shrink at {width}pt"
@@ -5135,7 +5201,7 @@ mod tests {
             previous = visible;
             descending.push(visible);
         }
-        for width in 1..=950 {
+        for width in 1..=2000 {
             let layout = music_hud_row_layout(
                 egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -5145,7 +5211,7 @@ mod tests {
             );
             assert_eq!(
                 layout.rects.map(|rect| rect.is_some()),
-                descending[950 - width]
+                descending[2000 - width]
             );
         }
     }
@@ -5275,5 +5341,230 @@ mod tests {
         let (track, open) = frame(950.0, vec![]);
         assert!(track.is_some());
         assert!(open, "the visible track menu survives width restoration");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod playback_overflow_tests {
+    use super::*;
+
+    #[test]
+    fn playback_overflow_music_more_legacy_and_one_extra_group_width_sweep() {
+        use MusicHudItem::*;
+        let order = [
+            Limiter, Db, Speed, Norm, Continuous, AbRepeat, Loop, Volume, NextMarker, PrevMarker,
+            Start,
+        ];
+        let metrics =
+            MusicHudRowMetrics::new("0:05 / 0:30".into(), 132.0, "0:05".into(), 42.0, true);
+        let mut previous = [false; 18];
+        for width in 1..=2000 {
+            let hud = egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width as f32, MUSIC_HUD_HEIGHT),
+            );
+            let layout = music_hud_row_layout_reserved(hud, metrics.clone(), false);
+            assert_eq!(layout.full_time, "0:05 / 0:30");
+            if layout.time_text != layout.full_time {
+                assert!(layout.hidden.contains(&Time));
+            }
+            assert_eq!(
+                layout.rects[More as usize].is_some(),
+                layout
+                    .hidden
+                    .iter()
+                    .any(|i| !matches!(i, Db | Limiter | Time)),
+                "More at {width}"
+            );
+            for (i, rect) in layout.rects.iter().enumerate() {
+                if i != More as usize {
+                    assert!(
+                        !previous[i] || rect.is_some(),
+                        "lost item on growing at {width}"
+                    );
+                }
+                if let Some(rect) = rect {
+                    for other in layout.rects[..i].iter().flatten() {
+                        assert!(!rect.intersect(*other).is_positive(), "overlap at {width}");
+                    }
+                }
+            }
+            previous = layout.rects.map(|r| r.is_some());
+            if let Some(legacy) = music_hud_legacy_playback_layout(hud, &metrics) {
+                assert_eq!(layout.rects, legacy.rects);
+                assert_eq!(layout.time_text, legacy.time_text);
+            } else if width >= 200 {
+                let mut nominal = metrics.widths;
+                let total = |v: &[Option<f32>; 18]| {
+                    v.iter().flatten().sum::<f32>()
+                        + 8.0 * v.iter().flatten().count().saturating_sub(1) as f32
+                };
+                let mut old_count = 0;
+                for item in order {
+                    if total(&nominal) <= width as f32 - 20.0 {
+                        break;
+                    }
+                    nominal[item as usize] = None;
+                    old_count += 1;
+                }
+                let new_count = order
+                    .into_iter()
+                    .take_while(|i| layout.rects[*i as usize].is_none())
+                    .count();
+                assert!(
+                    new_count >= old_count && new_count <= old_count + 1,
+                    "groups {old_count}->{new_count} at {width}"
+                );
+            }
+            if layout.rects[Loop as usize].is_none() {
+                assert!(layout.rects[AbRepeat as usize].is_none());
+            }
+            if layout.rects[AbRepeat as usize].is_none() {
+                assert!(layout.rects[Continuous as usize].is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn playback_overflow_music_current_frame_ownership_resize_and_source_reset() {
+        let mut app = crate::app::setup_app_for_test();
+        app.fullscreen_idx = Some(0);
+        app.settings.audio_normalize_enabled = false;
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let mut old_speed = None;
+        for width in [1400.0, 360.0, 1400.0] {
+            let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 540.0));
+            let hud = egui::Rect::from_min_max(egui::pos2(0.0, 540.0 - MUSIC_HUD_HEIGHT), full.max);
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(full),
+                    events: old_speed
+                        .map(|r: egui::Rect| egui::Event::PointerMoved(r.center()))
+                        .into_iter()
+                        .collect(),
+                    ..Default::default()
+                },
+                |ui| {
+                    app.prepare_music_hud_for_wheel(ui, full, hud, 0);
+                    let prepared = app.music_hud_runtime.frame.as_ref().unwrap();
+                    let expected = prepared.layout.rects[MusicHudItem::Speed as usize];
+                    assert_eq!(
+                        app.music_speed_owns_wheel(&ctx, egui::Modifiers::NONE),
+                        old_speed
+                            .is_some_and(|r| expected.is_some_and(|now| now.contains(r.center())))
+                    );
+                    for modifiers in [
+                        egui::Modifiers::ALT,
+                        egui::Modifiers::CTRL,
+                        egui::Modifiers::SHIFT,
+                    ] {
+                        assert!(!app.music_speed_owns_wheel(&ctx, modifiers));
+                    }
+                    if width == 360.0 {
+                        assert!(
+                            expected.is_none(),
+                            "use this frame's compact layout before normal wheel"
+                        );
+                        assert!(prepared.panel.is_some());
+                    } else {
+                        old_speed = expected;
+                    }
+                },
+            );
+            crate::egui_output::discard_headless_output(output);
+        }
+        app.music_playback_popup = PlaybackPopup::OverflowSpeed;
+        app.music_speed_wheel_remainder = 0.75;
+        app.music_hud_runtime.source = Some(std::path::PathBuf::from("old.flac"));
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let full = ui.max_rect();
+            let hud = egui::Rect::from_min_max(
+                egui::pos2(full.left(), full.bottom() - MUSIC_HUD_HEIGHT),
+                full.max,
+            );
+            app.prepare_music_hud_for_wheel(ui, full, hud, 0);
+        });
+        crate::egui_output::discard_headless_output(output);
+        assert_eq!(app.music_playback_popup, PlaybackPopup::Closed);
+        assert_eq!(app.music_speed_wheel_remainder, 0.0);
+    }
+
+    #[test]
+    fn playback_speed_music_raw_line_and_point_order_remainder_and_modifiers() {
+        for unit in [egui::MouseWheelUnit::Line, egui::MouseWheelUnit::Point] {
+            let ctx = egui::Context::default();
+            let points = ctx.options(|o| o.input_options.line_scroll_speed);
+            let scale = if unit == egui::MouseWheelUnit::Line {
+                1.0
+            } else {
+                points
+            };
+            let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(60.0, 28.0));
+            let mut remainder = 0.0;
+            let mut speed = 3.0;
+            // At the upper endpoint, +2 then -1 must finish at 2.75, not 3.0.
+            for (inside, deltas, modifier, expected, expected_remainder, left) in [
+                (true, vec![2.0, -1.0], egui::Modifiers::NONE, 2.75, 0.0, 0),
+                (true, vec![0.25, 0.25], egui::Modifiers::NONE, 2.75, 0.5, 0),
+                (true, vec![0.5], egui::Modifiers::NONE, 3.0, 0.0, 0),
+                (
+                    true,
+                    vec![0.75, -0.25],
+                    egui::Modifiers::NONE,
+                    3.0,
+                    -0.25,
+                    0,
+                ),
+                (false, vec![], egui::Modifiers::NONE, 3.0, 0.0, 0),
+                (true, vec![-0.75], egui::Modifiers::NONE, 3.0, -0.75, 0),
+                (true, vec![-0.25], egui::Modifiers::NONE, 2.75, 0.0, 0),
+                (true, vec![1.0], egui::Modifiers::ALT, 2.75, 0.0, 1),
+                (true, vec![1.0], egui::Modifiers::CTRL, 2.75, 0.0, 1),
+                (true, vec![1.0], egui::Modifiers::SHIFT, 2.75, 0.0, 1),
+                (true, vec![-20.0], egui::Modifiers::NONE, 0.5, 0.0, 0),
+                (true, vec![-1.0], egui::Modifiers::NONE, 0.5, 0.0, 0),
+                (true, vec![1.0], egui::Modifiers::NONE, 0.75, 0.0, 0),
+            ] {
+                let mut events = vec![egui::Event::PointerMoved(if inside {
+                    rect.center()
+                } else {
+                    egui::pos2(100.0, 100.0)
+                })];
+                events.extend(deltas.into_iter().map(|d| egui::Event::MouseWheel {
+                    unit,
+                    delta: egui::vec2(0.0, d * scale),
+                    modifiers: modifier,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                }));
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(300.0, 200.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        if let Some(next) = music_speed_wheel(ui, rect, speed, &mut remainder) {
+                            speed = next;
+                        }
+                        assert_eq!(
+                            ui.ctx().input(|i| i
+                                .events
+                                .iter()
+                                .filter(|e| matches!(e, egui::Event::MouseWheel { .. }))
+                                .count()),
+                            left
+                        );
+                    },
+                );
+                crate::egui_output::discard_headless_output(output);
+                assert_eq!(speed, expected);
+                assert!((remainder - expected_remainder).abs() < 1e-5);
+            }
+        }
     }
 }

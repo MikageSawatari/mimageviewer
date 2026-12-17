@@ -14183,7 +14183,6 @@ impl App {
                 hud_activity = false;
                 NativeVideoKeyOutcome::Action(KeyAction::VideoMute)
             }
-            // L: loop (4 段階サイクル: Off → Full → Chapter → Bookmark)
             _ if !key.repeat && self.keymap.matches_vk_action(KeyAction::VideoSpeedUp, &key) => {
                 self.execute_video_key_action(
                     ctx,
@@ -14250,6 +14249,7 @@ impl App {
                 hud_activity = false;
                 NativeVideoKeyOutcome::Action(KeyAction::VideoAbRepeat)
             }
+            // L: loop (4 段階サイクル: Off → Full → Chapter → Bookmark)
             _ if !key.repeat && self.keymap.matches_vk_action(KeyAction::VideoLoop, &key) => {
                 self.execute_video_key_action(
                     ctx,
@@ -19469,6 +19469,195 @@ mod configurable_video_seek_dispatch_tests {
         reset_seek_player(&mut app, idx);
         app.fullscreen_idx = Some(idx);
         (app, idx)
+    }
+
+    #[test]
+    fn playback_speed_native_steps_use_current_player_and_reject_old_epoch_or_parked_input() {
+        use crate::video::NativeVideoOutputEvent as Ev;
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        let epoch = app
+            .fs_video_player(idx)
+            .unwrap()
+            .native_source_epoch()
+            .unwrap();
+        app.fs_video_player(idx).unwrap().set_playback_speed(3.0);
+        app.video_playback_speed = 1.0; // presenter/settings snapshots cannot supply the step base
+        app.handle_native_video_output_event(
+            &ctx,
+            idx,
+            epoch.wrapping_add(1),
+            Ev::StepPlaybackSpeed { delta: -1 },
+        );
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 3.0);
+        for (delta, expected) in [(1, 3.0), (-1, 2.75), (-1, 2.5), (1, 2.75)] {
+            app.handle_native_video_output_event(&ctx, idx, epoch, Ev::StepPlaybackSpeed { delta });
+            assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), expected);
+        }
+        assert_eq!(app.settings.video_playback_speed, 2.75);
+        assert!(app.fs_feedback_toast.is_none(), "wheel does not notify");
+        app.native_video_parked_live_input_window_id = Some(77);
+        let event = Ev::StepPlaybackSpeed { delta: -1 };
+        assert!(!App::native_video_output_event_is_parked_live_hud_click_activation(&event));
+        app.handle_native_video_output_event(&ctx, idx, epoch, event);
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 2.75);
+        assert!(app.native_video_parked_live_activation_requests.is_empty());
+    }
+
+    #[test]
+    fn playback_speed_command_event_bridge_and_modal_key_gate() {
+        use crate::video::NativeVideoOutputEvent;
+        use crate::video::native_presenter::{NativeOverlayCommand, NativeOverlayInputRouting};
+        use crate::video::native_window::NativeVideoWindowEvent;
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        let probe = match app.fs_cache.get_mut(&idx) {
+            Some(FsCacheEntry::Video { player, .. }) => player.install_native_ui_probe_for_test(),
+            _ => unreachable!(),
+        };
+        for delta in [1, 1, -1] {
+            probe.send_overlay_command(NativeOverlayCommand::StepPlaybackSpeed { delta });
+        }
+        let events = app
+            .fs_video_player(idx)
+            .unwrap()
+            .drain_native_presenter_events();
+        assert_eq!(events.len(), 3);
+        for (envelope, expected) in events.into_iter().zip([1.25, 1.5, 1.25]) {
+            assert!(matches!(
+                envelope.event,
+                NativeVideoOutputEvent::StepPlaybackSpeed { .. }
+            ));
+            app.handle_native_video_output_event(&ctx, idx, envelope.source_epoch, envelope.event);
+            assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), expected);
+        }
+        assert!(probe.drain_toasts().is_empty());
+        install_normal_wheel_modal_scan(&mut app, idx);
+        for action in [
+            KeyAction::VideoSpeedUp,
+            KeyAction::VideoSpeedDown,
+            KeyAction::VideoSpeedReset,
+            KeyAction::VideoSpeedCycle,
+        ] {
+            app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                "[FsVideo]\n{} = F16\n",
+                action.ini_name()
+            ));
+            let key = native_key(0x7F, false, false);
+            let ime_routing = NativeOverlayInputRouting {
+                text_input_active: true,
+                ..Default::default()
+            };
+            assert!(!ime_routing.should_forward_to_ui(&NativeVideoWindowEvent::KeyDown(key)));
+            assert!(matches!(
+                app.dispatch_native_video_key_event(&ctx, idx, key),
+                NativeVideoKeyOutcome::Blocked(NativeVideoKeyBlockReason::NormalizeModal)
+            ));
+            assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 1.25);
+        }
+    }
+
+    #[test]
+    fn playback_speed_three_surfaces_save_and_notify_only_on_change() {
+        use VideoKeyActionSurface::*;
+        for surface in [Native, EguiVideo, EguiMusic] {
+            let (mut app, idx) = setup_seek_app();
+            let ctx = egui::Context::default();
+            app.settings.notification_duration =
+                crate::settings::Settings::default().notification_duration;
+            let probe = match app.fs_cache.get_mut(&idx) {
+                Some(FsCacheEntry::Video { player, .. }) => {
+                    player.install_native_ui_probe_for_test()
+                }
+                _ => unreachable!(),
+            };
+            app.settings.video_speed_cycle = vec![1.0, 1.5, 2.0];
+            for (action, before, expected) in [
+                (KeyAction::VideoSpeedUp, 1.25, 1.5),
+                (KeyAction::VideoSpeedDown, 1.5, 1.25),
+                (KeyAction::VideoSpeedReset, 1.25, 1.0),
+                (KeyAction::VideoSpeedCycle, 1.25, 1.5),
+                (KeyAction::VideoSpeedCycle, 2.0, 1.0),
+            ] {
+                app.fs_video_player(idx).unwrap().set_playback_speed(before);
+                app.fs_feedback_toast = None;
+                probe.drain_toasts();
+                app.execute_video_key_action(&ctx, idx, action, surface);
+                assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), expected);
+                assert_eq!(app.settings.video_playback_speed, expected);
+                let stored =
+                    crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+                assert_eq!(stored.video_playback_speed, expected);
+                let text = format!(
+                    "再生速度 {}",
+                    crate::video::clock::format_playback_speed(expected)
+                );
+                if surface == Native {
+                    assert_eq!(
+                        probe
+                            .drain_toasts()
+                            .iter()
+                            .map(|t| t.0.as_str())
+                            .collect::<Vec<_>>(),
+                        vec![text.as_str()]
+                    );
+                } else {
+                    assert_eq!(
+                        app.fs_feedback_toast.as_ref().map(|t| t.0.as_str()),
+                        Some(text.as_str())
+                    );
+                }
+            }
+            for (action, current) in [
+                (KeyAction::VideoSpeedUp, 3.0),
+                (KeyAction::VideoSpeedDown, 0.5),
+                (KeyAction::VideoSpeedReset, 1.0),
+            ] {
+                app.fs_video_player(idx)
+                    .unwrap()
+                    .set_playback_speed(current);
+                app.fs_feedback_toast = None;
+                probe.drain_toasts();
+                app.execute_video_key_action(&ctx, idx, action, surface);
+                assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), current);
+                assert!(app.fs_feedback_toast.is_none());
+                assert!(probe.drain_toasts().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn playback_speed_native_dispatch_repeat_rebind_unbind_and_vst_gate() {
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        app.fs_video_player(idx).unwrap().set_playback_speed(1.0);
+        let mut key = native_key(0xDD, false, false);
+        key.repeat = true;
+        app.dispatch_native_video_key_event(&ctx, idx, key);
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 1.0);
+        key.repeat = false;
+        assert!(matches!(
+            app.dispatch_native_video_key_event(&ctx, idx, key),
+            NativeVideoKeyOutcome::Action(KeyAction::VideoSpeedUp)
+        ));
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 1.25);
+        app.keymap = crate::keymap::Keymap::from_ini_str(
+            "[FsVideo]\nVideoSpeedUp = F16\nVideoSpeedDown = none\n",
+        );
+        app.dispatch_native_video_key_event(&ctx, idx, key);
+        app.dispatch_native_video_key_event(&ctx, idx, native_key(0xDB, false, false));
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 1.25);
+        app.dispatch_native_video_key_event(&ctx, idx, native_key(0x7F, false, false));
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 1.5);
+        app.music_vst_shell = Some(super::super::MusicVstShell {
+            fs_idx: idx,
+            activated: true,
+        });
+        assert!(matches!(
+            app.dispatch_native_video_key_event(&ctx, idx, native_key(0x7F, false, false)),
+            NativeVideoKeyOutcome::Blocked(NativeVideoKeyBlockReason::MusicVstShell)
+        ));
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 1.5);
     }
 
     #[test]
