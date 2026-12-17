@@ -1882,6 +1882,12 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ]
     ),
     entry!(
+        "video/click-play-pause",
+        Video,
+        "動画の画面のクリックで再生 / 一時停止する",
+        ["クリック", "再生", "一時停止", "タップ"]
+    ),
+    entry!(
         "video/seek-steps",
         Video,
         "相対シークの秒数",
@@ -2819,6 +2825,19 @@ mod tests {
             .expect("the moved recycle-bin setting must remain searchable");
         assert_eq!(result.page, PreferencesPage::Folder);
         assert_eq!(result.page.label(), "フォルダ・ファイル");
+    }
+
+    #[test]
+    fn video_click_1147_search_opens_video_setting() {
+        for query in ["動画 クリック", "動画 再生", "動画 一時停止", "動画 タップ"]
+        {
+            let result = search_preferences(query, test_tree_position)
+                .into_iter()
+                .find(|entry| entry.anchor == "video/click-play-pause")
+                .expect("動画のクリック設定が検索できる");
+            assert_eq!(result.page, PreferencesPage::Video);
+        }
+        assert!(PAGES_SOURCE.contains("anchored(ui, state, \"video/click-play-pause\""));
     }
 
     #[test]

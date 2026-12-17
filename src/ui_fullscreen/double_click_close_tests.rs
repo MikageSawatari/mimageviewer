@@ -1158,6 +1158,128 @@ fn close_mode_audio_and_video_audio_handler_match_page_turn_policy() {
 }
 
 #[test]
+fn video_click_1147_handler_video_and_video_audio_obey_setting_without_navigation() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
+    for video_audio in [false, true] {
+        for enabled in [false, true] {
+            for playing in [false, true] {
+                let mut canvas = click_play_1147_canvas(true, video_audio, enabled, playing);
+                assert_eq!(
+                    canvas.merge(click(canvas_pos(), egui::Modifiers::NONE)),
+                    (false, false)
+                );
+                assert_eq!(canvas.app.fullscreen_idx, Some(0));
+                assert_eq!(
+                    canvas.app.fs_video_player(0).unwrap().intent_playing(),
+                    playing ^ enabled
+                );
+            }
+        }
+    }
+}
+
+fn click_play_1147_canvas(video: bool, video_audio: bool, enabled: bool, playing: bool) -> Canvas {
+    let mut canvas = Canvas::new();
+    let path = PathBuf::from(if video {
+        "c:/1147/movie.mp4"
+    } else {
+        "c:/1147/music.flac"
+    });
+    canvas.app.items[0] = if video {
+        GridItem::Video(path.clone())
+    } else {
+        GridItem::Audio(path.clone())
+    };
+    canvas.app.video_audio_mode = video_audio.then_some(0);
+    canvas.app.settings.video_click_toggles_playback = enabled;
+    canvas.app.settings.fullscreen_primary_click = FullscreenPrimaryClickMode::PageTurn;
+    let mut player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(path);
+    player.set_has_video_for_test(video);
+    player.set_playing(playing);
+    canvas.app.fs_cache.insert(
+        0,
+        FsCacheEntry::Video {
+            player: Box::new(player),
+            load_seq: 1,
+        },
+    );
+    assert_eq!(canvas.app.fs_music_view_active(0), !video || video_audio);
+    assert_eq!(
+        canvas.merge(vec![egui::Event::PointerMoved(canvas_pos())]),
+        (false, false)
+    );
+    assert_eq!(
+        canvas.app.fs_video_player(0).unwrap().intent_playing(),
+        playing
+    );
+    canvas
+}
+
+#[test]
+fn video_click_1147_handler_pure_audio_is_independent_of_setting() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
+    for playing in [false, true] {
+        let mut baseline = None;
+        for enabled in [true, false] {
+            let mut canvas = click_play_1147_canvas(false, false, enabled, playing);
+            let result = canvas.merge(click(canvas_pos(), egui::Modifiers::NONE));
+            let observed = (
+                result,
+                canvas.app.fullscreen_idx,
+                canvas.app.fs_video_player(0).unwrap().intent_playing(),
+            );
+            assert_eq!(observed.2, playing);
+            if let Some(expected) = baseline {
+                assert_eq!(observed, expected);
+            } else {
+                baseline = Some(observed);
+            }
+        }
+    }
+}
+
+#[test]
+fn video_click_1147_handler_touch_synthesized_primary_click_obeys_setting() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
+    // egui-winit emits primary PointerButton events alongside the Touch events.
+    for video_audio in [false, true] {
+        for enabled in [false, true] {
+            let mut canvas = click_play_1147_canvas(true, video_audio, enabled, false);
+            let touch = |phase| egui::Event::Touch {
+                device_id: egui::TouchDeviceId(1147),
+                id: egui::TouchId(1),
+                phase,
+                pos: canvas_pos(),
+                force: None,
+            };
+            assert_eq!(
+                canvas.merge(vec![
+                    egui::Event::PointerMoved(canvas_pos()),
+                    touch(egui::TouchPhase::Start),
+                    button(canvas_pos(), true, egui::Modifiers::NONE),
+                ]),
+                (false, false)
+            );
+            assert_eq!(
+                canvas.merge(vec![
+                    touch(egui::TouchPhase::End),
+                    button(canvas_pos(), false, egui::Modifiers::NONE),
+                ]),
+                (false, false)
+            );
+            assert_eq!(canvas.app.fullscreen_idx, Some(0));
+            assert_eq!(
+                canvas.app.fs_video_player(0).unwrap().intent_playing(),
+                enabled
+            );
+        }
+    }
+}
+
+#[test]
 fn close_mode_default_page_turn_still_acts_on_each_separate_release() {
     let mut canvas = Canvas::new();
     canvas.app.settings.fullscreen_primary_click = FullscreenPrimaryClickMode::PageTurn;

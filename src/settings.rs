@@ -7391,6 +7391,9 @@ pub struct Settings {
     /// HW 経路だけ問題が出る場合は環境設定から OFF に切り替えて回避できる。
     #[serde(default = "default_true")]
     pub video_hw_decode: bool,
+    /// 動画の画面の左クリック (egui の動画ではタップも) で再生 / 一時停止するか。§1.1147
+    #[serde(default = "default_true")]
+    pub video_click_toggles_playback: bool,
     /// インターレース動画のデインターレース処理。
     /// Auto は FFmpeg frame の interlaced flag または stream field_order が
     /// interlaced を示す場合に bwdif を適用する。
@@ -9585,6 +9588,7 @@ impl Default for Settings {
             reading_history_enabled: true,
             reading_history_limit: default_reading_history_limit(),
             video_hw_decode: true,
+            video_click_toggles_playback: true,
             video_deinterlace: VideoDeinterlaceMode::default(),
             video_thumb_use_sidecar_image: true,
             video_tile_columns: default_video_tile_columns(),
@@ -23946,6 +23950,31 @@ mod tests {
                 loaded.folder_tree_sort_order,
                 FolderTreeSortOrder::NumericDesc
             );
+        }
+
+        #[test]
+        fn video_click_1147_defaults_and_settings_kv_roundtrip() {
+            assert!(Settings::default().video_click_toggles_playback);
+            let missing: Settings = serde_json::from_str("{}").unwrap();
+            assert!(missing.video_click_toggles_playback);
+
+            let env = setup_backup_env();
+            let _initial = Settings::load();
+            let mut settings = Settings::default();
+            settings.video_click_toggles_playback = false;
+            settings.save();
+            reset_backup_state_for_test();
+            assert!(!Settings::load().video_click_toggles_playback);
+
+            let conn = rusqlite::Connection::open(data_db_path(&env)).unwrap();
+            conn.execute(
+                "DELETE FROM settings_kv WHERE key='video_click_toggles_playback'",
+                [],
+            )
+            .unwrap();
+            drop(conn);
+            reset_backup_state_for_test();
+            assert!(Settings::load().video_click_toggles_playback);
         }
 
         #[test]

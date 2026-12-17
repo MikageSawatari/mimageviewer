@@ -2816,7 +2816,7 @@ pub(super) fn page_mouse_buttons(ui: &mut egui::Ui, state: &mut PreferencesState
         crate::settings::FullscreenPrimaryClickMode::DoubleClickClose,
         "クリックでは送らず、ダブルクリックで閉じる",
     );
-    ui.small("画像の閲覧中のマウスの左クリックに適用します。動画・編集中・360 度表示のクリックと、タッチのタップは変わりません。拡大・移動・回転した表示では、ダブルクリックでまず表示を戻します。");
+    ui.small("画像の閲覧中のマウスの左クリックに適用します。動画・編集中・360 度表示のクリックと、タッチのタップは変わりません。拡大・移動・回転した表示では、ダブルクリックでまず表示を戻します。動画のクリックは 環境設定 → 動画 で変えられます。");
     ui.add_space(8.0);
     ui.separator();
     ui.add_space(8.0);
@@ -9597,6 +9597,14 @@ pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
 
         ui.label(egui::RichText::new("再生").strong());
         ui.add_space(4.0);
+        anchored(ui, state, "video/click-play-pause", |ui, state| {
+            ui.checkbox(
+                &mut state.settings.video_click_toggles_playback,
+                "動画の画面のクリックで再生 / 一時停止する",
+            );
+            ui.small("OFF にすると、画面のクリック・タップでは再生 / 一時停止しません。操作バーの再生ボタン、キー、リング、ゲームパッドはそのまま使えます。");
+        });
+        ui.add_space(8.0);
         anchored(ui, state, "video/seek-steps", |ui, state| {
             let s = &mut state.settings;
             ui.label("相対シークの秒数");

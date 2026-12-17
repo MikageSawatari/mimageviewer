@@ -47135,6 +47135,9 @@ impl App {
                 return FsCanvasClickAction::None;
             }
             if is_video {
+                if !self.settings.video_click_toggles_playback {
+                    return FsCanvasClickAction::None;
+                }
                 #[cfg(windows)]
                 let tile_active = self.video_tile_mode_active;
                 #[cfg(not(windows))]
