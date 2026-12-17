@@ -12,6 +12,17 @@ param(
     [int]$CtxSize = 8192,
     [string]$Only = "",
     [switch]$Pages,
+    [string]$Reasoning = "off",
+    [int]$ReasoningBudget = -1,
+    [string]$Aliases = "",
+    [string]$Answers = "base",
+    [int]$AliasWeight = 2,
+    [int]$TermsWeight = 2,
+    [switch]$Think,
+    [string]$Reuse = "",
+    [switch]$GenAliases,
+    [string]$Python = "python",
+    [string]$LlmJp4 = "",
     [string[]]$Extra = @()
 )
 
@@ -23,8 +34,9 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $port = Get-Random -Minimum 20000 -Maximum 40000
 
 $srvArgs = @("-m", $Model, "-ngl", "$Ngl", "-c", "$CtxSize", "-np", "1",
-    "--host", "127.0.0.1", "--port", "$port", "--no-webui", "--reasoning", "off", "--fit", "off",
+    "--host", "127.0.0.1", "--port", "$port", "--no-webui", "--reasoning", $Reasoning, "--fit", "off",
     "--device", $Device)
+if ($ReasoningBudget -ge 0) { $srvArgs += @("--reasoning-budget", "$ReasoningBudget") }
 if ($Extra.Count -gt 0) { $srvArgs += $Extra }
 
 $base = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory |
@@ -54,12 +66,25 @@ try {
     $loadSec = ((Get-Date) - $t0).TotalSeconds
     "load_seconds=$([Math]::Round($loadSec, 1))" | Out-File -FilePath (Join-Path $OutDir "load.txt") -Encoding ascii
 
-    $pyArgs = @("-I", (Join-Path $here "run_help_eval.py"), "--server", "http://127.0.0.1:$port",
+    # -I drops a venv's packages (the venv launcher passes them by environment); use -s with the venv.
+    $iso = if ($Python -eq "python") { "-I" } else { "-s" }
+    $pyArgs = @($iso, "-X", "utf8", (Join-Path $here "run_help_eval.py"), "--server", "http://127.0.0.1:$port",
         "--index", $index, "--questions", (Join-Path $here "questions.json"),
         "--out", (Join-Path $OutDir "results.jsonl"), "--label", $Label)
     if ("$Only" -ne "") { $pyArgs += @("--only", ("$Only" -replace " ", ",")) }
     if ($Pages) { $pyArgs += @("--pages") }
-    $py = Start-Process -FilePath "python" -ArgumentList $pyArgs -NoNewWindow -Wait -PassThru `
+    if ($Aliases -ne "") { $pyArgs += @("--aliases", $Aliases) }
+    if ($LlmJp4 -ne "") { $pyArgs += @("--llmjp4", $LlmJp4) }
+    $pyArgs += @("--alias-weight", "$AliasWeight", "--terms-weight", "$TermsWeight")
+    if ($Answers -ne "base") { $pyArgs += @("--answers", $Answers) }
+    if ($Think) { $pyArgs += @("--think") }
+    if ($Reasoning -ne "off") { $pyArgs += @("--think-off-terms") }
+    if ($Reuse -ne "") { $pyArgs += @("--reuse", $Reuse) }
+    if ($GenAliases) {
+        $pyArgs = @("-I", (Join-Path $here "gen_aliases.py"), "--server", "http://127.0.0.1:$port",
+            "--index", $index, "--out", $Aliases)
+    }
+    $py = Start-Process -FilePath $Python -ArgumentList $pyArgs -NoNewWindow -Wait -PassThru `
         -RedirectStandardOutput (Join-Path $OutDir "eval.log") `
         -RedirectStandardError (Join-Path $OutDir "eval.err.log")
     Get-Content (Join-Path $OutDir "eval.log")

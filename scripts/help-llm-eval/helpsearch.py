@@ -78,15 +78,21 @@ def tokens(text):
 
 
 class Bigram:
-    """BM25 (k1=1.2, b=0.75). Heading counts 3 times and the page title twice."""
+    """BM25 (k1=1.2, b=0.75). Heading counts 3 times and the page title twice.
 
-    def __init__(self, index, k1=1.2, b=0.75):
+    aliases (optional): {section id: {"aliases": [...]}} from gen_aliases.py; their
+    tokens are added alias_weight times.
+    """
+
+    def __init__(self, index, k1=1.2, b=0.75, aliases=None, alias_weight=2):
         self.ids = []
         self.tf = []
         self.len = []
         df = Counter()
         for page, s in sections(index):
             toks = tokens(s["heading"]) * 3 + tokens(page["title"]) * 2 + tokens(s["text"])
+            if aliases and s["id"] in aliases:
+                toks += tokens(" ".join(aliases[s["id"]]["aliases"])) * alias_weight
             c = Counter(toks)
             self.ids.append(s["id"])
             self.tf.append(c)

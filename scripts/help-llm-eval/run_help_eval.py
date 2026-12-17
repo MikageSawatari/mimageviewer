@@ -30,6 +30,34 @@ ANSWER_SYSTEM = (
 )
 
 
+ANSWER_SYSTEM_STRONG = (
+    "あなたは画像ビューア mImageViewer (mIV) のヘルプ係です。次の決まりを守り、日本語で短く答えてください。\n"
+    "1. 下の「マニュアルの抜粋」に書かれていることだけを使う。抜粋に無いことを、一般的な知識や推測で補わない。\n"
+    "2. 最初に、答えの根拠になる抜粋の文を「」でそのまま 1〜2 文引用する。根拠にできる文が無いときは、"
+    "「マニュアルの抜粋には見つかりませんでした」とだけ答える。\n"
+    "3. 「はい / いいえ」で答えられる質問は、引用した文がその問いに直接答えているときだけ「はい」「いいえ」と言う。"
+    "別の機能や別のソフト (たとえば連携する外部のアプリ) についての文を、mIV のことの根拠にしない。\n"
+    "4. メニュー・ボタン・キーの名前は抜粋に書かれているとおりに書く。章やページの題名をメニューの名前として書かない。\n"
+    "5. 最後の行に、根拠にした抜粋の番号を [1] [2] の形で書く。"
+)
+
+ANSWER_VARIANTS = {"base": ANSWER_SYSTEM, "strong": ANSWER_SYSTEM_STRONG}
+
+
+def sources(answer, by_id, ctx_ids):
+    """The source lines shown under an answer: the cited excerpts, or all of them if none is cited."""
+    cited = []
+    for n in re.findall(r"\[(\d+)\]", answer):
+        i = int(n) - 1
+        if 0 <= i < len(ctx_ids) and ctx_ids[i] not in cited:
+            cited.append(ctx_ids[i])
+    shown = cited or list(ctx_ids)
+    return {
+        "cited": bool(cited),
+        "lines": [f"{by_id[sid][0]['title']} > {by_id[sid][1]['heading']} ({sid})" for sid in shown],
+    }
+
+
 PAGES_SYSTEM_HEAD = (
     "あなたは画像ビューア mImageViewer (mIV) のマニュアルの案内係です。"
     "下のページ一覧から、利用者の質問の答えが書かれていそうなページを 1〜3 個選び、"
@@ -70,7 +98,7 @@ def post(server, body, timeout=600):
     return data, time.perf_counter() - t0
 
 
-def chat(server, system, user, max_tokens, temperature=0.2):
+def chat(server, system, user, max_tokens, temperature=0.2, think=None):
     body = {
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         "max_tokens": max_tokens,
@@ -79,10 +107,14 @@ def chat(server, system, user, max_tokens, temperature=0.2):
         "seed": 1124,
         "cache_prompt": True,
     }
+    if think is not None:
+        body["chat_template_kwargs"] = {"enable_thinking": bool(think)}
     data, wall = post(server, body)
-    msg = data["choices"][0]["message"]["content"] or ""
+    m = data["choices"][0]["message"]
+    msg = m.get("content") or ""
     return {
         "content": msg,
+        "reasoning": m.get("reasoning_content") or "",
         "finish_reason": data["choices"][0].get("finish_reason"),
         "usage": data.get("usage"),
         "timings": data.get("timings"),
@@ -127,13 +159,33 @@ def main():
     ap.add_argument("--k", type=int, default=4)
     ap.add_argument("--budget", type=int, default=4800)
     ap.add_argument("--only", default="", help="comma separated question ids")
+    ap.add_argument("--llmjp4", default="", help="LLM-jp-4 model dir: render its template, send token ids")
+    ap.add_argument("--aliases", default="", help="aliases.json from gen_aliases.py")
+    ap.add_argument("--alias-weight", type=int, default=2)
+    ap.add_argument("--terms-weight", type=int, default=2)
+    ap.add_argument("--answers", default="base", help="comma separated answer variants: base,strong")
+    ap.add_argument("--think", action="store_true", help="enable the thinking step for answer calls")
+    ap.add_argument("--think-off-terms", action="store_true", help="send enable_thinking=false for helper calls")
+    ap.add_argument("--reuse", default="", help="results.jsonl whose terms and context ids are reused")
     ap.add_argument("--pages", action="store_true", help="also ask for 1-3 pages and search inside them")
     ap.add_argument("--no-terms", action="store_true", help="skip the search-term call (bigram only)")
     args = ap.parse_args()
 
+    if args.llmjp4:
+        import llmjp4_prompt
+
+        llmjp4_prompt.setup(args.llmjp4)
+        globals()["chat"] = llmjp4_prompt.chat
     index = json.load(open(args.index, encoding="utf-8"))
     by_id = {s["id"]: (p, s) for p, s in H.sections(index)}
-    bigram = H.Bigram(index)
+    aliases = json.load(open(args.aliases, encoding="utf-8")) if args.aliases else None
+    bigram = H.Bigram(index, aliases=aliases, alias_weight=args.alias_weight)
+    reuse = {}
+    if args.reuse:
+        for line in open(args.reuse, encoding="utf-8"):
+            r = json.loads(line)
+            reuse[r["id"]] = r
+    helper_think = False if args.think_off_terms else None
     questions = json.load(open(args.questions, encoding="utf-8"))
     if args.only:
         keep = set(args.only.split(","))
@@ -142,10 +194,12 @@ def main():
     with open(args.out, "w", encoding="utf-8") as out:
         for q in questions:
             rec = {"label": args.label, "id": q["id"], "q": q["q"], "gold": q["gold"]}
-            if args.no_terms:
+            if q["id"] in reuse:
+                terms, ok, tr = reuse[q["id"]]["terms"], reuse[q["id"]]["terms_json_ok"], None
+            elif args.no_terms:
                 terms, ok, tr = [], False, None
             else:
-                tr = chat(args.server, TERMS_SYSTEM, q["q"], 96, temperature=0.0)
+                tr = chat(args.server, TERMS_SYSTEM, q["q"], 96, temperature=0.0, think=helper_think)
                 terms, ok = parse_terms(tr["content"])
             rec["terms_call"] = tr
             rec["terms"] = terms
@@ -154,15 +208,15 @@ def main():
                 "bigram": bigram.search(q["q"]),
                 "terms_and": H.current_and(index, terms) if terms else [],
                 "terms_or": H.terms_or(index, terms) if terms else [],
-                "hybrid": bigram.search(q["q"] + " " + " ".join(terms * 2)) if terms else bigram.search(q["q"]),
+                "hybrid": bigram.search(q["q"] + " " + " ".join(terms * args.terms_weight)) if terms else bigram.search(q["q"]),
             }
             ctx_ids = rec["ret"]["hybrid"][: args.k]
             if args.pages:
-                pr = chat(args.server, PAGES_SYSTEM_HEAD + page_list(index), q["q"], 64, temperature=0.0)
+                pr = chat(args.server, PAGES_SYSTEM_HEAD + page_list(index), q["q"], 64, temperature=0.0, think=helper_think)
                 pages, pok = pick_pages(index, pr["content"])
                 rec["pages_call"] = pr
                 rec["pages"] = pages
-                query = q["q"] + " " + " ".join(terms * 2)
+                query = q["q"] + " " + " ".join(terms * args.terms_weight)
 
                 def in_pages(sid):
                     pid = sid.split("#")[0].replace(".html", "")
@@ -172,13 +226,21 @@ def main():
                 rec["ret"]["pages"] = inside
                 rec["ret"]["merged"] = merged([inside, rec["ret"]["hybrid"]], 10)
                 ctx_ids = rec["ret"]["merged"][: args.k]
+            if q["id"] in reuse:
+                ctx_ids = reuse[q["id"]]["context_ids"]
             context, used = build_context(by_id, ctx_ids, q["q"] + " " + " ".join(terms), args.budget)
             rec["context_ids"] = ctx_ids[:used]
             rec["context_chars"] = len(context)
             user = f"マニュアルの抜粋:\n{context}\n\n質問: {q['q']}"
-            ar = chat(args.server, ANSWER_SYSTEM, user, 400)
-            rec["answer_call"] = ar
-            rec["answer"] = ar["content"]
+            rec["answers"] = {}
+            for v in args.answers.split(","):
+                ar = chat(args.server, ANSWER_VARIANTS[v], user, 1200 if args.think else 400,
+                          think=(True if args.think else helper_think))
+                ar["sources"] = sources(ar["content"], by_id, rec["context_ids"])
+                rec["answers"][v] = ar
+            first = rec["answers"][args.answers.split(",")[0]]
+            rec["answer_call"] = first
+            rec["answer"] = first["content"]
             out.write(json.dumps(rec, ensure_ascii=False) + "\n")
             out.flush()
             t = ar["timings"] or {}
