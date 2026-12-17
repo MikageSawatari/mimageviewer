@@ -1,6 +1,6 @@
 # §1.1115 クリック直後の入力の順序 (TextEdit の押下と文字の処理順) — 設計
 
-状態: 設計 r4、独立レビューで ACCEPT (GPT-6.3 Astra / high、2026-12-16)。r1〜r3 の REVISE を受けて範囲を絞り、境界の条件を足した。実装は統括の指示 (2026-12-16) で Codex が担当。v6.3 には入れない (v6.4 以降)。
+状態: 当初の IME オフ修正 (§4) は実装済み。IME オンの再開分は §9 の設計 r6・実装修正中。r5 実装 `2377edec2` は共有 runner の click_then_type + ime 1217/1217 成功を受領、本体 lib 全件は進行中。初回実装レビューの指摘と検証の記録は §9.8。v6.3 には入れない (v6.4 以降)。
 backlog: [next-release-backlog.md の §1.1115](next-release-backlog.md)。
 
 ## 1. 観測と出どころ
@@ -403,6 +403,7 @@ r6 の変更 (実装の 1 回目のレビュー、Astra と agy の第 3 の意�
   9e と、押下より後の「フィルタで外れる押されたキー (`Tab`・矢印・`Escape`)」の検査を、§4.1 の共通条件 10 として両方の経路に
   当てる。どちらかが外れた pass は §1.1115 の前の処理 (Whole) に戻る。IME オフの経路で範囲から外れるのは、クリックと
   focus を動かすキーが同じ pass に入る形だけで、報告の形 (A・C) は今までどおり範囲内。
+  Whole に戻っても旧欄に文字が残る場合は既存の §1.1116 (クリックの pass で focus が動く入力 owner の問題) で、共通条件10では直さない。
 
 §4 の `press_order_plan` の範囲を、**押下と離しが同じ pass にそろい、押下の後に新しい変換が始まった pass**
 (押下より後は IME・ポインタ・キーの離しと、それに付く時刻などの付帯情報だけ) へ広げる。
@@ -604,8 +605,9 @@ vendor テストがあればそこ)。
 
 - 既存 `click_then_type_carried_ime_composition_press_unchanged` に押下 pass の I=true の検査を追加。
   持ち越し変換 t を Text x で置換し、押下で C(1,1) になる旧期待値は変更していない (8a、Whole)。
-- 設計とコードの矛盾は見つからなかった。現行 `Memory::owns_ime_events` は `has_focus` を返すため、
-  9a のテストは入口で非 owner、配置時に focus を戻す形で snapshot の取り違えを検査する。
+- 当時は設計とコードの矛盾を見つけられなかった。現行 `Memory::owns_ime_events` は `has_focus` を返すため、
+  9a のテストは入口で非 owner、配置時に focus を戻す形にしたが、当初の文字列・保存 caret・中断要求の assertion だけでは
+  snapshot の取り違えを検出できなかった。r6 で出力 cursor_range の検査を追加する (下記)。
   OS が中断要求にどう応答するかは、この headless テストからは判定しない。
 - 利用者の指示により cargo・nextest・ビルド・テスト・製品起動は実行していない。
   変更した Rust 2ファイルを standalone rustfmt で整形しただけで、コンパイル結果・テスト結果・
@@ -653,9 +655,43 @@ vendor テストがあればそこ)。
   次の変換は残った t の前へ入る。新しい raw TextEdit は追加していない。
   cargo・nextest・ビルド・テスト・コミットは実行していない。r5 の実行・レビュー結果は未受領。
 
-## 8. 上流 egui へ出せる形の要約 (提出しない、英語)
+- 2026-12-17、統括から `2377edec2` の click_then_type + ime 共有 runner 1217/1217 成功を受領。
+  本体 lib 全件は進行中。初回実装レビューは Astra REVISE (P2 1 / P3 2、製品コードには問題なし、r5 は安全と評価)、
+  第三の意見 agy REVISE (P1 1 / P2 1 / P3 1)。この指摘を受けた r6 を実装。
+  IME の9dは raw suffix を検査し、9aには text.is_mutable() を追加。9e の focus_direction は input lock 外で読む。
+  **IME オフも共通条件10で変更**し、focus_direction が None でない場合と、raw suffix のフィルタで外れる押下キーを
+  棄却する。既存のフィルタが Tab 等を隠して focus 移動と編集順序の変更が同じ pass に入るため、同じ所有境界で範囲を狭めた。
+- 非 owner テストは出力 cursor_range (6,6) と保存 caret (3,3) を別に検査するよう強化。
+  owner check を外した誤分割は出力 (3,3) になり、この assertion で検出する。
+  Disabled → Enabled → Preedit t の押下後列は、最初の Ime が Enabled でないため Whole、t / 保存 C(0,0) / I=true。
+  read-only &str 欄は abcdef / 保存 C(3,3) / 出力 C(6,6)、IME 出力なしを期待。
+  Tab 後置 (第二欄なし)、Shift+Tab の後 Shift を離す列、Tab 前置、Ctrl 付きのフィルタで落ちる Tab・矢印・Escape も追加。
+  これらは t / 保存 C(0,0) / I=true、クリックの request_focus で当該欄に focus が残る。
+  範囲外の期待値は `4041d85a7` の Whole / Focus / TextBuffer のソースから導出したもので、実測値ではない。
+  既存 IME オフ Tab テストは Whole の abcx / 保存 C(0,0) / 出力 C(4,4) に変更。
+  raw 境目前の filtered Tab テストも Whole の abc / 保存 C(0,0) に変更。
+- 第二欄を伴う click + Tab の2テストは期待値の要求が衝突するため、設計担当へ確認中。
+  `4041d85a7` でも、空欄 + hint は events を widget allocation より前に適用するため、まず x または t が入る。
+  `Focus::interested_in_focus` の Next は第一欄で `give_to_next=true` にし (`memory/mod.rs:685`)、
+  押下の `request_focus` は focus を戻しても give_to_next を消さない (`memory/mod.rs:956`)。
+  第二欄の allocation が focus を取得し、その get_response がクリック位置を欄外と判定して放棄する
+  (`context.rs:2089`)。最終 focus は無しになり、第一欄の x / t は保存 C(0,0) で残る。IME は中断要求 true。
+  従って旧 Whole を保存する r6 では「非 focus 欄に文字を残さない」を assertion にはできない。
+  この時点では旧結果を固定するか、残存を解消する設計へ範囲を広げるかの回答待ちで、2ケースの追加を保留した。
+  r6 の製品実装・上記6テスト追加と既存3テスト修正・文書更新は行ったが、cargo・nextest・ビルド・テスト・
+  コミットは実行していない。standalone rustfmt と git diff --check のみ実施。
+- 2026-12-17、統括の決定を受け、第二欄を伴う2テストも旧 Whole の結果で固定して追加。
+  `click_then_type_tab_with_second_field_whole_unchanged` は第一欄 x / 保存 C(0,0) / 出力 C(1,1)、
+  `click_then_type_ime_tab_with_second_field_whole_unchanged` は第一欄 t / 保存 C(0,0) / 出力 C(1,0)。
+  両方とも押下 pass の中断要求 true、第二欄は空、最終 focus は無し。期待値はソースからの導出で実測ではない。
+  第一欄の残存は既存の §1.1116 (クリックの pass で focus が移る入力 owner の問題) に属し、
+  今回の共通条件10の修正範囲外。残存を消す修正やテスト用の focus 操作は追加していない。
+  新しい raw TextEdit の第二欄は理由付き監査免除を追加。cargo・テスト・ビルド・コミットは未実施。
 
-上流の egui へは報告しない (利用者の判断、2026-12-16)。要約は記録として残す。
+## 8. 当初の IME オフ実装の上流向け要約 (提出しない、英語)
+
+上流の egui へは報告しない (利用者の判断、2026-12-16)。当初の IME オフ実装 (§4) の要約を記録として残す。
+§9 の IME 対応と r6 共通条件10による対象範囲の縮小は、この歴史的要約には含めない。
 
 Not submitted: the user decided not to report this upstream (2026-12-16). Kept as a record only.
 

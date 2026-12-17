@@ -47,6 +47,9 @@ struct Field {
     ime_output: Option<egui::output::IMEOutput>,
     interrupt_before_edit: bool,
     focus_during_layout: bool,
+    read_only: bool,
+    second_field: bool,
+    second_text: String,
 }
 
 impl Field {
@@ -80,6 +83,9 @@ impl Field {
             ime_output: None,
             interrupt_before_edit: false,
             focus_during_layout: false,
+            read_only: false,
+            second_field: false,
+            second_text: String::new(),
         };
         field.pass(Vec::new());
         if focused {
@@ -96,6 +102,10 @@ impl Field {
     fn pass(&mut self, events: Vec<egui::Event>) {
         let ctx = self.ctx.clone();
         let text = &mut self.text;
+        let read_only_text = text.clone();
+        let read_only = self.read_only;
+        let second_field = self.second_field;
+        let second_text = &mut self.second_text;
         let hint = self.hint;
         let multiline = self.multiline;
         let password = self.password;
@@ -143,6 +153,12 @@ impl Field {
                     )
                 })
             };
+            let mut immutable = read_only_text.as_str();
+            let text: &mut dyn egui::TextBuffer = if read_only {
+                &mut immutable
+            } else {
+                &mut *text
+            };
             let mut edit = if multiline {
                 egui::TextEdit::multiline(&mut *text)
             } else {
@@ -174,6 +190,12 @@ impl Field {
                     .id;
             }
             output = Some(result);
+            if second_field {
+                neighbor_id = egui::TextEdit::singleline(&mut *second_text)
+                    .show(ui)
+                    .response
+                    .id;
+            }
         });
         self.accesskit_selection = frame
             .platform_output
@@ -219,6 +241,14 @@ impl Field {
                 .expect("focused field must publish IME output")
                 .should_interrupt_composition,
             expected
+        );
+    }
+
+    fn assert_output_cursor(&self, primary: usize, secondary: usize) {
+        let range = self.output.as_ref().unwrap().cursor_range.unwrap();
+        assert_eq!(
+            (range.primary.index.0, range.secondary.index.0),
+            (primary, secondary)
         );
     }
 
@@ -962,17 +992,22 @@ fn click_then_type_tab_after_press_moves_focus() {
     let output_range_after_press = f.output.as_ref().unwrap().cursor_range;
     f.pass(vec![]);
     assert!(!f.ctx.memory(|m| m.has_focus(f.id)));
-    assert_eq!(text_after_press, "xabc");
+    // r6 condition 10 returns to Whole: x goes to the old end, then press to 0.
+    assert_eq!(text_after_press, "abcx");
     assert_eq!(
         (
             range_after_press.primary.index.0,
             range_after_press.secondary.index.0
         ),
-        (1, 1)
+        (0, 0)
     );
-    assert_eq!(output_range_after_press, Some(range_after_press));
-    assert_eq!(f.text, "xabc");
-    f.assert_cursor(1, 1);
+    let output_range = output_range_after_press.unwrap();
+    assert_eq!(
+        (output_range.primary.index.0, output_range.secondary.index.0),
+        (4, 4)
+    );
+    assert_eq!(f.text, "abcx");
+    f.assert_cursor(0, 0);
 }
 
 #[test]
@@ -1186,7 +1221,8 @@ fn click_then_type_filtered_key_before_raw_press_boundary() {
     // Both Tabs are filtered out. Reusing raw index 2 on that list would apply ArrowRight before the press.
     // Old result: ArrowRight at the end does nothing, then the press places the caret at 0.
     assert_eq!(f.text, "abc");
-    f.assert_cursor(1, 1);
+    // r6 common condition 10 excludes the Tab navigation request as well.
+    f.assert_cursor(0, 0);
 }
 
 #[test]
@@ -1422,6 +1458,9 @@ fn click_then_type_ime_nonowner_snapshot_unchanged() {
     assert_eq!(f.text, "abcdef");
     f.assert_cursor(3, 3);
     f.assert_ime_interrupt(true);
+    // Whole publishes events' pre-press range, independently of the stored
+    // post-press caret. Removing the owner check wrongly splits and yields 3.
+    f.assert_output_cursor(6, 6);
     f.pass(vec![ime_preedit("")]);
     assert_eq!(f.text, "abcdef");
     f.assert_cursor(3, 3);
@@ -1581,6 +1620,159 @@ fn click_then_type_ime_first_event_not_enabled_unchanged() {
     assert_eq!(f.text, "t");
     f.assert_cursor(0, 0);
     f.assert_ime_interrupt(true);
+}
+
+#[test]
+fn click_then_type_ime_disabled_then_enabled_after_press_unchanged() {
+    let mut f = Field::new("", true, true);
+    let p = f.rect.center();
+    f.hover(p);
+    f.pass(vec![
+        pointer(p, true),
+        pointer(p, false),
+        ime_disabled(),
+        ime_enabled(),
+        ime_preedit("t"),
+    ]);
+    // 4041d85a7 Whole: Enabled after Disabled does not change the first witness.
+    assert_eq!(f.text, "t");
+    f.assert_cursor(0, 0);
+    f.assert_ime_interrupt(true);
+}
+
+#[test]
+fn click_then_type_ime_read_only_unchanged() {
+    let mut f = Field::new("abcdef", false, true);
+    f.read_only = true;
+    f.pass(vec![]);
+    let p = f.position(3);
+    f.hover(p);
+    f.pass(ime_click(p, "t"));
+    // 4041d85a7 Whole: &str ignores mutations, events publishes 6, pointer stores 3.
+    assert_eq!(f.text, "abcdef");
+    f.assert_cursor(3, 3);
+    f.assert_output_cursor(6, 6);
+    // Read-only editors do not publish platform IME output.
+    assert!(f.ime_output.is_none());
+}
+
+#[test]
+fn click_then_type_tab_with_second_field_whole_unchanged() {
+    let mut f = Field::new("", true, true);
+    f.second_field = true;
+    f.pass(vec![]);
+    let p = f.rect.center();
+    f.hover(p);
+    f.pass(vec![
+        pointer(p, true),
+        pointer(p, false),
+        egui::Event::Text("x".into()),
+        key(egui::Key::Tab, true, egui::Modifiers::NONE),
+    ]);
+    // Derived from pre-§1.1115 Whole, not measured: events inserts x before
+    // allocation handles Tab, and the empty hint hit-test stores caret 0.
+    // request_focus restores this field but leaves give_to_next set; the
+    // second field takes focus, then surrenders it due to the click elsewhere.
+    // The leftover text is the existing §1.1116 same-pass input-owner problem.
+    assert_eq!(f.text, "x");
+    f.assert_cursor(0, 0);
+    f.assert_output_cursor(1, 1);
+    f.assert_ime_interrupt(true);
+    assert_eq!(f.second_text, "");
+    assert_ne!(f.neighbor_id, egui::Id::NULL);
+    assert_eq!(f.ctx.memory(|m| m.focused()), None);
+}
+
+#[test]
+fn click_then_type_ime_tab_with_second_field_whole_unchanged() {
+    let mut f = Field::new("", true, true);
+    f.second_field = true;
+    f.pass(vec![]);
+    let p = f.rect.center();
+    f.hover(p);
+    let mut events = ime_click(p, "t");
+    events.push(key(egui::Key::Tab, true, egui::Modifiers::NONE));
+    f.pass(events);
+    // Same pre-§1.1115 Whole focus sequence as the IME-off test above.
+    // Preedit's output range precedes the press, which turns the stored range
+    // into Selection at 0. Neither field ends focused; ordinary t stays behind.
+    assert_eq!(f.text, "t");
+    f.assert_cursor(0, 0);
+    f.assert_output_cursor(1, 0);
+    f.assert_ime_interrupt(true);
+    assert_eq!(f.second_text, "");
+    assert_ne!(f.neighbor_id, egui::Id::NULL);
+    assert_eq!(f.ctx.memory(|m| m.focused()), None);
+}
+
+#[test]
+fn click_then_type_ime_tab_after_preedit_without_second_field_unchanged() {
+    let mut f = Field::new("", true, true);
+    let p = f.rect.center();
+    f.hover(p);
+    let mut events = ime_click(p, "t");
+    events.push(key(egui::Key::Tab, true, egui::Modifiers::NONE));
+    f.pass(events);
+    // 4041d85a7 Whole: preedit first, empty hint hit-test second. The click
+    // requests focus back; without a later focusable widget it stays here.
+    assert_eq!(f.text, "t");
+    f.assert_cursor(0, 0);
+    f.assert_ime_interrupt(true);
+    assert!(f.ctx.memory(|m| m.has_focus(f.id)));
+    f.pass(vec![ime_preedit("")]);
+    assert_eq!(f.text, "t");
+}
+
+#[test]
+fn click_then_type_ime_shift_tab_released_before_pass_end_unchanged() {
+    let mut f = Field::new("", true, true);
+    let p = f.rect.center();
+    f.hover(p);
+    let mut events = ime_click(p, "t");
+    events.extend([
+        egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
+        key(egui::Key::Tab, true, egui::Modifiers::SHIFT),
+        egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+    ]);
+    f.pass(events);
+    // Final Shift=false does not erase begin_pass's Previous request.
+    assert_eq!(f.text, "t");
+    f.assert_cursor(0, 0);
+    f.assert_ime_interrupt(true);
+    assert!(f.ctx.memory(|m| m.has_focus(f.id)));
+}
+
+#[test]
+fn click_then_type_ime_tab_before_press_unchanged() {
+    let mut f = Field::new("", true, true);
+    let p = f.rect.center();
+    f.hover(p);
+    let mut events = vec![key(egui::Key::Tab, true, egui::Modifiers::NONE)];
+    events.extend(ime_click(p, "t"));
+    f.pass(events);
+    // Outside 9d's suffix, but common condition 10 / 9e rejects navigation.
+    assert_eq!(f.text, "t");
+    f.assert_cursor(0, 0);
+    f.assert_ime_interrupt(true);
+    assert!(f.ctx.memory(|m| m.has_focus(f.id)));
+}
+
+#[test]
+fn click_then_type_ime_filtered_pressed_keys_without_navigation_unchanged() {
+    for key_code in [egui::Key::Tab, egui::Key::ArrowRight, egui::Key::Escape] {
+        let mut f = Field::new("", true, true);
+        let p = f.rect.center();
+        f.hover(p);
+        let mut events = ime_click(p, "t");
+        // Ctrl prevents begin_pass from producing a navigation direction, but
+        // the field filter still drops these keys. Raw suffix must reject them.
+        events.push(key(key_code, true, egui::Modifiers::CTRL));
+        f.pass(events);
+        assert_eq!(f.text, "t");
+        f.assert_cursor(0, 0);
+        f.assert_ime_interrupt(true);
+        assert!(f.ctx.memory(|m| m.has_focus(f.id)));
+    }
 }
 
 #[test]

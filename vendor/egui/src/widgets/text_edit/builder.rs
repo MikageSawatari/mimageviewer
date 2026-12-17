@@ -662,6 +662,7 @@ impl<'t> TextEdit<'t> {
                     event_filter,
                     return_key,
                     owns_ime_events,
+                    text.is_mutable(),
                 )
             } else {
                 None
@@ -1297,6 +1298,7 @@ struct PressOrderPlan {
     interrupt_ime_on_press: bool,
 }
 
+#[expect(clippy::too_many_arguments)]
 fn press_order_plan(
     ui: &Ui,
     id: Id,
@@ -1305,10 +1307,13 @@ fn press_order_plan(
     filter: EventFilter,
     return_key: Option<KeyboardShortcut>,
     owns_ime_events: bool,
+    text_is_mutable: bool,
 ) -> Option<PressOrderPlan> {
     // Conditions 1, 2, 8: preserve multiline, focus acquisition and IME ordering.
     if multiline
         || !ui.memory(|m| m.had_focus_last_frame(id) && m.has_focus(id))
+        // §9.4 r6 common condition 10 / IME condition 9e. No input-lock reentry.
+        || ui.memory(|m| m.focus_direction()) != crate::FocusDirection::None
         || matches!(
             state.cursor_purpose,
             TextEditCursorPurpose::ImeComposition { .. }
@@ -1355,6 +1360,14 @@ fn press_order_plan(
         };
         // Condition 3: raw boundary and egui's ownership witness must describe the same press.
         if *raw_pos != pos || *raw_button != button {
+            return None;
+        }
+        // Common condition 10: even an editing filter must not hide navigation
+        // that can transfer focus in this pass (also applies without IME).
+        if i.events[*split + 1..]
+            .iter()
+            .any(|e| matches!(e, Event::Key { pressed: true, .. }) && !filter.matches(e))
+        {
             return None;
         }
         let edges: Vec<_> = i.pointer.button_edges().collect();
@@ -1428,38 +1441,39 @@ fn press_order_plan(
         });
         let ime_after_press = first_ime_after_press.is_some();
         if let Some(first_ime) = first_ime_after_press {
-            // §9.4 9a-9d: only a new composition after a completed click, with
-            // no ordinary editing/selection mixed into the filtered suffix.
+            // §9.4 r6 9a-9d: inspect the raw suffix, including filtered keys.
             #[expect(deprecated)]
             let starts_composition = matches!(first_ime, ImeEvent::Enabled);
-            let allowed_suffix = i.events[*split + 1..]
-                .iter()
-                .filter(|e| filter.matches(e))
-                .all(|e| match e {
-                    Event::Ime(_)
-                    | Event::PointerMoved(_)
-                    | Event::MouseMoved(_)
-                    | Event::PointerGone
-                    | Event::PointerInputProvenance(_)
-                    | Event::ModifiersChanged(_)
-                    | Event::Key { pressed: false, .. } => true,
-                    Event::PointerButton {
-                        button: release_button,
-                        pressed: false,
-                        ..
-                    }
-                    | Event::PointerButtonReleased {
-                        button: release_button,
-                        ..
-                    }
-                    | Event::PointerButtonTime {
-                        button: release_button,
-                        pressed: false,
-                        ..
-                    } => *release_button == button,
-                    _ => false,
-                });
-            if !owns_ime_events || !starts_composition || !release || !allowed_suffix {
+            let allowed_suffix = i.events[*split + 1..].iter().all(|e| match e {
+                Event::Ime(_)
+                | Event::PointerMoved(_)
+                | Event::MouseMoved(_)
+                | Event::PointerGone
+                | Event::PointerInputProvenance(_)
+                | Event::ModifiersChanged(_)
+                | Event::Key { pressed: false, .. } => true,
+                Event::PointerButton {
+                    button: release_button,
+                    pressed: false,
+                    ..
+                }
+                | Event::PointerButtonReleased {
+                    button: release_button,
+                    ..
+                }
+                | Event::PointerButtonTime {
+                    button: release_button,
+                    pressed: false,
+                    ..
+                } => *release_button == button,
+                _ => false,
+            });
+            if !owns_ime_events
+                || !text_is_mutable
+                || !starts_composition
+                || !release
+                || !allowed_suffix
+            {
                 return None;
             }
         }
