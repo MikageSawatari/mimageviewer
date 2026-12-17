@@ -12049,8 +12049,27 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
             "先読み状況を表示",
         );
     });
+    anchored(ui, state, "spread/progress-style", |ui, state| {
+        ui.horizontal(|ui| {
+            let label = ui.label("進み具合の表示:");
+            egui::ComboBox::from_id_salt("fullscreen_progress_style")
+                .selected_text(state.settings.fullscreen_progress_style.label())
+                .show_ui(ui, |ui| {
+                    for &value in crate::settings::FullscreenProgressStyle::all() {
+                        ui.selectable_value(
+                            &mut state.settings.fullscreen_progress_style,
+                            value,
+                            value.label(),
+                        );
+                    }
+                })
+                .response
+                .labelled_by(label.id);
+        });
+        ui.small("控えめでは、画面の上端の細い線で進み具合を示します。カーソルを画面の上のほうへ動かすと詳しい表示が出ます。");
+    });
     ui.small("「処理状況」は現在のページ、「先読み状況」は前後ページの準備を示します。OFF にしても処理自体は変わりません。");
-    ui.small("まだ表示できる画像がない間の「読込中...」は、どちらの設定でも表示されます。");
+    ui.small("まだ表示できる画像がない間の「読込中...」は、これらの設定にかかわらず表示されます。");
     ui.add_space(8.0);
     ui.label(
         "フルスクリーンで画像を開いたときの初期表示。\n数字キー 1-5 でページ構成、6 で連結方式、7 で横方向、0 でズーム/フィットを切り替えできます。",

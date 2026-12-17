@@ -1289,6 +1289,12 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ["AI 先読み", "進捗", "前後ページ", "ステータス"]
     ),
     entry!(
+        "spread/progress-style",
+        SpreadMode,
+        "進み具合の表示",
+        ["標準", "控えめ", "進捗", "細い線"]
+    ),
+    entry!(
         "spread/page-layout",
         SpreadMode,
         "デフォルトのページ構成",

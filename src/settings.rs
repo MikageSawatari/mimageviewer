@@ -4544,6 +4544,34 @@ impl FullscreenSeekDirection {
     }
 }
 
+/// 全画面の進み具合の表示。
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FullscreenProgressStyle {
+    #[default]
+    Standard,
+    Subtle,
+    #[serde(other)]
+    Unknown,
+}
+impl FullscreenProgressStyle {
+    pub fn all() -> &'static [Self] {
+        &[Self::Standard, Self::Subtle]
+    }
+    pub fn normalized(self) -> Self {
+        if self == Self::Unknown {
+            Self::Standard
+        } else {
+            self
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self.normalized() {
+            Self::Subtle => "控えめ",
+            _ => "標準",
+        }
+    }
+}
+
 /// ページシークバー横のページ数を置く側。
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum FullscreenSeekPageLabelPosition {
@@ -6641,6 +6669,9 @@ pub struct Settings {
     /// 静止画フルスクリーン下部のページシークバーの左右方向。
     #[serde(default)]
     pub fullscreen_seek_direction: FullscreenSeekDirection,
+    /// 全画面の進み具合の表示。
+    #[serde(default)]
+    pub fullscreen_progress_style: FullscreenProgressStyle,
     /// ページシークバー横のページ数の表示位置。
     #[serde(default)]
     pub fullscreen_seek_page_label_position: FullscreenSeekPageLabelPosition,
@@ -9340,6 +9371,7 @@ impl Default for Settings {
             touch_video_chrome_learned: false,
             fullscreen_fixed_bar_gap_px: 0,
             fullscreen_seek_direction: FullscreenSeekDirection::default(),
+            fullscreen_progress_style: FullscreenProgressStyle::default(),
             fullscreen_seek_page_label_position: FullscreenSeekPageLabelPosition::default(),
             fullscreen_horizontal_cursor_direction: FullscreenHorizontalCursorDirection::default(),
             fullscreen_up_down_key_action: FullscreenUpDownKeyAction::default(),

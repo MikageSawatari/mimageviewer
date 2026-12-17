@@ -29,6 +29,31 @@ use egui_kittest::kittest::NodeT;
 use egui_kittest::{Harness, kittest::Queryable};
 
 #[test]
+fn fullscreen_progress_line_fixed_phase() {
+    snapshot_with_theme(
+        "fullscreen_progress_line_fixed_phase",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        mimageviewer::draw_progress_line_snapshot_fixture,
+    );
+}
+
+#[test]
+fn fullscreen_progress_details_narrow() {
+    let mut harness = test_ui::builder()
+        .with_size(egui::vec2(320.0, 360.0))
+        .with_context_setup(|ctx| {
+            install_app_fonts(ctx);
+            mimageviewer::os_theme::apply_resolved(
+                ctx,
+                mimageviewer::os_theme::ResolvedTheme::Dark,
+            );
+        })
+        .build_ui(mimageviewer::draw_progress_details_snapshot_fixture);
+    harness.run_steps(6);
+    harness.snapshot("fullscreen_progress_details_narrow");
+}
+
+#[test]
 fn name_part_dialog_small_screen() {
     let mut h = test_ui::builder()
         .with_size(egui::vec2(1093.0, 614.0))

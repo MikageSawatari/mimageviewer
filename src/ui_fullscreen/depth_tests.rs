@@ -22,11 +22,14 @@ fn depth_wait_overlay_repaint_stops_for_ready_failed_hidden_and_minimized() {
             .minimized = Some(minimized);
         let output = ctx.run_ui(input, |ui| {
             if draw {
-                app.draw_depth_wait_indicator(
+                app.draw_depth_wait_indicator_progress(
                     ui,
                     ui.max_rect(),
                     &ctx,
                     crate::app::ActionSurface::Viewer,
+                    FsProgressStyle::Standard,
+                    &mut FsProgressLine::Empty,
+                    None,
                 );
             }
         });
@@ -117,6 +120,102 @@ fn depth_annotation_bake_wait_overrides_an_otherwise_complete_2d_base() {
             crate::depth_parallax::DepthSourceWait::AnnotationBake
         )
     ));
+}
+
+#[test]
+fn progress_depth_handler_presentation_and_surface_admission() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::setup_app_for_test();
+    install_depth(&mut app);
+    app.window_visible = true;
+    app.settings.depth_parallax.panel_hidden = true;
+    let FsExclusiveView::Depth(state) = &mut app.fs_exclusive_view else {
+        unreachable!()
+    };
+    state.wait_started_at = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    for (presentation, expected) in [
+        (FsProgressStyle::Standard, FsProgressLine::Empty),
+        (FsProgressStyle::LineOnly, FsProgressLine::Indeterminate),
+        (
+            FsProgressStyle::LineAndDetails,
+            FsProgressLine::Indeterminate,
+        ),
+    ] {
+        let mut line = FsProgressLine::Empty;
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1093.0, 614.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                app.draw_depth_wait_indicator_progress(
+                    ui,
+                    ui.max_rect(),
+                    &ctx,
+                    crate::app::ActionSurface::Viewer,
+                    presentation,
+                    &mut line,
+                    None,
+                );
+            },
+        );
+        assert_eq!(line, expected);
+        assert_eq!(
+            output
+                .shapes
+                .iter()
+                .any(|shape| matches!(&shape.shape, egui::Shape::Text(_))),
+            presentation != FsProgressStyle::LineOnly,
+        );
+        output.drop_without_applying_deltas();
+    }
+}
+
+#[test]
+fn progress_depth_small_window_keeps_line_without_box() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::setup_app_for_test();
+    install_depth(&mut app);
+    app.window_visible = true;
+    let FsExclusiveView::Depth(state) = &mut app.fs_exclusive_view else {
+        unreachable!()
+    };
+    state.wait_started_at = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    for presentation in [FsProgressStyle::LineOnly, FsProgressStyle::LineAndDetails] {
+        let mut line = FsProgressLine::Empty;
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(320.0, 90.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                app.draw_depth_wait_indicator_progress(
+                    ui,
+                    ui.max_rect(),
+                    &ctx,
+                    crate::app::ActionSurface::Viewer,
+                    presentation,
+                    &mut line,
+                    None,
+                );
+                line.paint(&ctx, ui.max_rect());
+            },
+        );
+        assert_eq!(line, FsProgressLine::Indeterminate);
+        assert!(
+            !output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(_)))
+        );
+        output.drop_without_applying_deltas();
+    }
 }
 
 fn install_depth(app: &mut App) {

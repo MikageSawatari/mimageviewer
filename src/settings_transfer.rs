@@ -552,6 +552,7 @@ preferences_policy! {
         fullscreen_top_bar_locked: bool => ("静止画の上部バー固定", |_, _| true, plain, plain);
         fullscreen_fixed_bar_gap_px: u32 => ("固定バーと画像の間隔", |v, _raw| (0..=FULLSCREEN_FIXED_BAR_GAP_MAX_PX).contains(v), plain, plain);
         fullscreen_seek_direction: FullscreenSeekDirection => ("静止画のシーク方向", |v, _raw| !matches!(v, FullscreenSeekDirection::Unknown), plain, plain);
+        fullscreen_progress_style: FullscreenProgressStyle => ("進み具合の表示", |v, _raw| FullscreenProgressStyle::all().contains(v), plain, plain);
         fullscreen_seek_page_label_position: FullscreenSeekPageLabelPosition => ("シークバー横のページ数の位置", |v, _raw| FullscreenSeekPageLabelPosition::all().contains(v), plain, plain);
         fullscreen_horizontal_cursor_direction: FullscreenHorizontalCursorDirection => ("閲覧表示の横カーソル方向", |v, _raw| !matches!(v, FullscreenHorizontalCursorDirection::Unknown), plain, plain);
         fullscreen_up_down_key_action: FullscreenUpDownKeyAction => ("閲覧表示の上下キー操作", |v, _raw| FullscreenUpDownKeyAction::all().contains(v), plain, plain);
@@ -1385,6 +1386,35 @@ mod tests {
     }
 
     #[test]
+    fn progress_style_transfer_roundtrip_missing_and_unknown_preserve_destination() {
+        for &style in FullscreenProgressStyle::all() {
+            let source = Settings {
+                fullscreen_progress_style: style,
+                ..Settings::default()
+            };
+            let exported = export_preferences(&source).unwrap();
+            let mut destination = Settings::default();
+            assert!(
+                parse_preferences(&exported.json)
+                    .unwrap()
+                    .apply_to(&mut destination)
+                    .issues
+                    .is_empty()
+            );
+            assert_eq!(destination.fullscreen_progress_style, style);
+            for items in [
+                json!({}),
+                json!({"fullscreen_progress_style":"FutureStyle"}),
+            ] {
+                parse_preferences(&document(items))
+                    .unwrap()
+                    .apply_to(&mut destination);
+                assert_eq!(destination.fullscreen_progress_style, style);
+            }
+        }
+    }
+
+    #[test]
     fn seek_page_label_position_transfer_roundtrip_missing_and_invalid() {
         for &position in FullscreenSeekPageLabelPosition::all() {
             let source = Settings {
@@ -1824,6 +1854,7 @@ mod tests {
     }
     fn nondefault_source() -> Settings {
         let mut settings = Settings::default();
+        settings.fullscreen_progress_style = FullscreenProgressStyle::Subtle;
         settings
             .ref_board_hotkeys
             .menu
@@ -3442,13 +3473,13 @@ mod tests {
             );
             assert!(!wire_keys().contains(&key));
         }
-        assert_eq!(entries.len(), 565); // §1.1114 adds four PC-local audio output fields.
+        assert_eq!(entries.len(), 566); // §1.1132 adds fullscreen_progress_style.
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            196 // §1.1073 adds one transferable settings row.
+            197 // Includes fullscreen_progress_style (§1.1132).
         );
         assert_eq!(
             entries
@@ -3534,7 +3565,7 @@ mod tests {
                 "AI permissions must not become writable: {key}"
             );
         }
-        assert_eq!(wire.len(), 194); // §1.1073 adds one transferable settings row.
+        assert_eq!(wire.len(), 195); // §1.1132 adds fullscreen_progress_style.
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
         assert!(exported.issues.is_empty(), "{:?}", exported.issues);

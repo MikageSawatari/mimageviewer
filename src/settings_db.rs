@@ -3486,8 +3486,9 @@ fn build_settings_from_db(conn: &Connection) -> Result<Settings, SettingsDbError
     // 値破損を自動判別して正常な将来版設定と区別できない以上、バックアップ連鎖を quarantine
     // するより原本温存を優先する。`unknown field` は現在の Settings が未知 field を無視するため
     // 通常は到達せず、将来 `deny_unknown_fields` を導入した場合の防御として残す。
-    let settings: Settings = serde_json::from_value(Value::Object(map))
+    let mut settings: Settings = serde_json::from_value(Value::Object(map))
         .map_err(classify_settings_deserialization_error)?;
+    settings.fullscreen_progress_style = settings.fullscreen_progress_style.normalized();
     Ok(settings)
 }
 
@@ -8188,6 +8189,47 @@ mod tests {
         assert_eq!(
             second.conceal_preset,
             crate::conceal::ConcealPreset::from_settings(&settings)
+        );
+    }
+
+    #[test]
+    fn progress_style_db_roundtrip_and_unknown_normalization() {
+        use crate::settings::FullscreenProgressStyle as Style;
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        let mut settings = Settings::default();
+        for &style in Style::all() {
+            settings.fullscreen_progress_style = style;
+            db.save_full(&settings).unwrap();
+            assert_eq!(
+                db.load_into_settings().unwrap().fullscreen_progress_style,
+                style
+            );
+        }
+        db.inner
+            .lock()
+            .unwrap()
+            .conn
+            .execute(
+                "UPDATE settings_kv SET value = ?1 WHERE key = 'fullscreen_progress_style'",
+                [r#""FutureStyle""#],
+            )
+            .unwrap();
+        assert_eq!(
+            db.load_into_settings().unwrap().fullscreen_progress_style,
+            Style::Standard
+        );
+        db.inner
+            .lock()
+            .unwrap()
+            .conn
+            .execute(
+                "DELETE FROM settings_kv WHERE key = 'fullscreen_progress_style'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            db.load_into_settings().unwrap().fullscreen_progress_style,
+            Style::Standard
         );
     }
 

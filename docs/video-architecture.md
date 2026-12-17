@@ -4946,3 +4946,13 @@ latest-value で pump が一度も採用しなかった ID／途中の状態は�
 設計担当が共有ランナーで関連テスト 173 件を実行し全件成功。App の dispatch と presenter の CPU 論理描画では
 再現しない。その後、44041ff3f の関連 196 件も設計担当が実行し全件成功。今回の P2 対応で追加した
 置換・矩形・raise 順序・region・可視性の観測テストは未実行。原因と修正要否は実機ログを得るまで未確定。
+
+
+### 全画面の進み具合の表示
+
+動画の遅いシーク (N2) は NativeChromePolicy.progress_style を snapshot 経由で同期する。
+描画で決めた native_seek_presentation を矩形の計算にも使う。LineOnly は中央の箱を入力領域に入れず、
+線の上端 3 論理 px × 全幅だけを入れる (上部 HUD が含む場合は追加しない)。線だけでも overlay は可視、
+カーソル非表示を妨げるステータスは箱だけ。線は widget を持たず、既存の 150 ms / 最低 300 ms を維持する。
+上端の帯で開始した入力は HUD が受ける。policy のスタイルだけの変更でも overlay を dirty にする。
+表示先の host / generation の判定は変更しない。

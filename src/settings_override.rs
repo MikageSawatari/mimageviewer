@@ -125,6 +125,7 @@ pub(crate) fn apply(
     let mut changed = Vec::new();
     merge(&mut current, &overlay, "", &mut changed)?;
     *settings = serde_json::from_value(current).map_err(OverrideError::Rejected)?;
+    settings.fullscreen_progress_style = settings.fullscreen_progress_style.normalized();
     Ok(changed)
 }
 
@@ -169,6 +170,26 @@ fn merge(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_style_override_is_available_and_normalizes_unknown() {
+        use crate::settings::FullscreenProgressStyle as Style;
+        let mut settings = Settings::default();
+        apply(
+            &mut settings,
+            &overlay(r#"{"fullscreen_progress_style":"Subtle"}"#),
+            true,
+        )
+        .unwrap();
+        assert_eq!(settings.fullscreen_progress_style, Style::Subtle);
+        apply(
+            &mut settings,
+            &overlay(r#"{"fullscreen_progress_style":"FutureStyle"}"#),
+            true,
+        )
+        .unwrap();
+        assert_eq!(settings.fullscreen_progress_style, Style::Standard);
+    }
 
     #[test]
     fn video_margin_override_legacy_new_precedence_and_invalid_rejection() {

@@ -4022,12 +4022,15 @@ impl App {
     /// 一時トーストとは寿命を分け、保存済みマスクの自動再生成 (`ensure-result`) も含めて
     /// 「処理中なのに表示が消えた」状態を作らない。推論時間のばらつきが大きいため ETA は
     /// 出さず、パス / タイル番号と動くインジケーターで生存を伝える。
-    pub(crate) fn draw_erase_inpaint_progress(
+    pub(crate) fn draw_erase_inpaint_progress_progress(
         &mut self,
         ui: &mut egui::Ui,
         full_rect: egui::Rect,
         ctx: &egui::Context,
         drawing_surface: crate::app::ActionSurface,
+        presentation: crate::ui_fullscreen::progress_style::FsProgressStyle,
+        line: &mut crate::ui_fullscreen::progress_style::FsProgressLine,
+        top_bar: Option<egui::Rect>,
     ) {
         let target_surface = if self.fullscreen_idx.is_some() {
             crate::app::ActionSurface::Viewer
@@ -4050,57 +4053,70 @@ impl App {
             return;
         }
 
-        let text = erase_inpaint_progress_label(kind, progress, job_count);
-        let font = egui::FontId::proportional(17.0);
-        let galley = ui
-            .painter()
-            .layout_no_wrap(text.clone(), font.clone(), egui::Color32::WHITE);
-        let padding = egui::vec2(14.0, 9.0);
-        let indicator_h = 3.0;
-        let box_size = egui::vec2(
-            galley.size().x + padding.x * 2.0,
-            galley.size().y + padding.y * 2.0 + indicator_h + 4.0,
-        );
-        let min_x = (full_rect.max.x - box_size.x - 20.0).max(full_rect.min.x + 8.0);
-        let min_y = (full_rect.min.y + 110.0)
-            .min((full_rect.max.y - box_size.y - 8.0).max(full_rect.min.y + 8.0));
-        let rect = egui::Rect::from_min_size(egui::pos2(min_x, min_y), box_size);
-        ui.painter().rect_filled(
-            rect,
-            8.0,
-            egui::Color32::from_rgba_unmultiplied(30, 30, 30, 225),
-        );
-        ui.painter().text(
-            egui::pos2(rect.center().x, rect.center().y - 3.0),
-            egui::Align2::CENTER_CENTER,
-            text,
-            font,
-            egui::Color32::WHITE,
-        );
+        use crate::ui_fullscreen::progress_style::{self, FsProgressStyle};
+        let presentation = if drawing_surface == crate::app::ActionSurface::MainWindow {
+            FsProgressStyle::Standard
+        } else {
+            presentation
+        };
+        let show_details = presentation.register(line, None);
+        if show_details {
+            let text = erase_inpaint_progress_label(kind, progress, job_count);
+            let font = egui::FontId::proportional(17.0);
+            let galley =
+                ui.painter()
+                    .layout_no_wrap(text.clone(), font.clone(), egui::Color32::WHITE);
+            let padding = egui::vec2(14.0, 9.0);
+            let indicator_h = 3.0;
+            let box_size = egui::vec2(
+                galley.size().x + padding.x * 2.0,
+                galley.size().y + padding.y * 2.0 + indicator_h + 4.0,
+            );
+            let min_x = (full_rect.max.x - box_size.x - 20.0).max(full_rect.min.x + 8.0);
+            let min_y = (full_rect.min.y + 110.0)
+                .min((full_rect.max.y - box_size.y - 8.0).max(full_rect.min.y + 8.0));
+            let min_y = if presentation == FsProgressStyle::LineAndDetails {
+                progress_style::detail_top(min_y, box_size.y, full_rect, top_bar)
+            } else {
+                min_y
+            };
+            let rect = egui::Rect::from_min_size(egui::pos2(min_x, min_y), box_size);
+            ui.painter().rect_filled(
+                rect,
+                8.0,
+                egui::Color32::from_rgba_unmultiplied(30, 30, 30, 225),
+            );
+            ui.painter().text(
+                egui::pos2(rect.center().x, rect.center().y - 3.0),
+                egui::Align2::CENTER_CENTER,
+                text,
+                font,
+                egui::Color32::WHITE,
+            );
 
-        // 1 タイルの所要時間も環境依存なので、数値更新の間も動いて見える indeterminate bar。
-        let track = egui::Rect::from_min_max(
-            egui::pos2(rect.min.x + padding.x, rect.max.y - padding.y),
-            egui::pos2(rect.max.x - padding.x, rect.max.y - padding.y + indicator_h),
-        );
-        ui.painter().rect_filled(
-            track,
-            indicator_h * 0.5,
-            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 45),
-        );
-        let segment_w = (track.width() * 0.28).max(20.0).min(track.width());
-        let travel = (track.width() - segment_w).max(0.0);
-        let phase = (elapsed.as_secs_f32() * 0.8) % 1.0;
-        let segment = egui::Rect::from_min_size(
-            egui::pos2(track.min.x + travel * phase, track.min.y),
-            egui::vec2(segment_w, indicator_h),
-        );
-        ui.painter().rect_filled(
-            segment,
-            indicator_h * 0.5,
-            egui::Color32::from_rgb(90, 170, 255),
-        );
-
+            // 1 タイルの所要時間も環境依存なので、数値更新の間も動いて見える indeterminate bar。
+            let track = egui::Rect::from_min_max(
+                egui::pos2(rect.min.x + padding.x, rect.max.y - padding.y),
+                egui::pos2(rect.max.x - padding.x, rect.max.y - padding.y + indicator_h),
+            );
+            ui.painter().rect_filled(
+                track,
+                indicator_h * 0.5,
+                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 45),
+            );
+            let segment_w = (track.width() * 0.28).max(20.0).min(track.width());
+            let travel = (track.width() - segment_w).max(0.0);
+            let phase = (elapsed.as_secs_f32() * 0.8) % 1.0;
+            let segment = egui::Rect::from_min_size(
+                egui::pos2(track.min.x + travel * phase, track.min.y),
+                egui::vec2(segment_w, indicator_h),
+            );
+            ui.painter().rect_filled(
+                segment,
+                indicator_h * 0.5,
+                egui::Color32::from_rgb(90, 170, 255),
+            );
+        }
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
     }
 }

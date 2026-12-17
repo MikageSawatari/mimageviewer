@@ -22,6 +22,17 @@ pub(crate) fn paint_depth_wait_indicator(
     cancel: Option<&str>,
     elapsed: Duration,
 ) -> Option<Rect> {
+    paint_depth_wait_indicator_with_visibility(ui, available, text, cancel, elapsed, true)
+}
+
+pub(crate) fn paint_depth_wait_indicator_with_visibility(
+    ui: &egui::Ui,
+    available: Rect,
+    text: &str,
+    cancel: Option<&str>,
+    elapsed: Duration,
+    paint: bool,
+) -> Option<Rect> {
     let available = available.intersect(ui.clip_rect());
     let content_width = available.width() - PADDING.x * 2.0;
     if !available.is_finite() || content_width <= 0.0 || text.is_empty() {
@@ -54,6 +65,9 @@ pub(crate) fn paint_depth_wait_indicator(
         text_height + PADDING.y * 2.0 + TRACK_GAP + TRACK_HEIGHT,
     );
     let rect = indicator_rect(available, size)?;
+    if !paint {
+        return Some(rect);
+    }
     painter.rect_filled(rect, 8.0, Color32::from_rgba_unmultiplied(30, 30, 30, 225));
     let text_x = rect.min.x + PADDING.x;
     let mut text_y = rect.min.y + PADDING.y;
