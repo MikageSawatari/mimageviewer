@@ -3772,6 +3772,108 @@ XButton の context-owned hold を tickし、Phase 3 で `tick_native_video_loop
 UP terminal がrepeatより先に確定し、repeatは既存 `next_repaint` deadlineへ合流する。順序は P2/P3を
 入れ替えると serial guardが直近 seekを検出できないため固定。
 
+### A-B リピート (§1.1143)
+
+ブックマークを作らずに、A と B の位置を決めてその区間をくり返す。動画 (native presenter) と
+音楽ビュー (音声ファイル・動画→音声モード) の両方。**保存しない** (その再生の間だけ)。
+
+#### 操作
+
+- `KeyAction::VideoAbRepeat` (ini 名 `VideoAbRepeat`、context は `FsVideo`、既定 <kbd>Shift</kbd>+<kbd>L</kbd>、
+  repeat は受けない)。1 回目で A、2 回目で B を決めて区間のくり返しを始め、3 回目で解除する。
+- 操作バーに「A-B」ボタンを置く (動画 HUD はループボタンの右、音楽 HUD も同じ並び)。左クリックは
+  キーと同じ 1 段送り。右クリックは使わない (音楽 HUD では背後のフルスクリーン右クリックにも
+  届くため、既存の方針どおり)。幅が足りないときの落とす順は **Continuous の次・Loop の前**
+  (`Limiter, Db, Speed, Norm, Continuous, AbRepeat, Loop, ...`)。
+- 位置は `player.user_seek_base_secs()` (送信済みで未反映のシークも含む位置、ブックマーク追加と同じ)。
+- B を決めたとき:
+  - B < A なら入れ替える (区間は常に小さい方が A)。
+  - |B − A| < `AB_REPEAT_MIN_SPAN_SECS` (0.25 秒) なら B を受けず、A だけの状態のまま
+    「A と B が近すぎます」を出す (境界の許容 20ms と seek の遅れで往復し続けるのを避ける)。
+  - 受けたら直ちに A へ seek する (`SeekPlayback::PreserveIntent`、一時停止中は一時停止のまま。
+    seek は利用者の seek と同じ helper を通し、後の loop target の再計算もそれに乗る)。
+- 案内 (動画は右上のトースト、音楽は `show_feedback_toast`):
+  「A-B リピート: A を 1:23.4 に設定」/「A-B リピート: 1:23.4 – 1:45.0」/「A-B リピートを解除」。
+
+#### 状態と所有者
+
+状態は 1 つの typed enum にまとめ、**再生中の `VideoPlayer` に持たせる** (App の map にしない)。
+
+```rust
+pub enum AbRepeatState { Off, APending { a: f64 }, Active { a: f64, b: f64 } }  // a < b
+```
+
+- 遷移は純関数 `AbRepeatState::advance(self, pos, duration) -> AbRepeatAdvance`
+  (`SetA` / `Activated { a, b }` / `TooShort` / `Cleared`) にまとめ、App 側はその結果で seek・案内・
+  ループ反映を行う。入力値は finite + nonneg に正規化し、duration が分かっていれば B を duration に
+  丸める。
+- 寿命 = その player。曲送り・前後のファイル・連続再生の次の曲・フルスクリーンを閉じると player が
+  畳まれて (`fs_cache.remove`) 状態も消える。解除の処理を出口ごとに書かない。
+- 同じ player を使い続ける切り替え (動画↔音声モード、in-window ↔ フルスクリーンのライブ切り替え)
+  では保つ。HUD は動画 HUD・音楽 HUD とも player から読む。native presenter へは
+  `NativeVideoOutputCommand::SetAbRepeat` で押し、render core が描画用に持つ
+  (`SetLoopMode` と同じ形。native output を作り直す経路があるなら、そこで今の値を送り直す)。
+- 複数ウィンドウ: player は viewer context ごとの `fs_cache` にあるので、状態も context ごとに分かれる。
+  detached の述語・viewport 経路には触れない。
+- mIV Remote: 対象外。Remote の終わりの扱い (`VideoStreamEndBehavior`) は設定の
+  `video_loop_mode` から作るもので、player の A-B は IPC に載せない (IPC 版は変えない)。
+- 設定・DB には何も足さない (保存しないので移行も不要)。
+
+#### 今のループとの関係
+
+A-B は **ループの 5 つ目の段階にしない**。`video_loop_mode` は保存される設定で、次のファイルにも
+引き継がれる。一時の A-B を入れると「保存された設定に、次のファイルでは意味の無い段階が残る」組み合わせが
+生まれる。L の循環に A/B を決める操作を混ぜることもできない。
+
+- A-B が **Active** の間は A-B が優先する。ループ設定 (`video_loop_mode`) は変えず、解除すると元の
+  ループ設定の動きに戻る。
+- 実効のループ計算は 1 か所に寄せる: `apply_loop_mode_to_player` (動画) と `apply_music_loop_mode`
+  (音楽) の中で、Active なら `set_loop_enabled(true)` + `set_loop_target_secs(a)` を送る (B が末尾に
+  近く境界の検出より先に EOF に着いても A へ戻る)。HUD のループボタンの表示用モードは今のまま送る。
+- 境界の tick も同じ: `tick_native_video_loop_boundary` と `tick_music_loop_boundary` の先頭
+  (連続再生の判定の直後、ループ設定の早期 return やブックマーク cache の確認より前) で、Active なら
+  A-B の判定だけをして返る。判定は純関数 `decide_ab_repeat_action(prev_pos, prev_serial, cur, serial, a, b, tol)`:
+  - `prev_pos < a` (A より前へ利用者が seek した) → `Continue` (A まで普通に進み、区間に入る)。
+  - それ以外は既存の `decide_boundary_action(prev_pos, prev_serial, cur, serial, a, Some(b), tol)` に委ねる
+    (serial 変化・巻き戻りは baseline 更新、B を跨いだら A へ seek、B より後なら何もしない)。
+  - B より後へ利用者が seek した場合は、EOF で A に戻る (上の loop target)。
+  - 次の repaint deadline は `playback_position_deadline(schedule_from, b, speed)`。
+- **A だけの状態 (APending)** は再生に影響しない (今のループ設定のまま)。シークバーに A の印だけ出す。
+- L / ループボタン: A-B が Active または APending の間は切り替えず、「A-B リピート中はループを切り替え
+  られません」を出す。ループボタンは連続再生中と同じく灰色にする (既存の「連続再生中はループ無効」と同じ形の
+  排他)。APending でも止めるのは、A を決めた後にループを変えると「B を決めた瞬間にループ設定が見えない
+  ところで無効になる」組み合わせを作らないため。
+- 連続再生: 連続再生中は A-B を受けない (「連続再生中は A-B リピート無効」、A-B ボタンは灰色)。
+  A-B がある状態で連続再生を入れたら A-B を解除する (「A-B リピートを解除」)。連続再生中は境界の tick
+  自体が走らないので、ここで消しておけば「連続再生 + A-B」の組み合わせは存在しない。
+- 解除したら `apply_loop_mode_to_player` / `apply_music_loop_mode` を呼び直し、ループ設定の
+  loop enabled / target に戻す。
+
+#### シークバーの表示
+
+- Active: A から B の範囲をシークバーの上に半透明の帯で塗り、A と B に縦線を引く (色はブックマーク・
+  チャプター・ピンと別の橙系)。APending: A の縦線だけ。動画 HUD (`render_core.rs` の seek 行、
+  `position_controls_available` のときだけ、timeline marker と同じ条件) と音楽 HUD
+  (`draw_music_bottom_hud` の seek 行) の両方。ボタンのホバー案内に今の A・B を書く。
+- A-B ボタンの見た目: Off は「A-B」の文字、APending は「A」を強調、Active は active 背景 (ループボタンの
+  active と同じ色)。
+
+#### 設計の簡素化で検討したこと
+
+- 採用: 状態を player に持たせる。ファイルの切り替え・閉じる・連続再生の次の曲・複数ウィンドウの
+  出口ごとに解除を書く代わりに、player の寿命で一度に消える。App の fs_idx 鍵の map
+  (`last_loop_pos` のような付け替え・掃除) を増やさない。
+- 採用: 連続再生と A-B を排他にする (連続再生を入れたら消す)。組み合わせを扱う代わりに消す。
+- 採用: A-B 中はループの切り替えを止める (L を受けない)。「A-B 中にループを変えたが何も起きない」
+  組み合わせを作らない。
+- 不採用: ループの 5 つ目の段階。上の理由 (保存される設定に一時の段階が混ざる)。
+- 不採用 (今回): シークバーの右クリックやドラッグで A/B を決める・動かす。右クリックは背後の
+  フルスクリーン右クリックとの取り合いがあり、ドラッグはシークの操作と入力を分ける必要がある。
+  要望の「気軽に一時的な区間再生」はキーとボタンで足りる。
+- 不採用 (今回): ゲームパッドのリング・操作スクリプトからの細かい A/B 指定。KeyAction になるので
+  操作スクリプトの「キー操作として実行」には既存の契約に従って載せる (または契約の除外表に理由付きで入れる)。
+- まれな失敗は割り切り (ログ + 通知)。保存しないので、作り直しの入口も要らない。
+
 ### F11の固定表示抑制とnative chrome snapshot (§1.344)
 
 `NativeChromeSnapshot` はraw bar / context info state / 抑制対象を一体で運び、従来のbar・side-panel別更新を置換する。
