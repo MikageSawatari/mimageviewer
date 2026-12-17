@@ -44,6 +44,15 @@ pub(crate) struct TaggerPreferencesView {
 }
 
 impl TaggerSetup {
+    #[cfg(test)]
+    pub(super) fn set_confirmation_for_test(&mut self, remove: bool) {
+        self.dialog = Some(if remove {
+            Dialog::RemoveConfirm
+        } else {
+            Dialog::Confirm
+        });
+    }
+
     pub(crate) fn modal_open(&self) -> bool {
         self.dialog.as_ref().is_some_and(Dialog::is_modal)
     }
@@ -350,6 +359,9 @@ impl App {
     }
 
     pub(crate) fn show_tagger_setup_dialog(&mut self, ctx: &egui::Context) {
+        // Capture before rendering: preferences follows this slot, including the
+        // pass in which the confirmation closes. Rewrite even when absent.
+        self.tagger_modal_before_draw = self.tagger_setup.modal_open();
         let Some(mut dialog) = self.tagger_setup.dialog.take() else {
             return;
         };
@@ -359,7 +371,6 @@ impl App {
             self.tagger_setup.addon.progress(),
             self.tagger_setup.addon.operation(),
             self.tagger_setup.addon.root(),
-            self.show_preferences,
         );
         match action {
             Action::Download => match self.tagger_setup.addon.start_install() {
@@ -414,16 +425,13 @@ fn draw_dialog(
     progress: &InstallProgress,
     operation: AddonOperation,
     root: &std::path::Path,
-    preferences_open: bool,
 ) -> Action {
     let mut open = true;
     let mut action = Action::None;
     let screen = ctx.content_rect();
     let margin = 16.0;
     let modal = super::modal_backdrop::ModalWindow::new(egui::Id::unique("tagger_model_dialog"));
-    if super::modal_backdrop::preferences_model_backdrop(preferences_open, dialog.is_modal()) {
-        modal.show_backdrop(ctx, egui::Id::unique("tagger_model_dialog_backdrop"));
-    }
+
     modal.window("AI タグ付けの追加モデル")
         .open(&mut open)
         .collapsible(false)
@@ -717,7 +725,6 @@ mod tests {
                                 &InstallProgress::Idle,
                                 operation,
                                 std::path::Path::new("C:/disposable/addons/tagger"),
-                                true,
                             );
                             if result != Action::None {
                                 *action = result;
@@ -754,7 +761,6 @@ mod footprint_tests {
                 &InstallProgress::Idle,
                 AddonOperation::None,
                 std::path::Path::new("C:/disposable/tagger"),
-                true,
             );
         });
     }
@@ -770,7 +776,266 @@ mod footprint_tests {
 #[cfg(test)]
 mod backdrop_tests {
     use super::*;
-    use crate::ui_dialogs::modal_backdrop::test_support::check_child;
+    use crate::ui_dialogs::modal_backdrop::test_support::check_modeless_child as check_child;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    fn pointer(
+        harness: &mut egui_kittest::Harness<'_, crate::app::AppTestEnvForTest>,
+        pos: egui::Pos2,
+        pressed: bool,
+    ) {
+        harness.event(egui::Event::PointerMoved(pos));
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(1);
+    }
+
+    fn click_request<'tree>(node: &impl NodeT<'tree>) -> egui::Event {
+        let (target_node, target_tree) = node.accesskit_node().locate();
+        egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            target_node,
+            target_tree,
+            action: egui::accesskit::Action::Click,
+            data: None,
+        })
+    }
+
+    fn preferences_rect(
+        harness: &egui_kittest::Harness<'_, crate::app::AppTestEnvForTest>,
+    ) -> egui::Rect {
+        harness
+            .ctx
+            .memory(|m| {
+                m.area_rect(
+                    crate::ui_dialogs::modal_backdrop::test_support::window_layer("環境設定").id,
+                )
+            })
+            .unwrap()
+    }
+
+    fn parent_harness(vlm: bool) -> egui_kittest::Harness<'static, crate::app::AppTestEnvForTest> {
+        use crate::ui_dialogs::preferences::{PreferencesOpenRequest, PreferencesPage};
+        let mut app = crate::app::setup_app_for_test();
+        app.open_preferences_request(PreferencesOpenRequest {
+            page: PreferencesPage::PlaybackResume,
+            anchor: Some("resume/history-enabled"),
+        });
+        crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(2400.0, 1600.0))
+            .build_ui_state(
+                move |ui, app| {
+                    app.update_ime_state(ui.ctx());
+                    app.show_tagger_setup_dialog(ui.ctx());
+                    app.show_preferences_dialog(ui.ctx());
+                    if vlm {
+                        app.show_vlm_addon_dialog(ui.ctx());
+                    }
+                },
+                app,
+            )
+    }
+
+    #[test]
+    fn tagger_closing_pass_blocks_held_release_and_accesskit_parent_actions() {
+        use crate::reading_history_db::{ReadingHistoryEntry, ReadingHistoryKind};
+        for label in ["  OK  ", "閲覧履歴をすべてクリア"] {
+            for accesskit in [false, true] {
+                let mut h = parent_harness(false);
+                h.state()
+                    .reading_history_db
+                    .as_ref()
+                    .unwrap()
+                    .upsert(
+                        ReadingHistoryEntry::new(
+                            "C:/test-history/book.zip".into(),
+                            ReadingHistoryKind::Zip,
+                            None,
+                            "book.zip".into(),
+                            Some(1),
+                            Some(2),
+                        ),
+                        1000,
+                    )
+                    .unwrap();
+                h.run_steps(20);
+                let live = serde_json::to_value(h.state().settings.preferences_snapshot()).unwrap();
+                h.state_mut()
+                    .pref_state
+                    .as_mut()
+                    .unwrap()
+                    .settings
+                    .thumb_show_type_icon ^= true;
+                h.run_steps(4);
+                let draft = serde_json::to_value(
+                    h.state()
+                        .pref_state
+                        .as_ref()
+                        .unwrap()
+                        .settings
+                        .preferences_snapshot(),
+                )
+                .unwrap();
+                let pos = h.get_by_label(label).rect().center();
+                let parent_action = click_request(&h.get_by_label(label));
+                if !accesskit {
+                    pointer(&mut h, pos, true);
+                }
+                h.state_mut().tagger_setup.dialog = Some(Dialog::Confirm);
+                // Request cancellation and a parent activation in the same pass.
+                // The child is rendered first, so its current state is already None
+                // when preferences sees the held release / AccessKit Click.
+                h.run_steps(1);
+                let cancel = click_request(&h.get_by_label("今はしない"));
+                h.event(cancel);
+                if accesskit {
+                    h.event(parent_action);
+                    h.run_steps(1);
+                } else {
+                    pointer(&mut h, pos, false);
+                }
+                assert!(!h.state().tagger_setup.modal_open());
+                assert!(h.state().tagger_modal_before_draw);
+                assert!(h.state().show_preferences);
+                assert!(!h.state().show_preferences_discard_confirm);
+                assert_eq!(
+                    serde_json::to_value(h.state().settings.preferences_snapshot()).unwrap(),
+                    live
+                );
+                assert_eq!(
+                    serde_json::to_value(
+                        h.state()
+                            .pref_state
+                            .as_ref()
+                            .unwrap()
+                            .settings
+                            .preferences_snapshot()
+                    )
+                    .unwrap(),
+                    draft
+                );
+                assert_eq!(h.state().reading_history_db.as_ref().unwrap().count(), 1);
+                h.run_steps(1);
+                assert!(!h.state().tagger_modal_before_draw);
+                assert!(!h.get_by_label(label).accesskit_node().is_disabled());
+                // The identical accessibility request works after the closing pass.
+                let action = click_request(&h.get_by_label(label));
+                h.event(action);
+                h.run_steps(1);
+                if label == "閲覧履歴をすべてクリア" {
+                    assert_eq!(h.state().reading_history_db.as_ref().unwrap().count(), 0);
+                } else {
+                    assert_eq!(
+                        serde_json::to_value(h.state().settings.preferences_snapshot()).unwrap(),
+                        draft
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn model_confirmation_blocks_accesskit_parent_actions_while_open() {
+        for vlm in [false, true] {
+            // Preferences applies via OK; there is no separate Apply button.
+            for label in ["  OK  ", "閲覧履歴をすべてクリア"] {
+                let mut h = parent_harness(vlm);
+                h.run_steps(20);
+                let live = serde_json::to_value(h.state().settings.preferences_snapshot()).unwrap();
+                h.state_mut()
+                    .pref_state
+                    .as_mut()
+                    .unwrap()
+                    .settings
+                    .thumb_show_type_icon ^= true;
+                if vlm {
+                    h.state_mut().vlm_setup.set_confirmation_for_test(true);
+                } else {
+                    h.state_mut().tagger_setup.dialog = Some(Dialog::Confirm);
+                }
+                h.run_steps(4);
+                assert!(h.get_by_label(label).accesskit_node().is_disabled());
+                let event = click_request(&h.get_by_label(label));
+                h.event(event);
+                h.run_steps(1);
+                assert!(h.state().show_preferences);
+                assert_eq!(
+                    serde_json::to_value(h.state().settings.preferences_snapshot()).unwrap(),
+                    live
+                );
+                let pref = h.state().pref_state.as_ref().unwrap();
+                assert!(!pref.reading_history_clear_requested);
+                assert!(pref.reading_history_clear_result.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn tagger_confirmation_freezes_preferences_move_resize_and_preserves_size() {
+        let mut h = parent_harness(false);
+        h.run_steps(20);
+        let original = preferences_rect(&h);
+        h.state_mut().tagger_setup.dialog = Some(Dialog::Confirm);
+        h.run_steps(12);
+        assert_eq!(preferences_rect(&h).size(), original.size());
+        // Move child away so none of these probes are hidden behind it.
+        let id = egui::Id::unique("tagger_model_dialog");
+        let mut area = egui::AreaState::load(&h.ctx, id).unwrap();
+        area.set_left_top_pos(egui::pos2(1300.0, 40.0));
+        h.ctx.memory_mut(|m| {
+            m.areas_mut()
+                .set_state(egui::LayerId::new(egui::Order::Foreground, id), area)
+        });
+        h.run_steps(12);
+        let rect = preferences_rect(&h);
+        for pos in [
+            rect.min + egui::vec2(100.0, 12.0),            // title bar
+            rect.left_bottom() + egui::vec2(220.0, -45.0), // Anywhere body
+            rect.left_center(),
+            rect.right_center(),
+            rect.center_top(),
+            rect.center_bottom(),
+            rect.min,
+            rect.max,
+            rect.left_bottom(),
+            rect.right_top(),
+        ] {
+            pointer(&mut h, pos, true);
+            h.event(egui::Event::PointerMoved(pos + egui::vec2(60.0, 50.0)));
+            h.run_steps(3);
+            pointer(&mut h, pos + egui::vec2(60.0, 50.0), false);
+            assert_eq!(preferences_rect(&h), rect);
+        }
+        h.state_mut().tagger_setup.dialog = None;
+        h.run_steps(12);
+        assert_eq!(preferences_rect(&h).size(), original.size());
+        let pos = rect.min + egui::vec2(100.0, 12.0);
+        pointer(&mut h, pos, true);
+        h.event(egui::Event::PointerMoved(pos + egui::vec2(60.0, 50.0)));
+        h.run_steps(3);
+        pointer(&mut h, pos + egui::vec2(60.0, 50.0), false);
+        assert_ne!(preferences_rect(&h).min, rect.min);
+
+        // Open a confirmation during an active resize. egui may adopt the
+        // already accepted request once; later pointer movement must do nothing.
+        let before = preferences_rect(&h);
+        let pos = before.max - egui::vec2(2.0, 2.0);
+        pointer(&mut h, pos, true);
+        h.event(egui::Event::PointerMoved(pos + egui::vec2(40.0, 40.0)));
+        h.run_steps(1);
+        h.state_mut().tagger_setup.dialog = Some(Dialog::Confirm);
+        h.run_steps(3);
+        let settled = preferences_rect(&h);
+        assert!(settled.width() > before.width() || settled.height() > before.height());
+        h.event(egui::Event::PointerMoved(pos + egui::vec2(120.0, 120.0)));
+        h.run_steps(3);
+        assert_eq!(preferences_rect(&h), settled);
+        pointer(&mut h, pos + egui::vec2(120.0, 120.0), false);
+    }
 
     #[test]
     fn tagger_remove_confirmation_blocks_held_parent_history_clear_release() {
@@ -802,7 +1067,7 @@ mod backdrop_tests {
     }
 
     #[test]
-    fn tagger_setup_modal_keeps_preferences_opaque_and_blocks_pointer_until_cancel() {
+    fn tagger_setup_modeless_keeps_preferences_opaque_and_blocks_pointer_until_cancel() {
         check_child(
             |app| app.tagger_setup.dialog = Some(Dialog::Confirm),
             |app, ctx| app.show_tagger_setup_dialog(ctx),
@@ -821,7 +1086,7 @@ mod backdrop_tests {
     }
 
     #[test]
-    fn tagger_setup_backdrop_follows_modal_modeless_transitions() {
+    fn tagger_setup_stays_modeless_through_confirmation_transitions() {
         let ctx = egui::Context::default();
         ctx.global_style_mut(|style| style.animation_time = 0.0);
         let modal = egui::LayerId::new(
@@ -844,9 +1109,8 @@ mod backdrop_tests {
             Dialog::Error("injected".into()),
             Dialog::Confirm,
         ] {
-            let expected = dialog.is_modal();
             // Two frames account for egui's documented previous-frame modal memory.
-            for frame in 0..2 {
+            for _ in 0..2 {
                 let mut output = ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
@@ -863,48 +1127,35 @@ mod backdrop_tests {
                             &progress,
                             AddonOperation::None,
                             std::path::Path::new("test-model"),
-                            true,
                         );
-                        if !expected {
-                            egui::Window::new("peer")
-                                .id(other.id)
-                                .order(other.order)
-                                .show(ctx, |ui| {
-                                    ui.label("peer");
-                                });
-                            ctx.move_to_top(other);
-                        }
-                        assert_eq!(
-                            ctx.memory(|m| m.areas().parent_layer(child)),
-                            expected.then_some(modal)
-                        );
+                        egui::Window::new("peer")
+                            .id(other.id)
+                            .order(other.order)
+                            .show(ctx, |ui| {
+                                ui.label("peer");
+                            });
+                        ctx.move_to_top(other);
+                        assert!(ctx.memory(|m| m.areas().parent_layer(child)).is_none());
                     },
                 );
                 // This CPU-only test has no renderer to apply texture deltas.
                 output.textures_delta.clear();
                 let color = egui::Modal::new(modal.id).backdrop_color;
-                if !expected || frame == 1 {
-                    assert_eq!(
-                        crate::ui_dialogs::modal_backdrop::test_support::painted_rects(&output)
-                            .iter()
-                            .any(|r| r.rect == ctx.content_rect() && r.fill == color),
-                        expected
-                    );
-                }
-            }
-            assert_eq!(
-                ctx.memory(|m| m.top_modal_layer()),
-                expected.then_some(modal)
-            );
-            if !expected {
-                assert!(ctx.memory(|m| m.allows_interaction(
-                    crate::ui_dialogs::modal_backdrop::test_support::window_layer("parent")
-                )));
                 assert_eq!(
-                    ctx.memory(|m| m.areas().top_layer_id(egui::Order::Foreground)),
-                    Some(other)
+                    crate::ui_dialogs::modal_backdrop::test_support::painted_rects(&output)
+                        .iter()
+                        .any(|r| r.rect == ctx.content_rect() && r.fill == color),
+                    false
                 );
             }
+            assert!(ctx.memory(|m| m.top_modal_layer()).is_none());
+            assert!(ctx.memory(|m| m.allows_interaction(
+                crate::ui_dialogs::modal_backdrop::test_support::window_layer("parent")
+            )));
+            assert_eq!(
+                ctx.memory(|m| m.areas().top_layer_id(egui::Order::Foreground)),
+                Some(other)
+            );
         }
     }
 }

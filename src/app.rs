@@ -20606,6 +20606,8 @@ pub struct App {
     pub(crate) auto_tag: Option<Box<crate::auto_tag_job::AutoTagActivity>>,
     pub(crate) auto_tag_dictionary: Option<Box<crate::auto_tags::AutoTagDisplayStartup>>,
     pub(crate) tagger_setup: Box<crate::ui_dialogs::tagger_addon::TaggerSetup>,
+    /// Rewritten by the tagger draw slot; keeps preferences blocked on its closing pass.
+    pub(crate) tagger_modal_before_draw: bool,
     #[cfg(windows)]
     pub(crate) show_auto_tag_progress: bool,
     #[cfg(windows)]
@@ -23523,6 +23525,7 @@ impl App {
             auto_tag: None,
             auto_tag_dictionary: None,
             tagger_setup: Default::default(),
+            tagger_modal_before_draw: false,
             #[cfg(windows)]
             show_auto_tag_progress: false,
             #[cfg(windows)]

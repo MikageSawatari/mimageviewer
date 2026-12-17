@@ -212,6 +212,39 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     #[test]
+    fn auto_tag_progress_stop_with_preferences_and_vlm_remove_confirmation() {
+        use crate::ui_dialogs::preferences::{PreferencesOpenRequest, PreferencesPage};
+        let mut app = crate::app::setup_app_for_test();
+        let path = app.tmp.path().join("one.png");
+        app.request_auto_tags(vec![path].into()).unwrap();
+        let mut channels = None;
+        app.auto_tag_model_ready_with_for_test(|cancel| {
+            let (worker, commands, events) = AutoTagWorker::test_channels(cancel);
+            channels = Some((commands, events));
+            Ok(worker)
+        })
+        .unwrap();
+        let _channels = channels.unwrap();
+        app.show_auto_tag_progress = true;
+        app.open_preferences_request(PreferencesOpenRequest {
+            page: PreferencesPage::Startup,
+            anchor: None,
+        });
+        app.vlm_setup.set_confirmation_for_test(true);
+        crate::ui_dialogs::modal_backdrop::test_support::check_real_progress_peer(
+            app,
+            |app, ctx| {
+                app.show_tagger_setup_dialog(ctx);
+                app.show_auto_tag_job_progress(ctx);
+                app.show_preferences_dialog(ctx);
+                app.show_vlm_addon_dialog(ctx);
+            },
+            |app| matches!(app.auto_tag.as_deref(), Some(AutoTagActivity::Stopping(_))),
+            egui::Id::unique("vlm_model_dialog"),
+        );
+    }
+
+    #[test]
     fn auto_tag_progress_tools_menu_reopens_running_job_without_interrupting_it() {
         let mut app = crate::app::setup_app_for_test();
         let path = app.tmp.path().join("one.png");
