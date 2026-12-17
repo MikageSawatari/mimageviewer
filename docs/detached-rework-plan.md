@@ -10108,3 +10108,17 @@ ROOT の `render_main_conversion_dialogs` と update の早期 return で確認�
 - 同じブランチで、段 A (`450fc20b9`) が本番の呼び出し元を置き換えた 6 メソッドの dead_code 警告を解消した (5 つを `cfg(test)`、`apply_video_presentation_switched` は削除してテストを本番の `apply_video_session_switched` / `execute_video_presentation_host_effect_owned` に向けた。検査は弱めていない)。
 - 検証 (設計担当の共有 runner): nextest の関連範囲 2683/2683 成功、`check_rust_warnings.py` 増加なし。lib 全件と実機の確認は未実施 (master への取り込みの後と、サブ PC の I1・トレイから動画の再確認)。
 - 合意: 「症状パッチではなく構造的修正である」に、設計担当 ClaudeCode と独立実装レビュー (GPT-6.1 Sol / xhigh、read-only、実装者とは別の会話 `01a27597-5c57-7623-966f-943b69210b53`) の双方が合意した。r1 は REVISE (上の同じバッチの P2) で AGREE: 「teardown 前の値を一度だけ渡す方針は、時間窓・guard による吸収ではなく、原因の順序を直す構造的修正です。」 r2 (`9e8e0e96d`) は ACCEPT・AGREE: 「未配達の `ApplyPresentation`／`TerminalSessionClose` が持つ確定情報を、古い App 投影で上書きさせない所有規則です。時間窓による症状抑制ではありません。」 統括 (ClaudeCode Opus 5.5) も 2026-12-15 に AGREE: src の非テスト部分の差分を読み、閉じる表示を close の入口で 1 回だけ遷移の owner の `last_committed_presentation()` から読み、前面の回収・cloak・サムネイル・viewport の保持がすべてその値で決まる形で、App の投影を書き換えた後に読み直す順序依存が消え判定の出どころが 1 つになっている。時間窓・retry・追加 repaint の類はなく、close の直前に反映を走らせる案を採らなかった理由も妥当、との判断。agy の第 3 の意見 (r1 に並行) は合意の数に入れない。
+
+### 2026-12-17: §1.1127・§1.1080 まとめ — F12 の窓の一覧の順と、複数ウィンドウの窓へ渡す読み取りだけの写し (設計案・合意待ち)
+
+- 正本: [browse-navigation-bundle-plan.md](browse-navigation-bundle-plan.md) §10。利用者の判断 (2026-12-17): F12 の窓はメインと連動して同じ動き、複数ウィンドウの窓は切り離した時点の
+  階層ごとの条件と一覧の列を覚えてその範囲で動く。窓の中で新しく絞り込めないのは仕様。
+- 案 A (フル機能ウィンドウの F12 の窓): 同じ context の凍結列をそのまま使う。利用資格の判定を、表示先 (`ViewerPresentation::MainWindow | Fullscreen`、
+  `src/app/list_order_navigation.rs:165-168`) から、context がメイン・独立でない・`navigation_scope == Main` の所有の事実へ移す。新しい field・flag・写しは無い。
+  2026-10-26 §1.444 の「`DetachedWindow` では通知だけ」はこれで置き換える。BA-4 の側に寄せる変更 (表示の事実を所有の事実の代わりにしない)。
+- 案 B (複数ウィンドウの窓): fork のとき、メインの積んだ一覧の列・階層ごとの条件・今の一覧の絞り込み後の表示の列を、**読むだけの値**として子へ写し、owner を子の context に付け直す。
+  子はメインを読まず・変えず、メインへ戻す経路を持たない。`list_order` の fork の分類 (`viewer_context_registry.rs:5815-5818` の「メインに残す、子は空」) を「子の owner の写し」に変える。
+  registry の遷移の規則は変えない。§1.670 (メインを変更する権利を独立 bundle へ写したことが BA-7 の破れ) とは、写すものが変更の権利ではなく不変の値である点で違う。
+  憲法の 3 (App に bool / Option を足さない) は守る。「fork した子は空」を固定するテスト (`viewer_context_registry.rs:8473-8504`、`:8508-8569`) は仕様の変更として書き換える。
+- 合意の条件: 実装の前に、設計担当と独立レビュー (Astra) の両方で「症状パッチではなく構造的な修正」であることに合意し、この節を「合意」に改める。合意できなければ、案 A・B を外し、
+  F12 の窓の扱いを利用者に諮り直す。
