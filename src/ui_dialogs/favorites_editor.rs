@@ -782,7 +782,7 @@ impl App {
                                          ✅ 監視中 = Full 完了または確認省略後の監視\n\
                                          ⚠ 作成失敗 = 最後の Full が失敗 / ⏳ = 作成中",
                                         );
-                                    let metadata_index_label = ui.label(egui::RichText::new(format!("アイテム索引{GlobalMetadataSearch_suffix}", GlobalMetadataSearch_suffix = self.keymap.ui_chord_label(crate::keymap::KeyAction::GlobalMetadataSearch).map(|key| format!(" ({key})")).unwrap_or_default())).strong())
+                                    let metadata_index_label = ui.label(egui::RichText::new(self.keymap.metadata_index_label()).strong())
                                         .on_hover_text(
                                             "画像 / PDF / 動画をファイル名・タグ・EXIF・\n\
                                          AI プロンプト等で横断検索\n\

@@ -1081,7 +1081,15 @@ enum VideoScaleFeedbackTransition {
 }
 
 #[cfg(windows)]
+fn format_video_scale_feedback_label(shortcut: Option<&str>, label: &str) -> String {
+    shortcut
+        .map(|key| format!("[{key}: {label}]"))
+        .unwrap_or_else(|| label.to_owned())
+}
+
+#[cfg(windows)]
 fn video_scale_feedback_toast(
+    shortcut: Option<&str>,
     origin: VideoScaleChangeOrigin,
     transition: VideoScaleFeedbackTransition,
 ) -> Option<String> {
@@ -1091,7 +1099,7 @@ fn video_scale_feedback_toast(
     match transition {
         VideoScaleFeedbackTransition::Requested => None,
         VideoScaleFeedbackTransition::Committed { filter, fallback } => {
-            let mut toast = format!("[T: {}]", filter.label());
+            let mut toast = format_video_scale_feedback_label(shortcut, filter.label());
             match fallback {
                 Some(VideoScaleFallbackNotice::DisplaySizeLimitExceeded {
                     requested_width,
@@ -1142,9 +1150,10 @@ fn video_scale_feedback_toast(
             }
             Some(toast)
         }
-        VideoScaleFeedbackTransition::Rejected => {
-            Some("[T: 切り替えを適用できませんでした]".to_string())
-        }
+        VideoScaleFeedbackTransition::Rejected => Some(format_video_scale_feedback_label(
+            shortcut,
+            "切り替えを適用できませんでした",
+        )),
     }
 }
 
@@ -4061,7 +4070,7 @@ impl NativeVideoOutput {
         origin: VideoScaleChangeOrigin,
     ) {
         if let Some(toast) =
-            video_scale_feedback_toast(origin, VideoScaleFeedbackTransition::Requested)
+            video_scale_feedback_toast(None, origin, VideoScaleFeedbackTransition::Requested)
         {
             let _ = self.show_toast(toast, false, crate::feedback::FeedbackKind::Info, None);
         }
@@ -5442,8 +5451,11 @@ fn show_rejected_video_scale_toast(
     presenter: &mut impl NativeFrameRefreshPresenter,
     origin: VideoScaleChangeOrigin,
 ) {
-    if let Some(toast) = video_scale_feedback_toast(origin, VideoScaleFeedbackTransition::Rejected)
-    {
+    if let Some(toast) = video_scale_feedback_toast(
+        presenter.video_scale_shortcut_label().as_deref(),
+        origin,
+        VideoScaleFeedbackTransition::Rejected,
+    ) {
         presenter.show_overlay_toast(toast, false, crate::feedback::FeedbackKind::Warning, None);
     }
 }
@@ -5573,6 +5585,7 @@ fn publish_video_scale_settings_committed(
     request: VideoScaleSettingsRequest,
 ) {
     let toast = video_scale_feedback_toast(
+        presenter.video_scale_shortcut_label().as_deref(),
         request.origin,
         VideoScaleFeedbackTransition::Committed {
             filter: request.filter,
@@ -20417,6 +20430,40 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn video_scale_feedback_uses_custom_or_unassigned_shortcuts() {
+        use super::{
+            VideoScaleChangeOrigin as O, VideoScaleFeedbackTransition as T,
+            video_scale_feedback_toast,
+        };
+        for (ini, expected) in [("F13", Some("F13")), ("none", None)] {
+            let keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                "[FsVideo]\nVideoScaleFilterNext = {ini}\n"
+            ));
+            let key = keymap.ui_chord_label(crate::keymap::KeyAction::VideoScaleFilterNext);
+            assert_eq!(key.as_deref(), expected);
+            for (transition, label) in [
+                (T::Rejected, "切り替えを適用できませんでした"),
+                (
+                    T::Committed {
+                        filter: crate::settings::VideoScaleFilter::Standard,
+                        fallback: None,
+                    },
+                    "標準（補間あり）",
+                ),
+            ] {
+                let text = video_scale_feedback_toast(key.as_deref(), O::Key, transition).unwrap();
+                assert_eq!(
+                    text,
+                    expected
+                        .map(|key| format!("[{key}: {label}]"))
+                        .unwrap_or_else(|| label.to_owned())
+                );
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn video_scale_key_feedback_waits_for_commit_and_panel_stays_silent() {
         use super::{
             VideoScaleChangeOrigin, VideoScaleFeedbackTransition, video_scale_feedback_toast,
@@ -20424,6 +20471,7 @@ mod tests {
 
         assert_eq!(
             video_scale_feedback_toast(
+                Some("T"),
                 VideoScaleChangeOrigin::Key,
                 VideoScaleFeedbackTransition::Requested,
             ),
@@ -20431,6 +20479,7 @@ mod tests {
         );
         assert_eq!(
             video_scale_feedback_toast(
+                Some("T"),
                 VideoScaleChangeOrigin::Panel,
                 VideoScaleFeedbackTransition::Committed {
                     filter: crate::settings::VideoScaleFilter::Standard,
@@ -20441,6 +20490,7 @@ mod tests {
         );
         assert_eq!(
             video_scale_feedback_toast(
+                Some("T"),
                 VideoScaleChangeOrigin::Key,
                 VideoScaleFeedbackTransition::Committed {
                     filter: crate::settings::VideoScaleFilter::Standard,
@@ -20460,6 +20510,7 @@ mod tests {
         };
 
         let fallback = video_scale_feedback_toast(
+            Some("T"),
             VideoScaleChangeOrigin::Key,
             VideoScaleFeedbackTransition::Committed {
                 filter: crate::settings::VideoScaleFilter::Sharp,
@@ -20478,6 +20529,7 @@ mod tests {
         );
         assert_eq!(
             video_scale_feedback_toast(
+                Some("T"),
                 VideoScaleChangeOrigin::Key,
                 VideoScaleFeedbackTransition::Rejected,
             ),
@@ -20495,6 +20547,7 @@ mod tests {
 
         assert_eq!(
             video_scale_feedback_toast(
+                Some("T"),
                 VideoScaleChangeOrigin::Key,
                 VideoScaleFeedbackTransition::Requested,
             ),
@@ -20502,6 +20555,7 @@ mod tests {
         );
         assert_eq!(
             video_scale_feedback_toast(
+                Some("T"),
                 VideoScaleChangeOrigin::Key,
                 VideoScaleFeedbackTransition::Committed {
                     filter: crate::settings::VideoScaleFilter::Anime,

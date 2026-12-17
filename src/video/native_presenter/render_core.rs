@@ -5263,6 +5263,7 @@ pub struct NativeOverlayMetadata {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NativeOverlayShortcutLabels {
+    pub video_scale_filter_next: Option<String>,
     pub adjust_slots: Vec<Option<String>>,
     pub frame_step_back: Option<String>,
     pub frame_step_forward: Option<String>,
@@ -10334,6 +10335,13 @@ impl NativeRenderCore {
         }
         self.sync_overlay_video_scale_state();
         self.reconcile_info_panel_reservation()
+    }
+
+    pub(crate) fn video_scale_shortcut_label(&self) -> Option<String> {
+        self.egui_overlay
+            .as_ref()
+            .and_then(|overlay| overlay.video_metadata.as_ref())
+            .and_then(|metadata| metadata.shortcuts.video_scale_filter_next.clone())
     }
 
     pub fn set_overlay_metadata(&mut self, metadata: Option<NativeOverlayMetadata>) {

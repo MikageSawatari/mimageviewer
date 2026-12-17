@@ -9277,6 +9277,7 @@ impl App {
             (!labels.is_empty()).then(|| labels.join(" / "))
         };
         crate::video::native_presenter::NativeOverlayShortcutLabels {
+            video_scale_filter_next: self.keymap.ui_chord_label(KeyAction::VideoScaleFilterNext),
             adjust_slots: crate::keymap::VIDEO_ADJUST_SLOT_ACTIONS
                 .iter()
                 .map(|action| self.keymap.ui_chord_label(*action))
@@ -19478,6 +19479,22 @@ mod configurable_video_seek_dispatch_tests {
                 "{clock}/{requested}/{next}"
             );
             assert!(!player.intent_playing());
+        }
+    }
+
+    #[test]
+    fn video_scale_overlay_shortcut_tracks_current_keymap() {
+        let (mut app, _) = setup_seek_app();
+        for (binding, expected) in [("F13", Some("F13")), ("none", None)] {
+            app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                "[FsVideo]\nVideoScaleFilterNext = {binding}\n"
+            ));
+            assert_eq!(
+                app.native_overlay_shortcut_labels()
+                    .video_scale_filter_next
+                    .as_deref(),
+                expected
+            );
         }
     }
 

@@ -4970,11 +4970,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 if !crate::ui_pinned_search::PinnedSearchKind::Metadata.pinned(&self.settings) {
                 ui.label("アイテム検索:").on_hover_text(
-                    format!("{metadata_key} はお気に入りの「アイテム索引」を使い、画像 / PDF / 動画を\n\
-                     ファイル名・EXIF・AI プロンプト等で横断検索します。\n\
-                     アイテム索引が作成されていないお気に入りは対象になりません。\n\
-                     「お気に入り」→「編集」で、対象の行の「アイテム索引 ({metadata_key})」に\n\
-                     チェックを入れてください。", metadata_key = self.keymap.ui_chord_label(crate::keymap::KeyAction::GlobalMetadataSearch).unwrap_or_else(|| "アイテム検索".to_owned())),
+                    self.keymap.metadata_search_description(),
                 );
                 let focus_requested = self.global_search.focus_request;
                 let focus_pending = self.history_input_focus_pending(ctx, crate::ui_pinned_search::PinnedSearchKind::Metadata.temporary_id());

@@ -3027,7 +3027,7 @@ impl App {
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(
-                                    self.keymap.ui_action_group_label(&[crate::keymap::KeyAction::FsApplyErase1,crate::keymap::KeyAction::FsApplyErase2], "/", false).map(|keys| format!("フルスクリーン中 {keys} で消しゴム保存 1/2 を即適用")).unwrap_or_default(),
+                                    self.keymap.saved_mask_slots_hint("消しゴム", [crate::keymap::KeyAction::FsApplyErase1,crate::keymap::KeyAction::FsApplyErase2]),
                                 )
                                 .size(10.0)
                                 .color(egui::Color32::from_gray(150)),

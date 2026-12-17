@@ -9350,6 +9350,48 @@ impl Keymap {
         }
     }
 
+    pub fn multi_window_viewer_description(&self) -> String {
+        format!(
+            "画像を開くたびに、新しいウィンドウで開きます。閲覧中心の方のためのモードです。動画/音声は 1 つのメディアウィンドウで再生します。フルスクリーンへの切り替え{}も可能です。",
+            self.ui_hint_prefix(KeyAction::FsToggleWindowMode, "（", "）")
+        )
+    }
+
+    pub fn saved_mask_slots_hint(&self, kind: &str, actions: [KeyAction; 2]) -> String {
+        let assigned = actions
+            .into_iter()
+            .enumerate()
+            .filter(|(_, action)| !self.effective_chords(*action).is_empty())
+            .collect::<Vec<_>>();
+        let actions = assigned
+            .iter()
+            .map(|(_, action)| *action)
+            .collect::<Vec<_>>();
+        let Some(keys) = self.ui_action_group_label(&actions, "/", false) else {
+            return String::new();
+        };
+        let slots = assigned
+            .iter()
+            .map(|(index, _)| (index + 1).to_string())
+            .collect::<Vec<_>>()
+            .join("/");
+        format!("フルスクリーン中 {keys} で{kind}保存 {slots} を即適用")
+    }
+
+    pub fn metadata_index_label(&self) -> String {
+        self.ui_action_parenthesis_label("アイテム索引", KeyAction::GlobalMetadataSearch)
+    }
+
+    pub fn metadata_search_description(&self) -> String {
+        let key = self
+            .ui_chord_label(KeyAction::GlobalMetadataSearch)
+            .unwrap_or_else(|| "アイテム検索".to_owned());
+        let index_label = self.metadata_index_label();
+        format!(
+            "{key} はお気に入りの「アイテム索引」を使い、画像 / PDF / 動画を\nファイル名・EXIF・AI プロンプト等で横断検索します。\nアイテム索引が作成されていないお気に入りは対象になりません。\n「お気に入り」→「編集」で、対象の行の「{index_label}」に\nチェックを入れてください。"
+        )
+    }
+
     pub fn ui_hint_prefix(&self, action: KeyAction, before: &str, after: &str) -> String {
         self.ui_chord_label(action)
             .map(|key| format!("{before}{key}{after}"))

@@ -115,6 +115,10 @@ impl NativeDisplayColorCommandPresenter for FakePresenter {
 }
 
 impl NativeFrameRefreshPresenter for FakePresenter {
+    fn video_scale_shortcut_label(&self) -> Option<String> {
+        crate::keymap::Keymap::default()
+            .ui_chord_label(crate::keymap::KeyAction::VideoScaleFilterNext)
+    }
     fn present(
         &mut self,
         frame: &VideoFrame,

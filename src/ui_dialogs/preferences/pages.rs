@@ -432,15 +432,10 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
             "複数ウィンドウ（編集機能なし）",
         );
         ui.indent("viewer_mode_multi_window", |ui| {
-        ui.label(
-            egui::RichText::new(
-                "画像を開くたびに、新しいウィンドウで開きます。閲覧中心の方のためのモードです。動画/音声は 1 つのメディアウィンドウで再生します。フルスクリーンへの切り替え{fullscreen_key}も可能です。",
-            )
-            .weak(),
-        );
-        ui.add_space(4.0);
-        draw_image_folder_book_setting(ui, state, true);
-    });
+            ui.label(egui::RichText::new(shortcut_keymap.multi_window_viewer_description()).weak());
+            ui.add_space(4.0);
+            draw_image_folder_book_setting(ui, state, true);
+        });
 
         ui.label(
         egui::RichText::new(

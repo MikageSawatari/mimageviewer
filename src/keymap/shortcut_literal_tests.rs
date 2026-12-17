@@ -312,6 +312,110 @@ fn unassigned_hints_preserve_sentences_and_fixed_escape() {
     );
 }
 
+#[test]
+fn multi_window_description_interpolates_current_fullscreen_key() {
+    use super::{KeyAction as A, Keymap};
+    assert!(
+        Keymap::default()
+            .multi_window_viewer_description()
+            .contains("（F11）")
+    );
+    for binding in ["F13", "none"] {
+        let map = Keymap::from_ini_str(&format!("[FsCommon]\nFsToggleWindowMode = {binding}\n"));
+        let text = map.multi_window_viewer_description();
+        assert!(!text.contains("{fullscreen_key}"));
+        let key = map.ui_chord_label(A::FsToggleWindowMode);
+        if binding == "F13" {
+            assert_eq!(key.as_deref(), Some("F13"));
+            assert!(text.contains("（F13）"));
+        } else {
+            assert!(key.is_none());
+            assert!(!text.contains("（）"));
+        }
+    }
+}
+
+#[test]
+fn saved_mask_slot_hints_keep_keys_and_slot_numbers_paired() {
+    use super::{KeyAction as A, Keymap};
+    for (kind, actions) in [
+        ("消しゴム", [A::FsApplyErase1, A::FsApplyErase2]),
+        ("隠蔽", [A::FsApplyConceal1, A::FsApplyConceal2]),
+    ] {
+        let default_keys = if kind == "消しゴム" {
+            "F7/F8"
+        } else {
+            "F9/F10"
+        };
+        assert_eq!(
+            Keymap::default().saved_mask_slots_hint(kind, actions),
+            format!("フルスクリーン中 {default_keys} で{kind}保存 1/2 を即適用")
+        );
+        for (first, second, expected) in [
+            (true, true, "F13/F14"),
+            (true, false, "F13"),
+            (false, true, "F14"),
+            (false, false, ""),
+        ] {
+            let mut map = Keymap::default();
+            map.overrides.insert(
+                actions[0],
+                if first {
+                    vec![super::Chord::key(super::KeyName::F13)]
+                } else {
+                    vec![]
+                },
+            );
+            map.overrides.insert(
+                actions[1],
+                if second {
+                    vec![super::Chord::key(super::KeyName::F14)]
+                } else {
+                    vec![]
+                },
+            );
+            let text = map.saved_mask_slots_hint(kind, actions);
+            if !first && !second {
+                assert!(text.is_empty());
+                continue;
+            }
+            let slots = if first && second {
+                "1/2"
+            } else if first {
+                "1"
+            } else {
+                "2"
+            };
+            assert_eq!(
+                text,
+                format!("フルスクリーン中 {expected} で{kind}保存 {slots} を即適用")
+            );
+        }
+    }
+}
+
+#[test]
+fn metadata_search_description_matches_actual_index_label_when_unassigned() {
+    use super::Keymap;
+    for binding in ["F13", "none"] {
+        let map = Keymap::from_ini_str(&format!("[Global]\nGlobalMetadataSearch = {binding}\n"));
+        let expected = if binding == "none" {
+            "アイテム索引"
+        } else {
+            "アイテム索引 (F13)"
+        };
+        assert_eq!(map.metadata_index_label(), expected);
+        assert!(
+            map.metadata_search_description()
+                .contains(&format!("「{expected}」に"))
+        );
+        assert!(
+            !map.metadata_search_description()
+                .contains("アイテム索引 (アイテム検索)")
+        );
+    }
+}
+
 fn shortcut_labels_snapshot(name: &str, keymap: super::Keymap) {
     use super::KeyAction as A;
     let mut harness = crate::test_ui::builder()
@@ -363,6 +467,7 @@ const SCANNED_FILES: &[&str] = &[
     "src/ui_fullscreen.rs",
     "src/app/native_video.rs",
     "src/video/native_presenter/render_core.rs",
+    "src/video/mod.rs",
     "src/video/native_presenter/overlay_draw.rs",
     "src/ui_adjustment_panel.rs",
     "src/ui_analysis_panel.rs",
