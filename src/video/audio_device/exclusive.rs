@@ -1,5 +1,64 @@
 //! Format negotiation and conversion shared by the native renderer and fake tests.
 use super::*;
+fn scoped_result<G, T, E: std::fmt::Display>(
+    guard: G,
+    body: impl FnOnce() -> Result<T, E>,
+) -> Result<T, String> {
+    let result = body().map_err(|error| error.to_string());
+    drop(guard);
+    result
+}
+fn support_result(code: i32) -> Result<bool, i32> {
+    match code {
+        0 => Ok(true),
+        1 => Ok(false),
+        code if code == 0x88890008u32 as i32 => Ok(false),
+        code => Err(code),
+    }
+}
+fn try_choose_format<E>(
+    mut probe: impl FnMut(Candidate) -> Result<bool, E>,
+) -> Result<Option<Candidate>, E> {
+    let mut error = None;
+    let chosen = choose_format(|candidate| {
+        if error.is_some() {
+            return false;
+        }
+        match probe(candidate) {
+            Ok(supported) => supported,
+            Err(e) => {
+                error = Some(e);
+                false
+            }
+        }
+    });
+    match error {
+        Some(error) => Err(error),
+        None => Ok(chosen),
+    }
+}
+fn active_device(state: u32) -> bool {
+    state == 1
+}
+fn stream_end_if_started(started: bool, emit: impl FnOnce()) {
+    if started {
+        emit();
+    }
+}
+fn render_bytes(
+    mut render: impl FnMut(&mut [f32]),
+    samples: &mut [f32],
+    converter: &mut Converter,
+    encoding: Encoding,
+    out: &mut [u8],
+) {
+    render(samples);
+    if samples.iter().all(|sample| *sample == 0.0) {
+        out.fill(0);
+    } else {
+        converter.write(samples, encoding, out);
+    }
+}
 fn optional_mmcss<T, E>(result: Result<T, E>, failed: impl FnOnce(E)) -> Option<T> {
     match result {
         Ok(guard) => Some(guard),
@@ -49,18 +108,6 @@ impl Encoding {
 pub struct Candidate {
     pub encoding: Encoding,
     pub extensible: bool,
-}
-pub(in crate::video) fn attempt<T>(
-    reason: &mut Option<String>,
-    open: impl FnOnce() -> Result<T, String>,
-) -> Option<T> {
-    match open() {
-        Ok(stream) => Some(stream),
-        Err(error) => {
-            *reason = Some(error);
-            None
-        }
-    }
 }
 pub fn choose_format(mut supported: impl FnMut(Candidate) -> bool) -> Option<Candidate> {
     for encoding in [
@@ -188,6 +235,102 @@ impl Converter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn format_probe_distinguishes_exact_support_unsupported_and_fatal_errors() {
+        assert_eq!(support_result(0), Ok(true));
+        assert_eq!(support_result(1), Ok(false));
+        assert_eq!(support_result(0x88890008u32 as i32), Ok(false));
+        let mut calls = 0;
+        assert_eq!(
+            try_choose_format(|_| {
+                calls += 1;
+                Err::<bool, _>(0x88890004u32 as i32)
+            }),
+            Err(0x88890004u32 as i32)
+        );
+        assert_eq!(calls, 1);
+        let mut calls = 0;
+        assert!(
+            try_choose_format::<()>(|_| {
+                calls += 1;
+                Ok(calls == 3)
+            })
+            .unwrap()
+            .is_some()
+        );
+        assert_eq!(calls, 3);
+    }
+    #[test]
+    fn render_to_device_silence_is_zero_and_preserves_dither_seed() {
+        let mut converter = Converter::default();
+        let seed = converter.0;
+        let mut samples = [0.5; 16];
+        let mut bytes = [255; 32];
+        for _ in 0..4 {
+            render_bytes(
+                |out| out.fill(0.0),
+                &mut samples,
+                &mut converter,
+                Encoding::Int16,
+                &mut bytes,
+            );
+            assert_eq!(bytes, [0; 32]);
+            assert_eq!(converter.0, seed);
+        }
+        render_bytes(
+            |out| out.fill(0.25),
+            &mut samples,
+            &mut converter,
+            Encoding::Int16,
+            &mut bytes,
+        );
+        assert_ne!(converter.0, seed);
+        assert_ne!(bytes, [0; 32]);
+    }
+    #[test]
+    fn only_active_endpoint_can_supply_exclusive_default_rate() {
+        assert!(active_device(1));
+        for state in [0, 2, 4, 8] {
+            assert!(!active_device(state));
+        }
+    }
+    #[test]
+    fn unopened_stream_has_no_end_event() {
+        stream_end_if_started(false, || panic!("no matching stream_open"));
+        let mut ends = 0;
+        stream_end_if_started(true, || ends += 1);
+        assert_eq!(ends, 1);
+    }
+    #[test]
+    fn error_is_formatted_and_dropped_before_scope_and_loss_notification() {
+        use std::cell::RefCell;
+        let events = RefCell::new(Vec::new());
+        struct Guard<'a>(&'a RefCell<Vec<&'static str>>);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                self.0.borrow_mut().push("uninitialize");
+            }
+        }
+        struct Error<'a>(&'a RefCell<Vec<&'static str>>);
+        impl std::fmt::Display for Error<'_> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                self.0.borrow_mut().push("format");
+                write!(f, "failure")
+            }
+        }
+        impl Drop for Error<'_> {
+            fn drop(&mut self) {
+                self.0.borrow_mut().push("error drop");
+            }
+        }
+        let result = scoped_result(Guard(&events), || Err::<(), _>(Error(&events)));
+        assert_eq!(result, Err("failure".into()));
+        events.borrow_mut().push("lost");
+        assert_eq!(
+            *events.borrow(),
+            vec!["format", "error drop", "uninitialize", "lost"]
+        );
+    }
     #[test]
     fn mmcss_failure_logs_once_and_keeps_registration_optional() {
         let failures = std::cell::RefCell::new(Vec::new());

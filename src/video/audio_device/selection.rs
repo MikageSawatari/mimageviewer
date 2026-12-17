@@ -198,22 +198,37 @@ pub(crate) fn open_selected_fake_for_test(
         service,
         selection.clone(),
     );
+    let weak = Arc::downgrade(&request);
+    let source = Arc::new(Mutex::new(super::super::audio::AudioBuffer::empty(
+        current_rate,
+    )));
+    let opened_source = source.clone();
     request.arm(
         Box::new(SharedCpal(move || {
             let (id, ()) = selection.resolve_device(|| None, |_| Some(()))?;
-            let decision = ledger::plan(&id, selection.mode == AudioOutputMode::WasapiExclusive)
-                .map_err(|_| "fake endpoint held exclusively".to_owned())?;
-            let kind = if decision == ledger::Plan::Exclusive {
-                BackendKind::WasapiExclusive
-            } else {
-                BackendKind::SharedCpal
-            };
-            let mut format =
-                OpenedFormat::shared(super::running_sample_rate(), id.clone(), selection.label);
-            format.backend = kind;
-            Ok((ledger::lease(Box::new(Stream), id, kind), format))
+            connection::open(
+                weak,
+                &selection,
+                connection::Target {
+                    endpoint: id,
+                    label: selection.label.clone(),
+                    rate: running_sample_rate(),
+                },
+                &opened_source,
+                |kind, target, _lost| {
+                    let mut format = OpenedFormat::shared(
+                        target.rate,
+                        target.endpoint.clone(),
+                        target.label.clone(),
+                    );
+                    format.backend = kind;
+                    Ok((Box::new(Stream) as PhysicalStream, format))
+                },
+            )
         })),
-        Box::new(|| {}),
+        Box::new(move || {
+            super::super::audio::revoke_candidate_buffer(&source);
+        }),
     );
     let state = request.begin(true);
     request.close();

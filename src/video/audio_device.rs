@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+pub(crate) mod connection;
 pub(crate) mod exclusive;
 pub(crate) mod ledger;
 mod plugin_loading;

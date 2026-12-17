@@ -839,7 +839,7 @@ struct CallbackClockGate {
 /// pump は「processed が target 未満の間だけ」raw → VST process → processed を実行する。
 /// EQ 設定変更後の VST process_block には新しい係数が適用され、processed queue 末尾に
 /// 並んで 0.10 秒以内にスピーカーへ届く。
-struct AudioBuffer {
+pub(super) struct AudioBuffer {
     #[cfg(test)]
     before_clock_write: Option<CallbackClockGate>,
     revoked: bool,
@@ -900,7 +900,7 @@ struct AudioBuffer {
 }
 
 impl AudioBuffer {
-    fn empty(sample_rate: u32) -> Self {
+    pub(super) fn empty(sample_rate: u32) -> Self {
         Self {
             revoked: false,
             #[cfg(test)]
@@ -923,9 +923,26 @@ impl AudioBuffer {
     }
 }
 
+pub(super) fn revoke_candidate_buffer(
+    buffer: &Mutex<AudioBuffer>,
+) -> (Option<u64>, Option<u64>, bool) {
+    let mut buffer = buffer.lock().unwrap();
+    let first = !buffer.revoked;
+    buffer.revoked = true;
+    (buffer.first_consumed_ns, buffer.last_consumed_ns, first)
+}
+#[cfg(test)]
+impl AudioBuffer {
+    pub(super) fn candidate_marker(&mut self) -> (f64, bool) {
+        let before = (self.next_pts_secs, self.revoked);
+        self.next_pts_secs = 7.0;
+        before
+    }
+}
+
 // Candidates never overlap: the failed renderer is joined before replacing its source.
 // Keep the stable owner lock so a concurrent close still revokes the replacement.
-fn fresh_candidate_buffer(buffer: &Mutex<AudioBuffer>, rate: u32) {
+pub(super) fn fresh_candidate_buffer(buffer: &Mutex<AudioBuffer>, rate: u32) {
     let mut buffer = buffer.lock().unwrap();
     *buffer = AudioBuffer {
         revoked: buffer.revoked,
@@ -1682,45 +1699,30 @@ pub(crate) fn start(
         let channels: u16 = 2;
         let config = shared_stream_config(sample_rate);
 
-        fresh_candidate_buffer(&buffer, sample_rate);
-        use super::audio_device::{BackendKind, ledger};
-        let plan = ledger::plan(
-            &endpoint,
-            selection.mode == crate::settings::AudioOutputMode::WasapiExclusive,
-        )
-        .map_err(|_| {
-            let reason = format!(
-                "ほかの画面で {} を排他で再生中のため、音声を出せません",
-                device_name
-            );
-            if let Some(request) = weak_request.upgrade() {
-                request.fail_initial(super::audio_device::OutputFailure::Unavailable(
-                    reason.clone(),
-                ));
-            }
-            reason
-        })?;
-        let mut fallback_reason = if plan == ledger::Plan::SharedFallback {
-            Some("mIV のほかの画面が共有で使用中".to_owned())
-        } else {
-            None
-        };
-        if plan == ledger::Plan::Exclusive {
-            #[cfg(windows)]
-            {
-                let render_buffer = buffer.clone();
-                let render_clock = clock.clone();
-                let render_state = engine_state.clone();
-                let render_diag = diagnostics.clone();
-                let error_request = weak_request.clone();
-                let mut previous: Option<std::time::Instant> = None;
-                if let Some((stream, format)) =
-                    super::audio_device::exclusive::attempt(&mut fallback_reason, || {
-                        super::audio_device::exclusive::open(
+        use super::audio_device::{BackendKind, connection};
+        connection::open(
+            weak_request.clone(),
+            &selection,
+            connection::Target {
+                endpoint: endpoint.clone(),
+                label: device_name.clone(),
+                rate: sample_rate,
+            },
+            &buffer,
+            |kind, target, lost| {
+                if kind == BackendKind::WasapiExclusive {
+                    #[cfg(windows)]
+                    {
+                        let render_buffer = buffer.clone();
+                        let render_clock = clock.clone();
+                        let render_state = engine_state.clone();
+                        let render_diag = diagnostics.clone();
+                        let mut previous: Option<std::time::Instant> = None;
+                        return super::audio_device::exclusive::open(
                             stream_id,
-                            endpoint.clone(),
-                            device_name.clone(),
-                            sample_rate,
+                            target.endpoint.clone(),
+                            target.label.clone(),
+                            target.rate,
                             move |out| {
                                 let entry = std::time::Instant::now();
                                 let guard = render_buffer.lock().unwrap();
@@ -1750,42 +1752,24 @@ pub(crate) fn start(
                                     diagnostics_enabled.then_some(entry),
                                 );
                             },
-                            move |error| {
-                                if let Some(request) = error_request.upgrade() {
-                                    request.lost(super::audio_device::OutputFailure::DeviceLost(
-                                        error,
-                                    ));
-                                }
-                            },
-                        )
-                    })
-                {
-                    return Ok((
-                        ledger::lease(stream, endpoint.clone(), BackendKind::WasapiExclusive),
-                        format,
-                    ));
+                            lost,
+                        );
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        return Err("WASAPI is unavailable on this platform".into());
+                    }
                 }
-            }
-            #[cfg(not(windows))]
-            {
-                fallback_reason = Some("WASAPI is unavailable on this platform".into());
-            }
-        }
-        // A failed exclusive candidate has stopped and joined; shared gets a fresh source.
-        if plan == ledger::Plan::Exclusive {
-            fresh_candidate_buffer(&buffer, sample_rate);
-        }
-        let cb_buffer = buffer.clone();
-        let cb_clock = clock.clone();
-        let cb_engine_state = engine_state.clone();
-        let cb_diagnostics = Arc::clone(&diagnostics);
-        let error_diagnostics = Arc::clone(&diagnostics);
-        let error_request = weak_request.clone();
-        let mut previous_callback_entry: Option<std::time::Instant> = None;
-        let mut previous_expected_period_ns: u64 = 0;
-        let stream = device
+                let cb_buffer = buffer.clone();
+                let cb_clock = clock.clone();
+                let cb_engine_state = engine_state.clone();
+                let cb_diagnostics = Arc::clone(&diagnostics);
+                let error_diagnostics = Arc::clone(&diagnostics);
+                let mut previous_callback_entry: Option<std::time::Instant> = None;
+                let mut previous_expected_period_ns: u64 = 0;
+                let stream = device
         .build_output_stream(
-            config,
+            config.clone(),
             move |out: &mut [f32], _: &cpal::OutputCallbackInfo| {
                 let guard = cb_buffer.lock().unwrap();
                 if guard.revoked { out.fill(0.0); return; }
@@ -1821,7 +1805,7 @@ pub(crate) fn start(
             move |err| {
                 let category = if err.kind() == cpal::ErrorKind::DeviceNotAvailable { 1 } else { 2 };
                 error_diagnostics.record_device_error(category);
-                if let Some(request) = error_request.upgrade() { request.lost(super::audio_device::OutputFailure::DeviceLost(err.to_string())); }
+                lost(err.to_string());
             },
             None,
         )
@@ -1834,69 +1818,57 @@ pub(crate) fn start(
             )
         })?;
 
-        stream.play().map_err(|e| format!("stream.play: {e}"))?;
-        if diagnostics_enabled {
-            #[cfg(windows)]
-            let (vst_enabled, vst_active_slots) = job_dsp_chain
-                .as_ref()
-                .and_then(|chain| chain.user.as_ref())
-                .map(|bridge| (bridge.is_enabled(), bridge.active_slot_count()))
-                .unwrap_or((false, 0));
-            #[cfg(not(windows))]
-            let (vst_enabled, vst_active_slots) = (false, 0usize);
-            crate::perf::event(
-                "audio_out",
-                "stream_open",
-                None,
-                0,
-                &[
-                    ("stream_id", stream_id.into()),
-                    ("request_id", stream_id.into()),
-                    ("device", device_name.clone().into()),
-                    ("sample_rate", sample_rate.into()),
-                    ("channels", 2.into()),
-                    ("buffer_size", "default".into()),
-                    ("normalize_gain_linear", clock.normalize_gain().into()),
-                    ("vst_enabled", vst_enabled.into()),
-                    ("vst_active_slots", (vst_active_slots as u64).into()),
-                ],
-            );
-        }
+                stream.play().map_err(|e| format!("stream.play: {e}"))?;
+                if diagnostics_enabled {
+                    #[cfg(windows)]
+                    let (vst_enabled, vst_active_slots) = job_dsp_chain
+                        .as_ref()
+                        .and_then(|chain| chain.user.as_ref())
+                        .map(|bridge| (bridge.is_enabled(), bridge.active_slot_count()))
+                        .unwrap_or((false, 0));
+                    #[cfg(not(windows))]
+                    let (vst_enabled, vst_active_slots) = (false, 0usize);
+                    crate::perf::event(
+                        "audio_out",
+                        "stream_open",
+                        None,
+                        0,
+                        &[
+                            ("stream_id", stream_id.into()),
+                            ("request_id", stream_id.into()),
+                            ("device", device_name.clone().into()),
+                            ("sample_rate", sample_rate.into()),
+                            ("channels", 2.into()),
+                            ("buffer_size", "default".into()),
+                            ("normalize_gain_linear", clock.normalize_gain().into()),
+                            ("vst_enabled", vst_enabled.into()),
+                            ("vst_active_slots", (vst_active_slots as u64).into()),
+                        ],
+                    );
+                }
 
-        Ok((
-            ledger::lease(
-                Box::new(SharedStream {
-                    stream: Some(stream),
-                    diagnostics: Arc::clone(&diagnostics),
-                    stream_id,
-                }),
-                endpoint.clone(),
-                BackendKind::SharedCpal,
-            ),
-            {
-                let mut format = super::audio_device::OpenedFormat::shared(
-                    sample_rate,
-                    id.to_string(),
-                    device_name,
-                );
-                format.mix_sample_rate = supported.as_ref().map(|config| config.sample_rate());
-                format.fallback_notice = fallback_reason
-                    .and_then(|reason| selection.fallback_notice(&format.label, &reason));
-                format
+                Ok((
+                    Box::new(SharedStream {
+                        stream: Some(stream),
+                        diagnostics: Arc::clone(&diagnostics),
+                        stream_id,
+                    }) as super::audio_device::PhysicalStream,
+                    {
+                        let mut format = super::audio_device::OpenedFormat::shared(
+                            sample_rate,
+                            id.to_string(),
+                            device_name.clone(),
+                        );
+                        format.mix_sample_rate =
+                            supported.as_ref().map(|config| config.sample_rate());
+                        format
+                    },
+                ))
             },
-        ))
+        )
     }));
     let revoke = Box::new(move || {
-        let (first, last, first_revoke) = {
-            let mut buffer = revoke_buffer.lock().unwrap();
-            let first_revoke = !buffer.revoked;
-            buffer.revoked = true;
-            (
-                buffer.first_consumed_ns,
-                buffer.last_consumed_ns,
-                first_revoke,
-            )
-        };
+        let (first, last, first_revoke) = { revoke_candidate_buffer(&revoke_buffer) };
         if first_revoke && crate::perf::is_enabled() {
             crate::perf::event(
                 "audio_out",

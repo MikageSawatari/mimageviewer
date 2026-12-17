@@ -2253,6 +2253,12 @@ MMCSS の登録失敗はログに残して登録なしで続ける。`stream_ope
 R の 2 ch で float32 / int32 / 24-in-32 / packed24 / int16 を順に問い合わせ、PCM は通常の WAVEFORMATEX も試す。
 変換と int16 の種固定 TPDF ディザ、alignment の client 再取得手順は `exclusive.rs` で fake と共有する。
 排他を開けなければ、最初に解決した同じ endpoint の共有へ R で戻り、理由を通知する。
+endpoint 解決後の調停は `audio_device/connection.rs` に集め、本番と fake は同じ台帳判定・source 初期化・共有への戻り・lease・喪失 callback を通る。
+差し替えるのは物理 open だけ。source の失効も AudioBuffer の共通関数で行う。
+COM エラーは COM の寿命内で String に変換して破棄し、喪失通知は機器・MMCSS・COM の解放後に一か所から出す。
+IsFormatSupported は S_OK だけを対応とし、S_FALSE・形式非対応以外のエラーは原因を保って返す。
+排他の既定レートは DEVICE_STATE_ACTIVE の機器だけから取る。render が全ゼロのブロックにはディザを加えず、種も進めない。
+開始前の失敗は exclusive_open_failed に理由を残し、stream_open に対応する stream だけ stream_end を出す。
 失敗した renderer の終了後に候補専用の空の AudioBuffer を作り直し、失効済みなら復活させない。
 service の `ledger.rs` は endpoint ごとの共有本数と排他の有無を所有する。既存の排他があれば新要求だけ音なし、
 共有が一本でもあれば排他の初期化を試さず共有へ戻す。物理 stream の破棄後に台帳から除き、既存 player を奪わない。

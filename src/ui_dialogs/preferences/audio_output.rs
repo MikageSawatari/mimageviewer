@@ -109,8 +109,8 @@ pub(super) fn draw_with_rate(
         }
     });
     if settings.audio_output_mode == AudioOutputMode::WasapiExclusive {
-        ui.label("再生中は、ほかのアプリの音が出ません。音量は mIV の音量で調整します (Windows の音量は、機器によっては効きません)。");
-        ui.label("排他で使えないときは、同じ機器を共有 (Windows のミキサーを通る) で鳴らしてお知らせします。機器が見つからないときは、音を出さずにお知らせします。");
+        ui.label("排他で開いた機器は、一時停止中もほかのアプリで使えません。音量は mIV の音量で調整します (Windows の音量は、機器によっては効きません)。");
+        ui.label("排他で開けない場合は同じ機器の共有を試し、共有でも使えない場合は音を出さずにお知らせします。機器が見つからないときは、音を出さずにお知らせします。");
     }
     let listing_ready = matches!(list, DeviceList::Ready(_));
     let devices = match list {
