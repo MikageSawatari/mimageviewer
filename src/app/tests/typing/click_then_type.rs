@@ -63,6 +63,12 @@ impl Field {
         Self::with_context(initial, hint, true, ctx)
     }
 
+    fn with_tab_policy(initial: &str, hint: bool) -> Self {
+        let ctx = egui::Context::default();
+        crate::egui_focus_policy::install_tab_shortcut_focus_policy(&ctx);
+        Self::with_context(initial, hint, true, ctx)
+    }
+
     fn with_context(initial: &str, hint: bool, focused: bool, ctx: egui::Context) -> Self {
         let mut field = Self {
             ctx,
@@ -1208,21 +1214,25 @@ fn click_then_type_uses_press_position_not_release_position() {
 
 #[test]
 fn click_then_type_filtered_key_before_raw_press_boundary() {
-    let mut f = Field::new("abc", false, true);
-    let p = egui::pos2(f.rect.left() + 1.0, f.rect.center().y);
-    f.hover(p);
-    f.pass(vec![
-        key(egui::Key::Tab, true, egui::Modifiers::NONE),
-        key(egui::Key::Tab, false, egui::Modifiers::NONE),
-        pointer(p, true),
-        key(egui::Key::ArrowRight, true, egui::Modifiers::NONE),
-        pointer(p, false),
-    ]);
-    // Both Tabs are filtered out. Reusing raw index 2 on that list would apply ArrowRight before the press.
-    // Old result: ArrowRight at the end does nothing, then the press places the caret at 0.
-    assert_eq!(f.text, "abc");
-    // r6 common condition 10 excludes the Tab navigation request as well.
-    f.assert_cursor(0, 0);
+    for modifiers in [egui::Modifiers::NONE, egui::Modifiers::CTRL] {
+        let mut f = Field::new("abc", false, true);
+        let p = egui::pos2(f.rect.left() + 1.0, f.rect.center().y);
+        f.hover(p);
+        f.pass(vec![
+            key(egui::Key::Tab, true, modifiers),
+            key(egui::Key::Tab, false, modifiers),
+            pointer(p, true),
+            key(egui::Key::ArrowRight, true, egui::Modifiers::NONE),
+            pointer(p, false),
+        ]);
+        // Both Tabs are filtered out. Reusing raw index 2 on that list would apply ArrowRight before the press.
+        // Old result: ArrowRight at the end does nothing, then the press places the caret at 0.
+        assert_eq!(f.text, "abc");
+        // Plain Tab navigates and stays Whole. Ctrl+Tab does not navigate: splitting
+        // must use the raw boundary, not raw index 2 on the filtered event list.
+        let expected = if modifiers.ctrl { 1 } else { 0 };
+        f.assert_cursor(expected, expected);
+    }
 }
 
 #[test]
@@ -1658,6 +1668,7 @@ fn click_then_type_ime_read_only_unchanged() {
 
 #[test]
 fn click_then_type_tab_with_second_field_whole_unchanged() {
+    // Plain egui without mIV's Tab policy: navigation remains enabled.
     let mut f = Field::new("", true, true);
     f.second_field = true;
     f.pass(vec![]);
@@ -1684,7 +1695,51 @@ fn click_then_type_tab_with_second_field_whole_unchanged() {
 }
 
 #[test]
+fn click_then_type_tab_policy_preserves_ime_off_press_order() {
+    let mut f = Field::with_tab_policy("abc", false);
+    f.second_field = true;
+    f.pass(vec![]);
+    let p = egui::pos2(f.rect.left() + 1.0, f.rect.center().y);
+    f.hover(p);
+    f.pass(vec![
+        pointer(p, true),
+        pointer(p, false),
+        egui::Event::Text("x".into()),
+        key(egui::Key::Tab, true, egui::Modifiers::NONE),
+    ]);
+    assert_eq!(f.text, "xabc");
+    f.assert_cursor(1, 1);
+    f.assert_output_cursor(1, 1);
+    f.assert_ime_interrupt(true);
+    assert!(f.ctx.memory(|m| m.has_focus(f.id)));
+    assert!(!f.ctx.memory(|m| m.has_focus(f.neighbor_id)));
+    assert_eq!(f.second_text, "");
+}
+
+#[test]
+fn click_then_type_tab_policy_ime_still_uses_whole() {
+    let mut f = Field::with_tab_policy("", true);
+    f.second_field = true;
+    f.pass(vec![]);
+    let p = f.rect.center();
+    f.hover(p);
+    let mut events = ime_click(p, "t");
+    events.push(key(egui::Key::Tab, true, egui::Modifiers::NONE));
+    f.pass(events);
+    // Derived from source, not measured: policy cancels traversal, but raw 9d
+    // still excludes the pressed Tab. Whole preedit precedes the hint hit-test.
+    assert_eq!(f.text, "t");
+    f.assert_cursor(0, 0);
+    f.assert_output_cursor(1, 0);
+    f.assert_ime_interrupt(true);
+    assert!(f.ctx.memory(|m| m.has_focus(f.id)));
+    assert!(!f.ctx.memory(|m| m.has_focus(f.neighbor_id)));
+    assert_eq!(f.second_text, "");
+}
+
+#[test]
 fn click_then_type_ime_tab_with_second_field_whole_unchanged() {
+    // Plain egui without mIV's Tab policy: navigation remains enabled.
     let mut f = Field::new("", true, true);
     f.second_field = true;
     f.pass(vec![]);
@@ -1765,7 +1820,8 @@ fn click_then_type_ime_filtered_pressed_keys_without_navigation_unchanged() {
         f.hover(p);
         let mut events = ime_click(p, "t");
         // Ctrl prevents begin_pass from producing a navigation direction, but
-        // the field filter still drops these keys. Raw suffix must reject them.
+        // Tab/Escape are filtered out; singleline passes ArrowRight. Raw 9d
+        // excludes all three pressed keys independently of the field filter.
         events.push(key(key_code, true, egui::Modifiers::CTRL));
         f.pass(events);
         assert_eq!(f.text, "t");

@@ -1362,14 +1362,6 @@ fn press_order_plan(
         if *raw_pos != pos || *raw_button != button {
             return None;
         }
-        // Common condition 10: even an editing filter must not hide navigation
-        // that can transfer focus in this pass (also applies without IME).
-        if i.events[*split + 1..]
-            .iter()
-            .any(|e| matches!(e, Event::Key { pressed: true, .. }) && !filter.matches(e))
-        {
-            return None;
-        }
         let edges: Vec<_> = i.pointer.button_edges().collect();
         let release = match edges.as_slice() {
             [p] if p.pressed && p.button == button && p.pos == Some(pos) => false,
