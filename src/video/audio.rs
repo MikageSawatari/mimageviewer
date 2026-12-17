@@ -5154,9 +5154,32 @@ mod tests {
                     }
                 })
             });
-            fixture.send(1.0);
+            // Initial/seek output is trimmed to the first input PTS. Feed strictly
+            // more than the whole pipeline delay before waiting for audible output.
+            // send() supplies 960 stereo frames per block at the fixture's rate.
+            const FRAMES_PER_BLOCK: usize = 960;
+            let sample_rate = fixture.buffer.lock().unwrap().sample_rate;
+            let limiter_frames = SafetyLimiter::new(sample_rate, 2).lookahead_frames;
+            let pipeline_delay_frames = limiter_frames
+                + if last_bypassed {
+                    0
+                } else {
+                    fixture.user.latency as usize + fixture.sound.latency as usize + limiter_frames
+                };
+            let priming_blocks = pipeline_delay_frames / FRAMES_PER_BLOCK + 1;
+            for block in 0..priming_blocks {
+                fixture.send(1.0 + (block * FRAMES_PER_BLOCK) as f64 / sample_rate as f64);
+            }
             assert!(processed_reaches(&fixture.buffer, 1));
             let before = fixture.sound.calls.load(Ordering::Acquire);
+            assert_eq!(
+                before,
+                if last_bypassed {
+                    0
+                } else {
+                    priming_blocks as u64
+                }
+            );
             fixture.buffer.lock().unwrap().processed.clear();
             fixture
                 .chain
@@ -5164,16 +5187,26 @@ mod tests {
                 .store(tail_bypassed, Ordering::Release);
             fixture.clock.note_audio_decoded_eos(0);
             let mut emitted = 0;
+            let mut emitted_nonzero = false;
             wait_effects_test(|| {
                 let mut buffer = fixture.buffer.lock().unwrap();
                 emitted += buffer
                     .processed
                     .drain(..)
-                    .map(|chunk| chunk.samples.len())
+                    .map(|chunk| {
+                        emitted_nonzero |= chunk.samples.iter().any(|sample| sample.abs() > 1e-6);
+                        chunk.samples.len()
+                    })
                     .sum::<usize>();
                 fixture.clock.audio_tail_complete()
             });
-            assert!(emitted > 0);
+            let upstream_frames = if last_bypassed || tail_bypassed {
+                0
+            } else {
+                fixture.sound.latency as usize + limiter_frames
+            };
+            assert_eq!(emitted, (upstream_frames + limiter_frames) * 2);
+            assert!(emitted_nonzero, "the final limiter must release held audio");
             assert!(fixture.clock.audio_tail_complete());
             assert_eq!(
                 fixture.chain.effects_bypass.load(Ordering::Acquire),
@@ -5184,7 +5217,11 @@ mod tests {
             if last_bypassed || tail_bypassed {
                 assert_eq!(tail_calls, 0);
             } else {
-                assert!(tail_calls >= 10);
+                let tail_block_frames = (sample_rate as usize / 100).max(1);
+                assert_eq!(
+                    tail_calls,
+                    upstream_frames.div_ceil(tail_block_frames) as u64
+                );
             }
             fixture.finish();
         }
