@@ -533,6 +533,7 @@ mod tests {
             let written = Cell::new(0u64);
             let wakes = Cell::new(0usize);
             let started = Cell::new(false);
+            let write_lengths = std::cell::RefCell::new(std::collections::BTreeSet::new());
             render_loop(
                 1764,
                 Duration::from_millis(220),
@@ -541,6 +542,9 @@ mod tests {
                     assert!(frames > 0);
                     if !started.get() {
                         assert_eq!(frames, 1764);
+                    }
+                    if started.get() {
+                        write_lengths.borrow_mut().insert(frames);
                     }
                     queued.set(queued.get() + frames);
                     written.set(written.get() + frames as u64);
@@ -554,11 +558,11 @@ mod tests {
                 || Ok(()),
                 || {
                     let n = wakes.get();
-                    if n == 20_000 {
+                    if n == 10_000 {
                         return Ok(Wake::Stop);
                     }
-                    // Deterministic 3..7ms wake jitter, independent of device quantum.
-                    let ns = elapsed.get() + [3, 7, 4, 6, 5][n % 5] * 1_000_000;
+                    // Include 15..25ms wakes that consume multiple device quanta, within the 40ms buffer.
+                    let ns = elapsed.get() + [3, 7, 20, 5, 25, 4, 6, 15, 5, 10][n % 10] * 1_000_000;
                     elapsed.set(ns);
                     let target = (ns * 44_100 / 1_000_000_000 / quantum as u64) * quantum as u64;
                     let take = (target - consumed.get()) as u32;
@@ -574,6 +578,13 @@ mod tests {
             .unwrap();
             // Exclude the initial prefill, which is still queued when stopped.
             assert_eq!(written.get() - 1764, consumed.get());
+            assert!(write_lengths.borrow().contains(&quantum));
+            assert!(
+                write_lengths.borrow().contains(&(quantum * 2)),
+                "lengths={:?}",
+                write_lengths.borrow()
+            );
+            assert_eq!(elapsed.get(), 100_000_000_000);
             assert_eq!(queued.get(), 1764);
         }
     }

@@ -6456,7 +6456,8 @@ mod native_initial_startup_tests {
             assert!((source.clock.now_secs() - late).abs() < 0.05);
             source.clock.notify_audio_active();
             let before = source.clock.now_secs();
-            publish_native_frame_readiness(&mut source, 0, before + 0.5, &first);
+            // A late frame would reset a silent clock, so this distinguishes the audio gate.
+            publish_native_frame_readiness(&mut source, 0, before - 0.2, &first);
             assert!((source.clock.now_secs() - before).abs() < 0.05);
         }
     }
@@ -11461,16 +11462,14 @@ fn eof_drain_quiet_duration(clock: &AvClock) -> std::time::Duration {
     let device_duration = clock
         .audio_output_request
         .get()
-        .map(|request| match request.state() {
-            audio_device::OutputState::Ready { format, .. } => format.device_buffer_duration,
-            _ => std::time::Duration::ZERO,
-        })
+        .map(|request| request.ready_device_buffer_duration())
         .unwrap_or_default();
     EOF_DRAIN_QUIET_DURATION + device_duration
 }
 
 /// The former EOF drain rule was three 16 ms UI ticks.
 const EOF_DRAIN_QUIET_DURATION: std::time::Duration = std::time::Duration::from_millis(48);
+const EOF_DRAIN_AUDIO_QUIET_TOL: f64 = 0.020;
 
 fn merge_next_wake(next: &mut Option<std::time::Duration>, candidate: Option<std::time::Duration>) {
     if let Some(candidate) = candidate {
@@ -15767,7 +15766,6 @@ impl VideoPlayer {
             // AudioEos の Complete は decoder drain → raw 処理 → DSP 末尾の queue commit
             // までを保証する。48ms quiet はその後の出力/presenter drain にだけ使い、
             // IPC 中に counter が全て 0 でも EOF/loop を先行させない。
-            const EOF_DRAIN_AUDIO_QUIET_TOL: f64 = 0.020;
             let audio_active_for_eof = self
                 .audio
                 .as_ref()
@@ -16009,7 +16007,6 @@ impl VideoPlayer {
         // audio 有効時は audio buffer が quiet になり48ms経過してから EOF を確定する。
         // audio 無し (video のみ / 非 native transient) は
         // 即 quiet 扱い。閾値の意味は native 側 doc コメント参照。
-        const EOF_DRAIN_AUDIO_QUIET_TOL: f64 = 0.020;
         let audio_active_for_eof = self
             .audio
             .as_ref()
@@ -22009,89 +22006,128 @@ mod tests {
     fn exclusive_eof_waits_until_fake_device_consumes_marked_tail_for_video_music_and_loop() {
         use super::audio_device::exclusive::{Wake, render_loop};
         use std::cell::{Cell, RefCell};
-        for (video, looping) in [(false, false), (true, false), (false, true), (true, true)] {
-            let mut player =
-                super::VideoPlayer::stream_ready_disconnected_for_test("tail.flac".into());
-            player.configure_native_timing_for_test(30.0, 30.0, true, false);
-            player.info.as_mut().unwrap().has_video = video;
-            player.info.as_mut().unwrap().has_audio = true;
-            player.set_loop_enabled(looping);
-            player.notify_demux_exhausted_for_test();
-            let request = super::audio_device::AudioOutputRequest::isolated_for_test(
-                player.engine_event_tx.clone(),
-            );
-            let mut format =
-                super::audio_device::OpenedFormat::shared(44_100, "fake".into(), "fake".into());
-            format.backend = super::audio_device::BackendKind::WasapiExclusive;
-            format.device_buffer_duration = std::time::Duration::from_millis(40);
-            request.set_ready_format_for_test(format);
-            assert!(
-                player
-                    .clock
-                    .audio_output_request
-                    .set(request.clone())
-                    .is_ok()
-            );
-            player.tick(&egui::Context::default());
-            let serial = player.current_seek_serial();
-            let queue = RefCell::new(std::collections::VecDeque::new());
-            let marked_tail_consumed = Cell::new(false);
-            let writes = Cell::new(0);
-            let elapsed = Cell::new(0u64);
-            let consumed = Cell::new(0u64);
-            let start = std::time::Instant::now();
-            render_loop(
-                1764,
-                std::time::Duration::from_millis(220),
-                || Ok::<_, &str>(queue.borrow().len() as u32),
-                |frames| {
-                    for n in 0..frames {
-                        // The final PCM frame has a distinct amplitude; later writes are silence.
-                        queue
-                            .borrow_mut()
-                            .push_back(if writes.get() == 0 && n == frames - 1 {
-                                0.75f32
-                            } else {
-                                0.0
-                            });
-                    }
-                    writes.set(writes.get() + 1);
-                    Ok(())
-                },
-                || Ok(()),
-                || Ok(()),
-                || {
-                    let ms = elapsed.get() + 5;
-                    elapsed.set(ms);
-                    let total = ms * 44_100 / 1000 / 512 * 512;
-                    for _ in consumed.get()..total {
-                        if queue.borrow_mut().pop_front().unwrap() == 0.75 {
-                            marked_tail_consumed.set(true);
+        for native in [false, true] {
+            for (video, looping) in [(false, false), (true, false), (false, true), (true, true)] {
+                let mut player = super::VideoPlayer::stream_ready_disconnected_for_test(
+                    if video { "tail.mp4" } else { "tail.flac" }.into(),
+                );
+                player.configure_native_timing_for_test(30.0, 30.0, true, false);
+                if !native {
+                    player.native_output = None;
+                }
+                player.info.as_mut().unwrap().has_video = video;
+                player.info.as_mut().unwrap().has_audio = true;
+                player.audio =
+                    Some(super::audio::AudioOutput::connected_without_output_for_test(44_100));
+                player.clock.set_volume(1.0);
+                player.set_loop_enabled(looping);
+                let request = super::audio_device::AudioOutputRequest::isolated_for_test(
+                    player.engine_event_tx.clone(),
+                );
+                let mut format =
+                    super::audio_device::OpenedFormat::shared(44_100, "fake".into(), "fake".into());
+                format.backend = super::audio_device::BackendKind::WasapiExclusive;
+                format.device_buffer_duration = std::time::Duration::from_millis(40);
+                request.set_ready_format_for_test(format);
+                assert!(
+                    player
+                        .clock
+                        .audio_output_request
+                        .set(request.clone())
+                        .is_ok()
+                );
+                let serial = player.current_seek_serial();
+                let player = RefCell::new(player);
+                let queue = RefCell::new(std::collections::VecDeque::new());
+                let marked_tail_consumed = Cell::new(false);
+                let checked_48ms = Cell::new(false);
+                let pcm_frames_written = Cell::new(0);
+                let elapsed = Cell::new(0u64);
+                let consumed = Cell::new(0u64);
+                let start = std::time::Instant::now();
+                render_loop(
+                    1764,
+                    std::time::Duration::from_millis(220),
+                    || Ok::<_, &str>(queue.borrow().len() as u32),
+                    |frames| {
+                        let player = player.borrow();
+                        let mut samples = vec![0.0; frames as usize * 2];
+                        let (pcm, _) = player.audio.as_ref().unwrap().fill_samples_without_device_for_test(
+                            &mut samples, &player.clock, &player.engine_state_atomic,
+                        );
+                        pcm_frames_written.set(pcm_frames_written.get() + pcm);
+                        queue.borrow_mut().extend(samples.chunks_exact(2).map(|frame| frame[0]));
+                        Ok(())
+                    },
+                    || {
+                        // Start with 40ms already in the device, THEN leave 800 PCM frames
+                        // (18.14ms, below the 20ms quiet threshold) in the player's queue.
+                        assert_eq!(queue.borrow().len(), 1764);
+                        assert!(queue.borrow().iter().all(|sample| *sample == 0.0));
+                        let mut tail = vec![0.25; 800 * 2];
+                        tail[799 * 2..].copy_from_slice(&[0.75, -0.75]);
+                        let mut player = player.borrow_mut();
+                        player.audio.as_ref().unwrap().queue_processed_samples_for_test(tail, 29.98, &player.clock);
+                        assert!(player.clock.audio_processed_secs() > 0.018);
+                        assert!(player.clock.audio_processed_secs() < super::EOF_DRAIN_AUDIO_QUIET_TOL);
+                        player.notify_demux_exhausted_for_test();
+                        player.tick(&egui::Context::default());
+                        assert!(player.eof_loop_quiet_since.is_some());
+                        Ok(())
+                    },
+                    || Ok(()),
+                    || {
+                        // Sample the old deadline exactly, in addition to 5ms timer wakes.
+                        let ms = match elapsed.get() {
+                            45 => 48,
+                            48 => 50,
+                            previous => previous + 5,
+                        };
+                        elapsed.set(ms);
+                        let total = ms * 44_100 / 1000 / 512 * 512;
+                        for _ in consumed.get()..total {
+                            if queue.borrow_mut().pop_front().unwrap() == 0.75 {
+                                marked_tail_consumed.set(true);
+                            }
                         }
-                    }
-                    consumed.set(total);
-                    player.backdate_eof_quiet_for_test(std::time::Duration::from_millis(ms));
-                    player.tick(&egui::Context::default());
-                    let ended = if looping {
-                        player.current_seek_serial() != serial
-                    } else {
-                        !player.is_playing()
-                    };
-                    if ms < 88 {
-                        assert!(!ended);
-                    }
-                    if ended {
-                        assert!(marked_tail_consumed.get());
-                        return Ok(Wake::Stop);
-                    }
-                    assert!(ms < 100, "EOF did not complete");
-                    Ok(Wake::Audio)
-                },
-                || start + std::time::Duration::from_millis(elapsed.get()),
-                || "full timeout",
-            )
-            .unwrap();
-            request.close();
+                        consumed.set(total);
+                        let mut player = player.borrow_mut();
+                        player.backdate_eof_quiet_for_test(std::time::Duration::from_millis(ms));
+                        player.tick(&egui::Context::default());
+                        let ended = if looping {
+                            player.current_seek_serial() != serial
+                        } else {
+                            !player.is_playing()
+                        };
+                        if ms == 48 {
+                            checked_48ms.set(true);
+                            assert_eq!(pcm_frames_written.get(), 800);
+                            // At 48ms the device has consumed only 2048 frames, but the
+                            // marked tail ends at frame 1764+800=2564 (consumed at ~70ms).
+                            assert!(!marked_tail_consumed.get());
+                            assert!(!ended, "48ms cuts queued PCM: native={native}, video={video}, looping={looping}");
+                        }
+                        if ms < 88 {
+                            assert!(
+                                !ended,
+                                "EOF before 88ms: native={native}, video={video}, looping={looping}, ms={ms}"
+                            );
+                        }
+                        if ended {
+                            assert!(checked_48ms.get());
+                            assert!(marked_tail_consumed.get(), "EOF must follow physical tail consumption");
+                            assert_eq!(pcm_frames_written.get(), 800);
+                            return Ok(Wake::Stop);
+                        }
+                        assert!(ms < 100, "EOF did not complete");
+                        Ok(Wake::Audio)
+                    },
+                    || start + std::time::Duration::from_millis(elapsed.get()),
+                    || "full timeout",
+                )
+                .unwrap();
+                request.close();
+            }
         }
     }
 

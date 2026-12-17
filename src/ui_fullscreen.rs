@@ -110930,7 +110930,13 @@ mod music_overflow_tests {
     }
 
     fn install_fixture_media(app: &mut App, path: std::path::PathBuf) {
-        app.items = vec![GridItem::Audio(path.clone())];
+        app.items = vec![
+            if path.extension().is_some_and(|extension| extension == "mp4") {
+                GridItem::Video(path.clone())
+            } else {
+                GridItem::Audio(path.clone())
+            },
+        ];
         app.thumbnails = vec![ThumbnailState::Pending];
         app.visible_indices = vec![0];
         app.fullscreen_idx = Some(0);
@@ -111433,7 +111439,21 @@ mod music_overflow_tests {
             for scanning in [false, true] {
                 let (mut app, ctx) = fixture();
                 if video_audio {
+                    let path = app.tmp.path().join("music-overflow.mp4");
+                    install_fixture_media(&mut app, path);
+                    assert!(
+                        !app.fs_music_view_active(0),
+                        "video requires audio mode: video_audio={video_audio}, scanning={scanning}"
+                    );
                     app.video_audio_mode = Some(0);
+                    assert!(
+                        matches!(app.items.get(0), Some(GridItem::Video(_))),
+                        "video_audio={video_audio}, scanning={scanning}"
+                    );
+                    assert!(
+                        app.fs_music_view_active(0),
+                        "video_audio={video_audio}, scanning={scanning}"
+                    );
                 }
                 let path = match app.fs_cache.get_mut(&0).unwrap() {
                     FsCacheEntry::Video { player, .. } => {
@@ -111442,6 +111462,8 @@ mod music_overflow_tests {
                     }
                     _ => unreachable!(),
                 };
+                assert_eq!(app.music_analysis_source.as_ref().unwrap().path, path);
+                assert_eq!(app.fs_music_source_for_idx(0), Some(path.clone()));
                 if scanning {
                     app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
                         owner_context_id: crate::app::ViewerContextId::for_test(0),
@@ -111520,7 +111542,11 @@ mod music_overflow_tests {
                     text(&shape.shape, &mut painted);
                 }
                 assert!(
-                    painted.contains("music-overflow.flac"),
+                    painted.contains(if video_audio {
+                        "music-overflow.mp4"
+                    } else {
+                        "music-overflow.flac"
+                    }),
                     "video_audio={video_audio}, scanning={scanning}, painted={painted:?}"
                 );
                 assert!(

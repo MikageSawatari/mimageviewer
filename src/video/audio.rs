@@ -514,6 +514,28 @@ impl AudioOutput {
     }
 
     #[cfg(test)]
+    pub(crate) fn queue_processed_samples_for_test(
+        &self,
+        samples: Vec<f32>,
+        pts: f64,
+        clock: &AvClock,
+    ) {
+        let mut buf = self.buffer.lock().unwrap();
+        let duration_secs = samples.len() as f64 / buf.samples_per_sec;
+        let seek_serial = clock.current_seek_serial();
+        buf.processed.push_back(ProcessedChunk {
+            samples,
+            audible_pts_secs: pts,
+            duration_secs,
+            source_secs_per_output_sec: 1.0,
+            seek_serial,
+            pdc_latency_secs_at_process: 0.0,
+            effetune_generation: None,
+        });
+        publish_buffer_secs(&buf, clock);
+    }
+
+    #[cfg(test)]
     pub(crate) fn fill_samples_without_device_for_test(
         &self,
         samples: &mut [f32],
@@ -4818,15 +4840,17 @@ mod tests {
                 let queued = Cell::new(0u32);
                 let device_consumed = Cell::new(0u64);
                 let writes = Cell::new(0u64);
+                let supplied = Cell::new(0usize);
+                let split_chunk = Cell::new(false);
                 let wakes = Cell::new(0usize);
+                let write_lengths = std::cell::RefCell::new(std::collections::BTreeSet::new());
                 render_loop(
                     1764,
                     std::time::Duration::from_millis(220),
                     || Ok::<_, &str>(queued.get()),
                     |frames| {
                         let secs = elapsed.get() as f64 / 1e9;
-                        let silent = (scenario == "initial_silence" && secs < 1.0)
-                            || (scenario == "queue_exhausted" && secs > 50.0);
+                        let silent = scenario == "initial_silence" && secs < 1.0;
                         let paused = scenario == "pause_resume" && (30.0..32.0).contains(&secs);
                         state.store(
                             if paused {
@@ -4837,21 +4861,52 @@ mod tests {
                             Ordering::Release,
                         );
                         if !silent && !paused {
-                            let pts = diagnostics.output_frames_total.load(Ordering::Acquire)
-                                as f64
-                                / 44_100.0;
-                            buffer.lock().unwrap().processed.push_back(make_chunk(
-                                vec![0.25; frames as usize * 2],
-                                pts,
-                                88_200.0,
-                            ));
+                            // Source packet boundaries are independent of every device write.
+                            // A finite 50.04s source also exercises a partial final callback.
+                            let source_frames = if scenario == "queue_exhausted" {
+                                44_100 * 50 + 1764
+                            } else {
+                                44_100 * 110
+                            };
+                            let mut buf = buffer.lock().unwrap();
+                            let mut queued_frames = (buf
+                                .processed
+                                .iter()
+                                .map(|chunk| chunk.samples.len())
+                                .sum::<usize>()
+                                - buf.drain_offset_in_first)
+                                / 2;
+                            // Keep a fixed producer lead, without sizing packets to the output slice.
+                            while queued_frames < 1764 && supplied.get() < source_frames {
+                                let offset = supplied.get();
+                                let packet_frames = (source_frames - offset).min(257);
+                                buf.processed.push_back(make_chunk(
+                                    vec![0.25; packet_frames * 2],
+                                    offset as f64 / 44_100.0,
+                                    88_200.0,
+                                ));
+                                supplied.set(offset + packet_frames);
+                                queued_frames += packet_frames;
+                            }
+                        }
+                        let consumed_before =
+                            diagnostics.output_frames_total.load(Ordering::Acquire);
+                        if writes.get() > 0 {
+                            write_lengths.borrow_mut().insert(frames);
                         }
                         let mut out = vec![0.0; frames as usize * 2];
                         super::super::clock::with_audio_output_wall_for_test(
                             start + std::time::Duration::from_nanos(elapsed.get()),
                             || fill_output(&mut out, &buffer, &clock, &state, &diagnostics, None),
                         );
-                        if silent || paused {
+                        split_chunk.set(
+                            split_chunk.get() || buffer.lock().unwrap().drain_offset_in_first > 0,
+                        );
+                        if (scenario == "initial_silence" && secs < 1.0)
+                            || paused
+                            || (scenario == "queue_exhausted"
+                                && consumed_before == 44_100 * 50 + 1764)
+                        {
                             assert!(out.iter().all(|sample| *sample == 0.0));
                         }
                         writes.set(writes.get() + frames as u64);
@@ -4862,10 +4917,11 @@ mod tests {
                     || Ok(()),
                     || {
                         let n = wakes.get();
-                        if n == 20_000 {
+                        if n == 10_000 {
                             return Ok(Wake::Stop);
                         }
-                        let ns = elapsed.get() + [3, 7, 4, 6, 5][n % 5] * 1_000_000;
+                        let ns =
+                            elapsed.get() + [3, 7, 20, 5, 25, 4, 6, 15, 5, 10][n % 10] * 1_000_000;
                         elapsed.set(ns);
                         let target = ns * 44_100 / 1_000_000_000 / quantum as u64 * quantum as u64;
                         let take = (target - device_consumed.get()) as u32;
@@ -4879,7 +4935,15 @@ mod tests {
                     || "full timeout",
                 )
                 .unwrap();
+                assert!(split_chunk.get(), "output must split a source packet");
                 assert_eq!(writes.get() - 1764, device_consumed.get());
+                assert!(write_lengths.borrow().contains(&quantum));
+                assert!(
+                    write_lengths.borrow().contains(&(quantum * 2)),
+                    "lengths={:?}",
+                    write_lengths.borrow()
+                );
+                assert_eq!(elapsed.get(), 100_000_000_000);
                 let consumed_secs =
                     diagnostics.output_frames_total.load(Ordering::Acquire) as f64 / 44_100.0;
                 // The clock reports written PCM, including the initial prefill. Its 1.02 cap
@@ -4895,7 +4959,8 @@ mod tests {
                     "queue_exhausted" => 50.04,
                     _ => 100.04,
                 };
-                // 40ms prefill + <= one device quantum and one 7ms wake at each boundary.
+                // 40ms prefill; at each transport boundary the 25ms maximum wake plus
+                // one device quantum stays within the 40ms tolerance.
                 assert!(
                     (consumed_secs - expected).abs() < 0.040,
                     "{scenario}: {consumed_secs}"

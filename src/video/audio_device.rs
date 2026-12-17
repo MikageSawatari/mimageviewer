@@ -232,6 +232,13 @@ impl AudioOutputRequest {
     pub fn state(&self) -> OutputState {
         self.inner.lock().unwrap().state.clone()
     }
+    /// Copy only the live device latency; do not clone endpoint labels on every tick.
+    pub(super) fn ready_device_buffer_duration(&self) -> Duration {
+        match &self.inner.lock().unwrap().state {
+            OutputState::Ready { format, .. } => format.device_buffer_duration,
+            _ => Duration::ZERO,
+        }
+    }
     pub(super) fn event_sender(&self) -> &super::EngineEventSender {
         &self.wake
     }
@@ -704,6 +711,28 @@ mod tests {
     }
     fn pending(request: &AudioOutputRequest) {
         request.inner.lock().unwrap().state = OutputState::Pending;
+    }
+
+    #[test]
+    fn ready_device_buffer_duration_returns_only_the_live_format_duration() {
+        let request = request();
+        assert_eq!(request.ready_device_buffer_duration(), Duration::ZERO);
+        pending(&request);
+        assert_eq!(request.ready_device_buffer_duration(), Duration::ZERO);
+        let mut exclusive = format();
+        exclusive.backend = BackendKind::WasapiExclusive;
+        exclusive.device_buffer_duration = Duration::from_millis(40);
+        request.set_ready_format_for_test(exclusive);
+        assert_eq!(
+            request.ready_device_buffer_duration(),
+            Duration::from_millis(40)
+        );
+        request.set_ready_format_for_test(format());
+        assert_eq!(request.ready_device_buffer_duration(), Duration::ZERO);
+        request.lost(OutputFailure::DeviceLost("removed".into()));
+        assert_eq!(request.ready_device_buffer_duration(), Duration::ZERO);
+        request.close();
+        assert_eq!(request.ready_device_buffer_duration(), Duration::ZERO);
     }
 
     #[test]
