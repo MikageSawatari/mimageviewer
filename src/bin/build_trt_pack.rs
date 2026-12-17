@@ -418,23 +418,44 @@ const PE_INPUT_PATHS_ENV: &str = "MIV_TRT_PE_INPUT_PATHS_JSON";
 #[cfg(any(windows, test))]
 const PE_REPORT_PATH_ENV: &str = "MIV_TRT_PE_REPORT_PATH";
 #[cfg(any(windows, test))]
-const PE_GATE_CODE: &str = "$ErrorActionPreference = 'Stop'; $inputPaths = @(ConvertFrom-Json -InputObject $env:MIV_TRT_PE_INPUT_PATHS_JSON); & 'scripts/check-vcrt-pe-dependencies.ps1' -InputPaths $inputPaths -ReportPath $env:MIV_TRT_PE_REPORT_PATH; if (-not $?) { exit 1 }";
+const PE_SCRIPT_PATH_ENV: &str = "MIV_TRT_PE_SCRIPT_PATH";
+
+#[cfg(any(windows, test))]
+fn pe_gate_code() -> &'static str {
+    // PS5.1 ConvertFrom-Json emits an array as one pipeline object. Assign it
+    // directly, without @(), as in check-dependency-updates.ps1::Get-GitHubJson.
+    r#"$ErrorActionPreference = 'Stop';
+$inputPaths = ConvertFrom-Json -InputObject $env:MIV_TRT_PE_INPUT_PATHS_JSON;
+if ($inputPaths.Count -ne 17) { throw 'Expected exactly 17 PE input paths' };
+& $env:MIV_TRT_PE_SCRIPT_PATH -InputPaths $inputPaths -ReportPath $env:MIV_TRT_PE_REPORT_PATH;
+if (-not $?) { exit 1 }"#
+}
 
 /// Paths are data in child-only environment variables, never PowerShell source.
 #[cfg(any(windows, test))]
 fn pe_gate_command(paths: &[PathBuf]) -> Result<std::process::Command, String> {
+    pe_gate_command_for_script(paths, Path::new("scripts/check-vcrt-pe-dependencies.ps1"))
+}
+
+#[cfg(any(windows, test))]
+fn pe_gate_command_for_script(
+    paths: &[PathBuf],
+    script: &Path,
+) -> Result<std::process::Command, String> {
     let json = serde_json::to_string(paths).map_err(|e| e.to_string())?;
     let mut command = std::process::Command::new("powershell");
     command
         .args([
             "-NoProfile",
+            "-NonInteractive",
             "-ExecutionPolicy",
             "Bypass",
             "-Command",
-            PE_GATE_CODE,
+            pe_gate_code(),
         ])
         .env(PE_INPUT_PATHS_ENV, json)
-        .env(PE_REPORT_PATH_ENV, PE_REPORT_PATH);
+        .env(PE_REPORT_PATH_ENV, PE_REPORT_PATH)
+        .env(PE_SCRIPT_PATH_ENV, script);
     Ok(command)
 }
 
@@ -1073,15 +1094,19 @@ fn is_leap(y: u32) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn pack_pe_command_preserves_seventeen_paths_as_json_data() {
-        let paths: Vec<PathBuf> = (0..17)
+    fn pe_test_paths() -> Vec<PathBuf> {
+        (0..17)
             .map(|index| {
                 PathBuf::from(format!(
                     r"C:\日本語 folder\O'Brien‘左’右\runtime {index}.dll"
                 ))
             })
-            .collect();
+            .collect()
+    }
+
+    #[test]
+    fn pack_pe_command_preserves_seventeen_paths_as_json_data() {
+        let paths = pe_test_paths();
         let parent_env = std::env::var_os(PE_INPUT_PATHS_ENV);
         let command = pe_gate_command(&paths).unwrap();
         let args: Vec<_> = command
@@ -1092,30 +1117,92 @@ mod tests {
             args,
             [
                 "-NoProfile",
+                "-NonInteractive",
                 "-ExecutionPolicy",
                 "Bypass",
                 "-Command",
-                PE_GATE_CODE
+                pe_gate_code()
             ]
         );
         let env: BTreeMap<_, _> = command
             .get_envs()
             .map(|(key, value)| (key.to_str().unwrap(), value.unwrap().to_str().unwrap()))
             .collect();
-        assert_eq!(env.len(), 2);
+        assert_eq!(env.len(), 3);
         let decoded: Vec<PathBuf> = serde_json::from_str(env[PE_INPUT_PATHS_ENV]).unwrap();
         assert_eq!(decoded.len(), 17);
         assert_eq!(decoded, paths);
         assert_eq!(env[PE_REPORT_PATH_ENV], PE_REPORT_PATH);
+        assert_eq!(
+            env[PE_SCRIPT_PATH_ENV],
+            "scripts/check-vcrt-pe-dependencies.ps1"
+        );
         assert_eq!(std::env::var_os(PE_INPUT_PATHS_ENV), parent_env);
         for path in &paths {
-            assert!(!PE_GATE_CODE.contains(path.to_str().unwrap()));
+            assert!(!pe_gate_code().contains(path.to_str().unwrap()));
         }
         let other = pe_gate_command(&[PathBuf::from("other.dll")]).unwrap();
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
             other.get_args().collect::<Vec<_>>()
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pack_pe_gate_powershell_51_preserves_paths_and_rejects_wrong_counts() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("日本語 space O'Brien ‘左’右");
+        fs::create_dir(&dir).unwrap();
+        let script = dir.join("capture.ps1");
+        // ASCII script: PS5.1 needs no BOM here. Write JSON explicitly as UTF-8
+        // without BOM, independently of the console code page.
+        fs::write(
+            &script,
+            br#"param([string[]] $InputPaths, [string] $ReportPath)
+$ErrorActionPreference = 'Stop'
+if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) {
+    throw 'This regression test requires Windows PowerShell 5.1'
+}
+$json = ConvertTo-Json -InputObject $InputPaths -Compress
+[System.IO.File]::WriteAllText($ReportPath, $json, [System.Text.UTF8Encoding]::new($false))
+"#,
+        )
+        .unwrap();
+        for count in [17, 0, 16, 18] {
+            let mut paths = pe_test_paths();
+            if count > paths.len() {
+                paths.push(dir.join("extra.dll"));
+            } else {
+                paths.truncate(count);
+            }
+            let received = dir.join(format!("received-{count}.json"));
+            // The same command builder and code function used by the real PE
+            // gate; only the called script and report destination are replaced.
+            let mut command = pe_gate_command_for_script(&paths, &script).unwrap();
+            command.env(PE_REPORT_PATH_ENV, &received);
+            let output = command.output().expect("start Windows PowerShell 5.1");
+            if count == 17 {
+                assert!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let decoded: Vec<PathBuf> =
+                    serde_json::from_slice(&fs::read(&received).unwrap()).unwrap();
+                assert_eq!(decoded.len(), 17);
+                assert_eq!(decoded, paths);
+            } else {
+                assert!(
+                    !output.status.success(),
+                    "unexpected success for {count} paths"
+                );
+                assert!(
+                    !received.exists(),
+                    "wrong count must fail before calling the script"
+                );
+            }
+        }
     }
 
     #[test]
