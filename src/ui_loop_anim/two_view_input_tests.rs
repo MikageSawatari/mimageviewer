@@ -55,9 +55,20 @@ fn two_view_point_effect_selection_addition_and_reselection_modes() {
         assert_ne!(id, 1);
         assert_eq!(s.ui.canvas_mode, CanvasMode::Effect);
         assert_eq!(canvas_input_owner(&edit(s).doc, &s.ui), InputOwner::Effect);
-        frame(&ctx, &render, s, vec![press([0.4, 0.4]), release([0.4, 0.4])]);
+        let old_centers = match &edit(s).doc.layers.last().unwrap().effect {
+            LoopAnimEffect::Ripple(p) => Some(p.centers.clone()),
+            _ => None,
+        };
+        let clicked = [0.4, 0.4];
+        frame(&ctx, &render, s, vec![press(clicked), release(clicked)]);
         match &edit(s).doc.layers.last().unwrap().effect {
-            LoopAnimEffect::Ripple(p) => assert!(!p.centers.is_empty()),
+            LoopAnimEffect::Ripple(p) => {
+                let old = old_centers.unwrap();
+                assert_eq!(p.centers.len(), old.len() + 1);
+                assert_eq!(&p.centers[..old.len()], old.as_slice());
+                let added = p.centers.last().unwrap();
+                for axis in 0..2 { assert!((added[axis] - clicked[axis]).abs() < 1e-5); }
+            },
             _ => assert_eq!(s.ui.path.len(), 1),
         }
         target(s, Some(id), CanvasMode::Range);
@@ -84,7 +95,7 @@ fn two_view_full_range_hint_brush_key_and_manual_brush_reclick() {
         .build_ui_state(full_panel, s);
     h.run();
     h.get_by_label("範囲を編集").click(); h.run();
-    h.get_by_label("筆で塗るには、マスクの種類を「手動」にします");
+    h.get_by_label("「全体」の「元の範囲」を筆で塗るには、マスクの種類を「手動」にします");
     let ctx = h.ctx.clone();
     let s = h.state_mut();
     let before = edit(s).doc.clone();
@@ -258,17 +269,75 @@ fn two_view_preview_input_rejected_even_under_enlarged_work_image() {
 }
 
 #[test]
+fn two_view_preview_secondary_cannot_confirm_polygon() {
+    let _input = crate::key_input::lock_test_input();
+    let render = render_state();
+    for zoom in [1., 8.] {
+        let ctx = egui::Context::default();
+        let mut s = fixture(&render, &ctx, manual(), Tool::Polygon);
+        s.ui.zoom = zoom;
+        let points = vec![[12., 12.], [40., 12.], [40., 32.]];
+        s.ui.mask.polygon = points.clone();
+        let before = edit(&s).doc.clone();
+        let p = area().right_center() + egui::vec2(40., 0.);
+        frame(&ctx, &render, &mut s, vec![egui::Event::PointerMoved(p),
+            screen_button(p, true, egui::PointerButton::Secondary),
+            screen_button(p, false, egui::PointerButton::Secondary)]);
+        assert_eq!(s.ui.mask.polygon, points);
+        assert_eq!(edit(&s).doc, before);
+        // Positive control: the same pending polygon confirms in the edit view.
+        let p = area().center();
+        frame(&ctx, &render, &mut s, vec![egui::Event::PointerMoved(p),
+            screen_button(p, true, egui::PointerButton::Secondary),
+            screen_button(p, false, egui::PointerButton::Secondary)]);
+        assert!(s.ui.mask.polygon.is_empty());
+        assert_ne!(edit(&s).doc, before);
+    }
+}
+
+#[test]
+fn two_view_shift_wheel_changes_radius_before_default_axis_mapping() {
+    let _input = crate::key_input::lock_test_input();
+    let render = render_state();
+    for unit in [egui::MouseWheelUnit::Line, egui::MouseWheelUnit::Point, egui::MouseWheelUnit::Page] {
+        let ctx = egui::Context::default();
+        let mut s = fixture(&render, &ctx, manual(), Tool::Brush);
+        let radius = s.ui.mask.radius;
+        let wheel = egui::Event::MouseWheel {
+            unit, delta: egui::vec2(0., 1.), modifiers: egui::Modifiers::SHIFT,
+            phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown,
+        };
+        let projected = crate::wheel_input::project_wheel_event(&wheel,
+            ctx.options(|o| o.input_options), 800.).unwrap();
+        assert_eq!(projected.delta.y, 0., "default Shift remaps the wheel horizontally");
+        let notches = crate::ui_helpers::shift_wheel_event_notches(&wheel).unwrap();
+        frame(&ctx, &render, &mut s, vec![movement([0.4, 0.4]), wheel]);
+        assert_eq!(s.ui.mask.radius, crate::manual_mask_tools::brush_radius_after_wheel(radius, notches, 1., 512.));
+        assert!(s.ui.mask.radius > radius);
+        assert_eq!(s.ui.zoom, 1.);
+        assert!(ctx.input(|i| i.events.iter().all(|e| !matches!(e, egui::Event::MouseWheel { .. }))));
+    }
+}
+
+#[test]
 fn two_view_edit_drag_keeps_capture_across_preview_boundary() {
     let _input = crate::key_input::lock_test_input();
     let render = render_state();
     let ctx = egui::Context::default();
     let mut s = fixture(&render, &ctx, manual(), Tool::Brush);
+    let before = edit(&s).doc.clone();
+    let edge = 24 * 64 + 62;
+    assert_eq!(alpha(edit(&s))[edge], 0);
     frame(&ctx, &render, &mut s, vec![press([0.8, 0.4])]);
     assert!(edit(&s).stroke.is_some());
     let p = area().right_center() + egui::vec2(40., 0.);
     frame(&ctx, &render, &mut s, vec![egui::Event::PointerMoved(p), screen_button(p, false, egui::PointerButton::Primary)]);
     assert!(edit(&s).stroke.is_none());
-    assert_ne!(edit(&s).doc.layers[0].mask, manual());
+    assert!(alpha(edit(&s))[edge] > 0, "captured drag paints near the far image edge");
+    frame(&ctx, &render, &mut s, key(egui::Key::Z, egui::Modifiers::CTRL));
+    assert_eq!(edit(&s).doc, before, "one Undo removes the complete crossing stroke");
+    let e = edit_mut(&mut s);
+    assert!(!e.history.undo(&mut e.doc));
 }
 
 #[test]
@@ -292,7 +361,7 @@ fn two_view_reset_uses_target_transition_and_clears_transients() {
 fn two_view_child_return_wheel_uses_child_pointer_position() {
     let _input = crate::key_input::lock_test_input();
     let render = render_state();
-    for shift in [false, true] {
+    for (shift, gone) in [false, true].into_iter().flat_map(|shift| [false, true].map(move |gone| (shift, gone))) {
         let ctx = egui::Context::default();
         let mut s = fixture(&render, &ctx, manual(), Tool::Brush);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 800.));
@@ -312,18 +381,29 @@ fn two_view_child_return_wheel_uses_child_pointer_position() {
         let dialog = export_dialog::Dialog::new(&edit.doc, s.export_options.clone(),
             std::path::PathBuf::from("C:/fixture.png"), None, std::path::PathBuf::from("C:/books"));
         s.phase = LoopAnimPhase::ExportDialog { edit, dialog, frozen_phase: 0.375 };
-        let p = preview_rect.center();
+        let p = if gone { edit_rect.center() } else { preview_rect.center() };
+        let mut child_events = vec![egui::Event::PointerMoved(p)];
+        if gone { child_events.push(screen_button(p, true, egui::PointerButton::Primary)); }
         ctx.run_ui(egui::RawInput {
             focused: true,
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 800.))),
-            events: vec![egui::Event::PointerMoved(p)], ..Default::default()
+            events: child_events, ..Default::default()
         }, |ui| { draw_session_with_input(ui.ctx(), &mut s, Instant::now(), &crate::keymap::Keymap::default(), Some(&render), false).unwrap(); })
             .drop_without_applying_deltas();
         let mut app = super::super::tests::app();
-        // The same transition used by the export child's Escape action.
+        // A release keeps interact_pos alive in this frame even after PointerGone.
+        let mut exit_events = key(egui::Key::Escape, egui::Modifiers::NONE);
+        if gone {
+            exit_events.push(screen_button(p, false, egui::PointerButton::Primary));
+            exit_events.push(egui::Event::PointerGone);
+        }
         ctx.run_ui(egui::RawInput { focused: true, screen_rect: Some(screen),
-            events: key(egui::Key::Escape, egui::Modifiers::NONE), ..Default::default() }, |ui| {
+            events: exit_events, ..Default::default() }, |ui| {
             draw_session_with_input(ui.ctx(), &mut s, Instant::now(), &crate::keymap::Keymap::default(), Some(&render), false).unwrap();
+            if gone {
+                assert_eq!(ui.ctx().input(|i| i.pointer.latest_pos()), None);
+                assert_eq!(ui.ctx().input(|i| i.pointer.interact_pos()), Some(p));
+            }
             app.handle_loop_anim_export_dialog(&mut s, ui.ctx());
         }).drop_without_applying_deltas();
         assert!(matches!(s.phase, LoopAnimPhase::Editing(_)), "Escape returns from the child");

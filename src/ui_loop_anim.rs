@@ -2302,29 +2302,31 @@ fn canvas(
         |sample| {
             let (button, input, click_count, holds) = match sample {
                 mask::Sample::Wheel {
+                    brush_notches,
                     position,
                     input,
                     ordinal,
                 } => {
-                    let accepted =
-                        position.is_some_and(|p| rect.contains(p)) && input.delta.y != 0.;
-                    if accepted {
-                        let wheel = input.delta.y;
-                        if input.modifiers.shift
-                            && canvas_input_owner(&edit.doc, state) == InputOwner::Mask
+                    let brush_notches = brush_notches.filter(|_| {
+                        canvas_input_owner(&edit.doc, state) == InputOwner::Mask
                             && matches!(
                                 state.mask.tool,
                                 Tool::Brush | Tool::EdgeBrush | Tool::GapFillBrush
                             )
-                        {
+                    });
+                    let accepted = position.is_some_and(|p| rect.contains(p))
+                        && brush_notches.map_or(input.delta.y != 0., |n| n.abs() > f32::EPSILON);
+                    if accepted {
+                        if let Some(notches) = brush_notches {
                             state.mask.radius = crate::manual_mask_tools::brush_radius_after_wheel(
                                 state.mask.radius,
-                                wheel / 50.,
+                                notches,
                                 1.,
                                 512.,
                             );
                         } else {
-                            state.zoom = (state.zoom * (wheel * 0.002).exp()).clamp(0.1, 16.);
+                            state.zoom =
+                                (state.zoom * (input.delta.y * 0.002).exp()).clamp(0.1, 16.);
                         }
                         crate::wheel_input::consume_wheel_segment(
                             ctx,

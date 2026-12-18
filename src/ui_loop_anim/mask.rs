@@ -1040,7 +1040,7 @@ pub(super) fn tool_panel_with_target(
     }
     if effective_target(mask, state.mask.target).is_none() {
         if full {
-            ui.weak("筆で塗るには、マスクの種類を「手動」にします");
+            ui.weak("「全体」の「元の範囲」を筆で塗るには、マスクの種類を「手動」にします");
         }
         if matches!(mask.source, LocalMask::Segmentation(_)) {
             ui.horizontal(|ui| {
