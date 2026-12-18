@@ -65,7 +65,6 @@ fn alpha(doc: &LoopAnimDoc) -> Vec<f32> {
 fn stroke_work_copies_once_and_preview_rect_matches_adoption_with_inversion_and_overrides() {
     for case in 0..4 {
         let mut ui = MaskUi {
-            active: true,
             radius: 4.,
             target: Target::Base,
             ..Default::default()
@@ -174,7 +173,6 @@ fn stroke_work_copies_once_and_preview_rect_matches_adoption_with_inversion_and_
 fn erased_empty_stroke_and_explicit_cancel_leave_adopted_pixels_and_history_untouched() {
     let source = source();
     let mut ui = MaskUi {
-        active: true,
         paint: false,
         target: Target::Base,
         radius: 3.,
@@ -520,7 +518,6 @@ mod gpu_tests {
                         source()
                     });
                     let mut ui = MaskUi {
-                        active: true,
                         tool,
                         target: selected,
                         radius: 4.,
@@ -614,7 +611,14 @@ mod gpu_tests {
                     app.local_adjust_mask_brush_radius = ui.radius;
                     app.local_adjust_mask_line_width = ui.line_width;
                     let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 800.));
-                    let canvas = transform();
+                    // Both handlers receive the same edit-view geometry. canvas()
+                    // takes an already split edit rect; it does not split it again.
+                    let canvas = CanvasTransform::fit(
+                        canvas_test::area().shrink(8.),
+                        initial.work_size,
+                        1.,
+                        egui::Vec2::ZERO,
+                    );
                     let display = DisplayedImageTransform::resolve(DisplayedImageTransformInput {
                         mirror_x: false,
                         pixel_fit: RectPixelFit::Texels,
@@ -698,7 +702,17 @@ mod gpu_tests {
                     );
                     let slot = SlotId::Layer(initial.layers[0].id);
                     let mut state = crate::ui_loop_anim::tests::state();
+                    // This fixture compares mask handlers, including Flow's mask.
+                    // Select Range before restoring the preselected shape, just as
+                    // the released side below starts with its shape selected.
+                    set_canvas_target(
+                        &mut edit,
+                        &mut state,
+                        Some(initial.layers[0].id),
+                        CanvasMode::Range,
+                    );
                     state.mask = ui;
+                    assert_eq!(canvas_input_owner(&edit.doc, &state), InputOwner::Mask);
                     for (frame, events) in frames.into_iter().enumerate() {
                         ctx.run_ui(
                             egui::RawInput {
@@ -957,7 +971,6 @@ fn lasso_finish_is_synchronous_for_release_and_close() {
     let source = source();
     for terminal in ["release", "focus_loss", "tool_switch", "close"] {
         let mut settings = MaskUi {
-            active: true,
             tool: Tool::Lasso,
             target: Target::Base,
             ..Default::default()
@@ -1015,7 +1028,6 @@ fn synchronous_mask_operations_2560x1440_report_comparable_timings() {
             local_adjust_core::LocalEffect::None,
         );
         let mut settings = MaskUi {
-            active: true,
             target: Target::Base,
             bucket_source: BucketSource::ImageColor,
             ..Default::default()

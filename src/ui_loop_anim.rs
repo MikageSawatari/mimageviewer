@@ -19,6 +19,8 @@ use jobs::{MaskJob, MaskJobHistory, MaskJobKind, MaskJobRequest, MaskLease};
 use mask::{MaskUi, Stroke};
 use opening::{LoadPlan, OpenRequest, ReadJob, ReadRequest};
 
+const LOOP_ANIM_TITLE: &str = "ループアニメーション (β)";
+
 pub(crate) struct LoopAnimSession(Box<Session>);
 /// One cancelled session owns all resources until every worker terminal arrives.
 pub(crate) struct LoopAnimTail(Box<Session>);
@@ -60,14 +62,17 @@ enum LoopAnimPhase {
     ExportDialog {
         edit: Editing,
         dialog: export_dialog::Dialog,
+        frozen_phase: f32,
     },
     Exporting {
         edit: Editing,
         operation: exporting::Operation,
+        frozen_phase: f32,
     },
     ExportDone {
         edit: Editing,
         summary: exporting::Summary,
+        frozen_phase: f32,
     },
     Loading(Loading),
     Editing(Editing),
@@ -115,7 +120,7 @@ struct LoopAnimUiState {
     selected_layer: Option<u32>,
     playback: Playback,
     aspect: AspectRatio,
-    export_view: bool,
+    canvas_mode: CanvasMode,
     zoom: f32,
     pan: egui::Vec2,
     path: Vec<[f32; 2]>,
@@ -169,13 +174,64 @@ struct CanvasInput {
     focused: bool,
 }
 
-impl LoopAnimUiState {
-    fn select_layer(&mut self, id: Option<u32>) {
-        self.selected_layer = id;
-        self.path.clear();
-        self.ripple_drag = None;
-        self.mask.polygon.clear();
-        self.mask.selected_shape = None;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CanvasMode {
+    Effect,
+    Range,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InputOwner {
+    Effect,
+    Mask,
+}
+
+fn point_effect(effect: &LoopAnimEffect) -> bool {
+    matches!(
+        effect,
+        LoopAnimEffect::Flow(_) | LoopAnimEffect::Sway(_) | LoopAnimEffect::Ripple(_)
+    )
+}
+
+fn canvas_input_owner(doc: &LoopAnimDoc, state: &LoopAnimUiState) -> InputOwner {
+    if state.canvas_mode == CanvasMode::Effect
+        && doc
+            .layers
+            .iter()
+            .any(|l| Some(l.id) == state.selected_layer && point_effect(&l.effect))
+    {
+        InputOwner::Effect
+    } else {
+        InputOwner::Mask
+    }
+}
+
+fn set_canvas_target(
+    edit: &mut Editing,
+    state: &mut LoopAnimUiState,
+    layer: Option<u32>,
+    mode: CanvasMode,
+) {
+    let changed_layer = state.selected_layer != layer;
+    let old_owner = canvas_input_owner(&edit.doc, state);
+    let mode = if changed_layer {
+        CanvasMode::Effect
+    } else {
+        mode
+    };
+    // New panel layers can exist only in its document copy. Their ID alone
+    // determines mode initialization; no lookup of the new layer is needed.
+    state.selected_layer = layer;
+    state.canvas_mode = mode;
+    if changed_layer || old_owner != canvas_input_owner(&edit.doc, state) {
+        edit.apply_mask_cleanup(
+            &mut state.mask,
+            crate::mask_edit::mask_interruption_cleanup(true),
+        );
+        state.path.clear();
+        state.ripple_drag = None;
+        state.view_drag = None;
+        state.short_space = None;
     }
 }
 
@@ -641,7 +697,7 @@ impl Session {
                 selected_layer: None,
                 playback: Playback::Paused(0.),
                 aspect: export_options.aspect,
-                export_view: false,
+                canvas_mode: CanvasMode::Effect,
                 zoom: 1.,
                 pan: egui::Vec2::ZERO,
                 path: Vec::new(),
@@ -666,7 +722,9 @@ impl Session {
             | LoopAnimPhase::ConfirmClearFixed { edit, .. }
             | LoopAnimPhase::ExportDialog { edit, .. }
             | LoopAnimPhase::ExportDone { edit, .. } => edit.worker.cancel(),
-            LoopAnimPhase::Exporting { operation, edit } => {
+            LoopAnimPhase::Exporting {
+                operation, edit, ..
+            } => {
                 operation.cancel();
                 edit.worker.cancel();
             }
@@ -859,6 +917,10 @@ impl Session {
                             .unwrap_or_else(|| self.export_options.clone()),
                     );
                     self.ui.aspect = self.export_options.aspect;
+                    self.ui.playback = Playback::Playing {
+                        started: Instant::now(),
+                        position: 0.,
+                    };
                     LoopAnimPhase::Editing(edit)
                 }
                 Err(message) => LoopAnimPhase::Loading(Loading::Failed(message)),
@@ -923,32 +985,29 @@ impl Editing {
         let tool = crate::mask_edit::mask_tool_switch_cleanup(before.tool, state.mask.tool);
         self.apply_mask_cleanup(&mut state.mask, target);
         self.apply_mask_cleanup(&mut state.mask, tool);
-        if before.active && !state.mask.active {
-            self.apply_mask_cleanup(
-                &mut state.mask,
-                crate::mask_edit::mask_interruption_cleanup(true),
-            );
-        }
     }
     fn history_ui_boundary(&mut self, state: &mut LoopAnimUiState, previous_index: Option<usize>) {
         self.apply_mask_cleanup(
             &mut state.mask,
             crate::mask_edit::mask_interruption_cleanup(true),
         );
-        if state
+        let layer = if state
             .selected_layer
             .is_some_and(|id| !self.doc.layers.iter().any(|l| l.id == id))
         {
-            state.selected_layer = self
-                .doc
+            self.doc
                 .layers
                 .get(
                     previous_index
                         .unwrap_or(0)
                         .min(self.doc.layers.len().saturating_sub(1)),
                 )
-                .map(|l| l.id);
-        }
+                .map(|l| l.id)
+        } else {
+            state.selected_layer
+        };
+        let mode = state.canvas_mode;
+        set_canvas_target(self, state, layer, mode);
         let slot = state.selected_layer.map_or(SlotId::Freeze, SlotId::Layer);
         if let Some(mask) = mask::mask_ref(&self.doc, slot) {
             state.mask.target = mask::effective_target(mask, state.mask.target)
@@ -1203,11 +1262,9 @@ impl Editing {
             .uploads
             .retire_applied_previews(&mut self.pending_previews)
         {
-            self.preview = self.preview.with_editing(
-                &render.device,
-                self.render_previews(),
-                self.preview.overlay_slot(),
-            );
+            self.preview = self
+                .preview
+                .with_editing(&render.device, self.render_previews());
             ctx.request_repaint();
         }
         Ok(())
@@ -1743,15 +1800,27 @@ fn finish_path(ui_state: &mut LoopAnimUiState, doc: &mut LoopAnimDoc) -> bool {
     true
 }
 
+#[cfg(test)]
 fn panel_body(
     ui: &mut egui::Ui,
     doc: &mut LoopAnimDoc,
     state: &mut LoopAnimUiState,
     warnings: Option<&DeriveWarnings>,
 ) -> (bool, Option<FixedTarget>) {
+    panel_body_with_target(ui, doc, state, warnings, &mut tests::panel_target)
+}
+
+fn panel_body_with_target(
+    ui: &mut egui::Ui,
+    doc: &mut LoopAnimDoc,
+    state: &mut LoopAnimUiState,
+    warnings: Option<&DeriveWarnings>,
+    set_target: &mut impl FnMut(&mut LoopAnimUiState, Option<u32>, CanvasMode),
+) -> (bool, Option<FixedTarget>) {
     if let Some(camera) = doc.camera {
         state.aspect = camera.aspect;
     }
+    let mode = state.canvas_mode;
     let before_slot = state.selected_layer.map_or(SlotId::Freeze, SlotId::Layer);
     let before_source_kind =
         mask::mask_ref(doc, before_slot).map(|m| std::mem::discriminant(&m.source));
@@ -1784,7 +1853,7 @@ fn panel_body(
                     effect,
                     mask: AnimMask::default(),
                 });
-                state.select_layer(Some(id));
+                set_target(state, Some(id), mode);
                 changed = true;
                 ui.close();
             }
@@ -1814,7 +1883,7 @@ fn panel_body(
                     )
                     .clicked()
                 {
-                    state.select_layer(Some(layer.id));
+                    set_target(state, Some(layer.id), mode);
                 }
                 if ui.small_button("削除").clicked() {
                     remove = Some(layer.id);
@@ -1841,7 +1910,7 @@ fn panel_body(
     if let Some(id) = remove {
         doc.layers.retain(|layer| layer.id != id);
         if state.selected_layer == Some(id) {
-            state.select_layer(doc.layers.last().map(|layer| layer.id));
+            set_target(state, doc.layers.last().map(|layer| layer.id), mode);
         }
         changed = true;
     }
@@ -1862,8 +1931,7 @@ fn panel_body(
             .selectable_label(state.selected_layer.is_none(), "動かさない範囲")
             .clicked()
         {
-            state.select_layer(None);
-            state.mask.active = true;
+            set_target(state, None, mode);
         }
     });
     let mut camera_on = doc.camera.is_some();
@@ -1894,6 +1962,35 @@ fn panel_body(
         .find(|layer| Some(layer.id) == state.selected_layer)
     {
         ui.push_id(layer.id, |ui| {
+            if point_effect(&layer.effect) {
+                ui.horizontal(|ui| {
+                    let label = if matches!(layer.effect, LoopAnimEffect::Ripple(_)) {
+                        "中心を置く"
+                    } else {
+                        "線を置く"
+                    };
+                    for (mode, label) in [
+                        (CanvasMode::Effect, label),
+                        (CanvasMode::Range, "範囲を編集"),
+                    ] {
+                        if ui
+                            .selectable_label(state.canvas_mode == mode, label)
+                            .clicked()
+                        {
+                            let id = state.selected_layer;
+                            set_target(state, id, mode);
+                        }
+                    }
+                });
+                let hint = if matches!(layer.effect, LoopAnimEffect::Ripple(_)) {
+                    "編集の画面でクリックして中心を置き、中心をドラッグして動かします。"
+                } else {
+                    "編集の画面でクリックして点を置き、ダブルクリックか「線を確定」で決めます。"
+                };
+                if state.canvas_mode == CanvasMode::Effect {
+                    ui.label(hint);
+                }
+            }
             ui.heading(layer.effect.kind().label());
             let name = crate::ime_focus::show_singleline(ui, &mut layer.name, None, |edit| {
                 edit.char_limit(limits::MAX_NAME_CHARS).desired_width(240.)
@@ -1947,7 +2044,7 @@ fn panel_body(
                 .unwrap_or(crate::app::LocalAdjustMaskEditTarget::None);
         state.mask.selected_shape = None;
     }
-    changed |= mask::tool_panel(ui, doc, state);
+    changed |= mask::tool_panel_with_target(ui, doc, state, set_target);
     if confirm_path {
         changed |= finish_path(state, doc);
     }
@@ -2020,7 +2117,7 @@ fn handle_canvas_input(
     transform: &CanvasTransform,
     input: CanvasInput,
 ) -> bool {
-    if state.export_view || !input.focused {
+    if !input.focused {
         state.ripple_drag = None;
         return false;
     }
@@ -2112,6 +2209,76 @@ fn handle_canvas_input(
     changed
 }
 
+fn split_canvas(canvas: egui::Rect, landscape: bool) -> (egui::Rect, egui::Rect) {
+    let gap = 8.;
+    if landscape {
+        let half = ((canvas.height() - gap) * 0.5).max(0.);
+        (
+            egui::Rect::from_min_size(canvas.min, egui::vec2(canvas.width(), half)),
+            egui::Rect::from_min_max(
+                egui::pos2(canvas.left(), canvas.bottom() - half),
+                canvas.max,
+            ),
+        )
+    } else {
+        let half = ((canvas.width() - gap) * 0.5).max(0.);
+        (
+            egui::Rect::from_min_size(canvas.min, egui::vec2(half, canvas.height())),
+            egui::Rect::from_min_max(egui::pos2(canvas.right() - half, canvas.top()), canvas.max),
+        )
+    }
+}
+
+// Paint only: the heading must not allocate space or intercept canvas input.
+fn paint_canvas_heading(ui: &egui::Ui, rect: egui::Rect, text: &str) {
+    let painter = ui.painter().with_clip_rect(rect);
+    let color = ui.visuals().weak_text_color();
+    let galley = painter.layout_no_wrap(
+        text.into(),
+        egui::TextStyle::Small.resolve(ui.style()),
+        color,
+    );
+    let pos = rect.min + egui::vec2(8., 8.);
+    painter.rect_filled(
+        egui::Rect::from_min_size(pos, galley.size()).expand(3.),
+        3.,
+        ui.visuals().window_fill().gamma_multiply(0.85),
+    );
+    painter.galley(pos, galley, color);
+}
+
+fn paint_preview(
+    ui: &mut egui::Ui,
+    edit: &Editing,
+    state: &LoopAnimUiState,
+    phase: f32,
+    format: ExportFormat,
+) {
+    let rect = ui
+        .allocate_exact_size(ui.available_size(), egui::Sense::hover())
+        .0;
+    let size = exporting::available_preview_size(&edit.doc, state.aspect, format);
+    let paint = CanvasTransform::fit(rect.shrink(8.), size, 1., egui::Vec2::ZERO).rect();
+    ui.painter()
+        .with_clip_rect(rect)
+        .add(egui_wgpu::Callback::new_paint_callback(
+            paint.intersect(rect),
+            LoopAnimShaderCallback {
+                view: CanvasView::Preview,
+                overlay: None,
+                preview: edit.preview.clone(),
+                doc: edit.doc.clone(),
+                phase,
+                paint,
+                crop: camera_crop(
+                    &edit.doc,
+                    phase,
+                    rect_array(state.aspect.crop(edit.doc.work_size)),
+                ),
+            },
+        ));
+}
+
 fn canvas(
     ui: &mut egui::Ui,
     edit: &mut Editing,
@@ -2119,7 +2286,7 @@ fn canvas(
     phase: f32,
     keymap: &crate::keymap::Keymap,
     render: &egui_wgpu::RenderState,
-    format: ExportFormat,
+    _format: ExportFormat,
 ) -> Result<(), String> {
     use crate::app::LocalAdjustMaskTool as Tool;
     use crate::mask_edit::{
@@ -2146,7 +2313,7 @@ fn canvas(
         slot: state.selected_layer.map_or(SlotId::Freeze, SlotId::Layer),
         tool: state.mask.tool,
         target: state.mask.target,
-        mask_active: state.mask.active,
+        mask_active: canvas_input_owner(&edit.doc, state) == InputOwner::Mask,
     };
     let slot = scope.slot;
     // Dispatch borrows the document/UI; the transport owns the physical holds
@@ -2156,34 +2323,36 @@ fn canvas(
         ctx,
         &mut pointer_owner,
         scope,
-        !protected && !state.export_view,
+        !protected,
         keymap,
         |sample| {
             let (button, input, click_count, holds) = match sample {
                 mask::Sample::Wheel {
+                    brush_notches,
                     position,
                     input,
                     ordinal,
                 } => {
-                    let accepted =
-                        position.is_some_and(|p| rect.contains(p)) && input.delta.y != 0.;
-                    if accepted {
-                        let wheel = input.delta.y;
-                        if input.modifiers.shift
-                            && state.mask.active
+                    let brush_notches = brush_notches.filter(|_| {
+                        canvas_input_owner(&edit.doc, state) == InputOwner::Mask
                             && matches!(
                                 state.mask.tool,
                                 Tool::Brush | Tool::EdgeBrush | Tool::GapFillBrush
                             )
-                        {
+                    });
+                    let accepted = position.is_some_and(|p| rect.contains(p))
+                        && brush_notches.map_or(input.delta.y != 0., |n| n.abs() > f32::EPSILON);
+                    if accepted {
+                        if let Some(notches) = brush_notches {
                             state.mask.radius = crate::manual_mask_tools::brush_radius_after_wheel(
                                 state.mask.radius,
-                                wheel / 50.,
+                                notches,
                                 1.,
                                 512.,
                             );
                         } else {
-                            state.zoom = (state.zoom * (wheel * 0.002).exp()).clamp(0.1, 16.);
+                            state.zoom =
+                                (state.zoom * (input.delta.y * 0.002).exp()).clamp(0.1, 16.);
                         }
                         crate::wheel_input::consume_wheel_segment(
                             ctx,
@@ -2316,7 +2485,7 @@ fn canvas(
                 // the work image, after the ordered pan decision has declined it.
                 return Ok(false);
             }
-            if !state.mask.active {
+            if canvas_input_owner(&edit.doc, state) == InputOwner::Effect {
                 let mut next = (*edit.doc).clone();
                 let effect_input = CanvasInput {
                     pointer: input.position(),
@@ -2381,7 +2550,6 @@ fn canvas(
                         let mut next = (*edit.doc).clone();
                         if mask::select_region(&mut next, slot, uv, state.mask.paint) {
                             edit.adopt(next, false)?;
-                            state.mask.show = true;
                         }
                     }
                     Press::Source(Source::ColorPick) => {
@@ -2397,7 +2565,6 @@ fn canvas(
                             m.target_rgb = rgb;
                             if changed {
                                 edit.adopt(next, false)?;
-                                state.mask.show = true;
                             }
                         }
                     }
@@ -2445,33 +2612,24 @@ fn canvas(
         CanvasTransform::fit(rect.shrink(8.), edit.doc.work_size, state.zoom, state.pan);
     let doc = edit.stroke.as_ref().map_or(edit.doc.as_ref(), |s| &s.work);
     let frame = camera_crop(doc, phase, rect_array(state.aspect.crop(doc.work_size)));
-    let paint = if state.export_view {
-        let size = exporting::available_preview_size(doc, state.aspect, format);
-        CanvasTransform::fit(rect.shrink(8.), size, 1., egui::Vec2::ZERO).rect()
-    } else {
-        canvas_from_work.rect()
-    };
-    edit.preview = edit.preview.with_editing(
-        &render.device,
-        edit.render_previews(),
-        (!state.export_view && state.mask.show).then_some(slot),
-    );
+    let paint = canvas_from_work.rect();
+    edit.preview = edit
+        .preview
+        .with_editing(&render.device, edit.render_previews());
     let painter = ui.painter().with_clip_rect(rect);
     painter.add(egui_wgpu::Callback::new_paint_callback(
         paint.intersect(rect),
         LoopAnimShaderCallback {
+            view: CanvasView::Edit,
+            overlay: mask::mask_ref(doc, slot).map(|_| slot),
             preview: edit.preview.clone(),
             doc: edit.doc.clone(),
             phase,
             paint,
-            crop: if state.export_view {
-                frame
-            } else {
-                [0., 0., 1., 1.]
-            },
+            crop: [0., 0., 1., 1.],
         },
     ));
-    if !state.export_view {
+    {
         let color = ui.visuals().selection.stroke.color;
         painter.rect_stroke(
             egui::Rect::from_min_max(
@@ -2482,7 +2640,7 @@ fn canvas(
             (1., color),
             egui::StrokeKind::Inside,
         );
-        if state.mask.active {
+        {
             mask::overlay(
                 &painter,
                 color,
@@ -2492,7 +2650,8 @@ fn canvas(
                 &canvas_from_work,
                 edit.stroke.as_ref(),
             );
-            if !protected
+            if canvas_input_owner(&edit.doc, state) == InputOwner::Mask
+                && !protected
                 && state.view_drag.is_none()
                 && let Some(pointer) = pointer.filter(|p| rect.contains(*p))
             {
@@ -2523,7 +2682,8 @@ fn canvas(
                     );
                 }
             }
-        } else if let Some(layer) = doc
+        }
+        if let Some(layer) = doc
             .layers
             .iter()
             .find(|l| Some(l.id) == state.selected_layer)
@@ -2608,7 +2768,6 @@ fn footer(
         .changed();
     });
     ui.horizontal(|ui| {
-        ui.checkbox(&mut state.export_view, "書き出しの枠で見る");
         if let Some(camera) = doc.camera {
             state.aspect = camera.aspect;
         }
@@ -2720,8 +2879,7 @@ fn canvas_shortcuts(
     let state = &mut session.ui;
     let slot = state.selected_layer.map_or(SlotId::Freeze, SlotId::Layer);
     // The unfinished polygon owns its vertex key before tool/document keys.
-    if state.mask.active
-        && !state.export_view
+    if canvas_input_owner(&edit.doc, state) == InputOwner::Mask
         && let Some(key) = crate::mask_edit::mask_polygon_vertex_undo_key(
             state.mask.tool,
             state.mask.polygon.len(),
@@ -2741,24 +2899,19 @@ fn canvas_shortcuts(
             let cleanup = crate::mask_edit::mask_tool_switch_cleanup(state.mask.tool, tool);
             edit.apply_mask_cleanup(&mut state.mask, cleanup);
             state.mask.tool = tool;
-            state.mask.active = true;
+            let id = state.selected_layer;
+            set_canvas_target(edit, state, id, CanvasMode::Range);
         }
     }
-    if keymap.consume_action_no_repeat(ctx, A::LaShowMask) {
-        state.mask.show = !state.mask.show;
-    }
+    keymap.consume_action_no_repeat(ctx, A::LaShowMask);
     for (action, paint) in [(A::LaPaintAdd, true), (A::LaPaintErase, false)] {
         if keymap.consume_action_no_repeat(ctx, action) {
             state.mask.paint = paint;
         }
     }
-    if !state.export_view
-        && edit.stroke.is_none()
-        && state.view_drag.is_none()
-        && !ctx.input(|i| i.pointer.any_down())
-    {
+    if edit.stroke.is_none() && state.view_drag.is_none() && !ctx.input(|i| i.pointer.any_down()) {
         if keymap.consume_action_no_repeat(ctx, A::LaConfirmPolygon)
-            && state.mask.active
+            && canvas_input_owner(&edit.doc, state) == InputOwner::Mask
             && crate::mask_edit::mask_polygon_confirm_allowed(
                 state.mask.tool,
                 state.mask.polygon.len(),
@@ -2770,7 +2923,9 @@ fn canvas_shortcuts(
             let points = std::mem::take(&mut state.mask.polygon);
             edit.apply_mask_operation(slot, &mut state.mask, mask::Operation::Polygon(points))?;
         }
-        if keymap.consume_action_no_repeat(ctx, A::LaDeleteShape) && state.mask.active {
+        if keymap.consume_action_no_repeat(ctx, A::LaDeleteShape)
+            && canvas_input_owner(&edit.doc, state) == InputOwner::Mask
+        {
             let mut next = (*edit.doc).clone();
             if mask::delete_shape(&mut next, slot, &mut state.mask) {
                 edit.adopt(next, false)?;
@@ -2873,6 +3028,44 @@ fn modal_layer() -> egui::LayerId {
     egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("loop_anim_modal"))
 }
 
+fn reserve_panel_scrollbar(ui: &mut egui::Ui) {
+    let scroll = &mut ui.spacing_mut().scroll;
+    scroll.floating_allocated_width = scroll
+        .floating_allocated_width
+        .max(scroll.bar_inner_margin + scroll.bar_width);
+}
+
+#[cfg(test)]
+fn record_panel_scroll(
+    ui: &egui::Ui,
+    scroll: &egui::scroll_area::ScrollAreaOutput<egui::Rect>,
+    bounds: egui::Rect,
+) {
+    crate::test_ui::scroll_layout::ScrollGutter::assert_reserved_width(&ui.spacing().scroll);
+    let gutter = crate::test_ui::scroll_layout::ScrollGutter::from_output(ui.ctx(), scroll);
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(
+            egui::Id::unique("loop_anim_panel_scroll_layout"),
+            (
+                crate::test_ui::scroll_layout::ScrollLayout::from_output(scroll),
+                bounds,
+                gutter,
+            ),
+        )
+    });
+}
+
+fn modal_header(ui: &mut egui::Ui, show_close: bool) -> Option<egui::Response> {
+    ui.horizontal(|ui| {
+        ui.heading(LOOP_ANIM_TITLE);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            show_close.then(|| ui.button("×"))
+        })
+        .inner
+    })
+    .inner
+}
+
 fn draw_session_with_input(
     ctx: &egui::Context,
     session: &mut Session,
@@ -2890,6 +3083,9 @@ fn draw_session_with_input(
     let widget_owned = crate::keyboard_input::popup_owns_keyboard(ctx) || text_input_owns(ctx);
     let shortcut_failure = canvas_shortcuts(ctx, session, keymap).err();
     let canvas_owns = matches!(&session.phase, LoopAnimPhase::Editing(_));
+    if !canvas_owns {
+        session.ui.mask.pointer.observe_position(ctx);
+    }
     let export_dialog = matches!(session.phase, LoopAnimPhase::ExportDialog { .. });
     let mut keys = if widget_owned || export_dialog {
         ModalKeyInput::WidgetOwned
@@ -2943,15 +3139,25 @@ fn draw_session_with_input(
                 .max(ui.text_style_height(&egui::TextStyle::Heading));
             let layout = ModalLayout::new(screen, row_height, ui.spacing().item_spacing.y);
             ui.scope_builder(egui::UiBuilder::new().max_rect(layout.header), |ui| {
-                ui.horizontal(|ui| {
-                    ui.heading("ループアニメーション");
-                    if matches!(session.phase,LoopAnimPhase::Editing(_)|LoopAnimPhase::ChooseDraft {..}|LoopAnimPhase::ConfirmReset(_)|LoopAnimPhase::ConfirmClearFixed{..}|LoopAnimPhase::ExportDone {..}) && ui.button("×").clicked() {
-                        if matches!(session.phase,LoopAnimPhase::ConfirmClearFixed{..}) {action=ModalAction::CancelClearFixed;}
-                        else if matches!(session.phase,LoopAnimPhase::ConfirmReset(_)) {action=ModalAction::CancelReset;}
-                        else if matches!(session.phase,LoopAnimPhase::ExportDone {..}) {action=ModalAction::CloseExportDone;}
-                        else {close=true;}
+                let show_close = matches!(
+                    session.phase,
+                    LoopAnimPhase::Editing(_)
+                        | LoopAnimPhase::ChooseDraft { .. }
+                        | LoopAnimPhase::ConfirmReset(_)
+                        | LoopAnimPhase::ConfirmClearFixed { .. }
+                        | LoopAnimPhase::ExportDone { .. }
+                );
+                if modal_header(ui, show_close).is_some_and(|response| response.clicked()) {
+                    if matches!(session.phase, LoopAnimPhase::ConfirmClearFixed { .. }) {
+                        action = ModalAction::CancelClearFixed;
+                    } else if matches!(session.phase, LoopAnimPhase::ConfirmReset(_)) {
+                        action = ModalAction::CancelReset;
+                    } else if matches!(session.phase, LoopAnimPhase::ExportDone { .. }) {
+                        action = ModalAction::CloseExportDone;
+                    } else {
+                        close = true;
                     }
-                });
+                }
             });
             match &mut session.phase {
                 LoopAnimPhase::Editing(edit) => {
@@ -2970,7 +3176,8 @@ fn draw_session_with_input(
                             layout.body.size(),
                             egui::Layout::top_down(egui::Align::LEFT),
                             |ui| {
-                                egui::ScrollArea::vertical()
+                                reserve_panel_scrollbar(ui);
+                                let _scroll = egui::ScrollArea::vertical()
                                     .scroll_source(panel_wheel.scroll_source())
                                     .id_salt("loop_anim_effects")
                                     .max_height(layout.body.height())
@@ -2980,11 +3187,13 @@ fn draw_session_with_input(
                                         changed |= ui
                                             .add_enabled_ui(edit.stroke.is_none(), |ui| {
                                                 preset_request = stage_d::preset_menu(ui);
-                                                let (changed, clear_fixed) = panel_body(
+                                                let warnings = edit.uploads.target().map(|s| s.warnings.clone());
+                                                let (changed, clear_fixed) = panel_body_with_target(
                                                     ui,
                                                     &mut next,
                                                     &mut session.ui,
-                                                    edit.uploads.target().map(|s| &s.warnings),
+                                                    warnings.as_ref(),
+                                                    &mut |state, id, mode| set_canvas_target(edit, state, id, mode),
                                                 );
                                                 if let Some(target) = clear_fixed { action = ModalAction::AskClearFixed(target); }
                                                 changed
@@ -3023,7 +3232,13 @@ fn draw_session_with_input(
                                             }
                                         }
                                         });
+                                        #[cfg(test)]
+                                        {
+                                            ui.max_rect().union(ui.min_rect())
+                                        }
                                     });
+                                #[cfg(test)]
+                                record_panel_scroll(ui, &_scroll, layout.body);
                             },
                         );
                     });
@@ -3044,37 +3259,47 @@ fn draw_session_with_input(
                     }
                     if let Some(preset) = preset_request.take() {
                         match edit.apply_builtin_preset(&mut session.ui, preset, subject_available) {
-                            Ok(request) => mask_request = request,
+                            Ok(stage_d::PresetAdoption::Adopted(request)) => mask_request = request,
+                            Ok(stage_d::PresetAdoption::Rejected) => {},
                             Err(message) => failure = Some(message),
                         }
                         ctx.request_repaint();
                     }
                     let phase = session.ui.playback.phase(now, edit.doc.period_s);
                     finish_panel_wheel_input(ctx, panel_wheel);
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas), |ui| {
-                        if mask_request.is_some() {
+                    if mask_request.is_some() {
+                        session.ui.mask.pointer.observe_position(ctx);
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas), |ui| {
                             // This frame accepted a modal job. Do not deliver a
                             // later canvas press before App installs its phase;
                             // a preset's result must extend that one edit only.
-                            exporting::paint_frozen_canvas(ui, edit, &session.ui, now, exporting::available_preview_size(&edit.doc,session.ui.aspect,session.export_options.format));
-                        } else if let Some(render) = render {
+                            exporting::paint_frozen_canvas(ui, edit, &session.ui, phase, exporting::available_preview_size(&edit.doc,session.ui.aspect,session.export_options.format));
+                        });
+                    } else if let Some(render) = render {
+                        let (edit_rect, preview_rect) = split_canvas(layout.canvas, session.ui.aspect.ratio(edit.doc.work_size) > 1.);
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
                             if let Err(message) =
                                 canvas(ui, edit, &mut session.ui, phase, keymap, render, session.export_options.format)
                             {
                                 failure = Some(message);
                             }
-                        }
-                    });
+                        });
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(preview_rect), |ui| {
+                            paint_preview(ui, edit, &session.ui, phase, session.export_options.format);
+                        });
+                        paint_canvas_heading(ui, edit_rect, "編集");
+                        paint_canvas_heading(ui, preview_rect, "プレビュー");
+                    }
                     if matches!(session.ui.playback, Playback::Playing { .. }) {
                         ctx.request_repaint();
                     }
                 }
-                LoopAnimPhase::ExportDialog {edit,dialog} => {
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas),|ui|exporting::paint_frozen_canvas(ui,edit,&session.ui,now,dialog.options().canvas_size(&edit.doc)));
+                LoopAnimPhase::ExportDialog {edit,dialog,frozen_phase} => {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas),|ui|exporting::paint_frozen_canvas(ui,edit,&session.ui,*frozen_phase,dialog.options().canvas_size(&edit.doc)));
                 }
-                LoopAnimPhase::Exporting {edit,operation} => {
+                LoopAnimPhase::Exporting {edit,operation,frozen_phase} => {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas),|ui| {
-                        exporting::paint_frozen_canvas(ui,edit,&session.ui,now,operation.options.canvas_size(&edit.doc));
+                        exporting::paint_frozen_canvas(ui,edit,&session.ui,*frozen_phase,operation.options.canvas_size(&edit.doc));
                     });
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.body),|ui| {
                         let label=ui.label(if operation.stopping {"処理が終わるのを待っています..."} else {"書き出しています..."});
@@ -3084,17 +3309,24 @@ fn draw_session_with_input(
                     });
                     ctx.request_repaint_after(std::time::Duration::from_millis(50));
                 }
-                LoopAnimPhase::ExportDone {edit,summary} => {
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas),|ui|exporting::paint_frozen_canvas(ui,edit,&session.ui,now,summary.size));
+                LoopAnimPhase::ExportDone {edit,summary,frozen_phase} => {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas),|ui|exporting::paint_frozen_canvas(ui,edit,&session.ui,*frozen_phase,summary.size));
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.body),|ui| {
-                        egui::ScrollArea::vertical().scroll_source(panel_wheel.scroll_source()).max_height(layout.body.height()).auto_shrink([false,true]).show(ui,|ui| {
+                        reserve_panel_scrollbar(ui);
+                        let _scroll = egui::ScrollArea::vertical().scroll_source(panel_wheel.scroll_source()).max_height(layout.body.height()).auto_shrink([false,true]).show(ui,|ui| {
                             ui.label("書き出しました");
                             ui.label(summary.path.to_string_lossy());
                             ui.label(format!("{}×{}",summary.size[0],summary.size[1]));
                             if let Some(bytes)=summary.bytes {ui.label(format!("{:.1} MB",bytes as f64/1_000_000.));}
                             if !summary.notice.is_empty() {ui.label(&summary.notice);}
                             for warning in &summary.warnings {ui.label(warning);}
+                            #[cfg(test)]
+                            {
+                                ui.max_rect().union(ui.min_rect())
+                            }
                         });
+                        #[cfg(test)]
+                        record_panel_scroll(ui, &_scroll, layout.body);
                     });
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.footer),|ui| {if ui.button("閉じる").clicked() {action=ModalAction::CloseExportDone;}});
                 }

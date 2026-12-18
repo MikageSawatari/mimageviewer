@@ -176,6 +176,8 @@
 | --- | --- |
 | [spec.md](spec.md) | アプリ全体の仕様書 (設定項目・機能一覧) |
 | [sns-animation-tool-plan.md](sns-animation-tool-plan.md) / [段 A](sns-animation-tool-stage-a-implementation.md) / [段 B](sns-animation-tool-stage-b-implementation.md) / [段 C](sns-animation-tool-stage-c-implementation.md) / [段 D](sns-animation-tool-stage-d-implementation.md) / [段 E（正本§28）](sns-animation-tool-plan.md#28-段-e-の差分2026-12-17) | §1.1094 ループアニメーションの設計と実装記録。A〜Dは統括による関連テスト/独立レビュー完了（HEAD 182a63ae7）。Eは利用者向け文書と設計文書の統合。色と光4種・粒子・8プリセットの名称/値/見た目は確認用ビルド2の利用者確認で扱い、深度は別段 |
+| [loop-animation-ui-redesign-plan.md](loop-animation-ui-redesign-plan.md) | §1.1094 ループアニメーションの画面の作り直しの設計 (2 枚並び・窓・プリセットの置き換え・効果ごとの範囲)。v6.4 は β の表記 + 最低限の直し (§5 の案 B)、作り直しは v6.4 の後 |
+| [loop-animation-two-view-plan.md](loop-animation-two-view-plan.md) | §1.1094 v6.4 向けの編集の画面とプレビューの 2 枚並び、「マスクを編集」「マスクを表示」の削除と入力の持ち主の一本化 (作り直しの設計の §2.2 の切り出し) |
 | [music-video-export-plan.md](music-video-export-plan.md) | **実装中**。音楽ビデオの共有シーンモデル、CPU ラスタライザ、MP4 書き出し、共有編集 UI、プロジェクト JSON と音付きプレビューの正本 |
 | [music-video-handoff-20260907.md](music-video-handoff-20260907.md) | **2026-09-07 引き継ぎ監査**。コードと過去報告の照合、保存・Undo の未解決事項、検証範囲、P4 前の設計課題、Astra / Sol への担当移行 |
 | [brief-musicvideo-edit-integrity.md](brief-musicvideo-edit-integrity.md) | **実装・独立レビュー完了、実機未確認**。保存要求・素材と Undo・歌詞の行編集・選択状態の所有境界、受入条件、設計判断と検証記録 |

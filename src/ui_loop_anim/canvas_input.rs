@@ -39,6 +39,11 @@ struct Capture {
     modifiers: egui::Modifiers,
 }
 impl PointerOwner {
+    // Child phases do not dispatch canvas input. Retain their final observation
+    // so the first wheel after returning cannot use an old editing position.
+    pub(super) fn observe_position(&mut self, ctx: &egui::Context) {
+        self.position = ctx.input(|i| i.pointer.latest_pos());
+    }
     pub(super) fn processed(&self, frame: u64) -> bool {
         self.frame == Some(frame)
     }
@@ -60,6 +65,7 @@ pub(super) enum Sample {
         holds: ViewHolds,
     },
     Wheel {
+        brush_notches: Option<f32>,
         position: Option<egui::Pos2>,
         input: crate::wheel_input::WheelInput,
         ordinal: u32,
@@ -306,6 +312,7 @@ pub(super) fn pointer_inputs(
                     ctx.input(|i| i.viewport_rect().height()),
                 ) {
                     if dispatch(Sample::Wheel {
+                        brush_notches: crate::ui_helpers::shift_wheel_event_notches(&event),
                         position: owner.position,
                         input,
                         ordinal,

@@ -573,7 +573,7 @@ mod gpu_tests {
                 {
                     let s = session_mut(h.state_mut());
                     s.ui.selected_layer = if selected { None } else { Some(1) };
-                    s.ui.mask.active = true;
+                    s.ui.canvas_mode = CanvasMode::Range;
                     s.ui.mask.tool = crate::app::LocalAdjustMaskTool::Polygon;
                     s.ui.mask.polygon = vec![[1., 1.], [2., 2.]];
                     s.ui.mask.selected_shape = Some(0);
@@ -916,7 +916,7 @@ mod gpu_tests {
         h.run_steps(3);
         {
             let s = session_mut(h.state_mut());
-            s.ui.mask.active = true;
+            s.ui.canvas_mode = CanvasMode::Range;
             s.ui.mask.tool = crate::app::LocalAdjustMaskTool::Polygon;
             s.ui.mask.polygon = vec![[1., 1.], [2., 2.]];
             s.ui.mask.selected_shape = Some(0);
@@ -931,7 +931,7 @@ mod gpu_tests {
         let render = render_state();
         let mut h = harness(&render, fixture(true));
         h.run_steps(3);
-        session_mut(h.state_mut()).ui.mask.active = true;
+        session_mut(h.state_mut()).ui.canvas_mode = CanvasMode::Range;
         h.input_mut().events = vec![
             egui::Event::PointerMoved(egui::pos2(350., 250.)),
             egui::Event::PointerButton {

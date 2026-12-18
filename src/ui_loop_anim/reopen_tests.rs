@@ -407,6 +407,10 @@ pub(super) mod gpu_tests {
         assert_eq!(edit.doc.basis.composed_size, [8, 8]);
         assert_eq!(session.export_options, recipe.export);
         assert_eq!(session.ui.aspect, recipe.export.aspect);
+        assert!(matches!(
+            session.ui.playback,
+            Playback::Playing { position: 0., .. }
+        ));
         assert!(edit.notice.contains("書き出したときから変わっています"));
         assert!(
             matches!(&session.origin, LoopAnimOrigin::Reopen { output_path, .. } if output_path == &output)
