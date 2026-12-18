@@ -935,6 +935,29 @@ fn realmachine50_parked_click_case_with_touch_policy(
     gestures_disabled: bool,
     split_batch: bool,
 ) {
+    realmachine50_parked_click_case_with_decode_delay(
+        depth,
+        case,
+        gestures_disabled,
+        split_batch,
+        ParkedDecodeDelay::None,
+    );
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParkedDecodeDelay {
+    None,
+    First,
+    Second,
+}
+
+fn realmachine50_parked_click_case_with_decode_delay(
+    depth: bool,
+    case: ParkedActivationCase,
+    gestures_disabled: bool,
+    split_batch: bool,
+    decode_delay: ParkedDecodeDelay,
+) {
     std::thread::spawn(move || {
         let _input = crate::key_input::lock_test_input();
         crate::touch_correlation::with_gestures_disabled(gestures_disabled, || {
@@ -959,6 +982,7 @@ fn realmachine50_parked_click_case_with_touch_policy(
         app.thumbnails = vec![ThumbnailState::Pending; 2];
         app.rebuild_visible_indices();
         app.spread_mode = crate::settings::SpreadMode::Single;
+        // 別窓の文脈では世代が改まって捨てられる。表示は実ファイルの読み込みで決まる (§1.1155)。
         for idx in 0..2 {
             super::source_texture_test_support::seed(&mut app, &ctx, idx);
         }
@@ -968,8 +992,21 @@ fn realmachine50_parked_click_case_with_touch_policy(
         let first = app.active_detached_window_id().unwrap();
         let owner = app.locate_window_context(first).unwrap().0;
         assert_ne!(owner, app.viewer_context_main());
+        let held_first_decode = (decode_delay == ParkedDecodeDelay::First).then(|| {
+            app.with_viewer_context(owner, |viewer| {
+                let pending = viewer.fs_pending.get_mut(&0).expect("first page decode must be pending before fixed frames");
+                let (sender, empty_rx) = std::sync::mpsc::channel();
+                (sender, std::mem::replace(&mut pending.rx, empty_rx))
+            }).unwrap()
+        });
         driver.focus(App::detached_image_window_viewport_id(first));
         for _ in 0..3 { driver.root(&mut app); }
+        if let Some((_held_sender, rx)) = held_first_decode {
+            app.with_viewer_context(owner, |viewer| {
+                viewer.fs_pending.get_mut(&0).expect("first decode remains pending during fixed frames").rx = rx;
+            }).unwrap();
+        }
+        wait_for_detached_page_display_ready(&mut app, &mut driver, first, "first before sibling open");
         let real_state = matches!(case, ParkedActivationCase::StateInsideRelease | ParkedActivationCase::StateOutsideRelease | ParkedActivationCase::StateReenteredRelease);
         let canonical_input = if real_state || matches!(case, ParkedActivationCase::CanonicalFreshClick | ParkedActivationCase::BufferedActiveClick | ParkedActivationCase::Drag | ParkedActivationCase::TouchDrag | ParkedActivationCase::TouchTap | ParkedActivationCase::BarClose | ParkedActivationCase::TouchBarClose | ParkedActivationCase::OverviewTouchClose | ParkedActivationCase::OverviewCloseMargin) {
             let registration = ctx.viewport_registration(App::detached_image_window_viewport_id(first)).unwrap();
@@ -1016,11 +1053,28 @@ fn realmachine50_parked_click_case_with_touch_policy(
         app.open_fullscreen(1, HistoryTrigger::UserChosen);
         let second = app.active_detached_window_id().unwrap();
         assert_ne!(second, first);
+        // 旧コードではこの assert で落ちた (§1.1155、First の遅延)。
         assert_eq!(app.detached_window_state(first), Some(DetachedWindowState::Parked));
         app.with_viewer_context(owner, |viewer| assert!(!viewer.fs_exclusive_view.is_depth())).unwrap();
+        let sibling_owner = app.locate_window_context(second).unwrap().0;
+        let held_second_decode = (decode_delay == ParkedDecodeDelay::Second).then(|| {
+            assert_eq!(case, ParkedActivationCase::ActiveSibling);
+            app.with_viewer_context(sibling_owner, |viewer| {
+                let pending = viewer.fs_pending.get_mut(&1).expect("second page decode must be pending before root frame");
+                let (sender, empty_rx) = std::sync::mpsc::channel();
+                (sender, std::mem::replace(&mut pending.rx, empty_rx))
+            }).unwrap()
+        });
         driver.focus(App::detached_image_window_viewport_id(second));
         driver.root(&mut app);
-        let sibling_owner = app.locate_window_context(second).unwrap().0;
+        if let Some((_held_sender, rx)) = held_second_decode {
+            app.with_viewer_context(sibling_owner, |viewer| {
+                viewer.fs_pending.get_mut(&1).expect("second decode remains pending during root frame").rx = rx;
+            }).unwrap();
+        }
+        if case == ParkedActivationCase::ActiveSibling {
+            wait_for_detached_page_display_ready(&mut app, &mut driver, second, "second before first resumes");
+        }
         if case != ParkedActivationCase::ActiveSibling {
             assert_eq!(app.accept_active_detached_window_close(&ctx, second, "realmachine50_sibling_close").map(|(accepted, _)| accepted), Some(true));
         }
@@ -1215,6 +1269,7 @@ fn realmachine50_parked_click_case_with_touch_policy(
         if case == ParkedActivationCase::ActiveSibling {
             assert_eq!(app.locate_window_context(second).unwrap().0, sibling_owner);
             assert_eq!(app.viewer_context_window(sibling_owner), Some(second));
+            // 旧コードではこの assert で落ちた (§1.1155、Second の遅延)。
             assert_eq!(app.detached_window_state(second), Some(DetachedWindowState::Parked));
             app.with_viewer_context(sibling_owner, |viewer| assert_eq!(viewer.fullscreen_idx, Some(1))).unwrap();
         }
@@ -1321,6 +1376,26 @@ fn realmachine50_parked_diagnostic_touch_disable_bar_close_owns_the_tap() {
 #[test]
 fn realmachine55_parked_drag_reactivates_without_page_delivery() {
     realmachine50_parked_click_case(false, ParkedActivationCase::Drag);
+}
+#[test]
+fn realmachine55_parked_drag_survives_first_decode_after_fixed_frames() {
+    realmachine50_parked_click_case_with_decode_delay(
+        false,
+        ParkedActivationCase::Drag,
+        false,
+        false,
+        ParkedDecodeDelay::First,
+    );
+}
+#[test]
+fn realmachine50_parked_active_sibling_survives_second_decode_after_root_frame() {
+    realmachine50_parked_click_case_with_decode_delay(
+        false,
+        ParkedActivationCase::ActiveSibling,
+        false,
+        false,
+        ParkedDecodeDelay::Second,
+    );
 }
 #[test]
 fn realmachine55_real_state_inside_release_resumes_without_page_or_pan() {
@@ -1500,6 +1575,7 @@ fn realmachine55_repeated_client_resume_case(stop_by_sibling: bool, reactivate_s
         app.thumbnails = vec![ThumbnailState::Pending; 2];
         app.rebuild_visible_indices();
         app.spread_mode = crate::settings::SpreadMode::Single;
+        // 別窓の文脈では世代が改まって捨てられる。表示は実ファイルの読み込みで決まる (§1.1155)。
         for idx in 0..2 {
             super::source_texture_test_support::seed(&mut app, &ctx, idx);
         }
@@ -1627,6 +1703,12 @@ fn realmachine55_repeated_client_resume_case(stop_by_sibling: bool, reactivate_s
                         realmachine55_pointer_state(&ctx, opened_viewport),
                     );
                     let sibling = app.active_detached_window_id().unwrap();
+                    wait_for_detached_page_display_ready(
+                        &mut app,
+                        &mut driver,
+                        sibling,
+                        "retained sibling before first resumes",
+                    );
                     retained_sibling = Some((
                         sibling,
                         app.locate_window_context(sibling).unwrap().0,
@@ -1964,6 +2046,50 @@ fn stable_content_blocker(app: &App, window_id: u64) -> String {
         )
     })
     .expect("window retains its viewer context")
+}
+
+/// Wait for the non-paged park snapshot's page, completed decode and display material.
+/// These fixtures use SpreadMode::Single; the paged snapshot path is outside this helper's scope.
+fn wait_for_detached_page_display_ready(
+    app: &mut App,
+    driver: &mut ScenarioDriver,
+    window_id: u64,
+    label: &str,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let (context, _) = app
+            .locate_window_context(window_id)
+            .expect("window retains its viewer-context binding while waiting for display");
+        let page = app
+            .with_viewer_context_ref(context, |owner| {
+                owner
+                    .fullscreen_idx()
+                    .filter(|page| !owner.fs_pending_for_test().contains_key(page))
+            })
+            .expect("window retains its viewer context");
+        // ContextRef exposes pending/cache state, but the production material resolver
+        // belongs to App. Project the same owner to check the actual snapshot prerequisite.
+        if page.is_some_and(|page| {
+            app.with_viewer_context(context, |owner| {
+                owner.resolve_fs_display_material(page, true).is_some()
+            })
+            .expect("window retains its viewer context")
+        }) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{label}: window {window_id} did not reach display readiness; {}; fs_cache_pages={:?}",
+            stable_content_blocker(app, window_id),
+            app.with_viewer_context_ref(context, |owner| {
+                owner.fs_cache().keys().copied().collect::<Vec<_>>()
+            })
+            .expect("window retains its viewer context"),
+        );
+        driver.root(app);
+        std::thread::yield_now();
+    }
 }
 
 // I2 compares completed content before and after parking. A preview may paint
