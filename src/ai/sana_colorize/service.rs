@@ -275,7 +275,7 @@ impl SubscriptionPriority {
         }
     }
 
-    fn record_submit(&self, key: AiColorizeKey, request_id: u64, coalesced: bool) {
+    fn record_submit(&self, model: &str, key: AiColorizeKey, request_id: u64, coalesced: bool) {
         if crate::perf::is_enabled() {
             if let Some(trace) = self.0.trace.get() {
                 trace.submitted(key.hex(), request_id, coalesced, self.get().label());
@@ -288,6 +288,7 @@ impl SubscriptionPriority {
                     &[
                         ("request_id", request_id.into()),
                         ("coalesced", coalesced.into()),
+                        ("model", model.into()),
                         ("priority", self.get().label().into()),
                         ("display", (self.get() == Priority::Display).into()),
                     ],
@@ -1040,6 +1041,7 @@ impl SanaColorizeService {
         priority: impl Into<SubscriptionPriority>,
         waker: Option<Waker>,
     ) -> AiColorizeTicket {
+        assert_eq!(input.kind, self.shared.kind, "input belongs to this model");
         let priority = priority.into();
         priority.bind(&self.shared);
         let slot = TicketSlot::new(waker, priority);
@@ -1060,7 +1062,8 @@ impl SanaColorizeService {
         if let Some(immediate) = immediate {
             let memory_hit = matches!(immediate, TicketState::Ready(_));
             drop(state);
-            slot.priority.record_submit(key, ticket.request_id, false);
+            slot.priority
+                .record_submit(self.shared.model_id(), key, ticket.request_id, false);
             if memory_hit {
                 slot.priority
                     .record_source(key, "memory", ticket.request_id);
@@ -1085,7 +1088,8 @@ impl SanaColorizeService {
             if has_subscribers(&active.subscribers) {
                 active.subscribers.push(Arc::downgrade(&slot));
                 ticket.request_id = active.id;
-                slot.priority.record_submit(key, ticket.request_id, true);
+                slot.priority
+                    .record_submit(self.shared.model_id(), key, ticket.request_id, true);
                 return ticket;
             }
             active.stop = RunStop::NoSubscribers;
@@ -1094,7 +1098,8 @@ impl SanaColorizeService {
             if request.key == key && has_subscribers(&request.subscribers) {
                 request.subscribers.push(Arc::downgrade(&slot));
                 ticket.request_id = request.id;
-                slot.priority.record_submit(key, ticket.request_id, true);
+                slot.priority
+                    .record_submit(self.shared.model_id(), key, ticket.request_id, true);
                 return ticket;
             }
         }
@@ -1117,7 +1122,8 @@ impl SanaColorizeService {
         state.queued.push_back(request);
         // Publish correlation before waking the worker. Page identity is only
         // diagnostic metadata on each subscription, never a queue predicate.
-        slot.priority.record_submit(key, ticket.request_id, false);
+        slot.priority
+            .record_submit(self.shared.model_id(), key, ticket.request_id, false);
         drop(state);
         self.shared.changed.notify_one();
         ticket
@@ -1525,7 +1531,7 @@ fn admission_event(model: &str, admission: &Admission, revision: u64, cancelled:
 fn diagnostic_stage(stage: JobStage, inferred: bool, backend: DiagnosticBackend) {
     crate::ai::diagnostic_observation::publish(JobUpdate {
         stage,
-        backend: inferred.then_some(backend),
+        backend: (inferred || stage == JobStage::ModelLoad).then_some(backend),
         ..JobUpdate::default()
     });
 }
@@ -1589,7 +1595,10 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                             "session_release",
                             None,
                             0,
-                            &[("reason", reason.into())],
+                            &[
+                                ("reason", reason.into()),
+                                ("model", shared.model_id().into()),
+                            ],
                         );
                     }
                     state.loaded_sessions = None;

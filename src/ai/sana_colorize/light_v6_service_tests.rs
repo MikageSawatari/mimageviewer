@@ -57,6 +57,92 @@ fn begin(h: &Harness, value: u8) -> AiColorizeTicket {
 }
 
 #[test]
+#[should_panic(expected = "input belongs to this model")]
+fn light_v6_service_submit_rejects_mismatched_input_kind() {
+    let h = harness(AiColorizeInputKind::LightV6, None, false);
+    let input = source(1, AiColorizeInputKind::Sana);
+    h.service.submit(
+        key(&input),
+        input,
+        AiColorizeTags::default(),
+        Priority::Display,
+        None,
+    );
+}
+
+#[test]
+fn light_v6_service_records_model_and_backend_during_load_and_inference() {
+    use crate::previous_run_diagnostics::{checkpoint::DiagnosticModel, test_support};
+    struct ReportingRunner {
+        runner: LoadBoundaryRunner,
+        backend: DiagnosticBackend,
+    }
+    impl SanaRunner for ReportingRunner {
+        fn diagnostic_backend(&self) -> DiagnosticBackend {
+            self.backend
+        }
+        fn load_sessions(&mut self, root: &Path) -> Result<(), SessionLoadError> {
+            self.runner.load_sessions(root)
+        }
+        fn release_sessions(&mut self) {
+            self.runner.release_sessions();
+        }
+        fn infer(
+            &mut self,
+            input: &SanaInput,
+            tags: AiColorizeTags,
+            cancelled: &mut dyn FnMut() -> bool,
+        ) -> Result<Option<AiColorizeResult>, SanaInferError> {
+            self.runner.infer(input, tags, cancelled)
+        }
+    }
+    for backend in [DiagnosticBackend::Cpu, DiagnosticBackend::DirectMl] {
+        let (entered, events) = mpsc::channel();
+        let (resume, commands) = mpsc::channel();
+        let publisher = test_support::publisher();
+        let service = SanaColorizeService::with_runner_for_kind(
+            Box::new(ReportingRunner {
+                backend,
+                runner: LoadBoundaryRunner {
+                    entered,
+                    resume: commands,
+                    outcome: LoadBoundaryOutcome::Success,
+                },
+            }),
+            None,
+            Arc::new(AtomicUsize::new(0)),
+            SANA_SESSION_IDLE_RELEASE,
+            AiColorizeInputKind::LightV6,
+        )
+        .unwrap();
+        service.install_diagnostic_checkpoint(publisher.clone());
+        service.set_admission(accepting());
+        let input = source(73, AiColorizeInputKind::LightV6);
+        let ticket = service.submit(
+            service.key_for(&input, AiColorizeTags::default()),
+            input,
+            AiColorizeTags::default(),
+            Priority::Display,
+            None,
+        );
+        for stage in [JobStage::ModelLoad, JobStage::Inference] {
+            events.recv_timeout(Duration::from_secs(10)).unwrap();
+            let jobs = publisher.jobs_for_test();
+            assert_eq!(jobs.len(), 1);
+            assert_eq!(
+                jobs[0].0.inference_model,
+                Some(DiagnosticModel::LightV6Colorize)
+            );
+            assert_eq!(jobs[0].1.stage, stage);
+            assert_eq!(jobs[0].1.backend, Some(backend));
+            resume.send(()).unwrap();
+        }
+        ready(&ticket);
+        assert!(service.wait_idle_blocking(&AtomicBool::new(false)));
+    }
+}
+
+#[test]
 fn light_v6_service_coalesces_and_orders_display_before_background() {
     let h = harness(AiColorizeInputKind::LightV6, None, false);
     let first = begin(&h, 1);

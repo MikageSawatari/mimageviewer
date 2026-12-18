@@ -58,7 +58,7 @@ pub fn compose_rgb(base: &ColorImage, result: &AiColorizeResult, mix: u8) -> Col
         u32::try_from(h).expect("base height fits u32"),
         crate::fast_resize::Quality::Lanczos3,
     );
-    let mix = f64::from(mix.min(100)) / 100.0;
+    let mix = u32::from(mix.min(100));
     let pixels = base
         .pixels()
         .par_iter()
@@ -67,9 +67,8 @@ pub fn compose_rgb(base: &ColorImage, result: &AiColorizeResult, mix: u8) -> Col
             let [r, g, b, a] = pixel.to_srgba_unmultiplied();
             let base = [r, g, b];
             let out: [u8; 3] = std::array::from_fn(|channel| {
-                (f64::from(base[channel]) * (1.0 - mix) + f64::from(color[channel]) * mix)
-                    .round()
-                    .clamp(0.0, 255.0) as u8
+                ((u32::from(base[channel]) * (100 - mix) + u32::from(color[channel]) * mix + 50)
+                    / 100) as u8
             });
             Color32::from_rgba_unmultiplied(out[0], out[1], out[2], a)
         })
@@ -184,6 +183,20 @@ mod light_v6_compose_tests {
             h: 1,
             rgb: vec![240, 80, 20],
         }
+    }
+
+    #[test]
+    fn light_v6_rgb_thirty_percent_half_level_rounds_up() {
+        let base = ColorImage::filled([1, 1], Color32::from_gray(12));
+        let result = AiColorizeResult {
+            w: 1,
+            h: 1,
+            rgb: vec![17; 3],
+        };
+        assert_eq!(
+            compose_rgb(&base, &result, 30).pixels()[0],
+            Color32::from_gray(14)
+        );
     }
 
     #[test]

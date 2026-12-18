@@ -25,6 +25,28 @@ pub(super) struct LightV6Runner {
     session: Option<Session>,
 }
 
+type EnvironmentInitializer = fn() -> Result<&'static ort::environment::Environment, AiError>;
+
+fn environment_initializer(target: LightV6ExecutionTarget) -> EnvironmentInitializer {
+    match target {
+        LightV6ExecutionTarget::DirectMl | LightV6ExecutionTarget::Cpu => {
+            crate::ai::runtime::sana_ort_environment
+        }
+    }
+}
+
+/// The process runtime is initialized independently of the per-session target.
+/// Only the session factory may select CPU; initialization failure closes admission.
+fn load_session_with<E, S>(
+    target: LightV6ExecutionTarget,
+    initialize: impl FnOnce() -> Result<E, AiError>,
+    create_session: impl FnOnce(E, LightV6ExecutionTarget) -> Result<S, SessionLoadError>,
+) -> Result<S, SessionLoadError> {
+    let environment =
+        initialize().map_err(|error| SessionLoadError::DirectMlUnavailable(error.to_string()))?;
+    create_session(environment, target)
+}
+
 impl LightV6Runner {
     pub(super) fn new(target: LightV6ExecutionTarget) -> Self {
         Self {
@@ -34,23 +56,21 @@ impl LightV6Runner {
     }
 
     fn load(&mut self, model_dir: &Path, profile: Option<&Path>) -> Result<(), SessionLoadError> {
-        let backend = match self.target {
-            LightV6ExecutionTarget::DirectMl => crate::ai::AiBackend::DirectMl,
-            LightV6ExecutionTarget::Cpu => crate::ai::AiBackend::Cpu,
-        };
-        let environment = crate::ai::runtime::independently_owned_ort_environment(backend)
-            .map_err(|e| SessionLoadError::Failed(e.to_string()))?;
         let path = model_dir.join("v6_generator.onnx");
-        self.session = Some(match self.target {
-            LightV6ExecutionTarget::DirectMl => {
-                directml::create_session_directml_only_profiled(environment, &path, profile)
-                    .map_err(SessionLoadError::from)?
-            }
-            LightV6ExecutionTarget::Cpu => {
-                directml::create_session_cpu_only_profiled(environment, &path, profile)
-                    .map_err(|e| SessionLoadError::Failed(e.to_string()))?
-            }
-        });
+        self.session = Some(load_session_with(
+            self.target,
+            environment_initializer(self.target),
+            |environment, target| match target {
+                LightV6ExecutionTarget::DirectMl => {
+                    directml::create_session_directml_only_profiled(environment, &path, profile)
+                        .map_err(SessionLoadError::from)
+                }
+                LightV6ExecutionTarget::Cpu => {
+                    directml::create_session_cpu_only_profiled(environment, &path, profile)
+                        .map_err(|error| SessionLoadError::Failed(error.to_string()))
+                }
+            },
+        )?);
         Ok(())
     }
 
@@ -165,6 +185,49 @@ impl SanaRunner for LightV6Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn light_v6_targets_use_sana_process_environment_initializer() {
+        for target in [
+            LightV6ExecutionTarget::DirectMl,
+            LightV6ExecutionTarget::Cpu,
+        ] {
+            assert!(std::ptr::fn_addr_eq(
+                environment_initializer(target),
+                crate::ai::runtime::sana_ort_environment as EnvironmentInitializer,
+            ));
+        }
+    }
+
+    #[test]
+    fn light_v6_runtime_initialization_errors_close_admission_for_both_targets() {
+        for target in [
+            LightV6ExecutionTarget::DirectMl,
+            LightV6ExecutionTarget::Cpu,
+        ] {
+            for error in [
+                AiError::Ort("runtime initialization failed".into()),
+                AiError::OrtStatus {
+                    code: 1,
+                    detail: "typed runtime failure".into(),
+                },
+                AiError::Io(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "missing runtime DLL",
+                )),
+            ] {
+                let expected = error.to_string();
+                let result: Result<(), SessionLoadError> = load_session_with(
+                    target,
+                    || Err::<(), _>(error),
+                    |_, _| panic!("session creation must not run after runtime failure"),
+                );
+                assert!(
+                    matches!(result, Err(SessionLoadError::DirectMlUnavailable(reason)) if reason == expected)
+                );
+            }
+        }
+    }
+
     #[test]
     fn light_v6_rgb_round_clamp_and_reject_nonfinite() {
         assert_eq!(

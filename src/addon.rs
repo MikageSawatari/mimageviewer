@@ -952,8 +952,11 @@ impl ModelAddon {
         if matches!(self.kind, AddonKind::MangaJaNai | AddonKind::MangaJaNaiTrt) {
             return Err("Use the GUI MangaJaNai addon owner".into());
         }
-        if self.kind == AddonKind::SanaColorize {
-            return Err("Use the GUI Sana Colorize addon owner".into());
+        if matches!(
+            self.kind,
+            AddonKind::SanaColorize | AddonKind::LightV6Colorize
+        ) {
+            return Err(format!("Use the GUI {} addon owner", self.kind.label()));
         }
         let kind = self.kind;
         let running = self.spawn(kind.install_thread_name(), move |root, cancel, tx| {
@@ -986,8 +989,11 @@ impl ModelAddon {
         if matches!(self.kind, AddonKind::MangaJaNai | AddonKind::MangaJaNaiTrt) {
             return Err("Use the GUI MangaJaNai addon owner".into());
         }
-        if self.kind == AddonKind::SanaColorize {
-            return Err("Use the GUI Sana Colorize addon owner".into());
+        if matches!(
+            self.kind,
+            AddonKind::SanaColorize | AddonKind::LightV6Colorize
+        ) {
+            return Err(format!("Use the GUI {} addon owner", self.kind.label()));
         }
         let kind = self.kind;
         let running = self.spawn(kind.remove_thread_name(), move |root, _, _| {

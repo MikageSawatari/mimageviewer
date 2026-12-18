@@ -102,18 +102,6 @@ pub struct Snapshot {
     pub state: InstallationState,
 }
 impl Snapshot {
-    #[cfg(test)]
-    pub(crate) fn installed_for_test(generation: u64) -> Self {
-        Self {
-            generation,
-            state: InstallationState::Installed(InstalledModels {
-                model_id: MODEL_ID.into(),
-                bytes: 0,
-                root: PathBuf::from("ai-colorize-test-models"),
-            }),
-        }
-    }
-
     pub fn path(&self, graph: Graph) -> Option<PathBuf> {
         match &self.state {
             InstallationState::Installed(models) => Some(models.path(graph)),
@@ -279,27 +267,6 @@ impl Default for LightV6ColorizeAddon {
     }
 }
 impl LightV6ColorizeAddon {
-    #[cfg(test)]
-    pub(crate) fn set_state_for_test(&mut self, state: InstallationState) {
-        self.publish(state);
-    }
-
-    /// Queue a startup receipt through the real poll path without starting an
-    /// installer, scanning files, or accessing the network.
-    #[cfg(test)]
-    pub(crate) fn queue_completion_for_test(&mut self, state: InstallationState) {
-        assert!(!matches!(self.worker, Worker::Running(_)));
-        assert!(matches!(self.snapshot().state, InstallationState::Checking));
-        let (tx, rx) = mpsc::channel();
-        tx.send(Message::Complete(state, AddonEvent::StatusChanged))
-            .unwrap();
-        self.worker = Worker::Running(Running {
-            task: Task::Startup,
-            rx,
-            cancel: Arc::new(AtomicBool::new(false)),
-        });
-    }
-
     pub fn new(root: PathBuf) -> Self {
         let (demand, demand_rx) = mpsc::sync_channel(1);
         Self {
@@ -815,10 +782,46 @@ mod tests {
     fn light_v6_startup_rejects_missing_sentinel_and_size_mismatch() {
         let dir = tempfile::tempdir().unwrap();
         let (index, pack) = write_pack(dir.path());
-        std::fs::write(pack.join(&index.files[0].name), b"x").unwrap();
+        let model = pack.join(&index.files[0].name);
+        let original = std::fs::read(&model).unwrap();
+        std::fs::write(&model, b"x").unwrap();
         assert_eq!(startup(dir.path()).unwrap(), InstallationState::Missing);
+        std::fs::write(&model, original).unwrap();
+        assert!(matches!(
+            startup(dir.path()).unwrap(),
+            InstallationState::Installed(_)
+        ));
         std::fs::remove_file(pack.join("INSTALL_OK")).unwrap();
         assert_eq!(startup(dir.path()).unwrap(), InstallationState::Missing);
+    }
+
+    #[test]
+    fn light_v6_generic_owner_cannot_remove_immediately() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, pack) = write_pack(dir.path());
+        std::fs::write(dir.path().join("keep"), b"keep").unwrap();
+        reserve_removal(dir.path()).unwrap();
+        let mut owner = crate::addon::ModelAddon::new_for_kind(KIND, dir.path().to_owned());
+        assert_eq!(
+            owner.start_remove().unwrap_err(),
+            "Use the GUI Light V6 Colorize addon owner"
+        );
+        assert!(dir.path().join("active.json").exists());
+        assert!(dir.path().join(REMOVE_PENDING).exists());
+        assert!(pack.join("INSTALL_OK").exists());
+        assert_eq!(std::fs::read(dir.path().join("keep")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn light_v6_generic_owner_cannot_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("light-v6-colorize");
+        let mut owner = crate::addon::ModelAddon::new_for_kind(KIND, root.clone());
+        assert_eq!(
+            owner.start_install().unwrap_err(),
+            "Use the GUI Light V6 Colorize addon owner"
+        );
+        assert!(!root.exists());
     }
     fn wait(owner: &mut LightV6ColorizeAddon) -> AddonEvent {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);

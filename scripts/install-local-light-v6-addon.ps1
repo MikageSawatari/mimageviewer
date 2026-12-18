@@ -19,8 +19,9 @@ function Assert-NoReparsePoint([string]$Path) {
     }
 }
 
-$sourcePath = [System.IO.Path]::GetFullPath($Source)
-$addonRoot = [System.IO.Path]::GetFullPath((Join-Path $DataDir 'addons\light-v6-colorize'))
+$sourcePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Source)
+$dataPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DataDir)
+$addonRoot = Join-Path $dataPath 'addons\light-v6-colorize'
 Assert-NoReparsePoint $sourcePath
 Assert-NoReparsePoint $addonRoot
 if (Test-Path -LiteralPath $addonRoot) { throw "Add-on directory already exists: $addonRoot" }

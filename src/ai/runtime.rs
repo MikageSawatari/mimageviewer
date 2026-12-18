@@ -637,14 +637,6 @@ pub(crate) fn sana_ort_environment() -> Result<&'static ort::environment::Enviro
     Ok(&ensure_ort_initialized(AiBackend::DirectMl)?.environment)
 }
 
-/// Worker-only access for independently owned sessions with an explicit
-/// execution target. CPU still uses the bundled ORT DLL, without a GPU EP.
-pub(crate) fn independently_owned_ort_environment(
-    backend: AiBackend,
-) -> Result<&'static ort::environment::Environment, AiError> {
-    Ok(&ensure_ort_initialized(backend)?.environment)
-}
-
 /// Canonical file identity, read only on workers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ExternalModelKey {

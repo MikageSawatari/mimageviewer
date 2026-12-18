@@ -104,7 +104,7 @@ mod sana_colorize_key_tests {
     }
 
     #[test]
-    fn light_v6_key_ignores_tags_and_compose_mode() {
+    fn light_v6_key_ignores_tags_and_constructor_has_no_compose_argument() {
         let input = SanaInput::from_edit_result_with_kind(
             &eframe::egui::ColorImage::filled([1, 1], eframe::egui::Color32::WHITE),
             super::super::input::AiColorizeInputKind::LightV6,
@@ -131,16 +131,13 @@ mod sana_colorize_key_tests {
                 LIGHT_V6_SAMPLER_ID
             )
         );
-        // Compose mode is deliberately absent from the inference key API.
-        for _mode in [
-            super::super::compose::AiCompose::Chroma,
-            super::super::compose::AiCompose::Rgb,
-        ] {
-            assert_eq!(
-                key,
-                AiColorizeKey::new(&input, default, crate::light_v6_colorize_addon::MODEL_ID)
-            );
-        }
+        // Pin the stage A API: only input, tags and model ID participate.
+        // Actual compose-mode switching belongs to stage B integration tests.
+        let constructor: fn(&SanaInput, AiColorizeTags, &str) -> AiColorizeKey = AiColorizeKey::new;
+        assert_eq!(
+            key,
+            constructor(&input, default, crate::light_v6_colorize_addon::MODEL_ID)
+        );
         assert_ne!(
             key,
             AiColorizeKey::new_with_sampler(
