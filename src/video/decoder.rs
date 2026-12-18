@@ -13940,7 +13940,8 @@ mod frame_step_unresolved_tests {
             let selection = select_frame_step_output(&mut state, &mut frame, 8.0, &mut base);
             assert!(matches!(selection, FrameStepSelection::Skip));
             // The same handoff is used before GPU output and after filtering.
-            let selection = select_frame_step_output(&mut state, &mut frame, 10.0, &mut base);
+            // 10.2 keeps base (10.0), the selected PTS (8.0) and the input PTS apart.
+            let selection = select_frame_step_output(&mut state, &mut frame, 10.2, &mut base);
             assert!(matches!(selection, FrameStepSelection::Selected(8.0)));
             assert!(state.is_none());
             let selected = matches!(selection, FrameStepSelection::Selected(_));
