@@ -11965,7 +11965,11 @@ mod tests {
             .last_committed_presentation();
         let native_video_was_active =
             app.native_video_close_active_for_main_backdrop(closing_presentation);
-        app.prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
+        app.prepare_viewer_presentation_close(
+            native_video_was_active,
+            closing_presentation,
+            app.current_context_owns_native_video_output(),
+        );
 
         assert!(
             !app.native_video_mouse_seek_holds

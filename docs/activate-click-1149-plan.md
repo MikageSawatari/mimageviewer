@@ -1,6 +1,6 @@
 # §1.1149 窓の中の動画を前面に出すクリックで、再生・停止まで切り替わる
 
-- 状態: 実装レビュー 2 回目の指摘対応済み (再レビュー前)。設計は Astra 3 回目で ACCEPT (2026-12-18、ブランチ `claude/activate-click-1149-8181d3`)。設計・作業指示・検収は ClaudeCode Opus 5.5、実装は Codex (gpt-6.1-sol / high)、独立レビューは Astra (gpt-6.3-astra / high)。今回の対応後のコンパイル・テスト・整形・検証ビルドは未実施 (実装担当には cargo 実行禁止、統括へ引き継ぐ)。
+- 状態: 実装レビュー 3 回目の指摘対応済み (対応後再確認前)。設計は Astra 3 回目で ACCEPT (2026-12-18、ブランチ `claude/activate-click-1149-8181d3`)。設計・作業指示・検収は ClaudeCode Opus 5.5、実装は Codex (gpt-6.1-sol / high)、独立レビューは Astra (gpt-6.3-astra / high)。今回の対応後のコンパイル・テスト・整形・検証ビルドは未実施 (実装担当には cargo 実行禁止、統括へ引き継ぐ)。
 - 発端: 5ch >>196「画面のアクティブ化のために再生されたり」。§1.1147 の調べで、窓の中の動画の子窓が前面化のクリックを捨てていない経路を見つけた。利用者の決定 (2026-12-18): 「直してからリリースしたいですね」(v6.4 の出荷前)。
 - バックログ: [next-release-backlog.md §1.1149](next-release-backlog.md)。前の検討: [§1.1147 の設計書](video-click-play-pause-1147-plan.md) §1.3・§5 (§5 の案は Astra が合意しなかったので、本書で作り直した)。
 
@@ -58,6 +58,26 @@
 - close による native の入力・前面復旧状態の初期化は、その context が native 出力を持つ場合だけ行う。`current_context_owns_native_video_output` は mounted context の `fs_cache` の player が `native_output` を持つ事実 (`native_source_epoch().is_some()`) と、pending 出力の既存所有情報を見る。ParkedLive pending は window と context の registry binding、能動 pending は既存の `current_context_owns_source_swap_pending` で照合する。`native_video_was_active` は main backdrop 用で独立窓・音声モード等を除外するため、この問いの代用にはしない。close の入口で事実を捕捉し、pending 取消と cache 破棄の後も同じ所有判定で初期化する。seek hold は既に context の bundle 所有なので、従来どおり閉じる context の hold を消す。
 - pending drain の idx 照合の保証は限定的である。開始時に `fullscreen_idx == None`、または drain 中に値が変わった場合を拒否する。開始時の `Some(別の idx)` はその値がイベント処理の fs_idx に採用され、pending.target_idx との不一致を検出しない。既存の window handler と同じ保証であり、この点のコードは変更しない。
 - 右離し末尾の Root fallback は維持する。履歴上、押下の組を要求せず右離しで閲覧を閉じる処理を引き継ぎ、`495c19294` で長押し/移動候補の処理を足した後も残り、`b262610b8` で設定可能な短右動作へ接続、`8db282e30` で能動 Root に限定された。今回の修正は使い切った押下の離しだけをその手前で消費する。
+
+#### 実装レビュー 3 回目を受けた 3.2 の訂正・出力寿命の棚卸し
+
+`reset_native_video_input_press_state` に初期化を集約する。左・右・中押下、メニュー閉鎖相関、`native_video_last_move_client` と前面復旧状態を消す。last_move は長押し判定の移動量と次出力の HUD 活動判定が読むため、出力の寿命とともに終える。close は入口で捕捉した `closing_owns_native_output` を `prepare_viewer_presentation_close` に渡し、そこから1回だけ初期化する。後段の再初期化と所有の再判定は撤去した。兄弟 close は初期化しない。
+
+| 出力を外す／捨てる境界 | 初期化と理由 |
+| --- | --- |
+| `close_fullscreen_now_for_destination` → `prepare_viewer_presentation_close` → pending/cache teardown | 捕捉した所有事実が true の場合に共通関数を1回呼ぶ。出力を捨てる前に入力を終える |
+| `retire_media_item_for_detached_host_exchange` | 所有したまま初期化し、その後 pending と player を破棄。同じ reader の静止画化も出力は終了する |
+| `exit_music_vst_shell` / `exit_video_audio_mode_fallback` | 対象 player の native 出力がある場合に初期化。出力の drop／再生成であり転送ではない |
+| deferred swap の非動画 target、pending drain の ParkedLive close、pending poll の context 不一致・presenter 終了・timeout、`discard_parked_source_swap_pending_for_window` | 実際に pending 出力を取り外して捨てるとき初期化。別所有者の poll は従来の所有照合でここへ入らない |
+| `clear_mounted_native_video_pending` の本番呼び出し | close／host exchange は各呼び出し元で初期化済み。Remote の2つの cleanup 呼び出しも、自身の pending 出力を捨てる前に初期化する |
+| `remove_items_batch` / `remap_snapshot_native_pending_indices` で target が消えた pending | 実際の破棄時に初期化。idx を付け替えて保持する場合は呼ばない |
+| `install_drive_list` / `invalidate_idx_state_and_queues` の cache 全破棄 | cache 内に実際の native 出力がある場合だけ初期化。pending への移譲済み出力は含まない |
+| `start_fs_load_with_priority` の別動画・音声 player 除去 / `update_prefetch_window` の範囲外 cache 除去 | 除去される player が native 出力を持つ場合だけ初期化。画像 cache・兄弟 context は無関係 |
+| fast/deferred source swap の `take_native_output`、旧 player 除去、pending 完了から次 player への attach | 呼ばない。同じ presenter を移譲して保持する |
+| collection navigation の `preserved_player` 退避と再挿入 | 呼ばない。cache から外すが player／出力は移譲して保持する |
+| ParkedLive への fork・mount・復帰 | 呼ばない。同じ出力の押下／Consumed の終端義務を保持する |
+| tray の cache 解放 | 呼ばない。Video entry をすべて retain し、native 出力は破棄しない |
+| registry の context retire／終了 | 出力を持つ context の close が上記 teardown を所有。payload の移譲・単なる deposit では呼ばない。プロセス終了後に次出力はない |
 
 ### 3.3 タッチ
 
@@ -138,6 +158,13 @@ F12・複数ウィンドウの presenter の入力の受け付けに触れる。
 - `activation_1149_native_owner_close_resets_all_native_press_state`: 逆方向の保護対照。player/pending 出力の持ち主の close では従来どおり全入力状態を初期化する。旧コードでも成功すべきケース。
 - `activation_1149_menu_dismiss_right_press_consumes_its_release_for_all_drag_modes`: ring/gesture の短押し、Disabled の長押しで開いたメニューを右押下で閉じ、その右離しは短右動作を起こさない。旧コードは Idle に戻してメニュー再表示・閲覧終了へ進む。
 
+§7 の追加回帰 (実装レビュー 3 回目対応、未実行):
+
+- `activation_1149_media_exchange_ends_old_native_press_before_next_video`: `detached_media_exchange_tests` の実ナビゲーションで Disabled 右押下 → 静止画交換 → close → 次動画。旧 `75c6a56a6` は交換時に Pending と last_move を残す。次動画の長押しメニューと旧出力の遅い離しによる操作がないことを確認する。
+- `activation_1149_source_swap_transfers_native_press_lifetime_without_reset`: 同じ presenter の pending source swap 完了では Pending と last_move が残る保護対照。旧コードでも成功すべきケース。
+- `activation_1149_pending_output_discard_ends_press_only_for_its_owner`: 別所有者の破棄要求は状態を保ち、実際に所有 pending 出力を破棄すると Consumed と last_move を消す。旧 `75c6a56a6` は破棄時に両方を残す。既存の owning close テストにも last_move の初期化を追加した。
+- ParkedLive の復帰の保持は既存の `activation_1149_native_cancel_survives_grid_idle_restore_and_clears_output_guides` と兄弟 close を挟むテストを維持する。既存 close テストの変更は捕捉した所有事実の引数追加だけで、期待値は変えない。
+
 ## 8. 文書
 
 - `docs/video-architecture.md` の native presenter の入力の節 (前面化クリック)。
@@ -154,6 +181,8 @@ F12・複数ウィンドウの presenter の入力の受け付けに触れる。
 6. 操作バーの部品 (3.4、利用者の決定): F12 の窓を前面にしてから、メインの窓の中の動画の再生ボタン・シークバーをクリック: 1 回目は前に出るだけで、2 回目で効く。全画面の動画では、他のアプリから戻るときも操作バーは 1 回目で効く (今と同じ)。
 
 ## 10. レビュー記録
+
+- 実装レビュー 3 回目 (Astra / high、対象 `75c6a56a6`、`activate-click-1149-impl-review-r3.md`): 「修正後に ACCEPT」、構造的修正への合意は維持。P2 の動画→静止画の窓交換で古い押下が残る退行に対し、出力を所有したまま捨てる境界で共通の入力初期化を行うよう修正し、破棄／移譲の経路を棚卸しした。P3 の close の二重判定・初期化は捕捉済みの所有事実の引数と1回の呼び出しへ集約した。対応後のコンパイル・テスト・整形・レビュー再確認は未実施であり、新しい ACCEPT 結果は受領していない。
 
 - 実装レビュー 2 回目 (Astra / high、`activate-click-1149-impl-review-r2.md`): REVISE。構造的修正への合意は維持。P1 の兄弟 context close による native 押下状態の破棄は実出力の所有判定へ限定した。P2 のメニュー閉鎖押下は左取消と同じ `Consumed` として離しまで保持する。P3 は pending idx 照合の保証を「開始時 None と drain 中の変化」に限定して説明し、コードは変更していない。対応後のコンパイル・テスト・整形・再レビューは未実施。統括の関連226件成功は対応前の検証資料であり、今回の変更の成功結果ではない。
 

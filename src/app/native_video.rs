@@ -3472,7 +3472,10 @@ impl App {
             _ => {
                 // pending 中に画像などへ移動した場合は、保持していた native presenter を
                 // 解放して通常の fullscreen 遷移に任せる。
-                self.native_video_source_swap_pending = None;
+                if self.native_video_source_swap_pending.is_some() {
+                    self.reset_native_video_input_press_state();
+                    self.native_video_source_swap_pending = None;
+                }
                 return false;
             }
         };
@@ -3764,6 +3767,7 @@ impl App {
                     }
                     if let Some(window_id) = parked_live_window_id {
                         if let Some(pending) = self.native_video_source_swap_pending.take() {
+                            self.reset_native_video_input_press_state();
                             pending.native_output.set_navigation_preview(None);
                         }
                         crate::logger::log(format!(
@@ -3805,6 +3809,7 @@ impl App {
                     }
                     if let Some(window_id) = parked_live_window_id {
                         if let Some(pending) = self.native_video_source_swap_pending.take() {
+                            self.reset_native_video_input_press_state();
                             pending.native_output.set_navigation_preview(None);
                         }
                         crate::logger::log(format!(
@@ -4042,6 +4047,7 @@ impl App {
             return false;
         }
         if let Some(pending) = self.native_video_source_swap_pending.take() {
+            self.reset_native_video_input_press_state();
             pending.native_output.set_navigation_preview(None);
             crate::logger::log(format!(
                 "[native-video] parked deferred source swap discarded: \
@@ -4158,6 +4164,7 @@ impl App {
             || !matches!(self.items.get(target_idx), Some(GridItem::Video(path)) if path == &target_path)
         {
             if let Some(pending) = self.native_video_source_swap_pending.take() {
+                self.reset_native_video_input_press_state();
                 pending.native_output.set_navigation_preview(None);
             }
             let item_kind = self
@@ -4176,6 +4183,7 @@ impl App {
 
         if !pending.native_output.reusable_for_swap() {
             if let Some(pending) = self.native_video_source_swap_pending.take() {
+                self.reset_native_video_input_press_state();
                 pending.native_output.set_navigation_preview(None);
             }
             crate::logger::log(format!(
@@ -4216,6 +4224,7 @@ impl App {
             let now = std::time::Instant::now();
             if now >= deadline {
                 if let Some(pending) = self.native_video_source_swap_pending.take() {
+                    self.reset_native_video_input_press_state();
                     pending.native_output.set_navigation_preview(None);
                 }
                 crate::logger::log(format!(
@@ -5079,6 +5088,19 @@ impl App {
         )
     }
 
+    /// End the input lifetime of an output that is being destroyed, never transferred.
+    #[cfg(windows)]
+    pub(super) fn reset_native_video_input_press_state(&mut self) {
+        self.native_video_front_synced_hwnd = 0;
+        self.native_video_front_last_raise = None;
+        self.native_video_front_recover_after_external_foreground = false;
+        self.native_video_pointer_down = None;
+        self.native_video_context_menu_dismiss_click_started_at = None;
+        self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
+        self.native_video_middle_press_start = None;
+        self.native_video_last_move_client = None;
+    }
+
     #[cfg(windows)]
     pub(super) fn current_context_owns_native_video_output(&self) -> bool {
         self.fs_cache.values().any(|entry| {
@@ -5633,6 +5655,9 @@ impl App {
     /// Item departure for a host exchange. Keep the reader's still caches and queues.
     #[cfg(windows)]
     pub(super) fn retire_media_item_for_detached_host_exchange(&mut self, fs_idx: usize) {
+        if self.current_context_owns_native_video_output() {
+            self.reset_native_video_input_press_state();
+        }
         self.save_all_video_resume_positions();
         self.cleanup_normalize_state_for_fs_idx(fs_idx);
         self.close_video_seek_strip(crate::video::seek_strip::SeekStripCloseCause::VideoChanged);
@@ -15050,6 +15075,10 @@ impl App {
         self.native_video_front_last_raise = None;
         self.native_video_front_recover_after_external_foreground = false;
         // native 出力だけ drop (presenter スレッド cancel+join)。音声は不触。
+        if matches!(self.fs_cache.get(&shell.fs_idx), Some(FsCacheEntry::Video { player, .. }) if player.native_source_epoch().is_some())
+        {
+            self.reset_native_video_input_press_state();
+        }
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get_mut(&shell.fs_idx) {
             let _ = player.take_native_output();
         }
@@ -15807,6 +15836,10 @@ impl App {
                 self.initialize_native_display_color_config(config)
             })
         });
+        if matches!(self.fs_cache.get(&fs_idx), Some(FsCacheEntry::Video { player, .. }) if player.native_source_epoch().is_some())
+        {
+            self.reset_native_video_input_press_state();
+        }
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get_mut(&fs_idx) {
             player.set_media_visual_mode(music_core::MediaVisualMode::Video);
             let pos = player.position().max(0.0);

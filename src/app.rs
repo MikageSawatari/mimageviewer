@@ -32004,6 +32004,14 @@ impl App {
         self.passthrough_rendition_cache.clear();
         self.thumb_edit_preview_layers.clear();
         self.thumb_adjust_tex.clear();
+        #[cfg(windows)]
+        if self.fs_cache.values().any(|entry| {
+            matches!(entry,
+                FsCacheEntry::Video { player, .. } if player.native_source_epoch().is_some()
+            )
+        }) {
+            self.reset_native_video_input_press_state();
+        }
         self.fs_cache.clear();
         self.raw_pages.clear();
         self.fs_lanczos_cache.clear();
@@ -53262,6 +53270,14 @@ impl App {
         self.comic_cache.clear();
         self.cancel_all_comic_bakes();
         self.fs_early_dims.clear();
+        #[cfg(windows)]
+        if self.fs_cache.values().any(|entry| {
+            matches!(entry,
+                FsCacheEntry::Video { player, .. } if player.native_source_epoch().is_some()
+            )
+        }) {
+            self.reset_native_video_input_press_state();
+        }
         self.fs_cache.clear();
         self.raw_pages.clear();
         self.fs_lanczos_cache.clear();
@@ -54553,6 +54569,7 @@ impl App {
                     });
             if discard_source_swap {
                 if let Some(pending) = self.native_video_source_swap_pending.take() {
+                    self.reset_native_video_input_press_state();
                     // source-swap は presenter を pending.native_output だけで保持するため、
                     // state を単に drop せず close_fullscreen と同じ overlay 後始末を通す。
                     pending.native_output.set_navigation_preview(None);
@@ -73521,6 +73538,9 @@ impl App {
                     "remote_session_acquired",
                 );
             }
+            if self.current_context_owns_source_swap_pending() {
+                self.reset_native_video_input_press_state();
+            }
             self.clear_mounted_native_video_pending();
         }
         let continuous_pending_cancelled =
@@ -73596,7 +73616,12 @@ impl App {
             self.cancel_bookmark_open_request(request_id, "remote_session_acquired");
         }
         #[cfg(windows)]
-        self.clear_mounted_native_video_pending();
+        {
+            if self.current_context_owns_source_swap_pending() {
+                self.reset_native_video_input_press_state();
+            }
+            self.clear_mounted_native_video_pending();
+        }
         self.discard_media_navigation_pending("remote_session_acquired");
     }
 
@@ -88789,6 +88814,11 @@ impl App {
                 for k in other_video_idxs {
                     #[cfg(windows)]
                     self.cleanup_normalize_state_for_fs_idx(k);
+                    #[cfg(windows)]
+                    if matches!(self.fs_cache.get(&k), Some(FsCacheEntry::Video { player, .. }) if player.native_source_epoch().is_some())
+                    {
+                        self.reset_native_video_input_press_state();
+                    }
                     self.fs_cache.remove(&k);
                     self.fs_margin_bbox_cache.remove(&k);
                 }
@@ -88942,6 +88972,11 @@ impl App {
             for k in other_player_idxs {
                 #[cfg(windows)]
                 self.cleanup_normalize_state_for_fs_idx(k);
+                #[cfg(windows)]
+                if matches!(self.fs_cache.get(&k), Some(FsCacheEntry::Video { player, .. }) if player.native_source_epoch().is_some())
+                {
+                    self.reset_native_video_input_press_state();
+                }
                 self.fs_cache.remove(&k);
                 self.fs_margin_bbox_cache.remove(&k);
                 // ループ境界 baseline を掃除 (player を畳んだので stale entry を残さない、Codex P3)。
@@ -90446,6 +90481,15 @@ impl App {
         for idx in raw_evicted {
             self.discard_fs_page(idx);
         }
+        #[cfg(windows)]
+        if self.fs_cache.iter().any(|(k, entry)| {
+            !keep_set.contains(k)
+                && matches!(entry,
+                    FsCacheEntry::Video { player, .. } if player.native_source_epoch().is_some()
+                )
+        }) {
+            self.reset_native_video_input_press_state();
+        }
         self.fs_cache.retain(|k, _| keep_set.contains(k));
         self.fs_lanczos_cache.retain_page_indices(&keep_set);
         self.fs_margin_bbox_cache
@@ -90689,6 +90733,7 @@ impl App {
         &mut self,
         native_video_was_active: bool,
         closing_presentation: ViewerPresentation,
+        closing_owns_native_output: bool,
     ) {
         self.clear_native_video_mouse_seek_holds("presentation_close");
         // A content close does not release the context's window binding. The registry
@@ -90727,14 +90772,8 @@ impl App {
             );
         }
         self.vst3_deferred_media_open = None;
-        if self.current_context_owns_native_video_output() {
-            self.native_video_front_synced_hwnd = 0;
-            self.native_video_front_last_raise = None;
-            self.native_video_front_recover_after_external_foreground = false;
-            self.native_video_pointer_down = None;
-            self.native_video_context_menu_dismiss_click_started_at = None;
-            self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
-            self.native_video_middle_press_start = None;
+        if closing_owns_native_output {
+            self.reset_native_video_input_press_state();
         }
         self.schedule_native_video_main_chrome_restore();
         if native_video_was_active || self.native_video_main_cloaked {
@@ -91211,7 +91250,11 @@ impl App {
             }
         }
         #[cfg(windows)]
-        self.prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
+        self.prepare_viewer_presentation_close(
+            native_video_was_active,
+            closing_presentation,
+            closing_owns_native_output,
+        );
         #[cfg(windows)]
         if self.show_vst3_manager || self.settings.vst3_gui_visible {
             self.native_video_owner_synced_hwnd = 0;
@@ -91474,18 +91517,6 @@ impl App {
         self.fs_front_pointer = Default::default();
         self.fs_primary_suppression = Default::default();
         self.fs_secondary_press.cancel();
-        #[cfg(windows)]
-        {
-            if closing_owns_native_output {
-                self.native_video_front_synced_hwnd = 0;
-                self.native_video_front_last_raise = None;
-                self.native_video_front_recover_after_external_foreground = false;
-                self.native_video_pointer_down = None;
-                self.native_video_context_menu_dismiss_click_started_at = None;
-                self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
-                self.native_video_middle_press_start = None;
-            }
-        }
         self.mouse_ring_flick = None;
         self.mouse_gesture = None;
         self.gamepad_favorite_picker = None;

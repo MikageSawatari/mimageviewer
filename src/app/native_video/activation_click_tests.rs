@@ -899,6 +899,7 @@ fn activation_1149_native_owner_close_resets_all_native_press_state() {
             assert!(owner.current_context_owns_native_video_output());
             let idx = owner.fullscreen_idx.unwrap();
             owner.native_video_secondary_press_start = NativeVideoSecondaryPress::Consumed;
+            owner.native_video_last_move_client = Some((3, 4));
             owner.native_video_pointer_down = Some(NativeVideoPointerDown::PlaybackClick {
                 fs_idx: idx,
                 x: 1,
@@ -922,6 +923,7 @@ fn activation_1149_native_owner_close_resets_all_native_press_state() {
                 NativeVideoSecondaryPress::Idle
             );
             assert!(owner.native_video_pointer_down.is_none());
+            assert!(owner.native_video_last_move_client.is_none());
             assert!(owner.native_video_middle_press_start.is_none());
             assert!(
                 owner
@@ -988,4 +990,54 @@ fn activation_1149_sibling_close_preserves_other_native_press_state() {
         app.native_video_secondary_press_start,
         NativeVideoSecondaryPress::Consumed
     );
+}
+
+#[test]
+fn activation_1149_source_swap_transfers_native_press_lifetime_without_reset() {
+    let ctx = egui::Context::default();
+    let mut app = fixture();
+    let at = std::time::Instant::now();
+    let pos = egui::pos2(12.0, 34.0);
+    app.native_video_secondary_press_start = NativeVideoSecondaryPress::Pending { at, pos };
+    app.native_video_last_move_client = Some((12, 34));
+    let _probe = install_swap(&mut app, false);
+    poll_pending(&mut app, &ctx);
+    if app.native_video_source_swap_pending.is_some() {
+        let _ = VideoPlayer::with_disconnected_opens_for_test(|| {
+            app.poll_native_video_source_swap_pending_after_owner_gate_with_decoder_count(
+                &ctx,
+                || 0,
+            );
+        });
+    }
+    assert!(app.native_video_source_swap_pending.is_none());
+    assert!(matches!(
+        app.fs_cache.get(&1),
+        Some(FsCacheEntry::Video { .. })
+    ));
+    assert_eq!(
+        app.native_video_secondary_press_start,
+        NativeVideoSecondaryPress::Pending { at, pos }
+    );
+    assert_eq!(app.native_video_last_move_client, Some((12, 34)));
+}
+
+#[test]
+fn activation_1149_pending_output_discard_ends_press_only_for_its_owner() {
+    let ctx = egui::Context::default();
+    let (mut app, _probe) = pending_fixture(&ctx);
+    app.native_video_secondary_press_start = NativeVideoSecondaryPress::Consumed;
+    app.native_video_last_move_client = Some((12, 34));
+    assert!(!app.discard_parked_source_swap_pending_for_window(WINDOW + 1, "test_other_owner"));
+    assert_eq!(
+        app.native_video_secondary_press_start,
+        NativeVideoSecondaryPress::Consumed
+    );
+    assert!(app.discard_parked_source_swap_pending_for_window(WINDOW, "test_output_discard"));
+    assert!(app.native_video_source_swap_pending.is_none());
+    assert_eq!(
+        app.native_video_secondary_press_start,
+        NativeVideoSecondaryPress::Idle
+    );
+    assert!(app.native_video_last_move_client.is_none());
 }

@@ -1466,6 +1466,8 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ### 2026-12-18: §1.1149 窓の中の動画を前面に出すクリックを、窓単位の前面の事実で捨て、ParkedLive の復帰は App が答える (指摘対応済み・再レビュー前)
 
+- 出力寿命の補強: `reset_native_video_input_press_state` に初期化を集約。close は捕捉した所有事実で1回だけ呼び、動画→静止画ホスト交換など出力の実破棄でも呼ぶ。source swap・ParkedLive の移譲には適用しない。経路の表と未実行の回帰テストは [設計書 §3.2・§7](activate-click-1149-plan.md) に記録した。
+
 - 追加の実装: native の右押下の既存フィールドを `Idle / Pending / Consumed` に型置換し、取消後の右離しを native 自身が所有する。一覧 idle と復帰確定をまたぐ取消、通常/pending 出力それぞれのガイド消去、対象 idx 照合を補強した。detached 専用のフィールド・時間窓・retry は追加していない。コンパイル・テスト・整形・実機確認は未実施。指摘の記録と対応は [§1.1149 設計書 §10](activate-click-1149-plan.md) を参照。
 
 - 対象: ブランチ `claude/activate-click-1149-8181d3`。設計: [前面化クリック](activate-click-1149-plan.md)。
