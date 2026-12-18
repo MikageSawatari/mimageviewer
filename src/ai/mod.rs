@@ -43,6 +43,7 @@ pub mod transcript_audio;
 #[cfg(windows)]
 pub(crate) mod transcript_job_worker;
 pub mod transcript_postprocess;
+pub mod trt_engine_table;
 pub mod trt_model_source;
 pub mod trt_worker_lifecycle;
 pub mod trt_worker_pool;
@@ -124,6 +125,8 @@ pub enum AiError {
     SessionDiscardedAfterDeviceLoss,
     /// モデルファイルが見つからない
     ModelNotFound(ModelKind),
+    /// A fixed builtin engine/profile is absent; never ask ORT to build it.
+    BuiltinTrtEngineMissing(ModelKind),
     /// The tile output differs from the prepared tensor contract.
     InvalidTileOutput(upscale::TileOutputError),
     /// 画像処理エラー
@@ -146,6 +149,9 @@ impl fmt::Display for AiError {
                 )
             }
             AiError::ModelNotFound(k) => write!(f, "Model not found: {k:?}"),
+            AiError::BuiltinTrtEngineMissing(k) => {
+                write!(f, "TensorRT engine/profile missing: {k:?}")
+            }
             AiError::InvalidTileOutput(e) => write!(f, "Invalid tile output: {e}"),
             AiError::ImageProcessing(e) => write!(f, "Image processing error: {e}"),
             AiError::Io(e) => write!(f, "IO error: {e}"),

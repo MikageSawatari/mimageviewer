@@ -12398,7 +12398,10 @@ impl App {
                                             self.request_video_upscale_artifact_delete(path);
                                         }
                                     }
-                                    MenuCommandId::VideoShowUpscaleTasks => self.show_video_upscale_tasks = true,
+                                    MenuCommandId::VideoShowUpscaleTasks => {
+                                        self.record_video_upscale_tasks_menu_request(ctx);
+                                        self.show_video_upscale_tasks = true;
+                                    }
                                     _ => {}
                                 }
                             }

@@ -1,8 +1,8 @@
-# Upload the TensorRT acceleration pack (v3) to GitHub Releases as a draft.
+# Upload the TensorRT acceleration pack (v3 r2) to GitHub Releases as a draft.
 # Equivalent to docs/tensorrt-pack-distribution.md section 6, expressed as PowerShell.
 #
 # Prerequisites:
-#   - dist\trt-pack-v3\ must contain the 21 files produced by
+#   - dist\trt-pack-v3-r2\ must contain the 23 files produced by
 #     `cargo run --release --features dev-tools --bin build_trt_pack`
 #   - gh CLI must be on PATH and authenticated as MikageSawatari
 #     (run `gh auth status` to check)
@@ -12,10 +12,10 @@
 #
 # This script creates a DRAFT release. Nothing is published until you flip the
 # draft flag. Inspect the contents in the Web UI first, then publish via:
-#   gh release edit trt-pack-v3 --repo MikageSawatari/mimageviewer --draft=false --prerelease
+#   gh release edit trt-pack-v3-r2 --repo MikageSawatari/mimageviewer --draft=false --prerelease --latest=false
 #
 # To roll back (safe while still draft):
-#   gh release delete trt-pack-v3 --repo MikageSawatari/mimageviewer --yes --cleanup-tag
+#   gh release delete trt-pack-v3-r2 --repo MikageSawatari/mimageviewer --yes --cleanup-tag
 #
 # IMPORTANT: this file is intentionally ASCII-only. Windows PowerShell 5.1 reads
 # .ps1 files as ANSI (CP932 in JP locale) unless they carry a UTF-8 BOM, so
@@ -28,21 +28,21 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $RepoRoot = Split-Path -Parent $ScriptDir
 Set-Location $RepoRoot
 
-$Tag       = 'trt-pack-v3'
+$Tag       = 'trt-pack-v3-r2'
 $Repo      = 'MikageSawatari/mimageviewer'
-$Title     = 'TensorRT acceleration pack v3'
+$Title     = 'TensorRT acceleration pack v3 r2'
 $NotesFile = 'docs\tensorrt-pack-release-notes.md'
-$DistDir   = 'dist\trt-pack-v3'
+$DistDir   = 'dist\trt-pack-v3-r2'
 
-# 21 assets, listed explicitly so an unrelated file in dist\ cannot leak in.
+# 23 assets, listed explicitly so an unrelated file in dist\ cannot leak in.
 # Order: manifest -> notices -> 17 DLLs -> engine zip.
-# v3 difference from v2: engines-ampere_plus.zip excludes realesr_general_v3
-# (now routed to in-process DirectML; bench shows TRT/DirectML are tied for that
-# model, so paying worker IPC overhead is not worth it). Asset count unchanged.
+# r2 includes all seven standard engines and four NOTICE/LICENSE assets.
 $Assets = @(
     'manifest.json',
     'NOTICE-NVIDIA.txt',
     'LICENSE-onnxruntime.txt',
+    'NOTICE-models.txt',
+    'LICENSE-models.txt',
     'cudart64_12.dll',
     'cublas64_12.dll',
     'cublasLt64_12.dll',
@@ -63,13 +63,15 @@ $Assets = @(
     'engines-ampere_plus.zip'
 )
 
+if ($Assets.Count -ne 23) { throw 'Expected exactly 23 pack assets' }
+
 & (Join-Path $RepoRoot 'scripts\check-vcrt-pe-dependencies.ps1') `
     -InputPaths $DistDir `
-    -ReportPath 'target\vcrt-pe-reports\trt-pack-v3.json'
+    -ReportPath 'target\vcrt-pe-reports\trt-pack-v3-r2.json'
 
 # --- Pre-flight: every asset exists and is non-empty -----------------------
 Write-Host '============================================='
-Write-Host " Pre-flight: dist\trt-pack-v3\ verification"
+Write-Host " Pre-flight: dist\trt-pack-v3-r2\ verification"
 Write-Host '============================================='
 $totalBytes = [int64]0
 foreach ($name in $Assets) {
@@ -107,24 +109,59 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # --- Pre-flight: tag must not already exist ---------------------------------
-# `gh release view` exits 1 and writes "release not found" to stderr when the
-# release does not exist. In Windows PowerShell 5.1, redirecting a native
-# command's stderr (`2>$null`) wraps each line as a NativeCommandError, which
-# under `$ErrorActionPreference = 'Stop'` becomes a terminating error and
-# aborts the script. Wrap the call in try/catch so "not found" is treated as
-# the expected happy path for a fresh upload.
-$existing = $null
+# Capture both streams without PowerShell 5.1 NativeCommandError wrapping.
+# Fetch all pages (including authenticated drafts); every failure aborts.
+$probeInfo = New-Object System.Diagnostics.ProcessStartInfo
+$probeInfo.FileName = (Get-Command gh -ErrorAction Stop).Source
+$probeInfo.Arguments = "api --paginate repos/$Repo/releases --jq .[]"
+$probeInfo.UseShellExecute = $false
+$probeInfo.CreateNoWindow = $true
+$probeInfo.RedirectStandardOutput = $true
+$probeInfo.RedirectStandardError = $true
+$probeInfo.StandardOutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$probeInfo.StandardErrorEncoding = New-Object System.Text.UTF8Encoding($false)
+$probe = New-Object System.Diagnostics.Process
+$probe.StartInfo = $probeInfo
 try {
-    $existing = gh release view $Tag --repo $Repo --json tagName 2>$null
+    [void]$probe.Start()
+    $stdoutTask = $probe.StandardOutput.ReadToEndAsync()
+    $stderrTask = $probe.StandardError.ReadToEndAsync()
+    $probe.WaitForExit()
+    $probeText = $stdoutTask.GetAwaiter().GetResult()
+    $probeError = $stderrTask.GetAwaiter().GetResult()
+    $probeExit = $probe.ExitCode
 }
-catch {
-    $existing = $null
+finally {
+    $probe.Dispose()
 }
-if ($LASTEXITCODE -eq 0 -and $existing) {
-    Write-Host ''
-    Write-Warning "$Tag already exists. Aborting (would conflict)."
-    Write-Warning "If this is a stale draft from a previous attempt, remove it:"
-    Write-Warning "  gh release delete $Tag --repo $Repo --yes --cleanup-tag"
+if ($probeExit -ne 0) {
+    throw "Release listing failed (exit $probeExit). Aborting. $probeError"
+}
+# gh --jq .[] emits one compact JSON object per line, across all pages.
+$matchingReleases = @()
+foreach ($line in ($probeText -split '\r?\n')) {
+    if ([string]::IsNullOrWhiteSpace($line)) { continue }
+    try { $release = ConvertFrom-Json -InputObject $line -ErrorAction Stop }
+    catch { throw "Invalid release JSON. Aborting. $_" }
+    if ($release.tag_name -isnot [string] -or $release.draft -isnot [bool] -or
+        $null -eq $release.id) { throw 'Invalid release fields. Aborting.' }
+    if ([string]::Equals($release.tag_name, $Tag, [System.StringComparison]::Ordinal)) {
+        $matchingReleases += $release
+    }
+}
+if ($matchingReleases.Count -gt 1) {
+    Write-Warning "Multiple releases match $Tag. Inspect their IDs manually; no changes made."
+    $matchingReleases | ForEach-Object { Write-Host "  id=$($_.id) draft=$($_.draft)" }
+    exit 1
+}
+if ($matchingReleases.Count -eq 1) {
+    $existing = $matchingReleases[0]
+    if ($existing.draft) {
+        Write-Warning "$Tag already exists as draft id=$($existing.id). Aborting without changes."
+    }
+    else {
+        Write-Warning "$Tag is already published. Aborting without changing it."
+    }
     exit 1
 }
 
@@ -144,6 +181,8 @@ $AssetPaths = $Assets | ForEach-Object { Join-Path $DistDir $_ }
     --title $Title `
     --notes-file $NotesFile `
     --draft `
+    --prerelease `
+    --latest=false `
     @AssetPaths
 
 if ($LASTEXITCODE -ne 0) {
@@ -163,7 +202,7 @@ Write-Host 'Inspect the draft in the Web UI:'
 Write-Host "  https://github.com/$Repo/releases"
 Write-Host ''
 Write-Host 'Publish (CLI):'
-Write-Host "  gh release edit $Tag --repo $Repo --draft=false --prerelease"
+Write-Host "  gh release edit $Tag --repo $Repo --draft=false --prerelease --latest=false"
 Write-Host ''
 Write-Host 'Roll back / start over:'
 Write-Host "  gh release delete $Tag --repo $Repo --yes --cleanup-tag"

@@ -257,3 +257,21 @@ fn first_request_950_storage_keeps_pre_execution_model_file_identity() {
     assert_ne!(before.model_identity, after.model_identity);
     assert_eq!(worker.infer_calls.load(Ordering::Acquire), 2);
 }
+
+#[test]
+fn builtin_engine_cache_update_changes_remote_route_without_replacing_pool() {
+    use crate::ai::tensorrt_pack::BuiltinEngineSet;
+    use crate::ai::trt_worker_lifecycle::TrtWorkerLifecycleOwner;
+    let owner = TrtWorkerLifecycleOwner::attached_for_route_test();
+    let before = owner.snapshot();
+    let existing = owner.route_generation(KIND, None);
+    let kind = crate::ai::ModelKind::UpscaleNomosUni2x;
+    assert!(matches!(
+        owner.route_generation(kind, None),
+        TrtRouteGeneration::DirectMl { .. }
+    ));
+    owner.pack_updated(BuiltinEngineSet::for_test(Some(2)));
+    assert_eq!(owner.snapshot(), before);
+    assert_eq!(owner.route_generation(KIND, None), existing);
+    assert_eq!(owner.route_generation(kind, None), existing);
+}

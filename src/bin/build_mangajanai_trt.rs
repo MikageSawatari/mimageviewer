@@ -1,11 +1,16 @@
-//! Isolated, development-only MangaJaNai TensorRT engine builder (no GUI/worker).
-use mimageviewer::ai::{AiBackend, AiError, runtime, upscale};
-use mimageviewer::mangajanai_addon::{MODELS, ModelEntry};
+//! Isolated, development-only MangaJaNai / standard TensorRT engine builder (no GUI/worker).
+use mimageviewer::ai::{
+    AiBackend, AiError, ModelKind, model_catalog, runtime, trt_engine_table, upscale,
+};
+use mimageviewer::dev_tool_paths::forbidden_data_dirs;
+#[cfg(test)]
+use mimageviewer::dev_tool_paths::isolated_data_dir;
+use mimageviewer::mangajanai_addon::MODELS;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug)]
@@ -13,7 +18,86 @@ struct Args {
     data_dir: PathBuf,
     onnx_dir: PathBuf,
     out: PathBuf,
-    models: Vec<ModelEntry>,
+    models: Vec<SelectedModel>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SelectedModel {
+    kind: ModelKind,
+    filename: &'static str,
+}
+
+fn select_model(name: &str) -> Result<SelectedModel, String> {
+    if let Some(entry) = MODELS.iter().find(|entry| entry.kind.as_str() == name) {
+        return Ok(SelectedModel {
+            kind: entry.kind,
+            filename: entry.filename,
+        });
+    }
+    let entry = trt_engine_table::ENGINES
+        .iter()
+        .find(|entry| entry.kind.as_str() == name)
+        .ok_or_else(|| format!("Unknown concrete model: {name}"))?;
+    let model = model_catalog::builtin(entry.kind).ok_or("Missing catalog entry")?;
+    let filename = match model.location {
+        model_catalog::ModelLocation::Embedded(name)
+        | model_catalog::ModelLocation::HqPack(name)
+        | model_catalog::ModelLocation::HqPackExtra(name) => name,
+        model_catalog::ModelLocation::User(_) => return Err("Expected builtin ONNX".into()),
+    };
+    Ok(SelectedModel {
+        kind: entry.kind,
+        filename,
+    })
+}
+
+fn model_output(root: &Path, kind: ModelKind) -> PathBuf {
+    if trt_engine_table::entry(kind).is_some() {
+        root.join(kind.as_str())
+    } else {
+        root.to_owned()
+    }
+}
+
+fn validate_onnx(kind: ModelKind, actual: &FileSummary) -> Result<(), String> {
+    let Some(model) = model_catalog::builtin(kind) else {
+        return Ok(());
+    };
+    let (bytes, sha256) = if let Some(identity) = model.download {
+        (identity.bytes, identity.sha256.to_owned())
+    } else {
+        #[cfg(not(feature = "portable"))]
+        {
+            if model.embedded_bytes.is_empty() {
+                return Err("Missing embedded ONNX identity".into());
+            }
+            (
+                model.embedded_bytes.len() as u64,
+                format!("{:x}", Sha256::digest(model.embedded_bytes)),
+            )
+        }
+        #[cfg(feature = "portable")]
+        return Err("Embedded ONNX identity requires a non-portable builder".into());
+    };
+    if actual.bytes != bytes || actual.sha256 != sha256 {
+        return Err(format!("ONNX identity mismatch: {}", kind.as_str()));
+    }
+    Ok(())
+}
+
+fn validate_artifact_names(
+    kind: ModelKind,
+    engine: &FileSummary,
+    profile: Option<&FileSummary>,
+) -> Result<(), String> {
+    if let Some(entry) = trt_engine_table::entry(kind) {
+        if engine.filename != entry.engine_filename
+            || profile.map(|p| p.filename.as_str()) != entry.profile_filename
+        {
+            return Err(format!("Engine/profile name mismatch: {}", kind.as_str()));
+        }
+    }
+    Ok(())
 }
 
 fn parse_args(raw: impl IntoIterator<Item = String>) -> Result<Args, String> {
@@ -44,82 +128,34 @@ fn parse_args(raw: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 let mut selected = Vec::new();
                 let mut kinds = HashSet::new();
                 for name in value.split(',').map(str::trim) {
-                    let entry = MODELS
-                        .iter()
-                        .find(|entry| entry.kind.as_str() == name)
-                        .ok_or_else(|| format!("Unknown concrete MangaJaNai model: {name}"))?;
+                    let entry = select_model(name)?;
                     if !kinds.insert(entry.kind) {
                         return Err(format!("Duplicate model: {name}"));
                     }
-                    selected.push(*entry);
+                    selected.push(entry);
                 }
                 models = Some(selected);
             }
             _ => return Err(format!("Unknown argument: {arg}")),
         }
     }
+    let mut models = models.unwrap_or_else(|| {
+        MODELS
+            .iter()
+            .map(|entry| SelectedModel {
+                kind: entry.kind,
+                filename: entry.filename,
+            })
+            .collect()
+    });
+    // Keep flat MangaJaNai output free of directories until all Manga models finish.
+    models.sort_by_key(|entry| trt_engine_table::entry(entry.kind).is_some());
     Ok(Args {
         data_dir: data_dir.ok_or("--data-dir is required; the default profile is forbidden")?,
         onnx_dir: onnx_dir.ok_or("--onnx-dir is required")?,
         out: out.ok_or("--out is required")?,
-        models: models.unwrap_or_else(|| MODELS.to_vec()),
+        models,
     })
-}
-
-fn absolute_normalized(path: &Path) -> Result<PathBuf, String> {
-    let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
-    let mut result = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                result.pop();
-            }
-            _ => result.push(component.as_os_str()),
-        }
-    }
-    Ok(result)
-}
-
-fn path_key(path: &Path) -> String {
-    path.to_string_lossy()
-        .replace('\\', "/")
-        .trim_start_matches("//?/")
-        .trim_end_matches('/')
-        .to_lowercase()
-}
-
-fn reject_default_data_dir(path: &Path, forbidden: &[PathBuf]) -> Result<(), String> {
-    let key = path_key(&absolute_normalized(path)?);
-    for default in forbidden {
-        let default_key = path_key(&absolute_normalized(default)?);
-        if key == default_key || key.starts_with(&format!("{default_key}/")) {
-            return Err("--data-dir must be outside the default mImageViewer profile".into());
-        }
-    }
-    Ok(())
-}
-
-/// Resolve existing ancestors too, so a junction/alias cannot hide the real profile.
-/// The textual default check happens first and never opens the default directory.
-fn isolated_data_dir(path: &Path, forbidden: &[PathBuf]) -> Result<PathBuf, String> {
-    let path = absolute_normalized(path)?;
-    reject_default_data_dir(&path, forbidden)?;
-    let resolved = resolve_existing_ancestor(&path)?;
-    reject_default_data_dir(&resolved, forbidden)?;
-    Ok(resolved)
-}
-
-fn resolve_existing_ancestor(path: &Path) -> Result<PathBuf, String> {
-    match std::fs::canonicalize(path) {
-        Ok(path) => Ok(path),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let parent = path.parent().ok_or_else(|| e.to_string())?;
-            let name = path.file_name().ok_or_else(|| e.to_string())?;
-            Ok(resolve_existing_ancestor(parent)?.join(name))
-        }
-        Err(e) => Err(format!("Resolve {}: {e}", path.display())),
-    }
 }
 
 fn prepare_empty_output(path: &Path) -> Result<(), String> {
@@ -173,27 +209,71 @@ fn file_summary(path: &Path) -> Result<FileSummary, String> {
 
 type Files = BTreeMap<String, FileSummary>;
 
-fn snapshot_files(directory: &Path) -> Result<Files, String> {
-    let mut files = Files::new();
-    for entry in std::fs::read_dir(directory).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
-            return Err(format!(
-                "Unexpected non-file in --out: {}",
-                entry.path().display()
-            ));
+/// Snapshot the entire output, including siblings from mixed model selections.
+fn snapshot_output(root: &Path) -> Result<Files, String> {
+    fn visit(root: &Path, dir: &Path, files: &mut Files) -> Result<(), String> {
+        for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let ty = entry.file_type().map_err(|e| e.to_string())?;
+            let path = entry.path();
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if std::fs::symlink_metadata(&path)
+                    .map_err(|e| e.to_string())?
+                    .file_attributes()
+                    & 0x400
+                    != 0
+                {
+                    return Err(format!("Reparse point in output: {}", path.display()));
+                }
+            }
+            if ty.is_dir() {
+                visit(root, &path, files)?;
+            } else if ty.is_file() {
+                let key = path
+                    .strip_prefix(root)
+                    .map_err(|e| e.to_string())?
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .to_lowercase();
+                if files.insert(key, file_summary(&path)?).is_some() {
+                    return Err("Case-insensitive output collision".into());
+                }
+            } else {
+                return Err(format!(
+                    "Unexpected linked/non-file output: {}",
+                    path.display()
+                ));
+            }
         }
-        let info = file_summary(&entry.path())?;
-        if files.insert(info.filename.to_lowercase(), info).is_some() {
-            return Err("Case-insensitive filename collision in --out".into());
+        Ok(())
+    }
+    let mut files = Files::new();
+    visit(root, root, &mut files)?;
+    Ok(files)
+}
+
+fn snapshot_model_output(root: &Path, kind: ModelKind) -> Result<Files, String> {
+    if trt_engine_table::entry(kind).is_none() {
+        for entry in std::fs::read_dir(root).map_err(|e| e.to_string())? {
+            if !entry
+                .map_err(|e| e.to_string())?
+                .file_type()
+                .map_err(|e| e.to_string())?
+                .is_file()
+            {
+                return Err("MangaJaNai output must contain only root files".into());
+            }
         }
     }
-    Ok(files)
+    snapshot_output(root)
 }
 
 fn new_artifacts(
     before: &Files,
     after: &Files,
+    expected_dir: &Path,
 ) -> Result<(FileSummary, Option<FileSummary>), String> {
     for (name, info) in before {
         if after.get(name) != Some(info) {
@@ -201,6 +281,11 @@ fn new_artifacts(
                 "Existing output was overwritten, renamed, or removed: {}",
                 info.filename
             ));
+        }
+    }
+    for name in after.keys().filter(|name| !before.contains_key(*name)) {
+        if Path::new(name).parent() != Some(expected_dir) {
+            return Err(format!("Artifact outside expected model directory: {name}"));
         }
     }
     let new: Vec<_> = after
@@ -323,26 +408,10 @@ fn utc_timestamp(seconds: u64) -> String {
 }
 
 fn run(mut args: Args) -> Result<(), String> {
-    let forbidden = vec![
-        PathBuf::from(
-            std::env::var_os("APPDATA")
-                .ok_or("APPDATA is required to identify the forbidden normal profile")?,
-        )
-        .join("mimageviewer"),
-    ];
-    #[cfg(feature = "portable")]
-    let forbidden = {
-        let mut paths = forbidden;
-        paths.push(
-            std::env::current_exe()
-                .map_err(|e| e.to_string())?
-                .parent()
-                .ok_or("Missing exe parent")?
-                .join("data"),
-        );
-        paths
-    };
-    args.data_dir = isolated_data_dir(&args.data_dir, &forbidden)?;
+    let isolation =
+        mimageviewer::dev_tool_paths::Isolation::for_path(&args.data_dir, &forbidden_data_dirs()?)?;
+    args.data_dir = isolation.data_dir(&args.data_dir)?;
+    args.out = isolation.output_dir(&args.out)?;
     // Validate all source filenames before loading any DLL or compiling any model.
     for entry in &args.models {
         if !args.onnx_dir.join(entry.filename).is_file() {
@@ -351,6 +420,10 @@ fn run(mut args: Args) -> Result<(), String> {
                 args.onnx_dir.join(entry.filename).display()
             ));
         }
+        validate_onnx(
+            entry.kind,
+            &file_summary(&args.onnx_dir.join(entry.filename))?,
+        )?;
     }
     prepare_empty_output(&args.out)?;
     let out = std::fs::canonicalize(&args.out).map_err(|e| e.to_string())?;
@@ -378,13 +451,18 @@ fn run(mut args: Args) -> Result<(), String> {
         let tile = upscale::model_tile_size(entry.kind, AiBackend::TensorRt);
         let onnx_path = args.onnx_dir.join(entry.filename);
         let onnx = file_summary(&onnx_path)?;
-        let before = snapshot_files(&out)?;
+        validate_onnx(entry.kind, &onnx)?;
+        let model_out = model_output(&out, entry.kind);
+        std::fs::create_dir_all(&model_out).map_err(|e| e.to_string())?;
+        let before = snapshot_model_output(&out, entry.kind)?;
         let started = Instant::now();
         let lease = runtime
-            .acquire_model_with_trt_engine_dir(entry.kind, &onnx_path, &out)
+            .acquire_model_with_trt_engine_dir(entry.kind, &onnx_path, &model_out)
             .map_err(|e| e.to_string())?;
         let inference = runtime.with_typed_session(entry.kind, |session, element_type| {
-            if element_type != Some(ort::value::TensorElementType::Float16) {
+            if model_catalog::builtin(entry.kind).is_none()
+                && element_type != Some(ort::value::TensorElementType::Float16)
+            {
                 return Err(AiError::Ort(format!(
                     "Expected fp16 MangaJaNai input, got {element_type:?}"
                 )));
@@ -402,7 +480,12 @@ fn run(mut args: Args) -> Result<(), String> {
         runtime.unload_model(entry.kind);
         inference.map_err(|e| e.to_string())?;
         let elapsed_ms = started.elapsed().as_millis() as u64;
-        let (engine, profile) = new_artifacts(&before, &snapshot_files(&out)?)?;
+        let (engine, profile) = new_artifacts(
+            &before,
+            &snapshot_model_output(&out, entry.kind)?,
+            model_out.strip_prefix(&out).map_err(|e| e.to_string())?,
+        )?;
+        validate_artifact_names(entry.kind, &engine, profile.as_ref())?;
         println!(
             "[done] {} {} ms {} ({} bytes)",
             entry.kind.as_str(),
@@ -435,7 +518,7 @@ fn main() {
     let raw: Vec<_> = std::env::args().skip(1).collect();
     if raw.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!(
-            "build_mangajanai_trt --data-dir DIR --onnx-dir DIR --out EMPTY_DIR [--models a,b]\nInput size is fixed by the application per model. Requires isolated data; loads DLLs from DIR/tensorrt. No product executable is launched."
+            "build_mangajanai_trt --data-dir DIR --onnx-dir DIR --out EMPTY_DIR [--models a,b]\nDefaults to 14 MangaJaNai models; --models also accepts the 7 standard models (mixing allowed; MangaJaNai models run first). Standard outputs use <kind>/ subdirectories. Input size is fixed by the application per model. Requires isolated data; loads DLLs from DIR/tensorrt. No product executable is launched."
         );
         return;
     }
@@ -495,7 +578,7 @@ mod tests {
             vec!["--tile", "18446744073709551615"],
             vec!["--tile"],
             vec!["--models", ""],
-            vec!["--models", "realesrgan_anime6b"],
+            vec!["--models", "unknown"],
             vec!["--models", "mangajanai_2x_1200p,mangajanai_2x_1200p"],
             vec!["--data-dir", "other"],
             vec!["--unknown", "value"],
@@ -527,7 +610,7 @@ mod tests {
             assert!(isolated_data_dir(&path, &forbidden).is_err(), "{path:?}");
         }
         let case_variant = PathBuf::from(default.to_string_lossy().to_uppercase());
-        assert!(reject_default_data_dir(&case_variant, &forbidden).is_err());
+        assert!(isolated_data_dir(&case_variant, &forbidden).is_err());
         assert!(isolated_data_dir(&temp.path().join("isolated/data"), &forbidden).is_ok());
         assert!(
             !default.exists(),
@@ -550,26 +633,49 @@ mod tests {
     #[test]
     fn builder_artifacts_require_one_new_engine_and_optional_profile() {
         let temp = tempfile::tempdir().unwrap();
-        let empty = snapshot_files(temp.path()).unwrap();
-        assert!(new_artifacts(&empty, &empty).is_err());
+        let empty = snapshot_output(temp.path()).unwrap();
+        assert!(new_artifacts(&empty, &empty, Path::new("")).is_err());
         std::fs::write(temp.path().join("a.engine"), "first").unwrap();
-        let one = snapshot_files(temp.path()).unwrap();
-        let (engine, profile) = new_artifacts(&empty, &one).unwrap();
+        let one = snapshot_output(temp.path()).unwrap();
+        let (engine, profile) = new_artifacts(&empty, &one, Path::new("")).unwrap();
         assert_eq!(engine.filename, "a.engine");
         assert!(profile.is_none());
-        assert!(new_artifacts(&one, &one).is_err());
+        assert!(new_artifacts(&one, &one, Path::new("")).is_err());
         std::fs::write(temp.path().join("a.profile"), "profile").unwrap();
-        let paired = snapshot_files(temp.path()).unwrap();
-        assert!(new_artifacts(&empty, &paired).unwrap().1.is_some());
-        std::fs::write(temp.path().join("b.profile"), "profile").unwrap();
-        assert!(new_artifacts(&empty, &snapshot_files(temp.path()).unwrap()).is_err());
-        std::fs::write(temp.path().join("b.engine"), "second").unwrap();
-        assert!(new_artifacts(&empty, &snapshot_files(temp.path()).unwrap()).is_err());
-        assert_eq!(
-            new_artifacts(&paired, &snapshot_files(temp.path()).unwrap())
+        let paired = snapshot_output(temp.path()).unwrap();
+        assert!(
+            new_artifacts(&empty, &paired, Path::new(""))
                 .unwrap()
-                .0
-                .filename,
+                .1
+                .is_some()
+        );
+        std::fs::write(temp.path().join("b.profile"), "profile").unwrap();
+        assert!(
+            new_artifacts(
+                &empty,
+                &snapshot_output(temp.path()).unwrap(),
+                Path::new("")
+            )
+            .is_err()
+        );
+        std::fs::write(temp.path().join("b.engine"), "second").unwrap();
+        assert!(
+            new_artifacts(
+                &empty,
+                &snapshot_output(temp.path()).unwrap(),
+                Path::new("")
+            )
+            .is_err()
+        );
+        assert_eq!(
+            new_artifacts(
+                &paired,
+                &snapshot_output(temp.path()).unwrap(),
+                Path::new("")
+            )
+            .unwrap()
+            .0
+            .filename,
             "b.engine"
         );
     }
@@ -578,15 +684,23 @@ mod tests {
     fn builder_artifacts_reject_overwrite_removal_and_case_collisions() {
         let temp = tempfile::tempdir().unwrap();
         std::fs::write(temp.path().join("a.engine"), "first").unwrap();
-        let before = snapshot_files(temp.path()).unwrap();
-        std::fs::write(temp.path().join("a.engine"), "changed").unwrap();
+        let before = snapshot_output(temp.path()).unwrap();
         std::fs::write(temp.path().join("b.engine"), "new").unwrap();
-        let after = snapshot_files(temp.path()).unwrap();
-        assert!(new_artifacts(&before, &after).is_err());
-        assert!(new_artifacts(&before, &Files::new()).is_err());
-        let mut case_changed = before.clone();
-        case_changed.get_mut("a.engine").unwrap().filename = "A.engine".into();
-        assert!(new_artifacts(&before, &case_changed).is_err());
+        std::fs::write(temp.path().join("b.profile"), "profile").unwrap();
+        let valid = snapshot_output(temp.path()).unwrap();
+        assert!(new_artifacts(&before, &valid, Path::new("")).is_ok());
+        for mutation in 0..3 {
+            let mut after = valid.clone();
+            match mutation {
+                0 => after.get_mut("a.engine").unwrap().sha256 = "changed".into(),
+                1 => {
+                    after.remove("a.engine");
+                }
+                _ => after.get_mut("a.engine").unwrap().filename = "A.engine".into(),
+            }
+            let err = new_artifacts(&before, &after, Path::new("")).unwrap_err();
+            assert!(err.contains("Existing output"));
+        }
     }
 
     fn model(kind: ModelKind, engine_name: &str, profile: bool) -> ModelSummary {
@@ -719,5 +833,212 @@ mod tests {
         assert_eq!(utc_timestamp(0), "1970-01-01T00:00:00Z");
         assert_eq!(utc_timestamp(1709251199), "2024-02-29T23:59:59Z");
         assert_eq!(utc_timestamp(1709251200), "2024-03-01T00:00:00Z");
+    }
+
+    #[test]
+    fn builder_args_accept_standard_and_mixed_models() {
+        for entry in trt_engine_table::ENGINES {
+            let selected = args(&["--models", entry.kind.as_str()]).unwrap();
+            assert_eq!(selected.models[0].kind, entry.kind);
+            assert_eq!(
+                selected.models[0].filename,
+                select_model(entry.kind.as_str()).unwrap().filename
+            );
+        }
+        let mixed = args(&[
+            "--models",
+            "realesr_general_v3,mangajanai_2x_1200p,nomosuni_2x",
+        ])
+        .unwrap();
+        assert_eq!(mixed.models.len(), 3);
+        assert_eq!(mixed.models[0].kind, MODELS[0].kind);
+        assert!(args(&["--models", "nomosuni_2x,nomosuni_2x"]).is_err());
+    }
+
+    #[test]
+    fn builder_standard_onnx_rejects_wrong_bytes_and_hash() {
+        for entry in trt_engine_table::ENGINES {
+            let wrong = FileSummary {
+                filename: "wrong.onnx".into(),
+                bytes: 0,
+                sha256: "bad".into(),
+            };
+            assert!(validate_onnx(entry.kind, &wrong).is_err());
+            let model = model_catalog::builtin(entry.kind).unwrap();
+            if let Some(identity) = model.download {
+                let mut file = FileSummary {
+                    filename: select_model(entry.kind.as_str()).unwrap().filename.into(),
+                    bytes: identity.bytes,
+                    sha256: identity.sha256.into(),
+                };
+                assert!(validate_onnx(entry.kind, &file).is_ok());
+                file.sha256 = "0".repeat(64);
+                assert!(validate_onnx(entry.kind, &file).is_err());
+                file.sha256 = identity.sha256.into();
+                file.bytes += 1;
+                assert!(validate_onnx(entry.kind, &file).is_err());
+            }
+        }
+    }
+
+    #[cfg(not(feature = "portable"))]
+    #[test]
+    fn builder_embedded_onnx_uses_catalog_bytes() {
+        for kind in [
+            ModelKind::UpscaleRealEsrGeneralV3,
+            ModelKind::UpscaleRealCugan4x,
+        ] {
+            let model = model_catalog::builtin(kind).unwrap();
+            assert!(model.download.is_none());
+            let mut file = FileSummary {
+                filename: select_model(kind.as_str()).unwrap().filename.into(),
+                bytes: model.embedded_bytes.len() as u64,
+                sha256: format!("{:x}", Sha256::digest(model.embedded_bytes)),
+            };
+            assert!(validate_onnx(kind, &file).is_ok());
+            file.sha256 = "0".repeat(64);
+            assert!(validate_onnx(kind, &file).is_err());
+        }
+    }
+
+    #[test]
+    fn builder_standard_output_layout_and_names() {
+        let temp = tempfile::tempdir().unwrap();
+        assert_eq!(model_output(temp.path(), MODELS[0].kind), temp.path());
+        for entry in trt_engine_table::ENGINES {
+            let dir = model_output(temp.path(), entry.kind);
+            assert_eq!(dir, temp.path().join(entry.kind.as_str()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let before = snapshot_output(temp.path()).unwrap();
+            std::fs::write(dir.join(entry.engine_filename), b"engine").unwrap();
+            if let Some(name) = entry.profile_filename {
+                std::fs::write(dir.join(name), b"profile").unwrap();
+            }
+            let (mut engine, profile) = new_artifacts(
+                &before,
+                &snapshot_output(temp.path()).unwrap(),
+                Path::new(entry.kind.as_str()),
+            )
+            .unwrap();
+            assert!(validate_artifact_names(entry.kind, &engine, profile.as_ref()).is_ok());
+            engine.filename = "wrong.engine".into();
+            assert!(validate_artifact_names(entry.kind, &engine, profile.as_ref()).is_err());
+            engine.filename = entry.engine_filename.into();
+            if entry.profile_filename.is_some() {
+                assert!(validate_artifact_names(entry.kind, &engine, None).is_err());
+                let mut wrong = profile.unwrap();
+                wrong.filename = "wrong.profile".into();
+                assert!(validate_artifact_names(entry.kind, &engine, Some(&wrong)).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn builder_standard_summary_records_catalog_tiles_and_artifacts() {
+        let models = trt_engine_table::ENGINES
+            .iter()
+            .map(|entry| {
+                let file = |filename: &str| FileSummary {
+                    filename: filename.into(),
+                    bytes: 3,
+                    sha256: "abc".into(),
+                };
+                ModelSummary {
+                    kind: entry.kind.as_str().into(),
+                    tile: upscale::model_tile_size(entry.kind, AiBackend::TensorRt),
+                    onnx: file(select_model(entry.kind.as_str()).unwrap().filename),
+                    engine: file(entry.engine_filename),
+                    profile: entry.profile_filename.map(file),
+                    elapsed_ms: 0,
+                }
+            })
+            .collect();
+        let value =
+            serde_json::to_value(build_summary(None, "date".into(), models).unwrap()).unwrap();
+        assert_eq!(value["models"].as_array().unwrap().len(), 7);
+        for (index, entry) in trt_engine_table::ENGINES.iter().enumerate() {
+            let model = &value["models"][index];
+            assert_eq!(model["kind"], entry.kind.as_str());
+            assert_eq!(
+                model["tile"],
+                upscale::model_tile_size(entry.kind, AiBackend::TensorRt)
+            );
+            assert_eq!(model["engine"]["filename"], entry.engine_filename);
+            assert_eq!(model["profile"].is_null(), entry.profile_filename.is_none());
+        }
+    }
+
+    #[test]
+    fn builder_rejects_artifacts_in_wrong_or_split_directories() {
+        let entry = trt_engine_table::ENGINES[0];
+        for (engine_dir, profile_dir) in [
+            ("nomosuni_2x", "nomosuni_2x"),
+            (entry.kind.as_str(), "nomosuni_2x"),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let before = snapshot_output(temp.path()).unwrap();
+            for (dir, name) in [
+                (engine_dir, entry.engine_filename),
+                (profile_dir, entry.profile_filename.unwrap()),
+            ] {
+                std::fs::create_dir_all(temp.path().join(dir)).unwrap();
+                std::fs::write(temp.path().join(dir).join(name), b"artifact").unwrap();
+            }
+            let after = snapshot_output(temp.path()).unwrap();
+            assert!(new_artifacts(&before, &after, Path::new(entry.kind.as_str())).is_err());
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let before = snapshot_output(temp.path()).unwrap();
+        std::fs::create_dir(temp.path().join("nested")).unwrap();
+        std::fs::write(temp.path().join("nested/a.engine"), b"engine").unwrap();
+        assert!(
+            new_artifacts(
+                &before,
+                &snapshot_output(temp.path()).unwrap(),
+                Path::new("")
+            )
+            .is_err()
+        );
+        assert!(snapshot_model_output(temp.path(), MODELS[0].kind).is_err());
+        std::fs::remove_file(temp.path().join("nested/a.engine")).unwrap();
+        assert!(snapshot_model_output(temp.path(), MODELS[0].kind).is_err());
+    }
+
+    #[test]
+    fn builder_preserves_sibling_files_with_valid_new_artifacts() {
+        let old = trt_engine_table::ENGINES[0];
+        let new = trt_engine_table::ENGINES[1];
+        for mutation in 0..3 {
+            let temp = tempfile::tempdir().unwrap();
+            let old_dir = temp.path().join(old.kind.as_str());
+            std::fs::create_dir_all(&old_dir).unwrap();
+            let old_path = old_dir.join(old.engine_filename);
+            std::fs::write(&old_path, b"original").unwrap();
+            let before = snapshot_output(temp.path()).unwrap();
+            let new_dir = temp.path().join(new.kind.as_str());
+            std::fs::create_dir_all(&new_dir).unwrap();
+            std::fs::write(new_dir.join(new.engine_filename), b"new engine").unwrap();
+            std::fs::write(new_dir.join(new.profile_filename.unwrap()), b"new profile").unwrap();
+            assert!(
+                new_artifacts(
+                    &before,
+                    &snapshot_output(temp.path()).unwrap(),
+                    Path::new(new.kind.as_str())
+                )
+                .is_ok()
+            );
+            match mutation {
+                0 => std::fs::write(&old_path, b"changed").unwrap(),
+                1 => std::fs::remove_file(&old_path).unwrap(),
+                _ => std::fs::rename(&old_path, old_dir.join("renamed.engine")).unwrap(),
+            }
+            let err = new_artifacts(
+                &before,
+                &snapshot_output(temp.path()).unwrap(),
+                Path::new(new.kind.as_str()),
+            )
+            .unwrap_err();
+            assert!(err.contains("Existing output"), "{err}");
+        }
     }
 }

@@ -83187,6 +83187,496 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
     }
 
     #[test]
+    fn trt_stage2c_install_success_reconciles_reopened_preferences_before_ok() {
+        use crate::ai::tensorrt_installer::{
+            InstallHandle, InstallOperation, InstallOutcome, InstallSuccess,
+        };
+        for (initial, edited) in [
+            (None, None),
+            (Some("directml"), None),
+            (Some("tensorrt"), Some("directml")),
+        ] {
+            let mut app = setup_app();
+            app.settings.ai_backend = initial.map(str::to_owned);
+            let mut preferences =
+                crate::ui_dialogs::preferences::PreferencesState::for_trt_ui_test(&app.settings);
+            if let Some(backend) = edited {
+                preferences.settings.ai_backend = Some(backend.into());
+            }
+            app.pref_state = Some(Box::new(preferences));
+            app.show_preferences = true;
+            // ×の後に適用が成功した場合も新規取得の成功を処理する。
+            app.trt_install_state = Some(
+                crate::ui_dialogs::trt_install::TrtInstallState::for_ui_test(
+                    InstallHandle::for_ui_test(
+                        vec![],
+                        InstallOutcome::Success(InstallSuccess::Installed),
+                        None,
+                    ),
+                    InstallOperation::Install,
+                    true,
+                ),
+            );
+            let ctx = egui::Context::default();
+            app.poll_trt_install(&ctx);
+            assert!(app.trt_install_state.is_none());
+            assert_eq!(app.settings.ai_backend.as_deref(), Some("tensorrt"));
+            let preferences = app.pref_state.as_mut().unwrap();
+            assert!(preferences.trt_pack_installed);
+            assert_eq!(
+                preferences.settings.ai_backend.as_deref(),
+                Some(edited.unwrap_or("tensorrt"))
+            );
+            preferences.settings.show_hidden_files = !preferences.settings.show_hidden_files;
+            app.apply_preferences_dialog(&ctx);
+            assert_eq!(
+                app.settings.ai_backend.as_deref(),
+                Some(edited.unwrap_or("tensorrt"))
+            );
+            let db = crate::settings_db::SettingsDb::open(app.tmp.path()).unwrap();
+            assert_eq!(
+                db.load_into_settings().unwrap().ai_backend,
+                app.settings.ai_backend
+            );
+        }
+    }
+
+    #[test]
+    fn trt_stage2c_fullscreen_poll_applies_success_without_drawing_dialog() {
+        use crate::ai::tensorrt_installer::{
+            InstallHandle, InstallOperation, InstallOutcome, InstallSuccess,
+        };
+        let mut app = setup_app();
+        app.fullscreen_idx = Some(0);
+        app.trt_install_state = Some(
+            crate::ui_dialogs::trt_install::TrtInstallState::for_ui_test(
+                InstallHandle::for_ui_test(
+                    vec![],
+                    InstallOutcome::Success(InstallSuccess::Updated(
+                        crate::ai::tensorrt_pack::BuiltinEngineSet::for_test(Some(2)),
+                    )),
+                    None,
+                ),
+                InstallOperation::Update,
+                true,
+            ),
+        );
+        app.poll_trt_install(&egui::Context::default());
+        assert!(app.trt_install_state.is_none());
+        assert_eq!(app.fullscreen_idx, Some(0));
+        assert_eq!(
+            app.ai_runtime_init
+                .trt_worker_lifecycle()
+                .builtin_engine_set()
+                .unwrap()
+                .usable_kinds
+                .len(),
+            7
+        );
+        // 描画経路へ回収を戻さないため、全画面描画より前の共通logicへの接続も固定する。
+        assert!(include_str!("logic_service.rs").contains("self.poll_trt_install(ctx);"));
+    }
+
+    #[test]
+    fn trt_stage2c_install_waits_for_uninstall_then_opens_confirmation_once() {
+        use crate::ai::tensorrt_installer::InstallOperation;
+        let mut app = setup_app();
+        let permit = app
+            .ai_runtime_init
+            .trt_worker_lifecycle()
+            .begin_pack_uninstall()
+            .unwrap();
+        app.pref_state = Some(Box::new(
+            crate::ui_dialogs::preferences::PreferencesState::for_trt_ui_test(&app.settings),
+        ));
+        app.pref_state.as_mut().unwrap().trt_install_requested = Some(InstallOperation::Install);
+        for _ in 0..2 {
+            app.apply_trt_pack_requests(&egui::Context::default());
+            assert!(app.trt_install_state.is_none());
+            assert_eq!(
+                app.pref_state.as_ref().unwrap().trt_install_requested,
+                Some(InstallOperation::Install)
+            );
+        }
+        permit.complete();
+        app.apply_trt_pack_requests(&egui::Context::default());
+        assert!(app.trt_install_state.is_some());
+        assert!(app.pref_state.is_none());
+        app.apply_trt_pack_requests(&egui::Context::default());
+        assert!(app.trt_install_state.is_some());
+    }
+
+    #[test]
+    fn trt_stage2c_pending_install_repaint_survives_discard_and_stops_after_consumption() {
+        use crate::ai::tensorrt_installer::InstallOperation;
+        let mut app = setup_app();
+        let permit = app
+            .ai_runtime_init
+            .trt_worker_lifecycle()
+            .begin_pack_uninstall()
+            .unwrap();
+        app.pref_state = Some(Box::new(
+            crate::ui_dialogs::preferences::PreferencesState::for_trt_ui_test(&app.settings),
+        ));
+        let ctx = egui::Context::default();
+        ctx.options_mut(|options| options.max_passes = 2.try_into().unwrap());
+        // 起動直後のegui自身のrepaintを使って成功したように見せない。
+        for _ in 0..4 {
+            ctx.run_pass(Default::default(), |_| {})
+                .drop_without_applying_deltas();
+        }
+        let requests =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::<egui::RequestRepaintInfo>::new()));
+        let requests_cb = std::sync::Arc::clone(&requests);
+        ctx.set_request_repaint_callback(move |info| requests_cb.lock().unwrap().push(info));
+        let output = ctx.run_pass(Default::default(), |ctx| app.apply_trt_pack_requests(ctx));
+        assert_eq!(
+            output.viewport_output[&egui::ViewportId::ROOT].repaint_delay,
+            std::time::Duration::MAX
+        );
+        output.drop_without_applying_deltas();
+        assert!(requests.lock().unwrap().is_empty());
+        app.pref_state.as_mut().unwrap().trt_install_requested = Some(InstallOperation::Install);
+        let mut pass_numbers = Vec::new();
+        let output = ctx.run_pass(Default::default(), |ctx| {
+            assert!(ctx.input(|input| input.raw.events.is_empty()));
+            pass_numbers.push(ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT));
+            app.apply_trt_pack_requests(ctx);
+            assert!(app.trt_install_state.is_none());
+            assert_eq!(
+                app.pref_state.as_ref().unwrap().trt_install_requested,
+                Some(InstallOperation::Install)
+            );
+            if ctx.current_pass_index() == 0 {
+                ctx.request_discard("TRT pending install repaint on last pass");
+            }
+        });
+        assert_eq!(output.platform_output.num_completed_passes, 2);
+        output.drop_without_applying_deltas();
+        let reservations: Vec<_> = requests
+            .lock()
+            .unwrap()
+            .iter()
+            .copied()
+            .filter(|request| {
+                request.viewport_id == egui::ViewportId::ROOT
+                    && request.delay == std::time::Duration::from_millis(100)
+            })
+            .collect();
+        assert_eq!(pass_numbers.len(), 2);
+        assert_eq!(reservations.len(), 2, "両passでcallbackへ予約を渡す");
+        assert_eq!(reservations[0].current_cumulative_pass_nr, pass_numbers[0]);
+        assert_eq!(reservations[1].current_cumulative_pass_nr, pass_numbers[1]);
+        let final_pass_nr = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+        // vendor/eframe/src/native/run.rs のRequestRepaint受理条件を実callbackへ適用。
+        let accepted = |request: &egui::RequestRepaintInfo| {
+            final_pass_nr == request.current_cumulative_pass_nr
+                || final_pass_nr == request.current_cumulative_pass_nr + 1
+        };
+        assert!(!accepted(&reservations[0]), "初回passだけの予約では古い");
+        assert!(
+            accepted(&reservations[1]),
+            "最終passの予約はeframeが受理する"
+        );
+
+        requests.lock().unwrap().clear();
+        permit.complete();
+        for _ in 0..2 {
+            ctx.run_pass(Default::default(), |ctx| app.apply_trt_pack_requests(ctx))
+                .drop_without_applying_deltas();
+            assert!(app.pref_state.is_none());
+            assert!(app.trt_install_state.is_some());
+        }
+        assert!(
+            requests
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|request| { request.delay != std::time::Duration::from_millis(100) }),
+            "要求消費後は削除待ちの予約を続けない"
+        );
+    }
+
+    #[test]
+    fn trt_stage2c_second_pass_defers_newly_finished_install_until_next_frame() {
+        use crate::ai::tensorrt_installer::{
+            InstallHandle, InstallOperation, InstallOutcome, InstallSuccess,
+        };
+        let mut app = setup_app();
+        let ctx = egui::Context::default();
+        ctx.options_mut(|options| options.max_passes = 2.try_into().unwrap());
+        let mut passes = Vec::new();
+        let output = ctx.run_pass(Default::default(), |ctx| {
+            let pass = ctx.current_pass_index();
+            passes.push(pass);
+            app.poll_trt_install(ctx);
+            if pass == 0 {
+                // 最初のpollの後、次のpassまでに終了結果が届いた境界を再現する。
+                app.trt_install_state = Some(
+                    crate::ui_dialogs::trt_install::TrtInstallState::for_ui_test(
+                        InstallHandle::for_ui_test(
+                            vec![],
+                            InstallOutcome::Success(InstallSuccess::Updated(
+                                crate::ai::tensorrt_pack::BuiltinEngineSet::for_test(Some(2)),
+                            )),
+                            None,
+                        ),
+                        InstallOperation::Update,
+                        true,
+                    ),
+                );
+                ctx.request_discard("TRT completion between passes");
+            } else {
+                assert!(app.trt_install_state.is_some());
+                assert!(
+                    app.ai_runtime_init
+                        .trt_worker_lifecycle()
+                        .builtin_engine_set()
+                        .is_none()
+                );
+            }
+        });
+        assert_eq!(passes, [0, 1]);
+        output.drop_without_applying_deltas();
+        assert!(app.trt_install_state.is_some());
+        ctx.run_pass(Default::default(), |ctx| app.poll_trt_install(ctx))
+            .drop_without_applying_deltas();
+        assert!(app.trt_install_state.is_none());
+        assert_eq!(
+            app.ai_runtime_init
+                .trt_worker_lifecycle()
+                .builtin_engine_set()
+                .unwrap()
+                .usable_kinds
+                .len(),
+            7
+        );
+    }
+
+    #[test]
+    fn trt_stage2c_logic_only_collects_results_after_multipass_without_advancing_frame() {
+        use crate::ai::tensorrt_installer::{
+            InstallHandle, InstallOperation, InstallOutcome, InstallSuccess,
+        };
+        let mut app = setup_app();
+        app.window_visible = false;
+        let ctx = egui::Context::default();
+        ctx.options_mut(|options| options.max_passes = 2.try_into().unwrap());
+        let output = ctx.run_pass(Default::default(), |ctx| {
+            if ctx.current_pass_index() == 0 {
+                ctx.request_discard("before hidden TRT logic");
+            }
+        });
+        assert_eq!(output.platform_output.num_completed_passes, 2);
+        output.drop_without_applying_deltas();
+        let frame_nr = ctx.cumulative_frame_nr();
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .minimized = Some(true);
+        for engine_set in [None, Some(2)] {
+            app.trt_install_state = Some(
+                crate::ui_dialogs::trt_install::TrtInstallState::for_ui_test(
+                    InstallHandle::for_ui_test(
+                        vec![],
+                        InstallOutcome::Success(InstallSuccess::Updated(
+                            crate::ai::tensorrt_pack::BuiltinEngineSet::for_test(engine_set),
+                        )),
+                        None,
+                    ),
+                    InstallOperation::Update,
+                    true,
+                ),
+            );
+            let _ = ctx.run_logic(&input, |ctx| {
+                assert_eq!(ctx.current_pass_index(), 0);
+                assert_eq!(ctx.input(|i| i.raw.viewport().minimized), Some(true));
+                app.poll_trt_install(ctx);
+            });
+            assert!(app.trt_install_state.is_none());
+            assert_eq!(
+                app.ai_runtime_init
+                    .trt_worker_lifecycle()
+                    .builtin_engine_set()
+                    .unwrap()
+                    .engine_set,
+                engine_set
+            );
+            assert_eq!(ctx.cumulative_frame_nr(), frame_nr);
+        }
+    }
+
+    #[test]
+    fn trt_stage2c_reopened_preferences_stay_uninstalled_while_deletion_is_delayed() {
+        let mut app = setup_app();
+        let pack = app.tmp.path().join("tensorrt");
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::write(pack.join("INSTALL_OK"), br#"{"version":3}"#).unwrap();
+        std::fs::write(pack.join("onnxruntime.dll"), b"fixture").unwrap();
+        assert!(crate::ai::tensorrt_pack::is_pack_installed());
+        let owner = app.ai_runtime_init.trt_worker_lifecycle();
+        let permit = owner.begin_pack_uninstall().unwrap();
+        let reopened = crate::ui_dialogs::preferences::PreferencesState::from_settings(
+            &app.settings,
+            crate::external_tool::LaunchTarget::None,
+            None,
+            owner.snapshot(),
+            false,
+            0,
+            0,
+            0,
+        );
+        assert!(!reopened.trt_pack_installed);
+        assert_eq!(
+            (
+                reopened.trt_pack_size_mib,
+                reopened.trt_engine_cache_size_mib
+            ),
+            (0, 0)
+        );
+        assert!(reopened.trt_builtin_engines.is_none());
+        app.pref_state = Some(Box::new(reopened));
+        // 完了をここまで遅らせ、ファイルがまだ存在する再表示も未導入になることを検査。
+        permit.complete();
+        assert!(!app.pref_state.as_ref().unwrap().trt_pack_installed);
+    }
+
+    #[test]
+    fn trt_stage2c_update_preserves_unsaved_edits_and_refreshes_open_preferences() {
+        use crate::ai::tensorrt_installer::{
+            InstallHandle, InstallOperation, InstallOutcome, InstallSuccess,
+        };
+        let mut app = setup_app();
+        app.settings.ai_backend = Some("directml".into());
+        app.settings.save();
+        let mut preferences =
+            crate::ui_dialogs::preferences::PreferencesState::for_trt_ui_test(&app.settings);
+        preferences.settings.ai_backend = Some("tensorrt".into());
+        preferences.settings.show_hidden_files = !app.settings.show_hidden_files;
+        preferences.trt_install_requested = Some(InstallOperation::Update);
+        app.pref_state = Some(Box::new(preferences));
+        app.show_preferences = true;
+        app.apply_trt_pack_requests(&egui::Context::default());
+        assert!(app.show_preferences);
+        assert!(app.trt_install_state.is_some());
+        assert!(
+            app.pref_state
+                .as_ref()
+                .unwrap()
+                .trt_install_requested
+                .is_none()
+        );
+        assert_eq!(
+            app.pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .ai_backend
+                .as_deref(),
+            Some("tensorrt")
+        );
+        let engines = crate::ai::tensorrt_pack::BuiltinEngineSet::for_test(Some(2));
+        let before = app.ai_runtime_init.trt_worker_lifecycle().snapshot();
+        app.trt_install_state = Some(
+            crate::ui_dialogs::trt_install::TrtInstallState::for_ui_test(
+                InstallHandle::for_ui_test(
+                    (0..100)
+                        .map(|entry_index| {
+                            crate::ai::tensorrt_installer::InstallProgress::ExtractingEngine {
+                                entry_index,
+                                total: 100,
+                            }
+                        })
+                        .collect(),
+                    InstallOutcome::Success(InstallSuccess::Updated(engines.clone())),
+                    None,
+                ),
+                InstallOperation::Update,
+                true,
+            ),
+        );
+        app.poll_trt_install(&egui::Context::default());
+        assert!(app.trt_install_state.is_none());
+        assert_eq!(app.settings.ai_backend.as_deref(), Some("directml"));
+        let preferences = app.pref_state.as_ref().unwrap();
+        assert_eq!(preferences.settings.ai_backend.as_deref(), Some("tensorrt"));
+        assert_ne!(
+            preferences.settings.show_hidden_files,
+            app.settings.show_hidden_files
+        );
+        assert!(preferences.trt_pack_installed);
+        assert_eq!(preferences.trt_builtin_engines.as_deref(), Some(&engines));
+        assert_eq!(
+            app.ai_runtime_init.trt_worker_lifecycle().snapshot(),
+            before
+        );
+        let db = crate::settings_db::SettingsDb::open(app.tmp.path()).unwrap();
+        assert_eq!(
+            db.load_into_settings().unwrap().ai_backend.as_deref(),
+            Some("directml")
+        );
+    }
+
+    #[test]
+    fn trt_stage2c_retains_owner_until_result_and_discards_all_requests() {
+        use crate::ai::tensorrt_installer::{
+            InstallHandle, InstallOperation, InstallOutcome, InstallSuccess,
+        };
+        let mut app = setup_app();
+        app.pref_state = Some(Box::new(
+            crate::ui_dialogs::preferences::PreferencesState::for_trt_ui_test(&app.settings),
+        ));
+        let (finish_tx, finish_rx) = std::sync::mpsc::channel();
+        app.trt_install_state = Some(
+            crate::ui_dialogs::trt_install::TrtInstallState::for_ui_test(
+                InstallHandle::for_ui_test(
+                    vec![],
+                    InstallOutcome::Success(InstallSuccess::Updated(
+                        crate::ai::tensorrt_pack::BuiltinEngineSet::for_test(Some(2)),
+                    )),
+                    Some(finish_rx),
+                ),
+                InstallOperation::Update,
+                true,
+            ),
+        );
+        let ctx = egui::Context::default();
+        ctx.run_pass(egui::RawInput::default(), |ctx| app.poll_trt_install(ctx))
+            .drop_without_applying_deltas();
+        for operation in [InstallOperation::Install, InstallOperation::Update] {
+            let preferences = app.pref_state.as_mut().unwrap();
+            preferences.trt_install_requested = Some(operation);
+            preferences.uninstall_trt_pack_requested = true;
+            app.apply_trt_pack_requests(&egui::Context::default());
+            assert!(app.trt_install_state.is_some());
+            let preferences = app.pref_state.as_ref().unwrap();
+            assert!(preferences.trt_install_requested.is_none());
+            assert!(!preferences.uninstall_trt_pack_requested);
+            assert!(!app.uninstall_trt_pack_now());
+        }
+        finish_tx.send(()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.trt_install_state.is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            ctx.run_pass(egui::RawInput::default(), |ctx| app.poll_trt_install(ctx))
+                .drop_without_applying_deltas();
+            std::thread::yield_now();
+        }
+        assert!(app.pref_state.as_ref().unwrap().trt_pack_installed);
+        assert_eq!(
+            app.ai_runtime_init
+                .trt_worker_lifecycle()
+                .builtin_engine_set()
+                .unwrap()
+                .usable_kinds
+                .len(),
+            7
+        );
+    }
+
+    #[test]
     fn disabled_legacy_ai_still_reaps_cancelled_pending_worker() {
         let mut app = setup_app();
         let ctx = egui::Context::default();
