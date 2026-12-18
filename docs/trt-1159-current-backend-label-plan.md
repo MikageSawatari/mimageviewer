@@ -57,3 +57,24 @@ owner に「使われないので止める」遷移は無い (`trt_worker_lifecy
 - マニュアル `htdocs/mimageviewer/manual/settings.html` の「バックエンド」の行に、「現在動作中」の表示の意味を 1 文で足す
   (TensorRT を選んで起動した直後は、最初の AI 処理のときに TensorRT を起動する)。版の説明と実装の用語は書かない。
 - この設計書と backlog §1.1159 の状態を更新する。
+
+## 6. 実装 (2026-12-18)
+
+- `src/ui_dialogs/preferences/pages.rs`: 純粋な `trt_current_backend_label` で行と注記を決め、
+  `draw_trt_current_backend` を `page_ai_backend` と描画・見た目のテストで共有する。
+  `trt_1159_current_backend_tests` に表テスト (104 条件)、描画テスト 3 件、
+  `gpu_tests` に `trt_1159_eligible_light` / `trt_1159_starting_dark` の定義を追加した。
+  見た目の代表は下書きも TensorRT とし、変更待ちの注記を出さない。
+  描画テストは下書き DirectML の注記あり 2 件を維持し、下書き TensorRT の注記なしを
+  `trt_1159_saved_tensorrt_has_no_pending_note` で Eligible / Starting の両方について検査する。
+- `src/ui_dialogs/preferences.rs`: `PreferencesState::trt_worker_active` を `trt_worker_phase` に置換。
+  `enrich_for_display` と `show_preferences_dialog` の投影、`uninstall_trt_pack_now` の削除時の値、既存テストを更新した。
+  `src/app/tests.rs` の既存テストも段階の値へ合わせた。
+- `src/ui_dialogs/trt_install.rs`: `apply_trt_install_success` の既存投影も段階へ置換した。
+  設計時の「取得は 2 か所」とは異なり、この取得・更新成功時の経路が既にあるため、実際は 3 か所。
+  既存の更新タイミングを保ち、状態の再取得・I/O・待ち・再試行は増やしていない。
+- `htdocs/mimageviewer/manual/settings.html`: 「バックエンド」の行に、起動直後の待機表示の説明を追加した。
+- 段階の対応、初回要求の起動待ち、idle 停止が無いことは既存コードで確認。
+  cargo・ビルド・テスト・PNG 生成・補助レビュー・コミットは依頼に従い未実施。
+  設計担当が lib (`--features dev-tools`) の `test(trt_1159)` と既存の関連回帰を実行し、
+  `test(trt_1159) & test(::gpu_tests::)` の 2 枚を `UPDATE_SNAPSHOTS=1` で生成・目視後、通常比較する。

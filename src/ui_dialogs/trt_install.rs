@@ -250,7 +250,7 @@ impl App {
         if let Some(preferences) = self.pref_state.as_mut() {
             preferences.trt_install_succeeded(installed, self.settings.ai_backend.as_deref());
             preferences.trt_builtin_engines = lifecycle.builtin_engine_set();
-            preferences.trt_worker_active = lifecycle.snapshot().is_attached();
+            preferences.trt_worker_phase = lifecycle.snapshot().phase;
             if let Err(message) = preferences.refresh_trt_sizes(ctx) {
                 crate::logger::log(format!("[AI] {message}"));
                 self.show_feedback_warning(message);
