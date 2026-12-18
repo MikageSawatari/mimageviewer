@@ -1268,9 +1268,9 @@ fn realmachine50_parked_click_case_with_decode_delay(
         assert_eq!(app.viewer_context_window(owner), Some(first));
         assert_eq!(app.with_viewer_context_ref(main, |viewer| (viewer.selected(), viewer.items_generation())).unwrap(), main_before);
         if case == ParkedActivationCase::ActiveSibling {
+            // 旧コードでは 2 つ目が閉じられ、ここで落ちた (§1.1155、Second の遅延)
             assert_eq!(app.locate_window_context(second).unwrap().0, sibling_owner);
             assert_eq!(app.viewer_context_window(sibling_owner), Some(second));
-            // 旧コードではこの assert で落ちた (§1.1155、Second の遅延)。
             assert_eq!(app.detached_window_state(second), Some(DetachedWindowState::Parked));
             app.with_viewer_context(sibling_owner, |viewer| assert_eq!(viewer.fullscreen_idx, Some(1))).unwrap();
         }
@@ -2049,8 +2049,10 @@ fn stable_content_blocker(app: &App, window_id: u64) -> String {
     .expect("window retains its viewer context")
 }
 
-/// Wait for the non-paged park snapshot's page, completed decode and display material.
-/// These fixtures use SpreadMode::Single; the paged snapshot path is outside this helper's scope.
+/// Wait for the park snapshot's page, completed decode and display material.
+/// These fixtures show a single page of an ordinary image for the first time, with no holdover,
+/// so the snapshot uses material from resolve_fs_display_material(page, true).
+/// Revisit this readiness check before reusing it for scenarios with a holdover.
 fn wait_for_detached_page_display_ready(
     app: &mut App,
     driver: &mut ScenarioDriver,
