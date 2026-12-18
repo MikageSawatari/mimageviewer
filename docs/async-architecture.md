@@ -56,7 +56,7 @@ V6 のサービス未構築時は holder の provider 確定を待ち、その�
 
 導入完了の poll と `reconcile_sana_colorize_service` は `service_app_logic` で `service_remote_session` より前に進める。
 描画や取得画面の寿命に依存しないため、全窓をトレイへ隠しても Checking の確定と受付・解放が進む。
-Remote barrier の開始境界も同じ reconcile を呼び、両モデルの受付を再導出する。利用可能なモデルは Suspended になるが、軽量モードの Sana は Closed(ModeRestricted)、未導入・削除予約中などのモデルは該当する Closed のままとする。構築済みサービスの `pending_count` (表示列・背景列・実行中) を合計する。
+Remote barrier の開始境界も同じ reconcile を呼び、両モデルの受付を再導出する。利用可能なモデルは Suspended になり、モード制限・DirectML 利用不可・未導入・削除予約中などで利用できないモデルは、該当する Closed のままとする。構築済みサービスの `pending_count` (表示列・背景列・実行中) を合計する。
 `LocalAiRemoteBarrierSnapshot` はこの件数と共通 `LocalAiActivityLease` を静止条件と診断へ含める。解除後も中央の導出に従う。
 
 表示の仕上げは context の producer 境界で観測し、実行中の所有は既存 `final_effect_pending` だけに置く。
