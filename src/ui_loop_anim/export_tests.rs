@@ -492,8 +492,18 @@ mod gpu_tests {
         let render = render_state();
         let ctx = egui::Context::default();
         let edit = ready(&app, &render, &ctx);
+        let period = edit.doc.period_s;
         let mut s = session(edit);
+        s.ui.playback = Playback::Playing {
+            started: Instant::now(),
+            position: 0.375,
+        };
+        s.ui.playback.toggle(Instant::now(), period);
+        let Playback::Paused(position) = s.ui.playback else {
+            panic!("playback must be stopped before opening export settings")
+        };
         app.open_loop_anim_export_dialog(&mut s, &ctx);
+        assert!(matches!(s.ui.playback, Playback::Paused(p) if p == position));
         let (repaint, requests) = std::sync::mpsc::channel();
         ctx.set_repaint_observer(move |request| {
             let _ = repaint.send((request.viewport_id, request.delay));
@@ -527,6 +537,7 @@ mod gpu_tests {
             |_| panic!("Cancel must not open a picker"),
         );
         assert!(matches!(s.phase, LoopAnimPhase::Editing(_)));
+        assert!(matches!(s.ui.playback, Playback::Paused(p) if p == position));
         assert_eq!(
             requests.try_recv().unwrap(),
             (egui::ViewportId::ROOT, std::time::Duration::ZERO)
@@ -546,6 +557,7 @@ mod gpu_tests {
         };
         app.apply_loop_anim_modal_action(&mut s, ModalAction::CloseExportDone, &ctx);
         assert!(matches!(s.phase, LoopAnimPhase::Editing(_)));
+        assert!(matches!(s.ui.playback, Playback::Paused(p) if p == position));
         assert_eq!(
             requests.try_recv().unwrap(),
             (egui::ViewportId::ROOT, std::time::Duration::ZERO)

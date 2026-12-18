@@ -399,7 +399,7 @@ fn paint_panel(
     let header = ui
         .scope_builder(egui::UiBuilder::new().max_rect(layout.header), |ui| {
             ui.horizontal(|ui| {
-                ui.heading("ループアニメーション");
+                ui.heading("ループアニメーション (β)");
                 ui.button("×")
             })
         })
@@ -631,8 +631,17 @@ pub(super) mod gpu_tests {
             let mut edit = super::super::lifecycle_tests::gpu_tests::edit(&gpu, &ctx);
             let before = edit.doc.clone();
             let mut state = super::super::tests::state();
+            state.playback = Playback::Playing {
+                started: Instant::now(),
+                position: 0.375,
+            };
+            state.playback.toggle(Instant::now(), edit.doc.period_s);
+            let Playback::Paused(position) = state.playback else {
+                panic!("playback must be stopped before applying a preset")
+            };
             edit.apply_builtin_preset(&mut state, preset, false)
                 .unwrap();
+            assert!(matches!(state.playback, Playback::Paused(p) if p == position));
             assert!(
                 edit.doc
                     .layers

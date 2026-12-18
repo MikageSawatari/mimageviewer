@@ -859,6 +859,10 @@ impl Session {
                             .unwrap_or_else(|| self.export_options.clone()),
                     );
                     self.ui.aspect = self.export_options.aspect;
+                    self.ui.playback = Playback::Playing {
+                        started: Instant::now(),
+                        position: 0.,
+                    };
                     LoopAnimPhase::Editing(edit)
                 }
                 Err(message) => LoopAnimPhase::Loading(Loading::Failed(message)),
@@ -2944,7 +2948,7 @@ fn draw_session_with_input(
             let layout = ModalLayout::new(screen, row_height, ui.spacing().item_spacing.y);
             ui.scope_builder(egui::UiBuilder::new().max_rect(layout.header), |ui| {
                 ui.horizontal(|ui| {
-                    ui.heading("ループアニメーション");
+                    ui.heading("ループアニメーション (β)");
                     if matches!(session.phase,LoopAnimPhase::Editing(_)|LoopAnimPhase::ChooseDraft {..}|LoopAnimPhase::ConfirmReset(_)|LoopAnimPhase::ConfirmClearFixed{..}|LoopAnimPhase::ExportDone {..}) && ui.button("×").clicked() {
                         if matches!(session.phase,LoopAnimPhase::ConfirmClearFixed{..}) {action=ModalAction::CancelClearFixed;}
                         else if matches!(session.phase,LoopAnimPhase::ConfirmReset(_)) {action=ModalAction::CancelReset;}

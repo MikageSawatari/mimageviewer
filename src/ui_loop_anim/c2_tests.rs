@@ -386,6 +386,10 @@ pub(super) mod gpu_tests {
         };
         assert_eq!(edit.doc.work_size, [4, 4]);
         assert_eq!(edit.doc.period_s, 5.);
+        assert!(matches!(
+            app.loop_anim.as_ref().unwrap().0.ui.playback,
+            Playback::Playing { position: 0., .. }
+        ));
         assert_ne!(edit.doc.basis.composed_hash, 7);
         assert!(!edit.notice.is_empty());
         assert_eq!(
@@ -432,6 +436,10 @@ pub(super) mod gpu_tests {
             matches!(p, LoopAnimPhase::ChooseDraft { .. })
         });
         assert!(app.loop_anim.as_ref().unwrap().0.autosave.is_none());
+        assert!(matches!(
+            app.loop_anim.as_ref().unwrap().0.ui.playback,
+            Playback::Paused(0.)
+        ));
         let mut modal = app.loop_anim.take().unwrap();
         let LoopAnimPhase::ChooseDraft { plan, .. } = &modal.0.phase else {
             unreachable!()
@@ -455,6 +463,10 @@ pub(super) mod gpu_tests {
         };
         assert_eq!(edit.revision, 1);
         assert_eq!(edit.doc.work_size, [8, 8]);
+        assert!(matches!(
+            app.loop_anim.as_ref().unwrap().0.ui.playback,
+            Playback::Playing { position: 0., .. }
+        ));
         app.close_loop_anim(LoopAnimCloseReason::User);
         owner.shutdown_and_join();
         assert_eq!(
@@ -568,6 +580,7 @@ pub(super) mod gpu_tests {
                 "Loading admission owns the lease synchronously"
             );
             assert!(modal.0.autosave.is_none());
+            assert!(matches!(modal.0.ui.playback, Playback::Paused(0.)));
             app.loop_anim = Some(modal);
             if broken {
                 while app.loop_anim.is_some() {
@@ -582,6 +595,10 @@ pub(super) mod gpu_tests {
                 };
                 assert_eq!(edit.revision, 0);
                 assert!(edit.doc.layers.is_empty());
+                assert!(matches!(
+                    app.loop_anim.as_ref().unwrap().0.ui.playback,
+                    Playback::Playing { position: 0., .. }
+                ));
                 app.close_loop_anim(LoopAnimCloseReason::User);
             }
             owner.shutdown_and_join();
