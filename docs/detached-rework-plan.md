@@ -1464,7 +1464,9 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
-### 2026-12-18: §1.1149 窓の中の動画を前面に出すクリックを、窓単位の前面の事実で捨て、ParkedLive の復帰は App が答える (実装済み・レビュー前)
+### 2026-12-18: §1.1149 窓の中の動画を前面に出すクリックを、窓単位の前面の事実で捨て、ParkedLive の復帰は App が答える (指摘対応済み・再レビュー前)
+
+- 追加の実装: native の右押下の既存フィールドを `Idle / Pending / CancelledByPrimary` に型置換し、取消後の右離しを native 自身が所有する。一覧 idle と復帰確定をまたぐ取消、通常/pending 出力それぞれのガイド消去、対象 idx 照合を補強した。detached 専用のフィールド・時間窓・retry は追加していない。コンパイル・テスト・整形・実機確認は未実施。指摘の記録と対応は [§1.1149 設計書 §10](activate-click-1149-plan.md) を参照。
 
 - 対象: ブランチ `claude/activate-click-1149-8181d3`。設計: [前面化クリック](activate-click-1149-plan.md)。
 - 触れる範囲: presenter の `WM_MOUSEACTIVATE` (`src/video/native_window.rs`) の子窓の判定を、プロセスが前面か (`foreground_belongs_to_current_process_strict`) から、自分のルート (`GetAncestor(hwnd, GA_ROOT)`) が前面かに替える。捨てた前面化クリックは新しい窓のイベントとして `MouseButton` と同じ render route で App へ送り、overlay は入力の所有にかかわらず転送する。App は通常の出力と動画の切り替え待ちの出力の両方で、所有者の確認の後に共通の受け口を通し、ParkedLive の左ボタンの変換・押下の境界 (押下の記録の破棄・同じ窓の右ドラッグの取消)・戻る要求を答える。タッチの前面化タップの判定も同じ窓単位の述語にする (合成クリックの抑止と前面の取り戻しの 2 点だけ)。detached の入力の表・公開時点・allocation・viewport の生成と破棄・placement・HWND の捕捉は変えない。App に detached 用の状態を足さない (既存の `native_video_parked_live_input_window_id` / `native_video_parked_live_left_down_window_id` を使う)。

@@ -5947,11 +5947,14 @@ impl App {
         fs_idx: usize,
         event: &crate::video::native_window::NativeVideoWindowEvent,
     ) -> bool {
-        use crate::ring_shortcut::{RightDragContext, RightDragOwner};
+        use crate::ring_shortcut::RightDragOwner;
         use crate::video::native_window::{
             NativeVideoMouseButton, NativeVideoWindowEvent as WinEv,
         };
 
+        if self.fullscreen_idx != Some(fs_idx) {
+            return false;
+        }
         let parked = self.native_video_parked_live_input_window_id;
         let eaten = matches!(event, WinEv::MouseActivationEaten(_));
         let left = match event {
@@ -5972,9 +5975,7 @@ impl App {
             let owner = parked
                 .map(RightDragOwner::DetachedWindow)
                 .unwrap_or(RightDragOwner::Root);
-            if self.right_drag_in_progress_for_owner(owner, RightDragContext::VideoFullscreen) {
-                self.cancel_mouse_right_drag_on_primary_press(owner, true);
-            }
+            self.cancel_native_video_right_drag_on_primary_press(ctx, fs_idx, owner);
         }
         if let Some(window_id) = parked {
             if eaten {
@@ -5998,8 +5999,44 @@ impl App {
                 }
                 self.native_video_parked_live_left_down_window_id = None;
             }
+        } else if self.fs_context_menu_idx.take().is_some() {
+            ctx.request_repaint();
+        }
+        true
+    }
+
+    #[cfg(windows)]
+    fn cancel_native_video_right_drag_on_primary_press(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        owner: crate::ring_shortcut::RightDragOwner,
+    ) -> bool {
+        if !self.right_drag_in_progress_for_owner(
+            owner,
+            crate::ring_shortcut::RightDragContext::VideoFullscreen,
+        ) || !self.cancel_mouse_right_drag_on_primary_press(owner, true)
+        {
+            return false;
+        }
+        // Native release ownership survives egui idle and ParkedLive restoration.
+        self.native_video_secondary_press_start = NativeVideoSecondaryPress::CancelledByPrimary;
+        if let Some(pending) = self
+            .native_video_source_swap_pending
+            .as_ref()
+            .filter(|pending| {
+                pending.target_idx == fs_idx
+                    && Self::parked_source_swap_poll_owner_matches(
+                        pending.parked_live_window_id,
+                        self.native_video_parked_live_input_window_id,
+                    )
+            })
+        {
+            pending.native_output.set_ring_guide_overlay(None);
+            pending.native_output.set_ring_picker_overlay(None);
         } else {
-            self.fs_context_menu_idx = None;
+            self.clear_native_video_ring_guide_overlay(ctx);
+            self.clear_native_video_mouse_gesture_overlay(ctx);
         }
         true
     }
@@ -6041,6 +6078,12 @@ impl App {
             && !self.native_video_output_event_allowed_while_parked_live(event)
             && !Self::native_video_output_event_is_parked_live_left_button(event, true)
             && !Self::native_video_output_event_is_parked_live_left_button(event, false)
+            && !matches!(
+                event,
+                crate::video::NativeVideoOutputEvent::Window(
+                    crate::video::native_window::NativeVideoWindowEvent::MouseActivationEaten(_)
+                )
+            )
     }
 
     #[cfg(windows)]
@@ -7546,7 +7589,12 @@ impl App {
             crate::video::native_window::NativeVideoWindowEvent::MouseLeave => {
                 self.native_video_pointer_down = None;
                 self.native_video_context_menu_dismiss_click_started_at = None;
-                self.native_video_secondary_press_start = None;
+                if matches!(
+                    self.native_video_secondary_press_start,
+                    NativeVideoSecondaryPress::Pending { .. }
+                ) {
+                    self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
+                }
                 self.native_video_middle_press_start = None;
                 let gesture_was_active = self.mouse_gesture.is_some();
                 self.cancel_mouse_ring_flick();
@@ -17091,9 +17139,13 @@ impl App {
             .unwrap_or(crate::ring_shortcut::RightDragOwner::Root);
         if event.button == NativeVideoMouseButton::Right && !event.double_click {
             let pos = egui::pos2(event.x as f32, event.y as f32);
-            if !event.down && self.mouse_ring_suppress_context_menu_once {
+            if event.down {
+                self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
+            } else if self.native_video_secondary_press_start
+                == NativeVideoSecondaryPress::CancelledByPrimary
+            {
+                self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
                 self.mouse_ring_suppress_context_menu_once = false;
-                self.native_video_secondary_press_start = None;
                 return None;
             }
             let right_drag_mode = self
@@ -17105,7 +17157,7 @@ impl App {
                 // press and release: letting the press through starts a ring/gesture whose
                 // release is then swallowed, leaving a stuck interaction. A new right press
                 // dismisses the menu only, matching the existing left-click dismissal.
-                self.native_video_secondary_press_start = None;
+                self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
                 if event.down {
                     self.fs_context_menu_idx = None;
                     ctx.request_repaint();
@@ -17134,11 +17186,15 @@ impl App {
                     | crate::ring_shortcut::RightDragMode::Unknown(_) => {
                         if right_drag_owner == crate::ring_shortcut::RightDragOwner::Root {
                             self.native_video_secondary_press_start =
-                                Some((std::time::Instant::now(), pos));
+                                NativeVideoSecondaryPress::Pending {
+                                    at: std::time::Instant::now(),
+                                    pos,
+                                };
                             ctx.request_repaint_after(std::time::Duration::from_millis(400));
                         } else {
                             // Disabled right-drag keeps passive right-click as a no-op.
-                            self.native_video_secondary_press_start = None;
+                            self.native_video_secondary_press_start =
+                                NativeVideoSecondaryPress::Idle;
                         }
                     }
                 }
@@ -17206,7 +17262,11 @@ impl App {
                     );
                 }
             }
-            if let Some((start_time, start_pos)) = self.native_video_secondary_press_start.take() {
+            if let NativeVideoSecondaryPress::Pending {
+                at: start_time,
+                pos: start_pos,
+            } = std::mem::take(&mut self.native_video_secondary_press_start)
+            {
                 #[cfg(test)]
                 let start_time = context_menu_tests::PressTimeForTest(start_time);
                 if pos.distance(start_pos) < 20.0 {
@@ -17237,7 +17297,8 @@ impl App {
         }
         if event.button == NativeVideoMouseButton::Left
             && !event.double_click
-            && self.cancel_mouse_right_drag_on_primary_press(right_drag_owner, event.down)
+            && event.down
+            && self.cancel_native_video_right_drag_on_primary_press(ctx, fs_idx, right_drag_owner)
         {
             // Native clicks become actions only when a remembered down is paired
             // with its up. Dropping the down here therefore consumes both halves.
@@ -17509,7 +17570,11 @@ impl App {
         {
             return;
         }
-        let Some((start_time, pos)) = self.native_video_secondary_press_start else {
+        let NativeVideoSecondaryPress::Pending {
+            at: start_time,
+            pos,
+        } = self.native_video_secondary_press_start
+        else {
             return;
         };
         let current_pos = self
@@ -17523,7 +17588,7 @@ impl App {
         let start_time = context_menu_tests::PressTimeForTest(start_time);
         let remaining = std::time::Duration::from_millis(400).saturating_sub(start_time.elapsed());
         if remaining.is_zero() {
-            self.native_video_secondary_press_start = None;
+            self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
             self.fs_context_menu_idx = Some(fs_idx);
             self.fs_context_menu_pos = pos;
             ctx.request_repaint();

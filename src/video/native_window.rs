@@ -607,7 +607,6 @@ impl NativeVideoWindowEventSink {
                 | NativeVideoWindowEvent::Destroyed
                 | NativeVideoWindowEvent::MouseMove(_)
                 | NativeVideoWindowEvent::MouseButton(_)
-                | NativeVideoWindowEvent::MouseActivationEaten(_)
                 | NativeVideoWindowEvent::MouseWheel(_)
                 | NativeVideoWindowEvent::Touch(_)
                 | NativeVideoWindowEvent::CursorOwnership(_)
@@ -637,7 +636,7 @@ impl NativeVideoWindowEventSink {
 #[derive(Clone, Copy, Debug)]
 pub struct NativeVideoMouseActivationEvent {
     pub(crate) receipt: crate::mouse_seek_debug::NativeVideoInputReceipt,
-    pub owner: NativeVideoMouseInputOwner,
+    pub(crate) owner: NativeVideoMouseInputOwner,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3466,7 +3465,7 @@ mod tests {
         let (pump, pump_rx) = native_window_event_route(8, Arc::clone(&fault));
         let (render, render_rx) = native_window_event_route(8, Arc::clone(&fault));
         let sink =
-            NativeVideoWindowEventSink::new(9, 7, NativeVideoWindowSource::Presenter, pump, render);
+            NativeVideoWindowEventSink::new(7, 7, NativeVideoWindowSource::Presenter, pump, render);
         let param = LPARAM(((WM_LBUTTONDOWN as isize) << 16) | HTCLIENT as isize);
         for hwnd in [child.0, root.0] {
             assert_eq!(
@@ -3481,7 +3480,11 @@ mod tests {
                     LPARAM(0),
                 ),
             ));
-            for events in [pump_rx.drain(), render_rx.drain()] {
+            let pump_events = pump_rx.drain();
+            assert!(matches!(&pump_events[..], [NativeVideoWindowEventEnvelope {
+                event: NativeVideoWindowEvent::MouseButton(button), ..
+            }] if !button.down));
+            for events in [render_rx.drain()] {
                 assert_eq!(events.len(), 2);
                 assert!(events[0].sequence < events[1].sequence);
                 match &events[0].event {
@@ -3514,7 +3517,7 @@ mod tests {
         let (pump, pump_rx) = native_window_event_route(8, Arc::clone(&fault));
         let (render, render_rx) = native_window_event_route(8, fault);
         let sink =
-            NativeVideoWindowEventSink::new(9, 7, NativeVideoWindowSource::Presenter, pump, render);
+            NativeVideoWindowEventSink::new(7, 7, NativeVideoWindowSource::Presenter, pump, render);
         let mut ownership = NativeTouchOwnership::default();
         let active = presenter_touch_pointer_policy(&ownership, child.0, || root.0, true);
         assert!(!active.suppress_widget_primary);

@@ -4236,7 +4236,7 @@ impl NativeVideoOutput {
             });
     }
 
-    fn set_ring_picker_overlay(
+    pub(crate) fn set_ring_picker_overlay(
         &self,
         overlay: Option<native_presenter::NativeOverlayRingPicker>,
     ) -> bool {
@@ -4257,7 +4257,7 @@ impl NativeVideoOutput {
         true
     }
 
-    fn set_ring_guide_overlay(
+    pub(crate) fn set_ring_guide_overlay(
         &self,
         overlay: Option<native_presenter::NativeOverlayRingGuide>,
     ) -> bool {

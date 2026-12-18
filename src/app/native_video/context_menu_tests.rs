@@ -43,12 +43,13 @@ fn freeze_press_elapsed(
     elapsed: Duration,
 ) -> FrozenPressClock {
     let started_at = match button {
-        NativeVideoMouseButton::Right => app
-            .native_video_secondary_press_start
-            .map(|(at, _)| at)
-            .or_else(|| app.mouse_ring_flick.as_ref().map(|flick| flick.start_time))
-            .or_else(|| app.mouse_gesture.as_ref().map(|gesture| gesture.start_time))
-            .expect("right-button down must own a recorded press"),
+        NativeVideoMouseButton::Right => (match app.native_video_secondary_press_start {
+            NativeVideoSecondaryPress::Pending { at, .. } => Some(at),
+            _ => None,
+        })
+        .or_else(|| app.mouse_ring_flick.as_ref().map(|flick| flick.start_time))
+        .or_else(|| app.mouse_gesture.as_ref().map(|gesture| gesture.start_time))
+        .expect("right-button down must own a recorded press"),
         NativeVideoMouseButton::Left => {
             let Some(NativeVideoPointerDown::PlaybackClick { at, .. }) =
                 app.native_video_pointer_down.as_ref()
@@ -383,11 +384,14 @@ fn native_video_menu_896_held_press_keeps_main_release_timing() {
     render(&mut app, &ctx);
     assert!(menu.calls().is_empty());
     assert!(app.fs_context_menu_idx.is_none());
-    assert!(app.native_video_secondary_press_start.is_some());
+    assert!(matches!(
+        app.native_video_secondary_press_start,
+        NativeVideoSecondaryPress::Pending { .. }
+    ));
     app.handle_native_video_mouse_button(&ctx, 0, button(NativeVideoMouseButton::Right, false));
     render(&mut app, &ctx);
     assert_eq!(menu.calls(), vec![(0, egui::pos2(120.0, 80.0))]);
-    assert!(app.native_video_secondary_press_start.is_none());
+    assert!(app.native_video_secondary_press_start == NativeVideoSecondaryPress::Idle);
     assert_next_left_click_toggles_playback(&mut app, &ctx);
 }
 

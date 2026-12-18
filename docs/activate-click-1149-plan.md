@@ -1,6 +1,6 @@
 # §1.1149 窓の中の動画を前面に出すクリックで、再生・停止まで切り替わる
 
-- 状態: 実装済み (レビュー前)。設計は Astra 3 回目で ACCEPT (2026-12-18、ブランチ `claude/activate-click-1149-8181d3`)。設計・作業指示・検収は ClaudeCode Opus 5.5、実装は Codex (gpt-6.1-sol / high)、独立レビューは Astra (gpt-6.3-astra / high)。実装のコンパイル・テスト・整形・検証ビルドは未実施 (実装担当には cargo 実行禁止、統括へ引き継ぐ)。
+- 状態: 実装レビュー 1 回目の指摘対応済み (再レビュー前)。設計は Astra 3 回目で ACCEPT (2026-12-18、ブランチ `claude/activate-click-1149-8181d3`)。設計・作業指示・検収は ClaudeCode Opus 5.5、実装は Codex (gpt-6.1-sol / high)、独立レビューは Astra (gpt-6.3-astra / high)。今回の対応後のコンパイル・テスト・整形・検証ビルドは未実施 (実装担当には cargo 実行禁止、統括へ引き継ぐ)。
 - 発端: 5ch >>196「画面のアクティブ化のために再生されたり」。§1.1147 の調べで、窓の中の動画の子窓が前面化のクリックを捨てていない経路を見つけた。利用者の決定 (2026-12-18): 「直してからリリースしたいですね」(v6.4 の出荷前)。
 - バックログ: [next-release-backlog.md §1.1149](next-release-backlog.md)。前の検討: [§1.1147 の設計書](video-click-play-pause-1147-plan.md) §1.3・§5 (§5 の案は Astra が合意しなかったので、本書で作り直した)。
 
@@ -45,6 +45,12 @@
   - ParkedLive でないとき: 押下の境界 (上の i・ii。**Astra 1 回目 P2-2**: overlay が離しを吸収して古い `PlaybackClick` が残る組み合わせ) に加えて、(c) egui の fallback メニュー (`fs_context_menu_idx`) が開いていれば閉じる (今、前面が mIV の別の窓のときはこのクリックで閉じている。他のアプリから戻るクリックでも閉じるようになる。メニューの外のクリックで閉じるのは OS のメニューと同じ)。(d) Win32 メニューを閉じたクリックの相関 (`native_video_context_menu_dismiss_click_started_at`) には触れない (今の離しで消える)。`PlaybackClick`・360 度・拡大のドラッグの開始・HUD の活動の印は作らない (**Astra 1 回目 P2-4**)。
   - `native_video_output_event_is_parked_live_hud_click_activation` はすでに `Ev::Window(_)` をまとめて false にしているので、新しいイベントもそこに入る。答えるのは上の専用の関数で、この述語より先に呼ばれる。
 - 捨てた押下の後に離しだけが届く場合: App では (i) により前の押下に結び付かない。overlay・egui は押下の無い離しをクリックにしない (今と同じ)。
+
+#### 実装レビュー 1 回目を受けた 3.2 の訂正 (2026-12-18)
+
+- 上の ii の「既存の取消が後の右離しの抑止を持つ」は不十分だった。egui の `mouse_ring_suppress_context_menu_once` は一覧の idle で消えるため、native の終端を所有できない。既存の `native_video_secondary_press_start` の型を `NativeVideoSecondaryPress::{Idle, Pending { at, pos }, CancelledByPrimary}` に置換する。App のフィールドは増やさない。取消後は `CancelledByPrimary` を native の右離しで消費して `Idle` に戻す。新しい native の右押下も状態を作り直す。egui の印の寿命には依存しない。
+- `cancel_native_video_right_drag_on_primary_press` が所有窓・`VideoFullscreen` を照合し、既存 reducer の取消、native の終端状態、同じ出力の ring/gesture ガイド消去をまとめて所有する。能動時の通常の左押下もここへ集約する。通常は player の既存 clear 経路、source-swap pending は所有者と target idx が一致する pending output の既存 overlay setter を使う。能動の F12 窓でも一覧 idle で取消を失わなくなる。MouseLeave は取消済みの終端義務を保持し、閲覧の close は従来どおり初期化する。
+- 共通受け口は `fullscreen_idx == Some(fs_idx)` の照合を先に済ませる。egui fallback メニューを閉じる場合は `take().is_some()` のときだけ既存同様に repaint を要求する。新イベントは消費者のある render route だけへ送り、両 ParkedLive フィルタで左入力と同じく通過させる。receipt と owner は既存の mouse-seek 診断でも使用する。
 
 ### 3.3 タッチ
 
@@ -104,6 +110,13 @@ F12・複数ウィンドウの presenter の入力の受け付けに触れる。
 
 ブランチでは関連テストだけ流す (lib 全件は統括が master で流す)。
 
+§7 の追加回帰 (実装レビュー 1 回目対応、未実行):
+
+- `activation_1149_native_cancel_survives_grid_idle_restore_and_clears_output_guides`: 通常/pending の右押下 → eaten/通常左 → 本番の一覧 idle → 実際の復帰確定 → 右離し。ring/gesture、メニュー/閲覧終了の短右設定、能動の F12 相当も確認する。同じ出力にガイドを先に置き、両方の None 命令を確認する。旧実装は idle で抑止を失い、ガイド消去も欠ける。
+- `activation_1149_eaten_clears_parked_left_record_across_request_collection`: 古い ParkedLive 左押下を残して eaten、実際の要求回収、左離し。要求配列の重複排除に頼らず再要求が無いことを確認する。
+- `activation_1149_pending_without_matching_fullscreen_does_not_consume_activation`: 対象 idx 不一致で共通受け口の状態変更が無いこと。旧実装は照合前に要求・押下記録を変更する。
+- 配送テストは正常な `epoch == generation` と render のみへの eaten 配送に更新する。既存メニューテストは Pending/Idle への型置換だけを行い、期待する動作は維持する。
+
 ## 8. 文書
 
 - `docs/video-architecture.md` の native presenter の入力の節 (前面化クリック)。
@@ -119,6 +132,8 @@ F12・複数ウィンドウの presenter の入力の受け付けに触れる。
 5. タッチのある PC: 1・2 をタップで (操作バーの上をタップしても部品が反応しない)。
 
 ## 10. レビュー記録
+
+- 実装レビュー 1 回目 (Astra / high、対象 `99eed74e9`、`activate-click-1149-impl-review-r1.md`): REVISE。構造的修正への合意は維持。P1 は native の取消後の右離しが一覧 idle と復帰をまたぐと短い右クリックになる所有問題。既存フィールドを native の型付き状態へ置換し、通常・pending・能動の取消を共通化した。P2 は owner の可視性を `pub(crate)` へ揃え、receipt/owner を既存診断へ接続した。P3 は配送の世代と、古い左押下・要求回収を挟むテストを補強した。統括が採用した agy 指摘 (出力別ガイド消去、メニュー閉鎖時の repaint、対象 idx 照合、不要な pump 配送除去、フィルタの通過列一致) も対応した。対応後のコンパイル・テスト・整形・再レビュー・実機確認は未実施。操作バーの初回クリックの仕様判断は保留のまま変更していない。
 
 - 設計 1 回目 (Astra / high、2026-12-18、記録は統括のメモのフォルダの `activate-click-1149-design-review-r1.md`): REVISE。WndProc が前面の事実で捨て、App が ParkedLive の復帰を決める責務の分け方には合意 (前回の P1 の公開の時間差は解消)。ただし動画の切り替え待ちの出力が ParkedLive の分岐を通らない (P1-1) ため、detached の構造的修正への合意は保留。P2: overlay の転送の保証、押下の無い離しの前提、タッチの範囲と留保、左の押下が持つ取消・メニューの閉じ。P3: 独立の窓の placement、HUD の命令の分類、テストの追加。→ 3.2 に共通の受け口と押下の境界の処理、3.3 に範囲と留保、§4・§7 を直した。
 - 設計 2 回目 (Astra / high、同じセッションの resume、`activate-click-1149-design-review-r2.md`): REVISE。**「症状パッチではなく構造的修正である」という主張に明示で合意** (描画末尾の登録表への依存・新しい detached 用フラグ・時間窓を入れず、§2 第 3・5 項を満たす)。切り替え待ちの経路の左ボタン以外の絞り込みを後続に回す判断にも賛成。P1: 共通の受け口が ParkedLive の左の押下を復帰で消費すると、右ドラッグ中の左の押下による取消に届かない。P2: ParkedLive の復帰でも古い押下の記録を終わらせる、Remote の説明を今のコードに合わせる。P3: 切り替え待ちのテストに実際の所有者を設定する。→ 3.2 の押下の境界を両方の状態に共通にし (押下の記録の破棄・右ドラッグの取消)、Remote は通常の左ボタンと同じ通過、§7 の 3・4 を直した。

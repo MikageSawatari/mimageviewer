@@ -5682,6 +5682,18 @@ impl PlayTestState {
 }
 
 #[cfg(windows)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum NativeVideoSecondaryPress {
+    #[default]
+    Idle,
+    Pending {
+        at: std::time::Instant,
+        pos: egui::Pos2,
+    },
+    CancelledByPrimary,
+}
+
+#[cfg(windows)]
 #[derive(Clone, Copy, Debug)]
 enum NativeVideoPointerDown {
     PlaybackClick {
@@ -21322,9 +21334,9 @@ pub struct App {
     /// 対応する left up または短い stale 上限で破棄する。
     native_video_context_menu_dismiss_click_started_at: Option<std::time::Instant>,
     #[cfg(windows)]
-    /// Native fullscreen presenter 上の右クリック候補。egui 側の pointer 状態とは
-    /// 別に release 時の押下時間と移動量で close / 長押しメニューを判定する。
-    native_video_secondary_press_start: Option<(std::time::Instant, egui::Pos2)>,
+    /// Native presenter の右押下。長押し候補と左押下による取消の終端を所有し、
+    /// egui の idle や ParkedLive 復帰をまたいでも native の右離しで終える。
+    native_video_secondary_press_start: NativeVideoSecondaryPress,
     #[cfg(windows)]
     /// Native fullscreen presenter 上の中ボタン短クリック候補。
     native_video_middle_press_start: Option<NativeVideoMiddlePressStart>,
@@ -23797,7 +23809,7 @@ impl App {
             #[cfg(windows)]
             native_video_context_menu_dismiss_click_started_at: None,
             #[cfg(windows)]
-            native_video_secondary_press_start: None,
+            native_video_secondary_press_start: NativeVideoSecondaryPress::Idle,
             #[cfg(windows)]
             native_video_middle_press_start: None,
             #[cfg(windows)]
@@ -90719,7 +90731,7 @@ impl App {
         self.native_video_front_recover_after_external_foreground = false;
         self.native_video_pointer_down = None;
         self.native_video_context_menu_dismiss_click_started_at = None;
-        self.native_video_secondary_press_start = None;
+        self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
         self.native_video_middle_press_start = None;
         self.schedule_native_video_main_chrome_restore();
         if native_video_was_active || self.native_video_main_cloaked {
@@ -91457,7 +91469,7 @@ impl App {
         self.fs_secondary_press.cancel();
         #[cfg(windows)]
         {
-            self.native_video_secondary_press_start = None;
+            self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
             self.native_video_middle_press_start = None;
         }
         self.mouse_ring_flick = None;

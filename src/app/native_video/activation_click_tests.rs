@@ -569,3 +569,242 @@ fn activation_1149_eaten_fact_preserves_main_and_detached_sibling_contexts() {
     })
     .unwrap();
 }
+
+fn seed_cancel_guides(app: &App) {
+    use crate::video::native_presenter::{NativeOverlayRingGuide, NativeOverlayRingPicker};
+    let guide = Some(NativeOverlayRingGuide {
+        heading: "cancel test".into(),
+        detail: String::new(),
+        selected_slot: None,
+        center_client_px: None,
+        slots: Vec::new(),
+    });
+    let picker = Some(NativeOverlayRingPicker {
+        title: "cancel test".into(),
+        rows: Vec::new(),
+        selected_row: None,
+        footer: String::new(),
+        drill: None,
+    });
+    if let Some(pending) = app.native_video_source_swap_pending.as_ref() {
+        pending.native_output.set_ring_guide_overlay(guide);
+        pending.native_output.set_ring_picker_overlay(picker);
+    } else {
+        app.set_native_video_ring_guide_overlay(guide);
+        app.set_native_video_ring_picker_overlay(picker);
+    }
+}
+
+#[test]
+fn activation_1149_native_cancel_survives_grid_idle_restore_and_clears_output_guides() {
+    use crate::ring_shortcut::ViewerShortRightClickAction;
+    use crate::video::NativeRingOverlayCommandForTest as Command;
+    for pending in [false, true] {
+        for parked in [false, true] {
+            if pending && !parked {
+                continue;
+            }
+            for eat in [false, true] {
+                for mode in [RightDragMode::RingShortcut, RightDragMode::MouseGesture] {
+                    for action in [
+                        ViewerShortRightClickAction::ContextMenu,
+                        ViewerShortRightClickAction::CloseFullscreen,
+                    ] {
+                        let ctx = egui::Context::default();
+                        let (mut app, probe) = if pending {
+                            pending_fixture(&ctx)
+                        } else {
+                            let mut app = fixture();
+                            let FsCacheEntry::Video { player, .. } =
+                                app.fs_cache.get_mut(&0).unwrap()
+                            else {
+                                unreachable!()
+                            };
+                            let probe = player.install_native_ui_probe_for_test();
+                            if parked {
+                                park(&mut app, &ctx);
+                            }
+                            (app, probe)
+                        };
+                        app.settings
+                            .ring_shortcuts
+                            .set_right_drag_mode(RightDragContext::VideoFullscreen, mode.clone());
+                        app.settings
+                            .ring_shortcuts
+                            .set_viewer_short_right_click_action(
+                                RightDragContext::VideoFullscreen,
+                                action.clone(),
+                            );
+                        let press_and_cancel = |mounted: &mut App| {
+                            // Same handler as Window dispatch; retain pending output until cancellation.
+                            if pending {
+                                probe.send_event(Ev::Window(button(
+                                    NativeVideoMouseButton::Right,
+                                    true,
+                                )));
+                                mounted.drain_native_video_source_swap_pending_events(&ctx);
+                            } else {
+                                deliver(mounted, &ctx, button(NativeVideoMouseButton::Right, true));
+                            }
+                            seed_cancel_guides(mounted);
+                            probe.drain_ring_overlay_commands();
+                            let events = if eat {
+                                vec![eaten()]
+                            } else {
+                                vec![
+                                    button(NativeVideoMouseButton::Left, true),
+                                    button(NativeVideoMouseButton::Left, false),
+                                ]
+                            };
+                            if pending {
+                                for event in events {
+                                    probe.send_event(Ev::Window(event));
+                                }
+                                poll_pending(mounted, &ctx);
+                            } else {
+                                for event in events {
+                                    deliver(mounted, &ctx, event);
+                                }
+                            }
+                            assert_eq!(
+                                mounted.native_video_secondary_press_start,
+                                NativeVideoSecondaryPress::CancelledByPrimary
+                            );
+                            assert!(mounted.mouse_ring_flick.is_none());
+                            assert!(mounted.mouse_gesture.is_none());
+                            let commands = probe.drain_ring_overlay_commands();
+                            assert!(commands.contains(&Command::Guide(None)), "{commands:?}");
+                            assert!(commands.contains(&Command::Picker(None)), "{commands:?}");
+                        };
+                        if parked {
+                            parked_input(&mut app, press_and_cancel);
+                        } else {
+                            press_and_cancel(&mut app);
+                        }
+                        if parked {
+                            assert_activation(&app);
+                        }
+                        app.clear_mouse_ring_context_menu_suppression_if_idle(&ctx);
+                        assert!(!app.mouse_ring_suppress_context_menu_once);
+                        if parked {
+                            assert!(app.commit_pending_deferred_detached_window_activation(&ctx));
+                        }
+                        app.clear_mouse_ring_context_menu_suppression_if_idle(&ctx);
+                        let release = |active: &mut App| {
+                            let idx = active.fullscreen_idx.unwrap();
+                            assert_eq!(
+                                active.native_video_secondary_press_start,
+                                NativeVideoSecondaryPress::CancelledByPrimary
+                            );
+                            if active.native_video_source_swap_pending.is_some() {
+                                probe.send_event(Ev::Window(button(
+                                    NativeVideoMouseButton::Right,
+                                    false,
+                                )));
+                                poll_pending(active, &ctx);
+                            } else {
+                                let epoch = match active.fs_cache.get(&idx).unwrap() {
+                                    FsCacheEntry::Video { player, .. } => {
+                                        player.native_source_epoch().unwrap()
+                                    }
+                                    _ => unreachable!(),
+                                };
+                                assert!(
+                                    active
+                                        .handle_native_video_output_event(
+                                            &ctx,
+                                            idx,
+                                            epoch,
+                                            Ev::Window(button(
+                                                NativeVideoMouseButton::Right,
+                                                false
+                                            ))
+                                        )
+                                        .is_none()
+                                );
+                            }
+                            assert_eq!(active.fullscreen_idx, Some(idx));
+                            assert_eq!(
+                                active.native_video_secondary_press_start,
+                                NativeVideoSecondaryPress::Idle
+                            );
+                            assert!(active.fs_context_menu_idx.is_none());
+                            assert!(active.mouse_ring_nav.is_none());
+                            // A fresh native press replaces the terminal state normally.
+                            active.handle_native_video_window_event(
+                                &ctx,
+                                idx,
+                                button(NativeVideoMouseButton::Right, true),
+                            );
+                            assert!(active.right_drag_in_progress_for_owner(
+                                RightDragOwner::Root,
+                                RightDragContext::VideoFullscreen
+                            ));
+                        };
+                        if parked {
+                            app.with_active_viewer_context(release).unwrap();
+                        } else {
+                            release(&mut app);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn activation_1149_eaten_clears_parked_left_record_across_request_collection() {
+    let mut app = fixture();
+    let ctx = egui::Context::default();
+    park(&mut app, &ctx);
+    parked_input(&mut app, |mounted| {
+        assert!(!mounted.native_video_event_blocked_by_parked_live_filter(&Ev::Window(eaten())));
+        assert!(!App::native_video_output_event_blocked_while_parked_live(
+            &Ev::Window(eaten())
+        ));
+        deliver(mounted, &ctx, button(NativeVideoMouseButton::Left, true));
+        assert_eq!(
+            mounted.native_video_parked_live_left_down_window_id,
+            Some(WINDOW)
+        );
+        deliver(mounted, &ctx, eaten());
+    });
+    assert_activation(&app);
+    assert_eq!(
+        app.take_parked_live_activation_requests_after_passive_render(),
+        vec![WINDOW]
+    );
+    let intent = app
+        .detached_window_manager
+        .activation_intent(WINDOW)
+        .cloned();
+    parked_input(&mut app, |mounted| {
+        deliver(mounted, &ctx, button(NativeVideoMouseButton::Left, false))
+    });
+    assert!(
+        app.take_parked_live_activation_requests_after_passive_render()
+            .is_empty()
+    );
+    assert_eq!(
+        app.detached_window_manager.activation_intent(WINDOW),
+        intent.as_ref()
+    );
+}
+
+#[test]
+fn activation_1149_pending_without_matching_fullscreen_does_not_consume_activation() {
+    let mut app = fixture();
+    let ctx = egui::Context::default();
+    let probe = install_swap(&mut app, false);
+    app.fullscreen_idx = None;
+    app.native_video_parked_live_input_window_id = Some(WINDOW);
+    app.native_video_parked_live_left_down_window_id = Some(WINDOW);
+    probe.send_event(Ev::Window(eaten()));
+    app.drain_native_video_source_swap_pending_events(&ctx);
+    assert!(app.native_video_parked_live_activation_requests.is_empty());
+    assert_eq!(
+        app.native_video_parked_live_left_down_window_id,
+        Some(WINDOW)
+    );
+}

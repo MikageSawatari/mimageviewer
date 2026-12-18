@@ -397,6 +397,10 @@ pub(crate) fn is_comparison_key(virtual_key: u32) -> bool {
 
 fn candidate_event(event: &NativeVideoWindowEvent) -> Option<String> {
     match event {
+        NativeVideoWindowEvent::MouseActivationEaten(activation) => Some(format!(
+            "kind=mouse_activation_eaten owner={:?}",
+            activation.owner,
+        )),
         NativeVideoWindowEvent::KeyDown(key) | NativeVideoWindowEvent::KeyUp(key)
             if is_comparison_key(key.virtual_key) =>
         {
@@ -443,6 +447,7 @@ fn event_receipt(event: &NativeVideoWindowEvent) -> Option<NativeVideoInputRecei
             Some(key.receipt)
         }
         NativeVideoWindowEvent::MouseButton(mouse) => Some(mouse.receipt),
+        NativeVideoWindowEvent::MouseActivationEaten(activation) => Some(activation.receipt),
         _ => None,
     }
 }
