@@ -20367,21 +20367,41 @@ mod configurable_video_seek_dispatch_tests {
                     assert!(app.fs_feedback_toast.is_none());
                 }
             }
-            app.fs_feedback_toast = None;
-            app.fs_feedback_toast_surface = None;
-            probe.drain_toasts();
-            app.toggle_audio_effects_bypass(&ctx, surface);
-            if surface == EguiMusic {
-                assert!(app.fs_feedback_toast.is_some());
-                assert_eq!(
-                    app.fs_feedback_toast_surface,
-                    Some(crate::app::ActionSurface::Viewer)
-                );
-                assert!(probe.drain_toasts().is_empty());
-            } else {
-                assert!(app.fs_feedback_toast.is_none());
-                assert_eq!(probe.drain_toasts().len(), 1);
+            let notification_duration = app.settings.notification_duration;
+            for (setting, factor) in [
+                (crate::settings::NotificationDuration::Short, 0.6),
+                (crate::settings::NotificationDuration::Standard, 1.0),
+                (crate::settings::NotificationDuration::Long, 1.5),
+            ] {
+                app.settings.notification_duration = setting;
+                app.fs_feedback_toast = None;
+                app.fs_feedback_toast_surface = None;
+                probe.drain_toasts();
+                app.toggle_audio_effects_bypass(&ctx, surface);
+                let native = probe.drain_toast_timings();
+                if surface == EguiMusic {
+                    let toast = app.fs_feedback_toast.as_ref().unwrap();
+                    assert_eq!(
+                        toast.2,
+                        crate::feedback::feedback_toast_duration(&toast.0) * factor
+                    );
+                    assert_eq!(
+                        app.fs_feedback_toast_surface,
+                        Some(crate::app::ActionSurface::Viewer)
+                    );
+                    assert!(native.is_empty());
+                } else {
+                    assert!(app.fs_feedback_toast.is_none());
+                    assert_eq!(native.len(), 1);
+                    assert_eq!(
+                        native[0].1.unwrap().native_linger(),
+                        std::time::Duration::from_secs_f32(
+                            crate::feedback::feedback_toast_duration(&native[0].0) * factor
+                        )
+                    );
+                }
             }
+            app.settings.notification_duration = notification_duration;
             if surface == EguiMusic {
                 app.fs_feedback_toast = None;
                 app.fs_feedback_toast_surface = None;

@@ -122,21 +122,47 @@ fn native_notification_app() -> (
 #[cfg(windows)]
 #[test]
 fn notification_duration_audio_failure_poll_preserves_video_and_music_surface_timing() {
-    // Video uses native's 1.8-second baseline. Music uses text timing on just
-    // one surface: egui Viewer normally, native when the VST shell is activated.
-    for (music, vst_shell) in [(false, false), (true, false), (true, true)] {
-        let (mut app, probe, idx) = native_notification_app();
+    // Video (including audio mode with video_audio_vst) uses native's 1.8-second
+    // baseline. Music uses text timing on egui Viewer or the audio item's VST shell.
+    for (music, vst_shell, video_audio_vst) in [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (true, false, true),
+    ] {
+        let (mut app, mut probe, idx) = native_notification_app();
+        if vst_shell {
+            let path = PathBuf::from(r"C:\clips\notification.mp3");
+            app.items[idx] = GridItem::Audio(path.clone());
+            let mut player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(path);
+            probe = player.install_native_ui_probe_for_test();
+            app.fs_cache.insert(
+                idx,
+                FsCacheEntry::Video {
+                    player: Box::new(player),
+                    load_seq: 0,
+                },
+            );
+        }
         if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&idx) {
             player.set_opened_audio_stream_for_test(2, 1);
             player.set_opened_audio_stream_for_test(1, 1);
         }
-        app.video_audio_mode = music.then_some(idx);
+        app.video_audio_mode = (music && !vst_shell).then_some(idx);
         if vst_shell {
             app.music_vst_shell = Some(crate::app::MusicVstShell {
                 fs_idx: idx,
                 activated: true,
             });
         }
+        if video_audio_vst {
+            app.video_audio_vst = Some(crate::app::VideoAudioVstState {
+                fs_idx: idx,
+                phase: crate::app::VideoAudioVstPhase::Active,
+            });
+        }
+        let music_view = music && !video_audio_vst;
+        assert_eq!(app.fs_music_view_active(idx), music_view);
         for (setting, factor) in [
             (NotificationDuration::Short, 1.0),
             (NotificationDuration::Standard, 1.0),
@@ -161,7 +187,7 @@ fn notification_duration_audio_failure_poll_preserves_video_and_music_surface_ti
                 } else {
                     "音声トラックを切り替えられませんでした"
                 };
-                let base = if music {
+                let base = if music_view {
                     crate::feedback::feedback_toast_duration(text)
                 } else {
                     1.8
@@ -171,7 +197,7 @@ fn notification_duration_audio_failure_poll_preserves_video_and_music_surface_ti
                 let feedback_count = app.feedback_toasts_for_test.len();
                 app.poll_audio_track_notice_toast(idx);
                 let toasts = probe.drain_toast_timings();
-                if music && !vst_shell {
+                if music_view && !vst_shell {
                     assert!(toasts.is_empty());
                     let toast = app.fs_feedback_toast.as_ref().unwrap();
                     assert_eq!(toast.0, text);
@@ -188,8 +214,11 @@ fn notification_duration_audio_failure_poll_preserves_video_and_music_surface_ti
                     );
                     assert!(app.fs_feedback_toast.is_none());
                     assert_eq!(app.feedback_toasts_for_test.len(), feedback_count);
-                    // The music shell's 33-character fallback notice outlasts
-                    // 1.8 seconds; short music notices and all video notices fade.
+                    // The shell's 33-character notice extends the native fade end
+                    // beyond 1.8 seconds. Short Text notices expire opaque at 1.2
+                    // seconds, before fade starts at 1.45; their opacity curve
+                    // still retains the old 1.8-second end, checked here as 0.5.
+                    // Video notices use that same curve and linger for 1.8 seconds.
                     let expected_opacity = if vst_shell && saved_open_notice {
                         1.0
                     } else {

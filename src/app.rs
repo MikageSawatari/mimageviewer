@@ -36875,7 +36875,12 @@ impl App {
         }
         .to_string();
         if surface == VideoKeyActionSurface::Native {
-            self.show_native_video_overlay_toast(text, false);
+            self.show_native_video_feedback(
+                text,
+                false,
+                crate::feedback::FeedbackKind::Info,
+                crate::feedback::FeedbackTiming::Text,
+            );
         } else {
             self.show_music_feedback(
                 self.fullscreen_idx,
