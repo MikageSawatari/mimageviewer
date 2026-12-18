@@ -3775,6 +3775,9 @@ impl App {
                     return self.close_fullscreen_to_page_list_for_user();
                 }
                 crate::video::NativeVideoOutputEvent::Window(event) => {
+                    if self.route_native_video_parked_live_window_input(ctx, fs_idx, &event) {
+                        continue;
+                    }
                     if let Some(owner) = self.handle_native_video_window_event(ctx, fs_idx, event) {
                         return Some(owner);
                     }
@@ -5929,6 +5932,76 @@ impl App {
         !Self::native_video_output_event_is_parked_live_maintenance(event)
             && !Self::native_video_output_event_is_parked_live_left_button(event, true)
             && !Self::native_video_output_event_is_parked_live_left_button(event, false)
+            && !matches!(
+                event,
+                crate::video::NativeVideoOutputEvent::Window(
+                    crate::video::native_window::NativeVideoWindowEvent::MouseActivationEaten(_)
+                )
+            )
+    }
+
+    #[cfg(windows)]
+    fn route_native_video_parked_live_window_input(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        event: &crate::video::native_window::NativeVideoWindowEvent,
+    ) -> bool {
+        use crate::ring_shortcut::{RightDragContext, RightDragOwner};
+        use crate::video::native_window::{
+            NativeVideoMouseButton, NativeVideoWindowEvent as WinEv,
+        };
+
+        let parked = self.native_video_parked_live_input_window_id;
+        let eaten = matches!(event, WinEv::MouseActivationEaten(_));
+        let left = match event {
+            WinEv::MouseButton(button)
+                if button.button == NativeVideoMouseButton::Left && !button.double_click =>
+            {
+                Some(button.down)
+            }
+            _ => None,
+        };
+        if !eaten && (parked.is_none() || left.is_none()) {
+            return false;
+        }
+        if eaten || left == Some(true) {
+            // There is only one native video output, including while it is held
+            // by source-swap pending. Never pair its old press with a later up.
+            self.native_video_pointer_down = None;
+            let owner = parked
+                .map(RightDragOwner::DetachedWindow)
+                .unwrap_or(RightDragOwner::Root);
+            if self.right_drag_in_progress_for_owner(owner, RightDragContext::VideoFullscreen) {
+                self.cancel_mouse_right_drag_on_primary_press(owner, true);
+            }
+        }
+        if let Some(window_id) = parked {
+            if eaten {
+                self.native_video_parked_live_left_down_window_id = None;
+                self.queue_native_video_parked_live_activation_request(
+                    ctx,
+                    fs_idx,
+                    window_id,
+                    "activation_click",
+                );
+            } else if left == Some(true) {
+                self.native_video_parked_live_left_down_window_id = Some(window_id);
+            } else {
+                if self.native_video_parked_live_left_down_window_id == Some(window_id) {
+                    self.queue_native_video_parked_live_activation_request(
+                        ctx,
+                        fs_idx,
+                        window_id,
+                        "left_click",
+                    );
+                }
+                self.native_video_parked_live_left_down_window_id = None;
+            }
+        } else {
+            self.fs_context_menu_idx = None;
+        }
+        true
     }
 
     #[cfg(windows)]
@@ -6145,26 +6218,12 @@ impl App {
             );
             return None;
         }
+        if let crate::video::NativeVideoOutputEvent::Window(window_event) = &event
+            && self.route_native_video_parked_live_window_input(ctx, fs_idx, window_event)
+        {
+            return None;
+        }
         if let Some(window_id) = self.native_video_parked_live_input_window_id {
-            if Self::native_video_output_event_is_parked_live_left_button(&event, true) {
-                self.native_video_parked_live_left_down_window_id = Some(window_id);
-                crate::logger::log(format!(
-                    "[native-video] parked-live left-down captured: idx={fs_idx} window_id={window_id}"
-                ));
-                return None;
-            }
-            if Self::native_video_output_event_is_parked_live_left_button(&event, false) {
-                if self.native_video_parked_live_left_down_window_id == Some(window_id) {
-                    self.queue_native_video_parked_live_activation_request(
-                        ctx,
-                        fs_idx,
-                        window_id,
-                        "left_click",
-                    );
-                }
-                self.native_video_parked_live_left_down_window_id = None;
-                return None;
-            }
             if Self::native_video_output_event_is_parked_live_hud_click_activation(&event) {
                 self.native_video_parked_live_left_down_window_id = None;
                 self.queue_native_video_parked_live_activation_request(
@@ -7316,6 +7375,8 @@ impl App {
             .map(crate::ring_shortcut::RightDragOwner::DetachedWindow)
             .unwrap_or(crate::ring_shortcut::RightDragOwner::Root);
         match event {
+            // The validated normal/pending output routes consume this before dispatch.
+            crate::video::native_window::NativeVideoWindowEvent::MouseActivationEaten(_) => {}
             crate::video::native_window::NativeVideoWindowEvent::CloseRequested { generation } => {
                 if !self.accept_native_video_close(fs_idx, generation, "window_close_requested") {
                     return None;
@@ -23197,6 +23258,10 @@ mod native_video_fault_swap_tests {
 }
 
 #[cfg(all(test, windows))]
+#[path = "native_video/activation_click_tests.rs"]
+mod activation_click_tests;
+
+#[cfg(all(test, windows))]
 mod section1463_close_route_tests {
     use super::*;
     use crate::app::detached_window_manager::DetachedWindowPurpose;
@@ -23205,9 +23270,9 @@ mod section1463_close_route_tests {
     use crate::video::native_window::{NativeVideoKeyEvent, NativeVideoWindowEvent};
     use crate::video::{NativeUiProbeForTest, NativeVideoOutputEvent, VideoPlayer};
 
-    const WINDOW: u64 = 1_463_901;
+    pub(super) const WINDOW: u64 = 1_463_901;
 
-    fn fixture() -> AppTestEnv {
+    pub(super) fn fixture() -> AppTestEnv {
         fixture_for(DetachedWindowPurpose::BrowserView, MainReturn::Minimize)
     }
 
@@ -23260,7 +23325,7 @@ mod section1463_close_route_tests {
             .unwrap()
     }
 
-    fn install_swap(app: &mut App, parked: bool) -> NativeUiProbeForTest {
+    pub(super) fn install_swap(app: &mut App, parked: bool) -> NativeUiProbeForTest {
         let (probe, output) = match app.fs_cache.get_mut(&0).unwrap() {
             FsCacheEntry::Video { player, .. } => {
                 let probe = player.install_native_ui_probe_for_test();
