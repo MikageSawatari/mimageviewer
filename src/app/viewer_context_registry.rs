@@ -7080,13 +7080,6 @@ impl App {
         assert_eq!(finished, id);
         self.finish_direct_media_main_restore(restore);
         self.publish_mounted_context_rating_writes_at_boundary("fork_incoming");
-        // The split copied the source keep projection, but this independent owner
-        // receives no Grid bookkeeping. Retire copied grid/withdrawn demand only
-        // after both identities and the source restoration are stable again.
-        self.with_viewer_context_state(id, |owner| {
-            owner.reconcile_foreground_thumbnail_keep_owners(None);
-        })
-        .expect("freshly forked viewer context must mount for thumbnail reconciliation");
         // Music analysis lives on App, outside the viewer bundle. Transfer its exact
         // source and worker inbox only when the same player and applied track moved.
         if let Some(old_source) = music_candidate {

@@ -1894,8 +1894,13 @@ fn overview_fork_closes_source_at_stable_boundary_for_both_policies() {
         app.current_folder = Some(folder.clone());
         install_overview_demand(&mut app);
         app.ensure_page_overview_requests(&ctx, &[190]);
-        // Keep a queued request and its Loaded source pixels on main. The child
-        // must drop these copied textures without pruning main's queued request.
+        if !live {
+            // MaterializedStill is routed from the grid without a fullscreen owner.
+            // Keep the already-open overview demand to exercise close-before-plan.
+            app.fullscreen_idx = None;
+        }
+        // Keep a queued request and its Loaded source pixels on main. Closing the
+        // source overview during the fork must not prune main's queued request.
         app.thumbnails[190] = loaded_thumbnail(&ctx, "fork-withdrawn-demand");
         let demand_pixels = Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::WHITE));
         app.thumb_pixels.insert(190, Arc::clone(&demand_pixels));
@@ -1916,10 +1921,14 @@ fn overview_fork_closes_source_at_stable_boundary_for_both_policies() {
         let main_keep_start = Arc::clone(&app.keep_start_shared);
         let main_keep_end = Arc::clone(&app.keep_end_shared);
         let source_shared = Arc::clone(&app.still_seek_thumbnail_pages_shared);
+        assert!(app.page_overview.session().is_some());
+        assert_eq!(app.still_seek_thumbnail_pages, HashSet::from([190]));
         let child = if live {
+            assert_eq!(app.fullscreen_idx, Some(0));
             app.bind_mounted_context_for_test(111800);
             app.fork_mounted_live_media_context(111800)
         } else {
+            assert!(app.fullscreen_idx.is_none());
             app.fork_materialized_still_context(&folder, 0)
         };
         assert_ne!(child, app.viewer_context_main());
@@ -1958,19 +1967,10 @@ fn overview_fork_closes_source_at_stable_boundary_for_both_policies() {
                 .all(|&idx| matches!(app.thumbnails[idx], ThumbnailState::Loaded { .. }))
         );
         app.with_window_context_for_test(child, |owner| {
-            // No navigation, bookmark or foreground demand was installed in this fixture.
-            // 45a54b210 leaves grid + page 190 here: independent owners have no frame
-            // bookkeeping to remove that inherited projection later.
+            // The child's copied keep projection is pre-existing fork behavior,
+            // outside section 1.1118. Check foreground withdrawal and fresh owners here.
             assert!(owner.current_navigation_thumbnail_pages().is_empty());
             assert!(owner.current_bookmark_panel_thumbnail_pages().is_empty());
-            assert!(owner.keep_set.is_empty());
-            assert_eq!(owner.keep_range, (0, 0));
-            assert!(
-                grid.iter()
-                    .chain(std::iter::once(&190))
-                    .all(|&idx| { matches!(owner.thumbnails[idx], ThumbnailState::Evicted) })
-            );
-            assert!(owner.thumb_pixels.is_empty());
             assert!(owner.reload_queue.is_none());
             assert!(owner.heavy_io_queue.is_none());
             assert!(owner.requested.is_empty());

@@ -80,6 +80,16 @@ slideshow の再予約も同じ)。`split_…_payload` の中の `close_page_ove
 何もしない。`plan_fork` の直後に `debug_assert!(self.page_overview.session().is_none())` を置き、順序の前提を
 残す。registry の assert は弱めない。
 
+fork した子の保持集合 (実装レビュー 1・2 回目): split は元の `keep_set` / `keep_range` / `thumbnails` を子へ複製する。
+連動の窓で一覧を開いたまま fork すると、子は main の grid band と撤回済みの需要ページの複製を持つ。これは
+§1.1118 より前から、一覧を開いていない fork すべてと、埋め込み全画面で一覧を開いたままの fork
+(`ctx = None` の早期 return) で起きている既存の動きで、子の最初の表示の素材 (これから開くページの Loaded・
+寸法・補正済みの低解像度表示など) として split が残しているもの。連動の窓で一覧を開いたままの fork だけは、
+修正前は split の中の撤回が main の grid band を捨ててから複製していた (本件の不具合そのもので、main の一覧も
+読み直しになっていた) ので、子が持つ複製はその場合だけ修正前より多い。fork 後に子を再投影する案は、子が queue を
+持たず再要求できないため、その素材まで捨てる (実装レビュー 2 回目の P2)。子が正当に持つ範囲の定義は別件とし、
+本件では変えない。
+
 あわせて実装担当は、`reconcile_foreground_thumbnail_keep_owners` / `withdraw_foreground_thumbnail_requests` /
 `clear_still_seek_thumbnail_requests` / `close_page_overview` が `pending.is_some()` の間 (fork・promotion などの
 `execute_viewer_context_ops` の中) に呼ばれ得る経路をほかにも列挙し、あれば同じく安定した境界へ前に出すか、
