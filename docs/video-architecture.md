@@ -4960,7 +4960,7 @@ HEAD修正前の同じ入口は`:13062` / `:13139` / `:13171` / `:13597`。
 
 `native_presenter/bottom_hud.rs`のフレーム内`Metrics` / `Layout`を唯一の下段配置ownerとする。
 HUDの実フォントで時間・速度・Norm・dB・「音声 N」を測定し、全項目が収まる場合だけ
-従来座標を使う。それ以外は固定順でリミッター → dB → 速度 → Norm → 連続再生 → A-B → ループ →
+従来座標を使う。それ以外は固定順で FX → リミッター → dB → 速度 → Norm → 連続再生 → A-B → ループ →
 音量スライダー → フレーム送り / capture一組 → マーカー一組 → 頭出しを省略する。
 まだ足りなければ時間を現在位置に短縮、次に時間を省略、最後に基本操作の幅・隙間を縮める。
 残るボタンのアイコン・ラベルは割当矩形にclipする。幅の拡大では同じ計算により復帰する。
@@ -4996,8 +4996,12 @@ dB・Limiter だけの省略では More を出さない。予約によって次�
 配置結果が隠れた項目、元の幅、時間の完全版と短縮版を持つ。時間が短縮された場合も板には完全版を出す。
 
 動画の落ちる部品は Replay、Loop、A-B、Continuous、前後マーカー、フレーム送り / capture 4個、
-Time、Speed、Norm、Volume、Db、Limiter。音楽は Start、Loop、A-B、Continuous、前後マーカー、
-Time、Speed、Norm、Volume、Db、Limiter。各部品の描画・入力関数をバーと板で共用する。
+Time、Speed、Norm、FX、Volume、Db、Limiter。音楽は Start、Loop、A-B、Continuous、前後マーカー、
+Time、Speed、Norm、FX、Volume、Db、Limiter。各部品の描画・入力関数をバーと板で共用する。
+FX は最初に省略する操作部品なので、FX だけが省略対象になっても More を予約する。板でも Norm と音量の間の順を保ち、
+同じ切り替え入口を呼ぶ。FX の機能・状態は[音響調整の設計 §2.4](audio-effects-bypass-1142-plan.md#24-操作と表示)に従う。
+音楽の既定測定値では885ptは圧縮配置、886ptは従来座標。885ptではまだ全操作が収まり More は不要で、
+さらに狭めて FX が落ちると More を予約する（予約によりリミッター表示も先に板へ移る場合がある）。
 板の順はバーの順なので A-B はループの右隣に置く。A-B の省略順も連続再生の次、ループの前を保つ。
 動画の Play、前後ファイル、Track、Mute、Strip、Lock、More（音楽は対応するバー専用部品）は板に移さない。
 `overflow_panel_layout` が折り返し・組の保持・狭幅での分割と縮小・高さ上限を求め、Foreground の Area 内を

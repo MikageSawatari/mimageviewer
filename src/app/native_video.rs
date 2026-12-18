@@ -9373,9 +9373,9 @@ impl App {
                 .keymap
                 .ui_chord_label(KeyAction::VideoAudioEffectsToggle),
             loop_mode: self.keymap.first_chord_label(KeyAction::VideoLoop),
-            ab_repeat: self.keymap.first_chord_label(KeyAction::VideoAbRepeat),
-            speed_up: self.keymap.first_chord_label(KeyAction::VideoSpeedUp),
-            speed_down: self.keymap.first_chord_label(KeyAction::VideoSpeedDown),
+            ab_repeat: self.keymap.ui_chord_label(KeyAction::VideoAbRepeat),
+            speed_up: self.keymap.ui_chord_label(KeyAction::VideoSpeedUp),
+            speed_down: self.keymap.ui_chord_label(KeyAction::VideoSpeedDown),
             marker_prev: self.keymap.first_chord_label(KeyAction::VideoMarkerPrev),
             marker_next: self.keymap.first_chord_label(KeyAction::VideoMarkerNext),
             pin: self.keymap.first_chord_label(KeyAction::VideoPin),
@@ -19782,6 +19782,32 @@ mod configurable_video_seek_dispatch_tests {
                 assert!(app.fs_feedback_toast.is_none());
                 assert!(probe.drain_toasts().is_empty());
             }
+        }
+    }
+
+    #[test]
+    fn playback_speed_and_ab_repeat_native_labels_use_ui_chords() {
+        let (mut app, _) = setup_seek_app();
+        app.keymap = crate::keymap::Keymap::from_ini_str(
+            "[FsVideo]\nVideoSpeedUp = Ctrl+Up\nVideoSpeedDown = Alt+Down\nVideoSpeedReset = Shift+Right\nVideoSpeedCycle = Ctrl+Left\nVideoAbRepeat = Shift+Left\n",
+        );
+        let labels = app.native_overlay_shortcut_labels();
+        assert_eq!(
+            labels.speed_up,
+            app.keymap.ui_chord_label(KeyAction::VideoSpeedUp)
+        );
+        assert_eq!(
+            labels.speed_down,
+            app.keymap.ui_chord_label(KeyAction::VideoSpeedDown)
+        );
+        assert_eq!(
+            labels.ab_repeat,
+            app.keymap.ui_chord_label(KeyAction::VideoAbRepeat)
+        );
+        for action in [KeyAction::VideoSpeedReset, KeyAction::VideoSpeedCycle] {
+            let label = app.keymap.ui_chord_label(action).unwrap();
+            assert!(label.contains('+'));
+            assert!(!label.contains("Left") && !label.contains("Right"));
         }
     }
 

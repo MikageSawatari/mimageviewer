@@ -3461,7 +3461,7 @@ fn draw_music_falling_control(
                 .hover_tip_dark(label_with_shortcut(
                     &tooltip,
                     keymap
-                        .first_chord_label(crate::keymap::KeyAction::VideoAbRepeat)
+                        .ui_chord_label(crate::keymap::KeyAction::VideoAbRepeat)
                         .as_deref(),
                 ));
             crate::video::native_presenter::overlay_draw::draw_ab_repeat_button(
@@ -3721,10 +3721,10 @@ fn draw_music_falling_control(
                         Some(label_with_shortcut(
                             "再生速度 (ホイールで変更、ダブルクリックで x1)",
                             {
-                                let up = keymap
-                                    .first_chord_label(crate::keymap::KeyAction::VideoSpeedUp);
-                                let down = keymap
-                                    .first_chord_label(crate::keymap::KeyAction::VideoSpeedDown);
+                                let up =
+                                    keymap.ui_chord_label(crate::keymap::KeyAction::VideoSpeedUp);
+                                let down =
+                                    keymap.ui_chord_label(crate::keymap::KeyAction::VideoSpeedDown);
                                 let text = [up, down]
                                     .into_iter()
                                     .flatten()
@@ -5458,11 +5458,153 @@ mod playback_overflow_tests {
     use super::*;
 
     #[test]
+    fn playback_overflow_music_fx_first_drop_and_panel_click() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let mut chrome = music_hud_snapshot_chrome();
+        chrome.normalize_ui_state = crate::video::normalize_types::NormalizeUiState::Off;
+        let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(876.0, 360.0));
+        let hud = egui::Rect::from_min_max(egui::pos2(0.0, 360.0 - MUSIC_HUD_HEIGHT), full.max);
+        let mut popup = PlaybackPopup::Closed;
+        let mut runtime = MusicHudRuntime::default();
+        let mut remainder = 0.0;
+        let mut volume = None;
+        let mut more = egui::Rect::NOTHING;
+        let mut fx = egui::Rect::NOTHING;
+        let mut toggles = 0;
+        for pass in 0..12 {
+            let events = match pass {
+                4 | 5 | 9 | 10 => {
+                    let pos = if pass < 6 { more } else { fx }.center();
+                    assert!(pos.is_finite());
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: pass == 4 || pass == 9,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ]
+                }
+                _ => vec![],
+            };
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(full),
+                    time: Some(pass as f64 / 60.0),
+                    events,
+                    ..Default::default()
+                },
+                |root| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(root, |ui| {
+                            let metrics = measure_music_hud_row(ui, &chrome, &[]);
+                            // Without More, removing FX alone is sufficient at this width.
+                            let nominal = metrics.widths.iter().flatten().sum::<f32>()
+                                + 8.0 * (metrics.widths.iter().flatten().count() - 1) as f32;
+                            assert!(
+                                nominal > hud.width() - 20.0
+                                    && nominal - 36.0 <= hud.width() - 20.0
+                            );
+                            let layout = music_hud_row_layout(hud, metrics);
+                            assert!(layout.hidden.contains(&MusicHudItem::Fx));
+                            assert!(layout.hidden.iter().all(|i| matches!(
+                                i,
+                                MusicHudItem::Fx | MusicHudItem::Limiter | MusicHudItem::Db
+                            )));
+                            more = layout.rects[MusicHudItem::More as usize].unwrap();
+                            let panel = music_overflow_layout(&layout, hud, full).unwrap();
+                            assert!(
+                                panel
+                                    .items
+                                    .iter()
+                                    .any(|(i, _)| *i == MusicHudItem::Fx as usize)
+                            );
+                            let actions = draw_music_playback_row_with_popup(
+                                ui,
+                                hud,
+                                0,
+                                &chrome,
+                                &layout,
+                                &[],
+                                ui.scope_id().with("fx_tracks"),
+                                false,
+                                MusicHudPresentation::Interactive,
+                                &crate::keymap::Keymap::empty(),
+                                &mut volume,
+                                &mut popup,
+                                &mut runtime,
+                                &mut remainder,
+                                Some(&panel),
+                            );
+                            toggles += usize::from(actions.toggle_effects);
+                            if popup.overflow_open() {
+                                fx = ctx
+                                    .read_response(music_control_id(
+                                        ui.scope_id(),
+                                        0,
+                                        MusicHudItem::Fx,
+                                        MusicControlPlace::Panel,
+                                    ))
+                                    .unwrap()
+                                    .rect;
+                            }
+                        });
+                },
+            );
+            crate::egui_output::discard_headless_output(output);
+        }
+        assert_eq!(toggles, 1);
+        assert_eq!(popup, PlaybackPopup::Overflow);
+    }
+
+    #[test]
+    fn playback_overflow_music_legacy_boundary_885_886_and_fx_reservation() {
+        use MusicHudItem::*;
+        let metrics =
+            MusicHudRowMetrics::new("0:15 / 2:36".into(), 80.0, "0:15".into(), 32.0, false);
+        let hud = |width| {
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, MUSIC_HUD_HEIGHT))
+        };
+        assert!(music_hud_legacy_playback_layout(hud(885.0), &metrics).is_none());
+        let wide = music_hud_row_layout(hud(886.0), metrics.clone());
+        assert_eq!(
+            wide.rects,
+            music_hud_legacy_playback_layout(hud(886.0), &metrics)
+                .unwrap()
+                .rects
+        );
+        assert!(wide.hidden.is_empty() && wide.rects[More as usize].is_none());
+        let compact = music_hud_row_layout(hud(885.0), metrics.clone());
+        assert!(compact.hidden.is_empty() && compact.rects[More as usize].is_none());
+        assert_eq!(compact.rects[Loop as usize].unwrap().left(), 82.0);
+        assert_eq!(wide.rects[Loop as usize].unwrap().left(), 90.0);
+        let narrow = music_hud_row_layout(hud(876.0), metrics);
+        assert!(narrow.rects[More as usize].is_some());
+        assert!(narrow.hidden.contains(&Fx));
+        // When more items fall, the panel still uses bar order: Norm, FX, Volume.
+        let narrow = music_hud_row_layout(
+            hud(360.0),
+            MusicHudRowMetrics::new("0:15 / 2:36".into(), 80.0, "0:15".into(), 32.0, false),
+        );
+        let indices: Vec<_> = music_overflow_layout(&narrow, hud(360.0), hud(360.0))
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|(i, _)| i)
+            .collect();
+        let at = |item| indices.iter().position(|i| *i == item as usize).unwrap();
+        assert!(at(Norm) < at(Fx) && at(Fx) < at(Volume));
+    }
+
+    #[test]
     fn playback_overflow_music_more_legacy_and_one_extra_group_width_sweep() {
         use MusicHudItem::*;
         let order = [
-            Limiter, Db, Speed, Norm, Continuous, AbRepeat, Loop, Volume, NextMarker, PrevMarker,
-            Start,
+            Fx, Limiter, Db, Speed, Norm, Continuous, AbRepeat, Loop, Volume, NextMarker,
+            PrevMarker, Start,
         ];
         let metrics =
             MusicHudRowMetrics::new("0:05 / 0:30".into(), 132.0, "0:05".into(), 42.0, true);

@@ -591,6 +591,7 @@ mod overflow_tests {
     fn playback_overflow_more_and_one_extra_group_width_sweep() {
         use Item::*;
         let groups: &[&[Item]] = &[
+            &[Fx],
             &[Limiter],
             &[Db],
             &[Speed],

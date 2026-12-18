@@ -20246,6 +20246,66 @@ mod chrome_suppression_interaction_tests {
 
     mod playback_overflow_tests {
         use super::*;
+
+        #[test]
+        fn playback_overflow_native_fx_first_drop_and_panel_click() {
+            let mut state = narrow();
+            // Real panel placement and the same command producer as the bar.
+            open_panel(&mut state);
+            let pos = control(&state, Item::Fx, NativeControlPlace::Panel);
+            let commands = click(&mut state, pos);
+            assert_eq!(
+                commands
+                    .iter()
+                    .filter(|c| matches!(c, NativeOverlayCommand::ToggleAudioEffects))
+                    .count(),
+                1
+            );
+            assert!(
+                frame(&mut state)
+                    .commands
+                    .iter()
+                    .all(|c| !matches!(c, NativeOverlayCommand::ToggleAudioEffects))
+            );
+            let output = state.egui_ctx.run_ui(Default::default(), |ui| {
+                let metrics = crate::video::native_presenter::bottom_hud::Metrics::measure(
+                    ui.painter(),
+                    28.0,
+                    "0:05 / 0:30".into(),
+                    "0:05".into(),
+                    "x1",
+                    "0.0dB",
+                    Some(1),
+                    true,
+                );
+                let wide = crate::video::native_presenter::bottom_hud::Layout::resolve(
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(2000.0, 40.0)),
+                    28.0,
+                    metrics.clone(),
+                );
+                let total = wide.nominal_widths.iter().flatten().sum::<f32>()
+                    + 8.0 * (wide.nominal_widths.iter().flatten().count() - 1) as f32;
+                let width = (total + 20.0).ceil() - 1.0;
+                assert!(
+                    total > width - 20.0 && total - 36.0 <= width - 20.0,
+                    "only FX needs dropping before reserving More"
+                );
+                let layout = crate::video::native_presenter::bottom_hud::Layout::resolve(
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 40.0)),
+                    28.0,
+                    metrics,
+                );
+                assert!(layout.get(Item::More).is_some() && layout.get(Item::Fx).is_none());
+                assert!(
+                    layout
+                        .hidden
+                        .iter()
+                        .all(|i| matches!(i, Item::Fx | Item::Limiter | Item::Db))
+                );
+            });
+            crate::egui_output::discard_headless_output(output);
+        }
+
         use crate::video::native_presenter::bottom_hud::Item;
         use crate::video::native_window::NativeVideoMouseWheelEvent;
 
