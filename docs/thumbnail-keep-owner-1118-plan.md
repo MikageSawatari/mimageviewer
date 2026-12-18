@@ -1,6 +1,6 @@
 # §1.1118 連動の窓で一覧のサムネイル保持帯を落とさない — 設計
 
-- 状態: 設計 (2026-12-18)。設計担当 = ClaudeCode Opus 5.5、実装 = Codex GPT-6.1 Sol、独立レビュー = GPT-6.3 Astra。
+- 状態: 設計 (2026-12-18)。設計レビュー 2 回目で GPT-6.3 Astra / high が ACCEPT (構造的修正であることに明示で合意)。設計担当 = ClaudeCode Opus 5.5、実装 = Codex GPT-6.1 Sol、独立レビュー = GPT-6.3 Astra。
 - 起点: [next-release-backlog §1.1118](next-release-backlog.md)。detached の述語に触れるので
   [detached-rework-plan §2](detached-rework-plan.md#2-憲法-全ステージ共通の不変条件禁止事項-️-最重要) の手順に従い、
   合意を §11 に記録する。
@@ -60,7 +60,9 @@ let grid_pages = if !owns_grid_band || details { Vec::new() } else { /* 今の S
 - 連動の窓で `ctx = None` の撤回をした場合の時機の違い (設計レビュー 1 回目の Q6): 手元と共有の需要集合
   (`still_seek_thumbnail_pages` / `_shared`) と回転の取消は即時。keep_set の再投影・queued prune・RAW ticket の
   取消は次のフレームの Grid bookkeeping まで 1 フレーム遅れる。今の埋め込み全画面と同じで、worker は共有の需要
-  集合と `keep_range` で STALE 判定するので、遅れる間に需要だけのページを新しく読み始めることはない。
+  集合と `keep_range` で STALE 判定するので、撤回したページのうち残りの `keep_range` (grid band と navigation の
+  bbox) の外にあるものは即時に STALE になる。bbox の中に入るものは次のフレームの再投影まで受け付けられ得るが、
+  それは grid band の近くのページで、追加の取消の仕組みは要らない (設計レビュー 2 回目の P3)。
 
 ### 2.0 fork の途中では registry の identity を読まない (設計レビュー 1 回目の P1)
 
