@@ -200,6 +200,7 @@ fn flipbook_export_format_switch_preserves_templates_and_updates_field_example_a
         "例: {}.gif",
         harness.state().session.as_ref().unwrap().specs[0]
             .export
+            .source_naming()
             .preview_stem("gif_<filename>_<date>")
     );
     harness.get_by_label(&gif_example);
@@ -333,8 +334,11 @@ fn flipbook_export_format_switch_repaints_field_example_and_validation_in_one_ou
     harness.state_mut().options.gif_template.clear();
     harness.run_steps(3);
     let metadata = &harness.state().session.as_ref().unwrap().specs[0].export;
-    let mp4_example = format!("例: {}.mp4", metadata.preview_stem(mp4_template));
-    let gif_example = format!("例: {}.gif", metadata.preview_stem(""));
+    let mp4_example = format!(
+        "例: {}.mp4",
+        metadata.source_naming().preview_stem(mp4_template)
+    );
+    let gif_example = format!("例: {}.gif", metadata.source_naming().preview_stem(""));
     harness.get_by_label(&mp4_example);
     harness.get_by_label("<date> / <time> は書き出し時に決まります");
     let inner = harness.ctx.data(|data| {
@@ -533,7 +537,9 @@ fn flipbook_export_destination_and_example_follow_first_retained_file_zip_and_pd
         ));
         harness.get_by_label(&format!(
             "例: {}.mp4",
-            metadata.preview_stem(harness.state().options.template())
+            metadata
+                .source_naming()
+                .preview_stem(harness.state().options.template())
         ));
         assert!(harness.query_by_label("例: frame_0_flipbook.mp4").is_none());
     }

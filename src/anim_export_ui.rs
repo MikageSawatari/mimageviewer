@@ -60,7 +60,7 @@ impl SourceNaming {
             visible_source_path: path,
         }
     }
-    fn preview_stem(&self, template: &str) -> String {
+    pub(crate) fn preview_stem(&self, template: &str) -> String {
         crate::export_batch::preview_template_stem(
             template,
             &self.filename,

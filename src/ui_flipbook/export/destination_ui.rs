@@ -1,15 +1,7 @@
 use super::*;
-use crate::anim_export_ui::{self, Destination, FieldIds, Naming, SourceNaming};
+use crate::anim_export_ui::{self, Destination, FieldIds, Naming};
 use crate::flipbook::export_model::{ExportDestination, FrameExportMetadata};
 
-fn source_naming(source: &FrameExportMetadata) -> SourceNaming {
-    SourceNaming {
-        visible_source_path: source.visible_source_path.clone(),
-        filename: source.filename.clone(),
-        dirname: source.dirname.clone(),
-        source_ext: source.source_ext.clone(),
-    }
-}
 fn naming(options: &ExportOptions) -> Naming {
     Naming {
         destination: match &options.destination {
@@ -27,7 +19,7 @@ pub(super) fn validation_error(
     source: &FrameExportMetadata,
     books_root: &std::path::Path,
 ) -> Option<&'static str> {
-    naming(options).validation_error(&source_naming(source), books_root)
+    naming(options).validation_error(&source.source_naming(), books_root)
 }
 /// Pure projection: the shared editor does not own flipbook/session types.
 pub(super) fn draw(
@@ -39,7 +31,7 @@ pub(super) fn draw(
     let choose_folder = anim_export_ui::draw_naming(
         ui,
         &mut fields,
-        &source_naming(source),
+        &source.source_naming(),
         options.format,
         FieldIds {
             directory: egui::Id::unique("flipbook_export_directory"),

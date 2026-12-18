@@ -311,10 +311,6 @@ pub struct NormalizedRect {
 }
 
 impl NormalizedRect {
-    pub const FULL: Self = Self {
-        min: [0.0, 0.0],
-        max: [1.0, 1.0],
-    };
     pub fn size(self) -> [f32; 2] {
         [self.max[0] - self.min[0], self.max[1] - self.min[1]]
     }
