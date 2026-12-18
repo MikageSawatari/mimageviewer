@@ -162,3 +162,9 @@ struct DrawFlags {                                      // 描いたフレーム
 - 2 回目 (Astra / high、2026-12-18): ACCEPT_WITH_CHANGES、P1 なし。P2 2 件 (`after_menu_settled` を 2 フレーム後にする、
   初回の `outcome` を上限の対象外にする)、P3 1 件 (`FlagOff` のときの出力) を反映した。sizing pass の取り方・重なりの
   読み取り・`i.time` の時計は妥当と確認された。
+
+## 10. 実装レビューの記録
+
+- 実装: Codex Sol / high (8dfff3b5c、テストのコンパイル直しは設計担当)。
+- 1 回目 (Astra / high、2026-12-18): ACCEPT_WITH_CHANGES、P1 なし。P2 1 件 (実メニューのテストが本番の分岐を通っていない)、P3 3 件 (重なりと入力のテストが弱い、同じ pass で開く原因が上書きされる、層の Id が配布版で短縮される)。並行で agy (gemini-4-neon-high) の第 3 の意見: ACCEPT_WITH_CHANGES、P1 なし。P2 1 件 (重なりの値が未検査)、P3 2 件 (折りたたみのテストの部分一致、FlagOff の個別検査)。どれもコードで確かめて事実、今回の差分のテストの弱さ。すべて直した (8c6513583)。
+- 2 回目 (Astra / high、2026-12-18): ACCEPT、指摘なし。
