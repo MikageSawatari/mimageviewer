@@ -1,4 +1,4 @@
-# §1.1150 フレーム送りの後の現在位置 (position) のずれ — 設計 (r2)
+# §1.1150 フレーム送りの後の現在位置 (position) のずれ — 設計 (r3)
 
 v6.4、ブランチ `claude/framestep-pos-1150-c84e73` (base master b10988049)。
 関連: §1.1146 (ブックマーク・ピンだけを `VideoPlayer::current_marker_secs` に替えた、
@@ -19,11 +19,11 @@ v6.4、ブランチ `claude/framestep-pos-1150-c84e73` (base master b10988049)�
 4. 音声 pump: `BufferReady { pts: max(audible, seek_target) }` = **base 以上** (通常は base、PDC などで base より後に見える分だけ大きい)。
 5. engine (`EngineActor::try_transition_from_buffering`、UI スレッドの `drain_engine_events` で処理):
    readiness が揃うと、`autoplay = false` なので `transition_to_paused(anchor.pts_secs)`。
-   **音声があると anchor は音声の BufferReady の pts (= base)、音声が無いと FirstFrameReady の pts (= P)**。
-   `transition_to_paused` は `AvClock::engine_freeze_at(base)` で、3 で presenter が置いた P を base に戻す。
+   **音声があると anchor は音声の BufferReady の pts (base 以上、通常は base)、音声が無いと FirstFrameReady の pts (= P)**。
+   `transition_to_paused` は `AvClock::engine_freeze_at` で、3 で presenter が置いた P を音声の位置 (通常は base) に戻す。
 
 readiness には FirstFrameReady が要るので、5 は必ず 3 の後に来る。したがって **音声付きの動画では、フレーム送りが
-落ち着いた後の `position()` (= `AvClock::now_secs()`) は送る前のフレームの PTS のまま残る** (「ことがある」ではなく、
+落ち着いた後の `position()` (= `AvClock::now_secs()`) は送る前のフレームの PTS (音声の採用位置) に戻る** (「ことがある」ではなく、
 音声の readiness が揃う通常の経路で毎回)。音声なしは P になる。
 既存のテスト `current_marker_after_frame_step_readiness_with_and_without_audio` (src/video/mod.rs) は
 `user_seek_base_secs() == if has_audio { 10.0 } else { 10.04 }` として、この状態をそのまま固定している。
@@ -37,8 +37,9 @@ readiness には FirstFrameReady が要るので、5 は必ず 3 の後に来る
 副次の窓 (どちらも最後は 5 で上書きされる):
 - 2 の `SeekCompleted` を engine が 3 より後に処理すると (FirstFrameReady の送信が後送りになった場合など)、
   `transition_to_buffering(base)` が base へ戻す。
-- 2 の `notify_seek_completed(base)` は demux が新しい世代の保留 packet を video decoder へ送った後に呼ぶ
-  (`decoder.rs` の `queue_held_seek_video` の後)。3 より後に走る順序は否定できず、走ると anchor を base に書く。
+- 送りの開始では、要求を decoder へ公開した後に `set_paused_position(base)` と engine の `transition_to_seeking(base)` が走る。
+  presenter の公開がそれより先に終わると、開始処理自身が P を base に戻す (Astra r2 P2-3)。
+- 2 の `notify_seek_completed(base)` も anchor を base に書く (demux の実送信の前なので通常は公開より先)。
 
 同じ所の既存の問題 (Astra r1 の指摘、コードの読み):
 - **逆送りで override が外れない。** presenter が override を外すには `pts_clears_seek_override` (選んだフレームが
@@ -101,120 +102,119 @@ native と egui で、公開の順序が違う: native は `last_displayed_pts` 
   音声 trim・PDC・EOF の経路に波及する。再生の開始時に P へ seek し直す形は、再生の開始が seek の分だけ遅くなる
   (リリース済みの操作が遅くなる) ので採らない。
 
-### A の具体 (r2: Astra 設計レビュー r1 の REVISE を受けて改訂)
+### A の具体 (r3: Astra 設計レビュー r1・r2 の REVISE を受けて改訂)
 
-規則: **フレーム送りの世代では、時計の停止位置を書くのは「選んだフレームの公開」だけ。
-engine と demux はその世代の間、時計の位置を base で書き直さない。再生の再開位置は音声の採用位置のまま。**
+規則 (3 つ):
+- **停止位置の持ち主は「その送りの世代で選んだフレームの公開」1 つ。** 送りの世代の `AvClock` の位置は、
+  (a) 要求を decoder へ公開する**前**に base で凍結、(b) 選んだフレームの公開で P、(c) engine の readiness の停止で P、
+  の 3 回だけ書く。要求の公開の後に base を書く経路を作らない。
+- **再開位置は音声の採用位置のまま** (今と同じ)。停止位置 P と再開位置を、engine の型付きの状態で分けて持つ。
+- **停止中のループの追跡は再開位置を基準にする** (再生が実際に始まる位置と境界の判定をそろえる)。
 
-1. **engine の型付きの状態 1 つ。** `EngineActor` に次の 1 フィールドを足す (bool / Option の組み合わせにしない)。
+1. **送りの種別を世代に結び付ける (Astra r2 P1-2)。** `AvClock::request_frame_step_seek` は、送りの世代の serial を
+   `frame_step_serial` (AtomicU64) に記録する。「今の override が送りのものか」は
+   `frame_step_serial == current_seek_serial()` で判定する (`AvClock::is_frame_step_seek(serial)`)。
+   マーカー用の `VideoPlayer::frame_step_active` (Play で外れる) とは寿命を分ける。新しい seek で serial が進めば自動的に外れる。
+2. **開始の順序 (Astra r2 P2-3)。** `request_frame_step_seek` は `request_seek_with_before_publish` と同じ形で、
+   要求を `seek_request` に公開する前に `engine_freeze_at(base)` 相当 (停止位置 base・playing=false) を済ませる。
+   `seek_paused_frame_step_internal` の公開後の `set_paused_position(base)` は外す。engine は新しい
+   `handle_frame_step_seek_request(base)` で Seeking に入るが、送りの世代では `AvClock` を凍結し直さない
+   (engine の内部時計と状態だけ更新)。音声バッファのクリアは時計の位置を書かないので今の位置のまま。
+3. **engine の型付きの状態 1 つ。** `EngineActor` に
 
    ```rust
    enum FrameStepPhase {
        None,
-       /// 送りの seek を受けた。readiness 待ち。
        Awaiting { epoch: u64 },
-       /// 送りの readiness で停止した。最初の Play だけ resume_pts から再開する。
        Paused { epoch: u64, resume_pts: f64 },
    }
    ```
 
-   - `VideoPlayer::seek_paused_frame_step_internal` は `handle_seek_request(base)` の代わりに新しい
-     `handle_frame_step_seek_request(base)` を呼ぶ。中で `handle_seek_request` を呼んだ後に `Awaiting { epoch: 今の世代 }`。
-   - `handle_seek_request` (通常の seek・EOF の周回・loop) は最初に `None` に戻す。ほかの状態遷移
-     (`transition_to_playing`・`transition_to_loading`・`transition_to_eof`・`Failed`) でも `None` に戻す。
-     Play / Pause / 非ループ EOF は世代を進めないので、世代の比較だけに頼らず、この状態の遷移で寿命を決める (Astra r1 P2-3)。
-2. **readiness (`try_transition_from_buffering`)。** `Awaiting { epoch }` で `epoch == latch.epoch`、かつ `autoplay = false`、
-   かつ `requirements.first_frame` (映像の readiness を要求する = 動画の表示。音楽ビュー・音声のみは false)、
-   かつ `latch.first_frame_pts` が `Some(p)` のとき:
-   - 停止位置は `p` (engine の内部時計と `AvClock` の両方を `p` で凍結。`transition_to_paused(p)`)。
-   - `resume_pts` は今の anchor の選び方そのもの (音声ありは音声の BufferReady の pts、無しは `p`)。
-   - `FrameStepPhase::Paused { epoch, resume_pts }`。
-   それ以外 (autoplay になった・音楽ビュー・first_frame_pts なし) は今の処理のまま、`None` に戻す。
-3. **再開 (`handle_play`)。** `EngineState::Paused` で `FrameStepPhase::Paused` なら、anchor の pts を `resume_pts` にして
-   `None` に戻す。それ以外は今のまま (`clock.anchor().pts_secs`)。
-   理由 (Astra r1 P1-1): 本番の音声は `fill_output` から `AvClock::set_audio_pts` で時計を進め、これは単調で、進みに上限
-   (等速で wall 経過の 1.02 倍) がある。表示 PTS から再開すると、逆送り (P < base) では音声が P より先から鳴り、
-   その差 (1 フレーム) を詰めるのに約 2 秒かかって音ずれが残る。順送りでは時計が音声に追いつかれるまで止まる。
-   今の「音声の採用位置から再開」を保てば、再開の振る舞いは今と同じ (時計は再開の瞬間に表示 PTS から音声の位置へ
-   1 フレーム分移る。見た目は今と同じく、次のフレームが音声に合わせて出る)。
-   通常の Pause の後の Play には持ち越さない (Paused の後に Play を受けた時点で `None`)。
-4. **途中で base に書き直さない (Astra r1 P2-4)。** `Awaiting` の世代では:
-   - `SeekCompleted` の `transition_to_buffering` は engine の内部時計と状態だけを更新し、`AvClock::engine_freeze_at` を呼ばない。
-     この世代の `AvClock` は、`seek_paused_frame_step_internal` が override = base と停止位置 base を置き、
-     `transition_to_seeking` が base で凍結済み。新しいフレームの公開で P に変わる。engine が base を書き直す理由は無い。
-   - demux は `SeekRequestKind::FrameStep` では `notify_seek_completed(base)` の代わりに既存の
-     `reset_audio_bookkeeping_only()` を呼ぶ (音声の会計の reset だけ。anchor は書かない)。
-   これで、送りの間に時計を書くのは「送りの開始 (base)」「選んだフレームの公開 (P)」「readiness の停止 (P)」だけになり、
-   どの順に処理されても、公開の後に base へ戻る経路が無い。`FirstFrameReady` を Buffering 中に受けたときの追加の凍結はしない
-   (r1 の案から外す。公開側が既に P を書いている)。
-5. **送りの完了の条件 (Astra r1 P1-2)。** presenter (native `publish_native_frame_readiness`、egui `tick` の CPU・GPU の 2 経路) で、
-   `frame_step_active` かつ `clock.is_seeking()` かつ フレームの seek serial が `clock.current_seek_serial()` と一致するときは、
-   `pts_clears_seek_override` の 0.75 秒の許容を見ずに `set_paused_position(pts)` と override 解除をする。
-   送りの世代で decoder が送るのは選んだ 1 枚だけ (それ以外は Skip、選んだ後は解除待ちで捨てる) なので、
-   「この世代の最初の公開」= 選んだフレーム。通常の seek の許容はそのまま。3 経路の条件は 1 つの関数にまとめて共有する
-   (例: `clock::frame_step_publication_completes_seek(frame_step_active, seeking, frame_serial, current_serial)`)。
-   既存の「送りの間に古いフレームが来ても停止を保つ」分岐 (frame step 中で解除の条件に当たらないとき何もしない) はそのまま。
-6. **DSP の取得待ち (Astra r1 P2-5)。** `step_frame` は送りを受け付けると決まった時点 (境界の早期 return の後、
-   `seek_paused_frame_step_internal` の前) で `cancel_dsp_acquisition()` を呼ぶ。`seek_paused` と同じ「停止を伴う明示の位置指定」
-   として扱う。送りを受け付けない早期 return (先頭・末尾・表示待ち) では取り消さない。
-7. **§1.1146 の `current_marker_secs` と `configuration_seek_base_secs` の frame step の分岐はそのまま残す** (統括と Astra r1 も同意)。
-   直した後は落ち着いた状態で `position()` と同じ値を読む。残す理由: (a) 公開の途中 (native では `last_displayed_pts` の書き込みから
-   `set_paused_position` まで、egui では逆順) と、FirstFrameReady の送信が後送りになる窓を、厳密サムネイルを引くマーカーでは
-   表示 PTS で閉じておきたい。(b) 送り以外の時間は、マーカーはクリック時刻・未完了の seek の target を、設定変更は
-   発行済み seek の扱いを、それぞれ別の規則で持っていて、`position()` に寄せると意味が変わる。
-   2 つの分岐は「frame step 中は最後に公開した PTS」という同じ規則で、時計の持ち主 (選んだフレームの公開) と同じ値を読む。
-8. 音楽ビュー・明示位置・スクリーンショットの扱いは変えない。
+   - `handle_frame_step_seek_request` で `Awaiting { epoch }`。通常の `handle_seek_request` (EOF の周回・loop を含む)、
+     `transition_to_playing` / `_loading` / `_eof`、`Failed` で `None`。
+   - `Awaiting` の世代では `SeekCompleted` の `transition_to_buffering` で `AvClock` を凍結しない (engine の内部時計と状態だけ)。
+   - readiness (`try_transition_from_buffering`): `Awaiting { epoch }` で `epoch == latch.epoch`、`autoplay = false`、
+     `requirements.first_frame`、`latch.first_frame_pts == Some(p)` のとき、`transition_to_paused(p)` (内部時計と `AvClock`)、
+     `Paused { epoch, resume_pts: 今の anchor の選び方の pts (音声ありは BufferReady の pts、無しは p) }`。
+     それ以外 (autoplay・音楽ビュー・音声のみ・p なし) は今の処理のまま `None`。
+   - `handle_play` で `EngineState::Paused` かつ `FrameStepPhase::Paused` なら anchor の pts を `resume_pts` にし `None`。
+     理由 (Astra r1 P1-1): 本番の音声は `fill_output` から `AvClock::set_audio_pts` で時計を進め、単調で進みに上限 (等速で wall の 1.02 倍) がある。
+     P から再開すると逆送りで音声が先行し、約 2 秒の音ずれが残る。
+   - `VideoPlayer` に `loop_tracking_position_secs()` を置く: engine が `FrameStepPhase::Paused` なら `resume_pts`、それ以外は `position_secs()`。
+4. **demux。** `SeekRequestKind::FrameStep` では `notify_seek_completed(base)` の代わりに既存の `reset_audio_bookkeeping_only()` (会計の reset だけ)。
+   (r2 の §1 の記述「packet を decoder へ送った後」は誤り。実送信は notify の後。順序の問題ではなく、規則の (a)〜(c) 以外の書き込みをなくすため。)
+5. **完了は時計の 1 操作 (Astra r1 P1-2、r2 P1-2・P2-4)。** `AvClock::complete_frame_step_publication(serial, pts) -> bool` を置く。
+   `begin_seek_audio_eos` と同じロック (`video_eos`) の下で、`serial == current_seek_serial()`・`is_frame_step_seek(serial)`・
+   `is_seeking()` を確かめ、満たせば `playing == false` のときだけ停止位置を `pts` にし、override を解除して true。
+   `playing == true` (送りの途中で Play が通り engine が既に Playing、例: 音楽ビュー) のときは位置を書かず override だけ解除する
+   (再生の anchor を Frozen に戻さない)。満たさなければ何もせず false。
+   presenter の 3 経路 (native `publish_native_frame_readiness`、egui `tick` の CPU・GPU) は、フレームの serial が
+   送りの世代なら (`is_frame_step_seek(serial)` が true か、今の serial が送りの世代でそれより古い serial のフレーム)
+   この操作だけを使い、通常の seek 用の分岐 (0.75 秒の許容・fallback anchor・音声待ち) に流さない。送りでない世代は今のまま。
+   これで「送りの世代の完了」は `frame_step_active` (Play で外れる) にも 0.75 秒の許容にも依存しない。
+   native の公開は、時計の完了を FirstFrameReady の送信より前にする (egui と同じ順)。
+   送りの途中で Play → 表示前に Pause のような組み合わせでも、override は公開で必ず外れる。
+6. **出力の中止 (Astra r2 P3)。** `abort_frame_step_output` は表示していない選択 PTS を時計に書かない (`set_paused_position` を外す)。
+   時計は (a) の base (まだ表示中のフレーム) に残る。中止後の engine の readiness が揃わない件は既存の動きのまま (まれな失敗の割り切り)。
+7. **DSP の取得待ち (Astra r1 P2-5)。** `step_frame` は送りを受け付けると決まった時点 (境界・表示待ちの早期 return の後) で
+   `cancel_dsp_acquisition()` を呼ぶ (`seek_paused` と同じ)。
+   送りの後の Play で DSP の取得が要る場合は、今のとおり `CurrentAfterMetadata` を `position()` (= P) で解決して seek し直す。
+   音声も P から準備し直すので、この経路の再開位置は P になり、`FrameStepPhase` は通常の seek で `None` になる (Astra r2 P2-5)。
+8. **ループの追跡 (Astra r2 P1-1)。** 停止中に `last_loop_pos` へ入れる位置を、native (`tick_native_video_loop_boundary`) と
+   音楽 (`app.rs` の音楽のループ境界 tick) の両方で `loop_tracking_position_secs()` にする。再生中は今のまま `position_secs()`。
+   こうすると送った後の再生でも、境界の判定は今と同じ (再生が始まる音声の位置から) で、tick の間隔に依存しない。
+   区間を選ぶ操作 (A-B の A/B を付ける・マーカー移動・ループ設定の適用) は表示中の P を使う。
+9. **§1.1146 の `current_marker_secs` と `configuration_seek_base_secs` の frame step の分岐はそのまま残す** (統括・Astra r1・r2 も同意)。
+   直した後は落ち着いた状態で `position()` と同じ値を読む。残す理由: (a) 公開の途中と FirstFrameReady の送信が後送りになる窓を、
+   厳密サムネイルを引くマーカーでは表示 PTS で閉じておきたい。(b) 送り以外の時間は、マーカーはクリック時刻・未完了の seek の target を、
+   設定変更は発行済み seek の扱いを、それぞれ別の規則で持っていて、`position()` に寄せると意味が変わる。
+10. 音楽ビュー・明示位置・スクリーンショットの扱いは変えない。
+
+### 採らなかった簡素化
+- 停止位置と再開位置を 1 つにする (P から再開): 逆送りで音ずれが残る (上の 3)。音声を P から採用し直すには seek が要り、
+  再生の開始が遅くなる (リリース済みの操作が遅くなる)。
+- ループの追跡を停止中に更新しない: 停止中に境界の手前へ動かすと即ループする既存の対策 (Codex P2 第 7 ラウンド) を壊す。
 
 ## 4. 変わる挙動 (リリース済みの挙動への影響)
 
 - 音声付きでフレーム送りした後の HUD の時刻・つまみ・相対シーク・A-B の A/B・マーカー移動・ループ設定の適用などの基準が、
   表示中のフレームになる。1 フレーム分の訂正。
-- 1 フレームが 0.75 秒を超える動画の逆送りで、override が残って「シーク中」のまま次の送りが効かない状態が無くなる。
-- 送った後の再生は、今と同じく音声の採用位置から始まる (時計は再開の瞬間に 1 フレーム分移る)。
-  A-B・チャプター・ブックマークのループ境界: 停止中は `last_loop_pos` が停止位置に更新され、再生の直後に時計が
-  1 フレーム戻る (順送り) と baseline の更新として扱われる (`decide_boundary_action`)。今は停止位置が音声の採用位置なので
-  この戻りは無いが、境界をまたいで送った場合 (base < B ≤ P) でも、再生後に時計が B を越えた時点でループするのは今と同じ。
-  実装担当は境界の前後で送ってから再生するテストで確かめる。
-- DSP の取得待ちの間にフレーム送りすると、取得待ちの再生要求は取り消される (`seek_paused` と同じ)。今は取得の完了で
-  送る前の位置へ戻って再生が始まり得た (不具合寄り)。
+- 1 フレームが 0.75 秒を超える動画の逆送り、送りの途中で Play した場合に、override が残って「シーク中」のまま止まる状態が無くなる。
+- 送った後の再生の開始位置・A-B / チャプター / ブックマークのループ境界の判定は今と同じ (音声の採用位置から)。
+  DSP の取得が要る場合だけ、今と同じく位置を解決して seek し直す (その位置が P になる)。
+- DSP の取得待ちの間にフレーム送りすると、取得待ちの再生要求は取り消される (`seek_paused` と同じ)。
 - 遅くなる・手間が増える・できなくなる操作は無いので、利用者への事前相談は要らないと判断する。
 
 ## 5. 非同期・複数ウィンドウ
 
-- 変更は 1 つの `VideoPlayer` の engine・時計・その player の presenter の公開の条件に閉じる。viewer context・detached viewer の述語・
-  viewport の経路・presenter の所有・IPC には触れない。detached の経路 (同じ player が別窓の presenter に付く場合) でも、
-  公開は source epoch と seek serial を照合しており、時計の持ち主がその player の公開であることは変わらない。
-  detached の凍結ルールの対象 (detached 周りの症状パッチ) には当たらない。
-- 世代 (`seek_serial`) と `FrameStepPhase` で判定する。古い世代のイベントは今の `epoch < current_seek_epoch` の捨て方のまま。
-- egui の FirstFrameReady の送信失敗は捨てられる (native のような再送が無い) のは既存の問題で、送りに限らない。
-  64 件の lane が満杯の時だけ起きるので、まれな失敗の割り切りとして今回は扱わない (§8)。
+- 変更は 1 つの `VideoPlayer` の engine・`AvClock`・その player の presenter の公開の条件に閉じる。viewer context・
+  detached viewer の述語・viewport の経路・presenter の所有・IPC には触れない。detached の経路でも、公開は source epoch と
+  seek serial を照合し、時計の持ち主がその player の公開であることは変わらない。detached の凍結ルールの対象 (症状パッチ) には当たらない。
+- 送りの判定は世代 (`seek_serial` と `frame_step_serial`) と `FrameStepPhase` だけ。古い世代のフレーム・イベントは時計を書かない。
+- egui の FirstFrameReady の送信失敗を捨てる件は既存の問題で送りに限らず、lane (64 件) が満杯の時だけなので割り切る (§8)。
 
 ## 6. テスト (状態遷移)
 
-- `EngineActor` (src/video/engine/actor.rs)。送りの世代で:
-  - 順 (SeekCompleted → FirstFrameReady → BufferReady)、(FirstFrameReady → SeekCompleted → BufferReady) のどちらでも、
-    Paused の後の `av_clock.now_secs()` と engine の停止位置が FirstFrameReady の pts、`FrameStepPhase::Paused { resume_pts }` は
-    音声の pts。Seeking 中に早く届いた BufferReady は今の仕様どおり捨てられる (`transition_to_buffering` で latch を作り直す)
-    ので、BufferReady が先の順は SeekCompleted の後に限る。
-  - 公開の後 (AvClock = P を置いた状態) に SeekCompleted を処理しても `av_clock.now_secs()` が P のまま (修正前は base)。
-  - 修正前に落ちる: 音声ありで停止位置が base になる。
-  - Play で `resume_pts` から再開し `None` に戻る。その後 Pause → Play では持ち越さない。
-  - autoplay になった場合 (送りの途中で Play) は今のまま Playing。音楽ビュー (`requirements.first_frame = false`) と音声のみは今のまま。
-  - 送りの後の通常 seek・ループの seek・EOF は `None`。
-- presenter の完了条件の関数: 送りの世代で serial が一致すれば許容を超える逆送り (例 base 10.0、P 9.0) でも完了、
-  serial 不一致・送りでない・seeking でないときは今の判定。native と egui の CPU・GPU の 3 経路がこの関数を通ることを
-  呼び出しの単位で確かめる (既存の native publish のテストの形・`tick` の CPU/GPU のテストの形を使う)。
-- `VideoPlayer` (src/video/mod.rs):
-  - 既存の `current_marker_after_frame_step_readiness_with_and_without_audio` の期待を、音声ありでも
-    `user_seek_base_secs() == position() == 10.04` に改める (修正前に落ちる)。手で override を外している部分は、
-    完了条件の関数を通す形に替える。
-  - 同じ準備で `seek_relative(+5)` の target が 15.04、A-B の `advance(user_seek_base_secs(), …)` の A が 10.04。
-  - 送った後の `toggle_play` で、engine の再開 anchor が音声の採用位置 (10.0)。
-  - 逆送り (base 10.0、P 9.96) の後の再生でも再開 anchor が 10.0。
-  - DSP の取得待ち中の `step_frame` で取得待ちが消える。境界の早期 return では消えない。
-  - 送りの連打 (前の世代の公開・イベントが後から届く) で、最後の世代の P になる。
-- ループ境界: A-B の B の直前から順送りで B をまたいでから再生 → 時計が B を越えた時点でループ、
-  B の直後から逆送りでまたいでから再生 → ループしない、を `tick_ab_repeat_boundary` の単位で確かめる。
+- `AvClock` (clock.rs): `request_frame_step_seek` が公開前に base で凍結する (要求を取り出した時点で `now_secs() == base`、`!is_playing()`)。
+  `complete_frame_step_publication`: 送りの世代・serial 一致・seeking で true、停止位置 P・override 解除。古い serial・送りでない世代・
+  seeking でないときは false で時計を変えない。`playing == true` では位置を書かず解除だけ。許容を超える逆送り (base 10.0、P 9.0) でも完了。
+- `EngineActor` (actor.rs): 送りの世代で (SeekCompleted → FirstFrameReady → BufferReady)・(FirstFrameReady → SeekCompleted → BufferReady)
+  のどちらでも Paused の後の `av_clock.now_secs()` と停止位置が P、`resume_pts` が音声の pts。公開で P を置いた後に SeekCompleted を処理しても P のまま
+  (修正前は base)。Play で `resume_pts` から再開し `None`、その後の Pause → Play で持ち越さない。autoplay・音楽ビュー・音声のみは今のまま。
+  通常 seek・loop・EOF で `None`。BufferReady が SeekCompleted より先に来る順は今の仕様どおり捨てられる。
+- presenter: native の publish と egui の CPU・GPU の `tick` で、送りの世代のフレームは完了の操作だけを通り、通常の分岐
+  (fallback anchor・音声待ち) に入らない。送りの途中で Play (`frame_step_active` が外れた状態) でも、音声なしの許容超えの逆送りで
+  override が外れ時計が進む (`!is_seeking()`、Playing で時計が進行)。音声ありで Play → 表示前に Pause でも override が外れる。
+  native で時計の完了が FirstFrameReady の送信より前。
+- `VideoPlayer` (mod.rs): 既存の `current_marker_after_frame_step_readiness_with_and_without_audio` の期待を音声ありでも
+  `user_seek_base_secs() == position() == 10.04` に改め、手で override を外している部分を完了の操作に替える (修正前に落ちる)。
+  同じ準備で `seek_relative(+5)` の target が 15.04、A-B の A が 10.04、`toggle_play` の再開 anchor が 10.0、逆送り (base 10.0、P 9.96) でも 10.0。
+  `loop_tracking_position_secs()` が停止中は `resume_pts`、再生後は `position_secs()`。DSP の取得待ち中の `step_frame` で取得待ちが消え、
+  境界の早期 return では消えない。送り後に DSP の取得が要る Play で P へ seek し直す。送りの連打 (前の世代のフレームが後から届く) で最後の世代の P。
+  `abort_frame_step_output` の後の時計が base。
+- ループ境界 (App の単位、停止中の tick → 実際の Play → 最初の境界 tick を通す): A-B の B の直前から順送りで B をまたいで再生 →
+  最初の tick が P を過ぎていても B を越えた時点でループ (今と同じ)。B の直後から逆送りで B の手前へ送って再生 → 今と同じくループしない
+  (再生は B の後の音声の位置から)。チャプター・ブックマークのループと音楽側も同じ形で 1 本ずつ。
 - HUD は時計を読むだけなので、時計のテストで足りる。
 
 ## 7. 文書
@@ -226,4 +226,4 @@ engine と demux はその世代の間、時計の位置を base で書き直さ
 ## 8. 割り切り
 
 まれな失敗は既定の割り切り。状態の組み合わせを減らす観点: 持ち主を時計 1 つにし、消費者ごとの分岐を足さない。
-フレーム送りの印は世代の比較だけで、解除の処理を持たない。
+フレーム送りの状態は engine の `FrameStepPhase` 1 つと時計の `frame_step_serial` (世代の比較) だけ。
