@@ -13190,32 +13190,12 @@ impl NativeEguiOverlayState {
         self.modifiers = modifiers;
         self.pending_events
             .push(egui::Event::ModifiersChanged(self.modifiers));
-        if self.speed_wheel_target(pos, modifiers) {
-            let delta = f32::from(wheel.delta);
-            if delta != 0.0 {
-                if self.speed_wheel_remainder.signum() != delta.signum() {
-                    self.speed_wheel_remainder = 0.0;
-                }
-                self.speed_wheel_remainder += delta;
-                while self.speed_wheel_remainder.abs() >= 120.0 {
-                    let direction = self.speed_wheel_remainder.signum();
-                    self.speed_wheel_remainder -= direction * 120.0;
-                    self.pending_overlay_commands
-                        .push(NativeOverlayCommand::StepPlaybackSpeed {
-                            delta: direction as i32,
-                        });
-                }
-            }
-            self.pending_events.push(egui::Event::PointerMoved(pos));
-            self.dirty = true;
-            return NativeOverlayInputDisposition::OverlayRegion;
-        }
-        self.speed_wheel_remainder = 0.0;
 
         if matches!(
             self.normalize_state.ui_state,
             crate::video::normalize_types::NormalizeUiState::Scanning
         ) {
+            self.speed_wheel_remainder = 0.0;
             // Keep the scan modal for zoom, tile columns and panel scrolling. Route the
             // remaining wheel commands as usual; App resolves settings and blocks scan seeks.
             let command = immediate_native_wheel_command(
@@ -13243,6 +13223,58 @@ impl NativeEguiOverlayState {
             || self.bookmark_title_edit.is_some()
             || self.shortcut_help_open;
         let pixels_per_point = self.pixels_per_point.max(f32::MIN_POSITIVE);
+        let front_ui_owns_wheel = modal_dialog_visible
+            || self.native_touch.first_run_help_visible()
+            || (self.vst3_panel.is_some()
+                && self
+                    .last_drawn_vst3_panel_rect
+                    .is_some_and(|rect| rect.contains(pos)))
+            || over_scroll_panel
+            || audio_track_menu_owns_wheel(
+                self.audio_track_menu_open,
+                self.last_drawn_audio_track_menu_rect,
+                pos,
+            )
+            || audio_track_menu_owns_wheel(
+                self.seek_strip_menu_open,
+                self.last_drawn_seek_strip_menu_rect,
+                pos,
+            );
+        if front_ui_owns_wheel {
+            self.speed_wheel_remainder = 0.0;
+            self.pending_events.push(egui::Event::PointerMoved(pos));
+            self.pending_events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: egui::vec2(0.0, wheel.delta as f32 / 120.0),
+                modifiers,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+            });
+            self.dirty = true;
+            return NativeOverlayInputDisposition::OverlayRegion;
+        }
+        if self.speed_wheel_target(pos, modifiers) {
+            let delta = f32::from(wheel.delta);
+            if delta != 0.0 {
+                if self.speed_wheel_remainder.signum() != delta.signum() {
+                    self.speed_wheel_remainder = 0.0;
+                }
+                self.speed_wheel_remainder += delta;
+                while self.speed_wheel_remainder.abs() >= 120.0 {
+                    let direction = self.speed_wheel_remainder.signum();
+                    self.speed_wheel_remainder -= direction * 120.0;
+                    self.pending_overlay_commands
+                        .push(NativeOverlayCommand::StepPlaybackSpeed {
+                            delta: direction as i32,
+                        });
+                }
+            }
+            self.pending_events.push(egui::Event::PointerMoved(pos));
+            self.dirty = true;
+            return NativeOverlayInputDisposition::OverlayRegion;
+        }
+        self.speed_wheel_remainder = 0.0;
+
         let over_seek_strip = self.bottom_hud_visible
             && self.seek_strip.is_some()
             && self.tile_overlay.is_none()
@@ -13256,7 +13288,7 @@ impl NativeEguiOverlayState {
         let region_owns_wheel = native_wheel_region_owns(
             over_seek_strip,
             over_scroll_panel,
-            modal_dialog_visible,
+            front_ui_owns_wheel,
             self.audio_track_menu_open,
             self.last_drawn_audio_track_menu_rect,
             pos,
@@ -19274,13 +19306,14 @@ fn draw_native_falling_controls(
                     .inner_margin(egui::Margin::same(6))
                     .show(ui, |ui| {
                         let size =
-                            (panel.frame.size() - egui::vec2(12.0, 12.0)).max(egui::Vec2::ZERO);
+                            (panel.frame.size() - egui::vec2(14.0, 14.0)).max(egui::Vec2::ZERO);
                         ui.allocate_ui_with_layout(
                             size,
                             egui::Layout::top_down(egui::Align::Min),
                             |ui| {
-                                egui::ScrollArea::vertical()
+                                let scroll = egui::ScrollArea::vertical()
                                     .id_salt("native_video_overflow_scroll")
+                                    .min_scrolled_height(0.0)
                                     .max_height(size.y)
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
@@ -19296,6 +19329,23 @@ fn draw_native_falling_controls(
                                             if matches!(item, Speed) {
                                                 placements.speed_button =
                                                     visible.is_positive().then_some(visible);
+                                            }
+                                            if !visible.is_positive() && matches!(item, Volume) {
+                                                finish_moved_control(
+                                                    &ctx,
+                                                    native_falling_control_id(
+                                                        item,
+                                                        NativeControlPlace::Panel,
+                                                    ),
+                                                );
+                                                if let Some(volume) = last_volume_target.take() {
+                                                    commands.push(
+                                                        NativeOverlayCommand::SetVolume {
+                                                            volume,
+                                                            persist: true,
+                                                        },
+                                                    );
+                                                }
                                             }
                                             if visible.is_positive() {
                                                 let painter = ui.painter().clone();
@@ -19330,6 +19380,15 @@ fn draw_native_falling_controls(
                                             }
                                         }
                                     });
+                                #[cfg(test)]
+                                ctx.data_mut(|data| {
+                                    data.insert_temp(
+                                        egui::Id::unique("native_overflow_scroll_probe"),
+                                        (scroll.id, scroll.state.offset),
+                                    )
+                                });
+                                #[cfg(not(test))]
+                                let _ = scroll;
                             },
                         );
                     });
@@ -20703,6 +20762,119 @@ mod chrome_suppression_interaction_tests {
                     .iter()
                     .all(|c| !matches!(c, NativeOverlayCommand::FrameStep { .. }))
             );
+        }
+
+        #[test]
+        fn playback_speed_front_modal_batch_receives_wheel_before_speed() {
+            let (mut state, _) = fixture(false);
+            state.resize_dimensions(2000, 720);
+            for _ in 0..4 {
+                frame(&mut state);
+            }
+            let pos = control(&state, Item::Speed, NativeControlPlace::Bar);
+            // No intervening draw: the help may have opened earlier in this batch.
+            let mut key = native_clipboard_key(0xBF, false);
+            key.ctrl = false;
+            state.push_native_event(
+                crate::video::native_window::NativeVideoWindowEvent::KeyDown(key),
+            );
+            assert!(state.shortcut_help_open);
+            state.pending_events.clear();
+            state.pending_overlay_commands.clear();
+            state.push_native_wheel_event(NativeVideoMouseWheelEvent {
+                delta: -120,
+                x: pos.x as i32,
+                y: pos.y as i32,
+                shift: false,
+                ctrl: false,
+                alt: false,
+            });
+            assert!(state.pending_overlay_commands.is_empty());
+            assert!(
+                state
+                    .pending_events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::MouseWheel { .. }))
+            );
+            assert_eq!(state.speed_wheel_remainder, 0.0);
+        }
+
+        #[test]
+        fn playback_overflow_native_actual_frame_keeps_six_point_hud_gap() {
+            for (width, height) in [(1150, 720), (360, 160)] {
+                let mut state = narrow();
+                state.resize_dimensions(width, height);
+                for _ in 0..4 {
+                    frame(&mut state);
+                }
+                open_panel(&mut state);
+                let rect = state.last_drawn_overflow_panel_rect.unwrap();
+                let rows = state.seek_geometry(egui::vec2(width as f32, height as f32));
+                let hud_top = height as f32 - rows.normal_bar_height;
+                assert!(
+                    (rect.bottom() - (hud_top - 6.0)).abs() < 0.1,
+                    "{rect:?}, hud {hud_top}"
+                );
+                assert!(
+                    state
+                        .compute_hud_regions()
+                        .iter()
+                        .any(|r| r.top as f32 <= rect.top() + 1.0
+                            && r.bottom as f32 >= rect.bottom() - 1.0)
+                );
+            }
+        }
+
+        #[test]
+        fn playback_overflow_native_scroll_out_volume_commits_once() {
+            let mut state = narrow();
+            state.resize_dimensions(300, 180);
+            for _ in 0..4 {
+                frame(&mut state);
+            }
+            open_panel(&mut state);
+            let key = egui::Id::unique("native_overflow_scroll_probe");
+            let (id, _) = state
+                .egui_ctx
+                .data(|d| d.get_temp::<(egui::Id, egui::Vec2)>(key))
+                .unwrap();
+            // Scroll to the bottom to expose Volume, then hold its real widget.
+            let mut scroll = egui::scroll_area::State::load(&state.egui_ctx, id).unwrap();
+            scroll.offset.y = 10000.0;
+            scroll.store(&state.egui_ctx, id);
+            for _ in 0..4 {
+                frame(&mut state);
+            }
+            let pos = control(&state, Item::Volume, NativeControlPlace::Panel);
+            pointer(&mut state, pos);
+            frame(&mut state);
+            button(&mut state, pos, true);
+            frame(&mut state);
+            pointer(&mut state, pos + egui::vec2(12.0, 0.0));
+            frame(&mut state);
+            assert!(state.last_volume_target.is_some());
+            let mut scroll = egui::scroll_area::State::load(&state.egui_ctx, id).unwrap();
+            scroll.offset.y = 0.0;
+            scroll.store(&state.egui_ctx, id);
+            let mut count = frame(&mut state)
+                .commands
+                .iter()
+                .filter(|c| matches!(c, NativeOverlayCommand::SetVolume { persist: true, .. }))
+                .count();
+            button(&mut state, pos, false);
+            count += frame(&mut state)
+                .commands
+                .iter()
+                .filter(|c| matches!(c, NativeOverlayCommand::SetVolume { persist: true, .. }))
+                .count();
+            state.playback_popup = PlaybackPopup::Closed;
+            count += frame(&mut state)
+                .commands
+                .iter()
+                .filter(|c| matches!(c, NativeOverlayCommand::SetVolume { persist: true, .. }))
+                .count();
+            assert_eq!(count, 1);
+            assert!(state.last_volume_target.is_none());
         }
 
         #[test]

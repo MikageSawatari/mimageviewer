@@ -588,7 +588,7 @@ mod overflow_tests {
     use super::*;
 
     #[test]
-    fn playback_overflow_more_and_one_extra_group_width_sweep() {
+    fn playback_overflow_more_and_reserved_width_sweep() {
         use Item::*;
         let groups: &[&[Item]] = &[
             &[Fx],
@@ -679,8 +679,9 @@ mod overflow_tests {
                 });
                 // A 36pt reservation can cross several small drop groups (FX,
                 // Limiter, Db). Bound the width displacement, not the group count.
+                let max_shift = if layout.get(More).is_some() { 36 } else { 0 };
                 assert!(
-                    (0..=36)
+                    (0..=max_shift)
                         .any(|shift| old_hidden((width as f32 - shift as f32).max(0.0)) == actual),
                     "More exceeded 36pt reservation at {width}: {actual:?}"
                 );

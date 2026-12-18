@@ -65,7 +65,7 @@ pub(crate) fn overflow_panel_layout(
     hud_top: f32,
 ) -> OverflowPanelLayout {
     let width = (container.width() - 16.0).max(0.0);
-    let inner = (width - 12.0).max(0.0);
+    let inner = (width - 14.0).max(0.0);
     let mut items = Vec::new();
     let (mut x, mut y) = (0.0, 0.0);
     let mut used = 0.0_f32;
@@ -89,8 +89,8 @@ pub(crate) fn overflow_panel_layout(
     }
     let content_size = vec2(used, if items.is_empty() { 0.0 } else { y + 28.0 });
     let size = vec2(
-        (used + 12.0).min(width),
-        (content_size.y + 12.0).min((hud_top - container.top() - 8.0).max(0.0)),
+        (used + 14.0).min(width),
+        (content_size.y + 14.0).min((hud_top - container.top() - 14.0).max(0.0)),
     );
     let left = (more.right() - size.x).clamp(
         container.left() + 8.0,
@@ -128,10 +128,10 @@ mod tests {
             let container = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 200.0));
             let panel = overflow_panel_layout(&groups, container, container, 64.0);
             assert!(panel.frame.is_finite());
-            assert!(panel.frame.width() >= 0.0 && panel.frame.height() <= 56.0);
+            assert!(panel.frame.width() >= 0.0 && panel.frame.height() <= 50.0);
             assert_eq!(
                 panel.frame.height(),
-                (panel.content_size.y + 12.0).min(56.0)
+                (panel.content_size.y + 14.0).min(50.0)
             );
             if width <= 120.0 {
                 assert!(panel.content_size.y > panel.frame.height());
@@ -147,7 +147,7 @@ mod tests {
                 }
             }
             let grouped = &panel.items[1..];
-            if width - 28.0 >= 4.0 * 28.0 + 3.0 * 8.0 {
+            if width - 30.0 >= 4.0 * 28.0 + 3.0 * 8.0 {
                 assert!(grouped.iter().all(|(_, r)| r.top() == grouped[0].1.top()));
             } else {
                 assert!(grouped.iter().any(|(_, r)| r.top() != grouped[0].1.top()));

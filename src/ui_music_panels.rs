@@ -2147,8 +2147,8 @@ impl App {
                 .music_hud_runtime
                 .scope
                 .as_ref()
-                .is_none_or(|(ctx, _, owner)| {
-                    ctx.viewport_id() != ui.ctx().viewport_id() || *owner != fs_idx
+                .is_none_or(|(_, _, owner, viewport)| {
+                    *viewport != ui.ctx().viewport_id() || *owner != fs_idx
                 })
         {
             let layout = music_hud_row_layout(
@@ -2435,7 +2435,7 @@ pub(crate) struct MusicHudRuntime {
     #[cfg(windows)]
     places: [Option<MusicControlPlace>; 19],
     #[cfg(windows)]
-    scope: Option<(egui::Context, egui::Id, usize)>,
+    scope: Option<(egui::Context, egui::Id, usize, egui::ViewportId)>,
     #[cfg(windows)]
     popup_rect: Option<egui::Rect>,
     #[cfg(windows)]
@@ -2597,6 +2597,10 @@ fn music_speed_wheel(
             false
         });
         if before != input.events.len() {
+            // This raw owner runs inside the panel's ScrollArea, before its end().
+            // Rebuild this pass's scroll projection from unowned events only;
+            // modified events remain available to the panel and sibling raw routes.
+            input.smooth_scroll_delta = crate::wheel_input::remaining_wheel_delta(input, options);
             crate::wheel_input::finish_raw_wheel_consumption(input);
         }
     });
@@ -2700,7 +2704,7 @@ fn draw_music_overflow_controls(
                 let (old_ctx, old_scope, old_idx) = runtime
                     .scope
                     .as_ref()
-                    .map(|(ctx, scope, idx)| (ctx, *scope, *idx))
+                    .map(|(ctx, scope, idx, _)| (ctx, *scope, *idx))
                     .unwrap_or((&ctx, scope, fs_idx));
                 finish_moved_control(old_ctx, music_control_id(old_scope, old_idx, item, old));
             }
@@ -2717,7 +2721,7 @@ fn draw_music_overflow_controls(
         }
     }
     runtime.places = places;
-    runtime.scope = Some((ctx.clone(), scope, fs_idx));
+    runtime.scope = Some((ctx.clone(), scope, fs_idx, ctx.viewport_id()));
     runtime.speed_rect = layout.rects[Speed as usize];
     let painter = ui.painter_at(hud);
     for item in MUSIC_FALLING {
@@ -2763,12 +2767,12 @@ fn draw_music_overflow_controls(
                         .inner_margin(egui::Margin::same(6))
                         .show(ui, |ui| {
                             let size =
-                                (panel.frame.size() - egui::vec2(12.0, 12.0)).max(egui::Vec2::ZERO);
+                                (panel.frame.size() - egui::vec2(14.0, 14.0)).max(egui::Vec2::ZERO);
                             ui.allocate_ui_with_layout(
                                 size,
                                 egui::Layout::top_down(egui::Align::Min),
                                 |ui| {
-                                    egui::ScrollArea::vertical()
+                                    let scroll = egui::ScrollArea::vertical()
                                         .id_salt(("music_overflow_scroll", fs_idx))
                                         .max_height(size.y)
                                         .min_scrolled_height(0.0)
@@ -2829,6 +2833,15 @@ fn draw_music_overflow_controls(
                                                 }
                                             }
                                         });
+                                    #[cfg(test)]
+                                    ctx.data_mut(|data| {
+                                        data.insert_temp(
+                                            egui::Id::unique("music_overflow_scroll_probe"),
+                                            (scroll.id, scroll.state.offset),
+                                        )
+                                    });
+                                    #[cfg(not(test))]
+                                    let _ = scroll;
                                 },
                             );
                         });
@@ -2867,7 +2880,7 @@ impl App {
         self.music_playback_popup = PlaybackPopup::Closed;
         self.music_speed_wheel_remainder = 0.0;
         #[cfg(windows)]
-        if let Some((ctx, scope, fs_idx)) = &self.music_hud_runtime.scope {
+        if let Some((ctx, scope, fs_idx, _)) = &self.music_hud_runtime.scope {
             for item in MUSIC_FALLING {
                 if let Some(place) = self.music_hud_runtime.places[item as usize] {
                     finish_moved_control(ctx, music_control_id(*scope, *fs_idx, item, place));
@@ -2934,6 +2947,12 @@ impl App {
             && self.music_playback_popup.overflow_open()
         {
             self.music_playback_popup = PlaybackPopup::Closed;
+        }
+        if self.music_playback_popup == PlaybackPopup::BarSpeed
+            && layout.rects[MusicHudItem::Speed as usize].is_none()
+        {
+            self.music_playback_popup
+                .speed_moved(layout.rects[MusicHudItem::More as usize].is_some());
         }
         let panel = music_overflow_layout(&layout, hud, container);
         self.music_hud_runtime.frame = Some(MusicHudFrame {
@@ -4780,6 +4799,298 @@ mod tests {
 
     #[test]
     #[cfg(windows)]
+    fn playback_overflow_music_held_panel_press_cannot_resume_after_relocation() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let mut volume = None;
+        let mut popup = PlaybackPopup::Overflow;
+        let mut runtime = MusicHudRuntime::default();
+        let mut remainder = 0.0;
+        let run = |width: f32,
+                   events: Vec<egui::Event>,
+                   volume: &mut Option<f64>,
+                   popup: &mut PlaybackPopup,
+                   runtime: &mut MusicHudRuntime,
+                   remainder: &mut f32| {
+            let mut actions = MusicHudRowActions::default();
+            let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 720.0));
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(full),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let hud = egui::Rect::from_min_size(
+                        egui::pos2(0.0, 720.0 - MUSIC_HUD_HEIGHT),
+                        egui::vec2(width, MUSIC_HUD_HEIGHT),
+                    );
+                    let chrome = music_hud_snapshot_chrome();
+                    let layout = music_hud_row_layout(hud, measure_music_hud_row(ui, &chrome, &[]));
+                    let panel = music_overflow_layout(&layout, hud, full);
+                    actions = draw_music_playback_row_with_popup(
+                        ui,
+                        hud,
+                        0,
+                        &chrome,
+                        &layout,
+                        &[],
+                        egui::Id::unique("held_tracks"),
+                        false,
+                        MusicHudPresentation::Interactive,
+                        &crate::keymap::Keymap::empty(),
+                        volume,
+                        popup,
+                        runtime,
+                        remainder,
+                        panel.as_ref(),
+                    );
+                },
+            );
+            crate::egui_output::discard_headless_output(output);
+            actions
+        };
+        for _ in 0..4 {
+            run(
+                360.0,
+                vec![],
+                &mut volume,
+                &mut popup,
+                &mut runtime,
+                &mut remainder,
+            );
+        }
+        let scope = runtime.scope.as_ref().unwrap().1;
+        let old = music_control_id(scope, 0, MusicHudItem::Volume, MusicControlPlace::Panel);
+        let pos = ctx.read_response(old).unwrap().rect.center();
+        assert!(pos.is_finite());
+        run(
+            360.0,
+            vec![egui::Event::PointerMoved(pos)],
+            &mut volume,
+            &mut popup,
+            &mut runtime,
+            &mut remainder,
+        );
+        run(
+            360.0,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut volume,
+            &mut popup,
+            &mut runtime,
+            &mut remainder,
+        );
+        assert!(ctx.read_response(old).unwrap().is_pointer_button_down_on());
+        assert_ne!(
+            ctx.dragged_id(),
+            Some(old),
+            "press is still below the drag threshold"
+        );
+        // Hold without release across Panel -> Bar -> Panel. The outside-press
+        // rule may close the panel; neither that nor reappearance can revive input.
+        for width in [2000.0, 360.0, 2000.0] {
+            let actions = run(
+                width,
+                vec![],
+                &mut volume,
+                &mut popup,
+                &mut runtime,
+                &mut remainder,
+            );
+            assert!(actions.set_vol.is_none() && !actions.vol_persist);
+            let id = music_control_id(scope, 0, MusicHudItem::Volume, MusicControlPlace::Bar);
+            let target = ctx.read_response(id).map_or(pos, |r| r.rect.center());
+            let actions = run(
+                width,
+                vec![egui::Event::PointerMoved(target)],
+                &mut volume,
+                &mut popup,
+                &mut runtime,
+                &mut remainder,
+            );
+            assert!(actions.set_vol.is_none() && !actions.vol_persist);
+        }
+        run(
+            2000.0,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut volume,
+            &mut popup,
+            &mut runtime,
+            &mut remainder,
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn playback_overflow_music_sibling_viewport_preserves_app_owner() {
+        let mut app = crate::app::setup_app_for_test();
+        app.fullscreen_idx = Some(0);
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let hud =
+            egui::Rect::from_min_size(egui::pos2(0.0, 200.0), egui::vec2(360.0, MUSIC_HUD_HEIGHT));
+        let output = ctx.run_ui(Default::default(), |ui| {
+            app.draw_music_bottom_hud(
+                ui,
+                hud,
+                0,
+                &music_hud_snapshot_chrome(),
+                true,
+                MusicHudPresentation::Interactive,
+            );
+        });
+        crate::egui_output::discard_headless_output(output);
+        app.music_playback_popup = PlaybackPopup::OverflowSpeed;
+        app.music_speed_wheel_remainder = 0.75;
+        app.music_hud_last_volume_target = Some(0.5);
+        let places = app.music_hud_runtime.places;
+        let frame_pass = app.music_hud_runtime.frame.as_ref().map(|f| f.pass);
+        let sibling = egui::ViewportId::from_hash_of("passive_music_sibling");
+        let mut raw = egui::RawInput {
+            viewport_id: sibling,
+            ..Default::default()
+        };
+        raw.viewports.insert(sibling, Default::default());
+        let output = ctx.run_ui(raw, |ui| {
+            app.draw_music_bottom_hud(
+                ui,
+                hud,
+                0,
+                &music_hud_snapshot_chrome(),
+                true,
+                MusicHudPresentation::Disabled,
+            );
+        });
+        crate::egui_output::discard_headless_output(output);
+        assert_eq!(app.music_playback_popup, PlaybackPopup::OverflowSpeed);
+        assert_eq!(app.music_speed_wheel_remainder, 0.75);
+        assert_eq!(app.music_hud_last_volume_target, Some(0.5));
+        assert!(app.music_hud_runtime.places == places);
+        assert_eq!(
+            app.music_hud_runtime.frame.as_ref().map(|f| f.pass),
+            frame_pass
+        );
+        assert_eq!(
+            app.music_hud_runtime.scope.as_ref().unwrap().3,
+            egui::ViewportId::ROOT
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn playback_overflow_music_speed_wheel_does_not_scroll_parent_but_preserves_modified_wheel() {
+        for mixed in [false, true] {
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 180.0));
+            let hud = egui::Rect::from_min_size(
+                egui::pos2(0.0, 110.0),
+                egui::vec2(360.0, MUSIC_HUD_HEIGHT),
+            );
+            let mut popup = PlaybackPopup::Overflow;
+            let mut runtime = MusicHudRuntime::default();
+            let mut volume = None;
+            let mut remainder = 0.0;
+            let mut speed = None;
+            let mut run = |events| {
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(full),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let chrome = music_hud_snapshot_chrome();
+                        let layout =
+                            music_hud_row_layout(hud, measure_music_hud_row(ui, &chrome, &[]));
+                        let groups = (0..8)
+                            .map(|i| {
+                                vec![(
+                                    if i == 0 {
+                                        MusicHudItem::Speed
+                                    } else {
+                                        MusicHudItem::Time
+                                    } as usize,
+                                    280.0,
+                                )]
+                            })
+                            .collect::<Vec<_>>();
+                        let panel = crate::video::playback_controls::overflow_panel_layout(
+                            &groups,
+                            layout.rects[MusicHudItem::More as usize].unwrap(),
+                            full,
+                            hud.top(),
+                        );
+                        speed = draw_music_playback_row_with_popup(
+                            ui,
+                            hud,
+                            0,
+                            &chrome,
+                            &layout,
+                            &[],
+                            egui::Id::unique("wheel_tracks"),
+                            false,
+                            MusicHudPresentation::Interactive,
+                            &crate::keymap::Keymap::empty(),
+                            &mut volume,
+                            &mut popup,
+                            &mut runtime,
+                            &mut remainder,
+                            Some(&panel),
+                        )
+                        .set_speed;
+                    },
+                );
+                crate::egui_output::discard_headless_output(output);
+            };
+            for _ in 0..3 {
+                run(vec![]);
+            }
+            // The first content row is the visible speed button. Its center is
+            // independent of the off-screen rows that provide real scroll room.
+            let pos = egui::pos2(180.0, 35.0);
+            run(vec![egui::Event::PointerMoved(pos)]);
+            let wheel = |modifiers| egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: egui::vec2(0.0, -1.0),
+                modifiers,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+            };
+            let mut events = vec![wheel(egui::Modifiers::NONE)];
+            if mixed {
+                events.push(wheel(egui::Modifiers::ALT));
+            }
+            run(events);
+            drop(run);
+            assert_eq!(speed, Some(0.75));
+            let (_, offset) = ctx
+                .data(|d| {
+                    d.get_temp::<(egui::Id, egui::Vec2)>(egui::Id::unique(
+                        "music_overflow_scroll_probe",
+                    ))
+                })
+                .unwrap();
+            if mixed {
+                assert!(offset.y > 0.0);
+            } else {
+                assert_eq!(offset.y, 0.0);
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn music_hud_passive_typed_popup_preserves_owner_state() {
         for presentation in [
             MusicHudPresentation::Disabled,
@@ -4803,7 +5114,12 @@ mod tests {
                 runtime.panel_rect = Some(rect);
                 runtime.popup_rect = Some(rect);
                 runtime.speed_rect = Some(rect);
-                runtime.scope = Some((ctx.clone(), egui::Id::unique("active_owner"), 9));
+                runtime.scope = Some((
+                    ctx.clone(),
+                    egui::Id::unique("active_owner"),
+                    9,
+                    ctx.viewport_id(),
+                ));
                 let places = runtime.places;
                 let output = ctx.run_ui(Default::default(), |ui| {
                     let hud = egui::Rect::from_min_size(
@@ -5688,7 +6004,7 @@ mod playback_overflow_tests {
     }
 
     #[test]
-    fn playback_overflow_music_more_legacy_and_one_extra_group_width_sweep() {
+    fn playback_overflow_music_more_legacy_and_reserved_width_sweep() {
         use MusicHudItem::*;
         let order = [
             Fx, Limiter, Db, Speed, Norm, Continuous, AbRepeat, Loop, Volume, NextMarker,
@@ -5762,8 +6078,14 @@ mod playback_overflow_tests {
             let actual = std::array::from_fn::<_, 19, _>(|i| {
                 layout.hidden.iter().any(|item| *item as usize == i)
             });
+            let max_shift = if layout.rects[More as usize].is_some() {
+                36
+            } else {
+                0
+            };
             assert!(
-                (0..=36).any(|shift| old_hidden((width as f32 - shift as f32).max(0.0)) == actual),
+                (0..=max_shift)
+                    .any(|shift| old_hidden((width as f32 - shift as f32).max(0.0)) == actual),
                 "More exceeded 36pt reservation at {width}: {actual:?}"
             );
             if layout.rects[Loop as usize].is_none() {
@@ -5824,6 +6146,17 @@ mod playback_overflow_tests {
             );
             crate::egui_output::discard_headless_output(output);
         }
+        app.music_playback_popup = PlaybackPopup::BarSpeed;
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 540.0));
+            let hud = egui::Rect::from_min_size(
+                egui::pos2(0.0, 540.0 - MUSIC_HUD_HEIGHT),
+                egui::vec2(360.0, MUSIC_HUD_HEIGHT),
+            );
+            app.prepare_music_hud_for_wheel(ui, full, hud, 0);
+            assert_eq!(app.music_playback_popup, PlaybackPopup::Closed);
+        });
+        crate::egui_output::discard_headless_output(output);
         app.music_playback_popup = PlaybackPopup::OverflowSpeed;
         app.music_speed_wheel_remainder = 0.75;
         app.music_hud_runtime.source = Some(std::path::PathBuf::from("old.flac"));

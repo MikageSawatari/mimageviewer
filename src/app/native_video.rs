@@ -8888,13 +8888,16 @@ impl App {
             Some(FsCacheEntry::Video { player, .. }) => player.playback_speed(),
             _ => self.video_playback_speed,
         };
+        let before = current;
         for _ in 0..delta.unsigned_abs() {
             let Some(next) = crate::video::clock::step_playback_speed(current, delta.signum())
             else {
                 break;
             };
-            self.handle_video_playback_speed_command(ctx, fs_idx, next);
             current = next;
+        }
+        if current != before {
+            self.handle_video_playback_speed_command(ctx, fs_idx, current);
         }
     }
 
@@ -13288,6 +13291,9 @@ impl App {
             self.cycle_music_loop_mode(ctx, fs_idx);
             return accepted(FsKeyAction::default());
         }
+        if !matches!(self.fs_cache.get(&fs_idx), Some(FsCacheEntry::Video { .. })) {
+            return rejected();
+        }
         if matches!(
             action,
             KeyAction::VideoSpeedUp
@@ -13342,9 +13348,6 @@ impl App {
                 }
             }
             return accepted(FsKeyAction::default());
-        }
-        if !matches!(self.fs_cache.get(&fs_idx), Some(FsCacheEntry::Video { .. })) {
-            return rejected();
         }
         match action {
             KeyAction::VideoRotateCw | KeyAction::VideoRotateCcw => {
@@ -19714,6 +19717,45 @@ mod configurable_video_seek_dispatch_tests {
             ));
             assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 1.25);
         }
+    }
+
+    #[test]
+    fn playback_speed_missing_player_rejects_all_surfaces_without_mutation() {
+        for surface in [
+            VideoKeyActionSurface::Native,
+            VideoKeyActionSurface::EguiVideo,
+            VideoKeyActionSurface::EguiMusic,
+        ] {
+            for action in [
+                KeyAction::VideoSpeedUp,
+                KeyAction::VideoSpeedDown,
+                KeyAction::VideoSpeedReset,
+                KeyAction::VideoSpeedCycle,
+            ] {
+                let (mut app, idx) = setup_seek_app();
+                app.fs_cache.remove(&idx);
+                app.video_playback_speed = 1.25;
+                app.settings.video_playback_speed = 1.25;
+                app.fs_feedback_toast = None;
+                let result =
+                    app.execute_video_key_action(&egui::Context::default(), idx, action, surface);
+                assert!(matches!(result, VideoKeyActionResult::Rejected));
+                assert_eq!(app.video_playback_speed, 1.25);
+                assert_eq!(app.settings.video_playback_speed, 1.25);
+                assert!(app.fs_feedback_toast.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn playback_speed_multistep_applies_final_value() {
+        let (mut app, idx) = setup_seek_app();
+        app.fs_video_player(idx).unwrap().set_playback_speed(1.0);
+        let saves = crate::settings::save_generation();
+        app.step_video_playback_speed(&egui::Context::default(), idx, 3);
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 1.75);
+        assert_eq!(app.settings.video_playback_speed, 1.75);
+        assert_eq!(crate::settings::save_generation(), saves + 1);
     }
 
     #[test]
