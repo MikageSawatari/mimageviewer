@@ -1471,6 +1471,27 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 - fork した子が元の `keep_set` / `thumbnails` の複製を持つのは既存の動き (子の最初の表示の素材) で、本件では変えない。fork 後に子を再投影する案は、子が再要求できず素材まで捨てるため取り下げた (設計書 §2.0)。子が持つ範囲の定義は別件。
 - 判断理由: 同じ context の保持集合を作る 2 つの所有者が別の述語で grid band を決めていた (BA-7 に近い) のを、既存の context identity 1 つにそろえる構造的修正。GPT-6.3 Astra / high が設計レビュー (1・2 回目) と実装レビュー (1〜3 回目) で「症状パッチではなく構造的修正」と明示して合意。agy (gemini-4-neon-high) も実装 `45a54b210` を構造的修正と判断。ClaudeCode も同じ判断。
 
+### 2026-12-18: §1.1149 窓の中の動画を前面に出すクリックを、窓単位の前面の事実で捨て、ParkedLive の復帰は App が答える (実装済み・Astra 実装レビュー 8 回目で ACCEPT)
+
+- 関連542件の3件失敗への対応: F12・タグ欄の既存 input stamp 契約を復元し、poll 外の parked 所有者を含む出力更新・破棄の binding 判定とは別名で区別した。兄弟連続 nav テストは本番の描画ラッチを通す fixture に訂正し、0→1→2と所有 pending 不変の期待を維持。修正後の検証は未実施。
+
+- stale reopen 取消の補強: `cancel_stale_video_tile_reopen` の tile pending 消去にも共通の所有照合を適用し、兄弟静止画の連続 nav から所有出力の待機を保護する。6呼び出し元と owner 情報のない companion 状態の扱い、未実行の連続 nav／所有者取消テストを設計書に記録した。
+
+- 後段 swap の所有補強: 出力移譲後の fast/tile pending も source pending と同じ helper で照合し、兄弟の静止画 nav を止めず所有者自身だけ待機させる。兄弟タイル表示状態の後処理は今回は変更せず、別番号での起票候補とした。未実行テストと受領指摘は設計書 §7・§10 に記録した。
+
+- 所有境界の追加補強: 他 context の deferred pending はナビゲーション入口で変更せず通常経路へ戻す。registry の payload 直接 drop と Collection の退避 player の非再挿入で実出力の破棄を検出し、所有する場合だけ入力を初期化する。棚卸しと未実行の回帰テストは設計書 §3.2・§7 に追記した。
+
+- 出力寿命の補強: `reset_native_video_input_press_state` に初期化を集約。close は捕捉した所有事実で1回だけ呼び、動画→静止画ホスト交換など出力の実破棄でも呼ぶ。source swap・ParkedLive の移譲には適用しない。経路の表と未実行の回帰テストは [設計書 §3.2・§7](activate-click-1149-plan.md) に記録した。
+
+- 追加の実装: native の右押下の既存フィールドを `Idle / Pending / Consumed` に型置換し、取消後の右離しを native 自身が所有する。一覧 idle と復帰確定をまたぐ取消、通常/pending 出力それぞれのガイド消去、対象 idx 照合を補強した。detached 専用のフィールド・時間窓・retry は追加していない。コンパイル・テスト・整形・実機確認は未実施。指摘の記録と対応は [§1.1149 設計書 §10](activate-click-1149-plan.md) を参照。
+
+- 対象: ブランチ `claude/activate-click-1149-8181d3`。設計: [前面化クリック](activate-click-1149-plan.md)。
+- 触れる範囲: presenter の `WM_MOUSEACTIVATE` (`src/video/native_window.rs`) の子窓の判定を、プロセスが前面か (`foreground_belongs_to_current_process_strict`) から、自分のルート (`GetAncestor(hwnd, GA_ROOT)`) が前面かに替える。捨てた前面化クリックは新しい窓のイベントとして `MouseButton` と同じ render route で App へ送り、overlay は入力の所有にかかわらず転送する。App は通常の出力と動画の切り替え待ちの出力の両方で、所有者の確認の後に共通の受け口を通し、ParkedLive の左ボタンの変換・押下の境界 (押下の記録の破棄・同じ窓の右ドラッグの取消)・戻る要求を答える。タッチの前面化タップの判定も同じ窓単位の述語にする (合成クリックの抑止と前面の取り戻しの 2 点だけ)。detached の入力の表・公開時点・allocation・viewport の生成と破棄・placement・HWND の捕捉は変えない。App に detached 用の状態を足さない (既存の `native_video_parked_live_input_window_id` / `native_video_parked_live_left_down_window_id` を使う)。
+- 判断理由 (BA-7): 入力が属する窓の判定をプロセスで代用していたのを窓の事実に直す。§1.1147 §5 の「受け身の受け付け先の表を WndProc が読む」案は、描画の末尾で公開される写しを所有者とみなす点で §2 第 5 項に反し、Astra が 2 回とも合意しなかった。今回は WndProc が OS の事実 (クリックの時点で自分のルートが前面か) だけで答え、「受け身の窓へ戻る操作か」は所有者の App が自分の状態で答えるので、写しと所有者のずれが無くなる。時間窓・retry・guard・追加の repaint は使わない。
+- 合意: Astra (gpt-6.3-astra / high) の設計レビュー 2 回目で「症状パッチではなく構造的修正である」に明示で合意 (1 回目は切り替え待ちの出力が ParkedLive の分岐を通らない P1 で保留)、3 回目で ACCEPT と合意の維持。ClaudeCode も同じ判断。
+- 後続 (今回は変えない): 切り替え待ちの出力では、左ボタン以外の受け身の入力の絞り込み (`native_video_event_blocked_by_parked_live_filter`) が通常の出力と違って効いていない (既存の差、Astra も後続に回すことに賛成)。タッチの受け身の窓の判定 (`NativeMediaTouchRoute::ActivateOnly`) は今も公開済みの登録を読むので、公開の時間差が残る。
+- 実装記録: 上の範囲で `MouseActivationEaten` と通常/pending 出力共通の受け口を追加。取消は `right_drag_in_progress_for_owner(owner, VideoFullscreen)` を先に照合する。handler-level テストを追加し、既存の detached テストは維持した。cargo は依頼の制約により実行しておらず、コンパイル・テスト・整形・検証ビルド・実装レビュー・実機確認は未実施。
+
 ### 2026-12-17: §1.1129 閲覧の中から開くメイン専用ダイアログを、受け付けた 1 回だけ閲覧の close へ渡す (設計の合意、実装済み・Astra の実装レビュー 3 回目で ACCEPT)
 
 - 対象: ブランチ `claude/fs-dialogs-1129-1130-b01cc9`。設計: [全画面からのメイン専用ダイアログ](fullscreen-main-dialog-1129-1130-plan.md) §2。

@@ -400,31 +400,17 @@ pub(crate) fn native_touch_mouse_discard_decision(
 /// inactive window plainly intends to operate it next. So the gesture is
 /// recognized normally and only the synthetic press that could reach an
 /// overlay control is withheld (2026-08-08, real-device judgement).
-pub(crate) fn native_touch_is_activation_tap(
-    is_child_window: bool,
-    foreground_is_current_process: bool,
-    presenter_is_foreground: bool,
-) -> bool {
-    if is_child_window {
-        !foreground_is_current_process
-    } else {
-        !presenter_is_foreground
-    }
+pub(crate) fn native_touch_is_activation_tap(root_is_foreground: bool) -> bool {
+    !root_is_foreground
 }
 
 pub(crate) fn native_touch_should_request_focus_claim(
     first_owned_stream: bool,
-    is_child_window: bool,
-    foreground_is_current_process: bool,
-    presenter_is_foreground: bool,
+    root_is_foreground: bool,
     presenter_has_thread_focus: bool,
 ) -> bool {
     first_owned_stream
-        && (native_touch_is_activation_tap(
-            is_child_window,
-            foreground_is_current_process,
-            presenter_is_foreground,
-        ) || !presenter_has_thread_focus)
+        && (native_touch_is_activation_tap(root_is_foreground) || !presenter_has_thread_focus)
 }
 
 pub(crate) fn native_touch_followup_phase(
@@ -1192,34 +1178,29 @@ mod tests {
     }
 
     #[test]
-    fn activation_tap_matches_existing_child_and_popup_activation_policy() {
-        assert!(!native_touch_is_activation_tap(true, true, false));
-        assert!(native_touch_is_activation_tap(true, false, false));
-        assert!(!native_touch_is_activation_tap(false, true, true));
-        assert!(native_touch_is_activation_tap(false, true, false));
-        assert!(native_touch_is_activation_tap(false, false, false));
+    fn activation_tap_uses_clicked_root_foreground_identity() {
+        // Child and popup use the same root fact. Other mIV roots, external
+        // roots and NULL all yield false (the HWND wiring is tested separately).
+        assert!(!native_touch_is_activation_tap(true));
+        assert!(native_touch_is_activation_tap(false));
     }
 
     #[test]
     fn focus_claim_is_limited_to_first_stream_and_missing_activation_or_focus() {
-        assert!(!native_touch_should_request_focus_claim(
-            true, true, true, false, true,
-        ));
-        assert!(native_touch_should_request_focus_claim(
-            true, true, true, false, false,
-        ));
-        assert!(native_touch_should_request_focus_claim(
-            true, true, false, false, false,
-        ));
-        assert!(!native_touch_should_request_focus_claim(
-            true, false, true, true, true,
-        ));
-        assert!(native_touch_should_request_focus_claim(
-            true, false, true, false, false,
-        ));
-        assert!(!native_touch_should_request_focus_claim(
-            false, false, false, false, false,
-        ));
+        for first in [false, true] {
+            for root_is_foreground in [false, true] {
+                for has_focus in [false, true] {
+                    assert_eq!(
+                        native_touch_should_request_focus_claim(
+                            first,
+                            root_is_foreground,
+                            has_focus
+                        ),
+                        first && (!root_is_foreground || !has_focus),
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -84138,7 +84138,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             .last_committed_presentation();
         let native_video_was_active =
             app.native_video_close_active_for_main_backdrop(closing_presentation);
-        app.prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
+        let closing_owns_native_output = app.current_context_owns_native_video_output();
+        app.prepare_viewer_presentation_close(
+            native_video_was_active,
+            closing_presentation,
+            closing_owns_native_output,
+        );
         assert_eq!(
             app.with_active_viewer_context(|active| active
                 .vst3_deferred_media_open
@@ -91329,7 +91334,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             .last_committed_presentation();
         let native_video_was_active =
             app.native_video_close_active_for_main_backdrop(closing_presentation);
-        app.prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
+        let closing_owns_native_output = app.current_context_owns_native_video_output();
+        app.prepare_viewer_presentation_close(
+            native_video_was_active,
+            closing_presentation,
+            closing_owns_native_output,
+        );
         assert_eq!(
             app.detached_viewer_window_id(),
             Some(42),
@@ -91351,7 +91361,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             .last_committed_presentation();
         let native_video_was_active =
             app.native_video_close_active_for_main_backdrop(closing_presentation);
-        app.prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
+        let closing_owns_native_output = app.current_context_owns_native_video_output();
+        app.prepare_viewer_presentation_close(
+            native_video_was_active,
+            closing_presentation,
+            closing_owns_native_output,
+        );
         assert_eq!(
             app.detached_viewer_window_id(),
             None,
@@ -91387,7 +91402,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             .last_committed_presentation();
         let native_video_was_active =
             app.native_video_close_active_for_main_backdrop(closing_presentation);
-        app.prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
+        let closing_owns_native_output = app.current_context_owns_native_video_output();
+        app.prepare_viewer_presentation_close(
+            native_video_was_active,
+            closing_presentation,
+            closing_owns_native_output,
+        );
         assert!(
             app.detached_viewer_borderless_fullscreen,
             "F11 borderless must survive the intermediate folder-nav close (no revert to maximized)"
@@ -91401,7 +91421,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             .last_committed_presentation();
         let native_video_was_active =
             app.native_video_close_active_for_main_backdrop(closing_presentation);
-        app.prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
+        let closing_owns_native_output = app.current_context_owns_native_video_output();
+        app.prepare_viewer_presentation_close(
+            native_video_was_active,
+            closing_presentation,
+            closing_owns_native_output,
+        );
         assert!(
             !app.detached_viewer_borderless_fullscreen,
             "a genuine close (session ended) clears borderless state"
@@ -91434,7 +91459,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             .last_committed_presentation();
         let native_video_was_active =
             app.native_video_close_active_for_main_backdrop(closing_presentation);
-        app.prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
+        let closing_owns_native_output = app.current_context_owns_native_video_output();
+        app.prepare_viewer_presentation_close(
+            native_video_was_active,
+            closing_presentation,
+            closing_owns_native_output,
+        );
 
         // folder-nav reopen (grid 由来でない) は同じ window_id を再利用 → ViewportId 不変。
         app.fs_open_intent_from_grid = false.into();

@@ -6918,6 +6918,9 @@ impl NativeOverlayInputRouting {
         use crate::video::native_window::NativeVideoWindowEvent as NativeEvent;
 
         match event {
+            // USER32 ate the press. App owns its termination/activation duties,
+            // even when the overlay owns pointer input or has a stale dimmed snapshot.
+            NativeEvent::MouseActivationEaten(_) => true,
             NativeEvent::KeyDown(key) | NativeEvent::KeyUp(key) => {
                 if self.text_input_active {
                     // テキスト入力中 (タグピッカー / ブックマーク編集) はキーをテキスト編集が
@@ -13443,7 +13446,7 @@ impl NativeEguiOverlayState {
             }
             NativeEvent::Touch(touch) => self.push_native_touch_event(touch),
             // viewer close は App 側に転送し、overlay には流さない。
-            NativeEvent::CloseRequested { .. } => {}
+            NativeEvent::CloseRequested { .. } | NativeEvent::MouseActivationEaten(_) => {}
             // 内部処理イベント (presenter thread が直接消費する)。overlay には流さない。
             NativeEvent::GeometryChanged { .. }
             | NativeEvent::DpiChanged { .. }
@@ -22679,6 +22682,48 @@ mod chrome_suppression_interaction_tests {
             Some(shown),
             now + Duration::from_millis(1)
         ));
+    }
+
+    #[test]
+    fn activation_1149_eaten_fact_survives_overlay_ownership_without_primary_input() {
+        use crate::video::native_window::NativeVideoMouseActivationEvent;
+        let event = NativeVideoWindowEvent::MouseActivationEaten(NativeVideoMouseActivationEvent {
+            receipt: crate::mouse_seek_debug::test_receipt(1149),
+            owner: crate::video::native_window::test_mouse_input_owner(),
+        });
+        for hud_dimmed in [false, true] {
+            for modal in [false, true] {
+                let routing = NativeOverlayInputRouting {
+                    wants_pointer_input: true,
+                    modal_dialog_active: modal,
+                    hud_dimmed,
+                    ..Default::default()
+                };
+                assert!(routing.should_forward_to_ui(&event));
+                let mut target = CpuOverlayBatchTarget::new(false);
+                target.state.hud_dimmed = hud_dimmed;
+                target.state.wants_pointer_input = true;
+                target.state.shortcut_help_open = modal;
+                target.state.pending_events.clear();
+                target.state.push_native_event(event.clone());
+                assert!(target.state.pending_events.is_empty());
+                assert!(target.state.pending_overlay_commands.is_empty());
+                let run =
+                    run_native_event_batch(&mut target, std::slice::from_ref(&event)).unwrap();
+                assert!(run.commands.is_empty());
+                let outcome = NativeOverlayInputOutcome {
+                    routing: run.routing,
+                    event_dispositions: run.event_dispositions,
+                    commands: run.commands,
+                    window_intents: run.window_intents,
+                    hud_regions: Vec::new(),
+                    #[cfg(feature = "test-script")]
+                    ui_smoke_command_attributions: Vec::new(),
+                };
+                assert!(outcome.should_forward_to_ui(0, &event));
+                assert!(!target.state.egui_ctx.input(|i| i.pointer.primary_down()));
+            }
+        }
     }
 
     fn frame(overlay: &mut NativeEguiOverlayState) -> HeadlessLogicalOutput {

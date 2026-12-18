@@ -6247,9 +6247,28 @@ impl App {
             TableOp::RestoreProjectionAndDropDisplacedEmpty => {
                 let mut payload = transient.take().unwrap();
                 self.swap_viewer_context_bundle(&mut payload);
+                #[cfg(windows)]
+                if payload.fs_cache.values().any(|entry| {
+                    matches!(entry,
+                        FsCacheEntry::Video { player, .. } if player.native_source_epoch().is_some()
+                    )
+                }) {
+                    self.reset_native_video_input_press_state();
+                }
                 drop(payload);
             }
-            TableOp::DropTransientAsRetired(_) => drop(transient.take().unwrap()),
+            TableOp::DropTransientAsRetired(_) => {
+                let payload = transient.take().unwrap();
+                #[cfg(windows)]
+                if payload.fs_cache.values().any(|entry| {
+                    matches!(entry,
+                        FsCacheEntry::Video { player, .. } if player.native_source_epoch().is_some()
+                    )
+                }) {
+                    self.reset_native_video_input_press_state();
+                }
+                drop(payload);
+            }
             _ => unreachable!(),
         }
     }
@@ -11969,7 +11988,12 @@ mod tests {
             .last_committed_presentation();
         let native_video_was_active =
             app.native_video_close_active_for_main_backdrop(closing_presentation);
-        app.prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
+        let closing_owns_native_output = app.current_context_owns_native_video_output();
+        app.prepare_viewer_presentation_close(
+            native_video_was_active,
+            closing_presentation,
+            closing_owns_native_output,
+        );
 
         assert!(
             !app.native_video_mouse_seek_holds

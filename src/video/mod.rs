@@ -4236,7 +4236,7 @@ impl NativeVideoOutput {
             });
     }
 
-    fn set_ring_picker_overlay(
+    pub(crate) fn set_ring_picker_overlay(
         &self,
         overlay: Option<native_presenter::NativeOverlayRingPicker>,
     ) -> bool {
@@ -4257,7 +4257,7 @@ impl NativeVideoOutput {
         true
     }
 
-    fn set_ring_guide_overlay(
+    pub(crate) fn set_ring_guide_overlay(
         &self,
         overlay: Option<native_presenter::NativeOverlayRingGuide>,
     ) -> bool {
@@ -5780,7 +5780,12 @@ fn native_window_event_should_forward_to_app(
     event: &native_window::NativeVideoWindowEvent,
     overlay_forwards: bool,
 ) -> bool {
-    overlay_forwards || native_window::native_video_mouse_seek_hold_terminal(event)
+    overlay_forwards
+        || matches!(
+            event,
+            native_window::NativeVideoWindowEvent::MouseActivationEaten(_)
+        )
+        || native_window::native_video_mouse_seek_hold_terminal(event)
 }
 
 #[cfg(windows)]
@@ -20885,6 +20890,44 @@ mod tests {
                 super::window_event_belongs_to_generation(&envelope(epoch, generation), CURRENT),
                 accepted,
                 "{label}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn activation_1149_eaten_fact_is_ordered_and_forwarded_only_after_generation_gate() {
+        use crate::video::native_window::{
+            NativeVideoMouseActivationEvent, NativeVideoWindowEvent,
+            NativeVideoWindowEventEnvelope, NativeVideoWindowSource,
+        };
+        let event = NativeVideoWindowEvent::MouseActivationEaten(NativeVideoMouseActivationEvent {
+            receipt: crate::mouse_seek_debug::test_receipt(1149),
+            owner: crate::video::native_window::test_mouse_input_owner(),
+        });
+        assert!(super::native_window_event_should_forward_to_app(
+            &event, false
+        ));
+        assert!(
+            super::native_output_event_latest_slot(&super::NativeVideoOutputEvent::Window(
+                event.clone()
+            ))
+            .is_none()
+        );
+        for (epoch, generation, expected) in [(7, 7, true), (6, 7, false), (7, 6, false)] {
+            let envelope = NativeVideoWindowEventEnvelope {
+                sequence: 1,
+                epoch,
+                generation,
+                source: NativeVideoWindowSource::Presenter,
+                event: event.clone(),
+                raise_diagnostic: None,
+                #[cfg(feature = "test-script")]
+                smoke_metadata: None,
+            };
+            assert_eq!(
+                super::window_event_belongs_to_generation(&envelope, 7),
+                expected
             );
         }
     }
