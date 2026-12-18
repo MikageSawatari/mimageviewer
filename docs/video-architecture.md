@@ -5153,7 +5153,10 @@ Ready / NoFrame は確定済み、Superseded は未確定。同じ worker の確
 
 ## フレーム送りの停止位置と再開 (§1.1150)
 
-EngineActor は `frame_step_epoch` で送りの seek 世代を識別し、通常の seek (内部の周回を含む) で解除する。
+EngineActor は `frame_step_epoch` で送りの seek 世代を識別し、通常の seek (内部の周回を含む) と
+最初の Playing への遷移で解除する。max の計算はその遷移前に済ませる。
+同じ世代の Play→Pause→Play は印が外れているので今のままの停止位置から再開し、
+BufferStarved→Pause→BufferReady の再入場にも古い送りの位置を使わない。
 映像を要求する停止の readiness が揃ったときは、`FirstFrameReady` の PTS (表示したフレーム) を
 engine と AvClock の停止位置にする。音楽ビュー・音声のみ・通常の停止中 seek は従来のまま。
 再開は `max(停止位置, 同じ世代で採用済みの音声位置)`、音声なしは停止位置から。

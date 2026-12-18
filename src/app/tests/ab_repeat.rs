@@ -625,10 +625,13 @@ fn frame_step_settled_pause_then_play_preserves_ab_and_bookmark_boundary_crossin
                 let player = app.fs_video_player(idx).unwrap();
                 player.set_playing_with_origin(true, PlaybackStartOrigin::UserPlay);
                 assert!(player.is_playing());
-                let anchor = player.engine_resume_position_for_test();
-                assert_eq!(anchor, picture.max(base));
+                player.freeze_playback_position_for_test();
+                let resumed = player.position();
+                assert_eq!(resumed, picture.max(base));
                 // Supply the first playback tick's position without wall-clock sleeps.
-                player.set_position_for_test(anchor + delay_secs);
+                player.set_frozen_position_for_test(resumed + delay_secs);
+                assert!(player.is_playing());
+                assert_eq!(player.position(), resumed + delay_secs);
                 app.tick_native_video_loop_boundary(idx);
                 let player = app.fs_video_player(idx).unwrap();
                 assert_eq!(
@@ -659,9 +662,9 @@ fn frame_step_in_flight_play_keeps_last_paused_base_for_boundary_detection() {
     player.set_playing_with_origin(true, PlaybackStartOrigin::UserPlay);
     player.complete_frame_step_for_test(9.96, 10.0);
     assert_eq!(player.engine_state_name(), "Playing");
-    let anchor = player.engine_resume_position_for_test();
-    assert_eq!(anchor, 10.0);
-    player.set_position_for_test(anchor);
+    player.freeze_playback_position_for_test();
+    assert_eq!(player.position(), 10.0);
+    assert!(player.is_playing());
     app.tick_native_video_loop_boundary(idx);
     let player = app.fs_video_player(idx).unwrap();
     assert_eq!(player.current_seek_serial(), serial + 1);

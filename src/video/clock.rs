@@ -649,6 +649,14 @@ impl AvClock {
         );
     }
 
+    #[cfg(test)]
+    pub(super) fn freeze_anchor_for_test(&self) {
+        // Preserve the actual AvClock anchor PTS and playing flag; suppress only
+        // wall extrapolation so headless boundary ticks read an exact position.
+        let pts = self.master_clock.anchor().pts_secs;
+        self.set_paused_position(pts);
+    }
+
     /// **EngineActor 専用**: `Buffering` / `Seeking` / `Loading` / `Paused` / `Eof` の
     /// いずれかに遷移したときに呼ぶ。anchor を指定 pts で Frozen にし、`playing` フラグを
     /// false に下げる。`now_secs()` は pts をそのまま返すようになり、wall extrapolation が

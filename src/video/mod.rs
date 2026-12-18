@@ -12134,7 +12134,20 @@ impl VideoPlayer {
             .as_ref()
             .expect("frame-step fixture needs metadata");
         let mut actor = self.engine.lock().unwrap();
-        let epoch = actor.current_seek_epoch();
+        let request = self
+            .clock
+            .take_seek_request()
+            .expect("frame-step request must be pending");
+        let clock::SeekRequestKind::FrameStep {
+            base_secs: requested_base,
+            ..
+        } = request.kind
+        else {
+            panic!("expected frame-step request, got {:?}", request.kind);
+        };
+        assert_eq!(requested_base, base_secs);
+        assert_eq!(request.serial, actor.current_seek_epoch());
+        let epoch = request.serial;
         actor.handle_decoder_event(engine::state::DecoderEvent::InfoReceived {
             epoch,
             duration_secs: info.duration_secs,
@@ -12221,8 +12234,14 @@ impl VideoPlayer {
     }
 
     #[cfg(test)]
-    pub(crate) fn engine_resume_position_for_test(&self) -> f64 {
-        self.engine.lock().unwrap().clock().anchor().pts_secs
+    pub(crate) fn freeze_playback_position_for_test(&self) {
+        self.clock.freeze_anchor_for_test();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_frozen_position_for_test(&self, position_secs: f64) {
+        // set_paused_position replaces the anchor without changing is_playing.
+        self.clock.set_paused_position(position_secs);
     }
 
     #[cfg(all(test, windows))]
@@ -17609,7 +17628,6 @@ mod tests {
             player.set_position_for_test(10.0);
             player.set_last_displayed_pts_for_test(10.0);
             player.step_frame(1);
-            player.clock.take_seek_request().unwrap();
             // The helper manually clears the override, modelling settled presentation.
             player.complete_frame_step_for_test(10.0, 10.04);
             assert_eq!(player.engine_state_name(), "Paused");

@@ -121,11 +121,12 @@ r1〜r3 では、送りの途中のあらゆる窓 (開始の順序・公開と 
    `VideoPlayer::seek_paused_frame_step_internal` は `handle_seek_request(base)` の代わりに新しい
    `handle_frame_step_seek_request(base)` を呼び、中で `handle_seek_request` の後に `frame_step_epoch = Some(今の世代)`。
    通常の `handle_seek_request` (EOF の周回・loop・内部の seek を含む) は最初に `None` に戻す。
-   これ以外の解除はしない。使う場所は下の 2・3 の 2 か所だけで、どちらも「今の世代と一致するか」で判定する。
-   Play / Pause / 非ループ EOF は世代を進めないが、readiness (下の 2) は世代が進んだ後の Buffering でしか起きない
-   (本番で Buffering に入るのは `SeekCompleted` と `InfoReceived` だけ。`BufferStarved` は本番で送られない) ので、
-   readiness の判定は世代の一致で足りる。再開 (下の 3) は max を取るだけなので、同じ世代で Play→Pause→Play しても
-   `max(今の停止位置, 音声の位置) = 今の停止位置` で何も変わらない (Pause で凍結した時計は採用済みの音声の位置以上)。
+   **最初の Playing への遷移 (`transition_to_playing`) でも `None` に戻す。** 下の 2・3 の max はその遷移前に計算する。
+   印の寿命は「送りの seek から最初の再生開始まで」に閉じる。使う場所は下の 2・3 の 2 か所だけで、
+   どちらも「今の世代と一致するか」で判定する。Play / Pause / 非ループ EOF は世代を進めないが、
+   同じ世代の Play→Pause→Play は既に印が外れているので今のままの停止位置から再開する。
+   同じ世代の BufferStarved→Pause→BufferReady でも古い送りの表示 PTS・音声位置は使わない
+   (`BufferStarved` は本番では送られない)。
 2. **readiness の停止位置。** `try_transition_from_buffering` で `frame_step_epoch == Some(latch.epoch)`、`autoplay = false`、
    `requirements.first_frame` (映像の readiness を要求する = 動画の表示。音楽ビュー・音声のみは false で今のまま)、
    `latch.first_frame_pts == Some(p)` のとき、`transition_to_paused(p)` (engine の内部時計と `AvClock`)。
@@ -208,7 +209,11 @@ r1〜r3 では、送りの途中のあらゆる窓 (開始の順序・公開と 
   - 通常の停止中 seek (`handle_seek_request`) は今のまま音声の pts。送りの後の通常 seek で `frame_step_epoch` が外れ、その世代の readiness は今のまま。
   - autoplay になった場合 (送りの途中で Play) は Playing で anchor が `max(P, a)` (順送り P、逆送り a)。音楽ビュー (`requirements.first_frame = false`) と音声のみは今のまま。
   - `handle_play`: 順送り (a = 10.0、P = 10.04) で再開 anchor 10.04、逆送り (P = 9.96、a = 10.0) で 10.0、音声なしで P。
-    同じ世代で Play → Pause (時計 10.5) → Play で 10.5。通常の停止中 seek の後は今のまま。
+    同じ世代で Play → Pause (時計 10.5) → Play で 10.5。最初の Playing で印が外れていることと、
+    遅い BufferReady の音声位置が 10.5 より先でも 2 回目の再開に使わないことを確認する。
+    同じ世代の Playing → BufferStarved → Pause → BufferReady は新しい音声 readiness の位置で停止し、
+    古い送りの表示 PTS に戻らない。通常の停止中 seek の後は今のまま。
+  - SeekCompleted → BufferReady → FirstFrameReady の順でも、表示待ちの間は Buffering、完了後は表示 PTS で停止する。
 - `VideoPlayer` (mod.rs):
   - 既存の `current_marker_after_frame_step_readiness_with_and_without_audio` の期待を、音声ありでも
     `user_seek_base_secs() == position() == 10.04` に改める (修正前に落ちる)。このテストは presenter の公開を模して override を
