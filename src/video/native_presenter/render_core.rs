@@ -21061,7 +21061,9 @@ mod chrome_suppression_interaction_tests {
                     description: format!("row {n}"),
                 })
                 .collect();
-            state.shortcut_help = Arc::new(help);
+            let mut metadata = native_hud_multitrack_fixture_metadata();
+            metadata.shortcut_help = Arc::new(help);
+            state.set_metadata(Some(metadata));
             state.shortcut_help_open = true;
             for _ in 0..4 {
                 frame(&mut state);
