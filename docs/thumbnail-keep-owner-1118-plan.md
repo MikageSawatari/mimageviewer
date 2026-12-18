@@ -1,6 +1,6 @@
 # §1.1118 連動の窓で一覧のサムネイル保持帯を落とさない — 設計
 
-- 状態: 実装済み (2026-12-18、ブランチ `claude/thumb-keep-1118-91ec1f`)。設計レビュー 2 回目、実装レビュー 3 回目 (`0b1122448`) で GPT-6.3 Astra / high が ACCEPT (どちらも構造的修正であることに明示で合意)。agy は実装 `45a54b210` に ACCEPT。master への取り込み後の lib 全件で、§4-7 の契約に合わない古い期待 (非 main の context の `keep_range == (0, 1)`) が `pdf_render_epoch` の 1 件に残っていたのを `eefcd0a9b` で直した (非 main は Grid 帯を持たず `(0, 0)`、ページ 0 は exact 需要で `keep_set` と共有集合に残る)。実装レビュー 4 回目で Astra が ACCEPT。実機は未確認。設計担当 = ClaudeCode Opus 5.5、実装 = Codex GPT-6.1 Sol、独立レビュー = GPT-6.3 Astra。
+- 状態: 実装済み (2026-12-18、ブランチ `claude/thumb-keep-1118-91ec1f`)。設計レビュー 2 回目、実装レビュー 3 回目 (`0b1122448`) で GPT-6.3 Astra / high が ACCEPT (どちらも構造的修正であることに明示で合意)。agy は実装 `45a54b210` に ACCEPT。master への取り込み後の lib 全件で、§4-7 の契約に合わない古い期待 (非 main の context の `keep_range == (0, 1)`) が `pdf_render_epoch` の 1 件に残っていたのを `eefcd0a9b` で直した (非 main は Grid 帯を持たず `(0, 0)`、ページ 0 は exact 需要で `keep_set` と共有集合に残る)。実装レビュー 4 回目で Astra が ACCEPT。実機はサブ PC2 で連動の窓 (`--view`) を確認済み (2026-12-18、§6.1)。独立窓の確認は未実施。設計担当 = ClaudeCode Opus 5.5、実装 = Codex GPT-6.1 Sol、独立レビュー = GPT-6.3 Astra。
 - 起点: [next-release-backlog §1.1118](next-release-backlog.md)。detached の述語に触れるので
   [detached-rework-plan §2](detached-rework-plan.md#2-憲法-全ステージ共通の不変条件禁止事項-️-最重要) の手順に従い、
   合意を §11 に記録する。
@@ -176,3 +176,20 @@ fork した子の保持集合 (実装レビュー 1・2 回目): split は元の
 - perf ログで、同じ操作の間の `[queue] push` と `idle_upgrade_enqueue` が、初回の読み込み分の後ほぼ増えないこと
   (修正前は約 5 秒で push 30 回・idle_upgrade_enqueue 101 回)。
 - 独立窓 (ピン留めした別窓) でも同じ操作をして、メインの一覧の表示が変わらないこと。
+
+### 6.1 サブ PC2 の結果 (2026-12-18)
+
+観測者はサブ PC2 の Claude。ビルドは master @ `3b351742b` の dev-runtime。素材は自作の 3200×2400 の JPEG 28 枚で、データは試験用の `--data-dir`。
+報告・写真・ログは `C:\home\mimageviewer-subpc\v640m\1118\results-return\` (report-1118.md)。
+
+- **一覧のサムネイル**: 連動の窓 (`--view`) を開いたまま、右パネル・左パネル・下のシークバーを各 5 回出し入れした。
+  - 一覧はサムネイルのままで、灰色や読み込み中の表示は写真に写らなかった。
+  - 写真は 2 秒おきの静止画なので、その間の一瞬のちらつきは拾えていない。
+- **数**: 閲覧の窓を開いた後 (B-3) から閉じた後 (F-2) まで、`[queue] push` は 3、`idle_upgrade_enqueue` は 56 のままで、1 つも増えなかった。
+  - 修正前は約 5 秒で push 30 回・enqueue 101 回だった。
+- **閲覧の窓を開いた瞬間だけ増えた (push +1 行 (+28H)、enqueue +28)**。これは §1.1118 の外の、既存の動き。
+  - `--view` は動いている mIV へ渡され、起動時の開く要求と同じ経路 (`startup_ops.rs` の `load_folder_or_convert_archive_with_auto_fullscreen_classified_with_navigation_at_stage` → `open_startup_file_if_visible`) を通る。
+  - この経路は、親のフォルダがすでに一覧に出ていても読み直す。ログでも `items_generation` が 1→2 に変わっている。
+  - 新しい世代でサムネイルを取り直し、28 枚ともキャッシュから読んだ。キャッシュから読んだサムネイルは高画質化の対象 (`UpgradeableCache`) なので、28 件が 1 回だけ積まれた。最初の起動時の 28 件と同じ形。
+  - §1.1118 はこの経路に触れていない。同じフォルダなら読み直さない、という改善は別件。
+- **未実施**: 独立窓 (ピン留めした別窓) での確認。
