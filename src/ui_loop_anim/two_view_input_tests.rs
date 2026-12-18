@@ -31,6 +31,140 @@ fn full_panel_contents(ui: &mut egui::Ui, session: &mut Session) {
 }
 
 #[test]
+fn two_view_headings_stay_inside_frames_and_edit_heading_click_places_point() {
+    let _input = crate::key_input::lock_test_input();
+    let render = render_state();
+    for aspect in AspectRatio::ALL {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let mut s = fixture(&render, &ctx, manual(), Tool::Brush);
+        Arc::make_mut(&mut edit_mut(&mut s).doc).layers[0].effect = EffectKind::Flow.effect();
+        target(&mut s, Some(1), CanvasMode::Effect);
+        s.ui.aspect = aspect;
+        s.ui.zoom = 3.; // The work image covers the heading, including its top-left corner.
+        let mut frames = (egui::Rect::NOTHING, egui::Rect::NOTHING);
+        let mut layout_texts = Vec::new();
+        let mut color_texts = Vec::new();
+        // Area fades its painter, including TextShape::fallback_color. Positions
+        // are read from the steady layout passes; the colour is read from one
+        // later pass past the fade (a long time step also expires notices, which
+        // changes the footer height and so the split, so positions are not read there).
+        let fade_done = f64::from(ctx.global_style().animation_time) + 1.;
+        let mut draw = |time: Option<f64>, texts: &mut Vec<egui::epaint::TextShape>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    focused: true,
+                    time,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280., 800.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let row = ui
+                        .spacing()
+                        .interact_size
+                        .y
+                        .max(ui.text_style_height(&egui::TextStyle::Heading));
+                    // Same row height as the product's modal layout (row height, not font size).
+                    let layout =
+                        ModalLayout::new(ctx.content_rect(), row, ui.spacing().item_spacing.y);
+                    frames = split_canvas(layout.canvas, aspect.ratio(edit(&s).doc.work_size) > 1.);
+                    draw_session_with_input(
+                        &ctx,
+                        &mut s,
+                        Instant::now(),
+                        &crate::keymap::Keymap::default(),
+                        Some(&render),
+                        false,
+                    )
+                    .unwrap();
+                    *texts = super::super::tests::modal_text_shapes(&ctx);
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        for _ in 0..3 {
+            draw(Some(0.), &mut layout_texts);
+        }
+        draw(Some(fade_done), &mut color_texts);
+        drop(draw);
+        let texts = layout_texts;
+        let mut click = egui::Pos2::ZERO;
+        for (label, frame) in [("編集", frames.0), ("プレビュー", frames.1)] {
+            let headings: Vec<_> = texts
+                .iter()
+                .filter(|text| text.galley.job.text == label)
+                .collect();
+            assert_eq!(headings.len(), 1);
+            let heading = headings[0];
+            assert!(frame.contains_rect(
+                egui::Rect::from_min_size(heading.pos, heading.galley.size()).expand(3.)
+            ));
+            assert_eq!(heading.pos, frame.min + egui::vec2(8., 8.));
+            let faded_in: Vec<_> = color_texts
+                .iter()
+                .filter(|text| text.galley.job.text == label)
+                .collect();
+            assert_eq!(faded_in.len(), 1);
+            assert_eq!(
+                faded_in[0].fallback_color,
+                ctx.global_style().visuals.weak_text_color()
+            );
+            if label == "編集" {
+                click = heading.pos + egui::vec2(1., 1.);
+            }
+        }
+        let expected = CanvasTransform::fit(
+            frames.0.shrink(8.),
+            edit(&s).doc.work_size,
+            s.ui.zoom,
+            s.ui.pan,
+        )
+        .inverse(click)
+        .unwrap();
+        for pressed in [true, false] {
+            ctx.run_ui(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280., 800.),
+                    )),
+                    events: vec![
+                        egui::Event::PointerMoved(click),
+                        screen_button(click, pressed, egui::PointerButton::Primary),
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    draw_session_with_input(
+                        ui.ctx(),
+                        &mut s,
+                        Instant::now(),
+                        &crate::keymap::Keymap::default(),
+                        Some(&render),
+                        false,
+                    )
+                    .unwrap();
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+        assert_eq!(
+            s.ui.path.len(),
+            1,
+            "heading must not intercept the edit canvas press"
+        );
+        for axis in 0..2 {
+            // f32 rounding through the zoom-3 transform; 1e-4 is under 0.3 px of the work image.
+            assert!((s.ui.path[0][axis] - expected[axis]).abs() < 1e-4);
+        }
+    }
+}
+
+#[test]
 fn two_view_point_effect_selection_addition_and_reselection_modes() {
     use egui_kittest::kittest::Queryable;
     let _input = crate::key_input::lock_test_input();

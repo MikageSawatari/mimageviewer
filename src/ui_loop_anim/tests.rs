@@ -29,6 +29,90 @@ pub(super) fn state() -> LoopAnimUiState {
     }
 }
 
+pub(super) fn modal_text_shapes(ctx: &egui::Context) -> Vec<egui::epaint::TextShape> {
+    fn collect(shape: &egui::Shape, out: &mut Vec<egui::epaint::TextShape>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.clone()),
+            egui::Shape::Vec(children) => {
+                for child in children {
+                    collect(child, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    ctx.graphics(|graphics| {
+        let mut out = Vec::new();
+        if let Some(list) = graphics.get(modal_layer()) {
+            for clipped in list.all_entries() {
+                collect(&clipped.shape, &mut out);
+            }
+        }
+        out
+    })
+}
+
+#[test]
+fn two_view_effect_guidance_only_for_point_effect_mode() {
+    use egui_kittest::kittest::Queryable;
+    let path_hint = "編集の画面でクリックして点を置き、ダブルクリックか「線を確定」で決めます。";
+    let ripple_hint = "編集の画面でクリックして中心を置き、中心をドラッグして動かします。";
+    for kind in EffectKind::ALL {
+        for mode in [CanvasMode::Effect, CanvasMode::Range] {
+            let mut doc = document();
+            doc.layers.truncate(1);
+            doc.layers[0].effect = kind.effect();
+            let mut state = state();
+            state.canvas_mode = mode;
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(400., 2200.))
+                .build_ui_state(
+                    |ui, (doc, state)| {
+                        panel_body(ui, doc, state, None);
+                    },
+                    (doc, state),
+                );
+            h.run();
+            let path =
+                mode == CanvasMode::Effect && matches!(kind, EffectKind::Flow | EffectKind::Sway);
+            let ripple = mode == CanvasMode::Effect && kind == EffectKind::Ripple;
+            assert_eq!(
+                h.query_by_label(path_hint).is_some(),
+                path,
+                "{kind:?} {mode:?}"
+            );
+            assert_eq!(
+                h.query_by_label(ripple_hint).is_some(),
+                ripple,
+                "{kind:?} {mode:?}"
+            );
+            if path || ripple {
+                let hint = h
+                    .get_by_label(if path { path_hint } else { ripple_hint })
+                    .rect();
+                let button = h.get_by_label("範囲を編集").rect();
+                assert!(hint.top() >= button.bottom());
+                assert!(hint.bottom() <= h.get_by_label("効果の名前").rect().top());
+            }
+        }
+    }
+}
+
+#[test]
+fn loop_anim_panel_reserves_full_floating_scrollbar_and_inner_margin() {
+    let ctx = egui::Context::default();
+    ctx.run_ui(Default::default(), |ui| {
+        let scroll = &mut ui.spacing_mut().scroll;
+        scroll.floating_allocated_width = 0.;
+        scroll.bar_width = 10.;
+        scroll.bar_inner_margin = 4.;
+        reserve_panel_scrollbar(ui);
+        crate::test_ui::scroll_layout::ScrollGutter::assert_reserved_width(&ui.spacing().scroll);
+    })
+    .drop_without_applying_deltas();
+}
+
 #[test]
 fn two_view_split_canvas_uses_output_aspect_and_fits_without_overlap() {
     let canvas = egui::Rect::from_min_size(egui::pos2(20., 30.), egui::vec2(800., 600.));

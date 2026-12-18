@@ -1982,6 +1982,14 @@ fn panel_body_with_target(
                         }
                     }
                 });
+                let hint = if matches!(layer.effect, LoopAnimEffect::Ripple(_)) {
+                    "編集の画面でクリックして中心を置き、中心をドラッグして動かします。"
+                } else {
+                    "編集の画面でクリックして点を置き、ダブルクリックか「線を確定」で決めます。"
+                };
+                if state.canvas_mode == CanvasMode::Effect {
+                    ui.label(hint);
+                }
             }
             ui.heading(layer.effect.kind().label());
             let name = crate::ime_focus::show_singleline(ui, &mut layer.name, None, |edit| {
@@ -2219,6 +2227,24 @@ fn split_canvas(canvas: egui::Rect, landscape: bool) -> (egui::Rect, egui::Rect)
             egui::Rect::from_min_max(egui::pos2(canvas.right() - half, canvas.top()), canvas.max),
         )
     }
+}
+
+// Paint only: the heading must not allocate space or intercept canvas input.
+fn paint_canvas_heading(ui: &egui::Ui, rect: egui::Rect, text: &str) {
+    let painter = ui.painter().with_clip_rect(rect);
+    let color = ui.visuals().weak_text_color();
+    let galley = painter.layout_no_wrap(
+        text.into(),
+        egui::TextStyle::Small.resolve(ui.style()),
+        color,
+    );
+    let pos = rect.min + egui::vec2(8., 8.);
+    painter.rect_filled(
+        egui::Rect::from_min_size(pos, galley.size()).expand(3.),
+        3.,
+        ui.visuals().window_fill().gamma_multiply(0.85),
+    );
+    painter.galley(pos, galley, color);
 }
 
 fn paint_preview(
@@ -3015,6 +3041,7 @@ fn record_panel_scroll(
     scroll: &egui::scroll_area::ScrollAreaOutput<egui::Rect>,
     bounds: egui::Rect,
 ) {
+    crate::test_ui::scroll_layout::ScrollGutter::assert_reserved_width(&ui.spacing().scroll);
     let gutter = crate::test_ui::scroll_layout::ScrollGutter::from_output(ui.ctx(), scroll);
     ui.ctx().data_mut(|data| {
         data.insert_temp(
@@ -3260,6 +3287,8 @@ fn draw_session_with_input(
                         ui.scope_builder(egui::UiBuilder::new().max_rect(preview_rect), |ui| {
                             paint_preview(ui, edit, &session.ui, phase, session.export_options.format);
                         });
+                        paint_canvas_heading(ui, edit_rect, "編集");
+                        paint_canvas_heading(ui, preview_rect, "プレビュー");
                     }
                     if matches!(session.ui.playback, Playback::Playing { .. }) {
                         ctx.request_repaint();

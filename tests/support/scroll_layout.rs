@@ -23,6 +23,13 @@ pub(crate) struct ScrollGutter {
 }
 
 impl ScrollGutter {
+    pub fn assert_reserved_width(scroll: &egui::style::ScrollStyle) {
+        assert!(
+            scroll.floating_allocated_width >= scroll.bar_inner_margin + scroll.bar_width,
+            "floating scrollbar reservation must include its inner margin and full bar width"
+        );
+    }
+
     pub fn from_output(
         ctx: &egui::Context,
         output: &egui::scroll_area::ScrollAreaOutput<egui::Rect>,
@@ -157,9 +164,27 @@ mod tests {
 
     #[test]
     fn scroll_content_gutter_accepts_reserved_floating_bar_at_both_scales() {
+        let scroll = egui::style::ScrollStyle {
+            floating_allocated_width: 14.0,
+            bar_inner_margin: 4.0,
+            bar_width: 10.0,
+            ..Default::default()
+        };
+        ScrollGutter::assert_reserved_width(&scroll);
         for scale in [1.0, 2.0] {
             gutter_layout(14.0, scale).assert_no_overlap(scale);
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "floating scrollbar reservation must include")]
+    fn scroll_content_gutter_detects_missing_inner_margin_reservation() {
+        ScrollGutter::assert_reserved_width(&egui::style::ScrollStyle {
+            floating_allocated_width: 10.0,
+            bar_inner_margin: 4.0,
+            bar_width: 10.0,
+            ..Default::default()
+        });
     }
 
     #[test]

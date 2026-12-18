@@ -147,6 +147,17 @@ mod gpu_tests {
                         );
                         if pass == 1 {
                             rects = callback_rects(ui.ctx());
+                            assert!(
+                                super::super::tests::modal_text_shapes(ui.ctx()).iter().all(
+                                    |text| {
+                                        !matches!(
+                                            text.galley.job.text.as_str(),
+                                            "編集" | "プレビュー"
+                                        )
+                                    }
+                                ),
+                                "frozen child phases must not have two-view headings"
+                            );
                         }
                     },
                 )

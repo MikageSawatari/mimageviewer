@@ -494,7 +494,10 @@ mod gpu_tests {
         let app = super::super::tests::app();
         let render = render_state();
         for scale in [1.0, 2.0] {
-            for phase in ["editing", "reset", "clear", "done"] {
+            for phase in ["editing", "empty", "reset", "clear", "done"] {
+                if phase == "empty" && scale != 1.0 {
+                    continue;
+                }
                 let ctx = egui::Context::default();
                 let mut edit = ready(&app, &render, &ctx);
                 if phase == "editing" {
@@ -566,7 +569,7 @@ mod gpu_tests {
                 // Header height is font-dependent; compare its horizontal bounds here.
                 assert!((close.right() - layout.header.right()).abs() <= 1.0 / scale);
                 assert!(harness.ctx.content_rect().contains_rect(close));
-                if phase == "editing" || phase == "done" {
+                if phase == "editing" || phase == "empty" || phase == "done" {
                     let (scroll, bounds, gutter) = harness
                         .ctx
                         .data(|data| {
@@ -575,14 +578,22 @@ mod gpu_tests {
                             )
                         })
                         .unwrap();
-                    scroll.assert_height(HeightExpectation::Scrolls, bounds, scale);
-                    gutter.assert_no_overlap(scale);
+                    if phase == "empty" {
+                        scroll.assert_height(HeightExpectation::Fits, bounds, scale);
+                        assert!(
+                            gutter.bar.is_none(),
+                            "fitting panel must not show a scrollbar"
+                        );
+                    } else {
+                        scroll.assert_height(HeightExpectation::Scrolls, bounds, scale);
+                        gutter.assert_no_overlap(scale);
+                    }
                 }
                 harness.get_by_label("×").click();
                 harness.run_steps(3);
                 let (_, closed, action) = harness.state();
                 match phase {
-                    "editing" => assert!(*closed && action.is_none()),
+                    "editing" | "empty" => assert!(*closed && action.is_none()),
                     "reset" => assert!(!closed && matches!(action, Some(ModalAction::CancelReset))),
                     "clear" => {
                         assert!(!closed && matches!(action, Some(ModalAction::CancelClearFixed)))

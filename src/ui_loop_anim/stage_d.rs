@@ -319,8 +319,10 @@ impl Editing {
                 state.mask.tool = crate::app::LocalAdjustMaskTool::Brush;
                 state.mask.target = crate::app::LocalAdjustMaskEditTarget::Base;
                 state.mask.paint = true;
-                self.notice
-                    .push_str("。動かす所を塗ってください。揺らぎと光の走りは別々に塗ります");
+                self.notice = format!(
+                    "動かす所を塗ってください。揺らぎと光の走りは別々に塗ります。{}",
+                    self.notice
+                );
                 Ok(PresetAdoption::Adopted(None))
             }
         }

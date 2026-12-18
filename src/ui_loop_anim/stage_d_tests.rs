@@ -659,7 +659,7 @@ pub(super) mod gpu_tests {
                     PresetKind::Breath => "被写体を選ぶには編集用の追加ファイルが必要です",
                     PresetKind::SlowZoom => "プリセット「ゆっくり寄る」: カメラを置き換えました",
                     PresetKind::WaterSurface => {
-                        "プリセット「水面のきらめき」を入れました: 揺らぎ・光の走り。今の効果に足しました。動かす所を塗ってください。揺らぎと光の走りは別々に塗ります"
+                        "動かす所を塗ってください。揺らぎと光の走りは別々に塗ります。プリセット「水面のきらめき」を入れました: 揺らぎ・光の走り。今の効果に足しました"
                     }
                     PresetKind::Snow => {
                         "プリセット「雪が降る」を入れました: 粒子。今の効果に足しました"
@@ -798,7 +798,42 @@ pub(super) mod gpu_tests {
         );
         assert_eq!(
             edit.notice,
-            "プリセット「水面のきらめき」を入れました: 揺らぎ・光の走り。今の効果に足しました。動かす所を塗ってください。揺らぎと光の走りは別々に塗ります"
+            "動かす所を塗ってください。揺らぎと光の走りは別々に塗ります。プリセット「水面のきらめき」を入れました: 揺らぎ・光の走り。今の効果に足しました"
         );
+        crate::ui_fonts::configure_fonts(&ctx);
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(326., 25.),
+                )),
+                ..Default::default()
+            },
+            |ui| editing_status(ui, false, &edit.notice),
+        );
+        let visible: String = output
+            .shapes
+            .iter()
+            .filter_map(|shape| {
+                if let egui::Shape::Text(text) = &shape.shape {
+                    (text.galley.job.text == edit.notice).then(|| {
+                        assert_eq!(text.galley.rows.len(), 1);
+                        text.galley
+                            .rows
+                            .iter()
+                            .flat_map(|row| row.row.glyphs.iter())
+                            .map(|glyph| glyph.chr)
+                            .collect::<String>()
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert!(
+            visible.starts_with("動かす所を塗ってください。"),
+            "visible status: {visible}"
+        );
+        output.drop_without_applying_deltas();
     }
 }
