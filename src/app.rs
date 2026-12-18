@@ -36877,7 +36877,11 @@ impl App {
         if surface == VideoKeyActionSurface::Native {
             self.show_native_video_overlay_toast(text, false);
         } else {
-            self.show_feedback_toast_on(text, ActionSurface::Viewer);
+            self.show_music_feedback(
+                self.fullscreen_idx,
+                text,
+                crate::feedback::FeedbackKind::Info,
+            );
         }
         ctx.request_repaint_of(egui::ViewportId::ROOT);
         self.request_native_video_hud_repaint(ctx);
@@ -102808,6 +102812,36 @@ impl App {
         );
     }
 
+    /// Music operations keep their input context while the VST shell may own rendering.
+    /// FX can be toggled without a current item; that case retains the egui Viewer target.
+    pub(crate) fn show_music_feedback(
+        &mut self,
+        fs_idx: Option<usize>,
+        text: String,
+        kind: crate::feedback::FeedbackKind,
+    ) {
+        #[cfg(windows)]
+        if self.music_vst_shell.is_some_and(|shell| {
+            shell.activated && Some(shell.fs_idx) == fs_idx && self.fullscreen_idx == fs_idx
+        }) {
+            self.show_native_video_feedback(
+                text,
+                false,
+                kind,
+                crate::feedback::FeedbackTiming::Seconds(1.8),
+            );
+            return;
+        }
+        #[cfg(not(windows))]
+        let _ = fs_idx;
+        self.publish_feedback_toast(
+            text,
+            Some(ActionSurface::Viewer),
+            kind,
+            crate::feedback::FeedbackTiming::Seconds(crate::feedback::FEEDBACK_TOAST_DURATION),
+        );
+    }
+
     pub(crate) fn show_feedback_warning_on(&mut self, text: String, surface: ActionSurface) {
         self.publish_feedback_toast(
             text,
@@ -109115,7 +109149,7 @@ impl App {
         #[cfg(windows)]
         {
             if self.fs_music_view_active(fs_idx) {
-                self.show_feedback_toast_on(toast, ActionSurface::Viewer);
+                self.show_music_feedback(Some(fs_idx), toast, crate::feedback::FeedbackKind::Info);
             } else {
                 self.show_native_video_overlay_toast(toast, false);
             }
@@ -109587,16 +109621,18 @@ impl App {
             return;
         }
         if self.video_continuous_mode.is_enabled() {
-            self.show_feedback_warning_on(
+            self.show_music_feedback(
+                Some(fs_idx),
                 "連続再生中はループ無効".to_string(),
-                ActionSurface::Viewer,
+                crate::feedback::FeedbackKind::Warning,
             );
             return;
         }
         if !self.player_ab_repeat(fs_idx).is_off() {
-            self.show_feedback_warning_on(
+            self.show_music_feedback(
+                Some(fs_idx),
                 "A-B リピート中はループを切り替えられません".into(),
-                ActionSurface::Viewer,
+                crate::feedback::FeedbackKind::Warning,
             );
             return;
         }
@@ -109607,7 +109643,11 @@ impl App {
         self.settings.video_loop = !matches!(next, crate::settings::VideoLoopMode::Off);
         self.settings.save();
         self.apply_music_loop_mode(fs_idx);
-        self.show_feedback_toast_on(format!("ループ: {}", next.label()), ActionSurface::Viewer);
+        self.show_music_feedback(
+            Some(fs_idx),
+            format!("ループ: {}", next.label()),
+            crate::feedback::FeedbackKind::Info,
+        );
     }
 
     /// 音楽ビューの連続再生モード切替 (HUD の連続再生ボタン)。共有 `video_continuous_mode`。
@@ -109636,7 +109676,11 @@ impl App {
             self.settings.save();
         }
         self.apply_current_media_loop_mode(fs_idx);
-        self.show_feedback_toast_on(mode.label().to_string(), ActionSurface::Viewer);
+        self.show_music_feedback(
+            Some(fs_idx),
+            mode.label().to_string(),
+            crate::feedback::FeedbackKind::Info,
+        );
     }
 
     /// 音声の連続再生 EOF ハンドラ (映像 `handle_video_continuous_eof` の音声版)。

@@ -1901,9 +1901,10 @@ impl App {
             })
         {
             if self.fs_music_view_active(fs_idx) {
-                self.show_feedback_warning_on(
+                self.show_music_feedback(
+                    Some(fs_idx),
                     message.to_string(),
-                    crate::app::ActionSurface::Viewer,
+                    crate::feedback::FeedbackKind::Warning,
                 );
             } else {
                 self.show_native_video_overlay_warning(message.to_string(), false);
@@ -13554,7 +13555,11 @@ impl App {
                 if surface == Native {
                     self.show_native_video_overlay_toast(text, false);
                 } else {
-                    self.show_feedback_toast_on(text, crate::app::ActionSurface::Viewer);
+                    self.show_music_feedback(
+                        Some(fs_idx),
+                        text,
+                        crate::feedback::FeedbackKind::Info,
+                    );
                 }
             }
             return accepted(FsKeyAction::default());
@@ -16377,7 +16382,7 @@ impl App {
     }
 
     #[cfg(windows)]
-    fn show_native_video_feedback(
+    pub(super) fn show_native_video_feedback(
         &self,
         text: String,
         centered: bool,
@@ -20176,6 +20181,98 @@ mod configurable_video_seek_dispatch_tests {
         assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 1.75);
         assert_eq!(app.settings.video_playback_speed, 1.75);
         assert_eq!(crate::settings::save_generation(), saves + 1);
+    }
+
+    #[test]
+    fn music_vst_shell_feedback_follows_activated_player_surface() {
+        use crate::ring_shortcut::{RingActionId, RingShortcutContext};
+        for shell_case in 0..4 {
+            for action in ["picker", "ab", "tile", "speed_music", "speed_native"] {
+                if action == "speed_native" && shell_case != 2 {
+                    continue;
+                }
+                let (mut app, idx) = setup_seek_app();
+                let ctx = egui::Context::default();
+                let path = std::path::PathBuf::from(r"C:\clips\feedback.mp3");
+                app.items[idx] = GridItem::Audio(path.clone());
+                let mut player =
+                    crate::video::VideoPlayer::stream_ready_disconnected_for_test(path);
+                player.set_duration_for_test(300.0);
+                player.set_position_for_test(100.0);
+                let probe = player.install_native_ui_probe_for_test();
+                app.fs_cache.insert(
+                    idx,
+                    FsCacheEntry::Video {
+                        player: Box::new(player),
+                        load_seq: 0,
+                    },
+                );
+                app.music_vst_shell = match shell_case {
+                    0 => None,
+                    _ => Some(super::super::MusicVstShell {
+                        fs_idx: if shell_case == 3 { idx + 1 } else { idx },
+                        activated: shell_case != 1,
+                    }),
+                };
+                assert!(app.fs_music_view_active(idx));
+                app.fs_feedback_toast = None;
+                app.fs_feedback_toast_surface = None;
+                let count = app.feedback_toasts_for_test.len();
+                match action {
+                    "picker" => app.set_video_continuous_mode_common(
+                        &ctx,
+                        idx,
+                        crate::video::VideoContinuousMode::Continuous,
+                    ),
+                    "ab" => {
+                        assert!(app.advance_ab_repeat(&ctx, idx, VideoKeyActionSurface::EguiMusic));
+                    }
+                    "tile" => {
+                        app.apply_ring_action(
+                            &ctx,
+                            RingShortcutContext::VideoFullscreen,
+                            RingActionId::VideoTileMode,
+                            "music-feedback-test",
+                        );
+                    }
+                    _ => {
+                        app.execute_video_key_action(
+                            &ctx,
+                            idx,
+                            KeyAction::VideoSpeedUp,
+                            if action == "speed_native" {
+                                VideoKeyActionSurface::Native
+                            } else {
+                                VideoKeyActionSurface::EguiMusic
+                            },
+                        );
+                    }
+                }
+                let native = probe.drain_toasts();
+                if shell_case == 2 {
+                    assert_eq!(native.len(), 1, "{action}");
+                    if action == "tile" {
+                        assert_eq!(native[0].0, "タイル表示は動画のみ対応です");
+                    }
+                    assert!(app.fs_feedback_toast.is_none(), "{action}");
+                    assert_eq!(app.feedback_toasts_for_test.len(), count, "{action}");
+                } else {
+                    assert!(native.is_empty(), "case={shell_case} {action}");
+                    assert!(app.fs_feedback_toast.is_some(), "{action}");
+                    if action == "tile" {
+                        assert_eq!(
+                            app.fs_feedback_toast.as_ref().unwrap().0,
+                            "タイル表示は動画のみ対応です"
+                        );
+                    }
+                    assert_eq!(
+                        app.fs_feedback_toast_surface,
+                        Some(crate::app::ActionSurface::Viewer)
+                    );
+                    assert_eq!(app.feedback_toasts_for_test.len(), count + 1, "{action}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -39762,7 +39762,7 @@ impl App {
                 .consume_action_no_repeat(ctx, KeyAction::VideoNextAudioTrack)
         {
             if let Some(label) = self.cycle_video_audio_track(fs_idx) {
-                self.show_feedback_toast_on(label, crate::app::ActionSurface::Viewer);
+                self.show_music_feedback(Some(fs_idx), label, crate::feedback::FeedbackKind::Info);
             }
             return action;
         }

@@ -5088,13 +5088,11 @@ ParkedLive の分類は NormalWheel と同じで、活性化要求にはしな�
   `publish_feedback_toast_with_delivery` が面の無い通知を native の overlay と egui の両方へ出す。音楽のループのキーの通知も同じ呼び方で、
   同じ二重表示が前からあるかは未確認。音楽の `]` が `[native-video-key]` の行を残さないのは、egui の鍵の経路を通るため (設計どおり)。
 実機確認後の修正では、キー名に角括弧を含むラベルをkeymapの共通helperで `(キー: …)` とする。
-速度キーと音楽のループキー（警告を含む）は `ActionSurface::Viewer` に限定し、FXは呼び出し元の
-`VideoKeyActionSurface` を渡す。nativeのキー・HUDはnative通知、egui音楽のキー・HUDはViewer通知を使う。
-Viewer通知は音楽表示中にはeguiだけ、native動画表示中にはnativeだけに送られる。面指定なしの通知の仕様自体は変えない。
+音楽の速度キー・ループ（警告を含む）・FX・A-B・連続再生・音声トラック関連・動画専用操作の警告は、
+`App::show_music_feedback` が通知を実際に描く面を決め、通常の音楽ビューはeguiのViewerだけ、
+対象の `music_vst_shell.activated` が真で前面を持つ間はnative overlayだけに送る。
+`fs_music_view_active` の意味と、Nativeの面として届くキー・HUDのnative通知、面指定なしの通知の仕様自体は変えない。
 EguiVideoの面指定の通知はnativeへ送る。nativeの出力が無いまれな失敗の間は出ない（割り切り）。
-音楽のA-B操作と連続再生（HUD・ゲームパッドの設定ピッカー）の通知もViewerに限定する。
-音楽表示中の音声トラック切替キー、音声トラック／音声出力の警告、ゲームパッドの動画専用操作
-（タイル表示・代表サムネイルのピン留め）の警告も同じViewer指定とし、native側の配送は変えない。
 回帰テストを追加しており、その再実行と実機再確認は検証担当が行う。
 
 自動検証（2026-10-09）: 新規9件・既存音楽配置9件・測定入力13件、全lib 10,995件成功 /
