@@ -42,27 +42,30 @@ impl ExportMaterializer {
         item: &mut BatchExportItem,
         cancel: &Arc<AtomicBool>,
     ) -> Result<PreparedMaterial, String> {
-        self.load_checked(item, cancel, false)
+        self.load_with_decoder(
+            item,
+            cancel,
+            crate::books::decode_composite_source_for_materialization,
+        )
     }
     pub(crate) fn load_still(
         &mut self,
         item: &mut BatchExportItem,
         cancel: &Arc<AtomicBool>,
     ) -> Result<PreparedMaterial, String> {
-        self.load_checked(item, cancel, true)
-    }
-    fn load_checked(
-        &mut self,
-        item: &mut BatchExportItem,
-        cancel: &Arc<AtomicBool>,
-        still: bool,
-    ) -> Result<PreparedMaterial, String> {
-        let decode = if still {
-            crate::books::decode_composite_source_for_materialization_still
-        } else {
-            crate::books::decode_composite_source_for_materialization
-        };
-        self.load_with_decoder(item, cancel, decode)
+        Self::check_item(item, cancel)?;
+        // Reject unusable animation before model admission or lease acquisition.
+        // A ZIP preflight owns its bytes through decode, rather than extracting twice.
+        let preflight_started = Instant::now();
+        let source = crate::books::prepare_still_material_source(&item.source, cancel)
+            .map_err(|message| source_load_error(&item.source, message))?;
+        let preflight_ms = preflight_started.elapsed().as_secs_f64() * 1000.0;
+        let mut material =
+            self.load_prechecked_with_decoder(item, cancel, move |_, edge, cancel, raw| {
+                source.decode(edge, cancel, raw)
+            })?;
+        material.decode_ms += preflight_ms;
+        Ok(material)
     }
 
     fn load_with_decoder(
@@ -76,12 +79,31 @@ impl ExportMaterializer {
             Option<&crate::raw::RawDecodeContext>,
         ) -> Result<eframe::egui::ColorImage, String>,
     ) -> Result<PreparedMaterial, String> {
+        Self::check_item(item, cancel)?;
+        self.load_prechecked_with_decoder(item, cancel, decode)
+    }
+
+    fn check_item(item: &BatchExportItem, cancel: &AtomicBool) -> Result<(), String> {
         check_cancel(cancel)?;
         if let Some(check) = &item.composition_check {
             if !check.permits()? {
                 return Err(crate::book_composition::COMPOSITION_OUTPUT_HIDDEN_NOTICE.into());
             }
         }
+        Ok(())
+    }
+
+    fn load_prechecked_with_decoder(
+        &mut self,
+        item: &mut BatchExportItem,
+        cancel: &Arc<AtomicBool>,
+        decode: impl FnOnce(
+            &crate::books::CompositeSource,
+            u32,
+            Arc<AtomicBool>,
+            Option<&crate::raw::RawDecodeContext>,
+        ) -> Result<eframe::egui::ColorImage, String>,
+    ) -> Result<PreparedMaterial, String> {
         self.prepare_item(item, cancel)?;
         let start = Instant::now();
         let pixels = decode(&item.source, 4096, cancel.clone(), self.raw.as_ref())

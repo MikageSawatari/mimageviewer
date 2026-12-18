@@ -2279,33 +2279,106 @@ fn decode_composite_source_for_materialization_with_priority_and_target(
     epub_read: Option<&crate::pdf_loader::ReadTarget>,
     priority: crate::pdf_loader::JobPriority,
 ) -> Result<egui::ColorImage, String> {
-    decode_composite_source_checked(
-        source,
-        pdf_long_edge,
-        cancel,
-        raw,
-        epub_read,
-        priority,
-        false,
-    )
+    decode_composite_source_checked(source, pdf_long_edge, cancel, raw, epub_read, priority)
 }
 
-/// Same decoder/composition source contract, rejecting animated material.
-pub(crate) fn decode_composite_source_for_materialization_still(
+/// A worker-checked still source. ZIP bytes stay with the decision so decoding
+/// does not extract the entry a second time after model admission is decided.
+pub(crate) enum StillMaterialSource {
+    Source(CompositeSource),
+    ZipBytes { entry_name: String, bytes: Vec<u8> },
+}
+
+#[cfg(test)]
+thread_local! {
+    static STILL_MATERIAL_DECODE_OBSERVER: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_still_material_decode_observer_for_test<T>(
+    observer: impl FnMut() + 'static,
+    run: impl FnOnce() -> T,
+) -> T {
+    struct Restore(Option<Box<dyn FnMut()>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            STILL_MATERIAL_DECODE_OBSERVER.with(|slot| {
+                slot.replace(self.0.take());
+            });
+        }
+    }
+    let _restore =
+        Restore(STILL_MATERIAL_DECODE_OBSERVER.with(|slot| slot.replace(Some(Box::new(observer)))));
+    run()
+}
+
+pub(crate) fn prepare_still_material_source(
     source: &CompositeSource,
-    pdf_long_edge: u32,
-    cancel: Arc<AtomicBool>,
-    raw: Option<&crate::raw::RawDecodeContext>,
-) -> Result<egui::ColorImage, String> {
-    decode_composite_source_checked(
-        source,
-        pdf_long_edge,
-        cancel,
-        raw,
-        None,
-        crate::pdf_loader::JobPriority::HighNormal,
-        true,
-    )
+    cancel: &AtomicBool,
+) -> Result<StillMaterialSource, String> {
+    ensure_materialization_not_cancelled(cancel)?;
+    let checked = match source {
+        CompositeSource::ZipEntry {
+            zip_path,
+            entry_name,
+        } => {
+            let bytes = crate::zip_loader::read_entry_bytes(zip_path, entry_name)
+                .map_err(|e| format!("ZIP 内画像を読み取れません: {entry_name}: {e}"))?;
+            ensure_materialization_not_cancelled(cancel)?;
+            if crate::canonical_image_loader::materialization_is_animated(
+                Path::new(entry_name),
+                Some(&bytes),
+            ) {
+                return Err("アニメーション画像は素材にできません".into());
+            }
+            StillMaterialSource::ZipBytes {
+                entry_name: entry_name.clone(),
+                bytes,
+            }
+        }
+        CompositeSource::File { path } => {
+            if crate::canonical_image_loader::materialization_is_animated(path, None) {
+                return Err("アニメーション画像は素材にできません".into());
+            }
+            StillMaterialSource::Source(source.clone())
+        }
+        CompositeSource::PdfPage { .. } => StillMaterialSource::Source(source.clone()),
+    };
+    ensure_materialization_not_cancelled(cancel)?;
+    Ok(checked)
+}
+
+impl StillMaterialSource {
+    pub(crate) fn decode(
+        self,
+        pdf_long_edge: u32,
+        cancel: Arc<AtomicBool>,
+        raw: Option<&crate::raw::RawDecodeContext>,
+    ) -> Result<egui::ColorImage, String> {
+        ensure_materialization_not_cancelled(cancel.as_ref())?;
+        #[cfg(test)]
+        STILL_MATERIAL_DECODE_OBSERVER.with(|slot| {
+            if let Some(observer) = slot.borrow_mut().as_mut() {
+                observer();
+            }
+        });
+        let image = match self {
+            // Still-only preparation keeps its original PDF scheduling policy;
+            // the ordinary export/materialization wrapper defaults to Critical.
+            Self::Source(source) => decode_composite_source_for_materialization_with_priority(
+                &source,
+                pdf_long_edge,
+                cancel.clone(),
+                raw,
+                crate::pdf_loader::JobPriority::HighNormal,
+            )?,
+            Self::ZipBytes { entry_name, bytes } => {
+                decode_bytes_color_image(&entry_name, &bytes, raw, &cancel)?
+            }
+        };
+        ensure_materialization_not_cancelled(cancel.as_ref())?;
+        Ok(image)
+    }
 }
 
 fn decode_composite_source_checked(
@@ -2315,16 +2388,10 @@ fn decode_composite_source_checked(
     raw: Option<&crate::raw::RawDecodeContext>,
     epub_read: Option<&crate::pdf_loader::ReadTarget>,
     priority: crate::pdf_loader::JobPriority,
-    reject_animation: bool,
 ) -> Result<egui::ColorImage, String> {
     ensure_materialization_not_cancelled(cancel.as_ref())?;
     match source {
         CompositeSource::File { path } => {
-            if reject_animation
-                && crate::canonical_image_loader::materialization_is_animated(path, None)
-            {
-                return Err("アニメーション画像は素材にできません".into());
-            }
             let image = decode_file_color_image(path, raw, &cancel)?;
             ensure_materialization_not_cancelled(cancel.as_ref())?;
             Ok(image)
@@ -2336,14 +2403,6 @@ fn decode_composite_source_checked(
             let bytes = crate::zip_loader::read_entry_bytes(zip_path, entry_name)
                 .map_err(|e| format!("ZIP 内画像を読み取れません: {entry_name}: {e}"))?;
             ensure_materialization_not_cancelled(cancel.as_ref())?;
-            if reject_animation
-                && crate::canonical_image_loader::materialization_is_animated(
-                    Path::new(entry_name),
-                    Some(&bytes),
-                )
-            {
-                return Err("アニメーション画像は素材にできません".into());
-            }
             let image = decode_bytes_color_image(entry_name, &bytes, raw, &cancel)?;
             ensure_materialization_not_cancelled(cancel.as_ref())?;
             Ok(image)

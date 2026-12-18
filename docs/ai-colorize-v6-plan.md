@@ -452,6 +452,7 @@ pub enum ColorizeMethod {
     一括書き出しは操作中に使う `ExportMaterializer` が保持者を所有し、外側で重ねて取得しない。
     対象の共通判定は `page_requests_ai_colorize` (表示補正段を含む・カラー化が有効・AI 方式)。入切で AI 方式が残っていても、無効なページの確認待ちや lease は始めない。
     合成を省く既存の出口・アニメーション WebP の拒否・実体化 cache hit は取得前に処理する。方式が既知の一括書き出しと素材準備は、その後、最初の decode 前に取得する。
+    静止画専用の素材準備 (`load_still`) は worker でアニメーション判定を先に済ませ、その後に受付確定・lease 取得・画素 decode を行う。ZIP は判定に使った bytes を decode へ渡し、再展開しない。
     素材準備では受理済みの `BatchExportItem` に最初の確定 snapshot を保存し、同じ操作の preview・reload・save で再導出しない。
   - 外部ツールのように、ページの方式が worker で DB を読んだ後に決まる経路では、worker で方式が決まった後、最初の submit の前に
     そのモデルの lease を取る (操作の開始時に両方を取る形は、使わないモデルのセッションを保持するので採らない)。
