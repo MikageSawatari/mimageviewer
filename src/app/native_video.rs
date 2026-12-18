@@ -1901,7 +1901,10 @@ impl App {
             })
         {
             if self.fs_music_view_active(fs_idx) {
-                self.show_feedback_warning(message.to_string());
+                self.show_feedback_warning_on(
+                    message.to_string(),
+                    crate::app::ActionSurface::Viewer,
+                );
             } else {
                 self.show_native_video_overlay_warning(message.to_string(), false);
             }
@@ -20173,6 +20176,51 @@ mod configurable_video_seek_dispatch_tests {
         assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 1.75);
         assert_eq!(app.settings.video_playback_speed, 1.75);
         assert_eq!(crate::settings::save_generation(), saves + 1);
+    }
+
+    #[test]
+    fn music_continuous_picker_feedback_targets_only_viewer() {
+        for music in [false, true] {
+            let (mut app, idx) = setup_seek_app();
+            let ctx = egui::Context::default();
+            if music {
+                app.video_audio_mode = Some(idx);
+            }
+            assert_eq!(app.fs_music_view_active(idx), music);
+            let probe = match app.fs_cache.get_mut(&idx) {
+                Some(FsCacheEntry::Video { player, .. }) => {
+                    player.install_native_ui_probe_for_test()
+                }
+                _ => unreachable!(),
+            };
+            app.fs_feedback_toast = None;
+            app.fs_feedback_toast_surface = None;
+            let feedback_count = app.feedback_toasts_for_test.len();
+            app.set_video_continuous_mode_common(
+                &ctx,
+                idx,
+                crate::video::VideoContinuousMode::Continuous,
+            );
+            assert_eq!(
+                app.video_continuous_mode,
+                crate::video::VideoContinuousMode::Continuous
+            );
+            assert_eq!(
+                app.feedback_toasts_for_test.len() - feedback_count,
+                usize::from(music)
+            );
+            if music {
+                assert!(probe.drain_toasts().is_empty());
+                assert!(app.fs_feedback_toast.is_some());
+                assert_eq!(
+                    app.fs_feedback_toast_surface,
+                    Some(crate::app::ActionSurface::Viewer)
+                );
+            } else {
+                assert_eq!(probe.drain_toasts().len(), 1);
+                assert!(app.fs_feedback_toast.is_none());
+            }
+        }
     }
 
     #[test]

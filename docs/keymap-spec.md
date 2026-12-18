@@ -2315,7 +2315,11 @@ CRLF は LF に正規化して件数を照合する。見開きの既存 snapsho
 含まれる場合だけ `名前 (キー: キー名)` とする。それ以外は従来と同じ `名前 [キー名]`、
 未割り当て・空なら名前だけ。キー名の組み立てと表示規則を所有するkeymapに置き、各描画面はこの規則を共有する。
 キー単独の表示は `format_shortcut_key_token(keys)` を使い、`[キー名]` または `(キー: キー名)` とする。
-`format_shortcut_label` もこのtokenを使う。キーに続く「循環」等の説明も同じ包みに含める。
+`format_shortcut_label` もこのtokenを使う。説明を連結する呼び出し元は
+`format_shortcut_key_token_with(keys, inner)` に判定用のキー名と包む文字列を別々に渡す。
+「循環」・コロン形式の通知・評価の付与／解除・動画の拡大方式・AIモデルのスロット通知でも、
+説明や利用者のモデル名の角括弧は判定に使わない（例: `[U:選択 1「写真 [高精細]」]`）。
+本の見開き案内と境界案内はキー名だけを包むため、単独tokenを使う。
 
 次は4つのラベルhelperの全製品呼び出し元。利用者が角括弧キーを割り当てると、対象の表示が変わり得る。
 
@@ -2346,14 +2350,14 @@ CRLF は LF に正規化して件数を照合する。見開きの既存 snapsho
 | FXの吹き出し、mIV Soundツールバーの復帰案内 | `video::audio::AudioEffectsHudState::tooltip`、`App::effetune_toolbar_tooltip` |
 | 3D写真・3D写真の設定パネル・表示モード・連結方式／横方向の吹き出し、見開き選択欄と連結方式の行のキー表示 | `ui_fullscreen::App::draw_fs_hover_bar`、`draw_spread_mode_rows` |
 | 閲覧の境界案内の「最初に戻る」「最後に移動」 | `ui_fullscreen::App::draw_boundary_hint` |
-| 閲覧上部バーのズーム／フィットの循環案内 | `ui_fullscreen::App::draw_fs_hover_bar` |
+| ズーム／フィット選択欄の循環案内 | `ui_fullscreen::draw_fs_fit_popup` |
 | 見開き切替の通知のキー表示 | `ui_fullscreen::App::apply_fullscreen_spread_mode` |
 | フォルダーの評価の吹き出し・アドレスバーの前／次フォルダー案内 | `ui_main::folder_rating_tooltip`、`App::render_address_bar` |
 | 評価の付与／解除の吹き出し | `ui_main::rating_tooltip` |
 | 画像分析のグレースケール／グリッドのキー表示 | `ui_analysis_panel::App::draw_analysis_panel` |
 | 補正パネルの「個別設定を解除」 | `ui_adjustment_panel::App::draw_adjustment_panel` → `Keymap::clear_adjust_label` |
 | 補正パネルのAIノイズ除去・モデル／フィルタ循環案内 | `Keymap::ui_cycle_label` を使う `ui_adjustment_panel` の描画 |
-| 閲覧の方向・連結方式・AI操作の通知 | `Keymap::ui_colon_label` を使う `ui_fullscreen` のキー処理、`apply_fullscreen_ai_model_selection`、`apply_fullscreen_post_filter_selection`、`apply_fullscreen_colorize_selection` |
+| 閲覧のフィット方式・方向・連結方式・AI操作の通知 | `Keymap::ui_colon_label` を使う `ui_fullscreen` のキー処理と `try_cycle_fullscreen_fit_mode`、`apply_fullscreen_ai_model_selection`、`apply_fullscreen_post_filter_selection`、`apply_fullscreen_colorize_selection` |
 | 動画の拡大方式の通知 | `video::format_video_scale_feedback_label` |
 
 既定の角括弧キーは `VideoSpeedUp` と `VideoSpeedDown` だけであり、この変更で既定表示が変わるのは

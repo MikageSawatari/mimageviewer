@@ -2086,7 +2086,10 @@ fn rating_tooltip(keymap: &Keymap, idx: usize) -> String {
             .map(|label| {
                 format!(
                     " {}",
-                    crate::keymap::format_shortcut_key_token(&format!("{label} で解除"))
+                    crate::keymap::format_shortcut_key_token_with(
+                        &label,
+                        &format!("{label} で解除")
+                    )
                 )
             })
             .unwrap_or_default();
@@ -2098,7 +2101,10 @@ fn rating_tooltip(keymap: &Keymap, idx: usize) -> String {
             .map(|label| {
                 format!(
                     " {}",
-                    crate::keymap::format_shortcut_key_token(&format!("{label} で付与"))
+                    crate::keymap::format_shortcut_key_token_with(
+                        &label,
+                        &format!("{label} で付与")
+                    )
                 )
             })
             .unwrap_or_default();

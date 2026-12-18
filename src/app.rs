@@ -109115,7 +109115,7 @@ impl App {
         #[cfg(windows)]
         {
             if self.fs_music_view_active(fs_idx) {
-                self.show_feedback_toast(toast);
+                self.show_feedback_toast_on(toast, ActionSurface::Viewer);
             } else {
                 self.show_native_video_overlay_toast(toast, false);
             }

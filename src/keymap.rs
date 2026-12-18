@@ -9069,14 +9069,19 @@ fn reserved_binding_overlaps_scope(
     reserved_scope == KeyContext::Global || command_scopes_overlap(binding_scope, reserved_scope)
 }
 
-/// A shortcut token, optionally including an instruction after the key name.
+/// A shortcut token whose wrapper depends only on the key names.
 pub fn format_shortcut_key_token(keys: &str) -> String {
-    if keys.trim().is_empty() {
+    format_shortcut_key_token_with(keys, keys)
+}
+
+/// Wrap `inner` (keys plus explanatory text), inspecting only `keys`.
+pub fn format_shortcut_key_token_with(keys: &str, inner: &str) -> String {
+    if inner.trim().is_empty() {
         String::new()
     } else if keys.contains('[') || keys.contains(']') {
-        format!("(キー: {keys})")
+        format!("(キー: {inner})")
     } else {
-        format!("[{keys}]")
+        format!("[{inner}]")
     }
 }
 
@@ -9355,15 +9360,22 @@ impl Keymap {
     pub fn ui_cycle_label(&self, label: &str, actions: &[(KeyAction, &str)]) -> String {
         let hints = actions
             .iter()
-            .filter_map(|(action, desc)| {
-                self.ui_chord_label(*action)
-                    .map(|key| format!("{key}: {desc}"))
-            })
+            .filter_map(|(action, desc)| self.ui_chord_label(*action).map(|key| (key, desc)))
             .collect::<Vec<_>>();
         if hints.is_empty() {
             label.to_owned()
         } else {
-            format_shortcut_label(label, Some(&hints.join(" / ")))
+            let keys = hints
+                .iter()
+                .map(|(key, _)| key.as_str())
+                .collect::<Vec<_>>()
+                .join(" / ");
+            let inner = hints
+                .iter()
+                .map(|(key, desc)| format!("{key}: {desc}"))
+                .collect::<Vec<_>>()
+                .join(" / ");
+            format!("{label} {}", format_shortcut_key_token_with(&keys, &inner))
         }
     }
 
@@ -9465,7 +9477,7 @@ impl Keymap {
 
     pub fn ui_colon_label(&self, label: &str, action: KeyAction) -> String {
         self.ui_chord_label(action)
-            .map(|key| format_shortcut_key_token(&format!("{key}:{label}")))
+            .map(|key| format_shortcut_key_token_with(&key, &format!("{key}:{label}")))
             .unwrap_or_else(|| label.to_owned())
     }
 
@@ -18870,6 +18882,36 @@ mod tests {
         assert_eq!(
             keymap.first_chord_action_label("代表サムネイル", KeyAction::GridPin),
             "代表サムネイル"
+        );
+    }
+
+    #[test]
+    fn shortcut_token_brackets_in_description_do_not_change_key_wrapper() {
+        let description = "標準アップスケール 選択 1「写真 [高精細]」";
+        for (key, expected) in [
+            ("U", "[U:標準アップスケール 選択 1「写真 [高精細]」]"),
+            ("]", "(キー: ]:標準アップスケール 選択 1「写真 [高精細]」)"),
+        ] {
+            assert_eq!(
+                format_shortcut_key_token_with(key, &format!("{key}:{description}")),
+                expected
+            );
+            let map = Keymap::from_ini_str(&format!("[FsVideo]\nVideoSpeedUp = {key}\n"));
+            assert_eq!(
+                map.ui_colon_label(description, KeyAction::VideoSpeedUp),
+                expected
+            );
+            let cycle = map.ui_cycle_label("循環", &[(KeyAction::VideoSpeedUp, description)]);
+            let expected = if key == "U" {
+                format!("循環 [U: {description}]")
+            } else {
+                format!("循環 (キー: ]: {description})")
+            };
+            assert_eq!(cycle, expected);
+        }
+        assert_eq!(
+            format_shortcut_key_token_with("U", "Uで循環 [説明]"),
+            "[Uで循環 [説明]]"
         );
     }
 

@@ -1089,7 +1089,7 @@ enum VideoScaleFeedbackTransition {
 #[cfg(windows)]
 fn format_video_scale_feedback_label(shortcut: Option<&str>, label: &str) -> String {
     shortcut
-        .map(|key| crate::keymap::format_shortcut_key_token(&format!("{key}: {label}")))
+        .map(|key| crate::keymap::format_shortcut_key_token_with(key, &format!("{key}: {label}")))
         .unwrap_or_else(|| label.to_owned())
 }
 

@@ -37477,9 +37477,10 @@ impl App {
         if !allowed {
             self.show_feedback_warning(format!(
                 "{}\nこの AI モード ({}) では {} を使いません",
-                crate::keymap::format_shortcut_key_token(&format!(
-                    "{shortcut_label}:アップスケール"
-                )),
+                crate::keymap::format_shortcut_key_token_with(
+                    shortcut_label,
+                    &format!("{shortcut_label}:アップスケール")
+                ),
                 self.settings.ai_feature_mode.label(),
                 label
             ));
@@ -37520,9 +37521,10 @@ impl App {
             |params| params.upscale_model = model_key.map(str::to_owned),
         );
         let mut toast = outcome.toast(crate::app::ShortcutAdjustToast::Value, |scope| {
-            crate::keymap::format_shortcut_key_token(&format!(
-                "{shortcut_label}:{scope}アップスケール {label}"
-            ))
+            crate::keymap::format_shortcut_key_token_with(
+                shortcut_label,
+                &format!("{shortcut_label}:{scope}アップスケール {label}"),
+            )
         });
         for warning in &warnings {
             toast.push('\n');
@@ -37589,10 +37591,10 @@ impl App {
             } else {
                 format!("{scope} / ")
             };
-            crate::keymap::format_shortcut_key_token(&format!(
-                "{shortcut_label}: {scope}{}",
-                next.display_label()
-            ))
+            crate::keymap::format_shortcut_key_token_with(
+                shortcut_label,
+                &format!("{shortcut_label}: {scope}{}", next.display_label()),
+            )
         });
         for warning in warnings {
             toast.push('\n');
@@ -37619,9 +37621,10 @@ impl App {
                 } else {
                     format!("{scope} / ")
                 };
-                crate::keymap::format_shortcut_key_token(&format!(
-                    "{shortcut_label}: {scope}カラー化 {label}"
-                ))
+                crate::keymap::format_shortcut_key_token_with(
+                    shortcut_label,
+                    &format!("{shortcut_label}: {scope}カラー化 {label}"),
+                )
             }),
         );
     }
@@ -39759,7 +39762,7 @@ impl App {
                 .consume_action_no_repeat(ctx, KeyAction::VideoNextAudioTrack)
         {
             if let Some(label) = self.cycle_video_audio_track(fs_idx) {
-                self.show_feedback_toast(label);
+                self.show_feedback_toast_on(label, crate::app::ActionSurface::Viewer);
             }
             return action;
         }
@@ -60531,7 +60534,10 @@ impl App {
                                     scroll_ui.painter().text(
                                         egui::pos2(item_rect.max.x - 8.0, item_rect.center().y),
                                         egui::Align2::RIGHT_CENTER,
-                                        crate::keymap::format_shortcut_key_token(&key_hint),
+                                        crate::keymap::format_shortcut_key_token_with(
+                                            &shortcut_label,
+                                            &key_hint,
+                                        ),
                                         egui::FontId::proportional(11.0),
                                         egui::Color32::from_gray(140),
                                     );
@@ -61554,9 +61560,10 @@ fn draw_fs_fit_popup(
                                 .map(|label| {
                                     format!(
                                         "ズーム/フィット  {}",
-                                        crate::keymap::format_shortcut_key_token(&format!(
-                                            "{label}で循環"
-                                        ))
+                                        crate::keymap::format_shortcut_key_token_with(
+                                            &label,
+                                            &format!("{label}で循環")
+                                        )
                                     )
                                 })
                                 .unwrap_or_else(|| "ズーム/フィット".to_owned());
