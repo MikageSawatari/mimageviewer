@@ -161,8 +161,12 @@ pub(crate) fn finish_controls_in_viewport(
 pub(crate) fn finish_pending_controls(ctx: &egui::Context) {
     let viewport = ctx.viewport_id();
     let key = egui::Id::unique("playback_pending_control_finish").with(viewport);
-    let pending =
-        ctx.data_mut(|data| data.remove_temp::<(egui::ViewportRegistration, Vec<egui::Id>)>(key));
+    type Pending = (egui::ViewportRegistration, Vec<egui::Id>);
+    let pending = ctx.data_mut(|data| {
+        let pending = data.get_temp::<Pending>(key);
+        data.remove::<Pending>(key);
+        pending
+    });
     if let Some((registration, ids)) = pending
         && ctx.viewport_registration(viewport) == Some(registration)
     {
