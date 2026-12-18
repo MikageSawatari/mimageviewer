@@ -40,7 +40,8 @@ enum NotShownReason { FlagOff }                         // メニューの要求
 struct DrawFlags {                                      // 描いたフレームの egui の結果。互いに独立に持つ
     returned: bool,      // Window::show が Some を返した
     visible: bool,       // Response::visible() (初回・寸法未確定の sizing pass では false)
-    sizing_pass: bool,   // 寸法を測るだけのフレーム (Area の状態が無い・大きさが未確定)。取れなければ visible で代用
+    sizing_pass: bool,   // 寸法を測るだけのフレーム。この版の egui は Area が visible: !sizing_pass を立て、Window がその Response を返すので
+                         // Some のときは !response.visible() で決まる (設計レビュー 2 回目で確認)。None は NotReturned
     collapsed: bool,     // InnerResponse.inner が None (タイトル行だけ)
     zero_size: bool,     // 返った矩形の幅か高さが 1 未満
     off_screen: bool,    // 返った矩形が ctx.content_rect() と交わらない
@@ -58,9 +59,9 @@ struct DrawFlags {                                      // 描いたフレーム
 | `opened` | 窓の関数の入口で印が false→true に変わったのを見たとき | `cause` (`OpenCause`) |
 | `closed` | 窓の × で印が true→false になったとき | `cause` (`CloseCause`)、観測の束 |
 | `outcome` | 描いたフレームの `DrawFlags` が前回と変わったとき。開いた直後の最初の描画は必ず出す | `class`、`DrawFlags`、矩形、画面 |
-| `after_menu` | `menu_request` の後、最初に窓の関数に入ったフレームで 1 回。`Window::show` が None でも出す | 観測の束 |
-| `after_menu_settled` | `after_menu` の次に窓の関数に入ったフレームで 1 回 (メニューの popup が閉じた後の自然なフレーム。再描画の要求は足さない) | 観測の束 |
-| `not_shown` | `menu_request` の後、窓の関数の入口で印が false だったとき | `reason=FlagOff` |
+| `after_menu` | `menu_request` の後、最初に窓の関数に入ったときに 1 回。印が false でも、`Window::show` が None でも出す | `show` (`NotCalled` / `NoneReturned` / `Returned`)、観測の束 |
+| `after_menu_settled` | 要求時の `ctx.cumulative_frame_nr()` から **2 フレーム以上進んだ**最初の窓の関数の入口で 1 回 (閉じたメニューの層が可視集合から抜けた後。同じフレームの再 pass では出さない。再描画の要求は足さない) | `show`、観測の束 |
+| `not_shown` | `after_menu` / `after_menu_settled` を出す入口で印が false だったとき、その行に**加えて** | `reason=FlagOff` |
 
 `after_menu` が出ない (= `menu_request` の後に窓の関数へ一度も入っていない) ときは、「窓の関数に届いていない」
 **か**「ログ自体が落ちた」のどちらかとして読む (原因の断定には使わない)。
@@ -93,8 +94,9 @@ struct DrawFlags {                                      // 描いたフレーム
 
 - 重複除けは `outcome` の行だけ (前回の `DrawFlags` と同じなら出さない)。印が false→true に変わったら
   前回の値を消すので、開いた直後の最初の描画は必ず出る。
-- `outcome` だけに上限を付ける: 60 秒あたり 10 行まで (時刻は `ctx.input(|i| i.time)`)。超えた分は数だけ数え、
-  次に出す `outcome` の行に `suppressed=N` として書く。`menu_request` / `opened` / `closed` / `after_menu*` /
+- `outcome` の「変化」の行だけに上限を付ける: 60 秒あたり 10 行まで (時刻は `ctx.input(|i| i.time)`)。超えた分は数だけ数え、
+  次に出す `outcome` の行に `suppressed=N` として書く。**開いた直後の最初の `outcome` は上限の対象外**で必ず出し、
+  抑制した件数はそこへも引き継ぐ。抑制中も最新の `DrawFlags` と観測値は更新する。`menu_request` / `opened` / `closed` / `after_menu*` /
   `not_shown` は上限の対象外。
 - 調べたい行 (`menu_request`・`after_menu*`) は重複除けにも上限にも観測値にもよらず毎回出る。
   抑制の条件を調べる対象の信号 (矩形・折りたたみ・重なり) に依存させない。
@@ -121,11 +123,14 @@ struct DrawFlags {                                      // 描いたフレーム
    と `after_menu` に `collapsed=true` が出る。
 5. × で閉じると `closed cause=CloseButton`。閉じた直後にメニューで開き直すと `opened cause=Menu` と最初の `outcome` が出る
    (重複除けが引き継がれない)。
-6. `after_menu` と `after_menu_settled` はメニューの要求 1 回につき 1 回ずつ。
+6. `after_menu` と `after_menu_settled` はメニューの要求 1 回につき 1 回ずつ。同じフレームの再 pass (`ctx.cumulative_frame_nr()` が同じ)
+   では `after_menu_settled` を出さない。メニューの popup と一覧の中心が重なる配置で、`after_menu_settled` の中心のヒット先が
+   メニューではない。印が false の入口では `after_menu show=NotCalled` と `not_shown reason=FlagOff` の両方が出る。
 7. 登録で開くと `opened cause=Registered`。
 8. 別の窓をこの窓の中心に重ねてメニューを選ぶと、観測の束の中心のヒット先がこの窓ではないと出る。
 9. 倍率 (`ppp`) を変えた後のメニューの要求で `ppp_changes` が増えている。
-10. `outcome` の上限: 状態を交互に変え続けても 60 秒あたり 10 行まで、次の行に `suppressed` が付く。
+10. `outcome` の上限: 状態を交互に変え続けても 60 秒あたり 10 行まで、次の行に `suppressed` が付く。上限に達した後に
+    閉じて開き直すと最初の `outcome` は出る (抑制件数を引き継ぐ)。上限に達した後のメニューの要求でも `menu_request`・`after_menu*` は出る。
 11. 動きが変わらないこと: 観測を入れた後も、窓の層の順位・入力の消費が変わらない (ログを読む前後で同じ)。
     既存の窓のテスト (`ui_dialogs::video_upscale`) がそのまま通る。
 
@@ -138,3 +143,6 @@ struct DrawFlags {                                      // 描いたフレーム
 - 1 回目 (Astra / high、2026-12-18): ACCEPT_WITH_CHANGES。P1 2 件 (初回の sizing pass を見えていると誤記録する、
   進捗の窓はメニュー項目が押せないので予定の 2 行が出ない)、P2 3 件 (重なりの観測の意味、画面の履歴、
   `after_menu` の欠落の読み方)、P3 3 件 (`outcome` の上限、テストの追加、`.prev` の回収) をすべて反映した。
+- 2 回目 (Astra / high、2026-12-18): ACCEPT_WITH_CHANGES、P1 なし。P2 2 件 (`after_menu_settled` を 2 フレーム後にする、
+  初回の `outcome` を上限の対象外にする)、P3 1 件 (`FlagOff` のときの出力) を反映した。sizing pass の取り方・重なりの
+  読み取り・`i.time` の時計は妥当と確認された。
