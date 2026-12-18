@@ -34,18 +34,23 @@
 ### 3.2 捨てた前面化クリックを App へ渡す
 
 - 捨てたとき、WndProc は新しい窓のイベント (例: `NativeVideoWindowEvent::MouseActivationEaten(NativeVideoMouseActivationEvent { receipt, owner })`) を 1 つ送る。`owner` は `MouseButton` と同じ `sink.mouse_input_owner(..)`。座標は使わない。トップレベル・子窓のどちらでも、捨てたら送る。
-- 経路は `MouseButton` と同じ (render route を通って App へ転送)。後から届き得る左ボタンの離しとの順序を保つため。overlay はこのイベントを押下として扱わない (操作部を押さない。今の「捨てた押下は overlay に届かない」と同じ)。
-- App (`src/app/native_video.rs` の native video の出力イベントの処理。今の ParkedLive の左ボタンの分岐と同じ場所):
-  - ParkedLive (`native_video_parked_live_input_window_id` が Some) のとき: その窓へ戻る要求を出す (`queue_native_video_parked_live_activation_request(.., "activation_click")`)。`native_video_parked_live_left_down_window_id` は None にする (後から離しが届いても 2 回目の要求にしない)。押下で要求を出すのは、捨てた押下では capture を取らないので離しが届く保証が無いため。
-  - ParkedLive でないとき: 何もしない (ログだけ)。`PlaybackClick`・ドラッグ・HUD の活動の印は作らない。今の「捨てた押下」と同じ。
-  - Remote が操作を持っている間の扱いは、今の ParkedLive の左ボタンと同じ判定 (`native_video_output_event_blocked_while_parked_live`) に揃える。
-  - `native_video_output_event_is_parked_live_hud_click_activation` の網羅的な match に新しいイベントを明示的に分類する (受け身の命令の変換とは別の、上の専用の分岐が答える)。`native_video_event_blocked_by_parked_live_filter` の通過も上の分岐で決まる。
-- 捨てた押下の後に離しだけが届く場合は今と同じ (App は対応する押下が無ければ無視する、egui も押下の無い離しをクリックにしない)。
+- 経路は `MouseButton` と同じ render route (`src/video/native_window.rs` の `dispatch` の列挙に足す。latest-value にせず順序を保つ)。後から届き得る左ボタンの離しとの順序を保つため。
+- **転送の保証 (Astra 1 回目 P2-1)**: overlay は、世代の検証を通ったこのイベントを、overlay の入力の所有 (`wants_pointer_input`・modal・`hud_dimmed`) にかかわらず必ず App へ転送する (`src/video/native_presenter/render_core.rs` の転送の判定に専用の `true` の分岐)。overlay の入力の変換ではこのイベントを押下として扱わない (操作部を押さない・HUD の命令を出さない)。ParkedLive への移行の直後に render 側の `hud_dimmed` がまだ古くても、App に届く。
+- App の受け口は 1 つにする (**Astra 1 回目 P1-1**): 通常の出力 (`handle_native_video_output_event_inner`、今の ParkedLive の左ボタンの分岐は 6148 行付近) と、動画の切り替え待ちの出力 (`drain_native_video_source_swap_pending_events` が `Window(event)` を `handle_native_video_window_event` に直接渡す経路。連続再生の次送りなど通常の操作で通る) の両方が、**所有者の確認を済ませた後**に同じ関数 (例: `route_native_video_parked_live_window_input(ctx, fs_idx, &window_event) -> bool`) を呼ぶ。この関数が、ParkedLive の左ボタンの押下・離しの変換 (今 6148 行付近にあるものを移す) と、新しいイベントの扱いを持つ。切り替え待ちの経路の所有者の照合 (`parked_source_swap_poll_owner_matches`) と close の世代の判定はそのまま。所有者を推測し直さない。
+  - Remote が操作を持っている間は、この関数の中で今と同じ判定 (`remote_session_blocks_local_control` と `native_video_output_event_blocked_while_parked_live`) で止める。切り替え待ちの経路にも同じく効く。
+  - 切り替え待ちの経路の、左ボタン以外の受け身の入力の絞り込み (`native_video_event_blocked_by_parked_live_filter`) の有無の差は今回は変えない (この不具合と別の既存の差。§11 に後続として記録する)。
+- 新しいイベントの App での扱いは「**本体を操作しない左の押下**」とする:
+  - ParkedLive (`native_video_parked_live_input_window_id` が Some) のとき: その窓へ戻る要求を出す (`queue_native_video_parked_live_activation_request(.., "activation_click")`)。`native_video_parked_live_left_down_window_id` は None にする (後から離しが届いても 2 回目の要求にしない)。押下で要求を出すのは、捨てた押下では capture を取らないので離しが届く保証が無いため。modal の間・右ドラッグの命令の優先・Remote は、既存の manager と復帰の確定の再検証がそのまま答える (Astra 1 回目の確認)。
+  - ParkedLive でないとき: 押下の境界の処理だけをする。(a) 同じ出力の押下の記録 (`native_video_pointer_down`) を捨てる。新しい物理の押下が始まった事実なので、前の押下と後の離しが結び付かない (**Astra 1 回目 P2-2**: overlay が離しを吸収して古い `PlaybackClick` が残る組み合わせ)。兄弟の context の押下の状態には触れない。(b) 右ドラッグの取消 (`cancel_mouse_right_drag_on_primary_press`) は左の押下と同じく行う。(c) egui の fallback メニュー (`fs_context_menu_idx`) が開いていれば閉じる (今、前面が mIV の別の窓のときはこのクリックで閉じている。他のアプリから戻るクリックでも閉じるようになる。メニューの外のクリックで閉じるのは OS のメニューと同じ)。(d) Win32 メニューを閉じたクリックの相関 (`native_video_context_menu_dismiss_click_started_at`) には触れない (今の離しで消える)。`PlaybackClick`・360 度・拡大のドラッグの開始・HUD の活動の印は作らない (**Astra 1 回目 P2-4**)。
+  - `native_video_output_event_is_parked_live_hud_click_activation` はすでに `Ev::Window(_)` をまとめて false にしているので、新しいイベントもそこに入る。答えるのは上の専用の関数で、この述語より先に呼ばれる。
+- 捨てた押下の後に離しだけが届く場合: App では (a) により前の押下に結び付かない。overlay・egui は押下の無い離しをクリックにしない (今と同じ)。
 
 ### 3.3 タッチ
 
 - `src/video/native_touch.rs` の `native_touch_is_activation_tap` / `native_touch_should_request_focus_claim` の子窓の引数を「プロセスが前面か」から 3.1 と同じ「自分のルートが前面か」に替える。トップレベルは root == hwnd なので、今の `presenter_is_foreground` と同じ答えになる。引数を 1 つ (`root_is_foreground`) にまとめ、同じ意味を 2 つの綴りで持たない。
-- タッチは本体のタップで再生・停止しない (操作部を出すだけ)。変わるのは、前面が mIV の別の窓のとき、前に出すタップが操作バーの部品に届かなくなること (`suppress_widget_primary`) と、前に出すタップで前面の取り戻し (`RequestFocusClaim`) を求めるようになること。受け身の窓のタッチはすでに `NativeMediaTouchRoute::ActivateOnly` が所有するので、ここでは変えない。
+- タッチは本体のタップで再生・停止しない。ただし左右のタップの `SeekMedium`・360 度のドラッグなどのジェスチャは前面化のタップでも認識する (2026-08-08 の実機の判断。変えない)。**変える範囲は 2 つだけ** (Astra 1 回目 P2-3): 前面が mIV の別の窓のとき、(1) 前に出すタップの合成クリックが操作バーの部品に届かなくなる (`suppress_widget_primary`)、(2) 最初の接触で前面の取り戻し (`RequestFocusClaim`) を求めるようになる (`native_window_pump.rs` の presenter 由来の要求の扱いは変えない)。
+- 受け身の窓のタッチは `NativeMediaTouchRoute::ActivateOnly` が所有し、その判定は今も `src/key_input.rs` の公開済みの登録を読む。マウスで解いた公開の時間差は、タッチには残る (今回は変えない。§11 に後続として記録する)。
+- 実機の留保: Windows の `WM_POINTERACTIVATE` があるため、`WM_POINTERDOWN` の時点の前面が前面化の前の値である保証は無い (§1.1147 §5.2 と同じ。実機確認の項目に残す)。
 
 ### 3.4 変えないもの
 
@@ -61,7 +66,9 @@
 | マウス左 (押下・ダブルクリックが前面化を起こした場合) | メインの窓の中の動画 (`MainWindowChild`) | 前面が mIV の別の窓だと再生・停止 | 捨てる |
 | 同上 | F12・複数ウィンドウの能動の動画窓 (`DetachedViewerChild`) | 同上 | 捨てる |
 | 同上 | F12・複数ウィンドウの受け身の動画窓 (ParkedLive) | 前面が mIV の別の窓: 捨てず、離しで戻る要求。前面が他のアプリ・NULL: 捨てて、戻る要求が消える (§1.1147 の Astra のコードの読み) | どちらも捨てて、押下の事実で戻る要求 (3.2)。他のアプリから戻るクリックでも窓へ戻るようになる |
-| 同上 | 全画面 (`FullscreenBorderless`、popup) | 捨てる | 捨てる + 事実を送る (App では ParkedLive でないので何もしない) |
+| 同上 | 全画面 (`FullscreenBorderless`、popup) | 捨てる | 捨てる + 事実を送る (App は 3.2 の押下の境界の処理だけ) |
+| 同上 | 独立の窓の placement (`NativeVideoPlacement::DetachedWindow` = `WindowedAt`、トップレベル) | 捨てる | 全画面と同じ (今の通常の F12 から作る経路は見つかっていない。Astra 1 回目 P3) |
+| 同上 | 動画の切り替え待ちの出力 (`native_video_source_swap_pending`。連続再生の次送りなど) | 通常の出力と同じ WndProc。App では ParkedLive の左ボタンの変換を通らない | 3.2 の共通の受け口を通る |
 | マウス左 (前面の窓へ) | どれも | 通常のクリック | 変えない (ルートが前面なら捨てない) |
 | 右・中・X ボタン | どれも | 通す | 変えない |
 | タッチ | 子窓 | プロセス単位の前面化タップ | 窓単位 (3.3) |
@@ -87,11 +94,12 @@ F12・複数ウィンドウの presenter の入力の受け付けに触れる。
 
 1. 純関数 (3.1): 子窓で前面がルート → 捨てない。子窓で前面が同じプロセスの別のトップレベルの窓 → 捨てる (旧コードは捨てない)。子窓で NULL → 捨てる。他のアプリ → 捨てる。トップレベル → 捨てる。右ボタン・HTCLIENT 以外 → 捨てない。
 2. WndProc の配線: 捨てたとき `MouseActivationEaten` を 1 つ送り、`MouseButton` を送らない (既存の UI smoke の `activate_and_eat` の記録・`src/video/native_window.rs` の既存のテストの形に合わせる。前面の取得は差し替えられる形にする)。
-3. App (ParkedLive): 実際の ParkedLive への移行の経路で App を ParkedLive にし、受け身の描画を挟まずに `MouseActivationEaten` を渡す → 戻る要求が 1 回 (manager の `activation_intent` で確かめる。要求の件数だけで判定しない)。続けて左の離しを渡しても 2 回目の要求にならない。復帰 (能動へ戻した) 直後に渡すと何もしない。
-4. App (能動): `MouseActivationEaten` → 再生・停止しない・`native_video_pointer_down` が None のまま。続く左の離しでも再生・停止しない。兄弟の context (別の detached の窓・メインの窓) の player の状態・押下の状態が変わらない。
-5. overlay: `MouseActivationEaten` で操作部が押されない・HUD の命令が出ない。
-6. タッチ: `native_touch_is_activation_tap` / `native_touch_should_request_focus_claim` の表を `root_is_foreground` で書き直し、子窓で「前面が同じプロセスの別の窓」が前面化のタップになることを足す。
-7. ParkedLive の網羅の match のテストがあれば新しいイベントを足す。
+3. App (ParkedLive、通常の出力): 実際の ParkedLive への移行の経路で App を ParkedLive にし、受け身の描画を挟まずに `MouseActivationEaten` を渡す → 戻る要求が 1 回 (manager の `activation_intent` で確かめる。要求の件数だけで判定しない)。続けて左の離しを渡しても 2 回目の要求にならない。復帰を確定してから届いた離しでも再生・停止しない。modal の間は既存の拒否のまま。Remote が操作を持っている間は何もしない。
+4. App (ParkedLive、切り替え待ちの出力): `src/app/native_video.rs` の切り替え待ちの既存の fixture (24148 行付近) で、pending の出力から `MouseActivationEaten` を drain → 戻る要求が 1 回。前面の窓への通常の左クリック (押下・離し) も、切り替え待ちの間は戻る要求になり再生・停止しない (旧コードは通常の押下に入る)。
+5. App (能動): `MouseActivationEaten` → 再生・停止しない・360 度・拡大のドラッグが始まらない。直前に古い `PlaybackClick` を残した状態 (押下だけ届いて離しが届いていない) で `MouseActivationEaten` → 続く左の離しで再生・停止しない (旧コード・押下の境界の処理なしでは落ちる)。egui の fallback メニューが開いていれば閉じる。兄弟の context (別の detached の窓・メインの窓) の player の状態・押下の状態が変わらない。
+6. overlay: overlay が入力を所有している状態 (`wants_pointer_input`・modal) でも `MouseActivationEaten` が App へ転送される。操作部が押されない・HUD の命令が出ない。
+7. タッチ: `native_touch_is_activation_tap` / `native_touch_should_request_focus_claim` の表を `root_is_foreground` で書き直し、子窓で「前面が同じプロセスの別の窓」が前面化のタップになることを足す。presenter の `WM_POINTERDOWN` の配線で、同じ PID・別の HWND の前面を渡したとき `suppress_widget_primary` と `RequestFocusClaim` が立つ。ParkedLive (`ActivateOnly`)・modal (`Cancelled(ModalOwned)`)・複数の接触の既存の挙動が変わらない。
+8. 1 の純関数のテストは、同じ PID・別の HWND を実際に判定に渡す形にする (前面の取得は差し替えられる形)。
 
 ブランチでは関連テストだけ流す (lib 全件は統括が master で流す)。
 
@@ -111,4 +119,4 @@ F12・複数ウィンドウの presenter の入力の受け付けに触れる。
 
 ## 10. レビュー記録
 
-(設計レビュー・実装レビューの結果をここに追記する)
+- 設計 1 回目 (Astra / high、2026-12-18、記録は統括のメモのフォルダの `activate-click-1149-design-review-r1.md`): REVISE。WndProc が前面の事実で捨て、App が ParkedLive の復帰を決める責務の分け方には合意 (前回の P1 の公開の時間差は解消)。ただし動画の切り替え待ちの出力が ParkedLive の分岐を通らない (P1-1) ため、detached の構造的修正への合意は保留。P2: overlay の転送の保証、押下の無い離しの前提、タッチの範囲と留保、左の押下が持つ取消・メニューの閉じ。P3: 独立の窓の placement、HUD の命令の分類、テストの追加。→ 3.2 に共通の受け口と押下の境界の処理、3.3 に範囲と留保、§4・§7 を直した。
