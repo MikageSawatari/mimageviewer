@@ -45,13 +45,25 @@ function Get-KitProcesses {
 function Get-GpuSample {
     # Bracket the counter read to reject PID reuse and processes that disappeared.
     $before=@{};foreach($p in @(Get-KitProcesses)){$before[$p.pid]=$p}
-    $counter=Get-Counter -Counter '\GPU Process Memory(*)\Dedicated Usage' -MaxSamples 1 -ErrorAction Stop
-    if(-not @($counter.CounterSamples).Count){throw 'GPU memory counter returned no samples.'}
-    $totals=@{}
+    $readErrors=@();$sets=@()
+    try{$sets=@(Get-Counter -Counter '\GPU Process Memory(*)\Dedicated Usage' -MaxSamples 1 -ErrorAction SilentlyContinue -ErrorVariable +readErrors)}
+    catch{$readErrors+= $_}
+    $messages=@($readErrors | ForEach-Object {$_.ToString()})
+    if(-not $sets.Count){
+        if(-not $messages.Count){$messages=@('GPU memory counter returned no sample set.')}
+        return [pscustomobject]@{timestamp_utc=[DateTime]::UtcNow.ToString('o');rows=@();total_bytes=0;invalid_samples=0;invalid_pids=@{};read_failed=$true;read_errors=$messages}
+    }
+    $counter=$sets[0];$totals=@{};$invalid=0;$invalidPids=@{}
     foreach($s in $counter.CounterSamples){
-        if($s.Status -ne 0){throw "GPU memory counter status $($s.Status): $($s.Path)"}
+        $bad=$s.Status -ne 0
+        if(-not $bad){$bad=[double]::IsNaN($s.CookedValue) -or [double]::IsInfinity($s.CookedValue) -or $s.CookedValue -lt 0}
+        if($bad){$invalid++}
         if($s.InstanceName -match '^pid_(\d+)_'){
             $processId=[int]$Matches[1]
+            if($bad){
+                if(-not $invalidPids.ContainsKey($processId)){$invalidPids[$processId]=0};$invalidPids[$processId]++
+                continue
+            }
             if($before.ContainsKey($processId)){
                 if(-not $totals.ContainsKey($processId)){$totals[$processId]=[double]0}
                 $totals[$processId]+=[double]$s.CookedValue
@@ -62,19 +74,74 @@ function Get-GpuSample {
     foreach($p in @(Get-KitProcesses)){
         if($before.ContainsKey($p.pid) -and $before[$p.pid].started_utc -eq $p.started_utc -and $totals.ContainsKey($p.pid)){
             $bytes=$totals[$p.pid]
-            if([double]::IsNaN($bytes) -or [double]::IsInfinity($bytes) -or $bytes -lt 0){throw 'Invalid dedicated usage value.'}
             $rows+= [pscustomobject]@{timestamp_utc=$counter.Timestamp.ToUniversalTime().ToString('o');pid=$p.pid;name=$p.name;bytes=$bytes;path=$p.path;started_utc=$p.started_utc}
             $total+=$bytes
         }
     }
-    [pscustomobject]@{timestamp_utc=$counter.Timestamp.ToUniversalTime().ToString('o');rows=$rows;total_bytes=$total}
+    [pscustomobject]@{timestamp_utc=$counter.Timestamp.ToUniversalTime().ToString('o');rows=$rows;total_bytes=$total;invalid_samples=$invalid;invalid_pids=$invalidPids;read_failed=(@($counter.CounterSamples).Count -eq 0);read_errors=$messages}
+}
+function Get-MemoryCoverage($Reads,$Rows,$Invocation,$Required){
+    $readsInRun=@($Reads | Where-Object {$_.timestamp_utc -ge $Invocation.started_utc -and $_.timestamp_utc -le $Invocation.finished_utc})
+    $valid=@($Rows | Where-Object {$_.name -eq $Required -and $_.bytes -gt 0})
+    $failed=@($readsInRun | Where-Object {$_.read_failed}).Count
+    # Unrelated invalid instances do not lower this run's coverage classification.
+    $pids=@($Rows | Where-Object {$_.name -eq $Required} | Select-Object -ExpandProperty pid -Unique)
+    $affected=0;$completePositive=0;$partialPositive=0
+    foreach($read in $readsInRun){
+        if($read.read_failed){continue}
+        $hasMissing=$false
+        foreach($processId in $pids){if($read.invalid_pids.ContainsKey([int]$processId)){$hasMissing=$true;break}}
+        if($hasMissing){$affected++}
+        if(@($valid | Where-Object {$_.timestamp_utc -eq $read.timestamp_utc}).Count){
+            if($hasMissing){$partialPositive++}else{$completePositive++}
+        }
+    }
+    [ordered]@{valid_samples=$valid.Count;read_attempts=$readsInRun.Count;failed_reads=$failed;affected_reads=$affected;
+        complete_positive_reads=$completePositive;partial_positive_reads=$partialPositive;
+        quality=$(if(-not $valid.Count){'unavailable'}elseif($completePositive -lt 2 -or $failed+$affected -gt $completePositive){'limited'}else{'sampled'})}
+}
+function Assert-MemorySharedIntegrity($Root,$RunState){
+    if($null -eq $RunState -or -not $RunState.ContainsKey('phase')){throw 'Runner phase unavailable; shared assets are unverified. Rebuild the kit with the updated runner.'}
+    if($RunState.phase -eq 'before_shared_use'){return 'stop_before_shared_use'}
+    if($RunState.phase -notin @('between_runs','complete')){throw "Shared assets failed/unverified at runner phase: $($RunState.phase)"}
+    Assert-RealPath $Root
+    if(Test-Path -LiteralPath (Join-Path $Root 'integrity-failure.json')){throw "Shared asset integrity failure: $Root"}
+    $dirs=@(Get-ChildItem -LiteralPath $Root -Directory)
+    if(-not $dirs.Count){throw "Shared asset verification unavailable: no run records in $Root"}
+    foreach($dir in $dirs){
+        $path=Join-Path $dir.FullName 'invocation.json';Assert-RealPath $path
+        if(-not (Test-Path -LiteralPath $path -PathType Leaf)){throw "Shared asset verification unavailable: $path"}
+        $inv=Read-Json $path
+        if($null -eq $inv -or -not (Test-ExplicitIntegrity $inv)){throw "Shared asset verification failed/unavailable: $path"}
+    }
+}
+function Invoke-MemoryCases($BaseArguments,$Image){
+    foreach($backend in @('tensorrt','directml')){foreach($model in @('realesr_general_v3','nomosuni_2x')){
+        $a=$BaseArguments.Clone();$a.ResultsPath=Join-Path $ResultsRoot ('vram\'+$backend+'-'+$model)
+        $a.RunState=@{}
+        $a.Models=@($model);$a.Backends=@($backend);$a.Images=@($Image);$a.Rounds=1;$a.Warmup=0;$a.Runs=1
+        try{Invoke-MemoryRun $a $backend $model}catch{[void]$failures.Add($backend+'/'+$model+': '+$_.Exception.Message)}
+        try{
+            $action=Assert-MemorySharedIntegrity $a.ResultsPath $a.RunState
+            if($action -eq 'stop_before_shared_use'){
+                [void]$failures.Add('Stopped remaining memory cases: runner preflight/environment check failed before shared assets were used; verified timing is retained.')
+                return
+            }
+        }catch{
+            $script:kitComparisonValid=$false
+            [void]$failures.Add('Stopped remaining memory cases: '+$_.Exception.Message)
+            return
+        }
+    }}
 }
 function Invoke-MemoryRun($Arguments,$Backend,$Model){
-    $case=[ordered]@{backend=$Backend;model=$Model;status='pending';error=$null;diagnostics=@();sample_count=0;matched_samples=0;peak_total_bytes=$null;process_peaks=@();runs=@();csv=$Backend+'-'+$Model+'-samples.csv'}
+    $case=[ordered]@{backend=$Backend;model=$Model;status='pending';error=$null;diagnostics=@();first_read_error=$null;invalid_samples=0;failed_reads=0;counter_error_reads=0;sample_count=0;matched_samples=0;peak_total_bytes=$null;process_peaks=@();runs=@();csv=$Backend+'-'+$Model+'-samples.csv'}
     [void]$memory.Add($case)
+    $case['runner_state']=$Arguments.RunState
     $writer=New-Object IO.StreamWriter (Join-Path $ResultsRoot $case.csv),$false,$utf8
     $writer.WriteLine('"timestamp_utc","pid","name","bytes","path","started_utc","invocation"')
     $samples=New-Object Collections.ArrayList
+    $reads=New-Object Collections.ArrayList
     $peaks=@{};$ps=[PowerShell]::Create();$async=$null;$failure=$null
     try{
         $null=$ps.AddScript('param($runner,$arguments) $ErrorActionPreference="Stop"; & $runner @arguments').AddArgument($runner).AddArgument($Arguments)
@@ -82,18 +149,28 @@ function Invoke-MemoryRun($Arguments,$Backend,$Model){
         $clock=[Diagnostics.Stopwatch]::StartNew()
         while(-not $async.IsCompleted){
             $start=$clock.ElapsedMilliseconds
-            if(-not $failure){
-                try{
-                    $sample=Get-GpuSample
-                    $case.sample_count++
-                    if(@($sample.rows).Count){
-                        $case.matched_samples++
-                    }
-                    foreach($row in $sample.rows){
-                        $row | Add-Member -NotePropertyName invocation -NotePropertyValue ''
-                        [void]$samples.Add($row)
-                    }
-                }catch{$failure='GPU counter/process sampling failed: '+$_.Exception.Message}
+            $case.sample_count++
+            try{
+                $sample=Get-GpuSample
+                [void]$reads.Add($sample)
+                $case.invalid_samples+=$sample.invalid_samples
+                if($sample.read_failed){$case.failed_reads++}
+                if(@($sample.read_errors).Count){
+                    $case.counter_error_reads++
+                    if(-not $case.first_read_error){$case.first_read_error=$sample.read_errors -join '; '}
+                }
+                if(@($sample.rows).Count){
+                    $case.matched_samples++
+                }
+                foreach($row in $sample.rows){
+                    $row | Add-Member -NotePropertyName invocation -NotePropertyValue ''
+                    [void]$samples.Add($row)
+                }
+            }catch{
+                $case.failed_reads++
+                $message='GPU counter/process sampling failed: '+$_.Exception.Message
+                if(-not $case.first_read_error){$case.first_read_error=$message}
+                [void]$reads.Add([pscustomobject]@{timestamp_utc=[DateTime]::UtcNow.ToString('o');read_failed=$true;invalid_pids=@{}})
             }
             $delay=250-($clock.ElapsedMilliseconds-$start)
             if($delay -gt 0){Start-Sleep -Milliseconds $delay}
@@ -110,14 +187,14 @@ function Invoke-MemoryRun($Arguments,$Backend,$Model){
                 $_.path -ieq (Join-Path $KitPath ('artifacts\'+$run.artifact+'\'+$_.name))
             })
             foreach($row in $rows){$row.invocation=$run.path}
-            $valid=@($rows | Where-Object {$_.name -eq $required -and $_.bytes -gt 0})
+            $coverage=Get-MemoryCoverage @($reads.ToArray()) $rows $inv $required
             $peak=$null
             foreach($s in @($rows | Group-Object timestamp_utc)){
                 $total=($s.Group | Measure-Object bytes -Sum).Sum
                 if($null -eq $peak -or $total -gt $peak){$peak=$total}
             }
-            $case.runs+= [ordered]@{invocation=$run.path;artifact=$run.artifact;required_process=$required;valid_samples=$valid.Count;peak_total_bytes=$peak}
-            if(-not $valid.Count){
+            $case.runs+= [ordered]@{invocation=$run.path;artifact=$run.artifact;required_process=$required;valid_samples=$coverage.valid_samples;read_attempts=$coverage.read_attempts;failed_reads=$coverage.failed_reads;affected_reads=$coverage.affected_reads;complete_positive_reads=$coverage.complete_positive_reads;partial_positive_reads=$coverage.partial_positive_reads;quality=$coverage.quality;peak_total_bytes=$peak}
+            if(-not $coverage.valid_samples){
                 $message="No positive Dedicated Usage sample for $required in $($run.path)"
                 $case.diagnostics+=$message
                 if(-not $failure){$failure=$message}
@@ -154,6 +231,7 @@ function Get-RunInventory($Root,$Backends,$Models,$Rounds){
         $expectedRuns[$name]=[pscustomobject]@{path=(Join-Path $Root $name);backend=$b;model=$m;round=$r;artifact=$label;sequence=$sequence}
     }}}}
     Assert-RealPath $Root
+    if(-not (Test-Path -LiteralPath $Root -PathType Container)){throw "Benchmark case not started / result directory absent: $Root"}
     $dirs=@(Get-ChildItem -LiteralPath $Root -Directory)
     if($dirs.Count -ne $expectedRuns.Count){throw "Run count mismatch: $Root (expected $($expectedRuns.Count))"}
     foreach($dir in $dirs){
@@ -400,17 +478,11 @@ try{
     Write-Json (Join-Path $ResultsRoot 'environment-before-registration.json') $environment
     if($MachineRole -eq 'sub-pc2' -and $environment.ac_line -ne 'online'){throw 'Sub-PC2 requires verified AC power before registration; see environment-before-registration.json.'}
     foreach($model in @('realesr_general_v3','nomosuni_2x')){Invoke-RegistrationGate $model}
-    # Fail before timing if this machine cannot expose the requested counter.
-    $null=Get-GpuSample
     $argsTiming=$base.Clone();$argsTiming.ResultsPath=Join-Path $ResultsRoot 'timing'
     $argsTiming.Models=@('realesr_general_v3','nomosuni_2x');$argsTiming.Backends=@('tensorrt','directml')
     $argsTiming.Images=$images;$argsTiming.Rounds=2;$argsTiming.Warmup=1;$argsTiming.Runs=3
     & $runner @argsTiming
-    foreach($backend in @('tensorrt','directml')){foreach($model in @('realesr_general_v3','nomosuni_2x')){
-        $a=$base.Clone();$a.ResultsPath=Join-Path $ResultsRoot ('vram\'+$backend+'-'+$model)
-        $a.Models=@($model);$a.Backends=@($backend);$a.Images=@($hd[0]);$a.Rounds=1;$a.Warmup=0;$a.Runs=1
-        Invoke-MemoryRun $a $backend $model
-    }}
+    Invoke-MemoryCases $base $hd[0]
 }catch{[void]$failures.Add($_.Exception.Message)}
 finally{
     try{$remaining=@(Get-KitProcesses)}catch{$remainingError=$_.Exception.Message;[void]$failures.Add('Final process check: '+$remainingError)}
@@ -529,7 +601,7 @@ foreach($g in $groups | Where-Object {$_.backend -eq 'tensorrt'}){
 if(@($processRecords | Where-Object {$_.kind -eq 'timing'}).Count -ne 64){[void]$failures.Add('Incomplete timing data: expected 16 processes x 4 images = 64 records.')}
 $ok=$kitComparisonValid -and $registration.Count -eq 2 -and @($registration | Where-Object {$_.status -ne 'complete'}).Count -eq 0 -and $failures.Count -eq 0 -and $routeFailures.Count -eq 0 -and $memory.Count -eq 4 -and @($memory | Where-Object {$_.status -ne 'complete'}).Count -eq 0
 foreach($m in $memory){Write-Json (Join-Path $ResultsRoot ($m.backend+'-'+$m.model+'-memory.json')) $m}
-$summary=[ordered]@{schema_version=2;success=$ok;kit_comparison_valid=$kitComparisonValid;registration=@($registration.ToArray());machine=$env:COMPUTERNAME;machine_role=$MachineRole;observer=$Observer;environment_note=$EnvironmentNote;kit=$KitPath;kit_manifest_sha256=$expected;ntfs_volume=$volume;created_utc=[DateTime]::UtcNow.ToString('o');failures=@($failures.ToArray());trt_route_failures=@($routeFailures.ToArray());timing=$groups;records=@($processRecords.ToArray());memory=@($memory.ToArray());remaining_processes=$remaining;remaining_process_check_error=$remainingError;notes=@('A and B are repeated samples of the same build. Ratios only compare backends on this machine.','First image = first warmup + environment.worker_start_ms for TensorRT, first warmup only for DirectML. Components are retained; worker start is added exactly once. VRAM runs have one_shot_caller_ms, not steady time.','Steady summary pools caller_wall_ms from all runs; per-process median/min/max and raw values are in records. Speed ratio = DirectML median / TensorRT median; above 1 means TensorRT is faster.','VRAM samples target 250 ms; counter reads/process enumeration can lengthen the interval. Peaks shorter than the interval and short-lived processes may be missed.','Dedicated Usage sums all counter instances per PID, then all matched kit bench/worker PIDs at each sample. Process maxima need not be simultaneous.','On counter failure no further benchmark case starts; the current runner is allowed to finish without killing its processes. Failed cases have null peaks and empty process_peaks; raw samples remain in CSV.')}
+$summary=[ordered]@{schema_version=2;success=$ok;kit_comparison_valid=$kitComparisonValid;registration=@($registration.ToArray());machine=$env:COMPUTERNAME;machine_role=$MachineRole;observer=$Observer;environment_note=$EnvironmentNote;kit=$KitPath;kit_manifest_sha256=$expected;ntfs_volume=$volume;created_utc=[DateTime]::UtcNow.ToString('o');failures=@($failures.ToArray());trt_route_failures=@($routeFailures.ToArray());timing=$groups;records=@($processRecords.ToArray());memory=@($memory.ToArray());remaining_processes=$remaining;remaining_process_check_error=$remainingError;notes=@('A and B are repeated samples of the same build. Ratios only compare backends on this machine.','First image = first warmup + environment.worker_start_ms for TensorRT, first warmup only for DirectML. Components are retained; worker start is added exactly once. VRAM runs have one_shot_caller_ms, not steady time.','Steady summary pools caller_wall_ms from all runs; per-process median/min/max and raw values are in records. Speed ratio = DirectML median / TensorRT median; above 1 means TensorRT is faster.','VRAM samples target 250 ms; counter reads/process enumeration can lengthen the interval. Peaks shorter than the interval and short-lived processes may be missed.','Dedicated Usage sums all counter instances per PID, then all matched kit bench/worker PIDs at each sample. Process maxima need not be simultaneous.','Invalid instances and failed counter reads are skipped and counted; sampling and remaining memory cases continue unless shared asset integrity failed or cannot be verified. Failed cases have null peaks and empty process_peaks; raw valid samples remain in CSV. All peaks are sampled lower bounds. Quality is limited when fewer than 2 complete positive reads exist, or failed plus required-PID-affected reads exceed complete positive reads; otherwise sampled. Partial positive reads remain sampled lower bounds and do not count as complete. Unrelated invalid instances do not reduce quality.')}
 Write-Json (Join-Path $ResultsRoot 'summary.json') $summary
 $md=New-Object Collections.Generic.List[string]
 if(-not $kitComparisonValid){$md.Add('FAILURE: shared asset integrity failed/unproven; ALL comparisons for this kit are invalid.')}
@@ -563,17 +635,18 @@ foreach($r in $processRecords){
     }
     $md.Add('| '+$r.kind+'/'+$r.process+' | '+$r.backend+' / '+$r.model+' / '+(Cell $r.image)+' | '+$r.eligible+' | '+$first+' | '+$r.one_shot_caller_ms+' | '+$stat+' | '+(Cell $routes)+' | '+(Cell $r.error)+' |')
 }
-$md.Add('');$md.Add('| VRAM backend / model | Status | Sampled total peak bytes | Per-process peak bytes (PID, name, start) |')
-$md.Add('|---|---|---|---|')
+$md.Add('');$md.Add('| VRAM backend / model | Status | Sampled total peak bytes | Per-process peak bytes (PID, name, start) | Invalid instances / failed reads / error reads |')
+$md.Add('|---|---|---|---|---|')
 foreach($m in $memory){
     $p=($m.process_peaks | ForEach-Object {[string]$_.pid+', '+$_.name+', '+$_.started_utc+' = '+$_.bytes}) -join '; '
-    $md.Add('| '+$m.backend+' / '+$m.model+' | '+$m.status+' | '+$m.peak_total_bytes+' | '+(Cell $p)+' |')
+    $md.Add('| '+$m.backend+' / '+$m.model+' | '+$m.status+' | '+$m.peak_total_bytes+' | '+(Cell $p)+' | '+$m.invalid_samples+' / '+$m.failed_reads+' / '+$m.counter_error_reads+' |')
     if($m.error){$md.Add('Memory error: '+(Cell $m.error))}
+    if($m.first_read_error){$md.Add('First counter read diagnostic: '+(Cell $m.first_read_error))}
     foreach($d in $m.diagnostics){$md.Add('Memory diagnostic: '+(Cell $d))}
 }
-$md.Add('');$md.Add('| VRAM invocation | Required process | Positive samples | Peak total bytes |')
-$md.Add('|---|---|---|---|')
-foreach($m in $memory){foreach($r in $m.runs){$md.Add('| '+(Cell $r.invocation)+' | '+$r.required_process+' | '+$r.valid_samples+' | '+$r.peak_total_bytes+' |')}}
+$md.Add('');$md.Add('| VRAM invocation | Required process | Positive samples / complete reads / partial reads | Read attempts / failed / required-PID affected | Quality | Peak total bytes |')
+$md.Add('|---|---|---|---|---|---|')
+foreach($m in $memory){foreach($r in $m.runs){$md.Add('| '+(Cell $r.invocation)+' | '+$r.required_process+' | '+$r.valid_samples+' / '+$r.complete_positive_reads+' / '+$r.partial_positive_reads+' | '+$r.read_attempts+' / '+$r.failed_reads+' / '+$r.affected_reads+' | '+$r.quality+' | '+$r.peak_total_bytes+' |')}}
 $md.Add('');foreach($n in $summary.notes){$md.Add($n);$md.Add('')}
 foreach($f in $failures){$md.Add('Error: '+(Cell $f));$md.Add('')}
 $md.Add('Final kit bench/worker process check: '+$(if($remainingError){'UNKNOWN: '+(Cell $remainingError)}elseif($remaining.Count){'REMAINING (not stopped)'}else{'none'}))
