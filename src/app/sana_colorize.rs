@@ -374,6 +374,19 @@ impl SanaColorizeApp {
     pub(crate) fn install_service_for_test(&self, service: Arc<SanaColorizeService>) -> bool {
         self.service.set(Ok(service)).is_ok()
     }
+
+    #[cfg(test)]
+    pub(crate) fn install_service_for_kind_for_test(
+        &self,
+        kind: AiColorizeInputKind,
+        service: Arc<SanaColorizeService>,
+    ) -> bool {
+        assert_eq!(service.input_kind(), kind);
+        match kind {
+            AiColorizeInputKind::Sana => self.service.set(Ok(service)).is_ok(),
+            AiColorizeInputKind::LightV6 => self.light_v6.service.set(Ok(service)).is_ok(),
+        }
+    }
 }
 
 /// The probe owns provider selection, before a V6 worker exists. Admission never
@@ -406,24 +419,34 @@ pub(crate) struct AiColorizeServiceSource(
         std::sync::Mutex<(Option<Arc<SanaColorizeService>>, AiColorizeAvailability)>,
         std::sync::Condvar,
     )>,
+    #[cfg(test)] Arc<std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>>,
 );
 
 impl Default for AiColorizeServiceSource {
     fn default() -> Self {
-        Self(Arc::new((
-            std::sync::Mutex::new((
-                None,
-                AiColorizeAvailability {
-                    kind: AiColorizeAvailabilityKind::Checking,
-                    revision: 0,
-                },
+        Self(
+            Arc::new((
+                std::sync::Mutex::new((
+                    None,
+                    AiColorizeAvailability {
+                        kind: AiColorizeAvailabilityKind::Checking,
+                        revision: 0,
+                    },
+                )),
+                std::sync::Condvar::new(),
             )),
-            std::sync::Condvar::new(),
-        )))
+            #[cfg(test)]
+            Arc::new(std::sync::Mutex::new(None)),
+        )
     }
 }
 
 impl AiColorizeServiceSource {
+    #[cfg(test)]
+    pub(crate) fn observe_wait_for_test(&self, observer: std::sync::mpsc::Sender<()>) {
+        *self.1.lock().unwrap() = Some(observer);
+    }
+
     pub(crate) fn ready_service(&self) -> Option<Arc<SanaColorizeService>> {
         self.0.0.lock().unwrap_or_else(|e| e.into_inner()).0.clone()
     }
@@ -451,6 +474,10 @@ impl AiColorizeServiceSource {
             }
             if state.1.kind != AiColorizeAvailabilityKind::Checking {
                 return Some(Err(state.1.clone()));
+            }
+            #[cfg(test)]
+            if let Some(observer) = self.1.lock().unwrap().as_ref() {
+                let _ = observer.send(());
             }
             state = self
                 .0
@@ -812,7 +839,7 @@ impl App {
             wait: AiColorizeWait::NonBlocking {
                 // bind_ai_colorize_wake supplies the context's generation and
                 // reading rank before this plan can publish its subscription.
-                priority: service.priority_owner(Priority::Background),
+                priority: SubscriptionPriority::from(Priority::Background),
                 waker: ctx.map(|ctx| Waker {
                     context: ctx.clone(),
                     viewport: self.page_turn_destination().viewport,
@@ -828,6 +855,7 @@ impl App {
         key: FinalCompositeKey,
     ) -> Option<SubscriptionPriority> {
         let priority = if let AiColorizeStage::Run {
+            service,
             wait: AiColorizeWait::NonBlocking { priority, waker },
             ..
         } = &mut plan.ai_colorize
@@ -838,9 +866,10 @@ impl App {
             });
             // This owner has no subscription yet. Initialize from the completed
             // unit without waking a worker or changing any existing subscriber.
-            if let Some(display) = self.ai_colorize_committed_priority(key.edit_key.idx) {
-                priority.set_display(display);
-            }
+            service.bind_plan_priority(
+                priority,
+                self.ai_colorize_committed_priority(key.edit_key.idx),
+            );
             Some(priority.clone())
         } else if matches!(plan.ai_colorize, AiColorizeStage::Skipped(_))
             && crate::perf::is_enabled()
@@ -1141,6 +1170,16 @@ impl App {
             return;
         };
         // Ordinary Pending/Applied reuse must not do notification-only key checks.
+        match &entry.ai_colorize {
+            EntryAiColorize::Failed { notified, .. } if !notified.get() => {}
+            EntryAiColorize::Skipped(AiColorizeAvailability {
+                kind:
+                    AiColorizeAvailabilityKind::WorkerStopped
+                    | AiColorizeAvailabilityKind::DirectMlUnavailable(_),
+                ..
+            }) => {}
+            _ => return,
+        }
         let Some(model) = self.effective_params(idx).colorize.method.ai_model() else {
             return;
         };

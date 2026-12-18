@@ -184,6 +184,10 @@ impl SubscriptionPriority {
             let changed = Self::update(order, priority, display);
             drop(state);
             if changed {
+                #[cfg(test)]
+                shared
+                    .priority_notifications
+                    .fetch_add(1, Ordering::Relaxed);
                 shared.changed.notify_one();
             }
             changed
@@ -564,6 +568,8 @@ struct State {
     worker_exited: bool,
     #[cfg(test)]
     wait_observer: Option<std::sync::mpsc::Sender<WorkerWaitObservation>>,
+    #[cfg(test)]
+    admission_wait_observer: Option<std::sync::mpsc::Sender<()>>,
 }
 
 #[cfg(test)]
@@ -580,6 +586,8 @@ struct Shared {
     disk: Option<AiColorizeDiskCache>,
     activity: Arc<AtomicUsize>,
     diagnostic_checkpoint: Mutex<Option<CheckpointPublisher>>,
+    #[cfg(test)]
+    priority_notifications: AtomicUsize,
 }
 
 #[derive(Debug)]
@@ -763,11 +771,15 @@ impl SanaColorizeService {
                 worker_exited: false,
                 #[cfg(test)]
                 wait_observer: None,
+                #[cfg(test)]
+                admission_wait_observer: None,
             }),
             changed: Condvar::new(),
             disk,
             activity,
             diagnostic_checkpoint: Mutex::new(None),
+            #[cfg(test)]
+            priority_notifications: AtomicUsize::new(0),
         });
         let worker = Arc::clone(&shared);
         std::thread::Builder::new()
@@ -858,6 +870,11 @@ impl SanaColorizeService {
         self.wait_admission_with(cancel, || {})
     }
 
+    #[cfg(test)]
+    pub(crate) fn observe_admission_wait_for_test(&self, observer: std::sync::mpsc::Sender<()>) {
+        self.shared.state.lock().unwrap().admission_wait_observer = Some(observer);
+    }
+
     fn wait_admission_with(
         &self,
         cancel: &AtomicBool,
@@ -872,6 +889,10 @@ impl SanaColorizeService {
                 return Ok((state.admission.clone(), state.revision));
             }
             before_wait();
+            #[cfg(test)]
+            if let Some(observer) = &state.admission_wait_observer {
+                let _ = observer.send(());
+            }
             state = self
                 .shared
                 .changed
@@ -994,6 +1015,24 @@ impl SanaColorizeService {
         owner
     }
 
+    /// Initialize the plan's existing owner before associating it with this service.
+    /// Keeping its identity preserves all clones held by prepared workers and entries.
+    /// Called before publication: this must neither lock nor wake the service queue.
+    pub(crate) fn bind_plan_priority(
+        &self,
+        owner: &SubscriptionPriority,
+        display: Option<DisplayPriority>,
+    ) {
+        assert!(
+            owner.0.service.get().is_none(),
+            "plan priority must be initialized before publication"
+        );
+        if let Some(display) = display {
+            owner.set_display(display);
+        }
+        owner.bind(&self.shared);
+    }
+
     /// Publish a context's entire display unit at the worker's selection boundary.
     /// Unbound job owners and diagnostic owners may be included before submit.
     pub(crate) fn set_subscription_priorities(
@@ -1040,6 +1079,10 @@ impl SanaColorizeService {
             }
         }
         if changed > 0 {
+            #[cfg(test)]
+            self.shared
+                .priority_notifications
+                .fetch_add(1, Ordering::Relaxed);
             self.shared.changed.notify_one();
         }
         changed
@@ -1940,3 +1983,63 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
 #[cfg(test)]
 #[path = "service_tests.rs"]
 mod sana_colorize_service_tests;
+
+#[cfg(test)]
+mod ai_colorize_v6_plan_priority_tests {
+    use super::*;
+
+    #[test]
+    fn ai_colorize_v6_initial_plan_priority_never_locks_or_wakes_the_queue() {
+        for kind in [AiColorizeInputKind::Sana, AiColorizeInputKind::LightV6] {
+            let (service, _) = test_ticket_for_kind_for_test(TicketState::Waiting, kind);
+            let display = DisplayPriority {
+                generation: next_display_generation(),
+                rank: 1,
+            };
+            let guard = service.shared.state.lock().unwrap();
+            let (done, completed) = std::sync::mpsc::channel();
+            let creating_service = Arc::clone(&service);
+            let original = SubscriptionPriority::from(Priority::Background);
+            let initializing = original.clone();
+            let creator = std::thread::spawn(move || {
+                creating_service.bind_plan_priority(&initializing, Some(display));
+                done.send(initializing).unwrap();
+            });
+            let initialized = completed.recv_timeout(Duration::from_secs(5));
+            drop(guard);
+            creator.join().unwrap();
+            let owner =
+                initialized.expect("initial plan priority must not acquire the held queue lock");
+            assert!(
+                owner.ptr_eq(&original),
+                "plan initialization must retain the owner allocation"
+            );
+            assert_eq!(owner.display_priority(), Some(display));
+            assert!(service.owns_priority(&owner));
+            assert_eq!(
+                service
+                    .shared
+                    .priority_notifications
+                    .load(Ordering::Relaxed),
+                0
+            );
+            // Subsequent changes to a service-associated owner retain the normal wake path.
+            assert!(owner.set(Priority::Background));
+            assert_eq!(
+                service
+                    .shared
+                    .priority_notifications
+                    .load(Ordering::Relaxed),
+                1
+            );
+            let (other, _) = test_ticket_for_kind_for_test(TicketState::Waiting, kind);
+            let mismatch = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                owner.bind(&other.shared)
+            }));
+            assert!(
+                mismatch.is_err(),
+                "initialization must retain single-service ownership"
+            );
+        }
+    }
+}

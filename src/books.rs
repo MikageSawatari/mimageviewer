@@ -4348,12 +4348,10 @@ mod tests {
         };
         assert!(snapshot.availability().is_none());
         assert!(snapshot.export_lease().is_none());
-        let (started_tx, started_rx) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            started_tx.send(()).unwrap();
-            snapshot.resolve(&AtomicBool::new(false)).unwrap()
-        });
-        started_rx
+        let (source_wait_tx, source_wait_rx) = std::sync::mpsc::channel();
+        source.observe_wait_for_test(source_wait_tx);
+        let worker = std::thread::spawn(move || snapshot.resolve(&AtomicBool::new(false)).unwrap());
+        source_wait_rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
         let (service, _) = crate::ai::sana_colorize::service::test_ticket_for_kind_for_test(
@@ -4361,6 +4359,10 @@ mod tests {
             AiColorizeInputKind::LightV6,
         );
         service.set_admission(Admission::Closed(ClosedReason::Checking));
+        let (admission_wait_tx, admission_wait_rx) = std::sync::mpsc::channel();
+        service.observe_admission_wait_for_test(admission_wait_tx);
+        // publish takes the provider mutex: observing its hook and then acquiring
+        // that mutex proves resolve released it into the provider-source wait.
         source.publish(
             Some(service.clone()),
             AiColorizeAvailability {
@@ -4368,6 +4370,11 @@ mod tests {
                 revision: 1,
             },
         );
+        admission_wait_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        // set_admission similarly takes the service mutex after the admission
+        // hook, proving the second wait was reached before publishing Ready.
         service.set_admission(Admission::Accepting("light-v6-test".into()));
         let resolved = worker.join().unwrap();
         assert_eq!(
@@ -4426,8 +4433,50 @@ mod tests {
                 crate::ai::sana_colorize::service::TicketState::Waiting,
                 method.ai_model().unwrap(),
             );
-            let mut edits = ai_colorize_baked_edits(Some(Arc::clone(&service)));
+            let mut edits = empty_baked_edits();
+            edits.stage = crate::bake_stage::BakeStage::DisplayAdjust;
             edits.params.colorize.method = method;
+            edits.params.colorize.mode = crate::colorize::ColorizeMode::AllImages;
+            assert!(stage_requests_ai(
+                edits.stage,
+                &edits.params,
+                crate::settings::AiFeatureMode::HighQuality
+            ));
+            let v6_source = crate::app::sana_colorize::AiColorizeServiceSource::default();
+            v6_source.publish(
+                Some(Arc::clone(&service)),
+                crate::final_composite::AiColorizeAvailability::from_admission(
+                    &service.admission(),
+                    service.revision(),
+                ),
+            );
+            let (sana_decoy, _) = crate::ai::sana_colorize::service::test_ticket_for_test(
+                crate::ai::sana_colorize::service::TicketState::Waiting,
+            );
+            let limit = crate::ai::upscale::AiProcessSizeLimit::square(2048);
+            let materials = BookAiMaterials {
+                selection: crate::ai::upscale_slots::UpscaleSelectionOwner::default().capture(),
+                canonical_dims: None,
+                sana: Some(if method == ColorizeMethod::Ai {
+                    Arc::clone(&service)
+                } else {
+                    sana_decoy
+                }),
+                light_v6: Some(v6_source),
+                manga: crate::mangajanai_addon::AdmissionSnapshot::Ready(
+                    Arc::new(crate::mangajanai_addon::Snapshot::installed_for_test(1)).into(),
+                ),
+                manager: Arc::new(crate::ai::model_manager::ModelManager::new()),
+                policy: BookAiPolicy {
+                    feature_mode: crate::settings::AiFeatureMode::HighQuality,
+                    upscale_limit: limit,
+                    manga_upscale_limit: limit,
+                    denoise_limit: limit,
+                    transparent_bg_mode: 0,
+                },
+            };
+            edits.ai_colorize =
+                book_ai_colorize_snapshot(edits.stage, &edits.params, Some(&materials));
             edits.params.brightness = 30.0;
             let input = SanaInput::from_edit_result_with_kind(&source, method.ai_model().unwrap());
             let key = service.key_for(&input, edits.params.colorize.ai_tags);

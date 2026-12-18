@@ -431,18 +431,17 @@ fn execute_ai_colorize_stage(
     let input = match input {
         SanaInputSource::Ready(input) => {
             if input.kind != service.input_kind() {
+                crate::logger::log(format!(
+                    "[AI colorize] page input kind mismatch: input={:?}, plan={:?}",
+                    input.kind,
+                    service.input_kind()
+                ));
                 debug_assert_eq!(
                     input.kind,
                     service.input_kind(),
                     "AI input kind must match its plan"
                 );
-                return Some((
-                    base,
-                    AiColorizeOutcome::Skipped(AiColorizeAvailability {
-                        kind: AiColorizeAvailabilityKind::WorkerStopped,
-                        revision: service.revision(),
-                    }),
-                ));
+                return Some((base, AiColorizeOutcome::NotApplicable));
             }
             input
         }
@@ -707,98 +706,6 @@ mod tests {
     }
 
     #[test]
-    fn light_v6_inflight_chroma_to_rgb_switch_cancels_and_resubmits() {
-        use crate::ai::sana_colorize::input::AiColorizeInputKind;
-        use crate::colorize::ColorizeMethod;
-        let (service, entered, resume) =
-            crate::ai::sana_colorize::service::gated_service_for_kind_for_test(
-                AiColorizeInputKind::LightV6,
-            );
-        service.set_admission(Admission::Accepting("light-v6-switch-test".into()));
-        let edit = Arc::new(egui::ColorImage::filled(
-            [8, 6],
-            egui::Color32::from_gray(80),
-        ));
-        let base = Arc::new(egui::ColorImage::filled(
-            [8, 6],
-            egui::Color32::from_gray(120),
-        ));
-        let input = Arc::new(SanaInput::from_edit_result_with_kind(
-            &edit,
-            AiColorizeInputKind::LightV6,
-        ));
-        let key = service.key_for(&input, Default::default());
-        let make_plan = |method: ColorizeMethod| {
-            let mut plan = ai_colorize_plan();
-            plan.colorize.method = method;
-            plan.ai_colorize = AiColorizeStage::Run {
-                input: SanaInputSource::Ready(Arc::clone(&input)),
-                tags: Default::default(),
-                mix: 100,
-                compose: method.ai_compose().unwrap(),
-                service: Arc::clone(&service),
-                wait: AiColorizeWait::NonBlocking {
-                    priority: service.priority_owner(Priority::Background),
-                    waker: None,
-                },
-            };
-            plan
-        };
-        let FinalCompositeResult::Ready {
-            ai_colorize: AiColorizeOutcome::Pending { ticket, .. },
-            ..
-        } = execute_final_composite(
-            Arc::clone(&base),
-            make_plan(ColorizeMethod::LightV6Chroma),
-            &AtomicBool::new(false),
-        )
-        else {
-            panic!("first inference must remain pending");
-        };
-        entered
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .unwrap();
-        // A final-stage mode change discards the entry and its last subscription.
-        drop(ticket);
-        let FinalCompositeResult::Ready {
-            ai_colorize: AiColorizeOutcome::Pending { ticket, .. },
-            ..
-        } = execute_final_composite(
-            Arc::clone(&base),
-            make_plan(ColorizeMethod::LightV6Rgb),
-            &AtomicBool::new(false),
-        )
-        else {
-            panic!("replacement inference must remain pending");
-        };
-        assert_eq!(key, service.key_for(&input, Default::default()));
-        resume.send(()).unwrap();
-        // A second entry into the runner proves a new inference after cancellation.
-        entered
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .unwrap();
-        resume.send(()).unwrap();
-        let TicketState::Ready(result) = ticket.wait_blocking(&AtomicBool::new(false)).unwrap()
-        else {
-            panic!("replacement inference must complete");
-        };
-        let mut plan = ai_colorize_plan();
-        plan.colorize.method = ColorizeMethod::LightV6Rgb;
-        plan.ai_colorize = AiColorizeStage::Finish {
-            result: Arc::clone(&result),
-            mix: 100,
-            compose: AiCompose::Rgb,
-        };
-        let FinalCompositeResult::Ready { pixels, .. } =
-            execute_final_composite(Arc::clone(&base), plan, &AtomicBool::new(false))
-        else {
-            panic!("replacement finishes");
-        };
-        assert_eq!(*pixels, compose_ai(AiCompose::Rgb, &base, &result, 100));
-        assert_ne!(*pixels, compose_ai(AiCompose::Chroma, &base, &result, 100));
-    }
-
-    #[test]
     fn light_v6_blocking_executor_waits_for_inference_and_uses_rgb() {
         use crate::ai::sana_colorize::input::AiColorizeInputKind;
         let (service, entered, resume) =
@@ -886,38 +793,59 @@ mod tests {
     #[test]
     fn light_v6_ready_input_kind_mismatch_is_terminal() {
         use crate::ai::sana_colorize::input::AiColorizeInputKind;
-        let (service, _) = crate::ai::sana_colorize::service::test_ticket_for_kind_for_test(
-            TicketState::Waiting,
-            AiColorizeInputKind::LightV6,
-        );
-        let base = Arc::new(egui::ColorImage::filled(
-            [4, 4],
-            egui::Color32::from_gray(120),
-        ));
-        let stage = AiColorizeStage::Run {
-            input: SanaInputSource::Ready(Arc::new(SanaInput::from_edit_result(&base))),
-            tags: Default::default(),
-            mix: 100,
-            compose: AiCompose::Rgb,
-            service: Arc::clone(&service),
-            wait: AiColorizeWait::Blocking {
-                cancel: Arc::new(AtomicBool::new(false)),
-            },
-        };
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            execute_ai_colorize_stage(Arc::clone(&base), stage, &AtomicBool::new(false))
-        }));
-        if cfg!(debug_assertions) {
-            assert!(outcome.is_err(), "debug builds assert the broken invariant");
-        } else {
-            let (pixels, outcome) = outcome.unwrap().unwrap();
-            assert!(Arc::ptr_eq(&pixels, &base));
-            assert!(matches!(outcome, AiColorizeOutcome::Skipped(_)));
+        for kind in [AiColorizeInputKind::Sana, AiColorizeInputKind::LightV6] {
+            let (service, _) = crate::ai::sana_colorize::service::test_ticket_for_kind_for_test(
+                TicketState::Waiting,
+                kind,
+            );
+            let base = Arc::new(egui::ColorImage::filled(
+                [4, 4],
+                egui::Color32::from_gray(120),
+            ));
+            let wrong_kind = match kind {
+                AiColorizeInputKind::Sana => AiColorizeInputKind::LightV6,
+                AiColorizeInputKind::LightV6 => AiColorizeInputKind::Sana,
+            };
+            let stage = AiColorizeStage::Run {
+                input: SanaInputSource::Ready(Arc::new(SanaInput::from_edit_result_with_kind(
+                    &base, wrong_kind,
+                ))),
+                tags: Default::default(),
+                mix: 100,
+                compose: AiCompose::Rgb,
+                service: Arc::clone(&service),
+                wait: AiColorizeWait::Blocking {
+                    cancel: Arc::new(AtomicBool::new(false)),
+                },
+            };
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                execute_ai_colorize_stage(Arc::clone(&base), stage, &AtomicBool::new(false))
+            }));
+            if cfg!(debug_assertions) {
+                let panic = outcome
+                    .err()
+                    .expect("debug builds assert the broken invariant");
+                let message = panic
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| panic.downcast_ref::<&str>().copied())
+                    .expect("assertion panic contains text");
+                assert!(
+                    message.starts_with(
+                        "assertion `left == right` failed: AI input kind must match its plan"
+                    ),
+                    "unexpected panic: {message}"
+                );
+            } else {
+                let (pixels, outcome) = outcome.unwrap().unwrap();
+                assert!(Arc::ptr_eq(&pixels, &base));
+                assert!(matches!(outcome, AiColorizeOutcome::NotApplicable));
+            }
+            assert!(
+                service.active_key_for_test().is_none(),
+                "mismatch must never submit or rebuild input"
+            );
         }
-        assert!(
-            service.active_key_for_test().is_none(),
-            "mismatch must never submit or rebuild input"
-        );
     }
 
     #[test]

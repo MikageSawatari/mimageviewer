@@ -103008,6 +103008,12 @@ impl App {
     ///
     /// 所有権が必要な呼び出し側は `.clone()` する。毎フレーム呼ばれるので無用なクローンを避ける。
     pub(crate) fn effective_params(&self, idx: usize) -> &crate::adjustment::AdjustParams {
+        #[cfg(test)]
+        EFFECTIVE_PARAMS_CALLS_FOR_TEST.with(|count| {
+            if let Some(value) = count.get() {
+                count.set(Some(value + 1));
+            }
+        });
         resolve_effective_params(
             self.adjustment_page_params.get(&idx),
             || self.location_default_adjust_params(idx),
@@ -119913,3 +119919,22 @@ mod archive_modal_1078_tests;
 
 #[cfg(test)]
 mod light_v6_b1_tests;
+
+#[cfg(test)]
+thread_local! {
+    static EFFECTIVE_PARAMS_CALLS_FOR_TEST: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_effective_params_count_for_test<T>(run: impl FnOnce() -> T) -> (T, usize) {
+    struct Restore(Option<usize>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            EFFECTIVE_PARAMS_CALLS_FOR_TEST.with(|count| count.set(self.0));
+        }
+    }
+    let _restore = Restore(EFFECTIVE_PARAMS_CALLS_FOR_TEST.with(|count| count.replace(Some(0))));
+    let result = run();
+    let calls = EFFECTIVE_PARAMS_CALLS_FOR_TEST.with(|count| count.get().unwrap());
+    (result, calls)
+}

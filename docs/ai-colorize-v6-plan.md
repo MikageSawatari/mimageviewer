@@ -133,7 +133,8 @@ pub enum ColorizeMethod {
 - `valid()` の寸法の条件 (32 の倍数・1536 以下) は両方で満たす。
 - 入力の持ち回りの経路 (1020 §4.1 の表) は変えない。
   - `SanaInputSource::{Ready, FromEdit, FromEditInWorker}` のどれも、計画が持つ方式から kind を決めて作る。
-  - `Ready` を使う所では、`input.kind` が計画のモデルと一致することを確かめる。一致しなければ作り直さず `Skipped` で白黒の終端にする
+  - `Ready` を使う所では、`input.kind` が計画のモデルと一致することを確かめる。一致しなければログを残し、作り直さず `NotApplicable` で白黒の終端にする。
+    ページ単位の入力の異常であり、健全なサービスの停止として通知したり、モデルの停止通知済みの印を消費したりしない
     (§3.2 の鍵のビットで起きない組み合わせ。debug_assert とテストで固定する)。
   - `AiJob.sana_source` (`app.rs:99548` (コード)) は、方式が AI 系のときに今と同じ条件で渡す。
     AI の worker は、job が持つ kind で入力を作る (kind を `AiJob` に足す)。
@@ -211,7 +212,10 @@ pub enum ColorizeMethod {
   (`service.rs:953` "a display unit belongs to one Sana service" (コード))。
   - Sana と V6 の購読が混ざると (方式の混ざった見開き、表示ページと先読みのページで方式が違うとき) panic する。
 - 直し方:
-  - 購読の優先度 (`SubscriptionPriority`) の所属サービスは、作るときに確定する (submit を受けるサービスの `priority_owner()`)。
+  - 計画が作った購読の優先度 (`SubscriptionPriority`) は、同じ owner のまま、pending map / worker への公開前に計画のサービスへ紐付ける。
+    `bind_plan_priority` は既存 owner の表示順をサービスへの bind 前に初期化し、queue の mutex を取らず worker も起こさない。
+    owner を別の割当てに差し替えず、計画・worker・ticket・entry・snapshot が同じ owner を持ち回る。
+    購読の公開後の優先度変更は従来どおり所属サービスの queue と直列化する。
   - reconcile では、集めた `updates` を**所属サービスごとに分け**、それぞれのサービスの mutex の中で一括更新する
     (優先度の変更と worker の要求選択を同じ mutex で直列にする今の保証を保つ)。
   - 表示の世代と読む順は、今のまま context で共通。

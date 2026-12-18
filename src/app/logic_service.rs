@@ -33,10 +33,6 @@ impl App {
         self.poll_user_upscale_models(ctx);
         self.service_sana_colorize_setup(ctx);
         self.light_v6_colorize_addon.set_repaint_context(ctx);
-        if let Err(message) = self.light_v6_colorize_addon.request_scan() {
-            crate::logger::log(format!("[V6 colorize] scan failed: {message}"));
-            self.show_feedback_warning(format!("V6 着色の確認に失敗しました: {message}"));
-        }
         if let Some(crate::addon::AddonEvent::Error { message }) =
             self.light_v6_colorize_addon.poll()
         {

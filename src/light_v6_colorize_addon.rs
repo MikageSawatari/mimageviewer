@@ -262,6 +262,8 @@ pub struct LightV6ColorizeAddon {
     progress: InstallProgress,
     #[cfg(test)]
     _test_root: Option<tempfile::TempDir>,
+    #[cfg(test)]
+    check_worker_spawn: fn() -> std::io::Result<()>,
 }
 impl Default for LightV6ColorizeAddon {
     fn default() -> Self {
@@ -299,6 +301,8 @@ impl LightV6ColorizeAddon {
             progress: InstallProgress::Idle,
             #[cfg(test)]
             _test_root: None,
+            #[cfg(test)]
+            check_worker_spawn: || Ok(()),
         }
     }
     pub fn root(&self) -> &Path {
@@ -334,6 +338,11 @@ impl LightV6ColorizeAddon {
             _ => AddonOperation::None,
         }
     }
+    #[cfg(test)]
+    pub(crate) fn set_state_for_test(&mut self, state: InstallationState) {
+        self.publish(state);
+    }
+
     fn publish(&mut self, state: InstallationState) {
         let mut current = self
             .source
@@ -414,22 +423,9 @@ impl LightV6ColorizeAddon {
         let root = self.root.clone();
         let source = self.source.clone();
         let (tx, rx) = mpsc::sync_channel(8);
-        std::thread::Builder::new()
-            .name("light-v6-colorize-addon".into())
-            .spawn(move || {
-                let progress = |value| {
-                    let _ = tx.send(Message::Progress(value));
-                    if let Some(ctx) = source
-                        .repaint
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .as_ref()
-                    {
-                        ctx.request_repaint();
-                    }
-                };
-                let (state, event) = run_task(task, &root, &worker_cancel, &progress);
-                let _ = tx.send(Message::Complete(state, event));
+        let result = self.spawn_worker(move || {
+            let progress = |value| {
+                let _ = tx.send(Message::Progress(value));
                 if let Some(ctx) = source
                     .repaint
                     .lock()
@@ -438,13 +434,37 @@ impl LightV6ColorizeAddon {
                 {
                     ctx.request_repaint();
                 }
-            })
-            .map_err(|e| format!("Start Light V6 Colorize worker: {e}"))?;
+            };
+            let (state, event) = run_task(task, &root, &worker_cancel, &progress);
+            let _ = tx.send(Message::Complete(state, event));
+            if let Some(ctx) = source
+                .repaint
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+            {
+                ctx.request_repaint();
+            }
+        });
+        if let Err(error) = result {
+            // A failed first spawn consumes Unstarted just like any terminal
+            // worker result. Missing must never leave the owner busy forever.
+            self.worker = Worker::Idle;
+            return Err(format!("Start Light V6 Colorize worker: {error}"));
+        }
         self.worker = Worker::Running(Running { task, rx, cancel });
         if matches!(task, Task::Install) {
             self.progress = InstallProgress::FetchingIndex;
         }
         Ok(())
+    }
+    fn spawn_worker(&self, work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+        #[cfg(test)]
+        (self.check_worker_spawn)()?;
+        std::thread::Builder::new()
+            .name("light-v6-colorize-addon".into())
+            .spawn(work)
+            .map(|_| ())
     }
     fn apply_message(&mut self, message: Message) -> Option<AddonEvent> {
         match message {
@@ -463,7 +483,6 @@ impl LightV6ColorizeAddon {
     pub fn poll(&mut self) -> Option<AddonEvent> {
         if self.demand_rx.try_recv().is_ok() || matches!(self.worker, Worker::Unstarted) {
             if let Err(message) = self.request_scan() {
-                self.worker = Worker::Idle;
                 return Some(log_error(message));
             }
         }
@@ -835,6 +854,72 @@ mod tests {
         );
         assert!(!root.exists());
     }
+    #[test]
+    fn light_v6_startup_spawn_failure_is_terminal_and_not_retried_by_poll_or_demand() {
+        use std::sync::atomic::AtomicUsize;
+        static SPAWNS: AtomicUsize = AtomicUsize::new(0);
+        fn fail_spawn() -> std::io::Result<()> {
+            SPAWNS.fetch_add(1, Ordering::Relaxed);
+            Err(std::io::Error::other("injected spawn failure"))
+        }
+
+        // No directory is created and no worker body can run in this test.
+        let mut owner = LightV6ColorizeAddon::new(PathBuf::from("unused-light-v6-test-root"));
+        owner.check_worker_spawn = fail_spawn;
+        let source = owner.snapshot_source();
+        assert!(owner.is_busy());
+        assert!(matches!(owner.poll(), Some(AddonEvent::Error { message })
+            if message.contains("injected spawn failure")));
+        let failed = owner.snapshot();
+        assert_eq!(failed.state, InstallationState::Missing);
+        assert!(matches!(owner.worker, Worker::Idle));
+        assert!(matches!(owner.progress(), InstallProgress::Idle));
+        assert!(!owner.is_busy());
+        for _ in 0..3 {
+            assert!(owner.poll().is_none());
+            source.request_scan();
+            assert!(owner.poll().is_none());
+            owner.request_scan().unwrap();
+            assert!(Arc::ptr_eq(&failed, &owner.snapshot()));
+            assert!(!owner.is_busy());
+        }
+        assert_eq!(SPAWNS.load(Ordering::Relaxed), 1);
+
+        // A caller that explicitly asks for the first scan gets the same
+        // terminal state; failure cannot strand Unstarted outside poll().
+        let mut direct = LightV6ColorizeAddon::new(PathBuf::from("unused-light-v6-test-root"));
+        direct.check_worker_spawn = fail_spawn;
+        assert!(direct.request_scan().is_err());
+        assert_eq!(direct.snapshot().state, InstallationState::Missing);
+        assert!(!direct.is_busy());
+        assert!(direct.poll().is_none());
+        assert_eq!(SPAWNS.load(Ordering::Relaxed), 2);
+
+        // Explicit later operations keep their prior snapshot when spawning
+        // fails; none publishes Checking or a removal reservation prematurely.
+        for task in [Task::Scan, Task::Install, Task::Readd, Task::ReserveRemoval] {
+            let state = if matches!(task, Task::Readd) {
+                InstallationState::RemovalPending
+            } else {
+                InstallationState::Missing
+            };
+            direct.publish(state);
+            let previous = direct.snapshot();
+            let result = match task {
+                Task::Scan => direct.rescan(),
+                Task::Install | Task::Readd => direct.start_install(),
+                Task::ReserveRemoval => direct.start_remove(),
+                Task::Startup => unreachable!(),
+            };
+            assert!(result.is_err());
+            assert!(Arc::ptr_eq(&previous, &direct.snapshot()));
+            assert!(matches!(direct.progress(), InstallProgress::Idle));
+            assert!(!direct.is_busy());
+            assert!(direct.poll().is_none());
+        }
+        assert_eq!(SPAWNS.load(Ordering::Relaxed), 6);
+    }
+
     fn wait(owner: &mut LightV6ColorizeAddon) -> AddonEvent {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         if let Some(event) = owner.poll() {

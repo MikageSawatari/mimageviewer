@@ -76,6 +76,63 @@ fn light_v6_final_ai_key_separates_models_but_shares_compose_variants() {
 }
 
 #[test]
+fn light_v6_final_composite_hash_tracks_only_its_model_availability() {
+    use crate::ai::sana_colorize::{
+        input::AiColorizeInputKind,
+        service::{
+            Admission, ClosedReason, SuspensionReason, TicketState, test_ticket_for_kind_for_test,
+        },
+    };
+    let app = App::default();
+    let (sana, _) = test_ticket_for_kind_for_test(TicketState::Waiting, AiColorizeInputKind::Sana);
+    let (v6, _) = test_ticket_for_kind_for_test(TicketState::Waiting, AiColorizeInputKind::LightV6);
+    assert!(
+        app.sana_colorize
+            .install_service_for_kind_for_test(AiColorizeInputKind::Sana, sana.clone())
+    );
+    assert!(
+        app.sana_colorize
+            .install_service_for_kind_for_test(AiColorizeInputKind::LightV6, v6.clone())
+    );
+    let methods = [
+        ColorizeMethod::Lut,
+        ColorizeMethod::Ai,
+        ColorizeMethod::LightV6Chroma,
+        ColorizeMethod::LightV6Rgb,
+    ];
+    let keys = || {
+        methods.map(|method| {
+            let mut params = crate::adjustment::AdjustParams::default();
+            params.colorize.method = method;
+            app.final_composite_params_hash(&params)
+        })
+    };
+    let mut before = keys();
+    for admission in [
+        Admission::Suspended(SuspensionReason::Remote),
+        Admission::Accepting("v6-reopened".into()),
+        Admission::Closed(ClosedReason::NotInstalled),
+    ] {
+        v6.set_admission(admission);
+        let after = keys();
+        assert_eq!(
+            before[..2],
+            after[..2],
+            "V6 transitions cannot invalidate LUT or Sana"
+        );
+        assert_ne!(before[2], after[2]);
+        assert_ne!(before[3], after[3]);
+        before = after;
+    }
+    // The reverse direction has the same ownership boundary.
+    sana.set_admission(Admission::Suspended(SuspensionReason::Remote));
+    let after = keys();
+    assert_eq!(before[0], after[0]);
+    assert_ne!(before[1], after[1]);
+    assert_eq!(before[2..], after[2..]);
+}
+
+#[test]
 fn light_v6_rendition_uses_the_shared_compositor_for_both_modes() {
     use crate::ai::sana_colorize::{AiColorizeResult, compose::compose_ai};
     let base = egui::ColorImage::new([2, 2], vec![egui::Color32::from_gray(120); 4]);

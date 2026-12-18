@@ -184,52 +184,89 @@ fn light_v6_installed_mode_remote_and_terminal_admission_table() {
 #[test]
 fn ai_colorize_v6_remote_closes_both_admissions_before_counting_active_work() {
     use crate::ai::sana_colorize::service::gated_service_for_kind_for_test;
-    let holders = SanaColorizeApp::default();
-    let mut gates = Vec::new();
-    let mut tickets = Vec::new();
-    for kind in [AiColorizeInputKind::Sana, AiColorizeInputKind::LightV6] {
-        let (service, entered, resume) = gated_service_for_kind_for_test(kind);
-        service.set_admission(accepting());
-        let input = Arc::new(SanaInput::from_edit_result_with_kind(
-            &egui::ColorImage::filled([1, 1], egui::Color32::GRAY),
-            kind,
-        ));
-        tickets.push(service.submit(
-            service.key_for(&input, Default::default()),
-            input,
-            Default::default(),
-            Priority::Background,
-            None,
-        ));
-        entered
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap();
-        let installed = match kind {
-            AiColorizeInputKind::Sana => holders.service.set(Ok(service)),
-            AiColorizeInputKind::LightV6 => holders.light_v6.service.set(Ok(service)),
-        };
-        assert!(installed.is_ok());
-        gates.push(resume);
-    }
-    for service in holders.services() {
-        service.set_admission(Admission::Suspended(SuspensionReason::Remote));
-    }
-    assert!(holders.services().all(|service| matches!(
-        service.admission(),
-        Admission::Suspended(SuspensionReason::Remote)
-    )));
-    assert_eq!(
-        holders
-            .services()
-            .map(|service| service.pending_count())
-            .sum::<usize>(),
-        2
-    );
-    for resume in gates {
-        resume.send(()).unwrap();
-    }
-    holders.shutdown();
-    drop(tickets);
+    with_ai_colorize_directml_available_for_test(|| {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::final_prepare::tests::app(&ctx);
+        app.settings.ai_feature_mode = M::HighQuality;
+        app.sana_colorize_addon
+            .set_state_for_test(crate::sana_colorize_addon::Snapshot::installed_for_test(1).state);
+        app.light_v6_colorize_addon.set_state_for_test(
+            crate::light_v6_colorize_addon::Snapshot::installed_for_test(1).state,
+        );
+        let mut gates = Vec::new();
+        let mut active = Vec::new();
+        let mut late = Vec::new();
+        for kind in [AiColorizeInputKind::Sana, AiColorizeInputKind::LightV6] {
+            let (service, entered, resume) = gated_service_for_kind_for_test(kind);
+            service.set_admission(accepting());
+            let input = Arc::new(SanaInput::from_edit_result_with_kind(
+                &egui::ColorImage::filled([1, 1], egui::Color32::GRAY),
+                kind,
+            ));
+            let key = service.key_for(&input, Default::default());
+            active.push(service.submit(
+                key,
+                input.clone(),
+                Default::default(),
+                Priority::Background,
+                None,
+            ));
+            entered
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+            late.push((service.clone(), key, input));
+            assert!(
+                app.sana_colorize
+                    .install_service_for_kind_for_test(kind, service)
+            );
+            gates.push(resume);
+        }
+        let session = crate::remote_ipc::session::SessionHandle::new();
+        app.set_remote_session_handle(session.clone());
+        let response = session.acquire(mimageviewer_ipc::SessionAcquireRequest {
+            client_id: "v6-mixed-remote-barrier".into(),
+            peer: mimageviewer_ipc::SessionPeerInfo {
+                connection_kind: mimageviewer_ipc::SessionConnectionKind::Direct,
+                device_name: Some("test".into()),
+            },
+        });
+        assert_eq!(response.status, mimageviewer_ipc::SessionStatus::Active);
+        app.begin_local_ai_remote_barrier(&ctx);
+        for (service, key, input) in &late {
+            assert_eq!(
+                service.admission(),
+                Admission::Suspended(SuspensionReason::Remote)
+            );
+            let refused = service.submit(
+                *key,
+                input.clone(),
+                Default::default(),
+                Priority::Background,
+                None,
+            );
+            assert!(matches!(
+                refused.state(),
+                TicketState::Rejected(Admission::Suspended(SuspensionReason::Remote))
+            ));
+        }
+        let before = app.local_ai_remote_barrier_snapshot();
+        assert_eq!(before.sana_colorize_pending, 2);
+        assert!(!before.is_quiesced());
+        for (index, resume) in gates.into_iter().enumerate() {
+            resume.send(()).unwrap();
+            assert!(matches!(
+                active[index]
+                    .wait_blocking(&AtomicBool::new(false))
+                    .unwrap(),
+                TicketState::Cancelled(Admission::Suspended(SuspensionReason::Remote))
+            ));
+            assert!(late[index].0.wait_idle_blocking(&AtomicBool::new(false)));
+            let draining = app.local_ai_remote_barrier_snapshot();
+            assert_eq!(draining.sana_colorize_pending, 1 - index);
+            assert_eq!(draining.is_quiesced(), index == 1);
+        }
+        app.sana_colorize.shutdown();
+    });
 }
 
 #[test]
@@ -444,20 +481,32 @@ fn mixed_entry(
         params,
     );
     let input = Arc::new(SanaInput::from_edit_result_with_kind(&base, model));
+    let mut plan = crate::final_composite::build_final_composite_plan_without_ai(params, None);
+    plan.ai_colorize = app.ai_colorize_stage(
+        params,
+        SanaInputSource::Ready(input.clone()),
+        Some(ctx),
+        false,
+    );
+    let original_priority = match &plan.ai_colorize {
+        AiColorizeStage::Run {
+            wait: AiColorizeWait::NonBlocking { priority, .. },
+            ..
+        } => priority.clone(),
+        _ => panic!("installed model must run"),
+    };
+    let bound_priority = app.bind_ai_colorize_wake(&mut plan, ctx, key).unwrap();
+    assert!(original_priority.ptr_eq(&bound_priority));
     let AiColorizeStage::Run {
         service,
         wait: AiColorizeWait::NonBlocking { priority, .. },
         tags,
         ..
-    } = app.ai_colorize_stage(
-        params,
-        SanaInputSource::Ready(input.clone()),
-        Some(ctx),
-        false,
-    )
+    } = plan.ai_colorize
     else {
         panic!("installed model must run")
     };
+    assert!(original_priority.ptr_eq(&priority));
     assert_eq!(service.input_kind(), model);
     assert!(
         service.owns_priority(&priority),
@@ -581,4 +630,162 @@ fn ai_colorize_v6_app_mixed_context_priority_reconcile_preserves_parked_owners()
             .unwrap();
         });
     }
+}
+
+#[test]
+fn ai_colorize_v6_ordinary_outcomes_never_resolve_notice_params() {
+    let ctx = egui::Context::default();
+    let mut app = mixed_app(&ctx);
+    app.fullscreen_idx = Some(0);
+    let (key, _) = mixed_entry(&mut app, &ctx, 0);
+    let pending = app.final_composite_cache[&key].ai_colorize.clone();
+    let result = Arc::new(AiColorizeResult {
+        w: 1,
+        h: 1,
+        rgb: vec![20, 50, 80],
+    });
+    for outcome in [
+        pending,
+        EntryAiColorize::Applied(result),
+        EntryAiColorize::NotApplicable,
+        EntryAiColorize::Failed {
+            reason: "already reported".into(),
+            notified: Cell::new(true),
+        },
+        EntryAiColorize::Skipped(AiColorizeAvailability {
+            kind: AiColorizeAvailabilityKind::Checking,
+            revision: 0,
+        }),
+    ] {
+        app.final_composite_cache.get_mut(&key).unwrap().ai_colorize = outcome;
+        let (_, count) = crate::app::with_effective_params_count_for_test(|| {
+            app.notify_ai_colorize_display_outcome(key);
+        });
+        assert_eq!(count, 0);
+        assert!(app.feedback_toasts_for_test.is_empty());
+        assert!(!app.sana_colorize.notified_stopped);
+        assert!(!app.sana_colorize.light_v6.notified_stopped);
+        assert!(
+            app.sana_colorize
+                .services()
+                .all(|s| matches!(s.admission(), Admission::Accepting(_)))
+        );
+    }
+}
+
+#[test]
+fn ai_colorize_v6_app_inflight_chroma_to_rgb_invalidates_and_adopts_rgb_finish() {
+    use crate::ai::sana_colorize::compose::{AiCompose, compose_ai};
+    use crate::ai::sana_colorize::service::gated_service_for_kind_for_test;
+    use crate::app::final_prepare::tests::{start, wait_ready};
+    use crate::colorize::{ColorizeMethod, ColorizeMode};
+    struct InferenceGate {
+        service: Arc<SanaColorizeService>,
+        entered: std::sync::mpsc::Receiver<()>,
+        resume: std::sync::mpsc::Sender<()>,
+    }
+    impl Drop for InferenceGate {
+        fn drop(&mut self) {
+            // Keep both channel ends alive until the active fake inference has
+            // exited, including when an assertion unwinds this test.
+            self.service.shutdown();
+            let _ = self.resume.send(());
+            self.service.wait_idle_blocking(&AtomicBool::new(false));
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut app = crate::app::final_prepare::tests::app(&ctx);
+    app.settings.ai_feature_mode = M::HighQuality;
+    // start() creates a speculative prepared job. Keep its fixture's prefetch
+    // policy enabled so ordinary display lookup can promote and adopt it.
+    app.light_v6_colorize_addon
+        .set_state_for_test(crate::light_v6_colorize_addon::Snapshot::installed_for_test(1).state);
+    let (service, entered, resume) = gated_service_for_kind_for_test(AiColorizeInputKind::LightV6);
+    let gate = InferenceGate {
+        service: service.clone(),
+        entered,
+        resume,
+    };
+    service.set_admission(accepting());
+    assert!(
+        app.sana_colorize
+            .install_service_for_kind_for_test(AiColorizeInputKind::LightV6, service.clone())
+    );
+    assert!(app.sana_colorize.install_service_for_test(
+        test_ticket_for_kind_for_test(TicketState::Waiting, AiColorizeInputKind::Sana).0,
+    ));
+    // Derive the installed model path and publish the source before a worker
+    // subscribes, matching the ordinary prefetch entry point.
+    app.reconcile_sana_colorize_service(&ctx);
+    let admission = service.admission_snapshot();
+    let mut chroma = crate::adjustment::AdjustParams::default();
+    // Tone belongs to the final base, while model input precedes it. The fake
+    // grayscale result therefore distinguishes RGB replacement from Chroma.
+    chroma.brightness = 25.0;
+    chroma.colorize.mode = ColorizeMode::AllImages;
+    chroma.colorize.method = ColorizeMethod::LightV6Chroma;
+    chroma.colorize.ai_mix = 100;
+    app.adjustment_page_params.insert(0, chroma.clone());
+    assert!(start(&mut app, &ctx, 0));
+    let old_key = wait_ready(&mut app, 0);
+    assert!(app.ensure_final_composite_texture(&ctx, 0).is_some());
+    assert_eq!(service.admission_snapshot(), admission);
+    gate.entered
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    assert!(matches!(
+        app.final_composite_cache[&old_key].ai_colorize,
+        EntryAiColorize::Pending { .. }
+    ));
+    let old_texture = app.final_composite_cache[&old_key].texture.id();
+    let mut rgb = chroma.clone();
+    rgb.colorize.method = ColorizeMethod::LightV6Rgb;
+    assert!(chroma.ai_settings_eq(&rgb));
+    assert!(chroma.differs_only_in_final_stage(&rgb));
+    app.adjustment_page_params.insert(0, rgb.clone());
+    // Same routing used for page parameter edits; it selects final-stage-only
+    // invalidation and drops the old entry's final subscription.
+    app.clear_caches_for_param_change(0, &chroma, &rgb);
+    assert!(!app.final_composite_cache.contains_key(&old_key));
+    assert!(start(&mut app, &ctx, 0));
+    let key = wait_ready(&mut app, 0);
+    assert_ne!(old_key, key);
+    assert!(app.ensure_final_composite_texture(&ctx, 0).is_some());
+    assert_eq!(service.admission_snapshot(), admission);
+    gate.resume.send(()).unwrap();
+    gate.entered
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    gate.resume.send(()).unwrap();
+    let (base, result) = match &app.final_composite_cache[&key].ai_colorize {
+        EntryAiColorize::Pending { base, ticket, .. } => {
+            let TicketState::Ready(result) = ticket.wait_blocking(&AtomicBool::new(false)).unwrap()
+            else {
+                panic!("replacement ready")
+            };
+            (base.clone(), result)
+        }
+        _ => panic!("replacement pending until App finish"),
+    };
+    // Two inference-entry messages, with no third queued call, prove resubmit.
+    assert!(service.wait_idle_blocking(&AtomicBool::new(false)));
+    assert!(gate.entered.try_recv().is_err());
+    app.reconcile_ai_colorize_finishes(&ctx, 0, None);
+    assert_eq!(app.final_effect_pending.len(), 1);
+    assert_eq!(wait_ready(&mut app, 0), key);
+    app.poll_final_effects(&ctx);
+    assert!(app.final_effect_pending.is_empty());
+    assert!(!app.final_composite_cache.contains_key(&old_key));
+    let entry = &app.final_composite_cache[&key];
+    assert!(matches!(entry.ai_colorize, EntryAiColorize::Applied(_)));
+    assert_ne!(entry.texture.id(), old_texture);
+    assert_eq!(
+        *entry.pixels,
+        compose_ai(AiCompose::Rgb, &base, &result, 100)
+    );
+    assert_ne!(
+        *entry.pixels,
+        compose_ai(AiCompose::Chroma, &base, &result, 100)
+    );
+    service.shutdown();
 }
