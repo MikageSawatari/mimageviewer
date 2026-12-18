@@ -1,3 +1,14 @@
+§1.1122 段2c (2026-12-18、PNG生成・比較待ち)
+
+libの `ui_dialogs::trt_install::trt_stage2c_tests::gpu_tests::` に新規確認(明)、
+更新確認(暗)、ゼロ取得(明)、更新完了(暗)の4枚を追加。
+`ui_dialogs::preferences::pages::trt_stage2c_preferences_tests::gpu_tests::` は
+旧パック案内(明)・ファイル不足案内(暗)の2枚を追加する。製品と同じrendererを使い、
+App・取得thread・実ファイル・通信・推論は使わない。実装担当はGPU・cargo・PNG生成を実行していない。
+設計担当がrunnerで6枚を生成・目視し、更新指定なしで比較する。
+新規取得の容量・案内削除とaboutの本文変更について既存fixtureの直接の該当画像は見つからなかった。
+`ui_snapshot` の既存比較もrunnerで確認する。状態の回帰は別のheadlessテストに置く。
+
 §1.1078 段2の既定・告知（2026-12-15、PNG更新待ち）
 
 新規の書庫設定がConvertになるため、環境設定「キャッシュ」の既定選択が変わる。

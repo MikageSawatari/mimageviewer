@@ -46,6 +46,7 @@ $kitArgs = @{
 `-ModelsPath`、`-TensorRtPath`、`-EnginesPath` の既定値はそれぞれ
 開発原本の `vendor/models`、`%APPDATA%\mimageviewer\tensorrt`、`%APPDATA%\mimageviewer\tensorrt-engines`。
 models と pack は必須、エンジンキャッシュは存在すればコピーする。別の保存先なら各パラメータで指定する。
+取得済み高画質パックからだけ解決するモデル (例: `nomosuni_2x`) には `-AddonsPath <addonsフォルダ>` も指定する。未指定時のキット構成は従来どおり。
 §1.1051 以降、旧高画質4本は開発原本かキットの写しを使い、実プロファイルの models は指定しない。
 キット作成前に4本の大きさ・SHA-256 を照合する。共通の事前検査の道具と登録表もキットに入れる。
 独立 CLI は明示 data_dir で開始時1回だけ旧4本の検証を行い、記録をその data_dir に作る。

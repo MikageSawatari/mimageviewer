@@ -961,8 +961,9 @@
           <tr><td>最後に準備した AI モデルの GPU 設定 (DirectML)</td><td>最後の AI モデルの準備で、優先 GPU、標準設定、CPU のどれを選べたかを表示します。まだ準備していなければ「まだ準備していません」と表示します。準備済みのモデルを使っても変わりません。標準設定は Windows の既定の GPU と同じとは限りません。</td></tr>
           <tr><td>TensorRT / 文字起こし</td><td>TensorRT を使えるかと、文字起こしが使う GPU の名前を表示します。TensorRT は NVIDIA の既定の GPU を使い、AI 説明文は「AI 説明文」ページの GPU を使います。それぞれ DirectML と違う GPU を使うことがあります。文字起こしの GPU メモリと処理時間の目安は、モデルを導入した後もここで確認できます。</td></tr>
           <tr><td>バックエンド</td><td>DirectML（既定）または TensorRT。切り替えは即時反映されます（アプリの再起動は不要）。TensorRT は内部的に FP16 推論を使い 1.5〜2 倍高速化（画質はほぼ同等で知覚できる差はありません）。</td></tr>
-          <tr><td>TensorRT パックをダウンロード</td><td>TensorRT バックエンドが未インストールのときに表示されるボタン。GitHub から専用ランタイム + 事前ビルド済みエンジンを自動取得します (約 1.97 GB、5〜15 分目安)。完了時にバックエンドが自動で TensorRT に切り替わり、再起動なしで有効になります。途中で中断しても次回開始時に続きから再開されます。</td></tr>
-          <tr><td>エンジンキャッシュを削除</td><td>パック内の事前ビルド済みエンジンを削除します。GPU ドライバ更新後にエンジン読み込みエラーが出る場合に使用してください。再度パックをダウンロードすると元に戻ります。</td></tr>
+          <tr><td>TensorRT パックをダウンロード</td><td>TensorRT パックが未インストールのときに表示されるボタン。GitHub から高速化パックを取得します (約 2.36 GB、5〜15 分目安)。完了時にバックエンドが自動で TensorRT に切り替わり、再起動なしで有効になります。途中で中断しても次回開始時に続きから再開されます。</td></tr>
+          <tr><td>パックを更新</td><td>TensorRT を選んだときの詳細欄で、取得済みのパックに更新やファイルの不足があるときに表示されます。必要なファイルだけを取得します (最大 約 151 MB)。更新中も今のパックを使え、完了してもバックエンドの選択は変わりません。環境設定の未保存の編集内容も残ります。</td></tr>
+          <tr><td>TensorRT パックを削除</td><td>エンジンだけでなく、DLL を含むパック全体を削除します。GPU ドライバ更新後にエンジン読み込みエラーが出る場合に使用してください。再度パックをダウンロードすると元に戻ります。</td></tr>
         </tbody>
       </table>
     </div>
@@ -971,7 +972,8 @@
     <p>起動後、対象モデルを初めて使うときは準備が終わるまで「AI 処理中」と表示されます。準備中もページ送りや全画面を閉じる操作ができます。</p>
     <ul>
       <li>NVIDIA GeForce RTX 30 / 40 / 50 シリーズ（CUDA Compute Capability 8.0+）が必要です。RTX 20 シリーズ以前は DirectML が使われます。</li>
-      <li>初回利用時に TensorRT 高速化パック (約 1.97 GB) を GitHub から自動ダウンロードします。アプリ内のボタン 1 つで完結し、外部スクリプトの実行は不要です。</li>
+      <li>初回利用時に TensorRT 高速化パック (約 2.36 GB) を GitHub からダウンロードします。アプリ内の確認画面で「開始」を押すと取得でき、外部スクリプトの実行は不要です。</li>
+      <li>「高速汎用」と「写真 (2 倍)」を含む標準の拡大・ノイズ除去モデルすべてに対応します。環境設定に「パックを更新」が出る場合は、更新すると不足しているモデルも TensorRT で使えます。</li>
       <li>ダウンロードしたパックは <code>%APPDATA%\mimageviewer\tensorrt\</code> に展開されます。不要になったときは環境設定から削除できます。</li>
       <li>パックが未インストールまたは破損していて TensorRT を初期化できなかった場合、自動的に DirectML にフォールバックして動作を継続します。画面右上に通知バナーが表示され、原因の詳細を確認できます。</li>
       <li>TensorRT は別プロセスで動作するため、推論が予期せず停止しても本体は影響を受けません。停止を検知すると自動的にワーカーを再起動して処理を継続します（最大 3 回）。それでも復旧しなければ DirectML にフォールバックし、通知バナーから「ワーカーを再起動」で手動復旧を試みられます。</li>
@@ -2065,7 +2067,7 @@
           <tr><td>AI 説明文の実行用ファイル</td><td><code>%APPDATA%\mimageviewer\vlm\workers\</code></td><td>通常版で利用時に展開。ポータブル版では実行ファイルと同じ場所の同梱ファイルを使用</td></tr>
           <tr><td>PDF 表示エンジン DLL</td><td><code>%APPDATA%\mimageviewer\pdfium.dll</code></td><td>—</td></tr>
           <tr><td>AI 機能用 DLL（DirectML）</td><td><code>%APPDATA%\mimageviewer\onnxruntime.dll</code><br><code>%APPDATA%\mimageviewer\onnxruntime_providers_shared.dll</code>（本体に埋め込み済み。初回 AI 機能利用時に自動展開）</td><td>—</td></tr>
-          <tr><td>TensorRT パック<br>（NVIDIA 利用時のみ）</td><td><code>%APPDATA%\mimageviewer\tensorrt\</code>（CUDA / cuDNN / TensorRT / OnnxRuntime GPU 版 DLL + 事前ビルド済みエンジン、約 1.97 GB。アプリ内「TensorRT パックをダウンロード」ボタンから GitHub 取得）</td><td>—</td></tr>
+          <tr><td>TensorRT パック<br>（NVIDIA 利用時のみ）</td><td><code>%APPDATA%\mimageviewer\tensorrt\</code>（高速化に必要なファイル。取得量は約 2.36 GB。アプリ内「TensorRT パックをダウンロード」ボタンから GitHub 取得。NOTICE-models.txt に各モデルの帰属と変更内容、LICENSE-models.txt にライセンスの本文または参照先を記載）</td><td>—</td></tr>
           <tr><td>TensorRT エンジンキャッシュ<br>（NVIDIA 利用時のみ）</td><td><code>%APPDATA%\mimageviewer\tensorrt-engines\</code>（モデルごとにサブディレクトリ。事前ビルド済みエンジンが上記パックと一緒に配布されるため、ユーザー側でのビルド作業は不要）</td><td>—</td></tr>
           <tr><td>Susie ワーカー EXE</td><td><code>%APPDATA%\mimageviewer\mimageviewer-susie32.exe</code>（32bit バイナリ、本体に埋め込み済み。初回起動時に自動展開）</td><td>—</td></tr>
           <tr><td>補正・マスクのバックアップ<br>（環境設定で ON の場合のみ）</td>

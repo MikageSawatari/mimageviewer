@@ -10,7 +10,8 @@ param(
     [string]$EnginesPath=(Join-Path $env:APPDATA 'mimageviewer\tensorrt-engines'),
     [string[]]$Images=@(),
     [string]$OutputPath=('C:\miv-bench-926\kit-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')),
-    [string]$BuildDescription='release; non-portable; stage-0 isolation enabled'
+    [string]$BuildDescription='release; non-portable; stage-0 isolation enabled',
+    [string]$AddonsPath
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version 2
@@ -50,6 +51,84 @@ function Copy-RealTree {
     }
 }
 
+function Get-HqBenchCatalog {
+    # Same catalog extraction as tools/hq_model/build_hq_addon.py, without a second model table.
+    $text=Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\src\ai\model_catalog.rs') -Raw -Encoding UTF8
+    $rows=@{}
+    foreach($row in ($text -split '    BuiltinModelDescriptor \{' | Select-Object -Skip 1)){
+        if($row -notmatch 'location:\s*ModelLocation::HqPack(?:Extra)?\("([^"]+)"\)'){continue}
+        $name=$Matches[1]
+        if($rows.ContainsKey($name) -or $name -notmatch '^[A-Za-z0-9_-]+\.onnx$'){throw 'Invalid HQ catalog filename.'}
+        if($row -notmatch 'download:\s*Some\(DownloadIdentity\s*\{\s*bytes:\s*([\d_]+),\s*sha256:\s*"([0-9a-f]{64})"'){throw 'HQ catalog identity missing.'}
+        $bytes=[long]($Matches[1].Replace('_',''));$hash=$Matches[2]
+        if($row -notmatch 'license:\s*"([^"]+)"'){throw 'HQ catalog license missing.'}
+        $rows[$name]=@{bytes=$bytes;sha256=$hash;license=$Matches[1]}
+    }
+    if(-not $rows.Count){throw 'Empty HQ catalog.'}
+    return $rows
+}
+function Assert-HqJsonFields($Value,$Required,$Optional=@()) {
+    if($null -eq $Value -or $Value -isnot [pscustomobject]){throw 'Expected HQ JSON object.'}
+    $names=@($Value.PSObject.Properties.Name)
+    foreach($name in $Required){if($name -cnotin $names){throw "Missing HQ JSON field: $name"}}
+    foreach($name in $names){if($name -cnotin (@($Required)+@($Optional))){throw "Unknown HQ JSON field: $name"}}
+}
+function Read-HqBenchJson($Path) {
+    # Same manifest byte limit as addon::read_pack_manifest; inspect before reading.
+    $file=Get-Item -LiteralPath $Path -Force
+    if($file.PSIsContainer -or $file.Length -gt 262144){throw "HQ JSON exceeds 256 KiB or is not a file: $Path"}
+    Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+}
+function Assert-HqJsonStrings($Value,$Names) {
+    foreach($name in $Names){if($Value.$name -isnot [string]){throw "HQ JSON field must be a string: $name"}}
+}
+function Assert-DownloadedHqAddons {
+    param([string]$Source)
+    # Match resolve(FileSizes), including index/catalog identities; reject links before writing the kit.
+    $pending=New-Object 'Collections.Generic.Queue[string]';$pending.Enqueue($Source)
+    while($pending.Count){
+        $path=$pending.Dequeue();Assert-NoReparse $path
+        foreach($item in Get-ChildItem -LiteralPath $path -Force){
+            Assert-NoReparse $item.FullName
+            if($item.PSIsContainer){$pending.Enqueue($item.FullName)}
+        }
+    }
+    $root=Join-Path $Source 'hq-models'
+    $pointer=Read-HqBenchJson (Join-Path $root 'active.json')
+    Assert-HqJsonFields $pointer @('schema','model_id')
+    Assert-HqJsonStrings $pointer @('model_id')
+    $contract=Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\src\hq_model_addon.rs') -Raw -Encoding UTF8
+    if($contract -notmatch 'pub const MODEL_ID: &str = "([^"]+)"'){throw 'HQ model ID missing from source.'}
+    $modelId=$Matches[1]
+    if(($pointer.schema -isnot [long] -and $pointer.schema -isnot [int]) -or $pointer.schema -ne 1 -or $pointer.model_id -cne $modelId){throw 'Invalid HQ active pointer.'}
+    $pack=Join-Path $root ('packs\'+$modelId)
+    if(-not (Test-Path -LiteralPath (Join-Path $pack 'INSTALL_OK') -PathType Leaf)){throw 'HQ downloaded pack has no INSTALL_OK.'}
+    $index=Read-HqBenchJson (Join-Path $pack 'hq-model-index.json')
+    Assert-HqJsonFields $index @('schema','model_id','files')
+    Assert-HqJsonStrings $index @('model_id')
+    $rows=Get-HqBenchCatalog
+    if(($index.schema -isnot [long] -and $index.schema -isnot [int]) -or $index.schema -ne 1 -or $index.model_id -cne $modelId -or $index.files -isnot [array] -or @($index.files).Count -ne $rows.Count+2){throw 'Invalid HQ installed index identity/file count.'}
+    $seen=@{}
+    foreach($file in $index.files){
+        Assert-HqJsonFields $file @('name','kind','bytes','sha256','license') @('parts')
+        Assert-HqJsonStrings $file @('name','kind','sha256','license')
+        $parts=$file.PSObject.Properties['parts']
+        if($null -ne $parts -and ($parts.Value -isnot [array] -or @($parts.Value).Count)){throw 'Invalid HQ split assets.'}
+        $name=[string]$file.name
+        if(($file.bytes -isnot [long] -and $file.bytes -isnot [int]) -or $file.license -isnot [string] -or $name -notmatch '^[A-Za-z0-9_-]+(?:\.onnx)?$' -or $seen.ContainsKey($name) -or $file.sha256 -notmatch '^[0-9a-fA-F]{64}$'){throw 'Invalid/duplicate HQ index file.'}
+        $seen[$name]=$true
+        if($name -cin $rows.Keys){
+            $expected=$rows[$name]
+            if($file.kind -cne 'model' -or $file.bytes -ne $expected.bytes -or $file.sha256 -cne $expected.sha256 -or $file.license -cne $expected.license){throw "HQ catalog mismatch: $name"}
+        }elseif($name -ceq 'LICENSE' -or $name -ceq 'NOTICE'){
+            if($file.kind -cne $name.ToLowerInvariant() -or $file.bytes -le 0 -or $file.bytes -gt 262144){throw 'Invalid HQ LICENSE/NOTICE.'}
+        }else{throw "Unexpected HQ file: $name"}
+        $path=Join-Path $pack $name
+        if(-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -ne $file.bytes){throw "HQ pack file missing/size mismatch: $name"}
+    }
+    foreach($name in @($rows.Keys)+@('LICENSE','NOTICE')){if(-not $seen.ContainsKey($name)){throw "Missing HQ index entry: $name"}}
+}
+
 $ArtifactA=(Resolve-Path -LiteralPath $ArtifactA).Path
 $ArtifactB=(Resolve-Path -LiteralPath $ArtifactB).Path
 $ModelsPath=(Resolve-Path -LiteralPath $ModelsPath).Path
@@ -61,11 +140,13 @@ if(Test-Within $OutputPath $env:APPDATA){throw 'OutputPath must be outside APPDA
 if(Test-Path -LiteralPath $OutputPath){throw "OutputPath already exists: $OutputPath"}
 $sources=@($ArtifactA,$ArtifactB,$ModelsPath,$TensorRtPath)
 if(Test-Path -LiteralPath $EnginesPath){$EnginesPath=(Resolve-Path -LiteralPath $EnginesPath).Path;$sources+= $EnginesPath}
+if($AddonsPath){$AddonsPath=(Resolve-Path -LiteralPath $AddonsPath).Path;$sources+= $AddonsPath}
 foreach($source in $sources){
     Assert-NoReparse $source
     if(-not (Test-Path -LiteralPath $source -PathType Container)){throw "Source is not a directory: $source"}
     if((Test-Within $OutputPath $source) -or (Test-Within $source $OutputPath)){throw "OutputPath overlaps source: $source"}
 }
+if($AddonsPath){Assert-DownloadedHqAddons $AddonsPath}
 $required=@('bench_ai.exe','mimageviewer-core.exe','avcodec-61.dll','avformat-61.dll','avutil-59.dll',
     'avfilter-10.dll','swscale-8.dll','swresample-5.dll','msvcp140.dll','msvcp140_1.dll','vcruntime140.dll','vcruntime140_1.dll')
 foreach($source in @($ArtifactA,$ArtifactB)){
@@ -107,6 +188,7 @@ foreach($label in @('A','B')){
 }
 Copy-RealTree $ModelsPath (Join-Path $OutputPath 'template-data\models')
 Copy-RealTree $TensorRtPath (Join-Path $OutputPath 'template-data\tensorrt')
+if($AddonsPath){Copy-RealTree $AddonsPath (Join-Path $OutputPath 'template-data\addons')}
 $copiedEngines=Test-Path -LiteralPath $EnginesPath -PathType Container
 if($copiedEngines){Copy-RealTree $EnginesPath (Join-Path $OutputPath 'template-data\tensorrt-engines')}
 $imageRecords=@()
@@ -130,6 +212,7 @@ $manifest=[ordered]@{
     images=$imageRecords;files=$records
 }
 $manifestPath=Join-Path $OutputPath 'kit-manifest.json'
+if($AddonsPath){$manifest.template['addons_source']=$AddonsPath}
 [IO.File]::WriteAllText($manifestPath,($manifest | ConvertTo-Json -Depth 12),$utf8)
 $digest=(Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText((Join-Path $OutputPath 'kit-manifest.sha256'),$digest+"`n",$utf8)
