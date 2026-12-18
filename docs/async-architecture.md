@@ -10,7 +10,7 @@ items 世代と完成した表示ページの並びを照合し、変わった�
 新世代は残る Display ページを含む単位全体へ配り直し、同世代の値は保つ。表示セッション終了では持ち主を終了し、park / mount では保持する。
 依頼ごとの生きた Display 購読のうち最優先の値を比較し、新世代を先、同世代では小さい順位を先、同値は投入順に選ぶ。
 Display が無ければ Background を FIFO で選ぶ。サービスはページ番号や画面の左右を判断しない。
-値の変更は列の移動や実行中の中断をせず、表示単位の owner をサービス別に分け、それぞれ一度の queue mutex 境界で更新して worker を一度だけ起こす。owner は 1 つのサービスだけに属する。
+値の変更は列の移動や実行中の中断をせず、表示単位の購読 owner を所有サービス別に分け、それぞれ一度の queue mutex 境界で更新して worker を一度だけ起こす。購読 owner は 1 つのサービスだけに属するが、診断専用 owner はどのサービスにも属さず、サービスのキュー更新に混ぜない。
 最終合成の pending・計画・ticket・未採用の結果・entry は同じ持ち主を引き継ぐ。mounted context は完成した表示計画からフレームごと 1 回、
 自身の pending / cache だけを表示単位へ同期する。ページ送りは既存の見開き構成、連結読みは配置計画の `unit_id` (段) と構成由来の `reading_rank` を使い、
 各ページの描画用 lookup 前に公開する。個別 lookup は優先度を変更しない。新規 job は未bindの持ち主を確定済みの世代・順位で初期化し、未確定ページは Background とする。
@@ -56,7 +56,7 @@ V6 のサービス未構築時は holder の provider 確定を待ち、その�
 
 導入完了の poll と `reconcile_sana_colorize_service` は `service_app_logic` で `service_remote_session` より前に進める。
 描画や取得画面の寿命に依存しないため、全窓をトレイへ隠しても Checking の確定と受付・解放が進む。
-Remote barrier の開始境界も同じ reconcile を呼び、両サービスの受付を Suspended にしてから各 `pending_count` (表示列・背景列・実行中) を合計する。
+Remote barrier の開始境界も同じ reconcile を呼び、両モデルの受付を再導出する。利用可能なモデルは Suspended になるが、軽量モードの Sana は Closed(ModeRestricted)、未導入・削除予約中などのモデルは該当する Closed のままとする。構築済みサービスの `pending_count` (表示列・背景列・実行中) を合計する。
 `LocalAiRemoteBarrierSnapshot` はこの件数と共通 `LocalAiActivityLease` を静止条件と診断へ含める。解除後も中央の導出に従う。
 
 表示の仕上げは context の producer 境界で観測し、実行中の所有は既存 `final_effect_pending` だけに置く。

@@ -86,7 +86,7 @@ IPC は版 10 の追加欄で、版 9 の fixture を維持する。実装と未
 `ai::display_probe::DisplayProbe` は process lifetime の OnceLock と AtomicBool を所有し、UI は get のみ。
 `ai::backend_display` は既存の primary vendor 判定と ASR の選択を別々の表示 worker で取得する。
 `ai::model_footprint` の固定表を、補正パネル・環境設定・追加モデルの取得画面で共有する。
-V6 着色では DirectML probe の Ready / Unavailable を実行先の初回確定にも使う。導入済みで必要なときに logic service から要求し、結果は読み取り専用とする。他モデルでは表示の値を利用可否や実行経路の判定に使わない。設計・未確認事項は [GPU 表示計画](ai-model-info-951-plan.md)・[V6 計画](ai-colorize-v6-plan.md) を参照。
+Sana 着色は `directml_adapter_display()` が Unavailable なら受付を Closed(DirectMlUnavailable) にするため、probe の結果を利用可否の判定に使う。V6 着色は Ready / Unavailable を DirectML / CPU の実行先の初回確定に使う。V6 は導入済みで必要なときに logic service から probe を要求し、結果は読み取り専用とする。設計・未確認事項は [GPU 表示計画](ai-model-info-951-plan.md)・[V6 計画](ai-colorize-v6-plan.md) を参照。
 
 ## AI の要求経路 (§1.950、検証待ち)
 
