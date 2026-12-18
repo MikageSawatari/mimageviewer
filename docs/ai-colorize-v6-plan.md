@@ -1,10 +1,10 @@
-# AI 着色に Manga Light Colorizer V6 を足す (4 モード) — 設計
+# §1.1156 カラー化を「LUT・Sana・V6 色差・V6 RGB」の 4 モードにする (Manga Light Colorizer V6) — 設計
 
 - 状態: **設計の初版 (2026-12-18)**。Astra の設計レビューの前。利用者に決めてもらう事項は §11 にまとめ、統括に返す。
 - 版: v6.5 の予定 (統括 2026-12-18。v6.4 は土曜の夕方に凍結)。
 - 担当: 設計・指示・検収 = ClaudeCode Opus 5.5 / high、実装 = Codex GPT-6.1 Sol / high、
   独立レビュー = GPT-6.3 Astra / high。1 回目の実装レビューには agy を並行で付ける。
-- バックログ番号: 未取得。統括に頼む (master へ見出しだけ先に入れる規則)。
+- バックログ番号: §1.1156 (統括が master `a51487713` で見出しを確保)。
 - 土台: [ai-colorize-1020-plan.md](ai-colorize-1020-plan.md) (Sana の設計。R8 で ACCEPT、以後の段 D〜I を含む)。
   本書は、そこに V6 を足すための**差分**だけを書く。本書に書いていないことは、1020 の設計を変えない。
 - 調査の正本: 研究フォルダ `C:\home\mimageviewer-research\colorize-2026-12\compare`
