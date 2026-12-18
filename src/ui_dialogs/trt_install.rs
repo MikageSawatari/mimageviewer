@@ -264,15 +264,6 @@ impl App {
         if ctx.current_pass_index() != 0 {
             return;
         }
-        // 削除中に保持した要求を、入力がなくても削除完了後に再確認する。
-        // 既存の要求を予約の寿命に使い、削除workerへUI用の状態を足さない。
-        if self
-            .pref_state
-            .as_ref()
-            .is_some_and(|state| state.trt_install_requested == Some(InstallOperation::Install))
-        {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
-        }
         // 状態を取り出す前に終了結果を回収し、所有者がAppに残ったまま成功を処理する。
         let outcome = self
             .trt_install_state

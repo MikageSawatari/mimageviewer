@@ -4552,7 +4552,7 @@ impl App {
         // 履歴と復元ページ: 閲覧履歴クリア (one-shot)。
         self.apply_reading_history_clear_request();
 
-        self.apply_trt_pack_requests();
+        self.apply_trt_pack_requests(ctx);
 
         // 「編集用追加ファイルをダウンロード / 更新」ボタンが押されていたら、環境設定を
         // 閉じて editing addon install dialog を開く (TRT と同じ即時実行フロー)。
@@ -4901,7 +4901,7 @@ impl App {
     }
 
     /// 取得・更新・削除の要求を一度消費し、画面の所有者との重複を防ぐ。
-    pub(crate) fn apply_trt_pack_requests(&mut self) {
+    pub(crate) fn apply_trt_pack_requests(&mut self, ctx: &egui::Context) {
         let Some(state) = self.pref_state.as_mut() else {
             return;
         };
@@ -4925,6 +4925,9 @@ impl App {
         {
             if operation == Some(crate::ai::tensorrt_installer::InstallOperation::Install) {
                 state.trt_install_requested = operation;
+                // 遅延予約は各passで初期化される。保持し直したpassで必ず予約し、
+                // 最終passの累積番号を持つcallbackをeframeへ渡す。
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
             } else {
                 crate::logger::log("[AI] TensorRT 削除中のため削除・更新の要求を破棄しました");
             }

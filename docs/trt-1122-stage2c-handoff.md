@@ -275,6 +275,53 @@ UI・htdocsの固定文言や描画は変更していない。PNGの更新は不
 型検査・テスト・整形はrunner待ち。今回もcargo・コミット・補助レビュー・exe/GPU/ネットワークを実行していない。
 `git diff --check` は成功。公開文書・UI文言の変更はないため、今回カード/グリフ検査は実行していない。
 
+## 段2c 修正4 (2026-12-18、runner待ち)
+
+再レビュー `trt-1122-stage2c-review-r3.md` を全文読了。P2-1を採用した。
+修正3の「初回passで予約すれば進行する」という判断は複数passでは不十分だったため、予約位置を訂正する。
+`egui::ContextImpl::begin_pass_repaint_logic` のpassごとの遅延初期化と、
+`vendor/eframe/src/native/run.rs` の `user_event` の累積pass番号による受理条件をソースで照合した。
+出力の `repaint_delay` はpass結合時に最小値が残るため、それだけでは製品の予約成立を証明できない。
+
+| 変更ファイル | 内容 |
+| --- | --- |
+| `src/ui_dialogs/preferences.rs` | `apply_trt_pack_requests(ctx)` に現在のContextを渡す。削除中の新規取得要求を戻した分岐で毎pass100 ms後のrepaintを予約。削除完了後の要求消費・所有者による拒否・要求なしでは予約しない |
+| `src/ui_dialogs/trt_install.rs` | 要求保持中の遅延予約をpollから除去。取得の進捗/終了回収の初回pass限定と、実行中・完了時の既存repaintは維持 |
+| `src/app/tests.rs` | 旧予約テストを下記へ改名・変更。既存の要求受付テストもContext引数を渡すよう更新 |
+| 本書 | 修正4の検査内容と引継ぎ |
+
+設計担当の未コミット変更 `docs/tensorrt-pack-distribution.md` は触っていない。
+新しい状態・世代・workerへのContext捕捉は追加しない。予約の寿命は、実際に要求を保持し直したpassだけで決める。
+共通logic側とpoll入口の `current_pass_index` 条件は維持しているので、
+結果回収は初回passだけ、LogicOnlyの回収も修正3のままである。
+
+変更した回帰テスト:
+
+- 旧 `trt_stage2c_pending_install_reserves_repaint_without_request_handler`
+- 新 `app::tests::still_window_mode_key_tests::trt_stage2c_pending_install_repaint_survives_discard_and_stops_after_consumption`
+
+新しい位置に合わせ、実際の要求handlerを呼ぶ。eguiの起動時repaintを先に消化した後、
+入力なし・削除permitを保持・新規取得要求が残る状態で `request_discard` により2passを起こす。
+`Context::set_request_repaint_callback` が受け取った `RequestRepaintInfo` と各passの累積番号を照合する。
+100 msの予約が各passの番号で2回通知され、フレーム終了後の番号に対して、
+初回の予約は古く、最終passの予約は `current == requested || current == requested + 1` を満たすことを検査。
+これはviewport出力の最小delayだけの検査にはしていない。
+さらに削除完了後に要求を一度消費して確認画面へ進み、以後100 msのcallbackが出ないことを検査する。
+要求なしの初期状態も予約なしを検査する。
+
+既存の要求保持/更新の未保存編集/競合要求破棄の3テストはContext引数だけを更新。
+修正3の再パス回収抑止・LogicOnlyのテストは維持する。runnerのheadless filterは前回と同じ:
+
+```powershell
+cargo nextest run -p mimageviewer --features dev-tools --lib -E '(test(trt_stage2c) & not test(::gpu_tests::)) | test(trt_pack_uninstall_does_not_race_an_existing_install_operation) | test(install_handle_takes_success_once_even_after_cancel_with_unread_progress)'
+```
+
+UI/htdocs文言と描画の変更はなく、snapshot更新は不要。
+Rustの型検査・テスト・整形はrunner待ち。製品のイベントループは実行しておらず、
+コールバックと受理条件を使うheadless回帰の追加およびソース照合まで。
+cargo・コミット・補助レビュー・exe/GPU/ネットワークは実行していない。
+今回の変更4ファイルの `git diff --check` は成功。設計担当の配布手順書は作業前後のSHA-256が同じで、変更していない。
+
 ## Q3で高速汎用を外す場合の文言・文書の照合一覧
 
 **今は7種のまま。下表は将来の変更箇所の一覧で、Q3の判断や変更を先取りしない。**

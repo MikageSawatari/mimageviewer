@@ -83285,7 +83285,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         ));
         app.pref_state.as_mut().unwrap().trt_install_requested = Some(InstallOperation::Install);
         for _ in 0..2 {
-            app.apply_trt_pack_requests();
+            app.apply_trt_pack_requests(&egui::Context::default());
             assert!(app.trt_install_state.is_none());
             assert_eq!(
                 app.pref_state.as_ref().unwrap().trt_install_requested,
@@ -83293,15 +83293,15 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             );
         }
         permit.complete();
-        app.apply_trt_pack_requests();
+        app.apply_trt_pack_requests(&egui::Context::default());
         assert!(app.trt_install_state.is_some());
         assert!(app.pref_state.is_none());
-        app.apply_trt_pack_requests();
+        app.apply_trt_pack_requests(&egui::Context::default());
         assert!(app.trt_install_state.is_some());
     }
 
     #[test]
-    fn trt_stage2c_pending_install_reserves_repaint_without_request_handler() {
+    fn trt_stage2c_pending_install_repaint_survives_discard_and_stops_after_consumption() {
         use crate::ai::tensorrt_installer::InstallOperation;
         let mut app = setup_app();
         let permit = app
@@ -83313,44 +83313,82 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             crate::ui_dialogs::preferences::PreferencesState::for_trt_ui_test(&app.settings),
         ));
         let ctx = egui::Context::default();
+        ctx.options_mut(|options| options.max_passes = 2.try_into().unwrap());
         // 起動直後のegui自身のrepaintを使って成功したように見せない。
         for _ in 0..4 {
             ctx.run_pass(Default::default(), |_| {})
                 .drop_without_applying_deltas();
         }
-        let output = ctx.run_pass(Default::default(), |ctx| app.poll_trt_install(ctx));
+        let requests =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::<egui::RequestRepaintInfo>::new()));
+        let requests_cb = std::sync::Arc::clone(&requests);
+        ctx.set_request_repaint_callback(move |info| requests_cb.lock().unwrap().push(info));
+        let output = ctx.run_pass(Default::default(), |ctx| app.apply_trt_pack_requests(ctx));
         assert_eq!(
             output.viewport_output[&egui::ViewportId::ROOT].repaint_delay,
             std::time::Duration::MAX
         );
         output.drop_without_applying_deltas();
+        assert!(requests.lock().unwrap().is_empty());
         app.pref_state.as_mut().unwrap().trt_install_requested = Some(InstallOperation::Install);
-        let output = ctx.run_pass(Default::default(), |ctx| app.poll_trt_install(ctx));
-        let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
-        assert!(
-            delay > std::time::Duration::ZERO && delay <= std::time::Duration::from_millis(100)
-        );
+        let mut pass_numbers = Vec::new();
+        let output = ctx.run_pass(Default::default(), |ctx| {
+            assert!(ctx.input(|input| input.raw.events.is_empty()));
+            pass_numbers.push(ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT));
+            app.apply_trt_pack_requests(ctx);
+            assert!(app.trt_install_state.is_none());
+            assert_eq!(
+                app.pref_state.as_ref().unwrap().trt_install_requested,
+                Some(InstallOperation::Install)
+            );
+            if ctx.current_pass_index() == 0 {
+                ctx.request_discard("TRT pending install repaint on last pass");
+            }
+        });
+        assert_eq!(output.platform_output.num_completed_passes, 2);
         output.drop_without_applying_deltas();
-        assert!(app.trt_install_state.is_none());
-        assert_eq!(
-            app.pref_state.as_ref().unwrap().trt_install_requested,
-            Some(InstallOperation::Install)
+        let reservations: Vec<_> = requests
+            .lock()
+            .unwrap()
+            .iter()
+            .copied()
+            .filter(|request| {
+                request.viewport_id == egui::ViewportId::ROOT
+                    && request.delay == std::time::Duration::from_millis(100)
+            })
+            .collect();
+        assert_eq!(pass_numbers.len(), 2);
+        assert_eq!(reservations.len(), 2, "両passでcallbackへ予約を渡す");
+        assert_eq!(reservations[0].current_cumulative_pass_nr, pass_numbers[0]);
+        assert_eq!(reservations[1].current_cumulative_pass_nr, pass_numbers[1]);
+        let final_pass_nr = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+        // vendor/eframe/src/native/run.rs のRequestRepaint受理条件を実callbackへ適用。
+        let accepted = |request: &egui::RequestRepaintInfo| {
+            final_pass_nr == request.current_cumulative_pass_nr
+                || final_pass_nr == request.current_cumulative_pass_nr + 1
+        };
+        assert!(!accepted(&reservations[0]), "初回passだけの予約では古い");
+        assert!(
+            accepted(&reservations[1]),
+            "最終passの予約はeframeが受理する"
         );
+
+        requests.lock().unwrap().clear();
         permit.complete();
-        let output = ctx.run_pass(Default::default(), |ctx| app.poll_trt_install(ctx));
-        let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        for _ in 0..2 {
+            ctx.run_pass(Default::default(), |ctx| app.apply_trt_pack_requests(ctx))
+                .drop_without_applying_deltas();
+            assert!(app.pref_state.is_none());
+            assert!(app.trt_install_state.is_some());
+        }
         assert!(
-            delay > std::time::Duration::ZERO && delay <= std::time::Duration::from_millis(100)
+            requests
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|request| { request.delay != std::time::Duration::from_millis(100) }),
+            "要求消費後は削除待ちの予約を続けない"
         );
-        output.drop_without_applying_deltas();
-        // このテストはapply_trt_pack_requestsを呼ばず、wakeの保証そのものを検査する。
-        app.pref_state.as_mut().unwrap().trt_install_requested = None;
-        let output = ctx.run_pass(Default::default(), |ctx| app.poll_trt_install(ctx));
-        assert_eq!(
-            output.viewport_output[&egui::ViewportId::ROOT].repaint_delay,
-            std::time::Duration::MAX
-        );
-        output.drop_without_applying_deltas();
     }
 
     #[test]
@@ -83514,7 +83552,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         preferences.trt_install_requested = Some(InstallOperation::Update);
         app.pref_state = Some(Box::new(preferences));
         app.show_preferences = true;
-        app.apply_trt_pack_requests();
+        app.apply_trt_pack_requests(&egui::Context::default());
         assert!(app.show_preferences);
         assert!(app.trt_install_state.is_some());
         assert!(
@@ -83605,7 +83643,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             let preferences = app.pref_state.as_mut().unwrap();
             preferences.trt_install_requested = Some(operation);
             preferences.uninstall_trt_pack_requested = true;
-            app.apply_trt_pack_requests();
+            app.apply_trt_pack_requests(&egui::Context::default());
             assert!(app.trt_install_state.is_some());
             let preferences = app.pref_state.as_ref().unwrap();
             assert!(preferences.trt_install_requested.is_none());
