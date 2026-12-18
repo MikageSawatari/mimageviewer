@@ -13,9 +13,8 @@ use std::sync::{
 };
 
 const COMPLETED: &str = "AI 着色モデルを追加しました。もう一度 AI 着色を選んでください。";
-const COMPLETED_MODE_RESTRICTED: &str = "AI 着色モデルを追加しました。AI 着色を使うには、環境設定 → 全体設定 →「表示時の AI 処理」を「高画質」にしてから選んでください。";
-const MODE_GUIDE: &str =
-    "AI 着色は AI 機能が「高画質」のときに動きます (環境設定 → 全体設定 →「表示時の AI 処理」)。";
+const COMPLETED_MODE_RESTRICTED: &str = "AI 着色モデルを追加しました。AI 着色 (Sana) を使うには、環境設定 → 全体設定 →「表示時の AI 処理」を「高画質」にしてから選んでください。";
+const MODE_GUIDE: &str = "AI 着色 (Sana) は AI 機能が「高画質」のときに動きます (環境設定 → 全体設定 →「表示時の AI 処理」)。";
 pub(crate) const DIALOG_TITLE: &str = "AI 着色モデル (Sana)";
 const OTHER_MODEL_BUSY: &str = "ほかの追加モデルを取得中です";
 const V6_MODE_GUIDE: &str = "AI 着色 (V6) は「表示時の AI 処理」が「軽量」「高画質」のときに動きます (環境設定 → 全体設定)。";
@@ -59,7 +58,7 @@ fn draw_mode_guide(ui: &mut egui::Ui, mode: AiFeatureMode) {
         ui.colored_label(
             ui.visuals().warn_fg_color,
             format!(
-                "いまは「{}」のため、追加しても AI 着色は動きません。",
+                "いまは「{}」のため、追加しても AI 着色 (Sana) は動きません。",
                 mode.label()
             ),
         );
@@ -877,7 +876,7 @@ mod tests {
                     harness.get_by_label(MODE_GUIDE);
                     for restricted in [AiFeatureMode::Disabled, AiFeatureMode::Light] {
                         let warning = format!(
-                            "いまは「{}」のため、追加しても AI 着色は動きません。",
+                            "いまは「{}」のため、追加しても AI 着色 (Sana) は動きません。",
                             restricted.label()
                         );
                         assert_eq!(

@@ -39,7 +39,7 @@ V6 色差と RGB は同じ推論 key を使い、`compose_ai` の合成種別で
 セッションは worker が最後の推論終了または着色有効・Ready の表示単位の変化から固定 60 秒、依頼も書き出し lease も無ければ解放し、全画面の開閉には依存しない。
 `complete` と着色の終端を分け、遅れたページは他の最終段を済ませた白黒を描き、表示中の仕上げ完了時だけフェードする。
 旧カラー保持・画素出力の終端待ち・代役とパノラマの画素同一性もこの状態を使う。導入画面・補正パネル・設定への接続を持つ。
-`DisplayAdjust` の書き出し・編集コピー・実体化・本への追加は worker で受付の確定と着色を待ち、操作全体のモデルごとの lease (最大 1 個ずつ) がセッションを保持する。未使用モデルや cache hit だけの処理では取得しない。
+`DisplayAdjust` の書き出し・編集コピー・実体化・本への追加は worker で受付の確定と着色を待ち、操作全体のモデルごとの lease (最大 1 個ずつ) がセッションを保持する。未使用モデルや、実体化済みファイルの cache hit で合成を省略するだけの操作では取得しない。推論結果 cache の hit で合成する経路はこの例外に含めない。
 App の logic service は描画が止まっていても導入完了と受付を進め、Remote barrier は受付停止後の待ち件数と活動 lease を数える。
 Remote 自体は AI 着色を行わず保存値を保持する。設計・実装記録と検証状況は [Sana 計画](ai-colorize-1020-plan.md)・[V6 と 4 方式の計画](ai-colorize-v6-plan.md)、配布物の作成は
 [Sana 作成ツール](../tools/sana_colorize_model/README.md)・[V6 作成ツール](../tools/light_v6_model/README.md) を参照。
@@ -86,7 +86,7 @@ IPC は版 10 の追加欄で、版 9 の fixture を維持する。実装と未
 `ai::display_probe::DisplayProbe` は process lifetime の OnceLock と AtomicBool を所有し、UI は get のみ。
 `ai::backend_display` は既存の primary vendor 判定と ASR の選択を別々の表示 worker で取得する。
 `ai::model_footprint` の固定表を、補正パネル・環境設定・追加モデルの取得画面で共有する。
-表示の値は利用可否や実行経路の判定には使わない。設計・未確認事項は [計画](ai-model-info-951-plan.md) を参照。
+V6 着色では DirectML probe の Ready / Unavailable を実行先の初回確定にも使う。導入済みで必要なときに logic service から要求し、結果は読み取り専用とする。他モデルでは表示の値を利用可否や実行経路の判定に使わない。設計・未確認事項は [GPU 表示計画](ai-model-info-951-plan.md)・[V6 計画](ai-colorize-v6-plan.md) を参照。
 
 ## AI の要求経路 (§1.950、検証待ち)
 
