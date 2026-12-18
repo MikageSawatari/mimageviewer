@@ -76,12 +76,13 @@
 - 観測 (着色の調査のセッション、master 3b351742b のコードから): `Settings::ai_feature_mode` が止めるのは AI アップスケール・ノイズ除去・持ち込みモデル・条件でモデルを選ぶ枠・白黒漫画モデル・Sana の AI 着色の 6 つ。「なし」の説明文はアップスケールとノイズ除去にしか触れていない。AI 説明文・文字起こし・自動タグ・3D 写真・消しゴム・動画のアップスケール・LUT はこの設定では止まらない。
 - §1.1156 で「軽量」の説明を直すときに合わせて直すかを、そのときに決める。
 
-### 1.1157 別窓の画像が表示前・カラー化の完成前のときに別の画像を開くと、1 つ目の窓が待機にならず閉じる (相談) — §1.1155 の調べ (2026-12-18)
+### 1.1157 複数ウィンドウで、1 つ目の画像の窓の読み込みが終わる前に一覧から 2 つ目の画像を開くと、1 つ目の窓が待機にならず閉じる (相談) — §1.1155 の調べ (2026-12-18)
 
-- 状態: 起票 (統括)。退行ではない (出荷済みの fallback、`park_without_snapshot` は遅くとも 1e55235f1 から)。v6.4 では直さない見込み。製品の UX として相談する。
-- 経路 (§1.1155 のセッション、コードから、実機は未確認): 複数ウィンドウで 2 つ目の別窓を開くとき、1 つ目の窓のスナップショットは全画面の素材か一覧のサムネイルから作る。どちらも無いと `no_display_texture` → `park_without_snapshot` で 1 つ目の窓は待機 (Parked) にならず閉じる。データは失われず、開き直せる。
-- 起こり得る条件 (同): (a) サムネイルの生成前に開いた (フォルダに入った直後、遅いドライブ)。(b) RAW でサムネイルの代わりが許されていない (`raw_fullscreen_fallback_allowed` が false)。(c) カラー化・LUT で見た目が変わるページで、最終効果の完成前 (`colorize_display_requires_final_effect`)。(c) はカラー化を使う利用者なら通常の操作でも当たり得る。
-- 設計書の位置づけ: `docs/version-highlights-plan.md` は「snapshot が作れない fallback だけ通常終了」と分類している。直すなら detached の所有境界に触れるので、detached-rework-plan §2 に沿って設計から。
+- 状態: 起票 (統括)。退行ではない (出荷済みの fallback、`park_without_snapshot` は遅くとも 1e55235f1 から)。v6.4 では直さない見込み。通常の操作で起こり得るので、次の版の候補として相談する。実機では誰も確かめていない。
+- 経路 (§1.1155 のセッション、Astra の実装レビューの指摘を受けてコードで確かめた): 一覧のダブルクリック (`detached_viewer_open_images_in_window`) は `detached_grid_item_open_plan` → `detached_grid_descriptor` で `ViewerContextDescriptor::Image` を作り、既存の窓を `park_and_close_current_active_detached_viewer` で退避する。新しい窓は `build_viewer_context` で空の bundle から作られ、親フォルダを非同期で走査し直して画像を開く。そのため窓の文脈にはメインの一覧のサムネイルが無い (サムネイルを複製するのは `prepare_detached_context_for_grid_open` → fork の経路だけ)。1 つ目の窓の親フォルダの走査と画像の読み込みが終わる前に 2 つ目を開くと、スナップショットの素材が無く (`no_display_texture`)、1 つ目は `park_without_snapshot` で閉じる。
+- 起こりやすい条件 (同): 大きいフォルダ・大きい画像・遅いドライブ。ほかに RAW でサムネイルの代わりが許されていないとき (`raw_fullscreen_fallback_allowed` が false)、カラー化・LUT で最終効果の完成前 (`colorize_display_requires_final_effect`)。データは失われず、開き直せる。
+- 食い違い (Astra、P2): `docs/detached-rework-ship-checklist.md` の W1・W2 (続けて開いた画像の窓が残る・復帰でほかの窓が消えない) と合わない。固定の待ちや retry で直すことは勧めない。直すなら detached-rework-plan §2 から設計する。
+- 関連: §1.1160 (待機を経た動画を F12 でメインへ移した後に閉じる) も同じ `park_without_snapshot` に落ちる。
 
 ### 1.1156 カラー化を「LUT・Sana・V6 色差・V6 RGB」の 4 モードにする (v6.5) — 利用者の決定 (2026-12-18)
 
