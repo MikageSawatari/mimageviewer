@@ -197,9 +197,18 @@
 
 ### 1.1142 再生中に音響調整の効果 (mIV Sound・VST3) を一括でオン・オフする (操作バーのボタンとショートカット) (v6.4 に間に合えば) — 5ch >>194・>>195 の要望 (2026-12-18)
 
-- 状態: 実装済み・実機確認待ち (2026-12-18、ブランチ `claude/fx-bypass-1142-703180`、master 未取り込み)。設計 [audio-effects-bypass-1142-plan.md](audio-effects-bypass-1142-plan.md) (独立設計レビュー 2 回、r2 ACCEPT WITH CHANGES)、実装 Codex Sol、独立実装レビュー 1 回目 Astra REVISE・agy ACCEPT WITH CHANGES → 2 回目 Astra ACCEPT WITH CHANGES (P3 のみ、対応済み)。HUD の FX ボタンと Shift+M (`VideoAudioEffectsToggle`) で mIV Sound と VST3 の効果を一時的に素通しにする。保存しない (再起動でオン)、mIV Sound の全体バイパスとは別の値、配信 (Remote) の音は対象外。利用者の聞き比べの確認は未実施。
+- 状態: 実装済み・master 取り込み済み (5936388f1)、画面の表示の実機確認済み (2026-12-18、サブ PC、下記)。設計 [audio-effects-bypass-1142-plan.md](audio-effects-bypass-1142-plan.md) (独立設計レビュー 2 回、r2 ACCEPT WITH CHANGES)、実装 Codex Sol、独立実装レビュー 1 回目 Astra REVISE・agy ACCEPT WITH CHANGES → 2 回目 Astra ACCEPT WITH CHANGES (P3 のみ、対応済み)。HUD の FX ボタンと Shift+M (`VideoAudioEffectsToggle`) で mIV Sound と VST3 の効果を一時的に素通しにする。保存しない (再起動でオン)、mIV Sound の全体バイパスとは別の値、配信 (Remote) の音は対象外。利用者の聞き比べの確認は未実施。
 - 着手前 (コードの読み): mIV Sound の画面の中の「全体バイパス」(`masterBypass`) と MCP の `sound_chain` の bypass だけ。再生 HUD のボタン・KeyAction は無い。VST3 はプラグインごとのチェックボックスだけ。
 - 手間: 中。切り替えの経路 (`SoundRequest::Select`) はある。mIV Sound の画面を開いている間の lock との関係・点灯の即時反映・VST3 全体のバイパスが要る。
+- 実機確認 (2026-12-18、サブ PC の Claude、DESKTOP-4060TI、master @ c458772b4、結果は `C:\home\mimageviewer-subpc\v640n\1142\results-return\`): 全画面・動画→音声モード・音楽ビュー・ウィンドウ内表示・VST3 パネル・音楽の VST の画面で、FX の押下と Shift+M により
+  トースト「音響調整: 一時オフ / オン」が出て、FX の斜線と点灯が切り替わったと報告。一時オフ中はツールバーの「音響調整」が消灯して説明に一時オフの行が入り、動画を開き直しても一時オフのまま、起動し直すと点灯に戻った。
+  ウィンドウ内表示で mIV Sound の窓を並べると、一時オフ中は Visualizer が止まって見え、オンでまた動いた (音声の流れが効果を通らないことの間接の確認)。VST3 パネルは一時オフで注記の行が足されて下端が 1 行伸び、左上は動かず、オンで消えた。
+  ログ: ERROR・panic なし、`[EffeTune] capture … state=Effective` は mIV Sound の窓を一度閉じた後 (§1.695 のとおり)。音楽の VST の画面では Shift の行が `blocked:music_vst_shell`、M の行が `action:VideoAudioEffectsToggle` (Esc と FX のキーだけを通す設計どおり)。
+  確かめられなかったこと: 押し続けのリピートを無視する経路 (画面操作ツールの押し続けでは keydown が 1 回 (repeat=false) しか出ず、自動テストだけが根拠)、音を聞く確認 (利用者)、読み込み済みの VST3 プラグインだけでの点灯 (試験ではプラグインを足していない)。
+  気づいたこと 2 件 (どちらも今回の差分では変わっていない前からの件、直すかは統括の判断待ち): (1) 音楽の VST の画面で Esc を 1 回押すと、音楽ビューを通らずに一覧まで戻った。コードの意図は「VST の画面を抜けて音楽ビューへ戻る (全画面は維持)」。
+  ログでは `exit_music_vst_shell` が native presenter を外した直後に「main focus guard closing session」が出ており、presenter が消えてメインの窓に焦点が移り、`reconcile_fullscreen_after_main_focus` が全画面を閉じたと読める。
+  §1.1142 は Esc の分岐・`exit_music_vst_shell`・焦点の判定に触れていない (古い版で確かめた人はいない)。VST ボタンで抜ける経路も同じ関数なので、同じになる見込み (未確認)。
+  (2) mIV Sound の窓を幅 760 にすると、ヘッダの「mIV Sound」のロゴに Effect Pipeline / Visualizer のボタンが重なる。mIV Sound の画面 (EffeTune 派生版の webview) の配置で、§1.1142 は mIV Sound の画面に触れていない。
 
 ### 1.1141 再生速度をホイールで 1 段ずつ変える、再生速度のショートカット (上げる・下げる・x1・決めた速度の順送り) (v6.4 に間に合えば) — 5ch >>194・>>195 の要望 (2026-12-18)
 
