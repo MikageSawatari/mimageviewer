@@ -617,6 +617,38 @@ mod overflow_tests {
                 Some(1),
                 true,
             );
+            // Independent layout without More, including short/omitted time.
+            let old_hidden = |width: f32| {
+                let available = (width - 2.0 * 10.0_f32.min(width * 0.1)).max(0.0);
+                let core = 5.0
+                    + usize::from(metrics.widths[Track as usize].is_some()) as f32
+                    + usize::from(metrics.widths[Strip as usize].is_some()) as f32;
+                let gap = 8.0_f32.min(available / (core + 1.0));
+                let mut slots = metrics.widths;
+                let total = |slots: &[Option<f32>; 25]| {
+                    slots.iter().flatten().sum::<f32>()
+                        + gap * slots.iter().flatten().count().saturating_sub(1) as f32
+                };
+                for group in groups {
+                    if total(&slots) <= available {
+                        break;
+                    }
+                    for item in *group {
+                        slots[*item as usize] = None;
+                    }
+                }
+                let short = total(&slots) > available;
+                if short {
+                    slots[Time as usize] = Some(metrics.short_width);
+                }
+                if total(&slots) > available {
+                    slots[Time as usize] = None;
+                }
+                std::array::from_fn::<_, 25, _>(|i| {
+                    metrics.widths[i].is_some()
+                        && (slots[i].is_none() || i == Time as usize && short)
+                })
+            };
             for width in 1..=2000 {
                 let layout = Layout::resolve(
                     Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, 40.0)),
@@ -642,33 +674,16 @@ mod overflow_tests {
                         }
                     }
                 }
-                // Independent pre-More compaction oracle: remove whole groups until
-                // their nominal widths fit. The extra 36pt can remove only the next group.
-                if width >= 200 && !layout.hidden.is_empty() {
-                    let mut nominal = metrics.widths;
-                    let total = |values: &[Option<f32>; 25]| {
-                        values.iter().flatten().sum::<f32>()
-                            + 8.0 * values.iter().flatten().count().saturating_sub(1) as f32
-                    };
-                    let mut old_count = 0;
-                    for group in groups {
-                        if total(&nominal) <= width as f32 - 20.0 {
-                            break;
-                        }
-                        for item in *group {
-                            nominal[*item as usize] = None;
-                        }
-                        old_count += 1;
-                    }
-                    let new_count = groups
-                        .iter()
-                        .take_while(|g| layout.get(g[0]).is_none())
-                        .count();
-                    assert!(
-                        new_count >= old_count && new_count <= old_count + 1,
-                        "groups {old_count}->{new_count} at {width}"
-                    );
-                }
+                let actual = std::array::from_fn::<_, 25, _>(|i| {
+                    layout.hidden.iter().any(|item| *item as usize == i)
+                });
+                // A 36pt reservation can cross several small drop groups (FX,
+                // Limiter, Db). Bound the width displacement, not the group count.
+                assert!(
+                    (0..=36)
+                        .any(|shift| old_hidden((width as f32 - shift as f32).max(0.0)) == actual),
+                    "More exceeded 36pt reservation at {width}: {actual:?}"
+                );
                 // The master drop order remains Continuous, A-B, Loop.
                 if layout.get(Loop).is_none() {
                     assert!(layout.get(AbRepeat).is_none());

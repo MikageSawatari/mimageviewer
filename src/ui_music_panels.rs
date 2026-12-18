@@ -3039,11 +3039,13 @@ fn draw_music_playback_row(
         &mut remainder,
         None,
     );
-    *speed_popup_state = popup.speed_open();
-    // Do not store a Context clone inside that same Context's temporary data.
-    runtime.scope = None;
-    ui.ctx()
-        .data_mut(|data| data.insert_temp(state_id, (popup, runtime, remainder)));
+    if presentation == MusicHudPresentation::Interactive {
+        *speed_popup_state = popup.speed_open();
+        // Do not store a Context clone inside that same Context's temporary data.
+        runtime.scope = None;
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(state_id, (popup, runtime, remainder)));
+    }
     result
 }
 
@@ -3066,12 +3068,28 @@ fn draw_music_playback_row_with_popup(
     remainder: &mut f32,
     panel: Option<&crate::video::playback_controls::OverflowPanelLayout>,
 ) -> MusicHudRowActions {
+    let interactive = presentation == MusicHudPresentation::Interactive;
+    // Passive chrome owns no active input state. App performs any required
+    // owner-side cancellation (scan/modal entry) before requesting this draw.
+    let mut passive_volume = None;
+    let mut passive_popup = PlaybackPopup::Closed;
+    let mut passive_runtime = MusicHudRuntime::default();
+    let mut passive_remainder = 0.0;
+    let (last_volume_target, popup, runtime, remainder) = if interactive {
+        (last_volume_target, popup, runtime, remainder)
+    } else {
+        (
+            &mut passive_volume,
+            &mut passive_popup,
+            &mut passive_runtime,
+            &mut passive_remainder,
+        )
+    };
     let owned_popup_wheel = popup.is_open();
     let audio_before = ui
         .ctx()
         .data(|data| data.get_temp::<bool>(audio_track_selector_id))
         .unwrap_or(false);
-    let interactive = presentation == MusicHudPresentation::Interactive;
     let painter = ui.painter_at(hud_rect);
     let bsz = 28.0;
     let playing = chrome.playing;
@@ -4762,6 +4780,76 @@ mod tests {
 
     #[test]
     #[cfg(windows)]
+    fn music_hud_passive_typed_popup_preserves_owner_state() {
+        for presentation in [
+            MusicHudPresentation::Disabled,
+            MusicHudPresentation::NormalizeScan,
+        ] {
+            for initial in [
+                PlaybackPopup::Closed,
+                PlaybackPopup::BarSpeed,
+                PlaybackPopup::Overflow,
+                PlaybackPopup::OverflowSpeed,
+            ] {
+                let ctx = egui::Context::default();
+                crate::ui_fonts::configure_fonts(&ctx);
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(120.0, 28.0));
+                let mut popup = initial;
+                let mut volume = Some(0.5);
+                let mut remainder = 0.75;
+                let mut runtime = MusicHudRuntime::default();
+                runtime.places[MusicHudItem::Volume as usize] = Some(MusicControlPlace::Bar);
+                runtime.places[MusicHudItem::Speed as usize] = Some(MusicControlPlace::Panel);
+                runtime.panel_rect = Some(rect);
+                runtime.popup_rect = Some(rect);
+                runtime.speed_rect = Some(rect);
+                runtime.scope = Some((ctx.clone(), egui::Id::unique("active_owner"), 9));
+                let places = runtime.places;
+                let output = ctx.run_ui(Default::default(), |ui| {
+                    let hud = egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(300.0, MUSIC_HUD_HEIGHT),
+                    );
+                    let chrome = music_hud_snapshot_chrome();
+                    let layout = music_hud_row_layout(hud, measure_music_hud_row(ui, &chrome, &[]));
+                    let actions = draw_music_playback_row_with_popup(
+                        ui,
+                        hud,
+                        0,
+                        &chrome,
+                        &layout,
+                        &[],
+                        egui::Id::unique("passive_tracks"),
+                        false,
+                        presentation,
+                        &crate::keymap::Keymap::empty(),
+                        &mut volume,
+                        &mut popup,
+                        &mut runtime,
+                        &mut remainder,
+                        None,
+                    );
+                    assert!(
+                        actions.set_vol.is_none()
+                            && !actions.vol_persist
+                            && !actions.toggle_effects
+                    );
+                });
+                crate::egui_output::discard_headless_output(output);
+                assert_eq!(popup, initial);
+                assert_eq!(volume, Some(0.5));
+                assert_eq!(remainder, 0.75);
+                assert!(runtime.places == places);
+                assert_eq!(runtime.panel_rect, Some(rect));
+                assert_eq!(runtime.popup_rect, Some(rect));
+                assert_eq!(runtime.speed_rect, Some(rect));
+                assert_eq!(runtime.scope.as_ref().unwrap().2, 9);
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn music_hud_layout_omitted_controls_finish_only_interactive_state() {
         let ctx = egui::Context::default();
         crate::ui_fonts::configure_fonts(&ctx);
@@ -5608,6 +5696,32 @@ mod playback_overflow_tests {
         ];
         let metrics =
             MusicHudRowMetrics::new("0:05 / 0:30".into(), 132.0, "0:05".into(), 42.0, true);
+        let old_hidden = |width: f32| {
+            let available = (width - 2.0 * 10.0_f32.min(width * 0.1)).max(0.0);
+            let core = 4.0 + usize::from(metrics.widths[Track as usize].is_some()) as f32;
+            let gap = 8.0_f32.min(available / (core + 1.0));
+            let mut slots = metrics.widths;
+            let total = |slots: &[Option<f32>; 19]| {
+                slots.iter().flatten().sum::<f32>()
+                    + gap * slots.iter().flatten().count().saturating_sub(1) as f32
+            };
+            for item in order {
+                if total(&slots) <= available {
+                    break;
+                }
+                slots[item as usize] = None;
+            }
+            let short = total(&slots) > available;
+            if short {
+                slots[Time as usize] = Some(metrics.short_width);
+            }
+            if total(&slots) > available {
+                slots[Time as usize] = None;
+            }
+            std::array::from_fn::<_, 19, _>(|i| {
+                metrics.widths[i].is_some() && (slots[i].is_none() || i == Time as usize && short)
+            })
+        };
         let mut previous = [false; 19];
         for width in 1..=2000 {
             let hud = egui::Rect::from_min_size(
@@ -5644,29 +5758,14 @@ mod playback_overflow_tests {
             if let Some(legacy) = music_hud_legacy_playback_layout(hud, &metrics) {
                 assert_eq!(layout.rects, legacy.rects);
                 assert_eq!(layout.time_text, legacy.time_text);
-            } else if width >= 200 {
-                let mut nominal = metrics.widths;
-                let total = |v: &[Option<f32>; 19]| {
-                    v.iter().flatten().sum::<f32>()
-                        + 8.0 * v.iter().flatten().count().saturating_sub(1) as f32
-                };
-                let mut old_count = 0;
-                for item in order {
-                    if total(&nominal) <= width as f32 - 20.0 {
-                        break;
-                    }
-                    nominal[item as usize] = None;
-                    old_count += 1;
-                }
-                let new_count = order
-                    .into_iter()
-                    .take_while(|i| layout.rects[*i as usize].is_none())
-                    .count();
-                assert!(
-                    new_count >= old_count && new_count <= old_count + 1,
-                    "groups {old_count}->{new_count} at {width}"
-                );
             }
+            let actual = std::array::from_fn::<_, 19, _>(|i| {
+                layout.hidden.iter().any(|item| *item as usize == i)
+            });
+            assert!(
+                (0..=36).any(|shift| old_hidden((width as f32 - shift as f32).max(0.0)) == actual),
+                "More exceeded 36pt reservation at {width}: {actual:?}"
+            );
             if layout.rects[Loop as usize].is_none() {
                 assert!(layout.rects[AbRepeat as usize].is_none());
             }
