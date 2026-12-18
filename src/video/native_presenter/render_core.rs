@@ -10521,7 +10521,7 @@ impl NativeRenderCore {
     /// 右状態は App が新ファイルの false を別 command で同期する。
     pub fn reset_overlay_source_session(&mut self) -> Result<bool, String> {
         if let Some(overlay) = self.egui_overlay.as_mut() {
-            overlay.discard_source_volume_finish();
+            overlay.discard_source_volume_commands();
             overlay.reset_side_panel_session();
             overlay.reset_seek_preview_source_session();
         }
@@ -14300,9 +14300,17 @@ impl NativeEguiOverlayState {
         self.dirty = true;
     }
 
-    fn discard_source_volume_finish(&mut self) {
-        self.pending_overlay_commands
-            .retain(|command| !matches!(command, NativeOverlayCommand::FinishVolumeDrag { .. }));
+    fn discard_source_volume_commands(&mut self) {
+        // Closing controls normally commits the live drag. At a source boundary
+        // it belongs to the old player, including an earlier preview's commit.
+        self.last_volume_target = None;
+        self.pending_overlay_commands.retain(|command| {
+            !matches!(
+                command,
+                NativeOverlayCommand::FinishVolumeDrag { .. }
+                    | NativeOverlayCommand::SetVolume { .. }
+            )
+        });
     }
 
     fn set_hud_dimmed(&mut self, dimmed: bool, source_epoch: u64) {
@@ -21136,6 +21144,50 @@ mod chrome_suppression_interaction_tests {
             );
         }
 
+        pub(crate) fn native_volume_drag_source_switch_for_test(
+            preview: bool,
+        ) -> (Vec<NativeOverlayCommand>, Vec<NativeOverlayCommand>) {
+            let (mut state, _) = fixture(false);
+            state.set_metadata(Some(native_hud_multitrack_fixture_metadata()));
+            state.resize_dimensions(2000, 720);
+            for _ in 0..4 {
+                frame(&mut state);
+            }
+            let pos = control(&state, Item::Volume, NativeControlPlace::Bar);
+            pointer(&mut state, pos);
+            frame(&mut state);
+            button(&mut state, pos, true);
+            frame(&mut state);
+            pointer(&mut state, pos + egui::vec2(20.0, 0.0));
+            frame(&mut state);
+            assert!(state.last_volume_target.is_some());
+            assert!(!state.hud_dimmed);
+            state.pending_overlay_commands.clear();
+            if preview {
+                state.set_navigation_preview(Some(NativeOverlayNavigationPreview {
+                    file_name: "next.mp4".into(),
+                    subtitle: String::new(),
+                    thumbnail: None,
+                }));
+            }
+            // SwitchSource clears metadata before reset_overlay_source_session.
+            state.set_metadata(None);
+            let old_commits = state.pending_overlay_commands.clone();
+            assert!(
+                old_commits
+                    .iter()
+                    .any(|c| matches!(c, NativeOverlayCommand::SetVolume { persist: true, .. }))
+            );
+            state.discard_source_volume_commands();
+            state.reset_side_panel_session();
+            state.reset_seek_preview_source_session();
+            assert!(state.last_volume_target.is_none());
+            (
+                old_commits,
+                std::mem::take(&mut state.pending_overlay_commands),
+            )
+        }
+
         pub(crate) fn native_volume_finish_source_switch_for_test(
             epoch: u64,
         ) -> (Vec<NativeOverlayCommand>, Vec<NativeOverlayCommand>) {
@@ -21146,7 +21198,7 @@ mod chrome_suppression_interaction_tests {
             state.set_hud_dimmed(true, epoch);
             let in_flight = state.pending_overlay_commands.clone();
             // The same reset invoked by reset_overlay_source_session in SwitchSource.
-            state.discard_source_volume_finish();
+            state.discard_source_volume_commands();
             state.reset_side_panel_session();
             (
                 in_flight,
@@ -34131,3 +34183,6 @@ pub(crate) use chrome_suppression_interaction_tests::playback_overflow_tests::na
 
 #[cfg(test)]
 pub(crate) use chrome_suppression_interaction_tests::playback_overflow_tests::native_volume_finish_source_switch_for_test;
+
+#[cfg(test)]
+pub(crate) use chrome_suppression_interaction_tests::playback_overflow_tests::native_volume_drag_source_switch_for_test;

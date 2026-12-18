@@ -174,6 +174,7 @@ mod tests {
     #[test]
     fn playback_input_termination_discards_retired_registration() {
         let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
         let child = egui::ViewportId::from_hash_of("retired_playback");
         let mut raw = egui::RawInput {
             viewport_id: child,
@@ -204,10 +205,48 @@ mod tests {
                 .show_viewport_deferred(child, Default::default(), |_, _| {});
         })
         .drop_without_applying_deltas();
-        assert_ne!(ctx.viewport_registration(child), Some(registration));
-        queue_control_finish(&ctx, (registration, egui::Id::unique("old_drag")));
-        ctx.run_ui(Default::default(), |_| {})
+        let new_registration = ctx.viewport_registration(child).unwrap();
+        assert_ne!(new_registration, registration);
+        let id = egui::Id::unique("old_drag");
+        let rect = Rect::from_min_size(pos2(20.0, 20.0), vec2(100.0, 30.0));
+        let run_child = |events| {
+            let mut raw = egui::RawInput {
+                viewport_id: child,
+                events,
+                ..Default::default()
+            };
+            raw.viewports.entry(child).or_default().parent = Some(egui::ViewportId::ROOT);
+            ctx.run_ui(raw, |ui| {
+                ui.interact(rect, id, egui::Sense::click_and_drag());
+            })
             .drop_without_applying_deltas();
+        };
+        run_child(vec![]);
+        run_child(vec![egui::Event::PointerMoved(rect.center())]);
+        run_child(vec![egui::Event::PointerButton {
+            pos: rect.center(),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        run_child(vec![egui::Event::PointerMoved(
+            rect.center() + vec2(20.0, 0.0),
+        )]);
+        assert_eq!(
+            ctx.viewport_for(child, |v| v.interact_widgets.dragged),
+            Some(id)
+        );
+        queue_control_finish(&ctx, (registration, id));
+        run_child(vec![egui::Event::PointerMoved(
+            rect.center() + vec2(30.0, 0.0),
+        )]);
+        assert_eq!(ctx.viewport_registration(child), Some(new_registration));
+        assert!(ctx.viewport_for(child, |v| v.input.pointer.primary_down()));
+        assert_eq!(
+            ctx.viewport_for(child, |v| v.interact_widgets.dragged),
+            Some(id),
+            "old lifetime must not cancel a new drag of the same ID"
+        );
         assert!(
             ctx.plugin::<PlaybackInputPlugin>()
                 .lock()

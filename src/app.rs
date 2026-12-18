@@ -119837,6 +119837,94 @@ mod archive_modal_1078_tests;
 mod playback_overflow_handoff_tests {
     use eframe::egui;
     #[test]
+    fn playback_overflow_more_press_handoff_release_does_not_reopen_panel() {
+        use crate::ui_music_panels::MusicHudPresentation::Interactive;
+        use crate::video::playback_controls::PlaybackPopup;
+        for initial in [PlaybackPopup::Closed, PlaybackPopup::Overflow] {
+            let mut app = super::setup_app_for_test();
+            app.fullscreen_idx = Some(0);
+            let ctx = egui::Context::default();
+            ctx.set_embed_viewports(false);
+            crate::ui_fonts::configure_fonts(&ctx);
+            let owner = egui::ViewportId::from_hash_of("music_more_owner");
+            let raw = |viewport_id, events, time| {
+                let mut raw = egui::RawInput {
+                    viewport_id,
+                    events,
+                    time: Some(time),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(360.0, 300.0),
+                    )),
+                    ..Default::default()
+                };
+                raw.viewports.entry(owner).or_default().parent = Some(egui::ViewportId::ROOT);
+                raw
+            };
+            let parent = |app: &mut super::App, handoff, time| {
+                ctx.run_ui(raw(egui::ViewportId::ROOT, vec![], time), |ui| {
+                    ui.ctx()
+                        .show_viewport_deferred(owner, Default::default(), |_, _| {});
+                    if handoff {
+                        app.handoff_active_detached_viewport_to_passive("music_more_test");
+                    }
+                })
+                .drop_without_applying_deltas();
+            };
+            parent(&mut app, false, 0.0);
+            let registration = ctx.viewport_registration(owner).unwrap();
+            let draw = |app: &mut super::App, events, time| {
+                let mut more = egui::Rect::NOTHING;
+                ctx.run_ui(raw(owner, events, time), |ui| {
+                    let hud = egui::Rect::from_min_size(
+                        egui::pos2(0.0, 220.0),
+                        egui::vec2(360.0, crate::ui_music_panels::MUSIC_HUD_HEIGHT),
+                    );
+                    app.draw_music_bottom_hud(
+                        ui,
+                        hud,
+                        0,
+                        &crate::ui_music_panels::music_hud_snapshot_chrome(),
+                        true,
+                        Interactive,
+                    );
+                    more = ctx
+                        .read_response(ui.scope_id().with(("music_hud_more", 0usize)))
+                        .unwrap()
+                        .rect;
+                })
+                .drop_without_applying_deltas();
+                more.center()
+            };
+            app.music_playback_popup = initial;
+            let mut pos = egui::Pos2::ZERO;
+            for n in 1..=3 {
+                pos = draw(&mut app, vec![], n as f64 / 100.0);
+            }
+            assert!(pos.is_finite());
+            draw(&mut app, vec![egui::Event::PointerMoved(pos)], 0.04);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            draw(&mut app, vec![button(true)], 0.05);
+            assert!(ctx.viewport_for(owner, |v| v.input.pointer.primary_down()));
+            let saves = crate::settings::save_generation();
+            parent(&mut app, true, 0.06);
+            assert_eq!(ctx.viewport_registration(owner), Some(registration));
+            assert_eq!(app.music_playback_popup, PlaybackPopup::Closed);
+            // Direct reactivation, no Passive draw; the release is within click time.
+            draw(&mut app, vec![button(false)], 0.07);
+            assert_eq!(app.music_playback_popup, PlaybackPopup::Closed);
+            draw(&mut app, vec![], 0.08);
+            assert_eq!(app.music_playback_popup, PlaybackPopup::Closed);
+            assert_eq!(crate::settings::save_generation(), saves);
+        }
+    }
+
+    #[test]
     fn playback_overflow_nonroot_drag_handoff_ends_only_owner_before_reactivation() {
         for (passive_first, next_case) in [(true, 0), (false, 0), (false, 1), (false, 2)] {
             let mut app = super::setup_app_for_test();

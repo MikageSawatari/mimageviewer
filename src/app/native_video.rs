@@ -19754,6 +19754,58 @@ mod configurable_video_seek_dispatch_tests {
     }
 
     #[test]
+    fn playback_overflow_bar_volume_source_switch_discards_commit_and_preview_commit() {
+        for preview in [false, true] {
+            let (mut app, idx) = setup_seek_app();
+            let ctx = egui::Context::default();
+            let probe = match app.fs_cache.get_mut(&idx) {
+                Some(FsCacheEntry::Video { player, .. }) => {
+                    player.install_native_ui_probe_for_test()
+                }
+                _ => unreachable!(),
+            };
+            let (old, after) =
+                crate::video::native_presenter::native_volume_drag_source_switch_for_test(preview);
+            assert!(old.iter().any(|c| matches!(
+                c,
+                crate::video::native_presenter::NativeOverlayCommand::SetVolume {
+                    persist: true,
+                    ..
+                }
+            )));
+            assert!(after.iter().all(|c| !matches!(
+                c,
+                crate::video::native_presenter::NativeOverlayCommand::SetVolume { .. }
+                    | crate::video::native_presenter::NativeOverlayCommand::FinishVolumeDrag { .. }
+            )));
+            app.fs_video_player(idx).unwrap().set_volume(0.8);
+            app.settings.video_volume = 0.8;
+            app.settings.save();
+            let saves = crate::settings::save_generation();
+            for command in after {
+                probe.send_overlay_command(command);
+            }
+            for envelope in app
+                .fs_video_player(idx)
+                .unwrap()
+                .drain_native_presenter_events()
+            {
+                app.handle_native_video_output_event(
+                    &ctx,
+                    idx,
+                    envelope.source_epoch,
+                    envelope.event,
+                );
+            }
+            assert_eq!(app.fs_video_player(idx).unwrap().volume(), 0.8);
+            assert_eq!(app.settings.video_volume, 0.8);
+            assert_eq!(crate::settings::save_generation(), saves);
+            let stored = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+            assert_eq!(stored.video_volume, 0.8);
+        }
+    }
+
+    #[test]
     fn playback_overflow_dimmed_then_source_switch_drops_old_volume_and_preserves_epoch() {
         let (mut app, idx) = setup_seek_app();
         let ctx = egui::Context::default();

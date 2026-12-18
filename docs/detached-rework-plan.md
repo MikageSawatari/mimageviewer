@@ -1471,6 +1471,7 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   未確定の音量は既存のdrag終了処理と同じく、適用済みの設定値を1回保存する。
   所有viewportの各HUD passで、実際にPrimaryを押下・drag中の1つのIDを
   `(ViewportRegistration, Id)` として記録し、移行時にその記録だけを取り出す。
+  記録対象には下部Moreとバー・板の速度ボタンも含め、旧押下のreleaseで板を開き直さない。
   HUD専用の `PlaybackInputPlugin` が、所有viewportの新しいraw inputを処理する前に
   1回だけeguiのボタン取消APIへ渡す。描画後の状態を見て取消対象を決め直さない。
   合成入力とは所有する状態が異なるため、既存のSyntheticInputPluginとは分離する。
@@ -1482,7 +1483,8 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 - 動画は `NativeEguiOverlayState::set_hud_dimmed` のfalse→trueで板・速度選択と操作を終了する。
   未確定音量は発生時のsource epochを持つ `FinishVolumeDrag` として送り、
   配送時の新しいepochへ付け替えず、Appのsource epoch検査後に保存する。
-  `reset_overlay_source_session` では未配送の旧sourceの確定を破棄する。
+  `reset_overlay_source_session` では未確定のdrag値と未配送の旧sourceの音量コマンドを破棄する。
+  通常の `SetVolume` と、移動プレビューで先に生成された未配送の確定も対象に含める。
   既存の旧epochのSetVolumeと同じく、新しいplayerへ旧音量を適用・保存しない。
   この終了イベントはParkedLiveの保守処理として許可し、HUDクリックによる活性化要求とは区別する。
   undimは終了済みの板を開き直さない。

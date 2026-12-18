@@ -3342,9 +3342,16 @@ fn draw_music_playback_row_with_popup(
     }
     if interactive {
         let scope = ui.scope_id();
-        let ids = MUSIC_FALLING.into_iter().filter_map(|item| {
-            runtime.places[item as usize].map(|place| music_control_id(scope, fs_idx, item, place))
-        });
+        let ids = MUSIC_FALLING
+            .into_iter()
+            .filter_map(|item| {
+                runtime.places[item as usize]
+                    .map(|place| music_control_id(scope, fs_idx, item, place))
+            })
+            .chain(
+                layout.rects[MusicHudItem::More as usize]
+                    .map(|_| scope.with(("music_hud_more", fs_idx))),
+            );
         runtime.pressed = crate::video::playback_controls::record_pressed_control(ui.ctx(), ids);
     }
     actions
