@@ -15,6 +15,8 @@
   HWND が隠れ (`SW_HIDE`)、子を描く pass の資格が別の問題になる (BA-5)。R4 (deferred viewport) まで扱わない。
   トレイからは今のとおり、保存した配置で前面化せずに表示へ戻す。
 - 表示中・未起動 (`NotRunning`) は今のまま。
+- 合わせて直すもの (§5 のサブ PC の確認で分かった): 閲覧の窓の位置の指定が無いとき (`--view`) の既定の位置を、
+  最小化中のメインの仮の座標 (-32000,-32000) から決めてしまい、窓が画面外に出る (§3.2)。
 
 ## 2. 今の作り (コードの参照、master `9ee3edbbb`)
 
@@ -40,6 +42,12 @@
   を `DetachedCloseOwner` で運び、`apply_detached_close_batch` ([detached_close.rs:91](../src/app/detached_close.rs)) が
   `minimize_main_without_activation` (`SW_SHOWMINNOACTIVE`) で最小化する。メインが最小化のままなら、これは既に最小化の窓への
   同じ操作になる。
+- 閲覧の窓の既定の位置: 開く要求に位置が無く (`--view` は `placement: None`)、保存した位置も使えないとき、
+  `default_detached_viewer_window_placement` ([detached_placement.rs:49](../src/app/detached_placement.rs)) がメインの
+  `GetWindowRect` (`geometry::read_outer_rect`) に 48 (論理) を足した位置に 960×720 で置く。今は開く前に最小化を解いているので、
+  この時点のメインは画面上の位置を持つ。最小化中の `GetWindowRect` は (-32000,-32000) 付近の仮の座標を返す。
+  保存した位置は `detached_window_runtime_placement_is_usable` (タイトルバーがどこかのモニタに乗るか) で検査され、画面外の位置は
+  次回の位置に使われない。
 
 ## 3. 方針
 
@@ -76,6 +84,22 @@ OS の状態 (`ActivationState::Minimized`) で行う。
 - ROOT への `ViewportCommand::Focus` は、winit 0.30 の `focus_window` が最小化の窓では何もしない (`is_minimized` の検査)。
   開く経路に残る ROOT の Focus がメインの最小化を解くことは無い。
 
+### 3.2 既定の位置の基準を、最小化中はメインの元の位置にする
+
+- `default_detached_viewer_window_placement` の基準の rect を、メインが最小化中 (`IsIconic`) のときは
+  `geometry::read_normal_outer_rect` (`GetWindowPlacement` の `rcNormalPosition` を画面座標に直したもの、既存の関数) にする。
+  最小化でないときは今のまま `read_outer_rect` (最大化中のメインの基準も変えない)。
+- 意味: 既定の位置は「利用者が見ているメインの位置の近く」。最小化中のメインの `GetWindowRect` は位置ではなく、
+  最小化を解いたときに戻る位置 (`rcNormalPosition`) がそれに当たる。値の出どころを正すだけで、guard・clamp・fallback を足さない。
+- 選択は HWND を使わない純粋な関数に切り出す (例: `detached_seed_main_rect(iconic, outer, normal) -> Option<PhysicalRect>`)。
+  最小化中に `read_normal_outer_rect` が読めなかったときは、今の固定の rect (32,32)-(992,752) に落ちる経路と同じにする
+  (新しい fallback を作らない。読めないのはまれな失敗で割り切り)。
+- 経路の列挙: 既定の位置を使うのはこの関数だけ ([detached_placement.rs:74](../src/app/detached_placement.rs) の
+  `detached_viewer_window_placement` の 2 か所の呼び出し)。メインの `read_outer_rect` を読むほかの場所は
+  ROOT のフルスクリーンの背景の rect (`fullscreen_backdrop_physical_rect`、[ui_fullscreen.rs:35906](../src/ui_fullscreen.rs)) で、
+  ROOT のフルスクリーンはメインが表示中の状態から入るので、最小化中には届かない見込み。変えない (実装者が呼び出し元を確かめ、
+  最小化中に届く経路があれば実装せずに報告する)。
+
 ## 4. 同じ形の入口と終わりの列挙
 
 | 経路 | 今 | 変更後 |
@@ -90,23 +114,48 @@ OS の状態 (`ActivationState::Minimized`) で行う。
 | 表示中 (`Visible`) | 何もしない | 変えない |
 | 未起動 (`NotRunning`) | 起動でメインも出る | 変えない |
 | 付箋ボードからメインを開く (`sync_after_restore_with_policy` のみ) | トレイの同期 | 変えない (native の最小化の腕を使わない) |
+| 位置の指定が無い閲覧の窓の既定の位置 (`default_detached_viewer_window_placement`) | メインの `GetWindowRect` + 48 | 最小化中は `rcNormalPosition` + 48、ほかは今のまま (§3.2) |
+| 位置の指定がある閲覧の窓 (ブラウザ連携の `placement: Some`) | 指定の位置 | 変えない |
 
 ## 5. 着手前の実機の確認 (サブ PC)
 
 - 依頼: `C:\home\mimageviewer-subpc\k1119\brief-subpc-k1119.md`。試験用の差分 `54af257f9` (最小化なら native の復帰をせずに return)
   の build-dev で、メインを最小化したまま `--browser-view` の画像と `--view` の動画を開き、描画・`→`・窓の大きさの変更・`Space`・`Esc`
   を見る。比べるためにメインが表示中の場合も 1 回。
-- 結果: (未着。届いたらここに書く。描画か入力が止まると分かったら、実装せずに統括へ報告する)
+- 結果 (2026-12-18、観測: サブ PC (DESKTOP-4060TI) の Claude。返却 `C:\home\mimageviewer-subpc\k1119\results\report-k1119.md`):
+  - A (メイン表示中、ブラウザ連携の画像): 閲覧の窓が前面に出て `Esc` で閉じた。メインは表示のまま。ログに `probe1119` は無い。
+  - B (メイン最小化中、ブラウザ連携の画像、`placement: Some`): 描画・`→`・窓の大きさの変更 (広げた部分も描き直された)・`Esc` が
+    正常。メインは最後まで最小化のまま (`IsIconic=True`)。B-5 の中央のクリックで前の画像に戻ったのは、クリックの位置で前後に
+    送る仕様 (`fullscreen_click_nav_base_delta`、中央より左は前) による (コードの参照。クリックの正確な位置は報告に無い)。
+  - C (メイン最小化中、`--view` の動画、`placement: None`): 窓は表示中・前面だったが、rect (-31952,-31952)-(-30976,-31193) の
+    画面外に置かれた (ログ `[detached-placement] window_id=3 ... outcome=Exact`)。最小化中のメインの rect (-32000,-32000) +
+    48 の位置で、§2 の既定の位置の計算と一致する (コードの参照)。再生は終わりまで進んだ (`presented=274 fps=29.8 late_drop=0`)。
+    `[ui-frame-gap] 3207.7ms`・`4659.6ms` (`presentation=DetachedWindow`) が出た。画面外の窓に WM_PAINT が届かないためか、
+    最小化の ROOT の間引きのためかは未確認。HUD・`Space`・`Esc` は窓が見えないため打ち切り (未確認)。
+  - ERROR・panic の行は無い。
+- 判断: 位置の指定がある場合 (B) は描画・入力とも止まらない。C の画面外は既定の位置の基準の誤りで、§3.2 で直す。
+  C の HUD・`Space`・`Esc` と frame gap は、実装後のサブ PC の再確認 (§7.1) で見る。
 
 ## 6. テスト
 
 - 足す: 腕の選択の純粋関数の表 (`Activate`・`PreserveForeground` × `TrayHidden`・`Minimized`・`Visible`)。`PreserveForeground` +
   `Minimized` が何もしないこと、`Activate` + `Minimized` が `SW_RESTORE` のままであること。filter は `section1119_`。
+- 足す: 既定の位置の基準の純粋関数 (§3.2) の表。最小化中は normal の rect、最小化でないときは outer の rect、最小化中に normal が
+  読めないときは None (呼び元が今の固定の rect に落ちる)。最小化中の基準から `geometry::default_placement` で作った位置が
+  (-32000 付近ではなく) normal の rect + 48 になること。filter は `section1119_`。
 - 期待を改める既存のテスト: headless の `browser818_presentation_*`・`section1463_*` は HWND を持たず native の腕を通らないので、
   期待が変わるものは無い見込み (実装者が grep で確かめ、あれば指示書の範囲で列挙して改める)。弱める・消すのは不可 (§2-8)。
 - 関連テストの範囲: `browser818_presentation`・`section1463_`・`section1129_`・`window_activation`・`section1119_`。
 
-## 7. 利用者の実機確認 (実装後)
+## 7. 実機確認 (実装後)
+
+### 7.1 サブ PC の再確認
+
+- 実装の build-dev で、§5 の C (メイン最小化中の `--view` の動画) をやり直す: 窓が画面内 (メインの元の位置 + 48) に出ること、
+  HUD・`Space` の一時停止と再開・`Esc` で閉じた後もメインが最小化のままであること、`[ui-frame-gap]` の有無。
+  B を 1 回 (最小化のまま開けること) と A を 1 回。
+
+### 7.2 利用者の実機確認
 
 - メインを最小化したまま、ブラウザ連携と `--view` で画像・動画を開き、メインが出てこないこと、閲覧の窓の表示・操作が今と同じ
   手触りであること、閉じた後もメインが最小化のままであること。
@@ -137,10 +186,12 @@ detached の復帰の持ち主 (browser overlay の開く前の準備) に触れ
   silent fallback を足さない。
 - §2-1・§2-2: rect 一致の捕捉・host_lost・viewport の再生成には触れない。
 - §2-3: App に bool / Option を足さない。
-- §2-4: placement の保存先・同期経路を作らない。トレイの配置の復帰は変えない。
+- §2-4: placement の保存先・同期経路を作らない。トレイの配置の復帰は変えない。既定の位置 (§3.2) は、既存の 1 つの計算の
+  入力の出どころを正すだけで、新しい保存先や seed の持ち主を作らない。
 - §2-5: 時間窓を使わない。判定は操作の直前の OS の状態で、今と同じ時点・同じ出どころ。
 - §2-6: 実機で新しい症状が出たら、ヒューリスティックを入れずに報告する。
-- §2-7: 範囲は `window_activation.rs`・`browser_presentation.rs` (コメント)・テスト・マニュアル・設計書。
+- §2-7: 範囲は `window_activation.rs`・`browser_presentation.rs` (コメント)・`detached_placement.rs` (既定の位置の基準)・
+  テスト・マニュアル・設計書。
 - §2-8: 既存のテストを消さず弱めない。
 
 ## 11. 独立レビューの記録
