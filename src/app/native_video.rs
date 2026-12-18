@@ -5080,6 +5080,23 @@ impl App {
     }
 
     #[cfg(windows)]
+    pub(super) fn current_context_owns_native_video_output(&self) -> bool {
+        self.fs_cache.values().any(|entry| {
+            matches!(entry,
+                FsCacheEntry::Video { player, .. } if player.native_source_epoch().is_some()
+            )
+        }) || self
+            .native_video_source_swap_pending
+            .as_ref()
+            .is_some_and(|pending| match pending.parked_live_window_id {
+                Some(window_id) => self
+                    .locate_window_context(window_id)
+                    .is_some_and(|(id, _)| id == self.projected_viewer_context_id()),
+                None => self.current_context_owns_source_swap_pending(),
+            })
+    }
+
+    #[cfg(windows)]
     pub(super) fn native_video_close_active_for_main_backdrop(
         &self,
         closing_presentation: ViewerPresentation,
@@ -6020,7 +6037,7 @@ impl App {
             return false;
         }
         // Native release ownership survives egui idle and ParkedLive restoration.
-        self.native_video_secondary_press_start = NativeVideoSecondaryPress::CancelledByPrimary;
+        self.native_video_secondary_press_start = NativeVideoSecondaryPress::Consumed;
         if let Some(pending) = self
             .native_video_source_swap_pending
             .as_ref()
@@ -17141,8 +17158,7 @@ impl App {
             let pos = egui::pos2(event.x as f32, event.y as f32);
             if event.down {
                 self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
-            } else if self.native_video_secondary_press_start
-                == NativeVideoSecondaryPress::CancelledByPrimary
+            } else if self.native_video_secondary_press_start == NativeVideoSecondaryPress::Consumed
             {
                 self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
                 self.mouse_ring_suppress_context_menu_once = false;
@@ -17157,10 +17173,12 @@ impl App {
                 // press and release: letting the press through starts a ring/gesture whose
                 // release is then swallowed, leaving a stuck interaction. A new right press
                 // dismisses the menu only, matching the existing left-click dismissal.
-                self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
                 if event.down {
+                    self.native_video_secondary_press_start = NativeVideoSecondaryPress::Consumed;
                     self.fs_context_menu_idx = None;
                     ctx.request_repaint();
+                } else {
+                    self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
                 }
                 return None;
             }

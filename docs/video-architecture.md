@@ -711,7 +711,7 @@ Windows の owner rule (= owned は owner より常に手前) で、presenter HW
 
 **入力 3 層化**:
 
-native の右ドラッグ取消後の右離しは、既存フィールドを型置換した `NativeVideoSecondaryPress::CancelledByPrimary` が所有する。一覧の egui idle で消える抑止印には依存せず、ParkedLive の復帰をまたいでも native の右離しを消費する。通常の左押下と前面化クリックは同じ取消関数を通し、所有する player または source-swap pending 出力の ring/gesture ガイドも消す。
+native の右ドラッグ取消後の右離しは、既存フィールドを型置換した `NativeVideoSecondaryPress::Consumed` が所有する。一覧の egui idle で消える抑止印には依存せず、ParkedLive の復帰をまたいでも native の右離しを消費する。通常の左押下と前面化クリックは同じ取消関数を通し、所有する player または source-swap pending 出力の ring/gesture ガイドも消す。
 
 presenter の前面化クリック (§1.1149) は `WM_MOUSEACTIVATE` で判定する。クライアント領域の左押下だけを対象に、子窓は `GetAncestor(hwnd, GA_ROOT)` が現在の非 NULL の前面 HWND と一致しなければ捨てる (同じプロセスの別窓も含む)。トップレベルは従来どおり捨てる。捨てた事実 `MouseActivationEaten` は通常のボタンと同じ順序付き経路で送り、世代照合後は overlay の入力所有・modal・HUD の薄暗表示によらず App へ転送する。overlay の押下には変換しない。
 

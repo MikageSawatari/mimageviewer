@@ -5690,7 +5690,8 @@ enum NativeVideoSecondaryPress {
         at: std::time::Instant,
         pos: egui::Pos2,
     },
-    CancelledByPrimary,
+    /// The press was spent cancelling a drag or dismissing a menu; its release is inert.
+    Consumed,
 }
 
 #[cfg(windows)]
@@ -90726,13 +90727,15 @@ impl App {
             );
         }
         self.vst3_deferred_media_open = None;
-        self.native_video_front_synced_hwnd = 0;
-        self.native_video_front_last_raise = None;
-        self.native_video_front_recover_after_external_foreground = false;
-        self.native_video_pointer_down = None;
-        self.native_video_context_menu_dismiss_click_started_at = None;
-        self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
-        self.native_video_middle_press_start = None;
+        if self.current_context_owns_native_video_output() {
+            self.native_video_front_synced_hwnd = 0;
+            self.native_video_front_last_raise = None;
+            self.native_video_front_recover_after_external_foreground = false;
+            self.native_video_pointer_down = None;
+            self.native_video_context_menu_dismiss_click_started_at = None;
+            self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
+            self.native_video_middle_press_start = None;
+        }
         self.schedule_native_video_main_chrome_restore();
         if native_video_was_active || self.native_video_main_cloaked {
             // SetForegroundWindow cannot reliably target a cloaked HWND. Bring
@@ -91086,6 +91089,10 @@ impl App {
         #[cfg(windows)]
         let native_video_was_active =
             self.native_video_close_active_for_main_backdrop(closing_presentation);
+        // Capture actual output ownership before navigation cancellation drops pending
+        // output or cache teardown removes the player. Backdrop visibility is a different fact.
+        #[cfg(windows)]
+        let closing_owns_native_output = self.current_context_owns_native_video_output();
         retire_spread_step(&mut self.spread_step);
         self.clear_fs_initial_placement_request();
         self.fs_page_scroll_animation = None;
@@ -91469,8 +91476,15 @@ impl App {
         self.fs_secondary_press.cancel();
         #[cfg(windows)]
         {
-            self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
-            self.native_video_middle_press_start = None;
+            if closing_owns_native_output {
+                self.native_video_front_synced_hwnd = 0;
+                self.native_video_front_last_raise = None;
+                self.native_video_front_recover_after_external_foreground = false;
+                self.native_video_pointer_down = None;
+                self.native_video_context_menu_dismiss_click_started_at = None;
+                self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
+                self.native_video_middle_press_start = None;
+            }
         }
         self.mouse_ring_flick = None;
         self.mouse_gesture = None;

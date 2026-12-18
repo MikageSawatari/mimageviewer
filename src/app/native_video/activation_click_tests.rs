@@ -668,7 +668,7 @@ fn activation_1149_native_cancel_survives_grid_idle_restore_and_clears_output_gu
                             }
                             assert_eq!(
                                 mounted.native_video_secondary_press_start,
-                                NativeVideoSecondaryPress::CancelledByPrimary
+                                NativeVideoSecondaryPress::Consumed
                             );
                             assert!(mounted.mouse_ring_flick.is_none());
                             assert!(mounted.mouse_gesture.is_none());
@@ -694,7 +694,7 @@ fn activation_1149_native_cancel_survives_grid_idle_restore_and_clears_output_gu
                             let idx = active.fullscreen_idx.unwrap();
                             assert_eq!(
                                 active.native_video_secondary_press_start,
-                                NativeVideoSecondaryPress::CancelledByPrimary
+                                NativeVideoSecondaryPress::Consumed
                             );
                             if active.native_video_source_swap_pending.is_some() {
                                 probe.send_event(Ev::Window(button(
@@ -806,5 +806,186 @@ fn activation_1149_pending_without_matching_fullscreen_does_not_consume_activati
     assert_eq!(
         app.native_video_parked_live_left_down_window_id,
         Some(WINDOW)
+    );
+}
+
+#[test]
+fn activation_1149_video_consumed_release_survives_sibling_park_without_snapshot_close() {
+    use crate::ring_shortcut::ViewerShortRightClickAction;
+    for action in [
+        ViewerShortRightClickAction::ContextMenu,
+        ViewerShortRightClickAction::CloseFullscreen,
+    ] {
+        let mut app = fixture();
+        let ctx = egui::Context::default();
+        app.settings.ring_shortcuts.set_right_drag_mode(
+            RightDragContext::VideoFullscreen,
+            RightDragMode::MouseGesture,
+        );
+        app.settings
+            .ring_shortcuts
+            .set_viewer_short_right_click_action(RightDragContext::VideoFullscreen, action);
+        park(&mut app, &ctx);
+        const SIBLING: u64 = WINDOW + 40;
+        let sibling =
+            app.build_active_context_for_test(Some(SIBLING), DetachedSource::Image, |image| {
+                image.items = vec![GridItem::Image(PathBuf::from("loading-sibling.png"))];
+                image.thumbnails = vec![ThumbnailState::Pending];
+                image.image_metas = vec![None];
+                image.visible_indices = vec![0];
+                image.fullscreen_idx = Some(0);
+                image.viewer_presentation = ViewerPresentation::DetachedWindow;
+                image.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+            });
+        app.with_active_viewer_context(|image| {
+            assert!(!image.current_context_owns_native_video_output());
+            assert!(
+                image
+                    .build_active_detached_image_window_snapshot(Some(&ctx))
+                    .is_none()
+            );
+        })
+        .unwrap();
+        parked_input(&mut app, |video| {
+            deliver(video, &ctx, button(NativeVideoMouseButton::Right, true));
+            deliver(video, &ctx, eaten());
+            assert_eq!(
+                video.native_video_secondary_press_start,
+                NativeVideoSecondaryPress::Consumed
+            );
+        });
+        assert_activation(&app);
+        app.clear_mouse_ring_context_menu_suppression_if_idle(&ctx);
+        assert!(app.commit_pending_deferred_detached_window_activation(&ctx));
+        // The loading image could neither make a snapshot nor pause: the real
+        // handoff retired it through park_without_snapshot, rather than parking it.
+        assert!(app.with_viewer_context_ref(sibling, |_| ()).is_none());
+        assert!(app.locate_window_context(SIBLING).is_none());
+        app.with_active_viewer_context(|video| {
+            assert_eq!(
+                video.native_video_secondary_press_start,
+                NativeVideoSecondaryPress::Consumed
+            );
+            let idx = video.fullscreen_idx;
+            deliver(video, &ctx, button(NativeVideoMouseButton::Right, false));
+            assert_eq!(video.fullscreen_idx, idx);
+            assert!(video.fs_context_menu_idx.is_none());
+            assert!(video.mouse_gesture.is_none());
+            assert!(video.mouse_ring_flick.is_none());
+            assert_eq!(
+                video.native_video_secondary_press_start,
+                NativeVideoSecondaryPress::Idle
+            );
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+fn activation_1149_native_owner_close_resets_all_native_press_state() {
+    for pending in [false, true] {
+        let ctx = egui::Context::default();
+        let (mut app, _probe) = if pending {
+            pending_fixture(&ctx)
+        } else {
+            let mut app = fixture();
+            let FsCacheEntry::Video { player, .. } = app.fs_cache.get_mut(&0).unwrap() else {
+                unreachable!()
+            };
+            let probe = player.install_native_ui_probe_for_test();
+            (app, probe)
+        };
+        let check = |owner: &mut App| {
+            assert!(owner.current_context_owns_native_video_output());
+            let idx = owner.fullscreen_idx.unwrap();
+            owner.native_video_secondary_press_start = NativeVideoSecondaryPress::Consumed;
+            owner.native_video_pointer_down = Some(NativeVideoPointerDown::PlaybackClick {
+                fs_idx: idx,
+                x: 1,
+                y: 2,
+                at: std::time::Instant::now(),
+            });
+            owner.native_video_middle_press_start = Some(NativeVideoMiddlePressStart {
+                fs_idx: idx,
+                x: 3,
+                y: 4,
+                at: std::time::Instant::now(),
+            });
+            owner.native_video_context_menu_dismiss_click_started_at =
+                Some(std::time::Instant::now());
+            owner.close_fullscreen_now_for_destination(
+                FsMetadataBoundary::Manual,
+                FullscreenCloseDestination::CurrentList,
+            );
+            assert_eq!(
+                owner.native_video_secondary_press_start,
+                NativeVideoSecondaryPress::Idle
+            );
+            assert!(owner.native_video_pointer_down.is_none());
+            assert!(owner.native_video_middle_press_start.is_none());
+            assert!(
+                owner
+                    .native_video_context_menu_dismiss_click_started_at
+                    .is_none()
+            );
+        };
+        if pending {
+            parked_input(&mut app, check);
+        } else {
+            check(&mut app);
+        }
+    }
+}
+
+#[test]
+fn activation_1149_sibling_close_preserves_other_native_press_state() {
+    let mut app = fixture();
+    let ctx = egui::Context::default();
+    park(&mut app, &ctx);
+    let sibling = app.build_window_context_for_test(WINDOW + 41, |image| {
+        image.items = vec![GridItem::Image(PathBuf::from("loading-sibling.png"))];
+        image.thumbnails = vec![ThumbnailState::Pending];
+        image.image_metas = vec![None];
+        image.visible_indices = vec![0];
+        image.fullscreen_idx = Some(0);
+    });
+    let at = std::time::Instant::now();
+    app.native_video_pointer_down = Some(NativeVideoPointerDown::PlaybackClick {
+        fs_idx: 0,
+        x: 1,
+        y: 2,
+        at,
+    });
+    app.native_video_middle_press_start = Some(NativeVideoMiddlePressStart {
+        fs_idx: 0,
+        x: 3,
+        y: 4,
+        at,
+    });
+    app.native_video_context_menu_dismiss_click_started_at = Some(at);
+    app.native_video_secondary_press_start = NativeVideoSecondaryPress::Consumed;
+    app.with_viewer_context(sibling, |image| {
+        assert!(!image.current_context_owns_native_video_output());
+        image.close_fullscreen_now_for_destination(
+            FsMetadataBoundary::Manual,
+            FullscreenCloseDestination::CurrentList,
+        );
+    })
+    .unwrap();
+    assert!(matches!(
+        app.native_video_pointer_down,
+        Some(NativeVideoPointerDown::PlaybackClick { x: 1, y: 2, .. })
+    ));
+    assert!(matches!(
+        app.native_video_middle_press_start,
+        Some(NativeVideoMiddlePressStart { x: 3, y: 4, .. })
+    ));
+    assert_eq!(
+        app.native_video_context_menu_dismiss_click_started_at,
+        Some(at)
+    );
+    assert_eq!(
+        app.native_video_secondary_press_start,
+        NativeVideoSecondaryPress::Consumed
     );
 }

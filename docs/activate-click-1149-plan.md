@@ -1,6 +1,6 @@
 # §1.1149 窓の中の動画を前面に出すクリックで、再生・停止まで切り替わる
 
-- 状態: 実装レビュー 1 回目の指摘対応済み (再レビュー前)。設計は Astra 3 回目で ACCEPT (2026-12-18、ブランチ `claude/activate-click-1149-8181d3`)。設計・作業指示・検収は ClaudeCode Opus 5.5、実装は Codex (gpt-6.1-sol / high)、独立レビューは Astra (gpt-6.3-astra / high)。今回の対応後のコンパイル・テスト・整形・検証ビルドは未実施 (実装担当には cargo 実行禁止、統括へ引き継ぐ)。
+- 状態: 実装レビュー 2 回目の指摘対応済み (再レビュー前)。設計は Astra 3 回目で ACCEPT (2026-12-18、ブランチ `claude/activate-click-1149-8181d3`)。設計・作業指示・検収は ClaudeCode Opus 5.5、実装は Codex (gpt-6.1-sol / high)、独立レビューは Astra (gpt-6.3-astra / high)。今回の対応後のコンパイル・テスト・整形・検証ビルドは未実施 (実装担当には cargo 実行禁止、統括へ引き継ぐ)。
 - 発端: 5ch >>196「画面のアクティブ化のために再生されたり」。§1.1147 の調べで、窓の中の動画の子窓が前面化のクリックを捨てていない経路を見つけた。利用者の決定 (2026-12-18): 「直してからリリースしたいですね」(v6.4 の出荷前)。
 - バックログ: [next-release-backlog.md §1.1149](next-release-backlog.md)。前の検討: [§1.1147 の設計書](video-click-play-pause-1147-plan.md) §1.3・§5 (§5 の案は Astra が合意しなかったので、本書で作り直した)。
 
@@ -48,9 +48,16 @@
 
 #### 実装レビュー 1 回目を受けた 3.2 の訂正 (2026-12-18)
 
-- 上の ii の「既存の取消が後の右離しの抑止を持つ」は不十分だった。egui の `mouse_ring_suppress_context_menu_once` は一覧の idle で消えるため、native の終端を所有できない。既存の `native_video_secondary_press_start` の型を `NativeVideoSecondaryPress::{Idle, Pending { at, pos }, CancelledByPrimary}` に置換する。App のフィールドは増やさない。取消後は `CancelledByPrimary` を native の右離しで消費して `Idle` に戻す。新しい native の右押下も状態を作り直す。egui の印の寿命には依存しない。
+- 上の ii の「既存の取消が後の右離しの抑止を持つ」は不十分だった。egui の `mouse_ring_suppress_context_menu_once` は一覧の idle で消えるため、native の終端を所有できない。既存の `native_video_secondary_press_start` の型を `NativeVideoSecondaryPress::{Idle, Pending { at, pos }, Consumed}` に置換する。App のフィールドは増やさない。取消後は `Consumed` を native の右離しで消費して `Idle` に戻す。新しい native の右押下も状態を作り直す。egui の印の寿命には依存しない。
 - `cancel_native_video_right_drag_on_primary_press` が所有窓・`VideoFullscreen` を照合し、既存 reducer の取消、native の終端状態、同じ出力の ring/gesture ガイド消去をまとめて所有する。能動時の通常の左押下もここへ集約する。通常は player の既存 clear 経路、source-swap pending は所有者と target idx が一致する pending output の既存 overlay setter を使う。能動の F12 窓でも一覧 idle で取消を失わなくなる。MouseLeave は取消済みの終端義務を保持し、閲覧の close は従来どおり初期化する。
 - 共通受け口は `fullscreen_idx == Some(fs_idx)` の照合を先に済ませる。egui fallback メニューを閉じる場合は `take().is_some()` のときだけ既存同様に repaint を要求する。新イベントは消費者のある render route だけへ送り、両 ParkedLive フィルタで左入力と同じく通過させる。receipt と owner は既存の mouse-seek 診断でも使用する。
+
+#### 実装レビュー 2 回目を受けた 3.2 の訂正
+
+- 終端状態の名前は `Consumed` に統一する (初回の実装名は `CancelledByPrimary`)。左押下で取り消した右押下と、fallback メニューを閉じるために使い切った右押下の両方で、対応する右離しを消費する。
+- close による native の入力・前面復旧状態の初期化は、その context が native 出力を持つ場合だけ行う。`current_context_owns_native_video_output` は mounted context の `fs_cache` の player が `native_output` を持つ事実 (`native_source_epoch().is_some()`) と、pending 出力の既存所有情報を見る。ParkedLive pending は window と context の registry binding、能動 pending は既存の `current_context_owns_source_swap_pending` で照合する。`native_video_was_active` は main backdrop 用で独立窓・音声モード等を除外するため、この問いの代用にはしない。close の入口で事実を捕捉し、pending 取消と cache 破棄の後も同じ所有判定で初期化する。seek hold は既に context の bundle 所有なので、従来どおり閉じる context の hold を消す。
+- pending drain の idx 照合の保証は限定的である。開始時に `fullscreen_idx == None`、または drain 中に値が変わった場合を拒否する。開始時の `Some(別の idx)` はその値がイベント処理の fs_idx に採用され、pending.target_idx との不一致を検出しない。既存の window handler と同じ保証であり、この点のコードは変更しない。
+- 右離し末尾の Root fallback は維持する。履歴上、押下の組を要求せず右離しで閲覧を閉じる処理を引き継ぎ、`495c19294` で長押し/移動候補の処理を足した後も残り、`b262610b8` で設定可能な短右動作へ接続、`8db282e30` で能動 Root に限定された。今回の修正は使い切った押下の離しだけをその手前で消費する。
 
 ### 3.3 タッチ
 
@@ -121,8 +128,15 @@ F12・複数ウィンドウの presenter の入力の受け付けに触れる。
 
 - `activation_1149_native_cancel_survives_grid_idle_restore_and_clears_output_guides`: 通常/pending の右押下 → eaten/通常左 → 本番の一覧 idle → 実際の復帰確定 → 右離し。ring/gesture、メニュー/閲覧終了の短右設定、能動の F12 相当も確認する。同じ出力にガイドを先に置き、両方の None 命令を確認する。旧実装は idle で抑止を失い、ガイド消去も欠ける。
 - `activation_1149_eaten_clears_parked_left_record_across_request_collection`: 古い ParkedLive 左押下を残して eaten、実際の要求回収、左離し。要求配列の重複排除に頼らず再要求が無いことを確認する。
-- `activation_1149_pending_without_matching_fullscreen_does_not_consume_activation`: 対象 idx 不一致で共通受け口の状態変更が無いこと。旧実装は照合前に要求・押下記録を変更する。
+- `activation_1149_pending_without_matching_fullscreen_does_not_consume_activation`: drain 開始時に fullscreen_idx が None なら共通受け口が状態変更しないこと。旧実装は照合前に要求・押下記録を変更する。
 - 配送テストは正常な `epoch == generation` と render のみへの eaten 配送に更新する。既存メニューテストは Pending/Idle への型置換だけを行い、期待する動作は維持する。
+
+§7 の追加回帰 (実装レビュー 2 回目対応、未実行):
+
+- `activation_1149_video_consumed_release_survives_sibling_park_without_snapshot_close`: 読み込み中で snapshot を作れない能動静止画を、実際の動画復帰確定が close する経路を通す。旧 `eb1487cd7` は兄弟 close が取消を Idle に戻す。
+- `activation_1149_sibling_close_preserves_other_native_press_state`: 兄弟 close で左・右・中押下とメニュー閉鎖相関を破棄しない。旧コードは無条件に破棄する。
+- `activation_1149_native_owner_close_resets_all_native_press_state`: 逆方向の保護対照。player/pending 出力の持ち主の close では従来どおり全入力状態を初期化する。旧コードでも成功すべきケース。
+- `activation_1149_menu_dismiss_right_press_consumes_its_release_for_all_drag_modes`: ring/gesture の短押し、Disabled の長押しで開いたメニューを右押下で閉じ、その右離しは短右動作を起こさない。旧コードは Idle に戻してメニュー再表示・閲覧終了へ進む。
 
 ## 8. 文書
 
@@ -140,6 +154,8 @@ F12・複数ウィンドウの presenter の入力の受け付けに触れる。
 6. 操作バーの部品 (3.4、利用者の決定): F12 の窓を前面にしてから、メインの窓の中の動画の再生ボタン・シークバーをクリック: 1 回目は前に出るだけで、2 回目で効く。全画面の動画では、他のアプリから戻るときも操作バーは 1 回目で効く (今と同じ)。
 
 ## 10. レビュー記録
+
+- 実装レビュー 2 回目 (Astra / high、`activate-click-1149-impl-review-r2.md`): REVISE。構造的修正への合意は維持。P1 の兄弟 context close による native 押下状態の破棄は実出力の所有判定へ限定した。P2 のメニュー閉鎖押下は左取消と同じ `Consumed` として離しまで保持する。P3 は pending idx 照合の保証を「開始時 None と drain 中の変化」に限定して説明し、コードは変更していない。対応後のコンパイル・テスト・整形・再レビューは未実施。統括の関連226件成功は対応前の検証資料であり、今回の変更の成功結果ではない。
 
 - 実装レビュー 1 回目 (Astra / high、対象 `99eed74e9`、`activate-click-1149-impl-review-r1.md`): REVISE。構造的修正への合意は維持。P1 は native の取消後の右離しが一覧 idle と復帰をまたぐと短い右クリックになる所有問題。既存フィールドを native の型付き状態へ置換し、通常・pending・能動の取消を共通化した。P2 は owner の可視性を `pub(crate)` へ揃え、receipt/owner を既存診断へ接続した。P3 は配送の世代と、古い左押下・要求回収を挟むテストを補強した。統括が採用した agy 指摘 (出力別ガイド消去、メニュー閉鎖時の repaint、対象 idx 照合、不要な pump 配送除去、フィルタの通過列一致) も対応した。対応後のコンパイル・テスト・整形・再レビュー・実機確認は未実施。操作バーの初回クリックの仕様判断は保留のまま変更していない。
 
