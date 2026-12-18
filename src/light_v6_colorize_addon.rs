@@ -102,6 +102,18 @@ pub struct Snapshot {
     pub state: InstallationState,
 }
 impl Snapshot {
+    #[cfg(test)]
+    pub(crate) fn installed_for_test(generation: u64) -> Self {
+        Self {
+            generation,
+            state: InstallationState::Installed(InstalledModels {
+                model_id: MODEL_ID.into(),
+                bytes: 0,
+                root: PathBuf::from("light-v6-colorize-test-models"),
+            }),
+        }
+    }
+
     pub fn path(&self, graph: Graph) -> Option<PathBuf> {
         match &self.state {
             InstallationState::Installed(models) => Some(models.path(graph)),

@@ -89,8 +89,11 @@ impl App {
         let params = self.effective_params(idx);
         if self.post_filter_bypassed
             || !params.colorize.is_enabled()
-            || params.colorize.method != crate::colorize::ColorizeMethod::Ai
-            || self.ai_colorize_availability().kind != AiColorizeAvailabilityKind::Ready
+            || !params.colorize.method.is_ai()
+            || self
+                .ai_colorize_availability_for(params.colorize.method.ai_model().expect("AI model"))
+                .kind
+                != AiColorizeAvailabilityKind::Ready
         {
             return None;
         }

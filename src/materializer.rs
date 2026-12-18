@@ -2582,6 +2582,7 @@ mod tests {
         service.set_admission(Admission::Closed(ClosedReason::NotInstalled));
         let mut context = page_edit_context(ai_colorize_params(), Default::default(), false);
         context.ai_materials = Some(crate::books::BookAiMaterials {
+            light_v6: None,
             selection: crate::ai::upscale_slots::UpscaleSelectionOwner::default().capture(),
             canonical_dims: None,
             sana: Some(service.clone()),
@@ -2869,6 +2870,7 @@ mod tests {
         context.stage = crate::bake_stage::BakeStage::Ai;
         context.ai_runtime_init = crate::ai::runtime::AiRuntimeInitOwner::failed_for_test("unused");
         context.ai_materials = Some(crate::books::BookAiMaterials {
+            light_v6: None,
             selection: crate::ai::upscale_slots::UpscaleSelectionOwner::default().capture(),
             canonical_dims: None,
             sana: None,
@@ -3035,6 +3037,7 @@ mod tests {
         );
         context.stage = crate::bake_stage::BakeStage::Ai;
         context.ai_materials = Some(crate::books::BookAiMaterials {
+            light_v6: None,
             selection: crate::ai::upscale_slots::UpscaleSelectionOwner::default().capture(),
             canonical_dims: None,
             sana: None,

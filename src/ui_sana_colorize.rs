@@ -31,7 +31,7 @@ pub(crate) fn draw_method(
     let mut setup_requested = false;
     ui.label("方式");
     if ui
-        .radio(params.method != ColorizeMethod::Ai, "階調カラー化 (LUT)")
+        .radio(!params.method.is_ai(), "階調カラー化 (LUT)")
         .clicked()
     {
         *changed |= params.method != ColorizeMethod::Lut;

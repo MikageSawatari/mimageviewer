@@ -423,6 +423,7 @@ fn ai_colorize_executor_plan(
     params.colorize.mode = crate::colorize::ColorizeMode::AllImages;
     let mut plan = crate::final_composite::build_final_composite_plan_without_ai(&params, None);
     plan.ai_colorize = AiColorizeStage::Run {
+        compose: crate::ai::sana_colorize::compose::AiCompose::Chroma,
         input: SanaInputSource::Ready(input),
         tags: AiColorizeTags::default(),
         mix: 100,

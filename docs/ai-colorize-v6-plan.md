@@ -96,14 +96,14 @@ pub enum ColorizeMethod {
   - `ai_mix` (0〜200、1020 §15.3) の効き方:
     - Sana・V6 色差: 今と同じ色差の倍率。
     - V6 RGB: `min(ai_mix, 100)` を混ぜる割合として使う (§5.2)。保存値は切り詰めない (色差のモードへ戻すと元の値が効く)。
-- **方式の判定を 1 か所にまとめる**。`ColorizeMethod` に次を置き、`== ColorizeMethod::Ai` の判定 (本体 80 か所 (コード)) を、
+- **方式の判定を 1 か所にまとめる**。`ColorizeMethod` に次を置き、`ColorizeMethod::Ai` の参照 (テストを除く本体 36 か所・12 ファイル。実装前の棚卸しを正本とする) を、
   意味ごとに置き換える:
   - `fn ai_model(self) -> Option<AiColorizeModel>` (`Sana` / `LightV6`)
   - `fn is_ai(self) -> bool`
   - `fn ai_compose(self) -> Option<AiCompose>` (`Chroma` / `Rgb`)
-  - 実装担当は書き換えの前に、80 か所を「AI 着色かどうか」「Sana かどうか」「合成の種類」のどれを聞いているかで分類して報告する。
+  - 実装担当は書き換えの前に、上の 36 か所を「AI 着色かどうか」「Sana かどうか」「合成の種類」「方式の書き手」で分類して報告する。単なる文字列検索でテストを含めた件数は使わない。
   - 例: タグの UI・`ai_tags` を鍵に入れる所は「Sana かどうか」、final AI の鍵のビットは「どのモデルの入力か」(§3.2)。
-  - exhaustive な match がある所 (例: `colorize_statistics.rs:65`・`:109` (コード)) は、2 つの値を足す (R1 P3-12)。
+  - `colorize_statistics.rs:65` は AI 系かどうかの if 判定、`:109` は方式を記録する exhaustive な match (コード)。前者は `is_ai()` にし、後者には 2 つの値を足す (R1 P3-12)。
 - 補正の差分合成 (`adjustment_parameter_edit.rs`)・カラー化専用スロット・補正スロットは、`ColorizeParams` ごと扱うので、
   値の追加で自動で含まれる (1020 §3 と同じ)。
 - 既存の書き手 (パレットを選ぶ操作は `method = Lut`、入切だけは方式を変えない、1020 §3) は変えない。
@@ -197,7 +197,7 @@ pub enum ColorizeMethod {
   - 切断の後は、通常の受付の導出で戻る。
   - `derive_admission` の引数は今と同じ。
 - App の終了: `App::drop` と `on_exit_inner` でだけ、両方のサービスを shutdown する (起動中に戻れない終端の処理。
-  `app.rs:21485`・`:91893`、`runtime_ops.rs:543` (コード))。
+  `app.rs:21485`、`runtime_ops.rs:543` (コード))。`app.rs:91893` はリモート開始の barrier であり、shutdown の経路ではない。
 - ディスクの保存は `cache\ai-colorize\` を共用する。
   - 鍵はモデル ID とサンプラー ID を含むので、ぶつからない (`key.rs:21` (コード))。
   - 読み出し・書き込み・追い出し・手動の削除は、プロセス共通の `CACHE_IO` がすでに守っている (`disk.rs:18`・`:88`・`:301` (コード))。
@@ -265,7 +265,7 @@ pub enum ColorizeMethod {
 
   | DirectML の検出 (`DisplayProbe`) | V6 の実行先・受付 |
   | --- | --- |
-  | `Checking` (未確定) | 非同期の検出を確実に始め、確定を待つ。受付は `Closed(Checking)` (表示は白黒の素材、書き出しは確定を待つ。1020 §4.4 の `Checking` と同じ扱い) |
+  | `Checking` (未確定) | 非同期の検出を確実に始め、確定を待つ。サービスはまだ作らず、holder が利用可否 `Checking` を報告する (表示は白黒の素材、書き出しの worker は確定を待つ。1020 §4.4 の `Checking` と同じ扱い) |
   | `Ready` (対象の GPU がある) | DirectML に固定 |
   | `Unavailable` (対象の GPU が無い) | CPU に固定 |
   | DirectML に固定した後、セッションの作成で provider のエラー | この起動の間は使えない (`Closed(DirectMlUnavailable)`、1020 §4.4 のまま)。CPU へ切り替えない |
@@ -281,7 +281,8 @@ pub enum ColorizeMethod {
   - テストでは検出の開始と結果を差し替え、実 GPU に問い合わせずに `Checking → CPU / DirectML` を確かめる。
   - `DisplayProbe` の `Ready` は GPU の選択の結果で、DirectML の provider の作成の成功までは保証しない。作成の失敗は上の表の最後の行で扱う。
   - 導入状態・削除予約・AI 機能モード・リモートの停止の条件は、CPU でも同じに効く。
-  - 実行先は `Accepting` の値に含め (例: `Accepting { pack_root, device }`)、worker はその値でセッションを作る。
+  - 実行先の正本は runner だけに置く。検出が確定してから、固定した実行先を `LightV6Runner` の構築時に渡し、その runner を持つ V6 サービスを作る。
+    `Accepting` へ実行先を足したり、holder に別の target を保持したりしない。holder のサービス不在は未確定、存在すれば runner が固定先を所有する。
 - スレッドは 4 (調査で約 1.0 秒/ページ)。優先度は既存の CPU の AI 処理と同じ扱い (実装担当が既存の設定を読んで合わせる)。
 - 利用者が CPU を選ぶ設定は作らない (設定を増やさない)。
 - 前回終了の診断 (`previous_run_diagnostics/checkpoint.rs:374` は Sana 固定、`service.rs:1462` は DirectML 固定 (コード)) には、
@@ -313,8 +314,8 @@ pub enum ColorizeMethod {
 
 ### 5.3 合成の種類を計画から仕上げまで渡す (R1 P2-5)
 
-- 今の `AiColorizeStage::Run` と仕上げ (`Finish`) は合成の種類を持たず、`execute_ai_colorize_stage` は即時・blocking・仕上げの
-  どの経路でも色差の合成を直接呼ぶ (`final_composite.rs:93`・`:397`・`:484`、`app/sana_colorize.rs:1176`、`books.rs:2417` (コード))。
+- 今の `AiColorizeStage::Run` と仕上げ (`Finish`) は合成の種類を持たない。色差の合成を直接呼ぶのは `final_composite.rs:398`・`:485` (コード)。
+  仕上げの `Finish` を組み立てるのは `app/sana_colorize.rs:1185`、書き出しの `Run` を組み立てるのは `books.rs:2422` (コード)。
 - V6 は同じ `AiColorizeResult` から 2 つの合成をするので、結果から合成の種類は分からない。
   1 つの経路だけ RGB に直すと、cache に当たったとき・推論の完了後・書き出しで結果が違ってしまう。
 - そこで:
@@ -411,7 +412,7 @@ pub enum ColorizeMethod {
   - 2 つのアドオンの進行はどちらも poll し、画面の対象のモデルの知らせだけが画面を更新する。
   - 専用の GUI の持ち主を要求する制限 (`addon.rs:943`・`:977` (コード)) に V6 も入れる。
   - **画面が出ている間に別のモデルの取得を要求されたとき** (R2 P2-2。今は `dialog.is_some()` で何もせず戻る、
-    `ui_dialogs/sana_colorize_addon.rs:67`〜`:78` (コード)。通常の操作で起こる: Sana の取得中に未導入の V6 を選ぶ):
+    `ui_dialogs/sana_colorize_addon.rs:125`〜`:126` (コード)。通常の操作で起こる: Sana の取得中に未導入の V6 を選ぶ):
     - 取得中 (`Running`) なら、別のモデルの取得は始めず、始められない理由を出す (「ほかの追加モデルを取得中です」の形)。
       進行中の取得は取り消さない。導入済みのモデルへの方式の変更は妨げない。
     - 終わった画面 (完了・失敗・取消) が出ているなら、その画面を閉じて新しい要求を受け付ける。
@@ -591,7 +592,7 @@ pub enum ColorizeMethod {
 | --- | --- | --- |
 | A0 | §9 の GPU の試験 (調査担当、研究フォルダ) | — |
 | A | 推論の核とアドオン: 入力の kind と V6 の作り方、`LightV6Runner`、V6 のサービスのインスタンス、ディスク保存の共有、`compose_rgb`、`AddonKind::LightV6Colorize`・index の検証・作成の道具・ローカル配置の道具・`model_footprint` | 純関数 (V6 の入力の寸法・BT.601・濃淡補正なし・digest に kind が入り Sana の digest は不変・鍵がタグで変わらない・色差と RGB で同じ鍵・`compose_rgb` の混ぜ具合 (0% で base と完全一致)・半透明と完全透明・100% 超の頭打ち)、偽の runner でのサービスの試験 (既存の service_tests を V6 のインスタンスでも通す)、index の検証、道具の単体テスト。**GPU 試験** (`-Gpu`、研究フォルダのモデルを環境変数で渡し、無ければ skip): 研究の bench の出力と一致 (画素平均差 1 未満)・DirectML の provider |
-| B | 設定と表示: `ColorizeMethod` の 2 値と判定の関数、V6 の受付のモードの条件「なし以外」(V9、Sana は今のまま)、80 か所の分類 (**着手前に一覧を報告**)、状態の所有の区分 (§4.1.1)、購読の優先度のサービスごとの更新 (§4.1.2)、合成の種類の受け渡し (§5.3)、代役の計測 (§5.4)、V6 の実行先の確定 (§4.4)、final AI の鍵のビット、App のサービスの持ち方とモデルごとの受付の導出・利用可否、計画の段でのサービスと合成の選択、`Ready` の入力の kind の照合、補正パネル (4 つのラジオ・タグの表示条件・スライダーの範囲・取得の画面とライセンスの説明・環境設定の行)、書き出しの lease、AI 状態表示 | serde (旧版の値・新しい値・`Unknown`)、方式の切り替えの鍵 (Sana ↔ V6 で final AI の鍵が変わり、V6 色差 ↔ RGB では変わらない)、モデルごとの受付 (片方だけ導入済み)、リモートで両方 Suspended、ページごとに方式が違う本の書き出しで 2 つの lease (Ctrl+E の混ざった見開きで 2 個・両側 V6 で 1 個・操作の後は 0 個)・Sana の取得中に V6 の取得を要求 (取り消さず理由を出す)・終わった画面から別モデルの要求・DirectML の検出の差し替えで V6 未導入なら検出しない・外部ツールで方式が worker で決まる場合、方式の混ざった見開き・先読みで panic せず各サービスで優先度が効く、同じ推論結果から色差と RGB で即時・仕上げ・blocking・代役の画素が一致、推論中の方式の切り替え (偽の runner で止め、実行回数と最終画素)、検出が Checking のまま起動して V6 が CPU / DirectML に正しく確定、処理できない先読みページを未完了に数えない、handler-level の UI テスト、UI スナップショットの更新 |
+| B | 設定と表示: `ColorizeMethod` の 2 値と判定の関数、V6 の受付のモードの条件「なし以外」(V9、Sana は今のまま)、テストを除く 36 か所・12 ファイルの分類 (**着手前に一覧を報告**)、状態の所有の区分 (§4.1.1)、購読の優先度のサービスごとの更新 (§4.1.2)、合成の種類の受け渡し (§5.3)、代役の計測 (§5.4)、V6 の実行先の確定 (§4.4)、final AI の鍵のビット、App のサービスの持ち方とモデルごとの受付の導出・利用可否、計画の段でのサービスと合成の選択、`Ready` の入力の kind の照合、補正パネル (4 つのラジオ・タグの表示条件・スライダーの範囲・取得の画面とライセンスの説明・環境設定の行)、書き出しの lease、AI 状態表示 | serde (旧版の値・新しい値・`Unknown`)、方式の切り替えの鍵 (Sana ↔ V6 で final AI の鍵が変わり、V6 色差 ↔ RGB では変わらない)、モデルごとの受付 (片方だけ導入済み)、リモートで両方 Suspended、ページごとに方式が違う本の書き出しで 2 つの lease (Ctrl+E の混ざった見開きで 2 個・両側 V6 で 1 個・操作の後は 0 個)・Sana の取得中に V6 の取得を要求 (取り消さず理由を出す)・終わった画面から別モデルの要求・DirectML の検出の差し替えで V6 未導入なら検出しない・外部ツールで方式が worker で決まる場合、方式の混ざった見開き・先読みで panic せず各サービスで優先度が効く、同じ推論結果から色差と RGB で即時・仕上げ・blocking・代役の画素が一致、推論中の方式の切り替え (偽の runner で止め、実行回数と最終画素)、検出が Checking のまま起動して V6 が CPU / DirectML に正しく確定、処理できない先読みページを未完了に数えない、handler-level の UI テスト、UI スナップショットの更新 |
 | C | 公開文書・設計文書 (§13)。V9 の文言: 「軽量」の説明 (`settings.rs` の `AiFeatureMode` の説明文)・環境設定の補足 (`preferences/pages.rs:359` 付近)・初回設定の説明 (`first_setup.rs`)・マニュアル `settings.html:1144` (と AI 着色の節の「高画質のときに動く」の記述を V6 / Sana で分ける)。UI の文言を変えるので `check_ui_glyphs.py` と UI スナップショット | `check_site_cards.py`・`check_ui_glyphs.py` |
 
 - 各段の後に関連テスト (run-heavy 経由、GPU を使うものは `-Gpu`) と Astra の独立レビュー。1 回目の実装レビューには agy を並行で付ける。

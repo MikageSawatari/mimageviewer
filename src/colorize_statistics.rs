@@ -62,9 +62,9 @@ impl ColorizeStatistics {
             if before.a() == 0 || after.a() == 0 {
                 continue;
             }
-            let midtone = if method == ColorizeMethod::Ai {
+            let midtone = if method.is_ai() {
                 let [r, g, b, _] = before.to_srgba_unmultiplied();
-                // AI composition uses unmultiplied BT.709. Integer weights keep
+                // AI statistics use unmultiplied BT.709. Integer weights keep
                 // exact grayscale 16/239 from drifting across the boundaries.
                 let luma = 2126 * u32::from(r) + 7152 * u32::from(g) + 722 * u32::from(b);
                 (160_000..=2_390_000).contains(&luma)
@@ -108,6 +108,8 @@ impl ColorizeStatistics {
                 match self.method {
                     ColorizeMethod::Lut => "lut",
                     ColorizeMethod::Ai => "ai",
+                    ColorizeMethod::LightV6Chroma => "light_v6_chroma",
+                    ColorizeMethod::LightV6Rgb => "light_v6_rgb",
                     ColorizeMethod::Unknown => "unknown",
                 }
                 .into(),
@@ -315,6 +317,33 @@ mod tests {
         let stats = measure(&input, &input);
         assert!(should_suggest_tone_conversion(&params, &stats));
         (params, stats)
+    }
+
+    #[test]
+    fn light_v6_statistics_use_ai_luma_record_method_and_never_suggest_lut_conversion() {
+        let red = egui::ColorImage::filled([1, 1], egui::Color32::from_rgb(60, 0, 0));
+        let (params, _) = suggestion_fixture();
+        for (method, label) in [
+            (ColorizeMethod::LightV6Chroma, "light_v6_chroma"),
+            (ColorizeMethod::LightV6Rgb, "light_v6_rgb"),
+        ] {
+            let stats =
+                ColorizeStatistics::measure(&red, &red, method, ColorizeAiState::Applied, false);
+            assert_eq!(stats.midtone_fraction, Some(0.0), "{method:?}");
+            let fields: serde_json::Map<_, _> = stats
+                .perf_fields()
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value))
+                .collect();
+            assert_eq!(fields["colorize_method"], label);
+            assert!(!should_suggest_tone_conversion(
+                &ColorizeParams {
+                    method,
+                    ..params.clone()
+                },
+                &stats,
+            ));
+        }
     }
 
     #[test]

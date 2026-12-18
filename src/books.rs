@@ -463,6 +463,8 @@ pub struct BookAiMaterials {
     // 公開 snapshot は外部から None を指定できるが、サービスの操作は crate 内に限る。
     #[allow(private_interfaces)]
     pub sana: Option<Arc<crate::ai::sana_colorize::service::SanaColorizeService>>,
+    #[allow(private_interfaces)]
+    pub light_v6: Option<crate::app::sana_colorize::AiColorizeServiceSource>,
     pub manga: crate::mangajanai_addon::AdmissionSnapshot,
     pub manager: Arc<crate::ai::model_manager::ModelManager>,
     pub policy: BookAiPolicy,
@@ -496,8 +498,7 @@ pub fn stage_requests_ai(
     feature_mode: crate::settings::AiFeatureMode,
 ) -> bool {
     stage_requests_dimension_ai(stage, params, feature_mode)
-        || (stage.includes_display_adjust()
-            && params.colorize.method == crate::colorize::ColorizeMethod::Ai)
+        || (stage.includes_display_adjust() && params.colorize.method.is_ai())
 }
 
 /// 寸法を変える既存 AI の要求。Sana の材料保持とは分けて runtime と寸法を判断する。
@@ -744,6 +745,7 @@ pub struct BookAiColorizeSnapshot {
 #[derive(Clone)]
 enum BookAiColorizeState {
     Preparing(Option<Arc<crate::ai::sana_colorize::service::SanaColorizeService>>),
+    PreparingSource(crate::app::sana_colorize::AiColorizeServiceSource),
     Resolved {
         service: Option<Arc<crate::ai::sana_colorize::service::SanaColorizeService>>,
         availability: crate::final_composite::AiColorizeAvailability,
@@ -761,10 +763,25 @@ impl BookAiColorizeSnapshot {
 
     pub(crate) fn resolve(&self, cancel: &AtomicBool) -> Result<Self, String> {
         ensure_materialization_not_cancelled(cancel)?;
-        let BookAiColorizeState::Preparing(service) = &self.inner else {
-            return Ok(self.clone());
+        let service = match &self.inner {
+            BookAiColorizeState::Preparing(service) => service.clone(),
+            BookAiColorizeState::PreparingSource(source) => match source
+                .wait_ready(cancel)
+                .ok_or_else(materialization_cancelled_error)?
+            {
+                Ok(service) => Some(service),
+                Err(availability) => {
+                    return Ok(Self {
+                        inner: BookAiColorizeState::Resolved {
+                            service: None,
+                            availability,
+                        },
+                    });
+                }
+            },
+            BookAiColorizeState::Resolved { .. } => return Ok(self.clone()),
         };
-        let availability = if let Some(service) = service {
+        let availability = if let Some(service) = &service {
             let (admission, revision) = service
                 .wait_admission_blocking(cancel)
                 .map_err(|_| materialization_cancelled_error())?;
@@ -785,17 +802,21 @@ impl BookAiColorizeSnapshot {
 
     pub(crate) fn availability(&self) -> Option<&crate::final_composite::AiColorizeAvailability> {
         match &self.inner {
-            BookAiColorizeState::Preparing(_) => None,
+            BookAiColorizeState::Preparing(_) | BookAiColorizeState::PreparingSource(_) => None,
             BookAiColorizeState::Resolved { availability, .. } => Some(availability),
         }
     }
 
     pub(crate) fn export_lease(&self) -> Option<crate::ai::sana_colorize::service::ExportLease> {
-        let service = match &self.inner {
+        match &self.inner {
             BookAiColorizeState::Preparing(service)
-            | BookAiColorizeState::Resolved { service, .. } => service,
-        };
-        service.as_ref().map(|service| service.export_lease())
+            | BookAiColorizeState::Resolved { service, .. } => {
+                service.as_ref().map(|service| service.export_lease())
+            }
+            BookAiColorizeState::PreparingSource(source) => {
+                source.ready_service().map(|service| service.export_lease())
+            }
+        }
     }
 }
 
@@ -805,9 +826,22 @@ pub(crate) fn book_ai_colorize_snapshot(
     params: &crate::adjustment::AdjustParams,
     materials: Option<&BookAiMaterials>,
 ) -> Option<BookAiColorizeSnapshot> {
-    (stage.includes_display_adjust()
-        && params.colorize.method == crate::colorize::ColorizeMethod::Ai)
-        .then(|| BookAiColorizeSnapshot::preparing(materials.and_then(|m| m.sana.clone())))
+    if !stage.includes_display_adjust() {
+        return None;
+    }
+    match params.colorize.method.ai_model()? {
+        crate::ai::sana_colorize::input::AiColorizeInputKind::Sana => Some(
+            BookAiColorizeSnapshot::preparing(materials.and_then(|m| m.sana.clone())),
+        ),
+        crate::ai::sana_colorize::input::AiColorizeInputKind::LightV6 => {
+            Some(match materials.and_then(|m| m.light_v6.clone()) {
+                Some(source) => BookAiColorizeSnapshot {
+                    inner: BookAiColorizeState::PreparingSource(source),
+                },
+                None => BookAiColorizeSnapshot::preparing(None),
+            })
+        }
+    }
 }
 
 /// このページを合成に通す必要があるか。**通さないと決めた分は元バイト列のまま複製される**
@@ -2402,7 +2436,7 @@ fn apply_display_adjust(
         used_ai_upscale,
     );
     plan.adjust_before_effect = None;
-    if params.colorize.method == crate::colorize::ColorizeMethod::Ai {
+    if params.colorize.method.is_ai() {
         let resolved = ai_colorize
             .cloned()
             .unwrap_or_else(|| BookAiColorizeSnapshot::preparing(None))
@@ -2423,6 +2457,7 @@ fn apply_display_adjust(
                     input: crate::final_composite::SanaInputSource::Ready(input),
                     tags: params.colorize.ai_tags,
                     mix: params.colorize.ai_mix,
+                    compose: params.colorize.method.ai_compose().expect("AI method"),
                     service,
                     wait: crate::final_composite::AiColorizeWait::Blocking {
                         cancel: Arc::clone(cancel),
@@ -2439,7 +2474,7 @@ fn apply_display_adjust(
             timing,
             ..
         } => {
-            let skipped = params.colorize.method == crate::colorize::ColorizeMethod::Ai
+            let skipped = params.colorize.method.is_ai()
                 && timing.colorize_applied
                 && !matches!(
                     ai_colorize,
@@ -2471,20 +2506,19 @@ fn compose_book_page_with_cancel(
     cancel: Arc<AtomicBool>,
 ) -> Result<BookCompositeResult, String> {
     ensure_materialization_not_cancelled(cancel.as_ref())?;
-    let ai_colorize = if edits.stage.includes_display_adjust()
-        && edits.params.colorize.method == crate::colorize::ColorizeMethod::Ai
-    {
-        Some(
-            edits
-                .ai_colorize
-                .as_ref()
-                .cloned()
-                .unwrap_or_else(|| BookAiColorizeSnapshot::preparing(None))
-                .resolve(cancel.as_ref())?,
-        )
-    } else {
-        None
-    };
+    let ai_colorize =
+        if edits.stage.includes_display_adjust() && edits.params.colorize.method.is_ai() {
+            Some(
+                edits
+                    .ai_colorize
+                    .as_ref()
+                    .cloned()
+                    .unwrap_or_else(|| BookAiColorizeSnapshot::preparing(None))
+                    .resolve(cancel.as_ref())?,
+            )
+        } else {
+            None
+        };
     let mut used_diffusion_fallback = false;
 
     if let Some(erase) = &edits.erase {
@@ -2545,8 +2579,15 @@ fn compose_book_page_with_cancel(
     ensure_materialization_not_cancelled(cancel.as_ref())?;
     // Sana の入力は編集合成の直後で固定し、色調補正・拡大後の画像から作り直さない。
     let sana_input = (edits.stage.includes_display_adjust()
-        && edits.params.colorize.method == crate::colorize::ColorizeMethod::Ai)
-        .then(|| Arc::new(crate::ai::sana_colorize::input::SanaInput::from_edit_result(&image)));
+        && edits.params.colorize.method.is_ai())
+    .then(|| {
+        Arc::new(
+            crate::ai::sana_colorize::input::SanaInput::from_edit_result_with_kind(
+                &image,
+                edits.params.colorize.method.ai_model().expect("AI method"),
+            ),
+        )
+    });
     image = crate::adjustment::apply_adjustments_fast(&image, &edits.params);
     ensure_materialization_not_cancelled(cancel.as_ref())?;
 
@@ -3698,6 +3739,7 @@ mod tests {
             selection: crate::ai::upscale_slots::UpscaleSelectionOwner::default().capture(),
             canonical_dims: None,
             sana: None,
+            light_v6: None,
             manga: crate::mangajanai_addon::AdmissionSnapshot::Ready(
                 Arc::new(crate::mangajanai_addon::Snapshot::installed_for_test(1)).into(),
             ),
@@ -3770,6 +3812,7 @@ mod tests {
                             .capture(),
                         canonical_dims: None,
                         sana: None,
+                        light_v6: None,
                         manga: AdmissionSnapshot::Ready(admitted.clone()),
                         manager: manager.clone(),
                         policy: BookAiPolicy {
@@ -3853,6 +3896,7 @@ mod tests {
             selection: crate::ai::upscale_slots::UpscaleSelectionOwner::default().capture(),
             canonical_dims: None,
             sana: None,
+            light_v6: None,
             manga: crate::mangajanai_addon::AdmissionSnapshot::Ready(
                 Arc::new(crate::mangajanai_addon::Snapshot {
                     generation: 1,
@@ -4292,53 +4336,128 @@ mod tests {
     }
 
     #[test]
-    fn ai_colorize_export_ready_uses_pre_tone_edit_input_after_dimension_ai() {
-        use crate::ai::sana_colorize::{AiColorizeResult, input::SanaInput, key::AiColorizeKey};
-        let source = egui::ColorImage::new(
-            [32, 32],
-            (0..1024)
-                .map(|n| egui::Color32::from_gray((n % 192 + 32) as u8))
-                .collect(),
-        );
-        let result = Arc::new(AiColorizeResult {
-            w: 1,
-            h: 1,
-            rgb: vec![230, 40, 90],
+    fn light_v6_export_snapshot_waits_for_provider_and_service_admission() {
+        use crate::ai::sana_colorize::{
+            input::AiColorizeInputKind,
+            service::{Admission, ClosedReason, TicketState},
+        };
+        use crate::final_composite::{AiColorizeAvailability, AiColorizeAvailabilityKind};
+        let source = crate::app::sana_colorize::AiColorizeServiceSource::default();
+        let snapshot = BookAiColorizeSnapshot {
+            inner: BookAiColorizeState::PreparingSource(source.clone()),
+        };
+        assert!(snapshot.availability().is_none());
+        assert!(snapshot.export_lease().is_none());
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            snapshot.resolve(&AtomicBool::new(false)).unwrap()
         });
-        let (service, _) = crate::ai::sana_colorize::service::ready_for_test((*result).clone());
-        let mut edits = ai_colorize_baked_edits(Some(Arc::clone(&service)));
-        edits.params.brightness = 30.0;
-        let input = SanaInput::from_edit_result(&source);
-        let key = AiColorizeKey::new(
-            &input,
-            edits.params.colorize.ai_tags,
-            crate::sana_colorize_addon::MODEL_ID,
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        let (service, _) = crate::ai::sana_colorize::service::test_ticket_for_kind_for_test(
+            TicketState::Waiting,
+            AiColorizeInputKind::LightV6,
         );
-        service.seed_memory_for_test(key, Arc::clone(&result));
-        let adjusted = crate::adjustment::apply_adjustments_fast(&source, &edits.params);
-        let output_base = egui::ColorImage::filled([64, 64], adjusted.pixels()[128]);
-        let ai_output = output_base.clone();
-        edits.ai = Some(BookAiSnapshot {
-            run: Box::new(move |_, _| {
-                Ok(BookAiResult {
-                    image: ai_output.clone(),
-                    used_upscale: true,
-                    info: Default::default(),
-                })
-            }),
-        });
-        let actual =
-            compose_export_entry(source, &edits, None, None, Arc::new(AtomicBool::new(false)))
-                .unwrap();
-        assert!(!actual.info.ai_colorize_skipped);
+        service.set_admission(Admission::Closed(ClosedReason::Checking));
+        source.publish(
+            Some(service.clone()),
+            AiColorizeAvailability {
+                kind: AiColorizeAvailabilityKind::Checking,
+                revision: 1,
+            },
+        );
+        service.set_admission(Admission::Accepting("light-v6-test".into()));
+        let resolved = worker.join().unwrap();
         assert_eq!(
-            actual.image,
-            crate::ai::sana_colorize::compose::compose(
-                &output_base,
-                &result,
-                edits.params.colorize.ai_mix
-            )
+            resolved.availability().unwrap().kind,
+            AiColorizeAvailabilityKind::Ready
         );
+        let BookAiColorizeState::Resolved {
+            service: Some(actual),
+            ..
+        } = resolved.inner
+        else {
+            panic!("service published");
+        };
+        assert!(Arc::ptr_eq(&service, &actual));
+    }
+
+    #[test]
+    fn light_v6_export_snapshot_provider_closed_or_cancelled_is_terminal() {
+        use crate::final_composite::{AiColorizeAvailability, AiColorizeAvailabilityKind};
+        let source = crate::app::sana_colorize::AiColorizeServiceSource::default();
+        let snapshot = BookAiColorizeSnapshot {
+            inner: BookAiColorizeState::PreparingSource(source.clone()),
+        };
+        assert!(snapshot.resolve(&AtomicBool::new(true)).is_err());
+        let unavailable = AiColorizeAvailability {
+            kind: AiColorizeAvailabilityKind::NotInstalled,
+            revision: 3,
+        };
+        source.publish(None, unavailable.clone());
+        let resolved = snapshot.resolve(&AtomicBool::new(false)).unwrap();
+        assert_eq!(resolved.availability(), Some(&unavailable));
+        assert!(resolved.export_lease().is_none());
+    }
+
+    #[test]
+    fn ai_colorize_v6_export_ready_uses_pre_tone_edit_input_after_dimension_ai() {
+        use crate::ai::sana_colorize::{AiColorizeResult, input::SanaInput};
+        use crate::colorize::ColorizeMethod;
+        for method in [
+            ColorizeMethod::Ai,
+            ColorizeMethod::LightV6Chroma,
+            ColorizeMethod::LightV6Rgb,
+        ] {
+            let source = egui::ColorImage::new(
+                [32, 32],
+                (0..1024)
+                    .map(|n| egui::Color32::from_gray((n % 192 + 32) as u8))
+                    .collect(),
+            );
+            let result = Arc::new(AiColorizeResult {
+                w: 1,
+                h: 1,
+                rgb: vec![230, 40, 90],
+            });
+            let (service, _) = crate::ai::sana_colorize::service::test_ticket_for_kind_for_test(
+                crate::ai::sana_colorize::service::TicketState::Waiting,
+                method.ai_model().unwrap(),
+            );
+            let mut edits = ai_colorize_baked_edits(Some(Arc::clone(&service)));
+            edits.params.colorize.method = method;
+            edits.params.brightness = 30.0;
+            let input = SanaInput::from_edit_result_with_kind(&source, method.ai_model().unwrap());
+            let key = service.key_for(&input, edits.params.colorize.ai_tags);
+            service.seed_memory_for_test(key, Arc::clone(&result));
+            let adjusted = crate::adjustment::apply_adjustments_fast(&source, &edits.params);
+            let output_base = egui::ColorImage::filled([64, 64], adjusted.pixels()[128]);
+            let ai_output = output_base.clone();
+            edits.ai = Some(BookAiSnapshot {
+                run: Box::new(move |_, _| {
+                    Ok(BookAiResult {
+                        image: ai_output.clone(),
+                        used_upscale: true,
+                        info: Default::default(),
+                    })
+                }),
+            });
+            let actual =
+                compose_export_entry(source, &edits, None, None, Arc::new(AtomicBool::new(false)))
+                    .unwrap();
+            assert!(!actual.info.ai_colorize_skipped);
+            assert_eq!(
+                actual.image,
+                crate::ai::sana_colorize::compose::compose_ai(
+                    method.ai_compose().unwrap(),
+                    &output_base,
+                    &result,
+                    edits.params.colorize.ai_mix
+                )
+            );
+        }
     }
 
     #[test]
@@ -5361,6 +5480,7 @@ mod tests {
             selection: crate::ai::upscale_slots::UpscaleSelectionOwner::default().capture(),
             canonical_dims: None,
             sana: None,
+            light_v6: None,
             manga: crate::mangajanai_addon::AdmissionSnapshot::Ready(
                 std::sync::Arc::new(crate::mangajanai_addon::Snapshot {
                     generation: 0,
@@ -5464,6 +5584,7 @@ mod tests {
             selection: owner.capture(),
             canonical_dims: Some([1200, 800]),
             sana: None,
+            light_v6: None,
             manga: crate::mangajanai_addon::AdmissionSnapshot::Ready(
                 Arc::new(crate::mangajanai_addon::Snapshot {
                     generation: 0,

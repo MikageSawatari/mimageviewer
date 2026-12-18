@@ -4,6 +4,9 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use super::*;
+use crate::ai::runtime::directml::AdapterDisplayState;
+use crate::ai::sana_colorize::input::AiColorizeInputKind;
+use crate::ai::sana_colorize::light_v6::LightV6ExecutionTarget;
 use crate::ai::sana_colorize::service::{
     Admission, AiColorizeTicket, ClosedReason, DisplayPriority, Priority, SanaColorizeService,
     SubscriptionPriority, SuspensionReason, TicketState, Waker, next_display_generation,
@@ -294,6 +297,8 @@ pub(super) struct FinishTag {
 pub(super) struct SanaColorizeApp {
     service: OnceLock<Result<Arc<SanaColorizeService>, String>>,
     notified_stopped: bool,
+    light_v6: LightV6Holder,
+    sana_source: AiColorizeServiceSource,
     // Same ROOT output-frame identity used by ordinary speculative admission.
     finish_started_frame: Option<u64>,
 }
@@ -303,9 +308,255 @@ impl SanaColorizeApp {
         self.service.get().and_then(|result| result.as_ref().ok())
     }
 
+    pub(crate) fn service_for(
+        &self,
+        model: AiColorizeInputKind,
+    ) -> Option<&Arc<SanaColorizeService>> {
+        match model {
+            AiColorizeInputKind::Sana => self.service(),
+            AiColorizeInputKind::LightV6 => self
+                .light_v6
+                .service
+                .get()
+                .and_then(|result| result.as_ref().ok()),
+        }
+    }
+
+    pub(super) fn services(&self) -> impl Iterator<Item = &Arc<SanaColorizeService>> {
+        [AiColorizeInputKind::Sana, AiColorizeInputKind::LightV6]
+            .into_iter()
+            .filter_map(|model| self.service_for(model))
+    }
+
+    pub(crate) fn service_source_for(&self, model: AiColorizeInputKind) -> AiColorizeServiceSource {
+        match model {
+            AiColorizeInputKind::Sana => self.sana_source.clone(),
+            AiColorizeInputKind::LightV6 => self.light_v6.source.clone(),
+        }
+    }
+
+    pub(super) fn shutdown(&self) {
+        for service in self.services() {
+            service.shutdown();
+        }
+        let closed =
+            AiColorizeAvailability::from_admission(&Admission::Closed(ClosedReason::Shutdown), 0);
+        self.sana_source.publish(None, closed.clone());
+        self.light_v6.source.publish(None, closed);
+    }
+
+    fn set_priorities(
+        &self,
+        updates: &[(&SubscriptionPriority, Option<DisplayPriority>)],
+    ) -> usize {
+        let mut changed = 0;
+        for service in self.services() {
+            let owned: Vec<_> = updates
+                .iter()
+                .copied()
+                .filter(|(owner, _)| service.owns_priority(owner))
+                .collect();
+            changed += service.set_subscription_priorities(&owned);
+        }
+        for (owner, display) in updates {
+            if !self.services().any(|service| service.owns_priority(owner)) {
+                changed += usize::from(if let Some(display) = display {
+                    owner.set_display(*display)
+                } else {
+                    owner.set(Priority::Background)
+                });
+            }
+        }
+        changed
+    }
+
     #[cfg(test)]
     pub(crate) fn install_service_for_test(&self, service: Arc<SanaColorizeService>) -> bool {
         self.service.set(Ok(service)).is_ok()
+    }
+}
+
+/// The probe owns provider selection, before a V6 worker exists. Admission never
+/// stores a provider and uninstalled/checking states remain observable meanwhile.
+struct LightV6Holder {
+    service: OnceLock<Result<Arc<SanaColorizeService>, String>>,
+    waiting: std::cell::RefCell<(Admission, u64)>,
+    revision_offset: Cell<u64>,
+    notified_stopped: bool,
+    source: AiColorizeServiceSource,
+}
+
+impl Default for LightV6Holder {
+    fn default() -> Self {
+        Self {
+            service: OnceLock::new(),
+            waiting: std::cell::RefCell::new((Admission::Closed(ClosedReason::Checking), 0)),
+            revision_offset: Cell::new(0),
+            notified_stopped: false,
+            source: AiColorizeServiceSource::default(),
+        }
+    }
+}
+
+/// An export may begin before the asynchronous provider probe has completed.
+/// This bridge waits only on export workers; no UI thread blocks on it.
+#[derive(Clone)]
+pub(crate) struct AiColorizeServiceSource(
+    Arc<(
+        std::sync::Mutex<(Option<Arc<SanaColorizeService>>, AiColorizeAvailability)>,
+        std::sync::Condvar,
+    )>,
+);
+
+impl Default for AiColorizeServiceSource {
+    fn default() -> Self {
+        Self(Arc::new((
+            std::sync::Mutex::new((
+                None,
+                AiColorizeAvailability {
+                    kind: AiColorizeAvailabilityKind::Checking,
+                    revision: 0,
+                },
+            )),
+            std::sync::Condvar::new(),
+        )))
+    }
+}
+
+impl AiColorizeServiceSource {
+    pub(crate) fn ready_service(&self) -> Option<Arc<SanaColorizeService>> {
+        self.0.0.lock().unwrap_or_else(|e| e.into_inner()).0.clone()
+    }
+
+    pub(crate) fn publish(
+        &self,
+        service: Option<Arc<SanaColorizeService>>,
+        availability: AiColorizeAvailability,
+    ) {
+        *self.0.0.lock().unwrap_or_else(|e| e.into_inner()) = (service, availability);
+        self.0.1.notify_all();
+    }
+
+    pub(crate) fn wait_ready(
+        &self,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Option<Result<Arc<SanaColorizeService>, AiColorizeAvailability>> {
+        let mut state = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            if let Some(service) = &state.0 {
+                return Some(Ok(service.clone()));
+            }
+            if state.1.kind != AiColorizeAvailabilityKind::Checking {
+                return Some(Err(state.1.clone()));
+            }
+            state = self
+                .0
+                .1
+                .wait_timeout(state, std::time::Duration::from_millis(50))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
+impl LightV6Holder {
+    fn reconcile(
+        &self,
+        next: Admission,
+        probe: impl FnOnce() -> AdapterDisplayState,
+        construct: impl FnOnce(LightV6ExecutionTarget) -> Result<Arc<SanaColorizeService>, String>,
+    ) {
+        if self.service.get().is_none()
+            && matches!(next, Admission::Accepting(_))
+            && let Some(target) = light_v6_target(&probe())
+        {
+            self.service.get_or_init(|| {
+                self.revision_offset.set(self.waiting.borrow().1 + 1);
+                construct(target)
+            });
+        }
+        let service = self.service.get().and_then(|service| service.as_ref().ok());
+        if let Some(service) = service {
+            service.set_admission(next);
+        } else if self.service.get().is_none() {
+            self.update_waiting(if matches!(next, Admission::Accepting(_)) {
+                Admission::Closed(ClosedReason::Checking)
+            } else {
+                next
+            });
+        }
+        self.source.publish(service.cloned(), self.availability());
+    }
+
+    fn update_waiting(&self, next: Admission) {
+        let mut state = self.waiting.borrow_mut();
+        if state.0 != next {
+            state.0 = next;
+            state.1 += 1;
+        }
+    }
+
+    fn availability(&self) -> AiColorizeAvailability {
+        match self.service.get() {
+            Some(Ok(service)) => {
+                let (admission, revision) = service.admission_snapshot();
+                AiColorizeAvailability::from_admission(
+                    &admission,
+                    revision + self.revision_offset.get(),
+                )
+            }
+            Some(Err(_)) => AiColorizeAvailability {
+                kind: AiColorizeAvailabilityKind::WorkerStopped,
+                revision: self.revision_offset.get(),
+            },
+            None => {
+                let state = self.waiting.borrow();
+                AiColorizeAvailability::from_admission(&state.0, state.1)
+            }
+        }
+    }
+}
+
+fn light_v6_target(probe: &AdapterDisplayState) -> Option<LightV6ExecutionTarget> {
+    match probe {
+        AdapterDisplayState::Checking => None,
+        AdapterDisplayState::Ready(_) => Some(LightV6ExecutionTarget::DirectMl),
+        AdapterDisplayState::Unavailable => Some(LightV6ExecutionTarget::Cpu),
+    }
+}
+
+fn derive_light_v6_admission(
+    mode: crate::settings::AiFeatureMode,
+    installation: &crate::light_v6_colorize_addon::InstallationState,
+    remote: bool,
+    current: &Admission,
+) -> Admission {
+    if matches!(
+        current,
+        Admission::Closed(
+            ClosedReason::DirectMlUnavailable(_)
+                | ClosedReason::WorkerStopped
+                | ClosedReason::Shutdown
+        )
+    ) {
+        return current.clone();
+    }
+    if !matches!(
+        mode,
+        crate::settings::AiFeatureMode::Light | crate::settings::AiFeatureMode::HighQuality
+    ) {
+        return Admission::Closed(ClosedReason::ModeRestricted);
+    }
+    use crate::light_v6_colorize_addon::InstallationState as I;
+    match installation {
+        I::Checking => Admission::Closed(ClosedReason::Checking),
+        I::Missing => Admission::Closed(ClosedReason::NotInstalled),
+        I::RemovalPending => Admission::Closed(ClosedReason::RemovalPending),
+        I::Installed(_) if remote => Admission::Suspended(SuspensionReason::Remote),
+        I::Installed(models) => Admission::Accepting(models.root().to_owned()),
     }
 }
 
@@ -379,7 +630,7 @@ impl App {
         let params = self.effective_params(idx);
         !self.post_filter_bypassed
             && params.colorize.is_enabled()
-            && params.colorize.method == crate::colorize::ColorizeMethod::Ai
+            && params.colorize.method.is_ai()
             && !self.fs_entry_is_animated(idx)
     }
 
@@ -432,6 +683,16 @@ impl App {
         }
     }
 
+    pub(crate) fn ai_colorize_availability_for(
+        &self,
+        model: AiColorizeInputKind,
+    ) -> AiColorizeAvailability {
+        match model {
+            AiColorizeInputKind::Sana => self.ai_colorize_availability(),
+            AiColorizeInputKind::LightV6 => self.sana_colorize.light_v6.availability(),
+        }
+    }
+
     pub(crate) fn reconcile_sana_colorize_service(&mut self, ctx: &egui::Context) {
         let service = self
             .sana_colorize
@@ -470,7 +731,55 @@ impl App {
                 service.set_admission(next);
             }
         }
+        self.reconcile_light_v6_colorize_service_with_probe(|| {
+            crate::ai::runtime::directml::request_adapter_display(ctx);
+            crate::ai::runtime::directml::directml_adapter_display()
+        });
+        self.sana_colorize.sana_source.publish(
+            self.sana_colorize.service().cloned(),
+            self.ai_colorize_availability(),
+        );
         let _ = ctx; // Repaint belongs to ticket subscribers and addon polling.
+    }
+
+    fn reconcile_light_v6_colorize_service_with_probe(
+        &self,
+        probe: impl FnOnce() -> AdapterDisplayState,
+    ) {
+        let holder = &self.sana_colorize.light_v6;
+        let installation = self.light_v6_colorize_addon.snapshot();
+        let current = holder
+            .service
+            .get()
+            .and_then(|service| service.as_ref().ok())
+            .map_or_else(
+                || holder.waiting.borrow().0.clone(),
+                |service| service.admission(),
+            );
+        let next = derive_light_v6_admission(
+            self.settings.ai_feature_mode,
+            &installation.state,
+            self.remote_session_blocks_local_control(),
+            &current,
+        );
+        holder.reconcile(next, probe, |target| {
+            SanaColorizeService::new_light_v6(
+                &crate::data_dir::get(),
+                Arc::clone(&self.local_ai_activity),
+                target,
+            )
+            .map(|service| {
+                if let Some(publisher) = &self.diagnostic_checkpoint {
+                    service.install_diagnostic_checkpoint(publisher.clone());
+                }
+                Arc::new(service)
+            })
+            .map_err(|error| {
+                let message = error.to_string();
+                crate::logger::log(format!("[V6 colorize] worker start failed: {message}"));
+                message
+            })
+        });
     }
 
     pub(super) fn ai_colorize_stage(
@@ -482,26 +791,28 @@ impl App {
     ) -> AiColorizeStage {
         if self.post_filter_bypassed
             || !params.colorize.is_enabled()
-            || params.colorize.method != crate::colorize::ColorizeMethod::Ai
+            || !params.colorize.method.is_ai()
         {
             return AiColorizeStage::NotApplicable;
         }
-        let availability = self.ai_colorize_availability();
+        let model = params.colorize.method.ai_model().expect("AI method");
+        let availability = self.ai_colorize_availability_for(model);
         if availability.kind != AiColorizeAvailabilityKind::Ready {
             return AiColorizeStage::Skipped(availability);
         }
-        let Some(service) = self.sana_colorize.service() else {
+        let Some(service) = self.sana_colorize.service_for(model) else {
             return AiColorizeStage::Skipped(availability);
         };
         AiColorizeStage::Run {
             input,
             tags: params.colorize.ai_tags,
             mix: params.colorize.ai_mix,
+            compose: params.colorize.method.ai_compose().expect("AI compose"),
             service: Arc::clone(service),
             wait: AiColorizeWait::NonBlocking {
                 // bind_ai_colorize_wake supplies the context's generation and
                 // reading rank before this plan can publish its subscription.
-                priority: SubscriptionPriority::from(Priority::Background),
+                priority: service.priority_owner(Priority::Background),
                 waker: ctx.map(|ctx| Waker {
                     context: ctx.clone(),
                     viewport: self.page_turn_destination().viewport,
@@ -638,7 +949,7 @@ impl App {
         input: &SanaInputHandle,
         params: &crate::adjustment::AdjustParams,
     ) -> SanaInputSource {
-        if params.colorize.method == crate::colorize::ColorizeMethod::Ai {
+        if params.colorize.method.is_ai() {
             SanaInputSource::Ready(input.clone().expect("AI result key requires a Sana input"))
         } else {
             SanaInputSource::FromEditInWorker
@@ -742,20 +1053,22 @@ impl App {
         };
         // This is the one completed-layout boundary, including cached pages.
         // A repaint of the same unit must not keep the shared model resident.
-        if new_unit
-            && !self.post_filter_bypassed
-            && pages.iter().any(|&idx| {
-                let params = self.effective_params(idx);
-                params.colorize.is_enabled()
-                    && params.colorize.method == crate::colorize::ColorizeMethod::Ai
-                    && !self.fs_entry_is_animated(idx)
-            })
-            && self.ai_colorize_availability().kind == AiColorizeAvailabilityKind::Ready
-            && let Some(service) = self.sana_colorize.service()
-        {
-            service.note_display_activity();
+        for model in [AiColorizeInputKind::Sana, AiColorizeInputKind::LightV6] {
+            if new_unit
+                && !self.post_filter_bypassed
+                && pages.iter().any(|&idx| {
+                    let params = self.effective_params(idx);
+                    params.colorize.is_enabled()
+                        && params.colorize.method.ai_model() == Some(model)
+                        && !self.fs_entry_is_animated(idx)
+                })
+                && self.ai_colorize_availability_for(model).kind
+                    == AiColorizeAvailabilityKind::Ready
+                && let Some(service) = self.sana_colorize.service_for(model)
+            {
+                service.note_display_activity();
+            }
         }
-        let mut changed = 0_usize;
         let mut updates = Vec::new();
         for (key, pending) in &self.final_effect_pending {
             if let Some(owner) = &pending.ai_colorize_priority {
@@ -791,18 +1104,7 @@ impl App {
                 }
             }
         }
-        if let Some(service) = self.sana_colorize.service() {
-            changed = service.set_subscription_priorities(&updates);
-        } else {
-            // No service exists, so these owners cannot be queued subscriptions.
-            for (owner, display) in updates {
-                changed += usize::from(if let Some(display) = display {
-                    owner.set_display(display)
-                } else {
-                    owner.set(Priority::Background)
-                });
-            }
-        }
+        let changed = self.sana_colorize.set_priorities(&updates);
         #[cfg(test)]
         AI_COLORIZE_PRIORITY_LOOKUPS.with_borrow_mut(|records| {
             // Observe per-page lookups after this completed plan's one atomic
@@ -839,11 +1141,18 @@ impl App {
             return;
         };
         // Ordinary Pending/Applied reuse must not do notification-only key checks.
+        let Some(model) = self.effective_params(idx).colorize.method.ai_model() else {
+            return;
+        };
+        let notified_stopped = match model {
+            AiColorizeInputKind::Sana => self.sana_colorize.notified_stopped,
+            AiColorizeInputKind::LightV6 => self.sana_colorize.light_v6.notified_stopped,
+        };
         let message = match &entry.ai_colorize {
             EntryAiColorize::Failed { notified, .. } if !notified.get() => {
                 "AI 着色に失敗しました。このページは AI 着色なしで表示します".to_owned()
             }
-            EntryAiColorize::Skipped(availability) if !self.sana_colorize.notified_stopped => {
+            EntryAiColorize::Skipped(availability) if !notified_stopped => {
                 match &availability.kind {
                     AiColorizeAvailabilityKind::WorkerStopped => {
                         "AI 着色が停止しました。mIV を再起動すると再び使えます".to_owned()
@@ -873,7 +1182,10 @@ impl App {
         if let EntryAiColorize::Failed { notified, .. } = &entry.ai_colorize {
             notified.set(true);
         } else {
-            self.sana_colorize.notified_stopped = true;
+            match model {
+                AiColorizeInputKind::Sana => self.sana_colorize.notified_stopped = true,
+                AiColorizeInputKind::LightV6 => self.sana_colorize.light_v6.notified_stopped = true,
+            }
         }
         self.show_feedback_warning(message);
     }
@@ -1185,6 +1497,7 @@ impl App {
                 ai_colorize: AiColorizeStage::Finish {
                     result,
                     mix: params.colorize.ai_mix,
+                    compose: params.colorize.method.ai_compose().expect("AI compose"),
                 },
                 creative_lut: self.resolved_creative_lut(&params),
                 post_filter: params.post_filter,
@@ -1307,6 +1620,8 @@ impl App {
 
 #[cfg(test)]
 mod c1_tests;
+#[cfg(test)]
+mod light_v6_tests;
 #[cfg(test)]
 mod lookup_tests;
 #[cfg(test)]

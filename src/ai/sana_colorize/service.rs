@@ -678,6 +678,18 @@ impl Drop for ExportLease {
 }
 
 impl SanaColorizeService {
+    pub(crate) fn input_kind(&self) -> AiColorizeInputKind {
+        self.shared.kind
+    }
+
+    pub(crate) fn owns_priority(&self, owner: &SubscriptionPriority) -> bool {
+        owner
+            .0
+            .service
+            .get()
+            .is_some_and(|bound| bound.ptr_eq(&Arc::downgrade(&self.shared)))
+    }
+
     /// Construction only spawns a worker. Runtime initialization, disk access,
     /// and all five session loads happen after its first live request is popped.
     /// `activity` is the App's shared LocalAiActivityLease counter in stage B.
@@ -1194,6 +1206,14 @@ impl Drop for SanaColorizeService {
 pub(crate) fn test_ticket_for_test(
     state: TicketState,
 ) -> (Arc<SanaColorizeService>, AiColorizeTicket) {
+    test_ticket_for_kind_for_test(state, AiColorizeInputKind::Sana)
+}
+
+#[cfg(test)]
+pub(crate) fn test_ticket_for_kind_for_test(
+    state: TicketState,
+    kind: AiColorizeInputKind,
+) -> (Arc<SanaColorizeService>, AiColorizeTicket) {
     struct IdleRunner;
     impl SanaRunner for IdleRunner {
         fn load_sessions(&mut self, _: &Path) -> Result<(), SessionLoadError> {
@@ -1213,11 +1233,12 @@ pub(crate) fn test_ticket_for_test(
         }
     }
     let service = Arc::new(
-        SanaColorizeService::with_runner(
+        SanaColorizeService::with_runner_for_kind(
             Box::new(IdleRunner),
             None,
             Arc::new(AtomicUsize::new(0)),
             SANA_SESSION_IDLE_RELEASE,
+            kind,
         )
         .expect("test worker"),
     );
@@ -1258,6 +1279,17 @@ pub(crate) fn gated_service_for_test() -> (
     std::sync::mpsc::Receiver<()>,
     std::sync::mpsc::Sender<()>,
 ) {
+    gated_service_for_kind_for_test(AiColorizeInputKind::Sana)
+}
+
+#[cfg(test)]
+pub(crate) fn gated_service_for_kind_for_test(
+    kind: AiColorizeInputKind,
+) -> (
+    Arc<SanaColorizeService>,
+    std::sync::mpsc::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+) {
     struct GatedRunner {
         entered: std::sync::mpsc::Sender<()>,
         resume: std::sync::mpsc::Receiver<()>,
@@ -1286,7 +1318,7 @@ pub(crate) fn gated_service_for_test() -> (
     }
     let (entered, entered_rx) = std::sync::mpsc::channel();
     let (resume, resume_rx) = std::sync::mpsc::channel();
-    let service = SanaColorizeService::with_runner(
+    let service = SanaColorizeService::with_runner_for_kind(
         Box::new(GatedRunner {
             entered,
             resume: resume_rx,
@@ -1294,6 +1326,7 @@ pub(crate) fn gated_service_for_test() -> (
         None,
         Arc::new(AtomicUsize::new(0)),
         SANA_SESSION_IDLE_RELEASE,
+        kind,
     )
     .expect("test worker");
     (Arc::new(service), entered_rx, resume)
