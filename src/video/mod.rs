@@ -1356,6 +1356,9 @@ pub enum NativeVideoOutputEvent {
     ToggleLoop,
     AdvanceAbRepeat,
     ToggleContinuous,
+    FinishVolumeDrag {
+        volume: f64,
+    },
     SetVolume {
         volume: f64,
         persist: bool,
@@ -5936,6 +5939,7 @@ fn send_native_overlay_command(
         Command::SeekToStartAndPlay => NativeVideoOutputEvent::SeekToStartAndPlay,
         Command::TogglePlay => NativeVideoOutputEvent::TogglePlay,
         Command::ToggleMute => NativeVideoOutputEvent::ToggleMute,
+        Command::FinishVolumeDrag { volume } => NativeVideoOutputEvent::FinishVolumeDrag { volume },
         Command::SetVolume { volume, persist } => {
             NativeVideoOutputEvent::SetVolume { volume, persist }
         }
@@ -10735,6 +10739,9 @@ fn run_native_video_output(
                                         event_epoch,
                                         NativeVideoOutputEvent::ToggleContinuous,
                                     );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::FinishVolumeDrag { volume } => {
+                                    send_native_output_event(&ui_event_tx, event_epoch, NativeVideoOutputEvent::FinishVolumeDrag { volume });
                                 }
                                 crate::video::native_presenter::NativeOverlayCommand::SetVolume {
                                     volume,

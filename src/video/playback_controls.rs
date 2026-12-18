@@ -114,6 +114,62 @@ pub(crate) fn finish_moved_control(ctx: &egui::Context, old_id: egui::Id) {
     }
 }
 
+fn cancel_owned_controls(ctx: &egui::Context, ids: Vec<egui::Id>) {
+    let Some(registration) = ctx.viewport_registration(ctx.viewport_id()) else {
+        return;
+    };
+    for id in ids {
+        if ctx.dragged_id() == Some(id)
+            || ctx
+                .read_response(id)
+                .is_some_and(|r| r.is_pointer_button_down_on())
+        {
+            // Ownership is checked in this viewport before using the integration
+            // cancellation API; unlike stop_dragging, cancellation has no release.
+            ctx.cancel_pointer_button_for(registration, egui::PointerButton::Primary, id);
+        }
+    }
+}
+
+/// End at the owning viewport's next HUD entry when its input is not current.
+/// Keep the registration lifetime so a retired viewport's IDs cannot be reused.
+pub(crate) fn finish_controls_in_viewport(
+    ctx: &egui::Context,
+    viewport: egui::ViewportId,
+    ids: Vec<egui::Id>,
+) {
+    if ctx.viewport_id() == viewport {
+        cancel_owned_controls(ctx, ids);
+    } else if let Some(registration) = ctx.viewport_registration(viewport) {
+        let key = egui::Id::unique("playback_pending_control_finish").with(viewport);
+        ctx.data_mut(|data| {
+            let mut pending = data
+                .get_temp::<(egui::ViewportRegistration, Vec<egui::Id>)>(key)
+                .filter(|(old, _)| *old == registration)
+                .map(|(_, ids)| ids)
+                .unwrap_or_default();
+            for id in ids {
+                if !pending.contains(&id) {
+                    pending.push(id);
+                }
+            }
+            data.insert_temp(key, (registration, pending));
+        });
+    }
+}
+
+pub(crate) fn finish_pending_controls(ctx: &egui::Context) {
+    let viewport = ctx.viewport_id();
+    let key = egui::Id::unique("playback_pending_control_finish").with(viewport);
+    let pending =
+        ctx.data_mut(|data| data.remove_temp::<(egui::ViewportRegistration, Vec<egui::Id>)>(key));
+    if let Some((registration, ids)) = pending
+        && ctx.viewport_registration(viewport) == Some(registration)
+    {
+        cancel_owned_controls(ctx, ids);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

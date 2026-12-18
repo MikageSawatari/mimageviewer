@@ -6948,6 +6948,9 @@ pub enum NativeOverlayCommand {
     SeekToStartAndPlay,
     TogglePlay,
     ToggleMute,
+    FinishVolumeDrag {
+        volume: f64,
+    },
     SetVolume {
         volume: f64,
         persist: bool,
@@ -14315,6 +14318,11 @@ impl NativeEguiOverlayState {
             }
         }
         if dimmed {
+            if let Some(volume) = self.last_volume_target.take() {
+                self.pending_overlay_commands
+                    .push(NativeOverlayCommand::FinishVolumeDrag { volume });
+            }
+            self.close_playback_popup();
             self.clear_overlay_pointer_for_dimmed_hud();
         }
         self.dirty = true;
@@ -20818,6 +20826,97 @@ mod chrome_suppression_interaction_tests {
                     .any(|e| matches!(e, egui::Event::MouseWheel { .. }))
             );
             assert_eq!(state.speed_wheel_remainder, 0.0);
+        }
+
+        #[test]
+        fn playback_overflow_dimmed_closes_once_and_undim_does_not_reopen() {
+            let mut state = narrow();
+            open_panel(&mut state);
+            state.playback_popup = PlaybackPopup::OverflowSpeed;
+            state.last_volume_target = Some(0.5);
+            state.pending_overlay_commands.clear();
+            state.set_hud_dimmed(true);
+            assert_eq!(state.playback_popup, PlaybackPopup::Closed);
+            assert!(state.last_drawn_overflow_panel_rect.is_none());
+            assert!(state.last_drawn_speed_popup_rect.is_none());
+            assert!(
+                matches!(state.pending_overlay_commands.as_slice(), [NativeOverlayCommand::FinishVolumeDrag { volume }] if *volume == 0.5)
+            );
+            state.set_hud_dimmed(true);
+            assert_eq!(state.pending_overlay_commands.len(), 1);
+            state.set_hud_dimmed(false);
+            frame(&mut state);
+            assert_eq!(state.playback_popup, PlaybackPopup::Closed);
+        }
+
+        #[test]
+        fn playback_overflow_vst_scroll_over_enabled_strip_has_one_owner() {
+            let (mut state, _) = fixture(true);
+            state.resize_dimensions(800, 720);
+            state.seek_strip_height = crate::video::seek_strip_layout::SeekStripHeight::Large;
+            state.set_vst3_panel(Some(NativeOverlayVst3Panel {
+                effects_bypassed: false,
+                visible: true,
+                video_compact: false,
+                panel_pos: Some([18.0, 220.0]),
+                state_text: String::new(),
+                disabled_reason: None,
+                chain_slots: vec![],
+                slots: (0..40)
+                    .map(|idx| NativeOverlayVst3Slot {
+                        idx,
+                        path: String::new(),
+                        name: "test".into(),
+                        state: NativeOverlayVst3SlotState::Loaded,
+                        bypass: false,
+                        gui_visible: false,
+                        latency_ms: None,
+                        auto_bypassed_for_latency: false,
+                        placeholder: false,
+                    })
+                    .collect(),
+            }));
+            for _ in 0..4 {
+                frame(&mut state);
+            }
+            assert!(
+                !state.shortcut_help_open
+                    && !state.seek_strip_menu_open
+                    && state.bookmark_title_edit.is_none()
+                    && state.bulk_bookmark_dialog.is_none()
+            );
+            let key = egui::Id::unique("native_vst_scroll_probe");
+            let (rect, before) = state
+                .egui_ctx
+                .data(|d| d.get_temp::<(egui::Rect, egui::Vec2)>(key))
+                .unwrap();
+            let strip = state.seek_strip_layout(egui::vec2(800.0, 720.0)).rect;
+            let overlap = rect.intersect(strip);
+            assert!(
+                overlap.is_positive(),
+                "VST scroll {rect:?}, strip {strip:?}"
+            );
+            let pos = overlap.center();
+            state.push_native_wheel_event(NativeVideoMouseWheelEvent {
+                delta: -120,
+                x: pos.x as i32,
+                y: pos.y as i32,
+                shift: false,
+                ctrl: false,
+                alt: false,
+            });
+            let output = frame(&mut state);
+            assert!(
+                output
+                    .commands
+                    .iter()
+                    .all(|c| !matches!(c, NativeOverlayCommand::StepSeekStripRange { .. }))
+            );
+            let (_, after) = state
+                .egui_ctx
+                .data(|d| d.get_temp::<(egui::Rect, egui::Vec2)>(key))
+                .unwrap();
+            assert!(after.y > before.y);
         }
 
         #[test]

@@ -1467,11 +1467,21 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 ### §1.1140 音楽 HUD の Active → Passive の所有移行（2026-12-18）
 
 - `App::handoff_active_detached_viewport_to_passive` の移行開始時に、既存の
-  `close_music_playback_controls` を呼ぶ。板・速度の選択欄、wheel端数と操作中のIDを
-  所有側で終了し、未確定の音量は既存のdrag終了処理と同じく、適用済みの設定値を1回保存する。
+  `close_music_playback_controls` を呼ぶ。板・速度の選択欄とwheel端数は移行時に終了し、
+  未確定の音量は既存のdrag終了処理と同じく、適用済みの設定値を1回保存する。
+  操作中のIDは所有viewportが現在の入力対象ならその場で終了する。ROOT等からの移行では、
+  旧IDとviewport登録の寿命をContext内に記録し、所有viewportの次のHUD描画の冒頭で1回だけ終了する。
+  所有viewportで旧IDが押下・dragを持つことを確認してから、eguiのボタン取消APIを使う。
+  releaseを生成せずに終了するため二重確定せず、別viewportや別部品のdragを変更しない。
+  viewport指定の読取・取消APIはあるが、別viewportの一般のResponseと潜在dragを安全に確認して
+  終了するAPIはないため、入力が所有viewportを指す時点まで予約する。
 - `MusicHudPresentation::Passive` を追加し、ParkedLiveの描画から指定する。
   `Disabled` は所有側のモーダルによる操作無効化として残す。同じViewportId / HWND / fs_idxでも、
   受動描画はpopup・runtime・未確定音量を変更せず、現在のmounted contextからの配置準備に入らない。
+- 動画は `NativeEguiOverlayState::set_hud_dimmed` のfalse→trueで板・速度選択と操作を終了する。
+  未確定音量は `FinishVolumeDrag` として1回だけ送り、source epochの検査後に保存する。
+  この終了イベントはParkedLiveの保守処理として許可し、HUDクリックによる活性化要求とは区別する。
+  undimは終了済みの板を開き直さない。
 - 判定のguardや時間窓、viewportの生成・破棄、HWND、placement、フォーカスの変更ではなく、
   終了処理を既存の所有移行へ置き、描画の種類を型で区別する構造的な修正。
   設計担当・レビュー担当の構造的修正とする方針に従った実装記録であり、修正後の検証結果は別途確認する。

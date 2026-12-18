@@ -5707,6 +5707,7 @@ impl App {
         match event {
             // Placement completion/failure is lifecycle bookkeeping from an in-flight presenter
             // operation, not user input. Dropping it can leave pending switch state stale.
+            Ev::FinishVolumeDrag { .. } => true,
             Ev::PlacementReady { .. }
             | Ev::PlacementCommitted { .. }
             | Ev::PlacementRetired { .. }
@@ -5826,6 +5827,7 @@ impl App {
             // Emitted both when the user finishes dragging the VST panel and when a saved position
             // is clamped back inside changed bounds. The drag already requests activation through
             // the left-button path above, so the renderer half must not add a second request.
+            Ev::FinishVolumeDrag { .. } => false,
             Ev::SetVst3PanelPos { .. } => false,
             // No presenter produces this today. Default-deny until one does.
             Ev::SetVst3PanelVisible { .. } => false,
@@ -7111,6 +7113,9 @@ impl App {
             }
             crate::video::NativeVideoOutputEvent::ToggleContinuous => {
                 self.cycle_video_continuous_mode_common(ctx, fs_idx);
+            }
+            crate::video::NativeVideoOutputEvent::FinishVolumeDrag { volume } => {
+                self.handle_native_video_set_volume_command(ctx, fs_idx, volume, true);
             }
             crate::video::NativeVideoOutputEvent::SetVolume { volume, persist } => {
                 self.handle_native_video_set_volume_command(ctx, fs_idx, volume, persist);
@@ -15112,6 +15117,7 @@ impl App {
                 // audio とずれる) に流れるので no-op。ループ/連続は egui 音楽ビューで設定する
                 // (Codex Medium)。
                 | Ev::SetVolume { .. }
+                | Ev::FinishVolumeDrag { .. }
                 | Ev::SetPlaybackSpeed { .. }
                 | Ev::StepPlaybackSpeed { .. }
                 | Ev::SelectAudioTrack { .. }
@@ -19745,6 +19751,26 @@ mod configurable_video_seek_dispatch_tests {
                 assert!(app.fs_feedback_toast.is_none());
             }
         }
+    }
+
+    #[test]
+    fn playback_overflow_dimmed_volume_finish_saves_without_parked_activation() {
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        let epoch = app
+            .fs_video_player(idx)
+            .unwrap()
+            .native_source_epoch()
+            .unwrap();
+        app.native_video_parked_live_input_window_id = Some(77);
+        let event = crate::video::NativeVideoOutputEvent::FinishVolumeDrag { volume: 0.5 };
+        assert!(!App::native_video_output_event_is_parked_live_hud_click_activation(&event));
+        assert!(!app.native_video_event_blocked_by_parked_live_filter(&event));
+        let saves = crate::settings::save_generation();
+        app.handle_native_video_output_event(&ctx, idx, epoch, event);
+        assert_eq!(crate::settings::save_generation(), saves + 1);
+        assert_eq!(app.settings.video_volume, 0.5);
+        assert!(app.native_video_parked_live_activation_requests.is_empty());
     }
 
     #[test]

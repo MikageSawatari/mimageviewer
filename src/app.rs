@@ -119837,6 +119837,120 @@ mod archive_modal_1078_tests;
 mod playback_overflow_handoff_tests {
     use eframe::egui;
     #[test]
+    fn playback_overflow_nonroot_drag_handoff_ends_only_owner_before_reactivation() {
+        for passive_first in [false, true] {
+            let mut app = super::setup_app_for_test();
+            app.fullscreen_idx = Some(0);
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            let owner = egui::ViewportId::from_hash_of("music_owner");
+            let raw = |viewport_id, events| {
+                let mut raw = egui::RawInput {
+                    viewport_id,
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(2000.0, 720.0),
+                    )),
+                    ..Default::default()
+                };
+                raw.viewports.entry(owner).or_default().parent = Some(egui::ViewportId::ROOT);
+                raw
+            };
+            let mut volume_rect = egui::Rect::NOTHING;
+            let mut run_music = |app: &mut super::App, events, presentation| {
+                let output = ctx.run_ui(raw(owner, events), |ui| {
+                    let hud = egui::Rect::from_min_size(
+                        egui::pos2(0.0, 640.0),
+                        egui::vec2(2000.0, crate::ui_music_panels::MUSIC_HUD_HEIGHT),
+                    );
+                    app.draw_music_bottom_hud(
+                        ui,
+                        hud,
+                        0,
+                        &crate::ui_music_panels::music_hud_snapshot_chrome(),
+                        true,
+                        presentation,
+                    );
+                    if let Some(response) =
+                        ctx.read_response(ui.scope_id().with(("music_hud_vol", 0usize)))
+                    {
+                        volume_rect = response.rect;
+                    }
+                });
+                crate::egui_output::discard_headless_output(output);
+                volume_rect.center()
+            };
+            use crate::ui_music_panels::MusicHudPresentation::{Interactive, Passive};
+            let mut pos = egui::Pos2::ZERO;
+            for _ in 0..3 {
+                pos = run_music(&mut app, vec![], Interactive);
+            }
+            assert!(pos.is_finite());
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            run_music(&mut app, vec![egui::Event::PointerMoved(pos)], Interactive);
+            run_music(&mut app, vec![button(pos, true)], Interactive);
+            run_music(
+                &mut app,
+                vec![egui::Event::PointerMoved(pos + egui::vec2(20.0, 0.0))],
+                Interactive,
+            );
+            assert!(app.music_hud_last_volume_target.is_some());
+            assert!(ctx.viewport_for(owner, |v| v.interact_widgets.dragged.is_some()));
+            let root_id = egui::Id::unique("root_drag");
+            let root_rect =
+                egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(100.0, 30.0));
+            for (events, handoff) in [
+                (vec![], false),
+                (vec![egui::Event::PointerMoved(root_rect.center())], false),
+                (vec![button(root_rect.center(), true)], false),
+                (
+                    vec![egui::Event::PointerMoved(
+                        root_rect.center() + egui::vec2(30.0, 0.0),
+                    )],
+                    true,
+                ),
+            ] {
+                let output = ctx.run_ui(raw(egui::ViewportId::ROOT, events), |ui| {
+                    ui.interact(root_rect, root_id, egui::Sense::click_and_drag());
+                    if handoff {
+                        assert_eq!(ctx.dragged_id(), Some(root_id));
+                        let saves = crate::settings::save_generation();
+                        app.handoff_active_detached_viewport_to_passive("nonroot_music_test");
+                        assert_eq!(crate::settings::save_generation(), saves + 1);
+                        assert_eq!(ctx.dragged_id(), Some(root_id));
+                    }
+                });
+                crate::egui_output::discard_headless_output(output);
+            }
+            let saved = crate::settings::save_generation();
+            let volume = app.settings.video_volume;
+            if passive_first {
+                run_music(&mut app, vec![], Passive);
+            }
+            for delta in [30.0, 50.0] {
+                run_music(
+                    &mut app,
+                    vec![egui::Event::PointerMoved(pos + egui::vec2(delta, 0.0))],
+                    Interactive,
+                );
+                assert!(ctx.viewport_for(owner, |v| v.interact_widgets.dragged.is_none()));
+                assert_eq!(app.settings.video_volume, volume);
+                assert_eq!(crate::settings::save_generation(), saved);
+            }
+            assert_eq!(
+                ctx.viewport_for(egui::ViewportId::ROOT, |v| v.interact_widgets.dragged),
+                Some(root_id)
+            );
+        }
+    }
+
+    #[test]
     fn playback_overflow_handoff_ends_owner_once_and_same_viewport_passive_draw_is_read_only() {
         let mut app = super::setup_app_for_test();
         app.fullscreen_idx = Some(0);

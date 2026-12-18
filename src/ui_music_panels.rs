@@ -388,7 +388,6 @@ pub(crate) fn test_script_music_audio_track_popup_open(ctx: &egui::Context) -> b
 fn consume_music_popup_wheel(ctx: &egui::Context) {
     ctx.input_mut(|input| {
         input.smooth_scroll_delta = egui::Vec2::ZERO;
-        input.discard_pending_scroll();
         input
             .events
             .retain(|event| !matches!(event, egui::Event::MouseWheel { .. }));
@@ -1958,6 +1957,7 @@ impl App {
         // するが、モーダル仕様として HUD 側でも明示的に止める (Codex 5c-A P2、多層防御)。
         presentation: MusicHudPresentation,
     ) -> [egui::Rect; 2] {
+        crate::video::playback_controls::finish_pending_controls(ui.ctx());
         crate::cvd_sim::add_indicator_obstacle(ui.ctx(), hud_rect);
         let interactive = presentation == MusicHudPresentation::Interactive;
         let pos = chrome.position_secs;
@@ -2896,12 +2896,15 @@ impl App {
         self.music_playback_popup = PlaybackPopup::Closed;
         self.music_speed_wheel_remainder = 0.0;
         #[cfg(windows)]
-        if let Some((ctx, scope, fs_idx, _)) = &self.music_hud_runtime.scope {
-            for item in MUSIC_FALLING {
-                if let Some(place) = self.music_hud_runtime.places[item as usize] {
-                    finish_moved_control(ctx, music_control_id(*scope, *fs_idx, item, place));
-                }
-            }
+        if let Some((ctx, scope, fs_idx, viewport)) = &self.music_hud_runtime.scope {
+            let ids = MUSIC_FALLING
+                .into_iter()
+                .filter_map(|item| {
+                    self.music_hud_runtime.places[item as usize]
+                        .map(|place| music_control_id(*scope, *fs_idx, item, place))
+                })
+                .collect();
+            crate::video::playback_controls::finish_controls_in_viewport(ctx, *viewport, ids);
         }
         if self.music_hud_last_volume_target.take().is_some() {
             self.settings.save();
@@ -5015,6 +5018,101 @@ mod tests {
         assert_eq!(
             app.music_hud_runtime.scope.as_ref().unwrap().3,
             egui::ViewportId::ROOT
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn playback_speed_bar_popup_keeps_smoothing_tail_like_normal_scroll_area() {
+        let mut offsets = Vec::new();
+        for popup_case in [false, true] {
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 120.0));
+            let mut popup = PlaybackPopup::BarSpeed;
+            let mut runtime = MusicHudRuntime::default();
+            runtime.places[MusicHudItem::Speed as usize] = Some(MusicControlPlace::Bar);
+            let mut volume = None;
+            let mut remainder = 0.0;
+            let mut target = egui::pos2(20.0, 20.0);
+            let mut last = 0.0;
+            for pass in 0..24 {
+                let mut events = Vec::new();
+                if pass == 4 {
+                    events.push(egui::Event::PointerMoved(target));
+                }
+                if pass == 5 {
+                    events.push(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -10.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    });
+                }
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        time: Some(pass as f64 / 60.0),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        if popup_case {
+                            let hud = egui::Rect::from_min_size(
+                                egui::pos2(0.0, 45.0),
+                                egui::vec2(1400.0, 70.0),
+                            );
+                            let chrome = music_hud_snapshot_chrome();
+                            let layout =
+                                music_hud_row_layout(hud, measure_music_hud_row(ui, &chrome, &[]));
+                            draw_music_playback_row_with_popup(
+                                ui,
+                                hud,
+                                0,
+                                &chrome,
+                                &layout,
+                                &[],
+                                egui::Id::unique("tail_tracks"),
+                                false,
+                                MusicHudPresentation::Interactive,
+                                &crate::keymap::Keymap::empty(),
+                                &mut volume,
+                                &mut popup,
+                                &mut runtime,
+                                &mut remainder,
+                                None,
+                            );
+                            let (rect, offset) = ctx
+                                .data(|d| {
+                                    d.get_temp::<(egui::Rect, egui::Vec2)>(egui::Id::unique(
+                                        "speed_popup_scroll_probe",
+                                    ))
+                                })
+                                .expect("short BarSpeed popup must scroll");
+                            target = rect.center();
+                            last = offset.y;
+                        } else {
+                            let output = egui::ScrollArea::vertical()
+                                .min_scrolled_height(0.0)
+                                .max_height(20.0)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.set_min_size(egui::vec2(200.0, 500.0));
+                                });
+                            target = output.inner_rect.center();
+                            last = output.state.clamped_offset().y;
+                        }
+                    },
+                );
+                crate::egui_output::discard_headless_output(output);
+            }
+            offsets.push(last);
+        }
+        assert!(offsets[0] > 9.0);
+        assert!(
+            (offsets[0] - offsets[1]).abs() < 0.01,
+            "BarSpeed must retain the normal tail: {offsets:?}"
         );
     }
 

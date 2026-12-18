@@ -5944,7 +5944,7 @@ pub(super) fn draw_native_vst3_panel(
                 });
 
                 ui.separator();
-                egui::ScrollArea::vertical()
+                let scroll = egui::ScrollArea::vertical()
                     .scroll_source(egui::scroll_area::ScrollSource {
                         drag: egui::scroll_area::DragScroll::Always,
                         ..Default::default()
@@ -5971,6 +5971,15 @@ pub(super) fn draw_native_vst3_panel(
                         }
                     });
 
+                #[cfg(test)]
+                ctx.data_mut(|data| {
+                    data.insert_temp(
+                        egui::Id::unique("native_vst_scroll_probe"),
+                        (scroll.inner_rect, scroll.state.clamped_offset()),
+                    )
+                });
+                #[cfg(not(test))]
+                let _ = scroll;
                 ui.separator();
                 ui.label(
                     egui::RichText::new("チェーンスロット")
@@ -8225,7 +8234,7 @@ pub(crate) fn draw_overlay_speed_control(
                         size,
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
-                            egui::ScrollArea::vertical()
+                            let scroll = egui::ScrollArea::vertical()
                                 .id_salt(popup_area_id.with("choices_scroll"))
                                 .max_height(size.y)
                                 .min_scrolled_height(0.0)
@@ -8280,6 +8289,15 @@ pub(crate) fn draw_overlay_speed_control(
                                         });
                                     }
                                 });
+                            #[cfg(test)]
+                            ctx.data_mut(|data| {
+                                data.insert_temp(
+                                    egui::Id::unique("speed_popup_scroll_probe"),
+                                    (scroll.inner_rect, scroll.state.clamped_offset()),
+                                )
+                            });
+                            #[cfg(not(test))]
+                            let _ = scroll;
                         },
                     );
                 });
