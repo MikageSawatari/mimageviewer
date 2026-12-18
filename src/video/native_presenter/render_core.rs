@@ -6950,6 +6950,7 @@ pub enum NativeOverlayCommand {
     ToggleMute,
     FinishVolumeDrag {
         volume: f64,
+        source_epoch: u64,
     },
     SetVolume {
         volume: f64,
@@ -10520,6 +10521,7 @@ impl NativeRenderCore {
     /// 右状態は App が新ファイルの false を別 command で同期する。
     pub fn reset_overlay_source_session(&mut self) -> Result<bool, String> {
         if let Some(overlay) = self.egui_overlay.as_mut() {
+            overlay.discard_source_volume_finish();
             overlay.reset_side_panel_session();
             overlay.reset_seek_preview_source_session();
         }
@@ -10651,9 +10653,9 @@ impl NativeRenderCore {
         }
     }
 
-    pub fn set_overlay_hud_dimmed(&mut self, dimmed: bool) {
+    pub fn set_overlay_hud_dimmed(&mut self, dimmed: bool, source_epoch: u64) {
         if let Some(overlay) = self.egui_overlay.as_mut() {
-            overlay.set_hud_dimmed(dimmed);
+            overlay.set_hud_dimmed(dimmed, source_epoch);
         }
     }
 
@@ -14298,7 +14300,12 @@ impl NativeEguiOverlayState {
         self.dirty = true;
     }
 
-    fn set_hud_dimmed(&mut self, dimmed: bool) {
+    fn discard_source_volume_finish(&mut self) {
+        self.pending_overlay_commands
+            .retain(|command| !matches!(command, NativeOverlayCommand::FinishVolumeDrag { .. }));
+    }
+
+    fn set_hud_dimmed(&mut self, dimmed: bool, source_epoch: u64) {
         if self.hud_dimmed == dimmed {
             return;
         }
@@ -14320,7 +14327,10 @@ impl NativeEguiOverlayState {
         if dimmed {
             if let Some(volume) = self.last_volume_target.take() {
                 self.pending_overlay_commands
-                    .push(NativeOverlayCommand::FinishVolumeDrag { volume });
+                    .push(NativeOverlayCommand::FinishVolumeDrag {
+                        volume,
+                        source_epoch,
+                    });
             }
             self.close_playback_popup();
             self.clear_overlay_pointer_for_dimmed_hud();
@@ -20835,16 +20845,16 @@ mod chrome_suppression_interaction_tests {
             state.playback_popup = PlaybackPopup::OverflowSpeed;
             state.last_volume_target = Some(0.5);
             state.pending_overlay_commands.clear();
-            state.set_hud_dimmed(true);
+            state.set_hud_dimmed(true, 1);
             assert_eq!(state.playback_popup, PlaybackPopup::Closed);
             assert!(state.last_drawn_overflow_panel_rect.is_none());
             assert!(state.last_drawn_speed_popup_rect.is_none());
             assert!(
-                matches!(state.pending_overlay_commands.as_slice(), [NativeOverlayCommand::FinishVolumeDrag { volume }] if *volume == 0.5)
+                matches!(state.pending_overlay_commands.as_slice(), [NativeOverlayCommand::FinishVolumeDrag { volume, source_epoch: 1 }] if *volume == 0.5)
             );
-            state.set_hud_dimmed(true);
+            state.set_hud_dimmed(true, 1);
             assert_eq!(state.pending_overlay_commands.len(), 1);
-            state.set_hud_dimmed(false);
+            state.set_hud_dimmed(false, 1);
             frame(&mut state);
             assert_eq!(state.playback_popup, PlaybackPopup::Closed);
         }
@@ -21124,6 +21134,24 @@ mod chrome_suppression_interaction_tests {
                 !state.speed_wheel_target(speed, egui::Modifiers::NONE),
                 "off-clip portion cannot change speed"
             );
+        }
+
+        pub(crate) fn native_volume_finish_source_switch_for_test(
+            epoch: u64,
+        ) -> (Vec<NativeOverlayCommand>, Vec<NativeOverlayCommand>) {
+            let mut state = narrow();
+            open_panel(&mut state);
+            state.last_volume_target = Some(0.5);
+            state.pending_overlay_commands.clear();
+            state.set_hud_dimmed(true, epoch);
+            let in_flight = state.pending_overlay_commands.clone();
+            // The same reset invoked by reset_overlay_source_session in SwitchSource.
+            state.discard_source_volume_finish();
+            state.reset_side_panel_session();
+            (
+                in_flight,
+                std::mem::take(&mut state.pending_overlay_commands),
+            )
         }
 
         pub(crate) fn native_speed_wheel_commands_for_test(
@@ -34100,3 +34128,6 @@ mod playback_front_input_tests {
 
 #[cfg(test)]
 pub(crate) use chrome_suppression_interaction_tests::playback_overflow_tests::native_speed_wheel_commands_for_test;
+
+#[cfg(test)]
+pub(crate) use chrome_suppression_interaction_tests::playback_overflow_tests::native_volume_finish_source_switch_for_test;

@@ -114,69 +114,107 @@ pub(crate) fn finish_moved_control(ctx: &egui::Context, old_id: egui::Id) {
     }
 }
 
-fn cancel_owned_controls(ctx: &egui::Context, ids: Vec<egui::Id>) {
-    let Some(registration) = ctx.viewport_registration(ctx.viewport_id()) else {
-        return;
-    };
-    for id in ids {
-        if ctx.dragged_id() == Some(id)
-            || ctx
-                .read_response(id)
-                .is_some_and(|r| r.is_pointer_button_down_on())
-        {
-            // Ownership is checked in this viewport before using the integration
-            // cancellation API; unlike stop_dragging, cancellation has no release.
-            ctx.cancel_pointer_button_for(registration, egui::PointerButton::Primary, id);
-        }
-    }
+/// HUD pointer ownership is separate from synthetic script input. Keep its
+/// termination queue in a small plugin so cancellation precedes all new input.
+#[derive(Default)]
+struct PlaybackInputPlugin {
+    pending: Vec<(egui::ViewportRegistration, egui::Id)>,
 }
 
-/// End at the owning viewport's next HUD entry when its input is not current.
-/// Keep the registration lifetime so a retired viewport's IDs cannot be reused.
-pub(crate) fn finish_controls_in_viewport(
-    ctx: &egui::Context,
-    viewport: egui::ViewportId,
-    ids: Vec<egui::Id>,
-) {
-    if ctx.viewport_id() == viewport {
-        cancel_owned_controls(ctx, ids);
-    } else if let Some(registration) = ctx.viewport_registration(viewport) {
-        let key = egui::Id::unique("playback_pending_control_finish").with(viewport);
-        ctx.data_mut(|data| {
-            let mut pending = data
-                .get_temp::<(egui::ViewportRegistration, Vec<egui::Id>)>(key)
-                .filter(|(old, _)| *old == registration)
-                .map(|(_, ids)| ids)
-                .unwrap_or_default();
-            for id in ids {
-                if !pending.contains(&id) {
-                    pending.push(id);
-                }
+impl egui::Plugin for PlaybackInputPlugin {
+    fn debug_name(&self) -> &'static str {
+        "miv_playback_input"
+    }
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        self.pending.retain(|&(registration, id)| {
+            if ctx.viewport_registration(registration.viewport_id()) != Some(registration) {
+                return false;
             }
-            data.insert_temp(key, (registration, pending));
+            if registration.viewport_id() != input.viewport_id {
+                return true;
+            }
+            ctx.cancel_pointer_button_for(registration, egui::PointerButton::Primary, id);
+            false
         });
     }
 }
 
-pub(crate) fn finish_pending_controls(ctx: &egui::Context) {
-    let viewport = ctx.viewport_id();
-    let key = egui::Id::unique("playback_pending_control_finish").with(viewport);
-    type Pending = (egui::ViewportRegistration, Vec<egui::Id>);
-    let pending = ctx.data_mut(|data| {
-        let pending = data.get_temp::<Pending>(key);
-        data.remove::<Pending>(key);
-        pending
-    });
-    if let Some((registration, ids)) = pending
-        && ctx.viewport_registration(viewport) == Some(registration)
-    {
-        cancel_owned_controls(ctx, ids);
+pub(crate) fn record_pressed_control(
+    ctx: &egui::Context,
+    ids: impl IntoIterator<Item = egui::Id>,
+) -> Option<(egui::ViewportRegistration, egui::Id)> {
+    let _ = ctx.plugin_or_default::<PlaybackInputPlugin>();
+    if !ctx.input(|i| i.pointer.primary_down()) {
+        return None;
+    }
+    let id = ids.into_iter().find(|id| {
+        ctx.dragged_id() == Some(*id)
+            || ctx
+                .read_response(*id)
+                .is_some_and(|r| r.is_pointer_button_down_on())
+    })?;
+    Some((ctx.viewport_registration(ctx.viewport_id())?, id))
+}
+
+pub(crate) fn queue_control_finish(
+    ctx: &egui::Context,
+    owner: (egui::ViewportRegistration, egui::Id),
+) {
+    let handle = ctx.plugin_or_default::<PlaybackInputPlugin>();
+    let mut plugin = handle.lock();
+    if !plugin.pending.contains(&owner) {
+        plugin.pending.push(owner);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playback_input_termination_discards_retired_registration() {
+        let ctx = egui::Context::default();
+        let child = egui::ViewportId::from_hash_of("retired_playback");
+        let mut raw = egui::RawInput {
+            viewport_id: child,
+            ..Default::default()
+        };
+        raw.viewports.entry(child).or_default().parent = Some(egui::ViewportId::ROOT);
+        ctx.run_ui(raw, |ui| {
+            record_pressed_control(ui.ctx(), []);
+        })
+        .drop_without_applying_deltas();
+        let registration = ctx.viewport_registration(child).unwrap();
+        queue_control_finish(&ctx, (registration, egui::Id::unique("old_drag")));
+        ctx.run_ui(Default::default(), |ui| {
+            ui.ctx().approve_viewport_retirement(registration);
+        })
+        .drop_without_applying_deltas();
+        assert!(ctx.viewport_registration(child).is_none());
+        ctx.run_ui(Default::default(), |_| {})
+            .drop_without_applying_deltas();
+        assert!(
+            ctx.plugin::<PlaybackInputPlugin>()
+                .lock()
+                .pending
+                .is_empty()
+        );
+        ctx.run_ui(Default::default(), |ui| {
+            ui.ctx()
+                .show_viewport_deferred(child, Default::default(), |_, _| {});
+        })
+        .drop_without_applying_deltas();
+        assert_ne!(ctx.viewport_registration(child), Some(registration));
+        queue_control_finish(&ctx, (registration, egui::Id::unique("old_drag")));
+        ctx.run_ui(Default::default(), |_| {})
+            .drop_without_applying_deltas();
+        assert!(
+            ctx.plugin::<PlaybackInputPlugin>()
+                .lock()
+                .pending
+                .is_empty()
+        );
+    }
 
     #[test]
     fn playback_overflow_groups_split_only_when_too_wide_and_scroll() {

@@ -119838,7 +119838,7 @@ mod playback_overflow_handoff_tests {
     use eframe::egui;
     #[test]
     fn playback_overflow_nonroot_drag_handoff_ends_only_owner_before_reactivation() {
-        for passive_first in [false, true] {
+        for (passive_first, next_case) in [(true, 0), (false, 0), (false, 1), (false, 2)] {
             let mut app = super::setup_app_for_test();
             app.fullscreen_idx = Some(0);
             let ctx = egui::Context::default();
@@ -119858,6 +119858,7 @@ mod playback_overflow_handoff_tests {
                 raw
             };
             let mut volume_rect = egui::Rect::NOTHING;
+            let mut other_rect = egui::Rect::NOTHING;
             let mut run_music = |app: &mut super::App, events, presentation| {
                 let output = ctx.run_ui(raw(owner, events), |ui| {
                     let hud = egui::Rect::from_min_size(
@@ -119877,14 +119878,32 @@ mod playback_overflow_handoff_tests {
                     {
                         volume_rect = response.rect;
                     }
+                    if let Some(response) =
+                        ctx.read_response(ui.scope_id().with(("music_hud_play", 0usize)))
+                    {
+                        other_rect = response.rect;
+                    }
+                    let volume_down = ctx
+                        .read_response(ui.scope_id().with(("music_hud_vol", 0usize)))
+                        .is_some_and(|r| r.is_pointer_button_down_on());
+                    let play_down = ctx
+                        .read_response(ui.scope_id().with(("music_hud_play", 0usize)))
+                        .is_some_and(|r| r.is_pointer_button_down_on());
+                    ctx.data_mut(|data| {
+                        data.insert_temp(
+                            egui::Id::unique("handoff_new_press_owner"),
+                            (volume_down, play_down),
+                        )
+                    });
                 });
                 crate::egui_output::discard_headless_output(output);
-                volume_rect.center()
+                (volume_rect.center(), other_rect.center())
             };
             use crate::ui_music_panels::MusicHudPresentation::{Interactive, Passive};
             let mut pos = egui::Pos2::ZERO;
+            let mut other = egui::Pos2::ZERO;
             for _ in 0..3 {
-                pos = run_music(&mut app, vec![], Interactive);
+                (pos, other) = run_music(&mut app, vec![], Interactive);
             }
             assert!(pos.is_finite());
             let button = |pos, pressed| egui::Event::PointerButton {
@@ -119933,15 +119952,44 @@ mod playback_overflow_handoff_tests {
             if passive_first {
                 run_music(&mut app, vec![], Passive);
             }
-            for delta in [30.0, 50.0] {
+            let next_pos = if next_case == 2 { other } else { pos };
+            let mut events = vec![button(pos, false)];
+            if next_case != 0 {
+                events.push(egui::Event::PointerMoved(next_pos));
+                events.push(button(next_pos, true));
+            }
+            run_music(&mut app, events, Interactive);
+            assert_eq!(app.settings.video_volume, volume);
+            assert_eq!(
+                crate::settings::save_generation(),
+                saved,
+                "old release must not persist twice"
+            );
+            assert_eq!(
+                ctx.viewport_for(owner, |v| v.input.pointer.primary_down()),
+                next_case != 0,
+                "fresh press must survive cancellation"
+            );
+            let (volume_down, play_down) = ctx
+                .data(|data| {
+                    data.get_temp::<(bool, bool)>(egui::Id::unique("handoff_new_press_owner"))
+                })
+                .unwrap();
+            assert_eq!(volume_down, next_case == 1);
+            assert_eq!(play_down, next_case == 2);
+            if next_case == 1 {
                 run_music(
                     &mut app,
-                    vec![egui::Event::PointerMoved(pos + egui::vec2(delta, 0.0))],
+                    vec![egui::Event::PointerMoved(next_pos + egui::vec2(30.0, 0.0))],
                     Interactive,
                 );
-                assert!(ctx.viewport_for(owner, |v| v.interact_widgets.dragged.is_none()));
-                assert_eq!(app.settings.video_volume, volume);
-                assert_eq!(crate::settings::save_generation(), saved);
+                assert!(
+                    ctx.viewport_for(owner, |v| v.interact_widgets.dragged.is_some()),
+                    "new press of the same slider must start a new drag"
+                );
+            } else if next_case == 2 {
+                // The distinct Play button must also retain its new press.
+                assert!(ctx.viewport_for(owner, |v| v.input.pointer.primary_down()));
             }
             assert_eq!(
                 ctx.viewport_for(egui::ViewportId::ROOT, |v| v.interact_widgets.dragged),

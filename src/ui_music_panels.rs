@@ -1957,7 +1957,6 @@ impl App {
         // するが、モーダル仕様として HUD 側でも明示的に止める (Codex 5c-A P2、多層防御)。
         presentation: MusicHudPresentation,
     ) -> [egui::Rect; 2] {
-        crate::video::playback_controls::finish_pending_controls(ui.ctx());
         crate::cvd_sim::add_indicator_obstacle(ui.ctx(), hud_rect);
         let interactive = presentation == MusicHudPresentation::Interactive;
         let pos = chrome.position_secs;
@@ -2431,6 +2430,8 @@ pub(crate) struct MusicHudRuntime {
     #[cfg(windows)]
     scope: Option<(egui::Context, egui::Id, usize, egui::ViewportId)>,
     #[cfg(windows)]
+    pressed: Option<(egui::ViewportRegistration, egui::Id)>,
+    #[cfg(windows)]
     popup_rect: Option<egui::Rect>,
     #[cfg(windows)]
     panel_rect: Option<egui::Rect>,
@@ -2444,6 +2445,7 @@ impl MusicHudRuntime {
         self.source.is_none()
             && self.frame.is_none()
             && self.scope.is_none()
+            && self.pressed.is_none()
             && self.places.iter().all(Option::is_none)
             && self.popup_rect.is_none()
             && self.panel_rect.is_none()
@@ -2896,15 +2898,13 @@ impl App {
         self.music_playback_popup = PlaybackPopup::Closed;
         self.music_speed_wheel_remainder = 0.0;
         #[cfg(windows)]
-        if let Some((ctx, scope, fs_idx, viewport)) = &self.music_hud_runtime.scope {
-            let ids = MUSIC_FALLING
-                .into_iter()
-                .filter_map(|item| {
-                    self.music_hud_runtime.places[item as usize]
-                        .map(|place| music_control_id(*scope, *fs_idx, item, place))
-                })
-                .collect();
-            crate::video::playback_controls::finish_controls_in_viewport(ctx, *viewport, ids);
+        {
+            let owner = self.music_hud_runtime.pressed.take();
+            if let Some(owner) = owner
+                && let Some((ctx, _, _, _)) = &self.music_hud_runtime.scope
+            {
+                crate::video::playback_controls::queue_control_finish(ctx, owner);
+            }
         }
         if self.music_hud_last_volume_target.take().is_some() {
             self.settings.save();
@@ -3339,6 +3339,13 @@ fn draw_music_playback_row_with_popup(
     }
     if owned_popup_wheel {
         consume_music_popup_wheel(ui.ctx());
+    }
+    if interactive {
+        let scope = ui.scope_id();
+        let ids = MUSIC_FALLING.into_iter().filter_map(|item| {
+            runtime.places[item as usize].map(|place| music_control_id(scope, fs_idx, item, place))
+        });
+        runtime.pressed = crate::video::playback_controls::record_pressed_control(ui.ctx(), ids);
     }
     actions
 }

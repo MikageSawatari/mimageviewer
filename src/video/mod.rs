@@ -5939,7 +5939,17 @@ fn send_native_overlay_command(
         Command::SeekToStartAndPlay => NativeVideoOutputEvent::SeekToStartAndPlay,
         Command::TogglePlay => NativeVideoOutputEvent::TogglePlay,
         Command::ToggleMute => NativeVideoOutputEvent::ToggleMute,
-        Command::FinishVolumeDrag { volume } => NativeVideoOutputEvent::FinishVolumeDrag { volume },
+        Command::FinishVolumeDrag {
+            volume,
+            source_epoch: origin,
+        } => {
+            send_native_output_event(
+                tx,
+                origin,
+                NativeVideoOutputEvent::FinishVolumeDrag { volume },
+            );
+            return;
+        }
         Command::SetVolume { volume, persist } => {
             NativeVideoOutputEvent::SetVolume { volume, persist }
         }
@@ -9138,7 +9148,7 @@ fn run_native_video_output(
                     }
                     NativeVideoOutputCommand::SetHudDimmed { dimmed } => {
                         cur_hud_dimmed = dimmed;
-                        presenter.set_overlay_hud_dimmed(dimmed);
+                        presenter.set_overlay_hud_dimmed(dimmed, source.source_epoch);
                     }
                     NativeVideoOutputCommand::SetTextContrast { contrast } => {
                         cur_text_contrast = contrast;
@@ -9709,7 +9719,8 @@ fn run_native_video_output(
                             new_presenter
                                 .set_video_display_mirror(cur_video_display_mirror, None)?;
                             new_presenter.set_overlay_audio_only(config.audio_only);
-                            new_presenter.set_overlay_hud_dimmed(cur_hud_dimmed);
+                            new_presenter
+                                .set_overlay_hud_dimmed(cur_hud_dimmed, source.source_epoch);
                             new_presenter.set_overlay_checked(cur_checked);
                             new_presenter
                                 .set_overlay_fallback_file_name(cur_fallback_file_name.clone());
@@ -10740,8 +10751,8 @@ fn run_native_video_output(
                                         NativeVideoOutputEvent::ToggleContinuous,
                                     );
                                 }
-                                crate::video::native_presenter::NativeOverlayCommand::FinishVolumeDrag { volume } => {
-                                    send_native_output_event(&ui_event_tx, event_epoch, NativeVideoOutputEvent::FinishVolumeDrag { volume });
+                                crate::video::native_presenter::NativeOverlayCommand::FinishVolumeDrag { volume, source_epoch: origin } => {
+                                    send_native_output_event(&ui_event_tx, origin, NativeVideoOutputEvent::FinishVolumeDrag { volume });
                                 }
                                 crate::video::native_presenter::NativeOverlayCommand::SetVolume {
                                     volume,
