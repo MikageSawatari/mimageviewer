@@ -281,6 +281,19 @@ impl Default for LightV6ColorizeAddon {
     }
 }
 impl LightV6ColorizeAddon {
+    #[cfg(test)]
+    pub(crate) fn queue_completion_for_test(&mut self, state: InstallationState) {
+        assert!(!matches!(self.worker, Worker::Running(_)));
+        assert!(matches!(self.snapshot().state, InstallationState::Checking));
+        let (tx, rx) = mpsc::channel();
+        tx.send(Message::Complete(state, AddonEvent::StatusChanged))
+            .unwrap();
+        self.worker = Worker::Running(Running {
+            task: Task::Startup,
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+        });
+    }
     /// An inert running installer for GUI admission tests; never spawns or downloads.
     #[cfg(test)]
     pub(crate) fn running_install_for_test(&mut self) -> Arc<AtomicBool> {

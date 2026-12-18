@@ -357,6 +357,7 @@ impl AdjustmentFixture {
             false,
             &mut false,
             &crate::ui_sana_colorize::AiColorizePanelAvailability {
+                light_v6_installed: false,
                 sana: crate::final_composite::AiColorizeAvailability {
                     kind: crate::final_composite::AiColorizeAvailabilityKind::Ready,
                     revision: 1,

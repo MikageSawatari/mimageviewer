@@ -8,9 +8,31 @@ use eframe::egui;
 pub(crate) struct AiColorizePanelAvailability {
     pub sana: AiColorizeAvailability,
     pub light_v6: AiColorizeAvailability,
+    /// Published add-on state, distinct from the runner's provider decision.
+    pub light_v6_installed: bool,
 }
 
 impl AiColorizePanelAvailability {
+    pub(crate) fn select_method(
+        &self,
+        params: &mut ColorizeParams,
+        method: ColorizeMethod,
+    ) -> (bool, bool) {
+        let model = method.ai_model().expect("AI method has a model");
+        let availability = self.get(model);
+        if model == AiColorizeInputKind::LightV6
+            && self.light_v6_installed
+            && availability.kind == AiColorizeAvailabilityKind::Checking
+        {
+            // Only execution-target selection is pending. Keep Checking for the
+            // status display, but do not send an installed model to setup.
+            let changed = params.method != method;
+            params.method = method;
+            (changed, false)
+        } else {
+            select_ai_method(params, availability, method)
+        }
+    }
     pub(crate) fn get(&self, model: AiColorizeInputKind) -> &AiColorizeAvailability {
         match model {
             AiColorizeInputKind::Sana => &self.sana,
@@ -88,7 +110,7 @@ pub(crate) fn draw_method(
             crate::ai::model_footprint::draw_addon(ui, addon);
         });
         if ai.clicked() {
-            let result = select_ai_method(params, model_availability, method);
+            let result = availability.select_method(params, method);
             *changed |= result.0;
             if result.1 {
                 setup_requested = Some(model);
@@ -233,6 +255,7 @@ mod tests {
 
     fn panel_availability(sana: &AiColorizeAvailability) -> AiColorizePanelAvailability {
         AiColorizePanelAvailability {
+            light_v6_installed: false,
             sana: sana.clone(),
             light_v6: AiColorizeAvailability {
                 kind: AiColorizeAvailabilityKind::Ready,

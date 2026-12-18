@@ -17,6 +17,7 @@ const COMPLETED_MODE_RESTRICTED: &str = "AI 着色モデルを追加しました
 const MODE_GUIDE: &str =
     "AI 着色は AI 機能が「高画質」のときに動きます (環境設定 → 全体設定 →「表示時の AI 処理」)。";
 pub(crate) const DIALOG_TITLE: &str = "AI 着色モデル (Sana)";
+const OTHER_MODEL_BUSY: &str = "ほかの追加モデルを取得中です";
 const V6_MODE_GUIDE: &str = "AI 着色 (V6) は「表示時の AI 処理」が「軽量」「高画質」のときに動きます (環境設定 → 全体設定)。";
 const V6_COMPLETED_MODE_RESTRICTED: &str = "AI 着色モデルを追加しました。AI 着色 (V6) を使うには、環境設定 → 全体設定 →「表示時の AI 処理」を「軽量」または「高画質」にしてから選んでください。";
 
@@ -183,18 +184,18 @@ impl App {
             }
         };
         if other_running {
-            self.show_feedback_warning("ほかの追加モデルを取得中です".into());
+            self.show_feedback_warning(OTHER_MODEL_BUSY.into());
             return false;
         }
         if let Some(dialog) = &self.sana_colorize_setup.dialog {
             match dialog.phase {
                 Phase::Running => {
-                    self.show_feedback_warning("ほかの追加モデルを取得中です".into());
+                    if dialog.model != model {
+                        self.show_feedback_warning(OTHER_MODEL_BUSY.into());
+                    }
                     return false;
                 }
-                Phase::Done | Phase::Cancelled | Phase::Error(_) => {
-                    self.sana_colorize_setup.close()
-                }
+                Phase::Done | Phase::Cancelled | Phase::Error(_) => {}
                 _ => return false,
             }
         }
@@ -217,6 +218,7 @@ impl App {
         }
         let running = colorize_addon!(self, model, addon =>
             addon.is_busy() && addon.operation() != AddonOperation::None);
+        self.sana_colorize_setup.close();
         self.sana_colorize_setup.dialog = Some(Dialog {
             model,
             owner,
@@ -244,7 +246,10 @@ impl App {
             self.sana_colorize_setup.phase(Phase::Error(error));
         }
     }
-    fn ai_colorize_preferences_view(&self, model: AiColorizeInputKind) -> PreferencesView {
+    pub(crate) fn ai_colorize_preferences_view(
+        &self,
+        model: AiColorizeInputKind,
+    ) -> PreferencesView {
         macro_rules! view {
             ($addon:expr, $module:ident) => {{
                 use crate::$module::InstallationState;
@@ -303,6 +308,7 @@ impl App {
         if !view.can_remove || view.busy {
             return false;
         }
+        self.sana_colorize_setup.close();
         self.sana_colorize_setup.dialog = Some(Dialog {
             model,
             owner: None,
@@ -325,10 +331,7 @@ impl App {
             }
         }
         if let Some(model) = remove {
-            if self.request_ai_colorize_removal(model) {
-                self.pref_state = None;
-                self.show_preferences = false;
-            }
+            self.request_ai_colorize_removal(model);
         }
         if let Some(model) = folder
             && self.sana_colorize_setup.folder_result.is_none()
@@ -353,6 +356,9 @@ impl App {
             }
         }
     }
+    fn ai_colorize_addons_busy(&self) -> bool {
+        self.sana_colorize_addon.is_busy() || self.light_v6_colorize_addon.is_busy()
+    }
     pub(crate) fn service_sana_colorize_setup(&mut self, ctx: &egui::Context) {
         // Both packs progress while hidden. Each receipt is consumed exactly once.
         for model in [AiColorizeInputKind::Sana, AiColorizeInputKind::LightV6] {
@@ -360,9 +366,9 @@ impl App {
             if let Some(event) = colorize_addon!(self, model, addon => addon.poll()) {
                 self.ai_colorize_setup_event(model, event);
             }
-            if colorize_addon!(self, model, addon => addon.is_busy()) {
-                ctx.request_repaint_after(std::time::Duration::from_millis(100));
-            }
+        }
+        if self.ai_colorize_addons_busy() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
     pub(crate) fn poll_sana_colorize_setup(&mut self, ctx: &egui::Context) {
@@ -443,7 +449,7 @@ impl App {
                 }
             }
         }
-        if self.sana_colorize_addon.is_busy()
+        if self.ai_colorize_addons_busy()
             || self
                 .sana_colorize_setup
                 .dialog
@@ -1221,23 +1227,225 @@ mod tests {
         assert!(setup.dialog.is_none());
     }
 
+    fn installed_ai_colorize_models_for_test(app: &mut App) {
+        app.sana_colorize_addon.queue_completion_for_test(
+            crate::sana_colorize_addon::Snapshot::installed_for_test(1).state,
+        );
+        app.light_v6_colorize_addon.queue_completion_for_test(
+            crate::light_v6_colorize_addon::Snapshot::installed_for_test(1).state,
+        );
+        app.sana_colorize_addon.poll();
+        app.light_v6_colorize_addon.poll();
+    }
+
+    fn light_v6_missing_preferences_view_for_test() -> PreferencesView {
+        let mut app = crate::app::setup_app_for_test();
+        app.light_v6_colorize_addon = crate::light_v6_colorize_addon::LightV6ColorizeAddon::new(
+            "addons/light-v6-colorize".into(),
+        );
+        app.light_v6_colorize_addon
+            .queue_completion_for_test(crate::light_v6_colorize_addon::InstallationState::Missing);
+        app.light_v6_colorize_addon.poll();
+        app.ai_colorize_preferences_view(AiColorizeInputKind::LightV6)
+    }
+
+    #[test]
+    fn ai_colorize_v6_removal_and_confirmation_cancel_preserve_preference_draft() {
+        use egui_kittest::kittest::Queryable;
+        for model in [AiColorizeInputKind::Sana, AiColorizeInputKind::LightV6] {
+            let mut app = crate::app::setup_app_for_test();
+            installed_ai_colorize_models_for_test(&mut app);
+            let settings = (*app.settings).clone();
+            app.install_headless_preferences_state(settings);
+            app.show_preferences = true;
+            let original = app.settings.ai_feature_mode;
+            assert_ne!(original, AiFeatureMode::Disabled);
+            let state = app.pref_state.as_mut().unwrap();
+            state.settings.ai_feature_mode = AiFeatureMode::Disabled;
+            state.sana_colorize_remove_requested = Some(model);
+            app.process_sana_colorize_preferences_requests(&egui::Context::default());
+            assert!(app.show_preferences);
+            assert_eq!(
+                app.pref_state.as_ref().unwrap().settings.ai_feature_mode,
+                AiFeatureMode::Disabled
+            );
+            assert_eq!(app.settings.ai_feature_mode, original);
+            assert!(matches!(
+                app.sana_colorize_setup.dialog.as_ref().unwrap().phase,
+                Phase::RemoveConfirm
+            ));
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(800.0, 600.0))
+                .build_ui_state(
+                    |ui, app: &mut crate::app::AppTestEnvForTest| {
+                        app.show_sana_colorize_setup(ui.ctx())
+                    },
+                    app,
+                );
+            harness.run();
+            harness.get_by_label("今はしない").click();
+            harness.run();
+            let app = harness.state();
+            assert!(app.sana_colorize_setup.dialog.is_none());
+            assert!(app.show_preferences);
+            assert_eq!(
+                app.pref_state.as_ref().unwrap().settings.ai_feature_mode,
+                AiFeatureMode::Disabled
+            );
+            assert_eq!(app.settings.ai_feature_mode, original);
+        }
+    }
+
+    #[test]
+    fn ai_colorize_v6_refused_removal_preserves_finished_result_and_error_dialog() {
+        for model in [AiColorizeInputKind::Sana, AiColorizeInputKind::LightV6] {
+            for installed in [false, true] {
+                let mut app = crate::app::setup_app_for_test();
+                if installed {
+                    installed_ai_colorize_models_for_test(&mut app);
+                    colorize_addon!(app, model, addon => addon.running_install_for_test());
+                } else {
+                    app.sana_colorize_addon
+                        .queue_completion_for_test(InstallationState::Missing);
+                    app.light_v6_colorize_addon.queue_completion_for_test(
+                        crate::light_v6_colorize_addon::InstallationState::Missing,
+                    );
+                    app.sana_colorize_addon.poll();
+                    app.light_v6_colorize_addon.poll();
+                    assert!(!app.ai_colorize_preferences_view(model).busy);
+                }
+                app.sana_colorize_setup.dialog = Some(Dialog {
+                    model,
+                    owner: None,
+                    phase: Phase::Error("keep result".into()),
+                });
+                assert!(!app.request_ai_colorize_removal(model));
+                assert!(
+                    matches!(&app.sana_colorize_setup.dialog.as_ref().unwrap().phase, Phase::Error(error) if error == "keep result")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ai_colorize_v6_transition_refusal_preserves_terminal_dialog() {
+        for model in [AiColorizeInputKind::Sana, AiColorizeInputKind::LightV6] {
+            for phase in [
+                Phase::Done,
+                Phase::Cancelled,
+                Phase::Error("keep result".into()),
+            ] {
+                let mut app = crate::app::setup_app_for_test();
+                let ctx = egui::Context::default();
+                app.sana_colorize_setup.dialog = Some(Dialog {
+                    model,
+                    owner: None,
+                    phase,
+                });
+                let owner = app.build_window_context_for_test(1_020_004, |_| {});
+                app.with_owner_viewer_context(owner, |app| {
+                    let (_tx, rx) = mpsc::channel();
+                    app.zip_enumerate_pending = Some(Box::new(crate::app::ZipEnumeratePending {
+                        auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
+                        zip_path: PathBuf::from("fixture.zip"),
+                        presentation: crate::app::ZipEnumerationPresentation::Existing(
+                            crate::app::StartupListIntent::ExplicitList,
+                        ),
+                        input_seq: 0,
+                        cancel: Arc::new(AtomicBool::new(false)),
+                        rx,
+                    }));
+                    assert!(app.depth_modal_entry_waiting_for_transition());
+                    let previous = std::mem::discriminant(
+                        &app.sana_colorize_setup.dialog.as_ref().unwrap().phase,
+                    );
+                    assert!(!app.request_ai_colorize_setup(&ctx, Some(owner), model));
+                    let dialog = app.sana_colorize_setup.dialog.as_ref().unwrap();
+                    assert_eq!(dialog.model, model);
+                    assert_eq!(std::mem::discriminant(&dialog.phase), previous);
+                    if let Phase::Error(error) = &dialog.phase {
+                        assert_eq!(error, "keep result");
+                    }
+                })
+                .unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn light_v6_poll_requests_repaint_when_only_v6_is_busy() {
+        let mut app = crate::app::setup_app_for_test();
+        installed_ai_colorize_models_for_test(&mut app);
+        assert!(!app.ai_colorize_addons_busy());
+        let ctx = egui::Context::default();
+        for _ in 0..5 {
+            ctx.run_ui(Default::default(), |ui| {
+                app.poll_sana_colorize_setup(ui.ctx())
+            })
+            .drop_without_applying_deltas();
+        }
+        let idle = ctx.run_ui(Default::default(), |ui| {
+            app.poll_sana_colorize_setup(ui.ctx())
+        });
+        assert!(
+            idle.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+                > std::time::Duration::from_millis(100)
+        );
+        idle.drop_without_applying_deltas();
+        let _cancel = app.light_v6_colorize_addon.running_install_for_test();
+        assert!(!app.sana_colorize_addon.is_busy());
+        assert!(app.ai_colorize_addons_busy());
+        let output = ctx.run_ui(Default::default(), |ui| {
+            app.poll_sana_colorize_setup(ui.ctx())
+        });
+        assert!(
+            output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+                <= std::time::Duration::from_millis(100)
+        );
+        output.drop_without_applying_deltas();
+    }
+
     #[test]
     fn ai_colorize_v6_running_refuses_other_model_download_and_removal_without_cancelling() {
         for model in [AiColorizeInputKind::Sana, AiColorizeInputKind::LightV6] {
             let mut app = crate::app::setup_app_for_test();
             let ctx = egui::Context::default();
-            app.sana_colorize_addon
-                .set_state_for_test(InstallationState::Missing);
-            app.light_v6_colorize_addon
-                .set_state_for_test(crate::light_v6_colorize_addon::InstallationState::Missing);
+            installed_ai_colorize_models_for_test(&mut app);
             let cancel = colorize_addon!(app, model, addon => addon.running_install_for_test());
             assert!(app.request_ai_colorize_setup(&ctx, None, model));
             let other = match model {
                 AiColorizeInputKind::Sana => AiColorizeInputKind::LightV6,
                 AiColorizeInputKind::LightV6 => AiColorizeInputKind::Sana,
             };
+            let notices = app.feedback_toasts_for_test.len();
+            assert!(!app.request_ai_colorize_setup(&ctx, None, model));
+            assert_eq!(app.feedback_toasts_for_test.len(), notices);
             assert!(!app.request_ai_colorize_setup(&ctx, None, other));
-            assert!(!app.request_ai_colorize_removal(other));
+            assert_eq!(app.feedback_toasts_for_test.len(), notices + 1);
+            assert_eq!(
+                app.feedback_toasts_for_test.last().unwrap().0,
+                OTHER_MODEL_BUSY
+            );
+            assert!(app.ai_colorize_preferences_view(other).can_remove);
+            assert!(!app.ai_colorize_preferences_view(other).busy);
+            let settings = (*app.settings).clone();
+            app.install_headless_preferences_state(settings);
+            app.show_preferences = true;
+            let state = app.pref_state.as_mut().unwrap();
+            state.settings.ai_feature_mode = AiFeatureMode::Disabled;
+            state.sana_colorize_remove_requested = Some(other);
+            app.process_sana_colorize_preferences_requests(&ctx);
+            assert_eq!(app.feedback_toasts_for_test.len(), notices + 2);
+            assert_eq!(
+                app.feedback_toasts_for_test.last().unwrap().0,
+                OTHER_MODEL_BUSY
+            );
+            assert!(app.show_preferences);
+            assert_eq!(
+                app.pref_state.as_ref().unwrap().settings.ai_feature_mode,
+                AiFeatureMode::Disabled
+            );
             assert!(!cancel.load(Ordering::Relaxed));
             let dialog = app.sana_colorize_setup.dialog.as_ref().unwrap();
             assert_eq!(dialog.model, model);
@@ -1350,8 +1558,8 @@ mod tests {
             .unwrap()
             .sana_colorize_remove_requested = Some(AiColorizeInputKind::Sana);
         app.process_sana_colorize_preferences_requests(&egui::Context::default());
-        assert!(app.pref_state.is_none());
-        assert!(!app.show_preferences);
+        assert!(app.pref_state.is_some());
+        assert!(app.show_preferences);
         for event in [
             AddonEvent::Cancelled,
             AddonEvent::Removed,
@@ -1408,6 +1616,7 @@ mod tests {
     fn light_v6_setup_and_preferences_show_license_source_and_size() {
         use egui_kittest::kittest::Queryable;
         for preferences in [false, true] {
+            let view = light_v6_missing_preferences_view_for_test();
             let mut harness = crate::test_ui::builder()
                 .with_context_setup(crate::ui_fonts::configure_fonts)
                 .with_size(egui::vec2(1093.0, 900.0))
@@ -1415,10 +1624,7 @@ mod tests {
                     if preferences {
                         let _ = draw_preferences_for(
                             ui,
-                            &PreferencesView {
-                                size: Some(191_335_312),
-                                ..Default::default()
-                            },
+                            &view,
                             AiFeatureMode::HighQuality,
                             AiColorizeInputKind::LightV6,
                         );
@@ -1440,11 +1646,15 @@ mod tests {
             harness.get_by_label("入手元: Hugging Face sharky172/manga-light-colorizer");
             harness.get_by_label("LICENSE・NOTICE をモデルと一緒に保存します。");
             harness.get_by_label("ライセンス本文");
-            harness.get_by_label(if preferences {
-                "モデルの大きさ: 約 191 MB"
+            if preferences {
+                assert!(
+                    harness
+                        .query_by_label("モデルの大きさ: 約 191 MB")
+                        .is_none()
+                );
             } else {
-                "大きさ: 約 191 MB"
-            });
+                harness.get_by_label("大きさ: 約 191 MB");
+            }
             harness.get_by_label("ダウンロード");
         }
     }
@@ -1548,6 +1758,7 @@ mod tests {
             use super::super::*;
 
             fn snapshot(preferences: bool, light: bool, name: &str) {
+                let view = light_v6_missing_preferences_view_for_test();
                 let mut harness = crate::test_ui::builder()
                     .with_context_setup(crate::ui_fonts::configure_fonts)
                     .with_size(if preferences {
@@ -1568,12 +1779,7 @@ mod tests {
                         if preferences {
                             let _ = draw_preferences_for(
                                 ui,
-                                &PreferencesView {
-                                    status: "未導入です".into(),
-                                    size: Some(191_335_312),
-                                    path: PathBuf::from("addons/light-v6-colorize"),
-                                    ..Default::default()
-                                },
+                                &view,
                                 AiFeatureMode::HighQuality,
                                 AiColorizeInputKind::LightV6,
                             );

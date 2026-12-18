@@ -9445,6 +9445,7 @@ mod ai_colorize_snapshot_tests {
         }
         let mut slots = crate::colorize::ColorizePresetSlots::default();
         let availability = crate::ui_sana_colorize::AiColorizePanelAvailability {
+            light_v6_installed: false,
             sana: crate::final_composite::AiColorizeAvailability { kind, revision: 1 },
             light_v6: crate::final_composite::AiColorizeAvailability {
                 kind: crate::final_composite::AiColorizeAvailabilityKind::Ready,
@@ -11044,6 +11045,19 @@ mod bookmark_title_edit_tests {
 }
 
 impl App {
+    pub(crate) fn ai_colorize_panel_availability(
+        &self,
+    ) -> crate::ui_sana_colorize::AiColorizePanelAvailability {
+        use crate::ai::sana_colorize::input::AiColorizeInputKind;
+        crate::ui_sana_colorize::AiColorizePanelAvailability {
+            sana: self.ai_colorize_availability_for(AiColorizeInputKind::Sana),
+            light_v6: self.ai_colorize_availability_for(AiColorizeInputKind::LightV6),
+            light_v6_installed: matches!(
+                self.light_v6_colorize_addon.snapshot().state,
+                crate::light_v6_colorize_addon::InstallationState::Installed(_)
+            ),
+        }
+    }
     /// 補正レイヤーモードへ入る共通の状態遷移。
     ///
     /// 左パネルのボタンと画像フルスクリーンのショートカットは、表示初期状態を
@@ -16783,14 +16797,7 @@ impl App {
         let mut manga_engine_preferences_requested = false;
         let mut model_management_requested = false;
         let upscale_user_models = self.upscale_user_options();
-        let ai_colorize_availability = crate::ui_sana_colorize::AiColorizePanelAvailability {
-            sana: self.ai_colorize_availability_for(
-                crate::ai::sana_colorize::input::AiColorizeInputKind::Sana,
-            ),
-            light_v6: self.ai_colorize_availability_for(
-                crate::ai::sana_colorize::input::AiColorizeInputKind::LightV6,
-            ),
-        };
+        let ai_colorize_availability = self.ai_colorize_panel_availability();
         let colorize_mono_decision = self.current_colorize_applicability(fs_idx);
         let colorize_stats = (edit_params.colorize.is_enabled()
             && edit_params.colorize.method == crate::colorize::ColorizeMethod::Lut

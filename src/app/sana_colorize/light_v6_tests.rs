@@ -13,6 +13,64 @@ fn fake_service() -> Arc<SanaColorizeService> {
 }
 
 #[test]
+fn light_v6_installed_checking_probe_radios_select_without_setup() {
+    use crate::colorize::{ColorizeMethod, ColorizeParams};
+    use egui_kittest::kittest::Queryable;
+    for (label, method) in [
+        ("AI 着色 (V6・色差)", ColorizeMethod::LightV6Chroma),
+        ("AI 着色 (V6・RGB)", ColorizeMethod::LightV6Rgb),
+    ] {
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.ai_feature_mode = M::Light;
+        app.light_v6_colorize_addon.set_state_for_test(
+            crate::light_v6_colorize_addon::Snapshot::installed_for_test(1).state,
+        );
+        app.reconcile_light_v6_colorize_service_with_probe(|| AdapterDisplayState::Checking);
+        let panel = app.ai_colorize_panel_availability();
+        assert!(panel.light_v6_installed);
+        assert_eq!(panel.light_v6.kind, AiColorizeAvailabilityKind::Checking);
+        assert!(app.sana_colorize.light_v6.service.get().is_none());
+        let mut params = ColorizeParams::default();
+        params.ai_mix = 165;
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(620.0, 700.0))
+            .build_ui_state(
+                move |ui, state: &mut (ColorizeParams, Option<AiColorizeInputKind>)| {
+                    state.1 =
+                        crate::ui_sana_colorize::draw_method(ui, &mut state.0, &panel, &mut false)
+                            .or(state.1);
+                    if state.0.method.is_ai() {
+                        crate::ui_sana_colorize::draw_controls(
+                            ui,
+                            &mut state.0,
+                            &panel.light_v6,
+                            &mut false,
+                            &mut false,
+                        );
+                    }
+                },
+                (params, None),
+            );
+        harness.run();
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::RadioButton, label)
+            .click();
+        harness.run();
+        assert_eq!(harness.state().0.method, method);
+        assert_eq!(harness.state().0.ai_mix, 165);
+        assert_eq!(harness.state().1, None);
+        harness.get_by_label("モデルを確認中です。確認が終わるまで白黒で表示します。");
+        assert!(!app.sana_colorize_setup.modal_open());
+        assert_eq!(
+            app.ai_colorize_availability_for(AiColorizeInputKind::LightV6)
+                .kind,
+            AiColorizeAvailabilityKind::Checking
+        );
+    }
+}
+
+#[test]
 fn light_v6_checking_probe_never_constructs_and_terminal_probe_fixes_target() {
     for (probe, expected) in [
         (

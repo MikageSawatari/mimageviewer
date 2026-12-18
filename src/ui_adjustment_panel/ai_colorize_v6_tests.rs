@@ -22,6 +22,7 @@ fn ai_colorize_v6_radios_route_setup_to_their_model_and_preserve_saved_values() 
             params.ai_tags.palette = 3;
             let before = params.clone();
             let panel = AiColorizePanelAvailability {
+                light_v6_installed: false,
                 sana: availability(kind.clone()),
                 light_v6: availability(kind),
             };
@@ -66,11 +67,13 @@ fn ai_colorize_v6_radios_use_independent_availability_and_show_unselected_reason
         let ready = availability(AiColorizeAvailabilityKind::Ready);
         let panel = if restricted == AiColorizeInputKind::Sana {
             AiColorizePanelAvailability {
+                light_v6_installed: false,
                 sana: blocked,
                 light_v6: ready,
             }
         } else {
             AiColorizePanelAvailability {
+                light_v6_installed: false,
                 sana: ready,
                 light_v6: blocked,
             }
@@ -147,6 +150,7 @@ fn ai_colorize_v6_ready_selection_changes_only_method_and_composition() {
 #[test]
 fn light_v6_unselected_mode_restriction_explains_light_and_high_quality() {
     let panel = AiColorizePanelAvailability {
+        light_v6_installed: false,
         sana: availability(AiColorizeAvailabilityKind::Ready),
         light_v6: availability(AiColorizeAvailabilityKind::ModeRestricted),
     };

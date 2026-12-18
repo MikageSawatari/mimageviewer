@@ -14404,21 +14404,41 @@ mod ai_model_info_tests {
             #[cfg(windows)]
             &[],
         );
-        state.sana_colorize_view.status = if installed {
-            "導入済みです"
-        } else {
-            "未導入です"
+        let mut app = crate::app::setup_app_for_test();
+        app.sana_colorize_addon = crate::sana_colorize_addon::SanaColorizeAddon::new(
+            r"C:\mIV\addons\sana-colorize".into(),
+        );
+        app.light_v6_colorize_addon = crate::light_v6_colorize_addon::LightV6ColorizeAddon::new(
+            r"C:\mIV\addons\light-v6-colorize".into(),
+        );
+        let mut sana = crate::sana_colorize_addon::Snapshot::installed_for_test(1).state;
+        let mut v6 = crate::light_v6_colorize_addon::Snapshot::installed_for_test(1).state;
+        if let crate::sana_colorize_addon::InstallationState::Installed(models) = &mut sana {
+            models.bytes = 2_700_000_000;
         }
-        .into();
-        state.sana_colorize_view.size = Some(2_700_000_000);
-        state.sana_colorize_view.path = r"C:\mIV\addons\sana-colorize".into();
-        state.sana_colorize_view.installed = installed;
-        state.sana_colorize_view.can_remove = installed;
-        state.light_v6_colorize_view.status = state.sana_colorize_view.status.clone();
-        state.light_v6_colorize_view.size = Some(191_000_000);
-        state.light_v6_colorize_view.path = r"C:\mIV\addons\light-v6-colorize".into();
-        state.light_v6_colorize_view.installed = installed;
-        state.light_v6_colorize_view.can_remove = installed;
+        if let crate::light_v6_colorize_addon::InstallationState::Installed(models) = &mut v6 {
+            models.bytes = 191_335_312;
+        }
+        app.sana_colorize_addon
+            .queue_completion_for_test(if installed {
+                sana
+            } else {
+                crate::sana_colorize_addon::InstallationState::Missing
+            });
+        app.light_v6_colorize_addon
+            .queue_completion_for_test(if installed {
+                v6
+            } else {
+                crate::light_v6_colorize_addon::InstallationState::Missing
+            });
+        app.sana_colorize_addon.poll();
+        app.light_v6_colorize_addon.poll();
+        use crate::ai::sana_colorize::input::AiColorizeInputKind;
+        state.sana_colorize_view = app.ai_colorize_preferences_view(AiColorizeInputKind::Sana);
+        state.light_v6_colorize_view =
+            app.ai_colorize_preferences_view(AiColorizeInputKind::LightV6);
+        assert_eq!(state.sana_colorize_view.size.is_some(), installed);
+        assert_eq!(state.light_v6_colorize_view.size.is_some(), installed);
         state
     }
 
