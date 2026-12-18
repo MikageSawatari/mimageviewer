@@ -88505,7 +88505,6 @@ mod tests {
             run(
                 &mut app,
                 vec![
-                    egui::Event::Ime(egui::ImeEvent::Enabled),
                     egui::Event::Ime(egui::ImeEvent::Preedit {
                         text: "変換".into(),
                         active_range_chars: None,
