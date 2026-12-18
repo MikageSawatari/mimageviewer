@@ -207,8 +207,11 @@ fn hint_panel(
                     &mut state.params,
                     &mut state.slots,
                     state.read_only,
-                    &availability,
-                    &mut false,
+                    &crate::ui_sana_colorize::AiColorizePanelAvailability {
+                        sana: availability.clone(),
+                        light_v6: availability,
+                    },
+                    &mut None,
                     None,
                     Some(stats()),
                 )
