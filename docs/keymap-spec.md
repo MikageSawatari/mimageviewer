@@ -2314,6 +2314,8 @@ CRLF は LF に正規化して件数を照合する。見開きの既存 snapsho
 `format_shortcut_label(label, keys)` は、キー名（複数なら ` / ` 区切り）に `[` または `]` が
 含まれる場合だけ `名前 (キー: キー名)` とする。それ以外は従来と同じ `名前 [キー名]`、
 未割り当て・空なら名前だけ。キー名の組み立てと表示規則を所有するkeymapに置き、各描画面はこの規則を共有する。
+キー単独の表示は `format_shortcut_key_token(keys)` を使い、`[キー名]` または `(キー: キー名)` とする。
+`format_shortcut_label` もこのtokenを使う。キーに続く「循環」等の説明も同じ包みに含める。
 
 次は4つのラベルhelperの全製品呼び出し元。利用者が角括弧キーを割り当てると、対象の表示が変わり得る。
 
@@ -2326,7 +2328,7 @@ CRLF は LF に正規化して件数を照合する。見開きの既存 snapsho
 | 部分補正の手動マスクの描画／消去・ツール選択 | `ui_adjustment_panel::draw_local_manual_mask_tool_panel` (`compact_action_label`) |
 | 本のブックマークパネルの現在ページ追加 | `ui_adjustment_panel::App::draw_bookmark_panel_body` (`chord_list_bracket_label`) |
 | 音楽の上部バーの情報パネル | `ui_fullscreen::draw_music_top_chrome_surface` (`chord_list_bracket_label`) |
-| 閲覧上部「…」のページ一覧・ナビゲータ・画像分析・ピクセルグリッド・ルーペ固定・左右反転・別ウィンドウの項目名 | `ui_fullscreen::App::fullscreen_overflow_panel_view` (`first_chord_bracket_label`) |
+| 閲覧上部「…」のページ一覧・ナビゲータ・ページめくりアニメーション・画像分析・ピクセルグリッド・ルーペ固定・左右反転・別ウィンドウの項目名 | `ui_fullscreen::App::fullscreen_overflow_panel_view` (`first_chord_bracket_label`) |
 | 閲覧上部バーの全画面／ウィンドウ切替・タイル・スライドショー・回転・情報パネル・360度・投影方式の吹き出し | `ui_fullscreen::App::draw_fs_hover_bar` (`first_chord_bracket_label` / `chord_list_bracket_label`) |
 
 追加で発見した同形の組み立ても共通化した。
@@ -2334,15 +2336,30 @@ CRLF は LF に正規化して件数を照合する。見開きの既存 snapsho
 | 表示の場所 | 呼び出し元の関数 |
 |---|---|
 | native動画・音楽の下部ボタンの吹き出し（速度を含む） | `overlay_draw::native_label_with_shortcut`、`ui_music_panels::label_with_shortcut` |
+| native動画ジャンプパネルのピン留め・ブックマーク | `overlay_draw::draw_native_jump_panel_body` → `native_label_with_shortcut` |
+| native動画の前／次ファイルの吹き出し | `overlay_draw::draw_native_file_navigation_ui` → `native_label_with_shortcut` |
+| native動画の上部「…」の別ウィンドウ表示・左右反転 | `overlay_draw::draw_native_more_popup` → `native_label_with_shortcut` |
+| native動画の上部バーのウィンドウ切替・360度・投影・音声モード・サムネイル一覧・Perfグラフ | `overlay_draw::draw_native_top_bar` → `native_label_with_shortcut` |
+| native動画のサムネイル一覧から動画に戻る | `overlay_draw::draw_native_top_bar_tile` → `native_label_with_shortcut` |
+| native動画シークプレビューのピン留め・ブックマーク | `render_core::NativeEguiOverlayState::render_logical_once` → `native_label_with_shortcut` |
 | 音楽の音量の吹き出し | `ui_music_panels::draw_music_falling_control` |
 | FXの吹き出し、mIV Soundツールバーの復帰案内 | `video::audio::AudioEffectsHudState::tooltip`、`App::effetune_toolbar_tooltip` |
-| 3D写真・3D写真の設定パネル・連結方式／横方向の吹き出し、見開き選択欄のキー表示 | `ui_fullscreen::App::draw_fs_hover_bar`、`draw_spread_mode_rows` |
+| 3D写真・3D写真の設定パネル・表示モード・連結方式／横方向の吹き出し、見開き選択欄と連結方式の行のキー表示 | `ui_fullscreen::App::draw_fs_hover_bar`、`draw_spread_mode_rows` |
+| 閲覧の境界案内の「最初に戻る」「最後に移動」 | `ui_fullscreen::App::draw_boundary_hint` |
+| 閲覧上部バーのズーム／フィットの循環案内 | `ui_fullscreen::App::draw_fs_hover_bar` |
 | 見開き切替の通知のキー表示 | `ui_fullscreen::App::apply_fullscreen_spread_mode` |
 | フォルダーの評価の吹き出し・アドレスバーの前／次フォルダー案内 | `ui_main::folder_rating_tooltip`、`App::render_address_bar` |
+| 評価の付与／解除の吹き出し | `ui_main::rating_tooltip` |
 | 画像分析のグレースケール／グリッドのキー表示 | `ui_analysis_panel::App::draw_analysis_panel` |
 | 補正パネルの「個別設定を解除」 | `ui_adjustment_panel::App::draw_adjustment_panel` → `Keymap::clear_adjust_label` |
+| 補正パネルのAIノイズ除去・モデル／フィルタ循環案内 | `Keymap::ui_cycle_label` を使う `ui_adjustment_panel` の描画 |
+| 閲覧の方向・連結方式・AI操作の通知 | `Keymap::ui_colon_label` を使う `ui_fullscreen` のキー処理、`apply_fullscreen_ai_model_selection`、`apply_fullscreen_post_filter_selection`、`apply_fullscreen_colorize_selection` |
+| 動画の拡大方式の通知 | `video::format_video_scale_feedback_label` |
 
 既定の角括弧キーは `VideoSpeedUp` と `VideoSpeedDown` だけであり、この変更で既定表示が変わるのは
 動画・音楽の速度ボタンの吹き出しだけ。操作の一覧・`?` のヘルプは `CommandDisplayRow.shortcut_labels` の
 キー列をそのまま表示し、この4つの包みhelperを通らないため、角括弧キーを再割り当てしてもこの書式変更の対象ではない。
-`[キー: 操作]` などキーと説明を一緒に囲む別形式や、固定マウス操作の説明は今回変更しない。
+`[キー: 操作]` のように説明を一緒に囲む通知も、角括弧キーではtokenの規則を使う。
+FXの復帰案内は既に丸括弧の文中なので、角括弧キーの場合は「キー ] または操作バーの FX」とし、括弧を重ねない。
+`ui_key_parts` は修飾キーと本体を別々のキーキャップとして示す書式なので対象外。
+固定マウス操作の説明は変更しない。本の見開きの固定キー案内もtokenを使うが、固定値2〜5なので表示は変わらない。

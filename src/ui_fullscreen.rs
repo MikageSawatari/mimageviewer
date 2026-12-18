@@ -37476,7 +37476,10 @@ impl App {
         };
         if !allowed {
             self.show_feedback_warning(format!(
-                "[{shortcut_label}:アップスケール]\nこの AI モード ({}) では {} を使いません",
+                "{}\nこの AI モード ({}) では {} を使いません",
+                crate::keymap::format_shortcut_key_token(&format!(
+                    "{shortcut_label}:アップスケール"
+                )),
                 self.settings.ai_feature_mode.label(),
                 label
             ));
@@ -37517,7 +37520,9 @@ impl App {
             |params| params.upscale_model = model_key.map(str::to_owned),
         );
         let mut toast = outcome.toast(crate::app::ShortcutAdjustToast::Value, |scope| {
-            format!("[{shortcut_label}:{scope}アップスケール {label}]")
+            crate::keymap::format_shortcut_key_token(&format!(
+                "{shortcut_label}:{scope}アップスケール {label}"
+            ))
         });
         for warning in &warnings {
             toast.push('\n');
@@ -37584,7 +37589,10 @@ impl App {
             } else {
                 format!("{scope} / ")
             };
-            format!("[{shortcut_label}: {scope}{}]", next.display_label())
+            crate::keymap::format_shortcut_key_token(&format!(
+                "{shortcut_label}: {scope}{}",
+                next.display_label()
+            ))
         });
         for warning in warnings {
             toast.push('\n');
@@ -37611,7 +37619,9 @@ impl App {
                 } else {
                     format!("{scope} / ")
                 };
-                format!("[{shortcut_label}: {scope}カラー化 {label}]")
+                crate::keymap::format_shortcut_key_token(&format!(
+                    "{shortcut_label}: {scope}カラー化 {label}"
+                ))
             }),
         );
     }
@@ -60510,10 +60520,18 @@ impl App {
                                     } else {
                                         "循環"
                                     };
+                                    let key_hint = if !suffix.is_empty()
+                                        && (shortcut_label.contains('[')
+                                            || shortcut_label.contains(']'))
+                                    {
+                                        format!("{shortcut_label} {suffix}")
+                                    } else {
+                                        format!("{shortcut_label}{suffix}")
+                                    };
                                     scroll_ui.painter().text(
                                         egui::pos2(item_rect.max.x - 8.0, item_rect.center().y),
                                         egui::Align2::RIGHT_CENTER,
-                                        format!("[{shortcut_label}{suffix}]"),
+                                        crate::keymap::format_shortcut_key_token(&key_hint),
                                         egui::FontId::proportional(11.0),
                                         egui::Color32::from_gray(140),
                                     );
@@ -61533,7 +61551,14 @@ fn draw_fs_fit_popup(
                             let mut choice = FsFitPopupChoice::default();
                             let header = keymap
                                 .first_chord_label(KeyAction::FsFitModeCycle)
-                                .map(|label| format!("ズーム/フィット  [{label}で循環]"))
+                                .map(|label| {
+                                    format!(
+                                        "ズーム/フィット  {}",
+                                        crate::keymap::format_shortcut_key_token(&format!(
+                                            "{label}で循環"
+                                        ))
+                                    )
+                                })
                                 .unwrap_or_else(|| "ズーム/フィット".to_owned());
                             fs_fit_popup_header(ui, &header);
                             for &candidate in FullscreenFitMode::selectable_for_flow(flow) {
@@ -62723,7 +62748,12 @@ impl App {
                 vec![
                     self.keymap
                         .ui_chord_label(KeyAction::FsJumpFirst)
-                        .map(|key| format!("[{key}] 最初に戻る")),
+                        .map(|key| {
+                            format!(
+                                "{} 最初に戻る",
+                                crate::keymap::format_shortcut_key_token(&key)
+                            )
+                        }),
                     self.keymap
                         .ui_key_parts(KeyAction::FsCtrlNavNext)
                         .map(|key| format!("{key} ツリー順で次へ")),
@@ -62737,7 +62767,12 @@ impl App {
                 vec![
                     self.keymap
                         .ui_chord_label(KeyAction::FsJumpLast)
-                        .map(|key| format!("[{key}] 最後に移動")),
+                        .map(|key| {
+                            format!(
+                                "{} 最後に移動",
+                                crate::keymap::format_shortcut_key_token(&key)
+                            )
+                        }),
                     self.keymap
                         .ui_key_parts(KeyAction::FsCtrlNavPrev)
                         .map(|key| format!("{key} ツリー順で前へ")),

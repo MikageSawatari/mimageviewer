@@ -288,7 +288,8 @@ impl CompositionWriteAdmission {
             _ => unreachable!("a composition always derives a Spread binding"),
         };
         Err(format!(
-            "この本の見開き表示は [{key}] キーです。読む方向・表紙を変えるにはPCで本の構成を編集してください"
+            "この本の見開き表示は {} キーです。読む方向・表紙を変えるにはPCで本の構成を編集してください",
+            crate::keymap::format_shortcut_key_token(key)
         ))
     }
 

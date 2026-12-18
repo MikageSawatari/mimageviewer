@@ -20195,6 +20195,7 @@ mod configurable_video_seek_dispatch_tests {
                 KeyAction::VideoSpeedUp,
                 KeyAction::VideoLoop,
                 KeyAction::VideoAudioEffectsToggle,
+                KeyAction::VideoAbRepeat,
             ] {
                 app.fs_feedback_toast = None;
                 probe.drain_toasts();
@@ -20222,16 +20223,32 @@ mod configurable_video_seek_dispatch_tests {
                 }
             }
             app.fs_feedback_toast = None;
+            app.fs_feedback_toast_surface = None;
             probe.drain_toasts();
             app.toggle_audio_effects_bypass(&ctx, surface);
             if surface == EguiMusic {
                 assert!(app.fs_feedback_toast.is_some());
+                assert_eq!(
+                    app.fs_feedback_toast_surface,
+                    Some(crate::app::ActionSurface::Viewer)
+                );
                 assert!(probe.drain_toasts().is_empty());
             } else {
                 assert!(app.fs_feedback_toast.is_none());
                 assert_eq!(probe.drain_toasts().len(), 1);
             }
             if surface == EguiMusic {
+                app.fs_feedback_toast = None;
+                app.fs_feedback_toast_surface = None;
+                let feedback_count = app.feedback_toasts_for_test.len();
+                app.cycle_music_continuous_mode(&ctx, idx);
+                assert_eq!(app.feedback_toasts_for_test.len(), feedback_count + 1);
+                assert!(app.fs_feedback_toast.is_some());
+                assert_eq!(
+                    app.fs_feedback_toast_surface,
+                    Some(crate::app::ActionSurface::Viewer)
+                );
+                assert!(probe.drain_toasts().is_empty());
                 for blocked_by_ab in [false, true] {
                     app.fs_feedback_toast = None;
                     probe.drain_toasts();

@@ -2083,14 +2083,24 @@ fn rating_tooltip(keymap: &Keymap, idx: usize) -> String {
     let shortcut = keymap.first_rating_chord_label(false, idx as u8);
     if idx == 0 {
         let shortcut = shortcut
-            .map(|label| format!(" [{label} で解除]"))
+            .map(|label| {
+                format!(
+                    " {}",
+                    crate::keymap::format_shortcut_key_token(&format!("{label} で解除"))
+                )
+            })
             .unwrap_or_default();
         format!(
             "未評価を表示{shortcut}\n通常クリック: 切り替え\nCtrl+クリック: これのみ\nShift+クリック: すべて表示"
         )
     } else {
         let shortcut = shortcut
-            .map(|label| format!(" [{label} で付与]"))
+            .map(|label| {
+                format!(
+                    " {}",
+                    crate::keymap::format_shortcut_key_token(&format!("{label} で付与"))
+                )
+            })
             .unwrap_or_default();
         format!(
             "★{idx} を表示{shortcut}\n通常クリック: 切り替え\nCtrl+クリック: これのみ\nShift+クリック: ★{idx} 以上\nCtrl+Shift+クリック: ★{idx} と未評価"

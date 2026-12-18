@@ -2911,6 +2911,27 @@ mod tests {
     }
 
     #[test]
+    fn audio_effects_toolbar_restore_bracket_key_avoids_nested_parentheses() {
+        let mut app = crate::app::setup_app_for_test();
+        app.toggle_audio_effects_bypass(
+            &egui::Context::default(),
+            crate::app::VideoKeyActionSurface::EguiMusic,
+        );
+        for (binding, expected) in [
+            ("]", "(キー ] または操作バーの FX で戻します)"),
+            ("[", "(キー [ または操作バーの FX で戻します)"),
+            ("Shift+M", "([Shift+M] または操作バーの FX で戻します)"),
+        ] {
+            app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                "[FsVideo]\nVideoAudioEffectsToggle = {binding}\n"
+            ));
+            let tooltip = app.effetune_toolbar_tooltip();
+            assert!(tooltip.contains(expected), "{tooltip}");
+            assert!(!tooltip.contains("((キー:"), "{tooltip}");
+        }
+    }
+
+    #[test]
     fn audio_effects_toolbar_bypass_replaces_running_status_and_covers_idle() {
         let mut app = crate::app::setup_app_for_test();
         let ctx = egui::Context::default();

@@ -36956,10 +36956,12 @@ impl App {
         let restore = shortcut.map_or_else(
             || "操作バーの FX".to_string(),
             |key| {
-                format!(
-                    "{} または操作バーの FX",
-                    crate::keymap::format_shortcut_label("", Some(&key)).trim_start()
-                )
+                let key = if key.contains('[') || key.contains(']') {
+                    format!("キー {key}")
+                } else {
+                    crate::keymap::format_shortcut_key_token(&key)
+                };
+                format!("{key} または操作バーの FX")
             },
         );
         let line = format!("音響調整の効果を一時的にオフにしています ({restore} で戻します)");
@@ -109634,7 +109636,7 @@ impl App {
             self.settings.save();
         }
         self.apply_current_media_loop_mode(fs_idx);
-        self.show_feedback_toast(mode.label().to_string());
+        self.show_feedback_toast_on(mode.label().to_string(), ActionSurface::Viewer);
     }
 
     /// 音声の連続再生 EOF ハンドラ (映像 `handle_video_continuous_eof` の音声版)。

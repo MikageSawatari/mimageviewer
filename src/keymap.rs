@@ -9069,15 +9069,22 @@ fn reserved_binding_overlaps_scope(
     reserved_scope == KeyContext::Global || command_scopes_overlap(binding_scope, reserved_scope)
 }
 
+/// A shortcut token, optionally including an instruction after the key name.
+pub fn format_shortcut_key_token(keys: &str) -> String {
+    if keys.trim().is_empty() {
+        String::new()
+    } else if keys.contains('[') || keys.contains(']') {
+        format!("(キー: {keys})")
+    } else {
+        format!("[{keys}]")
+    }
+}
+
 /// Shared suffix for user-configurable shortcut names on every UI surface.
 pub fn format_shortcut_label(label: &str, keys: Option<&str>) -> String {
     match keys {
         Some(keys) if !keys.trim().is_empty() => {
-            if keys.contains('[') || keys.contains(']') {
-                format!("{label} (キー: {keys})")
-            } else {
-                format!("{label} [{keys}]")
-            }
+            format!("{label} {}", format_shortcut_key_token(keys))
         }
         _ => label.to_owned(),
     }
@@ -9356,7 +9363,7 @@ impl Keymap {
         if hints.is_empty() {
             label.to_owned()
         } else {
-            format!("{label} [{}]", hints.join(" / "))
+            format_shortcut_label(label, Some(&hints.join(" / ")))
         }
     }
 
@@ -9458,7 +9465,7 @@ impl Keymap {
 
     pub fn ui_colon_label(&self, label: &str, action: KeyAction) -> String {
         self.ui_chord_label(action)
-            .map(|key| format!("[{key}:{label}]"))
+            .map(|key| format_shortcut_key_token(&format!("{key}:{label}")))
             .unwrap_or_else(|| label.to_owned())
     }
 
@@ -18867,6 +18874,35 @@ mod tests {
     }
 
     #[test]
+    fn shortcut_key_token_preserves_plain_keys_and_instructions() {
+        for (keys, expected) in [
+            ("", ""),
+            ("  ", ""),
+            ("Home", "[Home]"),
+            ("End", "[End]"),
+            ("G循環", "[G循環]"),
+            ("]", "(キー: ])"),
+            ("[", "(キー: [)"),
+            ("] 循環", "(キー: ] 循環)"),
+            ("]で循環", "(キー: ]で循環)"),
+            ("] / [", "(キー: ] / [)"),
+            ("]: 操作", "(キー: ]: 操作)"),
+        ] {
+            assert_eq!(format_shortcut_key_token(keys), expected);
+        }
+        for (key, text, expected) in [
+            ("Home", "最初に戻る", "[Home] 最初に戻る"),
+            ("End", "最後に移動", "[End] 最後に移動"),
+            ("]", "最初に戻る", "(キー: ]) 最初に戻る"),
+        ] {
+            assert_eq!(
+                format!("{} {text}", format_shortcut_key_token(key)),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn shortcut_suffix_preserves_plain_keys_and_disambiguates_bracket_keys() {
         for key in [None, Some(""), Some("  ")] {
             assert_eq!(format_shortcut_label("label", key), "label");
@@ -18913,8 +18949,9 @@ mod tests {
             .copied()
             .filter(|&action| {
                 keymap
-                    .ui_chord_label(action)
-                    .is_some_and(|keys| keys.contains('[') || keys.contains(']'))
+                    .chord_labels(action)
+                    .iter()
+                    .any(|keys| keys.contains('[') || keys.contains(']'))
             })
             .map(|a| a.ini_name())
             .collect::<Vec<_>>();

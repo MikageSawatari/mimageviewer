@@ -5091,6 +5091,8 @@ ParkedLive の分類は NormalWheel と同じで、活性化要求にはしな�
 速度キーと音楽のループキー（警告を含む）は `ActionSurface::Viewer` に限定し、FXは呼び出し元の
 `VideoKeyActionSurface` を渡す。nativeのキー・HUDはnative通知、egui音楽のキー・HUDはViewer通知を使う。
 Viewer通知は音楽表示中にはeguiだけ、native動画表示中にはnativeだけに送られる。面指定なしの通知の仕様自体は変えない。
+EguiVideoの面指定の通知はnativeへ送る。nativeの出力が無いまれな失敗の間は出ない（割り切り）。
+音楽のA-B操作と連続再生HUDの通知もViewerに限定する。
 回帰テストを追加しており、その再実行と実機再確認は検証担当が行う。
 
 自動検証（2026-10-09）: 新規9件・既存音楽配置9件・測定入力13件、全lib 10,995件成功 /
