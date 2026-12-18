@@ -19384,7 +19384,7 @@ fn draw_native_falling_controls(
                                 ctx.data_mut(|data| {
                                     data.insert_temp(
                                         egui::Id::unique("native_overflow_scroll_probe"),
-                                        (scroll.id, scroll.state.offset),
+                                        (scroll.id, scroll.state.clamped_offset()),
                                     )
                                 });
                                 #[cfg(not(test))]
@@ -20827,6 +20827,52 @@ mod chrome_suppression_interaction_tests {
 
         #[test]
         fn playback_overflow_native_scroll_out_volume_commits_once() {
+            fn scroll_panel(state: &mut NativeEguiOverlayState, delta: i16) -> usize {
+                let panel = state.last_drawn_overflow_panel_rect.unwrap();
+                let pos = [
+                    panel.min + egui::vec2(12.0, 12.0),
+                    egui::pos2(panel.right() - 20.0, panel.top() + 12.0),
+                    egui::pos2(panel.left() + 12.0, panel.bottom() - 12.0),
+                    panel.max - egui::vec2(20.0, 12.0),
+                ]
+                .into_iter()
+                .find(|pos| {
+                    panel.contains(*pos) && !state.speed_wheel_target(*pos, egui::Modifiers::NONE)
+                })
+                .expect("panel must have a wheel target outside the speed button");
+                assert_eq!(
+                    state.push_native_wheel_event(NativeVideoMouseWheelEvent {
+                        delta,
+                        x: (pos.x * state.pixels_per_point) as i32,
+                        y: (pos.y * state.pixels_per_point) as i32,
+                        shift: false,
+                        ctrl: false,
+                        alt: false,
+                    }),
+                    NativeOverlayInputDisposition::OverlayRegion
+                );
+                // Include the pass that applies the wheel and the subsequent
+                // draws: ScrollArea updates its offset after drawing its children.
+                let mut persisted = 0;
+                for _ in 0..4 {
+                    let output = frame(state);
+                    assert!(
+                        output
+                            .commands
+                            .iter()
+                            .all(|c| !matches!(c, NativeOverlayCommand::StepPlaybackSpeed { .. }))
+                    );
+                    persisted += output
+                        .commands
+                        .iter()
+                        .filter(|c| {
+                            matches!(c, NativeOverlayCommand::SetVolume { persist: true, .. })
+                        })
+                        .count();
+                }
+                persisted
+            }
+
             let mut state = narrow();
             state.resize_dimensions(300, 180);
             for _ in 0..4 {
@@ -20834,17 +20880,28 @@ mod chrome_suppression_interaction_tests {
             }
             open_panel(&mut state);
             let key = egui::Id::unique("native_overflow_scroll_probe");
-            let (id, _) = state
+            let volume_id = native_falling_control_id(Item::Volume, NativeControlPlace::Panel);
+            assert!(
+                state.egui_ctx.read_response(volume_id).is_none(),
+                "Volume starts below the panel clip"
+            );
+            // Use real unmodified wheel input inside the panel, outside Speed.
+            assert_eq!(scroll_panel(&mut state, -12000), 0);
+            let (_, scrolled_offset) = state
                 .egui_ctx
                 .data(|d| d.get_temp::<(egui::Id, egui::Vec2)>(key))
                 .unwrap();
-            // Scroll to the bottom to expose Volume, then hold its real widget.
-            let mut scroll = egui::scroll_area::State::load(&state.egui_ctx, id).unwrap();
-            scroll.offset.y = 10000.0;
-            scroll.store(&state.egui_ctx, id);
-            for _ in 0..4 {
-                frame(&mut state);
-            }
+            assert!(scrolled_offset.y > 0.0);
+            let volume_rect = state
+                .egui_ctx
+                .read_response(volume_id)
+                .expect("scrolling down exposes Volume")
+                .rect;
+            assert!(
+                volume_rect
+                    .intersect(state.last_drawn_overflow_panel_rect.unwrap().shrink(7.0))
+                    .is_positive()
+            );
             let pos = control(&state, Item::Volume, NativeControlPlace::Panel);
             pointer(&mut state, pos);
             frame(&mut state);
@@ -20853,14 +20910,17 @@ mod chrome_suppression_interaction_tests {
             pointer(&mut state, pos + egui::vec2(12.0, 0.0));
             frame(&mut state);
             assert!(state.last_volume_target.is_some());
-            let mut scroll = egui::scroll_area::State::load(&state.egui_ctx, id).unwrap();
-            scroll.offset.y = 0.0;
-            scroll.store(&state.egui_ctx, id);
-            let mut count = frame(&mut state)
-                .commands
-                .iter()
-                .filter(|c| matches!(c, NativeOverlayCommand::SetVolume { persist: true, .. }))
-                .count();
+            let mut count = scroll_panel(&mut state, 24000);
+            let (_, returned_offset) = state
+                .egui_ctx
+                .data(|d| d.get_temp::<(egui::Id, egui::Vec2)>(key))
+                .unwrap();
+            assert!(returned_offset.y < scrolled_offset.y);
+            assert!(
+                state.egui_ctx.read_response(volume_id).is_none(),
+                "scrolling up removes Volume from the panel clip while held"
+            );
+            assert!(state.last_volume_target.is_none());
             button(&mut state, pos, false);
             count += frame(&mut state)
                 .commands

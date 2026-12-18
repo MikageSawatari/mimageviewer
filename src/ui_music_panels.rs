@@ -2837,7 +2837,7 @@ fn draw_music_overflow_controls(
                                     ctx.data_mut(|data| {
                                         data.insert_temp(
                                             egui::Id::unique("music_overflow_scroll_probe"),
-                                            (scroll.id, scroll.state.offset),
+                                            (scroll.id, scroll.state.clamped_offset()),
                                         )
                                     });
                                     #[cfg(not(test))]
