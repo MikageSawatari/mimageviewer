@@ -37,6 +37,16 @@ foreach ($name in $names) {
 `ModelsPath` は標準モデルと既存runnerが事前検査する旧高画質4本を含む作業用の実体コピーを指定する。
 通常プロファイルのmodelsは指定しない。
 
+`AddonsPath` は取得済み高画質パックを含む作業用の `addons` フォルダを指定する。
+作業用のaddonsには今回必要な `hq-models` だけを入れる。他の追加パックは入れない。
+`nomosuni_2x` は `models` の同名ファイルを使わず、取得済みパックからだけ解決する。
+隔離dataの `addons/hq-models/active.json` と `packs/<model_id>/INSTALL_OK`、
+`hq-model-index.json`、indexに記載されたモデル・LICENSE・NOTICEを、構造を保って用意する。
+作成側はカタログとの一致とファイルサイズを製品の `resolve(FileSizes)` に合わせて確認し、
+不成立ならキットを作らない。転送用manifestはコピーしたaddons全ファイルのSHA-256も記録する。
+入力は他の資産と同じく読取り専用で、APPDATA内の入力も許容するが、この手順では作業用コピーを使う。
+追加モデルを入れ忘れた既存キットは後から編集せず、新しい出力先へ作り直す。
+
 `TensorRtPath` / `EnginesPath` は、配布のr2を `probe_trt_pack` で取得・検証した**隔離data dir**の
 `tensorrt` と `tensorrt-engines` を明示する。probeの準備は設計担当の別工程で、
 [配布手順](tensorrt-pack-distribution.md) に従う。`INSTALL_OK` が `engine_set: 2` の環境を用意する。
@@ -55,6 +65,7 @@ $kitArgs = @{
     SourceCommitA = $commit
     SourceCommitB = $commit
     ModelsPath = 'D:\miv-trt-1122\models-copy'
+    AddonsPath = (Join-Path $isolated 'addons')
     TensorRtPath = (Join-Path $isolated 'tensorrt')
     EnginesPath = (Join-Path $isolated 'tensorrt-engines')
     Images = @(
@@ -97,7 +108,9 @@ Copy-Item -LiteralPath '\\tsclient\D\miv-trt-1122\tools' -Destination $local -Re
 サブPC2で `online` を確認できなければ、登録確認も速度計測も始めず止まる。後続runnerのAC検査も残す。
 既にキットのbench/workerが動いている場合は開始しない。
 結果先は新しいフォルダにし、キットと同じNTFSボリュームに置く。容量はモデル・engineの各実行用コピーと
-生成物が26プロセス分 (登録確認2＋速度16＋VRAM8) 必要になるため、既存手順の容量見積もりに対象モデルの生成物分の余裕を加える。
+生成物が26プロセス分 (登録確認2＋速度16＋VRAM8) 必要になるため、既存手順の容量見積もりに
+**26 × addonsフォルダの実サイズ**と、対象モデルの生成物分の余裕を加える。
+addonsが約220 MBなら、実行用のコピーだけで追加約5.7 GBになる。キット自体にもaddons一組分が必要。
 
 Windows PowerShell 5.1で、サブPCは次を実行する。
 
@@ -146,7 +159,7 @@ Copy-Item -LiteralPath $returnRoot -Destination '\\tsclient\D\miv-trt-1122' -Rec
 ## 結果の読み方と限界
 
 - 最初の登録確認より前に、A/B両方の必須exe2本ずつのmanifest登録・実在と、
-  `template-data/models`・`template-data/tensorrt` の実ディレクトリの存在を確認する。
+  `template-data/models`・`template-data/tensorrt`・`template-data/addons/hq-models` の実ディレクトリの存在を確認する。
   ACを含む前提検査後に登録確認の関門を通す。キットのAの `bench_ai.exe` をモデルごとに
   `--backend tensorrt --legacy-direct-trt --ort-verbose --warmup 0 --runs 1` と1920×1080の1枚で実行する。
   A/Bの成果物は同じビルドなので、Aを各1回使う。この2実行の時間は速度・VRAMの集計に混ぜない。

@@ -372,10 +372,10 @@ foreach($name in @('artifacts\A\bench_ai.exe','artifacts\B\bench_ai.exe','artifa
     $path=Join-Path $KitPath $name
     if(-not $listed.ContainsKey($path) -or -not (Test-Path -LiteralPath $path -PathType Leaf)){throw "Required executable manifest entry/file missing: $name"}
 }
-foreach($tree in @('models','tensorrt')){
+foreach($tree in @('models','tensorrt','addons\hq-models')){
     $path=Join-Path $KitPath ('template-data\'+$tree)
     Assert-RealPath $path
-    if(-not (Test-Path -LiteralPath $path -PathType Container)){throw "Required template asset tree missing: $tree"}
+    if(-not (Test-Path -LiteralPath $path -PathType Container)){throw "Required template asset tree missing: $tree. nomosuni_2x requires a downloaded HQ pack; rebuild the kit with -AddonsPath pointing to its addons directory."}
 }
 if(@($manifest.images).Count -ne 4){throw 'Exactly four kit images are required.'}
 Add-Type -AssemblyName System.Drawing
