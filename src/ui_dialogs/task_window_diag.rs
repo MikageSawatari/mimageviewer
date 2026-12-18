@@ -147,7 +147,7 @@ pub(crate) struct TaskWindowDiag {
 
 impl TaskWindowDiag {
     pub(crate) fn record_open_cause(&mut self, cause: OpenCause) {
-        self.open_cause = Some(cause);
+        self.open_cause.get_or_insert(cause);
     }
 
     pub(crate) fn menu_request(&mut self, frame: u64) {
@@ -361,13 +361,44 @@ impl crate::app::App {
 fn layer_field(layer: Option<egui::LayerId>) -> String {
     layer.map_or_else(
         || "None".to_owned(),
-        |l| format!("{:?}:{:?}", l.order, l.id),
+        |l| format!("{:?}:{:016x}", l.order, l.id.value()),
     )
 }
 
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_window_diag_first_open_cause_wins_within_same_pass() {
+        let mut diag = TaskWindowDiag::default();
+        diag.menu_request(10);
+        diag.record_open_cause(OpenCause::Registered);
+        let (_, lines) = crate::logger::capture_for_test(|| {
+            let cause = diag.enter(true).unwrap();
+            crate::logger::log(line(
+                TaskWindowEvent::Opened,
+                format!("cause={}", cause.as_str()),
+            ));
+        });
+        assert_eq!(
+            lines,
+            vec!["[TaskWindow] window=VideoUpscaleTasks event=opened cause=Menu"]
+        );
+        diag.record_open_cause(OpenCause::Registered);
+        assert_eq!(diag.enter(true), None);
+        diag.closed();
+        assert_eq!(diag.enter(true), Some(OpenCause::Unattributed));
+    }
+
+    #[test]
+    fn task_window_diag_layer_id_uses_all_sixteen_hex_digits() {
+        let id = egui::Id::unique("task_window_diag_full_id");
+        let field = layer_field(Some(egui::LayerId::new(egui::Order::Middle, id)));
+        assert_eq!(field, format!("Middle:{:016x}", id.value()));
+        assert_eq!(field.strip_prefix("Middle:").unwrap().len(), 16);
+        assert_eq!(layer_field(None), "None");
+    }
 
     fn screen() -> Screen {
         Screen {
@@ -434,7 +465,7 @@ mod tests {
             assert!(
                 lines[0].starts_with("[TaskWindow] window=VideoUpscaleTasks event=outcome class=")
             );
-            assert!(lines[0].contains(&format!("class={}", class.as_str())));
+            assert!(lines[0].contains(&format!(" class={} ", class.as_str())));
             assert!(!lines[0].contains('\n'));
         }
     }
@@ -475,7 +506,7 @@ mod tests {
         let message = diag
             .observe_draw(normal(), rect, screen(), 24, 24, 1.0)
             .unwrap();
-        assert!(message.contains("suppressed=4"));
+        assert!(message.contains(" suppressed=4"));
         assert!(
             diag.observe_draw(
                 DrawFlags {
@@ -493,7 +524,7 @@ mod tests {
         let message = diag
             .observe_draw(normal(), rect, screen(), 26, 26, 61.0)
             .unwrap();
-        assert!(message.contains("suppressed=1"));
+        assert!(message.contains(" suppressed=1"));
     }
 
     #[test]
@@ -593,7 +624,7 @@ mod tests {
             assert_eq!(
                 lines
                     .iter()
-                    .filter(|l| l.contains(&format!("event={} ", event.as_str())))
+                    .filter(|l| l.contains(&format!(" event={} ", event.as_str())))
                     .count(),
                 12
             );
@@ -601,7 +632,7 @@ mod tests {
         assert_eq!(
             lines
                 .iter()
-                .filter(|l| l.contains("event=not_shown reason=FlagOff"))
+                .filter(|l| l.contains(" event=not_shown reason=FlagOff"))
                 .count(),
             24
         );

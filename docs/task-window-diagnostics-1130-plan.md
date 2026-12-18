@@ -53,6 +53,9 @@ struct DrawFlags {                                      // 描いたフレーム
 
 ## 4. 出す行 (毎フレームは出さない)
 
+開く原因は、窓の関数の次の入口までに最初に記録した要求を保つ。同じ pass の後続要求では上書きせず、
+入口で原因を消費・消去する (すでに開いていて `opened` が出ない入口でも消去する)。
+
 | event | いつ | 値 |
 | --- | --- | --- |
 | `menu_request` | メニュー「アップスケールタスク表示」を選んだとき (**毎回、抑制なし**) | `was_open`、観測の束 |
@@ -78,6 +81,7 @@ struct DrawFlags {                                      // 描いたフレーム
   窓の中心のヒット先 (`ctx.layer_id_at` の Order・Id、この窓か)、modal 層の有無 (`memory.top_modal_layer()`)。
   `layer_id_at` は操作できる層だけを見て modal で置き換わることがある。メニュー自身が上に重なって見える場合もあるので、
   `after_menu_settled` の値と合わせて読む。
+  層の Id は `id.value()` を 16 桁の16進数 (`{:016x}`) で記録し、配布版でも省略しない。
 - 処理: `tasks` (件数)、`running` (実行中のタスクがあるか)、`paused`。
 
 ### 4.1 進捗の窓 (文字起こし・説明文・自動タグ) は今回入れない
@@ -119,8 +123,9 @@ struct DrawFlags {                                      // 描いたフレーム
 - 順位は公開 API `Memory::layer_ids()` (奥から手前の順) を Middle・`is_visible`・親なしで絞り、
   逆順でのこの窓の位置を `rank_from_top` に記録する (0 が一番上、含まれなければ `None`)。
   `visible_middle_count` は同じ集合の件数、`top_middle_is_window` は順位が 0 かで決める。
-- 実メニューのテストは既存 `ui_tools_menu::draw` を `menu_button` 内に描き、項目のクリックから
-  本体と同じメニュー受付メソッド・フラグ代入・実際のタスク窓まで通す。巨大な `ui_main` 全体は起動しない。
+- 実メニューのテストは本番の `render_menubar` とタスク窓を同じ harness に描き、既定配置の上のメニューから
+  項目をクリックする。開いていないときの最初の要求と開いたままの再要求を分けて検査する。
+  メニュー popup が中心を覆う配置の試験は別に保持する。
   `NoneReturned` は post-show handler を直接呼ぶ試験で補い、通常描画・折りたたみ・× は実 Window を使う。
 
 ## 7. テスト (handler-level、`logger::capture_for_test`)
