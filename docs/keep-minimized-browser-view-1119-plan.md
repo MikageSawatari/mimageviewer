@@ -196,4 +196,45 @@ detached の復帰の持ち主 (browser overlay の開く前の準備) に触れ
 
 ## 11. 独立レビューの記録
 
-(未実施)
+### 11.1 設計レビュー 1 回目 (2026-12-18、GPT-6.3 Astra / high、session `01a2882d-c081-7d82-b106-8c401da032d3`)
+
+判定 **ACCEPT WITH CHANGES**。構造的修正かの問い (§10) には (a) 最小化の腕を何もしない・(b) 最小化中の既定の位置の基準を
+normal の rect にする、の両方に **AGREE** (憲法 §2 の構造的修正)。指摘と設計担当の確認:
+
+- **P1-1 (正しい)**: 閲覧の窓から開くメイン専用のダイアログ (§1.1129 の環境設定・お気に入り編集、
+  `request_main_window_dialog_from_viewer`、[main_window_dialog.rs:24](../src/app/main_window_dialog.rs)) は表示の印を立てるだけで
+  メインを戻さない。描画先は ROOT なので、メインが最小化中だと見えず、共通のモーダルの判定で閲覧の窓のキー操作も止まる。
+  §4 の「§1.1129 のダイアログ」の行は `foreground_main_context_dialog` (ArchiveConversion・Document) との取り違えだった。
+  この状態は今でも「F12 の窓を開いたままメインを手で最小化」で起きる既知の問題
+  ([fullscreen-main-dialog-1129-1130-plan.md](fullscreen-main-dialog-1129-1130-plan.md) §5、§1.1111 で扱う予定) だが、
+  §1.1119 で「最小化から外部で開いた」だけで届くようになる。
+- **P2-1 (正しい、§3.1 の私の読みの誤り)**: 閲覧の窓 (immediate child) の描画は `RepaintNext(親の window)` を返し
+  ([wgpu_integration.rs:862](../vendor/eframe/src/native/wgpu_integration.rs))、`run.rs:536-541` は間引きを**親**の可視性で判定する。
+  メインが最小化中だと、閲覧の窓の入力 1 回ごとの描画が 100 ms 以上遅れる (連続のページ送り・ホイール・ドラッグは 10 fps 程度)。
+  今でも「F12 の窓 + メインを手で最小化」で同じ。§1.1119 で、最小化から外部で開くたびにこの状態になる (今はメインを戻すので全速)。
+  サブ PC の B は単発のキーだけで、手触りは見ていない。
+- P2-2: 既定の位置の呼び出し元は §3.2 の 2 か所より多い (`offset_detached_image_window_placement` の app.rs:76363 付近、
+  別窓の追加・しおりからの別窓、`placement: Some` でも使えない位置なら既定へ)。既定の位置の持ち主 1 か所を直すので、まとめて直る。
+  列挙を補う。
+- P3-1: 最大化から最小化したメインでは rcNormalPosition は通常サイズの位置。「最小化中は通常サイズの復元位置を基準」と定義すれば足り、
+  WPF_RESTORETOMAXIMIZED の分岐は要らない。最小化でないとき (最大化を含む) は GetWindowRect のまま。
+- P3-2: 付箋ボードは native では Activate (§4 の行を正す)。「何もしない」は native の表示・前面化の操作についての記述にする。
+- frame gap: 計測は UI のフレームの開始間隔で、無操作の間の gap は停止の証拠にならない。再確認で操作と対応付ける。
+- テストの追加の推奨: メイン専用ダイアログの到達 (linked・independent)、位置の優先順位、複数モニタ・150% DPI、最大化から最小化。
+  関連 filter に `browser818_close_policy`・`detached_window_geometry` を足す。
+
+## 12. 判断待ち (2026-12-18、統括へ相談)
+
+P1-1・P2-1 は、§1.1119 を入れると「最小化から外部で開いた閲覧の窓」が毎回、今より遅い・ダイアログが見えない状態になる
+(通常の使い方が不便になる変更、CLAUDE.md)。案:
+
+1. **vendor の間引きの判定を直す + ダイアログの受付でメインを戻す** (範囲を広げる):
+   - `run.rs` の immediate child の格上げで、間引きの判定を描いた子の窓の可視性にする。間引きは「RedrawRequested が届かない窓の
+     空回り」を防ぐためのもので、見えている子の描画から来た親の pass は子の描画の頻度で抑えられる。今の「F12 + 手で最小化」も直る。
+     vendor (共有の土台) なので lib 全件・vendor のテスト・Astra のレビューが要る。
+   - `request_main_window_dialog_from_viewer` で開いたとき、メインが最小化・トレイなら Activate で前に出す
+     (`foreground_main_context_dialog` の ROOT の腕と同じ扱い)。今の「F12 + 手で最小化」も直る。§1.1111 と重なる。
+2. **§1.1119 をトレイと同じく R4 (deferred viewport) まで見送る**。今のまま (最小化からも後ろに表示)。
+3. 間引きとダイアログの問題を受け入れて入れる (勧めない)。
+
+設計担当の推奨は 1。決まるまで実装に進まない。
