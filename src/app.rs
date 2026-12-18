@@ -102814,6 +102814,7 @@ impl App {
 
     /// Music operations keep their input context while the VST shell may own rendering.
     /// FX can be toggled without a current item; that case retains the egui Viewer target.
+    /// 面は 1 つ、時間は元の呼び出しと同じ本文長方式。
     pub(crate) fn show_music_feedback(
         &mut self,
         fs_idx: Option<usize>,
@@ -102828,7 +102829,7 @@ impl App {
                 text,
                 false,
                 kind,
-                crate::feedback::FeedbackTiming::Seconds(1.8),
+                crate::feedback::FeedbackTiming::Text,
             );
             return;
         }
@@ -102838,7 +102839,7 @@ impl App {
             text,
             Some(ActionSurface::Viewer),
             kind,
-            crate::feedback::FeedbackTiming::Seconds(crate::feedback::FEEDBACK_TOAST_DURATION),
+            crate::feedback::FeedbackTiming::Text,
         );
     }
 

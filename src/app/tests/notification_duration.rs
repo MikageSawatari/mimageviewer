@@ -121,15 +121,22 @@ fn native_notification_app() -> (
 
 #[cfg(windows)]
 #[test]
-fn notification_duration_audio_failure_issued_by_poll_preserves_native_default_and_music_text_time()
-{
-    for music in [false, true] {
+fn notification_duration_audio_failure_poll_preserves_video_and_music_surface_timing() {
+    // Video uses native's 1.8-second baseline. Music uses text timing on just
+    // one surface: egui Viewer normally, native when the VST shell is activated.
+    for (music, vst_shell) in [(false, false), (true, false), (true, true)] {
         let (mut app, probe, idx) = native_notification_app();
         if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&idx) {
             player.set_opened_audio_stream_for_test(2, 1);
             player.set_opened_audio_stream_for_test(1, 1);
         }
         app.video_audio_mode = music.then_some(idx);
+        if vst_shell {
+            app.music_vst_shell = Some(crate::app::MusicVstShell {
+                fs_idx: idx,
+                activated: true,
+            });
+        }
         for (setting, factor) in [
             (NotificationDuration::Short, 1.0),
             (NotificationDuration::Standard, 1.0),
@@ -149,40 +156,57 @@ fn notification_duration_audio_failure_issued_by_poll_preserves_native_default_a
                     };
                     player.fail_desired_audio_track_for_test();
                 }
-                app.poll_audio_track_notice_toast(idx);
-                let toasts = probe.drain_toast_timings();
-                assert_eq!(toasts.len(), 1);
-                let (text, timing) = &toasts[0];
-                assert_eq!(
-                    text,
-                    if saved_open_notice {
-                        "保存した音声トラックを開けなかったため、既定のトラックで再生します"
-                    } else {
-                        "音声トラックを切り替えられませんでした"
-                    }
-                );
-                let timing = timing.unwrap();
+                let text = if saved_open_notice {
+                    "保存した音声トラックを開けなかったため、既定のトラックで再生します"
+                } else {
+                    "音声トラックを切り替えられませんでした"
+                };
                 let base = if music {
                     crate::feedback::feedback_toast_duration(text)
                 } else {
                     1.8
                 };
-                assert_eq!(
-                    timing.native_linger(),
-                    std::time::Duration::from_secs_f32(base * factor)
-                );
-                if music {
-                    assert_eq!(app.fs_feedback_toast.as_ref().unwrap().2, base * factor);
-                } else {
-                    assert!(app.fs_feedback_toast.is_none());
-                }
-                // Only the music view's 33-character fallback notice outlasts 1.8 seconds.
-                let expected_opacity = if music && saved_open_notice { 1.0 } else { 0.5 };
-                assert!(
-                    (timing.native_opacity_at(1.625 * factor, false) - expected_opacity).abs()
-                        < 0.00001
-                );
+                app.fs_feedback_toast = None;
+                app.fs_feedback_toast_surface = None;
+                let feedback_count = app.feedback_toasts_for_test.len();
                 app.poll_audio_track_notice_toast(idx);
+                let toasts = probe.drain_toast_timings();
+                if music && !vst_shell {
+                    assert!(toasts.is_empty());
+                    let toast = app.fs_feedback_toast.as_ref().unwrap();
+                    assert_eq!(toast.0, text);
+                    assert_eq!(toast.2, base * factor);
+                    assert_eq!(app.fs_feedback_toast_surface, Some(ActionSurface::Viewer));
+                    assert_eq!(app.feedback_toasts_for_test.len(), feedback_count + 1);
+                } else {
+                    assert_eq!(toasts.len(), 1);
+                    assert_eq!(toasts[0].0, text);
+                    let timing = toasts[0].1.unwrap();
+                    assert_eq!(
+                        timing.native_linger(),
+                        std::time::Duration::from_secs_f32(base * factor)
+                    );
+                    assert!(app.fs_feedback_toast.is_none());
+                    assert_eq!(app.feedback_toasts_for_test.len(), feedback_count);
+                    // The music shell's 33-character fallback notice outlasts
+                    // 1.8 seconds; short music notices and all video notices fade.
+                    let expected_opacity = if vst_shell && saved_open_notice {
+                        1.0
+                    } else {
+                        0.5
+                    };
+                    assert!(
+                        (timing.native_opacity_at(1.625 * factor, false) - expected_opacity).abs()
+                            < 0.00001
+                    );
+                }
+                let feedback_count = app.feedback_toasts_for_test.len();
+                app.poll_audio_track_notice_toast(idx);
+                assert_eq!(
+                    app.feedback_toasts_for_test.len(),
+                    feedback_count,
+                    "notification consumed once"
+                );
                 assert!(
                     probe.drain_toasts().is_empty(),
                     "notification consumed once"
