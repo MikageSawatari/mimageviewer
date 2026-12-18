@@ -271,13 +271,7 @@ impl App {
             self.detached_window_manager
                 .relinquish_pending_show_focus(id);
         }
-        // PROBE §1.1119 (sub-PC check only, not the implementation): leave an iconic main
-        // minimized so the sub-PC can confirm the browser window keeps drawing and input.
         if let (Some(hwnd), Some(slot)) = (self.main_hwnd, self.placement_slot.as_ref()) {
-            if crate::window_activation::main_window_is_minimized(hwnd) {
-                crate::logger::log("probe1119: browser overlay leaves the iconic main minimized");
-                return;
-            }
             crate::window_activation::restore_main_window_with_policy(
                 hwnd,
                 slot,
