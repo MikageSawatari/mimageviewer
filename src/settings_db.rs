@@ -11267,3 +11267,35 @@ mod tests {
         assert_eq!(loaded.vst3_plugin_state, None);
     }
 }
+
+#[cfg(test)]
+mod playback_speed_cycle_tests {
+    use super::*;
+
+    #[test]
+    fn playback_speed_cycle_db_save_reload_and_missing_key() {
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        let settings = crate::settings::Settings {
+            video_speed_cycle: vec![0.5, 1.25, 3.0],
+            ..Default::default()
+        };
+        db.save_full(&settings).unwrap();
+        assert_eq!(
+            db.load_into_settings().unwrap().video_speed_cycle,
+            settings.video_speed_cycle
+        );
+        db.inner
+            .lock()
+            .unwrap()
+            .conn
+            .execute(
+                "DELETE FROM settings_kv WHERE key = 'video_speed_cycle'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            db.load_into_settings().unwrap().video_speed_cycle,
+            vec![1.0, 1.5, 2.0]
+        );
+    }
+}

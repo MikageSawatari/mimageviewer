@@ -1,0 +1,426 @@
+//! Geometry and state shared by the two playback HUDs.
+use egui::{Rect, Vec2, pos2, vec2};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PlaybackPopup {
+    #[default]
+    Closed,
+    BarSpeed,
+    Overflow,
+    OverflowSpeed,
+}
+
+impl PlaybackPopup {
+    pub(crate) fn is_open(self) -> bool {
+        self != Self::Closed
+    }
+    pub(crate) fn overflow_open(self) -> bool {
+        matches!(self, Self::Overflow | Self::OverflowSpeed)
+    }
+    pub(crate) fn speed_open(self) -> bool {
+        matches!(self, Self::BarSpeed | Self::OverflowSpeed)
+    }
+    pub(crate) fn toggle_more(&mut self) {
+        *self = if self.overflow_open() {
+            Self::Closed
+        } else {
+            Self::Overflow
+        };
+    }
+    /// Only apply an actual helper transition; other menus may have opened meanwhile.
+    pub(crate) fn write_speed(&mut self, before: bool, after: bool, panel: bool) {
+        if before != after {
+            *self = match (panel, after) {
+                (true, true) => Self::OverflowSpeed,
+                (true, false) => Self::Overflow,
+                (false, true) => Self::BarSpeed,
+                (false, false) => Self::Closed,
+            };
+        }
+    }
+    pub(crate) fn speed_moved(&mut self, has_more: bool) {
+        *self = match *self {
+            Self::BarSpeed => Self::Closed,
+            Self::OverflowSpeed if has_more => Self::Overflow,
+            Self::Overflow | Self::OverflowSpeed if !has_more => Self::Closed,
+            other => other,
+        };
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct OverflowPanelLayout {
+    pub(crate) frame: Rect,
+    /// Content-local rectangles; the ScrollArea supplies offset and clipping.
+    pub(crate) items: Vec<(usize, Rect)>,
+    pub(crate) content_size: Vec2,
+}
+
+/// Groups stay together unless wider than the entire content width.
+/// Each tuple contains an item index and its nominal bar width.
+pub(crate) fn overflow_panel_layout(
+    groups: &[Vec<(usize, f32)>],
+    more: Rect,
+    container: Rect,
+    hud_top: f32,
+) -> OverflowPanelLayout {
+    let width = (container.width() - 16.0).max(0.0);
+    let inner = (width - 14.0).max(0.0);
+    let mut items = Vec::new();
+    let (mut x, mut y) = (0.0, 0.0);
+    let mut used = 0.0_f32;
+    for group in groups {
+        let group_width =
+            group.iter().map(|(_, w)| *w).sum::<f32>() + 8.0 * group.len().saturating_sub(1) as f32;
+        if group_width <= inner && x > 0.0 && x + group_width > inner {
+            x = 0.0;
+            y += 36.0;
+        }
+        for &(item, nominal) in group {
+            let w = nominal.min(inner).max(0.0);
+            if x > 0.0 && x + w > inner {
+                x = 0.0;
+                y += 36.0;
+            }
+            items.push((item, Rect::from_min_size(pos2(x, y), vec2(w, 28.0))));
+            used = used.max(x + w);
+            x += w + 8.0;
+        }
+    }
+    let content_size = vec2(used, if items.is_empty() { 0.0 } else { y + 28.0 });
+    let size = vec2(
+        (used + 14.0).min(width),
+        (content_size.y + 14.0).min((hud_top - container.top() - 14.0).max(0.0)),
+    );
+    let left = (more.right() - size.x).clamp(
+        container.left() + 8.0,
+        (container.right() - size.x - 8.0).max(container.left() + 8.0),
+    );
+    let top = (hud_top - size.y - 6.0).max(container.top() + 8.0);
+    OverflowPanelLayout {
+        frame: Rect::from_min_size(pos2(left, top), size),
+        items,
+        content_size,
+    }
+}
+
+pub(crate) fn finish_moved_control(ctx: &egui::Context, old_id: egui::Id) {
+    if ctx.dragged_id() == Some(old_id)
+        || ctx
+            .read_response(old_id)
+            .is_some_and(|r| r.is_pointer_button_down_on())
+    {
+        ctx.stop_dragging();
+    }
+}
+
+/// HUD pointer ownership is separate from synthetic script input. Keep its
+/// termination queue in a small plugin so cancellation precedes all new input.
+#[derive(Default)]
+struct PlaybackInputPlugin {
+    pending: Vec<(egui::ViewportRegistration, egui::Id)>,
+}
+
+impl egui::Plugin for PlaybackInputPlugin {
+    fn debug_name(&self) -> &'static str {
+        "miv_playback_input"
+    }
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        self.pending.retain(|&(registration, id)| {
+            if ctx.viewport_registration(registration.viewport_id()) != Some(registration) {
+                return false;
+            }
+            if registration.viewport_id() != input.viewport_id {
+                return true;
+            }
+            ctx.cancel_pointer_button_for(registration, egui::PointerButton::Primary, id);
+            false
+        });
+    }
+}
+
+pub(crate) fn record_pressed_control(
+    ctx: &egui::Context,
+    ids: impl IntoIterator<Item = egui::Id>,
+) -> Option<(egui::ViewportRegistration, egui::Id)> {
+    let _ = ctx.plugin_or_default::<PlaybackInputPlugin>();
+    if !ctx.input(|i| i.pointer.primary_down()) {
+        return None;
+    }
+    let id = ids.into_iter().find(|id| {
+        ctx.dragged_id() == Some(*id)
+            || ctx
+                .read_response(*id)
+                .is_some_and(|r| r.is_pointer_button_down_on())
+    })?;
+    Some((ctx.viewport_registration(ctx.viewport_id())?, id))
+}
+
+pub(crate) fn queue_control_finish(
+    ctx: &egui::Context,
+    owner: (egui::ViewportRegistration, egui::Id),
+) {
+    let handle = ctx.plugin_or_default::<PlaybackInputPlugin>();
+    let mut plugin = handle.lock();
+    if !plugin.pending.contains(&owner) {
+        plugin.pending.push(owner);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playback_input_termination_discards_retired_registration() {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let child = egui::ViewportId::from_hash_of("retired_playback");
+        let mut raw = egui::RawInput {
+            viewport_id: child,
+            ..Default::default()
+        };
+        raw.viewports.entry(child).or_default().parent = Some(egui::ViewportId::ROOT);
+        ctx.run_ui(raw, |ui| {
+            record_pressed_control(ui.ctx(), []);
+        })
+        .drop_without_applying_deltas();
+        let registration = ctx.viewport_registration(child).unwrap();
+        queue_control_finish(&ctx, (registration, egui::Id::unique("old_drag")));
+        ctx.run_ui(Default::default(), |ui| {
+            ui.ctx().approve_viewport_retirement(registration);
+        })
+        .drop_without_applying_deltas();
+        assert!(ctx.viewport_registration(child).is_none());
+        ctx.run_ui(Default::default(), |_| {})
+            .drop_without_applying_deltas();
+        assert!(
+            ctx.plugin::<PlaybackInputPlugin>()
+                .lock()
+                .pending
+                .is_empty()
+        );
+        ctx.run_ui(Default::default(), |ui| {
+            ui.ctx()
+                .show_viewport_deferred(child, Default::default(), |_, _| {});
+        })
+        .drop_without_applying_deltas();
+        let new_registration = ctx.viewport_registration(child).unwrap();
+        assert_ne!(new_registration, registration);
+        let id = egui::Id::unique("old_drag");
+        let rect = Rect::from_min_size(pos2(20.0, 20.0), vec2(100.0, 30.0));
+        let run_child = |events| {
+            let mut raw = egui::RawInput {
+                viewport_id: child,
+                events,
+                ..Default::default()
+            };
+            raw.viewports.entry(child).or_default().parent = Some(egui::ViewportId::ROOT);
+            ctx.run_ui(raw, |ui| {
+                ui.interact(rect, id, egui::Sense::click_and_drag());
+            })
+            .drop_without_applying_deltas();
+        };
+        run_child(vec![]);
+        run_child(vec![egui::Event::PointerMoved(rect.center())]);
+        run_child(vec![egui::Event::PointerButton {
+            pos: rect.center(),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        run_child(vec![egui::Event::PointerMoved(
+            rect.center() + vec2(20.0, 0.0),
+        )]);
+        assert_eq!(
+            ctx.viewport_for(child, |v| v.interact_widgets.dragged),
+            Some(id)
+        );
+        queue_control_finish(&ctx, (registration, id));
+        run_child(vec![egui::Event::PointerMoved(
+            rect.center() + vec2(30.0, 0.0),
+        )]);
+        assert_eq!(ctx.viewport_registration(child), Some(new_registration));
+        assert!(ctx.viewport_for(child, |v| v.input.pointer.primary_down()));
+        assert_eq!(
+            ctx.viewport_for(child, |v| v.interact_widgets.dragged),
+            Some(id),
+            "old lifetime must not cancel a new drag of the same ID"
+        );
+        assert!(
+            ctx.plugin::<PlaybackInputPlugin>()
+                .lock()
+                .pending
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn playback_overflow_groups_split_only_when_too_wide_and_scroll() {
+        let groups = [
+            vec![(0, 80.0)],
+            vec![(1, 28.0), (2, 28.0), (3, 28.0), (4, 28.0)],
+        ];
+        for width in [16.0, 120.0, 200.0, 640.0] {
+            let container = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 200.0));
+            let panel = overflow_panel_layout(&groups, container, container, 64.0);
+            assert!(panel.frame.is_finite());
+            assert!(panel.frame.width() >= 0.0 && panel.frame.height() <= 50.0);
+            assert_eq!(
+                panel.frame.height(),
+                (panel.content_size.y + 14.0).min(50.0)
+            );
+            if width <= 120.0 {
+                assert!(panel.content_size.y > panel.frame.height());
+            }
+            assert_eq!(panel.items.len(), 5);
+            for (i, (_, rect)) in panel.items.iter().enumerate() {
+                assert!(rect.left() >= 0.0 && rect.top() >= 0.0);
+                assert!(rect.right() <= panel.content_size.x);
+                assert!(rect.bottom() <= panel.content_size.y);
+                for (_, other) in &panel.items[..i] {
+                    let overlap = rect.intersect(*other);
+                    assert!(overlap.width() <= 0.0 || overlap.height() <= 0.0);
+                }
+            }
+            let grouped = &panel.items[1..];
+            if width - 30.0 >= 4.0 * 28.0 + 3.0 * 8.0 {
+                assert!(grouped.iter().all(|(_, r)| r.top() == grouped[0].1.top()));
+            } else {
+                assert!(grouped.iter().any(|(_, r)| r.top() != grouped[0].1.top()));
+            }
+        }
+    }
+
+    #[test]
+    fn playback_overflow_popup_transition_table_and_helper_writeback() {
+        use PlaybackPopup::*;
+        for initial in [Closed, BarSpeed, Overflow, OverflowSpeed] {
+            let mut popup = initial;
+            popup.toggle_more();
+            assert_eq!(
+                popup,
+                if initial.overflow_open() {
+                    Closed
+                } else {
+                    Overflow
+                }
+            );
+            popup.toggle_more();
+            assert_eq!(
+                popup,
+                if initial.overflow_open() {
+                    Overflow
+                } else {
+                    Closed
+                }
+            );
+            popup = initial;
+            popup.write_speed(false, false, false);
+            assert_eq!(
+                popup, initial,
+                "unchanged helper cannot undo another transition"
+            );
+            popup.write_speed(true, true, true);
+            assert_eq!(popup, initial);
+        }
+        for (initial, has_more, expected) in [
+            (BarSpeed, true, Closed),
+            (OverflowSpeed, true, Overflow),
+            (OverflowSpeed, false, Closed),
+            (Overflow, false, Closed),
+            (Overflow, true, Overflow),
+            (Closed, true, Closed),
+        ] {
+            let mut popup = initial;
+            popup.speed_moved(has_more);
+            assert_eq!(popup, expected);
+        }
+        let mut popup = Overflow;
+        popup.write_speed(false, true, true);
+        assert_eq!(popup, OverflowSpeed);
+        popup.write_speed(true, false, true);
+        assert_eq!(popup, Overflow);
+        popup = Closed;
+        popup.write_speed(false, true, false);
+        assert_eq!(popup, BarSpeed);
+        popup.write_speed(true, false, false);
+        assert_eq!(popup, Closed);
+    }
+    #[test]
+    fn playback_overflow_finish_moved_control_owns_pressed_or_dragged_id_only() {
+        for move_before in [false, true] {
+            let ctx = egui::Context::default();
+            let old = egui::Id::unique("moving_control");
+            let other = egui::Id::unique("other_control");
+            let rect = Rect::from_min_size(pos2(20.0, 20.0), vec2(144.0, 28.0));
+            let run = |events| {
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.interact(rect, old, egui::Sense::click_and_drag());
+                    },
+                );
+                crate::egui_output::discard_headless_output(output);
+            };
+            run(vec![]);
+            run(vec![egui::Event::PointerMoved(rect.center())]);
+            run(vec![egui::Event::PointerButton {
+                pos: rect.center(),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            if move_before {
+                run(vec![egui::Event::PointerMoved(
+                    rect.center() + vec2(24.0, 0.0),
+                )]);
+            }
+            assert!(ctx.read_response(old).unwrap().is_pointer_button_down_on());
+            let dragged = ctx.dragged_id();
+            finish_moved_control(&ctx, other);
+            assert_eq!(ctx.dragged_id(), dragged);
+            assert!(ctx.read_response(old).unwrap().is_pointer_button_down_on());
+            finish_moved_control(&ctx, old);
+            run(vec![egui::Event::PointerMoved(
+                rect.center() + vec2(48.0, 0.0),
+            )]);
+            assert!(!ctx.read_response(old).unwrap().dragged());
+            assert!(!ctx.read_response(old).unwrap().is_pointer_button_down_on());
+        }
+    }
+
+    #[test]
+    fn overflow_geometry_wraps_and_stays_inside() {
+        for width in [120.0, 240.0, 640.0] {
+            let container = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 480.0));
+            let panel = overflow_panel_layout(
+                &[vec![(0, 144.0)], vec![(1, 28.0), (2, 28.0)]],
+                Rect::from_min_size(pos2(width - 38.0, 440.0), vec2(28.0, 28.0)),
+                container,
+                430.0,
+            );
+            assert!(container.contains_rect(panel.frame));
+            for (i, (_, rect)) in panel.items.iter().enumerate() {
+                assert!(rect.right() <= panel.content_size.x);
+                for (_, other) in &panel.items[..i] {
+                    assert!(!rect.intersects(*other));
+                }
+            }
+        }
+    }
+    #[test]
+    fn child_speed_selection_returns_to_overflow() {
+        let mut state = PlaybackPopup::OverflowSpeed;
+        state.write_speed(true, false, true);
+        assert_eq!(state, PlaybackPopup::Overflow);
+        state.toggle_more();
+        assert_eq!(state, PlaybackPopup::Closed);
+        state = PlaybackPopup::Overflow;
+        state.write_speed(false, false, false);
+        assert_eq!(state, PlaybackPopup::Overflow);
+    }
+}

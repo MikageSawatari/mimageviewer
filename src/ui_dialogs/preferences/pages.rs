@@ -9821,6 +9821,37 @@ pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 }
             });
         });
+        anchored(ui, state, "video/speed-cycle", |ui, state| {
+            let s = &mut state.settings;
+            s.video_speed_cycle =
+                crate::settings::sanitized_video_speed_cycle(&s.video_speed_cycle);
+            ui.label("速度の順送り");
+            ui.horizontal_wrapped(|ui| {
+                for speed in crate::video::clock::PLAYBACK_SPEED_CHOICES {
+                    let mut selected = s.video_speed_cycle.contains(&speed);
+                    let enabled = !selected || s.video_speed_cycle.len() > 2;
+                    if ui
+                        .add_enabled(
+                            enabled,
+                            egui::Checkbox::new(
+                                &mut selected,
+                                crate::video::clock::format_playback_speed(speed),
+                            ),
+                        )
+                        .changed()
+                    {
+                        if selected {
+                            s.video_speed_cycle.push(speed);
+                        } else {
+                            s.video_speed_cycle.retain(|value| *value != speed);
+                        }
+                        s.video_speed_cycle =
+                            crate::settings::sanitized_video_speed_cycle(&s.video_speed_cycle);
+                    }
+                }
+            });
+            ui.small("順送りのキーで、選んだ速度を小さい順に切り替えます。");
+        });
         anchored(ui, state, "video/start-muted", |ui, state| {
             let s = &mut state.settings;
             ui.checkbox(&mut s.video_start_muted, "起動直後はミュートで開始");
@@ -15403,6 +15434,11 @@ mod tests {
                     KeyAction::VideoLoop,
                     "動画のループ方式を順".to_string(),
                     "動画のループ方式".to_string(),
+                ),
+                (
+                    KeyAction::VideoSpeedCycle,
+                    "決めた再生速度を順".to_string(),
+                    "決めた再生速度".to_string(),
                 ),
                 (
                     KeyAction::VideoScaleFilterNext,

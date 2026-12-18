@@ -2080,6 +2080,11 @@ pub enum KeyAction {
     VideoAudioEffectsToggle,
     VideoLoop,
     VideoAbRepeat,
+    VideoSpeedUp,
+    VideoSpeedDown,
+    VideoSpeedReset,
+    VideoSpeedCycle,
+
     VideoRotateCw,
     VideoRotateCcw,
     VideoMarkerPrev,
@@ -2812,6 +2817,10 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::VideoAudioEffectsToggle,
     KeyAction::VideoLoop,
     KeyAction::VideoAbRepeat,
+    KeyAction::VideoSpeedUp,
+    KeyAction::VideoSpeedDown,
+    KeyAction::VideoSpeedReset,
+    KeyAction::VideoSpeedCycle,
     KeyAction::VideoRotateCw,
     KeyAction::VideoRotateCcw,
     KeyAction::VideoMarkerPrev,
@@ -5268,6 +5277,11 @@ impl KeyAction {
             VideoAudioEffectsToggle => "VideoAudioEffectsToggle",
             VideoLoop => "VideoLoop",
             VideoAbRepeat => "VideoAbRepeat",
+            VideoSpeedUp => "VideoSpeedUp",
+            VideoSpeedDown => "VideoSpeedDown",
+            VideoSpeedReset => "VideoSpeedReset",
+            VideoSpeedCycle => "VideoSpeedCycle",
+
             VideoRotateCw => "VideoRotateCw",
             VideoRotateCcw => "VideoRotateCcw",
             VideoMarkerPrev => "VideoMarkerPrev",
@@ -6163,6 +6177,11 @@ impl KeyAction {
             VideoAudioEffectsToggle => "音響調整 (mIV Sound・VST3) の効果を一時的にオン・オフする",
             VideoLoop => "動画のループ方式を順に切り替える",
             VideoAbRepeat => "A-B リピートの A・B を決める / 解除する",
+            VideoSpeedUp => "再生速度を上げる",
+            VideoSpeedDown => "再生速度を下げる",
+            VideoSpeedReset => "再生速度を x1 に戻す",
+            VideoSpeedCycle => "決めた再生速度を順に切り替える",
+
             VideoRotateCw => "現在の動画を右に90度回転する",
             VideoRotateCcw => "現在の動画を左に90度回転する",
             VideoMarkerPrev => "前のチャプター/ブックマーク/ピンへ移動する",
@@ -6846,6 +6865,10 @@ impl KeyAction {
             | VideoAudioEffectsToggle
             | VideoLoop
             | VideoAbRepeat
+            | VideoSpeedUp
+            | VideoSpeedDown
+            | VideoSpeedReset
+            | VideoSpeedCycle
             | VideoRotateCw
             | VideoRotateCcw
             | VideoMarkerPrev
@@ -7525,6 +7548,10 @@ impl KeyAction {
             | VideoAudioEffectsToggle
             | VideoLoop
             | VideoAbRepeat
+            | VideoSpeedUp
+            | VideoSpeedDown
+            | VideoSpeedReset
+            | VideoSpeedCycle
             | VideoRotateCw
             | VideoRotateCcw
             | VideoMarkerPrev
@@ -8219,6 +8246,9 @@ impl KeyAction {
             VideoAudioEffectsToggle => ChordList::one(Chord::shift(M)),
             VideoLoop => ChordList::one(Chord::key(L)),
             VideoAbRepeat => ChordList::one(Chord::shift(L)),
+            VideoSpeedUp => ChordList::one(Chord::key(CloseBracket)),
+            VideoSpeedDown => ChordList::one(Chord::key(OpenBracket)),
+            VideoSpeedReset | VideoSpeedCycle => ChordList::EMPTY,
             VideoRotateCw => ChordList::one(Chord::key(R)),
             VideoRotateCcw => ChordList::one(Chord::shift(R)),
             VideoMarkerPrev => ChordList::one(Chord::key(J)),
@@ -13552,6 +13582,24 @@ mod tests {
             "egui video file-navigation route changed; update this inventory test with it"
         );
         egui_actions.extend([KeyAction::VideoPrevFile, KeyAction::VideoNextFile]);
+
+        // These routes consume a selected array element rather than a literal action.
+        let speed_actions = "KeyAction::VideoSpeedUp,KeyAction::VideoSpeedDown,KeyAction::VideoSpeedReset,KeyAction::VideoSpeedCycle,";
+        assert!(
+            egui_compact.contains(&format!(
+                "foractionin[{speed_actions}]{{ifself.keymap.consume_action_no_repeat(ctx,action)"
+            )),
+            "music speed consume route changed"
+        );
+        assert!(egui_compact.contains(&format!(
+            "[KeyAction::VideoRotateCw,KeyAction::VideoRotateCcw,{speed_actions}].into_iter().find(|action|self.keymap.consume_action_no_repeat(ctx,*action))"
+        )), "egui video speed consume route changed");
+        egui_actions.extend([
+            KeyAction::VideoSpeedUp,
+            KeyAction::VideoSpeedDown,
+            KeyAction::VideoSpeedReset,
+            KeyAction::VideoSpeedCycle,
+        ]);
 
         // Intentionally native-only actions belong here only with a reason explaining why the
         // main-window egui path must not support them. There are currently none.
@@ -20760,6 +20808,94 @@ mod local_search_history_tests {
                 !expected
             );
             ctx.end_pass().drop_without_applying_deltas();
+        }
+    }
+}
+
+#[cfg(test)]
+mod playback_speed_tests {
+    use super::*;
+
+    #[test]
+    fn playback_speed_actions_inventory_ini_rebind_unbind_and_default_conflicts() {
+        let actions = [
+            KeyAction::VideoSpeedUp,
+            KeyAction::VideoSpeedDown,
+            KeyAction::VideoSpeedReset,
+            KeyAction::VideoSpeedCycle,
+        ];
+        let defaults = Keymap::empty();
+        assert!(
+            defaults
+                .binding_conflicts_for_effective_bindings()
+                .is_empty()
+        );
+        // Explicit defaults exercise the conflict detector without its no-overrides fast path.
+        let explicit = Keymap::from_ini_str(
+            "[FsVideo]\nVideoSpeedUp = ]\nVideoSpeedDown = [\nVideoAbRepeat = Shift+L\n",
+        );
+        assert!(
+            explicit.binding_conflicts().is_empty(),
+            "{:?}",
+            explicit.binding_conflicts()
+        );
+        for action in actions {
+            assert!(ALL_ACTIONS.contains(&action));
+            assert_eq!(KeyAction::from_ini_name(action.ini_name()), Some(action));
+            assert_eq!(action.context(), KeyContext::FsVideo);
+            assert_eq!(action.trigger(), KeyTrigger::Press);
+            assert!(native_video_shortcut_action(action));
+            assert!(
+                defaults
+                    .command_display_rows_for_active_scopes(FS_VIDEO_ACTIVE_SCOPES, true)
+                    .iter()
+                    .any(|r| r.spec.action == action)
+            );
+            let ini = format!("[FsVideo]\n{} = F16\n", action.ini_name());
+            let rebound = Keymap::from_ini_str(&ini);
+            assert!(rebound.warnings().is_empty());
+            let restored = Keymap::from_settings(
+                &serde_json::from_str(
+                    &serde_json::to_string(&KeymapSettings::from_keymap(&rebound)).unwrap(),
+                )
+                .unwrap(),
+            );
+            assert_eq!(
+                restored.effective_chords(action),
+                vec![Chord::key(KeyName::F16)]
+            );
+            assert!(
+                Keymap::from_ini_str(&format!("[FsVideo]\n{} = none\n", action.ini_name()))
+                    .effective_chords(action)
+                    .is_empty()
+            );
+        }
+        assert!(
+            defaults
+                .effective_chords(KeyAction::VideoSpeedReset)
+                .is_empty()
+        );
+        assert!(
+            defaults
+                .effective_chords(KeyAction::VideoSpeedCycle)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn playback_speed_brackets_us_jis_vk_and_scan_code() {
+        for (action, vk, scans) in [
+            (KeyAction::VideoSpeedDown, 0xDB, [0x1A, 0x1B]),
+            (KeyAction::VideoSpeedUp, 0xDD, [0x1B, 0x2B]),
+        ] {
+            let chords = Keymap::empty().effective_chords(action);
+            assert_eq!(chords.len(), 1);
+            for scan in scans {
+                assert!(chords[0].matches_win32_parts(vk, scan, false, false, false, false));
+                assert!(!chords[0].matches_win32_parts(vk, scan, false, true, false, false));
+                assert!(!chords[0].matches_win32_parts(vk, scan, false, false, true, false));
+                assert!(!chords[0].matches_win32_parts(vk, scan, false, false, false, true));
+            }
         }
     }
 }

@@ -1492,6 +1492,36 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 - 後続 (今回は変えない): 切り替え待ちの出力では、左ボタン以外の受け身の入力の絞り込み (`native_video_event_blocked_by_parked_live_filter`) が通常の出力と違って効いていない (既存の差、Astra も後続に回すことに賛成)。タッチの受け身の窓の判定 (`NativeMediaTouchRoute::ActivateOnly`) は今も公開済みの登録を読むので、公開の時間差が残る。
 - 実装記録: 上の範囲で `MouseActivationEaten` と通常/pending 出力共通の受け口を追加。取消は `right_drag_in_progress_for_owner(owner, VideoFullscreen)` を先に照合する。handler-level テストを追加し、既存の detached テストは維持した。cargo は依頼の制約により実行しておらず、コンパイル・テスト・整形・検証ビルド・実装レビュー・実機確認は未実施。
 
+### §1.1140 音楽 HUD の Active → Passive の所有移行（2026-12-18）
+
+- `App::handoff_active_detached_viewport_to_passive` の移行開始時に、既存の
+  `close_music_playback_controls` を呼ぶ。板・速度の選択欄とwheel端数は移行時に終了し、
+  未確定の音量は既存のdrag終了処理と同じく、適用済みの設定値を1回保存する。
+  所有viewportの各HUD passで、実際にPrimaryを押下・drag中の1つのIDを
+  `(ViewportRegistration, Id)` として記録し、移行時にその記録だけを取り出す。
+  記録対象には下部Moreとバー・板の速度ボタンも含め、旧押下のreleaseで板を開き直さない。
+  HUD専用の `PlaybackInputPlugin` が、所有viewportの新しいraw inputを処理する前に
+  1回だけeguiのボタン取消APIへ渡す。描画後の状態を見て取消対象を決め直さない。
+  合成入力とは所有する状態が異なるため、既存のSyntheticInputPluginとは分離する。
+  pluginは各input hookで閉じたviewport・登録寿命の異なる要求を破棄する。
+  Contextの一時データには取消予約を残さず、別viewportのdragや後続の新しいpressを取消さない。
+- `MusicHudPresentation::Passive` を追加し、ParkedLiveの描画から指定する。
+  `Disabled` は所有側のモーダルによる操作無効化として残す。同じViewportId / HWND / fs_idxでも、
+  受動描画はpopup・runtime・未確定音量を変更せず、現在のmounted contextからの配置準備に入らない。
+- 動画は `NativeEguiOverlayState::set_hud_dimmed` のfalse→trueで板・速度選択と操作を終了する。
+  未確定音量は発生時のsource epochを持つ `FinishVolumeDrag` として送り、
+  配送時の新しいepochへ付け替えず、Appのsource epoch検査後に保存する。
+  `reset_overlay_source_session` では未確定のdrag値と未配送の旧sourceの音量コマンドを破棄する。
+  通常の `SetVolume` と、移動プレビューで先に生成された未配送の確定も対象に含める。
+  既存の旧epochのSetVolumeと同じく、新しいplayerへ旧音量を適用・保存しない。
+  この終了イベントはParkedLiveの保守処理として許可し、HUDクリックによる活性化要求とは区別する。
+  undimは終了済みの板を開き直さない。
+  `SetHudDimmed` の集約で消えた中間遷移は配送しない。presenterが所有喪失を見る前に
+  所有が戻った場合は、最終の所有状態とpresenterの継続状態が矛盾しないため。
+- 判定のguardや時間窓、viewportの生成・破棄、HWND、placement、フォーカスの変更ではなく、
+  終了処理を既存の所有移行へ置き、描画の種類を型で区別する構造的な修正。
+  設計担当・レビュー担当の構造的修正とする方針に従った実装記録であり、修正後の検証結果は別途確認する。
+
 ### 2026-12-17: §1.1129 閲覧の中から開くメイン専用ダイアログを、受け付けた 1 回だけ閲覧の close へ渡す (設計の合意、実装済み・Astra の実装レビュー 3 回目で ACCEPT)
 
 - 対象: ブランチ `claude/fs-dialogs-1129-1130-b01cc9`。設計: [全画面からのメイン専用ダイアログ](fullscreen-main-dialog-1129-1130-plan.md) §2。

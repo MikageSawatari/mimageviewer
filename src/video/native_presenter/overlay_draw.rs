@@ -1942,7 +1942,7 @@ pub(super) fn draw_native_shortcut_help_dialog(
                     );
                     ui.add_space(6.0);
 
-                    egui::ScrollArea::vertical()
+                    let scroll = egui::ScrollArea::vertical()
                         .scroll_source(egui::scroll_area::ScrollSource {
                             drag: egui::scroll_area::DragScroll::Always,
                             ..Default::default()
@@ -2041,6 +2041,16 @@ pub(super) fn draw_native_shortcut_help_dialog(
                                     });
                             }
                         });
+
+                    #[cfg(test)]
+                    ctx.data_mut(|data| {
+                        data.insert_temp(
+                            egui::Id::unique("native_help_scroll_probe"),
+                            (scroll.inner_rect, scroll.state.clamped_offset()),
+                        )
+                    });
+                    #[cfg(not(test))]
+                    let _ = scroll;
 
                     ui.add_space(8.0);
                     ui.separator();
@@ -3046,13 +3056,13 @@ pub(super) fn draw_native_frame_step_button(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
     rect: egui::Rect,
-    id: &'static str,
+    id: egui::Id,
     direction: i32,
     tooltip: &str,
     hold: &mut Option<NativeFrameStepHold>,
     commands: &mut Vec<NativeOverlayCommand>,
 ) -> bool {
-    let resp = ui.interact(rect, egui::Id::unique(id), egui::Sense::click());
+    let resp = ui.interact(rect, id, egui::Sense::click());
     draw_overlay_button_bg(painter, rect, resp.hovered(), false);
     draw_overlay_frame_step_icon(painter, rect, direction);
     let resp = resp.hover_tip_dark(tooltip);
@@ -5934,7 +5944,7 @@ pub(super) fn draw_native_vst3_panel(
                 });
 
                 ui.separator();
-                egui::ScrollArea::vertical()
+                let scroll = egui::ScrollArea::vertical()
                     .scroll_source(egui::scroll_area::ScrollSource {
                         drag: egui::scroll_area::DragScroll::Always,
                         ..Default::default()
@@ -5961,6 +5971,15 @@ pub(super) fn draw_native_vst3_panel(
                         }
                     });
 
+                #[cfg(test)]
+                ctx.data_mut(|data| {
+                    data.insert_temp(
+                        egui::Id::unique("native_vst_scroll_probe"),
+                        (scroll.inner_rect, scroll.state.clamped_offset()),
+                    )
+                });
+                #[cfg(not(test))]
+                let _ = scroll;
                 ui.separator();
                 ui.label(
                     egui::RichText::new("チェーンスロット")
@@ -8114,6 +8133,8 @@ pub(crate) fn draw_overlay_speed_control(
     container_left: f32,
     container_width: f32,
     hud_top: f32,
+    popup_top: f32,
+    tooltip: Option<String>,
     popup_open: &mut bool,
     popup_rect_out: &mut Option<egui::Rect>,
 ) -> Option<f64> {
@@ -8144,20 +8165,57 @@ pub(crate) fn draw_overlay_speed_control(
         *popup_open = !*popup_open;
     }
     if !*popup_open {
-        speed_resp = speed_resp.hover_tip_dark("再生速度 (ダブルクリックで x1)");
+        speed_resp = speed_resp.hover_tip_dark(
+            tooltip.unwrap_or_else(|| "再生速度 (ホイールで変更、ダブルクリックで x1)".into()),
+        );
     }
     if *popup_open {
-        let popup_w = 356.0_f32.min((container_width - 16.0).max(180.0));
-        let speed_choice_size = egui::vec2(46.0, 24.0);
+        let frame = egui::Frame::new()
+            .fill(egui::Color32::from_rgba_unmultiplied(0, 0, 0, 225))
+            .stroke(egui::Stroke::new(1.0, egui::Color32::from_gray(110)))
+            .corner_radius(egui::CornerRadius::same(4))
+            .inner_margin(egui::Margin::same(6));
+        let margin = frame.total_margin().sum();
+        let popup_w = 356.0_f32.min((container_width - 16.0).max(0.0));
+        let inner_w = (popup_w - margin.x).max(0.0);
+        let gap = ui.spacing().item_spacing;
+        let columns_for = |width: f32| (((width + gap.x) / (46.0 + gap.x)).floor() as usize).max(1);
+        let height_for = |cols: usize| {
+            let rows = PLAYBACK_SPEED_CHOICES.len().div_ceil(cols);
+            rows as f32 * 24.0 + rows.saturating_sub(1) as f32 * gap.y + margin.y
+        };
+        let mut columns = columns_for(inner_w);
+        let mut natural_h = height_for(columns);
+        let screen_top = ctx.content_rect().top();
+        let above = popup_top - 6.0 - natural_h >= screen_top + 8.0;
+        let max_h = if above {
+            (popup_top - screen_top - 8.0).max(0.0)
+        } else {
+            (hud_top - screen_top - 14.0).max(0.0)
+        };
+        let scroll = native_metadata_panel_scroll_style();
+        let needs_scroll = natural_h > max_h;
+        let content_w = if needs_scroll {
+            (inner_w - scroll.bar_width - scroll.bar_inner_margin - scroll.bar_outer_margin)
+                .max(0.0)
+        } else {
+            inner_w
+        };
+        if needs_scroll {
+            columns = columns_for(content_w);
+            natural_h = height_for(columns);
+        }
+        let popup_h = natural_h.min(max_h);
+        let speed_choice_size = egui::vec2(46.0_f32.min(content_w), 24.0);
         let speed_choice_text_y = 4.0;
-        let popup_h = speed_choice_size.y + 12.0;
-        // clamp 範囲を正規化する: 極端に狭いコンテナ (`container_width < popup_w + 16`) では
-        // `max_x < min_x` になり `f32::clamp` が panic するため、`max_x` を `min_x` 以上に
-        // 押し上げる。正常幅では `max_x` は元の式と一致し挙動不変 (Codex 5c-B2 P2)。
         let popup_min_x = container_left + 8.0;
         let popup_max_x = (container_left + container_width - popup_w - 8.0).max(popup_min_x);
         let popup_x = (speed_rect.center().x - popup_w * 0.5).clamp(popup_min_x, popup_max_x);
-        let popup_y = (hud_top - popup_h - 6.0).max(8.0);
+        let popup_y = if above {
+            popup_top - popup_h - 6.0
+        } else {
+            screen_top + 8.0
+        };
         let mut selected_speed = None;
         let popup_inner = egui::Area::new(popup_area_id)
             .order(egui::Order::Foreground)
@@ -8168,45 +8226,81 @@ pub(crate) fn draw_overlay_speed_control(
                 // 選択ボタンの `interact_selectable` 色が崩れる (実機 FB 2026-07-02)。dark 固定に
                 // することで動画 (既定 dark) と音楽で見た目を揃える。
                 crate::os_theme::apply_dark_ui(ui);
-                egui::Frame::new()
-                    .fill(egui::Color32::from_rgba_unmultiplied(0, 0, 0, 225))
-                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_gray(110)))
-                    .corner_radius(egui::CornerRadius::same(4))
-                    .inner_margin(egui::Margin::same(6))
-                    .show(ui, |ui| {
-                        ui.set_min_width(popup_w - 12.0);
-                        ui.horizontal_wrapped(|ui| {
-                            for speed in PLAYBACK_SPEED_CHOICES {
-                                let selected = (playback_speed - speed).abs() < 1.0e-6;
-                                let label = format_playback_speed(speed);
-                                let (button_rect, button_resp) =
-                                    ui.allocate_exact_size(speed_choice_size, egui::Sense::click());
-                                if button_resp.hovered() {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                }
-                                let visuals =
-                                    ui.style().interact_selectable(&button_resp, selected);
-                                let painter = ui.painter();
-                                painter.rect_filled(button_rect, 3.0, visuals.weak_bg_fill);
-                                painter.rect_stroke(
-                                    button_rect,
-                                    3.0,
-                                    visuals.bg_stroke,
-                                    egui::StrokeKind::Inside,
-                                );
-                                painter.text(
-                                    button_rect.center() + egui::vec2(0.0, speed_choice_text_y),
-                                    egui::Align2::CENTER_CENTER,
-                                    label,
-                                    crate::ui_fonts::hud_text_font(12.0),
-                                    visuals.fg_stroke.color,
-                                );
-                                if button_resp.clicked() {
-                                    selected_speed = Some(speed);
-                                }
-                            }
-                        });
-                    });
+                ui.spacing_mut().item_spacing = gap;
+                ui.style_mut().spacing.scroll = scroll;
+                frame.show(ui, |ui| {
+                    let size = egui::vec2(inner_w, (popup_h - margin.y).max(0.0));
+                    ui.allocate_ui_with_layout(
+                        size,
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            let scroll = egui::ScrollArea::vertical()
+                                .id_salt(popup_area_id.with("choices_scroll"))
+                                .max_height(size.y)
+                                .min_scrolled_height(0.0)
+                                .min_scrolled_width(0.0)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    for row in PLAYBACK_SPEED_CHOICES.chunks(columns) {
+                                        ui.horizontal(|ui| {
+                                            for speed in row {
+                                                let selected =
+                                                    (playback_speed - *speed).abs() < 1.0e-6;
+                                                let label = format_playback_speed(*speed);
+                                                let (button_rect, button_resp) = ui
+                                                    .allocate_exact_size(
+                                                        speed_choice_size,
+                                                        egui::Sense::click(),
+                                                    );
+                                                if button_resp.hovered() {
+                                                    ui.ctx().set_cursor_icon(
+                                                        egui::CursorIcon::PointingHand,
+                                                    );
+                                                }
+                                                let visuals = ui
+                                                    .style()
+                                                    .interact_selectable(&button_resp, selected);
+                                                let painter = &ui.painter().with_clip_rect(
+                                                    button_rect.intersect(ui.clip_rect()),
+                                                );
+                                                painter.rect_filled(
+                                                    button_rect,
+                                                    3.0,
+                                                    visuals.weak_bg_fill,
+                                                );
+                                                painter.rect_stroke(
+                                                    button_rect,
+                                                    3.0,
+                                                    visuals.bg_stroke,
+                                                    egui::StrokeKind::Inside,
+                                                );
+                                                painter.text(
+                                                    button_rect.center()
+                                                        + egui::vec2(0.0, speed_choice_text_y),
+                                                    egui::Align2::CENTER_CENTER,
+                                                    label,
+                                                    crate::ui_fonts::hud_text_font(12.0),
+                                                    visuals.fg_stroke.color,
+                                                );
+                                                if button_resp.clicked() {
+                                                    selected_speed = Some(*speed);
+                                                }
+                                            }
+                                        });
+                                    }
+                                });
+                            #[cfg(test)]
+                            ctx.data_mut(|data| {
+                                data.insert_temp(
+                                    egui::Id::unique("speed_popup_scroll_probe"),
+                                    (scroll.inner_rect, scroll.state.clamped_offset()),
+                                )
+                            });
+                            #[cfg(not(test))]
+                            let _ = scroll;
+                        },
+                    );
+                });
             });
         let popup_rect = popup_inner.response.rect;
         *popup_rect_out = Some(popup_rect);
@@ -10821,6 +10915,68 @@ mod panel_slider_g_tests {
                     );
                 },
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod playback_speed_popup_tests {
+    use super::*;
+
+    #[test]
+    fn playback_speed_popup_measured_rows_stay_above_bar_or_use_scroll_fallback() {
+        for (width, height) in [(120.0, 140.0), (200.0, 180.0), (800.0, 400.0)] {
+            for from_panel in [false, true] {
+                let ctx = egui::Context::default();
+                crate::ui_fonts::configure_fonts(&ctx);
+                let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+                let hud_top = height - 40.0;
+                let popup_top = if from_panel { hud_top - 60.0 } else { hud_top };
+                let button =
+                    egui::Rect::from_min_size(egui::pos2(10.0, popup_top), egui::vec2(43.4, 28.0));
+                let mut open = true;
+                let mut drawn = None;
+                for _ in 0..4 {
+                    let output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(full),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            assert_eq!(
+                                draw_overlay_speed_control(
+                                    &ctx,
+                                    ui,
+                                    ui.painter(),
+                                    button,
+                                    button.center().y + 4.0,
+                                    1.0,
+                                    None,
+                                    egui::Id::unique("popup_test_button"),
+                                    egui::Id::unique("popup_test_area"),
+                                    0.0,
+                                    width,
+                                    hud_top,
+                                    popup_top,
+                                    None,
+                                    &mut open,
+                                    &mut drawn
+                                ),
+                                None
+                            );
+                        },
+                    );
+                    crate::egui_output::discard_headless_output(output);
+                }
+                let drawn = drawn.unwrap();
+                assert!(open);
+                assert!(drawn.width() <= 356.0_f32.min(width - 16.0) + 0.01);
+                assert!(drawn.top() >= 7.99);
+                assert!(drawn.bottom() <= hud_top - 5.99);
+                if width == 800.0 {
+                    assert!(drawn.bottom() <= popup_top - 5.99);
+                }
+            }
         }
     }
 }

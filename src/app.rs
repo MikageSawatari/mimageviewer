@@ -20486,10 +20486,10 @@ pub struct App {
     /// `draw_overlay_volume_slider` がドラッグ中に最後の目標値を書き、`drag_stopped`
     /// で取り出して永続化する。
     pub(crate) music_hud_last_volume_target: Option<f64>,
-    /// 音楽 HUD 速度ボタンのプリセット popup 開閉 (Inc 5c-B2)。動画 overlay の
-    /// `video_speed_popup_open` と同じ役割。共有の `draw_overlay_speed_control` が
-    /// トグルし、選択 / popup 外クリックで閉じる。
-    pub(crate) music_speed_popup_open: bool,
+    /// 音楽 HUD の速度 popup と、隠れた操作部品を置く板の排他的な開閉状態。
+    pub(crate) music_playback_popup: crate::video::playback_controls::PlaybackPopup,
+    pub(crate) music_hud_runtime: Box<crate::ui_music_panels::MusicHudRuntime>,
+    pub(crate) music_speed_wheel_remainder: f32,
     /// 音楽 HUD リミッターインジケータ用: 直近に読んだ player の
     /// `limiter_ceiling_hit_seq`。増加を検知したら `music_limiter_visible_until` を
     /// 一定時間先に延ばして赤ドットを点灯する (動画 native HUD の
@@ -23494,7 +23494,9 @@ impl App {
             music_spectrum: Box::new(crate::ui_music_spectrum::MusicSpectrumState::default()),
             music_probe: None,
             music_hud_last_volume_target: None,
-            music_speed_popup_open: false,
+            music_playback_popup: crate::video::playback_controls::PlaybackPopup::Closed,
+            music_hud_runtime: Box::default(),
+            music_speed_wheel_remainder: 0.0,
             music_limiter_last_seq: 0,
             music_limiter_visible_until: None,
             music_left_panel_active: false,
@@ -68744,6 +68746,9 @@ impl App {
             #[cfg(windows)]
             if restore_video_tile {
                 if target_is_video {
+                    if !self.video_tile_mode_active {
+                        self.close_music_playback_controls();
+                    }
                     self.video_tile_mode_active = true;
                     self.video_tile_reopen_pending = true;
                     self.video_tile_reopen_deadline =
@@ -72032,6 +72037,9 @@ impl App {
 
     #[cfg(windows)]
     fn handoff_active_detached_viewport_to_passive(&mut self, reason: &'static str) {
+        // End the active music input owner before handing the same viewport to
+        // passive rendering. This also commits an outstanding volume drag once.
+        self.close_music_playback_controls();
         self.fs_front_pointer = Default::default();
         let session_before = self.active_detached_session;
         let shown_before = self.fs_viewport_shown;
@@ -88208,6 +88216,7 @@ impl App {
     }
 
     pub(crate) fn clear_music_view_state(&mut self) {
+        self.close_music_playback_controls();
         if self.fs_overflow_panel_state == FsOverflowPanelState::MusicNoteColor {
             self.fs_overflow_panel_state = FsOverflowPanelState::Closed;
         }
@@ -119888,3 +119897,353 @@ mod epub_cover_request_tests {
 }
 #[cfg(test)]
 mod archive_modal_1078_tests;
+
+#[cfg(all(test, windows))]
+mod playback_overflow_handoff_tests {
+    use eframe::egui;
+    #[test]
+    fn playback_overflow_more_press_handoff_release_does_not_reopen_panel() {
+        use crate::ui_music_panels::MusicHudPresentation::Interactive;
+        use crate::video::playback_controls::PlaybackPopup;
+        for initial in [PlaybackPopup::Closed, PlaybackPopup::Overflow] {
+            let mut app = super::setup_app_for_test();
+            app.fullscreen_idx = Some(0);
+            let ctx = egui::Context::default();
+            ctx.set_embed_viewports(false);
+            crate::ui_fonts::configure_fonts(&ctx);
+            let owner = egui::ViewportId::from_hash_of("music_more_owner");
+            let raw = |viewport_id, events, time| {
+                let mut raw = egui::RawInput {
+                    viewport_id,
+                    events,
+                    time: Some(time),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(360.0, 300.0),
+                    )),
+                    ..Default::default()
+                };
+                raw.viewports.entry(owner).or_default().parent = Some(egui::ViewportId::ROOT);
+                raw
+            };
+            let parent = |app: &mut super::App, handoff, time| {
+                ctx.run_ui(raw(egui::ViewportId::ROOT, vec![], time), |ui| {
+                    ui.ctx()
+                        .show_viewport_deferred(owner, Default::default(), |_, _| {});
+                    if handoff {
+                        app.handoff_active_detached_viewport_to_passive("music_more_test");
+                    }
+                })
+                .drop_without_applying_deltas();
+            };
+            parent(&mut app, false, 0.0);
+            let registration = ctx.viewport_registration(owner).unwrap();
+            let draw = |app: &mut super::App, events, time| {
+                let mut more = egui::Rect::NOTHING;
+                ctx.run_ui(raw(owner, events, time), |ui| {
+                    let hud = egui::Rect::from_min_size(
+                        egui::pos2(0.0, 220.0),
+                        egui::vec2(360.0, crate::ui_music_panels::MUSIC_HUD_HEIGHT),
+                    );
+                    app.draw_music_bottom_hud(
+                        ui,
+                        hud,
+                        0,
+                        &crate::ui_music_panels::music_hud_snapshot_chrome(),
+                        true,
+                        Interactive,
+                    );
+                    more = ctx
+                        .read_response(ui.scope_id().with(("music_hud_more", 0usize)))
+                        .unwrap()
+                        .rect;
+                })
+                .drop_without_applying_deltas();
+                more.center()
+            };
+            app.music_playback_popup = initial;
+            let mut pos = egui::Pos2::ZERO;
+            for n in 1..=3 {
+                pos = draw(&mut app, vec![], n as f64 / 100.0);
+            }
+            assert!(pos.is_finite());
+            draw(&mut app, vec![egui::Event::PointerMoved(pos)], 0.04);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            draw(&mut app, vec![button(true)], 0.05);
+            assert!(ctx.viewport_for(owner, |v| v.input.pointer.primary_down()));
+            let saves = crate::settings::save_generation();
+            parent(&mut app, true, 0.06);
+            assert_eq!(ctx.viewport_registration(owner), Some(registration));
+            assert_eq!(app.music_playback_popup, PlaybackPopup::Closed);
+            // Direct reactivation, no Passive draw; the release is within click time.
+            draw(&mut app, vec![button(false)], 0.07);
+            assert_eq!(app.music_playback_popup, PlaybackPopup::Closed);
+            draw(&mut app, vec![], 0.08);
+            assert_eq!(app.music_playback_popup, PlaybackPopup::Closed);
+            assert_eq!(crate::settings::save_generation(), saves);
+        }
+    }
+
+    #[test]
+    fn playback_overflow_nonroot_drag_handoff_ends_only_owner_before_reactivation() {
+        for (passive_first, next_case) in [(true, 0), (false, 0), (false, 1), (false, 2)] {
+            let mut app = super::setup_app_for_test();
+            app.fullscreen_idx = Some(0);
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            let owner = egui::ViewportId::from_hash_of("music_owner");
+            ctx.set_embed_viewports(false);
+            let raw = |viewport_id, events| {
+                let mut raw = egui::RawInput {
+                    viewport_id,
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(2000.0, 720.0),
+                    )),
+                    ..Default::default()
+                };
+                raw.viewports.entry(owner).or_default().parent = Some(egui::ViewportId::ROOT);
+                raw
+            };
+            // RawInput.viewports is backend information, not a declaration that
+            // keeps a deferred child alive. Match the real parent render path.
+            ctx.run_ui(raw(egui::ViewportId::ROOT, vec![]), |ui| {
+                ui.ctx()
+                    .show_viewport_deferred(owner, Default::default(), |_, _| {});
+            })
+            .drop_without_applying_deltas();
+            let owner_registration = ctx.viewport_registration(owner).unwrap();
+            let mut volume_rect = egui::Rect::NOTHING;
+            let mut other_rect = egui::Rect::NOTHING;
+            let mut run_music = |app: &mut super::App, events, presentation| {
+                let output = ctx.run_ui(raw(owner, events), |ui| {
+                    let hud = egui::Rect::from_min_size(
+                        egui::pos2(0.0, 640.0),
+                        egui::vec2(2000.0, crate::ui_music_panels::MUSIC_HUD_HEIGHT),
+                    );
+                    app.draw_music_bottom_hud(
+                        ui,
+                        hud,
+                        0,
+                        &crate::ui_music_panels::music_hud_snapshot_chrome(),
+                        true,
+                        presentation,
+                    );
+                    if let Some(response) =
+                        ctx.read_response(ui.scope_id().with(("music_hud_vol", 0usize)))
+                    {
+                        volume_rect = response.rect;
+                    }
+                    if let Some(response) =
+                        ctx.read_response(ui.scope_id().with(("music_hud_play", 0usize)))
+                    {
+                        other_rect = response.rect;
+                    }
+                    let volume_down = ctx
+                        .read_response(ui.scope_id().with(("music_hud_vol", 0usize)))
+                        .is_some_and(|r| r.is_pointer_button_down_on());
+                    let play_down = ctx
+                        .read_response(ui.scope_id().with(("music_hud_play", 0usize)))
+                        .is_some_and(|r| r.is_pointer_button_down_on());
+                    ctx.data_mut(|data| {
+                        data.insert_temp(
+                            egui::Id::unique("handoff_new_press_owner"),
+                            (volume_down, play_down),
+                        )
+                    });
+                });
+                crate::egui_output::discard_headless_output(output);
+                (volume_rect.center(), other_rect.center())
+            };
+            use crate::ui_music_panels::MusicHudPresentation::{Interactive, Passive};
+            let mut pos = egui::Pos2::ZERO;
+            let mut other = egui::Pos2::ZERO;
+            for _ in 0..3 {
+                (pos, other) = run_music(&mut app, vec![], Interactive);
+            }
+            assert!(pos.is_finite());
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            run_music(&mut app, vec![egui::Event::PointerMoved(pos)], Interactive);
+            run_music(&mut app, vec![button(pos, true)], Interactive);
+            run_music(
+                &mut app,
+                vec![egui::Event::PointerMoved(pos + egui::vec2(20.0, 0.0))],
+                Interactive,
+            );
+            assert!(app.music_hud_last_volume_target.is_some());
+            assert!(ctx.viewport_for(owner, |v| v.interact_widgets.dragged.is_some()));
+            let root_id = egui::Id::unique("root_drag");
+            let root_rect =
+                egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(100.0, 30.0));
+            for (events, handoff) in [
+                (vec![], false),
+                (vec![egui::Event::PointerMoved(root_rect.center())], false),
+                (vec![button(root_rect.center(), true)], false),
+                (
+                    vec![egui::Event::PointerMoved(
+                        root_rect.center() + egui::vec2(30.0, 0.0),
+                    )],
+                    true,
+                ),
+            ] {
+                let output = ctx.run_ui(raw(egui::ViewportId::ROOT, events), |ui| {
+                    ui.ctx()
+                        .show_viewport_deferred(owner, Default::default(), |_, _| {});
+                    ui.interact(root_rect, root_id, egui::Sense::click_and_drag());
+                    if handoff {
+                        assert_eq!(ctx.dragged_id(), Some(root_id));
+                        let saves = crate::settings::save_generation();
+                        app.handoff_active_detached_viewport_to_passive("nonroot_music_test");
+                        assert_eq!(crate::settings::save_generation(), saves + 1);
+                        assert_eq!(ctx.dragged_id(), Some(root_id));
+                    }
+                });
+                crate::egui_output::discard_headless_output(output);
+                assert_eq!(
+                    ctx.viewport_registration(owner),
+                    Some(owner_registration),
+                    "ROOT must preserve the handoff owner's viewport and widget history"
+                );
+                assert!(
+                    ctx.viewport_for(owner, |v| v.interact_widgets.dragged.is_some()),
+                    "the old drag must remain live until the owner's pre-input cancellation"
+                );
+            }
+            let saved = crate::settings::save_generation();
+            let volume = app.settings.video_volume;
+            if passive_first {
+                run_music(&mut app, vec![], Passive);
+            }
+            let next_pos = if next_case == 2 { other } else { pos };
+            let mut events = vec![button(pos, false)];
+            if next_case != 0 {
+                events.push(egui::Event::PointerMoved(next_pos));
+                events.push(button(next_pos, true));
+            }
+            run_music(&mut app, events, Interactive);
+            assert_eq!(
+                ctx.viewport_registration(owner),
+                Some(owner_registration),
+                "reactivation must reuse the original viewport registration"
+            );
+            assert_eq!(app.settings.video_volume, volume);
+            assert_eq!(
+                crate::settings::save_generation(),
+                saved,
+                "old release must not persist twice"
+            );
+            assert_eq!(
+                ctx.viewport_for(owner, |v| v.input.pointer.primary_down()),
+                next_case != 0,
+                "fresh press must survive cancellation"
+            );
+            let (volume_down, play_down) = ctx
+                .data(|data| {
+                    data.get_temp::<(bool, bool)>(egui::Id::unique("handoff_new_press_owner"))
+                })
+                .unwrap();
+            assert_eq!(
+                volume_down,
+                next_case == 1,
+                "passive_first={passive_first}, next_case={next_case}"
+            );
+            assert_eq!(
+                play_down,
+                next_case == 2,
+                "passive_first={passive_first}, next_case={next_case}"
+            );
+            if next_case == 1 {
+                run_music(
+                    &mut app,
+                    vec![egui::Event::PointerMoved(next_pos + egui::vec2(30.0, 0.0))],
+                    Interactive,
+                );
+                assert!(
+                    ctx.viewport_for(owner, |v| v.interact_widgets.dragged.is_some()),
+                    "new press of the same slider must start a new drag"
+                );
+            } else if next_case == 2 {
+                // The distinct Play button must also retain its new press.
+                assert!(ctx.viewport_for(owner, |v| v.input.pointer.primary_down()));
+            }
+            assert_eq!(
+                ctx.viewport_for(egui::ViewportId::ROOT, |v| v.interact_widgets.dragged),
+                Some(root_id)
+            );
+        }
+    }
+
+    #[test]
+    fn playback_overflow_handoff_ends_owner_once_and_same_viewport_passive_draw_is_read_only() {
+        let mut app = super::setup_app_for_test();
+        app.fullscreen_idx = Some(0);
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let hud = egui::Rect::from_min_size(
+                egui::pos2(0.0, 200.0),
+                egui::vec2(360.0, crate::ui_music_panels::MUSIC_HUD_HEIGHT),
+            );
+            app.draw_music_bottom_hud(
+                ui,
+                hud,
+                0,
+                &crate::ui_music_panels::music_hud_snapshot_chrome(),
+                true,
+                crate::ui_music_panels::MusicHudPresentation::Interactive,
+            );
+        });
+        crate::egui_output::discard_headless_output(output);
+        assert!(!app.music_hud_runtime.is_reset_for_test());
+        app.music_playback_popup = crate::video::playback_controls::PlaybackPopup::OverflowSpeed;
+        app.music_speed_wheel_remainder = 0.75;
+        app.music_hud_last_volume_target = Some(0.5);
+        app.settings.video_volume = 0.5; // drag has already applied its live value
+        let saved = crate::settings::save_generation();
+        app.handoff_active_detached_viewport_to_passive("playback_overflow_test");
+        assert_eq!(crate::settings::save_generation(), saved + 1);
+        assert_eq!(
+            app.music_playback_popup,
+            crate::video::playback_controls::PlaybackPopup::Closed
+        );
+        assert_eq!(app.music_speed_wheel_remainder, 0.0);
+        assert!(app.music_hud_last_volume_target.is_none());
+        assert!(app.music_hud_runtime.is_reset_for_test());
+        for _ in 0..3 {
+            let output = ctx.run_ui(Default::default(), |ui| {
+                let hud = egui::Rect::from_min_size(
+                    egui::pos2(0.0, 200.0),
+                    egui::vec2(360.0, crate::ui_music_panels::MUSIC_HUD_HEIGHT),
+                );
+                app.draw_music_bottom_hud(
+                    ui,
+                    hud,
+                    0,
+                    &crate::ui_music_panels::music_hud_snapshot_chrome(),
+                    true,
+                    crate::ui_music_panels::MusicHudPresentation::Passive,
+                );
+            });
+            crate::egui_output::discard_headless_output(output);
+            assert!(app.music_hud_runtime.is_reset_for_test());
+            assert_eq!(
+                app.music_playback_popup,
+                crate::video::playback_controls::PlaybackPopup::Closed
+            );
+            assert!(app.music_hud_last_volume_target.is_none());
+            assert_eq!(app.settings.video_volume, 0.5);
+            assert_eq!(crate::settings::save_generation(), saved + 1);
+        }
+    }
+}

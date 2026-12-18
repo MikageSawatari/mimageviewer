@@ -62,6 +62,34 @@ pub(crate) fn clamp_playback_speed(speed: f64) -> f64 {
     }
 }
 
+/// Adjacent preset strictly beyond the current value; endpoints do not wrap.
+pub(crate) fn step_playback_speed(current: f64, direction: i32) -> Option<f64> {
+    if !current.is_finite() {
+        return None;
+    }
+    if direction > 0 {
+        PLAYBACK_SPEED_CHOICES
+            .into_iter()
+            .find(|speed| *speed > current + 1.0e-6)
+    } else if direction < 0 {
+        PLAYBACK_SPEED_CHOICES
+            .into_iter()
+            .rev()
+            .find(|speed| *speed < current - 1.0e-6)
+    } else {
+        None
+    }
+}
+
+/// Ascending configured cycle: advance strictly above current, wrapping to the first.
+pub(crate) fn cycle_playback_speed(current: f64, cycle: &[f64]) -> Option<f64> {
+    cycle
+        .iter()
+        .copied()
+        .find(|speed| *speed > current + 1.0e-6)
+        .or_else(|| cycle.first().copied())
+}
+
 pub(crate) fn format_playback_speed(speed: f64) -> String {
     let speed = clamp_playback_speed(speed);
     if (speed.fract()).abs() < 1.0e-6 {
@@ -1919,5 +1947,52 @@ mod tests {
         assert!((clock.now_secs() - 0.0).abs() < 1.0e-9);
         std::thread::sleep(std::time::Duration::from_millis(20));
         assert!((clock.now_secs() - 0.0).abs() < 1.0e-9);
+    }
+}
+
+#[cfg(test)]
+mod playback_speed_step_tests {
+    use super::*;
+
+    #[test]
+    fn playback_speed_cycle_off_grid_wrap_and_tolerance() {
+        let cycle = [1.0, 1.5, 2.0];
+        for (current, expected) in [
+            (0.5, 1.0),
+            (1.0, 1.5),
+            (1.25, 1.5),
+            (1.5, 2.0),
+            (2.0, 1.0),
+            (3.0, 1.0),
+            (1.5 - 0.5e-6, 2.0),
+            (1.5000000001, 2.0),
+            (2.0 - 0.5e-6, 1.0),
+        ] {
+            assert_eq!(cycle_playback_speed(current, &cycle), Some(expected));
+        }
+        assert_eq!(cycle_playback_speed(1.0, &[]), None);
+    }
+
+    #[test]
+    fn adjacent_presets_stop_at_endpoints() {
+        for pair in PLAYBACK_SPEED_CHOICES.windows(2) {
+            assert_eq!(step_playback_speed(pair[0], 1), Some(pair[1]));
+            assert_eq!(step_playback_speed(pair[1], -1), Some(pair[0]));
+        }
+        assert_eq!(step_playback_speed(3.0, 1), None);
+        assert_eq!(step_playback_speed(0.5, -1), None);
+        assert_eq!(step_playback_speed(1.0, 0), None);
+    }
+
+    #[test]
+    fn off_grid_values_and_epsilon_use_strict_adjacent_preset() {
+        assert_eq!(step_playback_speed(0.25, 1), Some(0.5));
+        assert_eq!(step_playback_speed(4.0, -1), Some(3.0));
+        assert_eq!(step_playback_speed(1.1, 1), Some(1.25));
+        assert_eq!(step_playback_speed(1.1, -1), Some(1.0));
+        assert_eq!(step_playback_speed(1.0 - 0.5e-6, 1), Some(1.25));
+        assert_eq!(step_playback_speed(1.0 + 0.5e-6, -1), Some(0.75));
+        assert_eq!(step_playback_speed(f64::NAN, 1), None);
+        assert_eq!(step_playback_speed(f64::INFINITY, -1), None);
     }
 }

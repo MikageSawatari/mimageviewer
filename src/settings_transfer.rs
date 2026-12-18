@@ -608,6 +608,7 @@ preferences_policy! {
         ref_board_border_enabled: bool => ("付箋に枠を表示する", |_, _| true, plain, plain);
     }
     prefs_export {
+        video_speed_cycle: Vec<f64> => @prefs("速度の順送り", "video/speed-cycle", |v: &Vec<f64>, _| *v == crate::settings::sanitized_video_speed_cycle(v), plain, plain);
         video_click_toggles_playback: bool => @prefs("動画の画面のクリックで再生 / 一時停止する", "video/click-play-pause", |_, _| true, plain, plain);
         auto_tag_threshold_general: f32 => @prefs("一般のしきい値", "ai-tagging/threshold-general", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
         auto_tag_threshold_character: f32 => @prefs("キャラクターのしきい値", "ai-tagging/threshold-character", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
@@ -3508,13 +3509,13 @@ mod tests {
             );
             assert!(!wire_keys().contains(&key));
         }
-        assert_eq!(entries.len(), 567); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one transferable video preference.
+        assert_eq!(entries.len(), 568); // Includes video_speed_cycle (§1.1141).
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            198 // Includes fullscreen_progress_style (§1.1132) and the §1.1147 video preference.
+            199 // Includes video_speed_cycle (§1.1141), fullscreen_progress_style and the §1.1147 preference.
         );
         assert_eq!(
             entries
@@ -3600,7 +3601,9 @@ mod tests {
                 "AI permissions must not become writable: {key}"
             );
         }
-        assert_eq!(wire.len(), 196); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one transferable video preference.
+        // 199 transferable fields include three still-chrome fields grouped into one wire key.
+        assert_eq!(wire.len(), 197); // 199 - 3 + 1, including video_speed_cycle (§1.1141).
+        assert!(wire.contains(&"video_speed_cycle"));
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
         assert!(exported.issues.is_empty(), "{:?}", exported.issues);
@@ -5644,5 +5647,26 @@ mod tests {
         std::fs::write(&path, format!("\u{feff}{INITIAL_V1}")).unwrap();
         assert!(read_preferences(&path).is_ok());
         assert!(read_preferences(&dir.path().join("absent.json")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod playback_speed_cycle_tests {
+    use super::*;
+
+    #[test]
+    fn playback_speed_cycle_preferences_roundtrip() {
+        let source = Settings {
+            video_speed_cycle: vec![0.5, 1.25, 3.0],
+            ..Default::default()
+        };
+        let exported = export_preferences(&source).unwrap();
+        assert!(exported.issues.is_empty());
+        let mut destination = Settings::default();
+        let report = parse_preferences(&exported.json)
+            .unwrap()
+            .apply_to(&mut destination);
+        assert!(report.issues.is_empty());
+        assert_eq!(destination.video_speed_cycle, source.video_speed_cycle);
     }
 }

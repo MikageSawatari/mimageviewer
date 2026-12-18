@@ -4970,7 +4970,7 @@ HEAD修正前の同じ入口は`:13062` / `:13139` / `:13171` / `:13597`。
 
 `native_presenter/bottom_hud.rs`のフレーム内`Metrics` / `Layout`を唯一の下段配置ownerとする。
 HUDの実フォントで時間・速度・Norm・dB・「音声 N」を測定し、全項目が収まる場合だけ
-従来座標を使う。それ以外は固定順でリミッター → dB → 速度 → Norm → 連続再生 → ループ →
+従来座標を使う。それ以外は固定順で FX → リミッター → dB → 速度 → Norm → 連続再生 → A-B → ループ →
 音量スライダー → フレーム送り / capture一組 → マーカー一組 → 頭出しを省略する。
 まだ足りなければ時間を現在位置に短縮、次に時間を省略、最後に基本操作の幅・隙間を縮める。
 残るボタンのアイコン・ラベルは割当矩形にclipする。幅の拡大では同じ計算により復帰する。
@@ -4996,6 +4996,84 @@ detached述語・viewport経路・window / transition ownerには触れず、det
 実slider drag→省略→releaseの一度だけ確定、既存F11抑制・touch latch・測定shieldの回帰も維持する。
 snapshotは実共有row rendererを使い、3トラックの動画 / 音楽を543 / 360ptで追加する。
 既存native測定snapshotも実row rendererへ接続する。製品は起動しない。
+
+#### 狭い操作バーの「…」と速度操作（§1.1140 / §1.1141）
+
+配置 owner は動画の `bottom_hud::Layout` と音楽の `music_hud_row_layout_reserved` のまま。
+まず More なしで配置し、操作できる部品が隠れた場合だけ More（28pt と隙間約8pt）を予約して再計算する。
+dB・Limiter だけの省略では More を出さない。予約による追加の省略は幅最大36pt分に収める。
+FX の追加後は、狭い Limiter と続く dB の2組が同時に早く板へ移る場合もあるため、組数では制限しない。
+動画のフレーム送り / capture の4ボタンは組を保つ。全部収まる幅の座標は変えない。
+配置結果が隠れた項目、元の幅、時間の完全版と短縮版を持つ。時間が短縮された場合も板には完全版を出す。
+
+動画の落ちる部品は Replay、Loop、A-B、Continuous、前後マーカー、フレーム送り / capture 4個、
+Time、Speed、Norm、FX、Volume、Db、Limiter。音楽は Start、Loop、A-B、Continuous、前後マーカー、
+Time、Speed、Norm、FX、Volume、Db、Limiter。各部品の描画・入力関数をバーと板で共用する。
+FX は最初に省略する操作部品なので、FX だけが省略対象になっても More を予約する。板でも Norm と音量の間の順を保ち、
+同じ切り替え入口を呼ぶ。FX の機能・状態は[音響調整の設計 §2.4](audio-effects-bypass-1142-plan.md#24-操作と表示)に従う。
+音楽の既定測定値では885ptは圧縮配置、886ptは従来座標。885ptではまだ全操作が収まり More は不要で、
+さらに狭めて FX が落ちると More を予約する（予約によりリミッター表示も先に板へ移る場合がある）。
+板の順はバーの順なので A-B はループの右隣に置く。A-B の省略順も連続再生の次、ループの前を保つ。
+動画の Play、前後ファイル、Track、Mute、Strip、Lock、More（音楽は対応するバー専用部品）は板に移さない。
+`overflow_panel_layout` が折り返し・組の保持・狭幅での分割と縮小・高さ上限を求め、Foreground の Area 内を
+縦 ScrollArea にする。板の中の描画と入力はその clip を使う。
+
+バーの egui ID は既存値のまま、板だけ同じ ID に `overflow_panel` を加える。音楽はバーの scope ID と
+`fs_idx` も板へ渡す。配置 owner に前回の置き場所を記録し、移動した旧 ID の実 Response が押下中か
+`dragged_id` を所有している場合だけ `finish_moved_control` で操作を終える。音量は未確定値を一度だけ保存し、
+フレーム送りの hold を解除する。後の移動・release を新しい操作へ転用せず、他の ID の drag は止めない。
+バーと板の双方を描いた外側で、どちらにも無い部品の後始末を一度だけ行う。
+
+速度選択と板は共通の `PlaybackPopup { Closed, BarSpeed, Overflow, OverflowSpeed }` で管理する。
+バーの速度ボタンは BarSpeed をトグルし、「…」は Closed / BarSpeed から Overflow、
+Overflow / OverflowSpeed から Closed へ移る。板の速度ボタンは Overflow と OverflowSpeed をトグルする。
+速度を選ぶと BarSpeed は Closed、OverflowSpeed は Overflow に戻る。速度の置き場所が変わると選択を閉じ、
+板がまだあれば板だけ残す。More 消失、外側 press、source 切替、音声モード離脱、タイル入場、移動プレビュー、
+測定開始、HUD 非表示で閉じる。音楽では music view の離脱でも閉じる。
+外側 press は `any_button_press_origin` で判定し、More とバー / 板の速度ボタン自身を除く。
+共有速度 helper の bool は前後で変化した場合だけ `write_speed` で書き戻し、同じフレームの別メニューへの遷移を上書きしない。
+音声トラック、ストリップ、上部 More とは開く地点で排他にする。板を閉じればその子の速度選択も閉じる。
+
+native の前面入力矩形は `native_bottom_front_regions` に集約する。前フレームの実描画矩形を使い、
+wheel の優先順位は次のとおり。
+
+1. 子の速度選択：修飾に関係なくその UI が所有する。
+2. 板の見えている枠：修飾に関係なく板が所有する。修飾なしで速度ボタンと clip の交差内なら速度変更、
+   それ以外は板のスクロールまたは何もしない。
+3. バーの可視・操作可能な速度ボタン：修飾なしだけ速度変更。Alt / Ctrl / Shift は従来の経路へ渡す。
+4. ストリップ、通常 wheel、拡大・360 の既存操作。
+
+wheel 所有とストリップの wheel 消費・hover preview・drag 開始・シーク行 hover は同じ前面矩形を使う。
+ストリップが raw wheel を全て消費した場合だけ `smooth_scroll_delta` を0にし、一部が前面用に残る場合は維持する。
+板と子の実矩形を `last_drawn_overflow_panel_rect` / `last_drawn_speed_popup_rect` に残し、
+HUD の SetWindowRgn、デバッグ矩形、CVD indicator の障害物へ音声トラックメニューと同じ形で加える。
+速度選択の幅は min(356, コンテナ幅−16)、46pt の選択肢と隙間から列数・行数・高さを求める。
+バーまたは板の上に置き、空き高さを超えれば内部を縦スクロールにする。入力領域には実矩形を使う。
+
+gate は用途を分ける。以前の速度 popup の gate（右・ジャンプパネルと予約幅、touch handle、callout、
+tooltip repaint、seek preview、F11 抑止）は `playback_popup.is_open()` で板も含める。
+HUD の下部操作中の表示は `bottom_popup_open()` で既存の音声トラック・ストリップも含める。
+音声トラック・ストリップのメニューを開くだけで固定情報パネルを隠す変更はしない。
+板を開いた場合は速度選択と同様に固定情報パネルが一時的に隠れる。
+
+native の速度 wheel は raw delta を1つの f32 に蓄積し、±120ごとに1段とする。
+1イベント内の同じ向きの段は `NativeOverlayCommand::StepPlaybackSpeed { delta: n }` の1件にまとめる。
+方向の異なるイベントはまとめない。同名の output event を App が既存の source epoch 検査後に受け、
+player の現在速度から `step_video_playback_speed` で段を逐次適用し、最終値を1回反映・保存する。
+ParkedLive の分類は NormalWheel と同じで、活性化要求にはしない。方向反転・ボタン離脱・source 切替で端数を捨てる。
+端では値を変えず wheel を消費する。クリックや wheel では通知せず、速度キーで変化した場合だけ既存の通知を出す。
+
+音楽は通常 wheel の判定前に `music_hud_rects` から現フレームのバー配置と板の枠を一度だけ求め、描画と共有する。
+前フレームの矩形には頼らない。子選択か板が開いている間は、矩形の外も含めて全ての通常 wheel を止める。
+閉じている場合はバーの速度ボタン上の修飾なしだけを消費する。Line は1行、Point は egui の行換算ごとに
+1段とし、raw event を順番に仮の速度へ適用した最終値を `set_speed` で返す。合算した段数にはしない。
+端数は App の表示 owner が1つだけ持ち、反転・離脱・source 切替で捨てる。
+音楽 HUD のクリック・wheel による速度変更は設定へ保存しない。キーは動画・音楽とも共通の保存経路を通す。
+`video_speed_cycle` は選択肢内の2個以上を重複のない昇順で保存し、次の大きい値、無ければ先頭へ巡回する。
+隣の段と順送りの比較には共に1e-6の許容を使う。
+
+この追加の自動テストと snapshot の生成は実施済み。実機確認は未実施。
+実装レビュー後の修正には回帰テストを追加しており、その再実行は検証担当が行う。
 
 自動検証（2026-10-09）: 新規9件・既存音楽配置9件・測定入力13件、全lib 10,995件成功 /
 52件ignored、ui_snapshot 123件成功（直列、追加4枚と更新1枚を目視確認）。各testのexitは0。

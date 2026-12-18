@@ -1356,6 +1356,9 @@ pub enum NativeVideoOutputEvent {
     ToggleLoop,
     AdvanceAbRepeat,
     ToggleContinuous,
+    FinishVolumeDrag {
+        volume: f64,
+    },
     SetVolume {
         volume: f64,
         persist: bool,
@@ -1380,6 +1383,9 @@ pub enum NativeVideoOutputEvent {
     },
     SetPlaybackSpeed {
         speed: f64,
+    },
+    StepPlaybackSpeed {
+        delta: i32,
     },
     CopyFrameToClipboard,
     FrameStep {
@@ -5938,6 +5944,17 @@ fn send_native_overlay_command(
         Command::SeekToStartAndPlay => NativeVideoOutputEvent::SeekToStartAndPlay,
         Command::TogglePlay => NativeVideoOutputEvent::TogglePlay,
         Command::ToggleMute => NativeVideoOutputEvent::ToggleMute,
+        Command::FinishVolumeDrag {
+            volume,
+            source_epoch: origin,
+        } => {
+            send_native_output_event(
+                tx,
+                origin,
+                NativeVideoOutputEvent::FinishVolumeDrag { volume },
+            );
+            return;
+        }
         Command::SetVolume { volume, persist } => {
             NativeVideoOutputEvent::SetVolume { volume, persist }
         }
@@ -5960,6 +5977,7 @@ fn send_native_overlay_command(
         }
         Command::RemeasureVideoAnime4k => NativeVideoOutputEvent::RemeasureVideoAnime4k,
         Command::SetPlaybackSpeed { speed } => NativeVideoOutputEvent::SetPlaybackSpeed { speed },
+        Command::StepPlaybackSpeed { delta } => NativeVideoOutputEvent::StepPlaybackSpeed { delta },
         Command::CopyFrameToClipboard => NativeVideoOutputEvent::CopyFrameToClipboard,
         Command::FrameStep { direction } => NativeVideoOutputEvent::FrameStep { direction },
         Command::ToggleLoop => NativeVideoOutputEvent::ToggleLoop,
@@ -9182,7 +9200,7 @@ fn run_native_video_output(
                     }
                     NativeVideoOutputCommand::SetHudDimmed { dimmed } => {
                         cur_hud_dimmed = dimmed;
-                        presenter.set_overlay_hud_dimmed(dimmed);
+                        presenter.set_overlay_hud_dimmed(dimmed, source.source_epoch);
                     }
                     NativeVideoOutputCommand::SetTextContrast { contrast } => {
                         cur_text_contrast = contrast;
@@ -9753,7 +9771,8 @@ fn run_native_video_output(
                             new_presenter
                                 .set_video_display_mirror(cur_video_display_mirror, None)?;
                             new_presenter.set_overlay_audio_only(config.audio_only);
-                            new_presenter.set_overlay_hud_dimmed(cur_hud_dimmed);
+                            new_presenter
+                                .set_overlay_hud_dimmed(cur_hud_dimmed, source.source_epoch);
                             new_presenter.set_overlay_checked(cur_checked);
                             new_presenter
                                 .set_overlay_fallback_file_name(cur_fallback_file_name.clone());
@@ -10784,6 +10803,9 @@ fn run_native_video_output(
                                         NativeVideoOutputEvent::ToggleContinuous,
                                     );
                                 }
+                                crate::video::native_presenter::NativeOverlayCommand::FinishVolumeDrag { volume, source_epoch: origin } => {
+                                    send_native_output_event(&ui_event_tx, origin, NativeVideoOutputEvent::FinishVolumeDrag { volume });
+                                }
                                 crate::video::native_presenter::NativeOverlayCommand::SetVolume {
                                     volume,
                                     persist,
@@ -10842,6 +10864,10 @@ fn run_native_video_output(
                                         event_epoch,
                                         NativeVideoOutputEvent::SetPlaybackSpeed { speed },
                                     );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::StepPlaybackSpeed { delta } => {
+                                    send_native_output_event(&ui_event_tx, event_epoch,
+                                        NativeVideoOutputEvent::StepPlaybackSpeed { delta });
                                 }
                                 crate::video::native_presenter::NativeOverlayCommand::CopyFrameToClipboard => {
                                     send_native_output_event(
@@ -23203,3 +23229,5 @@ mod tests {
         }));
     }
 }
+
+pub(crate) mod playback_controls;

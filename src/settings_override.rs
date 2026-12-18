@@ -126,6 +126,8 @@ pub(crate) fn apply(
     merge(&mut current, &overlay, "", &mut changed)?;
     *settings = serde_json::from_value(current).map_err(OverrideError::Rejected)?;
     settings.fullscreen_progress_style = settings.fullscreen_progress_style.normalized();
+    settings.video_speed_cycle =
+        crate::settings::sanitized_video_speed_cycle(&settings.video_speed_cycle);
     Ok(changed)
 }
 
@@ -271,6 +273,25 @@ mod tests {
             ));
             assert_eq!(settings.thumb_container_icon_kinds, partial);
         }
+    }
+
+    #[test]
+    fn playback_speed_cycle_override_sanitizes() {
+        let mut settings = Settings::default();
+        apply(
+            &mut settings,
+            &overlay(r#"{"video_speed_cycle":[3,0.5,0.5,0.6]}"#),
+            true,
+        )
+        .unwrap();
+        assert_eq!(settings.video_speed_cycle, vec![0.5, 3.0]);
+        apply(
+            &mut settings,
+            &overlay(r#"{"video_speed_cycle":[1]}"#),
+            true,
+        )
+        .unwrap();
+        assert_eq!(settings.video_speed_cycle, vec![1.0, 1.5, 2.0]);
     }
 
     fn overlay(json: &str) -> OsString {
