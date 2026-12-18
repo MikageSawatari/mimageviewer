@@ -398,10 +398,7 @@ fn paint_panel(
     let layout = ModalLayout::new(screen, row, ui.spacing().item_spacing.y);
     let header = ui
         .scope_builder(egui::UiBuilder::new().max_rect(layout.header), |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("ループアニメーション (β)");
-                ui.button("×")
-            })
+            modal_header(ui, true)
         })
         .response
         .rect;
@@ -433,6 +430,7 @@ fn paint_panel(
                 layout.body.size(),
                 egui::Layout::top_down(egui::Align::LEFT),
                 |ui| {
+                    reserve_panel_scrollbar(ui);
                     egui::ScrollArea::vertical()
                         .id_salt("loop_anim_effects")
                         .max_height(layout.body.height())
@@ -628,29 +626,66 @@ pub(super) mod gpu_tests {
         let gpu = OffscreenGpu::new();
         let ctx = egui::Context::default();
         for preset in PresetKind::ALL {
-            let mut edit = super::super::lifecycle_tests::gpu_tests::edit(&gpu, &ctx);
-            let before = edit.doc.clone();
-            let mut state = super::super::tests::state();
-            state.playback = Playback::Playing {
-                started: Instant::now(),
-                position: 0.375,
-            };
-            state.playback.toggle(Instant::now(), edit.doc.period_s);
-            let Playback::Paused(position) = state.playback else {
-                panic!("playback must be stopped before applying a preset")
-            };
-            edit.apply_builtin_preset(&mut state, preset, false)
-                .unwrap();
-            assert!(matches!(state.playback, Playback::Paused(p) if p == position));
-            assert!(
-                edit.doc
-                    .layers
-                    .iter()
-                    .any(|layer| layer == &before.layers[0])
-            );
-            assert!(edit.history.undo(&mut edit.doc));
-            assert_eq!(edit.doc, before);
-            assert!(!edit.history.undo(&mut edit.doc), "one preset is one undo");
+            for playing in [false, true] {
+                let mut edit = super::super::lifecycle_tests::gpu_tests::edit(&gpu, &ctx);
+                let before = edit.doc.clone();
+                let mut state = super::super::tests::state();
+                let started = Instant::now();
+                state.playback = Playback::Playing {
+                    started,
+                    position: 0.375,
+                };
+                let position = if playing {
+                    0.375
+                } else {
+                    state.playback.toggle(Instant::now(), edit.doc.period_s);
+                    let Playback::Paused(position) = state.playback else {
+                        unreachable!()
+                    };
+                    position
+                };
+                edit.apply_builtin_preset(&mut state, preset, false)
+                    .unwrap();
+                let expected_notice = match preset {
+                    PresetKind::HandDrawn => {
+                        "プリセット「手描き風の線」を入れました: ラインボイル。今の効果に足しました"
+                    }
+                    PresetKind::CentralTurbulence => {
+                        "プリセット「真ん中がゆらめく」を入れました: 揺らぎ。今の効果に足しました"
+                    }
+                    PresetKind::BrightGlow => {
+                        "プリセット「明るい所が光る」を入れました: きらめき・明滅。今の効果に足しました"
+                    }
+                    PresetKind::Breath => "被写体を選ぶには編集用の追加ファイルが必要です",
+                    PresetKind::SlowZoom => "プリセット「ゆっくり寄る」: カメラを置き換えました",
+                    PresetKind::WaterSurface => {
+                        "プリセット「水面のきらめき」を入れました: 揺らぎ・光の走り。今の効果に足しました。動かす所を塗ってください。揺らぎと光の走りは別々に塗ります"
+                    }
+                    PresetKind::Snow => {
+                        "プリセット「雪が降る」を入れました: 粒子。今の効果に足しました"
+                    }
+                    PresetKind::Rain => {
+                        "プリセット「雨が降る」を入れました: 粒子。今の効果に足しました"
+                    }
+                };
+                assert_eq!(edit.notice, expected_notice);
+                if playing {
+                    assert!(
+                        matches!(state.playback, Playback::Playing { started: s, position: p } if s == started && p == position)
+                    );
+                } else {
+                    assert!(matches!(state.playback, Playback::Paused(p) if p == position));
+                }
+                assert!(
+                    edit.doc
+                        .layers
+                        .iter()
+                        .any(|layer| layer == &before.layers[0])
+                );
+                assert!(edit.history.undo(&mut edit.doc));
+                assert_eq!(edit.doc, before);
+                assert!(!edit.history.undo(&mut edit.doc), "one preset is one undo");
+            }
         }
     }
 
@@ -665,15 +700,18 @@ pub(super) mod gpu_tests {
         let before = edit.doc.clone();
         let mut state = super::super::tests::state();
         state.mask.tool = crate::app::LocalAdjustMaskTool::Polygon;
-        assert!(
+        assert_eq!(
             edit.apply_builtin_preset(&mut state, PresetKind::WaterSurface, false)
-                .unwrap()
-                .is_none()
+                .unwrap(),
+            stage_d::PresetAdoption::Rejected
         );
         assert_eq!(edit.doc, before);
         assert_eq!(state.selected_layer, Some(1));
         assert_eq!(state.mask.tool, crate::app::LocalAdjustMaskTool::Polygon);
-        assert!(!edit.notice.is_empty());
+        assert_eq!(
+            edit.notice,
+            "効果は8層までです。プリセットを追加する空きがありません"
+        );
         assert!(!edit.history.undo(&mut edit.doc));
     }
 
@@ -695,6 +733,10 @@ pub(super) mod gpu_tests {
         let mut state = super::super::tests::state();
         edit.apply_builtin_preset(&mut state, PresetKind::SlowZoom, false)
             .unwrap();
+        assert_eq!(
+            edit.notice,
+            "プリセット「ゆっくり寄る」: カメラを置き換えました"
+        );
         assert_eq!(edit.doc.layers, before_preset.layers);
         assert_ne!(edit.doc.camera, before_preset.camera);
         assert_eq!(state.selected_layer, Some(1));
@@ -712,13 +754,20 @@ pub(super) mod gpu_tests {
         for available in [false, true] {
             let mut edit = super::super::lifecycle_tests::gpu_tests::edit(&gpu, &ctx);
             let mut state = super::super::tests::state();
-            let request = edit
+            let stage_d::PresetAdoption::Adopted(request) = edit
                 .apply_builtin_preset(&mut state, PresetKind::Breath, available)
-                .unwrap();
+                .unwrap()
+            else {
+                panic!("preset must be adopted")
+            };
             if available {
                 let request = request.expect("subject add-on starts the existing subject job");
                 assert_eq!(request.kind, MaskJobKind::Subject);
                 assert!(matches!(request.history, MaskJobHistory::ExtendPreset));
+                assert_eq!(
+                    edit.notice,
+                    "プリセット「呼吸する」を入れました: ぷるぷる。今の効果に足しました"
+                );
             } else {
                 assert!(request.is_none());
                 assert_eq!(
@@ -747,6 +796,9 @@ pub(super) mod gpu_tests {
             state.mask.target,
             crate::app::LocalAdjustMaskEditTarget::Base
         );
-        assert_eq!(edit.notice, "動かす所を塗ってください");
+        assert_eq!(
+            edit.notice,
+            "プリセット「水面のきらめき」を入れました: 揺らぎ・光の走り。今の効果に足しました。動かす所を塗ってください。揺らぎと光の走りは別々に塗ります"
+        );
     }
 }

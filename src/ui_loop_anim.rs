@@ -19,6 +19,8 @@ use jobs::{MaskJob, MaskJobHistory, MaskJobKind, MaskJobRequest, MaskLease};
 use mask::{MaskUi, Stroke};
 use opening::{LoadPlan, OpenRequest, ReadJob, ReadRequest};
 
+const LOOP_ANIM_TITLE: &str = "ループアニメーション (β)";
+
 pub(crate) struct LoopAnimSession(Box<Session>);
 /// One cancelled session owns all resources until every worker terminal arrives.
 pub(crate) struct LoopAnimTail(Box<Session>);
@@ -60,14 +62,17 @@ enum LoopAnimPhase {
     ExportDialog {
         edit: Editing,
         dialog: export_dialog::Dialog,
+        frozen_phase: f32,
     },
     Exporting {
         edit: Editing,
         operation: exporting::Operation,
+        frozen_phase: f32,
     },
     ExportDone {
         edit: Editing,
         summary: exporting::Summary,
+        frozen_phase: f32,
     },
     Loading(Loading),
     Editing(Editing),
@@ -717,7 +722,9 @@ impl Session {
             | LoopAnimPhase::ConfirmClearFixed { edit, .. }
             | LoopAnimPhase::ExportDialog { edit, .. }
             | LoopAnimPhase::ExportDone { edit, .. } => edit.worker.cancel(),
-            LoopAnimPhase::Exporting { operation, edit } => {
+            LoopAnimPhase::Exporting {
+                operation, edit, ..
+            } => {
                 operation.cancel();
                 edit.worker.cancel();
             }
@@ -2993,6 +3000,43 @@ fn modal_layer() -> egui::LayerId {
     egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("loop_anim_modal"))
 }
 
+fn reserve_panel_scrollbar(ui: &mut egui::Ui) {
+    let scroll = &mut ui.spacing_mut().scroll;
+    scroll.floating_allocated_width = scroll
+        .floating_allocated_width
+        .max(scroll.bar_inner_margin + scroll.bar_width);
+}
+
+#[cfg(test)]
+fn record_panel_scroll(
+    ui: &egui::Ui,
+    scroll: &egui::scroll_area::ScrollAreaOutput<egui::Rect>,
+    bounds: egui::Rect,
+) {
+    let gutter = crate::test_ui::scroll_layout::ScrollGutter::from_output(ui.ctx(), scroll);
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(
+            egui::Id::unique("loop_anim_panel_scroll_layout"),
+            (
+                crate::test_ui::scroll_layout::ScrollLayout::from_output(scroll),
+                bounds,
+                gutter,
+            ),
+        )
+    });
+}
+
+fn modal_header(ui: &mut egui::Ui, show_close: bool) -> Option<egui::Response> {
+    ui.horizontal(|ui| {
+        ui.heading(LOOP_ANIM_TITLE);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            show_close.then(|| ui.button("×"))
+        })
+        .inner
+    })
+    .inner
+}
+
 fn draw_session_with_input(
     ctx: &egui::Context,
     session: &mut Session,
@@ -3066,15 +3110,25 @@ fn draw_session_with_input(
                 .max(ui.text_style_height(&egui::TextStyle::Heading));
             let layout = ModalLayout::new(screen, row_height, ui.spacing().item_spacing.y);
             ui.scope_builder(egui::UiBuilder::new().max_rect(layout.header), |ui| {
-                ui.horizontal(|ui| {
-                    ui.heading("ループアニメーション (β)");
-                    if matches!(session.phase,LoopAnimPhase::Editing(_)|LoopAnimPhase::ChooseDraft {..}|LoopAnimPhase::ConfirmReset(_)|LoopAnimPhase::ConfirmClearFixed{..}|LoopAnimPhase::ExportDone {..}) && ui.button("×").clicked() {
-                        if matches!(session.phase,LoopAnimPhase::ConfirmClearFixed{..}) {action=ModalAction::CancelClearFixed;}
-                        else if matches!(session.phase,LoopAnimPhase::ConfirmReset(_)) {action=ModalAction::CancelReset;}
-                        else if matches!(session.phase,LoopAnimPhase::ExportDone {..}) {action=ModalAction::CloseExportDone;}
-                        else {close=true;}
+                let show_close = matches!(
+                    session.phase,
+                    LoopAnimPhase::Editing(_)
+                        | LoopAnimPhase::ChooseDraft { .. }
+                        | LoopAnimPhase::ConfirmReset(_)
+                        | LoopAnimPhase::ConfirmClearFixed { .. }
+                        | LoopAnimPhase::ExportDone { .. }
+                );
+                if modal_header(ui, show_close).is_some_and(|response| response.clicked()) {
+                    if matches!(session.phase, LoopAnimPhase::ConfirmClearFixed { .. }) {
+                        action = ModalAction::CancelClearFixed;
+                    } else if matches!(session.phase, LoopAnimPhase::ConfirmReset(_)) {
+                        action = ModalAction::CancelReset;
+                    } else if matches!(session.phase, LoopAnimPhase::ExportDone { .. }) {
+                        action = ModalAction::CloseExportDone;
+                    } else {
+                        close = true;
                     }
-                });
+                }
             });
             match &mut session.phase {
                 LoopAnimPhase::Editing(edit) => {
@@ -3093,7 +3147,8 @@ fn draw_session_with_input(
                             layout.body.size(),
                             egui::Layout::top_down(egui::Align::LEFT),
                             |ui| {
-                                egui::ScrollArea::vertical()
+                                reserve_panel_scrollbar(ui);
+                                let _scroll = egui::ScrollArea::vertical()
                                     .scroll_source(panel_wheel.scroll_source())
                                     .id_salt("loop_anim_effects")
                                     .max_height(layout.body.height())
@@ -3148,7 +3203,13 @@ fn draw_session_with_input(
                                             }
                                         }
                                         });
+                                        #[cfg(test)]
+                                        {
+                                            ui.max_rect().union(ui.min_rect())
+                                        }
                                     });
+                                #[cfg(test)]
+                                record_panel_scroll(ui, &_scroll, layout.body);
                             },
                         );
                     });
@@ -3169,7 +3230,8 @@ fn draw_session_with_input(
                     }
                     if let Some(preset) = preset_request.take() {
                         match edit.apply_builtin_preset(&mut session.ui, preset, subject_available) {
-                            Ok(request) => mask_request = request,
+                            Ok(stage_d::PresetAdoption::Adopted(request)) => mask_request = request,
+                            Ok(stage_d::PresetAdoption::Rejected) => {},
                             Err(message) => failure = Some(message),
                         }
                         ctx.request_repaint();
@@ -3182,7 +3244,7 @@ fn draw_session_with_input(
                             // This frame accepted a modal job. Do not deliver a
                             // later canvas press before App installs its phase;
                             // a preset's result must extend that one edit only.
-                            exporting::paint_frozen_canvas(ui, edit, &session.ui, now, exporting::available_preview_size(&edit.doc,session.ui.aspect,session.export_options.format));
+                            exporting::paint_frozen_canvas(ui, edit, &session.ui, phase, exporting::available_preview_size(&edit.doc,session.ui.aspect,session.export_options.format));
                         });
                     } else if let Some(render) = render {
                         let (edit_rect, preview_rect) = split_canvas(layout.canvas, session.ui.aspect.ratio(edit.doc.work_size) > 1.);
@@ -3201,12 +3263,12 @@ fn draw_session_with_input(
                         ctx.request_repaint();
                     }
                 }
-                LoopAnimPhase::ExportDialog {edit,dialog} => {
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas),|ui|exporting::paint_frozen_canvas(ui,edit,&session.ui,now,dialog.options().canvas_size(&edit.doc)));
+                LoopAnimPhase::ExportDialog {edit,dialog,frozen_phase} => {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas),|ui|exporting::paint_frozen_canvas(ui,edit,&session.ui,*frozen_phase,dialog.options().canvas_size(&edit.doc)));
                 }
-                LoopAnimPhase::Exporting {edit,operation} => {
+                LoopAnimPhase::Exporting {edit,operation,frozen_phase} => {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas),|ui| {
-                        exporting::paint_frozen_canvas(ui,edit,&session.ui,now,operation.options.canvas_size(&edit.doc));
+                        exporting::paint_frozen_canvas(ui,edit,&session.ui,*frozen_phase,operation.options.canvas_size(&edit.doc));
                     });
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.body),|ui| {
                         let label=ui.label(if operation.stopping {"処理が終わるのを待っています..."} else {"書き出しています..."});
@@ -3216,17 +3278,24 @@ fn draw_session_with_input(
                     });
                     ctx.request_repaint_after(std::time::Duration::from_millis(50));
                 }
-                LoopAnimPhase::ExportDone {edit,summary} => {
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas),|ui|exporting::paint_frozen_canvas(ui,edit,&session.ui,now,summary.size));
+                LoopAnimPhase::ExportDone {edit,summary,frozen_phase} => {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas),|ui|exporting::paint_frozen_canvas(ui,edit,&session.ui,*frozen_phase,summary.size));
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.body),|ui| {
-                        egui::ScrollArea::vertical().scroll_source(panel_wheel.scroll_source()).max_height(layout.body.height()).auto_shrink([false,true]).show(ui,|ui| {
+                        reserve_panel_scrollbar(ui);
+                        let _scroll = egui::ScrollArea::vertical().scroll_source(panel_wheel.scroll_source()).max_height(layout.body.height()).auto_shrink([false,true]).show(ui,|ui| {
                             ui.label("書き出しました");
                             ui.label(summary.path.to_string_lossy());
                             ui.label(format!("{}×{}",summary.size[0],summary.size[1]));
                             if let Some(bytes)=summary.bytes {ui.label(format!("{:.1} MB",bytes as f64/1_000_000.));}
                             if !summary.notice.is_empty() {ui.label(&summary.notice);}
                             for warning in &summary.warnings {ui.label(warning);}
+                            #[cfg(test)]
+                            {
+                                ui.max_rect().union(ui.min_rect())
+                            }
                         });
+                        #[cfg(test)]
+                        record_panel_scroll(ui, &_scroll, layout.body);
                     });
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.footer),|ui| {if ui.button("閉じる").clicked() {action=ModalAction::CloseExportDone;}});
                 }

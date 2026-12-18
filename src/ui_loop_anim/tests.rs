@@ -588,7 +588,7 @@ fn loop_anim_canvas_points_roundtrip_after_zoom_and_pan() {
 #[test]
 fn loop_anim_fixed_header_footer_and_scroll_body_fit_small_screen() {
     for scale in [1.0, 2.0] {
-        use crate::test_ui::scroll_layout::{HeightExpectation, ScrollLayout};
+        use crate::test_ui::scroll_layout::{HeightExpectation, ScrollGutter, ScrollLayout};
         use std::sync::Mutex;
         let observed = Arc::new(Mutex::new(None));
         let result = observed.clone();
@@ -597,6 +597,7 @@ fn loop_anim_fixed_header_footer_and_scroll_body_fit_small_screen() {
         let mut harness = crate::test_ui::builder()
             .with_context_setup(crate::ui_fonts::configure_fonts)
             .with_size(egui::vec2(1093.0 / scale, 614.0 / scale))
+            .with_pixels_per_point(scale)
             .build_ui(move |ui| {
                 let screen = ui.ctx().content_rect();
                 let row = ui
@@ -607,10 +608,12 @@ fn loop_anim_fixed_header_footer_and_scroll_body_fit_small_screen() {
                 let layout = ModalLayout::new(screen, row, ui.spacing().item_spacing.y);
                 let header = ui
                     .scope_builder(egui::UiBuilder::new().max_rect(layout.header), |ui| {
-                        ui.horizontal(|ui| {
-                            ui.heading("ループアニメーション");
-                            ui.button("×")
-                        })
+                        let close = modal_header(ui, true).unwrap();
+                        assert!(
+                            (close.rect.right() - layout.header.right()).abs()
+                                <= 1.0 / ui.ctx().pixels_per_point()
+                        );
+                        assert!(layout.header.expand(1.0).contains_rect(close.rect));
                     })
                     .response
                     .rect;
@@ -646,13 +649,16 @@ fn loop_anim_fixed_header_footer_and_scroll_body_fit_small_screen() {
                             layout.body.size(),
                             egui::Layout::top_down(egui::Align::LEFT),
                             |ui| {
-                                egui::ScrollArea::vertical()
+                                reserve_panel_scrollbar(ui);
+                                let scroll = egui::ScrollArea::vertical()
                                     .id_salt("loop_anim_effects")
                                     .max_height(layout.body.height())
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
                                         panel_body(ui, &mut doc, &mut state, None);
-                                    })
+                                        ui.max_rect().union(ui.min_rect())
+                                    });
+                                scroll
                             },
                         )
                         .inner
@@ -664,10 +670,12 @@ fn loop_anim_fixed_header_footer_and_scroll_body_fit_small_screen() {
                     footer,
                     ScrollLayout::from_output(&scroll),
                     layout.body,
+                    ScrollGutter::from_output(ui.ctx(), &scroll),
                 ));
             });
         harness.run();
-        let (header, status, footer, scroll, body) = observed.lock().unwrap().unwrap();
+        let (header, status, footer, scroll, body, gutter) = observed.lock().unwrap().unwrap();
+        gutter.assert_no_overlap(harness.ctx.pixels_per_point());
         let bounds = harness.ctx.content_rect().expand(1.0);
         assert!(bounds.contains_rect(header), "header clipped: {header:?}");
         assert!(bounds.contains_rect(footer), "footer clipped: {footer:?}");
@@ -689,8 +697,9 @@ fn loop_anim_fixed_header_footer_and_scroll_body_fit_small_screen() {
             source: egui::MouseWheelSource::Unknown,
         });
         harness.run_steps(40);
-        let (after_header, after_status, after_footer, after, _) =
+        let (after_header, after_status, after_footer, after, _, gutter) =
             observed.lock().unwrap().unwrap();
+        gutter.assert_no_overlap(harness.ctx.pixels_per_point());
         after.assert_scrolled_to_end(scroll, harness.ctx.pixels_per_point());
         assert_eq!(header, after_header);
         assert_eq!(status, after_status);

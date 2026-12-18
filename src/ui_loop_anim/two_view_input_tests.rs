@@ -311,7 +311,7 @@ fn two_view_child_return_wheel_uses_child_pointer_position() {
             LoopAnimPhase::Loading(Loading::Failed(String::new()))) else { panic!() };
         let dialog = export_dialog::Dialog::new(&edit.doc, s.export_options.clone(),
             std::path::PathBuf::from("C:/fixture.png"), None, std::path::PathBuf::from("C:/books"));
-        s.phase = LoopAnimPhase::ExportDialog { edit, dialog };
+        s.phase = LoopAnimPhase::ExportDialog { edit, dialog, frozen_phase: 0.375 };
         let p = preview_rect.center();
         ctx.run_ui(egui::RawInput {
             focused: true,

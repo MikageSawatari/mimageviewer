@@ -299,7 +299,9 @@ impl Session {
                                 // Ordinary mask jobs retain the user's target.
                                 self.ui.mask.target = crate::app::LocalAdjustMaskEditTarget::None;
                             }
-                            edit.notice.clear();
+                            if history == MaskJobHistory::Record {
+                                edit.notice.clear();
+                            }
                             None
                         }
                         Err(message) => Some(message),

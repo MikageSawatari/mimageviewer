@@ -59,9 +59,12 @@ mod gpu_tests {
                 );
                 let mut ui = super::super::tests::state();
                 ui.mask.target = previous;
-                let request = edit
+                let stage_d::PresetAdoption::Adopted(request) = edit
                     .apply_builtin_preset(&mut ui, PresetKind::Breath, available)
-                    .unwrap();
+                    .unwrap()
+                else {
+                    panic!("preset must be adopted")
+                };
                 assert_eq!(request.is_some(), available);
                 assert_eq!(ui.mask.target, Target::None);
                 let slot = SlotId::Layer(ui.selected_layer.unwrap());
@@ -190,10 +193,12 @@ mod gpu_tests {
             );
             let mut ui = super::super::tests::state();
             ui.mask.target = previous_target;
-            let request = edit
+            let stage_d::PresetAdoption::Adopted(Some(request)) = edit
                 .apply_builtin_preset(&mut ui, PresetKind::Breath, true)
                 .unwrap()
-                .expect("preset requests subject inference");
+            else {
+                panic!("preset requests subject inference")
+            };
             assert_eq!(request.history, jobs::MaskJobHistory::ExtendPreset);
             assert_eq!(ui.mask.target, crate::app::LocalAdjustMaskEditTarget::None);
             let id = ui.selected_layer.unwrap();
@@ -237,10 +242,21 @@ mod gpu_tests {
             if outcome == "success" {
                 assert_ne!(edit.doc.layers[0].mask, added.layers[0].mask);
                 assert_eq!(edit.revision, 2);
-                assert!(edit.notice.is_empty());
+                assert_eq!(
+                    edit.notice,
+                    "プリセット「呼吸する」を入れました: ぷるぷる。今の効果に足しました"
+                );
             } else {
                 assert_eq!(edit.doc, added);
                 assert_eq!(edit.revision, 1);
+                assert_eq!(
+                    edit.notice,
+                    if outcome == "cancelled" {
+                        "マスクの処理をキャンセルしました"
+                    } else {
+                        "controlled inference failure"
+                    }
+                );
             }
             assert!(edit.history.undo(&mut edit.doc));
             assert_eq!(*edit.doc, original);
