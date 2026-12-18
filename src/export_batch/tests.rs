@@ -51,7 +51,7 @@ fn flipbook_export_shared_tokens_match_image_export_for_every_source_kind() {
             "<date>_<time>_<filename>.<ext>",
         ] {
             assert_eq!(
-                frame.preview_stem(template),
+                frame.source_naming().preview_stem(template),
                 preview_item_stem(template, &item, 1)
             );
             assert_eq!(

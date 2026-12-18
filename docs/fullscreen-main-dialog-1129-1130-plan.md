@@ -141,6 +141,37 @@ ACCEPT_WITH_CHANGES。
 - 走査の失敗で閲覧が残った場合に、次のフレーム以降で close を自動で出し直さないこと。
 - 同じフレームで右クリックの「外部ツールの設定」とパネルの要求が重なっても close は 1 回。
 
+### 2.5 実機確認 (2026-12-18)
+
+観測者: サブ PC2 の Claude (MIKANOTE、1920×1200・100%、RDP)。ビルド: master @ c458772b4 の dev-runtime、
+新しい `--data-dir`。報告と写真・ログは `C:\home\mimageviewer-subpc\v640n\1129\results-return\` (`report-1129.md`)。
+
+- A〜D は期待どおりと報告された。
+  - A: 専用全画面で「モデルを管理…」を押すと全画面が閉じ、環境設定が「AI バックエンド」で前面に出た。
+    キャンセル後に開き直すと、右クリックのメニューと `Esc` 2 回が効いた。
+  - B: 「お気に入りの設定を開く」で全画面が閉じ、お気に入りの窓が出た。
+  - C: `F11` の窓の中の表示からも同じで、ログの `in_window=true` / `false` が 1 回ずつ出た。
+  - D: ZIP のページ一覧から開いた全画面は、本のページ一覧へ戻った。
+- 報告で記録された違い 3 点のコードでの判断:
+  - **B の文が「この画像は索引に含まれていません」だった: 依頼文の期待の書き方の誤り。**
+    `SimilarIndexManager::query_item` (`src/similar_index.rs`) は、索引の有無より先に「表示中の項目がお気に入りの範囲の下にあるか」を見て、
+    範囲の外なら索引を読まずに `ItemQuery::NotIndexed` を返す。新しい data-dir ではお気に入りが無く範囲が空なので、
+    どの画像も `NotIndexed` (`ui_metadata_panel.rs` の文「この画像は索引に含まれていません」) になる。
+    `NoIndex` の「索引がありません」は、範囲の中の画像で索引のファイルが無い場合だけに出る。
+    どちらでも同じ「お気に入りの設定を開く」のボタンが出て、同じ `MainWindowDialogRequest::FavoritesEditor` を通るので、確認の目的は果たしている。
+  - **E (`F12` の別ウィンドウ) で、環境設定がメインの窓に開いたのに、前面は別ウィンドウのままだった: この変更の前からの動き (v6.3.0 と同じ)。**
+    v6.3.0 の補正パネルは `open_preferences_page` を呼び、これは `open_preferences_request` で `show_preferences` を立てるだけだった。
+    今の detached の要求は `request_main_window_dialog_from_viewer` → `Opened` で、同じ `open_preferences_request` を呼ぶだけ。
+    どちらの版も ROOT へ `ViewportCommand::Focus` を送らないので、メインの窓は別ウィンドウの裏に残る。
+    ログの `held by a dialog: preferences` のとおり開いてはいる。detached から開くメイン専用ダイアログでメインの窓を前に出すかは、§5 の後続の候補に足した。
+    メインのタイトルバーを押した後に別ウィンドウがメインの裏に隠れたのも、OS の重なり順どおりの動き。
+  - **E-4 の前の画像の 1 クリックで P2 → P1 になった: 期待どおりの動き (依頼文の手順の誤り)。**
+    閲覧の左クリックの既定は `FullscreenPrimaryClickMode::PageTurn`。マニュアル (`fullscreen.html`) のとおり、画面の左半分のクリックは前の画像へ進む。
+    別ウィンドウはタスクバーから前に出してあり、押した位置は中央より左だった。依頼文は「画像の上を 1 回クリックして前面にする」としたが、
+    前面にするだけならタイトルバーを押す手順にすべきだった。
+- 確かめていないこと: E-2 で環境設定が一瞬だけ前に出たか、最初から裏だったか (3 秒後の写真では裏)。
+  コードでは Focus を送らないので、前に出る経路は無い。
+
 ## 3. §1.1130 の調べた結果
 
 報告 (5ch >>185、報告者の観察): 約 2 日起動したままにしていたら「リスト」が出なくなり、メニューから
@@ -188,6 +219,10 @@ AI の進捗の窓・付箋の一覧・履歴など) ので、報告者への確
 - ROOT のトレイ非表示・最小化中にも detached は継続する。
   `ui_heartbeat_should_stay_active_while_hidden()` と `window_visible`、ROOT の viewport 入力情報が根拠。
   その状態で main 専用モーダルを開く問題は detached rework / §1.1111 で扱う。
+- detached から main 専用ダイアログを開いても、メインの窓を前に出さない (ROOT へ `ViewportCommand::Focus` を送らない)。
+  メインの窓が見えていても別ウィンドウの裏に開き、利用者には何も起きなかったように見える。v6.3.0 からの動きで、
+  サブ PC2 の実機確認 (2026-12-18、§2.5 の E) で観測された。前に出すなら、上の 2 件 (メインの窓が埋め込み閲覧・
+  トレイ非表示・最小化で見えない場合) と合わせて、detached の要求の受け付けを決める側 (§1.1111) で扱う。
 - App-global の `mouse_ring_nav` はフレーム・viewer の来歴を持たず、別 context の navigation かもしれない。
   `handle_fs_navigation_with_render_perf` が発行し、`poll_main_viewport_close_return_before_grid` は
   値の存在で CloseReturn の走査を取り消す。今回の裁定では消去せず、所有の整理を後続に残す。
