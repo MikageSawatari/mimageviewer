@@ -1,6 +1,6 @@
 # §1.1151 フレーム送りの既存の不具合 5 件 — 設計
 
-- 状態: 設計 r5 (2026-12-18、Astra r4 REVISE を受けて範囲を 5 件の原因の直しに絞った)。実装前に Astra の独立設計レビューを受ける。
+- 状態: 設計 r6 (2026-12-18、r5 で範囲を 5 件の原因の直しに絞り、r6 で Astra r5 の P2・P3 を直した)。実装前に Astra の独立設計レビューを受ける。
 - 前提: §1.1150 (master 383f354b7) の送りの世代 `EngineActor::frame_step_epoch` と、
   「映像を要求する停止の readiness で `FirstFrameReady` の PTS に止まる」規則。設計は [framestep-position-1150-plan.md](framestep-position-1150-plan.md)。
 - 根拠はすべてコードの読み (担当と調査用エージェント)。実行時の挙動はだれも観測していない。
@@ -49,17 +49,21 @@ r1〜r4 では「送り 1 回の終わり方を 1 つの持ち主にまとめる
 r4: 初期世代 0・連打の基準位置)。CLAUDE.md の「状態の組み合わせを減らす」「まれな失敗は割り切る」に従い、r5 では範囲を
 **5 件の原因の直し**に絞り、送りの外にも共通の作りは今のまま残す (残件は §8 で統括に報告する)。
 
-### 2.1 長い逆送り: 送りの serial の選んだフレームでは距離を見ない
+### 2.1 長い逆送り: 送りの serial の選んだフレームでは距離を見ずに override を外す
 
-- `AvClock` に「今の送りの serial」`frame_step_serial` (atomic 1 つ) を置き、`request_frame_step_seek` で serial を進めたときに同じ値を書く。
-  通常の seek は書かない。判定は **そのフレームの serial** を引数に取る (`is_frame_step_serial(serial)`)。
-- presenter の送りの解除の分岐 (native mod.rs:7236-7241、egui mod.rs:16355-16358・16418-16425) で、フレームの serial が送りの serial のときは
-  `pts_clears_seek_override` の距離の判定を外す。送りの serial では decoder が選んだ 1 枚だけが override 中に渡る (選ぶ前は Skip、選んだ後は
-  pending で破棄) ので、そのフレームは定義上その送りの結果。時計の書き方 (`set_paused_position(P)` と解除) は今のまま。
-- egui の分岐の条件 `frame_step_active` を、送りの serial の判定に替える。送りの途中の Play (`toggle_play` が `frame_step_active` を下ろす) でも、
-  egui が音声待ちの分岐に回らず、native と同じく表示で解除する。native の条件 `(frame_step_active || !is_playing)` は今のまま
-  (送りの途中の Play でも Playing の前は `!is_playing` が真)。
-- 通常の seek・再生のフレームと、停止中の fallback を抑える `!frame_step_active` は今のまま。
+- `AvClock` に「今の送りの serial」`frame_step_serial` (atomic 1 つ、未設定の値は初期 serial 0 と区別できる値にする) を置き、
+  `request_frame_step_seek` で serial を進めたときに同じ値を書く。通常の seek は書かない。
+- 判定は **そのフレームの serial** を引数に取り、「そのフレームの serial が今の override の serial で、かつ送りの serial」のときだけ真にする
+  (`is_pending_frame_step(serial)`)。送り A の表示の処理中に通常の seek B が始まった場合、A のフレームは B の override の serial と
+  一致しないので偽 (Astra r5 P2-1)。
+- presenter の送りの解除の分岐 (native mod.rs:7236-7241、egui mod.rs:16355-16358・16418-16425) を次の 2 つに分ける:
+  - **今の規則で解除できる場合** (距離の判定が真、native は `(frame_step_active || !is_playing)`、egui は `frame_step_active`): 今のまま
+    (`set_paused_position(P)` と解除)。
+  - **今の規則では解除できず、上の判定が真の場合** (長い逆送りで距離の判定が偽、egui で送りの途中の Play で `frame_step_active` が下りた):
+    **override の解除だけをして、時計は書かない**。時計は §1.1150 の readiness が P (停止) または max(P, 音声) (autoplay) にする。
+    新しく Frozen を書く経路を増やさない (音楽ビューに替えた後の遅い表示で時計が数秒戻る経路を作らない、Astra r5 P2-2)。
+- 送りの serial では decoder が選んだ 1 枚だけが override 中に渡る (選ぶ前は Skip、選んだ後は pending で破棄) ので、そのフレームは
+  定義上その送りの結果。通常の seek・再生のフレームと、停止中の fallback を抑える `!frame_step_active` は今のまま。
 
 ### 2.2 末尾で候補なし・出力の失敗: decoder の 1 つの関数で閉じる
 
@@ -111,6 +115,7 @@ r4: 初期世代 0・連打の基準位置)。CLAUDE.md の「状態の組み合
 ## 3. 変わる挙動 (リリース済みの挙動への影響)
 
 - 長い逆送り (1 フレームが 0.75 秒を超える動画) が、「シーク中」で止まらずに前のフレームへ移る。egui で送りの途中に Play した場合も同じ。
+  このとき時計は readiness で P になる (表示から readiness までの tick 1〜数回は base)。
 - 末尾で次のフレームが無い送り・出力に失敗した送りは、今のフレームのまま止まる (今は Buffering に残り Play が効かない)。
 - egui の lane 満杯での取りこぼしで止まらない。
 - 先頭・末尾・表示待ちで断った送りが、保留中の ←→ の seek と DSP 取得待ちの再生開始の通知を消さない。
@@ -134,9 +139,11 @@ native の送りの途中の Play の件と同じ根。r1〜r4 で見たとお�
 
 ## 6. テスト
 
-- presenter (native・egui の両方): 送りの serial の選んだフレームが base より 0.75 秒を超えて前でも、override を外して P で止める。
-  egui で送りの途中に Play (`frame_step_active` が下りた) しても同じ。送りの serial でないフレームは今の距離の判定のまま。
-- decoder: 候補なし (EOS)・出力の失敗 (中止の代表 1 か所と、漏れていた 2 か所) で、時計を書かず、override を外し、`FrameStepUnresolved(base)`
+- presenter (native・egui の両方): 送りの serial の選んだフレームが base より 0.75 秒を超えて前でも、override を外す (時計は書かず、
+  readiness で P になる)。egui で送りの途中に Play (`frame_step_active` が下りた) しても同じ。送りの表示の処理中に通常の seek が始まったら、
+  旧い送りのフレームは新しい seek の override も時計も触らない。送りの serial でないフレームは今の距離の判定のまま。
+- decoder: 選んだ時点で `frame_step_decode` を捨てても、失敗の通知に使う base を引き継げる (Astra r5 確認、decoder.rs:5264-5270・6052-6063)。
+  候補なし (EOS)・出力の失敗 (中止の代表 1 か所と、漏れていた 2 か所) で、時計を書かず、override を外し、`FrameStepUnresolved(base)`
   を送る。満杯でも捨てない。出力の失敗では残りを捨てる印を今のとおり立てる。
 - engine: `FrameStepUnresolved` で、停止なら base で Paused、autoplay なら max(base, 音声)。古い世代・送りの世代が外れた後では無視。
   その後の Play が効く (Playing に入る)。
@@ -160,7 +167,9 @@ r5 で直さず、今のまま残すもの。どれもリリース済みの版�
 - **native の `FirstFrameReady` の取っておき**: 同じ世代の保留中に新しい PTS で送り直し・代入し、送れるまで後続を強制表示し得る
   (mod.rs:7223-7232・11227-11228、Astra r2 P2-7・r3 P1-2)。送りに限らない既存の作り。上と一緒に扱うのがよい。
 - **demux の seek の失敗・表示の失敗**: 送りの serial でも今のまま (まれな失敗。次の seek で抜けられる)。
-- **出力の失敗の後の Play で映像が止まったまま** (§2.2): まれな失敗の割り切り。
+- **出力の失敗の後の Play** (§2.2): まれな失敗の割り切り。音声ありでは映像が次の seek まで止まったまま。音声なしでは、残りを捨てる処理が
+  pacing・停止の park より前にある (decoder.rs:5252-5255) ので残りを実時間より速く読み切り、Play の後すぐ EOF・ループへ進み得る
+  (mod.rs:16029-16060・16268-16304、Astra r5 P3)。復旧の仕組みは足さない。
 - **override の解除の CAS** (clock.rs:1283-1304): serial の照合の後に target の値だけを CAS するので、同じ target の新しい seek を旧い解除が
   消し得る。通常の seek にも共通の既存の作り。
 - **音声の取り込みが止まって映像の EOS や次のフレームに届かない送り** (Astra r1 P1-3): 映像より音声が長いファイルの末尾や、次の映像まで
