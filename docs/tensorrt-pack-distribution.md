@@ -159,6 +159,11 @@ worker の data dir が隔離先であること、エンジンのフォルダが
 さらに、取り直した 23 資産のフォルダを 5 と同じく `127.0.0.1` で配り、新しい隔離先へ `probe_trt_pack --mode install` を 1 回行い、`engine_set: 2`・13 ファイルになることを確かめる
 (`probe_trt_pack` はループバックの取得元だけを受け付ける)。
 
+2026-12-18 の公開 (利用者の了承「trt-pack の公開OKです。」の後、この会話の中で本人が「Publish it」と確認。作業と観測: ClaudeCode):
+<https://github.com/MikageSawatari/mimageviewer/releases/tag/trt-pack-v3-r2> (prerelease、latest ではない。タグは `main` に付けた。
+latest は v6.3.0 のまま)。下書きの 23 資産は大きさと GitHub の sha256 が手元と一致。公開後に 23 資産をすべて取り直し、4 の出力と
+sha256 がすべて一致。取り直したものを 127.0.0.1 で配った新規の取得は、`engine_set: 2`・エンジン 13 ファイル・パック Valid。
+
 ## 付録: pack バージョン bump 時のチェックリスト
 
 `PACK_VERSION` を 2 以上に上げるときは以下を同期させる:

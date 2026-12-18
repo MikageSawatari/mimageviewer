@@ -104,7 +104,7 @@
 
 ### 1.1122 高画質モードの標準のモデルを、すべて TensorRT で動かせるようにする (v6.4) — 利用者の要望 (2026-12-16)
 
-- 状態: 起票。v6.4 で整備する (利用者の決定 12-16)。2026-12-18: 実装は ClaudeCode のセッションのブランチ `claude/gallant-hellman-837233` (設計は [trt-all-standard-1122-plan.md](trt-all-standard-1122-plan.md)、独立レビューは ACCEPT)。新しいパック `trt-pack-v3-r2` (7 種・engine 13 ファイル、資産 23 個) はメイン PC で作成と取得の確認まで済み、公開は利用者の了承待ち。高速汎用も含めると利用者が決定 (12-18、§7 Q3): 「高速汎用もTensorRTに含めてください。通常はAIアップスケールをONにしたまま複数画像をみるとおもいますので、1枚だけのケースは稀だと考えています。」。根拠はサブ PC 2 台の計測 (sub-PC Claude・sub-PC2 Claude の観測、定常で DirectML の 1.50〜1.79 倍、[trt-1122-speed-bench.md](trt-1122-speed-bench.md))。
+- 状態: 起票。v6.4 で整備する (利用者の決定 12-16)。2026-12-18: 実装は ClaudeCode のセッションのブランチ `claude/gallant-hellman-837233` (設計は [trt-all-standard-1122-plan.md](trt-all-standard-1122-plan.md)、独立レビューは ACCEPT)。新しいパック `trt-pack-v3-r2` (7 種・engine 13 ファイル、資産 23 個) は 2026-12-18 に GitHub で公開した (prerelease、latest ではない、[tensorrt-pack-distribution.md](tensorrt-pack-distribution.md) §7)。高速汎用も含めると利用者が決定 (12-18、§7 Q3): 「高速汎用もTensorRTに含めてください。通常はAIアップスケールをONにしたまま複数画像をみるとおもいますので、1枚だけのケースは稀だと考えています。」。根拠はサブ PC 2 台の計測 (sub-PC Claude・sub-PC2 Claude の観測、定常で DirectML の 1.50〜1.79 倍、[trt-1122-speed-bench.md](trt-1122-speed-bench.md))。
 - 今 (起票時、コードから): `src/ai/model_catalog.rs` の `trt_worker` が false の標準のモデルは「高速汎用」(`UpscaleRealEsrGeneralV3`) と「写真 (2 倍)」(`UpscaleNomosUni2x`、§1.1072、v6.3 で追加) の 2 つ。ほかの 5 つ (写真・CG / イラスト・アニメ / 漫画 / 写真 (質感保持) / JPEG ノイズ除去) は TensorRT の worker で動く。TensorRT を選んでいるときにこの 2 つがどう動くか (DirectML で動く見込み) は、実機では確かめていない。
 - 範囲: 2 つを TensorRT の worker と TensorRT 高速化パック (事前ビルドの engine) の対象に加える。パックの作り直しと再配布 (GitHub のパックの Release) が要る。利用者が追加したモデル (DirectML / CPU のみ) は対象外。
 - 確かめること: 2 つの ONNX が TensorRT の FP16 で正しく変換・推論できるか (出力の差)、タイルの寸法、パックの大きさの増え方。
