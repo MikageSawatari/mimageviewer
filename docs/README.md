@@ -57,6 +57,7 @@
 | [image-folder-to-zip-plan.md](image-folder-to-zip-plan.md) | §1.242 の独立した画像folder→Stored ZIP変換の設計R3（対象7346683c6、独立レビューACCEPTは利用者報告）、実装中。画像タグのZIP本体集約、XMP評価補充、favorite表示状態FIFO、取消/完了選択、既存再帰範囲。2026-10-12利用者決定でCollectionは元参照を保持し、型拡張・容量検査・複製を除外。同名3択と旧ON→本表示/旧OFF→両方表示は決定済み |
 | [search-thumb-parent-catalog-plan.md](search-thumb-parent-catalog-plan.md) | §1.741 検索・★一覧・履歴など複数の親を並べる一覧で作ったピンなしの画像・ZIP・PDF の表紙を、親フォルダの通常 catalog に通常キー・通常署名で置く。検索は他の一覧の pool を借りず自分の pool を持つ。設計確定 (r5 ACCEPT)・実装未着手 |
 | [thumbnail-request-lifecycle-plan.md](thumbnail-request-lifecycle-plan.md) | §1.360 サムネイル要求とCPU画像の単一owner、保存/画像両終端、request ID相関、動画のidle/repaint/進捗投影、tray両測定、回帰・検証証拠 |
+| [thumbnail-keep-owner-1118-plan.md](thumbnail-keep-owner-1118-plan.md) | §1.1118 サムネイル保持帯 (grid band) の所有者を投影中の context が main かの 1 判定にそろえる (連動の窓で一覧を捨てない)、fork 前のページ一覧の close、fork した子の複製は既存の動き |
 | [section327-startup-window-flicker-investigation.md](section327-startup-window-flicker-investigation.md) | §1.327 起動時の白窓、native診断の採取・観測限界、利用者ログで確認した最大化起動の原因、採用したnormal表示後の一度だけの最大化 (§8)。大規模backend案 (§7) は将来候補 |
 | [notification-duration-policy.md](notification-duration-policy.md) | §1.402 成功通知の簡潔化と時間の全体設定。単一時間ポリシー、typedな種類、固定秒数/nativeの適用・例外と呼出元棚卸し |
 | [display-mirror-1039-plan.md](display-mirror-1039-plan.md) | 画像・動画の表示専用の左右反転。段1の状態・幾何・動画合成・操作・凍結画像の境界と実装台帳 |

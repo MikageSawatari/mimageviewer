@@ -1,6 +1,6 @@
 # §1.1118 連動の窓で一覧のサムネイル保持帯を落とさない — 設計
 
-- 状態: 設計 (2026-12-18)。設計レビュー 2 回目で GPT-6.3 Astra / high が ACCEPT (構造的修正であることに明示で合意)。設計担当 = ClaudeCode Opus 5.5、実装 = Codex GPT-6.1 Sol、独立レビュー = GPT-6.3 Astra。
+- 状態: 実装済み (2026-12-18、ブランチ `claude/thumb-keep-1118-91ec1f`)。設計レビュー 2 回目、実装レビュー 3 回目 (`0b1122448`) で GPT-6.3 Astra / high が ACCEPT (どちらも構造的修正であることに明示で合意)。agy は実装 `45a54b210` に ACCEPT。実機は未確認。設計担当 = ClaudeCode Opus 5.5、実装 = Codex GPT-6.1 Sol、独立レビュー = GPT-6.3 Astra。
 - 起点: [next-release-backlog §1.1118](next-release-backlog.md)。detached の述語に触れるので
   [detached-rework-plan §2](detached-rework-plan.md#2-憲法-全ステージ共通の不変条件禁止事項-️-最重要) の手順に従い、
   合意を §11 に記録する。
@@ -117,7 +117,7 @@ fork した子の保持集合 (実装レビュー 1・2 回目): split は元の
 - 変わる: main context が連動の窓 (`--view` の窓を含む) を出している間、シーク列・ページ一覧の需要の変更や
   撤回で一覧のサムネイルを捨てない。定常状態の keep_set は今と同じ (毎フレームの bookkeeping が既に grid band
   を入れている) なので、VRAM・要求の量は増えない。減るのは「捨てて読み直す」往復だけ。
-- 変わらない: 独立窓の keep_set (需要の集合だけ)、main と兄弟 context の分離、Details 表示、
+- 変わらない: 独立窓の keep_set (需要の集合だけ。fork 直後の複製は §2.0 のとおり既存の動きで、子の需要が変わった時の再投影からこの形になる)、main と兄弟 context の分離、Details 表示、
   埋め込み全画面、park で需要を撤回する契約 (独立窓)、queued prune と RAW ticket の取消、worker 側の
   STALE 判定 (`thumbnail_request_in_current_keep`)。
 
