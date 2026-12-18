@@ -83,25 +83,81 @@ Apr 29 の v2 trim test (`scripts/trim_dlls_v2.sh` を使用、`session_run min 
 
 ## 4. r2 の配布物を作る手順
 
-**段 3 で記入 (設計担当)。** 作成の正本は [§1.1122 の段 3](trt-all-standard-1122-plan.md#段-3-claudecode--エンジンと配布物-公開はしない)。
-DLL 17 本と ORT ライセンスは公開済み v3 と同じバイト列。標準7種の engine/profile 13個、
-4文書 (NOTICE-NVIDIA / LICENSE-onnxruntime / NOTICE-models / LICENSE-models)、manifest を揃える。
-新規取得は2,356,905,336 bytes (約2.36 GB)、更新はzip 150,700,903 bytes + 変更文書3個 (約151 MB)。
+作成の正本は [§1.1122 の段 3](trt-all-standard-1122-plan.md#段-3-claudecode--エンジンと配布物-公開はしない)。
+2026-12-17〜18 に設計担当 (ClaudeCode) がメイン PC (RTX 4090) で、次の手順で作った。大きな成果物は C: に置かない (作業場所は例として `G:\home\mimageviewer-trt1122-assets`、以下 `<A>`)。
+ビルドの出力先も C: を避けて `CARGO_TARGET_DIR` を G: にした。GPU を使う手順は重い処理の共有の待ち行列 (`run-heavy.ps1 -Gpu`) を通す。
+
+1. **新しい 2 種のエンジンを空のフォルダに作る**。`<A>\data-full` は builder_resource を含む全 DLL と標準のモデルを入れた作業用の data dir (通常の `%APPDATA%` ではない)。
+
+   ```powershell
+   cargo build --release --features dev-tools --bin build_mangajanai_trt
+   <target>\release\build_mangajanai_trt.exe --data-dir <A>\data-full --onnx-dir <A>\s3\onnx `
+     --out <A>\s3\engines --models realesr_general_v3,nomosuni_2x
+   ```
+
+   `--out` は新しいか空のフォルダだけを受け付ける。出力は `realesr_general_v3/` と `nomosuni_2x/` の `.engine`・`.profile` の 4 ファイルと `build-summary.json`
+   (2026-12-17 の作成: 高速汎用 3,909,852 bytes・36.6 秒、写真 2 倍 80,669,124 bytes・43.3 秒)。名前は `trt_engine_table.rs` の固定の表と同じ。
+2. **13 ファイルを 1 つのフォルダに揃える**。公開済みの `trt-pack-v3` の `engines-ampere_plus.zip` (9 ファイル) を `<A>\s3\engines-all` に展開し、1 の 4 ファイルを足す。
+   既存の 9 ファイルはバイト単位で公開済みのものと同じにする (作り直さない)。
+3. **配布物を作る**。DLL 17 本と ORT のライセンスは公開済みの v3 と同じバイト列であることを `--same-runtime-as` で照らす。
+
+   ```powershell
+   cargo build --release --features pack-build-tools --bin build_trt_pack
+   <target>\release\build_trt_pack.exe --pack-dir <A>\data-runtime\tensorrt --engines-dir <A>\s3\engines-all `
+     --same-runtime-as <repo>\dist\trt-pack-v3\manifest.json --build-summary <A>\s3\engines\build-summary.json `
+     --out <A>\s3\dist\trt-pack-v3-r2
+   ```
+
+   出力は 23 資産: DLL 17、`engines-ampere_plus.zip` (13 ファイル、注釈なし)、4 文書 (NOTICE-NVIDIA / LICENSE-onnxruntime / NOTICE-models / LICENSE-models)、`manifest.json`
+   (`engine_set: 2`)。vcrt-pe の検査も通ること。
+4. **最終の zip を確かめる**。17 DLL だけの隔離した data dir に r2 の zip を展開し、`bench_ai --backend tensorrt --legacy-direct-trt --ort-verbose` で 7 種 × 2 枚を流す。
+   13 ファイルがすべて読み込まれ、すべてのノードが TensorRT に置かれ、エンジンのフォルダが変わらないこと (正しさだけ。速さはここで測らない)。
+
+2026-12-17 の作成結果 (観測: ClaudeCode): zip 150,700,903 bytes (sha256 `b1528b87f13a32a50ae19d636c2f97c9b84c8cfdd5e15e703543db983f3edeac`)、
+新規取得の合計 2,356,905,336 bytes (約 2.36 GB)、更新は zip と変わった文書 3 つで約 151 MB。
 
 ## 5. r2 の隔離した取得・更新の確認
 
-**段 3 で記入 (設計担当)。** `probe_trt_pack` の明示した隔離先とループバックの取得元を使う。
-通常の `%APPDATA%` を退避・編集したり、製品 exe を起動する旧手順は使わない。
+`probe_trt_pack` (dev-tools) を、明示した隔離先とループバックの取得元で使う。通常の `%APPDATA%` を退避・編集したり、製品 exe を起動したりしない。
+`--data-dir` は通常のデータの場所・その中・リパースポイントを断り、`--base-url` は `http://127.0.0.1:<port>/` だけを受け付ける。
+
+```powershell
+cargo build --release --features dev-tools --bin probe_trt_pack
+python -m http.server 18731 --bind 127.0.0.1 --directory <repo>\dist\trt-pack-v3
+python -m http.server 18732 --bind 127.0.0.1 --directory <A>\s3\dist\trt-pack-v3-r2
+<target>\release\probe_trt_pack.exe --data-dir <A>\s3\e2e\e1 --base-url http://127.0.0.1:18732/ --mode install
+<target>\release\probe_trt_pack.exe --data-dir <A>\s3\e2e\e2 --base-url http://127.0.0.1:18731/ --mode install
+<target>\release\probe_trt_pack.exe --data-dir <A>\s3\e2e\e2 --base-url http://127.0.0.1:18732/ --mode update --cancel-after-ms 1500
+<target>\release\probe_trt_pack.exe --data-dir <A>\s3\e2e\e2 --base-url http://127.0.0.1:18732/ --mode update
+```
+
+見ること: 新規の取得で `INSTALL_OK` が `engine_set: 2`・エンジン 13 ファイル。v3 からの更新で、r2 の配信に DLL の要求が無いこと、既存の 9 ファイルが sha で変わらないこと、
+キャンセルの後も `engine_set` が古いままでパックが Valid のこと、もう一度の更新が `manifest.json` だけで終わること。
+
+2026-12-18 の結果 (観測: ClaudeCode、メイン PC、上のとおり): すべて期待どおり。キャンセルの時点で取得は終わっていたため、次の更新は sha 付きの途中のファイルを使い、
+`manifest.json` だけを取得した。新規の取得と更新の結果のエンジンは同じ 13 ファイル。
+
+続けて、新規の取得で作った環境の写し (隔離した data dir) で、worker 経由の経路を確かめる。`bench_ai --backend tensorrt --data-dir <隔離先>` は同じフォルダの
+`mimageviewer-core.exe` を画面なしの worker として起動する。bench の JSON で全タイルの経路が `trt`、`trt_fallback_dml` が 0、エラーが空であること、
+worker の data dir が隔離先であること、エンジンのフォルダが変わらないこと、終わった後に worker のプロセスが残らないことを見る。
+
+2026-12-18 の結果 (観測: ClaudeCode、メイン PC、`74d826e9c` の release、標準 7 種 × 2 枚): 14 件すべて全タイル `trt` (高速汎用は 6・4 タイル、写真 2 倍は 24・15 タイル)、
+落ち 0、エラー無し。worker の data dir は隔離先、エンジンのフォルダは変わらず、プロセスは残っていない。速さはここでは測らない (サブ PC・サブ PC2 で測る)。
 
 ## 6. r2 の公開手順
 
-**段 3 で記入 (設計担当)。** 公開は利用者の了承後に公開担当が行う。
-`scripts/upload-trt-pack.ps1` は `trt-pack-v3-r2` / 23資産、prerelease / latest=false。
-公開済みの `trt-pack-v3` とその資産は変更しない。
+**公開は利用者の了承後に公開担当が行う。** 公開済みの `trt-pack-v3` とその資産は変更しない。
+
+1. 4 の出力を、リポジトリの `dist\trt-pack-v3-r2` に写す (`upload-trt-pack.ps1` はこの場所を固定で読む)。写した後、23 ファイルの sha256 が `manifest.json` と一致することを確かめる。
+2. `.\scripts\upload-trt-pack.ps1` を実行する。タグ `trt-pack-v3-r2` が (下書きを含めて) どのリリースにも無いことを全ページで確かめ、あれば止まる。
+   下書き・prerelease・`--latest=false` で 23 資産を上げる。
+3. GitHub の画面で下書きの資産が 23 個そろっていることを見てから公開する (prerelease のまま、latest にしない)。
 
 ## 7. 公開後の確認
 
-**段 3 で記入 (設計担当)。** 公開したmanifest・zipを別の空の場所へ取り直して照合する。
+公開した `manifest.json`・`engines-ampere_plus.zip`・4 文書を、別の空のフォルダへ GitHub から取り直し、4 の出力と sha256 を照らす。
+さらに、取り直した 23 資産のフォルダを 5 と同じく `127.0.0.1` で配り、新しい隔離先へ `probe_trt_pack --mode install` を 1 回行い、`engine_set: 2`・13 ファイルになることを確かめる
+(`probe_trt_pack` はループバックの取得元だけを受け付ける)。
 
 ## 付録: pack バージョン bump 時のチェックリスト
 
