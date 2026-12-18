@@ -586,6 +586,88 @@ fn ab_repeat_boundary_and_deadline_for_video_and_music() {
     }
 }
 
+fn frame_step_loop_setup(base: f64, bookmark: bool) -> (phase_c_support::AppTestEnv, usize) {
+    let (mut app, idx) = setup(false, base, false);
+    if bookmark {
+        install_boundaries(&mut app, idx, false);
+        app.settings.video_loop_mode = crate::settings::VideoLoopMode::Bookmark;
+    } else {
+        app.fs_video_player(idx)
+            .unwrap()
+            .set_ab_repeat(AbRepeatState::Active { a: 5.0, b: 10.0 });
+    }
+    app.apply_current_media_loop_mode(idx);
+    app.fs_video_player(idx)
+        .unwrap()
+        .set_last_displayed_pts_for_test(base);
+    (app, idx)
+}
+
+#[test]
+fn frame_step_settled_pause_then_play_preserves_ab_and_bookmark_boundary_crossings() {
+    for bookmark in [false, true] {
+        for delay_secs in [0.0, 0.5] {
+            for (base, picture, should_loop) in [
+                (9.96, 10.0, false), // forward: B was crossed while paused
+                (10.0, 9.96, true),  // reverse: resume at adopted audio across B
+                (6.0, 6.04, false),  // away from the boundary
+            ] {
+                let (mut app, idx) = frame_step_loop_setup(base, bookmark);
+                let player = app.fs_video_player(idx).unwrap();
+                player.step_frame(if picture > base { 1 } else { -1 });
+                player.complete_frame_step_for_test(base, picture);
+                assert_eq!(player.engine_state_name(), "Paused");
+                assert_eq!(player.position(), picture);
+                let serial = player.current_seek_serial();
+                // Real App paused tick records the displayed PTS in this seek epoch.
+                assert!(app.tick_native_video_loop_boundary(idx).is_none());
+                assert_eq!(app.last_loop_pos[&idx], (picture, serial));
+                let player = app.fs_video_player(idx).unwrap();
+                player.set_playing_with_origin(true, PlaybackStartOrigin::UserPlay);
+                assert!(player.is_playing());
+                let anchor = player.engine_resume_position_for_test();
+                assert_eq!(anchor, picture.max(base));
+                // Supply the first playback tick's position without wall-clock sleeps.
+                player.set_position_for_test(anchor + delay_secs);
+                app.tick_native_video_loop_boundary(idx);
+                let player = app.fs_video_player(idx).unwrap();
+                assert_eq!(
+                    player.current_seek_serial() > serial,
+                    should_loop,
+                    "bookmark={bookmark}, delay={delay_secs}, base={base}, picture={picture}"
+                );
+                if should_loop {
+                    assert_eq!(player.user_seek_base_secs(), 5.0);
+                } else {
+                    assert_eq!(player.current_seek_serial(), serial);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn frame_step_in_flight_play_keeps_last_paused_base_for_boundary_detection() {
+    let (mut app, idx) = frame_step_loop_setup(9.96, false);
+    let player = app.fs_video_player(idx).unwrap();
+    player.step_frame(1);
+    let serial = player.current_seek_serial();
+    // Readiness has not settled: the last stopped tick still sees base.
+    assert!(app.tick_native_video_loop_boundary(idx).is_none());
+    assert_eq!(app.last_loop_pos[&idx], (9.96, serial));
+    let player = app.fs_video_player(idx).unwrap();
+    player.set_playing_with_origin(true, PlaybackStartOrigin::UserPlay);
+    player.complete_frame_step_for_test(9.96, 10.0);
+    assert_eq!(player.engine_state_name(), "Playing");
+    let anchor = player.engine_resume_position_for_test();
+    assert_eq!(anchor, 10.0);
+    player.set_position_for_test(anchor);
+    app.tick_native_video_loop_boundary(idx);
+    let player = app.fs_video_player(idx).unwrap();
+    assert_eq!(player.current_seek_serial(), serial + 1);
+    assert_eq!(player.user_seek_base_secs(), 5.0);
+}
+
 #[test]
 fn ab_repeat_actions_preserve_pause_and_restore_latest_loop_setting() {
     for route in [

@@ -1560,6 +1560,40 @@ mod tests {
     use std::sync::atomic::AtomicU64;
 
     #[test]
+    fn frame_step_resume_audio_callbacks_hold_forward_picture_and_track_reverse_audio() {
+        use crate::video::{PlaybackStartOrigin, VideoPlayer};
+        for (direction, picture_pts) in [(1, 10.04_f64), (-1, 9.96)] {
+            let player = VideoPlayer::stream_ready_disconnected_for_test("step-clock.mp4".into());
+            player.set_position_for_test(10.0);
+            player.set_last_displayed_pts_for_test(10.0);
+            player.step_frame(direction);
+            // Models presentation with the seek override manually cleared.
+            player.complete_frame_step_for_test(10.0, picture_pts);
+            assert_eq!(player.position(), picture_pts);
+            player.set_playing_with_origin(true, PlaybackStartOrigin::UserPlay);
+            let clock = &player.clock;
+            let initial = clock.master_clock.anchor();
+            assert_eq!(initial.pts_secs, picture_pts.max(10.0));
+            assert_eq!(initial.source, ClockSource::Audio);
+            for millis in [0, 10, 20, 30, 40, 50, 80] {
+                let elapsed = std::time::Duration::from_millis(millis);
+                let audio_pts = 10.0 + elapsed.as_secs_f64();
+                with_audio_output_wall_for_test(initial.wall_at_anchor + elapsed, || {
+                    clock.set_audio_pts(audio_pts);
+                });
+                let anchor = clock.master_clock.anchor();
+                // Check anchor PTS, not now_secs(): the latter extrapolates
+                // between callbacks and is not the monotonic guarantee.
+                assert!(
+                    (anchor.pts_secs - picture_pts.max(audio_pts)).abs() < 1e-9,
+                    "direction={direction}, audio={audio_pts}, anchor={anchor:?}"
+                );
+                assert_eq!(anchor.source, ClockSource::Audio);
+            }
+        }
+    }
+
+    #[test]
     fn fallback_anchor_allowed_table_preserves_seek_first_and_late_frames() {
         for seeking in [false, true] {
             for first in [false, true] {

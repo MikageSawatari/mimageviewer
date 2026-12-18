@@ -5151,6 +5151,21 @@ Ready / NoFrame は確定済み、Superseded は未確定。同じ worker の確
 実シーク・再生の開始時に解除し、EOF 再生では DSP の取得待ちへ入る前に解除する。
 音楽ビューのブックマークは従来の seek 基準、右クリックの現在位置ピンは従来の position() を保つ。
 
+## フレーム送りの停止位置と再開 (§1.1150)
+
+EngineActor は `frame_step_epoch` で送りの seek 世代を識別し、通常の seek (内部の周回を含む) で解除する。
+映像を要求する停止の readiness が揃ったときは、`FirstFrameReady` の PTS (表示したフレーム) を
+engine と AvClock の停止位置にする。音楽ビュー・音声のみ・通常の停止中 seek は従来のまま。
+再開は `max(停止位置, 同じ世代で採用済みの音声位置)`、音声なしは停止位置から。
+送りの途中で autoplay が通った場合の readiness も同じ max を使い、Audio / Wall の種別は保つ。
+受理したフレーム送りは DSP の取得待ちを取り消す。
+
+不変条件は「映像を要求する停止の readiness が成立し、その seek の override が解除された後」に限る。
+readiness より前の窓を扱う §1.1146 の `current_marker_secs` / `configuration_seek_base_secs` は残す。
+長い逆送りの override・末尾で候補なし・開始順序と出力中止・egui の readiness 送信失敗は
+§1.1151 に切り出し、音楽ビューへの切替中の競合も今回の対象外。
+範囲とループ境界での挙動は [設計書](framestep-position-1150-plan.md) §3・§4 を参照。
+
 ## 音響調整の FX (§1.1142)
 
 native HUD と音楽 HUD は Norm の隣に FX を置き、狭幅では Limiter より先に落とす。App から渡す一時オフ / 有効な設定を確認済みの状態で点灯・斜線・消灯を導く。native は既存 metadata の比較で dirty にする。ブロックごとに一度読んだ値をローカルの両段で共有し、復帰 reset はそのブロックの permit を使う。権利・handoff・再生意図は変えない。詳細は [設計](audio-effects-bypass-1142-plan.md)。

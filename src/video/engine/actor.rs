@@ -198,6 +198,10 @@ pub struct EngineActor {
     /// 「外部 path (= 既に bump 済)」か「内部 path (= 自分が bump すべき)」を判定する。
     last_observed_serial: SeekEpoch,
 
+    /// Frame-step seeks use the displayed frame for their settled pause position.
+    /// Only a subsequent seek clears this epoch; Play/Pause retain it.
+    frame_step_epoch: Option<u64>,
+
     /// readiness latch (Buffering → Playing 遷移用)。
     latch: ReadinessLatch,
 
@@ -255,6 +259,7 @@ impl EngineActor {
             seek_serial,
             av_clock,
             last_observed_serial: initial_serial,
+            frame_step_epoch: None,
             latch: ReadinessLatch::new(initial_serial),
             last_audio_pts: f64::NEG_INFINITY,
             last_audio_epoch: initial_serial,
@@ -659,7 +664,15 @@ impl EngineActor {
         match self.state {
             EngineState::Paused => {
                 // 一時停止中の anchor PTS を起点に再開。
-                let pts = self.clock.anchor().pts_secs;
+                let mut pts = self.clock.anchor().pts_secs;
+                let epoch = self.current_seek_epoch();
+                if self.has_audio
+                    && self.frame_step_epoch == Some(epoch)
+                    && self.latch.epoch == epoch
+                    && let Some((audio_pts, _)) = self.latch.audio_anchor
+                {
+                    pts = pts.max(audio_pts);
+                }
                 let anchor = if self.has_audio {
                     ClockAnchor::audio(pts, Instant::now())
                 } else {
@@ -721,6 +734,7 @@ impl EngineActor {
     /// `clock.request_seek` → `engine.handle_seek_request` の順に呼べばよい。
     /// `pub` (mod.rs から呼ぶ、Phase 4 で apply_command 経由 channel に置き換え予定)。
     pub fn handle_seek_request(&mut self, target_secs: f64) {
+        self.frame_step_epoch = None;
         let target = if let Some(d) = self.duration_secs {
             target_secs.clamp(0.0, d)
         } else {
@@ -738,6 +752,12 @@ impl EngineActor {
         self.last_observed_serial = new_epoch;
         self.latch = ReadinessLatch::new(new_epoch);
         self.transition_to_seeking(target);
+    }
+
+    /// Mark the seek whose readiness will settle on the displayed frame (§1.1150).
+    pub fn handle_frame_step_seek_request(&mut self, target_secs: f64) {
+        self.handle_seek_request(target_secs);
+        self.frame_step_epoch = Some(self.current_seek_epoch());
     }
 
     /// decoder event 処理。
@@ -939,12 +959,18 @@ impl EngineActor {
         // 「Playing 開始の今」にする。fill_output の最初の drain 直後に set_audio_pts
         // で再 anchor されるため、この瞬間の anchor が短時間使われるだけで済む。
         let now = Instant::now();
+        let frame_step_pts =
+            if self.frame_step_epoch == Some(self.latch.epoch) && requirements.first_frame {
+                self.latch.first_frame_pts
+            } else {
+                None
+            };
         let anchor = if requirements.audio_buffer {
             let (pts, _wall) = self
                 .latch
                 .audio_anchor
                 .expect("is_ready guarantees audio_anchor");
-            ClockAnchor::audio(pts, now)
+            ClockAnchor::audio(frame_step_pts.map_or(pts, |p| p.max(pts)), now)
         } else {
             let pts = self
                 .latch
@@ -956,7 +982,7 @@ impl EngineActor {
         if self.opts.autoplay {
             self.transition_to_playing(anchor);
         } else {
-            self.transition_to_paused(anchor.pts_secs);
+            self.transition_to_paused(frame_step_pts.unwrap_or(anchor.pts_secs));
             if !self.has_video {
                 // No video presentation or audio consumption follows a paused
                 // audio-only seek. Readiness is its terminal event; retire only
@@ -986,6 +1012,224 @@ mod tests {
 
     fn fresh_actor() -> EngineActor {
         fresh_actor_with_opts(OpenOptions::default())
+    }
+
+    fn frame_step_actor(has_audio: bool) -> EngineActor {
+        let mut actor = fresh_actor_with_opts(OpenOptions {
+            autoplay: false,
+            ..Default::default()
+        });
+        actor.has_audio = has_audio;
+        actor.handle_frame_step_seek_request(10.0);
+        actor
+    }
+
+    fn finish_frame_step_readiness(
+        actor: &mut EngineActor,
+        picture_pts: f64,
+        audio_pts: f64,
+        first_frame_before_seek_completed: bool,
+    ) {
+        let epoch = actor.current_seek_epoch();
+        let first_frame = DecoderEvent::FirstFrameReady {
+            epoch,
+            pts: picture_pts,
+        };
+        let seek_completed = DecoderEvent::SeekCompleted {
+            epoch,
+            actual_pts: 10.0,
+        };
+        if first_frame_before_seek_completed {
+            actor.handle_decoder_event(first_frame);
+            actor.handle_decoder_event(seek_completed);
+        } else {
+            actor.handle_decoder_event(seek_completed);
+            actor.handle_decoder_event(first_frame);
+        }
+        // Model presentation with its seek override already retired. Long reverse
+        // steps whose override remains active are outside §1.1150 (§1.1151).
+        actor.av_clock.clear_seek_target_override(epoch);
+        if actor.has_audio {
+            actor.handle_audio_event(AudioEvent::BufferReady {
+                epoch,
+                pts: audio_pts,
+                wall_now: Instant::now(),
+            });
+        }
+    }
+
+    #[test]
+    fn frame_step_readiness_pauses_at_picture_in_both_event_orders() {
+        for first_frame_first in [false, true] {
+            for has_audio in [false, true] {
+                for picture_pts in [10.04, 9.96] {
+                    let mut actor = frame_step_actor(has_audio);
+                    finish_frame_step_readiness(&mut actor, picture_pts, 10.0, first_frame_first);
+                    assert_eq!(actor.state, EngineState::Paused);
+                    assert_eq!(actor.clock.anchor().pts_secs, picture_pts);
+                    assert_eq!(actor.av_clock.now_secs(), picture_pts);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_paused_seek_keeps_audio_position_and_clears_frame_step_epoch() {
+        for after_frame_step in [false, true] {
+            let mut actor = fresh_actor_with_opts(OpenOptions {
+                autoplay: false,
+                ..Default::default()
+            });
+            actor.has_audio = true;
+            if after_frame_step {
+                actor.handle_frame_step_seek_request(10.0);
+                finish_frame_step_readiness(&mut actor, 10.04, 10.0, false);
+                assert_eq!(actor.frame_step_epoch, Some(actor.current_seek_epoch()));
+            }
+            actor.handle_seek_request(10.0);
+            assert_eq!(actor.frame_step_epoch, None);
+            finish_frame_step_readiness(&mut actor, 10.04, 10.0, false);
+            assert_eq!(actor.state, EngineState::Paused);
+            assert_eq!(actor.clock.anchor().pts_secs, 10.0);
+            assert_eq!(actor.av_clock.now_secs(), 10.0);
+            actor.handle_play();
+            assert_eq!(actor.clock.anchor().pts_secs, 10.0);
+        }
+    }
+
+    #[test]
+    fn frame_step_autoplay_uses_max_of_picture_and_audio() {
+        for has_audio in [false, true] {
+            for (picture_pts, audio_pts) in [(10.04, 10.0), (9.96, 10.0), (10.04, 10.2)] {
+                for first_frame_first in [false, true] {
+                    let mut actor = frame_step_actor(has_audio);
+                    actor.handle_play();
+                    finish_frame_step_readiness(
+                        &mut actor,
+                        picture_pts,
+                        audio_pts,
+                        first_frame_first,
+                    );
+                    let expected = if has_audio {
+                        picture_pts.max(audio_pts)
+                    } else {
+                        picture_pts
+                    };
+                    assert_eq!(actor.state, EngineState::Playing);
+                    assert_eq!(actor.clock.anchor().pts_secs, expected);
+                    assert_eq!(
+                        actor.clock.anchor().source,
+                        if has_audio {
+                            ClockSource::Audio
+                        } else {
+                            ClockSource::Wall
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn frame_step_without_video_readiness_keeps_audio_position() {
+        for (has_video, mode) in [
+            (false, MediaVisualMode::Video),
+            (true, MediaVisualMode::Music),
+        ] {
+            for autoplay in [false, true] {
+                for picture_already_latched in [false, true] {
+                    let mut actor = frame_step_actor(true);
+                    actor.has_video = has_video;
+                    actor.set_media_visual_mode(mode);
+                    if autoplay {
+                        actor.handle_play();
+                    }
+                    let epoch = actor.current_seek_epoch();
+                    // FirstFrameReady is unnecessary here. Even an already
+                    // latched picture must not replace the audio position.
+                    if picture_already_latched {
+                        actor.handle_decoder_event(DecoderEvent::FirstFrameReady {
+                            epoch,
+                            pts: 10.04,
+                        });
+                    }
+                    actor.handle_decoder_event(DecoderEvent::SeekCompleted {
+                        epoch,
+                        actual_pts: 10.0,
+                    });
+                    actor.av_clock.clear_seek_target_override(epoch);
+                    actor.handle_audio_event(AudioEvent::BufferReady {
+                        epoch,
+                        pts: 10.0,
+                        wall_now: Instant::now(),
+                    });
+                    assert_eq!(
+                        actor.state,
+                        if autoplay {
+                            EngineState::Playing
+                        } else {
+                            EngineState::Paused
+                        }
+                    );
+                    assert_eq!(actor.clock.anchor().pts_secs, 10.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn frame_step_play_resumes_at_max_and_preserves_later_pause() {
+        for has_audio in [false, true] {
+            for picture_pts in [10.04, 9.96] {
+                let mut actor = frame_step_actor(has_audio);
+                finish_frame_step_readiness(&mut actor, picture_pts, 10.0, false);
+                let epoch = actor.current_seek_epoch();
+                actor.handle_play();
+                let expected = if has_audio {
+                    picture_pts.max(10.0)
+                } else {
+                    picture_pts
+                };
+                assert_eq!(actor.state, EngineState::Playing);
+                assert_eq!(actor.clock.anchor().pts_secs, expected);
+                assert_eq!(
+                    actor.clock.anchor().source,
+                    if has_audio {
+                        ClockSource::Audio
+                    } else {
+                        ClockSource::Wall
+                    }
+                );
+                // Supply the clock position at Pause deterministically, without sleeping.
+                actor.av_clock.engine_freeze_at(10.5);
+                actor.handle_pause();
+                assert_eq!(actor.clock.anchor().pts_secs, 10.5);
+                actor.handle_play();
+                assert_eq!(actor.clock.anchor().pts_secs, 10.5);
+                assert_eq!(actor.current_seek_epoch(), epoch);
+            }
+        }
+    }
+
+    #[test]
+    fn frame_step_epoch_is_cleared_by_eof_replay_and_loop_seek() {
+        for loop_enabled in [false, true] {
+            let mut actor = frame_step_actor(true);
+            finish_frame_step_readiness(&mut actor, 10.04, 10.0, false);
+            actor.opts.loop_enabled = loop_enabled;
+            let epoch = actor.current_seek_epoch();
+            actor.handle_decoder_event(DecoderEvent::EofReached {
+                epoch,
+                duration_secs: 30.0,
+            });
+            if !loop_enabled {
+                assert_eq!(actor.frame_step_epoch, Some(epoch));
+                actor.handle_play();
+            }
+            assert_eq!(actor.frame_step_epoch, None);
+            assert_eq!(actor.current_seek_epoch(), epoch + 1);
+            assert_eq!(actor.state, EngineState::Seeking { target_secs: 0.0 });
+        }
     }
 
     #[test]
