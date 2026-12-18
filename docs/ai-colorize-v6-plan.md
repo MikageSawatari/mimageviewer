@@ -375,8 +375,7 @@ pub enum ColorizeMethod {
     - `LICENSE`
     - `NOTICE`
     - `light-v6-colorize-model-index.json`
-  - §9 の GPU の試験で、DirectML のためにグラフの書き換えが要ると分かった場合は、Sana の allowzero と同じく配布物の側で書き換える。
-    その場合は NOTICE に変更の内容を書く (継承の条件で、同じ CC BY-NC-SA 4.0 で配る)。
+  - §9 の GPU の試験で、DirectML のためのグラフの書き換えは要らないと分かった (2026-12-18)。配布元のバイトのまま配り、NOTICE の「変更の有無」は「なし」。
 - LICENSE・NOTICE (MangaJaNai と同じ形、`mangajanai-925-plan.md` §2):
   - `LICENSE`: CC BY-NC-SA 4.0 の本文 (legalcode)。
   - `NOTICE`:
