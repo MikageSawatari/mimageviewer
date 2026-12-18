@@ -37762,6 +37762,12 @@ impl App {
                     crate::key_input::SyntheticNavigationKey::Space => KeyName::Space,
                     #[cfg(test)]
                     crate::key_input::SyntheticNavigationKey::K => KeyName::K,
+                    #[cfg(test)]
+                    crate::key_input::SyntheticNavigationKey::Num2 => KeyName::Num2,
+                    #[cfg(test)]
+                    crate::key_input::SyntheticNavigationKey::Numpad2 => KeyName::Numpad2,
+                    #[cfg(test)]
+                    crate::key_input::SyntheticNavigationKey::NumpadEnter => KeyName::NumpadEnter,
                 };
                 crate::test_script::KeymapLevelObservation {
                     frame_nr: observation.frame_nr,
