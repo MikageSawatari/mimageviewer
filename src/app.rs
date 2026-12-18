@@ -63395,6 +63395,12 @@ impl App {
         self.reconcile_foreground_thumbnail_keep_owners(None);
     }
 
+    /// The projected context receives per-frame Grid bookkeeping
+    /// (`update_thumbnail_frame_bookkeeping` in the main update) exactly when it is main.
+    fn projected_context_owns_grid_thumbnail_band(&self) -> bool {
+        self.projected_viewer_context_id() == self.viewer_context_main()
+    }
+
     pub(crate) fn reconcile_foreground_thumbnail_keep_owners(
         &mut self,
         ctx: Option<&egui::Context>,
@@ -63402,9 +63408,9 @@ impl App {
         if self.sidecar_restore_active() || self.delete_pending.is_some() {
             return;
         }
-        let detached = self.viewer_session_is_detached();
+        let owns_grid_band = self.projected_context_owns_grid_thumbnail_band();
         let details = self.settings.grid_view_mode == crate::settings::GridViewMode::Details;
-        let grid_pages = if detached || details {
+        let grid_pages = if !owns_grid_band || details {
             Vec::new()
         } else {
             // Mutation-only closes without a UI context use the existing mutation/frame boundary.

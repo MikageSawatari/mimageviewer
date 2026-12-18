@@ -1464,6 +1464,13 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-18: §1.1118 連動の窓でも一覧のサムネイル保持帯を毎フレームの bookkeeping と同じ判定で保つ (実装済み・Astra の実装レビュー 3 回目で ACCEPT・関連テスト成功・実機未確認)
+
+- 対象: ブランチ `claude/thumb-keep-1118-91ec1f` (`45a54b210`・`05fc93397`・`0b1122448`)。設計: [サムネイル保持帯の所有者](thumbnail-keep-owner-1118-plan.md)。
+- 触れた範囲: `reconcile_foreground_thumbnail_keep_owners` (src/app.rs) が grid band を入れるかを、`viewer_session_is_detached()` (表示形態) ではなく、投影中の context が main か (`projected_viewer_context_id() == viewer_context_main()`、毎フレームの Grid bookkeeping を受ける context) で決める。連動の窓 (`--view` の窓を含む) は main context なので、シーク列・ページ一覧の需要が変わっても一覧のサムネイルを捨てない。独立窓 (main 以外の context・Building 中の context) は今までどおり grid band を足さない。あわせて `fork_mounted_context` は、registry の identity が `pending` 中に読めないので、ページ一覧の close を `plan_fork` の前へ出し、直後に `debug_assert` を置いた (split の中の close は fork 以外の呼び出し元のため残す)。新しい状態・時間窓・retry・repaint は足していない。viewport の生成・破棄・placement・HWND・入力配送は変えていない。
+- fork した子が元の `keep_set` / `thumbnails` の複製を持つのは既存の動き (子の最初の表示の素材) で、本件では変えない。fork 後に子を再投影する案は、子が再要求できず素材まで捨てるため取り下げた (設計書 §2.0)。子が持つ範囲の定義は別件。
+- 判断理由: 同じ context の保持集合を作る 2 つの所有者が別の述語で grid band を決めていた (BA-7 に近い) のを、既存の context identity 1 つにそろえる構造的修正。GPT-6.3 Astra / high が設計レビュー (1・2 回目) と実装レビュー (1〜3 回目) で「症状パッチではなく構造的修正」と明示して合意。agy (gemini-4-neon-high) も実装 `45a54b210` を構造的修正と判断。ClaudeCode も同じ判断。
+
 ### 2026-12-17: §1.1129 閲覧の中から開くメイン専用ダイアログを、受け付けた 1 回だけ閲覧の close へ渡す (設計の合意、実装済み・Astra の実装レビュー 3 回目で ACCEPT)
 
 - 対象: ブランチ `claude/fs-dialogs-1129-1130-b01cc9`。設計: [全画面からのメイン専用ダイアログ](fullscreen-main-dialog-1129-1130-plan.md) §2。

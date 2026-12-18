@@ -7070,7 +7070,11 @@ impl App {
             .filter(|source_key| source_key.owner_context_id == source)
             .cloned();
         let restore = self.capture_direct_media_main_restore();
+        // Withdraw the source overview while registry identity is still stable.
+        // The payload split also closes it for callers outside the fork protocol.
+        self.close_page_overview();
         let (id, ops) = self.viewer_contexts.table.plan_fork(policy);
+        debug_assert!(self.page_overview.session().is_none());
         self.execute_viewer_context_ops(ops, Some(spec));
         let finished = self.viewer_contexts.table.finish_fork();
         assert_eq!(finished, id);
