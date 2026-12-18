@@ -1,6 +1,6 @@
 # 動画の映像の説明文と、言い回しに強い検索 — 調査と設計案 (§1.1154)
 
-Status: 調査と設計案 (2026-12-18、設計担当 ClaudeCode Opus 5.5)。独立レビュー 1 回目 (GPT-6.3 Astra / high) の指摘を反映済み (§10)。実装は未着手。版は未定。
+Status: 調査と設計案 (2026-12-18、設計担当 ClaudeCode Opus 5.5)。独立レビュー (GPT-6.3 Astra / high) 1〜2 回目の指摘を反映済み (§10)。実装は未着手。版は未定。
 バックログ: [next-release-backlog.md](next-release-backlog.md) §1.1154。
 関連: [local-vlm-caption-plan.md](local-vlm-caption-plan.md) (画像の AI 説明文)、
 [local-asr-transcript-plan.md](local-asr-transcript-plan.md) (文字起こし)、
