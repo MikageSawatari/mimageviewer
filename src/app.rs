@@ -71999,6 +71999,9 @@ impl App {
 
     #[cfg(windows)]
     fn handoff_active_detached_viewport_to_passive(&mut self, reason: &'static str) {
+        // End the active music input owner before handing the same viewport to
+        // passive rendering. This also commits an outstanding volume drag once.
+        self.close_music_playback_controls();
         self.fs_front_pointer = Default::default();
         let session_before = self.active_detached_session;
         let shown_before = self.fs_viewport_shown;
@@ -119829,3 +119832,70 @@ mod epub_cover_request_tests {
 }
 #[cfg(test)]
 mod archive_modal_1078_tests;
+
+#[cfg(all(test, windows))]
+mod playback_overflow_handoff_tests {
+    use eframe::egui;
+    #[test]
+    fn playback_overflow_handoff_ends_owner_once_and_same_viewport_passive_draw_is_read_only() {
+        let mut app = super::setup_app_for_test();
+        app.fullscreen_idx = Some(0);
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let hud = egui::Rect::from_min_size(
+                egui::pos2(0.0, 200.0),
+                egui::vec2(360.0, crate::ui_music_panels::MUSIC_HUD_HEIGHT),
+            );
+            app.draw_music_bottom_hud(
+                ui,
+                hud,
+                0,
+                &crate::ui_music_panels::music_hud_snapshot_chrome(),
+                true,
+                crate::ui_music_panels::MusicHudPresentation::Interactive,
+            );
+        });
+        crate::egui_output::discard_headless_output(output);
+        assert!(!app.music_hud_runtime.is_reset_for_test());
+        app.music_playback_popup = crate::video::playback_controls::PlaybackPopup::OverflowSpeed;
+        app.music_speed_wheel_remainder = 0.75;
+        app.music_hud_last_volume_target = Some(0.5);
+        app.settings.video_volume = 0.5; // drag has already applied its live value
+        let saved = crate::settings::save_generation();
+        app.handoff_active_detached_viewport_to_passive("playback_overflow_test");
+        assert_eq!(crate::settings::save_generation(), saved + 1);
+        assert_eq!(
+            app.music_playback_popup,
+            crate::video::playback_controls::PlaybackPopup::Closed
+        );
+        assert_eq!(app.music_speed_wheel_remainder, 0.0);
+        assert!(app.music_hud_last_volume_target.is_none());
+        assert!(app.music_hud_runtime.is_reset_for_test());
+        for _ in 0..3 {
+            let output = ctx.run_ui(Default::default(), |ui| {
+                let hud = egui::Rect::from_min_size(
+                    egui::pos2(0.0, 200.0),
+                    egui::vec2(360.0, crate::ui_music_panels::MUSIC_HUD_HEIGHT),
+                );
+                app.draw_music_bottom_hud(
+                    ui,
+                    hud,
+                    0,
+                    &crate::ui_music_panels::music_hud_snapshot_chrome(),
+                    true,
+                    crate::ui_music_panels::MusicHudPresentation::Passive,
+                );
+            });
+            crate::egui_output::discard_headless_output(output);
+            assert!(app.music_hud_runtime.is_reset_for_test());
+            assert_eq!(
+                app.music_playback_popup,
+                crate::video::playback_controls::PlaybackPopup::Closed
+            );
+            assert!(app.music_hud_last_volume_target.is_none());
+            assert_eq!(app.settings.video_volume, 0.5);
+            assert_eq!(crate::settings::save_generation(), saved + 1);
+        }
+    }
+}

@@ -1942,7 +1942,7 @@ pub(super) fn draw_native_shortcut_help_dialog(
                     );
                     ui.add_space(6.0);
 
-                    egui::ScrollArea::vertical()
+                    let scroll = egui::ScrollArea::vertical()
                         .scroll_source(egui::scroll_area::ScrollSource {
                             drag: egui::scroll_area::DragScroll::Always,
                             ..Default::default()
@@ -2041,6 +2041,16 @@ pub(super) fn draw_native_shortcut_help_dialog(
                                     });
                             }
                         });
+
+                    #[cfg(test)]
+                    ctx.data_mut(|data| {
+                        data.insert_temp(
+                            egui::Id::unique("native_help_scroll_probe"),
+                            (scroll.inner_rect, scroll.state.clamped_offset()),
+                        )
+                    });
+                    #[cfg(not(test))]
+                    let _ = scroll;
 
                     ui.add_space(8.0);
                     ui.separator();

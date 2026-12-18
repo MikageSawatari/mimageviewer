@@ -388,6 +388,7 @@ pub(crate) fn test_script_music_audio_track_popup_open(ctx: &egui::Context) -> b
 fn consume_music_popup_wheel(ctx: &egui::Context) {
     ctx.input_mut(|input| {
         input.smooth_scroll_delta = egui::Vec2::ZERO;
+        input.discard_pending_scroll();
         input
             .events
             .retain(|event| !matches!(event, egui::Event::MouseWheel { .. }));
@@ -716,6 +717,7 @@ pub(crate) fn music_file_navigation_rects(hud: egui::Rect) -> [egui::Rect; 2] {
 pub(crate) enum MusicHudPresentation {
     Interactive,
     Disabled,
+    Passive,
     NormalizeScan,
 }
 
@@ -2142,15 +2144,7 @@ impl App {
             }
         }
 
-        if presentation == MusicHudPresentation::Disabled
-            && self
-                .music_hud_runtime
-                .scope
-                .as_ref()
-                .is_none_or(|(_, _, owner, viewport)| {
-                    *viewport != ui.ctx().viewport_id() || *owner != fs_idx
-                })
-        {
+        if presentation == MusicHudPresentation::Passive {
             let layout = music_hud_row_layout(
                 hud_rect,
                 measure_music_hud_row(ui, chrome, &audio_track_rows),
@@ -2444,6 +2438,19 @@ pub(crate) struct MusicHudRuntime {
     speed_rect: Option<egui::Rect>,
 }
 
+#[cfg(all(test, windows))]
+impl MusicHudRuntime {
+    pub(crate) fn is_reset_for_test(&self) -> bool {
+        self.source.is_none()
+            && self.frame.is_none()
+            && self.scope.is_none()
+            && self.places.iter().all(Option::is_none)
+            && self.popup_rect.is_none()
+            && self.panel_rect.is_none()
+            && self.speed_rect.is_none()
+    }
+}
+
 #[cfg(windows)]
 #[derive(Clone)]
 struct MusicHudFrame {
@@ -2601,6 +2608,7 @@ fn music_speed_wheel(
             // Rebuild this pass's scroll projection from unowned events only;
             // modified events remain available to the panel and sibling raw routes.
             input.smooth_scroll_delta = crate::wheel_input::remaining_wheel_delta(input, options);
+            input.discard_pending_scroll();
             crate::wheel_input::finish_raw_wheel_consumption(input);
         }
     });
@@ -2755,6 +2763,14 @@ fn draw_music_overflow_controls(
             .then(|| music_overflow_layout(layout, hud, ctx.content_rect()))
             .flatten();
         if let Some(panel) = prepared_panel.or(opening_panel.as_ref()) {
+            // The panel owns raw wheel input, including its current pass and tail.
+            // Speed removes its events inside the child draw before ScrollArea ends.
+            let options = ctx.options(|o| o.input_options);
+            ctx.input_mut(|input| {
+                input.smooth_scroll_delta =
+                    crate::wheel_input::remaining_wheel_delta(input, options);
+                input.discard_pending_scroll();
+            });
             let drawn = egui::Area::new(scope.with(("music_hud_overflow", fs_idx)))
                 .order(egui::Order::Foreground)
                 .fixed_pos(panel.frame.min)
@@ -3968,7 +3984,7 @@ fn draw_music_normalize_progress(
 }
 
 #[cfg(windows)]
-fn music_hud_snapshot_chrome() -> MusicChromeViewState {
+pub(crate) fn music_hud_snapshot_chrome() -> MusicChromeViewState {
     MusicChromeViewState {
         title: "Music".into(),
         position_secs: 5.0,
@@ -4852,7 +4868,7 @@ mod tests {
         };
         for _ in 0..4 {
             run(
-                360.0,
+                500.0,
                 vec![],
                 &mut volume,
                 &mut popup,
@@ -4865,7 +4881,7 @@ mod tests {
         let pos = ctx.read_response(old).unwrap().rect.center();
         assert!(pos.is_finite());
         run(
-            360.0,
+            500.0,
             vec![egui::Event::PointerMoved(pos)],
             &mut volume,
             &mut popup,
@@ -4873,7 +4889,7 @@ mod tests {
             &mut remainder,
         );
         run(
-            360.0,
+            500.0,
             vec![egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,
@@ -4891,9 +4907,9 @@ mod tests {
             Some(old),
             "press is still below the drag threshold"
         );
-        // Hold without release across Panel -> Bar -> Panel. The outside-press
-        // rule may close the panel; neither that nor reappearance can revive input.
-        for width in [2000.0, 360.0, 2000.0] {
+        // Keep More and the panel open at both widths. Volume itself moves
+        // Panel -> Bar -> Panel while the original press is still held.
+        for width in [620.0, 500.0, 620.0] {
             let actions = run(
                 width,
                 vec![],
@@ -4903,8 +4919,20 @@ mod tests {
                 &mut remainder,
             );
             assert!(actions.set_vol.is_none() && !actions.vol_persist);
-            let id = music_control_id(scope, 0, MusicHudItem::Volume, MusicControlPlace::Bar);
-            let target = ctx.read_response(id).map_or(pos, |r| r.rect.center());
+            let place = if width == 500.0 {
+                MusicControlPlace::Panel
+            } else {
+                MusicControlPlace::Bar
+            };
+            let id = music_control_id(scope, 0, MusicHudItem::Volume, place);
+            assert_eq!(popup, PlaybackPopup::Overflow);
+            let response = ctx
+                .read_response(id)
+                .expect("relocated volume must be registered, including the old Panel ID");
+            if place == MusicControlPlace::Panel {
+                assert_eq!(id, old);
+            }
+            let target = response.rect.center() + egui::vec2(12.0, 0.0);
             let actions = run(
                 width,
                 vec![egui::Event::PointerMoved(target)],
@@ -4914,9 +4942,13 @@ mod tests {
                 &mut remainder,
             );
             assert!(actions.set_vol.is_none() && !actions.vol_persist);
+            assert!(ctx.input(|i| i.pointer.any_down()));
+            if place == MusicControlPlace::Bar {
+                assert!(ctx.read_response(old).is_none());
+            }
         }
         run(
-            2000.0,
+            620.0,
             vec![egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,
@@ -4968,7 +5000,7 @@ mod tests {
                 0,
                 &music_hud_snapshot_chrome(),
                 true,
-                MusicHudPresentation::Disabled,
+                MusicHudPresentation::Passive,
             );
         });
         crate::egui_output::discard_headless_output(output);
@@ -4989,7 +5021,8 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn playback_overflow_music_speed_wheel_does_not_scroll_parent_but_preserves_modified_wheel() {
-        for mixed in [false, true] {
+        let mut totals = Vec::new();
+        for (plain, modified) in [(true, false), (false, true), (true, true)] {
             let ctx = egui::Context::default();
             crate::ui_fonts::configure_fonts(&ctx);
             let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 180.0));
@@ -5067,13 +5100,70 @@ mod tests {
                 phase: egui::TouchPhase::Move,
                 source: egui::MouseWheelSource::Unknown,
             };
-            let mut events = vec![wheel(egui::Modifiers::NONE)];
-            if mixed {
+            let mut events = Vec::new();
+            if plain {
+                events.push(wheel(egui::Modifiers::NONE));
+            }
+            if modified {
                 events.push(wheel(egui::Modifiers::ALT));
             }
             run(events);
             drop(run);
-            assert_eq!(speed, Some(0.75));
+            assert_eq!(speed, if plain { Some(0.75) } else { None });
+            // Advance the same real HUD without input; no queued speed delta may leak.
+            let mut run_idle = || {
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(full),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let chrome = music_hud_snapshot_chrome();
+                        let layout =
+                            music_hud_row_layout(hud, measure_music_hud_row(ui, &chrome, &[]));
+                        let groups = (0..8)
+                            .map(|i| {
+                                vec![(
+                                    if i == 0 {
+                                        MusicHudItem::Speed
+                                    } else {
+                                        MusicHudItem::Time
+                                    } as usize,
+                                    280.0,
+                                )]
+                            })
+                            .collect::<Vec<_>>();
+                        let panel = crate::video::playback_controls::overflow_panel_layout(
+                            &groups,
+                            layout.rects[MusicHudItem::More as usize].unwrap(),
+                            full,
+                            hud.top(),
+                        );
+                        draw_music_playback_row_with_popup(
+                            ui,
+                            hud,
+                            0,
+                            &chrome,
+                            &layout,
+                            &[],
+                            egui::Id::unique("wheel_tracks"),
+                            false,
+                            MusicHudPresentation::Interactive,
+                            &crate::keymap::Keymap::empty(),
+                            &mut volume,
+                            &mut popup,
+                            &mut runtime,
+                            &mut remainder,
+                            Some(&panel),
+                        );
+                    },
+                );
+                crate::egui_output::discard_headless_output(output);
+            };
+            for _ in 0..12 {
+                run_idle();
+            }
+            drop(run_idle);
             let (_, offset) = ctx
                 .data(|d| {
                     d.get_temp::<(egui::Id, egui::Vec2)>(egui::Id::unique(
@@ -5081,12 +5171,14 @@ mod tests {
                     ))
                 })
                 .unwrap();
-            if mixed {
-                assert!(offset.y > 0.0);
-            } else {
-                assert_eq!(offset.y, 0.0);
-            }
+            totals.push(offset.y);
         }
+        assert_eq!(totals[0], 0.0);
+        assert!(totals[1] > 0.0);
+        assert!(
+            (totals[2] - totals[1]).abs() < 0.001,
+            "mixed input must scroll only as much as modified input: {totals:?}"
+        );
     }
 
     #[test]

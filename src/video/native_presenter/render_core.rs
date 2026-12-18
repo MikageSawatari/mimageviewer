@@ -1069,12 +1069,20 @@ fn consume_seek_strip_wheel_at(
         return Vec::new();
     }
     let front = native_front_regions_for_pass(ctx);
+    let owned = ctx
+        .data(|data| data.get_temp::<Vec<u32>>(egui::Id::unique("native_front_wheel_ordinals")))
+        .unwrap_or_default();
     let accepts = |modifiers| !pointer.is_some_and(|pos| front.owns(pos, Some(modifiers)));
     let steps = ctx.input(|input| {
+        let ordinals = crate::wheel_input::remaining_wheel_ordinals(input);
         input
             .events
             .iter()
-            .filter_map(|event| {
+            .enumerate()
+            .filter_map(|(index, event)| {
+                if ordinals[index].is_some_and(|ordinal| owned.contains(&ordinal)) {
+                    return None;
+                }
                 let egui::Event::MouseWheel {
                     delta, modifiers, ..
                 } = event
@@ -1098,9 +1106,13 @@ fn consume_seek_strip_wheel_at(
     }
     ctx.input_mut(|input| {
         let before = input.events.len();
-        input
-            .events
-            .retain(|event| !matches!(event, egui::Event::MouseWheel { modifiers, .. } if accepts(*modifiers)));
+        let ordinals = crate::wheel_input::remaining_wheel_ordinals(input);
+        let mut index = 0;
+        input.events.retain(|event| {
+            let protected = ordinals[index].is_some_and(|ordinal| owned.contains(&ordinal));
+            index += 1;
+            protected || !matches!(event, egui::Event::MouseWheel { modifiers, .. } if accepts(*modifiers))
+        });
         if input.events.len() < before {
             if !input.events.iter().any(|event| matches!(event, egui::Event::MouseWheel { .. })) {
                 input.smooth_scroll_delta = egui::Vec2::ZERO;
@@ -3105,6 +3117,7 @@ struct NativeEguiOverlayState {
     seek_status_visible: bool,
     playback_popup: PlaybackPopup,
     speed_wheel_remainder: f32,
+    pending_front_wheel_ordinals: Vec<u32>,
     bottom_control_placements: NativeControlPlacements,
     last_drawn_overflow_panel_rect: Option<egui::Rect>,
     panorama_projection_popup_open: bool,
@@ -12441,6 +12454,7 @@ impl NativeEguiOverlayState {
             seek_status_visible: false,
             playback_popup: PlaybackPopup::Closed,
             speed_wheel_remainder: 0.0,
+            pending_front_wheel_ordinals: Vec::new(),
             bottom_control_placements: NativeControlPlacements::default(),
             last_drawn_overflow_panel_rect: None,
             panorama_projection_popup_open: false,
@@ -13243,6 +13257,8 @@ impl NativeEguiOverlayState {
         if front_ui_owns_wheel {
             self.speed_wheel_remainder = 0.0;
             self.pending_events.push(egui::Event::PointerMoved(pos));
+            self.pending_front_wheel_ordinals
+                .push(self.pending_events.len() as u32);
             self.pending_events.push(egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Line,
                 delta: egui::vec2(0.0, wheel.delta as f32 / 120.0),
@@ -13260,13 +13276,11 @@ impl NativeEguiOverlayState {
                     self.speed_wheel_remainder = 0.0;
                 }
                 self.speed_wheel_remainder += delta;
-                while self.speed_wheel_remainder.abs() >= 120.0 {
-                    let direction = self.speed_wheel_remainder.signum();
-                    self.speed_wheel_remainder -= direction * 120.0;
+                let steps = (self.speed_wheel_remainder / 120.0).trunc() as i32;
+                if steps != 0 {
+                    self.speed_wheel_remainder -= steps as f32 * 120.0;
                     self.pending_overlay_commands
-                        .push(NativeOverlayCommand::StepPlaybackSpeed {
-                            delta: direction as i32,
-                        });
+                        .push(NativeOverlayCommand::StepPlaybackSpeed { delta: steps });
                 }
             }
             self.pending_events.push(egui::Event::PointerMoved(pos));
@@ -16371,6 +16385,7 @@ impl NativeEguiOverlayState {
         // Only ongoing composition suppresses the tag picker's Enter/Escape handlers.
         let tag_picker_enter_allowed = !self.ime_composing();
         let pointer_termination = self.pending_pointer_termination.take();
+        let front_wheel_ordinals = std::mem::take(&mut self.pending_front_wheel_ordinals);
         let mut raw_input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -16391,6 +16406,12 @@ impl NativeEguiOverlayState {
         let egui_run_t0 = Instant::now();
         let full_output = self.egui_ctx.run_ui(raw_input, |root_ui| {
             let ctx = root_ui.ctx();
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::unique("native_front_wheel_ordinals"),
+                    front_wheel_ordinals.clone(),
+                )
+            });
             ctx.data_mut(|data| {
                 data.insert_temp(
                     egui::Id::unique("native_bottom_front_regions"),
@@ -20303,7 +20324,7 @@ fn draw_native_bottom_snapshot_with_popup(
 #[cfg(test)]
 mod chrome_suppression_interaction_tests {
 
-    mod playback_overflow_tests {
+    pub(crate) mod playback_overflow_tests {
         use super::*;
 
         #[test]
@@ -21006,6 +21027,74 @@ mod chrome_suppression_interaction_tests {
             );
         }
 
+        pub(crate) fn native_speed_wheel_commands_for_test(
+            deltas: &[i16],
+        ) -> Vec<NativeOverlayCommand> {
+            let (mut state, _) = fixture(false);
+            state.resize_dimensions(2000, 720);
+            for _ in 0..4 {
+                frame(&mut state);
+            }
+            let pos = control(&state, Item::Speed, NativeControlPlace::Bar);
+            state.pending_overlay_commands.clear();
+            for &delta in deltas {
+                state.push_native_wheel_event(NativeVideoMouseWheelEvent {
+                    delta,
+                    x: pos.x as i32,
+                    y: pos.y as i32,
+                    shift: false,
+                    ctrl: false,
+                    alt: false,
+                });
+            }
+            std::mem::take(&mut state.pending_overlay_commands)
+        }
+
+        #[test]
+        fn playback_overflow_front_owned_help_wheel_scrolls_without_strip_reacquisition() {
+            let (mut state, _) = fixture(true);
+            state.resize_dimensions(800, 300);
+            let mut help = NativeOverlayShortcutHelp::default();
+            help.fixed_rows = (0..100)
+                .map(|n| NativeOverlayShortcutHelpRow {
+                    keys: format!("F{n}"),
+                    description: format!("row {n}"),
+                })
+                .collect();
+            state.shortcut_help = Arc::new(help);
+            state.shortcut_help_open = true;
+            for _ in 0..4 {
+                frame(&mut state);
+            }
+            let key = egui::Id::unique("native_help_scroll_probe");
+            let (rect, before) = state
+                .egui_ctx
+                .data(|d| d.get_temp::<(egui::Rect, egui::Vec2)>(key))
+                .unwrap();
+            let pos = rect.center();
+            state.push_native_wheel_event(NativeVideoMouseWheelEvent {
+                delta: -120,
+                x: pos.x as i32,
+                y: pos.y as i32,
+                shift: false,
+                ctrl: false,
+                alt: false,
+            });
+            let output = frame(&mut state);
+            assert!(output.commands.iter().all(|c| !matches!(
+                c,
+                NativeOverlayCommand::StepSeekStripRange { .. }
+                    | NativeOverlayCommand::StepPlaybackSpeed { .. }
+            )));
+            // Even a later raw consumer forced over a strip must respect admission.
+            assert!(consume_seek_strip_wheel_at(&state.egui_ctx, true, Some(pos)).is_empty());
+            let (_, after) = state
+                .egui_ctx
+                .data(|d| d.get_temp::<(egui::Rect, egui::Vec2)>(key))
+                .unwrap();
+            assert!(after.y > before.y);
+        }
+
         #[test]
         fn playback_speed_native_raw_wheel_quantizes_in_order_and_never_leaks() {
             let (mut state, _) = fixture(false);
@@ -21017,7 +21106,7 @@ mod chrome_suppression_interaction_tests {
             for (deltas, expected, remainder) in [
                 (vec![30, 30, 30], vec![], 90.0),
                 (vec![30], vec![1], 0.0),
-                (vec![240, -120], vec![1, 1, -1], 0.0),
+                (vec![240, -120], vec![2, -1], 0.0),
                 (vec![90, -30], vec![], -30.0),
                 (vec![-90], vec![-1], 0.0),
             ] {
@@ -33907,3 +33996,6 @@ mod playback_front_input_tests {
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) use chrome_suppression_interaction_tests::playback_overflow_tests::native_speed_wheel_commands_for_test;

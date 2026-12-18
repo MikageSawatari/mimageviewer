@@ -5046,9 +5046,10 @@ HUD の下部操作中の表示は `bottom_popup_open()` で既存の音声ト�
 音声トラック・ストリップのメニューを開くだけで固定情報パネルを隠す変更はしない。
 板を開いた場合は速度選択と同様に固定情報パネルが一時的に隠れる。
 
-native の速度 wheel は raw delta を1つの f32 に蓄積し、±120ごとに
-`NativeOverlayCommand::StepPlaybackSpeed { delta: ±1 }` を順番に出す。同名の output event を App が
-既存の source epoch 検査後に受け、player の現在速度から `step_video_playback_speed` で逐次適用する。
+native の速度 wheel は raw delta を1つの f32 に蓄積し、±120ごとに1段とする。
+1イベント内の同じ向きの段は `NativeOverlayCommand::StepPlaybackSpeed { delta: n }` の1件にまとめる。
+方向の異なるイベントはまとめない。同名の output event を App が既存の source epoch 検査後に受け、
+player の現在速度から `step_video_playback_speed` で段を逐次適用し、最終値を1回反映・保存する。
 ParkedLive の分類は NormalWheel と同じで、活性化要求にはしない。方向反転・ボタン離脱・source 切替で端数を捨てる。
 端では値を変えず wheel を消費する。クリックや wheel では通知せず、速度キーで変化した場合だけ既存の通知を出す。
 

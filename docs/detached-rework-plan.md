@@ -1464,6 +1464,18 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### §1.1140 音楽 HUD の Active → Passive の所有移行（2026-12-18）
+
+- `App::handoff_active_detached_viewport_to_passive` の移行開始時に、既存の
+  `close_music_playback_controls` を呼ぶ。板・速度の選択欄、wheel端数と操作中のIDを
+  所有側で終了し、未確定の音量は既存のdrag終了処理と同じく、適用済みの設定値を1回保存する。
+- `MusicHudPresentation::Passive` を追加し、ParkedLiveの描画から指定する。
+  `Disabled` は所有側のモーダルによる操作無効化として残す。同じViewportId / HWND / fs_idxでも、
+  受動描画はpopup・runtime・未確定音量を変更せず、現在のmounted contextからの配置準備に入らない。
+- 判定のguardや時間窓、viewportの生成・破棄、HWND、placement、フォーカスの変更ではなく、
+  終了処理を既存の所有移行へ置き、描画の種類を型で区別する構造的な修正。
+  設計担当・レビュー担当の構造的修正とする方針に従った実装記録であり、修正後の検証結果は別途確認する。
+
 ### 2026-12-17: §1.1129 閲覧の中から開くメイン専用ダイアログを、受け付けた 1 回だけ閲覧の close へ渡す (設計の合意、実装済み・Astra の実装レビュー 3 回目で ACCEPT)
 
 - 対象: ブランチ `claude/fs-dialogs-1129-1130-b01cc9`。設計: [全画面からのメイン専用ダイアログ](fullscreen-main-dialog-1129-1130-plan.md) §2。

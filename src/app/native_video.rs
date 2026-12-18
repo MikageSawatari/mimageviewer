@@ -19748,6 +19748,48 @@ mod configurable_video_seek_dispatch_tests {
     }
 
     #[test]
+    fn playback_speed_presenter_multinotch_event_saves_once_and_preserves_reversal() {
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        let probe = match app.fs_cache.get_mut(&idx) {
+            Some(FsCacheEntry::Video { player, .. }) => player.install_native_ui_probe_for_test(),
+            _ => unreachable!(),
+        };
+        app.fs_video_player(idx).unwrap().set_playback_speed(1.0);
+        app.settings.video_playback_speed = 1.0;
+        let commands = crate::video::native_presenter::native_speed_wheel_commands_for_test(&[240]);
+        assert_eq!(commands.len(), 1);
+        let saves = crate::settings::save_generation();
+        for command in commands {
+            probe.send_overlay_command(command);
+        }
+        let events = app
+            .fs_video_player(idx)
+            .unwrap()
+            .drain_native_presenter_events();
+        assert_eq!(events.len(), 1);
+        for envelope in events {
+            app.handle_native_video_output_event(&ctx, idx, envelope.source_epoch, envelope.event);
+        }
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 1.5);
+        assert_eq!(crate::settings::save_generation(), saves + 1);
+        app.fs_video_player(idx).unwrap().set_playback_speed(3.0);
+        for command in
+            crate::video::native_presenter::native_speed_wheel_commands_for_test(&[240, -120])
+        {
+            probe.send_overlay_command(command);
+        }
+        for envelope in app
+            .fs_video_player(idx)
+            .unwrap()
+            .drain_native_presenter_events()
+        {
+            app.handle_native_video_output_event(&ctx, idx, envelope.source_epoch, envelope.event);
+        }
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 2.75);
+    }
+
+    #[test]
     fn playback_speed_multistep_applies_final_value() {
         let (mut app, idx) = setup_seek_app();
         app.fs_video_player(idx).unwrap().set_playback_speed(1.0);

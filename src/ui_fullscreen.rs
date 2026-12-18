@@ -25809,7 +25809,7 @@ impl App {
             info.fs_idx,
             &chrome,
             true,
-            crate::ui_music_panels::MusicHudPresentation::Disabled,
+            crate::ui_music_panels::MusicHudPresentation::Passive,
         );
 
         ctx.request_repaint_after(std::time::Duration::from_millis(50));
