@@ -636,15 +636,11 @@ fn overview_epub_admission_keeps_logical_identity_and_read_lease_across_close() 
     assert!(acquire_epub_delete_coverage(&logical).is_ok());
 }
 
-#[test]
-fn overview_detached_range_change_prunes_local_queue_but_preserves_popped_terminal() {
-    let ctx = egui::Context::default();
-    let mut app = setup_thumbnail_app(20);
-    install_overview_demand(&mut app);
-    app.settings.grid_view_mode = crate::settings::GridViewMode::Thumbnail;
-    app.viewer_presentation = ViewerPresentation::DetachedWindow;
+// The same queue/terminal contract is exercised on an independent Thumbnail owner
+// on Windows and on a grid-free Details owner on other platforms.
+fn assert_overview_range_change_queue_contract(app: &mut App, ctx: &egui::Context) {
     app.fs_holdover_tex = Some(Box::new(navigation_sequence(app.items_generation, vec![2])));
-    app.ensure_page_overview_requests(&ctx, &[4, 6]);
+    app.ensure_page_overview_requests(ctx, &[4, 6]);
     let popped = app
         .reload_queue
         .as_ref()
@@ -655,8 +651,8 @@ fn overview_detached_range_change_prunes_local_queue_but_preserves_popped_termin
         .pop()
         .unwrap();
     assert_eq!(popped.idx, 6);
-    app.thumbnails[4] = loaded_thumbnail(&ctx, "overview-departing");
-    app.ensure_page_overview_requests(&ctx, &[10]);
+    app.thumbnails[4] = loaded_thumbnail(ctx, "overview-departing");
+    app.ensure_page_overview_requests(ctx, &[10]);
     assert_eq!(app.keep_set, HashSet::from([2, 10]));
     assert!(matches!(app.thumbnails[4], ThumbnailState::Evicted));
     assert!(!app.requested.contains_key(&4));
@@ -671,7 +667,7 @@ fn overview_detached_range_change_prunes_local_queue_but_preserves_popped_termin
             .iter()
             .all(|req| req.idx == 10)
     );
-    app.close_page_overview_with_ctx(&ctx);
+    app.close_page_overview_with_ctx(ctx);
     assert_eq!(app.keep_set, HashSet::from([2]));
     assert!(
         app.still_seek_thumbnail_pages_shared
@@ -680,6 +676,28 @@ fn overview_detached_range_change_prunes_local_queue_but_preserves_popped_termin
             .is_empty()
     );
     assert_eq!(app.requested.id(6), Some(popped.request_id));
+}
+
+#[test]
+fn overview_detached_range_change_prunes_local_queue_but_preserves_popped_terminal() {
+    let ctx = egui::Context::default();
+    let mut app = setup_thumbnail_app(20);
+    #[cfg(windows)]
+    {
+        let child = app.build_active_context_for_test(None, DetachedSource::Image, |owner| {
+            configure_grid_owner_1118(owner);
+            install_overview_demand(owner);
+            owner.viewer_presentation = ViewerPresentation::DetachedWindow;
+        });
+        app.with_window_context_for_test(child, |owner| {
+            assert_overview_range_change_queue_contract(owner, &ctx);
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        install_overview_demand(&mut app);
+        assert_overview_range_change_queue_contract(&mut app, &ctx);
+    }
 }
 
 #[test]
@@ -1577,4 +1595,335 @@ fn audio_art_dimensions_participate_in_auto_aspect_and_no_art_settles_the_denomi
         Some(expected),
         "absence is a settled result, not an unbounded wait for dimensions"
     );
+}
+
+// Small, deterministic grid band with demand pages well outside it. No workers run.
+fn configure_grid_owner_1118(app: &mut App) {
+    app.items = (0..200)
+        .map(|idx| GridItem::Image(PathBuf::from(format!("C:/keep-owner-1118/{idx:03}.png"))))
+        .collect();
+    app.image_metas = vec![Some((2, 2)); 200];
+    app.thumbnails = vec![ThumbnailState::Pending; 200];
+    app.visible_indices = (0..200).collect();
+    app.settings.grid_view_mode = crate::settings::GridViewMode::Thumbnail;
+    app.settings.grid_cols = 2;
+    app.settings.thumb_prev_pages = 0;
+    app.settings.thumb_next_pages = 0;
+    app.last_cell_size = 100.0;
+    app.last_cell_h = 100.0;
+    app.last_viewport_h = 100.0;
+    app.reload_queue = Some(Arc::new((Mutex::new(Vec::new()), Condvar::new())));
+    app.heavy_io_queue = Some(Arc::new((Mutex::new(Vec::new()), Condvar::new())));
+}
+
+fn seed_linked_grid_1118(app: &mut App, ctx: &egui::Context) -> HashSet<usize> {
+    configure_grid_owner_1118(app);
+    app.fullscreen_idx = Some(0);
+    app.viewer_presentation = ViewerPresentation::DetachedWindow;
+    let band = app.grid_thumbnail_retention_geometry(ctx);
+    let grid: HashSet<_> = app.visible_indices[band.vis_keep_start_capped..band.vis_keep_end]
+        .iter()
+        .copied()
+        .collect();
+    assert!(!grid.is_empty());
+    assert!(!grid.contains(&190));
+    for &idx in &grid {
+        app.thumbnails[idx] = loaded_thumbnail(ctx, &format!("keep-owner-1118-{idx}"));
+        app.thumb_pixels.insert(
+            idx,
+            Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::WHITE)),
+        );
+    }
+    app.update_keep_range_and_requests(ctx, std::time::Instant::now());
+    assert_eq!(app.keep_set, grid);
+    grid
+}
+
+fn queue_ids_1118(app: &App) -> Vec<(usize, crate::thumb_loader::ThumbnailRequestId)> {
+    app.reload_queue
+        .as_ref()
+        .unwrap()
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|request| (request.idx, request.request_id))
+        .collect()
+}
+
+fn loaded_texture_id_1118(app: &App, idx: usize) -> egui::TextureId {
+    match &app.thumbnails[idx] {
+        ThumbnailState::Loaded { tex, .. } => tex.id(),
+        _ => panic!("expected retained loaded thumbnail"),
+    }
+}
+
+#[cfg(windows)]
+fn thumbnail_signature_1118(
+    app: &App,
+) -> Vec<(
+    std::mem::Discriminant<ThumbnailState>,
+    Option<egui::TextureId>,
+)> {
+    app.thumbnails
+        .iter()
+        .map(|state| {
+            let texture = match state {
+                ThumbnailState::Loaded { tex, .. } => Some(tex.id()),
+                _ => None,
+            };
+            (std::mem::discriminant(state), texture)
+        })
+        .collect()
+}
+
+#[test]
+fn linked_seek_replacement_preserves_grid_band_and_matches_frame_bookkeeping() {
+    let ctx = egui::Context::default();
+    let mut app = setup_thumbnail_app(200);
+    let grid = seed_linked_grid_1118(&mut app, &ctx);
+    let pixels = Arc::clone(app.thumb_pixels.get(&0).unwrap());
+    let texture = loaded_texture_id_1118(&app, 0);
+    // Old code treats DetachedWindow on main as grid-free: the first demand
+    // reconciliation evicts these Loaded cells and drops their source pixels.
+    for pages in [&[190, 191][..], &[192, 193][..]] {
+        app.ensure_still_seek_thumbnail_requests(&ctx, pages);
+        let mut expected = grid.clone();
+        expected.extend(pages.iter().copied());
+        assert_eq!(app.keep_set, expected);
+        assert!(
+            grid.iter()
+                .all(|&idx| matches!(app.thumbnails[idx], ThumbnailState::Loaded { .. }))
+        );
+        assert_eq!(loaded_texture_id_1118(&app, 0), texture);
+        assert!(Arc::ptr_eq(app.thumb_pixels.get(&0).unwrap(), &pixels));
+        assert!(grid.iter().all(|idx| app.thumb_pixels.contains_key(idx)));
+        assert!(
+            queue_ids_1118(&app)
+                .iter()
+                .all(|(idx, _)| !grid.contains(idx))
+        );
+        app.update_keep_range_and_requests(&ctx, std::time::Instant::now());
+        assert_eq!(app.keep_set, expected);
+        assert!(grid.iter().all(|idx| app.thumb_pixels.contains_key(idx)));
+        assert!(Arc::ptr_eq(app.thumb_pixels.get(&0).unwrap(), &pixels));
+        assert!(
+            grid.iter()
+                .all(|&idx| matches!(app.thumbnails[idx], ThumbnailState::Loaded { .. }))
+        );
+        assert!(
+            queue_ids_1118(&app)
+                .iter()
+                .all(|(idx, _)| !grid.contains(idx))
+        );
+    }
+}
+
+#[test]
+fn linked_seek_and_overview_withdrawal_release_only_demand_pages() {
+    let ctx = egui::Context::default();
+    let mut app = setup_thumbnail_app(200);
+    let grid = seed_linked_grid_1118(&mut app, &ctx);
+    app.ensure_still_seek_thumbnail_requests(&ctx, &[190]);
+    app.thumbnails[190] = loaded_thumbnail(&ctx, "seek-demand-only");
+    app.clear_still_seek_thumbnail_requests();
+    assert!(app.still_seek_thumbnail_pages.is_empty());
+    assert!(
+        app.still_seek_thumbnail_pages_shared
+            .read()
+            .unwrap()
+            .is_empty()
+    );
+    app.update_keep_range_and_requests(&ctx, std::time::Instant::now());
+    assert_eq!(app.keep_set, grid);
+    assert!(matches!(app.thumbnails[190], ThumbnailState::Evicted));
+    install_overview_demand(&mut app);
+    app.ensure_page_overview_requests(&ctx, &[191]);
+    app.thumbnails[191] = loaded_thumbnail(&ctx, "overview-demand-only");
+    app.close_page_overview_with_ctx(&ctx);
+    assert!(app.page_overview.session().is_none());
+    assert!(app.still_seek_thumbnail_pages.is_empty());
+    assert!(
+        app.still_seek_thumbnail_pages_shared
+            .read()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(app.keep_set, grid);
+    assert!(matches!(app.thumbnails[191], ThumbnailState::Evicted));
+    app.update_keep_range_and_requests(&ctx, std::time::Instant::now());
+    assert_eq!(app.keep_set, grid);
+    assert!(
+        grid.iter()
+            .all(|&idx| matches!(app.thumbnails[idx], ThumbnailState::Loaded { .. }))
+    );
+    assert!(grid.iter().all(|idx| app.thumb_pixels.contains_key(idx)));
+}
+
+#[test]
+#[cfg(windows)]
+fn independent_thumbnail_replacement_and_main_linked_changes_preserve_sibling_resources() {
+    let ctx = egui::Context::default();
+    let mut app = setup_thumbnail_app(200);
+    let grid = seed_linked_grid_1118(&mut app, &ctx);
+    app.ensure_still_seek_thumbnail_requests(&ctx, &[190]);
+    let main_keep = app.keep_set.clone();
+    let main_thumbnails = thumbnail_signature_1118(&app);
+    let main_queue = queue_ids_1118(&app);
+    let main_texture = loaded_texture_id_1118(&app, 0);
+    let main_pixels = Arc::clone(app.thumb_pixels.get(&0).unwrap());
+    let child = app.build_active_context_for_test(None, DetachedSource::Image, |owner| {
+        configure_grid_owner_1118(owner);
+        owner.fullscreen_idx = Some(0);
+        owner.viewer_presentation = ViewerPresentation::DetachedWindow;
+    });
+    app.with_window_context_for_test(child, |owner| {
+        owner.ensure_still_seek_thumbnail_requests(&ctx, &[190]);
+        owner.ensure_still_seek_thumbnail_requests(&ctx, &[191, 192]);
+        assert_eq!(owner.keep_set, HashSet::from([191, 192]));
+        owner.thumbnails[191] = loaded_thumbnail(&ctx, "independent-retained");
+    });
+    assert_eq!(app.keep_set, main_keep);
+    assert_eq!(thumbnail_signature_1118(&app), main_thumbnails);
+    assert_eq!(queue_ids_1118(&app), main_queue);
+    assert_eq!(loaded_texture_id_1118(&app, 0), main_texture);
+    assert!(
+        grid.iter()
+            .all(|&idx| matches!(app.thumbnails[idx], ThumbnailState::Loaded { .. }))
+    );
+    assert!(Arc::ptr_eq(app.thumb_pixels.get(&0).unwrap(), &main_pixels));
+    let (child_queue, child_texture, child_request) =
+        app.with_window_context_for_test(child, |owner| {
+            (
+                queue_ids_1118(owner),
+                loaded_texture_id_1118(owner, 191),
+                owner.requested.id(192),
+            )
+        });
+    assert!(child_request.is_some());
+    app.ensure_still_seek_thumbnail_requests(&ctx, &[193]);
+    app.with_window_context_for_test(child, |owner| {
+        assert_eq!(owner.keep_set, HashSet::from([191, 192]));
+        assert_eq!(queue_ids_1118(owner), child_queue);
+        assert_eq!(loaded_texture_id_1118(owner, 191), child_texture);
+        assert_eq!(owner.requested.id(192), child_request);
+    });
+}
+
+#[test]
+#[cfg(windows)]
+fn independent_thumbnail_overview_park_withdraws_only_its_demand() {
+    let ctx = egui::Context::default();
+    let mut app = setup_thumbnail_app(200);
+    seed_linked_grid_1118(&mut app, &ctx);
+    app.ensure_still_seek_thumbnail_requests(&ctx, &[190]);
+    let main_keep = app.keep_set.clone();
+    let main_thumbnails = thumbnail_signature_1118(&app);
+    let main_queue = queue_ids_1118(&app);
+    let main_texture = loaded_texture_id_1118(&app, 0);
+    let main_pixels = Arc::clone(app.thumb_pixels.get(&0).unwrap());
+    let child = app.build_active_context_for_test(None, DetachedSource::Image, |owner| {
+        configure_grid_owner_1118(owner);
+        install_overview_demand(owner);
+        owner.viewer_presentation = ViewerPresentation::DetachedWindow;
+    });
+    app.with_window_context_for_test(child, |owner| {
+        let view = owner.page_overview_view().unwrap();
+        owner.ensure_page_overview_requests(&ctx, &[190, 191]);
+        assert!(!queue_ids_1118(owner).is_empty());
+        owner.pause_mounted_background_work_keep_current_frame();
+        assert_eq!(owner.page_overview_view().unwrap().stamp, view.stamp);
+        assert!(Arc::ptr_eq(
+            &owner.page_overview_view().unwrap().projection,
+            &view.projection
+        ));
+        assert!(owner.still_seek_thumbnail_pages.is_empty());
+        assert!(
+            owner
+                .still_seek_thumbnail_pages_shared
+                .read()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(owner.keep_set.is_empty());
+        assert!(queue_ids_1118(owner).is_empty());
+    });
+    assert_eq!(app.keep_set, main_keep);
+    assert_eq!(thumbnail_signature_1118(&app), main_thumbnails);
+    assert_eq!(queue_ids_1118(&app), main_queue);
+    assert_eq!(loaded_texture_id_1118(&app, 0), main_texture);
+    assert!(Arc::ptr_eq(app.thumb_pixels.get(&0).unwrap(), &main_pixels));
+    app.with_window_context_for_test(child, |owner| {
+        assert!(owner.page_overview.session().is_some());
+        assert!(owner.still_seek_thumbnail_pages.is_empty());
+        assert!(queue_ids_1118(owner).is_empty());
+    });
+}
+
+#[test]
+#[cfg(windows)]
+fn overview_fork_closes_source_at_stable_boundary_for_both_policies() {
+    let ctx = egui::Context::default();
+    for live in [false, true] {
+        let mut app = setup_thumbnail_app(200);
+        let grid = seed_linked_grid_1118(&mut app, &ctx);
+        let texture = loaded_texture_id_1118(&app, 0);
+        let pixels = Arc::clone(app.thumb_pixels.get(&0).unwrap());
+        let folder = PathBuf::from("C:/keep-owner-1118");
+        app.current_folder = Some(folder.clone());
+        install_overview_demand(&mut app);
+        app.ensure_page_overview_requests(&ctx, &[190]);
+        let source_shared = Arc::clone(&app.still_seek_thumbnail_pages_shared);
+        let child = if live {
+            app.bind_mounted_context_for_test(111800);
+            app.fork_mounted_live_media_context(111800)
+        } else {
+            app.fork_materialized_still_context(&folder, 0)
+        };
+        assert_ne!(child, app.viewer_context_main());
+        assert!(app.page_overview.session().is_none());
+        assert!(app.still_seek_thumbnail_pages.is_empty());
+        assert!(source_shared.read().unwrap().is_empty());
+        assert_eq!(loaded_texture_id_1118(&app, 0), texture);
+        assert!(Arc::ptr_eq(app.thumb_pixels.get(&0).unwrap(), &pixels));
+        assert!(
+            grid.iter()
+                .all(|&idx| matches!(app.thumbnails[idx], ThumbnailState::Loaded { .. }))
+        );
+        app.with_window_context_for_test(child, |owner| {
+            assert!(owner.page_overview.session().is_none());
+            assert!(owner.still_seek_thumbnail_pages.is_empty());
+            assert!(
+                owner
+                    .still_seek_thumbnail_pages_shared
+                    .read()
+                    .unwrap()
+                    .is_empty()
+            );
+        });
+        app.update_keep_range_and_requests(&ctx, std::time::Instant::now());
+        assert_eq!(app.keep_set, grid);
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn building_non_detached_thumbnail_context_has_no_grid_band() {
+    let ctx = egui::Context::default();
+    let mut app = setup_thumbnail_app(200);
+    let grid = seed_linked_grid_1118(&mut app, &ctx);
+    app.build_window_context_for_test(111801, |owner| {
+        configure_grid_owner_1118(owner);
+        owner.fullscreen_idx = None;
+        owner.viewer_presentation = ViewerPresentation::Fullscreen;
+        assert_ne!(
+            owner.projected_viewer_context_id(),
+            owner.viewer_context_main()
+        );
+        assert!(!owner.viewer_session_is_detached());
+        owner.ensure_still_seek_thumbnail_requests(&ctx, &[190]);
+        // Old presentation predicate adds the main-like grid band to this Building owner.
+        assert_eq!(owner.keep_set, HashSet::from([190]));
+    });
+    assert_eq!(app.keep_set, grid);
 }

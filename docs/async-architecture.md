@@ -2552,8 +2552,9 @@ PDF／変換済みEPUBは、master取込み後に§1.377の既存 `PdfRenderEpoc
 別のcancel identity API、Unscopedへの迂回、新しいretry ownerは作らない。
 一覧のcloseはこの前面需要の撤回であり、PDF render owner全体のadvance／retireではない。
 需要置換／取消は既存のkeep投影を再計算し、相関付き局所queued pruneとRAW ticket取消へ渡す。
-通常surfaceではGridの保持帯・VRAM cap・ROOTのtouch余白を既存bookkeepingと同じ計算で保ち、
-detachedではGrid保持を足さない。parkはbounded描画投影を採取後、Open metadataを保持して
+main context（一覧の毎フレームのbookkeepingを受けるcontext）では表示形態によらずGridの保持帯・
+VRAM cap・ROOTのtouch余白を既存bookkeepingと同じ計算で保ち、独立窓のcontextにはGrid保持を足さない。
+parkはbounded描画投影を採取後、Open metadataを保持して
 当該contextのexact需要を撤回する。worker取得後の要求は保存終端まで既存ownerに残る。
 PDF接続・最終修正の独立レビューはACCEPT、自動検証はfull 1回後のaffected範囲・vendor gateを補完済み。所有契約は
 [一覧計画§18](detached-book-page-overview-plan.md#18-t2-pdf昇格は1377の既存owner-scoped-apiへ接続する2026-10-12決定)、検証実数・残工程は同書§20を参照する。
