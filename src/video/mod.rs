@@ -6464,6 +6464,51 @@ mod native_initial_startup_tests {
 
     #[cfg(windows)]
     #[test]
+    fn native_frame_step_long_reverse_clears_only_own_override_without_clock_write() {
+        for newer_seek in [false, true] {
+            let (mut source, _video, _events) = source_fixture();
+            source.clock.set_paused_position(10.0);
+            source.clock.request_frame_step_seek(0.0, 10.0, -1);
+            source.frame_step_active.store(true, Ordering::Release);
+            let serial = source.clock.current_seek_serial();
+            if newer_seek {
+                source.clock.request_seek(20.0);
+            }
+            publish_native_frame_readiness(&mut source, serial, 8.0, &AtomicBool::new(false));
+            assert_eq!(source.clock.is_seeking(), newer_seek);
+            assert_eq!(
+                source.clock.now_secs(),
+                if newer_seek { 20.0 } else { 10.0 }
+            );
+            if newer_seek {
+                source
+                    .clock
+                    .clear_seek_target_override(source.clock.current_seek_serial());
+                assert_eq!(source.clock.now_secs(), 10.0);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_frame_step_retired_serial_allows_silent_fallback() {
+        let (mut source, _video, _events) = source_fixture();
+        source.clock.request_frame_step_seek(0.0, 10.0, -1);
+        let serial = source.clock.current_seek_serial();
+        source.clock.clear_seek_target_override(serial);
+        source.clock.set_playing(true);
+        source.clock.set_fallback_anchor(10.0);
+        source.first_frame_event_last_epoch = Some(serial);
+        publish_native_frame_readiness(&mut source, serial, 9.8, &AtomicBool::new(true));
+        assert!((source.clock.now_secs() - 9.8).abs() < 0.05);
+        source.clock.request_seek(20.0);
+        let serial = source.clock.current_seek_serial();
+        publish_native_frame_readiness(&mut source, serial, 8.0, &AtomicBool::new(true));
+        assert!(source.clock.is_seeking());
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn hidden_readiness_does_not_advance_silent_or_lost_audio_clock() {
         for lost in [false, true] {
             let (mut source, _video, events) = source_fixture();
@@ -7238,6 +7283,8 @@ fn publish_native_frame_readiness(
         && (frame_step_active || !source.clock.is_playing())
     {
         source.clock.set_paused_position(pts);
+        source.clock.clear_seek_target_override(serial);
+    } else if source.clock.is_pending_frame_step(serial) {
         source.clock.clear_seek_target_override(serial);
     } else if clock::fallback_anchor_allowed(
         pts,
@@ -12872,6 +12919,10 @@ impl VideoPlayer {
                     epoch,
                     pts,
                 }) => Some(("FirstFrameReady", *epoch, *pts)),
+                EngineEvent::Decoder(engine::state::DecoderEvent::FrameStepUnresolved {
+                    epoch,
+                    base,
+                }) => Some(("FrameStepUnresolved", *epoch, *base)),
                 EngineEvent::Audio(engine::state::AudioEvent::BufferReady {
                     epoch, pts, ..
                 }) => Some(("BufferReady", *epoch, *pts)),
@@ -12904,21 +12955,80 @@ impl VideoPlayer {
         }
     }
 
-    /// Phase 3c: 表示済み frame の `FirstFrameReady` を engine に流す。
-    /// 同 epoch 内では 1 度だけ発火する。新世代 (= seek 後) では再発火する。
-    /// engine.current_seek_epoch を読み取って自分の last 値と比較。
+    /// CPU and GPU presentation use the same clock/override policy.
+    fn update_egui_frame_clock(
+        &self,
+        serial: u64,
+        pts: f64,
+        first_of_serial: bool,
+        wait_audio_event: &str,
+        skip_clear_event: &str,
+    ) {
+        let now_for_clear = self.clock.now_secs();
+        let frame_step_active = self.is_frame_step_active();
+        if clock::pts_clears_seek_override(pts, now_for_clear) {
+            if self.clock.is_seeking() && frame_step_active {
+                self.clock.set_paused_position(pts);
+                self.clock.clear_seek_target_override(serial);
+            } else if self.clock.is_pending_frame_step(serial) {
+                self.clock.clear_seek_target_override(serial);
+            } else if frame_step_active {
+                // Exact frame-step is paused while the decoder resolves or after
+                // its selected frame has already frozen the clock.
+            } else if self.clock.is_audio_active() {
+                if self.clock.is_seeking() && crate::perf::is_enabled() {
+                    crate::perf::event(
+                        "video",
+                        wait_audio_event,
+                        None,
+                        0,
+                        &[
+                            ("frame_pts", serde_json::Value::from(pts)),
+                            ("now", serde_json::Value::from(now_for_clear)),
+                            ("frame_serial", serde_json::Value::from(serial as i64)),
+                        ],
+                    );
+                }
+            } else if clock::fallback_anchor_allowed(
+                pts,
+                now_for_clear,
+                self.clock.is_seeking(),
+                first_of_serial,
+            ) {
+                self.clock.set_fallback_anchor(pts);
+                self.clock.clear_seek_target_override(serial);
+            }
+        } else if self.clock.is_pending_frame_step(serial) {
+            self.clock.clear_seek_target_override(serial);
+        } else if self.clock.is_seeking() && crate::perf::is_enabled() {
+            // override 中で frame pts < target - 0.75 (= preroll 不足で
+            // 解除条件を満たさない経路) を perflog から特定するための診断。
+            crate::perf::event(
+                "video",
+                skip_clear_event,
+                None,
+                0,
+                &[
+                    ("frame_pts", serde_json::Value::from(pts)),
+                    ("now", serde_json::Value::from(now_for_clear)),
+                    ("frame_serial", serde_json::Value::from(serial as i64)),
+                ],
+            );
+        }
+    }
+
+    /// Deliver presentation readiness directly, once per epoch, without a lane drop.
     fn emit_first_frame_event(&mut self, pts: f64) {
-        let cur_epoch = self.engine.lock().unwrap().current_seek_epoch();
+        let mut engine = self.engine.lock().unwrap();
+        let cur_epoch = engine.current_seek_epoch();
         if self.first_frame_event_last_epoch == Some(cur_epoch) {
             return;
         }
         self.first_frame_event_last_epoch = Some(cur_epoch);
-        let _ = self.engine_event_tx.try_send(EngineEvent::Decoder(
-            engine::state::DecoderEvent::FirstFrameReady {
-                epoch: cur_epoch,
-                pts,
-            },
-        ));
+        engine.handle_decoder_event(engine::state::DecoderEvent::FirstFrameReady {
+            epoch: cur_epoch,
+            pts,
+        });
     }
 
     /// 指定位置のサムネイルを要求する。許容秒数は利用者ごとに必ず渡す。
@@ -14525,22 +14635,28 @@ impl VideoPlayer {
         base_secs: f64,
         direction: i32,
     ) {
+        self.seek_paused_frame_step_before_publish(seek_start_secs, base_secs, direction, || {});
+    }
+
+    fn seek_paused_frame_step_before_publish(
+        &self,
+        seek_start_secs: f64,
+        base_secs: f64,
+        direction: i32,
+        before_publish: impl FnOnce(),
+    ) {
         self.clear_pending_user_seek();
         let seek_start = self.clamp_exact_frame_target(seek_start_secs);
         let base = self.clamp_exact_frame_target(base_secs);
         self.clock
-            .request_frame_step_seek(seek_start, base, direction);
-        self.clear_audio_output_buffer();
-        // 2026-05 root fix: `clock.set_playing(false)` の直書きは撤去 (上記
-        // seek_paused_internal と同じ理由)。
-        // `clock.set_paused_position(base)` は frame-step 固有の表示位置上書きで、
-        // engine の transition_to_seeking が `engine_freeze_at(base)` を呼ぶのと
-        // 同じ pts に揃うので冗長だが、frame-step 経路の即時応答性 (= engine 経路の
-        // mpsc/Mutex 飛び越し) を保つために残す。
-        self.clock.set_paused_position(base);
-        let mut g = self.engine.lock().unwrap();
-        g.handle_frame_step_seek_request(base);
-        g.apply_internal_continuation(false, InternalContinuation::Seek);
+            .request_frame_step_seek_with_before_publish(seek_start, base, direction, || {
+                self.clear_audio_output_buffer();
+                let mut g = self.engine.lock().unwrap();
+                g.handle_frame_step_seek_request(base);
+                g.apply_internal_continuation(false, InternalContinuation::Seek);
+                drop(g);
+                before_publish();
+            });
     }
 
     /// 前後 1 フレームへ移動し、一時停止する。
@@ -14548,8 +14664,6 @@ impl VideoPlayer {
         if direction == 0 {
             return;
         }
-        self.engine.lock().unwrap().discard_playback_start();
-        self.clear_pending_user_seek();
         let pending_step_base = self.frame_step_base();
         let displayed_seq = self.displayed_frame_seq.load(Ordering::Acquire);
         let issued_display_seq = self.frame_step_issued_display_seq.load(Ordering::Acquire);
@@ -14585,6 +14699,8 @@ impl VideoPlayer {
             return;
         }
         let seek_start = frame_step_seek_start_secs(base, avg_fps, direction);
+        self.engine.lock().unwrap().discard_playback_start();
+        self.clear_pending_user_seek();
         #[cfg(windows)]
         self.cancel_dsp_acquisition();
         self.frame_step_base_bits
@@ -16350,53 +16466,13 @@ impl VideoPlayer {
                          (pts={pts:.3}, serial={serial})"
                         ));
                     }
-                    let now_for_clear = self.clock.now_secs();
-                    let frame_step_active = self.is_frame_step_active();
-                    if clock::pts_clears_seek_override(pts, now_for_clear) {
-                        if self.clock.is_seeking() && frame_step_active {
-                            self.clock.set_paused_position(pts);
-                            self.clock.clear_seek_target_override(serial);
-                        } else if frame_step_active {
-                            // Exact frame-step is paused while the decoder resolves or after
-                            // its selected frame has already frozen the clock.
-                        } else if self.clock.is_audio_active() {
-                            if self.clock.is_seeking() && crate::perf::is_enabled() {
-                                crate::perf::event(
-                                    "video",
-                                    "seek_override_wait_audio_gpu",
-                                    None,
-                                    0,
-                                    &[
-                                        ("frame_pts", serde_json::Value::from(pts)),
-                                        ("now", serde_json::Value::from(now_for_clear)),
-                                        ("frame_serial", serde_json::Value::from(serial as i64)),
-                                    ],
-                                );
-                            }
-                        } else if clock::fallback_anchor_allowed(
-                            pts,
-                            now_for_clear,
-                            self.clock.is_seeking(),
-                            first_of_serial,
-                        ) {
-                            self.clock.set_fallback_anchor(pts);
-                            self.clock.clear_seek_target_override(serial);
-                        }
-                    } else if self.clock.is_seeking() && crate::perf::is_enabled() {
-                        // override 中で frame pts < target - 0.75 (= preroll 不足で
-                        // 解除条件を満たさない経路) を perflog から特定するための診断。
-                        crate::perf::event(
-                            "video",
-                            "seek_override_skip_clear_gpu",
-                            None,
-                            0,
-                            &[
-                                ("frame_pts", serde_json::Value::from(pts)),
-                                ("now", serde_json::Value::from(now_for_clear)),
-                                ("frame_serial", serde_json::Value::from(serial as i64)),
-                            ],
-                        );
-                    }
+                    self.update_egui_frame_clock(
+                        serial,
+                        pts,
+                        first_of_serial,
+                        "seek_override_wait_audio_gpu",
+                        "seek_override_skip_clear_gpu",
+                    );
                     self.emit_first_frame_event(pts);
                     self.last_displayed_pts_bits
                         .store(pts.to_bits(), Ordering::Release);
@@ -16413,66 +16489,13 @@ impl VideoPlayer {
                     // 場合に override を消すと、シークバーが target → 元位置にスナップバック
                     // する (= 「← シークが効かない」現象の本質)。target 近傍チェックを
                     // 入れて「シークが物理的に成功した」ときだけ通常クロックに戻す。
-                    let now_after = self.clock.now_secs();
-                    let frame_step_active = self.is_frame_step_active();
-                    if clock::pts_clears_seek_override(frame.pts_secs, now_after) {
-                        // Audio-active playback must let fill_output clear the override only
-                        // when the first audible post-seek samples actually reach the output.
-                        // Clearing from video here starts the visual clock before audio is ready
-                        // and produces AV drift on high-rate files with deep audio queues.
-                        if self.clock.is_seeking() && frame_step_active {
-                            self.clock.set_paused_position(frame.pts_secs);
-                            self.clock.clear_seek_target_override(frame.seek_serial);
-                        } else if frame_step_active {
-                            // Keep the frame-step pause anchored even if queued frames arrive
-                            // while the decoder-side adjacent-frame seek is still pending.
-                        } else if self.clock.is_audio_active() {
-                            if self.clock.is_seeking() && crate::perf::is_enabled() {
-                                crate::perf::event(
-                                    "video",
-                                    "seek_override_wait_audio_cpu",
-                                    None,
-                                    0,
-                                    &[
-                                        ("frame_pts", serde_json::Value::from(frame.pts_secs)),
-                                        ("now", serde_json::Value::from(now_after)),
-                                        (
-                                            "frame_serial",
-                                            serde_json::Value::from(frame.seek_serial as i64),
-                                        ),
-                                    ],
-                                );
-                            }
-                        } else if clock::fallback_anchor_allowed(
-                            frame.pts_secs,
-                            now_after,
-                            self.clock.is_seeking(),
-                            first_of_serial,
-                        ) {
-                            self.clock.set_fallback_anchor(frame.pts_secs);
-                            self.clock.clear_seek_target_override(frame.seek_serial);
-                        }
-                    } else if self.clock.is_seeking() && crate::perf::is_enabled() {
-                        // CPU 経路の同診断 (GPU 経路と分けて経路別の発火頻度を追える)。
-                        crate::perf::event(
-                            "video",
-                            "seek_override_skip_clear_cpu",
-                            None,
-                            0,
-                            &[
-                                ("frame_pts", serde_json::Value::from(frame.pts_secs)),
-                                ("now", serde_json::Value::from(now_after)),
-                                (
-                                    "frame_serial",
-                                    serde_json::Value::from(frame.seek_serial as i64),
-                                ),
-                            ],
-                        );
-                    }
-                    // CPU フレームの実際の pixel upload は native presenter
-                    // (`native_presenter/mod.rs`) が `UpdateSubresource` 経由で行う。
-                    // ここに到達する経路は native_output を持たない非 Windows ビルド等
-                    // 限定的なケースで、実際の表示は行われない (PTS bookkeeping のみ)。
+                    self.update_egui_frame_clock(
+                        frame.seek_serial,
+                        frame.pts_secs,
+                        first_of_serial,
+                        "seek_override_wait_audio_cpu",
+                        "seek_override_skip_clear_cpu",
+                    );
                     self.emit_first_frame_event(pts_for_log);
                     self.last_displayed_pts_bits
                         .store(pts_for_log.to_bits(), Ordering::Release);
@@ -16863,6 +16886,167 @@ mod tests {
         info.duration_secs = 30.0;
         info.timeline_origin_secs = 36000.0;
         (player, tx, info)
+    }
+
+    #[test]
+    fn egui_frame_step_long_reverse_and_play_clear_without_writing_clock() {
+        for (wait, skip) in [
+            (
+                "seek_override_wait_audio_cpu",
+                "seek_override_skip_clear_cpu",
+            ),
+            (
+                "seek_override_wait_audio_gpu",
+                "seek_override_skip_clear_gpu",
+            ),
+        ] {
+            for (active, pts) in [(true, 8.0), (false, 8.0), (false, 9.96)] {
+                let player =
+                    super::VideoPlayer::stream_ready_disconnected_for_test("step.mp4".into());
+                player.set_position_for_test(10.0);
+                player.clock.request_frame_step_seek(0.0, 10.0, -1);
+                let serial = player.current_seek_serial();
+                player
+                    .frame_step_active
+                    .store(active, super::Ordering::Release);
+                player.update_egui_frame_clock(serial, pts, true, wait, skip);
+                assert!(!player.clock.is_seeking());
+                assert_eq!(player.position(), 10.0);
+                assert!(!player.clock.is_pending_frame_step(serial));
+            }
+        }
+    }
+
+    #[test]
+    fn egui_frame_step_old_serial_and_normal_seek_keep_distance_rule() {
+        let player = super::VideoPlayer::stream_ready_disconnected_for_test("step.mp4".into());
+        player.set_position_for_test(10.0);
+        player.clock.request_frame_step_seek(0.0, 10.0, -1);
+        let old = player.current_seek_serial();
+        player.clock.request_seek(20.0);
+        player.update_egui_frame_clock(old, 8.0, true, "wait", "skip");
+        assert!(player.clock.is_seeking());
+        assert_eq!(player.position(), 20.0);
+        player.update_egui_frame_clock(player.current_seek_serial(), 8.0, true, "wait", "skip");
+        assert!(player.clock.is_seeking());
+        player
+            .clock
+            .clear_seek_target_override(player.current_seek_serial());
+        assert_eq!(player.position(), 10.0);
+    }
+
+    #[test]
+    fn egui_frame_step_retired_serial_allows_silent_fallback() {
+        let mut player = super::VideoPlayer::stream_ready_disconnected_for_test("step.mp4".into());
+        player.clock.request_frame_step_seek(0.0, 10.0, -1);
+        let serial = player.current_seek_serial();
+        player.clock.clear_seek_target_override(serial);
+        player.audio = None;
+        player.clock.mark_audio_lane_lost();
+        player.clock.set_playing(true);
+        player.clock.set_fallback_anchor(10.0);
+        player.update_egui_frame_clock(serial, 9.8, false, "wait", "skip");
+        assert!((player.position() - 9.8).abs() < 0.05);
+    }
+
+    #[test]
+    fn egui_first_frame_readiness_bypasses_full_lane() {
+        let mut player = super::VideoPlayer::stream_ready_disconnected_for_test("step.mp4".into());
+        player.seek_paused_frame_step_internal(0.0, 10.0, 1);
+        let epoch = player.current_seek_serial();
+        player.engine.lock().unwrap().handle_decoder_event(
+            super::engine::state::DecoderEvent::SeekCompleted {
+                epoch,
+                actual_pts: 10.0,
+            },
+        );
+        player.engine.lock().unwrap().handle_audio_event(
+            super::engine::state::AudioEvent::BufferReady {
+                epoch,
+                pts: 10.0,
+                wall_now: std::time::Instant::now(),
+            },
+        );
+        while player
+            .engine_event_tx
+            .try_send(super::EngineEvent::Decoder(
+                super::engine::state::DecoderEvent::FirstFrameReady { epoch: 0, pts: 0.0 },
+            ))
+            .is_ok()
+        {}
+        player.emit_first_frame_event(10.04);
+        assert_eq!(player.engine_state_name(), "Paused");
+        player.clock.clear_seek_target_override(epoch);
+        assert_eq!(player.position(), 10.04);
+        player.emit_first_frame_event(11.0);
+        assert_eq!(player.position(), 10.04);
+    }
+
+    #[test]
+    fn frame_step_initializes_engine_and_clears_audio_before_publish() {
+        let player = super::VideoPlayer::stream_ready_disconnected_for_test("step.mp4".into());
+        player.clock.add_audio_tx_queued_secs(1.0);
+        player.seek_paused_frame_step_before_publish(0.0, 10.0, -1, || {
+            assert!(player.clock.take_seek_request().is_none());
+            assert!(
+                player
+                    .clock
+                    .is_pending_frame_step(player.current_seek_serial())
+            );
+            assert_eq!(player.engine_state_name(), "Seeking");
+            assert_eq!(player.clock.audio_tx_queued_secs(), 0.0);
+        });
+        assert!(player.clock.take_seek_request().is_some());
+    }
+
+    #[test]
+    fn frame_step_rejection_keeps_playback_start_and_pending_user_seek() {
+        for route in ["accepted", "start", "end", "waiting"] {
+            let player = super::VideoPlayer::stream_ready_disconnected_for_test("step.mp4".into());
+            let base = match route {
+                "start" => 0.0,
+                "end" => 29.99,
+                _ => 10.0,
+            };
+            player.set_position_for_test(base);
+            player.set_last_displayed_pts_for_test(base);
+            if route == "waiting" {
+                player.step_frame(1);
+            }
+            player
+                .engine
+                .lock()
+                .unwrap()
+                .register_playback_start(super::PlaybackStartOrigin::UserPlay);
+            player
+                .user_seek_coalesce
+                .lock()
+                .unwrap()
+                .pending_target_secs = Some(15.0);
+            player.step_frame(if route == "start" { -1 } else { 1 });
+            assert_eq!(
+                player
+                    .engine
+                    .lock()
+                    .unwrap()
+                    .has_awaiting_playback_start_for_test(),
+                route != "accepted",
+                "{route}"
+            );
+            assert_eq!(
+                player
+                    .user_seek_coalesce
+                    .lock()
+                    .unwrap()
+                    .pending_target_secs,
+                if route == "accepted" {
+                    None
+                } else {
+                    Some(15.0)
+                },
+                "{route}"
+            );
+        }
     }
 
     #[test]

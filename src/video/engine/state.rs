@@ -116,6 +116,11 @@ impl ReadinessRequirements {
 /// EngineActor が受け取る decoder 由来の events。
 #[derive(Debug, Clone)]
 pub enum DecoderEvent {
+    /// No adjacent picture was delivered; retain the frame-step base.
+    FrameStepUnresolved {
+        epoch: SeekEpoch,
+        base: f64,
+    },
     /// open path 完了 (`info_rx` 受信相当)。
     InfoReceived {
         epoch: SeekEpoch,

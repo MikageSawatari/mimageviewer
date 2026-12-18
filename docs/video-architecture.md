@@ -5169,6 +5169,23 @@ readiness より前の窓を扱う §1.1146 の `current_marker_secs` / `configu
 §1.1151 に切り出し、音楽ビューへの切替中の競合も今回の対象外。
 範囲とループ境界での挙動は [設計書](framestep-position-1150-plan.md) §3・§4 を参照。
 
+## 送りの既存の不具合の直し (§1.1151)
+
+AvClock の `frame_step_serial` は、現在の override とフレームの serial が一致し、override が
+未解除の場合だけ送りを識別する。presenter は従来の距離判定で解除できる場合は従来どおり、
+それ以外の送りのフレームは時計を書かず override だけ解除する。egui で送りの途中に Play しても同じ。
+候補なしの映像 EOS・選択後の出力失敗は decoder が `FrameStepUnresolved { epoch, base }` を
+cancel に応じながら配送し、その serial の override を解除する。出力失敗では残りの破棄も維持する。
+engine は送りの世代が一致するときだけ base を映像 readiness として採り、停止なら base、
+autoplay なら `max(base, 音声)` にする。decoder の終了処理は時計を書かない。
+
+送りの要求は serial・override を立てた後、音声バッファのクリアと engine の Seeking・停止意図の
+設定を済ませてから公開する。音声バッファと engine のロックは重ねない。
+egui の FirstFrameReady は lane を通さず engine に直接渡し、世代ごとの一度だけの通知を保つ。
+step_frame は境界・表示待ちで拒否する判定の後に、再生開始通知・保留 seek・DSP 取得待ちを取り消す。
+presenter の時計書き込みの競合など、変更しない経路は [設計書 §8](framestep-1151-plan.md#8-割り切りと残件-統括へ報告)、
+音楽ビュー切替は同 §5 を参照。実装後のビルド・テスト・実機確認は設計担当へ引き継ぐ。
+
 ## 音響調整の FX (§1.1142)
 
 native HUD と音楽 HUD は Norm の隣に FX を置き、狭幅では Limiter より先に落とす。App から渡す一時オフ / 有効な設定を確認済みの状態で点灯・斜線・消灯を導く。native は既存 metadata の比較で dirty にする。ブロックごとに一度読んだ値をローカルの両段で共有し、復帰 reset はそのブロックの permit を使う。権利・handoff・再生意図は変えない。詳細は [設計](audio-effects-bypass-1142-plan.md)。
