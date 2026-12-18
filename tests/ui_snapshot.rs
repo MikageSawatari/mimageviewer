@@ -7304,6 +7304,14 @@ fn playback_native_overflow_dark() {
 
 #[test]
 #[cfg(windows)]
+fn audio_effects_hud_states_dark() {
+    snapshot_with_theme_at_size("audio_effects_hud_states_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark, egui::vec2(220.0, 80.0), None,
+        mimageviewer::video::native_presenter::draw_audio_effects_snapshot_fixture);
+}
+
+#[test]
+#[cfg(windows)]
 fn playback_native_bar_speed_dark() {
     snapshot_with_theme_at_size(
         "playback_native_bar_speed_dark",
@@ -7360,4 +7368,12 @@ fn playback_music_overflow_speed_dark() {
         None,
         mimageviewer::ui_music_panels::draw_music_overflow_speed_snapshot_fixture,
     );
+}
+
+#[test]
+#[cfg(windows)]
+fn audio_effects_hud_states_light() {
+    snapshot_with_theme_at_size("audio_effects_hud_states_light",
+        mimageviewer::os_theme::ResolvedTheme::Light, egui::vec2(220.0, 80.0), None,
+        mimageviewer::video::native_presenter::draw_audio_effects_snapshot_fixture);
 }

@@ -2105,6 +2105,7 @@ SNS 中の通常 `FsExport` は案内だけを表示し、枠の確定・取消�
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd> | 最後に通常フォルダ / Everything / タグ結果一覧から本を開く操作を受け付けた時点の、その一覧の表示順で前 / 次の本を開く | `FsListOrderPrev` / `FsListOrderNext`。native presenter でも同じ handler を使う。別窓・★固定中・保持した一覧に現在の本が無いときや scope 不一致なら案内だけ出し、準備中の追加入力は受け付けない。Everything・タグビューの帰路は成功採用した行へ揃える。native の repeat 受付は既存 Ctrl+↑↓ と同じく無視 |
 | <kbd>Ctrl</kbd>+<kbd>PageUp</kbd> / <kbd>PageDown</kbd> | 前 / 次の兄弟フォルダへ | タグ結果から開いた本では Ctrl+↑↓ と同じ結果順。結果の動画を直接見ている場合は案内だけ。コレクション・スマートフォルダから開いた本では Ctrl+↑↓ と同じ由来順（ZIP 内 DFS は飛ばす）。それ以外は同じ親の直下だけを対象にし、空フォルダも skip しない。ほかの検索中は無効。detached は Ctrl+↑↓ が Collection origin を使う場合だけ同じ順を使い、それ以外の既存制約は維持する |
 | <kbd>M</kbd> | ミュート トグル | |
+| <kbd>Shift</kbd>+<kbd>M</kbd> | 音響調整の効果を一時的にオン・オフ | `VideoAudioEffectsToggle`、repeat は無視 |
 | 既定キーなし | 次の再生可能な音声トラックへ循環 | Action: `VideoNextAudioTrack`。`[FsVideo]` で割り当て可能。動画 HUD と動画→音声モード HUD の「音声 N」からも直接選べる。1 本以下では何もしない |
 | <kbd>L</kbd> | ループ再生 トグル | 連続再生 ON 中は無効化し、「連続再生中はループ無効」を表示。A-B リピート中も無効（A だけの状態を含む） |
 | <kbd>R</kbd> / <kbd>Shift</kbd>+<kbd>R</kbd> | 右 / 左に90度回転 | Action: `VideoRotateCw` / `VideoRotateCcw`。向きをファイルごとに保存。通常動画の拡大表示はリセットする。シークプレビュー・タイルには反映しない |
@@ -2267,3 +2268,43 @@ viewport に未終了の IME 変換がある間は内側の × を無効にす�
 別sourceの結果を残したまま未送信入力を閉じて入力先だけ戻す(b)は、固定欄に限る。
 全OFFとG/Rの片方だけ固定の場合も、この入力ownerの区別を保つ。
 
+## 音響調整の一時オフ (§1.1142)
+
+| 文脈 | 操作 | 既定 |
+| --- | --- | --- |
+| 動画 フルスクリーン (`FsVideo`) | `VideoAudioEffectsToggle` | Shift+M |
+
+動画→音声モード / 音楽ビューでも同じ操作。native は repeat を除外し、egui は `consume_action_no_repeat` を使う。通常の操作スクリプトでは利用可、同期イベントとゲームパッドのリングには追加しない。保存しない App 共通値でローカルの両効果段を通すかを切り替える。詳細は [設計](audio-effects-bypass-1142-plan.md)。
+
+音楽の VST 表示中は Escape に加え `VideoAudioEffectsToggle` だけをキーから許可し、repeat は無視する。他のキーの制限は維持する。
+
+## 操作ヒントのキー表示 (§1.1145)
+
+操作ヒントは実効 Keymap の先頭 Chord から作る。矢印を ←→↑↓ とし、
+`ui_chord_label` は修飾とキーを + で結ぶ。`ui_key_parts` は各部を角括弧で囲み、
+この短い表記だけ Backspace を BS とする。文字列を + で分割しない（+ キー自体も存在する）。
+説明文の Ctrl+Backspace 等の名前は従来どおり保つ。
+「個別設定を解除」だけは修飾なし単独キーを優先し、無ければ先頭を使う。
+補正レイヤーの小さいボタンは既存の compact_action_label を使う。
+未割り当てならキー部分を省き、キーを前提とする案内は文全体を省く。
+Esc・修飾なし矢印・マウス修飾・ダイアログの Y/N は固定入力である。
+
+全画面から一覧へ戻って空フォルダを越える案内は GridTreeFolderPrev/Next、
+全画面でのツリー移動は FsCtrlNavPrev/Next を使う。
+全画面に Alt+↑ の親移動は無いため、一覧へ戻って GridParentFolder を使う案内とする。
+
+`src/keymap/shortcut_literal_tests.rs` は指定した 20 ファイルの本番文字列を走査する。
+テストモジュールと cfg(test) 関数は波括弧を対応させて除き、後に続く製品コードは残す。
+角括弧のキー・丸括弧の修飾キー・Ctrl/Shift/Alt+非空白・英数1文字+「 キー」、F1〜F24・PageUp/PageDown・Home/End・[X:説明] を検出し、
+ファイル・リテラル全文・理由・期待件数の一覧と照合する（余った許可も失敗）。
+単独の "G"、キー名だけを別々に連結する形、走査対象外ファイルは検出できない。
+許可一覧は固定入力と、設定文法の例・診断用識別文字列だけを理由と件数付きで保持する。
+共通の修飾を持つ複数操作の短い表記も Chord の部品から作り、割り当て変更・解除に追従する。
+
+漏れ検査は cfg(test) または test を必須とする cfg(all(...)) の次の1項目だけを除外し、
+セミコロン終端の mod/定数やブロック終端の関数/impl の後から製品コードの走査を再開する。
+CRLF は LF に正規化して件数を照合する。見開きの既存 snapshot fixture の固定表記は明示的に許可する。
+
+既定で文言が変わる意図した変更には、分析を閉じる Shift+Z、一覧へ戻って親移動する案内に加え、
+前の AI モデル・前のフィルタ・フィルタのリセット通知で実際の操作キーを示す訂正
+（Shift+U / Shift+T / Alt+T 等）を含む。従来の U / T だけの表記へは戻さない。

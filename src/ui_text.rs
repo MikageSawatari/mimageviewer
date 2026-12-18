@@ -3197,7 +3197,12 @@ impl App {
                                     if close_resp.clicked() {
                                         close = true;
                                     }
-                                    close_resp.on_hover_text("閉じる (Esc / Ctrl+T)");
+                                    close_resp.on_hover_text(
+                                        self.keymap
+                                            .ui_chord_label(crate::keymap::KeyAction::TextConfirm)
+                                            .map(|key| format!("閉じる (Esc / {key})"))
+                                            .unwrap_or_else(|| "閉じる (Esc)".to_owned()),
+                                    );
                                 },
                             );
                         });

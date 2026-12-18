@@ -21412,6 +21412,8 @@ pub struct App {
     #[cfg(windows)]
     pub(crate) effetune: Box<crate::effetune::EffetuneController>,
     #[cfg(windows)]
+    pub(crate) audio_effects_bypass: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(windows)]
     pub(crate) audio_plugin_migration: crate::effetune::startup::StartupMigration,
     /// VST3 プラグイン管理ウィンドウ (= プレイバックパネル) の表示状態。
     pub(crate) show_vst3_manager: bool,
@@ -23846,6 +23848,8 @@ impl App {
             dsp_processing: std::sync::Arc::new(
                 crate::video::dsp::coordinator::DspProcessingCoordinator::default(),
             ),
+            #[cfg(windows)]
+            audio_effects_bypass: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(windows)]
             effetune: Box::new(crate::effetune::EffetuneController::new_with_startup_gate(
                 audio_plugin_migration.gate(),
@@ -36812,8 +36816,46 @@ impl App {
     }
 
     #[cfg(windows)]
+    pub(crate) fn audio_effects_bypassed(&self) -> bool {
+        self.audio_effects_bypass
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn audio_effects_hud_state(&self) -> crate::video::audio::AudioEffectsHudState {
+        crate::video::audio::AudioEffectsHudState {
+            bypassed: self.audio_effects_bypassed(),
+            configured: (self.dsp_bridge.is_enabled() && self.dsp_bridge.active_slot_count() > 0)
+                || (matches!(
+                    self.effetune.runtime,
+                    crate::effetune::EffetuneRuntime::Running { .. }
+                ) && matches!(
+                    self.effetune.effective_state(),
+                    Some(crate::effetune::EffectiveState::Effective)
+                )),
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn toggle_audio_effects_bypass(&mut self, ctx: &egui::Context) {
+        let bypassed = !self.audio_effects_bypassed();
+        self.audio_effects_bypass
+            .store(bypassed, std::sync::atomic::Ordering::Release);
+        let text = if bypassed {
+            "音響調整: 一時オフ"
+        } else {
+            "音響調整: オン"
+        }
+        .to_string();
+        self.show_feedback_toast(text);
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+        self.request_native_video_hud_repaint(ctx);
+    }
+
+    #[cfg(windows)]
     pub(crate) fn local_audio_dsp_chain(&self) -> crate::video::audio::AudioDspChain {
         crate::video::audio::AudioDspChain {
+            effects_bypass: Arc::clone(&self.audio_effects_bypass),
             user: Some(self.dsp_bridge.clone()),
             effetune: Arc::clone(&self.effetune.slot),
             coordinator: Arc::clone(&self.dsp_processing),
@@ -36829,13 +36871,15 @@ impl App {
 
     #[cfg(windows)]
     pub(crate) fn effetune_toolbar_active(&self) -> bool {
-        matches!(
-            self.effetune.runtime,
-            crate::effetune::EffetuneRuntime::Running { .. }
-        ) && matches!(
-            self.effetune.effective_state(),
-            Some(crate::effetune::EffectiveState::Effective)
-        )
+        !self.audio_effects_bypassed()
+            && matches!(
+                self.effetune.runtime,
+                crate::effetune::EffetuneRuntime::Running { .. }
+            )
+            && matches!(
+                self.effetune.effective_state(),
+                Some(crate::effetune::EffectiveState::Effective)
+            )
     }
 
     #[cfg(windows)]
@@ -36871,6 +36915,34 @@ impl App {
 
     #[cfg(windows)]
     pub(crate) fn effetune_toolbar_tooltip(&self) -> String {
+        let text = self.effetune_toolbar_base_tooltip();
+        if !self.audio_effects_bypassed() {
+            return text;
+        }
+        let shortcut = self
+            .keymap
+            .ui_chord_label(crate::keymap::KeyAction::VideoAudioEffectsToggle);
+        let restore = shortcut.map_or_else(
+            || "操作バーの FX".to_string(),
+            |key| format!("[{key}] または操作バーの FX"),
+        );
+        let line = format!("音響調整の効果を一時的にオフにしています ({restore} で戻します)");
+        if matches!(
+            self.effetune.runtime,
+            crate::effetune::EffetuneRuntime::Running { .. }
+        ) {
+            text.lines()
+                .filter(|line| !line.starts_with("音響調整は有効です"))
+                .chain(std::iter::once(line.as_str()))
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            format!("{text}\n{line}")
+        }
+    }
+
+    #[cfg(windows)]
+    fn effetune_toolbar_base_tooltip(&self) -> String {
         if self.audio_plugin_migration.waiting() {
             return "音響調整のデータを確認中です".into();
         }
@@ -52728,10 +52800,17 @@ impl App {
             if !has_webp {
                 // 2 行の操作ガイドなので既定 1.2 秒では読み切れない。長め (5 秒) で表示。
                 self.show_feedback_warning_with_duration(
-                    "動画内でピン留めされた画像がないため、設定できません\n\
-                     先にフルスクリーンで動画を開き、HUD のピンボタン (または P キー) で\
-                     フレームを保存してください"
-                        .to_string(),
+                    format!(
+                        "動画内でピン留めされた画像がないため、設定できません\n\
+                     先にフルスクリーンで動画を開き、HUD のピンボタン {pin_key} で\
+                     フレームを保存してください",
+                        pin_key = self
+                            .keymap
+                            .ui_chord_label(KeyAction::VideoPin)
+                            .map(|key| format!("(または {key} キー)"))
+                            .unwrap_or_default()
+                    )
+                    .to_string(),
                     5.0,
                 );
                 crate::logger::log(format!(
@@ -105762,11 +105841,14 @@ impl App {
         // Auto (XMP 検出済み) と Hint (aspect のみ) で文言を分けると、ユーザーに
         // 「強いシグナル / 弱いシグナル」が伝わる。Phase 1 では同じ文言で運用し、
         // 後で必要なら強調差を出す。
+        let Some(key) = self.keymap.ui_chord_label(KeyAction::FsPanorama) else {
+            return false;
+        };
         let msg = match trigger {
             crate::panorama::PanoramaTrigger::Auto => {
-                "V キーで 360° ビューワー (XMP 検出)".to_string()
+                format!("{key} キーで 360° ビューワー (XMP 検出)")
             }
-            crate::panorama::PanoramaTrigger::Hint => "V キーで 360° ビューワー".to_string(),
+            crate::panorama::PanoramaTrigger::Hint => format!("{key} キーで 360° ビューワー"),
         };
         self.show_feedback_warning(msg);
         self.pano_toast_shown_for_current_fs = true;
@@ -109031,11 +109113,19 @@ impl App {
             self.finish_local_now_playing_eof(fs_idx, seek_serial);
             #[cfg(windows)]
             self.show_native_video_overlay_toast(
-                "フォルダ末尾です (Ctrl+↓ で次フォルダ)".to_string(),
+                self.keymap
+                    .ui_chord_label(KeyAction::FsCtrlNavNext)
+                    .map(|key| format!("フォルダ末尾です ({key} で次フォルダ)"))
+                    .unwrap_or_else(|| "フォルダ末尾です".to_owned()),
                 false,
             );
             #[cfg(not(windows))]
-            self.show_feedback_toast("フォルダ末尾です (Ctrl+↓ で次フォルダ)".to_string());
+            self.show_feedback_toast(
+                self.keymap
+                    .ui_chord_label(KeyAction::FsCtrlNavNext)
+                    .map(|key| format!("フォルダ末尾です ({key} で次フォルダ)"))
+                    .unwrap_or_else(|| "フォルダ末尾です".to_owned()),
+            );
             return;
         };
 
@@ -109187,7 +109277,12 @@ impl App {
         let Some(next_idx) = target_idx else {
             #[cfg(windows)]
             self.finish_local_now_playing_eof(fs_idx, seek_serial);
-            self.show_feedback_toast("フォルダ末尾です (Ctrl+↓ で次フォルダ)".to_string());
+            self.show_feedback_toast(
+                self.keymap
+                    .ui_chord_label(KeyAction::FsCtrlNavNext)
+                    .map(|key| format!("フォルダ末尾です ({key} で次フォルダ)"))
+                    .unwrap_or_else(|| "フォルダ末尾です".to_owned()),
+            );
             return;
         };
         if next_idx == fs_idx {
@@ -109519,7 +109614,12 @@ impl App {
         let Some(next_idx) = target_idx else {
             #[cfg(windows)]
             self.finish_local_now_playing_eof(fs_idx, seek_serial);
-            self.show_feedback_toast("フォルダ末尾です (Ctrl+↓ で次フォルダ)".to_string());
+            self.show_feedback_toast(
+                self.keymap
+                    .ui_chord_label(KeyAction::FsCtrlNavNext)
+                    .map(|key| format!("フォルダ末尾です ({key} で次フォルダ)"))
+                    .unwrap_or_else(|| "フォルダ末尾です".to_owned()),
+            );
             return;
         };
         if next_idx == fs_idx {

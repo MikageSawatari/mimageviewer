@@ -54,12 +54,12 @@
 
 ### 1.1146 フレーム送りの直後に付けたブックマークのサムネイルが、1 つ前のフレームになることがある (v6.4) — 5ch >>196 の報告 (2026-12-18)
 
-- 状態: 番号の確保のみ。利用者の決定 (2026-12-18): 統括の案「1・2・4 を v6.4 に入れ、3 は番号だけ取って次の版以降」で進める。
+- 状態: 実装済み (ブランチ `claude/keylabel-bmthumb-1145-e68815`、master への取り込み前、実機は未確認)。利用者の決定 (2026-12-18): v6.4 に入れる。 直し方: 「今画面に出ているフレーム」の位置を `VideoPlayer::current_marker_secs` / `current_marker_secs_or` の 1 か所にまとめ、frame step 中は表示済みの PTS を使う (B・P・ゲームパッド・リング・右クリックのピン・ジャンプパネル。音楽ビューと明示位置は従来どおり)。許容 0.0 のサムネイル要求は、別の要求で入ったキャッシュを 1µs 以内の一致でしか使わない (前後の隣のフレームを返さない)。確定済みの要求はマーカーの先読みを塞がない。`seek_relative` の境界・EOF の再生で frame step の状態を先に消していた順序も直した。 報告の症状が (a)(b) のどちらの経路かは実機では未確定。設計は Astra r3 ACCEPT、実装レビューは Astra・agy。
 - 原因の候補 (コードの読み、実機では未確認): (a) ブックマークの位置は `user_seek_base_secs()` (時計) から取るが、フレーム送りは始めに時計を送る前のフレームに止め、新しいフレームが届いてから進める。フレーム送り・スクリーンショットは `last_displayed_pts_secs` を基準にしていて、ブックマークだけ基準が違う (`src/app/native_video.rs` の `add_native_video_bookmark`、`src/video/mod.rs`)。(b) サムネイルを `nearest_seek_thumbnail(pts, 0.0)` で引くと許容が 1 フレームに広がり、過去側を優先する (`src/video/thumbnail.rs` の `get_nearest`)。P キーのピンも同じ経路。
 
 ### 1.1145 操作カスタマイズで変えたキーが、一部の説明 (前後のフレームなど) では既定のキーのまま表示される (v6.4) — 5ch >>196 の報告 (2026-12-18)
 
-- 状態: 番号の確保のみ。利用者の決定 (2026-12-18): 統括の案「1・2・4 を v6.4 に入れ、3 は番号だけ取って次の版以降」で進める。
+- 状態: 実装済み (同ブランチ、master への取り込み前、実機は未確認)。利用者の決定 (2026-12-18): v6.4 に入れる。 KeyAction を指す説明・案内・ツールチップは今の割り当てから作る (未割り当てはキーの部分・文ごと省く)。固定の入力 (Esc・ホイール・マウス修飾・ダイアログの Y/N) はそのまま。 既定で文言が変わったのは、分析の「閉じる [Shift+Z]」、全画面の兄弟フォルダの端の「[Esc] で一覧に戻り [BS] で親フォルダへ」、ページ一覧の説明の「O キーと同じ操作」の削除、 前のモデル・前のフィルタ・リセットの通知の実際のキー表記 (従来の表記が操作と食い違っていた訂正)。漏れ検査は `src/keymap/shortcut_literal_tests.rs` (件数つきの許可一覧)。
 - 原因 (コードの読み): 動画の操作バーの説明は `native_overlay_shortcut_labels()` で今のキーを読むが、前後のフレームのボタンだけ固定の文字列 (`src/video/native_presenter/render_core.rs:18679` と `:18718`)。
 - 同じ形の固定の表示 (コードの読み): 全画面の端の案内「[Home]」「[Ctrl]+[↓] ツリー順で次へ」など (`src/ui_fullscreen.rs`)、画像の分析の「閉じる [Z]」(既定は Shift+Z、`src/ui_analysis_panel.rs`)、補正の「個別設定を解除 [Q]」(`src/ui_adjustment_panel.rs`)、モザイク・文字入れの「(Esc / Ctrl+M)」「(Esc / Ctrl+T)」(`src/ui_conceal.rs`・`src/ui_text.rs`)。固定の操作 (Esc・Ctrl+ホイールなど) はそのままでよい。
 
@@ -76,8 +76,8 @@
 
 ### 1.1142 再生中に音響調整の効果 (mIV Sound・VST3) を一括でオン・オフする (操作バーのボタンとショートカット) (v6.4 に間に合えば) — 5ch >>194・>>195 の要望 (2026-12-18)
 
-- 状態: 番号の確保のみ。
-- 今 (コードの読み): mIV Sound の画面の中の「全体バイパス」(`masterBypass`) と MCP の `sound_chain` の bypass だけ。再生 HUD のボタン・KeyAction は無い。VST3 はプラグインごとのチェックボックスだけ。
+- 状態: 実装済み・実機確認待ち (2026-12-18、ブランチ `claude/fx-bypass-1142-703180`、master 未取り込み)。設計 [audio-effects-bypass-1142-plan.md](audio-effects-bypass-1142-plan.md) (独立設計レビュー 2 回、r2 ACCEPT WITH CHANGES)、実装 Codex Sol、独立実装レビュー 1 回目 Astra REVISE・agy ACCEPT WITH CHANGES → 2 回目 Astra ACCEPT WITH CHANGES (P3 のみ、対応済み)。HUD の FX ボタンと Shift+M (`VideoAudioEffectsToggle`) で mIV Sound と VST3 の効果を一時的に素通しにする。保存しない (再起動でオン)、mIV Sound の全体バイパスとは別の値、配信 (Remote) の音は対象外。利用者の聞き比べの確認は未実施。
+- 着手前 (コードの読み): mIV Sound の画面の中の「全体バイパス」(`masterBypass`) と MCP の `sound_chain` の bypass だけ。再生 HUD のボタン・KeyAction は無い。VST3 はプラグインごとのチェックボックスだけ。
 - 手間: 中。切り替えの経路 (`SoundRequest::Select`) はある。mIV Sound の画面を開いている間の lock との関係・点灯の即時反映・VST3 全体のバイパスが要る。
 
 ### 1.1141 再生速度をホイールで 1 段ずつ変える、再生速度のショートカット (上げる・下げる・x1・決めた速度の順送り) (v6.4 に間に合えば) — 5ch >>194・>>195 の要望 (2026-12-18)

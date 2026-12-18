@@ -187,6 +187,8 @@ enum EffetuneFailure {
 
 ## 4. ウィンドウ
 
+保存される設定の正本とは別に、保存しないローカル出力の一時オフを FX で表示する ([§1.1142](audio-effects-bypass-1142-plan.md))。
+
 - ツールバーに `ToolbarSectionId::EffeTune` を追加 (既存 `FolderTree` の toggle に倣う)。既定で表示。
   - ランプ (selectable の active) = `Running` かつ 最新の判定が `Effective`。
   - クリック: `Idle` → `Loading { UserButton, open_gui_when_ready: Some(ShowPermit) }` /

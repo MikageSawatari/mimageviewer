@@ -5322,6 +5322,7 @@ pub struct NativeOverlayTagDef {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct NativeOverlayMetadata {
+    pub(crate) audio_effects: crate::video::audio::AudioEffectsHudState,
     pub audio_output_status: String,
     pub item_key: String,
     pub file_name: String,
@@ -5382,6 +5383,10 @@ pub struct NativeOverlayMetadata {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NativeOverlayShortcutLabels {
+    pub video_scale_filter_next: Option<String>,
+    pub adjust_slots: Vec<Option<String>>,
+    pub frame_step_back: Option<String>,
+    pub frame_step_forward: Option<String>,
     pub play_pause: Option<String>,
     pub seek_start: Option<String>,
     pub volume_up: Option<String>,
@@ -5389,6 +5394,7 @@ pub struct NativeOverlayShortcutLabels {
     pub next_file: Option<String>,
     pub prev_file: Option<String>,
     pub mute: Option<String>,
+    pub audio_effects: Option<String>,
     pub loop_mode: Option<String>,
     pub ab_repeat: Option<String>,
     pub speed_up: Option<String>,
@@ -5430,6 +5436,7 @@ pub struct NativeOverlayShortcutHelpRow {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct NativeOverlayVst3Panel {
+    pub effects_bypassed: bool,
     pub visible: bool,
     pub video_compact: bool,
     pub panel_pos: Option<[f32; 2]>,
@@ -6961,6 +6968,9 @@ pub enum NativeOverlayCommand {
     AddBookmarkAt {
         target_secs: f64,
     },
+    SetPinCurrent {
+        clicked_secs: f64,
+    },
     SetPinAt {
         target_secs: f64,
     },
@@ -7014,6 +7024,7 @@ pub enum NativeOverlayCommand {
     },
     /// 音量ノーマライズボタンの左クリック (3 状態モデルでトグル動作)。
     ToggleNormalize,
+    ToggleAudioEffects,
     /// 音量ノーマライズボタンの右クリック (どの状態からでもグローバル OFF 化)。
     DisableNormalize,
     /// スキャン中の進捗パネル × / ESC でキャンセル。
@@ -10455,6 +10466,13 @@ impl NativeRenderCore {
         }
         self.sync_overlay_video_scale_state();
         self.reconcile_info_panel_reservation()
+    }
+
+    pub(crate) fn video_scale_shortcut_label(&self) -> Option<String> {
+        self.egui_overlay
+            .as_ref()
+            .and_then(|overlay| overlay.video_metadata.as_ref())
+            .and_then(|metadata| metadata.shortcuts.video_scale_filter_next.clone())
     }
 
     pub fn set_overlay_metadata(&mut self, metadata: Option<NativeOverlayMetadata>) {
@@ -18758,6 +18776,66 @@ struct NativeBottomControlOwners<'a> {
     )>,
 }
 
+#[doc(hidden)]
+pub fn draw_audio_effects_snapshot_fixture(ui: &mut egui::Ui) {
+    let painter = ui.painter();
+    for (index, state) in [
+        crate::video::audio::AudioEffectsHudState {
+            configured: true,
+            bypassed: false,
+        },
+        crate::video::audio::AudioEffectsHudState {
+            configured: true,
+            bypassed: true,
+        },
+        crate::video::audio::AudioEffectsHudState {
+            configured: false,
+            bypassed: false,
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rect = egui::Rect::from_min_size(
+            ui.min_rect().min + egui::vec2(12.0 + index as f32 * 60.0, 12.0),
+            egui::vec2(28.0, 28.0),
+        );
+        draw_audio_effects_button(painter, rect, state, false);
+    }
+    ui.allocate_space(egui::vec2(200.0, 52.0));
+}
+
+pub(crate) fn draw_audio_effects_button(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    state: crate::video::audio::AudioEffectsHudState,
+    hovered: bool,
+) {
+    let active = !state.bypassed && state.configured;
+    draw_overlay_button_bg(painter, rect, hovered, active);
+    let color = if active {
+        egui::Color32::from_rgb(255, 198, 62)
+    } else {
+        egui::Color32::from_gray(180)
+    };
+    painter.text(
+        rect.center() + egui::vec2(0.0, 4.0),
+        egui::Align2::CENTER_CENTER,
+        "FX",
+        crate::ui_fonts::hud_text_font(11.0),
+        color,
+    );
+    if state.bypassed {
+        painter.line_segment(
+            [
+                rect.left_bottom() + egui::vec2(5.0, -5.0),
+                rect.right_top() + egui::vec2(-5.0, 5.0),
+            ],
+            egui::Stroke::new(1.5, color),
+        );
+    }
+}
+
 fn draw_native_bottom_controls(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
@@ -18983,7 +19061,7 @@ fn draw_native_bottom_controls(
 
 #[derive(Default)]
 struct NativeControlPlacements {
-    places: [Option<NativeControlPlace>; 24],
+    places: [Option<NativeControlPlace>; 25],
     speed_button: Option<egui::Rect>,
 }
 
@@ -19014,11 +19092,11 @@ impl NativeControlPlacements {
     }
 }
 
-const NATIVE_FALLING_ITEMS: [super::bottom_hud::Item; 16] = {
+const NATIVE_FALLING_ITEMS: [super::bottom_hud::Item; 17] = {
     use super::bottom_hud::Item::*;
     [
         Replay, Loop, AbRepeat, Continuous, PrevMarker, NextMarker, PrevFrame, CopyFrame,
-        SaveFrame, NextFrame, Time, Speed, Norm, Volume, Db, Limiter,
+        SaveFrame, NextFrame, Time, Speed, Norm, Fx, Volume, Db, Limiter,
     ]
 };
 
@@ -19101,7 +19179,7 @@ fn draw_native_falling_controls(
     if !popup.speed_open() {
         *speed_rect = None;
     }
-    let mut next_places = [None; 24];
+    let mut next_places = [None; 25];
     for item in NATIVE_FALLING_ITEMS {
         let index = item as usize;
         next_places[index] = if layout.get(item).is_some() {
@@ -19319,6 +19397,7 @@ fn native_falling_control_id(item: super::bottom_hud::Item, place: NativeControl
         Time => "native_video_time",
         Speed => "native_video_speed",
         Norm => "native_video_normalize",
+        Fx => "native_video_fx",
         Volume => "native_video_volume",
         Db => "native_video_db",
         Limiter => "native_video_limiter_indicator",
@@ -19682,6 +19761,26 @@ fn draw_native_falling_control(
             // `volume` を finite 化した値でシャドウし、後段の音量ラベル
             // (`format_video_volume_db_compact`) にも同じ値を渡す。
         }
+        HudItem::Fx => {
+            let state = view
+                .video_metadata
+                .map_or_else(Default::default, |metadata| metadata.audio_effects);
+            let response = ui
+                .interact(
+                    rect,
+                    native_falling_control_id(item, place),
+                    egui::Sense::click(),
+                )
+                .hover_tip_dark(
+                    state.tooltip(
+                        shortcut_labels.and_then(|labels| labels.audio_effects.as_deref()),
+                    ),
+                );
+            draw_audio_effects_button(painter, rect, state, response.hovered());
+            if response.clicked() {
+                commands.push(NativeOverlayCommand::ToggleAudioEffects);
+            }
+        }
         HudItem::Volume => {
             let slot = rect;
             let vol_rect =
@@ -19824,7 +19923,10 @@ fn draw_native_falling_control(
                 prev_frame_rect,
                 native_falling_control_id(item, place),
                 -1,
-                "前のフレーム [Ctrl+Shift+←]",
+                &native_label_with_shortcut(
+                    "前のフレーム",
+                    shortcut_labels.and_then(|labels| labels.frame_step_back.as_deref()),
+                ),
                 frame_step_hold,
                 commands,
             );
@@ -19869,7 +19971,10 @@ fn draw_native_falling_control(
                 next_frame_rect,
                 native_falling_control_id(item, place),
                 1,
-                "次のフレーム [Ctrl+Shift+→]",
+                &native_label_with_shortcut(
+                    "次のフレーム",
+                    shortcut_labels.and_then(|labels| labels.frame_step_forward.as_deref()),
+                ),
                 frame_step_hold,
                 commands,
             );
@@ -19881,6 +19986,7 @@ fn draw_native_falling_control(
 
 fn native_hud_multitrack_fixture_metadata() -> NativeOverlayMetadata {
     NativeOverlayMetadata {
+        audio_effects: Default::default(),
         audio_output_status: String::new(),
         item_key: "test-video".to_owned(),
         file_name: "test-video.mp4".to_owned(),

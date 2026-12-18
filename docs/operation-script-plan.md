@@ -925,7 +925,7 @@ Rust 側の表に「操作・種別・イベント可か・実行関数」を持
 | --- | --- | --- |
 | A | 画像の全画面 (v5.9.0 の追加、§17.2) | 3D 写真 `FsDepthParallax`、スライドショー `FsSlideshow` (どちらもイベント不可) |
 | A | 画像の全画面 | 見開きの形 `FsSpreadSingle` `FsViewSpread` `FsSpreadLtr` `FsSpreadLtrCover` `FsSpreadRtl` `FsSpreadRtlCover`、読む向き `FsReadingDirectionToggle`、背景 `FsBgCycle`、合わせ方 `FsFitModeCycle`、`FsZoomIn` `FsZoomOut`、`FsToggleMetadata`、`FsNavigatorToggle`、`FsPixelGrid`、`FsPageTurnAnimationToggle` |
-| A | 動画・音声の全画面 | `VideoPlayPause` `VideoMute` `VideoVolumeUp` `VideoVolumeDown` `VideoLoop`、シーク `VideoSeekStart` `VideoSeek{Back,Forward}{Small,Medium,Large}`、`VideoSeekStripToggle` |
+| A | 動画・音声の全画面 | `VideoPlayPause` `VideoAudioEffectsToggle` `VideoMute` `VideoVolumeUp` `VideoVolumeDown` `VideoLoop`、シーク `VideoSeekStart` `VideoSeek{Back,Forward}{Small,Medium,Large}`、`VideoSeekStripToggle` |
 | A | 一覧 | `GridColumnCount1..20`、`GridToggleDetailsView` |
 | B | 画像の全画面 | `FsPagePrev` `FsPageNext` `FsJumpFirst` `FsJumpLast` `FsFixedJumpPrev` `FsFixedJumpNext` |
 | B | 一覧 | `GridMoveFirst` `GridMoveLast` |

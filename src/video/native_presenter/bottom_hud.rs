@@ -180,6 +180,7 @@ pub(super) enum Item {
     Track,
     Mute,
     Norm,
+    Fx,
     Volume,
     Db,
     Limiter,
@@ -188,7 +189,7 @@ pub(super) enum Item {
     Lock,
 }
 
-const ITEMS: [Item; 24] = [
+const ITEMS: [Item; 25] = [
     Item::Replay,
     Item::Play,
     Item::Loop,
@@ -207,6 +208,7 @@ const ITEMS: [Item; 24] = [
     Item::Track,
     Item::Mute,
     Item::Norm,
+    Item::Fx,
     Item::Volume,
     Item::Db,
     Item::Limiter,
@@ -217,7 +219,7 @@ const ITEMS: [Item; 24] = [
 
 #[derive(Clone)]
 pub(super) struct Metrics {
-    widths: [Option<f32>; 24],
+    widths: [Option<f32>; 25],
     time: Arc<Galley>,
     short: Arc<Galley>,
     short_width: f32,
@@ -263,12 +265,12 @@ mod tests {
                 ] {
                     assert_eq!(wide.get(item).unwrap().left(), x);
                 }
-                assert!((wide.get(Time).unwrap().left() - 1358.6).abs() < 0.001);
+                assert!((wide.get(Time).unwrap().left() - 1322.6).abs() < 0.001);
                 let order = [
-                    Limiter, Db, Speed, Norm, Continuous, AbRepeat, Loop, Volume, PrevFrame,
+                    Fx, Limiter, Db, Speed, Norm, Continuous, AbRepeat, Loop, Volume, PrevFrame,
                     CopyFrame, SaveFrame, NextFrame, PrevMarker, NextMarker, Replay,
                 ];
-                let mut previous = [true; 24];
+                let mut previous = [true; 25];
                 let mut descending = Vec::new();
                 for width in (1..=2000).rev() {
                     let layout = Layout::resolve(
@@ -408,7 +410,7 @@ impl Metrics {
         strip: bool,
     ) -> Self {
         use Item::*;
-        let mut widths = [Some(button); 24];
+        let mut widths = [Some(button); 25];
         widths[Time as usize] = Some(time.size().x.max(132.0));
         widths[Speed as usize] = Some(labels.speed.size().x.max(button * 1.55));
         widths[Track as usize] = labels.track.as_ref().map(|label| label.size().x.max(62.0));
@@ -430,12 +432,12 @@ impl Metrics {
 }
 
 pub(super) struct Layout {
-    pub(super) rects: [Option<Rect>; 24],
+    pub(super) rects: [Option<Rect>; 25],
     pub(super) time: Arc<Galley>,
     pub(super) labels: Labels,
     pub(super) hidden: Vec<Item>,
     pub(super) full_time: Arc<Galley>,
-    pub(super) nominal_widths: [Option<f32>; 24],
+    pub(super) nominal_widths: [Option<f32>; 25],
 }
 
 impl Layout {
@@ -459,7 +461,7 @@ impl Layout {
             )
         };
         // Preserve released coordinates only when the complete row fits.
-        let mut rects = [None; 24];
+        let mut rects = [None; 25];
         let mut x = row.left() + 10.0;
         for item in ITEMS.into_iter().take(13) {
             if matches!(item, Loop | PrevMarker | PrevFrame) {
@@ -498,11 +500,12 @@ impl Layout {
         let gap = 8.0_f32.min(available / (core_count + 1.0));
         let mut widths = metrics.widths;
         widths[More as usize] = reserve_more.then_some(button);
-        let total = |widths: &[Option<f32>; 24]| {
+        let total = |widths: &[Option<f32>; 25]| {
             widths.iter().flatten().sum::<f32>()
                 + gap * widths.iter().flatten().count().saturating_sub(1) as f32
         };
         let drop_order: &[&[Item]] = &[
+            &[Fx],
             &[Limiter],
             &[Db],
             &[Speed],
@@ -546,7 +549,7 @@ impl Layout {
                 *slot = width;
             }
         }
-        rects = [None; 24];
+        rects = [None; 25];
         x = row.left() + padding;
         for item in ITEMS.into_iter().take(13) {
             if let Some(width) = widths[item as usize] {
@@ -642,7 +645,7 @@ mod overflow_tests {
                 // their nominal widths fit. The extra 36pt can remove only the next group.
                 if width >= 200 && !layout.hidden.is_empty() {
                     let mut nominal = metrics.widths;
-                    let total = |values: &[Option<f32>; 24]| {
+                    let total = |values: &[Option<f32>; 25]| {
                         values.iter().flatten().sum::<f32>()
                             + 8.0 * values.iter().flatten().count().saturating_sub(1) as f32
                     };

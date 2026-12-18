@@ -333,6 +333,7 @@ impl AdjustmentFixture {
 
     fn draw(ui: &mut egui::Ui, fixture: &mut Self) {
         draw_sliders(
+            &crate::keymap::Keymap::default(),
             ui,
             &mut fixture.params,
             false,

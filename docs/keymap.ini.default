@@ -720,6 +720,7 @@
 # VideoNextFile = Down ; 次のファイルへ移動する
 # VideoPrevFile = Up ; 前のファイルへ移動する
 # VideoMute = M ; 動画のミュートを切り替える
+# VideoAudioEffectsToggle = Shift+M ; 音響調整 (mIV Sound・VST3) の効果を一時的にオン・オフする
 # VideoLoop = L ; 動画のループ方式を順に切り替える
 # VideoAbRepeat = Shift+L ; A-B リピートの A・B を決める / 解除する
 # VideoSpeedUp = ] ; 再生速度を上げる

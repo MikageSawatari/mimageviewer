@@ -474,9 +474,10 @@ mod adjust_scope_selector_tests {
                             "現在の設定値を標準に反映",
                             ADJUST_ALIGN_ALL_STANDARD_LABEL,
                             ADJUST_ALIGN_ALL_PAGE_LABEL,
-                            "個別設定を解除 [Q]",
+                            &crate::keymap::Keymap::default()
+                                .clear_adjust_label(KeyAction::FsClearAdjust),
                         ] {
-                            measured.push((label, ui.button(label).rect.size()));
+                            measured.push((label.to_owned(), ui.button(label).rect.size()));
                         }
                     });
             });
@@ -530,7 +531,8 @@ mod adjust_scope_selector_tests {
                                             "現在の設定値を標準に反映",
                                             ADJUST_ALIGN_ALL_STANDARD_LABEL,
                                             ADJUST_ALIGN_ALL_PAGE_LABEL,
-                                            "個別設定を解除 [Q]",
+                                            &crate::keymap::Keymap::default()
+                                                .clear_adjust_label(KeyAction::FsClearAdjust),
                                         ] {
                                             let response = ui.button(label);
                                             assert!(response.rect.width() <= 258.0);
@@ -3981,6 +3983,7 @@ const MASK_GROUPS: &[MaskGroup] = &[
 ];
 
 fn draw_local_adjust_left_panel(
+    keymap: &crate::keymap::Keymap,
     ui: &mut egui::Ui,
     panel_w: f32,
     layers: &[local_adjust_core::LocalAdjustmentLayer],
@@ -4011,7 +4014,14 @@ fn draw_local_adjust_left_panel(
     let btn_w = ((section_panel_w - 20.0 - 4.0) / 2.0).max(96.0);
     let btn_size = egui::vec2(btn_w, 24.0);
     draw_local_adjust_panel_section(ui, LocalAdjustPanelSection::General, |ui| {
-        draw_local_adjust_display_controls(ui, btn_size, show_source, show_mask, mask_color_preset);
+        draw_local_adjust_display_controls(
+            keymap,
+            ui,
+            btn_size,
+            show_source,
+            show_mask,
+            mask_color_preset,
+        );
     });
     draw_local_adjust_panel_section(ui, LocalAdjustPanelSection::General, |ui| {
         ui.add_space(4.0);
@@ -4048,6 +4058,7 @@ fn draw_local_adjust_left_panel(
     });
     draw_local_adjust_panel_section(ui, LocalAdjustPanelSection::Mask, |ui| {
         draw_local_adjust_manual_tool_selector(
+            keymap,
             ui,
             btn_size,
             selected_layer,
@@ -4062,6 +4073,7 @@ fn draw_local_adjust_left_panel(
 }
 
 fn draw_local_adjust_display_controls(
+    keymap: &crate::keymap::Keymap,
     ui: &mut egui::Ui,
     btn_size: egui::Vec2,
     show_source: &mut bool,
@@ -4101,13 +4113,25 @@ fn draw_local_adjust_display_controls(
     });
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        if local_adjust_panel_toggle_button(ui, "元画像 [Q]", *show_source, Some(btn_size), false)
-            .clicked()
+        if local_adjust_panel_toggle_button(
+            ui,
+            &keymap.compact_action_label("元画像", KeyAction::LaShowSource),
+            *show_source,
+            Some(btn_size),
+            false,
+        )
+        .clicked()
         {
             *show_source = !*show_source;
         }
-        if local_adjust_panel_toggle_button(ui, "マスク [W]", *show_mask, Some(btn_size), false)
-            .clicked()
+        if local_adjust_panel_toggle_button(
+            ui,
+            &keymap.compact_action_label("マスク", KeyAction::LaShowMask),
+            *show_mask,
+            Some(btn_size),
+            false,
+        )
+        .clicked()
         {
             *show_mask = !*show_mask;
         }
@@ -4399,6 +4423,7 @@ fn draw_local_adjust_effect_selector(
 }
 
 fn draw_local_adjust_manual_tool_selector(
+    keymap: &crate::keymap::Keymap,
     ui: &mut egui::Ui,
     btn_size: egui::Vec2,
     selected_layer: usize,
@@ -4430,6 +4455,7 @@ fn draw_local_adjust_manual_tool_selector(
         MaskKind::Raster => {
             *mask_edit_target = LocalAdjustMaskEditTarget::Base;
             draw_local_manual_mask_tool_panel(
+                keymap,
                 ui,
                 btn_size,
                 mask_paint_add,
@@ -4542,6 +4568,7 @@ fn draw_local_adjust_manual_tool_selector(
                         .weak(),
                 );
                 draw_local_manual_mask_tool_panel(
+                    keymap,
                     ui,
                     btn_size,
                     mask_paint_add,
@@ -4600,7 +4627,25 @@ fn draw_local_adjust_manual_tool_selector(
     }
 }
 
+fn local_adjust_tool_action(tool: LocalAdjustMaskTool) -> KeyAction {
+    match tool {
+        LocalAdjustMaskTool::Brush => KeyAction::LaToolBrush,
+        LocalAdjustMaskTool::Bucket => KeyAction::LaToolBucket,
+        LocalAdjustMaskTool::EdgeBrush => KeyAction::LaToolEdgeBrush,
+        LocalAdjustMaskTool::GapFillBrush => KeyAction::LaToolGapFill,
+        LocalAdjustMaskTool::Lasso => KeyAction::LaToolLasso,
+        LocalAdjustMaskTool::Polygon => KeyAction::LaToolPolygon,
+        LocalAdjustMaskTool::Select => KeyAction::LaToolSelect,
+        LocalAdjustMaskTool::Line => KeyAction::LaToolLine,
+        LocalAdjustMaskTool::VertLine => KeyAction::LaToolVLine,
+        LocalAdjustMaskTool::HorizLine => KeyAction::LaToolHLine,
+        LocalAdjustMaskTool::Rect => KeyAction::LaToolRect,
+        LocalAdjustMaskTool::Ellipse => KeyAction::LaToolEllipse,
+    }
+}
+
 fn draw_local_manual_mask_tool_panel(
+    keymap: &crate::keymap::Keymap,
     ui: &mut egui::Ui,
     btn_size: egui::Vec2,
     mask_paint_add: &mut bool,
@@ -4610,13 +4655,25 @@ fn draw_local_manual_mask_tool_panel(
     ui.label(egui::RichText::new("描画 / 消去:").color(ui.visuals().text_color()));
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        if local_adjust_panel_toggle_button(ui, "描画 [D]", *mask_paint_add, Some(btn_size), true)
-            .clicked()
+        if local_adjust_panel_toggle_button(
+            ui,
+            &keymap.compact_action_label("描画", KeyAction::LaPaintAdd),
+            *mask_paint_add,
+            Some(btn_size),
+            true,
+        )
+        .clicked()
         {
             *mask_paint_add = true;
         }
-        if local_adjust_panel_toggle_button(ui, "消去 [F]", !*mask_paint_add, Some(btn_size), false)
-            .clicked()
+        if local_adjust_panel_toggle_button(
+            ui,
+            &keymap.compact_action_label("消去", KeyAction::LaPaintErase),
+            !*mask_paint_add,
+            Some(btn_size),
+            false,
+        )
+        .clicked()
         {
             *mask_paint_add = false;
         }
@@ -4625,16 +4682,16 @@ fn draw_local_manual_mask_tool_panel(
     ui.label(egui::RichText::new("ビットマップ:").color(ui.visuals().text_color()));
     for row in [
         &[
-            (LocalAdjustMaskTool::Brush, "筆 [B]"),
-            (LocalAdjustMaskTool::Bucket, "バケツ [K]"),
+            (LocalAdjustMaskTool::Brush, "筆"),
+            (LocalAdjustMaskTool::Bucket, "バケツ"),
         ][..],
         &[
-            (LocalAdjustMaskTool::EdgeBrush, "境界筆 [A]"),
-            (LocalAdjustMaskTool::GapFillBrush, "隙間補完 [G]"),
+            (LocalAdjustMaskTool::EdgeBrush, "境界筆"),
+            (LocalAdjustMaskTool::GapFillBrush, "隙間補完"),
         ][..],
         &[
-            (LocalAdjustMaskTool::Lasso, "囲み [L]"),
-            (LocalAdjustMaskTool::Polygon, "多角形 [P]"),
+            (LocalAdjustMaskTool::Lasso, "囲み"),
+            (LocalAdjustMaskTool::Polygon, "多角形"),
         ][..],
     ] {
         ui.horizontal(|ui| {
@@ -4642,7 +4699,7 @@ fn draw_local_manual_mask_tool_panel(
             for &(tool, label) in row {
                 let response = local_adjust_panel_toggle_button(
                     ui,
-                    label,
+                    &keymap.compact_action_label(label, local_adjust_tool_action(tool)),
                     *mask_tool == tool,
                     Some(btn_size),
                     false,
@@ -4682,16 +4739,16 @@ fn draw_local_manual_mask_tool_panel(
     ui.label(egui::RichText::new("オブジェクト:").color(ui.visuals().text_color()));
     for row in [
         [
-            (LocalAdjustMaskTool::Select, "選択 [S]"),
-            (LocalAdjustMaskTool::Line, "直線 [I]"),
+            (LocalAdjustMaskTool::Select, "選択"),
+            (LocalAdjustMaskTool::Line, "直線"),
         ],
         [
-            (LocalAdjustMaskTool::VertLine, "縦線 [V]"),
-            (LocalAdjustMaskTool::HorizLine, "横線 [H]"),
+            (LocalAdjustMaskTool::VertLine, "縦線"),
+            (LocalAdjustMaskTool::HorizLine, "横線"),
         ],
         [
-            (LocalAdjustMaskTool::Rect, "矩形 [R]"),
-            (LocalAdjustMaskTool::Ellipse, "楕円 [O]"),
+            (LocalAdjustMaskTool::Rect, "矩形"),
+            (LocalAdjustMaskTool::Ellipse, "楕円"),
         ],
     ] {
         ui.horizontal(|ui| {
@@ -4699,7 +4756,7 @@ fn draw_local_manual_mask_tool_panel(
             for (tool, label) in row {
                 if local_adjust_panel_toggle_button(
                     ui,
-                    label,
+                    &keymap.compact_action_label(label, local_adjust_tool_action(tool)),
                     *mask_tool == tool,
                     Some(btn_size),
                     false,
@@ -9519,6 +9576,7 @@ fn draw_cvd_sim_controls(
 /// スライダー UI (純関数)。ai_denoise_disabled_limit / ai_upscale_disabled_limit が
 /// Some なら画像サイズ上限により AI 機能が無効になる旨を表示する。
 fn draw_sliders(
+    keymap: &crate::keymap::Keymap,
     ui: &mut egui::Ui,
     params: &mut AdjustParams,
     read_only_params: bool,
@@ -9805,9 +9863,12 @@ fn draw_sliders(
         };
         ui.add_enabled_ui(!read_only_params, |ui| {
             ui.label(
-                egui::RichText::new("AI ノイズ除去 [N: ON/OFF]")
-                    .size(SECTION_FONT)
-                    .color(ui.visuals().text_color()),
+                egui::RichText::new(
+                    keymap
+                        .ui_cycle_label("AI ノイズ除去", &[(KeyAction::FsDenoiseCycle, "ON/OFF")]),
+                )
+                .size(SECTION_FONT)
+                .color(ui.visuals().text_color()),
             );
             if let Some(limit) = ai_denoise_disabled_limit {
                 ui.label(
@@ -9862,9 +9923,16 @@ fn draw_sliders(
             ui.add_space(8.0);
 
             ui.label(
-                egui::RichText::new("AI アップスケール [U: 次 / Shift+U: 前 / Alt+U: リセット]")
-                    .size(SECTION_FONT)
-                    .color(ui.visuals().text_color()),
+                egui::RichText::new(keymap.ui_cycle_label(
+                    "AI アップスケール",
+                    &[
+                        (KeyAction::FsAiModelNext, "次"),
+                        (KeyAction::FsAiModelPrev, "前"),
+                        (KeyAction::FsAiModelReset, "リセット"),
+                    ],
+                ))
+                .size(SECTION_FONT)
+                .color(ui.visuals().text_color()),
             );
             if let Some(limit) = ai_upscale_disabled_limit {
                 ui.label(
@@ -10100,9 +10168,16 @@ fn draw_sliders(
 
         ui.add_enabled_ui(!read_only_params, |ui| {
             ui.label(
-                egui::RichText::new("ポストフィルタ [T: 次 / Shift+T: 前 / Alt+T: リセット]")
-                    .size(SECTION_FONT)
-                    .color(ui.visuals().text_color()),
+                egui::RichText::new(keymap.ui_cycle_label(
+                    "ポストフィルタ",
+                    &[
+                        (KeyAction::FsPostFilterNext, "次"),
+                        (KeyAction::FsPostFilterPrev, "前"),
+                        (KeyAction::FsPostFilterReset, "リセット"),
+                    ],
+                ))
+                .size(SECTION_FONT)
+                .color(ui.visuals().text_color()),
             );
             let before_pf = params.post_filter;
             {
@@ -15321,6 +15396,7 @@ impl App {
                                         }
 
                                         draw_local_adjust_left_panel(
+                                            &self.keymap,
                                             ui,
                                             LOCAL_ADJUST_PANEL_W,
                                             &layers,
@@ -16340,7 +16416,9 @@ impl App {
                 "adjust_panel_erase_btn",
                 can_start_edit_tool,
                 false,
-                "消しゴム (E)",
+                &self
+                    .keymap
+                    .ui_action_parenthesis_label("消しゴム", KeyAction::FsEraseMode),
                 edit_tool_disabled_reason,
                 crate::ui_fullscreen::draw_icons::draw_eraser_icon,
             );
@@ -16372,7 +16450,9 @@ impl App {
                 "adjust_panel_conceal_btn",
                 can_start_edit_tool,
                 false,
-                "隠蔽加工 (Ctrl+M)",
+                &self
+                    .keymap
+                    .ui_action_parenthesis_label("隠蔽加工", KeyAction::FsConcealMode),
                 edit_tool_disabled_reason,
                 crate::ui_fullscreen::draw_icons::draw_mosaic_icon,
             );
@@ -16400,7 +16480,9 @@ impl App {
                 "adjust_panel_text_btn",
                 can_start_edit_tool,
                 false,
-                "テキスト注釈 (Ctrl+T)",
+                &self
+                    .keymap
+                    .ui_action_parenthesis_label("テキスト注釈", KeyAction::FsTextMode),
                 edit_tool_disabled_reason,
                 crate::ui_fullscreen::draw_icons::draw_text_icon,
             );
@@ -16799,8 +16881,11 @@ impl App {
                             align_all_standard_clicked = true;
                         }
                         if scope_selection_before == AdjustScopeSelection::Page {
-                            if ui.add_enabled(has_override, egui::Button::new("個別設定を解除 [Q]").min_size(wide))
-                                .on_hover_text("このページの個別設定を削除し、標準値に戻す (Q または Ctrl+Backspace)")
+                            if ui.add_enabled(has_override, egui::Button::new(self.keymap.clear_adjust_label(KeyAction::FsClearAdjust)).min_size(wide))
+                                .on_hover_text({
+                                    let keys = self.keymap.effective_chords(KeyAction::FsClearAdjust).iter().rev().map(|chord| chord.display_name()).collect::<Vec<_>>().join(" または ");
+                                    if keys.is_empty() { "このページの個別設定を削除し、標準値に戻す".to_owned() } else { format!("このページの個別設定を削除し、標準値に戻す ({keys})") }
+                                })
                                 .clicked() {
                                 clear_page_clicked = true;
                             }
@@ -16824,6 +16909,7 @@ impl App {
                             ui.label(BOOK_PAGE_STANDARD_EXPLANATION);
                         }
                         let mut slider_result = draw_sliders(
+                            &self.keymap,
                             ui,
                             &mut edit_params,
                             read_only_standard,
@@ -16916,10 +17002,13 @@ impl App {
                                         load_from_slot = Some(slot_idx);
                                     }
                                     if let Some(s) = &self.settings.preset_slots.slots[slot_idx] {
-                                        name_resp.on_hover_text(format!(
-                                            "{} をこのページに適用 (Ctrl+{})\n標準設定へ読み込む: Ctrl+Alt+{}",
-                                            s.name, key_label, key_label
-                                        ));
+                                        name_resp.on_hover_text({
+                                            let apply = [KeyAction::FsAdjustSlot1,KeyAction::FsAdjustSlot2,KeyAction::FsAdjustSlot3,KeyAction::FsAdjustSlot4,KeyAction::FsAdjustSlot5,KeyAction::FsAdjustSlot6,KeyAction::FsAdjustSlot7,KeyAction::FsAdjustSlot8,KeyAction::FsAdjustSlot9,KeyAction::FsAdjustSlot10][slot_idx];
+                                            let standard = [KeyAction::FsAdjustSlotDefault1,KeyAction::FsAdjustSlotDefault2,KeyAction::FsAdjustSlotDefault3,KeyAction::FsAdjustSlotDefault4,KeyAction::FsAdjustSlotDefault5,KeyAction::FsAdjustSlotDefault6,KeyAction::FsAdjustSlotDefault7,KeyAction::FsAdjustSlotDefault8,KeyAction::FsAdjustSlotDefault9,KeyAction::FsAdjustSlotDefault10][slot_idx];
+                                            let first = self.keymap.ui_action_parenthesis_label(&format!("{} をこのページに適用", s.name), apply);
+                                            let second = self.keymap.ui_chord_label(standard).map(|key| format!("\n標準設定へ読み込む: {key}")).unwrap_or_default();
+                                            format!("{first}{second}")
+                                        });
                                     }
                                     let save_btn =
                                         egui::Button::new(egui::RichText::new("💾").size(11.0))

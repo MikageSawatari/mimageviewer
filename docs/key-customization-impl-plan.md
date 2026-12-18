@@ -1028,6 +1028,7 @@ ini 出力のみ `;` / `#` を含む表記を KeySlot の別名に置換し、`S
   VideoSeekBackMedium/ForwardMedium (既定未割り当て) / VideoSeekBackLarge/ForwardLarge `Ctrl+←/→` (P)
 - VideoFrameStepBack/Fwd `Ctrl+Shift+←/→` (P)
 - VideoSeekStart `W` / VideoVolumeUp/Down `Shift+↑/↓` / VideoNextFile `↓` / VideoPrevFile `↑`
+- VideoAudioEffectsToggle `Shift+M` (FsVideo / Press、repeat 無視。動画・音楽ビュー・動画→音声モードで共用)
 - VideoMute `M` / VideoLoop `L` / VideoMarkerPrev `J` / VideoMarkerNext `K`
 - VideoRotateCw `R` / VideoRotateCcw `Shift+R` (FsVideo / Press、§1.1039)。動画の再生画面を
   右 / 左へ90度回転し、既存の画像回転と同じ保存経路を使う。native キー転送とヘルプは
