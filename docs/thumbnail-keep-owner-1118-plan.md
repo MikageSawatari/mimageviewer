@@ -57,6 +57,31 @@ let grid_pages = if !owns_grid_band || details { Vec::new() } else { /* 今の S
   `owns_grid_band && !details` に変わるだけ)。
 - 独立窓 (main 以外の context、Building 中の context を含む) は今と同じ: grid band を入れず、需要の集合だけを
   保持して `ctx = None` でも即時に入れ替える。main context の keep_set・thumbnails・queue に触れない。
+- 連動の窓で `ctx = None` の撤回をした場合の時機の違い (設計レビュー 1 回目の Q6): 手元と共有の需要集合
+  (`still_seek_thumbnail_pages` / `_shared`) と回転の取消は即時。keep_set の再投影・queued prune・RAW ticket の
+  取消は次のフレームの Grid bookkeeping まで 1 フレーム遅れる。今の埋め込み全画面と同じで、worker は共有の需要
+  集合と `keep_range` で STALE 判定するので、遅れる間に需要だけのページを新しく読み始めることはない。
+
+### 2.0 fork の途中では registry の identity を読まない (設計レビュー 1 回目の P1)
+
+`projected_viewer_context_id()` と `viewer_context_main()` は registry の `pending.is_none()` を assert する。
+production の fork (`fork_mounted_context`、`src/app/viewer_context_registry.rs` の `plan_fork` →
+`execute_viewer_context_ops` → `finish_fork`) は、`plan_fork` で `pending` を立てた後、
+`split_current_context_preserving_main_grid_payload` の中で `close_page_overview()` を呼ぶ。ページ一覧が開いた
+ままの context を fork すると、撤回 → `reconcile_foreground_thumbnail_keep_owners(None)` → 新しい判定が
+assert に当たる。今の判定 (`viewer_session_is_detached()`) は registry を読まないので当たらない。
+
+直し方: **fork の前に、元の context の前面需要を、registry が安定している間に閉じる**。production の fork 入口で
+`plan_fork` の前に `close_page_overview()` を呼ぶ (同じフレーム・同じ owner での同じ操作を前へ動かすだけ。
+slideshow の再予約も同じ)。`split_…_payload` の中の `close_page_overview()` は、fork 以外の呼び出し元
+(`split_current_context_preserving_main_grid` の利用者) のために残す。fork の経路ではすでに閉じているので
+何もしない。`plan_fork` の直後に `debug_assert!(self.page_overview.session().is_none())` を置き、順序の前提を
+残す。registry の assert は弱めない。
+
+あわせて実装担当は、`reconcile_foreground_thumbnail_keep_owners` / `withdraw_foreground_thumbnail_requests` /
+`clear_still_seek_thumbnail_requests` / `close_page_overview` が `pending.is_some()` の間 (fork・promotion などの
+`execute_viewer_context_ops` の中) に呼ばれ得る経路をほかにも列挙し、あれば同じく安定した境界へ前に出すか、
+報告して止まる (判定の側で pending を許す分岐は足さない)。
 
 ### 2.1 検討して採らなかった案
 
@@ -100,12 +125,24 @@ let grid_pages = if !owns_grid_band || details { Vec::new() } else { /* 今の S
 3. **独立窓は今のまま、main を変えない**: `build_active_context_for_test` で作った context (Thumbnail、
    DetachedWindow、項目数は grid band より多い) で需要を変える → その context の keep_set = 需要の集合だけ。
    main context の keep_set・thumbnails・reload queue が呼ぶ前と同じ。
-4. 既存の 2 件 `overview_detached_range_change_prunes_local_queue_but_preserves_popped_terminal` と
-   `overview_park_withdraws_demand_without_closing_metadata` は main context に `DetachedWindow` を立てて
-   「grid band が入らない」ことを確かめている (連動の窓を独立窓と同じに扱う、今回直す前提)。
-   意図 (独立窓での queued prune・popped terminal の保持・park での需要撤回) を保ったまま、
-   `build_active_context_for_test` の独立 context の中で同じことを確かめる形に書き換える
-   (§2 の 8 番: 設計担当 = ClaudeCode が書き換えを承認する。弱めない)。
+4. 既存の `overview_detached_range_change_prunes_local_queue_but_preserves_popped_terminal` は Thumbnail で
+   main context に `DetachedWindow` を立て、「grid band が入らない」ことを前提にしている (今回直す前提)。
+   - Windows では、意図 (queued prune・popped terminal の保持・close での需要撤回) を保ったまま
+     `build_active_context_for_test` の独立 context の中で確かめる形に書き換える。
+   - Windows 以外でも走る同等の確認 (queued prune・popped terminal の保持) を残す。grid band が影響しない形
+     (Details、または grid band の外のページを使い、keep_set の比較を「grid band ∪ 需要」にする) にする。
+   §2 の 8 番: 設計担当 = ClaudeCode がこの書き換えを承認する。弱めない。
+5. `overview_park_withdraws_demand_without_closing_metadata` は `setup_thumbnail_app` の Details を引き継いでおり、
+   新しい判定でも主張は変わらない。**書き換えない**。別に、独立 context の Thumbnail で park したときに、
+   手元・共有の需要が即時に撤回され、queue が prune され、一覧の metadata は残り、main の資源は変わらない
+   テストを足す。
+6. **fork の途中で撤回が registry を読まない** (P1 の回帰): ページ一覧を開き需要を置いた context を、
+   production の fork 入口から実際に fork する (LiveMediaPark と MaterializedStill の両方、テストで届く範囲)。
+   panic せず完了し、元の context の一覧が閉じて需要が撤回され、main の grid の資源が残ること。
+7. **Building 中の context**: `fullscreen_idx = None`・非 detached の表示形態で需要を置いても grid band が入らない
+   (旧判定と区別できる)。
+8. **逆向きの sibling 不変**: 独立 context に需要を置いた後、main の連動の窓で需要を変え、独立 context を
+   mount し直して、その request ID・texture・queue が変わらないこと。
 
 関連テストの filter: `still_seek_thumbnail_ownership`、`page_overview`、`thumbnail_standin`、`keep_range`、
 `detached_page_overview`。lib 全件は統括が master への取り込み後に流す。
