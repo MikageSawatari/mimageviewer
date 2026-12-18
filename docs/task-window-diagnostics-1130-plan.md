@@ -112,6 +112,17 @@ struct DrawFlags {                                      // 描いたフレーム
 - 印への書き込みと描画の順・条件、egui への指定は変えない。観測のための egui の呼び出しは読み取りだけにし、
   `ctx.memory` の closure の中で `ctx` を呼ばない (再帰ロックで固まる)。
 
+実装の補足 (2026-12-18、コンパイル・テスト・独立実装レビューは未実施):
+- 観測の束を集める App メソッドも `task_window_diag.rs` に置く。handler-level テストは
+  `video_upscale_diag_tests.rs` (video_upscale の子モジュール)、純粋な分類・抑制のテストは
+  `task_window_diag.rs` 内。いずれも `cfg(all(test, windows))`、名前に `task_window_diag` を含む。
+- 順位は公開 API `Memory::layer_ids()` (奥から手前の順) を Middle・`is_visible`・親なしで絞り、
+  逆順でのこの窓の位置を `rank_from_top` に記録する (0 が一番上、含まれなければ `None`)。
+  `visible_middle_count` は同じ集合の件数、`top_middle_is_window` は順位が 0 かで決める。
+- 実メニューのテストは既存 `ui_tools_menu::draw` を `menu_button` 内に描き、項目のクリックから
+  本体と同じメニュー受付メソッド・フラグ代入・実際のタスク窓まで通す。巨大な `ui_main` 全体は起動しない。
+  `NoneReturned` は post-show handler を直接呼ぶ試験で補い、通常描画・折りたたみ・× は実 Window を使う。
+
 ## 7. テスト (handler-level、`logger::capture_for_test`)
 
 1. メニューのコマンドで `menu_request` が毎回出る (印がすでに立っていても出る。`was_open` が正しい)。

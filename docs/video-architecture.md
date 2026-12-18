@@ -5085,6 +5085,9 @@ nativeのfade終端は倍率適用済みの旧1.8秒/中央2.5秒とlingerの大
 という報告に対する計装。停止中・HUD 非表示だったかは未確認。表示条件・配送・起床・前面化は変えていない。
 常時有効の通常ログ（`crate::logger::log`）を次の順で読む。毎フレームの出力はしない。
 
+動画アップスケールのタスク一覧は `[TaskWindow] window=VideoUpscaleTasks` に開閉・メニュー要求・描画結果と画面履歴を記録する。
+観測のみで窓の動作は変えない。詳細と検証項目は [タスク一覧の診断ログ](task-window-diagnostics-1130-plan.md) を参照。
+
 | ログ | 読み方 |
 | --- | --- |
 | `[display-mirror] source=... enabled=... notification=...` | 入口は `NativeHudMenu` / `EguiHudMenu` / `NativeContextMenu` / `EguiContextMenu` / `Key`。`Published` は既存の通知関数を呼ぶ判断。出さない理由は `NoFullscreenIndex` / `NotImageOrVideo` / `WindowedPresentation` |
