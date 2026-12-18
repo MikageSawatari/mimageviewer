@@ -14532,6 +14532,34 @@ mod ai_model_info_tests {
             }
             results.unwrap();
         }
+
+        #[test]
+        fn hq_preferences_mode_choices_available_snapshot_dark() {
+            use super::*;
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(620.0, 110.0))
+                .build_ui_state(
+                    |root_ui, selected| {
+                        crate::os_theme::apply_resolved(
+                            root_ui.ctx(),
+                            crate::os_theme::ResolvedTheme::Dark,
+                        );
+                        crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
+                            egui::CentralPanel::default().show(root_ui, |ui| {
+                                draw_ai_feature_modes(
+                                    ui,
+                                    selected,
+                                    crate::hq_model_addon::Admission::Downloaded,
+                                );
+                            });
+                        });
+                    },
+                    AiFeatureMode::HighQuality,
+                );
+            harness.run();
+            harness.snapshot("hq_preferences_mode_choices_available_dark");
+        }
     }
 
     #[test]
@@ -14671,34 +14699,6 @@ mod ai_model_info_tests {
                     page_editing_addon(ui, &mut state);
                 });
             }
-        }
-        use super::*;
-
-        #[test]
-        fn hq_preferences_mode_choices_available_snapshot_dark() {
-            let mut harness = crate::test_ui::builder()
-                .with_context_setup(crate::ui_fonts::configure_fonts)
-                .with_size(egui::vec2(620.0, 110.0))
-                .build_ui_state(
-                    |root_ui, selected| {
-                        crate::os_theme::apply_resolved(
-                            root_ui.ctx(),
-                            crate::os_theme::ResolvedTheme::Dark,
-                        );
-                        crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
-                            egui::CentralPanel::default().show(root_ui, |ui| {
-                                draw_ai_feature_modes(
-                                    ui,
-                                    selected,
-                                    crate::hq_model_addon::Admission::Downloaded,
-                                );
-                            });
-                        });
-                    },
-                    AiFeatureMode::HighQuality,
-                );
-            harness.run();
-            harness.snapshot("hq_preferences_mode_choices_available_dark");
         }
     }
 
