@@ -1793,9 +1793,8 @@ pub(crate) struct PreferencesState {
     pub directml_display_starter: fn(&egui::Context),
     /// 表示 worker が得た従来の primary vendor 判定 (NVIDIA なら TRT を選べる)。
     pub gpu_vendor: Option<crate::gpu_info::GpuVendor>,
-    /// TRT lifecycle owner が現在 `Attached` か (Phase 3、ホットリロード)。
-    /// `true` ならアップスケール/デノイズはワーカー経由 TRT で動いている。
-    pub trt_worker_active: bool,
+    /// TRT lifecycle owner の現在の段階 (環境設定を開くときと描画時に投影)。
+    pub trt_worker_phase: crate::ai::trt_worker_lifecycle::TrtWorkerPhase,
     /// 起動時にフォールバックが起きた場合の理由 (UI バナー表示用)
     pub current_runtime_fallback_reason: Option<String>,
     /// TRT pack インストール済みか
@@ -2395,7 +2394,7 @@ impl PreferencesState {
             gpu_display_starter: start_ai_gpu_display,
             directml_display_starter: start_directml_display,
             gpu_vendor: None,
-            trt_worker_active: false,
+            trt_worker_phase: crate::ai::trt_worker_lifecycle::TrtWorkerPhase::Disabled,
             current_runtime_fallback_reason: None,
             trt_pack_installed: false,
             trt_pack_size_mib: 0,
@@ -2507,7 +2506,7 @@ impl PreferencesState {
         } else {
             ai_runtime.and_then(|runtime| runtime.active_backend().fallback_reason.clone())
         };
-        let trt_worker_active = trt_worker_snapshot.is_attached();
+        let trt_worker_phase = trt_worker_snapshot.phase;
         let trt_pack_installed = !trt_worker_snapshot.is_pack_uninstalling()
             && crate::ai::tensorrt_pack::is_pack_installed();
         let trt_pack_size_mib = if trt_pack_installed {
@@ -2553,7 +2552,7 @@ impl PreferencesState {
         self.audio_normalize_entry_count = audio_normalize_entry_count;
         self.book_resume_entry_count = book_resume_entry_count;
         self.reading_history_entry_count = reading_history_entry_count;
-        self.trt_worker_active = trt_worker_active;
+        self.trt_worker_phase = trt_worker_phase;
         self.current_runtime_fallback_reason = current_runtime_fallback_reason;
         self.trt_pack_installed = trt_pack_installed;
         self.trt_pack_size_mib = trt_pack_size_mib;
@@ -4306,7 +4305,11 @@ impl App {
                             .request_repaint_after(std::time::Duration::from_millis(100));
                     }
                 }
-                state.trt_worker_active = lifecycle.snapshot().is_attached();
+                state.trt_worker_phase = lifecycle.snapshot().phase;
+                if trt_current_backend_needs_repaint(state.selected, state.trt_worker_phase) {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(100));
+                }
                 if state.ui_font_catalog_started {
                     state.poll_ui_font_tasks(ctx);
                 }
@@ -5226,7 +5229,7 @@ impl App {
             state.trt_builtin_engines = None;
             state.trt_pack_size_mib = 0;
             state.trt_engine_cache_size_mib = 0;
-            state.trt_worker_active = false;
+            state.trt_worker_phase = crate::ai::trt_worker_lifecycle::TrtWorkerPhase::Disabled;
             state.current_runtime_fallback_reason = None;
             state.settings.ai_backend = Some(crate::ai::AiBackend::DirectMl.as_str().to_string());
         }
@@ -5723,9 +5726,38 @@ pub(crate) fn commit_in_page_scroll_preferences_ui_for_test(
     persisted
 }
 
+fn trt_current_backend_needs_repaint(
+    page: PreferencesPage,
+    phase: crate::ai::trt_worker_lifecycle::TrtWorkerPhase,
+) -> bool {
+    page == PreferencesPage::AiBackend
+        && phase == crate::ai::trt_worker_lifecycle::TrtWorkerPhase::Starting
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trt_1159_current_backend_repaint_only_while_visible_and_starting() {
+        use crate::ai::trt_worker_lifecycle::TrtWorkerPhase;
+
+        for page in [PreferencesPage::AiBackend, PreferencesPage::General] {
+            for (phase, starting) in [
+                (TrtWorkerPhase::Disabled, false),
+                (TrtWorkerPhase::Eligible, false),
+                (TrtWorkerPhase::Starting, true),
+                (TrtWorkerPhase::Attached, false),
+                (TrtWorkerPhase::Failed, false),
+            ] {
+                assert_eq!(
+                    trt_current_backend_needs_repaint(page, phase),
+                    page == PreferencesPage::AiBackend && starting,
+                    "page={page:?}, phase={phase:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn trt_stage2c_size_result_refreshes_only_pack_projection() {
@@ -5748,11 +5780,19 @@ mod tests {
     #[test]
     fn trt_stage2c_pending_backend_change_is_independent_of_worker_activity() {
         use crate::ai::AiBackend;
+        use crate::ai::trt_worker_lifecycle::TrtWorkerPhase;
+
         let mut settings = Settings::default();
         settings.ai_backend = Some("tensorrt".into());
         let mut state = PreferencesState::for_trt_ui_test(&settings);
-        for attached in [false, true] {
-            state.trt_worker_active = attached;
+        for phase in [
+            TrtWorkerPhase::Disabled,
+            TrtWorkerPhase::Eligible,
+            TrtWorkerPhase::Starting,
+            TrtWorkerPhase::Attached,
+            TrtWorkerPhase::Failed,
+        ] {
+            state.trt_worker_phase = phase;
             assert!(!state.ai_backend_change_pending(AiBackend::TensorRt));
             assert!(state.ai_backend_change_pending(AiBackend::DirectMl));
         }
@@ -5771,7 +5811,10 @@ mod tests {
     fn assert_no_preferences_display_enrichment(state: &PreferencesState) {
         assert_eq!(state.gpu_vendor, None);
         assert_eq!(state.vram_mib, None);
-        assert!(!state.trt_worker_active);
+        assert_eq!(
+            state.trt_worker_phase,
+            crate::ai::trt_worker_lifecycle::TrtWorkerPhase::Disabled
+        );
         assert_eq!(state.current_runtime_fallback_reason, None);
         assert!(!state.trt_pack_installed);
         assert_eq!(state.trt_pack_size_mib, 0);
@@ -10321,7 +10364,10 @@ mod tests {
             0,
         );
 
-        assert!(state.trt_worker_active);
+        assert_eq!(
+            state.trt_worker_phase,
+            crate::ai::trt_worker_lifecycle::TrtWorkerPhase::Attached
+        );
         assert!(state.current_runtime_fallback_reason.is_none());
     }
 

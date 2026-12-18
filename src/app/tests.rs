@@ -83163,7 +83163,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         preferences.trt_pack_installed = true;
         preferences.trt_pack_size_mib = 1_900;
         preferences.trt_engine_cache_size_mib = 400;
-        preferences.trt_worker_active = true;
+        preferences.trt_worker_phase = crate::ai::trt_worker_lifecycle::TrtWorkerPhase::Attached;
         preferences.settings.ai_backend = Some(crate::ai::AiBackend::TensorRt.as_str().to_owned());
         app.pref_state = Some(Box::new(preferences));
         app.trt_install_state = Some(crate::ui_dialogs::trt_install::TrtInstallState::new(None));
@@ -83179,7 +83179,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         assert!(preferences.trt_pack_installed);
         assert_eq!(preferences.trt_pack_size_mib, 1_900);
         assert_eq!(preferences.trt_engine_cache_size_mib, 400);
-        assert!(preferences.trt_worker_active);
+        assert_eq!(
+            preferences.trt_worker_phase,
+            crate::ai::trt_worker_lifecycle::TrtWorkerPhase::Attached
+        );
         assert_eq!(
             preferences.settings.ai_backend.as_deref(),
             Some(crate::ai::AiBackend::TensorRt.as_str())
