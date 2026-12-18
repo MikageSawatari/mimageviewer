@@ -1067,14 +1067,6 @@ fn realmachine50_parked_click_case_with_decode_delay(
         });
         driver.focus(App::detached_image_window_viewport_id(second));
         driver.root(&mut app);
-        if let Some((_held_sender, rx)) = held_second_decode {
-            app.with_viewer_context(sibling_owner, |viewer| {
-                viewer.fs_pending.get_mut(&1).expect("second decode remains pending during root frame").rx = rx;
-            }).unwrap();
-        }
-        if case == ParkedActivationCase::ActiveSibling {
-            wait_for_detached_page_display_ready(&mut app, &mut driver, second, "second before first resumes");
-        }
         if case != ParkedActivationCase::ActiveSibling {
             assert_eq!(app.accept_active_detached_window_close(&ctx, second, "realmachine50_sibling_close").map(|(accepted, _)| accepted), Some(true));
         }
@@ -1084,6 +1076,15 @@ fn realmachine50_parked_click_case_with_decode_delay(
         app.set_detached_window_live_hwnds_for_test([hwnd]);
         driver.focus(egui::ViewportId::ROOT);
         for _ in 0..3 { driver.root(&mut app); }
+        if let Some((_held_sender, rx)) = held_second_decode {
+            app.with_viewer_context(sibling_owner, |viewer| {
+                viewer.fs_pending.get_mut(&1).expect("second decode remains pending through root frame and fixed ROOT frames").rx = rx;
+            }).unwrap();
+        }
+        if case == ParkedActivationCase::ActiveSibling {
+            // The first window's click is delivered below; its ROOT commit parks second only after this wait.
+            wait_for_detached_page_display_ready(&mut app, &mut driver, second, "second before first resumes");
+        }
         assert!(driver.callbacks.contains_key(&viewport));
         if matches!(case, ParkedActivationCase::OverviewTouchClose | ParkedActivationCase::OverviewCloseMargin) {
             assert!(app.detached_image_windows.iter().find(|window| window.id == first).unwrap().display.overview().is_some());
