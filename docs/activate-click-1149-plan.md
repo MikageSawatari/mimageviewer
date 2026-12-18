@@ -1,6 +1,6 @@
 # §1.1149 窓の中の動画を前面に出すクリックで、再生・停止まで切り替わる
 
-- 状態: 実装レビュー 6 回目の対応と、関連542件のうち3件の失敗への修正済み (修正後再確認前)。設計は Astra 3 回目で ACCEPT (2026-12-18、ブランチ `claude/activate-click-1149-8181d3`)。設計・作業指示・検収は ClaudeCode Opus 5.5、実装は Codex (gpt-6.1-sol / high)、独立レビューは Astra (gpt-6.3-astra / high)。今回の対応後のコンパイル・テスト・整形・検証ビルドは未実施 (実装担当には cargo 実行禁止、統括へ引き継ぐ)。
+- 状態: 実装済み。独立実装レビュー Astra 8 回目で ACCEPT (2026-12-18、`4cd90bbb2`)、構造的修正への合意は設計 2 回目から維持。設計は Astra 3 回目で ACCEPT。1 回目の実装レビューには agy の第 3 の意見を並行で付けた。関連テスト 1051 件成功 (nextest、`4cd90bbb2`)。ブランチ `claude/activate-click-1149-8181d3`。設計・作業指示・検収は ClaudeCode Opus 5.5、実装は Codex (gpt-6.1-sol / high)、独立レビューは Astra (gpt-6.3-astra / high)。利用者の実機確認は未実施 (§9)。
 - 発端: 5ch >>196「画面のアクティブ化のために再生されたり」。§1.1147 の調べで、窓の中の動画の子窓が前面化のクリックを捨てていない経路を見つけた。利用者の決定 (2026-12-18): 「直してからリリースしたいですね」(v6.4 の出荷前)。
 - バックログ: [next-release-backlog.md §1.1149](next-release-backlog.md)。前の検討: [§1.1147 の設計書](video-click-play-pause-1147-plan.md) §1.3・§5 (§5 の案は Astra が合意しなかったので、本書で作り直した)。
 
@@ -166,28 +166,28 @@ F12・複数ウィンドウの presenter の入力の受け付けに触れる。
 
 ブランチでは関連テストだけ流す (lib 全件は統括が master で流す)。
 
-§7 の追加回帰 (実装レビュー 1 回目対応、未実行):
+§7 の追加回帰 (実装レビュー 1 回目対応):
 
 - `activation_1149_native_cancel_survives_grid_idle_restore_and_clears_output_guides`: 通常/pending の右押下 → eaten/通常左 → 本番の一覧 idle → 実際の復帰確定 → 右離し。ring/gesture、メニュー/閲覧終了の短右設定、能動の F12 相当も確認する。同じ出力にガイドを先に置き、両方の None 命令を確認する。旧実装は idle で抑止を失い、ガイド消去も欠ける。
 - `activation_1149_eaten_clears_parked_left_record_across_request_collection`: 古い ParkedLive 左押下を残して eaten、実際の要求回収、左離し。要求配列の重複排除に頼らず再要求が無いことを確認する。
 - `activation_1149_pending_without_matching_fullscreen_does_not_consume_activation`: drain 開始時に fullscreen_idx が None なら共通受け口が状態変更しないこと。旧実装は照合前に要求・押下記録を変更する。
 - 配送テストは正常な `epoch == generation` と render のみへの eaten 配送に更新する。既存メニューテストは Pending/Idle への型置換だけを行い、期待する動作は維持する。
 
-§7 の追加回帰 (実装レビュー 2 回目対応、未実行):
+§7 の追加回帰 (実装レビュー 2 回目対応):
 
 - `activation_1149_video_consumed_release_survives_sibling_park_without_snapshot_close`: 読み込み中で snapshot を作れない能動静止画を、実際の動画復帰確定が close する経路を通す。旧 `eb1487cd7` は兄弟 close が取消を Idle に戻す。
 - `activation_1149_sibling_close_preserves_other_native_press_state`: 兄弟 close で左・右・中押下とメニュー閉鎖相関を破棄しない。旧コードは無条件に破棄する。
 - `activation_1149_native_owner_close_resets_all_native_press_state`: 逆方向の保護対照。player/pending 出力の持ち主の close では従来どおり全入力状態を初期化する。旧コードでも成功すべきケース。
 - `activation_1149_menu_dismiss_right_press_consumes_its_release_for_all_drag_modes`: ring/gesture の短押し、Disabled の長押しで開いたメニューを右押下で閉じ、その右離しは短右動作を起こさない。旧コードは Idle に戻してメニュー再表示・閲覧終了へ進む。
 
-§7 の追加回帰 (実装レビュー 3 回目対応、未実行):
+§7 の追加回帰 (実装レビュー 3 回目対応):
 
 - `activation_1149_media_exchange_ends_old_native_press_before_next_video`: `detached_media_exchange_tests` の実ナビゲーションで Disabled 右押下 → 静止画交換 → close → 次動画。旧 `75c6a56a6` は交換時に Pending と last_move を残す。次動画の長押しメニューと旧出力の遅い離しによる操作がないことを確認する。
 - `activation_1149_source_swap_transfers_native_press_lifetime_without_reset`: 同じ presenter の pending source swap 完了では Pending と last_move が残る保護対照。旧コードでも成功すべきケース。
 - `activation_1149_pending_output_discard_ends_press_only_for_its_owner`: 別所有者の破棄要求は状態を保ち、実際に所有 pending 出力を破棄すると Consumed と last_move を消す。旧 `75c6a56a6` は破棄時に両方を残す。既存の owning close テストにも last_move の初期化を追加した。
 - ParkedLive の復帰の保持は既存の `activation_1149_native_cancel_survives_grid_idle_restore_and_clears_output_guides` と兄弟 close を挟むテストを維持する。既存 close テストの変更は捕捉した所有事実の引数追加だけで、期待値は変えない。
 
-§7 の追加回帰 (実装レビュー 4 回目対応、未実行):
+§7 の追加回帰 (実装レビュー 4 回目対応):
 
 - `activation_1149_sibling_still_navigation_preserves_parked_pending_output`: 既存 pending fixture の A を保持して能動静止画 B を実ナビゲーションで送る。A の出力 identity、target、owner、要求時刻、押下、last_move が不変で B は進む。旧 `e680699a8` は B の deferred 非動画入口で A を破棄する。
 - `activation_1149_direct_parked_bundle_retire_resets_only_actual_output_owner`: 静止画 payload の retire は保持し、新規メディア用の ParkedLive 通常 player の直接 retire は入力を初期化。旧コードは後者を消さない。
@@ -195,18 +195,18 @@ F12・複数ウィンドウの presenter の入力の受け付けに触れる。
 - `healthy_deferred_swap_transfers_the_same_output_identity` に、deferred 開始直後と完了後の Pending / last_move 保持を追加。移譲を誤って初期化しない保護対照で、旧コードでも成功すべきケース。
 - close の既存テストは所有判定を呼び出し前のローカルへ取り出すだけで、期待値は変更しない。
 
-§7 の追加回帰 (実装レビュー 5 回目・1件目対応、未実行):
+§7 の追加回帰 (実装レビュー 5 回目・1件目対応):
 
 - `activation_1149_ready_swap_allows_sibling_still_navigation_once_without_changing_pending`: 実 deferred 完了で通常/tile の後段 pending を生成し、兄弟 B の resolver/poll と `handle_fs_navigation` の両経路を確認する。B は3枚のうち0→1へ1回だけ進み、空の継続フレームで再移動しない。A の後段 pending 全フィールド、押下、last_move は不変。旧 `f4603511f` は pending の存在だけで true/早期 return し B が進まない。
 - `activation_1149_ready_swap_owner_keeps_early_return_without_second_navigation`: 同じ2種類の後段 pending について所有者自身は従来どおり true/早期 return し、別の navigation request を作らず pending を保持する。旧コードでも成功すべき保護対照。
 - 5回目の2件目（通常 nav が兄弟のタイル表示状態を消し得る問題）は未修正。テストはその状態の保持を期待せず、今回の後段 pending と押下の所有契約だけを確認する。
 
-§7 の追加回帰 (実装レビュー 6 回目対応、未実行):
+§7 の追加回帰 (実装レビュー 6 回目対応):
 
 - `activation_1149_ready_swap_allows_sibling_still_navigation_once_without_changing_pending` を B の `0→1→2` へ延長。1枚目の描画観測後に2回目の実 nav を渡し、通常/tile の両 pending、resolver/UI の両経路で A の全 pending フィールド・押下・last_move が不変であることを確認する。旧 `49abc5304` は tile の2回目で stale reopen 取消へ入り A の pending を消す。
 - `activation_1149_stale_tile_cancel_keeps_foreign_pending_and_cancels_owner_pending` を追加。モード無効の前提で、同じ数値 idx の非所有 context の取消は pending と入力を保持し、所有 context の取消は pending と従来の reopen bool/deadline を消す。前半は旧コードで失敗し、後半は従来動作の保護対照。入力自体は取消関数の破棄対象ではないため、どちらでも保持する。
 
-§7 の追加回帰・fixture 訂正 (統括の `fcfd02b45` 関連542件の3件失敗への対応、修正後未実行):
+§7 の追加回帰・fixture 訂正 (設計担当が流した `fcfd02b45` の関連542件の3件失敗への対応):
 
 - `source_swap_f12_gate_matches_only_current_owner_context` と `section1476_tag_field_waits_only_for_a_source_swap_owned_by_the_mounted_context` は変更しない。旧実装は一致する input stamp に加えて registry binding を要求し、既存の期待に反して false を返した。入力受付述語を旧契約へ戻す。
 - `activation_1149_source_swap_input_stamp_and_bound_output_owner_are_distinct` を追加。実 pending fixture の parked 所有者を poll 外で mount すると、input stamp の問いは false、binding による実出力所有は true。input を一致させると両者 true、兄弟へ戻すと両者 false。旧実装は最初の入力受付述語も true と答え、2つの問いを区別できない。
@@ -223,6 +223,8 @@ F12・複数ウィンドウの presenter の入力の受け付けに触れる。
 | `open_native_video_target` の通常 open 分岐 | `wheel-open` / from_idx（tile restore 以外） |
 | `open_fullscreen_from_fs_navigation_with_contract_and_landing` の通常 nav 分岐 | `fs-navigation` / fullscreen_idx（tile restore 以外） |
 
+§7 の追加回帰はすべて `4cd90bbb2` の関連テスト (nextest、1051 件) に含めて成功した (2026-12-18)。
+
 ## 8. 文書
 
 - `docs/video-architecture.md` の native presenter の入力の節 (前面化クリック)。
@@ -236,11 +238,15 @@ F12・複数ウィンドウの presenter の入力の受け付けに触れる。
 3. 複数ウィンドウで受け身になった動画の窓 (ほかの窓で別のものを開いた後も動いている窓) をクリック: その窓へ戻る (今と同じ)。他のアプリを前面にしてから同じ窓をクリックしても戻る。
 4. 全画面の動画で、他のアプリから戻るクリック: 再生・停止しない (今と同じ)。
 5. タッチのある PC: 1・2 をタップで (操作バーの上をタップしても部品が反応しない)。
-6. 操作バーの部品 (3.4、利用者の決定): F12 の窓を前面にしてから、メインの窓の中の動画の再生ボタン・シークバーをクリック: 1 回目は前に出るだけで、2 回目で効く。全画面の動画では、他のアプリから戻るときも操作バーは 1 回目で効く (今と同じ)。
+6. 操作バーの部品 (3.4、利用者の決定): F12 の窓を前面にしてから、メインの窓の中の動画の再生ボタン・シークバーをクリック: 1 回目は前に出るだけで、2 回目で効く。F12 の動画窓の操作バー、音楽の VST の画面の部品も同じ (別の mIV の窓が前面なら 2 回目で効く)。全画面の動画では、他のアプリから戻るときも操作バーは 1 回目で効く (今と同じ)。
 
 ## 10. レビュー記録
 
-- 関連テスト失敗への対応 (統括の `fcfd02b45`、関連542件中539件成功・3件失敗、2026-12-18): F12・タグ欄の入力受付述語を旧 input stamp 契約へ戻し、4〜6回目で必要な出力所有の問いを別名の `current_context_holds_source_swap_output` へ分離した。poll 外の parked 所有者を識別する必要性を新規テストに記録した。兄弟連続 nav テストの失敗は描画ラッチを欠いた fixture の問題で、既存の readiness・描画・表示観測を通すよう訂正した。期待値は弱めていない。修正後のコンパイル・テスト・fmt・再レビューは未実施。新しいレビュー結果ではない。
+- 実装レビュー 8 回目 (Astra / high、対象 `4cd90bbb2`、`activate-click-1149-impl-review-r8.md`): **ACCEPT**。構造的修正への合意を維持。入力受付 (`current_context_owns_source_swap_pending`) と実出力の所有 (`current_context_holds_source_swap_output`) の振り分け、連続ナビゲーションの fixture の訂正 (表示待ちの解除を本番の手順で通す) に残る指摘なし。7 回目までの静的レビューが owner=Some 側の契約の変化を見落としていたことを Astra 自身が記録。修正後の関連テストは 1051 件すべて成功 (`4cd90bbb2`、nextest)。
+
+- 実装レビュー 7 回目 (Astra / high、対象 `fcfd02b45`、`activate-click-1149-impl-review-r7.md`): ACCEPT (静的)。ただし同じ版の関連テストで 3 件失敗し、下の対応の後に 8 回目を受けた。
+
+- 関連テスト失敗への対応 (設計担当が run-heavy で流した `fcfd02b45` の関連テスト、関連542件中539件成功・3件失敗、2026-12-18): F12・タグ欄の入力受付述語を旧 input stamp 契約へ戻し、4〜6回目で必要な出力所有の問いを別名の `current_context_holds_source_swap_output` へ分離した。poll 外の parked 所有者を識別する必要性を新規テストに記録した。兄弟連続 nav テストの失敗は描画ラッチを欠いた fixture の問題で、既存の readiness・描画・表示観測を通すよう訂正した。期待値は弱めていない。修正後のコンパイル・テスト・fmt・再レビューは未実施。新しいレビュー結果ではない。
 
 - 実装レビュー 6 回目 (Astra / high、対象 `49abc5304`、`activate-click-1149-impl-review-r6.md`): 「修正後に ACCEPT」、構造的修正への合意は維持。兄弟静止画の2回目の nav が `cancel_stale_video_tile_reopen` から A の tile pending を消す P2 に対応し、同関数の pending 破棄を共通 helper の所有照合後に限定した。全6呼び出し元を棚卸しし、連続 nav と所有者自身の取消のテストを補強した。owner のない reopen bool/deadline と、mounted cache の idx へ向ける overlay 消去は変更していない。タイル表示状態を別番号の起票候補へ切り分ける設計担当の判断に Astra は異論なし。対応後のコンパイル・テスト・fmt・レビュー再確認は未実施で、新しい ACCEPT は受領していない。
 
@@ -250,9 +256,9 @@ F12・複数ウィンドウの presenter の入力の受け付けに触れる。
 
 - 実装レビュー 3 回目 (Astra / high、対象 `75c6a56a6`、`activate-click-1149-impl-review-r3.md`): 「修正後に ACCEPT」、構造的修正への合意は維持。P2 の動画→静止画の窓交換で古い押下が残る退行に対し、出力を所有したまま捨てる境界で共通の入力初期化を行うよう修正し、破棄／移譲の経路を棚卸しした。P3 の close の二重判定・初期化は捕捉済みの所有事実の引数と1回の呼び出しへ集約した。対応後のコンパイル・テスト・整形・レビュー再確認は未実施であり、新しい ACCEPT 結果は受領していない。
 
-- 実装レビュー 2 回目 (Astra / high、`activate-click-1149-impl-review-r2.md`): REVISE。構造的修正への合意は維持。P1 の兄弟 context close による native 押下状態の破棄は実出力の所有判定へ限定した。P2 のメニュー閉鎖押下は左取消と同じ `Consumed` として離しまで保持する。P3 は pending idx 照合の保証を「開始時 None と drain 中の変化」に限定して説明し、コードは変更していない。対応後のコンパイル・テスト・整形・再レビューは未実施。統括の関連226件成功は対応前の検証資料であり、今回の変更の成功結果ではない。
+- 実装レビュー 2 回目 (Astra / high、`activate-click-1149-impl-review-r2.md`): REVISE。構造的修正への合意は維持。P1 の兄弟 context close による native 押下状態の破棄は実出力の所有判定へ限定した。P2 のメニュー閉鎖押下は左取消と同じ `Consumed` として離しまで保持する。P3 は pending idx 照合の保証を「開始時 None と drain 中の変化」に限定して説明し、コードは変更していない。対応後のコンパイル・テスト・整形・再レビューは未実施。設計担当が流した関連226件成功は対応前の検証資料であり、今回の変更の成功結果ではない。
 
-- 実装レビュー 1 回目 (Astra / high、対象 `99eed74e9`、`activate-click-1149-impl-review-r1.md`): REVISE。構造的修正への合意は維持。P1 は native の取消後の右離しが一覧 idle と復帰をまたぐと短い右クリックになる所有問題。既存フィールドを native の型付き状態へ置換し、通常・pending・能動の取消を共通化した。P2 は owner の可視性を `pub(crate)` へ揃え、receipt/owner を既存診断へ接続した。P3 は配送の世代と、古い左押下・要求回収を挟むテストを補強した。統括が採用した agy 指摘 (出力別ガイド消去、メニュー閉鎖時の repaint、対象 idx 照合、不要な pump 配送除去、フィルタの通過列一致) も対応した。対応後のコンパイル・テスト・整形・再レビュー・実機確認は未実施。操作バーの初回クリックの仕様判断は保留のまま変更していない。
+- 実装レビュー 1 回目 (Astra / high、対象 `99eed74e9`、`activate-click-1149-impl-review-r1.md`): REVISE。構造的修正への合意は維持。P1 は native の取消後の右離しが一覧 idle と復帰をまたぐと短い右クリックになる所有問題。既存フィールドを native の型付き状態へ置換し、通常・pending・能動の取消を共通化した。P2 は owner の可視性を `pub(crate)` へ揃え、receipt/owner を既存診断へ接続した。P3 は配送の世代と、古い左押下・要求回収を挟むテストを補強した。設計担当が採用した agy 指摘 (出力別ガイド消去、メニュー閉鎖時の repaint、対象 idx 照合、不要な pump 配送除去、フィルタの通過列一致) も対応した。対応後のコンパイル・テスト・整形・再レビュー・実機確認は未実施。操作バーの初回クリックの仕様判断は保留のまま変更していない。
 
 - 設計 1 回目 (Astra / high、2026-12-18、記録は統括のメモのフォルダの `activate-click-1149-design-review-r1.md`): REVISE。WndProc が前面の事実で捨て、App が ParkedLive の復帰を決める責務の分け方には合意 (前回の P1 の公開の時間差は解消)。ただし動画の切り替え待ちの出力が ParkedLive の分岐を通らない (P1-1) ため、detached の構造的修正への合意は保留。P2: overlay の転送の保証、押下の無い離しの前提、タッチの範囲と留保、左の押下が持つ取消・メニューの閉じ。P3: 独立の窓の placement、HUD の命令の分類、テストの追加。→ 3.2 に共通の受け口と押下の境界の処理、3.3 に範囲と留保、§4・§7 を直した。
 - 設計 2 回目 (Astra / high、同じセッションの resume、`activate-click-1149-design-review-r2.md`): REVISE。**「症状パッチではなく構造的修正である」という主張に明示で合意** (描画末尾の登録表への依存・新しい detached 用フラグ・時間窓を入れず、§2 第 3・5 項を満たす)。切り替え待ちの経路の左ボタン以外の絞り込みを後続に回す判断にも賛成。P1: 共通の受け口が ParkedLive の左の押下を復帰で消費すると、右ドラッグ中の左の押下による取消に届かない。P2: ParkedLive の復帰でも古い押下の記録を終わらせる、Remote の説明を今のコードに合わせる。P3: 切り替え待ちのテストに実際の所有者を設定する。→ 3.2 の押下の境界を両方の状態に共通にし (押下の記録の破棄・右ドラッグの取消)、Remote は通常の左ボタンと同じ通過、§7 の 3・4 を直した。
