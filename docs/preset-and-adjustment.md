@@ -485,6 +485,8 @@ Levels (黒点/白点/中間調) → Gamma → Brightness/Contrast → Saturatio
 パネルは現在の key に一致する entry の p95 だけを読み、画素を再走査しない。AllImages / Disabled の p95 は None とする。
 
 AI の入力 `SanaInput` は worker が raw → 消しゴム → 補正レイヤー → 隠蔽加工の edit 結果から一度だけ作る。
+§1.1156 段 A は入力 kind `LightV6` (BT.601・濃淡補正なし・正方形 512・専用 digest)、独立 runner / サービスと専用アドオンを追加する (App 未接続)。
+共通入口 `compose_ai` は従来の色差合成と、新しい `compose_rgb` (Lanczos3 拡大後に非乗算 RGB を混合、alpha 維持、mix は 100% が上限) を選ぶ。
 BT.709 輝度を上下 0.5% のレベル補正で正規化し、短辺 512 / 長辺 1536 以内を基準に 32 の倍数へ面積縮小する。
 色調補正や final AI の後から作り直さず、final AI・保持 cache・PDF 復元にも同じ入力を持ち回る。
 最終段ではスマートシャープ後の下地の輝度と alpha を保ち、AI 結果の色差を混ぜ具合に応じて合成してから Creative LUT → post_filter を通す。

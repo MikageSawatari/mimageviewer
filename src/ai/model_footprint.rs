@@ -9,6 +9,7 @@ use eframe::egui;
 pub enum AddonKind {
     MangaJaNai,
     SanaColorize,
+    LightV6Colorize,
     Tagger,
     Depth,
     Editing,
@@ -22,6 +23,7 @@ pub enum FootprintKey {
     /// User registrations have no reference measurement and expose no ID here.
     UserUpscale,
     SanaColorize,
+    LightV6Colorize,
     Tagger,
     Vlm,
     Asr,
@@ -253,6 +255,12 @@ fn table(key: FootprintKey) -> ModelFootprint {
             conditions: "持ち込みの拡大モデルは未計測です。",
         },
         FootprintKey::Tagger => image(1162.0, 82.0, SQUARE),
+        // Research V6 zero SAM / WD14, RTX 4090, DirectML, 512x512.
+        FootprintKey::LightV6Colorize => measured(
+            983.0,
+            PerImageMs(EstimateRange::single(30.0)),
+            "512×512、DirectML での目安です。初回の準備の時間は含みません。",
+        ),
         // Research ort-trial, RTX 4090, DirectML INT8, 512x736, 20 steps.
         // Resident increase is independent of the step-cache speed measurement.
         FootprintKey::SanaColorize => measured(
@@ -346,6 +354,7 @@ pub fn addon_entries(kind: AddonKind) -> &'static [(FootprintKey, &'static str)]
         ],
         AddonKind::Tagger => &[(Tagger, "AI タグ付け")],
         AddonKind::SanaColorize => &[(SanaColorize, "AI 着色")],
+        AddonKind::LightV6Colorize => &[(LightV6Colorize, "AI 着色 (V6)")],
         AddonKind::Depth => &[(Model(ModelKind::DepthDa3MonoLarge), "3D 写真")],
         AddonKind::Editing => &[
             (Model(ModelKind::InpaintMiGan), "消しゴム (MI-GAN)"),
@@ -585,6 +594,23 @@ mod tests {
             assert!(note.contains("目安（約 9 GB）"), "{note}");
         });
         assert!(ai_colorize_gpu_memory_note(&colorize_adapter(8192 * 1024 * 1024)).is_some());
+    }
+
+    #[test]
+    fn light_v6_footprint_preserves_measured_conditions() {
+        let entry = lookup_key(FootprintKey::LightV6Colorize);
+        assert_eq!(entry.gpu_memory_mib, Some(EstimateRange::single(983.0)));
+        assert_eq!(entry.machine_label, "RTX 4090");
+        let Some(ProcessingTime::PerImageMs(time)) = entry.processing else {
+            panic!("per-image estimate required");
+        };
+        assert_eq!(time, EstimateRange::single(30.0));
+        assert!(entry.conditions.contains("512×512"));
+        assert!(entry.conditions.contains("DirectML"));
+        assert_eq!(
+            addon_entries(AddonKind::LightV6Colorize),
+            &[(FootprintKey::LightV6Colorize, "AI 着色 (V6)")]
+        );
     }
 
     #[test]

@@ -353,6 +353,7 @@ impl Harness {
 
 fn input(value: u8) -> Arc<SanaInput> {
     Arc::new(SanaInput {
+        kind: crate::ai::sana_colorize::input::AiColorizeInputKind::Sana,
         w: 32,
         h: 32,
         luma: vec![value; 32 * 32],
@@ -1377,3 +1378,6 @@ fn sana_colorize_drop_releases_waiters_and_worker_without_ui_join() {
     assert!(state.active.is_none());
     assert_eq!(h.activity.load(Ordering::Acquire), 0);
 }
+
+#[path = "light_v6_service_tests.rs"]
+mod light_v6_service_tests;

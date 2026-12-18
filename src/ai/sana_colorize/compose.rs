@@ -1,4 +1,4 @@
-//! One chroma compositor for display, finishing, export and proxy images.
+//! Shared chroma and RGB compositors for display, finishing, export and proxy images.
 use super::AiColorizeResult;
 use eframe::egui::{Color32, ColorImage};
 use rayon::prelude::*;
@@ -7,6 +7,75 @@ const WEIGHTS: [f64; 3] = [0.2126, 0.7152, 0.0722];
 // Bounds apply before RGB rounding; both white and black can carry AI chroma.
 const MAX_WHITE_DARKENING: f64 = 64.0;
 const MAX_BLACK_BRIGHTENING: f64 = 16.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiCompose {
+    Chroma,
+    Rgb,
+}
+
+pub fn compose_ai(
+    kind: AiCompose,
+    base: &ColorImage,
+    result: &AiColorizeResult,
+    mix: u8,
+) -> ColorImage {
+    match kind {
+        AiCompose::Chroma => compose(base, result, mix),
+        AiCompose::Rgb => compose_rgb(base, result, mix),
+    }
+}
+
+/// Blend unmultiplied model RGB after Lanczos3 resizing, retaining base alpha.
+pub fn compose_rgb(base: &ColorImage, result: &AiColorizeResult, mix: u8) -> ColorImage {
+    let [w, h] = base.resolution();
+    if w == 0 || h == 0 || mix == 0 {
+        return base.clone();
+    }
+    assert_eq!(
+        w.checked_mul(h),
+        Some(base.pixels().len()),
+        "invalid base image"
+    );
+    assert!(result.w > 0 && result.h > 0, "invalid AI colorize result");
+    assert_eq!(
+        result
+            .w
+            .checked_mul(result.h)
+            .and_then(|n| n.checked_mul(3)),
+        Some(result.rgb.len()),
+        "invalid AI colorize result"
+    );
+    let source = image::RgbImage::from_raw(
+        u32::try_from(result.w).expect("model width fits u32"),
+        u32::try_from(result.h).expect("model height fits u32"),
+        result.rgb.clone(),
+    )
+    .expect("invalid AI colorize result");
+    let resized = crate::fast_resize::resize_rgb8_exact(
+        &source,
+        u32::try_from(w).expect("base width fits u32"),
+        u32::try_from(h).expect("base height fits u32"),
+        crate::fast_resize::Quality::Lanczos3,
+    );
+    let mix = f64::from(mix.min(100)) / 100.0;
+    let pixels = base
+        .pixels()
+        .par_iter()
+        .zip(resized.as_raw().par_chunks_exact(3))
+        .map(|(pixel, color)| {
+            let [r, g, b, a] = pixel.to_srgba_unmultiplied();
+            let base = [r, g, b];
+            let out: [u8; 3] = std::array::from_fn(|channel| {
+                (f64::from(base[channel]) * (1.0 - mix) + f64::from(color[channel]) * mix)
+                    .round()
+                    .clamp(0.0, 255.0) as u8
+            });
+            Color32::from_rgba_unmultiplied(out[0], out[1], out[2], a)
+        })
+        .collect();
+    ColorImage::new(base.resolution(), pixels)
+}
 
 /// Preserve alpha and move base luminance only as far as needed (and allowed)
 /// to fit AI chroma, then shrink chroma uniformly to the largest in-gamut scale.
@@ -103,6 +172,117 @@ fn bilinear(image: &AiColorizeResult, x: usize, y: usize, w: usize, h: usize) ->
         let bottom = sample(x0, y1) * (1.0 - tx) + sample(x1, y1) * tx;
         top * (1.0 - ty) + bottom * ty
     })
+}
+
+#[cfg(test)]
+mod light_v6_compose_tests {
+    use super::*;
+
+    fn result() -> AiColorizeResult {
+        AiColorizeResult {
+            w: 1,
+            h: 1,
+            rgb: vec![240, 80, 20],
+        }
+    }
+
+    #[test]
+    fn light_v6_rgb_zero_mix_keeps_colored_and_transparent_base_exactly() {
+        let base = ColorImage::new(
+            [3, 1],
+            vec![
+                Color32::from_rgb(20, 60, 220),
+                Color32::from_rgba_unmultiplied(40, 100, 200, 128),
+                Color32::TRANSPARENT,
+            ],
+        );
+        assert_eq!(compose_rgb(&base, &result(), 0), base);
+    }
+
+    #[test]
+    fn light_v6_rgb_blends_unmultiplied_channels_and_preserves_alpha() {
+        let opaque = Color32::from_rgb(40, 100, 200);
+        let half = Color32::from_rgba_unmultiplied(40, 100, 200, 128);
+        let base = ColorImage::new([3, 1], vec![opaque, half, Color32::TRANSPARENT]);
+        let output = compose_rgb(&base, &result(), 50);
+        for (index, pixel) in [opaque, half].into_iter().enumerate() {
+            // Color32 stores premultiplied bytes, so use the actual decoded
+            // source for the expected blend before encoding with the same alpha.
+            let [r, g, b, a] = pixel.to_srgba_unmultiplied();
+            let expected = [r, g, b].map(f64::from);
+            let rgb: [u8; 3] = std::array::from_fn(|c| {
+                ((expected[c] + f64::from(result().rgb[c])) / 2.0).round() as u8
+            });
+            assert_eq!(
+                output.pixels()[index],
+                Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], a)
+            );
+            assert_eq!(output.pixels()[index].a(), a);
+        }
+        assert_eq!(output.pixels()[0], Color32::from_rgb(140, 90, 110));
+        assert_eq!(output.pixels()[2], Color32::TRANSPARENT);
+    }
+
+    #[test]
+    fn light_v6_rgb_stored_mix_above_one_hundred_clamps_without_changing_alpha() {
+        let base = ColorImage::filled([3, 2], Color32::from_rgba_unmultiplied(40, 100, 200, 128));
+        let full = compose_rgb(&base, &result(), 100);
+        assert!(
+            full.pixels()
+                .iter()
+                .all(|p| { *p == Color32::from_rgba_unmultiplied(240, 80, 20, 128) })
+        );
+        for mix in [101, 137, 200, 255] {
+            assert_eq!(compose_rgb(&base, &result(), mix), full);
+        }
+    }
+
+    #[test]
+    fn light_v6_rgb_upscales_with_lanczos3_instead_of_chroma_bilinear_sampling() {
+        let result = AiColorizeResult {
+            w: 3,
+            h: 1,
+            rgb: vec![0, 0, 0, 255, 255, 255, 0, 0, 0],
+        };
+        let base = ColorImage::filled([11, 2], Color32::BLACK);
+        let output = compose_rgb(&base, &result, 100);
+        let source = image::RgbImage::from_raw(3, 1, result.rgb.clone()).unwrap();
+        let expected = crate::fast_resize::resize_rgb8_exact(
+            &source,
+            11,
+            2,
+            crate::fast_resize::Quality::Lanczos3,
+        );
+        for (actual, expected) in output.pixels().iter().zip(expected.pixels()) {
+            assert_eq!(
+                *actual,
+                Color32::from_rgb(expected[0], expected[1], expected[2])
+            );
+        }
+        assert!((0..11).any(|x| {
+            output.pixels()[x].r() != bilinear(&result, x, 0, 11, 2)[0].round() as u8
+        }));
+    }
+
+    #[test]
+    fn light_v6_compose_ai_dispatches_both_modes_from_the_same_result() {
+        let base = ColorImage::filled([7, 3], Color32::from_rgb(30, 100, 180));
+        let result = result();
+        for mix in [0, 50, 100, 200] {
+            assert_eq!(
+                compose_ai(AiCompose::Chroma, &base, &result, mix),
+                compose(&base, &result, mix)
+            );
+            assert_eq!(
+                compose_ai(AiCompose::Rgb, &base, &result, mix),
+                compose_rgb(&base, &result, mix)
+            );
+        }
+        assert_ne!(
+            compose_ai(AiCompose::Chroma, &base, &result, 100),
+            compose_ai(AiCompose::Rgb, &base, &result, 100)
+        );
+    }
 }
 
 #[cfg(test)]

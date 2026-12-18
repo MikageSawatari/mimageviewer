@@ -38,6 +38,7 @@ pub enum DiagnosticModel {
     SubjectMatte,
     DepthDa3MonoLarge,
     SanaColorize,
+    LightV6Colorize,
     UserUpscale,
     UpscaleMangaJaNai2x1200p,
     UpscaleMangaJaNai2x1300p,
@@ -377,10 +378,20 @@ impl CheckpointPublisher {
         source: [usize; 2],
         cancel: Arc<AtomicBool>,
     ) -> JobLease {
+        self.begin_ai_colorize_job_for_model(job_id, source, cancel, DiagnosticModel::SanaColorize)
+    }
+
+    pub(crate) fn begin_ai_colorize_job_for_model(
+        &self,
+        job_id: u64,
+        source: [usize; 2],
+        cancel: Arc<AtomicBool>,
+        model: DiagnosticModel,
+    ) -> JobLease {
         self.begin_job(
             JobMetadata {
                 job_id,
-                inference_model: Some(DiagnosticModel::SanaColorize),
+                inference_model: Some(model),
                 source: u32::try_from(source[0])
                     .ok()
                     .zip(u32::try_from(source[1]).ok())
@@ -682,6 +693,35 @@ mod tests {
         assert_eq!(completed.active_jobs, 0);
         assert_eq!(completed.running_jobs, 0);
         assert_eq!(completed.jobs[0].update.stage, JobStage::Completed);
+    }
+
+    #[test]
+    fn light_v6_job_records_model_and_selected_execution_backend() {
+        for backend in [DiagnosticBackend::Cpu, DiagnosticBackend::DirectMl] {
+            let publisher = publisher();
+            let lease = publisher.begin_ai_colorize_job_for_model(
+                42,
+                [512, 512],
+                Arc::new(AtomicBool::new(false)),
+                DiagnosticModel::LightV6Colorize,
+            );
+            assert_eq!(
+                lease.metadata().inference_model,
+                Some(DiagnosticModel::LightV6Colorize)
+            );
+            lease.update(JobUpdate {
+                stage: JobStage::Inference,
+                backend: Some(backend),
+                ..Default::default()
+            });
+            let active = capture(&publisher);
+            assert_eq!(
+                active.jobs[0].metadata.inference_model,
+                Some(DiagnosticModel::LightV6Colorize)
+            );
+            assert_eq!(active.jobs[0].update.backend, Some(backend));
+            assert_eq!(lease.metadata().source_bytes, Some(512 * 512));
+        }
     }
 
     #[test]

@@ -12,7 +12,7 @@ use eframe::egui;
 
 use super::AiColorizeResult;
 use super::disk::AiColorizeDiskCache;
-use super::input::SanaInput;
+use super::input::{AiColorizeInputKind, SanaInput};
 use super::key::AiColorizeKey;
 use super::session::{SanaSessions, SessionLoadError};
 use super::tags::AiColorizeTags;
@@ -573,6 +573,7 @@ struct WorkerWaitObservation {
 }
 
 struct Shared {
+    kind: AiColorizeInputKind,
     state: Mutex<State>,
     changed: Condvar,
     disk: Option<AiColorizeDiskCache>,
@@ -595,9 +596,21 @@ impl From<crate::ai::AiError> for SanaInferError {
     }
 }
 
+impl Shared {
+    fn model_id(&self) -> &'static str {
+        match self.kind {
+            AiColorizeInputKind::Sana => crate::sana_colorize_addon::MODEL_ID,
+            AiColorizeInputKind::LightV6 => crate::light_v6_colorize_addon::MODEL_ID,
+        }
+    }
+}
+
 /// The only injectable boundary. Tests can stop at individual step boundaries
 /// without a GPU, ORT initialization, sleeps, or access to the normal profile.
 pub(super) trait SanaRunner: Send + 'static {
+    fn diagnostic_backend(&self) -> DiagnosticBackend {
+        DiagnosticBackend::DirectMl
+    }
     fn load_sessions(&mut self, model_dir: &Path) -> Result<(), SessionLoadError>;
     fn release_sessions(&mut self);
     fn infer(
@@ -676,13 +689,49 @@ impl SanaColorizeService {
         )
     }
 
+    pub(crate) fn new_light_v6(
+        data_dir: &Path,
+        activity: Arc<AtomicUsize>,
+        target: super::light_v6::LightV6ExecutionTarget,
+    ) -> std::io::Result<Self> {
+        Self::with_runner_for_kind(
+            Box::new(super::light_v6::LightV6Runner::new(target)),
+            Some(AiColorizeDiskCache::new(data_dir)),
+            activity,
+            SANA_SESSION_IDLE_RELEASE,
+            AiColorizeInputKind::LightV6,
+        )
+    }
+
+    pub(crate) fn key_for(&self, input: &SanaInput, tags: AiColorizeTags) -> AiColorizeKey {
+        assert_eq!(input.kind, self.shared.kind, "input belongs to this model");
+        AiColorizeKey::new(input, tags, self.shared.model_id())
+    }
+
     fn with_runner(
         runner: Box<dyn SanaRunner>,
         disk: Option<AiColorizeDiskCache>,
         activity: Arc<AtomicUsize>,
         idle_release: Duration,
     ) -> std::io::Result<Self> {
+        Self::with_runner_for_kind(
+            runner,
+            disk,
+            activity,
+            idle_release,
+            AiColorizeInputKind::Sana,
+        )
+    }
+
+    fn with_runner_for_kind(
+        runner: Box<dyn SanaRunner>,
+        disk: Option<AiColorizeDiskCache>,
+        activity: Arc<AtomicUsize>,
+        idle_release: Duration,
+        kind: AiColorizeInputKind,
+    ) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
+            kind,
             state: Mutex::new(State {
                 admission: Admission::Closed(ClosedReason::Checking),
                 revision: 0,
@@ -862,7 +911,7 @@ impl SanaColorizeService {
             transition(&mut state, admission)
         };
         publish_cancelled(slots, &effective);
-        admission_event(&effective, revision.0, revision.1);
+        admission_event(self.shared.model_id(), &effective, revision.0, revision.1);
         self.shared.changed.notify_all();
     }
 
@@ -884,7 +933,7 @@ impl SanaColorizeService {
             if let Some(priority) = priority {
                 priority.record_source(key, "memory", 0);
             }
-            cache_event_for(key, "memory", 0, priority);
+            cache_event_for(self.shared.model_id(), key, "memory", 0, priority);
         }
         result
     }
@@ -917,6 +966,7 @@ impl SanaColorizeService {
             }
         }
         cache_event_for(
+            self.shared.model_id(),
             key,
             if result.is_some() { "disk" } else { "miss" },
             0,
@@ -1017,7 +1067,13 @@ impl SanaColorizeService {
             }
             slot.complete(immediate);
             if memory_hit {
-                cache_event_for(key, "memory", ticket.request_id, Some(&slot.priority));
+                cache_event_for(
+                    self.shared.model_id(),
+                    key,
+                    "memory",
+                    ticket.request_id,
+                    Some(&slot.priority),
+                );
             }
             return ticket;
         }
@@ -1051,7 +1107,11 @@ impl SanaColorizeService {
             id: ticket.request_id,
             key,
             input,
-            tags,
+            tags: if self.shared.kind == AiColorizeInputKind::LightV6 {
+                AiColorizeTags::default()
+            } else {
+                tags
+            },
             subscribers: vec![Arc::downgrade(&slot)],
         };
         state.queued.push_back(request);
@@ -1289,7 +1349,7 @@ impl Drop for WorkerExitGuard {
             (slots, stamp)
         };
         self.0.changed.notify_all();
-        admission_event(&admission, revision, cancelled);
+        admission_event(self.0.model_id(), &admission, revision, cancelled);
         crate::logger::log(format!(
             "[AI colorize] worker stopped (panic={})",
             std::thread::panicking()
@@ -1426,6 +1486,7 @@ fn cancelled(shared: &Shared, id: u64) -> bool {
 }
 
 fn cache_event_for(
+    model: &str,
     key: AiColorizeKey,
     source: &str,
     request_id: u64,
@@ -1438,11 +1499,12 @@ fn cache_event_for(
         fields.retain(|(name, _)| *name != "request_id");
         fields.push(("request_id", request_id.into()));
         fields.push(("source", source.into()));
+        fields.push(("model", model.into()));
         crate::perf::event("ai_colorize", "cache", Some(&key.hex()), 0, &fields);
     }
 }
 
-fn admission_event(admission: &Admission, revision: u64, cancelled: usize) {
+fn admission_event(model: &str, admission: &Admission, revision: u64, cancelled: usize) {
     if !crate::perf::is_enabled() {
         return;
     }
@@ -1452,6 +1514,7 @@ fn admission_event(admission: &Admission, revision: u64, cancelled: usize) {
         None,
         0,
         &[
+            ("model", model.into()),
             ("state", format!("{admission:?}").into()),
             ("revision", revision.into()),
             ("cancelled", cancelled.into()),
@@ -1459,10 +1522,10 @@ fn admission_event(admission: &Admission, revision: u64, cancelled: usize) {
     );
 }
 
-fn diagnostic_stage(stage: JobStage, inferred: bool) {
+fn diagnostic_stage(stage: JobStage, inferred: bool, backend: DiagnosticBackend) {
     crate::ai::diagnostic_observation::publish(JobUpdate {
         stage,
-        backend: inferred.then_some(DiagnosticBackend::DirectMl),
+        backend: inferred.then_some(backend),
         ..JobUpdate::default()
     });
 }
@@ -1475,6 +1538,7 @@ struct LoadedSessions {
 fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Duration) {
     // The runner and its retention clock are worker-owned. The descriptor is
     // under the queue lock so display activity cannot race a release decision.
+    let backend = runner.diagnostic_backend();
     let mut idle = crate::perf::is_enabled().then(super::telemetry::WorkerIdle::default);
     loop {
         let (request, model_dir, priority, queued_counts) = {
@@ -1608,10 +1672,14 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .map(|publisher| {
-                publisher.begin_ai_colorize_job(
+                publisher.begin_ai_colorize_job_for_model(
                     request.id,
                     [request.input.w, request.input.h],
                     Arc::clone(&diagnostic_cancel),
+                    match shared.kind {
+                        AiColorizeInputKind::Sana => crate::previous_run_diagnostics::checkpoint::DiagnosticModel::SanaColorize,
+                        AiColorizeInputKind::LightV6 => crate::previous_run_diagnostics::checkpoint::DiagnosticModel::LightV6Colorize,
+                    },
                 )
             });
         let _diagnostic_scope = crate::ai::diagnostic_observation::enter(diagnostic_job);
@@ -1629,16 +1697,16 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
         let result = if check_cancel() {
             Ok(None)
         } else if let Some(result) = shared.disk.as_ref().and_then(|d| d.lookup(request.key)) {
-            cache_event_for(request.key, "disk", request.id, None);
+            cache_event_for(shared.model_id(), request.key, "disk", request.id, None);
             Ok(Some(result))
         } else {
-            cache_event_for(request.key, "miss", request.id, None);
+            cache_event_for(shared.model_id(), request.key, "miss", request.id, None);
             let needs_load = {
                 let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
                 state.loaded_sessions.is_none()
             };
             if needs_load {
-                diagnostic_stage(JobStage::ModelLoad, false);
+                diagnostic_stage(JobStage::ModelLoad, false, backend);
                 let load_started = Instant::now();
                 let loading = SessionLoadingGuard::new(&shared);
                 let load = runner.load_sessions(&model_dir);
@@ -1653,7 +1721,11 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                             ("request_id", request.id.into()),
                             ("ms", (load_started.elapsed().as_secs_f64() * 1000.0).into()),
                             ("success", load.is_ok().into()),
-                            ("includes_warmup", true.into()),
+                            (
+                                "includes_warmup",
+                                (shared.kind == AiColorizeInputKind::Sana).into(),
+                            ),
+                            ("model", shared.model_id().into()),
                         ],
                     );
                 }
@@ -1685,7 +1757,7 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                 Ok(None)
             } else {
                 inferred = true;
-                diagnostic_stage(JobStage::Inference, true);
+                diagnostic_stage(JobStage::Inference, true, backend);
                 let started = Instant::now();
                 let result = runner.infer(&request.input, request.tags, &mut check_cancel);
                 let finished_at = Instant::now();
@@ -1729,6 +1801,7 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                 &[
                     ("w", request.input.w.into()),
                     ("h", request.input.h.into()),
+                    ("model", shared.model_id().into()),
                     ("full_steps", full.into()),
                     ("skipped_steps", skipped.into()),
                     ("ms", inference_ms.into()),
@@ -1740,7 +1813,7 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                 ],
             );
         }
-        diagnostic_stage(JobStage::ResultWaiting, inferred);
+        diagnostic_stage(JobStage::ResultWaiting, inferred, backend);
         // Store before terminal publication, without holding the queue mutex.
         // A concurrent stop is resolved below; reusable content is admission independent.
         if let Ok(Some(result)) = &result
@@ -1790,7 +1863,7 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
         };
         if let Some((slots, admission, (revision, count))) = admission_cancel {
             publish_cancelled(slots, &admission);
-            admission_event(&admission, revision, count);
+            admission_event(shared.model_id(), &admission, revision, count);
         }
         let terminal_stage = match &terminal {
             Some(TicketState::Ready(_)) => JobStage::Completed,
@@ -1812,7 +1885,7 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                 slot.complete(terminal.clone());
             }
         }
-        diagnostic_stage(terminal_stage, inferred);
+        diagnostic_stage(terminal_stage, inferred, backend);
         drop(activity);
         {
             let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());

@@ -500,6 +500,7 @@ pub enum AddonKind {
     MangaJaNai,
     MangaJaNaiTrt,
     SanaColorize,
+    LightV6Colorize,
     Tagger,
     HqModels,
 }
@@ -513,6 +514,7 @@ impl AddonKind {
             Self::MangaJaNai => "MangaJaNai",
             Self::MangaJaNaiTrt => "MangaJaNai TensorRT",
             Self::SanaColorize => "Sana Colorize",
+            Self::LightV6Colorize => "Light V6 Colorize",
             Self::Tagger => "Tagger",
             Self::HqModels => "HQ models",
         }
@@ -525,6 +527,7 @@ impl AddonKind {
             Self::MangaJaNai => "MangaJaNai installation cancelled",
             Self::MangaJaNaiTrt => "MangaJaNai TensorRT installation cancelled",
             Self::SanaColorize => "Sana Colorize installation cancelled",
+            Self::LightV6Colorize => "Light V6 Colorize installation cancelled",
             Self::Tagger => "Tagger installation cancelled",
             Self::HqModels => "HQ models installation cancelled",
         }
@@ -537,6 +540,7 @@ impl AddonKind {
             Self::MangaJaNai => "mangajanai-model-scan",
             Self::MangaJaNaiTrt => "mangajanai-trt-scan",
             Self::SanaColorize => "sana-colorize-model-scan",
+            Self::LightV6Colorize => "light-v6-colorize-model-scan",
             Self::Tagger => "tagger-model-scan",
             Self::HqModels => "hq-model-scan",
         }
@@ -549,6 +553,7 @@ impl AddonKind {
             Self::MangaJaNai => "mangajanai-model-install",
             Self::MangaJaNaiTrt => "mangajanai-trt-install",
             Self::SanaColorize => "sana-colorize-model-install",
+            Self::LightV6Colorize => "light-v6-colorize-model-install",
             Self::Tagger => "tagger-model-install",
             Self::HqModels => "hq-model-install",
         }
@@ -561,6 +566,7 @@ impl AddonKind {
             Self::MangaJaNai => "mangajanai-model-remove",
             Self::MangaJaNaiTrt => "mangajanai-trt-remove",
             Self::SanaColorize => "sana-colorize-model-remove",
+            Self::LightV6Colorize => "light-v6-colorize-model-remove",
             Self::Tagger => "tagger-model-remove",
             Self::HqModels => "hq-model-remove",
         }
@@ -573,6 +579,7 @@ impl AddonKind {
             Self::MangaJaNai => "mangajanai-model-index.json",
             Self::MangaJaNaiTrt => "mangajanai-trt-index.json",
             Self::SanaColorize => "sana-colorize-model-index.json",
+            Self::LightV6Colorize => "light-v6-colorize-model-index.json",
             Self::Tagger => "tagger-model-index.json",
             Self::HqModels => "hq-model-index.json",
         }
@@ -595,6 +602,9 @@ impl AddonKind {
             Self::SanaColorize => {
                 "https://github.com/MikageSawatari/mimageviewer/releases/download/sana-colorize-model-v1"
             }
+            Self::LightV6Colorize => {
+                "https://github.com/MikageSawatari/mimageviewer/releases/download/light-v6-colorize-model-v1"
+            }
             Self::Tagger => {
                 "https://github.com/MikageSawatari/mimageviewer/releases/download/tagger-model-v1"
             }
@@ -611,6 +621,7 @@ impl AddonKind {
             Self::MangaJaNai => "MIV_MANGAJANAI_MODEL_BASE_URL",
             Self::MangaJaNaiTrt => "MIV_MANGAJANAI_TRT_MODEL_BASE_URL",
             Self::SanaColorize => "MIV_SANA_COLORIZE_MODEL_BASE_URL",
+            Self::LightV6Colorize => "MIV_LIGHT_V6_COLORIZE_MODEL_BASE_URL",
             Self::Tagger => "MIV_TAGGER_MODEL_BASE_URL",
             Self::HqModels => "MIV_HQ_MODEL_BASE_URL",
         };
@@ -681,6 +692,7 @@ impl ModelIndex {
             AddonKind::MangaJaNai => crate::mangajanai_addon::validate_index(self),
             AddonKind::MangaJaNaiTrt => crate::mangajanai_trt_addon::validate_index(self),
             AddonKind::SanaColorize => crate::sana_colorize_addon::validate_index(self),
+            AddonKind::LightV6Colorize => crate::light_v6_colorize_addon::validate_index(self),
             AddonKind::Tagger => crate::tagger_addon::validate_index(self),
             AddonKind::HqModels => crate::hq_model_addon::validate_index(self),
         }

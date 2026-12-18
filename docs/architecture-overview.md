@@ -27,6 +27,8 @@ runner の引き継ぎは [段3実装記録](user-upscale-model-stage3-implement
 
 `ai::sana_colorize` が編集直後の輝度入力の内容アドレス、5 項目のタグ、決定的な Sana v1 サンプラー、alpha と規則 1 の輝度を保ち、明部の暗化を最大 64 階調・暗部の明化を最大 16 階調許す色差合成を持つ (段 I)。
 App に一つの `SanaColorizeService` の単一 worker が 5 つの動的寸法 DirectML セッションを専有し、既存の `ModelSessions` の LRU には入れない。
+§1.1156 段 A は同じサービス型に独立した `light_v6` runner (構築時に DirectML / CPU を指定)、入力 kind、`compose_rgb` を追加する。
+専用の `light_v6_colorize_addon` は固定パックの検証・snapshot・次回起動時の削除を所有し、App と UI への接続は段 B で行う。
 受付・revision・待ち行列・相乗りを同じ所有者で確定し、終端結果は ticket が保持する。結果の再利用は 64 件のメモリ LRU と
 `cache/ai-colorize/` の可逆 WebP (上限 1 GiB) で行う。既存キャッシュ全削除の I/O worker はこの保存結果も削除する。
 全削除と保存・容量退去は共通の I/O mutex で直列化し、走査・退去中に外部で消えたファイルだけを飛ばして続ける。
