@@ -48642,7 +48642,9 @@ impl App {
         #[cfg(windows)]
         if restore_video_tile {
             self.video_tile_state = None;
-            self.video_tile_swap_pending = None;
+            if self.current_context_owns_ready_native_video_swap() {
+                self.video_tile_swap_pending = None;
+            }
         } else {
             let cancel_stale_video_tile_perf_t0 = start_fs_navigation_perf_span(fs_navigation_perf);
             self.cancel_stale_video_tile_reopen(self.fullscreen_idx, "fs-navigation");
@@ -50144,11 +50146,7 @@ impl App {
         // 表示遷移を完結させるので、handle_fs_navigation 経由の通常 nav 経路は
         // 二重発火を避けるため早期 return する。
         #[cfg(windows)]
-        if !close_fs
-            && !close_to_page_list
-            && (self.video_tile_swap_pending.is_some()
-                || self.native_video_fast_swap_pending.is_some())
-        {
+        if !close_fs && !close_to_page_list && self.current_context_owns_ready_native_video_swap() {
             finish_fs_navigation_perf(&mut fs_navigation_perf, fs_render_perf);
             return close_results;
         }

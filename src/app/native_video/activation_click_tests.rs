@@ -1147,3 +1147,196 @@ fn activation_1149_direct_parked_bundle_retire_resets_only_actual_output_owner()
     );
     assert!(app.native_video_last_move_client.is_none());
 }
+
+type ReadySwapStamp = (
+    usize,
+    PathBuf,
+    u64,
+    std::time::Instant,
+    std::time::Instant,
+    Option<u64>,
+);
+
+fn ready_swap_stamp(app: &App, tile: bool) -> ReadySwapStamp {
+    if tile {
+        let p = app
+            .video_tile_swap_pending
+            .as_ref()
+            .expect("tile completion pending");
+        (
+            p.target_idx,
+            p.target_path.clone(),
+            p.source_epoch,
+            p.started_at,
+            p.deadline,
+            p.parked_live_window_id,
+        )
+    } else {
+        let p = app
+            .native_video_fast_swap_pending
+            .as_ref()
+            .expect("native completion pending");
+        (
+            p.target_idx,
+            p.target_path.clone(),
+            p.source_epoch,
+            p.started_at,
+            p.deadline,
+            p.parked_live_window_id,
+        )
+    }
+}
+
+fn completed_source_pending_fixture(
+    ctx: &egui::Context,
+    tile: bool,
+) -> (AppTestEnv, NativeUiProbeForTest) {
+    let (mut app, probe) = pending_fixture(ctx);
+    let pending = app.native_video_source_swap_pending.as_mut().unwrap();
+    pending.reason = if tile { "tile" } else { "navigation" };
+    pending.requested_at -= std::time::Duration::from_secs(1);
+    parked_input(&mut app, |video| {
+        // Real deferred completion transfers the output to the next player and
+        // creates one of the two readiness phases (not a hand-written pending).
+        let _ = VideoPlayer::with_disconnected_opens_for_test(|| {
+            video.poll_native_video_source_swap_pending_after_owner_gate_with_decoder_count(
+                ctx,
+                || 0,
+            );
+        });
+        assert!(video.native_video_source_swap_pending.is_none());
+        assert!(video.current_context_owns_ready_native_video_swap());
+    });
+    (app, probe)
+}
+
+#[test]
+fn activation_1149_ready_swap_allows_sibling_still_navigation_once_without_changing_pending() {
+    for tile in [false, true] {
+        for ui_handler in [false, true] {
+            let ctx = egui::Context::default();
+            let (mut app, _probe) = completed_source_pending_fixture(&ctx, tile);
+            let paths: Vec<_> = (0..3)
+                .map(|idx| app.tmp.path().join(format!("ready-sibling-{idx}.png")))
+                .collect();
+            for path in &paths {
+                image::RgbaImage::new(2, 2).save(path).unwrap();
+            }
+            let sibling = app.build_active_context_for_test(
+                Some(WINDOW + 60),
+                DetachedSource::Image,
+                |image| {
+                    image.items = paths.iter().cloned().map(GridItem::Image).collect();
+                    image.thumbnails = vec![ThumbnailState::Pending; 3];
+                    image.image_metas = vec![None; 3];
+                    image.visible_indices = vec![0, 1, 2];
+                    image.fullscreen_idx = Some(0);
+                    image.viewer_presentation = ViewerPresentation::DetachedWindow;
+                    image.spread_mode = crate::settings::SpreadMode::Single;
+                    image.settings.page_turn_animation_enabled = false;
+                    for idx in 0..3 {
+                        crate::app::detached_media_exchange_tests::install_still(image, &ctx, idx);
+                    }
+                },
+            );
+            let before = ready_swap_stamp(&app, tile);
+            let press = NativeVideoSecondaryPress::Consumed;
+            app.native_video_secondary_press_start = press;
+            app.native_video_last_move_client = Some((12, 34));
+            app.with_viewer_context(sibling, |image| {
+                assert!(!image.current_context_owns_ready_native_video_swap());
+                assert!(!image.try_start_video_tile_fast_swap(&ctx, 1));
+                assert!(!image.try_start_native_video_fast_swap(
+                    &ctx,
+                    1,
+                    None,
+                    false,
+                    HistoryTrigger::UserChosen
+                ));
+                if ui_handler {
+                    // The production top-level early return must not swallow B's request.
+                    let result = image.handle_fs_navigation(
+                        &ctx,
+                        false,
+                        false,
+                        None,
+                        None,
+                        None,
+                        crate::ui_fullscreen::FsPageNav::Delta(1),
+                        None,
+                        0,
+                    );
+                    assert!(result.detached.is_empty());
+                } else {
+                    crate::app::detached_media_exchange_tests::resolve_navigation(
+                        image,
+                        &ctx,
+                        Some(1),
+                        false,
+                    );
+                }
+                assert_eq!(
+                    image.fullscreen_idx,
+                    Some(1),
+                    "one request advances to 1, never 2"
+                );
+                // A no-navigation continuation must not repeat the previous request.
+                image.handle_fs_navigation(
+                    &ctx,
+                    false,
+                    false,
+                    None,
+                    None,
+                    None,
+                    crate::ui_fullscreen::FsPageNav::None,
+                    None,
+                    1,
+                );
+                assert_eq!(image.fullscreen_idx, Some(1));
+                assert!(image.media_navigation_pending.is_none());
+            })
+            .unwrap();
+            assert_eq!(ready_swap_stamp(&app, tile), before);
+            assert_eq!(app.native_video_secondary_press_start, press);
+            assert_eq!(app.native_video_last_move_client, Some((12, 34)));
+            // Global tile display-state cleanup is deliberately outside this test's contract.
+        }
+    }
+}
+
+#[test]
+fn activation_1149_ready_swap_owner_keeps_early_return_without_second_navigation() {
+    for tile in [false, true] {
+        let ctx = egui::Context::default();
+        let (mut app, _probe) = completed_source_pending_fixture(&ctx, tile);
+        let before = ready_swap_stamp(&app, tile);
+        parked_input(&mut app, |video| {
+            assert!(video.current_context_owns_ready_native_video_swap());
+            if tile {
+                assert!(video.try_start_video_tile_fast_swap(&ctx, 0));
+            }
+            assert!(video.try_start_native_video_fast_swap(
+                &ctx,
+                0,
+                None,
+                false,
+                HistoryTrigger::UserChosen
+            ));
+            let idx = video.fullscreen_idx.unwrap();
+            video.handle_fs_navigation(
+                &ctx,
+                false,
+                false,
+                None,
+                None,
+                None,
+                crate::ui_fullscreen::FsPageNav::Target(0),
+                None,
+                idx,
+            );
+            assert_eq!(video.fullscreen_idx, Some(idx));
+            assert!(video.media_navigation_pending.is_none());
+        });
+        assert_eq!(ready_swap_stamp(&app, tile), before);
+    }
+}

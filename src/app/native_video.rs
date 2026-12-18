@@ -3943,15 +3943,43 @@ impl App {
     pub(crate) fn current_context_owns_source_swap_pending(&self) -> bool {
         self.native_video_source_swap_pending
             .as_ref()
-            .is_some_and(|pending| match pending.parked_live_window_id {
-                Some(window_id) => self
-                    .locate_window_context(window_id)
-                    .is_some_and(|(id, _)| id == self.projected_viewer_context_id()),
-                None => {
-                    self.native_video_parked_live_input_window_id.is_none()
-                        && !self.other_active_viewer_context_contains_video()
-                }
+            .is_some_and(|pending| {
+                self.native_video_swap_owner_matches_current_context(pending.parked_live_window_id)
             })
+    }
+
+    /// All phases of one native swap share this owner identity.
+    #[cfg(windows)]
+    fn native_video_swap_owner_matches_current_context(
+        &self,
+        parked_window_id: Option<u64>,
+    ) -> bool {
+        match parked_window_id {
+            Some(window_id) => self
+                .locate_window_context(window_id)
+                .is_some_and(|(id, _)| id == self.projected_viewer_context_id()),
+            None => {
+                self.native_video_parked_live_input_window_id.is_none()
+                    && !self.other_active_viewer_context_contains_video()
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn current_context_owns_ready_native_video_swap(&self) -> bool {
+        self.video_tile_swap_pending
+            .as_ref()
+            .is_some_and(|pending| {
+                self.native_video_swap_owner_matches_current_context(pending.parked_live_window_id)
+            })
+            || self
+                .native_video_fast_swap_pending
+                .as_ref()
+                .is_some_and(|pending| {
+                    self.native_video_swap_owner_matches_current_context(
+                        pending.parked_live_window_id,
+                    )
+                })
     }
 
     #[cfg(windows)]
@@ -5117,15 +5145,7 @@ impl App {
             matches!(entry,
                 FsCacheEntry::Video { player, .. } if player.native_source_epoch().is_some()
             )
-        }) || self
-            .native_video_source_swap_pending
-            .as_ref()
-            .is_some_and(|pending| match pending.parked_live_window_id {
-                Some(window_id) => self
-                    .locate_window_context(window_id)
-                    .is_some_and(|(id, _)| id == self.projected_viewer_context_id()),
-                None => self.current_context_owns_source_swap_pending(),
-            })
+        }) || self.current_context_owns_source_swap_pending()
     }
 
     #[cfg(windows)]
@@ -16824,7 +16844,7 @@ impl App {
             );
         }
         if self.video_tile_swap_pending.is_some() || self.native_video_fast_swap_pending.is_some() {
-            return true;
+            return self.current_context_owns_ready_native_video_swap();
         }
         // tile fast-swap は target/from が動画前提だが、念のため明示チェック。
         // `start_native_video_source_swap` 内でも同じチェックがあるが、ここで先に判定
@@ -16918,7 +16938,7 @@ impl App {
             );
         }
         if self.native_video_fast_swap_pending.is_some() || self.video_tile_swap_pending.is_some() {
-            return true;
+            return self.current_context_owns_ready_native_video_swap();
         }
         if self.video_tile_mode_active {
             return false;

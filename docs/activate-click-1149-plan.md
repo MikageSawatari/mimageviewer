@@ -1,6 +1,6 @@
 # §1.1149 窓の中の動画を前面に出すクリックで、再生・停止まで切り替わる
 
-- 状態: 実装レビュー 4 回目の指摘対応済み (対応後再確認前)。設計は Astra 3 回目で ACCEPT (2026-12-18、ブランチ `claude/activate-click-1149-8181d3`)。設計・作業指示・検収は ClaudeCode Opus 5.5、実装は Codex (gpt-6.1-sol / high)、独立レビューは Astra (gpt-6.3-astra / high)。今回の対応後のコンパイル・テスト・整形・検証ビルドは未実施 (実装担当には cargo 実行禁止、統括へ引き継ぐ)。
+- 状態: 実装レビュー 5 回目の1件目対応済み (対応後再確認前)。設計は Astra 3 回目で ACCEPT (2026-12-18、ブランチ `claude/activate-click-1149-8181d3`)。設計・作業指示・検収は ClaudeCode Opus 5.5、実装は Codex (gpt-6.1-sol / high)、独立レビューは Astra (gpt-6.3-astra / high)。今回の対応後のコンパイル・テスト・整形・検証ビルドは未実施 (実装担当には cargo 実行禁止、統括へ引き継ぐ)。
 - 発端: 5ch >>196「画面のアクティブ化のために再生されたり」。§1.1147 の調べで、窓の中の動画の子窓が前面化のクリックを捨てていない経路を見つけた。利用者の決定 (2026-12-18): 「直してからリリースしたいですね」(v6.4 の出荷前)。
 - バックログ: [next-release-backlog.md §1.1149](next-release-backlog.md)。前の検討: [§1.1147 の設計書](video-click-play-pause-1147-plan.md) §1.3・§5 (§5 の案は Astra が合意しなかったので、本書で作り直した)。
 
@@ -88,6 +88,7 @@
 | pending の更新・破棄入口 | 所有照合 |
 | --- | --- |
 | `try_start_native_video_fast_swap` / `try_start_video_tile_fast_swap` | 既存 pending の context/binding 照合を最初に行い、他所有者なら通常ナビへ戻す |
+| 出力移譲後の `native_video_fast_swap_pending` / `video_tile_swap_pending` | `native_video_swap_owner_matches_current_context` を source pending と共用し、`current_context_owns_ready_native_video_swap` で両後段を照合。fast-swap の true と `handle_fs_navigation` の早期 return は所有者に限る。他所有者は通常 nav に1回だけ進む。通常 nav 内の tile pending 消去も所有者に限る |
 | `defer_native_video_source_swap_until_decoder_free` の新規作成・target 更新・非動画破棄 | 既存 pending の同じ照合後だけ更新/破棄。新規作成は mounted player からの出力移譲 |
 | `poll_native_video_source_swap_pending` → drain / completion / failure / timeout | 既存 poll 所有者照合後だけ進める。所有者でない poll は drain しない |
 | `discard_parked_source_swap_pending_for_window` | 明示の破棄対象 window_id と pending owner を照合 |
@@ -190,6 +191,12 @@ F12・複数ウィンドウの presenter の入力の受け付けに触れる。
 - `healthy_deferred_swap_transfers_the_same_output_identity` に、deferred 開始直後と完了後の Pending / last_move 保持を追加。移譲を誤って初期化しない保護対照で、旧コードでも成功すべきケース。
 - close の既存テストは所有判定を呼び出し前のローカルへ取り出すだけで、期待値は変更しない。
 
+§7 の追加回帰 (実装レビュー 5 回目・1件目対応、未実行):
+
+- `activation_1149_ready_swap_allows_sibling_still_navigation_once_without_changing_pending`: 実 deferred 完了で通常/tile の後段 pending を生成し、兄弟 B の resolver/poll と `handle_fs_navigation` の両経路を確認する。B は3枚のうち0→1へ1回だけ進み、空の継続フレームで再移動しない。A の後段 pending 全フィールド、押下、last_move は不変。旧 `f4603511f` は pending の存在だけで true/早期 return し B が進まない。
+- `activation_1149_ready_swap_owner_keeps_early_return_without_second_navigation`: 同じ2種類の後段 pending について所有者自身は従来どおり true/早期 return し、別の navigation request を作らず pending を保持する。旧コードでも成功すべき保護対照。
+- 5回目の2件目（通常 nav が兄弟のタイル表示状態を消し得る問題）は未修正。テストはその状態の保持を期待せず、今回の後段 pending と押下の所有契約だけを確認する。
+
 ## 8. 文書
 
 - `docs/video-architecture.md` の native presenter の入力の節 (前面化クリック)。
@@ -206,6 +213,8 @@ F12・複数ウィンドウの presenter の入力の受け付けに触れる。
 6. 操作バーの部品 (3.4、利用者の決定): F12 の窓を前面にしてから、メインの窓の中の動画の再生ボタン・シークバーをクリック: 1 回目は前に出るだけで、2 回目で効く。全画面の動画では、他のアプリから戻るときも操作バーは 1 回目で効く (今と同じ)。
 
 ## 10. レビュー記録
+
+- 実装レビュー 5 回目 (Astra / high、対象 `f4603511f`、`activate-click-1149-impl-review-r5.md`): 「修正後に ACCEPT」、構造的修正への合意は維持。今回は指示どおり1件目だけ対応。出力移譲後の通常/tile pending の true/早期 return を source pending と共通の所有 helper に揃え、兄弟の通常 nav と所有者の待機をテストに追加した。通常 nav に戻った後の tile pending の直接消去も、後段 pending 不変のため同じ照合に限定した。2件目の App-global なタイル表示状態・モード・再開要求の後処理は変更していない。§1.1149 の押下状態に関係しない既存問題として、別番号での起票候補へ回す（利用者指示）。対応後のコンパイル・テスト・fmt・レビュー再確認は未実施で、新たな ACCEPT は受領していない。
 
 - 実装レビュー 4 回目 (Astra / high、対象 `e680699a8`、`activate-click-1149-impl-review-r4.md`): REVISE。構造的修正への合意は維持。P1 は兄弟静止画ナビゲーションの pending 破棄を context/binding 所有照合で修正し、既存テストの可変 receiver と引数の借用競合を事前ローカルへ変更した。P2 は直接 retire の実 payload drop と Collection の再挿入されない player の破棄で入力を初期化した。実 deferred 開始での状態保持確認も追加。対応後のコンパイル・テスト・fmt・再レビューは未実施で、ACCEPT は受領していない。
 
