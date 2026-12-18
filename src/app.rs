@@ -119844,6 +119844,7 @@ mod playback_overflow_handoff_tests {
             let ctx = egui::Context::default();
             crate::ui_fonts::configure_fonts(&ctx);
             let owner = egui::ViewportId::from_hash_of("music_owner");
+            ctx.set_embed_viewports(false);
             let raw = |viewport_id, events| {
                 let mut raw = egui::RawInput {
                     viewport_id,
@@ -119857,6 +119858,14 @@ mod playback_overflow_handoff_tests {
                 raw.viewports.entry(owner).or_default().parent = Some(egui::ViewportId::ROOT);
                 raw
             };
+            // RawInput.viewports is backend information, not a declaration that
+            // keeps a deferred child alive. Match the real parent render path.
+            ctx.run_ui(raw(egui::ViewportId::ROOT, vec![]), |ui| {
+                ui.ctx()
+                    .show_viewport_deferred(owner, Default::default(), |_, _| {});
+            })
+            .drop_without_applying_deltas();
+            let owner_registration = ctx.viewport_registration(owner).unwrap();
             let mut volume_rect = egui::Rect::NOTHING;
             let mut other_rect = egui::Rect::NOTHING;
             let mut run_music = |app: &mut super::App, events, presentation| {
@@ -119936,6 +119945,8 @@ mod playback_overflow_handoff_tests {
                 ),
             ] {
                 let output = ctx.run_ui(raw(egui::ViewportId::ROOT, events), |ui| {
+                    ui.ctx()
+                        .show_viewport_deferred(owner, Default::default(), |_, _| {});
                     ui.interact(root_rect, root_id, egui::Sense::click_and_drag());
                     if handoff {
                         assert_eq!(ctx.dragged_id(), Some(root_id));
@@ -119946,6 +119957,15 @@ mod playback_overflow_handoff_tests {
                     }
                 });
                 crate::egui_output::discard_headless_output(output);
+                assert_eq!(
+                    ctx.viewport_registration(owner),
+                    Some(owner_registration),
+                    "ROOT must preserve the handoff owner's viewport and widget history"
+                );
+                assert!(
+                    ctx.viewport_for(owner, |v| v.interact_widgets.dragged.is_some()),
+                    "the old drag must remain live until the owner's pre-input cancellation"
+                );
             }
             let saved = crate::settings::save_generation();
             let volume = app.settings.video_volume;
@@ -119959,6 +119979,11 @@ mod playback_overflow_handoff_tests {
                 events.push(button(next_pos, true));
             }
             run_music(&mut app, events, Interactive);
+            assert_eq!(
+                ctx.viewport_registration(owner),
+                Some(owner_registration),
+                "reactivation must reuse the original viewport registration"
+            );
             assert_eq!(app.settings.video_volume, volume);
             assert_eq!(
                 crate::settings::save_generation(),
@@ -119975,8 +120000,16 @@ mod playback_overflow_handoff_tests {
                     data.get_temp::<(bool, bool)>(egui::Id::unique("handoff_new_press_owner"))
                 })
                 .unwrap();
-            assert_eq!(volume_down, next_case == 1);
-            assert_eq!(play_down, next_case == 2);
+            assert_eq!(
+                volume_down,
+                next_case == 1,
+                "passive_first={passive_first}, next_case={next_case}"
+            );
+            assert_eq!(
+                play_down,
+                next_case == 2,
+                "passive_first={passive_first}, next_case={next_case}"
+            );
             if next_case == 1 {
                 run_music(
                     &mut app,
