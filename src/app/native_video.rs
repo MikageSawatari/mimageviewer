@@ -3467,6 +3467,12 @@ impl App {
         reason: &'static str,
         history_trigger: crate::app::HistoryTrigger,
     ) -> bool {
+        if self.native_video_source_swap_pending.is_some()
+            && !self.current_context_owns_source_swap_pending()
+        {
+            return false;
+        }
+
         let target_path = match self.items.get(target_idx).cloned() {
             Some(GridItem::Video(path)) => path,
             _ => {
@@ -3937,10 +3943,14 @@ impl App {
     pub(crate) fn current_context_owns_source_swap_pending(&self) -> bool {
         self.native_video_source_swap_pending
             .as_ref()
-            .is_some_and(|pending| {
-                pending.parked_live_window_id == self.native_video_parked_live_input_window_id
-                    && (self.native_video_parked_live_input_window_id.is_some()
-                        || !self.other_active_viewer_context_contains_video())
+            .is_some_and(|pending| match pending.parked_live_window_id {
+                Some(window_id) => self
+                    .locate_window_context(window_id)
+                    .is_some_and(|(id, _)| id == self.projected_viewer_context_id()),
+                None => {
+                    self.native_video_parked_live_input_window_id.is_none()
+                        && !self.other_active_viewer_context_contains_video()
+                }
             })
     }
 
@@ -16783,6 +16793,12 @@ impl App {
         ctx: &egui::Context,
         target_idx: usize,
     ) -> bool {
+        if self.native_video_source_swap_pending.is_some()
+            && !self.current_context_owns_source_swap_pending()
+        {
+            return false;
+        }
+
         // tile fast-swap も regular fast-swap と同じ video decode thread を spawn する
         // ため、`try_start_native_video_fast_swap` と同じ live count 上限で抑制する。
         // ただし throttle は「これは tile fast-swap の候補」と確定したあとに見る
@@ -16880,6 +16896,12 @@ impl App {
         ignore_resume: bool,
         history_trigger: crate::app::HistoryTrigger,
     ) -> bool {
+        if self.native_video_source_swap_pending.is_some()
+            && !self.current_context_owns_source_swap_pending()
+        {
+            return false;
+        }
+
         // Gate checks first: 「これは本当に video→video fast-swap の候補か」が確定する
         // までは throttle 判定もしない。`live_count >= MAX` のときに throttle が早く
         // 走ると、動画→画像のような fast-swap 対象外の navigation まで握り潰してしまう
@@ -23309,6 +23331,10 @@ mod native_video_fault_swap_tests {
         let mut app = fixture();
         let ctx = egui::Context::default();
         let identity = player(&app, 0).native_output_identity_for_test();
+        let at = std::time::Instant::now();
+        let pos = egui::pos2(12.0, 34.0);
+        app.native_video_secondary_press_start = NativeVideoSecondaryPress::Pending { at, pos };
+        app.native_video_last_move_client = Some((12, 34));
         assert!(app.defer_native_video_source_swap_until_decoder_free(
             &ctx,
             1,
@@ -23318,6 +23344,11 @@ mod native_video_fault_swap_tests {
             "navigation",
             crate::app::HistoryTrigger::UserChosen
         ));
+        assert_eq!(
+            app.native_video_secondary_press_start,
+            NativeVideoSecondaryPress::Pending { at, pos }
+        );
+        assert_eq!(app.native_video_last_move_client, Some((12, 34)));
         let pending = app.native_video_source_swap_pending.as_mut().unwrap();
         assert_eq!(Some(pending.native_output.identity_for_test()), identity);
         pending.requested_at -= std::time::Duration::from_secs(1);
@@ -23327,6 +23358,11 @@ mod native_video_fault_swap_tests {
         assert_eq!(opens, [false]);
         assert!(app.native_video_source_swap_pending.is_none());
         assert_eq!(player(&app, 1).native_output_identity_for_test(), identity);
+        assert_eq!(
+            app.native_video_secondary_press_start,
+            NativeVideoSecondaryPress::Pending { at, pos }
+        );
+        assert_eq!(app.native_video_last_move_client, Some((12, 34)));
         assert!(player(&app, 1).reusable_for_swap());
     }
 

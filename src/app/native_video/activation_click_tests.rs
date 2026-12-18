@@ -1041,3 +1041,109 @@ fn activation_1149_pending_output_discard_ends_press_only_for_its_owner() {
     );
     assert!(app.native_video_last_move_client.is_none());
 }
+
+#[test]
+fn activation_1149_sibling_still_navigation_preserves_parked_pending_output() {
+    let ctx = egui::Context::default();
+    let (mut app, _probe) = pending_fixture(&ctx);
+    let paths = [
+        app.tmp.path().join("sibling-0.png"),
+        app.tmp.path().join("sibling-1.png"),
+    ];
+    for path in &paths {
+        image::RgbaImage::new(2, 2).save(path).unwrap();
+    }
+    let sibling =
+        app.build_active_context_for_test(Some(WINDOW + 50), DetachedSource::Image, |image| {
+            image.items = paths.iter().cloned().map(GridItem::Image).collect();
+            image.thumbnails = vec![ThumbnailState::Pending; 2];
+            image.image_metas = vec![None; 2];
+            image.visible_indices = vec![0, 1];
+            image.fullscreen_idx = Some(0);
+            image.viewer_presentation = ViewerPresentation::DetachedWindow;
+            image.spread_mode = crate::settings::SpreadMode::Single;
+            crate::app::detached_media_exchange_tests::install_still(image, &ctx, 0);
+            crate::app::detached_media_exchange_tests::install_still(image, &ctx, 1);
+        });
+    let at = std::time::Instant::now();
+    let press = NativeVideoSecondaryPress::Pending {
+        at,
+        pos: egui::pos2(12.0, 34.0),
+    };
+    app.native_video_secondary_press_start = press;
+    app.native_video_last_move_client = Some((12, 34));
+    let before = app
+        .native_video_source_swap_pending
+        .as_ref()
+        .map(|p| {
+            (
+                p.native_output.identity_for_test(),
+                p.target_idx,
+                p.target_path.clone(),
+                p.parked_live_window_id,
+                p.requested_at,
+            )
+        })
+        .unwrap();
+    app.with_viewer_context(sibling, |image| {
+        assert!(!image.current_context_owns_source_swap_pending());
+        assert!(!image.defer_native_video_source_swap_until_decoder_free(
+            &ctx,
+            1,
+            None,
+            false,
+            false,
+            "navigation",
+            HistoryTrigger::UserChosen
+        ));
+        assert!(!image.try_start_video_tile_fast_swap(&ctx, 1));
+        // This calls the real manual-navigation request/poll and fullscreen landing.
+        crate::app::detached_media_exchange_tests::resolve_navigation(image, &ctx, Some(1), false);
+        assert_eq!(image.fullscreen_idx, Some(1));
+    })
+    .unwrap();
+    let after = app
+        .native_video_source_swap_pending
+        .as_ref()
+        .map(|p| {
+            (
+                p.native_output.identity_for_test(),
+                p.target_idx,
+                p.target_path.clone(),
+                p.parked_live_window_id,
+                p.requested_at,
+            )
+        })
+        .unwrap();
+    assert_eq!(after, before);
+    assert_eq!(app.native_video_secondary_press_start, press);
+    assert_eq!(app.native_video_last_move_client, Some((12, 34)));
+}
+
+#[test]
+fn activation_1149_direct_parked_bundle_retire_resets_only_actual_output_owner() {
+    let ctx = egui::Context::default();
+    let mut app = fixture();
+    park(&mut app, &ctx);
+    let sibling = app.build_window_context_for_test(WINDOW + 51, |image| {
+        image.items = vec![GridItem::Image(PathBuf::from("loading.png"))];
+        image.fullscreen_idx = Some(0);
+    });
+    app.native_video_secondary_press_start = NativeVideoSecondaryPress::Consumed;
+    app.native_video_last_move_client = Some((12, 34));
+    app.retire_context(sibling, "test_still_retire", |_| ())
+        .unwrap();
+    assert_eq!(
+        app.native_video_secondary_press_start,
+        NativeVideoSecondaryPress::Consumed
+    );
+    assert_eq!(app.native_video_last_move_client, Some((12, 34)));
+    // The same entry used before opening new media, without restoring parked A.
+    app.close_parked_live_media_windows_for_new_media("test_new_media");
+    assert!(app.locate_window_context(WINDOW).is_none());
+    assert_eq!(
+        app.native_video_secondary_press_start,
+        NativeVideoSecondaryPress::Idle
+    );
+    assert!(app.native_video_last_move_client.is_none());
+}
