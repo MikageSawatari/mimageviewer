@@ -290,6 +290,7 @@
 | [sidecar-metadata-ingest.md](sidecar-metadata-ingest.md) | サイドカー経由のメタデータ取り込み。**`tags.db` 移行前の記述が残っており内容更新待ち**。現行のタグ正本は上の tag-catalog-redesign-plan.md |
 | [video-architecture.md](video-architecture.md) | 動画サブシステムの恒久正本。D3D11VA + native presenter、channel/pacing、current module responsibility、ownership 負債を記載。行数 snapshot は監査記録へ分離 |
 | [video-click-play-pause-1147-plan.md](video-click-play-pause-1147-plan.md) | 動画の画面のクリックで再生 / 一時停止する設定 (§1.1147)。窓の中の動画で前面に出すクリックが再生・停止になる件 (前面の判定がプロセス単位) の検討と、別の項目に分けた理由 |
+| [activate-click-1149-plan.md](activate-click-1149-plan.md) | 窓の中の動画を前面に出すクリックで再生・停止まで切り替わる件 (§1.1149)。前面の判定を窓単位にし、捨てた前面化クリックを事実として App へ渡して ParkedLive の復帰を App が答える |
 | [video-secondary-monitor-flicker-investigation.md](video-secondary-monitor-flicker-investigation.md) | 5ch >>557〜567のサブモニター点滅調査。回答済み条件、表示面サイズと配置、非表示Win32 probeで確認したHUD前面化の自己通知、次版向け限定修正・診断の対策案と受け入れ条件 |
 | [video-zoom-pan-plan.md](video-zoom-pan-plan.md) | **実装済み・Windows 実機確認待ち**。通常動画を V で拡大・パンするモード。純粋な source 矩形、入力所有、native presenter の表示領域 surface と各 resample shader の契約 |
 | [brief-seek-thumbnail-measurement.md](brief-seek-thumbnail-measurement.md) | シークバーのプレビュー待ち時間の実測。4K AV1 での seek / decode / scale 内訳と、「シーク時のズレ許容 (秒)」の既定値・効果を決めた根拠 |
