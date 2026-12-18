@@ -3468,7 +3468,7 @@ impl App {
         history_trigger: crate::app::HistoryTrigger,
     ) -> bool {
         if self.native_video_source_swap_pending.is_some()
-            && !self.current_context_owns_source_swap_pending()
+            && !self.current_context_holds_source_swap_output()
         {
             return false;
         }
@@ -3936,11 +3936,24 @@ impl App {
         pending_window_id.is_none() || pending_window_id == current_parked_input_window_id
     }
 
-    /// F12 の入口が、現在 mount 中の context 所有 source-swap を見ているか。
+    /// F12 / tag-field の入口が、入力 stamp の一致する source-swap を見ているか。
     /// owner=None は mounted/active の共通 stamp なので、active bundle が unmount 中の
     /// root 処理からは所有扱いしない (review-v2.3.0 追補3: 角度B-1)。
     #[cfg(windows)]
     pub(crate) fn current_context_owns_source_swap_pending(&self) -> bool {
+        self.native_video_source_swap_pending
+            .as_ref()
+            .is_some_and(|pending| {
+                pending.parked_live_window_id == self.native_video_parked_live_input_window_id
+                    && (self.native_video_parked_live_input_window_id.is_some()
+                        || !self.other_active_viewer_context_contains_video())
+            })
+    }
+
+    /// Resource ownership, including a mounted parked owner outside its input poll.
+    /// This is distinct from the legacy input-stamp gate above (F12/tag-field admission).
+    #[cfg(windows)]
+    pub(crate) fn current_context_holds_source_swap_output(&self) -> bool {
         self.native_video_source_swap_pending
             .as_ref()
             .is_some_and(|pending| {
@@ -5145,7 +5158,7 @@ impl App {
             matches!(entry,
                 FsCacheEntry::Video { player, .. } if player.native_source_epoch().is_some()
             )
-        }) || self.current_context_owns_source_swap_pending()
+        }) || self.current_context_holds_source_swap_output()
     }
 
     #[cfg(windows)]
@@ -16822,7 +16835,7 @@ impl App {
         target_idx: usize,
     ) -> bool {
         if self.native_video_source_swap_pending.is_some()
-            && !self.current_context_owns_source_swap_pending()
+            && !self.current_context_holds_source_swap_output()
         {
             return false;
         }
@@ -16925,7 +16938,7 @@ impl App {
         history_trigger: crate::app::HistoryTrigger,
     ) -> bool {
         if self.native_video_source_swap_pending.is_some()
-            && !self.current_context_owns_source_swap_pending()
+            && !self.current_context_holds_source_swap_output()
         {
             return false;
         }

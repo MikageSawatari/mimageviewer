@@ -73538,7 +73538,7 @@ impl App {
                     "remote_session_acquired",
                 );
             }
-            if self.current_context_owns_source_swap_pending() {
+            if self.current_context_holds_source_swap_output() {
                 self.reset_native_video_input_press_state();
             }
             self.clear_mounted_native_video_pending();
@@ -73617,7 +73617,7 @@ impl App {
         }
         #[cfg(windows)]
         {
-            if self.current_context_owns_source_swap_pending() {
+            if self.current_context_holds_source_swap_output() {
                 self.reset_native_video_input_press_state();
             }
             self.clear_mounted_native_video_pending();

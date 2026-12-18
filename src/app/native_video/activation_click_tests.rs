@@ -1295,8 +1295,18 @@ fn activation_1149_ready_swap_allows_sibling_still_navigation_once_without_chang
                 assert_eq!(image.fullscreen_idx, Some(1));
                 assert!(image.media_navigation_pending.is_none());
                 assert_eq!(ready_swap_stamp(image, tile), before);
-                // A real next rendered display unit releases the previous navigation sequence.
+                // Readiness alone is not presentation. Run the renderer's real draw latch
+                // before acknowledging a live display unit; an ACK in Ready is ignored.
+                image.poll_fs_nav_lock(&ctx);
+                assert!(
+                    image.fs_nav_holdover_for_draw().is_none(),
+                    "resident target must be drawable"
+                );
                 image.observe_fs_navigation_pages_for_test(&[1]);
+                assert!(
+                    !image.fs_navigation_sequence_blocks_new_target(),
+                    "first display was acknowledged before the second request"
+                );
                 if ui_handler {
                     let result = image.handle_fs_navigation(
                         &ctx,
@@ -1421,4 +1431,24 @@ fn activation_1149_stale_tile_cancel_keeps_foreign_pending_and_cancels_owner_pen
         );
         assert_eq!(owner.native_video_last_move_client, Some((12, 34)));
     });
+}
+
+#[test]
+fn activation_1149_source_swap_input_stamp_and_bound_output_owner_are_distinct() {
+    let ctx = egui::Context::default();
+    let (mut app, _probe) = pending_fixture(&ctx);
+    app.with_window_viewer_context(WINDOW, |owner| {
+        assert!(owner.native_video_parked_live_input_window_id.is_none());
+        // Real resource owner is mounted outside poll_parked_live_detached_windows.
+        assert!(!owner.current_context_owns_source_swap_pending());
+        assert!(owner.current_context_holds_source_swap_output());
+        assert!(owner.current_context_owns_native_video_output());
+        owner.native_video_parked_live_input_window_id = Some(WINDOW);
+        assert!(owner.current_context_owns_source_swap_pending());
+        assert!(owner.current_context_holds_source_swap_output());
+        owner.native_video_parked_live_input_window_id = None;
+    })
+    .unwrap();
+    assert!(!app.current_context_owns_source_swap_pending());
+    assert!(!app.current_context_holds_source_swap_output());
 }

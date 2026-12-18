@@ -1,6 +1,6 @@
 # §1.1149 窓の中の動画を前面に出すクリックで、再生・停止まで切り替わる
 
-- 状態: 実装レビュー 6 回目の指摘対応済み (対応後再確認前)。設計は Astra 3 回目で ACCEPT (2026-12-18、ブランチ `claude/activate-click-1149-8181d3`)。設計・作業指示・検収は ClaudeCode Opus 5.5、実装は Codex (gpt-6.1-sol / high)、独立レビューは Astra (gpt-6.3-astra / high)。今回の対応後のコンパイル・テスト・整形・検証ビルドは未実施 (実装担当には cargo 実行禁止、統括へ引き継ぐ)。
+- 状態: 実装レビュー 6 回目の対応と、関連542件のうち3件の失敗への修正済み (修正後再確認前)。設計は Astra 3 回目で ACCEPT (2026-12-18、ブランチ `claude/activate-click-1149-8181d3`)。設計・作業指示・検収は ClaudeCode Opus 5.5、実装は Codex (gpt-6.1-sol / high)、独立レビューは Astra (gpt-6.3-astra / high)。今回の対応後のコンパイル・テスト・整形・検証ビルドは未実施 (実装担当には cargo 実行禁止、統括へ引き継ぐ)。
 - 発端: 5ch >>196「画面のアクティブ化のために再生されたり」。§1.1147 の調べで、窓の中の動画の子窓が前面化のクリックを捨てていない経路を見つけた。利用者の決定 (2026-12-18): 「直してからリリースしたいですね」(v6.4 の出荷前)。
 - バックログ: [next-release-backlog.md §1.1149](next-release-backlog.md)。前の検討: [§1.1147 の設計書](video-click-play-pause-1147-plan.md) §1.3・§5 (§5 の案は Astra が合意しなかったので、本書で作り直した)。
 
@@ -55,7 +55,7 @@
 #### 実装レビュー 2 回目を受けた 3.2 の訂正
 
 - 終端状態の名前は `Consumed` に統一する (初回の実装名は `CancelledByPrimary`)。左押下で取り消した右押下と、fallback メニューを閉じるために使い切った右押下の両方で、対応する右離しを消費する。
-- close による native の入力・前面復旧状態の初期化は、その context が native 出力を持つ場合だけ行う。`current_context_owns_native_video_output` は mounted context の `fs_cache` の player が `native_output` を持つ事実 (`native_source_epoch().is_some()`) と、pending 出力の既存所有情報を見る。ParkedLive pending は window と context の registry binding、能動 pending は既存の `current_context_owns_source_swap_pending` で照合する。`native_video_was_active` は main backdrop 用で独立窓・音声モード等を除外するため、この問いの代用にはしない。close の入口で事実を捕捉し、pending 取消と cache 破棄の後も同じ所有判定で初期化する。seek hold は既に context の bundle 所有なので、従来どおり閉じる context の hold を消す。
+- close による native の入力・前面復旧状態の初期化は、その context が native 出力を持つ場合だけ行う。`current_context_owns_native_video_output` は mounted context の `fs_cache` の player が `native_output` を持つ事実 (`native_source_epoch().is_some()`) と、`current_context_holds_source_swap_output` による pending 出力の所有情報を見る。ParkedLive pending は window と context の registry binding、能動 pending は owner/input stamp がともに None で他の能動動画 context がないことで照合する。入力受付の `current_context_owns_source_swap_pending` とは問いを分ける。`native_video_was_active` は main backdrop 用で独立窓・音声モード等を除外するため、この問いの代用にはしない。close の入口で事実を捕捉し、pending 取消と cache 破棄の後も同じ所有判定で初期化する。seek hold は既に context の bundle 所有なので、従来どおり閉じる context の hold を消す。
 - pending drain の idx 照合の保証は限定的である。開始時に `fullscreen_idx == None`、または drain 中に値が変わった場合を拒否する。開始時の `Some(別の idx)` はその値がイベント処理の fs_idx に採用され、pending.target_idx との不一致を検出しない。既存の window handler と同じ保証であり、この点のコードは変更しない。
 - 右離し末尾の Root fallback は維持する。履歴上、押下の組を要求せず右離しで閲覧を閉じる処理を引き継ぎ、`495c19294` で長押し/移動候補の処理を足した後も残り、`b262610b8` で設定可能な短右動作へ接続、`8db282e30` で能動 Root に限定された。今回の修正は使い切った押下の離しだけをその手前で消費する。
 
@@ -81,16 +81,19 @@
 
 #### 実装レビュー 4 回目を受けた所有境界の補足
 
-- `current_context_owns_source_swap_pending` は parked pending の window/context binding を projected context と照合する。通常/tile の fast-swap 入口と deferred 入口は、既存 pending が他 context のものなら何も変更せず false を返し、その context の通常ナビゲーションを続ける。非動画 target による pending 破棄もこの照合の後に限る。owner=None は従来の mounted/active stamp と他の能動動画 context の除外を維持する。
+- pending の更新・破棄は `current_context_holds_source_swap_output` で parked pending の window/context binding を projected context と照合する。通常/tile の fast-swap 入口と deferred 入口は、既存 pending が他 context のものなら何も変更せず false を返し、その context の通常ナビゲーションを続ける。非動画 target による pending 破棄もこの照合の後に限る。owner=None は従来の mounted/active stamp と他の能動動画 context の除外を維持する。
+- `current_context_owns_source_swap_pending` は既存の入力受付契約を維持する。pending owner と `native_video_parked_live_input_window_id` が等しく、input が Some または他の能動動画 context がないとき true。F12 とタグ欄の待ちに registry binding は要求しない。4回目の対応でこの契約を binding の問いへ変えたのは回帰だった。通常の兄弟 B (input=None) と parked A (owner=Some) の区別には旧式で足りるが、poll 外で A を mount すると input=None のままなので、旧式では実出力の所有者 A も false になる。出力の更新・破棄ではその A を識別する必要があり、入力受付とは別の名前に分ける。同じ資源所有の問いだけを `native_video_swap_owner_matches_current_context` で共用する。
 - registry の `DropTransientAsRetired` と `RestoreProjectionAndDropDisplacedEmpty` は、drop する payload の cache が実際の native output を持つ場合だけ入力を初期化する。`begin_retire` / `plan_finish_retire` は状態・所有の移動であり drop しない。ParkedLive の通常 player を直接 retire する新規メディア open もこの共通 storage 境界を通る。空・静止画 payload の破棄では他出力の押下を消さない。
 - Collection の `preserved_player` は再挿入成功時だけ移譲である。Manual の移動元消失で `landing_origin_idx == None` になる場合と、再挿入前の admission が拒否/対象外で return する場合は、退避 player に native 出力があれば破棄前に初期化する。
 
 | pending の更新・破棄入口 | 所有照合 |
 | --- | --- |
-| `try_start_native_video_fast_swap` / `try_start_video_tile_fast_swap` | 既存 pending の context/binding 照合を最初に行い、他所有者なら通常ナビへ戻す |
+| F12 入口 / `projected_viewer_session_open_for(MountedContext)` (タグ欄の待ち) | 更新・破棄ではなく入力受付の問い。既存の `current_context_owns_source_swap_pending` の input stamp 契約を維持 |
+| `try_start_native_video_fast_swap` / `try_start_video_tile_fast_swap` | `current_context_holds_source_swap_output` で既存 source pending の context/binding 照合を最初に行い、他所有者なら通常ナビへ戻す |
 | 出力移譲後の `native_video_fast_swap_pending` / `video_tile_swap_pending` | `native_video_swap_owner_matches_current_context` を source pending と共用し、`current_context_owns_ready_native_video_swap` で両後段を照合。fast-swap の true と `handle_fs_navigation` の早期 return は所有者に限る。他所有者は通常 nav に1回だけ進む。通常 nav 内の tile pending 消去も所有者に限る |
 | `cancel_stale_video_tile_reopen` の tile pending 破棄 | `native_video_swap_owner_matches_current_context` で対象 pending の owner を照合し、所有者だけ消去する。モード有効中は従来どおり何もしない。reopen bool/deadline は owner 情報を持たないため今回の所有照合を推測で当てず既存の扱いを維持。overlay の消去先は引数 idx と mounted context の cache に限る |
-| `defer_native_video_source_swap_until_decoder_free` の新規作成・target 更新・非動画破棄 | 既存 pending の同じ照合後だけ更新/破棄。新規作成は mounted player からの出力移譲 |
+| `defer_native_video_source_swap_until_decoder_free` の新規作成・target 更新・非動画破棄 | `current_context_holds_source_swap_output` の照合後だけ既存 pending を更新/破棄。新規作成は mounted player からの出力移譲 |
+| Remote cleanup の2か所 / close・host exchange の実出力所有判定 | 入力の poll 外でも `current_context_holds_source_swap_output` で所有する pending 出力を識別し、破棄時の入力初期化を判断 |
 | `poll_native_video_source_swap_pending` → drain / completion / failure / timeout | 既存 poll 所有者照合後だけ進める。所有者でない poll は drain しない |
 | `discard_parked_source_swap_pending_for_window` | 明示の破棄対象 window_id と pending owner を照合 |
 | `clear_mounted_native_video_pending` | owner=None と他の能動動画 context の除外で mounted/active の既存 stamp を照合 |
@@ -203,6 +206,12 @@ F12・複数ウィンドウの presenter の入力の受け付けに触れる。
 - `activation_1149_ready_swap_allows_sibling_still_navigation_once_without_changing_pending` を B の `0→1→2` へ延長。1枚目の描画観測後に2回目の実 nav を渡し、通常/tile の両 pending、resolver/UI の両経路で A の全 pending フィールド・押下・last_move が不変であることを確認する。旧 `49abc5304` は tile の2回目で stale reopen 取消へ入り A の pending を消す。
 - `activation_1149_stale_tile_cancel_keeps_foreign_pending_and_cancels_owner_pending` を追加。モード無効の前提で、同じ数値 idx の非所有 context の取消は pending と入力を保持し、所有 context の取消は pending と従来の reopen bool/deadline を消す。前半は旧コードで失敗し、後半は従来動作の保護対照。入力自体は取消関数の破棄対象ではないため、どちらでも保持する。
 
+§7 の追加回帰・fixture 訂正 (統括の `fcfd02b45` 関連542件の3件失敗への対応、修正後未実行):
+
+- `source_swap_f12_gate_matches_only_current_owner_context` と `section1476_tag_field_waits_only_for_a_source_swap_owned_by_the_mounted_context` は変更しない。旧実装は一致する input stamp に加えて registry binding を要求し、既存の期待に反して false を返した。入力受付述語を旧契約へ戻す。
+- `activation_1149_source_swap_input_stamp_and_bound_output_owner_are_distinct` を追加。実 pending fixture の parked 所有者を poll 外で mount すると、input stamp の問いは false、binding による実出力所有は true。input を一致させると両者 true、兄弟へ戻すと両者 false。旧実装は最初の入力受付述語も true と答え、2つの問いを区別できない。
+- `activation_1149_ready_swap_allows_sibling_still_navigation_once_without_changing_pending` の1枚目の表示処理を訂正。表示観測だけでは Ready→Presenting の描画ラッチを通らず ACK が無視され、`fs_navigation_sequence_blocks_new_target` が2回目の nav を止めていた。既存の `poll_fs_nav_lock` → `fs_nav_holdover_for_draw` → 表示観測を順に呼び、2回目の前に表示待ちが完了したことも確認する。B の0→1→2、空フレームで再移動しないこと、A の全 pending フィールド・押下・last_move 不変の期待は維持する。本番のナビゲーション判定は変更しない。
+
 `cancel_stale_video_tile_reopen` の本番呼び出し元は以下の6か所。全て同じ関数内で pending の所有を判定し、所有者自身がモード無効で到達した場合の消去は維持する。
 
 | 呼び出し元 | reason / 対象 idx |
@@ -230,6 +239,8 @@ F12・複数ウィンドウの presenter の入力の受け付けに触れる。
 6. 操作バーの部品 (3.4、利用者の決定): F12 の窓を前面にしてから、メインの窓の中の動画の再生ボタン・シークバーをクリック: 1 回目は前に出るだけで、2 回目で効く。全画面の動画では、他のアプリから戻るときも操作バーは 1 回目で効く (今と同じ)。
 
 ## 10. レビュー記録
+
+- 関連テスト失敗への対応 (統括の `fcfd02b45`、関連542件中539件成功・3件失敗、2026-12-18): F12・タグ欄の入力受付述語を旧 input stamp 契約へ戻し、4〜6回目で必要な出力所有の問いを別名の `current_context_holds_source_swap_output` へ分離した。poll 外の parked 所有者を識別する必要性を新規テストに記録した。兄弟連続 nav テストの失敗は描画ラッチを欠いた fixture の問題で、既存の readiness・描画・表示観測を通すよう訂正した。期待値は弱めていない。修正後のコンパイル・テスト・fmt・再レビューは未実施。新しいレビュー結果ではない。
 
 - 実装レビュー 6 回目 (Astra / high、対象 `49abc5304`、`activate-click-1149-impl-review-r6.md`): 「修正後に ACCEPT」、構造的修正への合意は維持。兄弟静止画の2回目の nav が `cancel_stale_video_tile_reopen` から A の tile pending を消す P2 に対応し、同関数の pending 破棄を共通 helper の所有照合後に限定した。全6呼び出し元を棚卸しし、連続 nav と所有者自身の取消のテストを補強した。owner のない reopen bool/deadline と、mounted cache の idx へ向ける overlay 消去は変更していない。タイル表示状態を別番号の起票候補へ切り分ける設計担当の判断に Astra は異論なし。対応後のコンパイル・テスト・fmt・レビュー再確認は未実施で、新しい ACCEPT は受領していない。
 
