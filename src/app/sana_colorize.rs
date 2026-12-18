@@ -447,6 +447,7 @@ impl AiColorizeServiceSource {
         *self.1.lock().unwrap() = Some(observer);
     }
 
+    #[cfg(test)]
     pub(crate) fn ready_service(&self) -> Option<Arc<SanaColorizeService>> {
         self.0.0.lock().unwrap_or_else(|e| e.into_inner()).0.clone()
     }

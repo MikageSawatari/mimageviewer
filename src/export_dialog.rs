@@ -127,6 +127,290 @@ mod composite_tests {
     }
 
     #[test]
+    fn ai_colorize_v6_ctrl_e_retains_both_spread_models_once_and_freezes_snapshots() {
+        use crate::colorize::ColorizeMethod;
+        use crate::export_material::ai_colorize_v6_tests as fixture;
+        for right_method in [
+            ColorizeMethod::Ai,
+            ColorizeMethod::LightV6Chroma,
+            ColorizeMethod::LightV6Rgb,
+        ] {
+            let (sana, v6) = fixture::services();
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("source.png");
+            fixture::write_source(&path);
+            let left_method = if right_method == ColorizeMethod::Ai {
+                ColorizeMethod::Ai
+            } else {
+                ColorizeMethod::LightV6Chroma
+            };
+            // Mixed Sana/V6 and same-model V6 spreads both retain each selected model once.
+            let left_method = if right_method == ColorizeMethod::LightV6Chroma {
+                ColorizeMethod::Ai
+            } else {
+                left_method
+            };
+            let mut expected = Vec::new();
+            let mut page = |method| {
+                let service = if method == ColorizeMethod::Ai {
+                    &sana
+                } else {
+                    &v6
+                };
+                let (item, pixels) = fixture::item(&path, method, service);
+                expected.push(pixels);
+                ExportPageComposite {
+                    source: item.source,
+                    edits: item.edits,
+                    pdf_render_long_edge: 4096,
+                    source_size_before_ai: [32, 32],
+                    predicted_size: [32, 32],
+                    has_conceal_mask: false,
+                }
+            };
+            let mut composite = ExportComposite::Spread {
+                left: page(left_method),
+                right: page(right_method),
+            };
+            let cancel = Arc::new(AtomicBool::new(false));
+            let mut leases = crate::books::AiColorizeExportLeases::default();
+            for _ in 0..2 {
+                composite
+                    .retain_ai_colorize_exports(&mut leases, &cancel)
+                    .unwrap();
+            }
+            assert_eq!(
+                sana.export_lease_count_for_test(),
+                usize::from(left_method == ColorizeMethod::Ai)
+            );
+            assert_eq!(
+                v6.export_lease_count_for_test(),
+                usize::from(right_method != ColorizeMethod::Ai)
+            );
+            let decoded = decode_export_composite(&composite, &cancel, None).unwrap();
+            let borrowed = render_export_composite(&decoded, None, None, &cancel).unwrap();
+            let owned = render_export_composite_owned(decoded, None, None, &cancel).unwrap();
+            assert_eq!(borrowed.image, owned.image);
+            for y in 0..32 {
+                assert_eq!(
+                    &owned.image.pixels()[y * 64..y * 64 + 32],
+                    &expected[0].pixels()[y * 32..(y + 1) * 32]
+                );
+                assert_eq!(
+                    &owned.image.pixels()[y * 64 + 32..(y + 1) * 64],
+                    &expected[1].pixels()[y * 32..(y + 1) * 32]
+                );
+            }
+            drop(leases);
+            assert_eq!(sana.export_lease_count_for_test(), 0);
+            assert_eq!(v6.export_lease_count_for_test(), 0);
+        }
+    }
+
+    #[test]
+    fn ai_colorize_v6_ctrl_e_operation_holds_mixed_leases_inside_render_until_terminal() {
+        use crate::colorize::ColorizeMethod;
+        use crate::export_material::ai_colorize_v6_tests as fixture;
+        use std::sync::atomic::AtomicUsize;
+        for terminal in ["success", "error", "cancel"] {
+            let (sana, v6) = fixture::services();
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("source.png");
+            fixture::write_source(&path);
+            let calls = Arc::new(AtomicUsize::new(0));
+            let page = |method, service| {
+                let (mut item, _) = fixture::item(&path, method, service);
+                let sana = Arc::clone(&sana);
+                let v6 = Arc::clone(&v6);
+                let calls = Arc::clone(&calls);
+                item.edits.ai = Some(crate::books::BookAiSnapshot {
+                    run: Box::new(move |image, cancel| {
+                        assert_eq!(sana.export_lease_count_for_test(), 1);
+                        assert_eq!(v6.export_lease_count_for_test(), 1);
+                        calls.fetch_add(1, Ordering::Relaxed);
+                        if terminal == "error" {
+                            return Err("render fixture failure".into());
+                        }
+                        if terminal == "cancel" {
+                            cancel.store(true, Ordering::Release);
+                        }
+                        Ok(crate::books::BookAiResult {
+                            image: image.clone(),
+                            used_upscale: false,
+                            info: Default::default(),
+                        })
+                    }),
+                });
+                ExportPageComposite {
+                    source: item.source,
+                    edits: item.edits,
+                    pdf_render_long_edge: 4096,
+                    source_size_before_ai: [32, 32],
+                    predicted_size: [32, 32],
+                    has_conceal_mask: false,
+                }
+            };
+            let request = ExportRequest {
+                source: ExportSource::RenderedSpread,
+                original_format: SrcFormat::Png,
+                output_format: ExportFormat::Png,
+                output_dir: tmp.path().to_owned(),
+                basename: "export".into(),
+                scale: ExportScale::Full,
+                composite: ExportComposite::Spread {
+                    left: page(ColorizeMethod::Ai, &sana),
+                    right: page(ColorizeMethod::LightV6Rgb, &v6),
+                },
+                entries: vec![ExportEntry {
+                    label: "spread".into(),
+                    suffix: "0".into(),
+                    conceal_preset: None,
+                    crop_override: None,
+                }],
+                include_metadata: false,
+                local_ai_activity: None,
+                raw: None,
+            };
+            let (tx, rx) = mpsc::channel();
+            run_export(request, Arc::new(AtomicBool::new(false)), tx);
+            let events: Vec<_> = rx.into_iter().collect();
+            assert_eq!(
+                calls.load(Ordering::Relaxed),
+                if terminal == "success" { 2 } else { 1 }
+            );
+            match terminal {
+                "success" => assert!(
+                    events
+                        .iter()
+                        .any(|e| matches!(e, ExportEvent::Completed(_)))
+                ),
+                "error" => assert!(events.iter().any(|e| matches!(e, ExportEvent::Failed(_)))),
+                _ => assert!(events.iter().any(|e| matches!(e, ExportEvent::Cancelled))),
+            }
+            assert_eq!(sana.export_lease_count_for_test(), 0);
+            assert_eq!(v6.export_lease_count_for_test(), 0);
+        }
+    }
+
+    #[test]
+    fn ai_colorize_v6_ctrl_e_single_sana_retains_one_and_unused_v6_zero() {
+        use crate::colorize::ColorizeMethod;
+        use crate::export_material::ai_colorize_v6_tests as fixture;
+        let (sana, v6) = fixture::services();
+        let (item, expected) = fixture::item(Path::new("unused.png"), ColorizeMethod::Ai, &sana);
+        let mut composite = ExportComposite::Single(ExportPageComposite {
+            source: item.source,
+            edits: item.edits,
+            pdf_render_long_edge: 4096,
+            source_size_before_ai: [32, 32],
+            predicted_size: [32, 32],
+            has_conceal_mask: false,
+        });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut leases = crate::books::AiColorizeExportLeases::default();
+        composite
+            .retain_ai_colorize_exports(&mut leases, &cancel)
+            .unwrap();
+        assert_eq!(sana.export_lease_count_for_test(), 1);
+        assert_eq!(v6.export_lease_count_for_test(), 0);
+        let ExportComposite::Single(page) = &composite else {
+            unreachable!()
+        };
+        let rendered = render_export_composite_owned(
+            DecodedExportComposite::Single(DecodedExportPage {
+                edits: &page.edits,
+                image: fixture::source(),
+            }),
+            None,
+            None,
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(rendered.image, expected);
+        drop(leases);
+        assert_eq!(sana.export_lease_count_for_test(), 0);
+    }
+
+    #[test]
+    fn ai_colorize_v6_ctrl_e_frozen_unavailable_cannot_submit_after_admission_opens() {
+        use crate::ai::sana_colorize::service::{Admission, ClosedReason};
+        use crate::colorize::ColorizeMethod;
+        use crate::export_material::ai_colorize_v6_tests as fixture;
+        let (_, v6) = fixture::services();
+        let (item, _) = fixture::item(Path::new("unused.png"), ColorizeMethod::LightV6Rgb, &v6);
+        let mut composite = ExportComposite::Single(ExportPageComposite {
+            source: item.source,
+            edits: item.edits,
+            pdf_render_long_edge: 4096,
+            source_size_before_ai: [32, 32],
+            predicted_size: [32, 32],
+            has_conceal_mask: false,
+        });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut leases = crate::books::AiColorizeExportLeases::default();
+        v6.set_admission(Admission::Closed(ClosedReason::ModeRestricted));
+        composite
+            .retain_ai_colorize_exports(&mut leases, &cancel)
+            .unwrap();
+        v6.set_admission(Admission::Accepting("ai-colorize-test-models".into()));
+        let ExportComposite::Single(page) = &composite else {
+            unreachable!()
+        };
+        let rendered = render_export_composite_owned(
+            DecodedExportComposite::Single(DecodedExportPage {
+                edits: &page.edits,
+                image: fixture::source(),
+            }),
+            None,
+            None,
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(rendered.image, fixture::source());
+        assert!(rendered.ai_results[0].ai_colorize_skipped);
+        assert_eq!(v6.export_lease_count_for_test(), 0);
+        assert_eq!(v6.pending_count(), 0);
+    }
+
+    #[test]
+    fn ai_colorize_v6_ctrl_e_cancel_and_decode_error_drop_both_leases() {
+        use crate::colorize::ColorizeMethod;
+        use crate::export_material::ai_colorize_v6_tests as fixture;
+        for cancelled in [false, true] {
+            let (sana, v6) = fixture::services();
+            let page = |method, service| {
+                let (item, _) = fixture::item(Path::new("missing.png"), method, service);
+                ExportPageComposite {
+                    source: item.source,
+                    edits: item.edits,
+                    pdf_render_long_edge: 4096,
+                    source_size_before_ai: [32, 32],
+                    predicted_size: [32, 32],
+                    has_conceal_mask: false,
+                }
+            };
+            let mut composite = ExportComposite::Spread {
+                left: page(ColorizeMethod::Ai, &sana),
+                right: page(ColorizeMethod::LightV6Rgb, &v6),
+            };
+            let cancel = Arc::new(AtomicBool::new(false));
+            let mut operation = || {
+                let mut leases = crate::books::AiColorizeExportLeases::default();
+                composite
+                    .retain_ai_colorize_exports(&mut leases, &cancel)
+                    .unwrap();
+                assert_eq!(sana.export_lease_count_for_test(), 1);
+                assert_eq!(v6.export_lease_count_for_test(), 1);
+                cancel.store(cancelled, Ordering::Release);
+                decode_export_composite(&composite, &cancel, None).map(|_| ())
+            };
+            assert!(operation().is_err());
+            assert_eq!(sana.export_lease_count_for_test(), 0);
+            assert_eq!(v6.export_lease_count_for_test(), 0);
+        }
+    }
+
+    #[test]
     fn legacy_crop_prediction_uses_the_pre_ai_page_dimensions() {
         let mut edits = perf_identity_edits();
         edits.export_crop = Some(crate::export_crop::CropSettings {
@@ -566,17 +850,24 @@ pub enum ExportComposite {
 }
 
 impl ExportComposite {
-    fn ai_colorize_export_lease(&self) -> Option<crate::ai::sana_colorize::service::ExportLease> {
-        let lease = |page: &ExportPageComposite| {
-            page.edits
-                .ai_colorize
-                .as_ref()
-                .and_then(|snapshot| snapshot.export_lease())
+    fn retain_ai_colorize_exports(
+        &mut self,
+        leases: &mut crate::books::AiColorizeExportLeases,
+        cancel: &AtomicBool,
+    ) -> Result<(), String> {
+        let mut retain = |page: &mut ExportPageComposite| {
+            if let Some(snapshot) = &page.edits.ai_colorize {
+                page.edits.ai_colorize = Some(leases.retain_snapshot(snapshot, cancel)?);
+            }
+            Ok(())
         };
         match self {
-            Self::PlaneView(_) => None,
-            Self::Single(page) => lease(page),
-            Self::Spread { left, right } => lease(left).or_else(|| lease(right)),
+            Self::PlaneView(_) => Ok(()),
+            Self::Single(page) => retain(page),
+            Self::Spread { left, right } => {
+                retain(left)?;
+                retain(right)
+            }
         }
     }
 
@@ -813,7 +1104,6 @@ pub struct ExportPending {
 }
 
 pub fn spawn_export_worker(request: ExportRequest) -> Result<ExportPending, String> {
-    let ai_colorize_lease = request.composite.ai_colorize_export_lease();
     let total = request.entries.len();
     if total == 0 {
         return Err("エクスポートする項目がありません".to_string());
@@ -823,10 +1113,7 @@ pub fn spawn_export_worker(request: ExportRequest) -> Result<ExportPending, Stri
     let worker_cancel = Arc::clone(&cancel);
     std::thread::Builder::new()
         .name("ctrl-e-export".into())
-        .spawn(move || {
-            let _ai_colorize_lease = ai_colorize_lease;
-            run_export(request, worker_cancel, tx)
-        })
+        .spawn(move || run_export(request, worker_cancel, tx))
         .map_err(|e| format!("エクスポート worker を開始できません: {e}"))?;
     Ok(ExportPending {
         origin: ExportOrigin::Single,
@@ -893,6 +1180,24 @@ fn run_export(mut request: ExportRequest, cancel: Arc<AtomicBool>, tx: mpsc::Sen
         ));
     }
     let _local_ai_activity = request.local_ai_activity;
+    let mut ai_colorize_leases = crate::books::AiColorizeExportLeases::default();
+    if let Err(message) = request
+        .composite
+        .retain_ai_colorize_exports(&mut ai_colorize_leases, &cancel)
+    {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = tx.send(ExportEvent::Cancelled);
+        } else {
+            for entry in &request.entries {
+                let _ = tx.send(ExportEvent::Failed(ExportFailure {
+                    label: entry.label.clone(),
+                    message: message.clone(),
+                }));
+            }
+            let _ = tx.send(ExportEvent::AllDone);
+        }
+        return;
+    }
     let output_src_format = request.output_format.to_src_format();
     // 元 WebP がアニメーション WebP かを検査するため、original が WebP のときは
     // 出力形式に関係なく source bytes を読み込む。出力 PNG/JPEG にしても黙って

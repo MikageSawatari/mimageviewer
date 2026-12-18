@@ -22,6 +22,97 @@ use paths::{OutputReservation, Target};
 
 pub const TEMPLATE_PLACEHOLDER_HINT: &str = "<filename> / <dirname> / <num> / <num:N> / <ext> / <date> / <time> が使えます。拡張子は自動で付きます (末尾の .<ext> は書き出す形式の拡張子、それ以外の <ext> は元の拡張子)";
 
+#[cfg(test)]
+#[test]
+fn ai_colorize_v6_batch_owns_one_lease_per_model_through_success_error_and_cancel() {
+    use crate::colorize::ColorizeMethod;
+    use crate::export_material::ai_colorize_v6_tests as fixture;
+    for terminal in ["success", "error", "cancel"] {
+        let (sana, v6) = fixture::services();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut items = Vec::new();
+        let mut expected = Vec::new();
+        for (index, method) in [
+            ColorizeMethod::Ai,
+            ColorizeMethod::LightV6Chroma,
+            ColorizeMethod::LightV6Rgb,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let service = if index == 0 { &sana } else { &v6 };
+            let (mut item, pixels) = fixture::item(
+                &tmp.path().join(format!("source{index}.png")),
+                method,
+                service,
+            );
+            item.filename = format!("page{index}");
+            items.push(item);
+            expected.push(pixels);
+        }
+        let options = BatchExportOptions::from_legacy(
+            tmp.path().join("output"),
+            "<filename>".into(),
+            crate::capture::CaptureFormat::Png,
+            crate::export_dialog::ExportScale::Full,
+        );
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let mut decoded = 0;
+        run_batch_export_with_decoder(
+            BatchExportPlan {
+                options,
+                items,
+                raw: None,
+            },
+            Arc::clone(&cancel),
+            tx,
+            &mut |_, token, _, _| {
+                assert_eq!(sana.export_lease_count_for_test(), usize::from(decoded > 0));
+                assert_eq!(v6.export_lease_count_for_test(), usize::from(decoded > 1));
+                decoded += 1;
+                if decoded == 3 {
+                    if terminal == "error" {
+                        return Err("decode fixture failure".into());
+                    }
+                    if terminal == "cancel" {
+                        token.store(true, Ordering::Release);
+                    }
+                }
+                Ok((fixture::source(), None))
+            },
+        );
+        let events: Vec<_> = rx.into_iter().collect();
+        assert_eq!(decoded, 3);
+        assert_eq!(sana.export_lease_count_for_test(), 0);
+        assert_eq!(v6.export_lease_count_for_test(), 0);
+        let successes: Vec<_> = events
+            .iter()
+            .filter_map(|event| {
+                if let ExportEvent::Completed(success) = event {
+                    Some(success)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(successes.len(), if terminal == "success" { 3 } else { 2 });
+        for (success, expected) in successes.iter().zip(&expected) {
+            let actual = image::open(&success.path).unwrap().into_rgba8();
+            assert_eq!(
+                actual.as_raw(),
+                &crate::capture::color_image_to_rgba(expected)
+            );
+        }
+        if terminal == "error" {
+            assert!(events.iter().any(|e| matches!(e, ExportEvent::Failed(_))));
+        }
+        if terminal == "cancel" {
+            assert!(events.iter().any(|e| matches!(e, ExportEvent::Cancelled)));
+        }
+    }
+}
+
 pub struct BatchExportItem {
     pub filename: String,
     pub dirname: String,
@@ -260,12 +351,6 @@ pub(crate) fn template_stem(
 }
 
 pub fn spawn_batch_export_worker(request: BatchExportRequest) -> Result<ExportPending, String> {
-    let ai_colorize_lease = request.items.iter().find_map(|item| {
-        item.edits
-            .ai_colorize
-            .as_ref()
-            .and_then(|snapshot| snapshot.export_lease())
-    });
     let total = request.items.len();
     if total == 0 {
         return Err("エクスポートする画像がありません".into());
@@ -288,7 +373,6 @@ pub fn spawn_batch_export_worker(request: BatchExportRequest) -> Result<ExportPe
         .name("ctrl-e-batch-export".into())
         .spawn(move || {
             let _local_ai_activity = local_ai_activity;
-            let _ai_colorize_lease = ai_colorize_lease;
             run_batch_export(plan, worker_cancel, tx)
         })
         .map_err(|e| format!("一括エクスポート worker を開始できません: {e}"))?;
@@ -408,6 +492,7 @@ fn run_batch_export_with_decoder(
         )],
     );
     let mut resolver = crate::book_composition::CompositionOutputResolver::default();
+    let mut materializer = crate::export_material::ExportMaterializer::new(None);
     for (index, item) in request.items.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             let _ = tx.send(ExportEvent::Cancelled);
@@ -463,11 +548,7 @@ fn run_batch_export_with_decoder(
             )?;
             timings.decode = start.elapsed().as_secs_f64() * 1000.0;
             let start = Instant::now();
-            let pixels = crate::books::compose_book_page_for_materialization(
-                pixels,
-                &item.edits,
-                Arc::clone(&cancel),
-            )?;
+            let pixels = materializer.compose_decoded(pixels, item, &cancel)?;
             let info = pixels.info;
             let pixels = pixels.image;
             timings.compose = start.elapsed().as_secs_f64() * 1000.0;

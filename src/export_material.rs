@@ -25,16 +25,16 @@ pub(crate) struct PreparedMaterial {
     pub compose_ms: f64,
 }
 
-/// One colorization export guard spans preview and final materialization.
+/// One operation's model leases span preview, reloads, and final materialization.
 pub(crate) struct ExportMaterializer {
     raw: Option<crate::raw::RawDecodeContext>,
-    ai_colorize_lease: Option<crate::ai::sana_colorize::service::ExportLease>,
+    ai_colorize_leases: crate::books::AiColorizeExportLeases,
 }
 impl ExportMaterializer {
     pub(crate) fn new(raw: Option<crate::raw::RawDecodeContext>) -> Self {
         Self {
             raw,
-            ai_colorize_lease: None,
+            ai_colorize_leases: Default::default(),
         }
     }
     pub(crate) fn load(
@@ -57,13 +57,6 @@ impl ExportMaterializer {
         cancel: &Arc<AtomicBool>,
         still: bool,
     ) -> Result<PreparedMaterial, String> {
-        if self.ai_colorize_lease.is_none() {
-            self.ai_colorize_lease = item
-                .edits
-                .ai_colorize
-                .as_ref()
-                .and_then(|snapshot| snapshot.export_lease());
-        }
         check_cancel(cancel)?;
         if let Some(check) = &item.composition_check {
             if !check.permits()? {
@@ -80,11 +73,7 @@ impl ExportMaterializer {
             .map_err(|message| source_load_error(&item.source, message))?;
         let decode_ms = start.elapsed().as_secs_f64() * 1000.0;
         let start = Instant::now();
-        let pixels = crate::books::compose_book_page_for_materialization(
-            pixels,
-            &item.edits,
-            cancel.clone(),
-        )?;
+        let pixels = self.compose_decoded(pixels, item, cancel)?;
         check_cancel(cancel)?;
         let compose_ms = start.elapsed().as_secs_f64() * 1000.0;
         Ok(PreparedMaterial {
@@ -92,6 +81,29 @@ impl ExportMaterializer {
             decode_ms,
             compose_ms,
         })
+    }
+
+    /// Batch output keeps its metadata-aware decoder, but shares this operation's
+    /// lease owner with normal materialization. Called only on the worker.
+    pub(crate) fn compose_decoded(
+        &mut self,
+        pixels: eframe::egui::ColorImage,
+        item: &BatchExportItem,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<crate::books::BookCompositeResult, String> {
+        check_cancel(cancel)?;
+        let resolved = item
+            .edits
+            .ai_colorize
+            .as_ref()
+            .map(|snapshot| self.ai_colorize_leases.retain_snapshot(snapshot, cancel))
+            .transpose()?;
+        crate::books::compose_book_page_for_materialization_with_colorize(
+            pixels,
+            &item.edits,
+            resolved.as_ref(),
+            cancel.clone(),
+        )
     }
 }
 
@@ -160,5 +172,148 @@ fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
         Err("キャンセルしました".into())
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod ai_colorize_v6_tests {
+    use super::*;
+    use crate::ai::sana_colorize::{
+        AiColorizeResult,
+        input::{AiColorizeInputKind, SanaInput},
+        service::{SanaColorizeService, TicketState, test_ticket_for_kind_for_test},
+    };
+    use crate::colorize::{ColorizeMethod, ColorizeMode};
+    use eframe::egui::{Color32, ColorImage};
+
+    pub(crate) fn services() -> (Arc<SanaColorizeService>, Arc<SanaColorizeService>) {
+        (
+            test_ticket_for_kind_for_test(TicketState::Waiting, AiColorizeInputKind::Sana).0,
+            test_ticket_for_kind_for_test(TicketState::Waiting, AiColorizeInputKind::LightV6).0,
+        )
+    }
+
+    pub(crate) fn source() -> ColorImage {
+        ColorImage::filled([32, 32], Color32::from_gray(128))
+    }
+
+    pub(crate) fn item(
+        path: &Path,
+        method: ColorizeMethod,
+        service: &Arc<SanaColorizeService>,
+    ) -> (BatchExportItem, ColorImage) {
+        let mut params = crate::adjustment::AdjustParams::default();
+        params.colorize.method = method;
+        params.colorize.mode = ColorizeMode::AllImages;
+        params.colorize.ai_mix = 75;
+        let edits = crate::books::BakedEditSnapshot {
+            params,
+            rotation: crate::rotation_db::Rotation::None,
+            conceal: None,
+            erase: None,
+            local_adjust: None,
+            comic: None,
+            comic_source_dims: None,
+            export_crop: None,
+            crop_legacy_writeback: None,
+            format: crate::capture::CaptureFormat::Png,
+            jpeg_matte: crate::capture::JpegMatte::Black,
+            stage: crate::bake_stage::BakeStage::DisplayAdjust,
+            creative_lut: None,
+            ai: None,
+            ai_colorize: Some(crate::books::BookAiColorizeSnapshot::preparing(Some(
+                Arc::clone(service),
+            ))),
+        };
+        let prediction = Arc::new(AiColorizeResult {
+            w: 2,
+            h: 2,
+            rgb: vec![180, 70, 90, 90, 160, 110, 120, 80, 170, 180, 150, 90],
+        });
+        let input = SanaInput::from_edit_result_with_kind(&source(), method.ai_model().unwrap());
+        service.seed_memory_for_test(
+            service.key_for(&input, edits.params.colorize.ai_tags),
+            Arc::clone(&prediction),
+        );
+        let expected = crate::ai::sana_colorize::compose::compose_ai(
+            method.ai_compose().unwrap(),
+            &source(),
+            &prediction,
+            edits.params.colorize.ai_mix,
+        );
+        (
+            BatchExportItem::new(
+                path.file_name().unwrap().to_string_lossy().into_owned(),
+                String::new(),
+                path,
+                crate::books::CompositeSource::File {
+                    path: path.to_owned(),
+                },
+                edits,
+            ),
+            expected,
+        )
+    }
+
+    pub(crate) fn write_source(path: &Path) {
+        image::RgbaImage::from_pixel(32, 32, image::Rgba([128, 128, 128, 255]))
+            .save(path)
+            .unwrap();
+    }
+
+    #[test]
+    fn ai_colorize_v6_materializer_reloads_retain_one_per_model_and_match_pixels() {
+        let (sana, v6) = services();
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("source.png");
+        write_source(&path);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut materializer = ExportMaterializer::new(None);
+        for method in [
+            ColorizeMethod::Ai,
+            ColorizeMethod::LightV6Chroma,
+            ColorizeMethod::LightV6Rgb,
+        ] {
+            let service = if method == ColorizeMethod::Ai {
+                &sana
+            } else {
+                &v6
+            };
+            let (item, expected) = item(&path, method, service);
+            for _ in 0..2 {
+                let actual = materializer.load(&item, &cancel).unwrap();
+                assert_eq!(actual.pixels.image, expected);
+                assert!(!actual.pixels.info.ai_colorize_skipped);
+                assert_eq!(service.export_lease_count_for_test(), 1);
+            }
+            if method == ColorizeMethod::Ai {
+                assert_eq!(v6.export_lease_count_for_test(), 0);
+            }
+        }
+        assert_eq!(sana.export_lease_count_for_test(), 1);
+        assert_eq!(v6.export_lease_count_for_test(), 1);
+        drop(materializer);
+        assert_eq!(sana.export_lease_count_for_test(), 0);
+        assert_eq!(v6.export_lease_count_for_test(), 0);
+    }
+
+    #[test]
+    fn ai_colorize_v6_materializer_cancel_and_decode_error_release_operation() {
+        let (sana, v6) = services();
+        for cancelled in [false, true] {
+            let (item, _) = item(Path::new("missing.png"), ColorizeMethod::LightV6Rgb, &v6);
+            let cancel = Arc::new(AtomicBool::new(false));
+            let mut materializer = ExportMaterializer::new(None);
+            materializer
+                .compose_decoded(source(), &item, &cancel)
+                .unwrap();
+            assert_eq!(v6.export_lease_count_for_test(), 1);
+            cancel.store(cancelled, Ordering::Release);
+            assert!(materializer.load(&item, &cancel).is_err());
+            assert_eq!(v6.export_lease_count_for_test(), 1);
+            assert_eq!(sana.export_lease_count_for_test(), 0);
+            drop(materializer);
+            assert_eq!(v6.export_lease_count_for_test(), 0);
+        }
     }
 }

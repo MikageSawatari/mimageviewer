@@ -742,6 +742,47 @@ pub struct BookAiColorizeSnapshot {
     inner: BookAiColorizeState,
 }
 
+/// One operation retains only the models selected by its pages. This owner is
+/// deliberately not Clone: nested page renderers borrow the operation's scope.
+#[derive(Default)]
+pub(crate) struct AiColorizeExportLeases {
+    leases: [Option<crate::ai::sana_colorize::service::ExportLease>; 2],
+}
+
+impl AiColorizeExportLeases {
+    /// Worker-only: resolving a provider or admission in Checking may block.
+    /// Call after selecting the page's method and before its first submit.
+    /// Use the returned snapshot for composition so admission cannot be resolved
+    /// again to Ready after this operation decided that no lease was needed.
+    pub(crate) fn retain_snapshot(
+        &mut self,
+        snapshot: &BookAiColorizeSnapshot,
+        cancel: &AtomicBool,
+    ) -> Result<BookAiColorizeSnapshot, String> {
+        let resolved = snapshot.resolve(cancel)?;
+        if let BookAiColorizeState::Resolved {
+            service: Some(service),
+            availability,
+        } = &resolved.inner
+            && availability.kind == crate::final_composite::AiColorizeAvailabilityKind::Ready
+        {
+            self.retain_service(service);
+        }
+        Ok(resolved)
+    }
+
+    pub(crate) fn retain_service(
+        &mut self,
+        service: &Arc<crate::ai::sana_colorize::service::SanaColorizeService>,
+    ) {
+        let index = match service.input_kind() {
+            crate::ai::sana_colorize::input::AiColorizeInputKind::Sana => 0,
+            crate::ai::sana_colorize::input::AiColorizeInputKind::LightV6 => 1,
+        };
+        self.leases[index].get_or_insert_with(|| service.export_lease());
+    }
+}
+
 #[derive(Clone)]
 enum BookAiColorizeState {
     Preparing(Option<Arc<crate::ai::sana_colorize::service::SanaColorizeService>>),
@@ -807,6 +848,7 @@ impl BookAiColorizeSnapshot {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn export_lease(&self) -> Option<crate::ai::sana_colorize::service::ExportLease> {
         match &self.inner {
             BookAiColorizeState::Preparing(service)
@@ -1381,16 +1423,8 @@ fn append_pages_at_with_raw_observed(
     }
     let sources = accepted;
     // 本への追加は取消しを持たない既存の非モーダル操作。最後のページまで保持する。
-    let _ai_colorize_lease = sources.iter().find_map(|source| {
-        if let BookPageSource::Composited { edits, .. } = source {
-            edits
-                .ai_colorize
-                .as_ref()
-                .and_then(BookAiColorizeSnapshot::export_lease)
-        } else {
-            None
-        }
-    });
+    let mut ai_colorize_leases = AiColorizeExportLeases::default();
+    let cancel = AtomicBool::new(false);
     let added = sources.len();
     let book_name = normalize_book_name(&book_name);
     let folder = book_folder(&root, &book_name);
@@ -1423,7 +1457,7 @@ fn append_pages_at_with_raw_observed(
     let mut ai_notes = crate::ai::upscale_selection::AiNoteCounts::default();
     let mut restore_declines =
         crate::content_identity::InternalByteCopyDeclineRecorder::new(&data_dir);
-    for (offset, source) in sources.into_iter().enumerate() {
+    for (offset, mut source) in sources.into_iter().enumerate() {
         let page_no = start + offset;
         let dest = destination_for_source(&folder, page_no, &source)?;
         let byte_copy_source = match &source {
@@ -1447,6 +1481,13 @@ fn append_pages_at_with_raw_observed(
                 BookSourceCopy::Full(_) => edit_copies.push(mapping),
                 BookSourceCopy::Semantic(_) => semantic_copies.push(mapping),
             }
+        }
+        if let BookPageSource::Composited { edits, .. } = &mut source
+            && edits.stage.includes_display_adjust()
+            && edits.params.colorize.method.is_ai()
+            && let Some(snapshot) = &edits.ai_colorize
+        {
+            edits.ai_colorize = Some(ai_colorize_leases.retain_snapshot(snapshot, &cancel)?);
         }
         observe(AppendPageBoundary::BeforeFileCreate, &dest);
         match write_source(source, &dest, raw) {
@@ -2358,7 +2399,14 @@ fn compose_book_page(
     image: egui::ColorImage,
     edits: &BakedEditSnapshot,
 ) -> Result<BookCompositeResult, String> {
-    compose_book_page_with_cancel(image, edits, None, None, Arc::new(AtomicBool::new(false)))
+    compose_book_page_with_cancel(
+        image,
+        edits,
+        None,
+        None,
+        None,
+        Arc::new(AtomicBool::new(false)),
+    )
 }
 
 /// Worker 側の外部ツール実体化用 headless 合成。
@@ -2367,7 +2415,18 @@ pub(crate) fn compose_book_page_for_materialization(
     edits: &BakedEditSnapshot,
     cancel: Arc<AtomicBool>,
 ) -> Result<BookCompositeResult, String> {
-    compose_book_page_with_cancel(image, edits, None, None, cancel)
+    compose_book_page_with_cancel(image, edits, None, None, None, cancel)
+}
+
+/// Compose with the admission frozen by the operation's lease owner, without
+/// cloning the edit snapshot's worker closures.
+pub(crate) fn compose_book_page_for_materialization_with_colorize(
+    image: egui::ColorImage,
+    edits: &BakedEditSnapshot,
+    ai_colorize: Option<&BookAiColorizeSnapshot>,
+    cancel: Arc<AtomicBool>,
+) -> Result<BookCompositeResult, String> {
+    compose_book_page_with_cancel(image, edits, None, None, ai_colorize, cancel)
 }
 
 /// Ctrl+E の 1 エントリぶんを、製本・一括書き出しと同じ順序で合成する。
@@ -2389,7 +2448,7 @@ pub(crate) fn compose_export_entry(
             used_diffusion_fallback: false,
         });
     }
-    compose_book_page_with_cancel(image, edits, conceal_preset, crop_override, cancel)
+    compose_book_page_with_cancel(image, edits, conceal_preset, crop_override, None, cancel)
 }
 
 fn export_entry_requires_composite(
@@ -2503,15 +2562,15 @@ fn compose_book_page_with_cancel(
     edits: &BakedEditSnapshot,
     conceal_preset: Option<&crate::conceal::ConcealPreset>,
     crop_override: Option<(crate::export_crop::CropRect, [usize; 2])>,
+    ai_colorize_override: Option<&BookAiColorizeSnapshot>,
     cancel: Arc<AtomicBool>,
 ) -> Result<BookCompositeResult, String> {
     ensure_materialization_not_cancelled(cancel.as_ref())?;
     let ai_colorize =
         if edits.stage.includes_display_adjust() && edits.params.colorize.method.is_ai() {
             Some(
-                edits
-                    .ai_colorize
-                    .as_ref()
+                ai_colorize_override
+                    .or(edits.ai_colorize.as_ref())
                     .cloned()
                     .unwrap_or_else(|| BookAiColorizeSnapshot::preparing(None))
                     .resolve(cancel.as_ref())?,
@@ -4333,6 +4392,231 @@ mod tests {
         edits.params.colorize.mode = crate::colorize::ColorizeMode::AllImages;
         edits.ai_colorize = Some(BookAiColorizeSnapshot::preparing(service));
         edits
+    }
+
+    #[test]
+    fn ai_colorize_v6_export_leases_retain_only_selected_models_once() {
+        use crate::ai::sana_colorize::{input::AiColorizeInputKind, service::TicketState};
+        let (sana, _) = crate::ai::sana_colorize::service::test_ticket_for_kind_for_test(
+            TicketState::Waiting,
+            AiColorizeInputKind::Sana,
+        );
+        let (v6, _) = crate::ai::sana_colorize::service::test_ticket_for_kind_for_test(
+            TicketState::Waiting,
+            AiColorizeInputKind::LightV6,
+        );
+        let cancel = AtomicBool::new(false);
+        let mut leases = AiColorizeExportLeases::default();
+        let sana_snapshot = BookAiColorizeSnapshot::preparing(Some(Arc::clone(&sana)));
+        for _ in 0..3 {
+            leases.retain_snapshot(&sana_snapshot, &cancel).unwrap();
+        }
+        assert_eq!(sana.export_lease_count_for_test(), 1);
+        assert_eq!(v6.export_lease_count_for_test(), 0);
+        let v6_snapshot = BookAiColorizeSnapshot::preparing(Some(Arc::clone(&v6)));
+        for _ in 0..3 {
+            leases.retain_snapshot(&v6_snapshot, &cancel).unwrap();
+        }
+        assert_eq!(sana.export_lease_count_for_test(), 1);
+        assert_eq!(v6.export_lease_count_for_test(), 1);
+        drop(leases);
+        assert_eq!(sana.export_lease_count_for_test(), 0);
+        assert_eq!(v6.export_lease_count_for_test(), 0);
+    }
+
+    #[test]
+    fn ai_colorize_v6_export_leases_release_on_error_cancel_and_panic() {
+        use crate::ai::sana_colorize::service::TicketState;
+        let (service, _) =
+            crate::ai::sana_colorize::service::test_ticket_for_test(TicketState::Waiting);
+        let snapshot = BookAiColorizeSnapshot::preparing(Some(Arc::clone(&service)));
+        for cancel_after_first in [false, true] {
+            let operation = || -> Result<(), String> {
+                let mut leases = AiColorizeExportLeases::default();
+                leases.retain_snapshot(&snapshot, &AtomicBool::new(false))?;
+                assert_eq!(service.export_lease_count_for_test(), 1);
+                if cancel_after_first {
+                    leases.retain_snapshot(&snapshot, &AtomicBool::new(true))?;
+                }
+                Err("output failed".into())
+            };
+            assert!(operation().is_err());
+            assert_eq!(service.export_lease_count_for_test(), 0);
+        }
+        let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut leases = AiColorizeExportLeases::default();
+            leases
+                .retain_snapshot(&snapshot, &AtomicBool::new(false))
+                .unwrap();
+            assert_eq!(service.export_lease_count_for_test(), 1);
+            panic!("output worker panicked");
+        }));
+        assert!(unwind.is_err());
+        assert_eq!(service.export_lease_count_for_test(), 0);
+        let mut leases = AiColorizeExportLeases::default();
+        assert!(
+            leases
+                .retain_snapshot(&snapshot, &AtomicBool::new(true))
+                .is_err()
+        );
+        leases
+            .retain_snapshot(
+                &BookAiColorizeSnapshot::preparing(None),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        assert_eq!(service.export_lease_count_for_test(), 0);
+    }
+
+    #[test]
+    fn ai_colorize_v6_export_leases_wait_for_provider_before_retaining() {
+        use crate::ai::sana_colorize::{input::AiColorizeInputKind, service::TicketState};
+        let (service, _) = crate::ai::sana_colorize::service::test_ticket_for_kind_for_test(
+            TicketState::Waiting,
+            AiColorizeInputKind::LightV6,
+        );
+        let source = crate::app::sana_colorize::AiColorizeServiceSource::default();
+        let (wait_tx, wait_rx) = std::sync::mpsc::channel();
+        source.observe_wait_for_test(wait_tx);
+        let snapshot = BookAiColorizeSnapshot {
+            inner: BookAiColorizeState::PreparingSource(source.clone()),
+        };
+        let worker = std::thread::spawn(move || {
+            let mut leases = AiColorizeExportLeases::default();
+            leases
+                .retain_snapshot(&snapshot, &AtomicBool::new(false))
+                .unwrap();
+            leases
+        });
+        wait_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(service.export_lease_count_for_test(), 0);
+        source.publish(
+            Some(Arc::clone(&service)),
+            crate::final_composite::AiColorizeAvailability::from_admission(
+                &service.admission(),
+                service.revision(),
+            ),
+        );
+        let leases = worker.join().unwrap();
+        assert_eq!(service.export_lease_count_for_test(), 1);
+        drop(leases);
+        assert_eq!(service.export_lease_count_for_test(), 0);
+    }
+
+    #[test]
+    fn ai_colorize_v6_export_leases_freeze_closed_admission_across_decode() {
+        use crate::ai::sana_colorize::{
+            AiColorizeResult,
+            input::SanaInput,
+            service::{Admission, ClosedReason, TicketState},
+        };
+        let (service, _) =
+            crate::ai::sana_colorize::service::test_ticket_for_test(TicketState::Waiting);
+        service.set_admission(Admission::Closed(ClosedReason::ModeRestricted));
+        let mut edits = ai_colorize_baked_edits(Some(Arc::clone(&service)));
+        let mut leases = AiColorizeExportLeases::default();
+        let frozen = leases
+            .retain_snapshot(edits.ai_colorize.as_ref().unwrap(), &AtomicBool::new(false))
+            .unwrap();
+        assert_eq!(service.export_lease_count_for_test(), 0);
+        // Decode may outlive an admission change. Seed a usable result so a
+        // mistaken second resolution to Ready would visibly apply AI color.
+        service.set_admission(Admission::Accepting("ai-colorize-test-models".into()));
+        let image = egui::ColorImage::filled([32, 32], egui::Color32::from_gray(128));
+        let input = SanaInput::from_edit_result(&image);
+        let key = service.key_for(&input, edits.params.colorize.ai_tags);
+        service.seed_memory_for_test(
+            key,
+            Arc::new(AiColorizeResult {
+                w: 1,
+                h: 1,
+                rgb: vec![240, 50, 60],
+            }),
+        );
+        let cancel = Arc::new(AtomicBool::new(false));
+        let output = compose_book_page_for_materialization_with_colorize(
+            image.clone(),
+            &edits,
+            Some(&frozen),
+            Arc::clone(&cancel),
+        )
+        .unwrap();
+        assert!(output.info.ai_colorize_skipped);
+        assert_eq!(output.image, image);
+        // The mutable page path used by book append obeys the same freeze.
+        edits.ai_colorize = Some(frozen);
+        let output = compose_book_page_for_materialization(image.clone(), &edits, cancel).unwrap();
+        assert!(output.info.ai_colorize_skipped);
+        assert_eq!(output.image, image);
+        assert_eq!(service.export_lease_count_for_test(), 0);
+    }
+
+    #[test]
+    fn ai_colorize_v6_book_append_retains_mixed_models_lazily_until_operation_end() {
+        use crate::ai::sana_colorize::{input::AiColorizeInputKind, service::TicketState};
+        let (sana, _) = crate::ai::sana_colorize::service::test_ticket_for_kind_for_test(
+            TicketState::Waiting,
+            AiColorizeInputKind::Sana,
+        );
+        let (v6, _) = crate::ai::sana_colorize::service::test_ticket_for_kind_for_test(
+            TicketState::Waiting,
+            AiColorizeInputKind::LightV6,
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let image_path = temp.path().join("source.png");
+        image::RgbaImage::from_pixel(32, 32, image::Rgba([128, 128, 128, 255]))
+            .save(&image_path)
+            .unwrap();
+        let methods = [
+            crate::colorize::ColorizeMethod::Ai,
+            crate::colorize::ColorizeMethod::LightV6Chroma,
+            crate::colorize::ColorizeMethod::LightV6Rgb,
+        ];
+        let sources = methods
+            .into_iter()
+            .enumerate()
+            .map(|(n, method)| {
+                let service = if n == 0 { &sana } else { &v6 };
+                let mut edits = ai_colorize_baked_edits(Some(Arc::clone(service)));
+                edits.params.colorize.method = method;
+                BookPageSource::Composited {
+                    source: CompositeSource::File {
+                        path: image_path.clone(),
+                    },
+                    basename: format!("page{n}"),
+                    edits,
+                }
+            })
+            .collect();
+        let data = temp.path().join("data");
+        let stores = crate::book_append_undo::AppendMetadataStores::existing_at(&data);
+        let mut page = 0;
+        let result = append_pages_at_with_raw_observed(
+            data,
+            temp.path().join("books"),
+            "test".into(),
+            sources,
+            stores,
+            None,
+            |boundary, _| {
+                if boundary == AppendPageBoundary::BeforeFileCreate {
+                    assert_eq!(sana.export_lease_count_for_test(), 1);
+                    assert_eq!(v6.export_lease_count_for_test(), usize::from(page > 0));
+                }
+                if boundary == AppendPageBoundary::AfterFileCreate {
+                    assert_eq!(sana.export_lease_count_for_test(), 1);
+                    assert_eq!(v6.export_lease_count_for_test(), usize::from(page > 0));
+                    page += 1;
+                }
+            },
+        )
+        .unwrap();
+        assert!(matches!(result, BookOpResult::Append(_)));
+        assert_eq!(page, 3);
+        assert_eq!(sana.export_lease_count_for_test(), 0);
+        assert_eq!(v6.export_lease_count_for_test(), 0);
     }
 
     #[test]

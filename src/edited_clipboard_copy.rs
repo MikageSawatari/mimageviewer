@@ -47,6 +47,26 @@ impl EditedClipboardPages {
             Self::Spread { left, right } => expects(left) || expects(right),
         }
     }
+
+    fn retain_ai_colorize_exports(
+        &mut self,
+        leases: &mut crate::books::AiColorizeExportLeases,
+        cancel: &AtomicBool,
+    ) -> Result<(), String> {
+        let mut retain = |page: &mut EditedClipboardPage| {
+            if let Some(snapshot) = &page.edits.ai_colorize {
+                page.edits.ai_colorize = Some(leases.retain_snapshot(snapshot, cancel)?);
+            }
+            Ok(())
+        };
+        match self {
+            Self::Single(page) => retain(page),
+            Self::Spread { left, right } => {
+                retain(left)?;
+                retain(right)
+            }
+        }
+    }
 }
 
 pub(crate) struct EditedClipboardCopyPending {
@@ -135,15 +155,38 @@ fn flattened_rgba(image: &egui::ColorImage, matte: crate::capture::JpegMatte) ->
 }
 
 fn run_copy(
-    pages: &EditedClipboardPages,
+    pages: &mut EditedClipboardPages,
     raw: &crate::raw::RawDecodeContext,
     request: EditedClipboardWriteRequest,
     cancel: &Arc<AtomicBool>,
 ) -> EditedCopyResult {
+    run_copy_with_writer(pages, raw, request, cancel, |rgba, size, request| {
+        write_edited_rgba_to_clipboard(size[0] as u32, size[1] as u32, rgba, request)
+    })
+}
+
+fn run_copy_with_writer(
+    pages: &mut EditedClipboardPages,
+    raw: &crate::raw::RawDecodeContext,
+    request: EditedClipboardWriteRequest,
+    cancel: &Arc<AtomicBool>,
+    write: impl FnOnce(&[u8], [usize; 2], EditedClipboardWriteRequest) -> ClipboardImageWriteResult,
+) -> EditedCopyResult {
     let started = std::time::Instant::now();
     let mut size = None;
     let mut ai_results = Vec::new();
-    let result = match render_pages(pages, cancel, Some(raw)) {
+    let mut ai_colorize_leases = crate::books::AiColorizeExportLeases::default();
+    let rendered = pages
+        .retain_ai_colorize_exports(&mut ai_colorize_leases, cancel)
+        .map_err(|message| {
+            if cancel.load(Ordering::Acquire) {
+                ExportRenderError::Cancelled
+            } else {
+                ExportRenderError::Failed(message)
+            }
+        })
+        .and_then(|()| render_pages(pages, cancel, Some(raw)));
+    let result = match rendered {
         Ok(image) => {
             ai_results = image.ai_results;
             let image = image.image;
@@ -155,12 +198,7 @@ fn run_copy(
                 if cancel.load(Ordering::Acquire) {
                     ClipboardImageWriteResult::Superseded
                 } else {
-                    write_edited_rgba_to_clipboard(
-                        image.resolution()[0] as u32,
-                        image.resolution()[1] as u32,
-                        &rgba,
-                        request,
-                    )
+                    write(&rgba, image.resolution(), request)
                 }
             }
         }
@@ -204,7 +242,7 @@ impl App {
         fullscreen: bool,
     ) {
         let started = std::time::Instant::now();
-        let pages = match self.prepare_edited_clipboard_pages(idx, fullscreen) {
+        let mut pages = match self.prepare_edited_clipboard_pages(idx, fullscreen) {
             Ok(pages) => pages,
             Err(message) => {
                 crate::logger::log(format!("Edited clipboard snapshot failed: {message}"));
@@ -244,28 +282,8 @@ impl App {
             Arc::clone(&self.raw_develop_executor),
             self.settings.raw_brightness,
         );
-        let ai_colorize_lease = match &pages {
-            EditedClipboardPages::Single(page) => page
-                .edits
-                .ai_colorize
-                .as_ref()
-                .and_then(|snapshot| snapshot.export_lease()),
-            EditedClipboardPages::Spread { left, right } => left
-                .edits
-                .ai_colorize
-                .as_ref()
-                .and_then(|snapshot| snapshot.export_lease())
-                .or_else(|| {
-                    right
-                        .edits
-                        .ai_colorize
-                        .as_ref()
-                        .and_then(|snapshot| snapshot.export_lease())
-                }),
-        };
         match spawn_worker(ctx.clone(), self.local_ai_activity_lease(), move |cancel| {
-            let _ai_colorize_lease = ai_colorize_lease;
-            run_copy(&pages, &raw, request, cancel)
+            run_copy(&mut pages, &raw, request, cancel)
         }) {
             Ok(pending) => self.edited_clipboard_copy = Some(pending),
             Err(message) => {
@@ -365,6 +383,205 @@ mod worker_tests {
     use std::path::Path;
     use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
+
+    #[test]
+    fn ai_colorize_v6_clipboard_spread_retains_mixed_and_same_models_and_matches_ctrl_e() {
+        use crate::colorize::ColorizeMethod;
+        use crate::export_material::ai_colorize_v6_tests as fixture;
+        for (left_method, right_method) in [
+            (ColorizeMethod::Ai, ColorizeMethod::LightV6Rgb),
+            (ColorizeMethod::LightV6Chroma, ColorizeMethod::LightV6Rgb),
+            (ColorizeMethod::Ai, ColorizeMethod::Ai),
+        ] {
+            let (sana, v6) = fixture::services();
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("source.png");
+            fixture::write_source(&path);
+            let make_page = |method| {
+                let service = if method == ColorizeMethod::Ai {
+                    &sana
+                } else {
+                    &v6
+                };
+                let (item, _) = fixture::item(&path, method, service);
+                Box::new(EditedClipboardPage {
+                    source: item.source,
+                    edits: item.edits,
+                })
+            };
+            let mut pages = EditedClipboardPages::Spread {
+                left: make_page(left_method),
+                right: make_page(right_method),
+            };
+            let cancel = Arc::new(AtomicBool::new(false));
+            let mut leases = crate::books::AiColorizeExportLeases::default();
+            for _ in 0..2 {
+                pages
+                    .retain_ai_colorize_exports(&mut leases, &cancel)
+                    .unwrap();
+            }
+            assert_eq!(
+                sana.export_lease_count_for_test(),
+                usize::from(left_method == ColorizeMethod::Ai)
+            );
+            assert_eq!(
+                v6.export_lease_count_for_test(),
+                usize::from(right_method != ColorizeMethod::Ai)
+            );
+            let actual = render_pages(&pages, &cancel, None).unwrap();
+            let ctrl_page = |method| {
+                let service = if method == ColorizeMethod::Ai {
+                    &sana
+                } else {
+                    &v6
+                };
+                let (item, _) = fixture::item(&path, method, service);
+                ExportPageComposite {
+                    source: item.source,
+                    edits: item.edits,
+                    pdf_render_long_edge: 4096,
+                    source_size_before_ai: [32, 32],
+                    predicted_size: [32, 32],
+                    has_conceal_mask: false,
+                }
+            };
+            let composite = ExportComposite::Spread {
+                left: ctrl_page(left_method),
+                right: ctrl_page(right_method),
+            };
+            let decoded =
+                crate::export_dialog::decode_export_composite(&composite, &cancel, None).unwrap();
+            let expected =
+                crate::export_dialog::render_export_composite_owned(decoded, None, None, &cancel)
+                    .unwrap();
+            assert_eq!(actual.image, expected.image);
+            assert!(
+                actual
+                    .ai_results
+                    .iter()
+                    .all(|info| !info.ai_colorize_skipped)
+            );
+            drop(leases);
+            assert_eq!(sana.export_lease_count_for_test(), 0);
+            assert_eq!(v6.export_lease_count_for_test(), 0);
+        }
+    }
+
+    #[test]
+    fn ai_colorize_v6_clipboard_operation_keeps_both_leases_through_writer_and_terminal() {
+        use crate::colorize::ColorizeMethod;
+        use crate::export_material::ai_colorize_v6_tests as fixture;
+        let raw = crate::raw::RawDecodeContext::new(
+            Arc::new(crate::raw::RawDevelopExecutor::new(1).unwrap()),
+            crate::raw::RawBrightness::None,
+        );
+        for terminal in ["success", "error", "cancel"] {
+            let (sana, v6) = fixture::services();
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("source.png");
+            fixture::write_source(&path);
+            let calls = Arc::new(AtomicUsize::new(0));
+            let page = |method, service| {
+                let (mut item, _) = fixture::item(&path, method, service);
+                let sana = Arc::clone(&sana);
+                let v6 = Arc::clone(&v6);
+                let calls = Arc::clone(&calls);
+                item.edits.ai = Some(crate::books::BookAiSnapshot {
+                    run: Box::new(move |image, cancel| {
+                        assert_eq!(sana.export_lease_count_for_test(), 1);
+                        assert_eq!(v6.export_lease_count_for_test(), 1);
+                        calls.fetch_add(1, Ordering::Relaxed);
+                        if terminal == "error" {
+                            return Err("render fixture failure".into());
+                        }
+                        if terminal == "cancel" {
+                            cancel.store(true, Ordering::Release);
+                        }
+                        Ok(crate::books::BookAiResult {
+                            image: image.clone(),
+                            used_upscale: false,
+                            info: Default::default(),
+                        })
+                    }),
+                });
+                Box::new(EditedClipboardPage {
+                    source: item.source,
+                    edits: item.edits,
+                })
+            };
+            let mut pages = EditedClipboardPages::Spread {
+                left: page(ColorizeMethod::Ai, &sana),
+                right: page(ColorizeMethod::LightV6Rgb, &v6),
+            };
+            let mut written = false;
+            let result = run_copy_with_writer(
+                &mut pages,
+                &raw,
+                request_edited_clipboard_write(),
+                &Arc::new(AtomicBool::new(false)),
+                |rgba, size, _| {
+                    assert_eq!(terminal, "success");
+                    assert_eq!(sana.export_lease_count_for_test(), 1);
+                    assert_eq!(v6.export_lease_count_for_test(), 1);
+                    assert_eq!(size, [64, 32]);
+                    assert_eq!(rgba.len(), 64 * 32 * 4);
+                    written = true;
+                    ClipboardImageWriteResult::Written
+                },
+            );
+            assert_eq!(
+                calls.load(Ordering::Relaxed),
+                if terminal == "success" { 2 } else { 1 }
+            );
+            assert_eq!(written, terminal == "success");
+            match terminal {
+                "success" => assert!(matches!(result.write, ClipboardImageWriteResult::Written)),
+                "error" => assert!(matches!(result.write, ClipboardImageWriteResult::Failed(_))),
+                _ => assert!(matches!(
+                    result.write,
+                    ClipboardImageWriteResult::Superseded
+                )),
+            }
+            assert_eq!(sana.export_lease_count_for_test(), 0);
+            assert_eq!(v6.export_lease_count_for_test(), 0);
+        }
+    }
+
+    #[test]
+    fn ai_colorize_v6_clipboard_worker_decode_error_and_cancel_release_both_models() {
+        use crate::colorize::ColorizeMethod;
+        use crate::export_material::ai_colorize_v6_tests as fixture;
+        let raw = crate::raw::RawDecodeContext::new(
+            Arc::new(crate::raw::RawDevelopExecutor::new(1).unwrap()),
+            crate::raw::RawBrightness::None,
+        );
+        for cancelled in [false, true] {
+            let (sana, v6) = fixture::services();
+            let page = |method, service| {
+                let (item, _) = fixture::item(Path::new("missing.png"), method, service);
+                Box::new(EditedClipboardPage {
+                    source: item.source,
+                    edits: item.edits,
+                })
+            };
+            let mut pages = EditedClipboardPages::Spread {
+                left: page(ColorizeMethod::Ai, &sana),
+                right: page(ColorizeMethod::LightV6Rgb, &v6),
+            };
+            let cancel = Arc::new(AtomicBool::new(cancelled));
+            let actual = run_copy(&mut pages, &raw, request_edited_clipboard_write(), &cancel);
+            if cancelled {
+                assert!(matches!(
+                    actual.write,
+                    ClipboardImageWriteResult::Superseded
+                ));
+            } else {
+                assert!(matches!(actual.write, ClipboardImageWriteResult::Failed(_)));
+            }
+            assert_eq!(sana.export_lease_count_for_test(), 0);
+            assert_eq!(v6.export_lease_count_for_test(), 0);
+        }
+    }
 
     fn page(path: &Path, stage: BakeStage, canonical: bool) -> EditedClipboardPage {
         let params = crate::adjustment::AdjustParams {
@@ -625,14 +842,14 @@ mod worker_tests {
             crate::raw::RawBrightness::None,
         );
         let tmp = tempfile::tempdir().unwrap();
-        let pages = EditedClipboardPages::Single(Box::new(page(
+        let mut pages = EditedClipboardPages::Single(Box::new(page(
             &tmp.path().join("missing.png"),
             BakeStage::Edits,
             false,
         )));
         let request = request_edited_clipboard_write();
         let pending = spawn_worker(ctx, LocalAiActivityLease::new(count), move |cancel| {
-            run_copy(&pages, &raw, request, cancel)
+            run_copy(&mut pages, &raw, request, cancel)
         })
         .unwrap();
         assert!(matches!(

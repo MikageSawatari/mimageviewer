@@ -447,12 +447,16 @@ pub enum ColorizeMethod {
     | Ctrl+E の見開きの書き出し (左右を別に合成) | `export_dialog.rs:559`・`:815`・`:1291` の `lease(left).or_else(\|\| lease(right))` (R2 P2-1) |
 
   - 共通の保持者は、モデルごとに lease を最大 1 つ持ち、操作の終わりまで保持する。
+    実装は `books::AiColorizeExportLeases`。取得は worker だけで行い、確定したページの snapshot を合成まで引き継ぐ。
+    受付の確定結果を捨てて合成時に再導出しない (取得時は利用不可、合成時だけ利用可能となって lease なしで submit する経路を作らない)。
+    一括書き出しは操作中に使う `ExportMaterializer` が保持者を所有し、外側で重ねて取得しない。
   - 外部ツールのように、ページの方式が worker で DB を読んだ後に決まる経路では、worker で方式が決まった後、最初の submit の前に
     そのモデルの lease を取る (操作の開始時に両方を取る形は、使わないモデルのセッションを保持するので採らない)。
   - Ctrl+E の見開きは、左右の両方を共通の保持者に登録する (同じモデルなら 1 つ)。
   - 外部ツールでは、操作単位の `MaterializeSession` (`external_tool.rs:3511`、`materializer.rs:592` (コード)) に保持者を持たせ、ページの間でも保つ。
   - `BookAiMaterials` には両方のサービスを渡し、ページごとの `BookAiColorizeSnapshot` には選んだサービスを持つ。
   - 出力の指紋 (`materializer.rs:1966`〜`:2005` (コード)) には、選んだサービスの確定した利用可否の種別を入れる。
+    `output_cache_params()` の JSON は方式も含む。V6 色差と RGB は推論の鍵を共有するが、出力の指紋は別になる。
 - リモート (1020 §7.2):
   - V6 もリモートでは白黒。
   - 保存値の引き継ぎ (`method`・`ai_mix`・`ai_tags`) は、`method` の新しい 2 値を含めて今の引き継ぎがそのまま効く。

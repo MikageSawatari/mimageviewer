@@ -917,6 +917,15 @@ impl SanaColorizeService {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn export_lease_count_for_test(&self) -> usize {
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .export_leases
+    }
+
     pub(crate) fn install_diagnostic_checkpoint(&self, publisher: CheckpointPublisher) {
         *self
             .shared

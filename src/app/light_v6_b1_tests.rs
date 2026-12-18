@@ -107,12 +107,15 @@ fn light_v6_final_composite_hash_tracks_only_its_model_availability() {
             app.final_composite_params_hash(&params)
         })
     };
-    let mut before = keys();
+    let first_ready = keys();
+    let ready_admission = v6.admission();
+    let mut before = first_ready;
     for admission in [
         Admission::Suspended(SuspensionReason::Remote),
-        Admission::Accepting("v6-reopened".into()),
+        ready_admission.clone(),
         Admission::Closed(ClosedReason::NotInstalled),
     ] {
+        let returns_to_ready = admission == ready_admission;
         v6.set_admission(admission);
         let after = keys();
         assert_eq!(
@@ -122,6 +125,17 @@ fn light_v6_final_composite_hash_tracks_only_its_model_availability() {
         );
         assert_ne!(before[2], after[2]);
         assert_ne!(before[3], after[3]);
+        if returns_to_ready {
+            assert_eq!(first_ready[..2], after[..2]);
+            assert_ne!(
+                first_ready[2], after[2],
+                "Ready -> Suspended -> same Ready must invalidate V6 chroma by revision alone"
+            );
+            assert_ne!(
+                first_ready[3], after[3],
+                "Ready -> Suspended -> same Ready must invalidate V6 RGB by revision alone"
+            );
+        }
         before = after;
     }
     // The reverse direction has the same ownership boundary.
