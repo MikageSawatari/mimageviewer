@@ -260,7 +260,7 @@ mod gpu_tests {
         edit.parameter_before = None;
         let mut ui = super::super::tests::state();
         ui.selected_layer = None;
-        ui.mask.active = true;
+        ui.canvas_mode = CanvasMode::Range;
         let transform = CanvasTransform::fit(
             egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(80., 80.)),
             [8, 8],

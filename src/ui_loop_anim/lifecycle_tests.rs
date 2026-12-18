@@ -386,7 +386,7 @@ pub(super) mod gpu_tests {
         let LoopAnimPhase::Editing(edit) = &mut session.phase else {
             unreachable!()
         };
-        session.ui.mask.active = true;
+        session.ui.canvas_mode = CanvasMode::Range;
         session.ui.mask.target = crate::app::LocalAdjustMaskEditTarget::Base;
         session.ui.mask.radius = 3.;
         let transform = CanvasTransform::fit(

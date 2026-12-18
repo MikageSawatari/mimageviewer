@@ -741,7 +741,7 @@ pub(super) mod gpu_tests {
         let mut state = super::super::tests::state();
         edit.apply_builtin_preset(&mut state, PresetKind::WaterSurface, false)
             .unwrap();
-        assert!(state.mask.active && state.mask.show && state.mask.paint);
+        assert!(state.mask.paint);
         assert_eq!(state.mask.tool, crate::app::LocalAdjustMaskTool::Brush);
         assert_eq!(
             state.mask.target,

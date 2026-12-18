@@ -518,7 +518,7 @@ impl App {
                         edit.history.record_reset(edit.doc.clone(), &doc);
                         edit.doc = Arc::new(doc);
                         edit.clear_previews();
-                        session.ui.select_layer(None);
+                        set_canvas_target(&mut edit, &mut session.ui, None, CanvasMode::Effect);
                         session.ui.mask = MaskUi::default();
                         if let Err(error) = edit.changed() {
                             crate::logger::log(format!("loop_anim: {error}"));

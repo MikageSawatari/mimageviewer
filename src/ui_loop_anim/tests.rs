@@ -2,12 +2,23 @@ use super::*;
 use crate::app::{AppTestEnvForTest, setup_app_for_test};
 use std::path::PathBuf;
 
+// Panel-only fixtures have no Editing/GPU payloads. Product panels supply the
+// transition callback that owns those payloads; event tests use that same path.
+pub(super) fn panel_target(state: &mut LoopAnimUiState, layer: Option<u32>, mode: CanvasMode) {
+    state.canvas_mode = if state.selected_layer != layer {
+        CanvasMode::Effect
+    } else {
+        mode
+    };
+    state.selected_layer = layer;
+}
+
 pub(super) fn state() -> LoopAnimUiState {
     LoopAnimUiState {
         selected_layer: Some(1),
         playback: Playback::Paused(0.0),
         aspect: AspectRatio::Source,
-        export_view: false,
+        canvas_mode: CanvasMode::Effect,
         zoom: 1.0,
         pan: egui::Vec2::ZERO,
         path: Vec::new(),
@@ -15,6 +26,57 @@ pub(super) fn state() -> LoopAnimUiState {
         short_space: None,
         mask: MaskUi::default(),
         view_drag: None,
+    }
+}
+
+#[test]
+fn two_view_split_canvas_uses_output_aspect_and_fits_without_overlap() {
+    let canvas = egui::Rect::from_min_size(egui::pos2(20., 30.), egui::vec2(800., 600.));
+    for size in [[640, 480], [480, 640], [640, 640]] {
+        for aspect in AspectRatio::ALL {
+            let landscape = aspect.ratio(size) > 1.;
+            let (edit, preview) = split_canvas(canvas, landscape);
+            assert_eq!(edit.size(), preview.size());
+            assert!(canvas.contains_rect(edit) && canvas.contains_rect(preview));
+            assert!(!edit.intersects(preview));
+            if landscape {
+                assert_eq!(edit.left(), preview.left());
+                assert_eq!(preview.top() - edit.bottom(), 8.);
+            } else {
+                assert_eq!(edit.top(), preview.top());
+                assert_eq!(preview.left() - edit.right(), 8.);
+            }
+        }
+    }
+}
+
+#[test]
+fn two_view_input_owner_covers_all_effect_kinds_and_fixed_range() {
+    let mut doc = document();
+    doc.layers.truncate(1);
+    let mut ui = state();
+    for kind in EffectKind::ALL {
+        doc.layers[0].effect = kind.effect();
+        ui.canvas_mode = CanvasMode::Effect;
+        let expected = if matches!(
+            kind,
+            EffectKind::Flow | EffectKind::Sway | EffectKind::Ripple
+        ) {
+            InputOwner::Effect
+        } else {
+            InputOwner::Mask
+        };
+        assert_eq!(canvas_input_owner(&doc, &ui), expected, "{kind:?}");
+        ui.canvas_mode = CanvasMode::Range;
+        assert_eq!(canvas_input_owner(&doc, &ui), InputOwner::Mask);
+    }
+    ui.selected_layer = None;
+    for freeze in [None, Some(initial_freeze(doc.work_size))] {
+        doc.freeze = freeze;
+        for mode in [CanvasMode::Effect, CanvasMode::Range] {
+            ui.canvas_mode = mode;
+            assert_eq!(canvas_input_owner(&doc, &ui), InputOwner::Mask);
+        }
     }
 }
 
@@ -235,8 +297,8 @@ fn ripple_handler_limits_addition_keeps_handles_movable_and_deletes_to_one() {
 }
 
 #[test]
-fn ripple_handler_cancels_capture_on_selection_readonly_and_focus_changes() {
-    for cancel in 0..3 {
+fn ripple_handler_cancels_capture_on_selection_and_focus_changes() {
+    for cancel in 0..2 {
         let mut doc = ripple_document();
         let mut state = state();
         let transform = CanvasTransform::fit(
@@ -262,8 +324,7 @@ fn ripple_handler_cancels_capture_on_selection_readonly_and_focus_changes() {
             ..pointer_input(transform.point([0.7, 0.7]))
         };
         match cancel {
-            0 => state.select_layer(None),
-            1 => state.export_view = true,
+            0 => state.selected_layer = None,
             _ => input.focused = false,
         }
         assert!(!handle_canvas_input(

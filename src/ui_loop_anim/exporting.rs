@@ -191,9 +191,7 @@ impl App {
         );
         dialog.set_source_naming(source);
         if let Some(render) = &self.wgpu_render_state {
-            edit.preview = edit
-                .preview
-                .with_editing(&render.device, BTreeMap::new(), None);
+            edit.preview = edit.preview.with_editing(&render.device, BTreeMap::new());
         }
         session.ui.short_space = None;
         session.ui.playback =
@@ -463,6 +461,8 @@ pub(super) fn paint_frozen_canvas(
         .add(egui_wgpu::Callback::new_paint_callback(
             paint.intersect(rect),
             LoopAnimShaderCallback {
+                view: CanvasView::Preview,
+                overlay: None,
                 preview: edit.preview.clone(),
                 doc: edit.doc.clone(),
                 phase,

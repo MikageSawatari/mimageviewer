@@ -73,7 +73,7 @@ mod gpu_tests {
     }
 
     #[test]
-    fn stage_d_water_preset_leaves_export_view_and_accepts_canvas_brush() {
+    fn stage_d_water_preset_accepts_canvas_brush_on_both_layers() {
         let _input = crate::key_input::lock_test_input();
         let render = render_state();
         let ctx = egui::Context::default();
@@ -87,68 +87,78 @@ mod gpu_tests {
             egui::ColorImage::new([64, 48], vec![egui::Color32::WHITE; 64 * 48]),
         );
         let mut ui = super::super::tests::state();
-        ui.export_view = true;
+        ui.canvas_mode = CanvasMode::Range;
         edit.apply_builtin_preset(&mut ui, PresetKind::WaterSurface, false)
             .unwrap();
-        assert!(
-            !ui.export_view,
-            "the preset's next operation is canvas painting"
-        );
-        assert!(ui.mask.active && ui.mask.show && ui.mask.paint);
+        assert_eq!(canvas_input_owner(&edit.doc, &ui), InputOwner::Mask);
+        assert!(ui.mask.paint);
         assert_eq!(ui.mask.tool, crate::app::LocalAdjustMaskTool::Brush);
-        let slot = SlotId::Layer(ui.selected_layer.unwrap());
-        let before = mask::mask_ref(&edit.doc, slot).unwrap().clone();
-        let area = crate::ui_loop_anim::canvas_tests::gpu_tests::area();
-        let transform = CanvasTransform::fit(area.shrink(8.), [64, 48], ui.zoom, ui.pan);
-        let start = transform.point([0.25, 0.4]);
-        let end = transform.point([0.65, 0.6]);
-        let button = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        for events in [
-            vec![],
-            vec![egui::Event::PointerMoved(start), button(start, true)],
-            vec![egui::Event::PointerMoved(end), button(end, false)],
-        ] {
-            ctx.run_ui(
-                egui::RawInput {
-                    focused: true,
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1280., 800.),
-                    )),
-                    events,
-                    ..Default::default()
-                },
-                |ui_canvas| {
-                    ui_canvas.scope_builder(egui::UiBuilder::new().max_rect(area), |ui_canvas| {
-                        canvas(
-                            ui_canvas,
-                            &mut edit,
-                            &mut ui,
-                            0.,
-                            &crate::keymap::Keymap::default(),
-                            &render,
-                            ExportFormat::Mp4,
-                        )
-                        .unwrap();
-                    });
-                },
+        let ids = [
+            ui.selected_layer.unwrap(),
+            edit.doc.layers.last().unwrap().id,
+        ];
+        assert_ne!(ids[0], ids[1]);
+        for id in ids {
+            let mode = ui.canvas_mode;
+            set_canvas_target(&mut edit, &mut ui, Some(id), mode);
+            assert_eq!(canvas_input_owner(&edit.doc, &ui), InputOwner::Mask);
+            let slot = SlotId::Layer(id);
+            let before = mask::mask_ref(&edit.doc, slot).unwrap().clone();
+            let area = crate::ui_loop_anim::canvas_tests::gpu_tests::area();
+            let transform = CanvasTransform::fit(area.shrink(8.), [64, 48], ui.zoom, ui.pan);
+            let start = transform.point([0.25, 0.4]);
+            let end = transform.point([0.65, 0.6]);
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            for events in [
+                vec![],
+                vec![egui::Event::PointerMoved(start), button(start, true)],
+                vec![egui::Event::PointerMoved(end), button(end, false)],
+            ] {
+                ctx.run_ui(
+                    egui::RawInput {
+                        focused: true,
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1280., 800.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui_canvas| {
+                        ui_canvas.scope_builder(
+                            egui::UiBuilder::new().max_rect(area),
+                            |ui_canvas| {
+                                canvas(
+                                    ui_canvas,
+                                    &mut edit,
+                                    &mut ui,
+                                    0.,
+                                    &crate::keymap::Keymap::default(),
+                                    &render,
+                                    ExportFormat::Mp4,
+                                )
+                                .unwrap();
+                            },
+                        );
+                    },
+                )
+                .drop_without_applying_deltas();
+            }
+            assert!(edit.stroke.is_none());
+            assert_ne!(mask::mask_ref(&edit.doc, slot).unwrap(), &before);
+            let evaluated = local_adjust_core::evaluate_mask_before_expand_rect(
+                edit.mask_image.as_ref().as_ref(),
+                &mask::mask_ref(&edit.doc, slot).unwrap().as_spec(),
+                local_adjust_core::MaskRect::full(64, 48),
             )
-            .drop_without_applying_deltas();
+            .unwrap();
+            assert!(evaluated.iter().any(|alpha| *alpha > 0.));
         }
-        assert!(edit.stroke.is_none());
-        assert_ne!(mask::mask_ref(&edit.doc, slot).unwrap(), &before);
-        let evaluated = local_adjust_core::evaluate_mask_before_expand_rect(
-            edit.mask_image.as_ref().as_ref(),
-            &mask::mask_ref(&edit.doc, slot).unwrap().as_spec(),
-            local_adjust_core::MaskRect::full(64, 48),
-        )
-        .unwrap();
-        assert!(evaluated.iter().any(|alpha| *alpha > 0.));
     }
 
     #[test]

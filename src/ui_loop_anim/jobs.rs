@@ -272,8 +272,6 @@ impl Session {
                     let mask = mask::mask_mut(&mut next, slot)
                         .expect("mask job owns the editing document");
                     mask.source = generated;
-                    self.ui.mask.active = true;
-                    self.ui.mask.show = true;
                     self.ui.mask.selected_shape = None;
                     let adopted = match history {
                         MaskJobHistory::Record => edit.adopt(next, false),
@@ -286,6 +284,15 @@ impl Session {
                     };
                     match adopted {
                         Ok(()) => {
+                            if history == MaskJobHistory::Record {
+                                let layer = self.ui.selected_layer;
+                                set_canvas_target(
+                                    &mut edit,
+                                    &mut self.ui,
+                                    layer,
+                                    CanvasMode::Range,
+                                );
+                            }
                             if history == MaskJobHistory::ExtendPreset {
                                 // A preset selects a new procedural mask, whose
                                 // original range is not the manual Base target.

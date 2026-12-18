@@ -80,7 +80,7 @@ AI 拡大中の Esc も egui / native の両経路で消費し、discard の再 
 FSの入力所有権・permit・native/egui両方の消費は既存App側に残す。Ctrl+Shift+Zは頂点戻しに一致せず
 Redoへ進む。対象変更は保留の確定後に図形選択を外し、道具変更だけでは図形選択を外さない。
 ループ側も同じ判断を使う。未確定Polygonの頂点戻しをtool変更・文書履歴より先に扱う。
-ループの編集OFFでは点列と選択を外し、LaDeleteShape／LaConfirmPolygonで文書を変更しない。
+ループは `canvas_input_owner` が Effect の間、LaDeleteShape／LaConfirmPolygon・多角形の頂点戻しで文書を変更しない。Mask の間だけマスク操作へ配送する。選択・CanvasMode の変更は `set_canvas_target` に集約し、持ち主または選択IDが変われば筆を確定し、未確定の多角形・図形選択・点・波紋ドラッグ・ビューのドラッグ・短押しSpaceを捨てる。選択IDが変われば種類によらずEffect、同じIDの履歴ではモードを保つ。
 塗る／消すの変更は進行中の筆を打ち切らず、筆は押下時のpaintを離上まで保持する。
 道具変更やfocus喪失は適用済みを確定し、未完の囲み／図形作成を捨てる。Escはworkの取消。
 詳しくは[段Bの対応表](sns-animation-tool-stage-b-implementation.md#第2段の分岐対応表-b)を参照。
@@ -91,8 +91,9 @@ Redoへ進む。対象変更は保留の確定後に図形選択を外し、道�
 書き出し中のEscは取消要求だけで、終端まで画面を保持する。ExportDoneのEsc/×/閉じるはEditingへ戻る。
 これらの子画面ではLa*へ配送しない。ExportDialogはSpace/Enter/Escを、Exporting・ExportDone・ConfirmReset・ConfirmClearFixedはSpace/Escをeguiとnativeの両配送で消費し、背面の再生・道具へ渡さない。後者はEnterを消費せず、専用のEnter確定操作を設けない。ConfirmClearFixedのEsc/×/「やめる」は削除取消でEditingへ戻り、背面のモーダルを閉じない。Spaceは背面の再生へ渡さない。
 
-LaShowMask・LaPaintAdd/Erase・LaToolBrush〜Ellipse・LaConfirmPolygon・LaDeleteShape・LaSpacePan・
+LaPaintAdd/Erase・LaToolBrush〜Ellipse・LaConfirmPolygon・LaDeleteShape・LaSpacePan・
 LaScrubZoomHold は、App の実効 Keymap をそのまま使う。利用者の変更と `none` に従う。
+LaTool* は押し直しも含め Range へ切り替える。LaShowMask は実効割当を消費するだけで表示を変えず、`fixed_key_overridden` にも残す（Escに割り当てても閉じない）。
 元に戻すは `UndoLastAction` の実効割当。やり直しは既存アプリの固定 Ctrl+Y / Ctrl+Shift+Z。
 筆／図形のドラッグ・ビューのドラッグ・ポインター保持中は履歴を操作しない。
 
@@ -118,7 +119,7 @@ MaskJobPendingのEscは取消を立て、終端を待ってEditingへ戻る。�
 
 ホイールでズーム、中ボタン／LaSpacePan の保持ドラッグでパン、LaScrubZoomHold の保持ドラッグで
 左右ズーム。筆系の Shift+ホイールは既存の半径変更 helper を使う。
-書き出しの枠で見る間は画像上の道具、wheelズーム、中ボタンpan、文書Undo/Redoを受け付けない。
+Editing は編集とプレビューの2枚。新しい押下・wheel・パン・左右ズームの開始は編集の枠内だけで受け付け、画像内判定より先に枠を判定する。捕捉済みのドラッグは枠外へ出ても継続する。プレビューは入力を受けない。子画面の間もpointerの最後の位置を更新し、戻った直後のwheelが古い編集位置を使わない。
 名前は IME helper を使い、その編集中は La*・固定キー・画面の Undo を受け付けない。
 数値の文字編集は `track_drag_value_focus` の wrapper へ登録する。描画前の所有を保持して、
 Esc で数値の focus 契約が消えた後もモーダルを閉じず、Space は欄へ残す。

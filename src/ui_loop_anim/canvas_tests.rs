@@ -6,6 +6,7 @@ pub(super) mod gpu_tests {
     use super::*;
     use crate::app::{LocalAdjustMaskEditTarget as Target, LocalAdjustMaskTool as Tool};
     use local_adjust_core::{LocalMask, MaskRect, RasterVectorMask};
+    include!("two_view_input_tests.rs");
 
     pub(in crate::ui_loop_anim) fn render_state() -> egui_wgpu::RenderState {
         crate::test_gpu_group::assert_gpu_test_group();
@@ -90,8 +91,8 @@ pub(super) mod gpu_tests {
         doc.basis.composed_size = doc.work_size;
         doc.layers[0].mask = mask;
         let mut state = super::super::tests::state();
+        state.canvas_mode = CanvasMode::Range;
         state.mask = MaskUi {
-            active: true,
             tool,
             radius: 2.,
             ..Default::default()
@@ -359,7 +360,14 @@ pub(super) mod gpu_tests {
                     egui::Pos2::ZERO,
                     egui::vec2(320., 614.),
                 )),
-                |ui| mask::tool_panel(ui, &mut next, &mut session.ui),
+                |ui| {
+                    mask::tool_panel_with_target(
+                        ui,
+                        &mut next,
+                        &mut session.ui,
+                        &mut |state, id, mode| set_canvas_target(edit, state, id, mode),
+                    )
+                },
             )
             .inner;
         edit.mask_ui_changed(&mut session.ui, &before);
@@ -434,8 +442,7 @@ pub(super) mod gpu_tests {
     }
 
     #[test]
-    fn mask_edit_off_widget_discards_outline_and_blocks_delete_and_confirm() {
-        use egui_kittest::kittest::Queryable;
+    fn effect_mode_transition_discards_outline_and_blocks_delete_and_confirm() {
         let _input = crate::key_input::lock_test_input();
         let render = render_state();
         let ctx = egui::Context::default();
@@ -459,9 +466,13 @@ pub(super) mod gpu_tests {
             .with_context_setup(crate::ui_fonts::configure_fonts)
             .build_ui_state(move |ui, s: &mut Session| widgets(ui, s, &renderer), s);
         harness.run();
-        harness.get_by_label("マスクを編集").click();
+        let s = harness.state_mut();
+        let LoopAnimPhase::Editing(editing) = &mut s.phase else {
+            panic!()
+        };
+        set_canvas_target(editing, &mut s.ui, Some(1), CanvasMode::Effect);
         harness.run();
-        assert!(!harness.state().ui.mask.active);
+        assert_eq!(harness.state().ui.canvas_mode, CanvasMode::Effect);
         assert!(harness.state().ui.mask.polygon.is_empty());
         assert!(harness.state().ui.mask.selected_shape.is_none());
         harness.key_press(egui::Key::Delete);
@@ -505,7 +516,7 @@ pub(super) mod gpu_tests {
         let render = render_state();
         let ctx = egui::Context::default();
         let mut s = fixture(&render, &ctx, manual(), Tool::Brush);
-        s.ui.mask.active = false;
+        s.ui.canvas_mode = CanvasMode::Effect;
         let LoopAnimEffect::Ripple(mut ripple) = EffectKind::Ripple.effect() else {
             panic!()
         };
@@ -962,7 +973,7 @@ pub(super) mod gpu_tests {
         for cancel in [false, true] {
             let ctx = egui::Context::default();
             let mut s = fixture(&render, &ctx, manual(), Tool::Brush);
-            s.ui.mask.active = false;
+            s.ui.canvas_mode = CanvasMode::Effect;
             let LoopAnimEffect::Ripple(mut ripple) = EffectKind::Ripple.effect() else {
                 panic!()
             };
@@ -1022,7 +1033,7 @@ pub(super) mod gpu_tests {
         let render = render_state();
         let ctx = egui::Context::default();
         let mut s = fixture(&render, &ctx, manual(), Tool::Brush);
-        s.ui.mask.active = false;
+        s.ui.canvas_mode = CanvasMode::Effect;
         Arc::make_mut(&mut edit_mut(&mut s).doc).layers[0].effect = EffectKind::Flow.effect();
         frame(&ctx, &render, &mut s, vec![]);
         frame(
@@ -1761,7 +1772,9 @@ pub(super) mod gpu_tests {
             },
         )
         .drop_without_applying_deltas();
-        let start = canvas_rect.center();
+        let start = split_canvas(canvas_rect, s.ui.aspect.ratio(edit(&s).doc.work_size) > 1.)
+            .0
+            .center();
         let end = start + egui::vec2(60., 30.);
         let events = vec![
             egui::Event::PointerMoved(start),
@@ -1989,6 +2002,7 @@ pub(super) mod gpu_tests {
             key(egui::Key::Z, egui::Modifiers::CTRL),
         );
         assert_eq!(s.ui.selected_layer, Some(1));
+        assert_eq!(s.ui.canvas_mode, CanvasMode::Effect);
         assert!(s.ui.mask.polygon.is_empty());
         assert!(s.ui.mask.selected_shape.is_none());
         assert!(s.ui.path.is_empty());

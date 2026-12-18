@@ -6,8 +6,6 @@ use local_adjust_core::{LocalAdjustmentLayer, LocalMask, MaskRect};
 
 #[derive(Clone)]
 pub(super) struct MaskUi {
-    pub active: bool,
-    pub show: bool,
     pub tool: Tool,
     pub target: Target,
     pub paint: bool,
@@ -34,8 +32,6 @@ pub(super) struct MaskUi {
 impl Default for MaskUi {
     fn default() -> Self {
         Self {
-            active: false,
-            show: true,
             tool: Tool::Brush,
             target: Target::None,
             paint: true,
@@ -1014,16 +1010,13 @@ pub(super) const TOOLS: [(Tool, crate::keymap::KeyAction, &str); 12] = {
     ]
 };
 
-pub(super) fn tool_panel(
+pub(super) fn tool_panel_with_target(
     ui: &mut egui::Ui,
     doc: &mut LoopAnimDoc,
     state: &mut LoopAnimUiState,
+    set_target: &mut impl FnMut(&mut LoopAnimUiState, Option<u32>, CanvasMode),
 ) -> bool {
     let slot = state.selected_layer.map_or(SlotId::Freeze, SlotId::Layer);
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut state.mask.active, "マスクを編集");
-        ui.checkbox(&mut state.mask.show, "マスクを表示");
-    });
     let Some(mask) = mask_ref(doc, slot) else {
         return false;
     };
@@ -1046,6 +1039,9 @@ pub(super) fn tool_panel(
         });
     }
     if effective_target(mask, state.mask.target).is_none() {
+        if full {
+            ui.weak("筆で塗るには、マスクの種類を「手動」にします");
+        }
         if matches!(mask.source, LocalMask::Segmentation(_)) {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut state.mask.paint, true, "塗る");
@@ -1058,9 +1054,10 @@ pub(super) fn tool_panel(
         for (tool, _, label) in TOOLS {
             if ui
                 .selectable_value(&mut state.mask.tool, tool, label)
-                .changed()
+                .clicked()
             {
-                state.mask.active = true;
+                let id = state.selected_layer;
+                set_target(state, id, CanvasMode::Range);
             }
         }
     });
@@ -1300,7 +1297,6 @@ mod normalized_handle_tests {
             egui::Vec2::ZERO,
         );
         let ui = MaskUi {
-            active: true,
             target: Target::Base,
             ..Default::default()
         };

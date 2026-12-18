@@ -39,6 +39,11 @@ struct Capture {
     modifiers: egui::Modifiers,
 }
 impl PointerOwner {
+    // Child phases do not dispatch canvas input. Retain their final observation
+    // so the first wheel after returning cannot use an old editing position.
+    pub(super) fn observe_position(&mut self, ctx: &egui::Context) {
+        self.position = ctx.input(|i| i.pointer.interact_pos());
+    }
     pub(super) fn processed(&self, frame: u64) -> bool {
         self.frame == Some(frame)
     }

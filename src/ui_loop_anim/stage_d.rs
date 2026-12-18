@@ -272,7 +272,8 @@ impl Editing {
         self.finish_parameters();
         self.adopt(applied.doc, false)?;
         if let Some(id) = applied.selected_layer {
-            state.select_layer(Some(id));
+            let mode = state.canvas_mode;
+            set_canvas_target(self, state, Some(id), mode);
             // A preset creates a new editing context. Do not carry a target
             // from the previously selected layer into its new mask source.
             state.mask.target = match &mask::mask_ref(&self.doc, SlotId::Layer(id))
@@ -297,9 +298,6 @@ impl Editing {
                 Ok(None)
             }
             PresetFollowUp::Brush => {
-                state.export_view = false;
-                state.mask.active = true;
-                state.mask.show = true;
                 state.mask.tool = crate::app::LocalAdjustMaskTool::Brush;
                 state.mask.target = crate::app::LocalAdjustMaskEditTarget::Base;
                 state.mask.paint = true;
