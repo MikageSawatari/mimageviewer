@@ -40,12 +40,28 @@
 
 ## 1. 優先候補
 
-### 1.1160 複数ウィンドウで、F12 で動画をメインの窓へ移した後、ほかの窓をクリックすると、メインの窓の動画が閉じて一覧に戻る (相談) — §1.1149 のサブ PC2 の確認 (2026-12-18)
+### 1.1160 複数ウィンドウで、一度裏で再生を続けた (待機になった) 動画の窓から F12 で動画をメインの窓へ移すと、その後ほかの窓をクリックしたときにメインの窓の動画が閉じて一覧に戻る (相談) — §1.1149 のサブ PC2 の確認 (2026-12-18)
 
-- 状態: 起票 (統括)。出荷済み (v6.3.0 と同じ動き)。退行ではない。通常の操作で毎回起こる。データは失われない (開き直せる)。直すなら detached-rework-plan §2 から設計する。
-- 観測 (サブ PC2 の Claude、master 3b351742b、§1.1149 の確認 F-3): 複数ウィンドウで F12 で動画をメインの窓の中へ移した後、画像の窓のタイトルバーを 1 回押すと、メインの窓の動画が閉じて一覧に戻った。ログ: `detached-activation source=NonClientClick decision=Accepted` → `presentation-borderless reason=prepare_viewer_presentation_close_terminal` → `fullscreen presenter stopped`。
-- 経路 (§1.1149 のセッション、コードから): 切り替えで `park_detached_viewer_for_handoff` がメインの窓の動画の context を待機にしようとするが、`build_parked_live_media_window_snapshot` と `build_active_detached_image_window_snapshot` は `viewer_session_is_detached()` でないと None を返すので、`park_without_snapshot` で閉じる。§1.1157 と同じ落ち先だが、原因は素材不足ではなく、メインの窓に出ている context に待機を作る道が無いこと。関数の本文は v6.3.0 (4e6f6dda5) と同じ。
-- 案 (UX の相談): (a) メインの窓の動画を、再生を続けたまま待機として残す。(b) 切り替えの前に動画の窓へ戻し、そこで待機にする。(c) 閉じるのを仕様とし、マニュアルに書く。
+- 状態: 起票 (統括)。出荷済み (v6.3.0 と同じ動き)。退行ではない。下の条件がそろうと毎回起こる (通常の操作で当たり得る)。データは失われない (開き直せる)。直すなら detached-rework-plan §2 から設計する。
+- 起こる条件 (§1.1149 のセッション、2 回の確認のログとコードから):
+  1. 複数ウィンドウで動画を動画の窓で開く。
+  2. その後、ほかの窓で画像などを開き、動画の窓が裏で再生を続ける状態 (ParkedLive) に一度なる。このとき動画は main の context から別の context へ移る (ログ `kind=binding action=transfer_live window_id=3 from=ViewerContextId(0) to=ViewerContextId(1)`、`park_legacy_live_media`)。
+  3. 動画の窓へ戻ってから F12 で動画をメインの窓へ移す。
+  4. ほかの窓 (画像の窓など) をクリックして切り替える。
+  - 2 を経ずに、開いた直後の動画の窓から F12 で移した場合は閉じない (観測: サブ PC2 の Claude、F のやり直しの F-10、18:54:22.9。動画は main の context 0 のままで、F12 の時点で window の binding が外れる: `unbind window_id=2 context=ViewerContextId(0)`)。F12 の後に全画面を経たか (F11) は関係しない。
+- 観測 (サブ PC2 の Claude、master 3b351742b):
+  - 起こった例 (前回の F-3): 動画は E で一度待機になった後に F12 でメインへ移っていた。画像の窓のタイトルバーを 1 回押すと、メインの窓の動画が閉じて一覧に戻った。ログ: `detached-activation source=NonClientClick decision=Accepted` → `presentation-borderless reason=prepare_viewer_presentation_close_terminal` → `unbind window_id=3 context=ViewerContextId(1)` → `fullscreen presenter stopped`。
+  - 起こらなかった例 (F のやり直しの F-10): 上のとおり。動画は閉じず再生を続けた。
+- 経路 (§1.1149 のセッション、コードから):
+  - F12 でメインへ移すとき、`finish_active_detached_session_close_owned` は、窓の持ち主が main の context のときだけ window の binding を外す (`owner == self.viewer_context_main()`)。待機を経た動画の context (main 以外) は、消えた動画の窓の binding を持ったまま、メインの窓に表示される。
+  - ほかの窓への切り替えで `park_detached_viewer_for_handoff` がこの context を外へ出す側として扱い、待機にしようとする。しかし `build_parked_live_media_window_snapshot` と `build_active_detached_image_window_snapshot` は `viewer_session_is_detached()` でないと None を返すので、`park_without_snapshot` で閉じる。
+  - main の context のままなら、外へ出す側の context が無く (source が None)、何もせずに切り替わるので、メインの窓の表示は残る。
+  - §1.1157 と同じ落ち先だが、原因は素材不足ではなく、「main 以外の context がメインの窓に出ている」状態を作ってしまうこと (待機の作り方が無い、binding が残る)。関係する関数の本文は v6.3.0 (4e6f6dda5) と同じ。
+- 案 (UX の相談。どれも直すなら §2 からの設計):
+  - (a) F12 でメインへ移すとき、main 以外の context の動画も main の context へ移す (待機を経ない場合と同じ状態にそろえる)。待機を経ない場合の挙動 (閉じない) に合わせる案で、状態の組み合わせが減る。
+  - (b) メインの窓の動画を、再生を続けたまま待機として残す。
+  - (c) 切り替えの前に動画の窓へ戻し、そこで待機にする。
+  - (d) 閉じるのを仕様とし、マニュアルに書く (ただし待機を経たかどうかで挙動が変わるのは利用者から見えにくい)。
 
 ### 1.1159 環境設定の「現在動作中」が、TensorRT を選んでいてもワーカーの起動前は「DirectML」と出る — §1.1122 のサブ PC の確認 (2026-12-18)
 
