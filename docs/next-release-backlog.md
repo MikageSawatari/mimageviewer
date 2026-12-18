@@ -91,12 +91,22 @@
 - ライセンス (利用者の決定): V6 の重みは CC BY-NC-SA 4.0。出力の扱いには触れず、ダウンロードのときにライセンスの説明を出すだけにする。
 - 未決: CPU での実行・配る場所・UI と既定・V6 色差の入力の寸法・V6 を使う AI のモード (設計書で利用者に確認する)。GPU での計測 (DirectML で動くか、時間、VRAM) は未実施。
 
-### 1.1155 複数ウィンドウのシナリオのテスト `realmachine55_parked_drag_reactivates_without_page_delivery` が lib 全件の中でだけ 1 回落ちた (間欠、原因は未調査) — master の lib 全件 (2026-12-18)
+### 1.1155 複数ウィンドウのシナリオのテスト `realmachine55_parked_drag_reactivates_without_page_delivery` が lib 全件の中でだけ 1 回落ちた (間欠、テストの前提の誤り・修正済み) — master の lib 全件 (2026-12-18)
 
-- 状態: 起票 (統括)。v6.4 の公開前に原因を確かめる候補。直す前に、落ちる条件を特定する。
+- 状態: 修正済み (テストだけ、2026-12-18、ブランチ `claude/flaky-mw55-1155-e85262`、master 未取り込み)。独立実装レビュー Astra 1 回目 ACCEPT (P3 2 件はコメントで対応)。製品側の件は §1.1157 へ分けた。
 - 観測 (統括、テストのログから): master 9ee3edbbb の lib 全件 (2026-12-18 14:28〜14:56、27,162 件) で、この 1 件だけが失敗した (1.14 秒)。`src/app/multiwindow_scenario_tests.rs:1019` の `assert_eq!(app.detached_window_state(first), Some(DetachedWindowState::Parked))` が `left: None` で落ち、1277 行の `join().unwrap()` へ伝わった。2 つ目の別窓を開いた直後に、1 つ目の別窓の状態が無くなっている。
 - 単独では落ちない (統括): 同じ master で `test(/realmachine5[05]_/)` (102 件、このテストを含む) を 5 回流し、5 回とも全件成功。前回までの lib 全件 (12-17 の 3 回) では、このテストは落ちていない。
-- 未確認: 負荷の高い全件の中でだけ起きる理由 (時間・フレームの間隔・共有の状態への依存など)。テストの不備か製品の経路かも分かっていない。detached の述語に触れる可能性があるので、直すなら `docs/detached-rework-plan.md` §2 の手順を踏む。
+- 未確認 (起票時): 負荷の高い全件の中でだけ起きる理由 (時間・フレームの間隔・共有の状態への依存など)。テストの不備か製品の経路かも分かっていない。detached の述語に触れる可能性があるので、直すなら `docs/detached-rework-plan.md` §2 の手順を踏む。
+- 原因 (調査担当 flaky-mw55-1155、2026-12-18、テストのログとコードから): **テストの前提の誤り**。1 つ目の別窓の表示は、worker が実ファイル `first.png` を読み終えることに依存している。テストはそれを固定の 3 フレームで済ませているので、読み込みが 3 フレームで終わらないと失敗する。
+  - テストが `source_texture_test_support::seed` で主の fs_cache に入れた項目は、別窓の文脈が items の世代を改めたときに捨てられる (`[fs-generation] stale entry discarded cache=fs_cache idx=0 ... actual_generation=0`)。表示は、`open_fullscreen(0)` が出した実ファイルの読み込みの結果だけになる (成功時の記録: フレーム 1 は `LoadPending`、フレーム 2 で `DisplayReady(LiveCache)`、スナップショットの tex は 600x900)。
+  - 2 つ目を開く時点で 1 つ目に表示テクスチャが無いと、`build_active_detached_image_window_snapshot` が `no_display_texture` で None を返す。すると `park_detached_viewer_for_handoff` が既存の規則どおり `close_active_context` (`park_without_snapshot`) へ進み、1 つ目の runtime を外す。これで `detached_window_state(first)` が None になる。製品の経路は設計どおりに動いている。
+  - 再現 (調査担当、決定的): 1 つ目の `fs_pending[0].rx` を 3 フレームの間だけ空の channel と差し替え、その後に戻すと、毎回同じ assert (`left: None`) で落ちる。ログは `build_active_snapshot_failed reason=no_display_texture` → `park_current_active_detached result=close_active_context` → `to=Removed reason=park_without_snapshot`。負荷試験 (realmachine50/55 系 102 件 × 20 回、24 並列) では 2,040 回とも成功し、偶然には再現しなかった。計装の差分とログは共有メモの `flaky-1155-diag.patch` / `flaky-1155-hold-repro.log`。
+  - 同じ形 (grid から開いた別窓を固定フレームの後に park する) の箇所: 同じ関数の `ActiveSibling` の 2 つ目の窓、`realmachine55_repeated_client_resume_case(true, true)` の sibling。
+- 直し方 (設計担当): テストだけを直す。固定のフレーム数の後に、その窓の文脈の事実 (今のページの `fs_pending` が無く、`resolve_fs_display_material` が返る) が成り立つまでフレームを進める。同じファイルの `stable_paint_frame` / `wait_for_scenario_frames` と同じ作法で、期限は失敗の検出にだけ使う。製品の経路と detached の述語は変えないので、`detached-rework-plan.md` §11 の記録は要らない。
+- 製品側 (§1.1157 へ分けた): 1 つ目の窓に表示できる素材が無いうちに一覧から別の画像を開くと、1 つ目は待機にならずに閉じる (`park_without_snapshot`)。通常の一覧のダブルクリックは `ViewerContextDescriptor::Image` から新しい文脈を作り、親フォルダを走査し直すので、メインの一覧のサムネイルでは代わりにならない (Astra の実装レビューの指摘、コードで確認)。テストが通る fork の経路だけがサムネイルを複製する。実機では未確認。
+- 実装 (Codex gpt-6.1-sol / high、`src/app/multiwindow_scenario_tests.rs` だけ): `wait_for_detached_page_display_ready` (その窓の文脈で、今のページに `fs_pending` が無く `resolve_fs_display_material(page, true)` が返るまでフレームを進める。成り立っていればフレームを回さない。期限 10 秒は失敗の検出だけ)。入れた所は、1 つ目の窓の固定 3 フレームの後、ActiveSibling の 2 つ目の窓 (park の前の ROOT の 3 フレームの後)、`realmachine55_repeated_client_resume_case` の retained sibling。回帰テスト 2 本 (`realmachine55_parked_drag_survives_first_decode_after_fixed_frames`・`realmachine50_parked_active_sibling_survives_second_decode_after_root_frame`) は、読み込みの結果の rx を固定フレームの間だけ預かる。コミットは 6ba93ae63・873715019・4cb221a7f。
+- 検証 (設計担当、run-heavy): helper を一時的に何もしない形にすると、回帰テスト 2 本がどちらも落ちた (First は Parked の assert で `left: None`、Second は `locate_window_context(second)` が None)。待つ形では `test(/multiwindow_scenario_tests::/) | test(/realmachine5[05]_/)` の 164 件 × 3 回 (nextest の stress) が全部成功 (873715019。4cb221a7f はコメントだけの変更)。lib 全件は統括が取り込みの後に流す。
+- レビュー: Astra (gpt-6.3-astra / high) 1 回目 ACCEPT。症状パッチではなく完了の事実を待つ修正と判断。P3 2 件 (Second の失敗の行のコメント、helper の paged の説明) を 4cb221a7f で直した。製品側を P2 の別件として挙げた (上の §1.1157)。agy (gemini-4-neon-high) の第 3 の意見も ACCEPT で、同じ P3 2 件を独立に挙げた (どちらも事実)。agy は製品側をサムネイルで救われる前提で答えており、読む範囲を閉じていたため descriptor の経路には触れていない。所要 238 秒、開始時の 5 時間枠は残り 93%。
 
 ### 1.1154 動画の映像の説明文と、言い回しが違っても見つかる検索 (検討、版は未定) — 5ch >>202 の要望から (2026-12-18)
 
