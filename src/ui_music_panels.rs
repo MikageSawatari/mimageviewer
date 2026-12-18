@@ -513,10 +513,7 @@ fn draw_music_panel_close_icon(painter: &egui::Painter, rect: egui::Rect) {
 /// ツールチップにショートカットを併記する ("ミュート" + Some("M") → "ミュート [M]")。
 /// 動画 native HUD の `native_label_with_shortcut` 相当。未割り当て (None / 空) はラベルのみ。
 fn label_with_shortcut(label: &str, chord: Option<&str>) -> String {
-    match chord {
-        Some(c) if !c.trim().is_empty() => format!("{label} [{c}]"),
-        _ => label.to_string(),
-    }
+    crate::keymap::format_shortcut_label(label, chord)
 }
 
 /// 秒を `mm:ss` / `h:mm:ss` に整形する (負値は 0)。
@@ -2251,7 +2248,10 @@ impl App {
             self.video_playback_speed = s;
         }
         if toggle_effects {
-            self.toggle_audio_effects_bypass(ui.ctx());
+            self.toggle_audio_effects_bypass(
+                ui.ctx(),
+                crate::app::VideoKeyActionSurface::EguiMusic,
+            );
         }
         if toggle_mute {
             self.video_session_muted = !muted;
@@ -3641,8 +3641,12 @@ fn draw_music_falling_control(
                 let up = keymap.first_chord_label(crate::keymap::KeyAction::VideoVolumeUp);
                 let down = keymap.first_chord_label(crate::keymap::KeyAction::VideoVolumeDown);
                 match (up, down) {
-                    (Some(u), Some(d)) => format!(" [{u} / {d}]"),
-                    (Some(s), None) | (None, Some(s)) => format!(" [{s}]"),
+                    (Some(u), Some(d)) => {
+                        crate::keymap::format_shortcut_label("", Some(&format!("{u} / {d}")))
+                    }
+                    (Some(s), None) | (None, Some(s)) => {
+                        crate::keymap::format_shortcut_label("", Some(&s))
+                    }
                     (None, None) => String::new(),
                 }
             };
@@ -4234,6 +4238,27 @@ pub fn draw_music_normalize_snapshot_fixture(ui: &mut egui::Ui) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn music_speed_tooltip_bracket_keys_are_readable() {
+        assert_eq!(label_with_shortcut("speed", Some("M / N")), "speed [M / N]");
+        let map = crate::keymap::Keymap::empty();
+        let keys = [
+            map.ui_chord_label(crate::keymap::KeyAction::VideoSpeedUp)
+                .unwrap(),
+            map.ui_chord_label(crate::keymap::KeyAction::VideoSpeedDown)
+                .unwrap(),
+        ]
+        .join(" / ");
+        assert_eq!(
+            label_with_shortcut(
+                "再生速度 (ホイールで変更、ダブルクリックで x1)",
+                Some(&keys)
+            ),
+            "再生速度 (ホイールで変更、ダブルクリックで x1) (キー: ] / [)"
+        );
+        assert_eq!(label_with_shortcut("speed", None), "speed");
+    }
+
     #[test]
     fn boundary_advance_1023_music_input_during_folder_move_only_drops_in_advance_mode() {
         for advance in [false, true] {

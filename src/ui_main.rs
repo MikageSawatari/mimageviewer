@@ -2100,7 +2100,10 @@ fn rating_tooltip(keymap: &Keymap, idx: usize) -> String {
 
 fn folder_rating_tooltip(keymap: &Keymap) -> String {
     match keymap.rating_chord_summary_label(true) {
-        Some(label) => format!("このフォルダ / ZIP / PDF のレーティング [{label}]"),
+        Some(label) => crate::keymap::format_shortcut_label(
+            "このフォルダ / ZIP / PDF のレーティング",
+            Some(&label),
+        ),
         None => "このフォルダ / ZIP / PDF のレーティング".to_string(),
     }
 }
@@ -19325,12 +19328,12 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         let tree_prev_hint = self
             .keymap
             .ui_chord_label(crate::keymap::KeyAction::GridTreeFolderPrev)
-            .map(|key| format!(" [{key}]"))
+            .map(|key| crate::keymap::format_shortcut_label("", Some(&key)))
             .unwrap_or_default();
         let tree_next_hint = self
             .keymap
             .ui_chord_label(crate::keymap::KeyAction::GridTreeFolderNext)
-            .map(|key| format!(" [{key}]"))
+            .map(|key| crate::keymap::format_shortcut_label("", Some(&key)))
             .unwrap_or_default();
 
         let ctx = &ui.ctx().clone();

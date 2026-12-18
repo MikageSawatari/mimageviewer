@@ -9069,6 +9069,20 @@ fn reserved_binding_overlaps_scope(
     reserved_scope == KeyContext::Global || command_scopes_overlap(binding_scope, reserved_scope)
 }
 
+/// Shared suffix for user-configurable shortcut names on every UI surface.
+pub fn format_shortcut_label(label: &str, keys: Option<&str>) -> String {
+    match keys {
+        Some(keys) if !keys.trim().is_empty() => {
+            if keys.contains('[') || keys.contains(']') {
+                format!("{label} (キー: {keys})")
+            } else {
+                format!("{label} [{keys}]")
+            }
+        }
+        _ => label.to_owned(),
+    }
+}
+
 impl Keymap {
     pub fn empty() -> Self {
         Self::default()
@@ -9512,9 +9526,7 @@ impl Keymap {
     }
 
     pub fn ui_action_label(&self, label: &str, action: KeyAction) -> String {
-        self.ui_chord_label(action)
-            .map(|key| format!("{label} [{key}]"))
-            .unwrap_or_else(|| label.to_owned())
+        format_shortcut_label(label, self.ui_chord_label(action).as_deref())
     }
 
     pub fn ui_action_parenthesis_label(&self, label: &str, action: KeyAction) -> String {
@@ -9540,7 +9552,9 @@ impl Keymap {
             })
             .or_else(|| chords.first());
         chord
-            .map(|chord| format!("個別設定を解除 [{}]", chord.ui_parts(false).join("+")))
+            .map(|chord| {
+                format_shortcut_label("個別設定を解除", Some(&chord.ui_parts(false).join("+")))
+            })
             .unwrap_or_else(|| "個別設定を解除".to_owned())
     }
 
@@ -9655,19 +9669,12 @@ impl Keymap {
     }
 
     pub fn first_chord_bracket_label(&self, label: &str, action: KeyAction) -> String {
-        match self.first_chord_label(action) {
-            Some(key_label) => format!("{label} [{key_label}]"),
-            None => label.to_owned(),
-        }
+        format_shortcut_label(label, self.first_chord_label(action).as_deref())
     }
 
     pub fn chord_list_bracket_label(&self, label: &str, action: KeyAction) -> String {
         let key_labels = self.chord_labels(action);
-        if key_labels.is_empty() {
-            label.to_owned()
-        } else {
-            format!("{label} [{}]", key_labels.join(" / "))
-        }
+        format_shortcut_label(label, Some(&key_labels.join(" / ")))
     }
 
     pub fn compact_single_key_label(&self, action: KeyAction) -> Option<&'static str> {
@@ -9684,10 +9691,7 @@ impl Keymap {
     }
 
     pub fn compact_action_label(&self, label: &str, action: KeyAction) -> String {
-        match self.compact_single_key_label(action) {
-            Some(key_label) => format!("{label} [{key_label}]"),
-            None => label.to_owned(),
-        }
+        format_shortcut_label(label, self.compact_single_key_label(action))
     }
 
     pub fn resolve_first_action_for_chord(
@@ -18860,6 +18864,62 @@ mod tests {
             keymap.first_chord_action_label("代表サムネイル", KeyAction::GridPin),
             "代表サムネイル"
         );
+    }
+
+    #[test]
+    fn shortcut_suffix_preserves_plain_keys_and_disambiguates_bracket_keys() {
+        for key in [None, Some(""), Some("  ")] {
+            assert_eq!(format_shortcut_label("label", key), "label");
+        }
+        for keys in ["M", "Shift+Z", "Ctrl+Left / M"] {
+            assert_eq!(
+                format_shortcut_label("label", Some(keys)),
+                format!("label [{keys}]")
+            );
+        }
+        for keys in ["[", "]", "] / [", "Ctrl+[ / M"] {
+            assert_eq!(
+                format_shortcut_label("label", Some(keys)),
+                format!("label (キー: {keys})")
+            );
+        }
+        for (binding, expected) in [
+            ("M", "label [M]"),
+            ("[", "label (キー: [)"),
+            ("]", "label (キー: ])"),
+            ("none", "label"),
+        ] {
+            let keymap = Keymap::from_ini_str(&format!("[FsVideo]\nVideoSpeedUp = {binding}\n"));
+            let action = KeyAction::VideoSpeedUp;
+            assert_eq!(keymap.ui_action_label("label", action), expected);
+            assert_eq!(keymap.first_chord_bracket_label("label", action), expected);
+            assert_eq!(keymap.chord_list_bracket_label("label", action), expected);
+            assert_eq!(keymap.compact_action_label("label", action), expected);
+        }
+        for (binding, expected) in [
+            ("M", "個別設定を解除 [M]"),
+            ("]", "個別設定を解除 (キー: ])"),
+            ("none", "個別設定を解除"),
+        ] {
+            let keymap = Keymap::from_ini_str(&format!("[FsImage]\nFsClearAdjust = {binding}\n"));
+            assert_eq!(
+                keymap.clear_adjust_label(KeyAction::FsClearAdjust),
+                expected
+            );
+        }
+        let keymap = Keymap::empty();
+        let mut changed = ALL_ACTIONS
+            .iter()
+            .copied()
+            .filter(|&action| {
+                keymap
+                    .ui_chord_label(action)
+                    .is_some_and(|keys| keys.contains('[') || keys.contains(']'))
+            })
+            .map(|a| a.ini_name())
+            .collect::<Vec<_>>();
+        changed.sort_unstable();
+        assert_eq!(changed, vec!["VideoSpeedDown", "VideoSpeedUp"]);
     }
 
     #[test]

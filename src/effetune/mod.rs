@@ -2899,7 +2899,10 @@ mod tests {
         app.effetune.captures.latest.lock().unwrap().effective = Some(EffectiveState::Effective);
         let state = app.audio_effects_hud_state();
         assert!(state.configured && !state.bypassed);
-        app.toggle_audio_effects_bypass(&egui::Context::default());
+        app.toggle_audio_effects_bypass(
+            &egui::Context::default(),
+            crate::app::VideoKeyActionSurface::EguiMusic,
+        );
         let state = app.audio_effects_hud_state();
         assert!(state.configured && state.bypassed);
         app.effetune.runtime = EffetuneRuntime::Idle;
@@ -2914,17 +2917,17 @@ mod tests {
         app.effetune.runtime = EffetuneRuntime::Running { generation: 7 };
         app.effetune.captures.latest.lock().unwrap().effective = Some(EffectiveState::Effective);
         assert!(app.effetune_toolbar_active());
-        app.toggle_audio_effects_bypass(&ctx);
+        app.toggle_audio_effects_bypass(&ctx, crate::app::VideoKeyActionSurface::EguiMusic);
         assert!(!app.effetune_toolbar_active());
         let tooltip = app.effetune_toolbar_tooltip();
         assert!(tooltip.contains("一時的にオフ"));
         assert!(!tooltip.contains("音響調整は有効です"));
         app.effetune.runtime = EffetuneRuntime::Idle;
         assert!(app.effetune_toolbar_tooltip().contains("一時的にオフ"));
-        app.toggle_audio_effects_bypass(&ctx);
+        app.toggle_audio_effects_bypass(&ctx, crate::app::VideoKeyActionSurface::EguiMusic);
         assert!(!app.effetune_toolbar_tooltip().contains("一時的にオフ"));
         // Key hints follow the current binding with the UI arrow notation (§1.1145).
-        app.toggle_audio_effects_bypass(&ctx);
+        app.toggle_audio_effects_bypass(&ctx, crate::app::VideoKeyActionSurface::EguiMusic);
         app.keymap = crate::keymap::Keymap::from_ini_str(
             "[FsVideo]\nVideoAudioEffectsToggle = Ctrl+Alt+Left\n",
         );

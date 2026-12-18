@@ -7468,7 +7468,7 @@ impl App {
                 self.mark_native_video_hud_activity(ctx);
             }
             crate::video::NativeVideoOutputEvent::ToggleAudioEffects => {
-                self.toggle_audio_effects_bypass(ctx);
+                self.toggle_audio_effects_bypass(ctx, VideoKeyActionSurface::Native);
                 self.mark_native_video_hud_activity(ctx);
             }
             crate::video::NativeVideoOutputEvent::ToggleNormalize => {
@@ -13551,7 +13551,7 @@ impl App {
                 if surface == Native {
                     self.show_native_video_overlay_toast(text, false);
                 } else {
-                    self.show_feedback_toast(text);
+                    self.show_feedback_toast_on(text, crate::app::ActionSurface::Viewer);
                 }
             }
             return accepted(FsKeyAction::default());
@@ -13637,7 +13637,7 @@ impl App {
                 }
             }
             KeyAction::VideoAudioEffectsToggle => {
-                self.toggle_audio_effects_bypass(ctx);
+                self.toggle_audio_effects_bypass(ctx, surface);
             }
             KeyAction::VideoMute => {
                 if self.toggle_video_session_mute_for_fs_idx(fs_idx) && surface == Native {
@@ -20176,11 +20176,98 @@ mod configurable_video_seek_dispatch_tests {
     }
 
     #[test]
+    fn playback_key_feedback_is_single_surface_for_music_native_and_fx_hud() {
+        use VideoKeyActionSurface::{EguiMusic, Native};
+        for surface in [Native, EguiMusic] {
+            let (mut app, idx) = setup_seek_app();
+            let ctx = egui::Context::default();
+            if surface == EguiMusic {
+                app.video_audio_mode = Some(idx);
+            }
+            assert_eq!(app.fs_music_view_active(idx), surface == EguiMusic);
+            let probe = match app.fs_cache.get_mut(&idx) {
+                Some(FsCacheEntry::Video { player, .. }) => {
+                    player.install_native_ui_probe_for_test()
+                }
+                _ => unreachable!(),
+            };
+            for action in [
+                KeyAction::VideoSpeedUp,
+                KeyAction::VideoLoop,
+                KeyAction::VideoAudioEffectsToggle,
+            ] {
+                app.fs_feedback_toast = None;
+                probe.drain_toasts();
+                let feedback_count = app.feedback_toasts_for_test.len();
+                app.execute_video_key_action(&ctx, idx, action, surface);
+                let native = probe.drain_toasts();
+                assert_eq!(
+                    app.feedback_toasts_for_test.len() - feedback_count,
+                    usize::from(surface == EguiMusic),
+                    "{action:?}"
+                );
+                if surface == EguiMusic {
+                    assert!(app.fs_feedback_toast.is_some(), "{action:?}");
+                    assert_eq!(
+                        app.fs_feedback_toast_surface,
+                        Some(crate::app::ActionSurface::Viewer)
+                    );
+                    assert!(
+                        native.is_empty(),
+                        "music must not publish native: {action:?}"
+                    );
+                } else {
+                    assert_eq!(native.len(), 1, "{action:?}");
+                    assert!(app.fs_feedback_toast.is_none());
+                }
+            }
+            app.fs_feedback_toast = None;
+            probe.drain_toasts();
+            app.toggle_audio_effects_bypass(&ctx, surface);
+            if surface == EguiMusic {
+                assert!(app.fs_feedback_toast.is_some());
+                assert!(probe.drain_toasts().is_empty());
+            } else {
+                assert!(app.fs_feedback_toast.is_none());
+                assert_eq!(probe.drain_toasts().len(), 1);
+            }
+            if surface == EguiMusic {
+                for blocked_by_ab in [false, true] {
+                    app.fs_feedback_toast = None;
+                    probe.drain_toasts();
+                    let feedback_count = app.feedback_toasts_for_test.len();
+                    app.video_continuous_mode = if blocked_by_ab {
+                        crate::video::VideoContinuousMode::Off
+                    } else {
+                        crate::video::VideoContinuousMode::Continuous
+                    };
+                    if blocked_by_ab {
+                        app.fs_video_player(idx)
+                            .unwrap()
+                            .set_ab_repeat(crate::video::AbRepeatState::APending { a: 5.0 });
+                    }
+                    app.cycle_music_loop_mode(&ctx, idx);
+                    assert!(app.fs_feedback_toast.is_some());
+                    assert_eq!(app.feedback_toasts_for_test.len(), feedback_count + 1);
+                    assert!(probe.drain_toasts().is_empty());
+                    assert_eq!(
+                        app.fs_feedback_toast_surface,
+                        Some(crate::app::ActionSurface::Viewer)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn playback_speed_three_surfaces_save_and_notify_only_on_change() {
         use VideoKeyActionSurface::*;
         for surface in [Native, EguiVideo, EguiMusic] {
             let (mut app, idx) = setup_seek_app();
             let ctx = egui::Context::default();
+            if surface == EguiMusic {
+                app.video_audio_mode = Some(idx);
+            }
             app.settings.notification_duration =
                 crate::settings::Settings::default().notification_duration;
             let probe = match app.fs_cache.get_mut(&idx) {
@@ -20210,7 +20297,8 @@ mod configurable_video_seek_dispatch_tests {
                     "再生速度 {}",
                     crate::video::clock::format_playback_speed(expected)
                 );
-                if surface == Native {
+                // This fixture has a native presenter, so Viewer targets it for video.
+                if surface != EguiMusic {
                     assert_eq!(
                         probe
                             .drain_toasts()

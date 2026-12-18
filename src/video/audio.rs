@@ -1564,10 +1564,10 @@ pub(crate) struct AudioEffectsHudState {
 
 impl AudioEffectsHudState {
     pub(crate) fn tooltip(self, shortcut: Option<&str>) -> String {
-        let mut text = "音響調整 (mIV Sound・VST3) を一時的にオン・オフします".to_string();
-        if let Some(key) = shortcut {
-            text.push_str(&format!(" [{key}]"));
-        }
+        let mut text = crate::keymap::format_shortcut_label(
+            "音響調整 (mIV Sound・VST3) を一時的にオン・オフします",
+            shortcut,
+        );
         text.push_str(if self.bypassed {
             "\n音響調整を一時的にオフにしています"
         } else if self.configured {

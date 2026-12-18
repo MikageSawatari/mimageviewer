@@ -22,10 +22,7 @@ const NATIVE_PERF_AV_OFFSET_NORMAL_MS: f32 = 100.0;
 const NATIVE_PERF_AV_OFFSET_SEVERE_MS: f32 = 500.0;
 
 pub(super) fn native_label_with_shortcut(label: &str, shortcut: Option<&str>) -> String {
-    match shortcut {
-        Some(shortcut) if !shortcut.trim().is_empty() => format!("{label} [{shortcut}]"),
-        _ => label.to_owned(),
-    }
+    crate::keymap::format_shortcut_label(label, shortcut)
 }
 
 pub(super) fn native_joined_shortcuts(shortcuts: &[Option<&str>]) -> Option<String> {
@@ -10921,6 +10918,30 @@ mod panel_slider_g_tests {
 
 #[cfg(test)]
 mod playback_speed_popup_tests {
+    #[test]
+    fn native_speed_tooltip_bracket_keys_are_readable() {
+        assert_eq!(
+            native_label_with_shortcut("speed", Some("M / N")),
+            "speed [M / N]"
+        );
+        let map = crate::keymap::Keymap::empty();
+        let keys = [
+            map.ui_chord_label(crate::keymap::KeyAction::VideoSpeedUp)
+                .unwrap(),
+            map.ui_chord_label(crate::keymap::KeyAction::VideoSpeedDown)
+                .unwrap(),
+        ]
+        .join(" / ");
+        assert_eq!(
+            native_label_with_shortcut(
+                "再生速度 (ホイールで変更、ダブルクリックで x1)",
+                Some(&keys)
+            ),
+            "再生速度 (ホイールで変更、ダブルクリックで x1) (キー: ] / [)"
+        );
+        assert_eq!(native_label_with_shortcut("speed", None), "speed");
+    }
+
     use super::*;
 
     #[test]

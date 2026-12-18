@@ -9517,7 +9517,9 @@ fn draw_spread_mode_rows(
             scroll_ui.painter().text(
                 egui::pos2(item_rect.max.x - 8.0, item_rect.center().y),
                 egui::Align2::RIGHT_CENTER,
-                format!("[{shortcut_label}]"),
+                crate::keymap::format_shortcut_label("", Some(&shortcut_label))
+                    .trim_start()
+                    .to_owned(),
                 egui::FontId::proportional(11.0),
                 egui::Color32::from_gray(140),
             );
@@ -52650,7 +52652,11 @@ impl App {
                     spread_mode_row_shortcut(&self.keymap, expected, true, Some(expected));
                 let entry = shortcut.map_or_else(
                     || "表示モードの「見開き」".to_owned(),
-                    |key| format!("[{key}]"),
+                    |key| {
+                        crate::keymap::format_shortcut_label("", Some(&key))
+                            .trim_start()
+                            .to_owned()
+                    },
                 );
                 self.show_feedback_warning(format!(
                     "この本の見開きは{entry}で表示できます。読む方向と表紙を変えるには本の構成を編集してください"
@@ -60282,11 +60288,10 @@ impl App {
                 },
             );
             let shortcut = keymap.chord_labels(KeyAction::FsDepthParallax).join(" / ");
-            let response = response.hover_tip_dark(if shortcut.is_empty() {
-                "3D 写真".to_owned()
-            } else {
-                format!("3D 写真 [{shortcut}]")
-            });
+            let response = response.hover_tip_dark(crate::keymap::format_shortcut_label(
+                "3D 写真",
+                Some(&shortcut),
+            ));
             if response.clicked() && (controls.allowed || controls.active) {
                 controls.pressed = true;
             }
@@ -60310,11 +60315,8 @@ impl App {
                     "3D 写真の設定パネルを表示"
                 };
                 let keys = keymap.chord_labels(KeyAction::FsToggleMetadata).join(" / ");
-                let response = response.hover_tip_dark(if keys.is_empty() {
-                    label.to_owned()
-                } else {
-                    format!("{label} [{keys}]")
-                });
+                let response = response
+                    .hover_tip_dark(crate::keymap::format_shortcut_label(label, Some(&keys)));
                 if response.clicked() {
                     controls.panel_pressed = true;
                 }
@@ -60360,13 +60362,15 @@ impl App {
                 })
                 .collect::<Vec<_>>();
             let mut spread_tip_parts = Vec::new();
-            if spread_keys.is_empty() {
-                spread_tip_parts.push("表示モード".to_owned());
-            } else {
-                spread_tip_parts.push(format!("表示モード [{}]", spread_keys.join(" / ")));
-            }
+            spread_tip_parts.push(crate::keymap::format_shortcut_label(
+                "表示モード",
+                Some(&spread_keys.join(" / ")),
+            ));
             if let Some(key_label) = keymap.first_chord_label(KeyAction::FsReadingFlowCycle) {
-                spread_tip_parts.push(format!("連結方式 [{key_label}]"));
+                spread_tip_parts.push(crate::keymap::format_shortcut_label(
+                    "連結方式",
+                    Some(&key_label),
+                ));
             } else {
                 spread_tip_parts.push("連結方式".to_owned());
             }
@@ -60375,7 +60379,10 @@ impl App {
             } else if let Some(key_label) =
                 keymap.first_chord_label(KeyAction::FsReadingDirectionToggle)
             {
-                spread_tip_parts.push(format!("横方向 [{key_label}]"));
+                spread_tip_parts.push(crate::keymap::format_shortcut_label(
+                    "横方向",
+                    Some(&key_label),
+                ));
             } else {
                 spread_tip_parts.push("横方向".to_owned());
             }
@@ -60570,7 +60577,12 @@ impl App {
                                                     item_rect.center().y,
                                                 ),
                                                 egui::Align2::RIGHT_CENTER,
-                                                format!("[{shortcut_label}]"),
+                                                crate::keymap::format_shortcut_label(
+                                                    "",
+                                                    Some(&shortcut_label),
+                                                )
+                                                .trim_start()
+                                                .to_owned(),
                                                 egui::FontId::proportional(11.0),
                                                 egui::Color32::from_gray(140),
                                             );
@@ -68919,6 +68931,18 @@ mod music_full_width_hud_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn depth_panel_shortcut_suffix_preserves_plain_and_bracket_keys() {
+        assert_eq!(
+            crate::keymap::format_shortcut_label("3D panel", Some("I / Tab")),
+            "3D panel [I / Tab]"
+        );
+        assert_eq!(
+            crate::keymap::format_shortcut_label("3D panel", Some("] / [")),
+            "3D panel (キー: ] / [)"
+        );
+    }
+
     use std::sync::atomic::AtomicBool;
     #[test]
     fn fit_popup_1095_narrow_axis_rows_max_bounds_and_unit_popup() {

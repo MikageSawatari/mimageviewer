@@ -5087,7 +5087,11 @@ ParkedLive の分類は NormalWheel と同じで、活性化要求にはしな�
 - 音楽で `]` を押すと「再生速度 x1.25」が 2 か所に出る: 今回の変更の不具合。音楽 (EguiMusic) の速度キーは `show_feedback_toast` (面の指定なし) を使い、
   `publish_feedback_toast_with_delivery` が面の無い通知を native の overlay と egui の両方へ出す。音楽のループのキーの通知も同じ呼び方で、
   同じ二重表示が前からあるかは未確認。音楽の `]` が `[native-video-key]` の行を残さないのは、egui の鍵の経路を通るため (設計どおり)。
-実装レビュー後の修正には回帰テストを追加しており、その再実行は検証担当が行う。
+実機確認後の修正では、キー名に角括弧を含むラベルをkeymapの共通helperで `(キー: …)` とする。
+速度キーと音楽のループキー（警告を含む）は `ActionSurface::Viewer` に限定し、FXは呼び出し元の
+`VideoKeyActionSurface` を渡す。nativeのキー・HUDはnative通知、egui音楽のキー・HUDはViewer通知を使う。
+Viewer通知は音楽表示中にはeguiだけ、native動画表示中にはnativeだけに送られる。面指定なしの通知の仕様自体は変えない。
+回帰テストを追加しており、その再実行と実機再確認は検証担当が行う。
 
 自動検証（2026-10-09）: 新規9件・既存音楽配置9件・測定入力13件、全lib 10,995件成功 /
 52件ignored、ui_snapshot 123件成功（直列、追加4枚と更新1枚を目視確認）。各testのexitは0。

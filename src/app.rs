@@ -36860,7 +36860,11 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub(crate) fn toggle_audio_effects_bypass(&mut self, ctx: &egui::Context) {
+    pub(crate) fn toggle_audio_effects_bypass(
+        &mut self,
+        ctx: &egui::Context,
+        surface: VideoKeyActionSurface,
+    ) {
         let bypassed = !self.audio_effects_bypassed();
         self.audio_effects_bypass
             .store(bypassed, std::sync::atomic::Ordering::Release);
@@ -36870,7 +36874,11 @@ impl App {
             "音響調整: オン"
         }
         .to_string();
-        self.show_feedback_toast(text);
+        if surface == VideoKeyActionSurface::Native {
+            self.show_native_video_overlay_toast(text, false);
+        } else {
+            self.show_feedback_toast_on(text, ActionSurface::Viewer);
+        }
         ctx.request_repaint_of(egui::ViewportId::ROOT);
         self.request_native_video_hud_repaint(ctx);
     }
@@ -36947,7 +36955,12 @@ impl App {
             .ui_chord_label(crate::keymap::KeyAction::VideoAudioEffectsToggle);
         let restore = shortcut.map_or_else(
             || "操作バーの FX".to_string(),
-            |key| format!("[{key}] または操作バーの FX"),
+            |key| {
+                format!(
+                    "{} または操作バーの FX",
+                    crate::keymap::format_shortcut_label("", Some(&key)).trim_start()
+                )
+            },
         );
         let line = format!("音響調整の効果を一時的にオフにしています ({restore} で戻します)");
         if matches!(
@@ -109572,11 +109585,17 @@ impl App {
             return;
         }
         if self.video_continuous_mode.is_enabled() {
-            self.show_feedback_warning("連続再生中はループ無効".to_string());
+            self.show_feedback_warning_on(
+                "連続再生中はループ無効".to_string(),
+                ActionSurface::Viewer,
+            );
             return;
         }
         if !self.player_ab_repeat(fs_idx).is_off() {
-            self.show_feedback_warning("A-B リピート中はループを切り替えられません".into());
+            self.show_feedback_warning_on(
+                "A-B リピート中はループを切り替えられません".into(),
+                ActionSurface::Viewer,
+            );
             return;
         }
         let has_bm = !self.music_bookmark_starts_for(fs_idx).is_empty();
@@ -109586,7 +109605,7 @@ impl App {
         self.settings.video_loop = !matches!(next, crate::settings::VideoLoopMode::Off);
         self.settings.save();
         self.apply_music_loop_mode(fs_idx);
-        self.show_feedback_toast(format!("ループ: {}", next.label()));
+        self.show_feedback_toast_on(format!("ループ: {}", next.label()), ActionSurface::Viewer);
     }
 
     /// 音楽ビューの連続再生モード切替 (HUD の連続再生ボタン)。共有 `video_continuous_mode`。
