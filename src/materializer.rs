@@ -559,7 +559,9 @@ impl LoadedMaterializePageEdits {
         cancel: &AtomicBool,
     ) -> Result<(), String> {
         let mut retain = |edits: &mut LoadedPageEdits| {
-            if let Some(snapshot) = &edits.snapshot.ai_colorize {
+            if crate::books::page_requests_ai_colorize(edits.snapshot.stage, &edits.snapshot.params)
+                && let Some(snapshot) = &edits.snapshot.ai_colorize
+            {
                 edits.snapshot.ai_colorize = Some(leases.retain_snapshot(snapshot, cancel)?);
             }
             Ok(())
@@ -630,11 +632,6 @@ impl MaterializeSession {
         } else {
             None
         };
-        // Only worker-resolved page parameters identify the selected model.
-        // Retain it before rendering can submit, including both spread sides.
-        if let Some(edits) = &mut loaded_edits {
-            edits.retain_ai_colorize_leases(&mut self.ai_colorize_leases, cancel)?;
-        }
         let decision = decide_materialization(request.source.source_kind(), request.policy);
         if decision == MaterializeDecision::RefuseVirtualPage {
             return Err(virtual_page_refusal_message(&request.source));
@@ -687,6 +684,11 @@ impl MaterializeSession {
             ));
         }
 
+        // Cache hits submit no work. Only a newly rendered page pins its selected
+        // model for this external-tool operation, including both spread sides.
+        if let Some(edits) = &mut loaded_edits {
+            edits.retain_ai_colorize_leases(&mut self.ai_colorize_leases, cancel)?;
+        }
         check_current(&self.inner, cancel, generation)?;
         let desired_name = materialized_name(&request.source, decision);
         let mut lease = reserve_collision_path(&self.inner, &desired_name)?;
@@ -803,7 +805,13 @@ impl EditRenderer {
         ensure_current: &dyn Fn() -> Result<(), String>,
     ) -> Result<MaterializedPixels, String> {
         ensure_current()?;
-        let edits = self.load_edits(source, page_edits, cancel, ensure_current)?;
+        let mut edits = self.load_edits(source, page_edits, cancel, ensure_current)?;
+        // A reference-board worker reuses this renderer across requests. Keep
+        // leases for this render (both spread sides), never for the worker's life.
+        let mut ai_colorize_leases = crate::books::AiColorizeExportLeases::default();
+        if let Some(edits) = &mut edits {
+            edits.retain_ai_colorize_leases(&mut ai_colorize_leases, cancel)?;
+        }
         let epub_read = resolve_epub_read_target(source)?;
         let pixels = self.render_loaded(
             source,
@@ -2025,7 +2033,7 @@ fn edit_fingerprint(
                 .map_err(|e| e.to_string())?,
         );
     }
-    if stage.includes_display_adjust() && params.colorize.method.is_ai() {
+    if crate::books::page_requests_ai_colorize(stage, params) {
         digest.update(b"sana_colorize_availability");
         digest.update(serde_json::to_vec(&ai_colorize_kind).map_err(|e| e.to_string())?);
     }
@@ -2675,6 +2683,273 @@ mod tests {
     }
 
     #[test]
+    fn ai_colorize_v6_fresh_db_spread_pins_both_models_during_first_composition_in_both_orders() {
+        use crate::ai::sana_colorize::{input::AiColorizeInputKind, service::*};
+        use crate::colorize::ColorizeMethod;
+        let _data = edit_renderer_test_data();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("spread.png");
+        image::RgbaImage::from_pixel(2, 3, image::Rgba([128u8, 128, 128, 255]))
+            .save(&path)
+            .unwrap();
+        let db = crate::adjustment_db::AdjustmentDb::open().unwrap();
+        // The same renderer is reused by the reference-board FIFO; its render
+        // scope must release between placements. A session instead owns leases
+        // across all pages of one external-tool operation.
+        for session_scope in [true, false] {
+            for reverse in [false, true] {
+                let (sana, sana_entered, sana_resume) =
+                    gated_service_for_kind_for_test(AiColorizeInputKind::Sana);
+                let (v6, v6_entered, v6_resume) =
+                    gated_service_for_kind_for_test(AiColorizeInputKind::LightV6);
+                for service in [&sana, &v6] {
+                    service.set_admission(Admission::Accepting("fixture-models".into()));
+                }
+                let materials = ai_colorize_v6_materials(&sana, &v6);
+                let mut contexts = Vec::new();
+                for (index, method) in [ColorizeMethod::Ai, ColorizeMethod::LightV6Rgb]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let mut params = ai_colorize_params();
+                    params.colorize.method = method;
+                    let mut context =
+                        page_edit_context(Default::default(), Default::default(), true);
+                    context.page_key = format!("fresh-spread-{index}");
+                    context.ai_materials = Some(materials.clone());
+                    db.set_page_params(&context.page_key, &params).unwrap();
+                    contexts.push(context);
+                }
+                if reverse {
+                    contexts.reverse();
+                }
+                let file = MaterializeSource::File {
+                    path: path.clone(),
+                    image_page: true,
+                };
+                let request = MaterializeRequest {
+                    source: MaterializeSource::MergedSpread {
+                        label: "mixed fresh spread".into(),
+                        left: Box::new(file.clone()),
+                        right: Box::new(file),
+                    },
+                    policy: MaterializePolicy::TempEdited,
+                    page_edits: Some(MaterializePageEdits::Spread {
+                        left: contexts.remove(0),
+                        right: contexts.remove(0),
+                    }),
+                    pdf_render_long_edge: 4096,
+                    raw_brightness: crate::raw::RawBrightness::None,
+                };
+                let manager = Materializer::new_at(
+                    temp.path()
+                        .join(format!("outputs-{session_scope}-{reverse}")),
+                    1156,
+                    false,
+                );
+                let generation = manager.begin_generation();
+                let cancel = Arc::new(AtomicBool::new(false));
+                let mut session = manager.session();
+                let mut renderer = EditRenderer::new(None);
+                assert_eq!(sana.export_lease_count_for_test(), 0);
+                assert_eq!(v6.export_lease_count_for_test(), 0);
+                std::thread::scope(|scope| {
+                    let render = scope.spawn(|| {
+                        if session_scope {
+                            session
+                                .materialize(&request, &cancel, generation)
+                                .unwrap()
+                                .ai_results
+                                .clone()
+                        } else {
+                            render_request_pixels(&mut renderer, &request, &cancel).ai_results
+                        }
+                    });
+                    let gates = if reverse {
+                        [(&v6_entered, &v6_resume), (&sana_entered, &sana_resume)]
+                    } else {
+                        [(&sana_entered, &sana_resume), (&v6_entered, &v6_resume)]
+                    };
+                    for (entered, resume) in gates {
+                        entered
+                            .recv_timeout(std::time::Duration::from_secs(10))
+                            .unwrap();
+                        assert_eq!(sana.export_lease_count_for_test(), 1);
+                        assert_eq!(v6.export_lease_count_for_test(), 1);
+                        resume.send(()).unwrap();
+                    }
+                    let results = render.join().unwrap();
+                    assert_eq!(results.len(), 2);
+                    assert!(results.iter().all(|result| !result.ai_colorize_skipped));
+                });
+                assert_eq!(
+                    sana.export_lease_count_for_test(),
+                    usize::from(session_scope)
+                );
+                assert_eq!(v6.export_lease_count_for_test(), usize::from(session_scope));
+                if !session_scope {
+                    // Reuse the worker's renderer without accumulating guards.
+                    assert_eq!(
+                        render_request_pixels(&mut renderer, &request, &cancel)
+                            .ai_results
+                            .len(),
+                        2
+                    );
+                    assert_eq!(sana.export_lease_count_for_test(), 0);
+                    assert_eq!(v6.export_lease_count_for_test(), 0);
+                }
+                drop(session);
+                assert_eq!(sana.export_lease_count_for_test(), 0);
+                assert_eq!(v6.export_lease_count_for_test(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn ai_colorize_v6_disabled_materialize_session_never_waits_for_checking_or_pins_models() {
+        use crate::ai::sana_colorize::{input::AiColorizeInputKind, service::*};
+        use crate::colorize::{ColorizeMethod, ColorizeMode};
+        let _data = edit_renderer_test_data();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("off.png");
+        image::RgbaImage::from_pixel(2, 3, image::Rgba([128u8, 128, 128, 255]))
+            .save(&path)
+            .unwrap();
+        let (sana, _) =
+            test_ticket_for_kind_for_test(TicketState::Waiting, AiColorizeInputKind::Sana);
+        let (v6, _) =
+            test_ticket_for_kind_for_test(TicketState::Waiting, AiColorizeInputKind::LightV6);
+        let manager = Materializer::new_at(temp.path().join("outputs"), 1156, false);
+        let generation = manager.begin_generation();
+        let db = crate::adjustment_db::AdjustmentDb::open().unwrap();
+        for (method, checking) in [
+            ColorizeMethod::Ai,
+            ColorizeMethod::LightV6Chroma,
+            ColorizeMethod::LightV6Rgb,
+        ]
+        .into_iter()
+        .flat_map(|method| [false, true].map(|checking| (method, checking)))
+        {
+            for service in [&sana, &v6] {
+                service.set_admission(if checking {
+                    Admission::Closed(ClosedReason::Checking)
+                } else {
+                    Admission::Accepting("fixture-models".into())
+                });
+            }
+            let mut params = ai_colorize_params();
+            params.colorize.method = method;
+            params.colorize.mode = ColorizeMode::Disabled;
+            let mut context = page_edit_context(ai_colorize_params(), Default::default(), true);
+            context.page_key = "db-disabled-ai".into();
+            context.ai_materials = Some(ai_colorize_v6_materials(&sana, &v6));
+            db.set_page_params(&context.page_key, &params).unwrap();
+            let request = MaterializeRequest {
+                source: MaterializeSource::File {
+                    path: path.clone(),
+                    image_page: true,
+                },
+                policy: MaterializePolicy::TempEdited,
+                page_edits: Some(MaterializePageEdits::Single(context)),
+                pdf_render_long_edge: 4096,
+                raw_brightness: crate::raw::RawBrightness::None,
+            };
+            let cancel = Arc::new(AtomicBool::new(false));
+            let mut session = manager.session();
+            let (done, completion) = std::sync::mpsc::channel();
+            std::thread::scope(|scope| {
+                let render = scope.spawn(|| {
+                    let result = session.materialize(&request, &cancel, generation);
+                    done.send(result.is_ok()).unwrap();
+                    result
+                });
+                let completed = completion.recv_timeout(std::time::Duration::from_secs(10));
+                // Unblock a regressed Checking wait before asserting, so a failed
+                // test cannot strand its scoped worker.
+                cancel.store(true, Ordering::Release);
+                let output = render.join().unwrap();
+                assert!(completed.unwrap(), "disabled {method:?} must not wait");
+                let output = output.unwrap();
+                assert!(
+                    output
+                        .ai_results
+                        .iter()
+                        .all(|result| !result.ai_colorize_skipped)
+                );
+            });
+            assert_eq!(sana.export_lease_count_for_test(), 0);
+            assert_eq!(v6.export_lease_count_for_test(), 0);
+        }
+    }
+
+    #[test]
+    fn ai_colorize_v6_all_cache_hit_fresh_session_keeps_zero_export_leases() {
+        use crate::ai::sana_colorize::{AiColorizeResult, input::AiColorizeInputKind, service::*};
+        use crate::colorize::ColorizeMethod;
+        let _data = edit_renderer_test_data();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("cached.png");
+        image::RgbaImage::from_pixel(2, 3, image::Rgba([128u8, 128, 128, 255]))
+            .save(&path)
+            .unwrap();
+        let input_image = egui::ColorImage::new([2, 3], vec![egui::Color32::from_gray(128); 6]);
+        let (sana, _) =
+            test_ticket_for_kind_for_test(TicketState::Waiting, AiColorizeInputKind::Sana);
+        let (v6, _) =
+            test_ticket_for_kind_for_test(TicketState::Waiting, AiColorizeInputKind::LightV6);
+        for service in [&sana, &v6] {
+            let input = crate::ai::sana_colorize::input::SanaInput::from_edit_result_with_kind(
+                &input_image,
+                service.input_kind(),
+            );
+            service.seed_memory_for_test(
+                service.key_for(&input, Default::default()),
+                Arc::new(AiColorizeResult {
+                    w: 1,
+                    h: 1,
+                    rgb: vec![210, 50, 90],
+                }),
+            );
+        }
+        let manager = Materializer::new_at(temp.path().join("outputs"), 1156, false);
+        let generation = manager.begin_generation();
+        let cancel = Arc::new(AtomicBool::new(false));
+        for method in [
+            ColorizeMethod::Ai,
+            ColorizeMethod::LightV6Chroma,
+            ColorizeMethod::LightV6Rgb,
+        ] {
+            let mut context = page_edit_context(ai_colorize_params(), Default::default(), false);
+            context.params.colorize.method = method;
+            context.ai_materials = Some(ai_colorize_v6_materials(&sana, &v6));
+            let request = MaterializeRequest {
+                source: MaterializeSource::File {
+                    path: path.clone(),
+                    image_page: true,
+                },
+                policy: MaterializePolicy::TempEdited,
+                page_edits: Some(MaterializePageEdits::Single(context)),
+                pdf_render_long_edge: 4096,
+                raw_brightness: crate::raw::RawBrightness::None,
+            };
+            let mut populate = manager.session();
+            let mut original = populate.materialize(&request, &cancel, generation).unwrap();
+            assert_eq!(original.ai_results.len(), 1);
+            assert!(!original.ai_results[0].ai_colorize_skipped);
+            original.transfer_to_process_directory(false);
+            drop(populate);
+            let mut session = manager.session();
+            for _ in 0..2 {
+                let cached = session.materialize(&request, &cancel, generation).unwrap();
+                assert_eq!(cached.path(), original.path());
+                assert_eq!(cached.ai_results, original.ai_results);
+                assert_eq!(sana.export_lease_count_for_test(), 0);
+                assert_eq!(v6.export_lease_count_for_test(), 0);
+            }
+        }
+    }
+
+    #[test]
     fn light_v6_materialize_session_error_drops_only_selected_model_lease() {
         use crate::ai::sana_colorize::{input::AiColorizeInputKind, service::*};
         let _data = edit_renderer_test_data();
@@ -2686,9 +2961,11 @@ mod tests {
         let mut context = page_edit_context(ai_colorize_params(), Default::default(), false);
         context.params.colorize.method = crate::colorize::ColorizeMethod::LightV6Rgb;
         context.ai_materials = Some(ai_colorize_v6_materials(&sana, &v6));
+        let path = temp.path().join("invalid.png");
+        std::fs::write(&path, b"invalid image after metadata lookup").unwrap();
         let request = MaterializeRequest {
             source: MaterializeSource::File {
-                path: temp.path().join("missing.png"),
+                path,
                 image_page: true,
             },
             policy: MaterializePolicy::TempEdited,
@@ -2826,6 +3103,19 @@ mod tests {
             assert_eq!(
                 fingerprint(&params, stage, &Kind::Ready),
                 fingerprint(&params, stage, &Kind::Suspended)
+            );
+        }
+        for method in [
+            crate::colorize::ColorizeMethod::Ai,
+            crate::colorize::ColorizeMethod::LightV6Chroma,
+            crate::colorize::ColorizeMethod::LightV6Rgb,
+        ] {
+            let mut off = params.clone();
+            off.colorize.method = method;
+            off.colorize.mode = crate::colorize::ColorizeMode::Disabled;
+            assert_eq!(
+                fingerprint(&off, BakeStage::DisplayAdjust, &Kind::Ready),
+                fingerprint(&off, BakeStage::DisplayAdjust, &Kind::Suspended)
             );
         }
         let mut lut = params.clone();

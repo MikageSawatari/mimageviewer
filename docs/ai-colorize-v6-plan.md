@@ -450,10 +450,14 @@ pub enum ColorizeMethod {
     実装は `books::AiColorizeExportLeases`。取得は worker だけで行い、確定したページの snapshot を合成まで引き継ぐ。
     受付の確定結果を捨てて合成時に再導出しない (取得時は利用不可、合成時だけ利用可能となって lease なしで submit する経路を作らない)。
     一括書き出しは操作中に使う `ExportMaterializer` が保持者を所有し、外側で重ねて取得しない。
+    対象の共通判定は `page_requests_ai_colorize` (表示補正段を含む・カラー化が有効・AI 方式)。入切で AI 方式が残っていても、無効なページの確認待ちや lease は始めない。
+    合成を省く既存の出口・アニメーション WebP の拒否・実体化 cache hit は取得前に処理する。方式が既知の一括書き出しと素材準備は、その後、最初の decode 前に取得する。
+    素材準備では受理済みの `BatchExportItem` に最初の確定 snapshot を保存し、同じ操作の preview・reload・save で再導出しない。
   - 外部ツールのように、ページの方式が worker で DB を読んだ後に決まる経路では、worker で方式が決まった後、最初の submit の前に
     そのモデルの lease を取る (操作の開始時に両方を取る形は、使わないモデルのセッションを保持するので採らない)。
   - Ctrl+E の見開きは、左右の両方を共通の保持者に登録する (同じモデルなら 1 つ)。
   - 外部ツールでは、操作単位の `MaterializeSession` (`external_tool.rs:3511`、`materializer.rs:592` (コード)) に保持者を持たせ、ページの間でも保つ。
+    ref_board の FIFO は 1 placement job が 1 回の `EditRenderer::render` を呼ぶ。render 内で見開きの両側を保持して decode・合成の途中の解放を防ぎ、呼出し終了時に返す (長寿命の worker 全体では保持しない)。Session の `render_loaded` はこの保持者を重ねて取得しない。
   - `BookAiMaterials` には両方のサービスを渡し、ページごとの `BookAiColorizeSnapshot` には選んだサービスを持つ。
   - 出力の指紋 (`materializer.rs:1966`〜`:2005` (コード)) には、選んだサービスの確定した利用可否の種別を入れる。
     `output_cache_params()` の JSON は方式も含む。V6 色差と RGB は推論の鍵を共有するが、出力の指紋は別になる。

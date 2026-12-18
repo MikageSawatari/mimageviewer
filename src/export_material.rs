@@ -39,23 +39,42 @@ impl ExportMaterializer {
     }
     pub(crate) fn load(
         &mut self,
-        item: &BatchExportItem,
+        item: &mut BatchExportItem,
         cancel: &Arc<AtomicBool>,
     ) -> Result<PreparedMaterial, String> {
         self.load_checked(item, cancel, false)
     }
     pub(crate) fn load_still(
         &mut self,
-        item: &BatchExportItem,
+        item: &mut BatchExportItem,
         cancel: &Arc<AtomicBool>,
     ) -> Result<PreparedMaterial, String> {
         self.load_checked(item, cancel, true)
     }
     fn load_checked(
         &mut self,
-        item: &BatchExportItem,
+        item: &mut BatchExportItem,
         cancel: &Arc<AtomicBool>,
         still: bool,
+    ) -> Result<PreparedMaterial, String> {
+        let decode = if still {
+            crate::books::decode_composite_source_for_materialization_still
+        } else {
+            crate::books::decode_composite_source_for_materialization
+        };
+        self.load_with_decoder(item, cancel, decode)
+    }
+
+    fn load_with_decoder(
+        &mut self,
+        item: &mut BatchExportItem,
+        cancel: &Arc<AtomicBool>,
+        decode: impl FnOnce(
+            &crate::books::CompositeSource,
+            u32,
+            Arc<AtomicBool>,
+            Option<&crate::raw::RawDecodeContext>,
+        ) -> Result<eframe::egui::ColorImage, String>,
     ) -> Result<PreparedMaterial, String> {
         check_cancel(cancel)?;
         if let Some(check) = &item.composition_check {
@@ -63,12 +82,8 @@ impl ExportMaterializer {
                 return Err(crate::book_composition::COMPOSITION_OUTPUT_HIDDEN_NOTICE.into());
             }
         }
+        self.prepare_item(item, cancel)?;
         let start = Instant::now();
-        let decode = if still {
-            crate::books::decode_composite_source_for_materialization_still
-        } else {
-            crate::books::decode_composite_source_for_materialization
-        };
         let pixels = decode(&item.source, 4096, cancel.clone(), self.raw.as_ref())
             .map_err(|message| source_load_error(&item.source, message))?;
         let decode_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -88,22 +103,33 @@ impl ExportMaterializer {
     pub(crate) fn compose_decoded(
         &mut self,
         pixels: eframe::egui::ColorImage,
-        item: &BatchExportItem,
+        item: &mut BatchExportItem,
         cancel: &Arc<AtomicBool>,
     ) -> Result<crate::books::BookCompositeResult, String> {
-        check_cancel(cancel)?;
-        let resolved = item
-            .edits
-            .ai_colorize
-            .as_ref()
-            .map(|snapshot| self.ai_colorize_leases.retain_snapshot(snapshot, cancel))
-            .transpose()?;
+        self.prepare_item(item, cancel)?;
         crate::books::compose_book_page_for_materialization_with_colorize(
             pixels,
             &item.edits,
-            resolved.as_ref(),
+            item.edits.ai_colorize.as_ref(),
             cancel.clone(),
         )
+    }
+
+    /// Freeze the first admission decision in the accepted page, before decoding.
+    /// Reloads reuse it while this materializer retains the operation's leases.
+    pub(crate) fn prepare_item(
+        &mut self,
+        item: &mut BatchExportItem,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<(), String> {
+        check_cancel(cancel)?;
+        if crate::books::page_requests_ai_colorize(item.edits.stage, &item.edits.params)
+            && let Some(snapshot) = &item.edits.ai_colorize
+        {
+            item.edits.ai_colorize =
+                Some(self.ai_colorize_leases.retain_snapshot(snapshot, cancel)?);
+        }
+        Ok(())
     }
 }
 
@@ -121,7 +147,7 @@ pub(crate) fn prepare_export_material<T>(
     item: &mut BatchExportItem,
     cancel: &Arc<AtomicBool>,
     analyze_pdf: &mut PdfAnalyzer,
-    load: &mut (impl FnMut(&BatchExportItem, &Arc<AtomicBool>) -> Result<T, String> + ?Sized),
+    load: &mut (impl FnMut(&mut BatchExportItem, &Arc<AtomicBool>) -> Result<T, String> + ?Sized),
 ) -> Result<T, String> {
     prepare_pdf_annotation_space(item, cancel, analyze_pdf)?;
     load(item, cancel)
@@ -279,9 +305,9 @@ pub(crate) mod ai_colorize_v6_tests {
             } else {
                 &v6
             };
-            let (item, expected) = item(&path, method, service);
+            let (mut item, expected) = item(&path, method, service);
             for _ in 0..2 {
-                let actual = materializer.load(&item, &cancel).unwrap();
+                let actual = materializer.load(&mut item, &cancel).unwrap();
                 assert_eq!(actual.pixels.image, expected);
                 assert!(!actual.pixels.info.ai_colorize_skipped);
                 assert_eq!(service.export_lease_count_for_test(), 1);
@@ -298,21 +324,112 @@ pub(crate) mod ai_colorize_v6_tests {
     }
 
     #[test]
-    fn ai_colorize_v6_materializer_cancel_and_decode_error_release_operation() {
-        let (sana, v6) = services();
+    fn ai_colorize_v6_materializer_first_decode_holds_lease_until_cancel_or_failure() {
+        use std::sync::mpsc;
+        use std::time::Duration;
         for cancelled in [false, true] {
-            let (item, _) = item(Path::new("missing.png"), ColorizeMethod::LightV6Rgb, &v6);
+            let (sana, v6) = services();
+            let (mut item, _) = item(Path::new("source.png"), ColorizeMethod::LightV6Rgb, &v6);
             let cancel = Arc::new(AtomicBool::new(false));
-            let mut materializer = ExportMaterializer::new(None);
-            materializer
-                .compose_decoded(source(), &item, &cancel)
-                .unwrap();
-            assert_eq!(v6.export_lease_count_for_test(), 1);
-            cancel.store(cancelled, Ordering::Release);
-            assert!(materializer.load(&item, &cancel).is_err());
+            let worker_cancel = Arc::clone(&cancel);
+            let (entered, decode_entered) = mpsc::channel();
+            let (release, resume) = mpsc::channel();
+            let worker_service = Arc::clone(&v6);
+            let worker = std::thread::spawn(move || {
+                let mut materializer = ExportMaterializer::new(None);
+                let result =
+                    materializer.load_with_decoder(&mut item, &worker_cancel, |_, _, token, _| {
+                        assert_eq!(worker_service.export_lease_count_for_test(), 1);
+                        entered.send(()).unwrap();
+                        resume.recv_timeout(Duration::from_secs(5)).unwrap();
+                        if cancelled {
+                            assert!(token.load(Ordering::Acquire));
+                            Ok(source())
+                        } else {
+                            Err("decode fixture failure".into())
+                        }
+                    });
+                assert!(result.is_err());
+                assert_eq!(worker_service.export_lease_count_for_test(), 1);
+                drop(materializer);
+            });
+            decode_entered.recv_timeout(Duration::from_secs(5)).unwrap();
             assert_eq!(v6.export_lease_count_for_test(), 1);
             assert_eq!(sana.export_lease_count_for_test(), 0);
-            drop(materializer);
+            cancel.store(cancelled, Ordering::Release);
+            release.send(()).unwrap();
+            worker.join().unwrap();
+            assert_eq!(v6.export_lease_count_for_test(), 0);
+        }
+    }
+
+    #[test]
+    fn ai_colorize_v6_materializer_reload_freezes_first_skipped_decision_in_accepted_item() {
+        use crate::ai::sana_colorize::service::{Admission, SuspensionReason};
+        let (_, v6) = services();
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("source.png");
+        write_source(&path);
+        let (mut item, _) = item(&path, ColorizeMethod::LightV6Rgb, &v6);
+        v6.set_admission(Admission::Suspended(SuspensionReason::Remote));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut materializer = ExportMaterializer::new(None);
+        let preview = materializer.load(&mut item, &cancel).unwrap();
+        assert!(preview.pixels.info.ai_colorize_skipped);
+        let first_availability = item
+            .edits
+            .ai_colorize
+            .as_ref()
+            .unwrap()
+            .availability()
+            .unwrap()
+            .clone();
+        v6.set_admission(Admission::Accepting("fixture-models".into()));
+        let saved = materializer.load(&mut item, &cancel).unwrap();
+        assert!(saved.pixels.info.ai_colorize_skipped);
+        assert_eq!(preview.pixels.image, saved.pixels.image);
+        assert_eq!(
+            item.edits
+                .ai_colorize
+                .as_ref()
+                .unwrap()
+                .availability()
+                .unwrap(),
+            &first_availability
+        );
+        assert_eq!(v6.export_lease_count_for_test(), 0);
+    }
+
+    #[test]
+    fn ai_colorize_v6_materializer_unused_snapshot_does_not_wait_for_checking_or_lease() {
+        use crate::ai::sana_colorize::service::{Admission, ClosedReason};
+        use crate::bake_stage::BakeStage;
+        use std::sync::mpsc;
+        use std::time::Duration;
+        for case in ["off", "edits", "ai", "palette"] {
+            let (_, v6) = services();
+            let (mut item, _) = item(Path::new("source.png"), ColorizeMethod::LightV6Rgb, &v6);
+            match case {
+                "off" => item.edits.params.colorize.mode = ColorizeMode::Disabled,
+                "edits" => item.edits.stage = BakeStage::Edits,
+                "ai" => item.edits.stage = BakeStage::Ai,
+                _ => item.edits.params.colorize.method = ColorizeMethod::default(),
+            }
+            v6.set_admission(Admission::Closed(ClosedReason::Checking));
+            let cancel = Arc::new(AtomicBool::new(false));
+            let worker_cancel = Arc::clone(&cancel);
+            let (done, rx) = mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let mut materializer = ExportMaterializer::new(None);
+                let result =
+                    materializer
+                        .load_with_decoder(&mut item, &worker_cancel, |_, _, _, _| Ok(source()));
+                done.send(result.is_ok()).unwrap();
+            });
+            let result = rx.recv_timeout(Duration::from_secs(5));
+            cancel.store(true, Ordering::Release);
+            worker.join().unwrap();
+            assert_eq!(result.unwrap(), true, "{case}");
             assert_eq!(v6.export_lease_count_for_test(), 0);
         }
     }

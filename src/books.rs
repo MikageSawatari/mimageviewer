@@ -498,7 +498,18 @@ pub fn stage_requests_ai(
     feature_mode: crate::settings::AiFeatureMode,
 ) -> bool {
     stage_requests_dimension_ai(stage, params, feature_mode)
-        || (stage.includes_display_adjust() && params.colorize.method.is_ai())
+        || page_requests_ai_colorize(stage, params)
+}
+
+/// Whether this page can enter the AI colorize stage. Pixel applicability is
+/// decided later, but disabled colorize must never wait for a model or lease it.
+pub(crate) fn page_requests_ai_colorize(
+    stage: crate::bake_stage::BakeStage,
+    params: &crate::adjustment::AdjustParams,
+) -> bool {
+    stage.includes_display_adjust()
+        && params.colorize.is_enabled()
+        && params.colorize.method.is_ai()
 }
 
 /// 寸法を変える既存 AI の要求。Sana の材料保持とは分けて runtime と寸法を判断する。
@@ -868,7 +879,7 @@ pub(crate) fn book_ai_colorize_snapshot(
     params: &crate::adjustment::AdjustParams,
     materials: Option<&BookAiMaterials>,
 ) -> Option<BookAiColorizeSnapshot> {
-    if !stage.includes_display_adjust() {
+    if !page_requests_ai_colorize(stage, params) {
         return None;
     }
     match params.colorize.method.ai_model()? {
@@ -1483,8 +1494,7 @@ fn append_pages_at_with_raw_observed(
             }
         }
         if let BookPageSource::Composited { edits, .. } = &mut source
-            && edits.stage.includes_display_adjust()
-            && edits.params.colorize.method.is_ai()
+            && page_requests_ai_colorize(edits.stage, &edits.params)
             && let Some(snapshot) = &edits.ai_colorize
         {
             edits.ai_colorize = Some(ai_colorize_leases.retain_snapshot(snapshot, &cancel)?);
@@ -2451,7 +2461,7 @@ pub(crate) fn compose_export_entry(
     compose_book_page_with_cancel(image, edits, conceal_preset, crop_override, None, cancel)
 }
 
-fn export_entry_requires_composite(
+pub(crate) fn export_entry_requires_composite(
     edits: &BakedEditSnapshot,
     conceal_preset: Option<&crate::conceal::ConcealPreset>,
     crop_override: Option<(crate::export_crop::CropRect, [usize; 2])>,
@@ -2495,7 +2505,7 @@ fn apply_display_adjust(
         used_ai_upscale,
     );
     plan.adjust_before_effect = None;
-    if params.colorize.method.is_ai() {
+    if page_requests_ai_colorize(crate::bake_stage::BakeStage::DisplayAdjust, params) {
         let resolved = ai_colorize
             .cloned()
             .unwrap_or_else(|| BookAiColorizeSnapshot::preparing(None))
@@ -2566,18 +2576,17 @@ fn compose_book_page_with_cancel(
     cancel: Arc<AtomicBool>,
 ) -> Result<BookCompositeResult, String> {
     ensure_materialization_not_cancelled(cancel.as_ref())?;
-    let ai_colorize =
-        if edits.stage.includes_display_adjust() && edits.params.colorize.method.is_ai() {
-            Some(
-                ai_colorize_override
-                    .or(edits.ai_colorize.as_ref())
-                    .cloned()
-                    .unwrap_or_else(|| BookAiColorizeSnapshot::preparing(None))
-                    .resolve(cancel.as_ref())?,
-            )
-        } else {
-            None
-        };
+    let ai_colorize = if page_requests_ai_colorize(edits.stage, &edits.params) {
+        Some(
+            ai_colorize_override
+                .or(edits.ai_colorize.as_ref())
+                .cloned()
+                .unwrap_or_else(|| BookAiColorizeSnapshot::preparing(None))
+                .resolve(cancel.as_ref())?,
+        )
+    } else {
+        None
+    };
     let mut used_diffusion_fallback = false;
 
     if let Some(erase) = &edits.erase {
@@ -2637,9 +2646,7 @@ fn compose_book_page_with_cancel(
 
     ensure_materialization_not_cancelled(cancel.as_ref())?;
     // Sana の入力は編集合成の直後で固定し、色調補正・拡大後の画像から作り直さない。
-    let sana_input = (edits.stage.includes_display_adjust()
-        && edits.params.colorize.method.is_ai())
-    .then(|| {
+    let sana_input = page_requests_ai_colorize(edits.stage, &edits.params).then(|| {
         Arc::new(
             crate::ai::sana_colorize::input::SanaInput::from_edit_result_with_kind(
                 &image,
@@ -4392,6 +4399,94 @@ mod tests {
         edits.params.colorize.mode = crate::colorize::ColorizeMode::AllImages;
         edits.ai_colorize = Some(BookAiColorizeSnapshot::preparing(service));
         edits
+    }
+
+    #[test]
+    fn ai_colorize_v6_page_predicate_excludes_disabled_and_pre_display_stages() {
+        use crate::colorize::{ColorizeMethod, ColorizeMode};
+        for stage in [
+            crate::bake_stage::BakeStage::Edits,
+            crate::bake_stage::BakeStage::DisplayAdjust,
+        ] {
+            for method in [
+                ColorizeMethod::Lut,
+                ColorizeMethod::Ai,
+                ColorizeMethod::LightV6Chroma,
+                ColorizeMethod::LightV6Rgb,
+            ] {
+                for mode in [ColorizeMode::Disabled, ColorizeMode::AllImages] {
+                    let mut params = crate::adjustment::AdjustParams::default();
+                    params.colorize.method = method;
+                    params.colorize.mode = mode;
+                    let expected = stage.includes_display_adjust()
+                        && mode != ColorizeMode::Disabled
+                        && method.is_ai();
+                    assert_eq!(page_requests_ai_colorize(stage, &params), expected);
+                    assert_eq!(
+                        book_ai_colorize_snapshot(stage, &params, None).is_some(),
+                        expected
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ai_colorize_v6_disabled_book_append_never_waits_or_leases() {
+        use crate::ai::sana_colorize::{
+            input::AiColorizeInputKind,
+            service::{Admission, ClosedReason, TicketState},
+        };
+        for kind in [AiColorizeInputKind::Sana, AiColorizeInputKind::LightV6] {
+            let (service, _) = crate::ai::sana_colorize::service::test_ticket_for_kind_for_test(
+                TicketState::Waiting,
+                kind,
+            );
+            service.set_admission(Admission::Closed(ClosedReason::Checking));
+            let temp = tempfile::tempdir().unwrap();
+            let image_path = temp.path().join("source.png");
+            image::RgbaImage::from_pixel(32, 32, image::Rgba([128u8, 128, 128, 255]))
+                .save(&image_path)
+                .unwrap();
+            let mut edits = ai_colorize_baked_edits(Some(service.clone()));
+            edits.params.colorize.method = match kind {
+                AiColorizeInputKind::Sana => crate::colorize::ColorizeMethod::Ai,
+                AiColorizeInputKind::LightV6 => crate::colorize::ColorizeMethod::LightV6Rgb,
+            };
+            edits.params.colorize.mode = crate::colorize::ColorizeMode::Disabled;
+            // Retain a stale captured snapshot deliberately: every consumer must
+            // guard it, even if capture happened before colorize was disabled.
+            let data = temp.path().join("data");
+            let root = temp.path().join("books");
+            let (done, completed) = std::sync::mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let stores = crate::book_append_undo::AppendMetadataStores::existing_at(&data);
+                let result = append_pages_at_with_raw_observed(
+                    data,
+                    root,
+                    "disabled".into(),
+                    vec![BookPageSource::Composited {
+                        source: CompositeSource::File { path: image_path },
+                        basename: "page".into(),
+                        edits,
+                    }],
+                    stores,
+                    None,
+                    |_, _| {},
+                );
+                done.send(result).unwrap();
+            });
+            let result = completed.recv_timeout(std::time::Duration::from_secs(5));
+            // Release a regressed waiter before failing the test.
+            service.set_admission(Admission::Closed(ClosedReason::NotInstalled));
+            worker.join().unwrap();
+            assert!(
+                result
+                    .expect("disabled page must finish while admission is Checking")
+                    .is_ok()
+            );
+            assert_eq!(service.export_lease_count_for_test(), 0);
+        }
     }
 
     #[test]

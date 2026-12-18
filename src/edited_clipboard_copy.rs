@@ -54,7 +54,10 @@ impl EditedClipboardPages {
         cancel: &AtomicBool,
     ) -> Result<(), String> {
         let mut retain = |page: &mut EditedClipboardPage| {
-            if let Some(snapshot) = &page.edits.ai_colorize {
+            if crate::books::export_entry_requires_composite(&page.edits, None, None)
+                && crate::books::page_requests_ai_colorize(page.edits.stage, &page.edits.params)
+                && let Some(snapshot) = &page.edits.ai_colorize
+            {
                 page.edits.ai_colorize = Some(leases.retain_snapshot(snapshot, cancel)?);
             }
             Ok(())
@@ -551,16 +554,16 @@ mod worker_tests {
     fn ai_colorize_v6_clipboard_worker_decode_error_and_cancel_release_both_models() {
         use crate::colorize::ColorizeMethod;
         use crate::export_material::ai_colorize_v6_tests as fixture;
-        let raw = crate::raw::RawDecodeContext::new(
-            Arc::new(crate::raw::RawDevelopExecutor::new(1).unwrap()),
-            crate::raw::RawBrightness::None,
-        );
         for cancelled in [false, true] {
             let (sana, v6) = fixture::services();
             let page = |method, service| {
-                let (item, _) = fixture::item(Path::new("missing.png"), method, service);
+                let (item, _) = fixture::item(Path::new("fixture.pdf"), method, service);
                 Box::new(EditedClipboardPage {
-                    source: item.source,
+                    source: CompositeSource::PdfPage {
+                        pdf_path: "fixture.pdf".into(),
+                        page_num: 0,
+                        password: None,
+                    },
                     edits: item.edits,
                 })
             };
@@ -568,8 +571,40 @@ mod worker_tests {
                 left: page(ColorizeMethod::Ai, &sana),
                 right: page(ColorizeMethod::LightV6Rgb, &v6),
             };
-            let cancel = Arc::new(AtomicBool::new(cancelled));
-            let actual = run_copy(&mut pages, &raw, request_edited_clipboard_write(), &cancel);
+            let cancel = Arc::new(AtomicBool::new(false));
+            let worker_cancel = Arc::clone(&cancel);
+            let (entered_tx, entered_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let raw = crate::raw::RawDecodeContext::new(
+                    Arc::new(crate::raw::RawDevelopExecutor::new(1).unwrap()),
+                    crate::raw::RawBrightness::None,
+                );
+                crate::books::with_materialization_pdf_renderer_for_test(
+                    move |_| {
+                        entered_tx.send(()).unwrap();
+                        release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+                        Err("decode fixture failure".into())
+                    },
+                    || {
+                        run_copy_with_writer(
+                            &mut pages,
+                            &raw,
+                            request_edited_clipboard_write(),
+                            &worker_cancel,
+                            |_, _, _| panic!("failed decode must not reach clipboard writer"),
+                        )
+                    },
+                )
+            });
+            entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(sana.export_lease_count_for_test(), 1);
+            assert_eq!(v6.export_lease_count_for_test(), 1);
+            cancel.store(cancelled, Ordering::Release);
+            assert_eq!(sana.export_lease_count_for_test(), 1);
+            assert_eq!(v6.export_lease_count_for_test(), 1);
+            release_tx.send(()).unwrap();
+            let actual = worker.join().unwrap();
             if cancelled {
                 assert!(matches!(
                     actual.write,
@@ -578,6 +613,83 @@ mod worker_tests {
             } else {
                 assert!(matches!(actual.write, ClipboardImageWriteResult::Failed(_)));
             }
+            assert_eq!(sana.export_lease_count_for_test(), 0);
+            assert_eq!(v6.export_lease_count_for_test(), 0);
+        }
+    }
+
+    #[test]
+    fn ai_colorize_v6_clipboard_disabled_pages_do_not_wait_or_retain() {
+        use crate::ai::sana_colorize::service::{Admission, ClosedReason};
+        use crate::colorize::{ColorizeMethod, ColorizeMode};
+        use crate::export_material::ai_colorize_v6_tests as fixture;
+        for (enabled_left, stage) in [
+            (false, crate::bake_stage::BakeStage::DisplayAdjust),
+            (true, crate::bake_stage::BakeStage::DisplayAdjust),
+            (true, crate::bake_stage::BakeStage::Edits),
+        ] {
+            let expects_left = enabled_left && stage.includes_display_adjust();
+            let (sana, v6) = fixture::services();
+            let make_page = |method, service, enabled: bool| {
+                let (mut item, _) = fixture::item(Path::new("fixture.pdf"), method, service);
+                if !enabled {
+                    item.edits.params.colorize.mode = ColorizeMode::Disabled;
+                }
+                item.edits.stage = stage;
+                Box::new(EditedClipboardPage {
+                    source: CompositeSource::PdfPage {
+                        pdf_path: "fixture.pdf".into(),
+                        page_num: 0,
+                        password: None,
+                    },
+                    edits: item.edits,
+                })
+            };
+            let mut pages = EditedClipboardPages::Spread {
+                left: make_page(ColorizeMethod::Ai, &sana, enabled_left),
+                right: make_page(ColorizeMethod::LightV6Rgb, &v6, false),
+            };
+            v6.set_admission(Admission::Closed(ClosedReason::Checking));
+            if !expects_left {
+                sana.set_admission(Admission::Closed(ClosedReason::Checking));
+            }
+            let worker_sana = Arc::clone(&sana);
+            let worker_v6 = Arc::clone(&v6);
+            let (done_tx, done_rx) = mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let raw = crate::raw::RawDecodeContext::new(
+                    Arc::new(crate::raw::RawDevelopExecutor::new(1).unwrap()),
+                    crate::raw::RawBrightness::None,
+                );
+                let result = crate::books::with_materialization_pdf_renderer_for_test(
+                    move |_| {
+                        assert_eq!(
+                            worker_sana.export_lease_count_for_test(),
+                            usize::from(expects_left)
+                        );
+                        assert_eq!(worker_v6.export_lease_count_for_test(), 0);
+                        Ok(fixture::source())
+                    },
+                    || {
+                        run_copy_with_writer(
+                            &mut pages,
+                            &raw,
+                            request_edited_clipboard_write(),
+                            &Arc::new(AtomicBool::new(false)),
+                            |_, size, _| {
+                                assert_eq!(size, [64, 32]);
+                                ClipboardImageWriteResult::Written
+                            },
+                        )
+                    },
+                );
+                done_tx.send(result).unwrap();
+            });
+            let actual = done_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("disabled source must not wait for Checking");
+            worker.join().unwrap();
+            assert!(matches!(actual.write, ClipboardImageWriteResult::Written));
             assert_eq!(sana.export_lease_count_for_test(), 0);
             assert_eq!(v6.export_lease_count_for_test(), 0);
         }
