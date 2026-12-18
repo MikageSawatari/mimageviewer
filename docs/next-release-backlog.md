@@ -40,6 +40,13 @@
 
 ## 1. 優先候補
 
+### 1.1160 複数ウィンドウで、F12 で動画をメインの窓へ移した後、ほかの窓をクリックすると、メインの窓の動画が閉じて一覧に戻る (相談) — §1.1149 のサブ PC2 の確認 (2026-12-18)
+
+- 状態: 起票 (統括)。出荷済み (v6.3.0 と同じ動き)。退行ではない。通常の操作で毎回起こる。データは失われない (開き直せる)。直すなら detached-rework-plan §2 から設計する。
+- 観測 (サブ PC2 の Claude、master 3b351742b、§1.1149 の確認 F-3): 複数ウィンドウで F12 で動画をメインの窓の中へ移した後、画像の窓のタイトルバーを 1 回押すと、メインの窓の動画が閉じて一覧に戻った。ログ: `detached-activation source=NonClientClick decision=Accepted` → `presentation-borderless reason=prepare_viewer_presentation_close_terminal` → `fullscreen presenter stopped`。
+- 経路 (§1.1149 のセッション、コードから): 切り替えで `park_detached_viewer_for_handoff` がメインの窓の動画の context を待機にしようとするが、`build_parked_live_media_window_snapshot` と `build_active_detached_image_window_snapshot` は `viewer_session_is_detached()` でないと None を返すので、`park_without_snapshot` で閉じる。§1.1157 と同じ落ち先だが、原因は素材不足ではなく、メインの窓に出ている context に待機を作る道が無いこと。関数の本文は v6.3.0 (4e6f6dda5) と同じ。
+- 案 (UX の相談): (a) メインの窓の動画を、再生を続けたまま待機として残す。(b) 切り替えの前に動画の窓へ戻し、そこで待機にする。(c) 閉じるのを仕様とし、マニュアルに書く。
+
 ### 1.1159 環境設定の「現在動作中」が、TensorRT を選んでいてもワーカーの起動前は「DirectML」と出る — §1.1122 のサブ PC の確認 (2026-12-18)
 
 - 状態: 起票 (統括)。動きは正しく、表示の言葉だけの問題。§1.1122 より前からある (df64aa517 から、v6.3.0 にもある)。
