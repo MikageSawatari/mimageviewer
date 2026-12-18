@@ -1,6 +1,6 @@
 # §1.1118 連動の窓で一覧のサムネイル保持帯を落とさない — 設計
 
-- 状態: 実装済み (2026-12-18、ブランチ `claude/thumb-keep-1118-91ec1f`)。設計レビュー 2 回目、実装レビュー 3 回目 (`0b1122448`) で GPT-6.3 Astra / high が ACCEPT (どちらも構造的修正であることに明示で合意)。agy は実装 `45a54b210` に ACCEPT。実機は未確認。設計担当 = ClaudeCode Opus 5.5、実装 = Codex GPT-6.1 Sol、独立レビュー = GPT-6.3 Astra。
+- 状態: 実装済み (2026-12-18、ブランチ `claude/thumb-keep-1118-91ec1f`)。設計レビュー 2 回目、実装レビュー 3 回目 (`0b1122448`) で GPT-6.3 Astra / high が ACCEPT (どちらも構造的修正であることに明示で合意)。agy は実装 `45a54b210` に ACCEPT。master への取り込み後の lib 全件で、§4-7 の契約に合わない古い期待 (非 main の context の `keep_range == (0, 1)`) が `pdf_render_epoch` の 1 件に残っていたのを `eefcd0a9b` で直した (非 main は Grid 帯を持たず `(0, 0)`、ページ 0 は exact 需要で `keep_set` と共有集合に残る)。実装レビュー 4 回目で Astra が ACCEPT。実機は未確認。設計担当 = ClaudeCode Opus 5.5、実装 = Codex GPT-6.1 Sol、独立レビュー = GPT-6.3 Astra。
 - 起点: [next-release-backlog §1.1118](next-release-backlog.md)。detached の述語に触れるので
   [detached-rework-plan §2](detached-rework-plan.md#2-憲法-全ステージ共通の不変条件禁止事項-️-最重要) の手順に従い、
   合意を §11 に記録する。
