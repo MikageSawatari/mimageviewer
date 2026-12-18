@@ -42,15 +42,17 @@ fn two_view_headings_stay_inside_frames_and_edit_heading_click_places_point() {
         target(&mut s, Some(1), CanvasMode::Effect);
         s.ui.aspect = aspect;
         s.ui.zoom = 3.; // The work image covers the heading, including its top-left corner.
-        let mut frames = (egui::Rect::NOTHING, egui::Rect::NOTHING);
+        let mut layout_frames = (egui::Rect::NOTHING, egui::Rect::NOTHING);
+        let mut fade_frames = layout_frames;
         let mut layout_texts = Vec::new();
         let mut color_texts = Vec::new();
-        // Area fades its painter, including TextShape::fallback_color. Positions
-        // are read from the steady layout passes; the colour is read from one
-        // later pass past the fade (a long time step also expires notices, which
-        // changes the footer height and so the split, so positions are not read there).
+        // Area fades its painter, including the text colours. Positions and the
+        // frames they are checked against come from the same steady layout passes;
+        // the colour comes from one later pass past the fade.
         let fade_done = f64::from(ctx.global_style().animation_time) + 1.;
-        let mut draw = |time: Option<f64>, texts: &mut Vec<egui::epaint::TextShape>| {
+        let mut draw = |time: Option<f64>,
+                        texts: &mut Vec<egui::epaint::TextShape>,
+                        frames: &mut (egui::Rect, egui::Rect)| {
             ctx.run_ui(
                 egui::RawInput {
                     focused: true,
@@ -70,7 +72,7 @@ fn two_view_headings_stay_inside_frames_and_edit_heading_click_places_point() {
                     // Same row height as the product's modal layout (row height, not font size).
                     let layout =
                         ModalLayout::new(ctx.content_rect(), row, ui.spacing().item_spacing.y);
-                    frames = split_canvas(layout.canvas, aspect.ratio(edit(&s).doc.work_size) > 1.);
+                    *frames = split_canvas(layout.canvas, aspect.ratio(edit(&s).doc.work_size) > 1.);
                     draw_session_with_input(
                         &ctx,
                         &mut s,
@@ -86,11 +88,12 @@ fn two_view_headings_stay_inside_frames_and_edit_heading_click_places_point() {
             .drop_without_applying_deltas();
         };
         for _ in 0..3 {
-            draw(Some(0.), &mut layout_texts);
+            draw(Some(0.), &mut layout_texts, &mut layout_frames);
         }
-        draw(Some(fade_done), &mut color_texts);
+        draw(Some(fade_done), &mut color_texts, &mut fade_frames);
         drop(draw);
         let texts = layout_texts;
+        let frames = layout_frames;
         let mut click = egui::Pos2::ZERO;
         for (label, frame) in [("編集", frames.0), ("プレビュー", frames.1)] {
             let headings: Vec<_> = texts
@@ -108,10 +111,13 @@ fn two_view_headings_stay_inside_frames_and_edit_heading_click_places_point() {
                 .filter(|text| text.galley.job.text == label)
                 .collect();
             assert_eq!(faded_in.len(), 1);
-            assert_eq!(
-                faded_in[0].fallback_color,
-                ctx.global_style().visuals.weak_text_color()
-            );
+            let weak = ctx.global_style().visuals.weak_text_color();
+            assert_eq!(faded_in[0].fallback_color, weak);
+            // The galley's own section colour wins over fallback_color when painted.
+            assert!(!faded_in[0].galley.job.sections.is_empty());
+            for section in &faded_in[0].galley.job.sections {
+                assert_eq!(section.format.color, weak);
+            }
             if label == "編集" {
                 click = heading.pos + egui::vec2(1., 1.);
             }
