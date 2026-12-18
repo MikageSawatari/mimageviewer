@@ -639,6 +639,10 @@ fn overview_epub_admission_keeps_logical_identity_and_read_lease_across_close() 
 // The same queue/terminal contract is exercised on an independent Thumbnail owner
 // on Windows and on a grid-free Details owner on other platforms.
 fn assert_overview_range_change_queue_contract(app: &mut App, ctx: &egui::Context) {
+    crate::app::page_overview::set_thumbnail_enqueue_elapsed_for_test(
+        ctx,
+        std::time::Duration::ZERO,
+    );
     app.fs_holdover_tex = Some(Box::new(navigation_sequence(app.items_generation, vec![2])));
     app.ensure_page_overview_requests(ctx, &[4, 6]);
     let popped = app
@@ -1722,11 +1726,20 @@ fn linked_seek_replacement_preserves_grid_band_and_matches_frame_bookkeeping() {
 #[test]
 fn linked_seek_and_overview_withdrawal_release_only_demand_pages() {
     let ctx = egui::Context::default();
+    crate::app::page_overview::set_thumbnail_enqueue_elapsed_for_test(
+        &ctx,
+        std::time::Duration::ZERO,
+    );
     let mut app = setup_thumbnail_app(200);
     let grid = seed_linked_grid_1118(&mut app, &ctx);
     app.ensure_still_seek_thumbnail_requests(&ctx, &[190]);
     app.thumbnails[190] = loaded_thumbnail(&ctx, "seek-demand-only");
     app.clear_still_seek_thumbnail_requests();
+    assert!(
+        grid.iter()
+            .all(|&idx| matches!(app.thumbnails[idx], ThumbnailState::Loaded { .. }))
+    );
+    assert!(grid.iter().all(|idx| app.thumb_pixels.contains_key(idx)));
     assert!(app.still_seek_thumbnail_pages.is_empty());
     assert!(
         app.still_seek_thumbnail_pages_shared
@@ -1814,6 +1827,10 @@ fn independent_thumbnail_replacement_and_main_linked_changes_preserve_sibling_re
 #[cfg(windows)]
 fn independent_thumbnail_overview_park_withdraws_only_its_demand() {
     let ctx = egui::Context::default();
+    crate::app::page_overview::set_thumbnail_enqueue_elapsed_for_test(
+        &ctx,
+        std::time::Duration::ZERO,
+    );
     let mut app = setup_thumbnail_app(200);
     seed_linked_grid_1118(&mut app, &ctx);
     app.ensure_still_seek_thumbnail_requests(&ctx, &[190]);
@@ -1864,6 +1881,10 @@ fn independent_thumbnail_overview_park_withdraws_only_its_demand() {
 #[cfg(windows)]
 fn overview_fork_closes_source_at_stable_boundary_for_both_policies() {
     let ctx = egui::Context::default();
+    crate::app::page_overview::set_thumbnail_enqueue_elapsed_for_test(
+        &ctx,
+        std::time::Duration::ZERO,
+    );
     for live in [false, true] {
         let mut app = setup_thumbnail_app(200);
         let grid = seed_linked_grid_1118(&mut app, &ctx);
@@ -1873,6 +1894,27 @@ fn overview_fork_closes_source_at_stable_boundary_for_both_policies() {
         app.current_folder = Some(folder.clone());
         install_overview_demand(&mut app);
         app.ensure_page_overview_requests(&ctx, &[190]);
+        // Keep a queued request and its Loaded source pixels on main. The child
+        // must drop these copied textures without pruning main's queued request.
+        app.thumbnails[190] = loaded_thumbnail(&ctx, "fork-withdrawn-demand");
+        let demand_pixels = Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::WHITE));
+        app.thumb_pixels.insert(190, Arc::clone(&demand_pixels));
+        let main_pixels = app.thumb_pixels.clone();
+        let main = app.projected_viewer_context_id();
+        let main_thumbnails = thumbnail_signature_1118(&app);
+        let main_keep = app.keep_set.clone();
+        let main_range = app.keep_range;
+        let main_queue = queue_ids_1118(&app);
+        let main_request = app
+            .requested
+            .id(190)
+            .expect("overview request was enqueued");
+        assert_eq!(main_queue, vec![(190, main_request)]);
+        let main_reload = Arc::clone(app.reload_queue.as_ref().unwrap());
+        let main_heavy = Arc::clone(app.heavy_io_queue.as_ref().unwrap());
+        let main_raw = Arc::clone(&app.raw_thumb_develop);
+        let main_keep_start = Arc::clone(&app.keep_start_shared);
+        let main_keep_end = Arc::clone(&app.keep_end_shared);
         let source_shared = Arc::clone(&app.still_seek_thumbnail_pages_shared);
         let child = if live {
             app.bind_mounted_context_for_test(111800);
@@ -1881,6 +1923,31 @@ fn overview_fork_closes_source_at_stable_boundary_for_both_policies() {
             app.fork_materialized_still_context(&folder, 0)
         };
         assert_ne!(child, app.viewer_context_main());
+        assert_eq!(app.projected_viewer_context_id(), main);
+        assert_eq!(app.keep_set, main_keep);
+        assert_eq!(app.keep_range, main_range);
+        assert_eq!(thumbnail_signature_1118(&app), main_thumbnails);
+        assert_eq!(queue_ids_1118(&app), main_queue);
+        assert_eq!(app.requested.id(190), Some(main_request));
+        assert_eq!(app.thumb_pixels.len(), main_pixels.len());
+        assert!(main_pixels.iter().all(|(idx, pixels)| {
+            app.thumb_pixels
+                .get(idx)
+                .is_some_and(|retained| Arc::ptr_eq(retained, pixels))
+        }));
+        assert!(Arc::ptr_eq(
+            app.reload_queue.as_ref().unwrap(),
+            &main_reload
+        ));
+        assert!(Arc::ptr_eq(
+            app.heavy_io_queue.as_ref().unwrap(),
+            &main_heavy
+        ));
+        assert!(Arc::ptr_eq(&app.raw_thumb_develop, &main_raw));
+        assert!(Arc::ptr_eq(
+            app.thumb_pixels.get(&190).unwrap(),
+            &demand_pixels
+        ));
         assert!(app.page_overview.session().is_none());
         assert!(app.still_seek_thumbnail_pages.is_empty());
         assert!(source_shared.read().unwrap().is_empty());
@@ -1891,6 +1958,31 @@ fn overview_fork_closes_source_at_stable_boundary_for_both_policies() {
                 .all(|&idx| matches!(app.thumbnails[idx], ThumbnailState::Loaded { .. }))
         );
         app.with_window_context_for_test(child, |owner| {
+            // No navigation, bookmark or foreground demand was installed in this fixture.
+            // 45a54b210 leaves grid + page 190 here: independent owners have no frame
+            // bookkeeping to remove that inherited projection later.
+            assert!(owner.current_navigation_thumbnail_pages().is_empty());
+            assert!(owner.current_bookmark_panel_thumbnail_pages().is_empty());
+            assert!(owner.keep_set.is_empty());
+            assert_eq!(owner.keep_range, (0, 0));
+            assert!(
+                grid.iter()
+                    .chain(std::iter::once(&190))
+                    .all(|&idx| { matches!(owner.thumbnails[idx], ThumbnailState::Evicted) })
+            );
+            assert!(owner.thumb_pixels.is_empty());
+            assert!(owner.reload_queue.is_none());
+            assert!(owner.heavy_io_queue.is_none());
+            assert!(owner.requested.is_empty());
+            assert!(!Arc::ptr_eq(&owner.raw_thumb_develop, &main_raw));
+            assert!(!Arc::ptr_eq(&owner.keep_start_shared, &main_keep_start));
+            assert!(!Arc::ptr_eq(&owner.keep_end_shared, &main_keep_end));
+            assert!(!Arc::ptr_eq(
+                &owner.still_seek_thumbnail_pages_shared,
+                &source_shared
+            ));
+            assert_eq!(owner.keep_start_shared.load(Ordering::Relaxed), 0);
+            assert_eq!(owner.keep_end_shared.load(Ordering::Relaxed), 0);
             assert!(owner.page_overview.session().is_none());
             assert!(owner.still_seek_thumbnail_pages.is_empty());
             assert!(
@@ -1901,6 +1993,9 @@ fn overview_fork_closes_source_at_stable_boundary_for_both_policies() {
                     .is_empty()
             );
         });
+        assert_eq!(thumbnail_signature_1118(&app), main_thumbnails);
+        assert_eq!(queue_ids_1118(&app), main_queue);
+        assert_eq!(app.requested.id(190), Some(main_request));
         app.update_keep_range_and_requests(&ctx, std::time::Instant::now());
         assert_eq!(app.keep_set, grid);
     }
