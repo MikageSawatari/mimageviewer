@@ -10632,10 +10632,18 @@ impl App {
         if self.video_tile_mode_active {
             return;
         }
-        let had_pending = self.video_tile_reopen_pending || self.video_tile_swap_pending.is_some();
+        let cancel_swap = self
+            .video_tile_swap_pending
+            .as_ref()
+            .is_some_and(|pending| {
+                self.native_video_swap_owner_matches_current_context(pending.parked_live_window_id)
+            });
+        let had_pending = self.video_tile_reopen_pending || cancel_swap;
         self.video_tile_reopen_pending = false;
         self.video_tile_reopen_deadline = None;
-        self.video_tile_swap_pending = None;
+        if cancel_swap {
+            self.video_tile_swap_pending = None;
+        }
         if let Some(idx) = fs_idx {
             if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&idx) {
                 player.set_native_tile_overlay(None);

@@ -1,6 +1,6 @@
 # §1.1149 窓の中の動画を前面に出すクリックで、再生・停止まで切り替わる
 
-- 状態: 実装レビュー 5 回目の1件目対応済み (対応後再確認前)。設計は Astra 3 回目で ACCEPT (2026-12-18、ブランチ `claude/activate-click-1149-8181d3`)。設計・作業指示・検収は ClaudeCode Opus 5.5、実装は Codex (gpt-6.1-sol / high)、独立レビューは Astra (gpt-6.3-astra / high)。今回の対応後のコンパイル・テスト・整形・検証ビルドは未実施 (実装担当には cargo 実行禁止、統括へ引き継ぐ)。
+- 状態: 実装レビュー 6 回目の指摘対応済み (対応後再確認前)。設計は Astra 3 回目で ACCEPT (2026-12-18、ブランチ `claude/activate-click-1149-8181d3`)。設計・作業指示・検収は ClaudeCode Opus 5.5、実装は Codex (gpt-6.1-sol / high)、独立レビューは Astra (gpt-6.3-astra / high)。今回の対応後のコンパイル・テスト・整形・検証ビルドは未実施 (実装担当には cargo 実行禁止、統括へ引き継ぐ)。
 - 発端: 5ch >>196「画面のアクティブ化のために再生されたり」。§1.1147 の調べで、窓の中の動画の子窓が前面化のクリックを捨てていない経路を見つけた。利用者の決定 (2026-12-18): 「直してからリリースしたいですね」(v6.4 の出荷前)。
 - バックログ: [next-release-backlog.md §1.1149](next-release-backlog.md)。前の検討: [§1.1147 の設計書](video-click-play-pause-1147-plan.md) §1.3・§5 (§5 の案は Astra が合意しなかったので、本書で作り直した)。
 
@@ -89,6 +89,7 @@
 | --- | --- |
 | `try_start_native_video_fast_swap` / `try_start_video_tile_fast_swap` | 既存 pending の context/binding 照合を最初に行い、他所有者なら通常ナビへ戻す |
 | 出力移譲後の `native_video_fast_swap_pending` / `video_tile_swap_pending` | `native_video_swap_owner_matches_current_context` を source pending と共用し、`current_context_owns_ready_native_video_swap` で両後段を照合。fast-swap の true と `handle_fs_navigation` の早期 return は所有者に限る。他所有者は通常 nav に1回だけ進む。通常 nav 内の tile pending 消去も所有者に限る |
+| `cancel_stale_video_tile_reopen` の tile pending 破棄 | `native_video_swap_owner_matches_current_context` で対象 pending の owner を照合し、所有者だけ消去する。モード有効中は従来どおり何もしない。reopen bool/deadline は owner 情報を持たないため今回の所有照合を推測で当てず既存の扱いを維持。overlay の消去先は引数 idx と mounted context の cache に限る |
 | `defer_native_video_source_swap_until_decoder_free` の新規作成・target 更新・非動画破棄 | 既存 pending の同じ照合後だけ更新/破棄。新規作成は mounted player からの出力移譲 |
 | `poll_native_video_source_swap_pending` → drain / completion / failure / timeout | 既存 poll 所有者照合後だけ進める。所有者でない poll は drain しない |
 | `discard_parked_source_swap_pending_for_window` | 明示の破棄対象 window_id と pending owner を照合 |
@@ -197,6 +198,22 @@ F12・複数ウィンドウの presenter の入力の受け付けに触れる。
 - `activation_1149_ready_swap_owner_keeps_early_return_without_second_navigation`: 同じ2種類の後段 pending について所有者自身は従来どおり true/早期 return し、別の navigation request を作らず pending を保持する。旧コードでも成功すべき保護対照。
 - 5回目の2件目（通常 nav が兄弟のタイル表示状態を消し得る問題）は未修正。テストはその状態の保持を期待せず、今回の後段 pending と押下の所有契約だけを確認する。
 
+§7 の追加回帰 (実装レビュー 6 回目対応、未実行):
+
+- `activation_1149_ready_swap_allows_sibling_still_navigation_once_without_changing_pending` を B の `0→1→2` へ延長。1枚目の描画観測後に2回目の実 nav を渡し、通常/tile の両 pending、resolver/UI の両経路で A の全 pending フィールド・押下・last_move が不変であることを確認する。旧 `49abc5304` は tile の2回目で stale reopen 取消へ入り A の pending を消す。
+- `activation_1149_stale_tile_cancel_keeps_foreign_pending_and_cancels_owner_pending` を追加。モード無効の前提で、同じ数値 idx の非所有 context の取消は pending と入力を保持し、所有 context の取消は pending と従来の reopen bool/deadline を消す。前半は旧コードで失敗し、後半は従来動作の保護対照。入力自体は取消関数の破棄対象ではないため、どちらでも保持する。
+
+`cancel_stale_video_tile_reopen` の本番呼び出し元は以下の6か所。全て同じ関数内で pending の所有を判定し、所有者自身がモード無効で到達した場合の消去は維持する。
+
+| 呼び出し元 | reason / 対象 idx |
+| --- | --- |
+| `defer_native_video_source_swap_until_decoder_free` の更新前 | `deferred-update` / target_idx（reason が tile 以外） |
+| 同関数の出力移譲開始 | `deferred-start` / from_idx（reason が tile 以外） |
+| `try_navigate_native_video_fullscreen` | `wheel-navigation` / fs_idx（モード無効） |
+| `try_start_native_video_fast_swap` | `native-fast-swap` / fullscreen_idx（自身の後段 pending なら手前で待機する） |
+| `open_native_video_target` の通常 open 分岐 | `wheel-open` / from_idx（tile restore 以外） |
+| `open_fullscreen_from_fs_navigation_with_contract_and_landing` の通常 nav 分岐 | `fs-navigation` / fullscreen_idx（tile restore 以外） |
+
 ## 8. 文書
 
 - `docs/video-architecture.md` の native presenter の入力の節 (前面化クリック)。
@@ -214,7 +231,9 @@ F12・複数ウィンドウの presenter の入力の受け付けに触れる。
 
 ## 10. レビュー記録
 
-- 実装レビュー 5 回目 (Astra / high、対象 `f4603511f`、`activate-click-1149-impl-review-r5.md`): 「修正後に ACCEPT」、構造的修正への合意は維持。今回は指示どおり1件目だけ対応。出力移譲後の通常/tile pending の true/早期 return を source pending と共通の所有 helper に揃え、兄弟の通常 nav と所有者の待機をテストに追加した。通常 nav に戻った後の tile pending の直接消去も、後段 pending 不変のため同じ照合に限定した。2件目の App-global なタイル表示状態・モード・再開要求の後処理は変更していない。§1.1149 の押下状態に関係しない既存問題として、別番号での起票候補へ回す（利用者指示）。対応後のコンパイル・テスト・fmt・レビュー再確認は未実施で、新たな ACCEPT は受領していない。
+- 実装レビュー 6 回目 (Astra / high、対象 `49abc5304`、`activate-click-1149-impl-review-r6.md`): 「修正後に ACCEPT」、構造的修正への合意は維持。兄弟静止画の2回目の nav が `cancel_stale_video_tile_reopen` から A の tile pending を消す P2 に対応し、同関数の pending 破棄を共通 helper の所有照合後に限定した。全6呼び出し元を棚卸しし、連続 nav と所有者自身の取消のテストを補強した。owner のない reopen bool/deadline と、mounted cache の idx へ向ける overlay 消去は変更していない。タイル表示状態を別番号の起票候補へ切り分ける設計担当の判断に Astra は異論なし。対応後のコンパイル・テスト・fmt・レビュー再確認は未実施で、新しい ACCEPT は受領していない。
+
+- 実装レビュー 5 回目 (Astra / high、対象 `f4603511f`、`activate-click-1149-impl-review-r5.md`): 「修正後に ACCEPT」、構造的修正への合意は維持。今回は指示どおり1件目だけ対応。出力移譲後の通常/tile pending の true/早期 return を source pending と共通の所有 helper に揃え、兄弟の通常 nav と所有者の待機をテストに追加した。通常 nav に戻った後の tile pending の直接消去も、後段 pending 不変のため同じ照合に限定した。2件目の App-global なタイル表示状態・モード・再開要求の後処理は変更していない。§1.1149 の押下状態に関係しない既存問題として、別番号での起票候補へ回す（設計担当の判断。Astra 6 回目で異論なし）。対応後のコンパイル・テスト・fmt・レビュー再確認は未実施で、新たな ACCEPT は受領していない。
 
 - 実装レビュー 4 回目 (Astra / high、対象 `e680699a8`、`activate-click-1149-impl-review-r4.md`): REVISE。構造的修正への合意は維持。P1 は兄弟静止画ナビゲーションの pending 破棄を context/binding 所有照合で修正し、既存テストの可変 receiver と引数の借用競合を事前ローカルへ変更した。P2 は直接 retire の実 payload drop と Collection の再挿入されない player の破棄で入力を初期化した。実 deferred 開始での状態保持確認も追加。対応後のコンパイル・テスト・fmt・再レビューは未実施で、ACCEPT は受領していない。
 

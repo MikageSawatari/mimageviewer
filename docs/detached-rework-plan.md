@@ -1466,6 +1466,8 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ### 2026-12-18: §1.1149 窓の中の動画を前面に出すクリックを、窓単位の前面の事実で捨て、ParkedLive の復帰は App が答える (指摘対応済み・再レビュー前)
 
+- stale reopen 取消の補強: `cancel_stale_video_tile_reopen` の tile pending 消去にも共通の所有照合を適用し、兄弟静止画の連続 nav から所有出力の待機を保護する。6呼び出し元と owner 情報のない companion 状態の扱い、未実行の連続 nav／所有者取消テストを設計書に記録した。
+
 - 後段 swap の所有補強: 出力移譲後の fast/tile pending も source pending と同じ helper で照合し、兄弟の静止画 nav を止めず所有者自身だけ待機させる。兄弟タイル表示状態の後処理は今回は変更せず、別番号での起票候補とした。未実行テストと受領指摘は設計書 §7・§10 に記録した。
 
 - 所有境界の追加補強: 他 context の deferred pending はナビゲーション入口で変更せず通常経路へ戻す。registry の payload 直接 drop と Collection の退避 player の非再挿入で実出力の破棄を検出し、所有する場合だけ入力を初期化する。棚卸しと未実行の回帰テストは設計書 §3.2・§7 に追記した。

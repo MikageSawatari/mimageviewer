@@ -1294,6 +1294,51 @@ fn activation_1149_ready_swap_allows_sibling_still_navigation_once_without_chang
                 );
                 assert_eq!(image.fullscreen_idx, Some(1));
                 assert!(image.media_navigation_pending.is_none());
+                assert_eq!(ready_swap_stamp(image, tile), before);
+                // A real next rendered display unit releases the previous navigation sequence.
+                image.observe_fs_navigation_pages_for_test(&[1]);
+                if ui_handler {
+                    let result = image.handle_fs_navigation(
+                        &ctx,
+                        false,
+                        false,
+                        None,
+                        None,
+                        None,
+                        crate::ui_fullscreen::FsPageNav::Delta(1),
+                        None,
+                        1,
+                    );
+                    assert!(result.detached.is_empty());
+                } else {
+                    crate::app::detached_media_exchange_tests::resolve_navigation(
+                        image,
+                        &ctx,
+                        Some(2),
+                        false,
+                    );
+                }
+                assert_eq!(
+                    image.fullscreen_idx,
+                    Some(2),
+                    "the second request advances 1 -> 2 exactly once"
+                );
+                assert!(image.media_navigation_pending.is_none());
+                assert_eq!(ready_swap_stamp(image, tile), before);
+                assert_eq!(image.native_video_secondary_press_start, press);
+                assert_eq!(image.native_video_last_move_client, Some((12, 34)));
+                image.handle_fs_navigation(
+                    &ctx,
+                    false,
+                    false,
+                    None,
+                    None,
+                    None,
+                    crate::ui_fullscreen::FsPageNav::None,
+                    None,
+                    2,
+                );
+                assert_eq!(image.fullscreen_idx, Some(2));
             })
             .unwrap();
             assert_eq!(ready_swap_stamp(&app, tile), before);
@@ -1339,4 +1384,41 @@ fn activation_1149_ready_swap_owner_keeps_early_return_without_second_navigation
         });
         assert_eq!(ready_swap_stamp(&app, tile), before);
     }
+}
+
+#[test]
+fn activation_1149_stale_tile_cancel_keeps_foreign_pending_and_cancels_owner_pending() {
+    // Every runtime caller shares this cancellation boundary. Reopen flags have
+    // no owner stamp; their existing cleanup is deliberately unchanged.
+    let reason = "test-stale-tile-owner";
+    let ctx = egui::Context::default();
+    let (mut app, _probe) = completed_source_pending_fixture(&ctx, true);
+    let before = ready_swap_stamp(&app, true);
+    app.video_tile_mode_active = false;
+    app.native_video_secondary_press_start = NativeVideoSecondaryPress::Consumed;
+    app.native_video_last_move_client = Some((12, 34));
+    // Root is not parked A's bound context, even if its numeric idx is the same.
+    assert!(!app.current_context_owns_ready_native_video_swap());
+    app.cancel_stale_video_tile_reopen(Some(before.0), reason);
+    assert_eq!(ready_swap_stamp(&app, true), before);
+    assert_eq!(
+        app.native_video_secondary_press_start,
+        NativeVideoSecondaryPress::Consumed
+    );
+    assert_eq!(app.native_video_last_move_client, Some((12, 34)));
+    parked_input(&mut app, |owner| {
+        assert!(owner.current_context_owns_ready_native_video_swap());
+        owner.video_tile_reopen_pending = true;
+        owner.video_tile_reopen_deadline = Some(before.4);
+        let idx = owner.fullscreen_idx;
+        owner.cancel_stale_video_tile_reopen(idx, reason);
+        assert!(owner.video_tile_swap_pending.is_none());
+        assert!(!owner.video_tile_reopen_pending);
+        assert!(owner.video_tile_reopen_deadline.is_none());
+        assert_eq!(
+            owner.native_video_secondary_press_start,
+            NativeVideoSecondaryPress::Consumed
+        );
+        assert_eq!(owner.native_video_last_move_client, Some((12, 34)));
+    });
 }
