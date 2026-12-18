@@ -168,3 +168,26 @@ struct DrawFlags {                                      // 描いたフレーム
 - 実装: Codex Sol / high (8dfff3b5c、テストのコンパイル直しは設計担当)。
 - 1 回目 (Astra / high、2026-12-18): ACCEPT_WITH_CHANGES、P1 なし。P2 1 件 (実メニューのテストが本番の分岐を通っていない)、P3 3 件 (重なりと入力のテストが弱い、同じ pass で開く原因が上書きされる、層の Id が配布版で短縮される)。並行で agy (gemini-4-neon-high) の第 3 の意見: ACCEPT_WITH_CHANGES、P1 なし。P2 1 件 (重なりの値が未検査)、P3 2 件 (折りたたみのテストの部分一致、FlagOff の個別検査)。どれもコードで確かめて事実、今回の差分のテストの弱さ。すべて直した (8c6513583)。
 - 2 回目 (Astra / high、2026-12-18): ACCEPT、指摘なし。
+
+## 11. 実機確認の記録
+
+- 2026-12-18、サブ PC (DESKTOP-4060TI、1920×1200・100%) で、master @ c458772b4 の build-dev を使った。観測者はサブ PC の Claude。
+  依頼文は `C:\home\mimageviewer-subpc\v640n\1130\brief-subpc-1130.md`、返却は同じフォルダの `results-return\` (report-1130.md と写真・ログ・`tw-*.txt`)。
+  操作はすべてマウスで、キーは送っていない。アップスケールはキューを一時停止してから登録し、変換は走らせていない (`[VideoUpscale]` の行は 0 件、出力のファイルも無し)。
+- 確かめた 20 手順のうち 19 は依頼文の期待どおり。
+  - メニューで開く: `menu_request was_open=false` → `opened cause=Menu` → `outcome` → `after_menu` → `after_menu_settled`。
+  - 折りたたみ・広げる: `outcome class=Collapsed` / `class=InBounds` が 1 行ずつ。窓を動かしただけでは行は増えない。
+  - 折りたたんだままメニューで選ぶ: `menu_request was_open=true last_class=Collapsed last_collapsed=true` と `after_menu` / `after_menu_settled` だけ。窓は折りたたまれたままだった (サブ PC の観察。メニューは開いている印を立てるだけ、というコードの読みと合う)。
+  - × で閉じる: `closed cause=CloseButton`。折りたたんだまま閉じると `last_class=Collapsed`。閉じている間は行が増えない。
+  - 最小化と最大化: 最小化の間に `outcome` は出なかった。戻した後のメニューでは `minimized_seen=4` (最小化中も描画の処理が回っていた)。最大化すると `screen_size_changes=1`、`content_rect` が 1280×800 から 1920×1129 に変わった。
+  - 登録で開く: `opened cause=Registered` → `outcome class=InBounds`。`menu_request` は出ない。外して閉じた行は `tasks=0 paused=true`。
+  - 起動し直す: 前回の 35 行が `mimageviewer.log.prev` に残り、新しい `mimageviewer.log` には窓を開くまで `[TaskWindow]` の行が無い。開いた行の `last_class=Unknown`、一時停止は `paused=true` のまま保存されていた。
+  - `ERROR` の行は無し。
+- 期待と違った 1 点は、依頼文の期待の書き方の誤りで、製品の問題ではない。
+  - 新しく作られた窓 (A-1 と、起動し直した後の G-6) では、`outcome class=SizingPass` → `after_menu` → `outcome class=InBounds` → `after_menu_settled` の順になった。依頼文は 2 つの `outcome` が `after_menu` より前に出るように書いていた。
+  - コードでは、`show_video_upscale_tasks_window` が同じ呼び出しの中で `observe_draw` (`outcome`) の後に `log_video_upscale_tasks_after_menu` (`after_menu`) を出す。メニューを選んだフレームは窓の最初の大きさを測る pass (`SizingPass`) で、`InBounds` は次のフレーム、`after_menu_settled` はその次。§4 の表のとおり、`after_menu` は要求の後に最初に窓の関数へ入ったとき、`after_menu_settled` は 2 フレーム以上進んだときに出るので、この並びは設計どおり。
+  - 窓が既に作られていた C-4・D-3 では `SizingPass` が出ず、`outcome` → `after_menu` の順だった。これも同じ読みで説明できる。
+- 起動し直した後の窓が前回の位置ではなく既定の位置 (左上 16,16) に出たのは、今回の変更と関係のない元からの動き。
+  mIV は eframe を `persistence` の feature 無しで使っている (`Cargo.toml` の eframe の features)。そのため、egui の記憶 (窓の位置・折りたたみ) は終了をまたいで残らない。1 回の起動の中では、閉じて開き直しても位置は残る (C-4 で確認)。
+- 依頼文の確認範囲から外したもの (ユニットテストでは確認済み): `not_shown reason=FlagOff` (通常の操作では起きない)、60 秒に 10 行の上限と `suppressed=` (マウスの操作では作れない)、`OffScreen` / `ZeroSize` / `NotReturned` (今回の最小化でも出なかった)。
+- サブ PC の観察では、新しく作られた窓はメニューバーのすぐ下に出て、メニューバーには重ならなかった (ツールバーには重なる)。`rect=[16.0,16.0,...]` は egui の画面の座標で、メニューバーより下にある。
