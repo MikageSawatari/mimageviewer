@@ -8416,14 +8416,8 @@ fn trt_current_backend_label(
     let label = match state.trt_worker_phase {
         TrtWorkerPhase::Attached => "現在動作中: TensorRT (ワーカー稼働中)",
         TrtWorkerPhase::Starting => "現在動作中: TensorRT (起動中)",
-        TrtWorkerPhase::Eligible
-            if state.trt_pack_installed
-                && state
-                    .trt_builtin_engines
-                    .as_deref()
-                    .is_none_or(|engines| !engines.usable_kinds.is_empty()) =>
-        {
-            "現在動作中: TensorRT (最初の AI 処理のときに起動します)"
+        TrtWorkerPhase::Eligible if state.trt_pack_installed => {
+            "現在動作中: TensorRT (対応する AI 処理のときに起動します)"
         }
         TrtWorkerPhase::Disabled | TrtWorkerPhase::Eligible | TrtWorkerPhase::Failed => {
             "現在動作中: DirectML"
@@ -8624,7 +8618,7 @@ mod trt_1159_current_backend_tests {
         use TrtWorkerPhase::{Attached, Disabled, Eligible, Failed, Starting};
 
         let directml = "現在動作中: DirectML";
-        let eligible = "現在動作中: TensorRT (最初の AI 処理のときに起動します)";
+        let eligible = "現在動作中: TensorRT (対応する AI 処理のときに起動します)";
         let starting = "現在動作中: TensorRT (起動中)";
         let attached = "現在動作中: TensorRT (ワーカー稼働中)";
         let legacy = BuiltinEngineSet::for_test(None);
@@ -8646,7 +8640,7 @@ mod trt_1159_current_backend_tests {
             (Eligible, Some(legacy), [directml, eligible]),
             (Eligible, Some(partial), [directml, eligible]),
             (Eligible, Some(complete), [directml, eligible]),
-            (Eligible, Some(empty), [directml, directml]),
+            (Eligible, Some(empty), [directml, eligible]),
         ];
         for (phase, engines, labels) in cases {
             for installed in [false, true] {
@@ -8706,7 +8700,7 @@ mod trt_1159_current_backend_tests {
     fn trt_1159_eligible_label_is_drawn() {
         assert_current_backend_drawn(
             TrtWorkerPhase::Eligible,
-            "現在動作中: TensorRT (最初の AI 処理のときに起動します)",
+            "現在動作中: TensorRT (対応する AI 処理のときに起動します)",
         );
     }
 
@@ -8722,7 +8716,7 @@ mod trt_1159_current_backend_tests {
         for (phase, label) in [
             (
                 TrtWorkerPhase::Eligible,
-                "現在動作中: TensorRT (最初の AI 処理のときに起動します)",
+                "現在動作中: TensorRT (対応する AI 処理のときに起動します)",
             ),
             (TrtWorkerPhase::Starting, "現在動作中: TensorRT (起動中)"),
         ] {
@@ -8745,6 +8739,34 @@ mod trt_1159_current_backend_tests {
                     .is_none()
             );
         }
+    }
+
+    #[test]
+    fn trt_1159_unavailable_pack_shows_warning_without_pending_note() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut draft = state(TrtWorkerPhase::Eligible);
+        draft.trt_pack_installed = false;
+        draft.saved_ai_backend = AiBackend::DirectMl;
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(560., 180.))
+            .build_ui_state(
+                |root, state| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        draw_trt_current_backend(ui, state, AiBackend::TensorRt);
+                    });
+                },
+                draft,
+            );
+        harness.run();
+        harness.get_by_label("現在動作中: DirectML");
+        harness.get_by_label("(パックが未インストールのため TensorRT は使用されません)");
+        assert!(
+            harness
+                .query_by_label("(OK を押すと反映、再起動不要)")
+                .is_none()
+        );
     }
 
     mod gpu_tests {

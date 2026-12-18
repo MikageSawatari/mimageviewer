@@ -4306,6 +4306,10 @@ impl App {
                     }
                 }
                 state.trt_worker_phase = lifecycle.snapshot().phase;
+                if trt_current_backend_needs_repaint(state.selected, state.trt_worker_phase) {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(100));
+                }
                 if state.ui_font_catalog_started {
                     state.poll_ui_font_tasks(ctx);
                 }
@@ -5722,9 +5726,38 @@ pub(crate) fn commit_in_page_scroll_preferences_ui_for_test(
     persisted
 }
 
+fn trt_current_backend_needs_repaint(
+    page: PreferencesPage,
+    phase: crate::ai::trt_worker_lifecycle::TrtWorkerPhase,
+) -> bool {
+    page == PreferencesPage::AiBackend
+        && phase == crate::ai::trt_worker_lifecycle::TrtWorkerPhase::Starting
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trt_1159_current_backend_repaint_only_while_visible_and_starting() {
+        use crate::ai::trt_worker_lifecycle::TrtWorkerPhase;
+
+        for page in [PreferencesPage::AiBackend, PreferencesPage::General] {
+            for (phase, starting) in [
+                (TrtWorkerPhase::Disabled, false),
+                (TrtWorkerPhase::Eligible, false),
+                (TrtWorkerPhase::Starting, true),
+                (TrtWorkerPhase::Attached, false),
+                (TrtWorkerPhase::Failed, false),
+            ] {
+                assert_eq!(
+                    trt_current_backend_needs_repaint(page, phase),
+                    page == PreferencesPage::AiBackend && starting,
+                    "page={page:?}, phase={phase:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn trt_stage2c_size_result_refreshes_only_pack_projection() {
