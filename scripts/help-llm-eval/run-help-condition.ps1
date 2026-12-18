@@ -23,13 +23,14 @@ param(
     [switch]$GenAliases,
     [string]$Python = "python",
     [string]$LlmJp4 = "",
+    [string]$Index = "G:\home\vlm-eval\help\index.json",
     [string[]]$Extra = @()
 )
 
 $ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $sampleScript = Join-Path (Split-Path -Parent $here) "vlm-eval\gpu-sample.ps1"
-$index = "G:\home\vlm-eval\help\index.json"
+$index = $Index
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $port = Get-Random -Minimum 20000 -Maximum 40000
 

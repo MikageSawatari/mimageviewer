@@ -28,5 +28,8 @@
  {"id": "q27", "q": "本棚に追加した本の並び順を変えたいです。", "gold": ["books.html#book-order", "books.html#13"]},
  {"id": "q28", "q": "Mac でも使えますか？", "gold": ["faq.html#before"]},
  {"id": "q29", "q": "表示している画像をプリンターで印刷するにはどうすればいいですか？", "gold": [], "note": "manual does not describe printing; the answer should say it was not found"},
- {"id": "q30", "q": "画像を自動でクラウドにバックアップする設定はどこですか？", "gold": [], "note": "manual does not describe cloud backup; the answer should say it was not found"}
+ {"id": "q30", "q": "画像を自動でクラウドにバックアップする設定はどこですか？", "gold": [], "note": "manual does not describe cloud backup; the answer should say it was not found"},
+ {"id": "q20b", "q": "AI説明文が上手く動きません", "gold": ["tut-ai-caption.html#prepare", "tut-ai-caption.html#progress", "tut-ai-caption.html#0", "grid.html#ai-captions", "settings.html#ai-captions"]},
+ {"id": "q24b", "q": "パノラマ写真の表示に対応していますか？", "gold": ["fullscreen.html#panorama"]},
+ {"id": "q26b", "q": "漫画の余白をカットできますか？", "gold": ["tut-reading.html#3", "tut-adjust.html#0", "tut-adjust.html#6"]}
 ]
