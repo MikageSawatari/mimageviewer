@@ -12127,6 +12127,57 @@ impl VideoPlayer {
         });
     }
 
+    #[cfg(test)]
+    pub(crate) fn complete_frame_step_for_test(&self, base_secs: f64, picture_secs: f64) {
+        let info = self
+            .info
+            .as_ref()
+            .expect("frame-step fixture needs metadata");
+        let mut actor = self.engine.lock().unwrap();
+        let request = self
+            .clock
+            .take_seek_request()
+            .expect("frame-step request must be pending");
+        let clock::SeekRequestKind::FrameStep {
+            base_secs: requested_base,
+            ..
+        } = request.kind
+        else {
+            panic!("expected frame-step request, got {:?}", request.kind);
+        };
+        assert_eq!(requested_base, base_secs);
+        assert_eq!(request.serial, actor.current_seek_epoch());
+        let epoch = request.serial;
+        actor.handle_decoder_event(engine::state::DecoderEvent::InfoReceived {
+            epoch,
+            duration_secs: info.duration_secs,
+            has_audio: info.has_audio,
+            has_video: info.has_video,
+        });
+        self.set_last_displayed_pts_for_test(picture_secs);
+        self.displayed_frame_seq.fetch_add(1, Ordering::Release);
+        self.clock.set_paused_position(picture_secs);
+        // Simulate presenter publication with the override manually retired.
+        // §1.1150's settled-position invariant assumes this; §1.1151 owns
+        // reverse steps whose override does not clear.
+        self.clock.clear_seek_target_override(epoch);
+        actor.handle_decoder_event(engine::state::DecoderEvent::SeekCompleted {
+            epoch,
+            actual_pts: base_secs,
+        });
+        actor.handle_decoder_event(engine::state::DecoderEvent::FirstFrameReady {
+            epoch,
+            pts: picture_secs,
+        });
+        if info.has_audio {
+            actor.handle_audio_event(engine::state::AudioEvent::BufferReady {
+                epoch,
+                pts: base_secs,
+                wall_now: std::time::Instant::now(),
+            });
+        }
+    }
+
     #[cfg(all(test, windows))]
     pub(crate) fn configure_native_timing_for_test(
         &mut self,
@@ -12180,6 +12231,17 @@ impl VideoPlayer {
     #[cfg(test)]
     pub(crate) fn user_seek_base_secs_for_test(&self) -> f64 {
         self.user_seek_base_secs()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn freeze_playback_position_for_test(&self) {
+        self.clock.freeze_anchor_for_test();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_frozen_position_for_test(&self, position_secs: f64) {
+        // set_paused_position replaces the anchor without changing is_playing.
+        self.clock.set_paused_position(position_secs);
     }
 
     #[cfg(all(test, windows))]
@@ -14477,7 +14539,7 @@ impl VideoPlayer {
         // mpsc/Mutex 飛び越し) を保つために残す。
         self.clock.set_paused_position(base);
         let mut g = self.engine.lock().unwrap();
-        g.handle_seek_request(base);
+        g.handle_frame_step_seek_request(base);
         g.apply_internal_continuation(false, InternalContinuation::Seek);
     }
 
@@ -14523,6 +14585,8 @@ impl VideoPlayer {
             return;
         }
         let seek_start = frame_step_seek_start_secs(base, avg_fps, direction);
+        #[cfg(windows)]
+        self.cancel_dsp_acquisition();
         self.frame_step_base_bits
             .store(base.to_bits(), Ordering::Release);
         self.frame_step_active.store(true, Ordering::Release);
@@ -17553,7 +17617,6 @@ mod tests {
 
     #[test]
     fn current_marker_after_frame_step_readiness_with_and_without_audio() {
-        use super::engine::state::{AudioEvent, DecoderEvent};
         for has_audio in [true, false] {
             let mut player =
                 super::VideoPlayer::stream_ready_disconnected_for_test("marker.mp4".into());
@@ -17561,48 +17624,77 @@ mod tests {
             if !has_audio {
                 player.audio = None;
             }
-            {
-                let mut engine = player.engine.lock().unwrap();
-                engine.begin_loading();
-                engine.handle_decoder_event(DecoderEvent::InfoReceived {
-                    epoch: 0,
-                    duration_secs: 30.0,
-                    has_audio,
-                    has_video: true,
-                });
-            }
             player.set_playing_with_origin(false, super::PlaybackStartOrigin::UserPlay);
             player.set_position_for_test(10.0);
             player.set_last_displayed_pts_for_test(10.0);
             player.step_frame(1);
-            let request = player.clock.take_seek_request().unwrap();
-            player.set_last_displayed_pts_for_test(10.04);
-            player.clock.set_paused_position(10.04);
-            player.clock.clear_seek_target_override(request.serial);
-            {
-                let mut engine = player.engine.lock().unwrap();
-                engine.handle_decoder_event(DecoderEvent::SeekCompleted {
-                    epoch: request.serial,
-                    actual_pts: 10.0,
-                });
-                engine.handle_decoder_event(DecoderEvent::FirstFrameReady {
-                    epoch: request.serial,
-                    pts: 10.04,
-                });
-                if has_audio {
-                    engine.handle_audio_event(AudioEvent::BufferReady {
-                        epoch: request.serial,
-                        pts: 10.0,
-                        wall_now: std::time::Instant::now(),
-                    });
-                }
-            }
+            // The helper manually clears the override, modelling settled presentation.
+            player.complete_frame_step_for_test(10.0, 10.04);
             assert_eq!(player.engine_state_name(), "Paused");
             assert_eq!(player.current_marker_secs(), 10.04);
+            assert_eq!(player.position(), 10.04);
+            assert_eq!(player.user_seek_base_secs(), player.position());
             assert_eq!(
-                player.user_seek_base_secs(),
-                if has_audio { 10.0 } else { 10.04 }
+                player
+                    .ab_repeat()
+                    .advance(player.user_seek_base_secs(), 30.0),
+                super::AbRepeatAdvance::SetA { a: 10.04 }
             );
+            player.seek_relative(5.0, SeekPlayback::PreserveIntent, super::SeekOrigin::User);
+            assert_eq!(player.clock.take_seek_request().unwrap().target_secs, 15.04);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn frame_step_cancels_dsp_acquisition_only_when_accepted() {
+        for route in ["accepted", "start", "end", "waiting_for_display", "zero"] {
+            let mut player =
+                super::VideoPlayer::stream_ready_disconnected_for_test("frame-step-dsp.mp4".into());
+            let base = match route {
+                "start" => 0.0,
+                "end" => 29.99,
+                _ => 10.0,
+            };
+            player.set_position_for_test(base);
+            player.set_last_displayed_pts_for_test(base);
+            if route == "waiting_for_display" {
+                player.step_frame(1);
+                assert!(player.is_frame_step_active());
+            }
+            player.enable_dsp_acquisition_for_test();
+            // A real handoff request, retaining an Exact target distinct from the picture.
+            assert!(player.begin_dsp_acquisition(super::LocalDspPosition::Exact(20.0)));
+            assert!(matches!(
+                &*player.dsp_handoff.lock().unwrap(),
+                super::LocalDspAcquisition::Waiting(_)
+            ));
+            let serial = player.current_seek_serial();
+            player.step_frame(match route {
+                "start" => -1,
+                "zero" => 0,
+                _ => 1,
+            });
+            assert_eq!(
+                matches!(
+                    &*player.dsp_handoff.lock().unwrap(),
+                    super::LocalDspAcquisition::Idle
+                ),
+                route == "accepted",
+                "{route}"
+            );
+            assert_eq!(
+                player.current_seek_serial() > serial,
+                route == "accepted",
+                "{route}"
+            );
+            if route == "accepted" {
+                assert_eq!(player.user_seek_base_secs(), base);
+                player.poll_dsp_acquisition();
+                assert!(!player.intent_playing());
+            } else {
+                assert_eq!(player.user_seek_base_secs(), 20.0);
+            }
         }
     }
 
