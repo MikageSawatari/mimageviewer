@@ -653,6 +653,11 @@ impl AvClock {
     }
 
     #[cfg(test)]
+    pub(super) fn anchor_pts_for_test(&self) -> f64 {
+        self.master_clock.anchor().pts_secs
+    }
+
+    #[cfg(test)]
     pub(super) fn freeze_anchor_for_test(&self) {
         // Preserve the actual AvClock anchor PTS and playing flag; suppress only
         // wall extrapolation so headless boundary ticks read an exact position.

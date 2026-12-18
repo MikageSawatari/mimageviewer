@@ -2402,7 +2402,9 @@ warm-up の stream も service が所有し、150ms の保持期限を FIFO の�
    `frame_step_active` は通常 pause と frame-step pause を分離するための共有フラグ。
    frame-step pause は音声 callback が drain されないため、
   最初の表示フレームで `set_paused_position()` + `clear_seek_target_override()` を実行し、
-  seek 中扱いが残って後続フレームを強制表示し続けることを防ぐ。上部ボタン長押しは
+  seek 中扱いが残って後続フレームを強制表示し続けることを防ぐ。ただし §1.1151 では、従来の
+  解除条件を満たさない送りの serial は時計を書かず override だけ解除する分岐を追加した
+  （下の「送りの既存の不具合の直し」参照）。上部ボタン長押しは
   UI/overlay 側の 100ms repeat state だけで実現し、decoder 側には通常の seek として流す。
 - 動画ブックマークの任意名称は `video_bookmarks.title` に保存する。左ジャンプパネルの
   ✏ 操作だけが名称を更新し、追加時は従来通り title=NULL のままにする。native DComp
@@ -5174,8 +5176,8 @@ readiness より前の窓を扱う §1.1146 の `current_marker_secs` / `configu
 AvClock の `frame_step_serial` は、現在の override とフレームの serial が一致し、override が
 未解除の場合だけ送りを識別する。presenter は従来の距離判定で解除できる場合は従来どおり、
 それ以外の送りのフレームは時計を書かず override だけ解除する。egui で送りの途中に Play しても同じ。
-候補なしの映像 EOS・選択後の出力失敗は decoder が `FrameStepUnresolved { epoch, base }` を
-cancel に応じながら配送し、その serial の override を解除する。出力失敗では残りの破棄も維持する。
+候補なしの映像 EOS・選択後の出力失敗は decoder がその serial の override を解除した後、
+`FrameStepUnresolved { epoch, base }` を cancel に応じながら配送する。出力失敗では残りの破棄も維持する。
 engine は送りの世代が一致するときだけ base を映像 readiness として採り、停止なら base、
 autoplay なら `max(base, 音声)` にする。decoder の終了処理は時計を書かない。
 

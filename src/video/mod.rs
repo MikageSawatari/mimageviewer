@@ -6500,7 +6500,7 @@ mod native_initial_startup_tests {
         source.clock.set_fallback_anchor(10.0);
         source.first_frame_event_last_epoch = Some(serial);
         publish_native_frame_readiness(&mut source, serial, 9.8, &AtomicBool::new(true));
-        assert!((source.clock.now_secs() - 9.8).abs() < 0.05);
+        assert_eq!(source.clock.anchor_pts_for_test(), 9.8);
         source.clock.request_seek(20.0);
         let serial = source.clock.current_seek_serial();
         publish_native_frame_readiness(&mut source, serial, 8.0, &AtomicBool::new(true));
@@ -12975,7 +12975,13 @@ impl VideoPlayer {
             } else if frame_step_active {
                 // Exact frame-step is paused while the decoder resolves or after
                 // its selected frame has already frozen the clock.
+                // Keep the frame-step pause anchored even if queued frames arrive
+                // while the decoder-side adjacent-frame seek is still pending.
             } else if self.clock.is_audio_active() {
+                // Audio-active playback must let fill_output clear the override only
+                // when the first audible post-seek samples actually reach the output.
+                // Clearing from video here starts the visual clock before audio is ready
+                // and produces AV drift on high-rate files with deep audio queues.
                 if self.clock.is_seeking() && crate::perf::is_enabled() {
                     crate::perf::event(
                         "video",
@@ -16484,6 +16490,8 @@ impl VideoPlayer {
                     // batching from perf logs on the D3D11VA path.
                 }
                 decoder::VideoFrameData::Cpu(_b) => {
+                    // CPU pixel upload is performed by the native presenter on Windows.
+                    // This limited path (including non-Windows) only accounts for PTS.
                     // override は frame.pts が override target 近傍のときだけ解除する。
                     // backward seek が外れて pts ≈ 元位置のフレームが新世代 serial で来た
                     // 場合に override を消すと、シークバーが target → 元位置にスナップバック
@@ -16890,30 +16898,62 @@ mod tests {
 
     #[test]
     fn egui_frame_step_long_reverse_and_play_clear_without_writing_clock() {
-        for (wait, skip) in [
-            (
-                "seek_override_wait_audio_cpu",
-                "seek_override_skip_clear_cpu",
-            ),
-            (
-                "seek_override_wait_audio_gpu",
-                "seek_override_skip_clear_gpu",
-            ),
-        ] {
-            for (active, pts) in [(true, 8.0), (false, 8.0), (false, 9.96)] {
-                let player =
-                    super::VideoPlayer::stream_ready_disconnected_for_test("step.mp4".into());
-                player.set_position_for_test(10.0);
-                player.clock.request_frame_step_seek(0.0, 10.0, -1);
-                let serial = player.current_seek_serial();
-                player
-                    .frame_step_active
-                    .store(active, super::Ordering::Release);
-                player.update_egui_frame_clock(serial, pts, true, wait, skip);
-                assert!(!player.clock.is_seeking());
-                assert_eq!(player.position(), 10.0);
-                assert!(!player.clock.is_pending_frame_step(serial));
+        // GPU texture import/presentation needs hardware; this tests only the
+        // shared CPU/GPU clock policy. CPU tick routing is covered separately.
+        let (wait, skip) = ("wait_audio", "skip_clear");
+        for (active, pts) in [(true, 8.0), (false, 8.0), (false, 9.96)] {
+            let player = super::VideoPlayer::stream_ready_disconnected_for_test("step.mp4".into());
+            player.set_position_for_test(10.0);
+            player.clock.request_frame_step_seek(0.0, 10.0, -1);
+            let serial = player.current_seek_serial();
+            player
+                .frame_step_active
+                .store(active, super::Ordering::Release);
+            player.update_egui_frame_clock(serial, pts, true, wait, skip);
+            assert!(!player.clock.is_seeking());
+            assert_eq!(player.position(), 10.0);
+            assert!(!player.clock.is_pending_frame_step(serial));
+        }
+    }
+
+    #[test]
+    fn egui_cpu_tick_long_reverse_through_play_pause_entry_points() {
+        for route in ["paused", "play", "play_pause"] {
+            let mut player =
+                super::VideoPlayer::video_only_disconnected_for_test("step-tick.mp4".into());
+            #[cfg(windows)]
+            {
+                player.native_output = None;
             }
+            let (tx, rx) = crossbeam_channel::bounded(4);
+            player.decode.video_rx = rx;
+            player.set_position_for_test(10.0);
+            player.set_last_displayed_pts_for_test(10.0);
+            player.step_frame(-1);
+            let epoch = player.current_seek_serial();
+            player.engine.lock().unwrap().handle_decoder_event(
+                super::engine::state::DecoderEvent::SeekCompleted {
+                    epoch,
+                    actual_pts: 10.0,
+                },
+            );
+            if route != "paused" {
+                player.toggle_play();
+                assert!(!player.is_frame_step_active());
+                if route == "play_pause" {
+                    player.toggle_play();
+                }
+            }
+            tx.send(test_video_frame(epoch, 8.0)).unwrap();
+            player.tick(&egui::Context::default());
+            assert_eq!(player.last_displayed_pts_secs(), Some(8.0), "{route}");
+            assert!(!player.clock.is_seeking(), "{route}");
+            assert_eq!(player.clock.anchor_pts_for_test(), 8.0, "{route}");
+            assert_eq!(
+                player.engine_state_name(),
+                if route == "play" { "Playing" } else { "Paused" },
+                "{route}"
+            );
         }
     }
 
@@ -16946,7 +16986,7 @@ mod tests {
         player.clock.set_playing(true);
         player.clock.set_fallback_anchor(10.0);
         player.update_egui_frame_clock(serial, 9.8, false, "wait", "skip");
-        assert!((player.position() - 9.8).abs() < 0.05);
+        assert_eq!(player.clock.anchor_pts_for_test(), 9.8);
     }
 
     #[test]
