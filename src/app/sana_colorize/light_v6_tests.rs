@@ -36,10 +36,16 @@ fn light_v6_installed_checking_probe_radios_select_without_setup() {
             .with_context_setup(crate::ui_fonts::configure_fonts)
             .with_size(egui::vec2(620.0, 700.0))
             .build_ui_state(
-                move |ui, state: &mut (ColorizeParams, Option<AiColorizeInputKind>)| {
-                    state.1 =
-                        crate::ui_sana_colorize::draw_method(ui, &mut state.0, &panel, &mut false)
-                            .or(state.1);
+                move |ui, state: &mut (ColorizeParams, Option<AiColorizeInputKind>, bool)| {
+                    let mut changed = false;
+                    state.1 = crate::ui_sana_colorize::draw_method(
+                        ui,
+                        &mut state.0,
+                        &panel,
+                        &mut changed,
+                    )
+                    .or(state.1);
+                    state.2 |= changed;
                     if state.0.method.is_ai() {
                         crate::ui_sana_colorize::draw_controls(
                             ui,
@@ -50,13 +56,18 @@ fn light_v6_installed_checking_probe_radios_select_without_setup() {
                         );
                     }
                 },
-                (params, None),
+                (params, None, false),
             );
         harness.run();
+        assert!(!harness.state().2);
         harness
             .get_by_role_and_label(egui::accesskit::Role::RadioButton, label)
             .click();
         harness.run();
+        assert!(
+            harness.state().2,
+            "first selection must publish the parameter change"
+        );
         assert_eq!(harness.state().0.method, method);
         assert_eq!(harness.state().0.ai_mix, 165);
         assert_eq!(harness.state().1, None);
