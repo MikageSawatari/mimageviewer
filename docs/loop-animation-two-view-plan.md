@@ -168,8 +168,21 @@
 - 控えめなマスクでは範囲が分かりづらいとの感想に対応する。App の保存しない `local_adjust_mask_color_preset.colors()` を毎フレーム描画へ渡す。文書・UI 状態・自動保存へは追加しない。塗りは encoded sRGB の `base_rgb` × マスク値 × 155/255、縁は `boundary_rgb` × 235/255。
 - `Frame` の末尾に名前付き `overlay_base` / `overlay_edge` を追加し、サイズ・バイト列・全 callback 構築を合わせる。プレビューと書き出しは overlay なしのまま。追加サンプルは編集で選んだ 1 枚だけ。
 - 0.5 の等値線は上下左右の 4 サンプルの中心差分から画面上の距離を近似する。サンプル間隔は物理 px の `frame.paint.zw` の逆数。幅約 2 px (半幅 1 px、外側 0.5 px の平滑化) とし、拡大・縮小に追従する。微分命令を使わず、前段の非一様分岐による naga uniformity 制約を避ける。マスクが一定の所には縁を描かない。
-- 流れ・揺れの入力中の点と確定・削除の組の先頭に「画面で線を置く」、波紋の中心の操作のそばに「画面で中心を置く」を置く。案内はボタン直下に Effect の間だけ表示。「動かす範囲」の見出し直下に「画面で範囲を描く」を置く。両方とも `egui::Button::selected` で選択状態と accesskit を出す。
+- 流れ・揺れの入力中の点と確定・削除の組の先頭に「画面で線を置く」、波紋の中心の操作のそばに「画面で中心を置く」を置く。案内はボタン直下に常時表示し、Range の間は weak にする (12-19 補足)。「動かす範囲」の見出し直下に「画面で範囲を描く」を置く。両方とも `egui::Button::selected` で選択状態と accesskit を出す。
 - 点を置かない効果と「動かさない範囲」は常にマスクの操作なので、このボタンは出さない。既存の入力 owner・選択変更・道具やキーによる Range 遷移は維持する。新しい状態や形式移行は不要 (未出荷)。
 - 検証は依頼者が実行する。実装担当は cargo・ビルド・製品起動・他エージェントの呼び出し・git 書き込みを行わない。GPU 回帰と3枚の暗色スナップショットを追加。確認用 PNG は `mask_overlay_review_pngs_when_requested` が `LOOP_ANIM_REVIEW_PNG_DIR` 指定時だけ3配色を出力する。
-- 新規回帰: `mask_overlay_palettes_boundary_physical_width_and_preview_export` (3配色の内外・境界・64/128物理px・Preview/書き出し不変)、`canvas_mode_buttons_sections_accessibility_and_tool_selection` (配置・選択状態・道具・対象外)、既存 `two_view_effect_guidance_only_for_point_effect_mode` の案内位置検査を更新。
+- 新規回帰: `mask_overlay_palettes_boundary_physical_width_and_preview_export` (3配色の内外・境界・64/128物理px・Preview/書き出し不変)、`canvas_mode_buttons_sections_accessibility_and_tool_selection` (配置・選択状態・道具・対象外)、既存 `two_view_effect_guidance_keeps_space_in_both_modes` の案内位置検査を更新。
 - 新規スナップショット: `loop_anim_canvas_mode_flow_effect_dark` / `loop_anim_canvas_mode_flow_range_dark` / `loop_anim_canvas_mode_ripple_effect_dark`。既存 `loop_anim_mask_progress_pending_notice_dark` は波紋の選択欄が写るため更新見込み。Stage D の色・光・粒子と書き出し設定の画像は今回のボタンを描かず不変の見込み。画像の生成・比較は未実施。
+
+
+### 12-19 追加依頼: 優先1〜4の実装と残件
+
+- HEAD `5ccb1f6da` から続行。マスクの濃さ155/255・縁235/255と中心差分の方式は維持する。
+- `mask_overlay_review_pngs_when_requested` の確認用PNGを9枚へ拡張。同じ `LOOP_ANIM_REVIEW_PNG_DIR` 指定時のみ、明るい淡色・暗い模様・色相が一周する模様の各3配色を出す。512pxの作業/出力画像に、幅12pxの滑らかな円の縁と、ぼかしなしの矩形を両方置く。`mask_overlay_{light,dark,color}_{pink_cyan,cyan_orange,yellow_violet}.png`。指定なしではファイルを書かない。`docs/ui-review-checklist.md` はこのHEADには無かったため参照を省略。
+- 確認の配置: 共通の `confirmation_dialog` (`egui::Modal`) に文・直下の横並びボタン・×をまとめる。テーマの `Frame::window` を使用し、背景クリックを無視、Enterでは確定しない。Esc/×/各ボタンの既存の処理は保つ。`ConfirmReset` と `ConfirmClearFixed` は描くだけの2枚表示と無効化した右/下の欄を使い回す。`ChooseDraft` は絵のない背景に同形の小窓を出す。固定設定の削除文は対象の名前を明示する。
+- 書き出しは `with_dark_context_style` の包みを外す。他の暗色固定は無かった。通常のアプリDarkと従来のdark_visualsは同じapp_visualsを使うため、既存の暗色書き出し3画像は不変の見込み。Lightでは窓の塗り・文字色をそのStyleから取り、表示前後のLight/Dark両Styleとtheme_preferenceを変えない。
+- 利用者の補足「行数が変わって下のUIがずれたので見間違えた」に対応し、点を置く説明文は常時表示、Range中はweakにした。他に右の欄でcanvas_modeによる行の増減は無い。流れ・揺れ・波紋についてボタン押下による往復で、範囲の見出しと種類欄の矩形が変わらない回帰を追加。
+- 今夜の優先順に従い、優先5 (一覧の行の意味の統一)、6 (設定の枠と名前の見出し)、7 (絵の外の見出し) は残す。選択型・カメラの選択・enabledの保存・削除のライフサイクルは変更していない。ConfirmClearFixed/FixedTargetと関連action/腕は引き続き使用するため削除しない。これら残件用の途中コードは入れていない。優先8の各欄の操作ボタンは前回の実装を維持する。
+- 追加テスト: `confirmation_dialog_centers_message_buttons_ignores_backdrop_and_enter`、`reset_confirmation_preserves_two_views_and_blocks_background`、`export_dialog_inherits_light_colors_and_preserves_both_styles_on_close`、`canvas_mode_switch_preserves_range_control_positions`。既存の削除確認・Esc/Spaceの検査は継続し、削除対象の新しい文言に追従。
+- 新規スナップショット: `loop_anim_confirm_reset_dark` / `loop_anim_confirm_reset_light` / `loop_anim_export_settings_light`。既存 `loop_anim_canvas_mode_flow_range_dark` は説明文と配置が変わる。Effectの流れ/波紋、`loop_anim_mask_progress_pending_notice_dark` は今回不変の見込み (pending fixtureはRangeではない)。絵の矩形は変えていない。残した5〜7用の画像は未追加。
+- 実装担当はcargo/ビルド/製品起動/git書き込み/他エージェント呼び出しを行わない。依頼者がテストとPNG生成・比較を行う。

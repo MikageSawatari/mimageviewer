@@ -218,6 +218,111 @@ mod gpu_tests {
         poll_jobs: bool,
     }
     type Harness = egui_kittest::Harness<'static, Driver>;
+
+    fn reset_confirmation_fixture(light: bool) -> Harness {
+        let render = render_state();
+        let mut h = harness(&render, fixture(true));
+        crate::os_theme::apply_resolved(
+            &h.ctx,
+            if light {
+                crate::os_theme::ResolvedTheme::Light
+            } else {
+                crate::os_theme::ResolvedTheme::Dark
+            },
+        );
+        h.run_steps(3);
+        click(&mut h, "作業をリセット");
+        h.run_steps(4);
+        h
+    }
+
+    #[test]
+    fn reset_confirmation_preserves_two_views_and_blocks_background() {
+        let mut h = reset_confirmation_fixture(false);
+        let views = super::super::mask_progress_tests::recorded_views(&h.ctx);
+        assert_eq!(
+            views.iter().map(|(view, _)| *view).collect::<Vec<_>>(),
+            [CanvasView::Edit, CanvasView::Preview]
+        );
+        let rect = h
+            .ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("loop_confirmation_rect")))
+            .unwrap();
+        assert!(rect.center().distance(h.ctx.content_rect().center()) < 4.);
+        for label in [
+            "作業をリセットします。この画面を閉じるまでは、直前のリセットを元に戻せます",
+            "リセット",
+            "キャンセル",
+        ] {
+            assert!(rect.contains_rect(h.get_by_label(label).rect()));
+        }
+        let doc = edit(h.state()).doc.clone();
+        let state = session(h.state()).ui.clone();
+        for label in ["動かさない範囲を使用", "作業をリセット", "書き出し..."]
+        {
+            assert!(h.get_by_label(label).accesskit_node().is_disabled());
+            let pos = h.get_by_label(label).rect().center();
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                h.run_steps(1);
+            }
+        }
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: egui::pos2(30., 150.),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run_steps(1);
+        }
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert!(matches!(
+            session(h.state()).phase,
+            LoopAnimPhase::ConfirmReset(_)
+        ));
+        assert_eq!(*edit(h.state()).doc, *doc);
+        let after = &session(h.state()).ui;
+        assert_eq!(
+            (
+                after.selected_layer,
+                after.canvas_mode,
+                after.zoom,
+                after.pan,
+                &after.path
+            ),
+            (
+                state.selected_layer,
+                state.canvas_mode,
+                state.zoom,
+                state.pan,
+                &state.path
+            )
+        );
+        click(&mut h, "キャンセル");
+        assert!(matches!(
+            session(h.state()).phase,
+            LoopAnimPhase::Editing(_)
+        ));
+    }
+
+    #[test]
+    fn loop_anim_confirm_reset_dark() {
+        let mut h = reset_confirmation_fixture(false);
+        h.snapshot("loop_anim_confirm_reset_dark");
+    }
+
+    #[test]
+    fn loop_anim_confirm_reset_light() {
+        let mut h = reset_confirmation_fixture(true);
+        h.snapshot("loop_anim_confirm_reset_light");
+    }
     fn harness(render: &egui_wgpu::RenderState, doc: LoopAnimDoc) -> Harness {
         let mut app = super::super::tests::app();
         #[cfg(windows)]
@@ -457,7 +562,12 @@ mod gpu_tests {
                     h.run_steps(3);
                     let bounds = h.ctx.content_rect();
                     for label in [
-                        "この設定を消します。よろしいですか？",
+                        match target {
+                            FixedTarget::Freeze => {
+                                "動かさない範囲の設定を消します。よろしいですか？"
+                            }
+                            FixedTarget::Camera => "カメラの設定を消します。よろしいですか？",
+                        },
                         "消す",
                         "やめる",
                         "×",

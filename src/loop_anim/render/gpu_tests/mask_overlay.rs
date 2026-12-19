@@ -19,10 +19,20 @@ fn masked_resources(
             }
         })
         .collect();
+    install_mask(gpu, source, doc, alpha)
+}
+
+fn install_mask(
+    gpu: &OffscreenGpu,
+    source: &egui::ColorImage,
+    doc: &mut LoopAnimDoc,
+    alpha: Vec<f32>,
+) -> Arc<LoopAnimGpuSet> {
+    let size = source.size().map(|v| v as u32);
     doc.layers[0].mask.source =
         local_adjust_core::LocalMask::Raster(local_adjust_core::RasterMask {
-            width: 64,
-            height: 64,
+            width: size[0] as usize,
+            height: size[1] as usize,
             alpha: Arc::new(alpha.clone()),
         });
     doc.layers[0].mask.feather_px = 0.;
@@ -41,7 +51,7 @@ fn masked_resources(
     target.units.insert(
         UploadUnit::Mask(slot),
         Arc::new(DerivedData::Mask {
-            size: SIZE,
+            size,
             upload: alpha.iter().map(|v| (v * 255.) as u8).collect(),
             alpha,
         }),
@@ -164,43 +174,68 @@ fn mask_overlay_review_pngs_when_requested() {
         return;
     };
     let mut gpu = OffscreenGpu::new();
-    let pixels = (0..64)
-        .flat_map(|y| {
-            (0..64).map(move |x| {
-                let stripe = if (x + y / 2) % 12 < 6 { 20 } else { 0 };
-                egui::Color32::from_rgb(
-                    (60 + x * 2 + stripe) as u8,
-                    (45 + y * 2 + stripe) as u8,
-                    (100 + x + stripe) as u8,
-                )
-            })
+    std::fs::create_dir_all(&dir).unwrap();
+    // Work pixels equal output pixels, so the soft circle has a 12px feather.
+    let alpha: Vec<f32> = (0..512 * 512)
+        .map(|i| {
+            let x = (i % 512) as f32 + 0.5;
+            let y = (i / 512) as f32 + 0.5;
+            let distance = ((x - 142.).powi(2) + (y - 256.).powi(2)).sqrt();
+            let t = ((distance - 88.) / 12.).clamp(0., 1.);
+            let circle = 1. - t * t * (3. - 2. * t);
+            let rectangle: f32 = if (310. ..450.).contains(&x) && (156. ..356.).contains(&y) {
+                1.
+            } else {
+                0.
+            };
+            circle.max(rectangle)
         })
         .collect();
-    let source = egui::ColorImage::new([64, 64], pixels);
-    let mut doc = make_doc(vec![EffectKind::Turbulence.effect()]);
-    let resources = masked_resources(&gpu, &source, &mut doc, true);
-    let preview = LoopAnimPreview::new(&gpu.device, resources, FORMAT);
-    std::fs::create_dir_all(&dir).unwrap();
-    for (preset, name) in crate::app::LocalAdjustMaskColorPreset::ALL
-        .into_iter()
-        .zip([
-            "mask_overlay_pink_cyan.png",
-            "mask_overlay_cyan_orange.png",
-            "mask_overlay_yellow_violet.png",
-        ])
-    {
-        let shown = draw(
-            &mut gpu,
-            preview.clone(),
-            &doc,
-            preset.colors(),
-            512,
-            CanvasView::Edit,
-        );
-        let bytes = shown.into_iter().flatten().collect();
-        image::RgbaImage::from_raw(512, 512, bytes)
-            .unwrap()
-            .save(std::path::Path::new(&dir).join(name))
-            .unwrap();
+    for background in ["light", "dark", "color"] {
+        let pixels = (0..512 * 512)
+            .map(|i| {
+                let x = (i % 512) as f32 / 511.;
+                let y = (i / 512) as f32 / 511.;
+                let stripe = if (i % 512 + i / 512 / 2) % 60 < 30 {
+                    0.04
+                } else {
+                    -0.04
+                };
+                let rgb = match background {
+                    "light" => [0.78 + 0.18 * x, 0.79 + 0.15 * y, 0.86 - 0.1 * y],
+                    "dark" => [0.03 + 0.12 * x, 0.05 + 0.12 * y, 0.1 + 0.12 * x],
+                    _ => std::array::from_fn(|c| {
+                        0.5 + 0.4 * (std::f32::consts::TAU * (x + c as f32 / 3.)).cos()
+                    }),
+                };
+                let rgb = rgb.map(|v| ((v + stripe).clamp(0., 1.) * 255.).round() as u8);
+                egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+            })
+            .collect();
+        let source = egui::ColorImage::new([512, 512], pixels);
+        let mut doc = make_doc(vec![EffectKind::Turbulence.effect()]);
+        doc.work_size = [512, 512];
+        let resources = install_mask(&gpu, &source, &mut doc, alpha.clone());
+        let preview = LoopAnimPreview::new(&gpu.device, resources, FORMAT);
+        for (preset, name) in crate::app::LocalAdjustMaskColorPreset::ALL
+            .into_iter()
+            .zip(["pink_cyan", "cyan_orange", "yellow_violet"])
+        {
+            let shown = draw(
+                &mut gpu,
+                preview.clone(),
+                &doc,
+                preset.colors(),
+                512,
+                CanvasView::Edit,
+            );
+            image::RgbaImage::from_raw(512, 512, shown.into_iter().flatten().collect())
+                .unwrap()
+                .save(
+                    std::path::Path::new(&dir)
+                        .join(format!("mask_overlay_{background}_{name}.png")),
+                )
+                .unwrap();
+        }
     }
 }

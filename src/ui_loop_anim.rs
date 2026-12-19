@@ -1548,12 +1548,15 @@ fn effect_canvas_button(
     {
         set_target(state, Some(id), CanvasMode::Effect);
     }
+    let hint = if ripple {
+        "編集の画面でクリックして中心を置き、中心をドラッグして動かします。"
+    } else {
+        "編集の画面でクリックして点を置き、ダブルクリックか「線を確定」で決めます。"
+    };
     if state.canvas_mode == CanvasMode::Effect {
-        ui.label(if ripple {
-            "編集の画面でクリックして中心を置き、中心をドラッグして動かします。"
-        } else {
-            "編集の画面でクリックして点を置き、ダブルクリックか「線を確定」で決めます。"
-        });
+        ui.label(hint);
+    } else {
+        ui.weak(hint);
     }
 }
 
@@ -3350,6 +3353,47 @@ fn editing_panel_and_footer(
     (changed, preset_request, mask_request, action)
 }
 
+fn confirmation_dialog(
+    ctx: &egui::Context,
+    message: &str,
+    accept: &str,
+    cancel: &str,
+) -> Option<bool> {
+    let enter = local_pressed(ctx, egui::Key::Enter, true);
+    let mut choice = None;
+    let modal = egui::Modal::new(egui::Id::unique("loop_anim_confirmation"))
+        .frame(egui::Frame::window(&ctx.global_style()))
+        .show(ctx, |ui| {
+            ui.set_max_width((ctx.content_rect().width() - 48.).clamp(1., 440.));
+            ui.horizontal(|ui| {
+                ui.strong("確認");
+                if ui.small_button("×").clicked() {
+                    choice = Some(false);
+                }
+            });
+            ui.label(message);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!enter, egui::Button::new(accept)).clicked() {
+                    choice = Some(true);
+                }
+                if ui.add_enabled(!enter, egui::Button::new(cancel)).clicked() {
+                    choice = Some(false);
+                }
+            });
+        });
+    #[cfg(test)]
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            egui::Id::unique("loop_confirmation_rect"),
+            modal.response.rect,
+        )
+    });
+    let _ = modal;
+    // Deliberately ignore backdrop clicks and ModalResponse::should_close:
+    // existing phase key handling owns Escape, and Enter never confirms.
+    choice
+}
+
 fn draw_session_with_input(
     ctx: &egui::Context,
     session: &mut Session,
@@ -3439,17 +3483,10 @@ fn draw_session_with_input(
                 let show_close = matches!(
                     session.phase,
                     LoopAnimPhase::Editing(_)
-                        | LoopAnimPhase::ChooseDraft { .. }
-                        | LoopAnimPhase::ConfirmReset(_)
-                        | LoopAnimPhase::ConfirmClearFixed { .. }
                         | LoopAnimPhase::ExportDone { .. }
                 );
                 if modal_header(ui, show_close).is_some_and(|response| response.clicked()) {
-                    if matches!(session.phase, LoopAnimPhase::ConfirmClearFixed { .. }) {
-                        action = ModalAction::CancelClearFixed;
-                    } else if matches!(session.phase, LoopAnimPhase::ConfirmReset(_)) {
-                        action = ModalAction::CancelReset;
-                    } else if matches!(session.phase, LoopAnimPhase::ExportDone { .. }) {
+                    if matches!(session.phase, LoopAnimPhase::ExportDone { .. }) {
                         action = ModalAction::CloseExportDone;
                     } else {
                         close = true;
@@ -3547,28 +3584,24 @@ fn draw_session_with_input(
                 }
                 LoopAnimPhase::Reading {..}=>{ui.label("構成を読んでいます...");ctx.request_repaint_after(std::time::Duration::from_millis(50));}
                 LoopAnimPhase::ChooseDraft {reason,..}=>{
-                    ui.label(format!("作業中の構成を使えません ({reason})。作業中の構成を捨てて、新しく始めますか"));
-                    if ui.button("捨てて新しく始める").clicked() {action=ModalAction::DiscardDraft;}
-                    if ui.button("やめる").clicked() {close=true;}
+                    if let Some(discard) = confirmation_dialog(ctx,
+                        &format!("作業中の構成を使えません ({reason})。作業中の構成を捨てて、新しく始めますか"),
+                        "捨てて新しく始める", "やめる") {
+                        if discard { action = ModalAction::DiscardDraft; } else { close = true; }
+                    }
                 }
-                LoopAnimPhase::ConfirmClearFixed { edit, .. } => {
+                LoopAnimPhase::ConfirmReset(edit) | LoopAnimPhase::ConfirmClearFixed { edit, .. } => {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.status), |ui| {
                         editing_status(ui, edit.worker.is_busy() || !edit.uploads.is_current(edit.revision), &edit.notice);
                     });
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.body), |ui| {
-                        ui.label("この設定を消します。よろしいですか？");
-                    });
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.footer), |ui| {
-                        ui.horizontal(|ui| {
-                            if ui.button("消す").clicked() { action = ModalAction::ClearFixed; }
-                            if ui.button("やめる").clicked() { action = ModalAction::CancelClearFixed; }
-                        });
-                    });
-                }
-                LoopAnimPhase::ConfirmReset(_)=>{
-                    ui.label("作業をリセットします。この画面を閉じるまでは、直前のリセットを元に戻せます");
-                    if ui.button("リセット").clicked() {action=ModalAction::Reset;}
-                    if ui.button("キャンセル").clicked() {action=ModalAction::CancelReset;}
+                    let mut next = (*edit.doc).clone();
+                    let mut state = session.ui.clone();
+                    let _ = editing_panel_and_footer(ui, layout, edit, &mut next, &mut state,
+                        now, panel_wheel, subject_available, false);
+                    let phase = session.ui.playback.phase(now, edit.doc.period_s);
+                    let _ = two_view_canvas(ui, layout.canvas, edit, &mut state,
+                        phase, session.export_options.format, None, overlay_colors);
+                    if matches!(session.ui.playback, Playback::Playing { .. }) { ctx.request_repaint(); }
                 }
                 LoopAnimPhase::Loading(Loading::Source { .. })
                 | LoopAnimPhase::Loading(Loading::Upload { .. }) => {
@@ -3602,10 +3635,35 @@ fn draw_session_with_input(
                 }
             }
         });
+    let confirmation = match &session.phase {
+        LoopAnimPhase::ConfirmReset(_) => Some((
+            "作業をリセットします。この画面を閉じるまでは、直前のリセットを元に戻せます",
+            "リセット",
+            "キャンセル",
+            ModalAction::Reset,
+            ModalAction::CancelReset,
+        )),
+        LoopAnimPhase::ConfirmClearFixed { target, .. } => Some((
+            match target {
+                FixedTarget::Freeze => "動かさない範囲の設定を消します。よろしいですか？",
+                FixedTarget::Camera => "カメラの設定を消します。よろしいですか？",
+            },
+            "消す",
+            "やめる",
+            ModalAction::ClearFixed,
+            ModalAction::CancelClearFixed,
+        )),
+        _ => None,
+    };
+    if let Some((message, accept, cancel, yes, no)) = confirmation {
+        if let Some(accepted) = confirmation_dialog(ctx, message, accept, cancel) {
+            action = if accepted { yes } else { no };
+        }
+    }
     if !canvas_owns {
         finish_panel_wheel_input(ctx, panel_wheel);
     }
-    if mask_pending {
+    if mask_pending || confirmation.is_some() {
         // Discard only this viewport's smoothing tail carried into the next
         // pass. Current deltas and events remain, with no recipient among the
         // disabled controls and paint-only canvases during this modal job.

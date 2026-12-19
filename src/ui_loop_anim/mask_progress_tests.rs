@@ -20,6 +20,12 @@ pub(super) fn record_view(ctx: &egui::Context, view: CanvasView, phase: f32) {
     });
 }
 
+pub(super) fn recorded_views(ctx: &egui::Context) -> Vec<(CanvasView, f32)> {
+    ctx.data(|data| data.get_temp::<ViewTrace>(egui::Id::unique("mask_progress_views")))
+        .unwrap_or_default()
+        .views
+}
+
 mod gpu_tests {
     use super::super::canvas_tests::gpu_tests::{editing, render_state};
     use super::*;

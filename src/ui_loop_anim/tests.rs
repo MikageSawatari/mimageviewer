@@ -139,7 +139,7 @@ fn canvas_mode_buttons_sections_accessibility_and_tool_selection() {
 }
 
 #[test]
-fn two_view_effect_guidance_only_for_point_effect_mode() {
+fn two_view_effect_guidance_keeps_space_in_both_modes() {
     use egui_kittest::kittest::Queryable;
     let path_hint = "編集の画面でクリックして点を置き、ダブルクリックか「線を確定」で決めます。";
     let ripple_hint = "編集の画面でクリックして中心を置き、中心をドラッグして動かします。";
@@ -160,9 +160,8 @@ fn two_view_effect_guidance_only_for_point_effect_mode() {
                     (doc, state),
                 );
             h.run();
-            let path =
-                mode == CanvasMode::Effect && matches!(kind, EffectKind::Flow | EffectKind::Sway);
-            let ripple = mode == CanvasMode::Effect && kind == EffectKind::Ripple;
+            let path = matches!(kind, EffectKind::Flow | EffectKind::Sway);
+            let ripple = kind == EffectKind::Ripple;
             assert_eq!(
                 h.query_by_label(path_hint).is_some(),
                 path,
@@ -1228,4 +1227,100 @@ fn loop_anim_space_press_and_repeat_do_not_click_a_focused_control() {
             |edge| edge.virtual_key == 0x20
         ));
     }
+}
+
+#[test]
+fn canvas_mode_switch_preserves_range_control_positions() {
+    use egui_kittest::kittest::Queryable;
+    for kind in [EffectKind::Flow, EffectKind::Sway, EffectKind::Ripple] {
+        let mut doc = document();
+        doc.layers.truncate(1);
+        doc.layers[0].effect = kind.effect();
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(400., 2200.))
+            .build_ui_state(
+                |ui, (doc, state)| {
+                    panel_body(ui, doc, state, None);
+                },
+                (doc, state()),
+            );
+        h.run();
+        let positions = [
+            h.get_by_label("動かす範囲").rect(),
+            h.get_by_label("マスクの種類").rect(),
+        ];
+        h.get_by_label("画面で範囲を描く").click();
+        h.run();
+        assert_eq!(h.state().1.canvas_mode, CanvasMode::Range);
+        assert_eq!(
+            positions,
+            [
+                h.get_by_label("動かす範囲").rect(),
+                h.get_by_label("マスクの種類").rect()
+            ]
+        );
+        h.get_by_label(if kind == EffectKind::Ripple {
+            "画面で中心を置く"
+        } else {
+            "画面で線を置く"
+        })
+        .click();
+        h.run();
+        assert_eq!(h.state().1.canvas_mode, CanvasMode::Effect);
+        assert_eq!(
+            positions,
+            [
+                h.get_by_label("動かす範囲").rect(),
+                h.get_by_label("マスクの種類").rect()
+            ]
+        );
+    }
+}
+
+#[test]
+fn confirmation_dialog_centers_message_buttons_ignores_backdrop_and_enter() {
+    use egui_kittest::kittest::Queryable;
+    let message = "作業中の構成を捨てて、新しく始めますか";
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1093., 614.))
+        .build_ui_state(
+            |ui, choice| {
+                if let Some(c) =
+                    confirmation_dialog(ui.ctx(), message, "捨てて新しく始める", "やめる")
+                {
+                    *choice = Some(c);
+                }
+            },
+            None::<bool>,
+        );
+    h.run_steps(4);
+    let rect = h
+        .ctx
+        .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("loop_confirmation_rect")))
+        .unwrap();
+    assert!(rect.center().distance(h.ctx.content_rect().center()) < 4.);
+    for label in [message, "捨てて新しく始める", "やめる"] {
+        assert!(rect.contains_rect(h.get_by_label(label).rect()));
+    }
+    assert!(h.get_by_label("やめる").rect().top() - h.get_by_label(message).rect().bottom() < 20.);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: egui::pos2(10., 10.),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(1);
+    }
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert_eq!(*h.state(), None);
+    h.get_by_label("捨てて新しく始める").click();
+    h.run();
+    assert_eq!(*h.state(), Some(true));
+    h.get_by_label("やめる").click();
+    h.run();
+    assert_eq!(*h.state(), Some(false));
 }
