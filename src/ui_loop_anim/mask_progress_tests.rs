@@ -458,6 +458,45 @@ mod gpu_tests {
     }
 
     #[test]
+    fn mask_progress_return_first_pass_preserves_new_line_notch() {
+        let _input = crate::key_input::lock_test_input();
+        let render = render_state();
+        for with_tail in [false, true] {
+            let mut h = harness_with_step_dt(
+                &render,
+                MaskJobKind::Regions,
+                egui::vec2(1093., 614.),
+                1.,
+                1. / 60.,
+            );
+            h.run_steps(3);
+            let before = scroll(&h);
+            assert!(before.content.y > before.inner.height());
+            let tx = pending(&mut h.state_mut().session, MaskJobKind::Regions);
+            h.input_mut()
+                .events
+                .push(egui::Event::PointerMoved(before.inner.center()));
+            if with_tail {
+                h.input_mut().events.push(line_notch());
+            }
+            h.step();
+            assert_eq!(scroll(&h).offset, before.offset);
+            tx.send(Err("controlled failure".into())).unwrap();
+            assert!(h.state_mut().session.poll_mask_job().is_some());
+            assert!(matches!(h.state().session.phase, LoopAnimPhase::Editing(_)));
+            // No idle pass between returning and the new owner's first notch.
+            // Use RawInput directly so the delivery is this very next pass.
+            assert!(h.input_mut().events.is_empty());
+            h.input_mut().events.push(line_notch());
+            h.step();
+            assert!(
+                scroll(&h).offset.y > before.offset.y,
+                "first-pass notch after return was lost, previous tail={with_tail}"
+            );
+        }
+    }
+
+    #[test]
     fn mask_progress_closes_retained_popup_and_first_escape_cancels() {
         let _input = crate::key_input::lock_test_input();
         let render = render_state();

@@ -3566,9 +3566,9 @@ fn draw_session_with_input(
         finish_panel_wheel_input(ctx, panel_wheel);
     }
     if mask_pending {
-        // Wheel input has no recipient during this modal job. Retire both this
-        // pass's delta and its smoothing tail in this viewport, never RawInput
-        // belonging to a later pass (which may already be back in Editing).
+        // Discard only this viewport's smoothing tail carried into the next
+        // pass. Current deltas and events remain, with no recipient among the
+        // disabled controls and paint-only canvases during this modal job.
         ctx.input_mut_for(ctx.viewport_id(), |input| input.discard_pending_scroll());
     }
     if let Some(message) = failure {
