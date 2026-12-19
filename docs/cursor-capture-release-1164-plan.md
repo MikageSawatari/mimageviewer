@@ -58,8 +58,9 @@ presenter (`src/video/native_window.rs`) と HUD (`src/video/native_window_host/
 今の `CaptureLost` の送信と後始末 (合成のボタン離し) の後に、自分の HWND の `TrackMouseEvent(TME_LEAVE)` を張り直す。
 
 - `WM_CANCELMODE` は捕捉解除の完了通知ではなく、捕捉していなくても届く。これは今の意味 (候補の無効化) の
-  `CursorOwnership(Canceled)` を送り、張り直さない。後続の `DefWindowProcW` が捕捉を外せば、その
-  `WM_CAPTURECHANGED` が来るが、候補はもう無いので reducer は `Unknown` のまま。
+  `CursorOwnership(Canceled)` を送り、`WM_CANCELMODE` の処理の中では張り直さない。後続の `DefWindowProcW` が
+  捕捉を外せば、その `WM_CAPTURECHANGED` (lParam NULL) の処理では張り直すが、候補はもう無いので reducer は
+  `Unknown` のまま (`Canceled` → `CaptureLost` で候補は復活しない)。
 - `WM_CAPTURECHANGED` で `lParam` が NULL でない (別の窓へ捕捉が移った) ときも `Canceled` を送り、張り直さない。
   移った先が自分の presenter / HUD なら、その窓の押下・移動が候補を作る。
 
@@ -117,15 +118,18 @@ presenter (`src/video/native_window.rs`) と HUD (`src/video/native_window_host/
 
     | 観測 | client rect の内側 | 外側 |
     | --- | --- | --- |
-    | `Owned` | 今どおり (合成の移動・activation zone での前面化) | 今と同じ結果 (今は「合成の離脱 → 受け手が無視」で `pointer_pos` は残り、HUD が暗いときだけ `raw_hover_pos` が消える) |
+    | `Owned` | 今どおり (合成の移動・activation zone での前面化) | 何もしない (今の「合成の離脱 → 受け手が無視」と同じ結果。暗い HUD では今も `pointer_pos=None` で合成の離脱が出ない) |
     | `Released` | 今のポインタ位置を保って何もしない (合成の移動も前面化も離脱もしない) | ポインタを消す |
     | `Unknown` | ポインタを消す (今どおり) | ポインタを消す (今どおり) |
 
-  - polling がポインタを消すときは、汎用の `MouseLeave` を overlay に積むのをやめ、polling 専用の消去
-    (今の `MouseLeave` の受け手と同じ処理: `pointer_pos=None`・`PointerGone`・`dirty`、HUD が暗いときの
-    `raw_hover_pos` の消去も含む) を呼ぶ。消すかどうかは上の表だけで決まる。
+  - polling がポインタを消すときは、汎用の `MouseLeave` を overlay に積むのをやめ、polling 専用の消去を呼ぶ。
+    中身は今の汎用 `MouseLeave` が overlay でしている処理を全部含む: `speed_wheel_remainder = 0`、
+    `raw_hover_pos=None` (暗い HUD の実座標)、`pointer_pos=None`・`PointerGone`・`dirty`。消すかどうかは上の表
+    だけで決まり、消す対象の有無は `pointer_pos` だけでなく `raw_hover_pos` も見る (暗い HUD では
+    `pointer_pos=None` が通常の状態のため)。
   - 汎用の `MouseLeave` (presenter の本物の `WM_MOUSELEAVE`) の overlay の受け手: `has_hud` のときは
-    `cursor_input != Unknown` (Owned か Released) なら無視する。HUD がある間のポインタの消去は、持ち主の
+    `cursor_input != Unknown` (Owned か Released) なら無視する。この判定は暗い HUD の早期 return
+    (`hud_dimmed_suppresses_overlay_pointer_event`) と `speed_wheel_remainder` のリセットより前に置く。HUD がある間のポインタの消去は、持ち主の
     確定結果を読む polling に任せる。`has_hud` でないとき (HUD の窓が無い経路) は今どおり受け取る。
     App への転送 (`src/app/native_video.rs` の操作状態の解除) は変えない。
   - render が古い観測を読む順序 (HUD の移動と presenter の離脱が同じ drain で、render が観測の更新前に
@@ -137,7 +141,8 @@ presenter (`src/video/native_window.rs`) と HUD (`src/video/native_window_host/
 
 `Released` は、OS の離脱通知 (上に無ければ直ちに来る) か、次の移動で終わる。新しい時間・猶予・再試行は無い。
 公開仕様は捕捉解除の後の位置不変の移動の必着までは保証しないが、サブ PC2 の記録 (24 試行) では、離した後
-26〜36 ms で毎回、位置不変の `WM_MOUSEMOVE` が HUD か presenter に届いている (`panel-lines-D1.txt` 25・28・43 行など)。
+毎回、位置不変の `WM_MOUSEMOVE` が HUD か presenter に届いている (pump の観測の記録の間隔で 26〜36 ms 後。
+wndproc の受信時刻そのものではない。`panel-lines-D1.txt` 25・28・43 行など)。
 届かずにカーソルが静止したまま窓の上にある間は `Released` が続き、カーソルは隠れない (今の `Unknown` と同じ)。
 動かせば確定する。
 
@@ -194,7 +199,8 @@ F12 の別ウィンドウ・複数ウィンドウの動画も同じ pump と wnd
   ポインタを消さず、合成の移動も HUD の前面化 (activation zone の中でも) も起こさない。`Unknown` + 内側では
   消す (今の挙動)。`Released` + 外側では消す。`Owned` + 外側では消さない。汎用の `MouseLeave` は has_hud で
   `Owned` / `Released` なら無視、`Unknown` なら消す、has_hud でなければ今どおり消す。HUD が暗いときの
-  `raw_hover_pos` の扱いが polling の消去でも今と同じになる。可能なら、ラッチが `PointerMissing` で落ちない
+  `raw_hover_pos` の扱い: `pointer_pos=None, raw_hover_pos=Some` から polling が消し、その後の暗転解除で古い hover が
+  戻らない。速度ボタンのホイールの端数: `+90 → polling の消去 → 同じボタンへ戻る → +30` で速度が変わらない。可能なら、ラッチが `PointerMissing` で落ちない
   ことまで (左パネルを開いた overlay で、観測を `Released` にして tick を回す)。
 - wndproc (handler-level): presenter・HUD の `WM_CAPTURECHANGED` (`lParam` NULL) が `CaptureLost` の後に
   離脱の追跡を張り直す (HUD の鏡が true)、失敗時に `TrackingFailed` を送る。`lParam` が NULL でないときと
