@@ -232,7 +232,7 @@ impl Dialog {
             .collapsible(false)
             .resizable(true)
             .default_pos(screen.min + egui::vec2(60.0, 40.0))
-            .default_size(egui::vec2(540.0, 440.0).min(max_size))
+            .default_size(egui::vec2(540.0, 620.0).min(max_size))
             .min_size(egui::vec2(360.0, 200.0).min(max_size))
             .max_size(max_size)
             .constrain_to(bounds)

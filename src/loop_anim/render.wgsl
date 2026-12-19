@@ -26,6 +26,8 @@ struct Frame {
     // freeze array index, freeze constant, displacement enabled, unused
     freeze: vec4<f32>, layers: array<Layer,8>, editing: vec4<f32>,
     overlay_base: vec4<f32>, overlay_edge: vec4<f32>,
+    // x: physical pixels per egui point; remaining elements reserved.
+    overlay_metrics: vec4<f32>,
 };
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var masks: texture_2d_array<f32>;
@@ -337,8 +339,8 @@ fn displacement(layer: Layer, p: vec2<f32>) -> vec2<f32> {
         let bottom=mask_at(selector.x,selector.y,p+vec2(0.,step.y));
         let gradient=length(vec2(right-left,bottom-top)*.5);
         if gradient>0.000001 {
-            let distance=abs(overlay-.5)/gradient;
-            // 2 physical pixels wide, with a half-pixel antialias fringe.
+            let distance=abs(overlay-.5)/gradient/max(frame.overlay_metrics.x,.001);
+            // 2 logical pixels wide, with a half-pixel antialias fringe.
             let edge=1.-smoothstep(1.,1.5,distance);
             opaque=mix(opaque,frame.overlay_edge.rgb,edge*frame.overlay_edge.a);
         }

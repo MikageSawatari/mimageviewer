@@ -95,7 +95,7 @@ fn two_view_headings_above_images_ignore_click_and_preserve_work_coordinates() {
         let texts = layout_texts;
         let frames = layout_frames;
         let mut click = egui::Pos2::ZERO;
-        for (label, frame) in [("編集", frames.0), ("プレビュー", frames.1)] {
+        for (label, frame) in [("編集: 流れの線を置く", frames.0), ("プレビュー", frames.1)] {
             let headings: Vec<_> = texts
                 .iter()
                 .filter(|text| text.galley.job.text == label)
@@ -116,7 +116,7 @@ fn two_view_headings_above_images_ignore_click_and_preserve_work_coordinates() {
             for section in &faded_in[0].galley.job.sections {
                 assert_eq!(section.format.color, weak);
             }
-            if label == "編集" {
+            if label.starts_with("編集") {
                 click = heading.pos + egui::vec2(1., 1.);
             }
         }
@@ -235,7 +235,7 @@ fn two_view_full_range_hint_brush_key_and_manual_brush_reclick() {
         .build_ui_state(full_panel, s);
     h.run();
     h.get_by_label("画面で範囲を描く").click(); h.run();
-    h.get_by_label("「全体」の「元の範囲」を筆で塗るには、マスクの種類を「手動」にします");
+    h.get_by_label("「全体」のままでは元の範囲に塗れません。「マスクの種類」を「手動」などにすると描けます。削除の範囲は下の「削除を編集」で描けます。");
     let ctx = h.ctx.clone();
     let s = h.state_mut();
     let before = edit(s).doc.clone();

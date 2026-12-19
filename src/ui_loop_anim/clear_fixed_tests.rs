@@ -136,7 +136,7 @@ mod gpu_tests {
             .unwrap();
         assert!(rect.center().distance(h.ctx.content_rect().center()) < 4.);
         for label in [
-            "作業をリセットします。この画面を閉じるまでは、直前のリセットを元に戻せます",
+            "作業をリセットします。ループアニメーションの画面を閉じるまでは、「元に戻す」でリセットの前に戻せます。",
             "リセット",
             "キャンセル",
         ] {
@@ -330,15 +330,6 @@ mod gpu_tests {
         }
     }
     fn click(h: &mut Harness, label: &str) {
-        let label = if label == "カメラ" {
-            if edit(h.state()).doc.camera.is_some() {
-                "カメラを削除"
-            } else {
-                "カメラを追加"
-            }
-        } else {
-            label
-        };
         h.get_by_label(label).click();
         h.run_steps(3);
     }
@@ -394,16 +385,57 @@ mod gpu_tests {
     }
 
     fn aspect(h: &mut Harness, ratio: AspectRatio) {
-        click(h, "縦横比");
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "縦横比")
+            .click();
+        h.run_steps(3);
         click(h, ratio.label());
     }
     fn camera_number(h: &mut Harness, index: usize, text: &str) {
-        // The two camera poses precede every other numeric control in the
-        // production panel: zoom/X/Y for start, then zoom/X/Y for middle.
-        h.get_all_by_role(egui::accesskit::Role::SpinButton)
+        if let Some(open) = h.query_by_label("設定を開く") {
+            open.scroll_to_me();
+            drop(open);
+            h.run_steps(12);
+            click(h, "設定を開く");
+            h.run_steps(12);
+        }
+        let group = h
+            .ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("loop_camera_rect")))
+            .unwrap();
+        let node = h
+            .get_all_by_role(egui::accesskit::Role::SpinButton)
+            .filter(|n| group.contains_rect(n.rect()))
             .nth(index)
-            .expect("camera numeric editor")
-            .click();
+            .expect("camera numeric editor");
+        node.scroll_to_me();
+        drop(node);
+        h.run_steps(12);
+        let group = h
+            .ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("loop_camera_rect")))
+            .unwrap();
+        let node = h
+            .get_all_by_role(egui::accesskit::Role::SpinButton)
+            .filter(|n| group.contains_rect(n.rect()))
+            .nth(index)
+            .unwrap();
+        let bounds = h
+            .ctx
+            .data(|d| {
+                d.get_temp::<(
+                    crate::test_ui::scroll_layout::ScrollLayout,
+                    egui::Rect,
+                    crate::test_ui::scroll_layout::ScrollGutter,
+                )>(egui::Id::unique("loop_anim_panel_scroll_layout"))
+            })
+            .unwrap()
+            .0
+            .inner;
+        assert!(
+            bounds.expand(1.).contains_rect(node.rect()),
+            "camera editor must be visible before click"
+        );
+        node.click();
         h.run_steps(2);
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         h.event(egui::Event::Text(text.into()));
@@ -425,7 +457,7 @@ mod gpu_tests {
             doc.camera = None;
             let mut h = harness(&render, doc);
             h.run_steps(3);
-            click(&mut h, "カメラ");
+            click(&mut h, "カメラを追加");
             aspect(&mut h, target);
             aspect(&mut h, AspectRatio::Source);
             aspect(&mut h, target);
@@ -449,7 +481,7 @@ mod gpu_tests {
             }
             assert_eq!(edit(h.state()).doc.camera, Some(CameraMotion::new(target)));
             validate_camera_ui(h.state());
-            click(&mut h, "カメラ");
+            click(&mut h, "カメラを削除");
             assert!(matches!(
                 session(h.state()).phase,
                 LoopAnimPhase::Editing(_)
@@ -472,7 +504,7 @@ mod gpu_tests {
         let mut h = harness(&render, doc);
         h.run_steps(3);
         aspect(&mut h, AspectRatio::Portrait);
-        click(&mut h, "カメラ");
+        click(&mut h, "カメラを追加");
         camera_number(&mut h, 0, "1.2");
         camera_number(&mut h, 1, "0.2");
         camera_number(&mut h, 3, "1.1");
@@ -516,7 +548,7 @@ mod gpu_tests {
         let mut h = harness(&render, doc);
         h.run_steps(3);
         aspect(&mut h, AspectRatio::Portrait);
-        click(&mut h, "カメラ");
+        click(&mut h, "カメラを追加");
         let initial = edit(h.state()).doc.camera.unwrap();
         assert_eq!(initial, CameraMotion::new(AspectRatio::Portrait));
         aspect(&mut h, AspectRatio::Source);
@@ -534,7 +566,7 @@ mod gpu_tests {
         assert_eq!(session(h.state()).ui.aspect, AspectRatio::Source);
         assert_eq!(edit(h.state()).doc, source);
         validate_camera_ui(h.state());
-        click(&mut h, "カメラ");
+        click(&mut h, "カメラを削除");
         assert!(matches!(
             session(h.state()).phase,
             LoopAnimPhase::Editing(_)
@@ -557,7 +589,7 @@ mod gpu_tests {
             let mut h = harness(&render, doc);
             h.run_steps(3);
             aspect(&mut h, AspectRatio::Wide);
-            click(&mut h, "カメラ");
+            click(&mut h, "カメラを追加");
             // The footer's period is the final numeric editor; changing it
             // creates an unrelated history entry through the real widgets.
             let period = h
@@ -574,7 +606,7 @@ mod gpu_tests {
             history(&mut h, false);
             assert_eq!(edit(h.state()).doc.period_s, 3.);
             assert_eq!(session(h.state()).ui.aspect, AspectRatio::Wide);
-            click(&mut h, "カメラ");
+            click(&mut h, "カメラを削除");
             assert!(matches!(
                 session(h.state()).phase,
                 LoopAnimPhase::Editing(_)
@@ -599,10 +631,10 @@ mod gpu_tests {
         h.state_mut().app.wgpu_render_state = Some(render.clone());
         h.run_steps(3);
         aspect(&mut h, AspectRatio::Wide);
-        click(&mut h, "カメラ");
+        click(&mut h, "カメラを追加");
         // Use actual shortcut edges without the history helper, because this
         // driver polls and uploads the requested result as App normally does.
-        click(&mut h, "カメラ");
+        click(&mut h, "カメラを削除");
         edge(&mut h, egui::Key::Z, true, egui::Modifiers::CTRL);
         edge(&mut h, egui::Key::Z, false, egui::Modifiers::NONE);
         assert_eq!(session(h.state()).ui.aspect, AspectRatio::Wide);
@@ -674,15 +706,7 @@ mod gpu_tests {
         history(&mut h, false);
         validate_camera_ui(h.state());
         // Edit only the start frame through its actual numeric widget.
-        h.get_all_by_role(egui::accesskit::Role::SpinButton)
-            .next()
-            .unwrap()
-            .click();
-        h.run_steps(2);
-        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-        h.event(egui::Event::Text("1.1".into()));
-        h.key_press(egui::Key::Enter);
-        h.run_steps(3);
+        camera_number(&mut h, 0, "1.1");
         assert_ne!(edit(h.state()).doc.camera.unwrap().start, camera.start);
         assert_eq!(edit(h.state()).doc.camera.unwrap().middle, camera.middle);
         validate_camera_ui(h.state());
@@ -725,5 +749,79 @@ mod gpu_tests {
         assert!(edit(h.state()).doc.camera.is_none());
         history(&mut h, false);
         assert_eq!(*edit(h.state()).doc, before);
+    }
+    fn editing_snapshot(range: bool, name: &str) {
+        let render = render_state();
+        let mut doc = super::super::tests::document();
+        doc.layers.truncate(1);
+        doc.work_size = [64, 48];
+        doc.basis.composed_size = doc.work_size;
+        let mut h = harness(&render, doc);
+        h.set_size(egui::vec2(1093., 900.));
+        let ctx = h.ctx.clone();
+        let session = session_mut(h.state_mut());
+        let LoopAnimPhase::Editing(edit) = &mut session.phase else {
+            panic!()
+        };
+        set_canvas_target(edit, &mut session.ui, Some(1), CanvasMode::Effect);
+        if range {
+            set_canvas_target(edit, &mut session.ui, Some(1), CanvasMode::Range);
+        }
+        crate::os_theme::apply_resolved(&ctx, crate::os_theme::ResolvedTheme::Dark);
+        h.run_steps(12);
+        h.snapshot(name);
+    }
+    #[test]
+    fn loop_anim_editing_flow_effect_dark() {
+        editing_snapshot(false, "loop_anim_editing_flow_effect_dark");
+    }
+    #[test]
+    fn loop_anim_editing_flow_range_dark() {
+        editing_snapshot(true, "loop_anim_editing_flow_range_dark");
+    }
+
+    #[test]
+    fn settings_selection_and_camera_open_scroll_heading_into_view_at_200_percent() {
+        let render = render_state();
+        let mut doc = fixture(false);
+        doc.layers = super::super::tests::document().layers;
+        doc.layers.truncate(1);
+        doc.layers[0].name = "効果1".into();
+        let mut h = harness(&render, doc);
+        h.set_size(egui::vec2(546.5, 307.));
+        h.run_steps(12);
+        h.get_by_label("効果1").scroll_to_me();
+        h.run_steps(12);
+        click(&mut h, "効果1");
+        h.run_steps(12);
+        let check = |h: &Harness, label: &str| {
+            let bounds = h
+                .ctx
+                .data(|d| {
+                    d.get_temp::<(
+                        crate::test_ui::scroll_layout::ScrollLayout,
+                        egui::Rect,
+                        crate::test_ui::scroll_layout::ScrollGutter,
+                    )>(egui::Id::unique("loop_anim_panel_scroll_layout"))
+                })
+                .unwrap()
+                .0
+                .inner;
+            assert!(
+                bounds
+                    .expand(1.)
+                    .contains_rect(h.get_by_label(label).rect()),
+                "{label} must be visible"
+            );
+        };
+        check(&h, "「効果1」の設定");
+        h.get_by_label("設定を閉じる").scroll_to_me();
+        h.run_steps(12);
+        click(&mut h, "設定を閉じる");
+        h.get_by_label("設定を開く").scroll_to_me();
+        h.run_steps(12);
+        click(&mut h, "設定を開く");
+        h.run_steps(12);
+        check(&h, "「カメラ」の設定");
     }
 }

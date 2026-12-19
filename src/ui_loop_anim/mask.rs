@@ -1010,12 +1010,30 @@ pub(super) const TOOLS: [(Tool, crate::keymap::KeyAction, &str); 12] = {
     ]
 };
 
+fn mode_choice<T: PartialEq>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    option: T,
+    label: &str,
+    active: bool,
+) -> egui::Response {
+    let mut response = ui.selectable_label(active && *value == option, label);
+    if response.clicked() {
+        if *value != option {
+            *value = option;
+            response.mark_changed();
+        }
+    }
+    response
+}
 pub(super) fn tool_panel_with_target(
     ui: &mut egui::Ui,
     doc: &mut LoopAnimDoc,
     state: &mut LoopAnimUiState,
     set_target: &mut impl FnMut(&mut LoopAnimUiState, Option<u32>, CanvasMode),
 ) -> bool {
+    let active = canvas_input_owner(doc, state) == InputOwner::Mask;
+    let mut request_range = false;
     let slot = state.selected_layer.map_or(SlotId::Freeze, SlotId::Layer);
     let Some(mask) = mask_ref(doc, slot) else {
         return false;
@@ -1027,44 +1045,77 @@ pub(super) fn tool_panel_with_target(
     );
     if !manual {
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut state.mask.target, Target::None, "元の範囲");
-            if !full {
-                ui.selectable_value(&mut state.mask.target, Target::OverrideAdd, "追加を編集");
+            if mode_choice(ui, &mut state.mask.target, Target::None, "元の範囲", active).clicked()
+            {
+                request_range = true;
             }
-            ui.selectable_value(
+            if !full {
+                if mode_choice(
+                    ui,
+                    &mut state.mask.target,
+                    Target::OverrideAdd,
+                    "追加を編集",
+                    active,
+                )
+                .clicked()
+                {
+                    request_range = true;
+                }
+            }
+            if mode_choice(
+                ui,
                 &mut state.mask.target,
                 Target::OverrideSubtract,
                 "削除を編集",
-            );
+                active,
+            )
+            .clicked()
+            {
+                request_range = true;
+            }
         });
+        if request_range {
+            set_target(state, state.selected_layer, CanvasMode::Range);
+        }
     }
     if effective_target(mask, state.mask.target).is_none() {
-        if full {
-            ui.weak("「全体」の「元の範囲」を筆で塗るには、マスクの種類を「手動」にします");
-        }
         if matches!(mask.source, LocalMask::Segmentation(_)) {
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut state.mask.paint, true, "塗る");
-                ui.selectable_value(&mut state.mask.paint, false, "消す");
+                if mode_choice(ui, &mut state.mask.paint, true, "塗る", active).clicked() {
+                    request_range = true;
+                }
+                if mode_choice(ui, &mut state.mask.paint, false, "消す", active).clicked() {
+                    request_range = true;
+                }
             });
+        }
+        if request_range {
+            set_target(state, state.selected_layer, CanvasMode::Range);
         }
         return false;
     }
     ui.horizontal_wrapped(|ui| {
         for (tool, _, label) in TOOLS {
             if ui
-                .selectable_value(&mut state.mask.tool, tool, label)
+                .selectable_label(active && state.mask.tool == tool, label)
                 .clicked()
             {
-                let id = state.selected_layer;
-                set_target(state, id, CanvasMode::Range);
+                state.mask.tool = tool;
+                request_range = true;
             }
         }
     });
     ui.horizontal(|ui| {
-        ui.selectable_value(&mut state.mask.paint, true, "塗る");
-        ui.selectable_value(&mut state.mask.paint, false, "消す");
+        if mode_choice(ui, &mut state.mask.paint, true, "塗る", active).clicked() {
+            request_range = true;
+        }
+        if mode_choice(ui, &mut state.mask.paint, false, "消す", active).clicked() {
+            request_range = true;
+        }
     });
+    if request_range {
+        set_target(state, state.selected_layer, CanvasMode::Range);
+    }
     if matches!(
         state.mask.tool,
         Tool::Brush | Tool::EdgeBrush | Tool::GapFillBrush

@@ -224,13 +224,23 @@ mod gpu_tests {
             [CanvasView::Edit, CanvasView::Preview]
         );
         assert_eq!(h.state().callbacks, 2);
-        assert!(
-            h.state()
-                .texts
-                .clone()
-                .iter()
-                .any(|t| t.galley.job.text == "編集")
-        );
+        // Pending work retains the operation heading; only input is disabled.
+        let session = &h.state().session;
+        let layer = edit(session)
+            .doc
+            .layers
+            .iter()
+            .find(|l| Some(l.id) == session.ui.selected_layer);
+        let heading = match layer.map(|l| &l.effect) {
+            Some(effect) if point_effect(effect) && session.ui.canvas_mode == CanvasMode::Range => {
+                "編集: 動かす範囲を描く"
+            }
+            Some(LoopAnimEffect::Flow(_)) => "編集: 流れの線を置く",
+            Some(LoopAnimEffect::Sway(_)) => "編集: 揺れの線を置く",
+            Some(LoopAnimEffect::Ripple(_)) => "編集: 波紋の中心を置く",
+            _ => "編集",
+        };
+        assert!(h.state().texts.iter().any(|t| t.galley.job.text == heading));
         assert!(
             h.state()
                 .texts
@@ -514,7 +524,13 @@ mod gpu_tests {
             for escape_on_entry in [false, true] {
                 let mut h = harness(&render, MaskJobKind::Subject, egui::vec2(1093., 614.), 1.);
                 h.run_steps(3);
-                let p = h.get_by_label(label).rect().center();
+                let p = if label == "縦横比" {
+                    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, label)
+                        .rect()
+                        .center()
+                } else {
+                    h.get_by_label(label).rect().center()
+                };
                 click(&mut h, p);
                 h.run_steps(3);
                 assert!(egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT).is_some());

@@ -223,8 +223,8 @@ fn hue_preserves_luminance_neutrals_and_optional_chroma_norm() {
 #[test]
 fn stage_d_masks_freeze_loops_and_preview_export_bytes() {
     let mut gpu = OffscreenGpu::new();
-    assert_eq!(FRAME_BYTES, 1408);
-    assert_eq!((FRAME_BYTES - 8 * 16) / 8, 160);
+    assert_eq!(FRAME_BYTES, 1424);
+    assert_eq!((FRAME_BYTES - 9 * 16) / 8, 160);
     assert!(FRAME_BYTES <= u64::from(gpu.device.limits().max_uniform_buffer_binding_size));
     let source = solid([210, 190, 140, 255]);
     for effect in stage_d_effects() {

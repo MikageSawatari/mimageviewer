@@ -983,7 +983,8 @@ impl Editing {
             state.mask.target = mask::effective_target(mask, state.mask.target)
                 .unwrap_or(crate::app::LocalAdjustMaskEditTarget::None);
         }
-        if let Some(camera) = self.doc.camera {
+        sync_camera_ui(&self.doc, state);
+        if let Some(camera) = self.doc.active_camera() {
             state.aspect = camera.aspect;
         }
         state.path.clear();
@@ -1395,6 +1396,18 @@ fn finish_panel_wheel_input(ctx: &egui::Context, input: PanelWheelInput) {
     }
 }
 
+fn labeled_choice<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut T,
+    options: &[(T, &str)],
+) -> bool {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(label);
+        choice(ui, label, value, options)
+    })
+    .inner
+}
 fn choice<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
     label: &str,
@@ -1591,7 +1604,6 @@ fn effect_controls(
             changed |= cycles(ui, &mut p.cycles, period);
         }
         LoopAnimEffect::Sway(p) => {
-            ui.label("キャンバスで根元の線を指定してください");
             changed |= knob(ui, "強さ", &mut p.strength, SWAY_STRENGTH);
             changed |= knob(ui, "波の長さ", &mut p.wavelength, SWAY_WAVELENGTH);
             changed |= knob(ui, "しなり", &mut p.bend, SWAY_BEND);
@@ -1629,10 +1641,9 @@ fn effect_controls(
             }
         }
         LoopAnimEffect::Flow(p) => {
-            ui.label("キャンバスで流れの線を指定してください");
             changed |= knob(ui, "1 周期で流れる距離", &mut p.distance, FLOW_DISTANCE);
             changed |= cycles(ui, &mut p.cycles, period);
-            changed |= choice(
+            changed |= labeled_choice(
                 ui,
                 "混ぜ方",
                 &mut p.blend,
@@ -1662,6 +1673,10 @@ fn remove_last_ripple_center(params: &mut RippleParams) -> bool {
 }
 
 fn mask_controls(ui: &mut egui::Ui, mask: &mut AnimMask, size: [u32; 2]) -> bool {
+    if matches!(mask.source, local_adjust_core::LocalMask::Full) {
+        ui.weak("「全体」のままでは元の範囲に塗れません。「マスクの種類」を「手動」などにすると描けます。削除の範囲は下の「削除を編集」で描けます。");
+    }
+
     use local_adjust_core::{LinearGradientMask, LocalMask, RadialGradientMask, RangeMask};
     let mut kind = match mask.source {
         LocalMask::Full => 0,
@@ -1674,7 +1689,7 @@ fn mask_controls(ui: &mut egui::Ui, mask: &mut AnimMask, size: [u32; 2]) -> bool
         LocalMask::Segmentation(_) => 7,
     };
     let mut changed = false;
-    if choice(
+    if labeled_choice(
         ui,
         "マスクの種類",
         &mut kind,
@@ -1755,7 +1770,7 @@ fn mask_controls(ui: &mut egui::Ui, mask: &mut AnimMask, size: [u32; 2]) -> bool
             changed |= knob(ui, "明るさの幅のぼかし", &mut p.feather, limits::UNIT);
         }
         LocalMask::ColorRange(p) => {
-            ui.label("画像をクリックして色を選ぶ");
+            ui.label("編集の画面でクリックして色を選ぶ");
             changed |= knob(ui, "色の範囲", &mut p.tolerance, limits::UNIT);
             changed |= knob(ui, "色の幅のぼかし", &mut p.feather, limits::UNIT);
         }
@@ -1768,7 +1783,7 @@ fn mask_controls(ui: &mut egui::Ui, mask: &mut AnimMask, size: [u32; 2]) -> bool
         }
         LocalMask::Segmentation(mask) => {
             ui.weak(format!(
-                "領域数: {}。画像をクリックして選択してください",
+                "領域数: {}。編集の画面でクリックして選択してください",
                 mask.label_count()
             ));
         }
@@ -1792,7 +1807,16 @@ fn camera_frame_controls(
     aspect: AspectRatio,
 ) -> bool {
     let mut next = *pose;
-    let mut changed = knob(ui, "拡大率", &mut next.zoom, limits::CAMERA_ZOOM);
+    let mut changed = numeric_slider(
+        ui,
+        PanelSlider::new(
+            &mut next.zoom,
+            limits::CAMERA_ZOOM.min..=limits::CAMERA_ZOOM.max,
+        )
+        .text("拡大率")
+        .custom_formatter(|value, _| format!("{value:.3}")),
+    )
+    .changed();
     changed |= knob(ui, "位置 X", &mut next.center[0], limits::UNIT);
     changed |= knob(ui, "位置 Y", &mut next.center[1], limits::UNIT);
     if changed {
@@ -1842,6 +1866,76 @@ fn panel_body(
     panel_body_with_target(ui, doc, state, warnings, &mut tests::panel_target)
 }
 
+fn sync_camera_ui(doc: &LoopAnimDoc, state: &mut LoopAnimUiState) {
+    if doc.camera.is_none() {
+        state.camera_settings_open = false;
+    }
+    if let Some(camera) = doc.active_camera() {
+        state.aspect = camera.aspect;
+    }
+}
+fn settings_heading(ui: &mut egui::Ui, text: String, target: u8) {
+    let response = ui.add(egui::Label::new(egui::RichText::new(text).heading()).truncate());
+    let key = egui::Id::unique("loop_settings_scroll");
+    if ui.ctx().data(|d| d.get_temp::<u8>(key)) == Some(target) {
+        response.scroll_to_me(Some(egui::Align::TOP));
+        ui.ctx().data_mut(|d| d.remove::<u8>(key));
+    }
+}
+#[derive(Default)]
+struct SettingsRowResponse {
+    enabled_changed: bool,
+    selected: bool,
+    remove: bool,
+    up: bool,
+    down: bool,
+}
+
+// Allocate the checkbox and trailing controls first; only the name consumes
+// the remainder. No guessed text widths or minimum name width can expand a row.
+fn settings_row(
+    ui: &mut egui::Ui,
+    enabled: &mut bool,
+    name: &str,
+    selected: bool,
+    enabled_label: &str,
+    remove_label: &str,
+    arrows: Option<(bool, bool)>,
+) -> SettingsRowResponse {
+    let mut result = SettingsRowResponse::default();
+    ui.horizontal(|ui| {
+        let check = ui.checkbox(enabled, "");
+        crate::ui_helpers::set_accessibility_label(&check, enabled_label);
+        result.enabled_changed = check.changed();
+        let height = ui.spacing().interact_size.y;
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), height),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                if let Some((up, down)) = arrows {
+                    result.down = ui
+                        .add_enabled(down, egui::Button::new("↓").small())
+                        .clicked();
+                    result.up = ui.add_enabled(up, egui::Button::new("↑").small()).clicked();
+                }
+                let remove = ui.small_button("削除");
+                crate::ui_helpers::set_accessibility_label(&remove, remove_label);
+                result.remove = remove.clicked();
+                result.selected = ui
+                    .add_sized(
+                        [ui.available_width().max(0.), height],
+                        egui::Button::new(name)
+                            .frame(true)
+                            .selected(selected)
+                            .truncate(),
+                    )
+                    .clicked();
+            },
+        );
+    });
+    result
+}
+
 fn panel_body_with_target(
     ui: &mut egui::Ui,
     doc: &mut LoopAnimDoc,
@@ -1849,8 +1943,19 @@ fn panel_body_with_target(
     warnings: Option<&DeriveWarnings>,
     set_target: &mut impl FnMut(&mut LoopAnimUiState, Option<u32>, CanvasMode),
 ) -> bool {
-    if let Some(camera) = doc.camera {
+    if let Some(camera) = doc.active_camera() {
         state.aspect = camera.aspect;
+    }
+    sync_camera_ui(doc, state);
+    let previous = ui.ctx().data_mut(|d| {
+        let key = egui::Id::unique("loop_panel_selection");
+        let old = d.get_temp::<Option<u32>>(key);
+        d.insert_temp(key, state.selected_layer);
+        old
+    });
+    if previous.is_some_and(|old| old != state.selected_layer) {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::unique("loop_settings_scroll"), 0_u8));
     }
     let mode = state.canvas_mode;
     let before_slot = state.selected_layer.map_or(SlotId::Freeze, SlotId::Layer);
@@ -1896,41 +2001,30 @@ fn panel_body_with_target(
     let layer_count = doc.layers.len();
     for (index, layer) in doc.layers.iter_mut().enumerate() {
         ui.push_id(layer.id, |ui| {
-            ui.horizontal(|ui| {
-                let enabled = ui.checkbox(&mut layer.enabled, "");
-                crate::ui_helpers::set_accessibility_label_with(&enabled, || {
-                    format!("{}の効果を表示", layer.name)
-                });
-                changed |= enabled.changed();
-                let name_width = (ui.available_width() - 124.).max(40.);
-                if ui
-                    .add_sized(
-                        [name_width, ui.spacing().interact_size.y],
-                        egui::Button::new(egui::RichText::new(&layer.name))
-                            .frame(true)
-                            .selected(state.selected_layer == Some(layer.id))
-                            .truncate(),
-                    )
-                    .clicked()
-                {
-                    set_target(state, Some(layer.id), mode);
-                }
-                if ui.small_button("削除").clicked() {
-                    remove = Some(layer.id);
-                }
-                if ui
-                    .add_enabled(index > 0, egui::Button::new("↑").small())
-                    .clicked()
-                {
-                    reorder = Some((index, index - 1));
-                }
-                if ui
-                    .add_enabled(index + 1 < layer_count, egui::Button::new("↓").small())
-                    .clicked()
-                {
-                    reorder = Some((index, index + 1));
-                }
-            })
+            let row = settings_row(
+                ui,
+                &mut layer.enabled,
+                &layer.name,
+                state.selected_layer == Some(layer.id),
+                &format!("{}の効果を表示", layer.name),
+                "削除",
+                Some((index > 0, index + 1 < layer_count)),
+            );
+            changed |= row.enabled_changed;
+            if row.selected {
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(egui::Id::unique("loop_settings_scroll"), 0_u8));
+                set_target(state, Some(layer.id), mode);
+            }
+            if row.remove {
+                remove = Some(layer.id);
+            }
+            if row.up {
+                reorder = Some((index, index - 1));
+            }
+            if row.down {
+                reorder = Some((index, index + 1));
+            }
         });
     }
     if let Some((a, b)) = reorder {
@@ -1946,30 +2040,28 @@ fn panel_body_with_target(
     }
     ui.separator();
     if doc.freeze.is_some() {
-        ui.horizontal(|ui| {
-            let enabled = ui.checkbox(&mut doc.freeze_enabled, "");
-            crate::ui_helpers::set_accessibility_label(&enabled, "動かさない範囲を使用");
-            changed |= enabled.changed();
-            if ui
-                .add(
-                    egui::Button::new("動かさない範囲")
-                        .selected(state.selected_layer.is_none())
-                        .truncate(),
-                )
-                .clicked()
-            {
-                set_target(state, None, mode);
+        let row = settings_row(
+            ui,
+            &mut doc.freeze_enabled,
+            "動かさない範囲",
+            state.selected_layer.is_none(),
+            "動かさない範囲を使用",
+            "動かさない範囲を削除",
+            None,
+        );
+        changed |= row.enabled_changed;
+        if row.selected {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(egui::Id::unique("loop_settings_scroll"), 0_u8));
+            set_target(state, None, mode);
+        }
+        if row.remove {
+            doc.freeze = None;
+            changed = true;
+            if state.selected_layer.is_none() {
+                set_target(state, doc.layers.last().map(|l| l.id), mode);
             }
-            let remove = ui.small_button("削除");
-            crate::ui_helpers::set_accessibility_label(&remove, "動かさない範囲を削除");
-            if remove.clicked() {
-                doc.freeze = None;
-                changed = true;
-                if state.selected_layer.is_none() {
-                    set_target(state, doc.layers.last().map(|l| l.id), mode);
-                }
-            }
-        });
+        }
     } else if ui.button("動かさない範囲を追加").clicked() {
         doc.freeze = Some(initial_freeze(doc.work_size));
         doc.freeze_enabled = true;
@@ -1981,19 +2073,26 @@ fn panel_body_with_target(
             let enabled = ui.checkbox(&mut doc.camera_enabled, "");
             crate::ui_helpers::set_accessibility_label(&enabled, "カメラを使用");
             changed |= enabled.changed();
+            ui.label("カメラ");
             if ui
                 .add(
                     egui::Button::new(if state.camera_settings_open {
-                        "カメラの設定を閉じる"
+                        "設定を閉じる"
                     } else {
-                        "カメラの設定を開く"
+                        "設定を開く"
                     })
-                    .selected(state.camera_settings_open)
+                    .small()
+                    .frame(true)
                     .truncate(),
                 )
                 .clicked()
             {
                 state.camera_settings_open = !state.camera_settings_open;
+                if state.camera_settings_open {
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(egui::Id::unique("loop_settings_scroll"), 1_u8)
+                    });
+                }
             }
             let remove = ui.small_button("削除");
             crate::ui_helpers::set_accessibility_label(&remove, "カメラを削除");
@@ -2006,25 +2105,12 @@ fn panel_body_with_target(
         doc.camera = Some(initial_camera(doc.work_size, state.aspect));
         doc.camera_enabled = true;
         state.camera_settings_open = true;
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::unique("loop_settings_scroll"), 1_u8));
         changed = true;
     }
-    if state.camera_settings_open
-        && let Some(camera) = &mut doc.camera
-    {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.add(egui::Label::new(egui::RichText::new("「カメラ」の設定").heading()).truncate());
-            ui.weak("このボタンはカメラの設定欄を開閉します。画像上の操作は切り替えません。");
-            let aspect = camera.aspect;
-            ui.push_id("camera_start", |ui| {
-                ui.label("始まりの枠");
-                changed |= camera_frame_controls(ui, &mut camera.start, doc.work_size, aspect);
-            });
-            ui.push_id("camera_middle", |ui| {
-                ui.label("途中の枠");
-                changed |= camera_frame_controls(ui, &mut camera.middle, doc.work_size, aspect);
-            });
-        });
-    }
+
+    sync_camera_ui(doc, state);
     ui.separator();
     let mut confirm_path = false;
     let settings_frame = if state.selected_layer.is_some() || doc.freeze.is_some() {
@@ -2033,18 +2119,14 @@ fn panel_body_with_target(
         egui::Frame::NONE
     };
     let group = settings_frame.show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
         if let Some(layer) = doc
             .layers
             .iter_mut()
             .find(|layer| Some(layer.id) == state.selected_layer)
         {
             ui.push_id(layer.id, |ui| {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(format!("「{}」の設定", layer.name)).heading(),
-                    )
-                    .truncate(),
-                );
+                settings_heading(ui, format!("「{}」の設定", layer.name), 0);
                 if layer.name != layer.effect.kind().label() {
                     ui.weak(format!("種類: {}", layer.effect.kind().label()));
                 }
@@ -2053,15 +2135,20 @@ fn panel_body_with_target(
                 });
                 crate::ui_helpers::set_accessibility_label_with(&name.response, || "効果の名前");
                 changed |= name.response.changed();
-                if matches!(layer.effect, LoopAnimEffect::Ripple(_)) {
-                    effect_canvas_button(ui, state, layer.id, true, set_target);
+                if point_effect(&layer.effect) {
+                    effect_canvas_button(
+                        ui,
+                        state,
+                        layer.id,
+                        matches!(layer.effect, LoopAnimEffect::Ripple(_)),
+                        set_target,
+                    );
                 }
                 changed |= effect_controls(ui, &mut layer.effect, &mut layer.mask, doc.period_s);
                 if matches!(
                     &layer.effect,
                     LoopAnimEffect::Flow(_) | LoopAnimEffect::Sway(_)
                 ) {
-                    effect_canvas_button(ui, state, layer.id, false, set_target);
                     ui.label(format!("入力中の点: {}", state.path.len()));
                     if ui
                         .add_enabled(
@@ -2101,10 +2188,7 @@ fn panel_body_with_target(
         if state.selected_layer.is_none()
             && let Some(mask) = &mut doc.freeze
         {
-            ui.add(
-                egui::Label::new(egui::RichText::new("「動かさない範囲」の設定").heading())
-                    .truncate(),
-            );
+            settings_heading(ui, "「動かさない範囲」の設定".into(), 0);
             changed |= mask_controls(ui, mask, doc.work_size);
         }
         let slot = state.selected_layer.map_or(SlotId::Freeze, SlotId::Layer);
@@ -2125,6 +2209,31 @@ fn panel_body_with_target(
     ui.ctx()
         .data_mut(|d| d.insert_temp(egui::Id::unique("loop_settings_rect"), group.response.rect));
     let _ = group;
+    if state.camera_settings_open
+        && let Some(camera) = &mut doc.camera
+    {
+        let camera_group = egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            settings_heading(ui, "「カメラ」の設定".into(), 1);
+            let aspect = camera.aspect;
+            ui.push_id("camera_start", |ui| {
+                ui.label("始まりの枠");
+                changed |= camera_frame_controls(ui, &mut camera.start, doc.work_size, aspect);
+            });
+            ui.push_id("camera_middle", |ui| {
+                ui.label("途中の枠");
+                changed |= camera_frame_controls(ui, &mut camera.middle, doc.work_size, aspect);
+            });
+        });
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                egui::Id::unique("loop_camera_rect"),
+                camera_group.response.rect,
+            )
+        });
+        let _ = camera_group;
+    }
     if confirm_path {
         changed |= finish_path(state, doc);
     }
@@ -2327,14 +2436,22 @@ fn canvas_views(
 fn paint_canvas_heading(ui: &egui::Ui, rect: egui::Rect, text: &str) {
     let pos = egui::pos2(
         rect.left() + 8.,
-        rect.top() - canvas_heading_height(ui.ctx()),
+        rect.top() - (ui.text_style_height(&egui::TextStyle::Body) + 6.),
     );
-    let painter = ui.painter();
-    let galley = painter.layout_no_wrap(
+    let band = egui::Rect::from_min_max(
+        egui::pos2(rect.left(), pos.y),
+        egui::pos2(rect.right(), rect.top()),
+    );
+    let painter = ui.painter().with_clip_rect(band);
+    let mut job = egui::text::LayoutJob::simple(
         text.into(),
         egui::TextStyle::Body.resolve(ui.style()),
         ui.visuals().text_color(),
+        (band.width() - 16.).max(1.),
     );
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let galley = painter.layout_job(job);
     #[cfg(test)]
     ui.ctx().data_mut(|d| {
         d.insert_temp(
@@ -2424,7 +2541,26 @@ fn two_view_canvas(
     ui.scope_builder(egui::UiBuilder::new().max_rect(preview_rect), |ui| {
         paint_preview(ui, edit, state, phase, format);
     });
-    paint_canvas_heading(ui, edit_rect, "編集");
+    let edit_heading = match edit
+        .doc
+        .layers
+        .iter()
+        .find(|l| Some(l.id) == state.selected_layer)
+    {
+        Some(layer) if point_effect(&layer.effect) => {
+            if state.canvas_mode == CanvasMode::Range {
+                "編集: 動かす範囲を描く".to_owned()
+            } else {
+                match layer.effect {
+                    LoopAnimEffect::Ripple(_) => "編集: 波紋の中心を置く".into(),
+                    LoopAnimEffect::Sway(_) => "編集: 揺れの線を置く".into(),
+                    _ => "編集: 流れの線を置く".into(),
+                }
+            }
+        }
+        _ => "編集".into(),
+    };
+    paint_canvas_heading(ui, edit_rect, &edit_heading);
     paint_canvas_heading(ui, preview_rect, "プレビュー");
     result
 }
@@ -2925,6 +3061,7 @@ fn footer(
 ) -> bool {
     let mut changed = false;
     ui.spacing_mut().slider_width = ((ui.available_width() - 280.) * 0.5).clamp(40., 120.);
+    let camera_active = doc.active_camera().is_some();
     ui.horizontal(|ui| {
         if ui
             .button(if matches!(state.playback, Playback::Playing { .. }) {
@@ -2956,16 +3093,16 @@ fn footer(
         .changed();
     });
     ui.horizontal(|ui| {
-        if let Some(camera) = doc.camera {
+        if let Some(camera) = doc.active_camera() {
             state.aspect = camera.aspect;
         }
-        if choice(
+        if labeled_choice(
             ui,
             "縦横比",
             &mut state.aspect,
             &AspectRatio::ALL.map(|a| (a, a.label())),
         ) {
-            if let Some(camera) = &mut doc.camera {
+            if let Some(camera) = doc.camera.as_mut().filter(|_| camera_active) {
                 camera.aspect = state.aspect;
                 camera.start = camera.start.constrained(doc.work_size, camera.aspect);
                 camera.middle = camera.middle.constrained(doc.work_size, camera.aspect);
@@ -3369,6 +3506,11 @@ fn editing_panel_and_footer(
             );
         });
     });
+    ui.painter().hline(
+        layout.footer.x_range(),
+        layout.footer.top(),
+        ui.visuals().widgets.noninteractive.bg_stroke,
+    );
     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.footer), |ui| {
         ui.add_enabled_ui(enabled, |ui| {
             let mut reset = false;
@@ -3400,7 +3542,17 @@ fn confirmation_dialog(
     accept: &str,
     cancel: &str,
 ) -> Option<bool> {
-    let enter = local_pressed(ctx, egui::Key::Enter, true);
+    ctx.input_mut(|i| {
+        i.events.retain(|event| {
+            !matches!(
+                event,
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    ..
+                }
+            )
+        })
+    });
     let mut choice = None;
     let modal = egui::Modal::new(egui::Id::unique("loop_anim_confirmation"))
         .frame(egui::Frame::window(&ctx.global_style()))
@@ -3408,16 +3560,18 @@ fn confirmation_dialog(
             ui.set_max_width((ctx.content_rect().width() - 48.).clamp(1., 440.));
             ui.horizontal(|ui| {
                 ui.strong("確認");
-                if ui.small_button("×").clicked() {
-                    choice = Some(false);
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("×").clicked() {
+                        choice = Some(false);
+                    }
+                });
             });
             ui.label(message);
             ui.horizontal(|ui| {
-                if ui.add_enabled(!enter, egui::Button::new(accept)).clicked() {
+                if ui.add(egui::Button::new(accept)).clicked() {
                     choice = Some(true);
                 }
-                if ui.add_enabled(!enter, egui::Button::new(cancel)).clicked() {
+                if ui.add(egui::Button::new(cancel)).clicked() {
                     choice = Some(false);
                 }
             });
@@ -3523,8 +3677,7 @@ fn draw_session_with_input(
             ui.scope_builder(egui::UiBuilder::new().max_rect(layout.header), |ui| {
                 let show_close = matches!(
                     session.phase,
-                    LoopAnimPhase::Editing(_)
-                        | LoopAnimPhase::ExportDone { .. }
+                    LoopAnimPhase::Editing(_) | LoopAnimPhase::ExportDone { .. }
                 );
                 if modal_header(ui, show_close).is_some_and(|response| response.clicked()) {
                     if matches!(session.phase, LoopAnimPhase::ExportDone { .. }) {
@@ -3537,18 +3690,34 @@ fn draw_session_with_input(
             match &mut session.phase {
                 LoopAnimPhase::Editing(edit) => {
                     if render.is_none() && !ctx.input(|i| i.focused) {
-                        edit.apply_mask_cleanup(&mut session.ui.mask, crate::mask_edit::mask_interruption_cleanup(false));
+                        edit.apply_mask_cleanup(
+                            &mut session.ui.mask,
+                            crate::mask_edit::mask_interruption_cleanup(false),
+                        );
                     }
                     let mask_before = session.ui.mask.clone();
                     // Widgets read a cheap copy of the adopted doc; they never
                     // clone or borrow the live stroke work document.
                     let mut next = (*edit.doc).clone();
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.status), |ui| {
-                        editing_status(ui, edit.worker.is_busy() || !edit.uploads.is_current(edit.revision), &edit.notice);
+                        editing_status(
+                            ui,
+                            edit.worker.is_busy() || !edit.uploads.is_current(edit.revision),
+                            &edit.notice,
+                        );
                     });
-                    let (changed, mut preset_request, panel_request, panel_action) = editing_panel_and_footer(
-                        ui, layout, edit, &mut next, &mut session.ui, now, panel_wheel, subject_available, true,
-                    );
+                    let (changed, mut preset_request, panel_request, panel_action) =
+                        editing_panel_and_footer(
+                            ui,
+                            layout,
+                            edit,
+                            &mut next,
+                            &mut session.ui,
+                            now,
+                            panel_wheel,
+                            subject_available,
+                            true,
+                        );
                     mask_request = panel_request;
                     action = panel_action;
                     edit.mask_ui_changed(&mut session.ui, &mask_before);
@@ -3560,9 +3729,10 @@ fn draw_session_with_input(
                         }
                     }
                     if let Some(preset) = preset_request.take() {
-                        match edit.apply_builtin_preset(&mut session.ui, preset, subject_available) {
+                        match edit.apply_builtin_preset(&mut session.ui, preset, subject_available)
+                        {
                             Ok(stage_d::PresetAdoption::Adopted(request)) => mask_request = request,
-                            Ok(stage_d::PresetAdoption::Rejected) => {},
+                            Ok(stage_d::PresetAdoption::Rejected) => {}
                             Err(message) => failure = Some(message),
                         }
                         ctx.request_repaint();
@@ -3578,8 +3748,16 @@ fn draw_session_with_input(
                         } else {
                             render.map(|render| (keymap, render))
                         };
-                        if let Err(message) = two_view_canvas(ui, layout.canvas, edit, &mut session.ui,
-                            phase, session.export_options.format, input, overlay_colors) {
+                        if let Err(message) = two_view_canvas(
+                            ui,
+                            layout.canvas,
+                            edit,
+                            &mut session.ui,
+                            phase,
+                            session.export_options.format,
+                            input,
+                            overlay_colors,
+                        ) {
                             failure = Some(message);
                         }
                     }
@@ -3587,62 +3765,151 @@ fn draw_session_with_input(
                         ctx.request_repaint();
                     }
                 }
-                LoopAnimPhase::ExportDialog {edit,dialog,frozen_phase} => {
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas),|ui|exporting::paint_frozen_canvas(ui,edit,&session.ui,*frozen_phase,dialog.options().canvas_size(&edit.doc)));
-                }
-                LoopAnimPhase::Exporting {edit,operation,frozen_phase} => {
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas),|ui| {
-                        exporting::paint_frozen_canvas(ui,edit,&session.ui,*frozen_phase,operation.options.canvas_size(&edit.doc));
+                LoopAnimPhase::ExportDialog {
+                    edit,
+                    dialog,
+                    frozen_phase,
+                } => {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas), |ui| {
+                        exporting::paint_frozen_canvas(
+                            ui,
+                            edit,
+                            &session.ui,
+                            *frozen_phase,
+                            dialog.options().canvas_size(&edit.doc),
+                        )
                     });
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.body),|ui| {
-                        let label=ui.label(if operation.stopping {"処理が終わるのを待っています..."} else {"書き出しています..."});
-                        ui.add(egui::ProgressBar::new(operation.completed as f32/operation.total.max(1) as f32).show_percentage()).labelled_by(label.id);
-                        ui.label(format!("{} / {}・{:.0} 秒",operation.completed,operation.total,now.saturating_duration_since(operation.started).as_secs_f64()));
-                        if ui.add_enabled(!operation.stopping,egui::Button::new("キャンセル")).clicked() {operation.cancel();}
+                }
+                LoopAnimPhase::Exporting {
+                    edit,
+                    operation,
+                    frozen_phase,
+                } => {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas), |ui| {
+                        exporting::paint_frozen_canvas(
+                            ui,
+                            edit,
+                            &session.ui,
+                            *frozen_phase,
+                            operation.options.canvas_size(&edit.doc),
+                        );
+                    });
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.body), |ui| {
+                        let label = ui.label(if operation.stopping {
+                            "処理が終わるのを待っています..."
+                        } else {
+                            "書き出しています..."
+                        });
+                        ui.add(
+                            egui::ProgressBar::new(
+                                operation.completed as f32 / operation.total.max(1) as f32,
+                            )
+                            .show_percentage(),
+                        )
+                        .labelled_by(label.id);
+                        ui.label(format!(
+                            "{} / {}・{:.0} 秒",
+                            operation.completed,
+                            operation.total,
+                            now.saturating_duration_since(operation.started)
+                                .as_secs_f64()
+                        ));
+                        if ui
+                            .add_enabled(!operation.stopping, egui::Button::new("キャンセル"))
+                            .clicked()
+                        {
+                            operation.cancel();
+                        }
                     });
                     ctx.request_repaint_after(std::time::Duration::from_millis(50));
                 }
-                LoopAnimPhase::ExportDone {edit,summary,frozen_phase} => {
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas),|ui|exporting::paint_frozen_canvas(ui,edit,&session.ui,*frozen_phase,summary.size));
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.body),|ui| {
+                LoopAnimPhase::ExportDone {
+                    edit,
+                    summary,
+                    frozen_phase,
+                } => {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.canvas), |ui| {
+                        exporting::paint_frozen_canvas(
+                            ui,
+                            edit,
+                            &session.ui,
+                            *frozen_phase,
+                            summary.size,
+                        )
+                    });
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.body), |ui| {
                         reserve_panel_scrollbar(ui);
-                        let _scroll = egui::ScrollArea::vertical().scroll_source(panel_wheel.scroll_source()).max_height(layout.body.height()).auto_shrink([false,true]).show(ui,|ui| {
-                            ui.label("書き出しました");
-                            ui.label(summary.path.to_string_lossy());
-                            ui.label(format!("{}×{}",summary.size[0],summary.size[1]));
-                            if let Some(bytes)=summary.bytes {ui.label(format!("{:.1} MB",bytes as f64/1_000_000.));}
-                            if !summary.notice.is_empty() {ui.label(&summary.notice);}
-                            for warning in &summary.warnings {ui.label(warning);}
-                            #[cfg(test)]
-                            {
-                                ui.max_rect().union(ui.min_rect())
-                            }
-                        });
+                        let _scroll = egui::ScrollArea::vertical()
+                            .scroll_source(panel_wheel.scroll_source())
+                            .max_height(layout.body.height())
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.label("書き出しました");
+                                ui.label(summary.path.to_string_lossy());
+                                ui.label(format!("{}×{}", summary.size[0], summary.size[1]));
+                                if let Some(bytes) = summary.bytes {
+                                    ui.label(format!("{:.1} MB", bytes as f64 / 1_000_000.));
+                                }
+                                if !summary.notice.is_empty() {
+                                    ui.label(&summary.notice);
+                                }
+                                for warning in &summary.warnings {
+                                    ui.label(warning);
+                                }
+                                #[cfg(test)]
+                                {
+                                    ui.max_rect().union(ui.min_rect())
+                                }
+                            });
                         #[cfg(test)]
                         record_panel_scroll(ui, &_scroll, layout.body);
                     });
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.footer),|ui| {if ui.button("閉じる").clicked() {action=ModalAction::CloseExportDone;}});
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(layout.footer), |ui| {
+                        if ui.button("閉じる").clicked() {
+                            action = ModalAction::CloseExportDone;
+                        }
+                    });
                 }
-                LoopAnimPhase::Reading {..}=>{ui.label("構成を読んでいます...");ctx.request_repaint_after(std::time::Duration::from_millis(50));}
-                LoopAnimPhase::ChooseDraft {reason,..}=>{
-                    if let Some(discard) = confirmation_dialog(ctx,
-                        &format!("作業中の構成を使えません ({reason})。作業中の構成を捨てて、新しく始めますか"),
-                        "捨てて新しく始める", "やめる") {
-                        if discard { action = ModalAction::DiscardDraft; } else { close = true; }
-                    }
+                LoopAnimPhase::Reading { .. } => {
+                    ui.label("構成を読んでいます...");
+                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
                 }
+                LoopAnimPhase::ChooseDraft { .. } => {}
                 LoopAnimPhase::ConfirmReset(edit) => {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.status), |ui| {
-                        editing_status(ui, edit.worker.is_busy() || !edit.uploads.is_current(edit.revision), &edit.notice);
+                        editing_status(
+                            ui,
+                            edit.worker.is_busy() || !edit.uploads.is_current(edit.revision),
+                            &edit.notice,
+                        );
                     });
                     let mut next = (*edit.doc).clone();
                     let mut state = session.ui.clone();
-                    let _ = editing_panel_and_footer(ui, layout, edit, &mut next, &mut state,
-                        now, panel_wheel, subject_available, false);
+                    let _ = editing_panel_and_footer(
+                        ui,
+                        layout,
+                        edit,
+                        &mut next,
+                        &mut state,
+                        now,
+                        panel_wheel,
+                        subject_available,
+                        false,
+                    );
                     let phase = session.ui.playback.phase(now, edit.doc.period_s);
-                    let _ = two_view_canvas(ui, layout.canvas, edit, &mut state,
-                        phase, session.export_options.format, None, overlay_colors);
-                    if matches!(session.ui.playback, Playback::Playing { .. }) { ctx.request_repaint(); }
+                    let _ = two_view_canvas(
+                        ui,
+                        layout.canvas,
+                        edit,
+                        &mut state,
+                        phase,
+                        session.export_options.format,
+                        None,
+                        overlay_colors,
+                    );
+                    if matches!(session.ui.playback, Playback::Playing { .. }) {
+                        ctx.request_repaint();
+                    }
                 }
                 LoopAnimPhase::Loading(Loading::Source { .. })
                 | LoopAnimPhase::Loading(Loading::Upload { .. }) => {
@@ -3651,22 +3918,43 @@ fn draw_session_with_input(
                             ui.add_space(ui.available_height() * 0.25);
                             ui.spinner();
                             ui.label("画像を準備しています...");
-                            if ui.button("キャンセル").clicked() { close = true; }
+                            if ui.button("キャンセル").clicked() {
+                                close = true;
+                            }
                         });
                     });
                 }
-                LoopAnimPhase::MaskJobPending { edit, kind, job, .. } => {
+                LoopAnimPhase::MaskJobPending {
+                    edit, kind, job, ..
+                } => {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.status), |ui| {
                         mask_job_status(ui, *kind, job);
                     });
                     let mut next = (*edit.doc).clone();
                     let mut state = session.ui.clone();
-                    let _ = editing_panel_and_footer(ui, layout, edit, &mut next, &mut state,
-                        now, panel_wheel, subject_available, false);
+                    let _ = editing_panel_and_footer(
+                        ui,
+                        layout,
+                        edit,
+                        &mut next,
+                        &mut state,
+                        now,
+                        panel_wheel,
+                        subject_available,
+                        false,
+                    );
                     let phase = session.ui.playback.phase(now, edit.doc.period_s);
                     // This path only paints; even its hover regions cannot edit.
-                    let _ = two_view_canvas(ui, layout.canvas, edit, &mut session.ui,
-                        phase, session.export_options.format, None, overlay_colors);
+                    let _ = two_view_canvas(
+                        ui,
+                        layout.canvas,
+                        edit,
+                        &mut session.ui,
+                        phase,
+                        session.export_options.format,
+                        None,
+                        overlay_colors,
+                    );
                     if matches!(session.ui.playback, Playback::Playing { .. }) {
                         ctx.request_repaint();
                     }
@@ -3677,18 +3965,25 @@ fn draw_session_with_input(
             }
         });
     let confirmation = match &session.phase {
-        LoopAnimPhase::ConfirmReset(_) => Some((
-            "作業をリセットします。この画面を閉じるまでは、直前のリセットを元に戻せます",
-            "リセット",
-            "キャンセル",
-            ModalAction::Reset,
-            ModalAction::CancelReset,
-        )),
+        LoopAnimPhase::ConfirmReset(_) => Some(("作業をリセットします。ループアニメーションの画面を閉じるまでは、「元に戻す」でリセットの前に戻せます。".to_owned(),"リセット","キャンセル")),
+        LoopAnimPhase::ChooseDraft {reason,..} => Some((format!("作業中の構成を使えません ({reason})。作業中の構成を捨てて、新しく始めますか"),"捨てて新しく始める","やめる")),
         _ => None,
     };
-    if let Some((message, accept, cancel, yes, no)) = confirmation {
+    if let Some((message, accept, cancel)) = &confirmation {
         if let Some(accepted) = confirmation_dialog(ctx, message, accept, cancel) {
-            action = if accepted { yes } else { no };
+            if matches!(session.phase, LoopAnimPhase::ChooseDraft { .. }) {
+                if accepted {
+                    action = ModalAction::DiscardDraft;
+                } else {
+                    close = true;
+                }
+            } else {
+                action = if accepted {
+                    ModalAction::Reset
+                } else {
+                    ModalAction::CancelReset
+                };
+            }
         }
     }
     if !canvas_owns {

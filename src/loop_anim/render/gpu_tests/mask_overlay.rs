@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn disabled_fixed_mask_and_camera_match_absent_in_preview_and_export() {
+fn deleted_freeze_with_stale_gpu_and_disabled_camera_match_absent() {
     crate::test_gpu_group::assert_gpu_test_group();
     let mut gpu = OffscreenGpu::new();
     let source = image(false);
@@ -19,7 +19,8 @@ fn disabled_fixed_mask_and_camera_match_absent_in_preview_and_export() {
         )
         .unwrap();
     doc.freeze = Some(AnimMask::default());
-    doc.freeze_enabled = false;
+    doc.freeze_enabled = true;
+    doc.freeze = None;
     let mut camera = CameraMotion::new(AspectRatio::Source);
     camera.middle = CameraPose::new(1.2, [0.5, 0.5]);
     doc.camera = Some(camera);
@@ -35,6 +36,14 @@ fn disabled_fixed_mask_and_camera_match_absent_in_preview_and_export() {
     for (a, b) in shown.iter().zip(baseline.chunks_exact(4)) {
         assert_rgba(*a, b.try_into().unwrap());
     }
+    assert_eq!(
+        export(&gpu, resources.clone())
+            .render(&doc, 0.3, FULL)
+            .unwrap(),
+        baseline
+    );
+    doc.freeze = Some(AnimMask::default());
+    doc.freeze_enabled = false;
     assert_eq!(
         export(&gpu, resources).render(&doc, 0.3, FULL).unwrap(),
         baseline

@@ -202,3 +202,26 @@
 - 書き出し2画像のカーソル差とRange説明の変化は利用者が目視して受け入れ済み。dark_visualsとアプリDarkは同じapp_visualsを使っており、今回の調査ではカーソル差の原因までは確定していない。
 - 追加回帰: `fixed_rows_add_toggle_preserve_delete_and_named_group` (draft roundtripを含む)、`fixed_delete_is_immediate_and_undo_restores_configuration`、`disabled_fixed_mask_and_camera_match_absent_in_preview_and_export`。heading回帰を `two_view_headings_above_images_ignore_click_and_preserve_work_coordinates` へ更新。
 - 新規画像: `loop_anim_settings_effect_dark` / `loop_anim_settings_freeze_dark` / `loop_anim_settings_camera_dark` / `loop_anim_settings_add_fixed_dark`。既存のcanvas-mode3枚、Stage Dパネル群/メニュー、mask_progress、confirm_resetは新しい行/枠/見出しで変更見込み。export dialog単独3枚は今回の製品差分による変化は見込まない。画像生成・比較・Rustのコンパイル/テストは依頼者に委ねる。
+
+
+### 12-19 続きその4 (HEAD d8e2da408)
+
+- `LoopAnimDoc::active_camera()` / `active_freeze()` を有無かつ有効の判定の正本にする。UI履歴境界・パネル・footer・render・出力寸法/書き出しで同じカメラ判定を使う。無効中の縦横比はstate.aspectの独立値で、カメラのaspect/poseを書き換えない。有効に戻せばカメラのaspectを採用。固定範囲のGPU情報が残っていても文書から削除済みなら変位を止めない。
+- Enterは確認の持ち主がボタン描画前に全Key event (修飾/リピート/押下/解放によらず) を除く。ボタンは通常の有効な見た目を維持。ResetとChooseDraftは同じ確認定義と描画/ホイール残量破棄経路へ。×は右端、文は閉じる画面と元に戻す方法を明記。
+- 見出しは1行/Body/通常文字色、帯でclipしtruncateする。点を置く効果のみ「編集: 流れ/揺れの線を置く」「編集: 波紋の中心を置く」「編集: 動かす範囲を描く」。それ以外と固定範囲は「編集」を選択。見出しの高さはモードによらない。
+- Effect中のマスクの道具・塗る/消す・編集対象の行は選択中の塗りを出さず、押下でRangeへ。行高は維持。「マスクの種類」「混ぜ方」「縦横比」の見える見出しを追加。全体の制限は範囲操作ボタン直下のmask_controls先頭へ移し、モードで隠さない。Fullの削除範囲は描けることも明記。重複する線入力案内を削除し、効果操作ボタンは全て名前欄のすぐ下へ。
+- カメラは空のチェック+「カメラ」の文字+非選択型の小さい開閉ボタン+削除。設定枠は選んだ設定の下に移す。無いときはsync_camera_uiで閉じる。選び直し/開く際だけ見出しへスクロールし、footer上端に区切り線を引く。ModalLayoutの高さ計算は維持。固定範囲の名前と削除は効果の行と同じ幅/位置。カメラzoomは小数3桁。
+- overlay_metrics.xにpixels_per_pointを渡す。縁は論理約2px (外側0.5px平滑化) とし、200%で物理幅が2倍になる。FRAME_BYTESは1424、他のFrameの既存offsetは不変、出力のoverlay無効も不変。
+- 書き出しの初期高さは620 (最大サイズで制限)。新規snapshotは `loop_anim_editing_flow_effect_dark` / `loop_anim_editing_flow_range_dark`。effect設定画像は固定行が両方存在し、add_fixed画像は両方ない状態へ分離。既存の設定群・mode群・Stage D群・確認群・書き出し群は今回の配置/文/高さの変更で更新見込み。画像は依頼者が生成/比較する。
+- 検査は無効カメラの保存/独立aspect/再有効化、削除済みfreeze+古いGPU資源、修飾Enter/リピート、非選択の道具からRange、カメラ数値の可視性確認を追加/更新する。cargo・製品起動・git書き込み・他エージェント呼び出しは実施しない。
+- 次版候補に残すもの: 他画面と共通のselectable_valueの見た目、ループ画面内のマスク配色切替、波紋の中心数の案内。
+
+### 12-19 続きその5: 関連8件と幅の修正
+
+- HEADはd8e2da408のまま、前回の実装・依頼者のfmtと画像更新が作業ツリーにある状態から続行。依頼者が更新したPNGは触らない。
+- 無効カメラの単独footerテストだけがBackgroundで描かれており、own_popupのForeground popupと異なるOrderを親子にしようとしていた。製品と既存fixture同様、Foregroundのmodal_layerでfooterを描く。異なるOrderを強引につなぐ製品側の回避処理は追加しない。
+- 行の名前幅を「全幅−128、最小48」と見積もると、実際のチェック・削除・↑↓の寸法と間隔を確保できず、ScrollAreaのcontent幅も広がっていた。共通settings_rowでチェックを置き、右から実際の↓・↑・削除を置いて、残りだけを名前に渡す。固定範囲は↑↓が無い分、名前を広げ、削除は行の右端に置く。設定の両Frameは内側の利用可能幅をmin_widthにして欄幅いっぱいにそろえる。
+- zoomのfixed_decimals(3)は表示専用でなく、egui Slider::add_contentsのAlways clamp→set_value→SliderCore::roundedでもmax_decimalsに従い丸めていた。未操作の描画が1.1111112を1.111へ書き戻し、文書の履歴にも影響していた。custom_formatterによる表示のみ3桁へ変更し、保存値・編集精度は保つ。共通sliderの仕様は変えない。
+- 処理中も編集の見出しは現在のモード入りのまま維持する。入力停止は既存の無効化した欄と処理状態表示で示す。mask_progressの2枚検査を選択中の効果/モードに対応する見出しへ直し、縦横比の問い合わせはComboBox役割に限定する。
+- 追加回帰: settings_rows_and_both_groups_fit_the_same_column (326px欄の行部品と両Frame)、camera_display_decimals_do_not_mutate_an_untouched_pose (未操作8frameで値とchangedを検査)。既存のscrollbarの重なり検査、実Undoによる文書一致、処理中/受付frameの2枚とpopup/Esc検査も継続する。
+- 新規画像は追加しない。settings群・editing_flow群と、同じパネルを使うmode/Stage D/確認群は幅・折返し・カメラ枠幅の変更を見込む。pending_noticeは修正した検査の実行後に生成/比較する。実装担当はcargo・製品起動・git書き込み・他エージェント呼び出しを行わない。

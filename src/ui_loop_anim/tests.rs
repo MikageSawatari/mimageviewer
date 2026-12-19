@@ -1249,7 +1249,8 @@ fn canvas_mode_switch_preserves_range_control_positions() {
         h.run();
         let positions = [
             h.get_by_label("動かす範囲").rect(),
-            h.get_by_label("マスクの種類").rect(),
+            h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "マスクの種類")
+                .rect(),
         ];
         h.get_by_label("画面で範囲を描く").click();
         h.run();
@@ -1258,7 +1259,8 @@ fn canvas_mode_switch_preserves_range_control_positions() {
             positions,
             [
                 h.get_by_label("動かす範囲").rect(),
-                h.get_by_label("マスクの種類").rect()
+                h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "マスクの種類")
+                    .rect()
             ]
         );
         h.get_by_label(if kind == EffectKind::Ripple {
@@ -1273,7 +1275,8 @@ fn canvas_mode_switch_preserves_range_control_positions() {
             positions,
             [
                 h.get_by_label("動かす範囲").rect(),
-                h.get_by_label("マスクの種類").rect()
+                h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "マスクの種類")
+                    .rect()
             ]
         );
     }
@@ -1315,13 +1318,38 @@ fn confirmation_dialog_centers_message_buttons_ignores_backdrop_and_enter() {
         });
         h.run_steps(1);
     }
-    h.key_press(egui::Key::Enter);
-    h.run();
-    assert_eq!(*h.state(), None);
+    for modifiers in [
+        egui::Modifiers::NONE,
+        egui::Modifiers::SHIFT,
+        egui::Modifiers::CTRL,
+    ] {
+        let id = unsafe {
+            egui::Id::from_high_entropy_bits(
+                (u128::from(h.get_by_label("捨てて新しく始める").accesskit_node().id()) >> 64)
+                    as u64,
+            )
+        };
+        h.ctx.memory_mut(|m| m.request_focus(id));
+        for repeat in [false, true] {
+            h.event(egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat,
+                modifiers,
+            });
+            h.run();
+            assert_eq!(*h.state(), None);
+        }
+    }
     h.get_by_label("捨てて新しく始める").click();
     h.run();
     assert_eq!(*h.state(), Some(true));
     h.get_by_label("やめる").click();
+    h.run();
+    assert_eq!(*h.state(), Some(false));
+    *h.state_mut() = None;
+    h.get_by_label("×").click();
     h.run();
     assert_eq!(*h.state(), Some(false));
 }
