@@ -337,11 +337,10 @@ fn displacement(layer: Layer, p: vec2<f32>) -> vec2<f32> {
         let right=mask_at(selector.x,selector.y,p+vec2(step.x,0.));
         let top=mask_at(selector.x,selector.y,p-vec2(0.,step.y));
         let bottom=mask_at(selector.x,selector.y,p+vec2(0.,step.y));
-        // Slopes are per logical pixel. One-sided slopes also cover hard
-        // interpolated steps whose center lies beyond the transition ramp.
-        let central=vec2(right-left,bottom-top)*.5;
+        // Per-logical-pixel one-sided slopes cover hard interpolated steps
+        // whose center lies beyond the transition ramp.
         let sided=vec2(max(abs(right-overlay),abs(overlay-left)),max(abs(bottom-overlay),abs(overlay-top)));
-        let gradient=max(length(central),length(sided));
+        let gradient=length(sided);
         if gradient>0.000001 {
             let distance=abs(overlay-.5)/gradient;
             // 2 logical pixels wide, with a half-pixel antialias fringe.

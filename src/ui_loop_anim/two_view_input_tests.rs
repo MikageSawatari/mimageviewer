@@ -695,17 +695,26 @@ fn two_view_panel_selection_deletion_and_mode_buttons_use_transition() {
 
 #[test]
 fn effect_mode_erase_key_routes_canvas_to_mask_without_adding_points() {
-    let _input=crate::key_input::lock_test_input();let render=render_state();let ctx=egui::Context::default();
-    let mut s=fixture(&render,&ctx,manual(),Tool::Brush);
+    let _input = crate::key_input::lock_test_input();
+    let render = render_state();
+    let ctx = egui::Context::default();
+    let mut s = fixture(&render, &ctx, manual(), Tool::Brush);
     // Commit coverage first, then select the point-entry mode.
-    drag(&ctx,&render,&mut s);let before=edit(&s).doc.clone();
-    let coverage=|doc:&LoopAnimDoc| match &doc.layers[0].mask.source {
+    drag(&ctx, &render, &mut s);
+    let before = edit(&s).doc.clone();
+    let coverage = |doc: &LoopAnimDoc| match &doc.layers[0].mask.source {
         LocalMask::RasterVector(mask) => mask.alpha.iter().sum::<f32>(),
         _ => panic!("manual mask fixture"),
     };
-    target(&mut s,Some(1),CanvasMode::Effect);
-    frame(&ctx,&render,&mut s,key(egui::Key::F,egui::Modifiers::NONE));
-    assert_eq!(s.ui.canvas_mode,CanvasMode::Range);assert!(!s.ui.mask.paint);
-    drag(&ctx,&render,&mut s);assert!(s.ui.path.is_empty());assert_ne!(edit(&s).doc,before);
-    assert!(coverage(&edit(&s).doc)<coverage(&before),"F must erase committed coverage");
+    target(&mut s, Some(1), CanvasMode::Effect);
+    frame(&ctx, &render, &mut s, key(egui::Key::F, egui::Modifiers::NONE));
+    assert_eq!(s.ui.canvas_mode, CanvasMode::Range);
+    assert!(!s.ui.mask.paint);
+    drag(&ctx, &render, &mut s);
+    assert!(s.ui.path.is_empty());
+    assert_ne!(edit(&s).doc, before);
+    assert!(
+        coverage(&edit(&s).doc) < coverage(&before),
+        "F must erase committed coverage"
+    );
 }

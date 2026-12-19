@@ -1824,8 +1824,6 @@ fn camera_frame_controls(
     aspect: AspectRatio,
 ) -> bool {
     let mut next = *pose;
-    let original_zoom = pose.zoom;
-    let displayed = format!("{original_zoom:.3}");
     let _ = numeric_slider(
         ui,
         PanelSlider::new(
@@ -1834,15 +1832,13 @@ fn camera_frame_controls(
         )
         .text("拡大率")
         .custom_formatter(|value, _| format!("{value:.3}"))
-        .custom_parser(move |text| {
-            if text.trim() == displayed {
-                Some(f64::from(original_zoom))
-            } else {
-                text.trim()
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|value| value.is_finite())
-            }
+        // DragValue applies only changed text with update_while_editing=true.
+        // Parse real edits normally; the display text must not mask deletions.
+        .custom_parser(|text| {
+            text.trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.is_finite())
         }),
     );
     let mut changed = next.zoom.to_bits() != pose.zoom.to_bits();
@@ -2549,38 +2545,19 @@ fn paint_preview(
     );
 }
 
-fn editing_heading(doc: &LoopAnimDoc, state: &LoopAnimUiState) -> String {
-    let Some(id) = state.selected_layer else {
-        return if doc.freeze.is_some() {
-            format!(
-                "編集: 動かさない範囲を描く{}",
-                if doc.freeze_enabled { "" } else { " (無効)" }
-            )
-        } else {
-            "編集".into()
-        };
-    };
-    let Some(layer) = doc.layers.iter().find(|l| l.id == id) else {
-        return "編集".into();
-    };
-    let text = if point_effect(&layer.effect) && state.canvas_mode == CanvasMode::Effect {
-        match layer.effect {
-            LoopAnimEffect::Ripple(_) => "編集: 波紋の中心を置く",
-            LoopAnimEffect::Sway(_) => "編集: 揺れの線を置く",
-            _ => "編集: 流れの線を置く",
+fn editing_heading(doc: &LoopAnimDoc, state: &LoopAnimUiState) -> &'static str {
+    let effect = doc
+        .layers
+        .iter()
+        .find(|layer| Some(layer.id) == state.selected_layer)
+        .map(|layer| &layer.effect);
+    match (state.canvas_mode, effect) {
+        (CanvasMode::Effect, Some(LoopAnimEffect::Flow(_) | LoopAnimEffect::Sway(_))) => {
+            "編集: 流れの線を置く"
         }
-    } else if mask::effective_target(&layer.mask, state.mask.target)
-        == Some(crate::app::LocalAdjustMaskEditTarget::OverrideSubtract)
-    {
-        "編集: 動かす範囲から除く"
-    } else if matches!(layer.mask.source, local_adjust_core::LocalMask::Full)
-        && mask::effective_target(&layer.mask, state.mask.target).is_none()
-    {
-        "編集: 全体に効いています (塗るには「手動」)"
-    } else {
-        "編集: 動かす範囲を描く"
-    };
-    format!("{text}{}", if layer.enabled { "" } else { " (無効)" })
+        (CanvasMode::Effect, Some(LoopAnimEffect::Ripple(_))) => "編集: 中心を置く",
+        _ => "編集: 範囲を編集",
+    }
 }
 
 fn two_view_canvas(
@@ -2621,7 +2598,7 @@ fn two_view_canvas(
         paint_preview(ui, edit, state, phase, format);
     });
     let edit_heading = editing_heading(&edit.doc, state);
-    paint_canvas_heading(ui, edit_rect, &edit_heading);
+    paint_canvas_heading(ui, edit_rect, edit_heading);
     paint_canvas_heading(ui, preview_rect, "プレビュー");
     result
 }
@@ -3616,7 +3593,7 @@ fn confirmation_dialog(
             )
         })
     });
-    crate::keyboard_input::claim_local_key(ctx, egui::Key::Enter, true);
+    crate::keyboard_input::claim_local_key(ctx, egui::Key::Enter, false);
     let mut choice = None;
     let modal = egui::Modal::new(egui::Id::unique("loop_anim_confirmation"))
         .frame(egui::Frame::window(&ctx.global_style()))

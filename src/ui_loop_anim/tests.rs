@@ -1501,31 +1501,97 @@ fn camera_zoom_focus_round_trips_preserve_bits_and_report_no_change() {
 }
 
 #[test]
-fn edit_headings_follow_target_and_disabled_state() {
-    use crate::app::LocalAdjustMaskEditTarget as T;
+fn editing_heading_uses_only_canvas_operation() {
     let mut doc = document();
     doc.layers.truncate(1);
-    let mut ui = state();
-    ui.canvas_mode = CanvasMode::Range;
-    assert_eq!(
-        editing_heading(&doc, &ui),
-        "編集: 全体に効いています (塗るには「手動」)"
-    );
-    doc.layers[0].mask = initial_freeze(doc.work_size);
-    assert_eq!(editing_heading(&doc, &ui), "編集: 動かす範囲を描く");
-    doc.layers[0].mask.source = local_adjust_core::LocalMask::Full;
-    ui.mask.target = T::OverrideSubtract;
-    assert_eq!(editing_heading(&doc, &ui), "編集: 動かす範囲から除く");
-    doc.layers[0].enabled = false;
-    assert!(editing_heading(&doc, &ui).ends_with(" (無効)"));
-    doc.freeze = Some(initial_freeze(doc.work_size));
-    ui.selected_layer = None;
-    assert_eq!(editing_heading(&doc, &ui), "編集: 動かさない範囲を描く");
-    doc.freeze_enabled = false;
-    assert_eq!(
-        editing_heading(&doc, &ui),
-        "編集: 動かさない範囲を描く (無効)"
-    );
+    let mut state = state();
+    for kind in EffectKind::ALL {
+        doc.layers[0].effect = kind.effect();
+        for enabled in [false, true] {
+            doc.layers[0].enabled = enabled;
+            for mode in [CanvasMode::Effect, CanvasMode::Range] {
+                state.canvas_mode = mode;
+                let expected = match (mode, kind) {
+                    (CanvasMode::Effect, EffectKind::Flow | EffectKind::Sway) => {
+                        "編集: 流れの線を置く"
+                    }
+                    (CanvasMode::Effect, EffectKind::Ripple) => "編集: 中心を置く",
+                    _ => "編集: 範囲を編集",
+                };
+                assert_eq!(
+                    editing_heading(&doc, &state),
+                    expected,
+                    "{kind:?} {mode:?} enabled={enabled}"
+                );
+            }
+        }
+    }
+    state.selected_layer = None;
+    for mode in [CanvasMode::Effect, CanvasMode::Range] {
+        state.canvas_mode = mode;
+        doc.freeze = Some(initial_freeze([4, 4]));
+        assert_eq!(editing_heading(&doc, &state), "編集: 範囲を編集");
+        doc.freeze = None;
+        assert_eq!(editing_heading(&doc, &state), "編集: 範囲を編集");
+    }
+}
+
+#[test]
+fn range_heading_ignores_mask_kind_target_and_enabled_state() {
+    use crate::app::LocalAdjustMaskEditTarget as T;
+    use local_adjust_core::{ColorRangeMask, LocalMask, RangeMask, RasterVectorMask, RegionMask};
+    let mut full_with_subtract = AnimMask::default();
+    let mut subtract = RasterVectorMask::empty(4, 4);
+    subtract.alpha_mut()[0] = 1.;
+    full_with_subtract.manual_override.subtract = Some(subtract);
+    let masks = [
+        initial_freeze([4, 4]),
+        AnimMask::default(),
+        AnimMask {
+            inverted: true,
+            ..AnimMask::default()
+        },
+        full_with_subtract,
+        AnimMask {
+            source: LocalMask::ColorRange(ColorRangeMask::default()),
+            ..AnimMask::default()
+        },
+        AnimMask {
+            source: LocalMask::Segmentation(RegionMask::empty(4, 4)),
+            ..AnimMask::default()
+        },
+        AnimMask {
+            source: LocalMask::LumaRange(RangeMask::default()),
+            ..AnimMask::default()
+        },
+        AnimMask {
+            source: LocalMask::LinearGradient(Default::default()),
+            ..AnimMask::default()
+        },
+    ];
+    let mut doc = document();
+    doc.layers.truncate(1);
+    let mut state = state();
+    state.canvas_mode = CanvasMode::Range;
+    for (index, mask) in masks.iter().enumerate() {
+        doc.layers[0].mask = mask.clone();
+        doc.freeze = Some(mask.clone());
+        for enabled in [false, true] {
+            doc.layers[0].enabled = enabled;
+            doc.freeze_enabled = enabled;
+            for target in [T::None, T::Base, T::OverrideAdd, T::OverrideSubtract] {
+                state.mask.target = target;
+                for selected in [Some(1), None] {
+                    state.selected_layer = selected;
+                    assert_eq!(
+                        editing_heading(&doc, &state),
+                        "編集: 範囲を編集",
+                        "mask {index}, enabled={enabled}, target={target:?}, selected={selected:?}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -1551,4 +1617,117 @@ fn disabled_panel_retains_pending_settings_scroll_until_enabled_draw() {
     h.state_mut().2 = true;
     h.run();
     assert!(h.state().1.pending_settings_scroll.is_none());
+}
+
+#[test]
+fn camera_zoom_deleting_last_digit_applies_real_edit_and_restores_export_candidate() {
+    use egui_kittest::kittest::Queryable;
+    for enter in [false, true] {
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(400., 200.))
+            .build_ui_state(
+                |ui, pose| {
+                    camera_frame_controls(ui, pose, [1536, 864], AspectRatio::Source);
+                },
+                CameraPose::default(),
+            );
+        h.run();
+        h.get_all_by_role(egui::accesskit::Role::SpinButton)
+            .next()
+            .unwrap()
+            .click();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text("1.2001".into()));
+        h.run();
+        assert_eq!(h.state().zoom.to_bits(), 1.2001_f32.to_bits());
+        let mut doc = document();
+        doc.layers.clear();
+        doc.work_size = [1536, 864];
+        doc.basis.composed_size = doc.work_size;
+        doc.camera = Some(CameraMotion {
+            aspect: AspectRatio::Source,
+            start: *h.state(),
+            middle: CameraPose::default(),
+        });
+        let options =
+            LoopAnimExportOptions::for_document(&doc, ExportFormat::Mp4, AspectRatio::Source);
+        assert!(!options.long_edge_candidates(&doc).contains(&1280));
+        h.key_press(egui::Key::Backspace);
+        h.run();
+        assert_eq!(h.state().zoom.to_bits(), 1.2_f32.to_bits());
+        if enter {
+            h.key_press(egui::Key::Enter);
+        } else {
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos: egui::pos2(390., 190.),
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+        }
+        h.run_steps(3);
+        assert_eq!(h.state().zoom.to_bits(), 1.2_f32.to_bits());
+        doc.camera.as_mut().unwrap().start = *h.state();
+        assert!(options.long_edge_candidates(&doc).contains(&1280));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn confirmation_claims_modified_native_enter_only_for_its_viewport() {
+    use crate::key_input::{KeyEdge, KeyOperationId};
+    let _input = crate::key_input::lock_test_input();
+    let ctx = egui::Context::default();
+    crate::ui_fonts::configure_fonts(&ctx);
+    let root = egui::ViewportId::ROOT;
+    let sibling = egui::ViewportId::from_hash_of("confirmation-enter-sibling");
+    let vk = crate::keymap::KeyName::from_egui(egui::Key::Enter)
+        .unwrap()
+        .to_vk();
+    for (ctrl, shift, alt) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+        (true, true, false),
+    ] {
+        for repeat in [false, true] {
+            let edge = |viewport, virtual_key, extended| KeyEdge {
+                operation_id: KeyOperationId::unassigned(),
+                source_hwnd: 0,
+                source_viewport: viewport,
+                virtual_key,
+                scan_code: 0,
+                extended,
+                pressed: true,
+                repeat,
+                ctrl,
+                shift,
+                alt,
+            };
+            ctx.run_ui(Default::default(), |ui| {
+                crate::key_input::set_test_routed_frame(vec![
+                    edge(root, vk, false),
+                    edge(root, vk, true),
+                    edge(root, 0x41, false),
+                    edge(sibling, vk, false),
+                ]);
+                assert!(crate::key_input::pressed_key_down(root, |e| e.virtual_key == vk));
+                assert_eq!(
+                    confirmation_dialog(ui.ctx(), "確認", "リセット", "キャンセル"),
+                    None
+                );
+                assert!(!crate::key_input::pressed_key_down(root, |e| e.virtual_key == vk));
+                assert!(crate::key_input::pressed_key_down(root, |e| e.virtual_key == 0x41));
+                assert!(crate::key_input::pressed_key_down(sibling, |e| e
+                    .virtual_key
+                    == vk));
+            })
+            .drop_without_applying_deltas();
+        }
+    }
 }

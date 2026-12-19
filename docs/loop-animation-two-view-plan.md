@@ -240,3 +240,26 @@
 - 追加回帰: settings_scroll_is_owned_consumed_once_and_only_moves_when_hidden、disabled_panel_retains_pending_settings_scroll_until_enabled_draw、camera_zoom_focus_round_trips_preserve_bits_and_report_no_change、mask_edge_logical_width_scales_for_sharp_and_feathered_masks、effect_mode_erase_key_routes_canvas_to_mask_without_adding_points、edit_headings_follow_target_and_disabled_state。既存のcaptured_brush_mode_until_releaseも継続。
 - 画像は広い画面の初期スクロール位置、Range/Full/無効/固定範囲の見出し、固定範囲の説明、200%の縁で変更見込み。新規snapshot名は増やさず、既存settings/編集2枚/mode/Stage D/確認/pending画像を依頼者が生成・比較する。実装担当はcargo/製品起動/git書き込み/他エージェント呼び出しを行わない。
 - 次版候補: 名前欄の見出し、揺れの選択欄の見出し、footer「位置」の並び、Light書き出し入力欄の枠。
+
+
+### 12-19 続きその7 (HEAD 896f58c5c)
+
+- 拡大率のparserから表示一致時の特別扱いを撤去。vendor/egui/src/widgets/value_format.rsのNumericFormatはupdate_while_editing=trueが既定。drag_value.rs:533〜557のlost_focus再解析は!update_while_editingのときだけで、580〜608の編集時もresponse.changed()のときだけ解析する。従ってfocus往復用に編集開始値を別途保存する必要は無い。通常の有限数parserで実際に変更した文字を解釈し、zoom変更は引き続きto_bitsで判定。前回のparserは毎frameの1.2001を丸めた「1.200」と入力が一致すると変更を隠していた。
+- 当初はマスクの種類/編集対象/有効状態に応じた見出しを提案したが、以下「続きその8」の統括判断で撤回。見出しの最終仕様はその8に従う。拡大率とP3の修正は維持する。
+- 入力をmask.rsのeffective_target/道具欄とmask_edit/input.rsのmask_source_press/has_target分岐に照合した。手動/追加/削除の面があれば道具、それ以外のColorRange/Segmentationはsourceの取得/選択へ進むため、上の優先順と一致する。線形/円形は未初期化時に作成操作もあるが、筆で描くと断定せず中立の「設定」とする。
+- confirmation_dialogのnative Enter取得もplain_only=falseにし、egui側と同じく修飾によらず受け取る。WGSLは常に中心差分以上となる片側差分のみへ整理し、見た目は変えない。includeされたtwo_view_input_tests.rsの末尾の複文を通常の書式へ。
+- 追加回帰: camera_zoom_deleting_last_digit_applies_real_edit_and_restores_export_candidate (1.2001→別frameでBackspace→1.200、Enter/別の場所で確定、f32 bitsと1280候補)、edit_headings_share_mask_rules_for_effect_and_freeze (手動/Full/反転Full/除く面を持つFull/削除/カラー/追加/領域/輝度/線形、両選択対象と有効/無効)、confirmation_claims_modified_native_enter_only_for_its_viewport (Windowsの合成native edge、Ctrl/Shift/Alt/複合、repeat、main/numpad、他viewportと他キーを保持)。既存のフォーカス往復/未操作精度の検査は残す。
+- 新規snapshotは追加しない。Full・固定範囲・カラー・領域・その他自動マスクの見出しが写る編集/確認/pending画像は変更見込み。縁の見た目は不変の見込み。実装担当はcargo/製品起動/git書き込み/他エージェント呼び出しを実施しない。
+
+
+### 12-19 続きその8: 見出しは操作だけ (統括の判断、2026-12-19)
+
+状態の組み合わせを減らすため、見出しは操作だけにした。マスクの状態を見出しで言い当てる以前の規則 (§その6/その7など) を、この判断で置き換える。
+
+- Flow/SwayのEffect: 「編集: 流れの線を置く」。揺れも同じ文言に統一する。
+- RippleのEffect: 「編集: 中心を置く」。
+- それ以外 (Range、点を置かない効果、固定範囲、編集対象なし): 「編集: 範囲を編集」。
+- `editing_heading()` は選択中の効果と既存CanvasModeだけを見て上の3つの静的文字列を返す。AnimMask・effective_target・反転・追加/削除・有効かどうかは調べず、「 (無効)」も付けない。高さ不変の1行truncateは維持。「全体」の描画制限の案内はマスクの種類の欄のそばの既存案内だけにする。
+- `edit_headings_share_mask_rules_for_effect_and_freeze` は `editing_heading_uses_only_canvas_operation` と `range_heading_ignores_mask_kind_target_and_enabled_state` に置換。全効果のEffect/Rangeと無効状態、固定範囲の有無、範囲操作中の手動/全体/反転/除く範囲/カラー/領域/輝度/線形と各編集対象で見出しが状態を示さないことを確かめる。
+- 続きその7の拡大率の通常parser・ビット比較・文字削除/フォーカス往復の回帰、修飾native Enter取得とテスト、片側差分のみのWGSL、includeテストの書式整理はそのまま維持する。
+- 新規snapshot名は追加しない。編集中のRange・波紋Effect、確認背景とpendingの見出しに変更を見込む。依頼者が生成/比較する。cargo・製品起動・git書き込み・他エージェント呼び出しは実装担当では行わない。
