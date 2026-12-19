@@ -1034,6 +1034,7 @@ pub(super) fn tool_panel_with_target(
 ) -> bool {
     let active = canvas_input_owner(doc, state) == InputOwner::Mask;
     let mut request_range = false;
+    let mut paint_request = None;
     let slot = state.selected_layer.map_or(SlotId::Freeze, SlotId::Layer);
     let Some(mask) = mask_ref(doc, slot) else {
         return false;
@@ -1074,22 +1075,27 @@ pub(super) fn tool_panel_with_target(
                 request_range = true;
             }
         });
-        if request_range {
-            set_target(state, state.selected_layer, CanvasMode::Range);
-        }
     }
     if effective_target(mask, state.mask.target).is_none() {
         if matches!(mask.source, LocalMask::Segmentation(_)) {
             ui.horizontal(|ui| {
-                if mode_choice(ui, &mut state.mask.paint, true, "塗る", active).clicked() {
-                    request_range = true;
+                if ui
+                    .selectable_label(active && state.mask.paint, "塗る")
+                    .clicked()
+                {
+                    paint_request = Some(true);
                 }
-                if mode_choice(ui, &mut state.mask.paint, false, "消す", active).clicked() {
-                    request_range = true;
+                if ui
+                    .selectable_label(active && !state.mask.paint, "消す")
+                    .clicked()
+                {
+                    paint_request = Some(false);
                 }
             });
         }
-        if request_range {
+        if let Some(paint) = paint_request {
+            set_mask_paint(state, paint, set_target);
+        } else if request_range {
             set_target(state, state.selected_layer, CanvasMode::Range);
         }
         return false;
@@ -1106,14 +1112,22 @@ pub(super) fn tool_panel_with_target(
         }
     });
     ui.horizontal(|ui| {
-        if mode_choice(ui, &mut state.mask.paint, true, "塗る", active).clicked() {
-            request_range = true;
+        if ui
+            .selectable_label(active && state.mask.paint, "塗る")
+            .clicked()
+        {
+            paint_request = Some(true);
         }
-        if mode_choice(ui, &mut state.mask.paint, false, "消す", active).clicked() {
-            request_range = true;
+        if ui
+            .selectable_label(active && !state.mask.paint, "消す")
+            .clicked()
+        {
+            paint_request = Some(false);
         }
     });
-    if request_range {
+    if let Some(paint) = paint_request {
+        set_mask_paint(state, paint, set_target);
+    } else if request_range {
         set_target(state, state.selected_layer, CanvasMode::Range);
     }
     if matches!(

@@ -44,6 +44,10 @@ fn deleted_freeze_with_stale_gpu_and_disabled_camera_match_absent() {
     );
     doc.freeze = Some(AnimMask::default());
     doc.freeze_enabled = false;
+    let shown = preview(&mut gpu, resources.clone(), &doc, 0.3, FULL);
+    for (actual, expected) in shown.iter().zip(baseline.chunks_exact(4)) {
+        assert_rgba(*actual, expected.try_into().unwrap());
+    }
     assert_eq!(
         export(&gpu, resources).render(&doc, 0.3, FULL).unwrap(),
         baseline
@@ -292,5 +296,70 @@ fn mask_overlay_review_pngs_when_requested() {
                 )
                 .unwrap();
         }
+    }
+}
+
+#[test]
+fn mask_edge_logical_width_scales_for_sharp_and_feathered_masks() {
+    crate::test_gpu_group::assert_gpu_test_group();
+    let mut gpu = OffscreenGpu::new();
+    let source = egui::ColorImage::filled([64, 64], egui::Color32::BLACK);
+    for feather in [false, true] {
+        let mut doc = make_doc(vec![EffectKind::Turbulence.effect()]);
+        let alpha = (0..4096)
+            .map(|i| {
+                if feather {
+                    ((32. - (i % 64) as f32 - 0.5) / 8. + 0.5).clamp(0., 1.)
+                } else if i % 64 < 32 {
+                    1.
+                } else {
+                    0.
+                }
+            })
+            .collect();
+        let resources = install_mask(&gpu, &source, &mut doc, alpha);
+        let preview = LoopAnimPreview::new(&gpu.device, resources, FORMAT);
+        let mut widths = Vec::new();
+        for scale in [1., 2.] {
+            let paint = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64., 64.));
+            let edge = (64. * scale) as u32;
+            let pixels = gpu.render_scaled(
+                &[callback(
+                    paint,
+                    LoopAnimShaderCallback {
+                        overlay_colors: crate::app::LocalAdjustMaskPreviewColors {
+                            base_rgb: [0; 3],
+                            edit_rgb: [0; 3],
+                            boundary_rgb: [255; 3],
+                        },
+                        view: CanvasView::Edit,
+                        overlay: Some(SlotId::Layer(doc.layers[0].id)),
+                        preview: preview.clone(),
+                        doc: Arc::new(doc.clone()),
+                        phase: 0.,
+                        paint,
+                        crop: FULL,
+                    },
+                )],
+                [edge, edge],
+                [0; 4],
+                scale,
+            );
+            let n = edge as usize;
+            widths.push(
+                pixels[n * (n / 2)..n * (n / 2 + 1)]
+                    .iter()
+                    .filter(|pixel| pixel[0] > 128)
+                    .count(),
+            );
+        }
+        assert!(
+            (1..=3).contains(&widths[0]),
+            "feather={feather}, widths={widths:?}"
+        );
+        assert!(
+            widths[1].abs_diff(widths[0] * 2) <= 1,
+            "feather={feather}, widths={widths:?}"
+        );
     }
 }

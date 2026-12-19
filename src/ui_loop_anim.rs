@@ -112,10 +112,17 @@ struct Editing {
     synced_rects: Vec<local_adjust_core::MaskRect>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettingsScrollTarget {
+    Selection,
+    Camera,
+}
+
 #[derive(Clone)]
 struct LoopAnimUiState {
     selected_layer: Option<u32>,
     camera_settings_open: bool,
+    pending_settings_scroll: Option<SettingsScrollTarget>,
     playback: Playback,
     aspect: AspectRatio,
     canvas_mode: CanvasMode,
@@ -234,6 +241,14 @@ fn set_canvas_target(
     }
 }
 
+fn set_mask_paint(
+    state: &mut LoopAnimUiState,
+    paint: bool,
+    set_target: &mut impl FnMut(&mut LoopAnimUiState, Option<u32>, CanvasMode),
+) {
+    state.mask.paint = paint;
+    set_target(state, state.selected_layer, CanvasMode::Range);
+}
 fn initial_freeze(size: [u32; 2]) -> AnimMask {
     AnimMask {
         source: local_adjust_core::LocalMask::RasterVector(
@@ -668,6 +683,7 @@ impl Session {
             ui: LoopAnimUiState {
                 selected_layer: None,
                 camera_settings_open: false,
+                pending_settings_scroll: None,
                 playback: Playback::Paused(0.),
                 aspect: export_options.aspect,
                 canvas_mode: CanvasMode::Effect,
@@ -957,6 +973,7 @@ impl Editing {
         self.apply_mask_cleanup(&mut state.mask, tool);
     }
     fn history_ui_boundary(&mut self, state: &mut LoopAnimUiState, previous_index: Option<usize>) {
+        state.pending_settings_scroll = None;
         self.apply_mask_cleanup(
             &mut state.mask,
             crate::mask_edit::mask_interruption_cleanup(true),
@@ -1807,16 +1824,28 @@ fn camera_frame_controls(
     aspect: AspectRatio,
 ) -> bool {
     let mut next = *pose;
-    let mut changed = numeric_slider(
+    let original_zoom = pose.zoom;
+    let displayed = format!("{original_zoom:.3}");
+    let _ = numeric_slider(
         ui,
         PanelSlider::new(
             &mut next.zoom,
             limits::CAMERA_ZOOM.min..=limits::CAMERA_ZOOM.max,
         )
         .text("拡大率")
-        .custom_formatter(|value, _| format!("{value:.3}")),
-    )
-    .changed();
+        .custom_formatter(|value, _| format!("{value:.3}"))
+        .custom_parser(move |text| {
+            if text.trim() == displayed {
+                Some(f64::from(original_zoom))
+            } else {
+                text.trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|value| value.is_finite())
+            }
+        }),
+    );
+    let mut changed = next.zoom.to_bits() != pose.zoom.to_bits();
     changed |= knob(ui, "位置 X", &mut next.center[0], limits::UNIT);
     changed |= knob(ui, "位置 Y", &mut next.center[1], limits::UNIT);
     if changed {
@@ -1874,12 +1903,18 @@ fn sync_camera_ui(doc: &LoopAnimDoc, state: &mut LoopAnimUiState) {
         state.aspect = camera.aspect;
     }
 }
-fn settings_heading(ui: &mut egui::Ui, text: String, target: u8) {
+fn settings_heading(ui: &mut egui::Ui, text: String, requested: bool) {
     let response = ui.add(egui::Label::new(egui::RichText::new(text).heading()).truncate());
-    let key = egui::Id::unique("loop_settings_scroll");
-    if ui.ctx().data(|d| d.get_temp::<u8>(key)) == Some(target) {
-        response.scroll_to_me(Some(egui::Align::TOP));
-        ui.ctx().data_mut(|d| d.remove::<u8>(key));
+    let outside = !ui.clip_rect().contains_rect(response.rect);
+    if requested && outside {
+        response.scroll_to_me(None);
+    }
+    #[cfg(test)]
+    if requested {
+        ui.ctx().data_mut(|d| {
+            d.get_temp_mut_or_default::<Vec<bool>>(egui::Id::unique("loop_settings_scroll_trace"))
+                .push(outside)
+        });
     }
 }
 #[derive(Default)]
@@ -1909,7 +1944,7 @@ fn settings_row(
         result.enabled_changed = check.changed();
         let height = ui.spacing().interact_size.y;
         ui.allocate_ui_with_layout(
-            egui::vec2(ui.available_width(), height),
+            egui::vec2(ui.available_width().max(0.), height),
             egui::Layout::right_to_left(egui::Align::Center),
             |ui| {
                 if let Some((up, down)) = arrows {
@@ -1943,20 +1978,14 @@ fn panel_body_with_target(
     warnings: Option<&DeriveWarnings>,
     set_target: &mut impl FnMut(&mut LoopAnimUiState, Option<u32>, CanvasMode),
 ) -> bool {
-    if let Some(camera) = doc.active_camera() {
-        state.aspect = camera.aspect;
-    }
     sync_camera_ui(doc, state);
-    let previous = ui.ctx().data_mut(|d| {
-        let key = egui::Id::unique("loop_panel_selection");
-        let old = d.get_temp::<Option<u32>>(key);
-        d.insert_temp(key, state.selected_layer);
-        old
+    #[cfg(test)]
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            egui::Id::unique("loop_settings_scroll_trace"),
+            Vec::<bool>::new(),
+        )
     });
-    if previous.is_some_and(|old| old != state.selected_layer) {
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::unique("loop_settings_scroll"), 0_u8));
-    }
     let mode = state.canvas_mode;
     let before_slot = state.selected_layer.map_or(SlotId::Freeze, SlotId::Layer);
     let before_source_kind =
@@ -1990,6 +2019,7 @@ fn panel_body_with_target(
                     mask: AnimMask::default(),
                 });
                 set_target(state, Some(id), mode);
+                state.pending_settings_scroll = Some(SettingsScrollTarget::Selection);
                 changed = true;
                 ui.close();
             }
@@ -2012,8 +2042,7 @@ fn panel_body_with_target(
             );
             changed |= row.enabled_changed;
             if row.selected {
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(egui::Id::unique("loop_settings_scroll"), 0_u8));
+                state.pending_settings_scroll = Some(SettingsScrollTarget::Selection);
                 set_target(state, Some(layer.id), mode);
             }
             if row.remove {
@@ -2051,8 +2080,7 @@ fn panel_body_with_target(
         );
         changed |= row.enabled_changed;
         if row.selected {
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(egui::Id::unique("loop_settings_scroll"), 0_u8));
+            state.pending_settings_scroll = Some(SettingsScrollTarget::Selection);
             set_target(state, None, mode);
         }
         if row.remove {
@@ -2066,6 +2094,7 @@ fn panel_body_with_target(
         doc.freeze = Some(initial_freeze(doc.work_size));
         doc.freeze_enabled = true;
         set_target(state, None, mode);
+        state.pending_settings_scroll = Some(SettingsScrollTarget::Selection);
         changed = true;
     }
     if doc.camera.is_some() {
@@ -2089,9 +2118,7 @@ fn panel_body_with_target(
             {
                 state.camera_settings_open = !state.camera_settings_open;
                 if state.camera_settings_open {
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(egui::Id::unique("loop_settings_scroll"), 1_u8)
-                    });
+                    state.pending_settings_scroll = Some(SettingsScrollTarget::Camera);
                 }
             }
             let remove = ui.small_button("削除");
@@ -2105,13 +2132,18 @@ fn panel_body_with_target(
         doc.camera = Some(initial_camera(doc.work_size, state.aspect));
         doc.camera_enabled = true;
         state.camera_settings_open = true;
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::unique("loop_settings_scroll"), 1_u8));
+        state.pending_settings_scroll = Some(SettingsScrollTarget::Camera);
         changed = true;
     }
 
     sync_camera_ui(doc, state);
     ui.separator();
+    // Disabled child backgrounds use a clone and retain the live request.
+    let scroll = if ui.is_enabled() {
+        state.pending_settings_scroll.take()
+    } else {
+        None
+    };
     let mut confirm_path = false;
     let settings_frame = if state.selected_layer.is_some() || doc.freeze.is_some() {
         egui::Frame::group(ui.style())
@@ -2126,7 +2158,11 @@ fn panel_body_with_target(
             .find(|layer| Some(layer.id) == state.selected_layer)
         {
             ui.push_id(layer.id, |ui| {
-                settings_heading(ui, format!("「{}」の設定", layer.name), 0);
+                settings_heading(
+                    ui,
+                    format!("「{}」の設定", layer.name),
+                    scroll == Some(SettingsScrollTarget::Selection),
+                );
                 if layer.name != layer.effect.kind().label() {
                     ui.weak(format!("種類: {}", layer.effect.kind().label()));
                 }
@@ -2188,7 +2224,12 @@ fn panel_body_with_target(
         if state.selected_layer.is_none()
             && let Some(mask) = &mut doc.freeze
         {
-            settings_heading(ui, "「動かさない範囲」の設定".into(), 0);
+            settings_heading(
+                ui,
+                "「動かさない範囲」の設定".into(),
+                scroll == Some(SettingsScrollTarget::Selection),
+            );
+            ui.weak("流れや揺れなどの変形を止めます。色・光・粒子は止まりません。");
             changed |= mask_controls(ui, mask, doc.work_size);
         }
         let slot = state.selected_layer.map_or(SlotId::Freeze, SlotId::Layer);
@@ -2214,7 +2255,11 @@ fn panel_body_with_target(
     {
         let camera_group = egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            settings_heading(ui, "「カメラ」の設定".into(), 1);
+            settings_heading(
+                ui,
+                "「カメラ」の設定".into(),
+                scroll == Some(SettingsScrollTarget::Camera),
+            );
             let aspect = camera.aspect;
             ui.push_id("camera_start", |ui| {
                 ui.label("始まりの枠");
@@ -2504,6 +2549,40 @@ fn paint_preview(
     );
 }
 
+fn editing_heading(doc: &LoopAnimDoc, state: &LoopAnimUiState) -> String {
+    let Some(id) = state.selected_layer else {
+        return if doc.freeze.is_some() {
+            format!(
+                "編集: 動かさない範囲を描く{}",
+                if doc.freeze_enabled { "" } else { " (無効)" }
+            )
+        } else {
+            "編集".into()
+        };
+    };
+    let Some(layer) = doc.layers.iter().find(|l| l.id == id) else {
+        return "編集".into();
+    };
+    let text = if point_effect(&layer.effect) && state.canvas_mode == CanvasMode::Effect {
+        match layer.effect {
+            LoopAnimEffect::Ripple(_) => "編集: 波紋の中心を置く",
+            LoopAnimEffect::Sway(_) => "編集: 揺れの線を置く",
+            _ => "編集: 流れの線を置く",
+        }
+    } else if mask::effective_target(&layer.mask, state.mask.target)
+        == Some(crate::app::LocalAdjustMaskEditTarget::OverrideSubtract)
+    {
+        "編集: 動かす範囲から除く"
+    } else if matches!(layer.mask.source, local_adjust_core::LocalMask::Full)
+        && mask::effective_target(&layer.mask, state.mask.target).is_none()
+    {
+        "編集: 全体に効いています (塗るには「手動」)"
+    } else {
+        "編集: 動かす範囲を描く"
+    };
+    format!("{text}{}", if layer.enabled { "" } else { " (無効)" })
+}
+
 fn two_view_canvas(
     ui: &mut egui::Ui,
     bounds: egui::Rect,
@@ -2541,25 +2620,7 @@ fn two_view_canvas(
     ui.scope_builder(egui::UiBuilder::new().max_rect(preview_rect), |ui| {
         paint_preview(ui, edit, state, phase, format);
     });
-    let edit_heading = match edit
-        .doc
-        .layers
-        .iter()
-        .find(|l| Some(l.id) == state.selected_layer)
-    {
-        Some(layer) if point_effect(&layer.effect) => {
-            if state.canvas_mode == CanvasMode::Range {
-                "編集: 動かす範囲を描く".to_owned()
-            } else {
-                match layer.effect {
-                    LoopAnimEffect::Ripple(_) => "編集: 波紋の中心を置く".into(),
-                    LoopAnimEffect::Sway(_) => "編集: 揺れの線を置く".into(),
-                    _ => "編集: 流れの線を置く".into(),
-                }
-            }
-        }
-        _ => "編集".into(),
-    };
+    let edit_heading = editing_heading(&edit.doc, state);
     paint_canvas_heading(ui, edit_rect, &edit_heading);
     paint_canvas_heading(ui, preview_rect, "プレビュー");
     result
@@ -3231,7 +3292,9 @@ fn canvas_shortcuts(
     keymap.consume_action_no_repeat(ctx, A::LaShowMask);
     for (action, paint) in [(A::LaPaintAdd, true), (A::LaPaintErase, false)] {
         if keymap.consume_action_no_repeat(ctx, action) {
-            state.mask.paint = paint;
+            set_mask_paint(state, paint, &mut |state, id, mode| {
+                set_canvas_target(edit, state, id, mode)
+            });
         }
     }
     if edit.stroke.is_none() && state.view_drag.is_none() && !ctx.input(|i| i.pointer.any_down()) {
@@ -3553,6 +3616,7 @@ fn confirmation_dialog(
             )
         })
     });
+    crate::keyboard_input::claim_local_key(ctx, egui::Key::Enter, true);
     let mut choice = None;
     let modal = egui::Modal::new(egui::Id::unique("loop_anim_confirmation"))
         .frame(egui::Frame::window(&ctx.global_style()))

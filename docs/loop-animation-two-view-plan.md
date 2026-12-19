@@ -225,3 +225,18 @@
 - 処理中も編集の見出しは現在のモード入りのまま維持する。入力停止は既存の無効化した欄と処理状態表示で示す。mask_progressの2枚検査を選択中の効果/モードに対応する見出しへ直し、縦横比の問い合わせはComboBox役割に限定する。
 - 追加回帰: settings_rows_and_both_groups_fit_the_same_column (326px欄の行部品と両Frame)、camera_display_decimals_do_not_mutate_an_untouched_pose (未操作8frameで値とchangedを検査)。既存のscrollbarの重なり検査、実Undoによる文書一致、処理中/受付frameの2枚とpopup/Esc検査も継続する。
 - 新規画像は追加しない。settings群・editing_flow群と、同じパネルを使うmode/Stage D/確認群は幅・折返し・カメラ枠幅の変更を見込む。pending_noticeは修正した検査の実行後に生成/比較する。実装担当はcargo・製品起動・git書き込み・他エージェント呼び出しを行わない。
+
+
+### 12-19 続きその6 (HEAD e03cc4eac)
+
+- スクロール要求は `LoopAnimUiState::pending_settings_scroll: Option<SettingsScrollTarget>` が単独所有する (Selection/Camera)。本番のctx.dataによる要求と前回選択比較を撤去。行の名前/押し直し/追加/カメラを開く時だけ発行。Undo/Redo/削除では発行しない。履歴境界は保留を捨てる。通常本文では行処理後にtakeし、描く見出しが無くても消す。確認/処理中の無効な本文描画では消費せず保持する (既存のclone表示も同じ)。セッション終了とともに状態ごと破棄する。
+- settings_headingはclip内に全体が見えていれば何もしない。見えていない時だけscroll_to_me(None)で必要量を移動。広い画面のプリセット等を上へ押し出さない。テスト専用のctx.dataは要求回数/移動必要性の観測だけに用いる。
+- zoomのcustom_parserは表示文字列と同じ入力を元のf32の値へ戻し、差分はto_bitsで判定する。押してEnter/別の場所へ移動の両方で保存精度を維持。
+- 縁のサンプル間隔もlogical 1px (=physical pixels_per_point px)へ。傾き・距離の単位をlogical pxへ統一。補間された急な境界で中心差分だけが傾きを過小評価する位置を一方向差分でも評価し、強い線の幅を保つ。OffscreenGpuのrender_scaledでScreenDescriptor.pixels_per_pointを1/2へ実際に変え、硬い境界とぼかし8pxの双方の物理幅を比較する。
+- 塗る/消すのクリックとLaPaintAdd/Eraseはset_mask_paintへ。Range内の進行中ストロークは従来どおり保持し、捕捉済みの筆の操作はreleaseまで変えない。mask.rsの道具/対象変更でset_targetを重ねて呼ばない。
+- 見出しは実際の編集対象から決める。Full元範囲は「全体に効いています (塗るには「手動」)」、手動は「動かす範囲を描く」、削除対象は「動かす範囲から除く」、固定範囲は「動かさない範囲を描く」。無効なら末尾に「 (無効)」。点入力のEffect案内は維持し、いずれも高さ不変の1行truncate。
+- 固定の枠に「流れや揺れなどの変形を止めます。色・光・粒子は止まりません。」を追加。WGSLのmovingは変形/flowにのみ掛かり、color_light/particle_overには掛からないことを照合した。
+- confirmation_dialogはEnterのegui event除去に加えclaim_local_keyでnative側も取る。row残幅はmax(0.)。無効の固定範囲が残る場合のPreview比較も既存の削除済み/Export比較へ追加する。
+- 追加回帰: settings_scroll_is_owned_consumed_once_and_only_moves_when_hidden、disabled_panel_retains_pending_settings_scroll_until_enabled_draw、camera_zoom_focus_round_trips_preserve_bits_and_report_no_change、mask_edge_logical_width_scales_for_sharp_and_feathered_masks、effect_mode_erase_key_routes_canvas_to_mask_without_adding_points、edit_headings_follow_target_and_disabled_state。既存のcaptured_brush_mode_until_releaseも継続。
+- 画像は広い画面の初期スクロール位置、Range/Full/無効/固定範囲の見出し、固定範囲の説明、200%の縁で変更見込み。新規snapshot名は増やさず、既存settings/編集2枚/mode/Stage D/確認/pending画像を依頼者が生成・比較する。実装担当はcargo/製品起動/git書き込み/他エージェント呼び出しを行わない。
+- 次版候補: 名前欄の見出し、揺れの選択欄の見出し、footer「位置」の並び、Light書き出し入力欄の枠。

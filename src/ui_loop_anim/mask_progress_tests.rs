@@ -226,20 +226,7 @@ mod gpu_tests {
         assert_eq!(h.state().callbacks, 2);
         // Pending work retains the operation heading; only input is disabled.
         let session = &h.state().session;
-        let layer = edit(session)
-            .doc
-            .layers
-            .iter()
-            .find(|l| Some(l.id) == session.ui.selected_layer);
-        let heading = match layer.map(|l| &l.effect) {
-            Some(effect) if point_effect(effect) && session.ui.canvas_mode == CanvasMode::Range => {
-                "編集: 動かす範囲を描く"
-            }
-            Some(LoopAnimEffect::Flow(_)) => "編集: 流れの線を置く",
-            Some(LoopAnimEffect::Sway(_)) => "編集: 揺れの線を置く",
-            Some(LoopAnimEffect::Ripple(_)) => "編集: 波紋の中心を置く",
-            _ => "編集",
-        };
+        let heading = editing_heading(&edit(session).doc, &session.ui);
         assert!(h.state().texts.iter().any(|t| t.galley.job.text == heading));
         assert!(
             h.state()

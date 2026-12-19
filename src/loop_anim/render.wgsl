@@ -330,16 +330,20 @@ fn displacement(layer: Layer, p: vec2<f32>) -> vec2<f32> {
         }
         let overlay=mask_at(selector.x,selector.y,p);
         opaque=mix(opaque,frame.overlay_base.rgb,clamp(overlay,0.,1.)*frame.overlay_base.a);
-        // Central differences in physical screen pixels avoid derivative
+        // Differences over one logical screen pixel avoid derivative
         // uniformity requirements after the effect branches above.
-        let step=vec2(1.)/frame.paint.zw;
+        let step=vec2(max(frame.overlay_metrics.x,.001))/frame.paint.zw;
         let left=mask_at(selector.x,selector.y,p-vec2(step.x,0.));
         let right=mask_at(selector.x,selector.y,p+vec2(step.x,0.));
         let top=mask_at(selector.x,selector.y,p-vec2(0.,step.y));
         let bottom=mask_at(selector.x,selector.y,p+vec2(0.,step.y));
-        let gradient=length(vec2(right-left,bottom-top)*.5);
+        // Slopes are per logical pixel. One-sided slopes also cover hard
+        // interpolated steps whose center lies beyond the transition ramp.
+        let central=vec2(right-left,bottom-top)*.5;
+        let sided=vec2(max(abs(right-overlay),abs(overlay-left)),max(abs(bottom-overlay),abs(overlay-top)));
+        let gradient=max(length(central),length(sided));
         if gradient>0.000001 {
-            let distance=abs(overlay-.5)/gradient/max(frame.overlay_metrics.x,.001);
+            let distance=abs(overlay-.5)/gradient;
             // 2 logical pixels wide, with a half-pixel antialias fringe.
             let edge=1.-smoothstep(1.,1.5,distance);
             opaque=mix(opaque,frame.overlay_edge.rgb,edge*frame.overlay_edge.a);

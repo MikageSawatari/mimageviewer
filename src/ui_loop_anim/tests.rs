@@ -18,6 +18,7 @@ pub(super) fn state() -> LoopAnimUiState {
     LoopAnimUiState {
         selected_layer: Some(1),
         camera_settings_open: false,
+        pending_settings_scroll: None,
         playback: Playback::Paused(0.0),
         aspect: AspectRatio::Source,
         canvas_mode: CanvasMode::Effect,
@@ -1352,4 +1353,202 @@ fn confirmation_dialog_centers_message_buttons_ignores_backdrop_and_enter() {
     h.get_by_label("×").click();
     h.run();
     assert_eq!(*h.state(), Some(false));
+}
+
+#[test]
+fn settings_scroll_is_owned_consumed_once_and_only_moves_when_hidden() {
+    use egui_kittest::kittest::Queryable;
+    struct Fixture {
+        doc: LoopAnimDoc,
+        state: LoopAnimUiState,
+        requests: Vec<bool>,
+        offset: f32,
+    }
+    let mut doc = document();
+    doc.layers.truncate(2);
+    doc.layers[0].name = "A".into();
+    doc.layers[1].name = "B".into();
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(500., 900.))
+        .build_ui_state(
+            |ui, f: &mut Fixture| {
+                let out = egui::ScrollArea::vertical().show(ui, |ui| {
+                    stage_d::preset_menu(ui);
+                    panel_body(ui, &mut f.doc, &mut f.state, None);
+                });
+                f.offset = out.state.offset().y;
+                f.requests.extend(
+                    ui.ctx()
+                        .data(|d| {
+                            d.get_temp::<Vec<bool>>(egui::Id::unique("loop_settings_scroll_trace"))
+                        })
+                        .unwrap_or_default(),
+                );
+            },
+            Fixture {
+                doc,
+                state: state(),
+                requests: Vec::new(),
+                offset: 0.,
+            },
+        );
+    h.run();
+    h.state_mut().requests.clear();
+    h.get_by_label("B").click();
+    h.run();
+    assert_eq!(h.state().requests, [false]);
+    assert_eq!(h.state().offset, 0.);
+    assert!(
+        h.ctx
+            .content_rect()
+            .contains_rect(h.get_by_label("プリセット").rect())
+    );
+    h.state_mut().requests.clear();
+    h.get_by_label("B").click();
+    h.run();
+    assert_eq!(h.state().requests, [false]);
+    h.state_mut().requests.clear();
+    h.get_by_label("カメラを追加").click();
+    h.run();
+    assert_eq!(h.state().requests.len(), 1);
+    h.state_mut().requests.clear();
+    h.get_by_label("設定を閉じる").click();
+    h.run();
+    assert!(h.state().requests.is_empty());
+    h.get_by_label("設定を開く").click();
+    h.run();
+    assert_eq!(h.state().requests.len(), 1);
+    h.state_mut().requests.clear();
+    h.run_steps(4);
+    assert!(h.state().requests.is_empty());
+    h.set_size(egui::vec2(500., 300.));
+    h.run();
+    h.state_mut().requests.clear();
+    h.event(egui::Event::PointerMoved(egui::pos2(250., 140.)));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0., -300.),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(12);
+    assert!(h.state().offset > 0.);
+    assert!(h.state().requests.is_empty());
+    let f = h.state_mut();
+    f.doc.layers.clear();
+    f.doc.camera = None;
+    f.state.selected_layer = None;
+    f.state.pending_settings_scroll = None;
+    h.set_size(egui::vec2(500., 900.));
+    h.run();
+    h.state_mut().requests.clear();
+    h.get_by_label("動かさない範囲を追加").click();
+    h.run();
+    assert_eq!(h.state().requests.len(), 1);
+    assert!(h.state().state.pending_settings_scroll.is_none());
+    h.state_mut().requests.clear();
+    h.run_steps(4);
+    assert!(h.state().requests.is_empty());
+    // A request with no corresponding heading is still taken.
+    let f = h.state_mut();
+    f.doc.freeze = None;
+    f.state.pending_settings_scroll = Some(SettingsScrollTarget::Camera);
+    h.run();
+    assert!(h.state().state.pending_settings_scroll.is_none());
+}
+
+#[test]
+fn camera_zoom_focus_round_trips_preserve_bits_and_report_no_change() {
+    use egui_kittest::kittest::Queryable;
+    for enter in [false, true] {
+        let original = CameraPose {
+            zoom: 1. / 0.9,
+            center: [0.5, 0.5],
+        };
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(400., 200.))
+            .build_ui_state(
+                |ui, (pose, changed)| {
+                    *changed |= camera_frame_controls(ui, pose, [1200, 800], AspectRatio::Source);
+                },
+                (original, false),
+            );
+        h.run();
+        h.get_all_by_role(egui::accesskit::Role::SpinButton)
+            .next()
+            .unwrap()
+            .click();
+        h.run();
+        if enter {
+            h.key_press(egui::Key::Enter);
+        } else {
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos: egui::pos2(390., 190.),
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+        }
+        h.run_steps(3);
+        assert_eq!(h.state().0.zoom.to_bits(), original.zoom.to_bits());
+        assert!(!h.state().1);
+    }
+}
+
+#[test]
+fn edit_headings_follow_target_and_disabled_state() {
+    use crate::app::LocalAdjustMaskEditTarget as T;
+    let mut doc = document();
+    doc.layers.truncate(1);
+    let mut ui = state();
+    ui.canvas_mode = CanvasMode::Range;
+    assert_eq!(
+        editing_heading(&doc, &ui),
+        "編集: 全体に効いています (塗るには「手動」)"
+    );
+    doc.layers[0].mask = initial_freeze(doc.work_size);
+    assert_eq!(editing_heading(&doc, &ui), "編集: 動かす範囲を描く");
+    doc.layers[0].mask.source = local_adjust_core::LocalMask::Full;
+    ui.mask.target = T::OverrideSubtract;
+    assert_eq!(editing_heading(&doc, &ui), "編集: 動かす範囲から除く");
+    doc.layers[0].enabled = false;
+    assert!(editing_heading(&doc, &ui).ends_with(" (無効)"));
+    doc.freeze = Some(initial_freeze(doc.work_size));
+    ui.selected_layer = None;
+    assert_eq!(editing_heading(&doc, &ui), "編集: 動かさない範囲を描く");
+    doc.freeze_enabled = false;
+    assert_eq!(
+        editing_heading(&doc, &ui),
+        "編集: 動かさない範囲を描く (無効)"
+    );
+}
+
+#[test]
+fn disabled_panel_retains_pending_settings_scroll_until_enabled_draw() {
+    let mut state = state();
+    state.pending_settings_scroll = Some(SettingsScrollTarget::Selection);
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(500., 1200.))
+        .build_ui_state(
+            |ui, (doc, state, enabled)| {
+                ui.add_enabled_ui(*enabled, |ui| {
+                    panel_body(ui, doc, state, None);
+                });
+            },
+            (document(), state, false),
+        );
+    h.run();
+    assert_eq!(
+        h.state().1.pending_settings_scroll,
+        Some(SettingsScrollTarget::Selection)
+    );
+    h.state_mut().2 = true;
+    h.run();
+    assert!(h.state().1.pending_settings_scroll.is_none());
 }
