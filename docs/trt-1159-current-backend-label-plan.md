@@ -63,7 +63,7 @@ owner の遷移自体は egui の再描画を起こさないため、この予�
 
 ## 6. 実装 (2026-12-18)
 
-状態: 実装済み・独立レビュー ACCEPT (Astra r2、2026-12-18)。r1 の指摘 (文言を対応する処理に限る・エンジン 0 の特例の撤去・起動中の再描画) は 404cc102a で対応。r2 の P3 (設定の検索結果の表示中も起動中なら再描画を予約する) は、起動の終わりで止まるため採らない。
+状態: 実装済み・独立レビュー ACCEPT (Astra r2、2026-12-18)。master に取り込み済み (9f9e1915c)。サブ PC の実機確認で画面は期待どおり (2026-12-19、下の「実機確認」)。r1 の指摘 (文言を対応する処理に限る・エンジン 0 の特例の撤去・起動中の再描画) は 404cc102a で対応。r2 の P3 (設定の検索結果の表示中も起動中なら再描画を予約する) は、起動の終わりで止まるため採らない。
 今回の対応後のテストと、文言変更に伴う PNG 再生成・比較は設計担当が行う。
 
 - `src/ui_dialogs/preferences/pages.rs`: 純粋な `trt_current_backend_label` で行と注記を決め、
@@ -87,3 +87,27 @@ owner の遷移自体は egui の再描画を起こさないため、この予�
   実装担当は今回も cargo・ビルド・テスト・PNG 生成・補助レビュー・コミットを依頼に従い実行していない。
   設計担当が lib (`--features dev-tools`) の `test(trt_1159)` と既存の関連回帰を実行し、
   `test(trt_1159) & test(::gpu_tests::)` の 2 枚を `UPDATE_SNAPSHOTS=1` で生成・目視後、通常比較する。
+
+## 実機確認 (サブ PC、2026-12-19)
+
+観測: サブ PC の Claude (RTX 4060 Ti、ドライバ 610.88、master cf91a20cd の dev-runtime)。依頼文は `C:\home\mimageviewer-subpc\v640o\1159\brief-subpc-1159.md`、報告・写真・ログは同じフォルダの `results\` (`report-1159.md`)。
+
+- 画面の 15 行はすべて期待どおり (サブ PC の Claude が写真で確認)。
+  - 起動し直した直後 (画像を開く前): 「現在動作中: TensorRT (対応する AI 処理のときに起動します)」、補足なし。
+  - その状態で DirectML を押しただけ: 同じ行に水色の「(OK を押すと反映、再起動不要)」。TensorRT に戻すと補足は消えた。
+  - 「高速汎用」で拡大した後: 「現在動作中: TensorRT (ワーカー稼働中)」。
+  - DirectML を保存した後、DirectML のまま起動し直した後、パック無しの DirectML: どれも「現在動作中: DirectML」、補足なし。
+  - パック未導入で TensorRT を押しただけ: 「現在動作中: DirectML」とオレンジの「(パックが未インストールのため TensorRT は使用されません)」。取得の直後は「TensorRT (ワーカー稼働中)」。
+- ログ (サブ PC の Claude が抜き出しから読んだ): 取得の直後は `cause=PackInstalled`。起動し直した後は、環境設定を開いただけでは `lifecycle start` が出ず、「高速汎用」を押した直後 (最初の `Upscale complete` の前) に `cause=LazyDemand` → `attached` (約 0.08 秒)。拡大は `route=trt, model=realesr_general_v3`。DirectML のまま起動し直した後とパック無しでは `lifecycle start` は無い。`TRT worker failed`・`trt_fallback`・`ERROR`・`panic` は無い。
+- 「起動中」の表示は見ていない (約 0.08 秒で、その間は環境設定を開いていない)。表テストと描画テスト・見た目のテストで扱う。
+
+### 期待と違った 1 点: DirectML に変えた後の拡大が保持結果の再利用になった
+
+DirectML に変えて OK した後、同じ画像を開き直して「高速汎用」を押しても `route=dml` の `Upscale complete` は出なかった。TensorRT のときに保存した結果が `Retained final AI hit` で再利用された (2 回)。画面に崩れは無い。
+
+判断 (§1.1159 の担当、コードから): **コードどおりの動きで、§1.1159 の不具合ではない。**
+
+- 保持結果の鍵 `RetainedFinalAiKey` (`src/app.rs` 11701、`retained_final_ai_key_for` 97299) は、RAW の元データ・ページの鍵・寸法・補正と AI の設定のハッシュ・背景だけで、バックエンドを含まない。
+- `apply_ai_backend_change` (`src/app.rs` 91892) は worker の owner の `select_backend` を呼ぶだけで、`ai_upscale_cache`・`final_ai_cache`・`retained_final_ai_cache` を失効させない。AI 利用範囲の変更 (`apply_ai_feature_mode_change` 91851) と処理サイズ上限の変更 (`apply_ai_size_limit_change` 91871) は全部を失効させており、扱いが違う。
+- この扱いはホットリロード化 (df64aa517、2026-04-28) から変わっておらず、出荷済み。バックエンドは同じモデルの計算の場所を変えるだけで、結果は同じ画像として扱っている。§1.1159 はこの経路に触れていない。
+- 設計書に明文の決定は見つからない。「バックエンドを変えたら AI の結果を作り直す」にするかは別の判断で、今は起票しない (作り直すと、画像を開き直すたびに同じ結果を計算し直す費用がかかる)。
