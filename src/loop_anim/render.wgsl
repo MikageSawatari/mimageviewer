@@ -63,7 +63,7 @@ fn noise2(p: vec2<f32>, seed: f32) -> f32 {
     return mix(mix(a,b,u.x),mix(c,d,u.x),u.y)*2.-1.;
 }
 fn fbm2(p: vec2<f32>) -> f32 {
-    return (noise2(p,0.)+.5*noise2(p*2.+vec2(19.1,7.3),11.7))/1.5;
+    return (noise2(p,0.)+.5*noise2(p*2.+vec2(19.1,7.3),11.))/1.5;
 }
 fn noise4(p: vec4<f32>) -> f32 {
     let cell=vec4<i32>(floor(p)); let f=fract(p); let u=f*f*(3.-2.*f);
@@ -107,7 +107,10 @@ fn hash_u32(value: u32) -> u32 {
     h=(h^(h>>15u))*0x846ca68bu; return h^(h>>16u);
 }
 fn cell_random(cell: vec2<i32>, seed: u32, stream: u32) -> f32 {
-    let h=hash_u32(bitcast<u32>(cell.x)^hash_u32(bitcast<u32>(cell.y))^hash_u32(seed+stream*0x9e3779b9u));
+    // Mix each component before the next so y==seed cannot cancel a whole row.
+    let xy=hash_u32(hash_u32(bitcast<u32>(cell.x))^bitcast<u32>(cell.y));
+    let seeded=hash_u32(xy^seed);
+    let h=hash_u32(seeded^stream);
     return f32(h>>8u)/16777216.;
 }
 fn seed_u32(halves: vec2<f32>) -> u32 {

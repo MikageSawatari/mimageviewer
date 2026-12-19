@@ -316,3 +316,26 @@
 - 依頼者のGPU実測でnoise2由来のetaがx=448で最大184/255跳ね、eta=0で消え、weight/totalと全面マスクでは変わらなかったため、ノイズの格子点の作り方を修正する。特定のコンパイラの式変形そのものは未確認だが、浮動小数のdot/sin/fractの丸めに依存しない形を選ぶ。
 - noise2は整数のセル座標とu32化したseedを既存cell_randomで混ぜ、noise4も整数の4次元セル座標をhash_u32で混ぜる。同じ角は両側から整数で同じ入力になり、上位24bitをf32へ変えるまで浮動小数の演算をしない。hash4は削除し、fbm2/fbmもこの変更を引き継ぐ。
 - 既存flow_patchy_edge_boundary_review_pngs_when_requested内で、環境変数が無くてもseed=0/17/1023のetaを描き、マスク内の横/縦の隣接差を各16以下とする (修正前184、連続部分最大6に余裕)。画像とCSVは従来同様LOOP_ANIM_REVIEW_PNG_DIRがあるときだけ出力する。流れ(まだら)/ラインボイル/揺らぎの描画は変わるが、揺れ/粒子単独の式は今回変えない。
+
+
+### 追補その5: 線の入力の所有と表示の整合 (2026-12-19)
+
+- LineInputをUIの一つの状態として、Idle/AfterDrag/Pressed (押下時の画像座標、余白ならNone、次のdouble-click抑止) にまとめる。線の始点を解放時に再変換しない。ホイールズームや中ボタンパンを挟んでも始点を保持し、終点だけ解放時の変換を使う。中ボタンのビュー操作は主ボタンの解放を飲み込まない。確定/取消/対象変更/履歴の文脈変更でこの状態を消す。
+- Captureは画面の点単位でmax_click_distを一度でも超えたかを保持し、距離超過だけをドラッグとする。時間だけ超えた長押しは1点、閾値を超えて戻った場合は2点。ドラッグの後の最初のクリックはeguiのcount=2でも点追加にし、ドラッグ前のクリックと線確定をつなげない。
+- 通常の効果追加とプリセットが新しい層を選ぶ場合はshow_selected_settingsを共用し、カメラ設定の表示をやめる。SlowZoomなど選択を変えないものは現在の表示を保つ。
+- 旧sin/dotのCPUノイズモデルと模様の検査を撤去し、Rustのseed折畳みの検査は残す。GPUのeta検査で各seedの列内の最大変動幅>64/255、seed間の平均絶対差>8/255を追加する。一定値/seed無視を検出するための余裕のある下限で、隣接差<=16の連続性検査と併用する。fbm2の11.7は、整数化後と同じ11と書く。
+- 配色部品はMaskColorControlsLayoutの引数で選ぶ。Adjustmentは従来の「表示:」+右寄せ+逆順挿入、LoopAnimationは「マスクの色」+左寄せ+順順挿入。ボタンの色/枠/hoverと選択の中身は一つのまま。補正パネルは同じUI階層と同じ順序・寸法・ラベルで描き、見た目を変えない。ループの色の行が写るsnapshotだけを更新対象とする。
+- 回帰: line_press_survives_view_changes_and_classifies_duration_and_motion (長押し/閾値を超えて戻る/ズーム/余白からズーム/中ボタンパン/Aクリック→ドラッグ→Aクリック)、layer_preset_switches_from_camera_to_new_layer_settings、mask_color_controls_layout_keeps_loop_buttons_near_the_label。GPU検査は既存flow_patchy_edge_boundary_review_pngs_when_requested内で常時実行する。実装担当はcargo/製品起動/git書き込み/他エージェントの呼び出しをしない。
+
+
+### 追補その6: ライトの配色とセル乱数の成分分離 (2026-12-19)
+
+- マスク色の共通部品はLoopAnimationかつライトのときだけ、不透明なbase色、テーマの文字色の数字/枠を使う。選択中は枠を2px、未選択は1pxにする。黄色も白文字にせず、WCAG比3:1以上を標準/強い文字設定と全3色の選択/未選択で検査する。Adjustmentとダークの分岐は白文字/既存alpha/既存の枠のまま。loop_anim_followup_mask_colors_lightを追加し、画像は依頼者が生成する。
+- cell_randomはx→y→seed→streamの各段でhash_u32をかけてから次の成分を混ぜる。以前のhash(y)^hash(seed)がy==seedの行全体で消える問題を避ける。同じ入力の隣接タイル問い合わせが同じ値になる性質は保つ。flow_boundaryのGPU検査でy==seedの行をseed=0/11/17/1023で描き、行同士と同じ行の別seedの平均差を8/255超として、旧式なら同一になる行の縮退を検出する。CPUの式の写しは足さない。
+- 乱数の変更が及ぶのは流れ(まだら)/ラインボイル/きらめき/粒子。noise4の揺らぎは今回のcell_randomを使わない。ほかのGPU検査は現行の乱数から位置/位相を求めるか、不変な合成/seed往復を比較している。粒子の単体合成probeだけは他の粒が重ならないという固定seedの仮定を撤去し、診断シェーダ内で対象cell/indexを一つに限定する。近傍探索とseedごとの模様はほかのGPU検査で引き続き確認する。
+- 新規数値検査: loop_light_mask_color_buttons_have_three_to_one_contrast、dark_and_adjustment_mask_color_button_visuals_are_unchanged。cell_randomの検査は既存flow_patchy_edge_boundary_review_pngs_when_requested内で環境変数なしでも実行する。PNG/CSVの出力条件は変更しない。cargo/製品起動/git書き込み/他エージェントは実装担当では行わない。
+
+### 追補その7: 解放の観測はdispatch時に記録 (2026-12-19)
+
+- cross-drag double-clickのテストでrun_steps後のctx.inputを読むと、再passのbegin_passで消えたpointer_eventsを参照しうる。canvas_inputが実際にdispatchする解放のclick_count/dragged/buttonをcfg(test)の要求中だけ記録し、読み取りで記録を終了する。製品の入力判定は変更しない。
+- case 5は最後のクリック直前に観測を開始し、描画後のrequest_discardを意図的に挟む。記録された解放がprimary/Some(2)/dragged=falseであることに続けて、path.len()==4と線が未確定であることを検査する。記録をpassごとに消さず、再pass後も入力処理が受け取った事実を検査する。

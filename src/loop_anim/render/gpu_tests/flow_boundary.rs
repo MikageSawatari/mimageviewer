@@ -173,6 +173,7 @@ fn assert_eta_continuity_for_seeds(
     let product_pipeline = std::mem::replace(&mut renderer.draw.pipeline, eta_pipeline);
     let slot = SlotId::Layer(doc.layers[0].id);
     let original = renderer.gpu.uniforms[&slot].clone();
+    let mut patterns = Vec::new();
     for seed in [0, 17, 1023] {
         let mut seeded = doc.clone();
         let LoopAnimEffect::Flow(p) = &mut seeded.layers[0].effect else {
@@ -203,6 +204,25 @@ fn assert_eta_continuity_for_seeds(
             }
         }
         eprintln!("eta seed={seed}: max horizontal={horizontal}, vertical={vertical} (u8)");
+        let pattern: Vec<u8> = (64..250)
+            .flat_map(|y| (0..512).map(move |x| (x, y)))
+            .map(|(x, y)| value(x, y))
+            .collect();
+        let column_range = (0..512)
+            .map(|x| {
+                let (lo, hi) = (64..250)
+                    .map(|y| value(x, y))
+                    .fold((u8::MAX, 0), |(lo, hi), v| (lo.min(v), hi.max(v)));
+                hi - lo
+            })
+            .max()
+            .unwrap();
+        assert!(
+            column_range > 64,
+            "eta must vary within columns: seed={seed}, range={column_range}"
+        );
+        patterns.push(pattern);
+
         if let Some(dir) = dir {
             let prefix = format!("flow_patchy_mask_eta_seed_{seed}");
             image::RgbaImage::from_raw(512, 512, bytes.clone())
@@ -223,6 +243,72 @@ fn assert_eta_continuity_for_seeds(
             horizontal <= 16 && vertical <= 16,
             "eta discontinuity seed={seed}: horizontal={horizontal}, vertical={vertical}"
         );
+    }
+    for a in 0..patterns.len() {
+        for b in a + 1..patterns.len() {
+            let mean = patterns[a]
+                .iter()
+                .zip(&patterns[b])
+                .map(|(x, y)| f32::from(x.abs_diff(*y)))
+                .sum::<f32>()
+                / patterns[a].len() as f32;
+            assert!(
+                mean > 8.,
+                "eta seeds must change the pattern: {a}/{b}, mean={mean}"
+            );
+        }
+    }
+    // Probe actual WGSL cell_random at cell.y==seed, not a CPU copy. The old
+    // symmetric XOR made all these matched rows identical for stream zero.
+    let row_shader = flow_stage_shader(
+        SHADER,
+        "vec4(cell_random(vec2<i32>(i32(floor(v.position.x)),i32(l.params.z)),u32(l.params.z),0u),cell_random(vec2<i32>(i32(floor(v.position.x)),i32(l.params.z)),u32(l.params.z)^1u,0u),0.,1.)",
+    );
+    renderer.draw.pipeline = pipeline_with_source(
+        &gpu.device,
+        &layout(&gpu.device),
+        wgpu::TextureFormat::Rgba8Unorm,
+        &row_shader,
+    );
+    let mut seed_rows: Vec<(u32, Vec<u8>)> = Vec::new();
+    for seed in [0, 11, 17, 1023] {
+        let mut seeded = doc.clone();
+        let LoopAnimEffect::Flow(p) = &mut seeded.layers[0].effect else {
+            unreachable!()
+        };
+        p.seed = seed;
+        Arc::get_mut(&mut renderer.gpu)
+            .unwrap()
+            .uniforms
+            .get_mut(&slot)
+            .unwrap()
+            .effect = Some(seeded.layers[0].effect.clone());
+        let bytes = renderer.render(&seeded, 0.25, FULL).unwrap();
+        let row: Vec<u8> = (0..512).map(|x| bytes[(64 * 512 + x) * 4]).collect();
+        let same_row_other_seed_mean = (0..512)
+            .map(|x| {
+                let i = (64 * 512 + x) * 4;
+                f32::from(bytes[i].abs_diff(bytes[i + 1]))
+            })
+            .sum::<f32>()
+            / 512.;
+        assert!(
+            same_row_other_seed_mean > 8.,
+            "seed={seed}: same row must respond to a different seed"
+        );
+        for (previous_seed, previous) in &seed_rows {
+            let mean = row
+                .iter()
+                .zip(previous)
+                .map(|(a, b)| f32::from(a.abs_diff(*b)))
+                .sum::<f32>()
+                / 512.;
+            assert!(
+                mean > 8.,
+                "cell.y==seed rows cancel: {previous_seed}/{seed}, mean={mean}"
+            );
+        }
+        seed_rows.push((seed, row));
     }
     Arc::get_mut(&mut renderer.gpu)
         .unwrap()

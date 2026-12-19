@@ -102,6 +102,7 @@ mod gpu_tests {
         consumed_space: bool,
         now: Instant,
         poll_jobs: bool,
+        discard_after_canvas: bool,
     }
     type Harness = egui_kittest::Harness<'static, Driver>;
 
@@ -283,6 +284,11 @@ mod gpu_tests {
                         Some(&mut d.app.local_adjust_mask_color_preset),
                     )
                     .unwrap();
+                    if std::mem::take(&mut d.discard_after_canvas) {
+                        ui.ctx().request_discard(
+                            "test: observe dispatched release across layout passes",
+                        );
+                    }
                     assert!(job.is_none());
                     d.close |= close;
                     d.consumed_space |= space
@@ -310,6 +316,7 @@ mod gpu_tests {
                     consumed_space: false,
                     now: Instant::now(),
                     poll_jobs: false,
+                    discard_after_canvas: false,
                 },
             )
     }
@@ -565,6 +572,161 @@ mod gpu_tests {
                 assert_eq!(session(h.state()).ui.path.len(), 1);
             }
         }
+    }
+
+    #[test]
+    fn line_press_survives_view_changes_and_classifies_duration_and_motion() {
+        let render = render_state();
+        for case in 0..6 {
+            let mut doc = super::super::tests::document();
+            doc.layers.truncate(1);
+            doc.work_size = [128, 64];
+            doc.basis.composed_size = doc.work_size;
+            let mut h = harness(&render, doc);
+            h.set_size(egui::vec2(1093., 900.));
+            h.run_steps(3);
+            click(&mut h, "流れ");
+            let paint = |h: &Harness| {
+                h.ctx
+                    .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("loop_edit_paint")))
+                    .unwrap()
+            };
+            let original = paint(&h);
+            let start = if case == 3 {
+                egui::pos2(original.left() - 2., original.center().y)
+            } else {
+                original.min + original.size() * egui::vec2(0.3, 0.3)
+            };
+            let button = |h: &mut Harness, pos, pressed, which| {
+                h.event(egui::Event::PointerMoved(pos));
+                h.event(egui::Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: which,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                h.run_steps(1);
+            };
+            let primary = egui::PointerButton::Primary;
+            let middle = egui::PointerButton::Middle;
+            let a = original.center();
+            if case == 5 {
+                // Let the "流れ" button click age out, so A starts a fresh
+                // click sequence (otherwise the third release counts as 3).
+                h.run_steps(30);
+                button(&mut h, a, true, primary);
+                button(&mut h, a, false, primary);
+            }
+            button(&mut h, start, true, primary);
+            let mut end = start;
+            match case {
+                0 => {
+                    h.run_steps(62);
+                } // one second, with no movement
+                1 => {
+                    let delta = h.ctx.options(|o| o.input_options.max_click_dist) + 2.;
+                    h.event(egui::Event::PointerMoved(start + egui::vec2(delta, 0.)));
+                    h.run_steps(1);
+                }
+                2 | 3 => {
+                    h.event(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0., 300.),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    });
+                    h.run_steps(1);
+                    assert!(session(h.state()).ui.zoom > 1.);
+                    end = start + egui::vec2(30., 20.);
+                }
+                4 => {
+                    button(&mut h, start, true, middle);
+                    end = start + egui::vec2(30., 20.);
+                    h.event(egui::Event::PointerMoved(end));
+                    h.run_steps(1);
+                    assert!(session(h.state()).ui.pan.length() > 1.);
+                }
+                5 => end = a + egui::vec2(1., 0.),
+                _ => unreachable!(),
+            }
+            let final_paint = paint(&h);
+            button(&mut h, end, false, primary);
+            if case == 4 {
+                button(&mut h, end, false, middle);
+            }
+            let path = &session(h.state()).ui.path;
+            assert_eq!(
+                path.len(),
+                if case == 0 || case == 3 {
+                    1
+                } else if case == 5 {
+                    3
+                } else {
+                    2
+                }
+            );
+            if case == 2 || case == 4 {
+                assert!((path[0][0] - 0.3).abs() < 1e-5 && (path[0][1] - 0.3).abs() < 1e-5);
+            }
+            let uv = (end - final_paint.min) / final_paint.size();
+            let last = path.last().unwrap();
+            assert!((last[0] - uv.x).abs() < 1e-5 && (last[1] - uv.y).abs() < 1e-5);
+            if case == 1 {
+                assert_eq!(path[0], path[1]);
+            }
+            if case == 5 {
+                super::super::canvas_input::begin_test_releases(&h.ctx);
+                button(&mut h, a, true, primary);
+                h.state_mut().discard_after_canvas = true;
+                button(&mut h, a, false, primary);
+                assert_eq!(
+                    super::super::canvas_input::take_test_releases(&h.ctx),
+                    [super::super::canvas_input::TestRelease {
+                        button: primary,
+                        click_count: Some(2),
+                        dragged: false,
+                    }],
+                    "fixture must reproduce egui's cross-drag double-click"
+                );
+                assert_eq!(
+                    session(h.state()).ui.path.len(),
+                    4,
+                    "drag must separate the two clicks"
+                );
+                let LoopAnimEffect::Flow(p) = &edit(h.state()).doc.layers[0].effect else {
+                    unreachable!()
+                };
+                assert!(p.paths.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn layer_preset_switches_from_camera_to_new_layer_settings() {
+        let render = render_state();
+        let mut h = harness(&render, fixture(false));
+        h.set_size(egui::vec2(1093., 900.));
+        h.run_steps(3);
+        assert!(session(h.state()).ui.camera_settings_open);
+        click(&mut h, "プリセット");
+        click(&mut h, "手描き風の線");
+        assert!(!session(h.state()).ui.camera_settings_open);
+        let id = session(h.state()).ui.selected_layer.unwrap();
+        let name = edit(h.state())
+            .doc
+            .layers
+            .iter()
+            .find(|l| l.id == id)
+            .unwrap()
+            .name
+            .clone();
+        h.get_by_label(&format!("「{name}」の設定"));
+        assert!(h.query_by_label("「カメラ」の設定").is_none());
+        click(&mut h, "カメラ");
+        click(&mut h, "プリセット");
+        click(&mut h, "ゆっくり寄る");
+        assert!(session(h.state()).ui.camera_settings_open);
     }
 
     #[test]

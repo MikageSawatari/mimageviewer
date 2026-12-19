@@ -129,10 +129,29 @@ struct LoopAnimUiState {
     zoom: f32,
     pan: egui::Vec2,
     path: Vec<[f32; 2]>,
+    line_input: LineInput,
     ripple_drag: Option<RippleCenterDrag>,
     short_space: Option<(Instant, Option<egui::Pos2>)>,
     mask: MaskUi,
     view_drag: Option<ViewDrag>,
+}
+
+// One owner for the active line press and the next-click boundary after a drag.
+// The origin is resolved in work coordinates at press time; None means margin.
+#[derive(Clone, Default)]
+enum LineInput {
+    #[default]
+    Idle,
+    AfterDrag,
+    Pressed {
+        origin: Option<[f32; 2]>,
+        suppress_double: bool,
+    },
+}
+
+fn show_selected_settings(state: &mut LoopAnimUiState) {
+    state.camera_settings_open = false;
+    state.pending_settings_scroll = Some(SettingsScrollTarget::Selection);
 }
 
 #[derive(Clone, Copy)]
@@ -173,7 +192,7 @@ const RIPPLE_HANDLE_RADIUS: f32 = 5.0;
 struct CanvasInput {
     pointer: Option<egui::Pos2>,
     pressed_at: Option<egui::Pos2>,
-    drag_origin: Option<egui::Pos2>,
+    dragged: bool,
     held: bool,
     released: bool,
     clicked: bool,
@@ -236,6 +255,7 @@ fn set_canvas_target(
             crate::mask_edit::mask_interruption_cleanup(true),
         );
         state.path.clear();
+        state.line_input = LineInput::Idle;
         state.ripple_drag = None;
         state.view_drag = None;
         state.short_space = None;
@@ -693,6 +713,7 @@ impl Session {
                 zoom: 1.,
                 pan: egui::Vec2::ZERO,
                 path: Vec::new(),
+                line_input: LineInput::Idle,
                 ripple_drag: None,
                 short_space: None,
                 mask: MaskUi::default(),
@@ -1008,6 +1029,7 @@ impl Editing {
             state.aspect = camera.aspect;
         }
         state.path.clear();
+        state.line_input = LineInput::Idle;
         state.ripple_drag = None;
         state.view_drag = None;
         state.short_space = None;
@@ -1854,6 +1876,7 @@ fn camera_frame_controls(
 }
 
 fn finish_path(ui_state: &mut LoopAnimUiState, doc: &mut LoopAnimDoc) -> bool {
+    ui_state.line_input = LineInput::Idle;
     if ui_state.path.len() < limits::MIN_PATH_POINTS
         || !ui_state.path.windows(2).any(|pair| pair[0] != pair[1])
     {
@@ -2022,7 +2045,7 @@ fn panel_body_with_palette(
                     LoopAnimEffect::Particles(p) => p.seed = id,
                     _ => {}
                 }
-                state.camera_settings_open = false;
+                show_selected_settings(state);
                 doc.layers.push(LoopAnimLayer {
                     id,
                     name: kind.label().into(),
@@ -2219,6 +2242,7 @@ fn panel_body_with_palette(
                                 _ => (),
                             }
                             state.path.clear();
+                            state.line_input = LineInput::Idle;
                             changed = true;
                         }
                     }
@@ -2239,6 +2263,7 @@ fn panel_body_with_palette(
                     crate::ui_adjustment_panel::draw_mask_color_preset_controls(
                         ui,
                         palette.as_deref_mut().unwrap_or(&mut fallback),
+                        crate::ui_adjustment_panel::MaskColorControlsLayout::LoopAnimation,
                     );
                     changed |= mask_controls(ui, &mut layer.mask, doc.work_size);
                 });
@@ -2256,6 +2281,7 @@ fn panel_body_with_palette(
                 crate::ui_adjustment_panel::draw_mask_color_preset_controls(
                     ui,
                     palette.as_deref_mut().unwrap_or(&mut fallback),
+                    crate::ui_adjustment_panel::MaskColorControlsLayout::LoopAnimation,
                 );
                 changed |= mask_controls(ui, mask, doc.work_size);
             }
@@ -2450,15 +2476,35 @@ fn handle_canvas_input(
         return changed;
     }
     state.ripple_drag = None;
-    if !input.double_clicked && (input.clicked || input.drag_origin.is_some()) {
-        // Clicks add only their release point; non-click releases add both
-        // endpoints. No move sample appends a point, and each endpoint has its
-        // own image-bound and capacity check.
+    if let Some(position) = input.pressed_at {
+        let suppress_double = matches!(state.line_input, LineInput::AfterDrag);
+        state.line_input = LineInput::Pressed {
+            origin: transform.inverse(position),
+            suppress_double,
+        };
+    }
+    if !input.released && !input.clicked && !input.double_clicked {
+        return changed;
+    }
+    let (origin, pressed, suppress_double) = match std::mem::take(&mut state.line_input) {
+        LineInput::Pressed {
+            origin,
+            suppress_double,
+        } => (origin, true, suppress_double),
+        LineInput::AfterDrag => (None, false, true),
+        LineInput::Idle => (None, false, false),
+    };
+    let double_clicked = input.double_clicked && !input.dragged && !suppress_double;
+    if !double_clicked && (input.clicked || pressed) {
+        let end = input.pointer.and_then(|p| transform.inverse(p));
+        // Duration alone is not a drag. A threshold crossing is sticky even if
+        // the cursor returns to its origin; the transport measures it in points.
         for point in input
-            .drag_origin
+            .dragged
+            .then_some(origin)
+            .flatten()
             .into_iter()
-            .chain(input.pointer)
-            .filter_map(|p| transform.inverse(p))
+            .chain(end)
         {
             let limit = match &layer.effect {
                 LoopAnimEffect::Flow(params) if params.paths.len() < limits::MAX_FLOW_PATHS => {
@@ -2474,7 +2520,10 @@ fn handle_canvas_input(
             }
         }
     }
-    if input.double_clicked {
+    if input.dragged {
+        state.line_input = LineInput::AfterDrag;
+    }
+    if double_clicked {
         changed |= finish_path(state, doc);
     }
     changed
@@ -2698,7 +2747,7 @@ fn canvas(
         !protected,
         keymap,
         |sample| {
-            let (button, input, click_count, holds, origin) = match sample {
+            let (button, input, click_count, holds, dragged) = match sample {
                 mask::Sample::Wheel {
                     brush_notches,
                     position,
@@ -2743,9 +2792,9 @@ fn canvas(
                     button,
                     input,
                     click_count,
-                    origin,
+                    dragged,
                     holds,
-                } => (button, input, click_count, holds, origin),
+                } => (button, input, click_count, holds, dragged),
             };
             let pan_held = holds.pan;
             let scrub_held = holds.scrub;
@@ -2759,6 +2808,7 @@ fn canvas(
                     state.view_drag = None;
                 }
                 if button == primary {
+                    state.line_input = LineInput::Idle;
                     edit.sync_stroke(render)?;
                     edit.apply_mask_cleanup(
                         &mut state.mask,
@@ -2800,8 +2850,14 @@ fn canvas(
                     if input.released() {
                         state.view_drag = None;
                     }
+                    return Ok(false);
                 }
-                return Ok(false);
+                // A middle-button pan does not swallow a primary line release.
+                // Keep its press-time work point and resolve only its endpoint
+                // against the current pan/zoom transform.
+                if button != primary || !matches!(state.line_input, LineInput::Pressed { .. }) {
+                    return Ok(false);
+                }
             }
             let gesture = edit.stroke.as_ref().map(|s| &s.gesture);
             let can_pan = mask_space_pan_allowed(
@@ -2869,9 +2925,7 @@ fn canvas(
                 let effect_input = CanvasInput {
                     pointer: input.position(),
                     pressed_at: input.pressed().then(|| input.position()).flatten(),
-                    drag_origin: (input.released() && click_count.is_none())
-                        .then_some(origin)
-                        .flatten(),
+                    dragged,
                     held: input.down(),
                     released: input.released(),
                     clicked: click_count.is_some(),

@@ -278,6 +278,7 @@ impl Editing {
         self.finish_parameters();
         self.adopt(applied.doc, false)?;
         if let Some(id) = applied.selected_layer {
+            show_selected_settings(state);
             let mode = state.canvas_mode;
             set_canvas_target(self, state, Some(id), mode);
             // A preset creates a new editing context. Do not carry a target

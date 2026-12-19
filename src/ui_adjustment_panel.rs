@@ -4072,32 +4072,142 @@ fn draw_local_adjust_left_panel(
     });
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum MaskColorControlsLayout {
+    Adjustment,
+    LoopAnimation,
+}
+
+fn mask_color_button_visuals(
+    visuals: &egui::Visuals,
+    layout: MaskColorControlsLayout,
+    preset: LocalAdjustMaskColorPreset,
+    selected: bool,
+) -> (egui::Color32, egui::Color32, egui::Stroke) {
+    let colors = preset.colors();
+    if matches!(layout, MaskColorControlsLayout::LoopAnimation) && !visuals.dark_mode {
+        // Opaque palette colors with the light theme's dark text also keep the
+        // yellow preset readable. A heavier theme-colored border marks selection.
+        let text = visuals.text_color();
+        return (
+            text,
+            colors.base(255),
+            egui::Stroke::new(if selected { 2.0 } else { 1.0 }, text),
+        );
+    }
+    (
+        egui::Color32::WHITE,
+        colors.base(if selected { 145 } else { 80 }),
+        if selected {
+            egui::Stroke::new(1.5, colors.edit(255))
+        } else {
+            egui::Stroke::new(
+                1.0,
+                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 35),
+            )
+        },
+    )
+}
+
+#[cfg(test)]
+mod mask_color_button_tests {
+    use super::*;
+
+    #[test]
+    fn loop_light_mask_color_buttons_have_three_to_one_contrast() {
+        for contrast in [
+            crate::settings::TextContrast::default(),
+            crate::settings::TextContrast::Strong,
+        ] {
+            let visuals =
+                crate::os_theme::app_visuals(crate::os_theme::ResolvedTheme::Light, contrast);
+            for preset in LocalAdjustMaskColorPreset::ALL {
+                for selected in [false, true] {
+                    let (text, fill, stroke) = mask_color_button_visuals(
+                        &visuals,
+                        MaskColorControlsLayout::LoopAnimation,
+                        preset,
+                        selected,
+                    );
+                    assert_eq!(fill.a(), 255);
+                    let ratio = crate::os_theme::contrast_ratio(text, fill);
+                    assert!(ratio >= 3., "{preset:?}, selected={selected}: {ratio}");
+                    assert_eq!(stroke.color, visuals.text_color());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dark_and_adjustment_mask_color_button_visuals_are_unchanged() {
+        for visuals in [egui::Visuals::light(), egui::Visuals::dark()] {
+            for layout in [
+                MaskColorControlsLayout::Adjustment,
+                MaskColorControlsLayout::LoopAnimation,
+            ] {
+                if !visuals.dark_mode && matches!(layout, MaskColorControlsLayout::LoopAnimation) {
+                    continue;
+                }
+                for preset in LocalAdjustMaskColorPreset::ALL {
+                    for selected in [false, true] {
+                        let (text, fill, stroke) =
+                            mask_color_button_visuals(&visuals, layout, preset, selected);
+                        let colors = preset.colors();
+                        assert_eq!(text, egui::Color32::WHITE);
+                        assert_eq!(fill, colors.base(if selected { 145 } else { 80 }));
+                        assert_eq!(
+                            stroke,
+                            if selected {
+                                egui::Stroke::new(1.5, colors.edit(255))
+                            } else {
+                                egui::Stroke::new(
+                                    1.,
+                                    egui::Color32::from_rgba_unmultiplied(255, 255, 255, 35),
+                                )
+                            }
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn draw_mask_color_preset_controls(
     ui: &mut egui::Ui,
     mask_color_preset: &mut LocalAdjustMaskColorPreset,
+    layout: MaskColorControlsLayout,
 ) {
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("表示:").color(ui.visuals().text_color()));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            for preset in LocalAdjustMaskColorPreset::ALL.into_iter().rev() {
+        let (label, button_layout, reverse) = match layout {
+            MaskColorControlsLayout::Adjustment => (
+                "表示:",
+                egui::Layout::right_to_left(egui::Align::Center),
+                true,
+            ),
+            MaskColorControlsLayout::LoopAnimation => (
+                "マスクの色",
+                egui::Layout::left_to_right(egui::Align::Center),
+                false,
+            ),
+        };
+        ui.label(egui::RichText::new(label).color(ui.visuals().text_color()));
+        ui.with_layout(button_layout, |ui| {
+            for index in 0..3 {
+                let preset =
+                    LocalAdjustMaskColorPreset::ALL[if reverse { 2 - index } else { index }];
                 let selected = *mask_color_preset == preset;
-                let colors = preset.colors();
+                let (text, fill, stroke) =
+                    mask_color_button_visuals(ui.visuals(), layout, preset, selected);
                 let button = egui::Button::new(
                     egui::RichText::new(preset.label())
                         .strong()
                         .size(10.0)
-                        .color(egui::Color32::WHITE),
+                        .color(text),
                 )
                 .selected(selected)
-                .fill(colors.base(if selected { 145 } else { 80 }))
-                .stroke(if selected {
-                    egui::Stroke::new(1.5, colors.edit(255))
-                } else {
-                    egui::Stroke::new(
-                        1.0,
-                        egui::Color32::from_rgba_unmultiplied(255, 255, 255, 35),
-                    )
-                });
+                .fill(fill)
+                .stroke(stroke);
                 if ui
                     .add_sized(egui::vec2(24.0, 18.0), button)
                     .on_hover_text(format!("マスクカラー: {}", preset.description()))
@@ -4118,7 +4228,7 @@ fn draw_local_adjust_display_controls(
     show_mask: &mut bool,
     mask_color_preset: &mut LocalAdjustMaskColorPreset,
 ) {
-    draw_mask_color_preset_controls(ui, mask_color_preset);
+    draw_mask_color_preset_controls(ui, mask_color_preset, MaskColorControlsLayout::Adjustment);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         if local_adjust_panel_toggle_button(

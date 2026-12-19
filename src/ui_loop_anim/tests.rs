@@ -25,6 +25,7 @@ pub(super) fn state() -> LoopAnimUiState {
         zoom: 1.0,
         pan: egui::Vec2::ZERO,
         path: Vec::new(),
+        line_input: LineInput::Idle,
         ripple_drag: None,
         short_space: None,
         mask: MaskUi::default(),

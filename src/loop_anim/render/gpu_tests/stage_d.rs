@@ -371,8 +371,8 @@ fn sparkle_and_particle_three_by_three_cover_tile_borders() {
 fn particles_are_premultiplied_over_and_color_layers_follow_ui_order() {
     let gpu = OffscreenGpu::new();
     let doc = make_doc(vec![EffectKind::Particles.effect()]);
-    // Probe one known particle center through its lifetime. Others have finite
-    // support and cannot intersect this tiny radius for this fixed seed/cell.
+    // Probe one particle through its lifetime. Isolate its cell/index in the
+    // test shader so random neighbours cannot change the compositing oracle.
     let body = r#"
         var l=frame.layers[0]; l.params=vec4(.001,10.,0.,64.);
         l.field=vec4(1.,0.,4.,1.); l.aux=vec4(1.,0.,0.,.5);
@@ -386,7 +386,12 @@ fn particles_are_premultiplied_over_and_color_layers_follow_ui_order() {
         return vec4(particle_over(vec3(0.,0.,1.),l,point/64.,1.),1.);
     "#;
     let source = solid([0, 0, 0, 255]);
-    let renderer = shader_renderer(&gpu, install(&gpu, &source, &doc, 1.), probe_shader(body));
+    let isolated = probe_shader(body)
+        .replace("for(var y=-1;y<=1;y+=1)", "for(var y=0;y<=0;y+=1)")
+        .replace("for(var x=-1;x<=1;x+=1)", "for(var x=0;x<=0;x+=1)")
+        .replace("let neighbor=cell+vec2(x,y);", "let neighbor=vec2<i32>(0);")
+        .replace("for(var i=0u;i<4u;i+=1u)", "for(var i=0u;i<1u;i+=1u)");
+    let renderer = shader_renderer(&gpu, install(&gpu, &source, &doc, 1.), isolated);
     let output = renderer.render(&doc, 0., FULL).unwrap();
     assert_rgba(pixel(&output, 8, 32), [0, 0, 255, 255]);
     assert_rgba(pixel(&output, 24, 32), [64, 0, 191, 255]);

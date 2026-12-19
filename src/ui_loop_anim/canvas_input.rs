@@ -35,6 +35,7 @@ impl Default for PointerOwner {
 #[derive(Clone)]
 struct Capture {
     origin: egui::Pos2,
+    moved: bool,
     scope: PointerScope,
     position: egui::Pos2,
     modifiers: egui::Modifiers,
@@ -63,7 +64,7 @@ pub(super) enum Sample {
         button: egui::PointerButton,
         input: I,
         click_count: Option<u32>,
-        origin: Option<egui::Pos2>,
+        dragged: bool,
         holds: ViewHolds,
     },
     Wheel {
@@ -72,6 +73,58 @@ pub(super) enum Sample {
         input: crate::wheel_input::WheelInput,
         ordinal: u32,
     },
+}
+
+// Opt-in test observation of the actual dispatched release. Keep it across
+// layout passes: egui clears pointer_events when it begins another pass.
+#[cfg(test)]
+const TEST_RELEASES: &str = "loop_canvas_dispatched_releases";
+
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct TestRelease {
+    pub button: egui::PointerButton,
+    pub click_count: Option<u32>,
+    pub dragged: bool,
+}
+
+#[cfg(test)]
+pub(super) fn begin_test_releases(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(TEST_RELEASES), Vec::<TestRelease>::new()));
+}
+
+#[cfg(test)]
+pub(super) fn take_test_releases(ctx: &egui::Context) -> Vec<TestRelease> {
+    ctx.data_mut(|d| d.remove_temp(egui::Id::unique(TEST_RELEASES)))
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+fn record_test_release(ctx: &egui::Context, sample: &Sample) {
+    let Sample::Pointer {
+        button,
+        input,
+        click_count,
+        dragged,
+        ..
+    } = sample
+    else {
+        return;
+    };
+    if !input.released() {
+        return;
+    }
+    ctx.data_mut(|d| {
+        let id = egui::Id::unique(TEST_RELEASES);
+        if let Some(mut releases) = d.remove_temp::<Vec<TestRelease>>(id) {
+            releases.push(TestRelease {
+                button: *button,
+                click_count: *click_count,
+                dragged: *dragged,
+            });
+            d.insert_temp(id, releases);
+        }
+    });
 }
 
 impl ViewHolds {
@@ -123,7 +176,7 @@ fn emit(
         button,
         input,
         click_count,
-        origin: None,
+        dragged: false,
         holds,
     })
 }
@@ -217,6 +270,7 @@ pub(super) fn pointer_inputs(
                     {
                         owner.captures[index] = Some(Capture {
                             origin: pos,
+                            moved: false,
                             scope,
                             position: pos,
                             modifiers,
@@ -232,19 +286,26 @@ pub(super) fn pointer_inputs(
                         holds,
                     )?;
                     emitted = true;
-                    dispatch(Sample::Pointer {
+                    let sample = Sample::Pointer {
                         button,
                         input: I::Release(pos, modifiers),
                         click_count,
-                        origin: Some(capture.origin),
+                        dragged: capture.moved
+                            || capture.origin.distance(pos)
+                                > ctx.options(|o| o.input_options.max_click_dist),
                         holds,
-                    })?;
+                    };
+                    #[cfg(test)]
+                    record_test_release(ctx, &sample);
+                    dispatch(sample)?;
                 }
             }
             egui::Event::PointerMoved(pos) => {
                 owner.position = Some(pos);
                 for (button, capture) in BUTTONS.into_iter().zip(&mut owner.captures) {
                     if let Some(c) = capture {
+                        c.moved |= c.origin.distance(pos)
+                            > ctx.options(|o| o.input_options.max_click_dist);
                         c.position = pos;
                         emit(
                             &mut dispatch,
