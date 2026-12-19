@@ -99,6 +99,16 @@ mod gpu_tests {
         scale: f32,
         step_dt: f32,
     ) -> Harness {
+        harness_for_slot(render, kind, size, scale, step_dt, false)
+    }
+    fn harness_for_slot(
+        render: &egui_wgpu::RenderState,
+        kind: MaskJobKind,
+        size: egui::Vec2,
+        scale: f32,
+        step_dt: f32,
+        freeze: bool,
+    ) -> Harness {
         #[cfg(windows)]
         crate::key_input::arm_test_synthetic_input(0xE1094, egui::ViewportId::ROOT);
         let ctx = egui::Context::default();
@@ -116,6 +126,14 @@ mod gpu_tests {
                 local_adjust_core::RegionMask::empty(64, 48),
             ),
         };
+        if freeze {
+            doc.freeze = Some(doc.layers[0].mask.clone());
+            doc.layers.clear();
+        }
+        let mut state = super::super::tests::state();
+        if freeze {
+            state.selected_layer = None;
+        }
         let mut edit = editing(
             render,
             &ctx,
@@ -125,7 +143,7 @@ mod gpu_tests {
         edit.notice = NOTICE.into();
         let s = Session {
             phase: LoopAnimPhase::Editing(edit),
-            ui: super::super::tests::state(),
+            ui: state,
             underlay: [0; 3],
             uploaded_frame: None,
             autosave: None,
@@ -802,6 +820,55 @@ mod gpu_tests {
         assert!(h.state_mut().session.poll_mask_job().is_some());
         h.run_steps(3);
         assert_eq!(scroll(&h).offset, before.offset);
+    }
+
+    #[test]
+    fn mask_job_actions_stay_inside_selected_settings_group() {
+        let _input = crate::key_input::lock_test_input();
+        let render = render_state();
+        for freeze in [false, true] {
+            for kind in [MaskJobKind::Subject, MaskJobKind::Regions] {
+                let mut h =
+                    harness_for_slot(&render, kind, egui::vec2(1280., 2400.), 1., 0.25, freeze);
+                h.run_steps(3);
+                let group = h
+                    .ctx
+                    .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("loop_settings_rect")))
+                    .unwrap();
+                let label = if kind == MaskJobKind::Subject {
+                    "被写体を選ぶ"
+                } else {
+                    "領域を分ける"
+                };
+                let button = h.get_by_label(label).rect();
+                assert!(group.contains_rect(button), "{label}, freeze={freeze}");
+                assert!(button.bottom() < h.get_by_label("反転").rect().top());
+                if kind == MaskJobKind::Regions {
+                    for label in ["領域の色差の許容値", "領域の最小面積"] {
+                        let nodes = h.get_all_by_label(label).collect::<Vec<_>>();
+                        assert!(!nodes.is_empty());
+                        assert!(nodes.iter().all(|n| group.contains_rect(n.rect())));
+                    }
+                }
+                pointer(&mut h, button.center(), true);
+                pointer(&mut h, button.center(), false);
+                assert_eq!(h.state().request, Some(MaskJobRequest::new(kind)));
+            }
+        }
+    }
+
+    #[test]
+    fn loop_anim_subject_mask_actions_inside_settings_dark() {
+        let _input = crate::key_input::lock_test_input();
+        let render = render_state();
+        let mut h = harness(&render, MaskJobKind::Subject, egui::vec2(1093., 900.), 1.);
+        h.run_steps(3);
+        let group = h
+            .ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("loop_settings_rect")))
+            .unwrap();
+        assert!(group.contains_rect(h.get_by_label("被写体を選ぶ").rect()));
+        h.snapshot("loop_anim_subject_mask_actions_inside_settings_dark");
     }
 
     #[test]

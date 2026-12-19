@@ -19,7 +19,7 @@ use jobs::{MaskJob, MaskJobHistory, MaskJobKind, MaskJobRequest, MaskLease};
 use mask::{MaskUi, Stroke};
 use opening::{LoadPlan, OpenRequest, ReadJob, ReadRequest};
 
-const LOOP_ANIM_TITLE: &str = "ループアニメーション (β)";
+const LOOP_ANIM_TITLE: &str = "ループアニメーション";
 
 pub(crate) struct LoopAnimSession(Box<Session>);
 /// One cancelled session owns all resources until every worker terminal arrives.
@@ -1818,7 +1818,17 @@ fn remove_last_ripple_center(params: &mut RippleParams) -> bool {
     true
 }
 
+#[cfg(test)]
 fn mask_controls(ui: &mut egui::Ui, mask: &mut AnimMask, size: [u32; 2]) -> bool {
+    mask_controls_with_actions(ui, mask, size, &mut |_, _| {})
+}
+
+fn mask_controls_with_actions(
+    ui: &mut egui::Ui,
+    mask: &mut AnimMask,
+    size: [u32; 2],
+    actions: &mut impl FnMut(&mut egui::Ui, MaskJobKind),
+) -> bool {
     if matches!(mask.source, local_adjust_core::LocalMask::Full) {
         ui.weak("「全体」のままでは元の範囲に塗れません。「マスクの種類」を「手動」などにすると描けます。削除の範囲は下の「削除を編集」で描けます。");
     }
@@ -1926,12 +1936,14 @@ fn mask_controls(ui: &mut egui::Ui, mask: &mut AnimMask, size: [u32; 2]) -> bool
             } else {
                 "被写体が選ばれていません"
             });
+            actions(ui, MaskJobKind::Subject);
         }
         LocalMask::Segmentation(mask) => {
             ui.weak(format!(
                 "領域数: {}。編集の画面でクリックして選択してください",
                 mask.label_count()
             ));
+            actions(ui, MaskJobKind::Regions);
         }
         _ => (),
     }
@@ -2105,7 +2117,15 @@ fn panel_body_with_target(
     warnings: Option<&DeriveWarnings>,
     set_target: &mut impl FnMut(&mut LoopAnimUiState, Option<u32>, CanvasMode),
 ) -> bool {
-    panel_body_with_palette(ui, doc, state, warnings, set_target, None)
+    panel_body_with_palette(
+        ui,
+        doc,
+        state,
+        warnings,
+        set_target,
+        None,
+        &mut |_, _, _| {},
+    )
 }
 
 fn panel_body_with_palette(
@@ -2115,6 +2135,7 @@ fn panel_body_with_palette(
     warnings: Option<&DeriveWarnings>,
     set_target: &mut impl FnMut(&mut LoopAnimUiState, Option<u32>, CanvasMode),
     mut palette: Option<&mut crate::app::LocalAdjustMaskColorPreset>,
+    mask_actions: &mut impl FnMut(&mut egui::Ui, &mut MaskUi, MaskJobKind),
 ) -> bool {
     sync_camera_ui(doc, state);
     #[cfg(test)]
@@ -2348,7 +2369,12 @@ fn panel_body_with_palette(
                         palette.as_deref_mut().unwrap_or(&mut fallback),
                         crate::ui_adjustment_panel::MaskColorControlsLayout::LoopAnimation,
                     );
-                    changed |= mask_controls(ui, &mut layer.mask, doc.work_size);
+                    changed |= mask_controls_with_actions(
+                        ui,
+                        &mut layer.mask,
+                        doc.work_size,
+                        &mut |ui, kind| mask_actions(ui, &mut state.mask, kind),
+                    );
                 });
             }
             if state.selected_layer.is_none()
@@ -2366,7 +2392,9 @@ fn panel_body_with_palette(
                     palette.as_deref_mut().unwrap_or(&mut fallback),
                     crate::ui_adjustment_panel::MaskColorControlsLayout::LoopAnimation,
                 );
-                changed |= mask_controls(ui, mask, doc.work_size);
+                changed |= mask_controls_with_actions(ui, mask, doc.work_size, &mut |ui, kind| {
+                    mask_actions(ui, &mut state.mask, kind)
+                });
             }
             let slot = state.selected_layer.map_or(SlotId::Freeze, SlotId::Layer);
             if slot == before_slot
@@ -3781,6 +3809,7 @@ fn editing_panel_and_footer(
                                         preset_request = stage_d::preset_menu(ui);
                                         let warnings =
                                             edit.uploads.target().map(|s| s.warnings.clone());
+                                        let stroke_idle = edit.stroke.is_none();
                                         let changed = panel_body_with_palette(
                                             ui,
                                             next,
@@ -3792,63 +3821,48 @@ fn editing_panel_and_footer(
                                                 }
                                             },
                                             palette,
+                                            &mut |ui, mask_ui, kind| {
+                                                if kind == MaskJobKind::Regions {
+                                                    numeric_slider(
+                                                        ui,
+                                                        PanelSlider::new(
+                                                            &mut mask_ui.region_color_tolerance,
+                                                            4.0..=120.0,
+                                                        )
+                                                        .text("領域の色差の許容値"),
+                                                    );
+                                                    numeric_slider(
+                                                        ui,
+                                                        PanelSlider::new(
+                                                            &mut mask_ui.region_min_area,
+                                                            1..=2048,
+                                                        )
+                                                        .text("領域の最小面積"),
+                                                    );
+                                                }
+                                                let available = kind != MaskJobKind::Subject
+                                                    || subject_available;
+                                                let enabled = stroke_idle && available;
+                                                let label = match kind {
+                                                    MaskJobKind::Subject => "被写体を選ぶ",
+                                                    MaskJobKind::Regions => "領域を分ける",
+                                                };
+                                                if ui
+                                                    .add_enabled(enabled, egui::Button::new(label))
+                                                    .clicked()
+                                                {
+                                                    mask_request = Some(MaskJobRequest::new(kind));
+                                                }
+                                                if !available {
+                                                    ui.weak(
+                                                "被写体の選択には編集用の追加ファイルが必要です",
+                                            );
+                                                }
+                                            },
                                         );
                                         changed
                                     })
                                     .inner;
-                                let slot =
-                                    state.selected_layer.map_or(SlotId::Freeze, SlotId::Layer);
-                                if !state.camera_settings_open
-                                    && let Some(mask) = mask::mask_ref(&next, slot)
-                                {
-                                    let kind = match mask.source {
-                                        local_adjust_core::LocalMask::Subject(_) => {
-                                            Some(MaskJobKind::Subject)
-                                        }
-                                        local_adjust_core::LocalMask::Segmentation(_) => {
-                                            Some(MaskJobKind::Regions)
-                                        }
-                                        _ => None,
-                                    };
-                                    if let Some(kind) = kind {
-                                        if kind == MaskJobKind::Regions {
-                                            numeric_slider(
-                                                ui,
-                                                PanelSlider::new(
-                                                    &mut state.mask.region_color_tolerance,
-                                                    4.0..=120.0,
-                                                )
-                                                .text("領域の色差の許容値"),
-                                            );
-                                            numeric_slider(
-                                                ui,
-                                                PanelSlider::new(
-                                                    &mut state.mask.region_min_area,
-                                                    1..=2048,
-                                                )
-                                                .text("領域の最小面積"),
-                                            );
-                                        }
-                                        let available =
-                                            kind != MaskJobKind::Subject || subject_available;
-                                        let enabled = edit.stroke.is_none() && available;
-                                        let label = match kind {
-                                            MaskJobKind::Subject => "被写体を選ぶ",
-                                            MaskJobKind::Regions => "領域を分ける",
-                                        };
-                                        if ui
-                                            .add_enabled(enabled, egui::Button::new(label))
-                                            .clicked()
-                                        {
-                                            mask_request = Some(MaskJobRequest::new(kind));
-                                        }
-                                        if !available {
-                                            ui.weak(
-                                                "被写体の選択には編集用の追加ファイルが必要です",
-                                            );
-                                        }
-                                    }
-                                }
                             });
                             #[cfg(test)]
                             {

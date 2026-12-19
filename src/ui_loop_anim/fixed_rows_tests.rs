@@ -82,6 +82,7 @@ fn camera_and_selected_settings_are_exclusive_and_share_app_palette() {
                     None,
                     &mut tests::panel_target,
                     Some(&mut app.local_adjust_mask_color_preset),
+                    &mut |_, _, _| {},
                 );
             },
             (doc, tests::state(), tests::app()),
