@@ -266,6 +266,13 @@ mod gpu_tests {
             .with_size(egui::vec2(1093., 614.))
             .build_ui_state(
                 move |ui, d: &mut Driver| {
+                    // App normally establishes this owner for every pass.
+                    // This fixture calls draw_session directly, like canvas_tests::frame,
+                    // so it must supply the same gate before any KeyHold is read.
+                    crate::keyboard_input::cache_keyboard_owner(
+                        ui.ctx(),
+                        crate::keyboard_input::KeyboardOwner::Modal,
+                    );
                     let space = ui.input(|i| {
                         i.events.iter().any(|e| {
                             matches!(
@@ -1584,6 +1591,335 @@ mod gpu_tests {
     #[test]
     fn loop_anim_editing_flow_range_dark() {
         editing_snapshot(true, "loop_anim_editing_flow_range_dark");
+    }
+
+    #[test]
+    fn line_draft_cancel_button_and_escape_preserve_committed_lines_and_history() {
+        let render = render_state();
+        for kind in [EffectKind::Flow, EffectKind::Sway] {
+            for escape in [false, true] {
+                let mut doc = super::super::tests::document();
+                doc.layers.truncate(1);
+                doc.work_size = [64, 48];
+                doc.basis.composed_size = doc.work_size;
+                doc.layers[0].name = kind.label().into();
+                doc.layers[0].effect = kind.effect();
+                let path = vec![[0.2, 0.2], [0.8, 0.4]];
+                match &mut doc.layers[0].effect {
+                    LoopAnimEffect::Flow(p) => p.paths.push(path),
+                    LoopAnimEffect::Sway(p) => p.roots.push(path),
+                    _ => unreachable!(),
+                }
+                let mut h = harness(&render, doc);
+                h.set_size(egui::vec2(1093., 1000.));
+                h.run_steps(3);
+                click(&mut h, kind.label());
+                assert!(
+                    h.get_by_label("入力中の線をやめる")
+                        .accesskit_node()
+                        .is_disabled()
+                );
+                let before = edit(h.state()).doc.clone();
+                let revision = edit(h.state()).revision;
+                let ui = &mut session_mut(h.state_mut()).ui;
+                ui.path = vec![[0.2, 0.7], [0.5, 0.8]];
+                ui.line_input = Some(LineClick {
+                    time: 0.0.into(),
+                    position: egui::Pos2::ZERO,
+                });
+                // A line's Esc must not fall through to mask cancellation.
+                ui.mask.polygon = vec![[1., 1.], [2., 2.]];
+                ui.mask.selected_shape = Some(0);
+                h.run_steps(3);
+                if escape {
+                    edge(&mut h, egui::Key::Escape, true, egui::Modifiers::NONE);
+                    edge(&mut h, egui::Key::Escape, false, egui::Modifiers::NONE);
+                } else {
+                    click(&mut h, "入力中の線をやめる");
+                }
+                h.run_steps(3);
+                let s = session(h.state());
+                assert!(s.ui.path.is_empty());
+                assert!(s.ui.line_input.is_none());
+                assert_eq!(s.ui.mask.polygon.len(), 2);
+                assert_eq!(s.ui.mask.selected_shape, Some(0));
+                assert!(matches!(&s.phase, LoopAnimPhase::Editing(_)));
+                assert!(!h.state().close, "draft Esc must not close the modal");
+                assert_eq!(edit(h.state()).doc, before);
+                assert_eq!(edit(h.state()).revision, revision);
+                assert!(
+                    h.get_by_label("入力中の線をやめる")
+                        .accesskit_node()
+                        .is_disabled()
+                );
+                let mut probe = before;
+                assert!(!edit_mut(h.state_mut()).history.undo(&mut probe));
+            }
+        }
+    }
+
+    #[test]
+    fn line_escape_retires_drag_capture_before_release_and_preserves_middle_pan() {
+        let render = render_state();
+        for kind in [EffectKind::Flow, EffectKind::Sway] {
+            for existing_point in [false, true] {
+                for middle_pan in [false, true] {
+                    let mut doc = super::super::tests::document();
+                    doc.layers.truncate(1);
+                    doc.work_size = [64, 48];
+                    doc.basis.composed_size = doc.work_size;
+                    doc.layers[0].name = kind.label().into();
+                    doc.layers[0].effect = kind.effect();
+                    let committed = vec![[0.2, 0.2], [0.8, 0.4]];
+                    match &mut doc.layers[0].effect {
+                        LoopAnimEffect::Flow(p) => p.paths.push(committed),
+                        LoopAnimEffect::Sway(p) => p.roots.push(committed),
+                        _ => unreachable!(),
+                    }
+                    let mut h = harness(&render, doc);
+                    h.set_size(egui::vec2(1093., 1000.));
+                    h.run_steps(3);
+                    click(&mut h, kind.label());
+                    let before = edit(h.state()).doc.clone();
+                    let revision = edit(h.state()).revision;
+                    let paint = h
+                        .ctx
+                        .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("loop_edit_paint")))
+                        .unwrap();
+                    let primary = egui::PointerButton::Primary;
+                    let middle = egui::PointerButton::Middle;
+                    let button = |h: &mut Harness, pos, button, pressed| {
+                        h.input_mut().events = vec![egui::Event::PointerButton {
+                            pos,
+                            button,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        }];
+                        h.run_steps(1);
+                    };
+                    let movement = |h: &mut Harness, pos| {
+                        h.input_mut().events = vec![egui::Event::PointerMoved(pos)];
+                        h.run_steps(1);
+                    };
+                    if existing_point {
+                        let pos = paint.min + paint.size() * egui::vec2(0.2, 0.7);
+                        button(&mut h, pos, primary, true);
+                        button(&mut h, pos, primary, false);
+                    }
+                    assert_eq!(
+                        session(h.state()).ui.path.len(),
+                        usize::from(existing_point)
+                    );
+                    let start = paint.center();
+                    let end = start + egui::vec2(30., 20.);
+                    // Each edge/move/Esc/release is a separate real input frame.
+                    button(&mut h, start, primary, true);
+                    movement(&mut h, end);
+                    assert!(line_press_captured(&session(h.state()).ui));
+                    if middle_pan {
+                        button(&mut h, end, middle, true);
+                    }
+                    edge(&mut h, egui::Key::Escape, true, egui::Modifiers::NONE);
+                    edge(&mut h, egui::Key::Escape, false, egui::Modifiers::NONE);
+                    let ui = &session(h.state()).ui;
+                    assert!(ui.path.is_empty() && ui.line_input.is_none());
+                    assert!(!ui.mask.pointer.captured(primary));
+                    assert_eq!(ui.mask.pointer.captured(middle), middle_pan);
+                    assert!(!h.state().close);
+                    button(&mut h, end, primary, false);
+                    if middle_pan {
+                        let pan = session(h.state()).ui.pan;
+                        movement(&mut h, end + egui::vec2(15., 0.));
+                        assert!(session(h.state()).ui.pan.x > pan.x + 10.);
+                        button(&mut h, end + egui::vec2(15., 0.), middle, false);
+                        assert!(session(h.state()).ui.view_drag.is_none());
+                    }
+                    h.run_steps(3);
+                    assert!(session(h.state()).ui.path.is_empty());
+                    assert!(matches!(
+                        &session(h.state()).phase,
+                        LoopAnimPhase::Editing(_)
+                    ));
+                    assert_eq!(edit(h.state()).doc, before);
+                    assert_eq!(edit(h.state()).revision, revision);
+                    assert!(!h.state().close);
+                    if middle_pan {
+                        // A middle-only pan with no draft still falls through to
+                        // the existing modal Esc, rather than becoming a line.
+                        button(&mut h, start, middle, true);
+                        edge(&mut h, egui::Key::Escape, true, egui::Modifiers::NONE);
+                        assert!(h.state().close);
+                        assert!(session(h.state()).ui.mask.pointer.captured(middle));
+                        edge(&mut h, egui::Key::Escape, false, egui::Modifiers::NONE);
+                        button(&mut h, start, middle, false);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn line_draft_escape_does_not_retire_primary_space_pan_capture() {
+        let render = render_state();
+        let mut h = line_input_harness(&render);
+        session_mut(h.state_mut()).ui.path = vec![[0.2, 0.3]];
+        let start = h
+            .ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("loop_edit_paint")))
+            .unwrap()
+            .center();
+        // Windows KeyHold uses physical levels, not egui's key_down set.
+        // Mirror a real held Space through the same timeline as canvas_tests.
+        #[cfg(windows)]
+        {
+            use crate::key_input::{
+                SyntheticKeyCommand, SyntheticModifiers, SyntheticNavigationKey,
+            };
+            let now = Instant::now();
+            crate::key_input::enqueue_test_synthetic_command(SyntheticKeyCommand::down(
+                now,
+                SyntheticNavigationKey::Space,
+                SyntheticModifiers::default(),
+            ));
+            crate::key_input::advance_test_synthetic_input(now);
+            assert!(crate::key_input::physical_key_down(
+                crate::key_input::PhysicalKeySlot::new(0x20, false)
+            ));
+        }
+        edge(&mut h, egui::Key::Space, true, egui::Modifiers::NONE);
+        assert!(crate::keyboard_input::focused_key_state_permit(&h.ctx).is_some());
+        h.input_mut().events = vec![egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        h.run_steps(1);
+        assert!(matches!(
+            session(h.state()).ui.view_drag,
+            Some(ViewDrag::Pan { .. })
+        ));
+        assert!(!line_press_captured(&session(h.state()).ui));
+        assert!(session(h.state()).ui.short_space.is_none());
+        edge(&mut h, egui::Key::Escape, true, egui::Modifiers::NONE);
+        edge(&mut h, egui::Key::Escape, false, egui::Modifiers::NONE);
+        assert!(session(h.state()).ui.path.is_empty());
+        assert!(
+            session(h.state())
+                .ui
+                .mask
+                .pointer
+                .captured(egui::PointerButton::Primary)
+        );
+        assert!(!h.state().close);
+        let end = start + egui::vec2(20., 10.);
+        h.input_mut().events = vec![egui::Event::PointerMoved(end)];
+        h.run_steps(1);
+        assert!(session(h.state()).ui.pan.x > 10.);
+        h.input_mut().events = vec![egui::Event::PointerButton {
+            pos: end,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        h.run_steps(1);
+        #[cfg(windows)]
+        {
+            use crate::key_input::{SyntheticKeyCommand, SyntheticNavigationKey};
+            let now = Instant::now();
+            crate::key_input::enqueue_test_synthetic_command(SyntheticKeyCommand::up(
+                now,
+                SyntheticNavigationKey::Space,
+            ));
+            crate::key_input::advance_test_synthetic_input(now);
+        }
+        edge(&mut h, egui::Key::Space, false, egui::Modifiers::NONE);
+        assert!(session(h.state()).ui.path.is_empty());
+        assert!(session(h.state()).ui.view_drag.is_none());
+    }
+
+    fn line_draft_snapshot(state: usize, name: &str) {
+        let render = render_state();
+        let mut doc = super::super::tests::document();
+        doc.layers.truncate(1);
+        doc.work_size = [64, 48];
+        doc.basis.composed_size = doc.work_size;
+        let LoopAnimEffect::Flow(p) = &mut doc.layers[0].effect else {
+            unreachable!()
+        };
+        if state > 0 {
+            p.paths = vec![vec![[0.15, 0.25], [0.4, 0.2], [0.8, 0.35]]];
+        }
+        if state == 2 {
+            p.paths.push(vec![[0.2, 0.65], [0.5, 0.8], [0.8, 0.6]]);
+        }
+        let mut h = harness(&render, doc);
+        h.set_size(egui::vec2(1093., 1000.));
+        crate::os_theme::apply_resolved(&h.ctx, crate::os_theme::ResolvedTheme::Dark);
+        h.run_steps(3);
+        click(&mut h, "流れ");
+        if state == 1 {
+            session_mut(h.state_mut()).ui.path = vec![[0.2, 0.65], [0.5, 0.8], [0.8, 0.6]];
+        }
+        h.run_steps(12);
+        h.get_by_label(if state == 1 {
+            "入力中の点: 3"
+        } else {
+            "入力中の点: 0"
+        });
+        h.get_by_label("線を確定");
+        assert_eq!(
+            h.get_by_label("入力中の線をやめる")
+                .accesskit_node()
+                .is_disabled(),
+            state != 1
+        );
+        h.snapshot(name);
+    }
+
+    #[test]
+    fn loop_anim_line_draft_flow_dark() {
+        line_draft_snapshot(1, "loop_anim_line_draft_flow_dark");
+    }
+
+    #[test]
+    fn loop_anim_lines_committed_flow_dark() {
+        line_draft_snapshot(2, "loop_anim_lines_committed_flow_dark");
+    }
+
+    #[test]
+    fn loop_anim_line_empty_flow_dark() {
+        line_draft_snapshot(0, "loop_anim_line_empty_flow_dark");
+    }
+
+    #[test]
+    fn disabled_clear_lines_preserves_redo_history() {
+        let render = render_state();
+        let mut h = line_input_harness(&render);
+        let before = edit(h.state()).doc.clone();
+        let mut next = (*before).clone();
+        next.period_s += 1.;
+        edit_mut(h.state_mut()).adopt(next.clone(), false).unwrap();
+        history(&mut h, false);
+        assert_eq!(edit(h.state()).doc, before);
+        let revision = edit(h.state()).revision;
+        let button = h.get_by_label("線を消す");
+        assert!(button.accesskit_node().is_disabled());
+        let pos = button.rect().center();
+        drop(button);
+        for pressed in [true, false] {
+            h.input_mut().events = vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }];
+            h.run_steps(1);
+        }
+        assert_eq!(edit(h.state()).revision, revision);
+        assert_eq!(edit(h.state()).doc, before);
+        history(&mut h, true);
+        assert_eq!(*edit(h.state()).doc, next);
     }
 
     #[test]

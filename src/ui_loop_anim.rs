@@ -19,7 +19,7 @@ use jobs::{MaskJob, MaskJobHistory, MaskJobKind, MaskJobRequest, MaskLease};
 use mask::{MaskUi, Stroke};
 use opening::{LoadPlan, OpenRequest, ReadJob, ReadRequest};
 
-const LOOP_ANIM_TITLE: &str = "ループアニメーション (β)";
+const LOOP_ANIM_TITLE: &str = "ループアニメーション";
 
 pub(crate) struct LoopAnimSession(Box<Session>);
 /// One cancelled session owns all resources until every worker terminal arrives.
@@ -1583,6 +1583,106 @@ fn effect_canvas_button(
     }
 }
 
+// Draft guidance and command emphasis share the same point-count rule.
+fn line_draft_presentation(
+    visuals: &egui::Visuals,
+    points: usize,
+) -> (&'static str, Option<egui::Color32>) {
+    if points >= limits::MIN_PATH_POINTS {
+        (
+            "確定でプレビューに反映します",
+            Some(visuals.selection.bg_fill),
+        )
+    } else if points > 0 {
+        ("もう1点置くと確定できます", None)
+    } else {
+        ("確定済みの線だけを反映します", None)
+    }
+}
+
+fn line_press_captured(state: &LoopAnimUiState) -> bool {
+    // The primary stream can instead belong to Space-pan or scrub zoom.
+    // line_origin=None also covers a valid line press in the image margin.
+    state
+        .view_drag
+        .is_none_or(|view| view.button() != egui::PointerButton::Primary)
+        && state.mask.pointer.captured(egui::PointerButton::Primary)
+}
+
+fn cancel_line_draft(state: &mut LoopAnimUiState) {
+    state.path.clear();
+    state.line_input = None;
+    if line_press_captured(state) {
+        state
+            .mask
+            .pointer
+            .cancel_button(egui::PointerButton::Primary);
+    }
+}
+
+fn line_controls(
+    ui: &mut egui::Ui,
+    state: &mut LoopAnimUiState,
+    effect: &mut LoopAnimEffect,
+) -> (bool, bool) {
+    let (count, limit) = match effect {
+        LoopAnimEffect::Flow(p) => (p.paths.len(), limits::MAX_FLOW_PATHS),
+        LoopAnimEffect::Sway(p) => (p.roots.len(), limits::MAX_ROOT_PATHS),
+        _ => return (false, false),
+    };
+    let mut changed = false;
+    let mut confirm = false;
+    ui.group(|ui| {
+        ui.label(format!("入力中の点: {}", state.path.len()));
+        ui.label(format!("確定した線: {count} / {limit} 本"));
+        let (hint, fill) = line_draft_presentation(ui.visuals(), state.path.len());
+        let mut button = egui::Button::new(if fill.is_some() {
+            egui::RichText::new("線を確定").color(ui.visuals().selection.stroke.color)
+        } else {
+            egui::RichText::new("線を確定")
+        });
+        if let Some(fill) = fill {
+            button = button.fill(fill);
+        }
+        confirm = ui
+            .add_enabled(state.path.len() >= limits::MIN_PATH_POINTS, button)
+            .clicked();
+        let text = egui::RichText::new(hint);
+        ui.add(
+            egui::Label::new(if state.path.is_empty() {
+                text.weak()
+            } else {
+                text.color(ui.visuals().text_color())
+            })
+            .truncate(),
+        );
+        if ui
+            .add_enabled(
+                !state.path.is_empty(),
+                egui::Button::new("入力中の線をやめる"),
+            )
+            .clicked()
+        {
+            cancel_line_draft(state);
+        }
+        ui.separator();
+        if ui
+            .add_enabled(count > 0, egui::Button::new("線を消す"))
+            .clicked()
+        {
+            match effect {
+                LoopAnimEffect::Flow(p) => p.paths.clear(),
+                LoopAnimEffect::Sway(p) => p.roots.clear(),
+                _ => (),
+            }
+            state.path.clear();
+            state.line_input = None;
+            changed = true;
+        }
+    });
+    (changed, confirm)
+}
+
 fn effect_controls(
     ui: &mut egui::Ui,
     effect: &mut LoopAnimEffect,
@@ -1718,7 +1818,17 @@ fn remove_last_ripple_center(params: &mut RippleParams) -> bool {
     true
 }
 
+#[cfg(test)]
 fn mask_controls(ui: &mut egui::Ui, mask: &mut AnimMask, size: [u32; 2]) -> bool {
+    mask_controls_with_actions(ui, mask, size, &mut |_, _| {})
+}
+
+fn mask_controls_with_actions(
+    ui: &mut egui::Ui,
+    mask: &mut AnimMask,
+    size: [u32; 2],
+    actions: &mut impl FnMut(&mut egui::Ui, MaskJobKind),
+) -> bool {
     if matches!(mask.source, local_adjust_core::LocalMask::Full) {
         ui.weak("「全体」のままでは元の範囲に塗れません。「マスクの種類」を「手動」などにすると描けます。削除の範囲は下の「削除を編集」で描けます。");
     }
@@ -1826,12 +1936,14 @@ fn mask_controls(ui: &mut egui::Ui, mask: &mut AnimMask, size: [u32; 2]) -> bool
             } else {
                 "被写体が選ばれていません"
             });
+            actions(ui, MaskJobKind::Subject);
         }
         LocalMask::Segmentation(mask) => {
             ui.weak(format!(
                 "領域数: {}。編集の画面でクリックして選択してください",
                 mask.label_count()
             ));
+            actions(ui, MaskJobKind::Regions);
         }
         _ => (),
     }
@@ -2005,7 +2117,15 @@ fn panel_body_with_target(
     warnings: Option<&DeriveWarnings>,
     set_target: &mut impl FnMut(&mut LoopAnimUiState, Option<u32>, CanvasMode),
 ) -> bool {
-    panel_body_with_palette(ui, doc, state, warnings, set_target, None)
+    panel_body_with_palette(
+        ui,
+        doc,
+        state,
+        warnings,
+        set_target,
+        None,
+        &mut |_, _, _| {},
+    )
 }
 
 fn panel_body_with_palette(
@@ -2015,6 +2135,7 @@ fn panel_body_with_palette(
     warnings: Option<&DeriveWarnings>,
     set_target: &mut impl FnMut(&mut LoopAnimUiState, Option<u32>, CanvasMode),
     mut palette: Option<&mut crate::app::LocalAdjustMaskColorPreset>,
+    mask_actions: &mut impl FnMut(&mut egui::Ui, &mut MaskUi, MaskJobKind),
 ) -> bool {
     sync_camera_ui(doc, state);
     #[cfg(test)]
@@ -2219,33 +2340,16 @@ fn panel_body_with_palette(
                             set_target,
                         );
                     }
-                    changed |=
-                        effect_controls(ui, &mut layer.effect, &mut layer.mask, doc.period_s);
                     if matches!(
-                        &layer.effect,
+                        layer.effect,
                         LoopAnimEffect::Flow(_) | LoopAnimEffect::Sway(_)
                     ) {
-                        ui.label(format!("入力中の点: {}", state.path.len()));
-                        if ui
-                            .add_enabled(
-                                state.path.len() >= limits::MIN_PATH_POINTS,
-                                egui::Button::new("線を確定"),
-                            )
-                            .clicked()
-                        {
-                            confirm_path = true;
-                        }
-                        if ui.button("線を消す").clicked() {
-                            match &mut layer.effect {
-                                LoopAnimEffect::Flow(p) => p.paths.clear(),
-                                LoopAnimEffect::Sway(p) => p.roots.clear(),
-                                _ => (),
-                            }
-                            state.path.clear();
-                            state.line_input = None;
-                            changed = true;
-                        }
+                        let (edited, confirm) = line_controls(ui, state, &mut layer.effect);
+                        changed |= edited;
+                        confirm_path |= confirm;
                     }
+                    changed |=
+                        effect_controls(ui, &mut layer.effect, &mut layer.mask, doc.period_s);
                     ui.separator();
                     ui.label("動かす範囲");
                     if point_effect(&layer.effect)
@@ -2265,7 +2369,12 @@ fn panel_body_with_palette(
                         palette.as_deref_mut().unwrap_or(&mut fallback),
                         crate::ui_adjustment_panel::MaskColorControlsLayout::LoopAnimation,
                     );
-                    changed |= mask_controls(ui, &mut layer.mask, doc.work_size);
+                    changed |= mask_controls_with_actions(
+                        ui,
+                        &mut layer.mask,
+                        doc.work_size,
+                        &mut |ui, kind| mask_actions(ui, &mut state.mask, kind),
+                    );
                 });
             }
             if state.selected_layer.is_none()
@@ -2283,7 +2392,9 @@ fn panel_body_with_palette(
                     palette.as_deref_mut().unwrap_or(&mut fallback),
                     crate::ui_adjustment_panel::MaskColorControlsLayout::LoopAnimation,
                 );
-                changed |= mask_controls(ui, mask, doc.work_size);
+                changed |= mask_controls_with_actions(ui, mask, doc.work_size, &mut |ui, kind| {
+                    mask_actions(ui, &mut state.mask, kind)
+                });
             }
             let slot = state.selected_layer.map_or(SlotId::Freeze, SlotId::Layer);
             if slot == before_slot
@@ -3149,6 +3260,71 @@ fn paint_edit_view(
     paint_edit_contents(ui, rect, edit, state, phase, None, overlay_colors);
 }
 
+// All line/point dimensions are egui points. Theme foreground/background halos
+// keep both palette colors visible over photographs in either application theme.
+struct LineOverlayStyle {
+    stroke: egui::Stroke,
+    halos: [egui::Stroke; 2],
+    point_radius: f32,
+    last_radius: f32,
+}
+
+fn line_overlay_style(
+    visuals: &egui::Visuals,
+    colors: crate::app::LocalAdjustMaskPreviewColors,
+    draft: bool,
+) -> LineOverlayStyle {
+    let (width, color, point_radius, last_radius) = if draft {
+        (3., colors.edit(255), 3.5, 6.)
+    } else {
+        (1.25, colors.base(120), 2., 2.)
+    };
+    LineOverlayStyle {
+        stroke: egui::Stroke::new(width, color),
+        halos: [
+            egui::Stroke::new(
+                width + 4.,
+                visuals
+                    .extreme_bg_color
+                    .gamma_multiply(if draft { 1. } else { 0.45 }),
+            ),
+            egui::Stroke::new(
+                width + 2.,
+                visuals
+                    .text_color()
+                    .gamma_multiply(if draft { 1. } else { 0.45 }),
+            ),
+        ],
+        point_radius,
+        last_radius,
+    }
+}
+
+fn paint_line_path(
+    painter: &egui::Painter,
+    transform: &CanvasTransform,
+    path: &[[f32; 2]],
+    style: &LineOverlayStyle,
+) {
+    for stroke in style.halos.into_iter().chain(std::iter::once(style.stroke)) {
+        for pair in path.windows(2) {
+            painter.line_segment([transform.point(pair[0]), transform.point(pair[1])], stroke);
+        }
+        for (index, point) in path.iter().enumerate() {
+            let radius = if index + 1 == path.len() {
+                style.last_radius
+            } else {
+                style.point_radius
+            };
+            painter.circle_filled(
+                transform.point(*point),
+                radius + (stroke.width - style.stroke.width) * 0.5,
+                stroke.color,
+            );
+        }
+    }
+}
+
 fn paint_edit_contents(
     ui: &egui::Ui,
     rect: egui::Rect,
@@ -3217,23 +3393,13 @@ fn paint_edit_contents(
                 LoopAnimEffect::Sway(p) => Some(&p.roots),
                 _ => None,
             };
-            for path in paths
-                .into_iter()
-                .flatten()
-                .chain(std::iter::once(&state.path))
-            {
-                for pair in path.windows(2) {
-                    painter.line_segment(
-                        [
-                            canvas_from_work.point(pair[0]),
-                            canvas_from_work.point(pair[1]),
-                        ],
-                        (2., color),
-                    );
+            if let Some(paths) = paths {
+                let committed = line_overlay_style(ui.visuals(), overlay_colors, false);
+                for path in paths {
+                    paint_line_path(&painter, &canvas_from_work, path, &committed);
                 }
-                for point in path {
-                    painter.circle_filled(canvas_from_work.point(*point), 3., color);
-                }
+                let draft = line_overlay_style(ui.visuals(), overlay_colors, true);
+                paint_line_path(&painter, &canvas_from_work, &state.path, &draft);
             }
             if let LoopAnimEffect::Ripple(p) = &layer.effect {
                 for point in &p.centers {
@@ -3504,6 +3670,18 @@ fn canvas_shortcuts(
             // Only an explicit mid-stroke Escape discards work. Adopted doc,
             // revision, history and an older committed preview stay intact.
             crate::keyboard_input::claim_local_key(ctx, egui::Key::Escape, true);
+        } else if state.canvas_mode == CanvasMode::Effect
+            && (!state.path.is_empty() || line_press_captured(state))
+            && edit.doc.layers.iter().any(|layer| {
+                Some(layer.id) == state.selected_layer
+                    && matches!(
+                        layer.effect,
+                        LoopAnimEffect::Flow(_) | LoopAnimEffect::Sway(_)
+                    )
+            })
+        {
+            cancel_line_draft(state);
+            crate::keyboard_input::claim_local_key(ctx, egui::Key::Escape, true);
         } else if !state.mask.polygon.is_empty() {
             state.mask.polygon.clear();
             crate::keyboard_input::claim_local_key(ctx, egui::Key::Escape, true);
@@ -3631,6 +3809,7 @@ fn editing_panel_and_footer(
                                         preset_request = stage_d::preset_menu(ui);
                                         let warnings =
                                             edit.uploads.target().map(|s| s.warnings.clone());
+                                        let stroke_idle = edit.stroke.is_none();
                                         let changed = panel_body_with_palette(
                                             ui,
                                             next,
@@ -3642,63 +3821,48 @@ fn editing_panel_and_footer(
                                                 }
                                             },
                                             palette,
+                                            &mut |ui, mask_ui, kind| {
+                                                if kind == MaskJobKind::Regions {
+                                                    numeric_slider(
+                                                        ui,
+                                                        PanelSlider::new(
+                                                            &mut mask_ui.region_color_tolerance,
+                                                            4.0..=120.0,
+                                                        )
+                                                        .text("領域の色差の許容値"),
+                                                    );
+                                                    numeric_slider(
+                                                        ui,
+                                                        PanelSlider::new(
+                                                            &mut mask_ui.region_min_area,
+                                                            1..=2048,
+                                                        )
+                                                        .text("領域の最小面積"),
+                                                    );
+                                                }
+                                                let available = kind != MaskJobKind::Subject
+                                                    || subject_available;
+                                                let enabled = stroke_idle && available;
+                                                let label = match kind {
+                                                    MaskJobKind::Subject => "被写体を選ぶ",
+                                                    MaskJobKind::Regions => "領域を分ける",
+                                                };
+                                                if ui
+                                                    .add_enabled(enabled, egui::Button::new(label))
+                                                    .clicked()
+                                                {
+                                                    mask_request = Some(MaskJobRequest::new(kind));
+                                                }
+                                                if !available {
+                                                    ui.weak(
+                                                "被写体の選択には編集用の追加ファイルが必要です",
+                                            );
+                                                }
+                                            },
                                         );
                                         changed
                                     })
                                     .inner;
-                                let slot =
-                                    state.selected_layer.map_or(SlotId::Freeze, SlotId::Layer);
-                                if !state.camera_settings_open
-                                    && let Some(mask) = mask::mask_ref(&next, slot)
-                                {
-                                    let kind = match mask.source {
-                                        local_adjust_core::LocalMask::Subject(_) => {
-                                            Some(MaskJobKind::Subject)
-                                        }
-                                        local_adjust_core::LocalMask::Segmentation(_) => {
-                                            Some(MaskJobKind::Regions)
-                                        }
-                                        _ => None,
-                                    };
-                                    if let Some(kind) = kind {
-                                        if kind == MaskJobKind::Regions {
-                                            numeric_slider(
-                                                ui,
-                                                PanelSlider::new(
-                                                    &mut state.mask.region_color_tolerance,
-                                                    4.0..=120.0,
-                                                )
-                                                .text("領域の色差の許容値"),
-                                            );
-                                            numeric_slider(
-                                                ui,
-                                                PanelSlider::new(
-                                                    &mut state.mask.region_min_area,
-                                                    1..=2048,
-                                                )
-                                                .text("領域の最小面積"),
-                                            );
-                                        }
-                                        let available =
-                                            kind != MaskJobKind::Subject || subject_available;
-                                        let enabled = edit.stroke.is_none() && available;
-                                        let label = match kind {
-                                            MaskJobKind::Subject => "被写体を選ぶ",
-                                            MaskJobKind::Regions => "領域を分ける",
-                                        };
-                                        if ui
-                                            .add_enabled(enabled, egui::Button::new(label))
-                                            .clicked()
-                                        {
-                                            mask_request = Some(MaskJobRequest::new(kind));
-                                        }
-                                        if !available {
-                                            ui.weak(
-                                                "被写体の選択には編集用の追加ファイルが必要です",
-                                            );
-                                        }
-                                    }
-                                }
                             });
                             #[cfg(test)]
                             {

@@ -1,5 +1,156 @@
 use super::*;
 
+#[test]
+fn flow_never_pulls_frozen_colors_into_moving_background() {
+    assert_flow_source_permissions(true, false);
+}
+
+#[test]
+fn flow_never_pulls_colors_from_outside_its_layer_mask() {
+    assert_flow_source_permissions(false, false);
+}
+
+#[test]
+fn flow_uses_unshifted_color_when_both_source_positions_are_forbidden() {
+    assert_flow_source_permissions(false, true);
+}
+
+fn assert_flow_source_permissions(freeze: bool, isolated_pixel: bool) {
+    crate::test_gpu_group::assert_gpu_test_group();
+    let mut gpu = OffscreenGpu::new();
+    let source = egui::ColorImage::new(
+        [64, 64],
+        (0..4096)
+            .map(|i| {
+                if i % 64 < 32 {
+                    egui::Color32::RED
+                } else {
+                    egui::Color32::BLUE
+                }
+            })
+            .collect(),
+    );
+    let mut doc = make_doc(vec![EffectKind::Flow.effect()]);
+    let LoopAnimEffect::Flow(p) = &mut doc.layers[0].effect else {
+        unreachable!()
+    };
+    p.paths = vec![vec![[0.1, 0.5], [0.9, 0.5]]];
+    p.distance = 0.25;
+    p.cycles = 1;
+    p.blend = FlowBlend::Smooth;
+    let field = crate::loop_anim::derive::build_flow_field(
+        SIZE,
+        &p.paths,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .unwrap();
+    let alpha: Vec<f32> = (0..4096)
+        .map(|i| {
+            let allowed = if isolated_pixel {
+                i % 64 == 35
+            } else {
+                (i % 64 < 32) == freeze
+            };
+            if allowed { 1. } else { 0. }
+        })
+        .collect();
+    let mask = AnimMask {
+        source: local_adjust_core::LocalMask::Raster(local_adjust_core::RasterMask {
+            width: 64,
+            height: 64,
+            alpha: Arc::new(alpha.clone()),
+        }),
+        feather_px: 0.,
+        ..Default::default()
+    };
+    let slot = if freeze {
+        doc.freeze = Some(mask);
+        doc.freeze_enabled = true;
+        SlotId::Freeze
+    } else {
+        doc.layers[0].mask = mask;
+        SlotId::Layer(0)
+    };
+    let mut target = snapshot(&doc, 1.);
+    target
+        .units
+        .insert(UploadUnit::FlowField(SlotId::Layer(0)), Arc::new(field));
+    let DerivedData::LayerUniforms(mut uniforms) = target.units
+        [&UploadUnit::LayerUniforms(SlotId::Layer(0))]
+        .as_ref()
+        .clone()
+    else {
+        unreachable!()
+    };
+    uniforms.mask_constant = None;
+    if freeze {
+        uniforms.effect = None;
+    }
+    target.units.insert(
+        UploadUnit::LayerUniforms(slot),
+        Arc::new(DerivedData::LayerUniforms(uniforms)),
+    );
+    target.units.insert(
+        UploadUnit::Mask(slot),
+        Arc::new(DerivedData::Mask {
+            size: SIZE,
+            upload: alpha.iter().map(|a| (a * 255.) as u8).collect(),
+            alpha,
+        }),
+    );
+    let mut set = LoopAnimGpuSet::new(&gpu.device, &gpu.queue, &source).unwrap();
+    set.ensure_layout(&gpu.device, &gpu.queue, &target);
+    for (unit, data) in target.units {
+        set.upload_unit(&gpu.device, &gpu.queue, unit, &data)
+            .unwrap();
+    }
+    let resources = Arc::new(set);
+    let renderer = export(&gpu, resources.clone());
+    // 16px per cycle and eighth-cycle steps give integer-pixel offsets, so
+    // bilinear interpolation of the source/mask boundary cannot hide a leak.
+    // Before the fix, at phase=.25, x=35 reads blue q1=x=39 and red q2=x=31 with
+    // weights .5/.5: red=127.5. Both new permissions reject the red sample.
+    let flow = crate::loop_anim::timing::flow_phases(0.25, 0.);
+    assert_eq!(
+        crate::loop_anim::timing::flow_sample_weights(
+            flow,
+            1.,
+            if freeze { [1., 0.] } else { [1., 1.] },
+            if isolated_pixel {
+                [0., 0.]
+            } else if freeze {
+                [1., 1.]
+            } else {
+                [1., 0.]
+            }
+        ),
+        if isolated_pixel {
+            [0., 0., 1.]
+        } else {
+            [0.5, 0., 0.5]
+        }
+    );
+    for frame in 0..8 {
+        let phase = frame as f32 / 8.;
+        let result = renderer.render(&doc, phase, FULL).unwrap();
+        let shown = preview(&mut gpu, resources.clone(), &doc, phase, FULL);
+        for y in 0..64 {
+            for x in 0..64 {
+                let exported = pixel(&result, x, y);
+                assert_rgba(shown[y * 64 + x], exported);
+                if x >= 35 {
+                    assert!(
+                        exported[0] <= 2 && exported[2] >= 253,
+                        "forbidden color: freeze={freeze}, phase={phase}, ({x},{y})={exported:?}"
+                    );
+                } else if x < 32 {
+                    assert_rgba(exported, [255, 0, 0, 255]);
+                }
+            }
+        }
+    }
+}
+
 // Diagnostic fixture: one straight line excludes nearest-line transitions in
 // the field, while the blue texture and upper-half mask reach the right edge.
 #[test]
@@ -348,6 +499,10 @@ fn write_flow_stages(
                 "let weight=moving*mask_at(l.header.y,l.header.z,p);",
                 "let weight=1.;",
             );
+            source = source.replace(
+                "let permission=flow_sample_permission(layer,center);",
+                "let permission=1.;",
+            );
         }
         for (stage, expression) in stages {
             let shader = flow_stage_shader(&source, expression);
@@ -383,6 +538,263 @@ fn write_flow_stages(
                 }
             }
             std::fs::write(dir.join(format!("{prefix}.csv")), csv).unwrap();
+        }
+    }
+}
+
+struct LargeFlowFixture {
+    doc: LoopAnimDoc,
+    gpu: Arc<LoopAnimGpuSet>,
+    permission: Vec<f32>,
+    colors: Vec<[f32; 4]>,
+}
+
+fn large_flow_fixture(gpu: &OffscreenGpu, band: bool) -> LargeFlowFixture {
+    let edge = 1280;
+    let colors: Vec<_> = (0..edge)
+        .map(|x| {
+            if if band {
+                (615..665).contains(&x)
+            } else {
+                x >= 640
+            } {
+                egui::Color32::BLUE
+            } else {
+                egui::Color32::RED
+            }
+        })
+        .collect();
+    let source = egui::ColorImage::new([edge, edge], colors.repeat(edge));
+    let mut doc = make_doc(vec![EffectKind::Flow.effect()]);
+    doc.work_size = [1280, 1280];
+    doc.basis.composed_size = doc.work_size;
+    doc.period_s = 3.;
+    let LoopAnimEffect::Flow(p) = &mut doc.layers[0].effect else {
+        unreachable!()
+    };
+    p.paths = vec![vec![[0.1, 0.5], [0.9, 0.5]]];
+    p.distance = 0.125;
+    p.cycles = 2;
+    p.blend = FlowBlend::Smooth;
+    let raw: Vec<f32> = (0..edge * edge)
+        .map(|i| {
+            if if band {
+                (615..665).contains(&(i % edge))
+            } else {
+                i % edge < 640
+            } {
+                1.
+            } else {
+                0.
+            }
+        })
+        .collect();
+    let mask = AnimMask {
+        source: local_adjust_core::LocalMask::Raster(local_adjust_core::RasterMask {
+            width: edge,
+            height: edge,
+            alpha: Arc::new(raw),
+        }),
+        feather_px: if band { 12. } else { 0. },
+        ..Default::default()
+    };
+    let image = local_adjust_core::RgbaImageBuf::new(
+        edge,
+        edge,
+        source.pixels().iter().flat_map(|p| p.to_array()).collect(),
+    )
+    .unwrap();
+    // Use the same mask evaluation/UNORM rounding as derive::evaluate_anim_mask.
+    let alpha = local_adjust_core::evaluate_mask_with_cancel(image.as_ref(), &mask.as_spec(), None)
+        .unwrap();
+    let upload: Vec<u8> = alpha
+        .iter()
+        .map(|a| (a.clamp(0., 1.) * 255.).round() as u8)
+        .collect();
+    let permission = upload[640 * edge..641 * edge]
+        .iter()
+        .map(|&a| {
+            if band {
+                a as f32 / 255.
+            } else {
+                1. - a as f32 / 255.
+            }
+        })
+        .collect();
+    let slot = if band {
+        doc.layers[0].mask = mask;
+        SlotId::Layer(0)
+    } else {
+        doc.freeze = Some(mask);
+        doc.freeze_enabled = true;
+        SlotId::Freeze
+    };
+    // snapshot's constant rightward field is the field of this straight line.
+    let mut target = snapshot(&doc, 1.);
+    let DerivedData::LayerUniforms(mut uniform) = target.units
+        [&UploadUnit::LayerUniforms(SlotId::Layer(0))]
+        .as_ref()
+        .clone()
+    else {
+        unreachable!()
+    };
+    uniform.mask_constant = None;
+    if !band {
+        uniform.effect = None;
+    }
+    target.units.insert(
+        UploadUnit::LayerUniforms(slot),
+        Arc::new(DerivedData::LayerUniforms(uniform)),
+    );
+    target.units.insert(
+        UploadUnit::Mask(slot),
+        Arc::new(DerivedData::Mask {
+            size: doc.work_size,
+            alpha,
+            upload,
+        }),
+    );
+    let mut set = LoopAnimGpuSet::new(&gpu.device, &gpu.queue, &source).unwrap();
+    set.ensure_layout(&gpu.device, &gpu.queue, &target);
+    for (unit, data) in target.units {
+        set.upload_unit(&gpu.device, &gpu.queue, unit, &data)
+            .unwrap();
+    }
+    LargeFlowFixture {
+        doc,
+        gpu: Arc::new(set),
+        permission,
+        colors: colors
+            .iter()
+            .map(|c| c.to_array().map(|v| v as f32 / 255.))
+            .collect(),
+    }
+}
+
+fn large_flow_cpu_color(f: &LargeFlowFixture, phase: f32, x: usize) -> [u8; 4] {
+    use crate::loop_anim::timing::{flow_phase_color, flow_phases, flow_source_sample};
+    let phases = flow_phases(crate::loop_anim::timing::cycle_phase(phase, 2), 0.);
+    let base = f.colors[x];
+    let destination = f.permission[x];
+    let mut flow = [0.; 4];
+    for i in 0..2 {
+        let at = (x as f32 - 160. * (phases.phase[i] - 0.5)).clamp(0., 1279.);
+        let left = at.floor() as usize;
+        let right = (left + 1).min(1279);
+        let mix = at.fract();
+        let sample = flow_source_sample(
+            [
+                f.colors[left],
+                f.colors[right],
+                f.colors[left],
+                f.colors[right],
+            ],
+            [1. - mix, mix, 0., 0.],
+            [
+                f.permission[left],
+                f.permission[right],
+                f.permission[left],
+                f.permission[right],
+            ],
+        );
+        let color = flow_phase_color(sample, destination, base);
+        for c in 0..4 {
+            flow[c] += phases.weight[i] * color[c];
+        }
+    }
+    std::array::from_fn(|c| {
+        ((1. - destination) * base[c] + destination * flow[c])
+            .mul_add(255., 0.)
+            .round() as u8
+    })
+}
+
+#[test]
+fn flow_fractional_samples_do_not_pull_frozen_red_at_frames_9_10_11() {
+    crate::test_gpu_group::assert_gpu_test_group();
+    let gpu = OffscreenGpu::new();
+    let f = large_flow_fixture(&gpu, false);
+    let renderer = LoopAnimFrameRenderer::new(
+        gpu.device.clone(),
+        gpu.queue.clone(),
+        f.gpu.clone(),
+        [1280, 1280],
+    )
+    .unwrap();
+    for frame in [9, 10, 11] {
+        let phase = crate::loop_anim::timing::frame_phase(frame, 90);
+        let result = renderer.render(&f.doc, phase, FULL).unwrap();
+        for y in [1, 640, 1278] {
+            for x in 643..1280 {
+                let pixel: [u8; 4] = result[(y * 1280 + x) * 4..(y * 1280 + x + 1) * 4]
+                    .try_into()
+                    .unwrap();
+                assert!(
+                    pixel[0] <= 2 && pixel[2] >= 253,
+                    "frame={frame}, ({x},{y})={pixel:?}"
+                );
+                if y == 640 && x == 675 {
+                    assert_rgba(pixel, large_flow_cpu_color(&f, phase, x));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn flow_feathered_50px_band_stays_blue_and_changes_continuously() {
+    crate::test_gpu_group::assert_gpu_test_group();
+    let gpu = OffscreenGpu::new();
+    let f = large_flow_fixture(&gpu, true);
+    let renderer = LoopAnimFrameRenderer::new(
+        gpu.device.clone(),
+        gpu.queue.clone(),
+        f.gpu.clone(),
+        [1280, 1280],
+    )
+    .unwrap();
+    let mut previous: Option<[u8; 4]> = None;
+    // Includes the exact 30fps frames 10,11,12,13 and quarter-frame intervals.
+    for tick in 0..=12 {
+        let phase = crate::loop_anim::timing::phase((10. + tick as f64 / 4.) / 90.);
+        let result = renderer.render(&f.doc, phase, FULL).unwrap();
+        let at = (640 * 1280 + 640) * 4;
+        let pixel: [u8; 4] = result[at..at + 4].try_into().unwrap();
+        assert!(
+            pixel[0] <= 32 && pixel[2] >= 223,
+            "tick={tick}, pixel={pixel:?}"
+        );
+        assert_rgba(pixel, large_flow_cpu_color(&f, phase, 640));
+        if let Some(previous) = previous {
+            assert!(
+                pixel
+                    .iter()
+                    .zip(previous)
+                    .all(|(&a, b)| a.abs_diff(b) <= 12),
+                "tick={tick}, {previous:?} -> {pixel:?}"
+            );
+        }
+        previous = Some(pixel);
+    }
+}
+
+#[test]
+fn flow_uniform_half_permission_preserves_phase_motion_strength() {
+    crate::test_gpu_group::assert_gpu_test_group();
+    let gpu = OffscreenGpu::new();
+    let source = image(true);
+    let doc = make_doc(vec![EffectKind::Flow.effect()]);
+    let full = export(&gpu, install(&gpu, &source, &doc, 1.));
+    let half = export(&gpu, install(&gpu, &source, &doc, 0.5));
+    for phase in [0.1, 0.2, 0.37] {
+        let a = full.render(&doc, phase, FULL).unwrap();
+        let b = half.render(&doc, phase, FULL).unwrap();
+        for (i, pixel) in b.chunks_exact(4).enumerate() {
+            let original = source.pixels()[i].to_array();
+            let expected = std::array::from_fn(|c| {
+                ((original[c] as f32 + a[i * 4 + c] as f32) * 0.5).round() as u8
+            });
+            assert_rgba(pixel.try_into().unwrap(), expected);
         }
     }
 }

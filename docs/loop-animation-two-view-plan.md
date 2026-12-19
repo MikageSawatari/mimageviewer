@@ -360,3 +360,62 @@
 - ホイールズーム、中ボタン/Spaceのパン、スクラブズームを受理したら直前のクリック記録だけを消す。押下中のCapture.line_originは変更せず、始点は押したときの画像座標を保持する。画像外の単独クリックも列を切り、点を加えない。余白から始まるドラッグの有効な端点を加える規則と、波紋の入力は変えない。
 - 同じRawInputに実時刻1秒差/0.2秒差の2解放を入れる検査、ズーム/パン後の同じ画面位置、余白の直外から直内、長いOSダブルクリック間隔の中の長押しの検査を追加する。描画の再pass後の入力を読むのではなく、実際の入力経路とpath/確定した線を検査する。
 - 線の入力では、1フレームの中に複数の操作 (押す・離す・ショートカットなど) が重なる組み合わせは扱わず、「線を確定」のボタンでも確定できるため、ダブルクリックの判定に残る端の場合は直さない (統括決定、2026-12-19)。
+
+### 線の入力の見せ方 (2026-12-19 夜 利用者確認後)
+
+- 複数の線、ドラッグは2クリック相当、確定時にプレビューへ反映する規則は維持する。未確定の線を派生データへ渡す機構は追加せず、案内で反映時点を伝える。
+- line_overlay_styleに見た目を集約する。入力中はedit色alpha255/線幅3pt/点半径3.5pt/最後の点6pt、確定済みはbase色alpha120/線幅1.25pt/点半径2pt。マスクの1/2/3の配色を使い、テーマのextreme_bg_colorとtext_colorで線幅+4/+2ptの二重の縁を描く (点も半径+2/+1pt)。確定済みの縁はgamma_multiply(0.45)で薄くする。線はeguiでGPUコールバックより後に描くので、kittestでも重ね描きが写る経路を使う。
+- Flow/Sway共通のline_controlsを「画面で線を置く」と案内の直下に置き、入力中の点/確定本数/確定/案内/消去を一つの枠にまとめ、その後に効果のパラメーターを置く。波紋は変更しない。線を消す処理と履歴は従来どおり。
+- MIN_PATH_POINTS以上で確定ボタンをselection.bg_fillとselection.stroke.colorにし、「確定でプレビューに反映します」を通常文字色で表示する。1点は「もう1点置くと確定できます」、0点は案内なし。CanvasModeでは出し分けないので、モードを変えても配置は変わらない。
+- 回帰テスト: line_overlay_styles_distinguish_draft_committed_and_last_point、line_controls_precede_effect_parameters_and_show_draft_guidance。新規snapshot: loop_anim_line_draft_flow_dark (未確定3点+確定1本)、loop_anim_lines_committed_flow_dark (確定2本、入力中なし)。GPU資源を持つ既存harnessで編集の画面と右欄を一緒に描く。画像生成/ビルド/テストは依頼者が実施する。
+- 既存のloop_anim_canvas_mode_flow_effect_dark/range_dark、loop_anim_editing_flow_effect_dark/range_dark、loop_anim_settings_effect_dark、loop_anim_followup_mask_colors_dark/light、およびFlow/Swayの設定を背面に描く確認/処理中のsnapshotは、枠と本数の追加・並び替えにより更新対象となる。
+
+### 入力中の線をやめる手段 (2026-12-19 夜 追補)
+
+- 点がある間だけ、確定の案内の下に「入力中の線をやめる」を表示する。確定済みを消す「線を消す」は区切り線の下に分け、名前を維持する。cancel_line_draftでpath/LineInput/線入力の左ボタン捕捉を消し、doc/履歴/確定済みの線は変更しない。
+- Escの固定キー/IME/popup/実効La*の既存所有規則を維持し、筆の取消の次にFlow/SwayのEffectモードの点列を取り消す。取消後にegui/nativeをclaimし、多角形/図形/モーダルを閉じる操作へ流さない。
+- line_draft_cancel_button_and_escape_preserve_committed_lines_and_historyでFlow/Swayのボタン/Escの4経路と履歴不変を検査し、既存line_controls_precede_effect_parameters_and_show_draft_guidanceに0点の非表示とボタン位置を追加する。
+- 新規snapshotはloop_anim_line_empty_flow_dark (流れ、未確定0点・確定0本)。既存loop_anim_line_draft_flow_darkには取消ボタンを写し、loop_anim_lines_committed_flow_darkと合わせて3状態にする。画像生成とテスト実行は依頼者が行う。
+
+### 線のドラッグ中の取消 (2026-12-19 夜 追補)
+
+- 点がまだ0でも、EffectモードのFlow/Swayで左ボタンの線入力を捕捉中ならEscが線の取消を所有する。cancel_line_draftはPointerOwner::cancel_button(Primary)も使い、残ったCapture.line_originが解放時に点を再追加する経路を終わらせる。ボタンからも同じ関数を通す。
+- 捕捉の破棄はボタンごとに行い、他ボタンの捕捉を消さない。左ボタンでもview_dragの所有中 (Spaceパン/スクラブズーム/AwaitRelease) は線の捕捉とは見なさず残す。余白のline_origin=Noneの線入力も捕捉中として扱う。Cancel/Releaseの追加サンプルは出さない。
+- line_escape_retires_drag_capture_before_release_and_preserves_middle_panでFlow/Sway×既存点0/1×中ボタンパンなし/併用を、押下/移動/Esc/解放の別フレームで検査する。確定した線/doc/revision不変、解放後も点なし、中ボタンの継続と単独パン中Escの既存の閉じる挙動を検査する。line_draft_escape_does_not_retire_primary_space_pan_captureでSpaceパンの左ボタン捕捉も保つことを検査する。
+
+### 線の枠の高さを固定 (2026-12-19 夜 追補)
+
+- 点数で行が出入りしないよう、以前の「0点は案内なし・取消ボタンなし」を変更する。案内は常にBodyの1行 (truncate)、0点は弱い「確定済みの線だけを反映します」、1点は通常色「もう1点置くと確定できます」、2点以上は通常色「確定でプレビューに反映します」。取消ボタンも常時描いて0点だけ無効にする。確定ボタンの強調条件は変えない。取消を続けて押しても、下から消去ボタンが移動して来ない。
+- 確定本数0では「線を消す」を無効にし、空の削除による履歴追加やRedo消去を防ぐ。既存line_controls_precede_effect_parameters_and_show_draft_guidanceをFlow/Sway×0/1/3点で最初のつまみのY座標が一致する検査へ更新し、disabled_clear_lines_preserves_redo_historyを追加する。3枚のline_* snapshotは案内/無効ボタンの追加と消去ボタンの無効状態の分が更新対象。マニュアルの#keysにも線の取消を追記する。
+- Spaceパンのテストの準備だけを修正する。Windowsのkey_held_chordはeguiのkey_downでなく物理キーの保持を使うため、egui::Event::Keyだけではpan_heldがfalseだった。canvas_testsと同じSyntheticKeyCommandのDown/Upとadvance_test_synthetic_inputを使い、実際の保持とedgeを両方渡す。Spaceを何フレーム待つという条件は無い。short_spaceは0.5秒以内の短押し再生用で、パンを受理したときに消える。製品のSpaceパン処理は変えない。
+
+### Spaceパンのfixtureの入力所有者 (2026-12-19 夜 追補)
+
+- 物理保持の補正後もPanにならなかった原因は、clear_fixed_testsのharnessがAppを通さずdraw_sessionを呼び、各passのKeyboardOwnerを登録していなかったこと。canvas_tests::frame_input_with_keymapはModalを登録している。key_held_actionは所有者未登録ならkeymap_owner_blocks_shortcutsで拒否するため、physical_key_down=trueでもpan_held=falseになる。harnessの描画closureの先頭で毎pass Modalを登録する。Appの製品経路はkeyboard_owner_for_passが登録するので変更しない。
+- 比較結果: focused_key_state_permitはviewportのfocusから発行され、テストにもSomeの検査を追加する。ViewHoldsは各frameのpointer_inputsでイベントのdispatchより先に一度読む。パンの受理はhandle_canvas_inputより前なので、線が先に押下を奪う分岐ではない。Spaceと押下を同じframeに詰めたり、待ちframeを足したりしても所有者未登録は解消しない。canvas_testsのcancel_allに対し、このharnessはarm_test_synthetic_inputで合成状態全体を初期化している。Spaceパン中のEscが左ボタン捕捉を残すという検査内容と、既存のDown/Up・別frameの操作順は維持する。
+
+### 正式版の表記と生成操作の囲み (2026-12-19 夜 利用者決定)
+
+- 利用者が12-18のβ表記の決定を改め、正式版として出す。タイトル/メニュー/公開文書からβと試験中・今後変更する旨の注意を削除する。案Bのほかの直しは維持する。過去の決定の記録は残して改定を追記し、この文書の冒頭4行目の過去の作業状況も維持する。
+- 被写体/領域の生成操作は、スクロール末尾の独立した描画からmask_controls_with_actionsの状態案内の直後へ移す。panel_body_with_paletteのcallbackにMaskUiとMaskJobKindを渡し、生成要求は従来どおりmask_requestで返す。被写体の追加ファイルの有無、stroke中の生成禁止、camera_settings_open時の非表示を保つ。効果の種類によらず共用し、固定範囲にも同じ配置を使う。補正パネルはSubject/Segmentationのmatch内に操作があり、今回のようなパネル末尾への分離は無く変更しない。
+- mask_job_actions_stay_inside_selected_settings_groupは効果/固定範囲×Subject/Regionsの4通りで枠内・反転より上の位置・領域のつまみ・生成要求を検査する。新規snapshot/testはloop_anim_subject_mask_actions_inside_settings_dark。既存mask_progressの入力拒否/被写体生成のテスト経路は維持する。
+- タイトルの変更対象のsnapshotテスト: stage_d_snapshot_{flicker,sparkle,light_sweep,hue_cycle,particles}_{dark,light_200_percent}、stage_d_snapshot_preset_menu_dark、loop_anim_canvas_mode_flow_effect_dark/flow_range_dark/ripple_effect_dark、loop_anim_confirm_reset_dark/light、loop_anim_editing_flow_effect_dark/range_dark、loop_anim_line_empty_flow_dark、loop_anim_line_draft_flow_dark、loop_anim_lines_committed_flow_dark、mask_progress_snapshot_pending_notice_dark。右クリック項目の文字はpreferences_context_menu_layout_snapshot (preferences_context_menu_layoutのみ。既存open_with画像にはこの項目が写らない) とpreferences_context_menu_layout_narrow_pdf_page_snapshotにも反映する。右欄のみのfixed_rows画像と書き出しダイアログ単体の画像はLOOP_ANIM_TITLEを描かないため、β削除だけでは変更しない。
+
+### 流れの参照位置の制限 (2026-12-19 夜 利用者決定: 案A)
+
+- 現行式 (2026-12-20、利用者決定): perm(q)=moving(q)*mask_at(layer,q)、moving(q)=1-mask_at(freeze,q)*freeze_enabled。各位相の4つの画素中心でperm_kと色col_kを取り、双線形重みb_kでP_i=Σb_k*perm_k、N_i=Σb_k*perm_k*col_kを作る。c_i=N_i/P_i、r_i=clamp(P_i/max(perm(p),1e-6),0,1)、c0=sample_source(p-delta)として、c=Σw_i*(r_i*c_i+(1-r_i)*c0)。w1+w2=1の三角重みは割り直さない。P_i=0ならr_i=0でc0だけになる。シェーダ/CPUは同値のN_i/max(P_i,perm(p),1e-6)+(1-r_i)*c0を使い、0/0を避ける。従来のsumの1e-4閾値は廃止する。変位deltaの合成、送り先の層の重み、複数層の正規化は変更しない。
+- 固定範囲や層の範囲外の色を使わないため、縁のすぐ近くでは背景の流れが少し弱まる。この性質は利用者へ説明済み。ぼかしの度合いも許可度に反映する。端の不足した画像を生成したり埋めたりする処理は足さない。
+- Previewと書き出しのLoopAnimFrameRendererは同じrender.wgslとDrawResourcesのpipelineを使う。CPUのflow_phasesは空間マスク前の位相と三角重みの参照式として維持し、テスト専用flow_sample_weightsで位相色2つとc0の係数を表し、flow_source_sample/flow_phase_colorで4画素の集計と連続した補完の同じ式を表す。製品側の時間計算は従来どおりtimingに一元化する。
+- GPU回帰はflow_never_pulls_frozen_colors_into_moving_background、flow_never_pulls_colors_from_outside_its_layer_mask、flow_uses_unshifted_color_when_both_source_positions_are_forbidden。64角の左半分は赤/右半分は青、流れの場は実際のbuild_flow_fieldで右向きに作る。距離.25/周期1/8位相は参照のずれが整数pxなので、境界の線形補間による混色と引き込みを区別できる。縁から3px以上右は赤<=2/青>=253、左の赤の保持、全画素のPreview/書き出しの一致を検査する。旧式の位相.25のx=35はx=31 (赤) と39 (青) を.5ずつ混ぜるため赤127.5となり失敗する。3番目は層の許可範囲をx=35だけにして、同じ位相の両参照が禁止される条件も検査する。
+- CPU回帰flow_sample_permissions_renormalize_or_use_unshifted_fallbackは元の名前を維持し、固定/層の禁止、両方ゼロ、微小な許可度に対する連続したc0補完、一様0.5マスクでの係数不変を検査する。既存の継ぎ目/まだら/曲がった場のしきい値は変えない。flow_boundaryの全面マスク診断は、新しく増えた参照位置の許可も1に置き換え、従来の診断の意味を保つ。画像出力の環境変数の条件は維持する。この差分は流れの参照制限だけとして独立に取り消せる範囲にする。
+
+### 案Aの参照補間と連続性 (2026-12-20)
+
+- 狭いぼかし付き範囲でごく小さい許可度の色を100%にする問題を避け、参照位置/描画位置の許可度の比で無移動の色を補う。許可度が一様ならr_i=1なので、範囲全体を薄くしても位相の流れの強さは変わらない。
+- 位相の色だけはsample_sourceの通常の線形補間を使わず、同じhalf_pixel clampと4画素中心を使ってtextureLoadで集計する。許可度0の画素は色の分子に入れない。流れの層1枚・位相1つにつき色4回+マスク8回 (moving/層) の読み取りとなる。二位相では色8回+マスク16回に、従来の描画位置の評価とc0の参照が加わる。Preview/書き出しは共通のWGSLのまま。
+- flow_fractional_samples_do_not_pull_frozen_red_at_frames_9_10_11は1280角、左赤/右青、左を固定、ぼかし0、距離.125/周期3秒/2回/Smooth/30fpsの9・10・11フレームを使う。X=675を含め境から3px以上右を赤<=2/青>=253とし、CPU式と照合する。整数への縮小はしない。
+- flow_feathered_50px_band_stays_blue_and_changes_continuouslyは1280角、X=615..664の青い帯だけ許可し、実際のevaluate_mask_with_cancelで12pxぼかしを掛け、deriveと同じUNORM丸めでアップロードする。同じ流れの10..13フレームを0.25フレーム刻みで描き、中央X=640/Y=640を赤<=32/青>=223、隣接時刻の各成分差<=12 (255の約4.7%) としCPU式とも照合する。旧式の赤/青の切替はこれらの上限を超える。GPU実行は依頼者が行う。
+- 既存4件は維持。flow_four_texel_filter_rejects_forbidden_colors_and_fills_continuouslyで4画素がすべて禁止ならc0、禁止の赤画素の混入排除、許可度0..1の連続性を確認する。flow_uniform_half_permission_preserves_phase_motion_strengthはGPUでmask=.5の結果を(.5*元画像+.5*全体マスクの流れ)と比較する。既存の継ぎ目/まだら/曲がった場の閾値は変更しない。
+- 許可度0の画素は位相の色から除かれるが、ぼかし部分には0より大きい許可度があり、c0も通常の線形補間を使うため、マニュアルは「引き込みにくくしています」とする。「1回に流れる移動」は「1周期で移動する距離」に直す。
+- 割り切り (2026-12-20、統括の判断): ぼかし0の硬い境が描画の画素の間にあり、書き出しの大きさが作業と違うかカメラで参照位置がずれると、確定線0本 (変位0) でも境の1画素の明るさが流れの層の無効時と変わる (Astra の計算で黒白の境の約128→約191)。「範囲外の色を引き込まない」と「変位0で元の色に一致」が、補間に禁止画素を含む境の画素でだけ両立しにくいため、直さない。既定のぼかし12pxでは続けて変わる。
+- v6.5の候補 (統括の案、未検証): 通常の補間色c0と禁止を除いた補間色N/Pを、参照位置のずれの大きさ (画素数) でmin(ずれ,1)の比で混ぜる。ずれ0で元の色に一致し、1画素以上では引き込まず、閾値での急な切り替えもない。
