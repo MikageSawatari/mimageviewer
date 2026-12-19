@@ -1,0 +1,557 @@
+use super::*;
+
+// Observe the same submissions that are handed to egui_wgpu, including their
+// view and phase (Callback's boxed payload is intentionally opaque to callers).
+#[derive(Clone, Default)]
+struct ViewTrace {
+    pass: u64,
+    views: Vec<(CanvasView, f32)>,
+}
+pub(super) fn record_view(ctx: &egui::Context, view: CanvasView, phase: f32) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|data| {
+        let trace =
+            data.get_temp_mut_or_default::<ViewTrace>(egui::Id::unique("mask_progress_views"));
+        if trace.pass != pass {
+            trace.pass = pass;
+            trace.views.clear();
+        }
+        trace.views.push((view, phase));
+    });
+}
+
+mod gpu_tests {
+    use super::super::canvas_tests::gpu_tests::{editing, render_state};
+    use super::*;
+    use crate::test_ui::scroll_layout::{ScrollGutter, ScrollLayout};
+    use crate::ui_helpers::panel_slider::{
+        PanelSliderRecord, begin_panel_slider_recording, take_panel_slider_records,
+    };
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use std::sync::{atomic::AtomicBool, mpsc};
+    use std::time::Duration;
+
+    const NOTICE: &str = "残しておくお知らせ";
+    struct Driver {
+        session: Session,
+        now: Instant,
+        request: Option<MaskJobRequest>,
+        layout: Option<ModalLayout>,
+        sliders: Vec<PanelSliderRecord>,
+        // Graphics are drained when the pass ends: capture them inside it.
+        texts: Vec<egui::epaint::TextShape>,
+        callbacks: usize,
+    }
+    type Harness = egui_kittest::Harness<'static, Driver>;
+
+    fn edit(s: &Session) -> &Editing {
+        match &s.phase {
+            LoopAnimPhase::Editing(edit) | LoopAnimPhase::MaskJobPending { edit, .. } => edit,
+            _ => panic!("unexpected phase"),
+        }
+    }
+    fn job(s: &Session) -> &MaskJob {
+        let LoopAnimPhase::MaskJobPending { job, .. } = &s.phase else {
+            panic!("pending")
+        };
+        job
+    }
+    fn pending(
+        s: &mut Session,
+        kind: MaskJobKind,
+    ) -> mpsc::Sender<Result<local_adjust_core::LocalMask, String>> {
+        let LoopAnimPhase::Editing(edit) = std::mem::replace(
+            &mut s.phase,
+            LoopAnimPhase::Loading(Loading::Failed(String::new())),
+        ) else {
+            panic!("editing")
+        };
+        let (tx, rx) = mpsc::channel();
+        s.phase = LoopAnimPhase::MaskJobPending {
+            edit,
+            kind,
+            history: MaskJobHistory::Record,
+            slot: SlotId::Layer(1),
+            lease: None,
+            job: MaskJob::controlled(rx, Arc::new(AtomicBool::new(false))),
+        };
+        tx
+    }
+    fn harness(
+        render: &egui_wgpu::RenderState,
+        kind: MaskJobKind,
+        size: egui::Vec2,
+        scale: f32,
+    ) -> Harness {
+        #[cfg(windows)]
+        crate::key_input::arm_test_synthetic_input(0xE1094, egui::ViewportId::ROOT);
+        let ctx = egui::Context::default();
+        let mut doc = super::super::tests::document();
+        doc.work_size = [64, 48];
+        doc.basis.composed_size = doc.work_size;
+        doc.layers.truncate(1);
+        doc.layers[0].name = "対象".into();
+        doc.layers[0].effect = EffectKind::Ripple.effect();
+        doc.layers[0].mask.source = match kind {
+            MaskJobKind::Subject => {
+                local_adjust_core::LocalMask::Subject(local_adjust_core::SubjectMask::empty(64, 48))
+            }
+            MaskJobKind::Regions => local_adjust_core::LocalMask::Segmentation(
+                local_adjust_core::RegionMask::empty(64, 48),
+            ),
+        };
+        let mut edit = editing(
+            render,
+            &ctx,
+            doc,
+            egui::ColorImage::filled([64, 48], egui::Color32::from_rgb(31, 117, 201)),
+        );
+        edit.notice = NOTICE.into();
+        let s = Session {
+            phase: LoopAnimPhase::Editing(edit),
+            ui: super::super::tests::state(),
+            underlay: [0; 3],
+            uploaded_frame: None,
+            autosave: None,
+            origin: LoopAnimOrigin::New,
+            export_options: Default::default(),
+        };
+        // Fresh font/mesh renderer per harness, sharing the callbacks' GPU device.
+        let mut paint_state = render.clone();
+        paint_state.renderer =
+            Arc::new(egui::epaint::mutex::RwLock::new(egui_wgpu::Renderer::new(
+                &render.device,
+                render.target_format,
+                egui_wgpu::RendererOptions::PREDICTABLE,
+            )));
+        let renderer = egui_kittest::wgpu::WgpuTestRenderer::from_render_state(paint_state);
+        let render = render.clone();
+        crate::test_ui::builder()
+            .renderer(renderer)
+            .with_size(size)
+            .with_pixels_per_point(scale)
+            .with_context_setup(|ctx| {
+                crate::ui_fonts::configure_fonts(ctx);
+                crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
+            })
+            .build_ui_state(
+                move |ui, d: &mut Driver| {
+                    let row = ui
+                        .spacing()
+                        .interact_size
+                        .y
+                        .max(ui.text_style_height(&egui::TextStyle::Heading));
+                    d.layout = Some(ModalLayout::new(
+                        ui.ctx().content_rect(),
+                        row,
+                        ui.spacing().item_spacing.y,
+                    ));
+                    begin_panel_slider_recording();
+                    let (close, request, action) = draw_session_with_input(
+                        ui.ctx(),
+                        &mut d.session,
+                        d.now,
+                        &crate::keymap::Keymap::default(),
+                        Some(&render),
+                        true,
+                    )
+                    .unwrap();
+                    assert!(!close);
+                    assert!(matches!(action, ModalAction::None));
+                    d.request = request;
+                    d.sliders = take_panel_slider_records();
+                    d.texts = super::super::tests::modal_text_shapes(ui.ctx());
+                    d.callbacks = callback_count(ui.ctx());
+                },
+                Driver {
+                    session: s,
+                    now: Instant::now(),
+                    request: None,
+                    layout: None,
+                    sliders: Vec::new(),
+                    texts: Vec::new(),
+                    callbacks: 0,
+                },
+            )
+    }
+    fn trace(h: &Harness) -> Vec<(CanvasView, f32)> {
+        h.ctx
+            .data(|data| data.get_temp::<ViewTrace>(egui::Id::unique("mask_progress_views")))
+            .unwrap()
+            .views
+    }
+    fn callback_count(ctx: &egui::Context) -> usize {
+        fn count(shape: &egui::Shape) -> usize {
+            match shape {
+                egui::Shape::Callback(_) => 1,
+                egui::Shape::Vec(v) => v.iter().map(count).sum(),
+                _ => 0,
+            }
+        }
+        ctx.graphics(|g| {
+            g.get(modal_layer())
+                .unwrap()
+                .all_entries()
+                .map(|s| count(&s.shape))
+                .sum()
+        })
+    }
+    fn assert_two_views(h: &Harness) {
+        let trace = trace(h);
+        assert_eq!(
+            trace.iter().map(|v| v.0).collect::<Vec<_>>(),
+            [CanvasView::Edit, CanvasView::Preview]
+        );
+        assert_eq!(h.state().callbacks, 2);
+        assert!(
+            h.state()
+                .texts
+                .clone()
+                .iter()
+                .any(|t| t.galley.job.text == "編集")
+        );
+        assert!(
+            h.state()
+                .texts
+                .clone()
+                .iter()
+                .any(|t| t.galley.job.text == "プレビュー")
+        );
+    }
+    fn pointer(h: &mut Harness, p: egui::Pos2, down: bool) {
+        h.event(egui::Event::PointerMoved(p));
+        h.event(egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed: down,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(1);
+    }
+    fn click(h: &mut Harness, p: egui::Pos2) {
+        pointer(h, p, true);
+        pointer(h, p, false);
+    }
+    fn wheel(h: &mut Harness, p: egui::Pos2, shift: bool) {
+        h.event(egui::Event::PointerMoved(p));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0., -80.),
+            modifiers: if shift {
+                egui::Modifiers::SHIFT
+            } else {
+                egui::Modifiers::NONE
+            },
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(2);
+    }
+    fn assert_unchanged(s: &Session, doc: &Arc<LoopAnimDoc>, ui: &LoopAnimUiState) {
+        assert_eq!(&edit(s).doc, doc);
+        assert_eq!(s.ui.selected_layer, ui.selected_layer);
+        assert_eq!(s.ui.canvas_mode, ui.canvas_mode);
+        assert_eq!(s.ui.mask.radius, ui.mask.radius);
+        assert_eq!(s.ui.mask.tool, ui.mask.tool);
+        assert_eq!(s.ui.mask.target, ui.mask.target);
+        assert_eq!(
+            s.ui.mask.region_color_tolerance,
+            ui.mask.region_color_tolerance
+        );
+        assert_eq!(s.ui.mask.region_min_area, ui.mask.region_min_area);
+        assert_eq!(s.ui.aspect, ui.aspect);
+        assert_eq!(s.ui.zoom, ui.zoom);
+        assert_eq!(s.ui.pan, ui.pan);
+        assert_eq!(s.ui.path, ui.path);
+        match (&s.ui.playback, &ui.playback) {
+            (Playback::Paused(a), Playback::Paused(b)) => assert_eq!(a, b),
+            (
+                Playback::Playing {
+                    started: a,
+                    position: p,
+                },
+                Playback::Playing {
+                    started: b,
+                    position: q,
+                },
+            ) => {
+                assert_eq!(a, b);
+                assert_eq!(p, q);
+            }
+            _ => panic!("playback changed"),
+        }
+        assert!(edit(s).stroke.is_none());
+        assert!(s.ui.view_drag.is_none() && s.ui.ripple_drag.is_none());
+    }
+    fn scroll(h: &Harness) -> ScrollLayout {
+        h.ctx
+            .data(|data| {
+                data.get_temp::<(ScrollLayout, egui::Rect, ScrollGutter)>(egui::Id::unique(
+                    "loop_anim_panel_scroll_layout",
+                ))
+            })
+            .unwrap()
+            .0
+    }
+
+    #[test]
+    fn mask_progress_pending_and_accepting_frame_submit_two_views() {
+        let _input = crate::key_input::lock_test_input();
+        let render = render_state();
+        for kind in [MaskJobKind::Subject, MaskJobKind::Regions] {
+            let mut h = harness(&render, kind, egui::vec2(1280., 2400.), 1.);
+            h.run_steps(3);
+            let label = if kind == MaskJobKind::Subject {
+                "被写体を選ぶ"
+            } else {
+                "領域を分ける"
+            };
+            let p = h.get_by_label(label).rect().center();
+            pointer(&mut h, p, true);
+            pointer(&mut h, p, false);
+            assert_eq!(h.state().request.unwrap().kind, kind);
+            assert_two_views(&h); // draw_session has accepted, App has not installed phase yet
+            let tx = pending(&mut h.state_mut().session, kind);
+            let started = h.state().now;
+            h.state_mut().session.ui.playback = Playback::Playing {
+                started,
+                position: 0.125,
+            };
+            h.run_steps(1);
+            assert_two_views(&h);
+            assert!(h.get_by_label(label).accesskit_node().is_disabled());
+            let first = trace(&h)[1].1;
+            h.state_mut().now += Duration::from_millis(500);
+            h.run_steps(1);
+            assert_two_views(&h);
+            assert_ne!(first, trace(&h)[1].1, "preview keeps playing while modal");
+            assert!(!job(&h.state().session).cancelled());
+            drop(tx);
+        }
+    }
+
+    #[test]
+    fn mask_progress_canvas_panel_and_footer_reject_edits() {
+        let _input = crate::key_input::lock_test_input();
+        let render = render_state();
+        for playing in [false, true] {
+            let mut h = harness(&render, MaskJobKind::Regions, egui::vec2(1280., 2400.), 1.);
+            let LoopAnimPhase::Editing(editing_state) = &mut h.state_mut().session.phase else {
+                panic!("editing")
+            };
+            let doc = Arc::make_mut(&mut editing_state.doc);
+            let mut other = doc.layers[0].clone();
+            other.id = 2;
+            other.name = "別の効果".into();
+            doc.layers.push(other);
+            // Disabled footer also discards its unconditional camera/aspect sync.
+            doc.camera = Some(CameraMotion::new(AspectRatio::Portrait));
+            let started = h.state().now;
+            if playing {
+                h.state_mut().session.ui.playback = Playback::Playing {
+                    started,
+                    position: 0.25,
+                };
+            }
+            h.state_mut().session.ui.canvas_mode = CanvasMode::Range;
+            let tx = pending(&mut h.state_mut().session, MaskJobKind::Regions);
+            h.run_steps(3);
+            let before = h.state().session.ui.clone();
+            let doc = edit(&h.state().session).doc.clone();
+            let layout = h.state().layout.unwrap();
+            let (edit_rect, preview_rect) = split_canvas(layout.canvas, true);
+            for p in [edit_rect.center(), preview_rect.center()] {
+                pointer(&mut h, p, true);
+                h.event(egui::Event::PointerMoved(p + egui::vec2(20., 12.)));
+                h.run_steps(1);
+                pointer(&mut h, p + egui::vec2(20., 12.), false);
+                wheel(&mut h, p, false);
+                wheel(&mut h, p, true);
+                assert_unchanged(&h.state().session, &doc, &before);
+            }
+            for label in [
+                "プリセット",
+                "領域を分ける",
+                "対象",
+                "別の効果",
+                "中心を置く",
+                "範囲を編集",
+                if playing { "停止" } else { "再生" },
+                "縦横比",
+                "書き出し...",
+                "作業をリセット",
+            ] {
+                let nodes: Vec<_> = h.get_all_by_label(label).collect();
+                assert!(!nodes.is_empty(), "missing disabled control: {label}");
+                let points: Vec<_> = nodes.iter().map(|n| n.rect().center()).collect();
+                assert!(
+                    nodes.iter().all(|n| n.accesskit_node().is_disabled()),
+                    "{label}"
+                );
+                drop(nodes);
+                for p in points {
+                    click(&mut h, p);
+                }
+                assert_unchanged(&h.state().session, &doc, &before);
+            }
+            assert!(!h.state().sliders.is_empty());
+            let rails: Vec<_> = h.state().sliders.iter().map(|r| r.rail_rect).collect();
+            for rail in rails {
+                pointer(&mut h, rail.left_center(), true);
+                h.event(egui::Event::PointerMoved(rail.right_center()));
+                h.run_steps(1);
+                pointer(&mut h, rail.right_center(), false);
+            }
+            h.key_press(egui::Key::Space);
+            h.run_steps(2);
+            assert_unchanged(&h.state().session, &doc, &before);
+            assert!(!job(&h.state().session).cancelled());
+            assert!(h.query_all_by_label("×").next().is_none());
+            drop(tx);
+        }
+    }
+
+    #[test]
+    fn mask_progress_preset_accepting_frame_submits_two_views() {
+        let _input = crate::key_input::lock_test_input();
+        let render = render_state();
+        let mut h = harness(&render, MaskJobKind::Subject, egui::vec2(1093., 614.), 1.);
+        h.run_steps(3);
+        let p = h.get_by_label("プリセット").rect().center();
+        click(&mut h, p);
+        h.run_steps(3);
+        let p = h
+            .get_by_label(crate::loop_anim::presets::PresetKind::Breath.label())
+            .rect()
+            .center();
+        click(&mut h, p);
+        let request = h.state().request.expect("preset mask request");
+        assert_eq!(request.kind, MaskJobKind::Subject);
+        assert_eq!(request.history, MaskJobHistory::ExtendPreset);
+        assert_two_views(&h);
+        assert!(edit(&h.state().session).stroke.is_none());
+    }
+
+    #[test]
+    fn mask_progress_status_prioritizes_progress_fits_band_and_cancels() {
+        let _input = crate::key_input::lock_test_input();
+        let render = render_state();
+        for scale in [1., 2.] {
+            for kind in [MaskJobKind::Subject, MaskJobKind::Regions] {
+                let mut h = harness(
+                    &render,
+                    kind,
+                    egui::vec2(1093. / scale, 614. / scale),
+                    scale,
+                );
+                h.run_steps(3);
+                let status_before = h.state().layout.unwrap().status;
+                assert!(
+                    h.state()
+                        .texts
+                        .clone()
+                        .iter()
+                        .any(|t| t.galley.job.text == NOTICE)
+                );
+                let tx = pending(&mut h.state_mut().session, kind);
+                h.run_steps(3);
+                // Area fades in: geometry and colours are checked after animation_time.
+                h.run_steps(40);
+                let band = h.state().layout.unwrap().status;
+                assert_eq!(band, status_before);
+                assert_eq!(band.width(), 326.);
+                let spinners: Vec<_> = h
+                    .get_all_by_role(egui::accesskit::Role::ProgressIndicator)
+                    .collect();
+                assert_eq!(spinners.len(), 1);
+                assert!(band.expand(0.01).contains_rect(spinners[0].rect()));
+                drop(spinners);
+                let cancel = h.get_by_label("キャンセル");
+                assert!(band.expand(0.01).contains_rect(cancel.rect()));
+                let p = cancel.rect().center();
+                for expected in [kind.label(), "処理が終わるのを待っています…"] {
+                    let texts = h.state().texts.clone();
+                    assert!(!texts.iter().any(|t| t.galley.job.text == NOTICE));
+                    let t = texts
+                        .iter()
+                        .find(|t| t.galley.job.text == expected)
+                        .expect("progress text");
+                    assert!(
+                        band.expand(0.01)
+                            .contains_rect(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                    );
+                    let t = texts
+                        .iter()
+                        .find(|t| t.galley.job.text == "キャンセル")
+                        .unwrap();
+                    assert!(
+                        band.expand(0.01)
+                            .contains_rect(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                    );
+                    if expected == kind.label() {
+                        click(&mut h, p);
+                        h.run_steps(2);
+                    }
+                }
+                assert!(job(&h.state().session).cancelled());
+                assert!(h.get_by_label("キャンセル").accesskit_node().is_disabled());
+                assert_eq!(edit(&h.state().session).notice, NOTICE);
+                drop(tx);
+            }
+        }
+    }
+
+    #[test]
+    fn mask_progress_escape_cancels_without_closing() {
+        let _input = crate::key_input::lock_test_input();
+        let render = render_state();
+        let mut h = harness(&render, MaskJobKind::Subject, egui::vec2(1093., 614.), 1.);
+        let tx = pending(&mut h.state_mut().session, MaskJobKind::Subject);
+        h.run_steps(3);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        assert!(job(&h.state().session).cancelled());
+        assert!(h.get_by_label("キャンセル").accesskit_node().is_disabled());
+        drop(tx);
+    }
+
+    #[test]
+    fn mask_progress_scroll_position_survives_pending_and_return() {
+        let _input = crate::key_input::lock_test_input();
+        let render = render_state();
+        let mut h = harness(&render, MaskJobKind::Regions, egui::vec2(1093., 614.), 1.);
+        h.run_steps(3);
+        let p = scroll(&h).inner.center();
+        for _ in 0..3 {
+            wheel(&mut h, p, false);
+        }
+        h.run_steps(40);
+        let before = scroll(&h);
+        assert!(
+            before.offset.y > 0.,
+            "positive control: panel really scrolled"
+        );
+        let tx = pending(&mut h.state_mut().session, MaskJobKind::Regions);
+        h.run_steps(3);
+        assert_eq!(scroll(&h).offset, before.offset);
+        assert_eq!(scroll(&h).inner, before.inner);
+        wheel(&mut h, p, false);
+        h.run_steps(40);
+        assert_eq!(scroll(&h).offset, before.offset, "only cancel/Esc accepted");
+        tx.send(Err("controlled failure".into())).unwrap();
+        assert!(h.state_mut().session.poll_mask_job().is_some());
+        h.run_steps(3);
+        assert_eq!(scroll(&h).offset, before.offset);
+    }
+
+    #[test]
+    fn mask_progress_snapshot_pending_notice_dark() {
+        let render = render_state();
+        let mut h = harness(&render, MaskJobKind::Subject, egui::vec2(1093., 614.), 1.);
+        let tx = pending(&mut h.state_mut().session, MaskJobKind::Subject);
+        h.run_steps(45);
+        assert_two_views(&h);
+        h.snapshot("loop_anim_mask_progress_pending_notice_dark");
+        drop(tx);
+    }
+}
