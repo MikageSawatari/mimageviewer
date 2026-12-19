@@ -278,7 +278,7 @@
 
 ### 12-19 続きその10: カメラの数値はmasterと同じ入力ごとの反映へ (統括の判断、2026-12-19)
 
-- 続きその10の作業依頼は取り消し、続きその11の指示を採用する。確定の時点を変えると、閉じる・桁の打ち直しなどの新しい組み合わせが出たため、masterの形に戻した。続きその9のカメラ数値の確定待ち/表示一致parser/専用テストを、この判断で撤回する。新しい持ち越し状態やvendorの変更は足さない。
+- 続きその9で採用したカメラの数値欄の確定時反映を取りやめ、masterと同じ入力ごとの反映に戻す。確定の時点を変えると、閉じる・桁の打ち直しなどの新しい組み合わせが出たため、masterの形に戻した。続きその9のカメラ数値の確定待ち/表示一致parser/専用テストを、この判断で撤回する。新しい持ち越し状態やvendorの変更は足さない。
 - 拡大率はその7の通常の有限数parserとto_bitsの変更判定、表示3桁に戻す。位置 X/Y は既存のknobに戻す。PanelSliderのupdate_while_editing転送は利用箇所が無くなるため削除。egui既定のtrueでは変更した文字だけを解析し、フォーカス離脱で表示の丸めを再適用しない (drag_value.rs:533〜557、580〜608)。未編集の精度は保持し、1.2003の表示「1.200」を打ち直した場合は通常の解析で1.2になる。
 - 入力ごとの位置の詰め直しと文字ごとの履歴は従来の動作として残す。入力途中の位置を保つ改善はバックログ候補とし、今回は直さない。マニュアルのEnter/フォーカス離脱で反映する説明も撤去する。
 - camera_zoom_retyping_displayed_precision_applies_real_edit を追加し、1.2001/1.2003から「1.200」への打ち直しをbitsで検査する。camera_zoom_focus_round_trips_preserve_bits_and_report_no_change (位置X/Yも含む)、camera_zoom_deleting_last_digit_applies_real_edit_and_restores_export_candidateは維持し、後者は入力ごとの反映を検査する形へ戻す。camera_numeric_text_commits_once_without_intermediate_position_clampingは仕様が成り立たなくなるため削除する。
