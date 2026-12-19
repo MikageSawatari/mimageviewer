@@ -49,6 +49,7 @@ impl From<bool> for PressAcceptance {
 
 #[derive(Clone)]
 struct Capture {
+    pressed_at: egui::EdgeTime,
     line_origin: Option<[f32; 2]>,
     origin: egui::Pos2,
     moved: bool,
@@ -80,6 +81,8 @@ pub(super) enum Sample {
         button: egui::PointerButton,
         input: I,
         click_count: Option<u32>,
+        edge_time: Option<egui::EdgeTime>,
+        long_press: bool,
         dragged: bool,
         line_origin: Option<[f32; 2]>,
         holds: ViewHolds,
@@ -193,6 +196,8 @@ fn emit(
         button,
         input,
         click_count,
+        edge_time: None,
+        long_press: false,
         dragged: false,
         line_origin: None,
         holds,
@@ -227,11 +232,12 @@ pub(super) fn pointer_inputs(
     {
         owner.position = ctx.input(|i| i.pointer.interact_pos());
     }
-    let mut clicks = ctx.input(|i| {
+    let mut edges = ctx.input(|i| {
         i.pointer
-            .released_buttons_with_click_counts()
+            .button_edges()
             .collect::<std::collections::VecDeque<_>>()
     });
+    let fallback_time = ctx.input(|i| egui::EdgeTime::from(i.time));
     let holds = ViewHolds::read(ctx, keymap);
     let mut modifiers = ctx.input(|i| i.modifiers);
     let mut focused = if events
@@ -253,18 +259,27 @@ pub(super) fn pointer_inputs(
     // A release belongs to the current capture only. The next press is not
     // inspected until dispatch has applied this sample's document/view changes.
     for (ordinal, event) in events {
-        let click_count = match &event {
+        // Canonical edge times already include egui's timestamp validation and
+        // frame-time fallback. Consume all buttons in raw order, not just ours.
+        let key = match &event {
             egui::Event::PointerButton {
-                button,
-                pressed: false,
-                ..
-            }
-            | egui::Event::PointerButtonReleased { button, .. } => clicks
-                .pop_front()
-                .filter(|(b, _)| b == button)
-                .and_then(|(_, click)| click.map(|(_, count)| count)),
+                button, pressed, ..
+            } => Some((*button, *pressed)),
+            egui::Event::PointerButtonReleased { button, .. } => Some((*button, false)),
             _ => None,
         };
+        let edge = key.and_then(|(button, pressed)| {
+            if edges
+                .front()
+                .is_some_and(|e| e.button == button && e.pressed == pressed)
+            {
+                edges.pop_front()
+            } else {
+                None
+            }
+        });
+        let click_count = edge.and_then(|e| e.click.map(|(_, count)| count));
+        let edge_time = edge.map_or(fallback_time, |e| e.time);
         match event {
             egui::Event::PointerButton {
                 pos,
@@ -289,6 +304,7 @@ pub(super) fn pointer_inputs(
                     };
                     if acceptance.accepted {
                         owner.captures[index] = Some(Capture {
+                            pressed_at: edge_time,
                             line_origin: acceptance.line_origin,
                             origin: pos,
                             moved: false,
@@ -310,6 +326,9 @@ pub(super) fn pointer_inputs(
                     let sample = Sample::Pointer {
                         button,
                         input: I::Release(pos, modifiers),
+                        edge_time: Some(edge_time),
+                        long_press: edge_time.since(capture.pressed_at)
+                            > ctx.options(|o| o.input_options.max_click_duration),
                         line_origin: capture.line_origin,
                         click_count,
                         dragged: capture.moved

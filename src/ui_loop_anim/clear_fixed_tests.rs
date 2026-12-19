@@ -781,6 +781,183 @@ mod gpu_tests {
         }
     }
 
+    fn line_input_harness(render: &egui_wgpu::RenderState) -> Harness {
+        let mut doc = super::super::tests::document();
+        doc.layers.truncate(1);
+        doc.work_size = [128, 64];
+        doc.basis.composed_size = doc.work_size;
+        let mut h = harness(render, doc);
+        h.set_size(egui::vec2(1093., 900.));
+        h.run_steps(3);
+        click(&mut h, "流れ");
+        h.ctx.options_mut(|o| {
+            o.input_options.max_double_click_delay = 0.3;
+            o.input_options.max_click_duration = 0.8;
+        });
+        h
+    }
+
+    fn timed_line_clicks(h: &mut Harness, clicks: &[(egui::Pos2, f64, f64)]) {
+        // Harness::event queues one frame per event. Write RawInput directly
+        // so every press/release below is dispatched in the SAME frame.
+        let input = h.input_mut();
+        input.time = Some(5.);
+        input.input_clock = Some(5.);
+        input.events.clear();
+        for &(pos, press, release) in clicks {
+            for (pressed, time) in [(true, press), (false, release)] {
+                input.events.push(egui::Event::PointerButtonTime {
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    time,
+                });
+                input.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+        }
+        h.run_steps(1);
+    }
+
+    #[test]
+    fn line_clicks_batched_in_one_frame_use_each_release_edge_time() {
+        let render = render_state();
+        for interval in [1.0, 0.2] {
+            let mut h = line_input_harness(&render);
+            let paint = h
+                .ctx
+                .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("loop_edit_paint")))
+                .unwrap();
+            // A distinct existing point makes double-click confirmation valid.
+            session_mut(h.state_mut()).ui.path.push([0.2, 0.2]);
+            super::super::canvas_input::begin_test_releases(&h.ctx);
+            timed_line_clicks(
+                &mut h,
+                &[
+                    (paint.center(), 1., 1.05),
+                    (paint.center(), 1. + interval, 1.05 + interval),
+                ],
+            );
+            let releases = super::super::canvas_input::take_test_releases(&h.ctx);
+            assert_eq!(releases.len(), 2, "both releases must reach the line owner");
+            let LoopAnimEffect::Flow(p) = &edit(h.state()).doc.layers[0].effect else {
+                unreachable!()
+            };
+            if interval > 0.3 {
+                assert_eq!(session(h.state()).ui.path.len(), 3);
+                assert!(p.paths.is_empty());
+            } else {
+                assert!(session(h.state()).ui.path.is_empty());
+                assert_eq!(p.paths.len(), 1);
+                assert_eq!(p.paths[0].len(), 2);
+            }
+        }
+    }
+
+    #[test]
+    fn line_long_hold_starts_a_new_click_sequence_even_with_long_double_delay() {
+        let render = render_state();
+        let mut h = line_input_harness(&render);
+        // Windows can allow double-click intervals longer than a click's hold.
+        h.ctx
+            .options_mut(|o| o.input_options.max_double_click_delay = 2.);
+        let pos = h
+            .ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("loop_edit_paint")))
+            .unwrap()
+            .center();
+        timed_line_clicks(&mut h, &[(pos, 1., 1.05), (pos, 1.1, 2.1)]);
+        assert_eq!(session(h.state()).ui.path.len(), 2);
+        let click = session(h.state()).ui.line_input.as_ref().unwrap();
+        assert!(
+            click.time.input.is_some(),
+            "hold duration must use edge times too"
+        );
+        let LoopAnimEffect::Flow(p) = &edit(h.state()).doc.layers[0].effect else {
+            unreachable!()
+        };
+        assert!(p.paths.is_empty());
+    }
+
+    #[test]
+    fn line_view_operations_break_click_sequence_without_losing_draft_points() {
+        let render = render_state();
+        for wheel in [true, false] {
+            let mut h = line_input_harness(&render);
+            let pos = h
+                .ctx
+                .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("loop_edit_paint")))
+                .unwrap()
+                .center();
+            let button = |h: &mut Harness, pos, button, pressed| {
+                h.input_mut().events = vec![egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }];
+                h.run_steps(1);
+            };
+            for pressed in [true, false] {
+                button(&mut h, pos, egui::PointerButton::Primary, pressed);
+            }
+            assert!(session(h.state()).ui.line_input.is_some());
+            if wheel {
+                h.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0., 100.),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                });
+                h.run_steps(1);
+                assert!(session(h.state()).ui.zoom > 1.);
+            } else {
+                button(&mut h, pos, egui::PointerButton::Middle, true);
+                h.event(egui::Event::PointerMoved(pos + egui::vec2(12., 0.)));
+                h.run_steps(1);
+                button(
+                    &mut h,
+                    pos + egui::vec2(12., 0.),
+                    egui::PointerButton::Middle,
+                    false,
+                );
+                assert!(session(h.state()).ui.pan.length() > 1.);
+            }
+            assert!(session(h.state()).ui.line_input.is_none());
+            for pressed in [true, false] {
+                button(&mut h, pos, egui::PointerButton::Primary, pressed);
+            }
+            assert_eq!(session(h.state()).ui.path.len(), 2);
+            let LoopAnimEffect::Flow(p) = &edit(h.state()).doc.layers[0].effect else {
+                unreachable!()
+            };
+            assert!(p.paths.is_empty());
+        }
+    }
+
+    #[test]
+    fn line_margin_click_does_not_pair_with_nearby_image_click() {
+        let render = render_state();
+        let mut h = line_input_harness(&render);
+        let paint = h
+            .ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("loop_edit_paint")))
+            .unwrap();
+        let outside = egui::pos2(paint.left() - 1., paint.center().y);
+        let inside = egui::pos2(paint.left() + 1., paint.center().y);
+        assert!(outside.distance(inside) < h.ctx.options(|o| o.input_options.max_click_dist));
+        timed_line_clicks(&mut h, &[(outside, 1., 1.05), (inside, 1.1, 1.15)]);
+        assert_eq!(session(h.state()).ui.path.len(), 1);
+        let LoopAnimEffect::Flow(p) = &edit(h.state()).doc.layers[0].effect else {
+            unreachable!()
+        };
+        assert!(p.paths.is_empty());
+    }
+
     #[test]
     fn layer_preset_switches_from_camera_to_new_layer_settings() {
         let render = render_state();

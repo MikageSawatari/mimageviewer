@@ -353,3 +353,10 @@
 - 直前の「同じframe」という記載はテストの前提違いだった。egui_kittest 0.38.0のHarness::step (registryのsrc/lib.rs:389付近) はキューのイベント一件ごとにstep_implする。h.event(解放)→key_press_modifiers(Ctrl,Z)は、解放→ModifiersChanged→Z down→Z up→ModifiersChangedを別frameで送り、解放のdispatchはUndoより前。最終状態が正しくても「解放は一切dispatchしない」というassertは成立しない。
 - 製品の入力処理は変えない。テストにframe/pass、解放/Undoキーの入力、前後のrevision、実際の解放dispatchを記録する。元のキュー順序の線/筆では解放がUndoより前であること、RawInput.eventsへ直接まとめた線ではUndoと解放が同じframeに入り、古い解放がdispatchされないことを検査する。筆はstroke中のUndoをcanvas_shortcutsの既存ガードが受けないため、解放後Undoの経路を検査する。
 - Undo適用をrevisionとキー入力で確認してから、それ以後に古い解放が無いことを検査する。追加の移動とidle frameでもdoc/stroke/path/line_inputが復活しないことを検査する。失敗時の記録にはbrush/batchedを含め、経路と時刻を区別できるようにする。実装担当はcargo/GPUの実行をしていないので、実フレーム番号は依頼者のテスト出力で確認する。
+
+### 追補その11: 線のクリック列の時刻と区切り (2026-12-19)
+
+- 線の解放時刻はフレーム時刻ではなくpointer.button_edges()のEdgeTimeを運び、LineClick同士はEdgeTime::sinceで比較する。両端の入力時刻が分かる場合だけ実間隔を使い、不明な場合はeguiと同じくフレーム時刻へ戻る。Captureは押下のEdgeTimeも保持し、max_click_durationを超える長押しは前のクリックとつなげず、新しい列の1点目とする。
+- ホイールズーム、中ボタン/Spaceのパン、スクラブズームを受理したら直前のクリック記録だけを消す。押下中のCapture.line_originは変更せず、始点は押したときの画像座標を保持する。画像外の単独クリックも列を切り、点を加えない。余白から始まるドラッグの有効な端点を加える規則と、波紋の入力は変えない。
+- 同じRawInputに実時刻1秒差/0.2秒差の2解放を入れる検査、ズーム/パン後の同じ画面位置、余白の直外から直内、長いOSダブルクリック間隔の中の長押しの検査を追加する。描画の再pass後の入力を読むのではなく、実際の入力経路とpath/確定した線を検査する。
+- 線の入力では、1フレームの中に複数の操作 (押す・離す・ショートカットなど) が重なる組み合わせは扱わず、「線を確定」のボタンでも確定できるため、ダブルクリックの判定に残る端の場合は直さない (統括決定、2026-12-19)。

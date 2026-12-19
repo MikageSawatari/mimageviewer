@@ -137,10 +137,11 @@ struct LoopAnimUiState {
 }
 
 // Only accepted line releases participate; egui's global click history is
-// intentionally ignored. Press-time work coordinates live in PointerOwner.
+// intentionally ignored. EdgeTime preserves real intervals through frame stalls.
+// Press-time work coordinates live in PointerOwner.
 #[derive(Clone)]
 struct LineClick {
-    time: f64,
+    time: egui::EdgeTime,
     position: egui::Pos2,
 }
 type LineInput = Option<LineClick>;
@@ -194,6 +195,8 @@ struct CanvasInput {
     clicked: bool,
     line_origin: Option<[f32; 2]>,
     time: f64,
+    edge_time: Option<egui::EdgeTime>,
+    long_press: bool,
     click_options: egui::InputOptions,
     focused: bool,
 }
@@ -2483,22 +2486,29 @@ fn handle_canvas_input(
         state.line_input = None;
         return changed;
     };
+    let end = transform.inverse(position);
+    if !input.dragged && end.is_none() {
+        // A standalone margin click breaks the sequence without adding a point.
+        // Drags still contribute whichever of their two endpoints is in bounds.
+        state.line_input = None;
+        return changed;
+    }
+    let time = input.edge_time.unwrap_or_else(|| input.time.into());
     let previous = state.line_input.take();
     let double_clicked = !input.dragged
+        // A long hold begins a new sequence even when the OS double-click
+        // interval is longer than egui's maximum click duration.
+        && !input.long_press
         && previous.is_some_and(|click| {
-            let elapsed = input.time - click.time;
+            let elapsed = time.since(click.time);
             elapsed >= 0.
                 && elapsed <= input.click_options.max_double_click_delay
                 && click.position.distance(position) <= input.click_options.max_click_dist
         });
     if !input.dragged && !double_clicked {
-        state.line_input = Some(LineClick {
-            time: input.time,
-            position,
-        });
+        state.line_input = Some(LineClick { time, position });
     }
     if !double_clicked {
-        let end = input.pointer.and_then(|p| transform.inverse(p));
         // Duration alone is not a drag. A threshold crossing is sticky even if
         // the cursor returns to its origin; the transport measures it in points.
         for point in input
@@ -2746,56 +2756,73 @@ fn canvas(
         !protected,
         keymap,
         |sample| {
-            let (button, input, click_count, holds, dragged, line_origin) = match sample {
-                mask::Sample::Wheel {
-                    brush_notches,
-                    position,
-                    input,
-                    ordinal,
-                } => {
-                    let brush_notches = brush_notches.filter(|_| {
-                        canvas_input_owner(&edit.doc, state) == InputOwner::Mask
-                            && matches!(
-                                state.mask.tool,
-                                Tool::Brush | Tool::EdgeBrush | Tool::GapFillBrush
-                            )
-                    });
-                    let accepted = position.is_some_and(|p| rect.contains(p))
-                        && brush_notches.map_or(input.delta.y != 0., |n| n.abs() > f32::EPSILON);
-                    if accepted {
-                        if let Some(notches) = brush_notches {
-                            state.mask.radius = crate::manual_mask_tools::brush_radius_after_wheel(
-                                state.mask.radius,
-                                notches,
-                                1.,
-                                512.,
+            let (button, input, click_count, holds, dragged, line_origin, edge_time, long_press) =
+                match sample {
+                    mask::Sample::Wheel {
+                        brush_notches,
+                        position,
+                        input,
+                        ordinal,
+                    } => {
+                        let brush_notches = brush_notches.filter(|_| {
+                            canvas_input_owner(&edit.doc, state) == InputOwner::Mask
+                                && matches!(
+                                    state.mask.tool,
+                                    Tool::Brush | Tool::EdgeBrush | Tool::GapFillBrush
+                                )
+                        });
+                        let accepted = position.is_some_and(|p| rect.contains(p))
+                            && brush_notches
+                                .map_or(input.delta.y != 0., |n| n.abs() > f32::EPSILON);
+                        if accepted {
+                            if let Some(notches) = brush_notches {
+                                state.mask.radius =
+                                    crate::manual_mask_tools::brush_radius_after_wheel(
+                                        state.mask.radius,
+                                        notches,
+                                        1.,
+                                        512.,
+                                    );
+                            } else {
+                                // View changes break screen-space click pairs,
+                                // but leave any captured press-time work point intact.
+                                state.line_input = None;
+                                state.zoom =
+                                    (state.zoom * (input.delta.y * 0.002).exp()).clamp(0.1, 16.);
+                            }
+                            crate::wheel_input::consume_wheel_segment(
+                                ctx,
+                                crate::wheel_input::WheelSegment {
+                                    input,
+                                    // Consumption uses the raw interval, not this diagnostic value.
+                                    vertical_before_axis_mapping: 0.,
+                                    first_raw_ordinal: Some(ordinal),
+                                    last_raw_ordinal: Some(ordinal),
+                                },
                             );
-                        } else {
-                            state.zoom =
-                                (state.zoom * (input.delta.y * 0.002).exp()).clamp(0.1, 16.);
                         }
-                        crate::wheel_input::consume_wheel_segment(
-                            ctx,
-                            crate::wheel_input::WheelSegment {
-                                input,
-                                // Consumption uses the raw interval, not this diagnostic value.
-                                vertical_before_axis_mapping: 0.,
-                                first_raw_ordinal: Some(ordinal),
-                                last_raw_ordinal: Some(ordinal),
-                            },
-                        );
+                        return Ok(accepted.into());
                     }
-                    return Ok(accepted.into());
-                }
-                mask::Sample::Pointer {
-                    button,
-                    input,
-                    click_count,
-                    dragged,
-                    line_origin,
-                    holds,
-                } => (button, input, click_count, holds, dragged, line_origin),
-            };
+                    mask::Sample::Pointer {
+                        button,
+                        input,
+                        click_count,
+                        dragged,
+                        line_origin,
+                        edge_time,
+                        long_press,
+                        holds,
+                    } => (
+                        button,
+                        input,
+                        click_count,
+                        holds,
+                        dragged,
+                        line_origin,
+                        edge_time,
+                        long_press,
+                    ),
+                };
             let pan_held = holds.pan;
             let scrub_held = holds.scrub;
             if (input.pressed() || input.secondary())
@@ -2822,6 +2849,7 @@ fn canvas(
             // release cannot end the next pan/zoom started later in this same list.
             if let Some(mode) = state.view_drag {
                 if mode.button() == button {
+                    state.line_input = None;
                     if input.down()
                         && let Some(pos) = input.position()
                     {
@@ -2857,6 +2885,7 @@ fn canvas(
                 // against the current pan/zoom transform.
                 if button != primary
                     || !input.released()
+                    || state.canvas_mode != CanvasMode::Effect
                     || !edit.doc.layers.iter().any(|l| {
                         Some(l.id) == state.selected_layer
                             && matches!(l.effect, LoopAnimEffect::Flow(_) | LoopAnimEffect::Sway(_))
@@ -2881,6 +2910,7 @@ fn canvas(
                 && (button == middle || (can_pan && (pan_held || scrub_held)))
                 && let Some(start) = input.position()
             {
+                state.line_input = None;
                 if edit.stroke.is_some() {
                     edit.sync_stroke(render)?;
                     edit.apply_mask_cleanup(
@@ -2936,6 +2966,8 @@ fn canvas(
                     released: input.released(),
                     clicked: click_count.is_some(),
                     line_origin,
+                    edge_time,
+                    long_press,
                     time: ctx.input(|i| i.time),
                     click_options: ctx.options(|o| o.input_options),
                     focused: true,
