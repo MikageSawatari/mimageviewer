@@ -32,8 +32,24 @@ impl Default for PointerOwner {
         }
     }
 }
+// Dispatch resolves a line press using the transform at that exact sample.
+// The transport owns the resulting work point until its matching release.
+pub(super) struct PressAcceptance {
+    pub accepted: bool,
+    pub line_origin: Option<[f32; 2]>,
+}
+impl From<bool> for PressAcceptance {
+    fn from(accepted: bool) -> Self {
+        Self {
+            accepted,
+            line_origin: None,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Capture {
+    line_origin: Option<[f32; 2]>,
     origin: egui::Pos2,
     moved: bool,
     scope: PointerScope,
@@ -65,6 +81,7 @@ pub(super) enum Sample {
         input: I,
         click_count: Option<u32>,
         dragged: bool,
+        line_origin: Option<[f32; 2]>,
         holds: ViewHolds,
     },
     Wheel {
@@ -164,19 +181,20 @@ fn remaining_events(ctx: &egui::Context) -> Vec<(u32, egui::Event)> {
 }
 
 fn emit(
-    dispatch: &mut impl FnMut(Sample) -> Result<bool, String>,
+    dispatch: &mut impl FnMut(Sample) -> Result<PressAcceptance, String>,
     emitted: &mut bool,
     button: egui::PointerButton,
     input: I,
     click_count: Option<u32>,
     holds: ViewHolds,
-) -> Result<bool, String> {
+) -> Result<PressAcceptance, String> {
     *emitted = true;
     dispatch(Sample::Pointer {
         button,
         input,
         click_count,
         dragged: false,
+        line_origin: None,
         holds,
     })
 }
@@ -189,7 +207,7 @@ pub(super) fn pointer_inputs(
     scope: PointerScope,
     enabled: bool,
     keymap: &crate::keymap::Keymap,
-    mut dispatch: impl FnMut(Sample) -> Result<bool, String>,
+    mut dispatch: impl FnMut(Sample) -> Result<PressAcceptance, String>,
 ) -> Result<(), String> {
     let frame = ctx.cumulative_frame_nr();
     if owner.processed(frame) {
@@ -257,9 +275,8 @@ pub(super) fn pointer_inputs(
                 owner.position = Some(pos);
                 let index = BUTTONS.iter().position(|b| *b == button).unwrap();
                 if pressed {
-                    if enabled
-                        && focused
-                        && emit(
+                    let acceptance = if enabled && focused {
+                        emit(
                             &mut dispatch,
                             &mut emitted,
                             button,
@@ -267,8 +284,12 @@ pub(super) fn pointer_inputs(
                             None,
                             holds,
                         )?
-                    {
+                    } else {
+                        false.into()
+                    };
+                    if acceptance.accepted {
                         owner.captures[index] = Some(Capture {
+                            line_origin: acceptance.line_origin,
                             origin: pos,
                             moved: false,
                             scope,
@@ -289,6 +310,7 @@ pub(super) fn pointer_inputs(
                     let sample = Sample::Pointer {
                         button,
                         input: I::Release(pos, modifiers),
+                        line_origin: capture.line_origin,
                         click_count,
                         dragged: capture.moved
                             || capture.origin.distance(pos)
@@ -381,7 +403,9 @@ pub(super) fn pointer_inputs(
                         position: owner.position,
                         input,
                         ordinal,
-                    })? {
+                    })?
+                    .accepted
+                    {
                         // Reproject a held pointer after this exact view/radius
                         // change. Batching wheel with Press must equal two frames.
                         for (button, capture) in BUTTONS.into_iter().zip(&mut owner.captures) {

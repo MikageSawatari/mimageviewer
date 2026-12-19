@@ -25,7 +25,7 @@ pub(super) fn state() -> LoopAnimUiState {
         zoom: 1.0,
         pan: egui::Vec2::ZERO,
         path: Vec::new(),
-        line_input: LineInput::Idle,
+        line_input: None,
         ripple_drag: None,
         short_space: None,
         mask: MaskUi::default(),
@@ -289,6 +289,7 @@ pub(super) fn document() -> LoopAnimDoc {
 fn pointer_input(position: egui::Pos2) -> CanvasInput {
     CanvasInput {
         pointer: Some(position),
+        click_options: egui::InputOptions::default(),
         focused: true,
         ..Default::default()
     }
@@ -532,7 +533,7 @@ fn flow_and_sway_handlers_start_without_fixed_default_lines() {
             1.0,
             egui::Vec2::ZERO,
         );
-        // egui reports the second press at B as both clicked and double_clicked.
+        // The second nearby line release confirms, independently of egui counts.
         for (index, point) in [[0.2, 0.3], [0.8, 0.7], [0.8, 0.7]].into_iter().enumerate() {
             let changed = handle_canvas_input(
                 &mut doc,
@@ -540,7 +541,8 @@ fn flow_and_sway_handlers_start_without_fixed_default_lines() {
                 &transform,
                 CanvasInput {
                     clicked: true,
-                    double_clicked: index == 2,
+                    released: true,
+                    time: index as f64 * 0.1,
                     ..pointer_input(transform.point(point))
                 },
             );
@@ -573,14 +575,15 @@ fn flow_and_sway_handlers_discard_single_point_and_zero_length_paths() {
         );
         let position = transform.point([0.3, 0.4]);
         for _ in 0..limits::MAX_FLOW_PATHS + limits::MAX_ROOT_PATHS {
-            for double_clicked in [false, true] {
+            for time in [0., 0.1] {
                 assert!(!handle_canvas_input(
                     &mut doc,
                     &mut state,
                     &transform,
                     CanvasInput {
                         clicked: true,
-                        double_clicked,
+                        released: true,
+                        time,
                         ..pointer_input(position)
                     }
                 ));

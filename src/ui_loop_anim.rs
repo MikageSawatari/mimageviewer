@@ -136,18 +136,14 @@ struct LoopAnimUiState {
     view_drag: Option<ViewDrag>,
 }
 
-// One owner for the active line press and the next-click boundary after a drag.
-// The origin is resolved in work coordinates at press time; None means margin.
-#[derive(Clone, Default)]
-enum LineInput {
-    #[default]
-    Idle,
-    AfterDrag,
-    Pressed {
-        origin: Option<[f32; 2]>,
-        suppress_double: bool,
-    },
+// Only accepted line releases participate; egui's global click history is
+// intentionally ignored. Press-time work coordinates live in PointerOwner.
+#[derive(Clone)]
+struct LineClick {
+    time: f64,
+    position: egui::Pos2,
 }
+type LineInput = Option<LineClick>;
 
 fn show_selected_settings(state: &mut LoopAnimUiState) {
     state.camera_settings_open = false;
@@ -196,7 +192,9 @@ struct CanvasInput {
     held: bool,
     released: bool,
     clicked: bool,
-    double_clicked: bool,
+    line_origin: Option<[f32; 2]>,
+    time: f64,
+    click_options: egui::InputOptions,
     focused: bool,
 }
 
@@ -255,7 +253,7 @@ fn set_canvas_target(
             crate::mask_edit::mask_interruption_cleanup(true),
         );
         state.path.clear();
-        state.line_input = LineInput::Idle;
+        state.line_input = None;
         state.ripple_drag = None;
         state.view_drag = None;
         state.short_space = None;
@@ -713,7 +711,7 @@ impl Session {
                 zoom: 1.,
                 pan: egui::Vec2::ZERO,
                 path: Vec::new(),
-                line_input: LineInput::Idle,
+                line_input: None,
                 ripple_drag: None,
                 short_space: None,
                 mask: MaskUi::default(),
@@ -998,6 +996,9 @@ impl Editing {
     }
     fn history_ui_boundary(&mut self, state: &mut LoopAnimUiState, previous_index: Option<usize>) {
         state.pending_settings_scroll = None;
+        // History already owns stroke cleanup; silently retire physical holds
+        // so their queued releases cannot become fresh clicks in the restored doc.
+        state.mask.pointer.cancel();
         self.apply_mask_cleanup(
             &mut state.mask,
             crate::mask_edit::mask_interruption_cleanup(true),
@@ -1029,7 +1030,7 @@ impl Editing {
             state.aspect = camera.aspect;
         }
         state.path.clear();
-        state.line_input = LineInput::Idle;
+        state.line_input = None;
         state.ripple_drag = None;
         state.view_drag = None;
         state.short_space = None;
@@ -1876,7 +1877,7 @@ fn camera_frame_controls(
 }
 
 fn finish_path(ui_state: &mut LoopAnimUiState, doc: &mut LoopAnimDoc) -> bool {
-    ui_state.line_input = LineInput::Idle;
+    ui_state.line_input = None;
     if ui_state.path.len() < limits::MIN_PATH_POINTS
         || !ui_state.path.windows(2).any(|pair| pair[0] != pair[1])
     {
@@ -2054,7 +2055,6 @@ fn panel_body_with_palette(
                     mask: AnimMask::default(),
                 });
                 set_target(state, Some(id), mode);
-                state.pending_settings_scroll = Some(SettingsScrollTarget::Selection);
                 changed = true;
                 ui.close();
             }
@@ -2077,8 +2077,7 @@ fn panel_body_with_palette(
             );
             changed |= row.enabled_changed;
             if row.selected {
-                state.camera_settings_open = false;
-                state.pending_settings_scroll = Some(SettingsScrollTarget::Selection);
+                show_selected_settings(state);
                 set_target(state, Some(layer.id), mode);
             }
             if row.remove {
@@ -2124,8 +2123,7 @@ fn panel_body_with_palette(
         );
         changed |= row.enabled_changed;
         if row.selected {
-            state.camera_settings_open = false;
-            state.pending_settings_scroll = Some(SettingsScrollTarget::Selection);
+            show_selected_settings(state);
             set_target(state, None, mode);
         }
         if row.remove {
@@ -2136,11 +2134,10 @@ fn panel_body_with_palette(
             }
         }
     } else if ui.button("動かさない範囲を追加").clicked() {
-        state.camera_settings_open = false;
+        show_selected_settings(state);
         doc.freeze = Some(initial_freeze(doc.work_size));
         doc.freeze_enabled = true;
         set_target(state, None, mode);
-        state.pending_settings_scroll = Some(SettingsScrollTarget::Selection);
         changed = true;
     }
     if doc.camera.is_some() {
@@ -2242,7 +2239,7 @@ fn panel_body_with_palette(
                                 _ => (),
                             }
                             state.path.clear();
-                            state.line_input = LineInput::Idle;
+                            state.line_input = None;
                             changed = true;
                         }
                     }
@@ -2408,6 +2405,7 @@ fn handle_canvas_input(
 ) -> bool {
     if !input.focused {
         state.ripple_drag = None;
+        state.line_input = None;
         return false;
     }
     let Some(layer) = doc
@@ -2416,10 +2414,12 @@ fn handle_canvas_input(
         .find(|layer| Some(layer.id) == state.selected_layer)
     else {
         state.ripple_drag = None;
+        state.line_input = None;
         return false;
     };
     let mut changed = false;
     if let LoopAnimEffect::Ripple(params) = &mut layer.effect {
+        state.line_input = None;
         if state
             .ripple_drag
             .as_ref()
@@ -2476,32 +2476,34 @@ fn handle_canvas_input(
         return changed;
     }
     state.ripple_drag = None;
-    if let Some(position) = input.pressed_at {
-        let suppress_double = matches!(state.line_input, LineInput::AfterDrag);
-        state.line_input = LineInput::Pressed {
-            origin: transform.inverse(position),
-            suppress_double,
-        };
-    }
-    if !input.released && !input.clicked && !input.double_clicked {
+    if !input.released {
         return changed;
     }
-    let (origin, pressed, suppress_double) = match std::mem::take(&mut state.line_input) {
-        LineInput::Pressed {
-            origin,
-            suppress_double,
-        } => (origin, true, suppress_double),
-        LineInput::AfterDrag => (None, false, true),
-        LineInput::Idle => (None, false, false),
+    let Some(position) = input.pointer else {
+        state.line_input = None;
+        return changed;
     };
-    let double_clicked = input.double_clicked && !input.dragged && !suppress_double;
-    if !double_clicked && (input.clicked || pressed) {
+    let previous = state.line_input.take();
+    let double_clicked = !input.dragged
+        && previous.is_some_and(|click| {
+            let elapsed = input.time - click.time;
+            elapsed >= 0.
+                && elapsed <= input.click_options.max_double_click_delay
+                && click.position.distance(position) <= input.click_options.max_click_dist
+        });
+    if !input.dragged && !double_clicked {
+        state.line_input = Some(LineClick {
+            time: input.time,
+            position,
+        });
+    }
+    if !double_clicked {
         let end = input.pointer.and_then(|p| transform.inverse(p));
         // Duration alone is not a drag. A threshold crossing is sticky even if
         // the cursor returns to its origin; the transport measures it in points.
         for point in input
             .dragged
-            .then_some(origin)
+            .then_some(input.line_origin)
             .flatten()
             .into_iter()
             .chain(end)
@@ -2519,9 +2521,6 @@ fn handle_canvas_input(
                 state.path.push(point);
             }
         }
-    }
-    if input.dragged {
-        state.line_input = LineInput::AfterDrag;
     }
     if double_clicked {
         changed |= finish_path(state, doc);
@@ -2747,7 +2746,7 @@ fn canvas(
         !protected,
         keymap,
         |sample| {
-            let (button, input, click_count, holds, dragged) = match sample {
+            let (button, input, click_count, holds, dragged, line_origin) = match sample {
                 mask::Sample::Wheel {
                     brush_notches,
                     position,
@@ -2786,29 +2785,30 @@ fn canvas(
                             },
                         );
                     }
-                    return Ok(accepted);
+                    return Ok(accepted.into());
                 }
                 mask::Sample::Pointer {
                     button,
                     input,
                     click_count,
                     dragged,
+                    line_origin,
                     holds,
-                } => (button, input, click_count, holds, dragged),
+                } => (button, input, click_count, holds, dragged, line_origin),
             };
             let pan_held = holds.pan;
             let scrub_held = holds.scrub;
             if (input.pressed() || input.secondary())
                 && input.position().is_some_and(|p| !rect.contains(p))
             {
-                return Ok(false);
+                return Ok(false.into());
             }
             if matches!(input, I::Cancel) {
                 if state.view_drag.is_some_and(|mode| mode.button() == button) {
                     state.view_drag = None;
                 }
                 if button == primary {
-                    state.line_input = LineInput::Idle;
+                    state.line_input = None;
                     edit.sync_stroke(render)?;
                     edit.apply_mask_cleanup(
                         &mut state.mask,
@@ -2816,7 +2816,7 @@ fn canvas(
                     );
                     state.ripple_drag = None;
                 }
-                return Ok(false);
+                return Ok(false.into());
             }
             // A view stream owns its samples through its own terminal. An older
             // release cannot end the next pan/zoom started later in this same list.
@@ -2850,13 +2850,19 @@ fn canvas(
                     if input.released() {
                         state.view_drag = None;
                     }
-                    return Ok(false);
+                    return Ok(false.into());
                 }
                 // A middle-button pan does not swallow a primary line release.
                 // Keep its press-time work point and resolve only its endpoint
                 // against the current pan/zoom transform.
-                if button != primary || !matches!(state.line_input, LineInput::Pressed { .. }) {
-                    return Ok(false);
+                if button != primary
+                    || !input.released()
+                    || !edit.doc.layers.iter().any(|l| {
+                        Some(l.id) == state.selected_layer
+                            && matches!(l.effect, LoopAnimEffect::Flow(_) | LoopAnimEffect::Sway(_))
+                    })
+                {
+                    return Ok(false.into());
                 }
             }
             let gesture = edit.stroke.as_ref().map(|s| &s.gesture);
@@ -2898,10 +2904,10 @@ fn canvas(
                     }
                 });
                 state.short_space = None;
-                return Ok(true);
+                return Ok(true.into());
             }
             if button != primary {
-                return Ok(false);
+                return Ok(false.into());
             }
             let canvas_from_work =
                 CanvasTransform::fit(rect.shrink(8.), edit.doc.work_size, state.zoom, state.pan);
@@ -2918,7 +2924,7 @@ fn canvas(
             {
                 // Pan may start in the canvas margin. Editing still starts inside
                 // the work image, after the ordered pan decision has declined it.
-                return Ok(false);
+                return Ok(false.into());
             }
             if canvas_input_owner(&edit.doc, state) == InputOwner::Effect {
                 let mut next = (*edit.doc).clone();
@@ -2929,7 +2935,9 @@ fn canvas(
                     held: input.down(),
                     released: input.released(),
                     clicked: click_count.is_some(),
-                    double_clicked: click_count == Some(2),
+                    line_origin,
+                    time: ctx.input(|i| i.time),
+                    click_options: ctx.options(|o| o.input_options),
                     focused: true,
                 };
                 if handle_canvas_input(&mut next, state, &canvas_from_work, effect_input) {
@@ -2938,10 +2946,17 @@ fn canvas(
                 if input.released() {
                     edit.finish_parameters();
                 }
-                return Ok(input.pressed());
+                return Ok(if line_input && input.pressed() {
+                    canvas_input::PressAcceptance {
+                        accepted: true,
+                        line_origin: input.position().and_then(|p| canvas_from_work.inverse(p)),
+                    }
+                } else {
+                    input.pressed().into()
+                });
             }
             let Some(position) = input.position() else {
-                return Ok(false);
+                return Ok(false.into());
             };
             let uv = canvas_from_work
                 .work_point(position)
@@ -2960,7 +2975,7 @@ fn canvas(
                         )?;
                     }
                 }
-                return Ok(false);
+                return Ok(false.into());
             }
             if input.pressed() {
                 let press =
@@ -3033,7 +3048,7 @@ fn canvas(
                 edit.sync_stroke(render)?;
                 edit.finish_stroke_at(&mut state.mask, crate::mask_edit::MaskGestureEnd::Released);
             }
-            Ok(input.pressed())
+            Ok(input.pressed().into())
         },
     );
     state.mask.pointer = pointer_owner;

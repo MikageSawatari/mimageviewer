@@ -339,3 +339,17 @@
 
 - cross-drag double-clickのテストでrun_steps後のctx.inputを読むと、再passのbegin_passで消えたpointer_eventsを参照しうる。canvas_inputが実際にdispatchする解放のclick_count/dragged/buttonをcfg(test)の要求中だけ記録し、読み取りで記録を終了する。製品の入力判定は変更しない。
 - case 5は最後のクリック直前に観測を開始し、描画後のrequest_discardを意図的に挟む。記録された解放がprimary/Some(2)/dragged=falseであることに続けて、path.len()==4と線が未確定であることを検査する。記録をpassごとに消さず、再pass後も入力処理が受け取った事実を検査する。
+
+
+### 追補その8: 線のクリック列を一つにする (2026-12-19)
+
+- 線の確定はeguiのグローバルなcount=2/3を参照しない。LineInputを直前のクリックの時刻/画面位置のOptionだけにし、Idle/AfterDrag/Pressedとsuppress_doubleを削除する。線が受け取った解放の時刻 (ctx.input.time) と距離をinput_optionsのmax_double_click_delay/max_click_distで比べる。距離超過のない長押しもクリックの1回目にする。ドラッグ/確定/取消/対象変更/履歴境界でクリック列を切り、トリプルクリックの3回目は新しい列の1回目にする。
+- 押下時の画像座標はUIのクリック列とは別の寿命なので、既存Captureに移す。dispatchが押下を受理した時点の変換結果を返し、PointerOwnerが解放まで持つ。余白ならNone、ドラッグの終点だけ解放時の変換で解決する。中ボタンパン中も捕捉済みの線の解放は受け、他の入力を新しく開始する経路は従来どおり遮断する。波紋などはeguiのクリック判定を維持する。
+- history_ui_boundaryでPointerOwner::cancelも呼び、Undo/Redoと同じframeに残る古い解放をdispatchしない。cancelは捕捉だけを落とし、追加のCancelサンプルは出さない。stroke/parameterは既存のapply_mask_cleanupで確定・片付ける。
+- line_press_survives_view_changes_and_classifies_duration_and_motionのcase 5に、さらにAのクリックを足し、A/ドラッグ始点/終点/Aの4点の線1本で確定することを検査する。依頼者が入れた30frame待ちは保持する。two_view_line_drags_add_only_valid_endpoints_with_capacity_limitには通常のcount=3で次の線に1点入る検査を追加。undo_with_same_frame_release_retires_line_and_brush_captureは線/手動ブラシで押下→解放とCtrl+Zを同じframeに送り、構成・path・stroke・解放dispatchの後始末を検査する。handlerの既存検査も解放時刻を渡す形にそろえる。
+
+### 追補その10: Undoと解放のテストの送信順を明示 (2026-12-19)
+
+- 直前の「同じframe」という記載はテストの前提違いだった。egui_kittest 0.38.0のHarness::step (registryのsrc/lib.rs:389付近) はキューのイベント一件ごとにstep_implする。h.event(解放)→key_press_modifiers(Ctrl,Z)は、解放→ModifiersChanged→Z down→Z up→ModifiersChangedを別frameで送り、解放のdispatchはUndoより前。最終状態が正しくても「解放は一切dispatchしない」というassertは成立しない。
+- 製品の入力処理は変えない。テストにframe/pass、解放/Undoキーの入力、前後のrevision、実際の解放dispatchを記録する。元のキュー順序の線/筆では解放がUndoより前であること、RawInput.eventsへ直接まとめた線ではUndoと解放が同じframeに入り、古い解放がdispatchされないことを検査する。筆はstroke中のUndoをcanvas_shortcutsの既存ガードが受けないため、解放後Undoの経路を検査する。
+- Undo適用をrevisionとキー入力で確認してから、それ以後に古い解放が無いことを検査する。追加の移動とidle frameでもdoc/stroke/path/line_inputが復活しないことを検査する。失敗時の記録にはbrush/batchedを含め、経路と時刻を区別できるようにする。実装担当はcargo/GPUの実行をしていないので、実フレーム番号は依頼者のテスト出力で確認する。
