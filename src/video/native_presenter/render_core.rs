@@ -10058,9 +10058,9 @@ impl NativeRenderCore {
     ///
     /// 役割:
     ///   1. pump の `NativeWindowObservation` から cursor の presenter 座標を取得。
-    ///   2. pump-owned router の input ownership と client 座標の範囲を確認し、
-    ///      範囲外なら一度だけ synthetic `MouseLeave` を流して以降何もしない。
-    ///   3. 範囲内: 直近 80ms 以内に HUD/presenter wndproc 経由の本物 `WM_MOUSEMOVE` が
+    ///   2. §1.1164: Unknown、または Released + 範囲外なら polling 専用に消去。
+    ///      Released + 範囲内、Owned + 範囲外は何もしない。
+    ///   3. Owned + 範囲内: 直近 80ms 以内に HUD/presenter wndproc 経由の本物 `WM_MOUSEMOVE` が
     ///      届いていなければ synthetic `MouseMove` を overlay の `push_native_event` に流す
     ///      (= region 外 cursor でも hover 表示遷移を成立させる)。
     ///   4. cursor が activation zone (= 上端 0..76pt / 下端 H-220..H pt) 内、かつ
@@ -10129,91 +10129,14 @@ impl NativeRenderCore {
         let Some([x, y]) = observation.cursor_client_position else {
             return false;
         };
-        let in_range = observation.cursor_input_owned
-            && x >= 0
-            && y >= 0
-            && (x as u32) < self.width
-            && (y as u32) < self.height;
-
-        if !in_range {
-            // 範囲外: overlay に残っている pointer_pos を 1 度だけ clear して終了。
-            // 最後の mouse move が HUD HWND 由来の real event だった場合、
-            // pointer_present_synthetic は false のままなので、それだけを見ると
-            // right panel / seek HUD が stale hover で残り続ける。
-            let overlay_has_pointer = self
-                .egui_overlay
-                .as_ref()
-                .is_some_and(|overlay| overlay.has_pointer_pos());
-            if overlay_has_pointer {
-                if hud_debug_enabled() {
-                    crate::logger::log(
-                        "[HUD-DEBUG] polling MouseLeave (cursor out of client rect)".to_string(),
-                    );
-                }
-                if let Some(overlay) = self.egui_overlay.as_mut() {
-                    overlay.push_native_event(
-                        crate::video::native_window::NativeVideoWindowEvent::MouseLeave,
-                    );
-                }
-            }
-            *pointer_present_synthetic = false;
-            return false;
-        }
-
-        // 範囲内: 直近 80ms 以内に本物 mouse が届いていなければ synthetic MouseMove。
-        // Codex CP6 再 P3 反映: `pointer_present_synthetic` は **synthetic を実際に push
-        // した時のみ** `true` にする。recent_native で skip した場合はフラグを動かさない
-        // (= 直前に synthetic だったなら true のまま、本物経路だけなら false のまま)。
-        // これにより client rect 外に出たとき、native `WM_MOUSELEAVE` と二重で synthetic
-        // `MouseLeave` を流すリスクを排除する (= 「synthetic を流した状態」だけが
-        // synthetic leave を必要とする)。
-        let now = std::time::Instant::now();
-        let recent_native = last_native_mouse_at
-            .is_some_and(|t| now.duration_since(t) < std::time::Duration::from_millis(80));
-        let needs_synthetic_move = self
-            .egui_overlay
-            .as_ref()
-            .is_some_and(|overlay| overlay.needs_synthetic_pointer_move(x, y));
-        if !recent_native && needs_synthetic_move {
-            if hud_debug_enabled() {
-                crate::logger::log(format!(
-                    "[HUD-DEBUG] polling synthetic MouseMove x={} y={} (no native mouse in 80ms)",
-                    x, y
-                ));
-            }
-            if let Some(overlay) = self.egui_overlay.as_mut() {
-                overlay.push_native_event(
-                    crate::video::native_window::NativeVideoWindowEvent::MouseMove(
-                        crate::video::native_window::NativeVideoMouseEvent {
-                            x,
-                            y,
-                            shift: false,
-                            ctrl: false,
-                        },
-                    ),
-                );
-                *pointer_present_synthetic = true;
-            }
-        }
-        // recent_native / unchanged-position の場合は `pointer_present_synthetic` を変更しない
-        // (前回値維持)。同じ座標の PointerMoved を投げ続けると egui の tooltip
-        // delay が毎回リセットされ、HUD tooltips が出なくなる。
-
-        // activation zone 判定 (= 上端 76pt 帯 / 下端 220pt 帯)。
-        // pixels_per_point は overlay から取得 (= CP3 で導入した overlay の pixels_per_point)。
-        let ppp = self
-            .egui_overlay
-            .as_ref()
-            .map(|o| o.pixels_per_point)
-            .unwrap_or(1.0);
-        let top_band_px = (76.0_f32 * ppp).round() as i32;
-        let bottom_band_top = self.height as i32 - (220.0_f32 * ppp).round() as i32;
-        let in_activation_zone = y < top_band_px || y >= bottom_band_top;
-        if !in_activation_zone {
-            return false;
-        }
-
-        true
+        poll_overlay_cursor(
+            self.egui_overlay.as_mut().map(|overlay| &mut overlay.state),
+            observation.cursor_input,
+            [x, y],
+            [self.width, self.height],
+            last_native_mouse_at,
+            pointer_present_synthetic,
+        )
     }
 
     pub fn handle_window_events(
@@ -13346,11 +13269,30 @@ impl NativeEguiOverlayState {
         plan.disposition
     }
 
+    // §1.1164: polling resolves ownership itself; do not feed a generic leave
+    // through the HUD handoff/dimmed filters.
+    fn clear_pointer_for_cursor_polling(&mut self) {
+        self.speed_wheel_remainder = 0.0;
+        self.raw_hover_pos = None;
+        self.pointer_pos = None;
+        self.pending_events.push(egui::Event::PointerGone);
+        self.dirty = true;
+    }
+
     fn push_native_event(&mut self, event: crate::video::native_window::NativeVideoWindowEvent) {
         use crate::video::native_window::{
             NativeVideoImeEvent, NativeVideoMouseButton, NativeVideoWindowEvent as NativeEvent,
         };
 
+        // §1.1164: presenter leave must not clear a HUD candidate, including
+        // raw hover while dimmed or the speed-wheel remainder.
+        if matches!(&event, NativeEvent::MouseLeave)
+            && self.window_observation.has_hud
+            && self.window_observation.cursor_input
+                != crate::video::native_cursor::CursorInputOwnership::Unknown
+        {
+            return;
+        }
         match &event {
             NativeEvent::MouseMove(mouse) => {
                 if !self.speed_wheel_target(self.native_pos(mouse.x, mouse.y), self.modifiers) {
@@ -13679,9 +13621,6 @@ impl NativeEguiOverlayState {
                 let _ = self.push_native_wheel_event(wheel);
             }
             NativeEvent::MouseLeave => {
-                if self.window_observation.has_hud && self.window_observation.cursor_input_owned {
-                    return;
-                }
                 self.pointer_pos = None;
                 self.pending_events.push(egui::Event::PointerGone);
                 self.dirty = true;
@@ -21280,6 +21219,40 @@ mod chrome_suppression_interaction_tests {
         }
 
         #[test]
+        fn capture_release_1164_polling_clear_discards_speed_wheel_fraction() {
+            let (mut state, _) = fixture(false);
+            state.resize_dimensions(2000, 720);
+            for _ in 0..4 {
+                frame(&mut state);
+            }
+            let pos = control(&state, Item::Speed, NativeControlPlace::Bar);
+            let wheel = |delta| NativeVideoMouseWheelEvent {
+                delta,
+                x: pos.x as i32,
+                y: pos.y as i32,
+                shift: false,
+                ctrl: false,
+                alt: false,
+            };
+            state.pending_overlay_commands.clear();
+            state.push_native_wheel_event(wheel(90));
+            assert_eq!(state.speed_wheel_remainder, 90.0);
+            let mut synthetic = false;
+            poll_overlay_cursor(
+                Some(&mut state),
+                crate::video::native_cursor::CursorInputOwnership::Unknown,
+                [pos.x as i32, pos.y as i32],
+                [2000, 720],
+                None,
+                &mut synthetic,
+            );
+            pointer(&mut state, pos);
+            state.push_native_wheel_event(wheel(30));
+            assert_eq!(state.speed_wheel_remainder, 30.0);
+            assert!(state.pending_overlay_commands.is_empty());
+        }
+
+        #[test]
         fn playback_speed_native_raw_wheel_quantizes_in_order_and_never_leaks() {
             let (mut state, _) = fixture(false);
             state.resize_dimensions(2000, 720);
@@ -24113,6 +24086,145 @@ mod chrome_suppression_interaction_tests {
         }
     }
 
+    #[test]
+    fn capture_release_1164_released_tick_preserves_open_left_panel_latch() {
+        let (mut overlay, _) = fixture(false);
+        overlay.side_panel_mode = FsSidePanelMode::Hover;
+        overlay.pointer_pos = Some(egui::pos2(1.0, 202.0));
+        overlay.update_side_panel_hover_latches();
+        assert!(overlay.jump_panel_hover_latched);
+        pointer(&mut overlay, egui::pos2(150.0, 202.0));
+        frame(&mut overlay);
+        assert!(overlay.jump_panel_hover_latched);
+        overlay.pending_events.clear();
+        let mut synthetic = false;
+        assert!(!poll_overlay_cursor(
+            Some(&mut overlay),
+            crate::video::native_cursor::CursorInputOwnership::Released,
+            [150, 202],
+            [1280, 720],
+            None,
+            &mut synthetic
+        ));
+        frame(&mut overlay);
+        assert!(overlay.jump_panel_hover_latched);
+        assert_eq!(overlay.pointer_pos, Some(egui::pos2(150.0, 202.0)));
+    }
+
+    #[test]
+    fn capture_release_1164_polling_ownership_table_preserves_or_clears_pointer() {
+        use crate::video::native_cursor::CursorInputOwnership::{Owned, Released, Unknown};
+        for ownership in [Owned, Released, Unknown] {
+            for inside in [true, false] {
+                let (mut overlay, _) = fixture(false);
+                let original = egui::pos2(150.0, 202.0);
+                overlay.pointer_pos = Some(original);
+                overlay.pending_events.clear();
+                overlay.dirty = false;
+                let mut synthetic = true;
+                // Deliberately different from original, and in the activation zone.
+                let position = if inside { [40, 20] } else { [-1, 20] };
+                let raise = poll_overlay_cursor(
+                    Some(&mut overlay),
+                    ownership,
+                    position,
+                    [1280, 720],
+                    None,
+                    &mut synthetic,
+                );
+                let clear = ownership == Unknown || (ownership == Released && !inside);
+                if clear {
+                    assert_eq!(overlay.pointer_pos, None);
+                    assert!(
+                        overlay
+                            .pending_events
+                            .iter()
+                            .any(|e| matches!(e, egui::Event::PointerGone))
+                    );
+                    assert!(overlay.dirty);
+                    assert!(!synthetic);
+                } else if ownership == Owned && inside {
+                    assert_eq!(overlay.pointer_pos, Some(egui::pos2(40.0, 20.0)));
+                    assert!(synthetic);
+                } else {
+                    assert_eq!(overlay.pointer_pos, Some(original));
+                    assert!(overlay.pending_events.is_empty());
+                    assert!(!overlay.dirty);
+                    assert_eq!(synthetic, ownership == Released);
+                }
+                assert_eq!(raise, ownership == Owned && inside);
+            }
+        }
+    }
+
+    #[test]
+    fn capture_release_1164_generic_leave_has_hud_by_three_ownership_values() {
+        use crate::video::native_cursor::CursorInputOwnership::{Owned, Released, Unknown};
+        for has_hud in [true, false] {
+            for ownership in [Owned, Released, Unknown] {
+                for dimmed in [true, false] {
+                    let (mut overlay, _) = fixture(false);
+                    let pos = egui::pos2(150.0, 202.0);
+                    overlay.window_observation.has_hud = has_hud;
+                    overlay.window_observation.cursor_input = ownership;
+                    overlay.hud_dimmed = dimmed;
+                    overlay.pointer_pos = if dimmed { None } else { Some(pos) };
+                    overlay.raw_hover_pos = if dimmed { Some(pos) } else { None };
+                    overlay.speed_wheel_remainder = 90.0;
+                    overlay.pending_events.clear();
+                    overlay.push_native_event(NativeVideoWindowEvent::MouseLeave);
+                    if has_hud && ownership != Unknown {
+                        assert_eq!(overlay.raw_hover_pos, if dimmed { Some(pos) } else { None });
+                        assert_eq!(overlay.pointer_pos, if dimmed { None } else { Some(pos) });
+                        assert_eq!(overlay.speed_wheel_remainder, 90.0);
+                        assert!(overlay.pending_events.is_empty());
+                    } else {
+                        assert_eq!(overlay.pointer_pos, None);
+                        assert_eq!(overlay.raw_hover_pos, None);
+                        assert_eq!(overlay.speed_wheel_remainder, 0.0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn capture_release_1164_polling_clears_dimmed_raw_hover_before_undim() {
+        use crate::video::native_cursor::CursorInputOwnership::{Released, Unknown};
+        for (ownership, position) in [(Unknown, [150, 202]), (Released, [-1, 202])] {
+            let (mut overlay, _) = fixture(false);
+            overlay.hud_dimmed = true;
+            overlay.pointer_pos = None;
+            overlay.raw_hover_pos = Some(egui::pos2(150.0, 202.0));
+            overlay.speed_wheel_remainder = 90.0;
+            overlay.pending_events.clear();
+            let mut synthetic = false;
+            assert!(!poll_overlay_cursor(
+                Some(&mut overlay),
+                ownership,
+                position,
+                [1280, 720],
+                None,
+                &mut synthetic
+            ));
+            assert_eq!(overlay.raw_hover_pos, None);
+            assert_eq!(overlay.speed_wheel_remainder, 0.0);
+            assert!(
+                overlay
+                    .pending_events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::PointerGone))
+            );
+            assert_eq!(
+                NativeEguiOverlayState::restore_active_hud_hover_after_undim(
+                    &mut overlay.pointer_pos,
+                    &mut overlay.raw_hover_pos
+                ),
+                None
+            );
+        }
+    }
+
     fn fixture(strip: bool) -> (NativeEguiOverlayState, crate::video::NativeChromeState) {
         let ctx = egui::Context::default();
         crate::ui_fonts::configure_fonts(&ctx);
@@ -26818,6 +26930,69 @@ fn compare_pixel_probe(
 
 fn channel_delta(a: u8, b: u8) -> u8 {
     a.abs_diff(b)
+}
+
+// §1.1164: shared by the native polling handler and CPU-only handler tests.
+fn poll_overlay_cursor(
+    overlay: Option<&mut NativeEguiOverlayState>,
+    ownership: crate::video::native_cursor::CursorInputOwnership,
+    [x, y]: [i32; 2],
+    [width, height]: [u32; 2],
+    last_native_mouse_at: Option<Instant>,
+    pointer_present_synthetic: &mut bool,
+) -> bool {
+    use crate::video::native_cursor::CursorInputOwnership;
+    let in_range = x >= 0 && y >= 0 && (x as u32) < width && (y as u32) < height;
+    match ownership {
+        CursorInputOwnership::Owned if !in_range => {
+            *pointer_present_synthetic = false;
+            return false;
+        }
+        CursorInputOwnership::Released if in_range => return false,
+        CursorInputOwnership::Unknown | CursorInputOwnership::Released => {
+            if let Some(overlay) = overlay {
+                if overlay.has_pointer_pos() || overlay.raw_hover_pos.is_some() {
+                    if hud_debug_enabled() {
+                        crate::logger::log(format!(
+                            "[HUD-DEBUG] polling clear pointer ownership={ownership:?} in_range={in_range}",
+                        ));
+                    }
+                    overlay.clear_pointer_for_cursor_polling();
+                }
+            }
+            *pointer_present_synthetic = false;
+            return false;
+        }
+        CursorInputOwnership::Owned => {}
+    }
+    let Some(overlay) = overlay else {
+        return y < 76 || y >= height as i32 - 220;
+    };
+    let recent_native = last_native_mouse_at
+        .is_some_and(|t| Instant::now().duration_since(t) < Duration::from_millis(80));
+    // Keep the synthetic flag unchanged for recent native input and zero-delta
+    // moves, preserving tooltip delay and the existing presenter/HUD handoff.
+    if !recent_native && overlay.needs_synthetic_pointer_move(x, y) {
+        if hud_debug_enabled() {
+            crate::logger::log(format!(
+                "[HUD-DEBUG] polling synthetic MouseMove x={} y={} (no native mouse in 80ms)",
+                x, y,
+            ));
+        }
+        overlay.push_native_event(
+            crate::video::native_window::NativeVideoWindowEvent::MouseMove(
+                crate::video::native_window::NativeVideoMouseEvent {
+                    x,
+                    y,
+                    shift: false,
+                    ctrl: false,
+                },
+            ),
+        );
+        *pointer_present_synthetic = true;
+    }
+    let ppp = overlay.pixels_per_point;
+    y < (76.0_f32 * ppp).round() as i32 || y >= height as i32 - (220.0_f32 * ppp).round() as i32
 }
 
 #[cfg(test)]

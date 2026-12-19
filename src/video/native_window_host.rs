@@ -225,7 +225,7 @@ pub(crate) struct NativeFocusState {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NativeWindowObservation {
     pub(crate) cursor_client_position: Option<[i32; 2]>,
-    pub(crate) cursor_input_owned: bool,
+    pub(crate) cursor_input: super::native_cursor::CursorInputOwnership,
     pub(crate) cursor_hidden: bool,
     pub(crate) cursor_last_activity: Option<std::time::Instant>,
     pub(crate) focus: NativeFocusState,
@@ -238,7 +238,7 @@ impl Default for NativeWindowObservation {
     fn default() -> Self {
         Self {
             cursor_client_position: None,
-            cursor_input_owned: false,
+            cursor_input: super::native_cursor::CursorInputOwnership::Unknown,
             cursor_hidden: false,
             cursor_last_activity: None,
             focus: NativeFocusState {
@@ -701,7 +701,7 @@ impl NativeWindowHost {
         };
         NativeWindowObservation {
             cursor_client_position,
-            cursor_input_owned: false,
+            cursor_input: super::native_cursor::CursorInputOwnership::Unknown,
             cursor_hidden: false,
             cursor_last_activity: None,
             focus: NativeFocusState {
