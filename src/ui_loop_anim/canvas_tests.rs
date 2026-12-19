@@ -264,6 +264,7 @@ pub(super) mod gpu_tests {
                     keymap,
                     render,
                     ExportFormat::Mp4,
+                    crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
                 )
                 .unwrap();
             });
@@ -384,6 +385,7 @@ pub(super) mod gpu_tests {
                 &crate::keymap::Keymap::default(),
                 render,
                 ExportFormat::Mp4,
+                crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
             )
             .unwrap();
         });
@@ -1767,14 +1769,19 @@ pub(super) mod gpu_tests {
                     &crate::keymap::Keymap::default(),
                     Some(&render),
                     false,
+                    crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
                 )
                 .unwrap();
             },
         )
         .drop_without_applying_deltas();
-        let start = split_canvas(canvas_rect, s.ui.aspect.ratio(edit(&s).doc.work_size) > 1.)
-            .0
-            .center();
+        let start = canvas_views(
+            &ctx,
+            canvas_rect,
+            s.ui.aspect.ratio(edit(&s).doc.work_size) > 1.,
+        )
+        .0
+        .center();
         let end = start + egui::vec2(60., 30.);
         let events = vec![
             egui::Event::PointerMoved(start),
@@ -1819,6 +1826,7 @@ pub(super) mod gpu_tests {
                         &crate::keymap::Keymap::default(),
                         Some(&render),
                         false,
+                        crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
                     )
                     .unwrap();
                 },

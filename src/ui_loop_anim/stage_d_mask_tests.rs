@@ -144,6 +144,7 @@ mod gpu_tests {
                                     &crate::keymap::Keymap::default(),
                                     &render,
                                     ExportFormat::Mp4,
+                                    crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
                                 )
                                 .unwrap();
                             },

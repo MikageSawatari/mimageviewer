@@ -513,6 +513,59 @@ pub(super) mod gpu_tests {
     use super::*;
     use crate::egui037_stage4_gpu_tests::OffscreenGpu;
 
+    fn canvas_mode_snapshot(kind: EffectKind, mode: CanvasMode, name: &str) {
+        crate::test_gpu_group::assert_gpu_test_group();
+        let mut doc = document(kind);
+        let mut state = super::tests::state();
+        state.canvas_mode = mode;
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093., 1600.))
+            .build_ui(move |ui| {
+                crate::os_theme::apply_resolved(ui.ctx(), crate::os_theme::ResolvedTheme::Dark);
+                paint_panel(ui, &mut doc, &mut state);
+            });
+        h.run();
+        use egui_kittest::kittest::Queryable;
+        let bounds = h.ctx.content_rect();
+        for label in [
+            if kind == EffectKind::Ripple {
+                "画面で中心を置く"
+            } else {
+                "画面で線を置く"
+            },
+            "画面で範囲を描く",
+        ] {
+            assert!(bounds.contains_rect(h.get_by_label(label).rect()));
+        }
+        h.snapshot(name);
+    }
+
+    #[test]
+    fn loop_anim_canvas_mode_flow_effect_dark() {
+        canvas_mode_snapshot(
+            EffectKind::Flow,
+            CanvasMode::Effect,
+            "loop_anim_canvas_mode_flow_effect_dark",
+        );
+    }
+    #[test]
+    fn loop_anim_canvas_mode_flow_range_dark() {
+        canvas_mode_snapshot(
+            EffectKind::Flow,
+            CanvasMode::Range,
+            "loop_anim_canvas_mode_flow_range_dark",
+        );
+    }
+    #[test]
+    fn loop_anim_canvas_mode_ripple_effect_dark() {
+        canvas_mode_snapshot(
+            EffectKind::Ripple,
+            CanvasMode::Effect,
+            "loop_anim_canvas_mode_ripple_effect_dark",
+        );
+    }
+
     fn snapshot_panel(kind: EffectKind, scale: f32, name: &str) {
         let mut doc = document(kind);
         let mut state = super::tests::state();

@@ -23,8 +23,11 @@ struct Frame {
     paint: vec4<f32>, crop: vec4<f32>,
     // work width,height,short edge, layer count
     work: vec4<f32>, underlay: vec4<f32>,
-    // freeze array index, freeze constant, unused, unused
+    // freeze array index, freeze constant, displacement enabled, unused
     freeze: vec4<f32>, layers: array<Layer,8>, editing: vec4<f32>,
+    overlay_base: vec4<f32>, overlay_edge: vec4<f32>,
+    // x: physical pixels per egui point; remaining elements reserved.
+    overlay_metrics: vec4<f32>,
 };
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var masks: texture_2d_array<f32>;
@@ -276,7 +279,7 @@ fn displacement(layer: Layer, p: vec2<f32>) -> vec2<f32> {
     let q=(v.position.xy-frame.paint.xy)/frame.paint.zw;
     if any(q<vec2(0.)) || any(q>vec2(1.)) {discard;}
     let p=mix(frame.crop.xy,frame.crop.zw,q);
-    let moving=1.-mask_at(frame.freeze.x,frame.freeze.y,p);
+    let moving=1.-mask_at(frame.freeze.x,frame.freeze.y,p)*frame.freeze.z;
     var delta=vec2(0.);
     for(var i=0u;i<u32(frame.work.w);i+=1u) {
         let l=frame.layers[i];
@@ -319,12 +322,31 @@ fn displacement(layer: Layer, p: vec2<f32>) -> vec2<f32> {
             opaque=particle_over(opaque,l,p,mask_at(l.header.y,l.header.z,p));
         }
     }
-    var overlay=0.;
-    if frame.editing.y == -2. {overlay=mask_at(frame.freeze.x,frame.freeze.y,p);}
-    if frame.editing.y>=0. && frame.editing.y<frame.work.w {
-        let i=u32(frame.editing.y); let l=frame.layers[i];
-        overlay=mask_at(l.header.y,l.header.z,p);
+    // Only the selected editing mask incurs the four extra samples.
+    if frame.editing.y == -2. || (frame.editing.y>=0. && frame.editing.y<frame.work.w) {
+        var selector=frame.freeze.xy;
+        if frame.editing.y>=0. {
+            selector=frame.layers[u32(frame.editing.y)].header.yz;
+        }
+        let overlay=mask_at(selector.x,selector.y,p);
+        opaque=mix(opaque,frame.overlay_base.rgb,clamp(overlay,0.,1.)*frame.overlay_base.a);
+        // Differences over one logical screen pixel avoid derivative
+        // uniformity requirements after the effect branches above.
+        let step=vec2(max(frame.overlay_metrics.x,.001))/frame.paint.zw;
+        let left=mask_at(selector.x,selector.y,p-vec2(step.x,0.));
+        let right=mask_at(selector.x,selector.y,p+vec2(step.x,0.));
+        let top=mask_at(selector.x,selector.y,p-vec2(0.,step.y));
+        let bottom=mask_at(selector.x,selector.y,p+vec2(0.,step.y));
+        // Per-logical-pixel one-sided slopes cover hard interpolated steps
+        // whose center lies beyond the transition ramp.
+        let sided=vec2(max(abs(right-overlay),abs(overlay-left)),max(abs(bottom-overlay),abs(overlay-top)));
+        let gradient=length(sided);
+        if gradient>0.000001 {
+            let distance=abs(overlay-.5)/gradient;
+            // 2 logical pixels wide, with a half-pixel antialias fringe.
+            let edge=1.-smoothstep(1.,1.5,distance);
+            opaque=mix(opaque,frame.overlay_edge.rgb,edge*frame.overlay_edge.a);
+        }
     }
-    opaque=mix(opaque,vec3(.25,.65,1.),clamp(overlay,0.,1.)*.3);
     return vec4(clamp(opaque,vec3(0.),vec3(1.)),1.);
 }

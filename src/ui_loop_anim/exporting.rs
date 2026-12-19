@@ -356,7 +356,7 @@ pub(super) fn fit_options(
 ) -> LoopAnimExportOptions {
     // A configured camera owns its aspect, including after history and reopen.
     // Without a camera, the process-local export preference remains authoritative.
-    if let Some(camera) = doc.camera {
+    if let Some(camera) = doc.active_camera() {
         options.aspect = camera.aspect;
     }
     let candidates = options.long_edge_candidates(doc);
@@ -476,6 +476,7 @@ pub(super) fn paint_frozen_canvas(
         .add(egui_wgpu::Callback::new_paint_callback(
             paint.intersect(rect),
             LoopAnimShaderCallback {
+                overlay_colors: crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
                 view: CanvasView::Preview,
                 overlay: None,
                 preview: edit.preview.clone(),

@@ -494,7 +494,7 @@ mod gpu_tests {
         let app = super::super::tests::app();
         let render = render_state();
         for scale in [1.0, 2.0] {
-            for phase in ["editing", "empty", "reset", "clear", "done"] {
+            for phase in ["editing", "empty", "reset", "done"] {
                 if phase == "empty" && scale != 1.0 {
                     continue;
                 }
@@ -511,10 +511,6 @@ mod gpu_tests {
                 };
                 s.phase = match phase {
                     "reset" => LoopAnimPhase::ConfirmReset(edit),
-                    "clear" => LoopAnimPhase::ConfirmClearFixed {
-                        edit,
-                        target: FixedTarget::Camera,
-                    },
                     "done" => LoopAnimPhase::ExportDone {
                         edit,
                         frozen_phase: 0.375,
@@ -546,6 +542,7 @@ mod gpu_tests {
                                 &crate::keymap::Keymap::default(),
                                 None,
                                 false,
+                                crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
                             )
                             .unwrap();
                             data.1 |= close;
@@ -567,7 +564,17 @@ mod gpu_tests {
                     harness.ctx.global_style().spacing.item_spacing.y,
                 );
                 // Header height is font-dependent; compare its horizontal bounds here.
-                assert!((close.right() - layout.header.right()).abs() <= 1.0 / scale);
+                if phase == "reset" || phase == "draft" {
+                    let dialog = harness
+                        .ctx
+                        .data(|d| {
+                            d.get_temp::<egui::Rect>(egui::Id::unique("loop_confirmation_rect"))
+                        })
+                        .unwrap();
+                    assert!(dialog.contains_rect(close));
+                } else {
+                    assert!((close.right() - layout.header.right()).abs() <= 1.0 / scale);
+                }
                 assert!(harness.ctx.content_rect().contains_rect(close));
                 if phase == "editing" || phase == "empty" || phase == "done" {
                     let (scroll, bounds, gutter) = harness
@@ -595,9 +602,6 @@ mod gpu_tests {
                 match phase {
                     "editing" | "empty" => assert!(*closed && action.is_none()),
                     "reset" => assert!(!closed && matches!(action, Some(ModalAction::CancelReset))),
-                    "clear" => {
-                        assert!(!closed && matches!(action, Some(ModalAction::CancelClearFixed)))
-                    }
                     "done" => {
                         assert!(!closed && matches!(action, Some(ModalAction::CloseExportDone)))
                     }
@@ -644,6 +648,7 @@ mod gpu_tests {
                         &crate::keymap::Keymap::default(),
                         None,
                         false,
+                        crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
                     )
                     .unwrap();
                 })
@@ -838,6 +843,7 @@ mod gpu_tests {
                 &keymap,
                 Some(&render),
                 false,
+                crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
             )
             .unwrap();
             assert!(!close && request.is_none());
@@ -886,6 +892,7 @@ mod gpu_tests {
                 &keymap,
                 Some(&render),
                 false,
+                crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
             )
             .unwrap();
             assert!(!close && request.is_none());

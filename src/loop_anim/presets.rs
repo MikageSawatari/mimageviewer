@@ -105,6 +105,7 @@ pub fn apply_preset(
         follow_up: PresetFollowUp::None,
     };
     if kind == PresetKind::SlowZoom {
+        result.doc.camera_enabled = true;
         result.doc.camera = Some(CameraMotion {
             aspect,
             start: CameraPose::default(),

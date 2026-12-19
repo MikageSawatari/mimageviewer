@@ -56,7 +56,7 @@
 
 - `MaskUi::active` と `MaskUi::show` (`src/ui_loop_anim/mask.rs:34〜40`) を消す。チェック (`mask.rs:1024〜1025`) も消す。これらは UI の一時状態で、保存はしていない想定 (保存していたら、読むときに読み飛ばす。この機能は未リリースなので移行は要らない)。
 - 点を置く効果: 流れ・揺れ・波紋 (`handle_canvas_input` が扱う 3 つ)。それ以外の層と動かさない範囲では、キャンバスの入力はいつもマスクの入力。
-- 点を置く効果の層を選んでいるときだけ、入力の切り替え `CanvasMode { Effect, Range }` を使う (`LoopAnimUiState` に 1 つ)。パネルの、選んだ層の欄の先頭に 2 択のボタンで出す: 流れ・揺れは「線を置く | 範囲を編集」、波紋は「中心を置く | 範囲を編集」(「塗る」だと、範囲が全体のままでは塗れないのに塗れると読めるため。第 1 回 P1-2)。
+- 点を置く効果の層を選んでいるときだけ、入力の切り替え `CanvasMode { Effect, Range }` を使う (`LoopAnimUiState` に 1 つ)。利用者の感想 (2026-12-19: タブにもボタンにも見えず操作と中身の関係が不明) により、先頭の 2 択を廃止。効果の欄に「画面で線を置く」(波紋は「画面で中心を置く」)、「動かす範囲」の欄に「画面で範囲を描く」の枠付き・選択状態付きボタンを置く。
 - 入力の持ち主と、実際にできる操作は分ける: 持ち主は入力の振り分けだけを決め、筆で塗れるかは今の `effective_target` が決める。
 
   | 選んでいるもの | 持ち主 | できる操作 |
@@ -69,11 +69,11 @@
 
 - 範囲が全体のまま (`Full`、対象 `None`) で道具のボタンが出ないとき、範囲の欄に「筆で塗るには、マスクの種類を「手動」にします」と出す。全体を自動で手描きに変える処理は入れない (作り直しの §2.4 の範囲)。
 - 入力の持ち主は 1 つの関数で決める: `fn canvas_input_owner(doc, state) -> InputOwner { Effect, Mask }` = 選んだ層が点を置く効果で `CanvasMode::Effect` なら Effect、それ以外は Mask。今 `state.mask.active` を見ている所 (`src/ui_loop_anim.rs:2153,2177,2323,2489,2727,2765,2777` ほか) は全部これに替える。`PointerScope.mask_active` (`:2153`) も独立の状態にせず、この関数の結果から作る。描く物 (マスクの図形・多角形の途中の点・流れと揺れの線・波紋の中心) は、持ち主に関わらず重ねる (今の `if mask.active { overlay } else if ..` (`:2485〜2554`) を独立の描画に分ける。第 1 回 P3)。
-- 選ぶものと `CanvasMode` を変えるのは、1 つの遷移の関数 `set_canvas_target(edit, state, layer: Option<u32>, mode)` だけにする (第 1 回 P1-1・P2-1)。一覧で選ぶ・効果を足す・層を消す・プリセット・Undo / Redo で選び直す (`history_ui_boundary`、今は `state.selected_layer` に直接書いている `:933〜965`)・2 択のボタン・道具のボタン・`LaTool*` のキー・推論の成功は、全部これを通す。
+- 選ぶものと `CanvasMode` を変えるのは、1 つの遷移の関数 `set_canvas_target(edit, state, layer: Option<u32>, mode)` だけにする (第 1 回 P1-1・P2-1)。一覧で選ぶ・効果を足す・層を消す・プリセット・Undo / Redo で選び直す (`history_ui_boundary`、今は `state.selected_layer` に直接書いている `:933〜965`)・各欄の操作ボタン・道具のボタン・`LaTool*` のキー・推論の成功は、全部これを通す。
 - 決め方:
   - 選ぶ層の ID が実際に変わったら、層の種類にかかわらず `CanvasMode::Effect` にする (点を置かない層では `canvas_input_owner` がいつも Mask を返すので、種類を調べなくてよい。パネルで足した層は `next` にしか無いことがあるため、種類を調べない形にする。第 2 回 P2-1)。同じ層が残る (Undo / Redo で選択が変わらない、同じ層の押し直し) なら今のモードを保つ。ただし履歴の境界の未確定入力・一時 texture の整理は今どおり行う。
   - リセット (`opening.rs:511〜523` の `select_layer(None)`) もこの関数を通す。選択 ID が変わらない対象の消失 (選んでいる動かさない範囲を外す) は今の `retire_removed_mask_target` のまま (`clear_fixed_tests.rs:563〜595,913〜928` の約束を保つ。第 2 回 P3-1)。「ゆっくり寄る」(`applied.selected_layer == None`) は今の選択を保つ意味なので、`stage_d.rs:274` の `if let Some(id)` を保ち、`None` を渡さない。
-  - 2 択のボタン: 押した方。
+  - 各欄の操作ボタン: 押した方。
   - マスクの道具のボタン (`mask.rs:1057〜1065`、`.changed()` を `.clicked()` に) と `LaTool*` のキー: Range (点を置く効果の層を選んでいるとき)。道具が実際に変わったときだけ今の `mask_tool_switch_cleanup` を通す。
   - ふつうの推論 (`MaskJobHistory::Record`) が採用されたとき: Range (`jobs.rs:275〜276` の `active`/`show` をオンにしていた所)。呼吸の推論 (`ExtendPreset`) と、取消・失敗では変えない。
 - 遷移の関数がする後始末 (持ち主か選ぶ層が変わったとき。同じ持ち主でも層が変われば行う):
@@ -92,11 +92,11 @@
 - **GPU (必須、第 1 回 P2-6)**: 今の `OffscreenGpu` (`src/loop_anim/render/gpu_tests/stage_d.rs:441〜478`) で、同じ frame に 2 つの callback を描き、画素を比べる。編集の側は元の画像 + マスクの色 (効果が掛からない)、プレビューの側は効果 + カメラ (マスクの色が無い)。筆の途中・無効な層・空のマスクを含める。今の `editing_mask_overlay_is_above_color_and_particles` (効果の掛かった絵にマスクを乗せる前提) は新しい仕様に直す。
 - 入力: プレビューの枠での押下 (左・右・中)・ホイール・Shift+ホイール・Space のパン・ズームで、何も起きず履歴も増えない。拡大した作業の画像がプレビューの座標まで延びている状態でも同じ。編集の枠で始めた筆がプレビュー側へ出ても続き、離して確定する。プレビューで始めたドラッグが編集の枠へ入っても始まらない。今のパンの検査 (`canvas_tests.rs:1751〜1765`、`layout.canvas.center()` を押している) は編集の枠の中心に直す。
 - 入力の持ち主:
-  - 流れの層を選ぶと Effect で、クリックで点が置ける。「範囲を編集」で Mask。
-  - 範囲が全体のままの流れの層で「範囲を編集」・`LaToolBrush` を押しても画像は変わらず、案内が出る。手動の範囲なら筆で塗れる (全体と手動を分けて検査)。
+  - 流れの層を選ぶと Effect で、クリックで点が置ける。「画面で範囲を描く」で Mask。
+  - 範囲が全体のままの流れの層で「画面で範囲を描く」・`LaToolBrush` を押しても画像は変わらず、案内が出る。手動の範囲なら筆で塗れる (全体と手動を分けて検査)。
   - 選ばれている筆を押し直すと Range になる。
   - 流れ・揺れ・波紋以外の層・動かさない範囲ではいつも Mask。流れ・揺れ・波紋の 3 つとも、選んだら Effect に初めから戻る。Range の状態から流れ・揺れ・波紋を新しく足すと Effect (第 2 回 P2-1・P3-3)。リセットの後。動かさない範囲が無いときは画像を変えない。
-  - Undo / Redo: 流れの層 A があり、波紋の層 B を足して「範囲を編集」にしてから足したのを Undo → A が選び直され Effect になる。同じ層が残る Undo / Redo ではモードが変わらない。同じ層の押し直し・削除・追加も分けて検査 (`canvas_tests.rs:1971〜2004` を広げる)。
+  - Undo / Redo: 流れの層 A があり、波紋の層 B を足して「画面で範囲を描く」にしてから足したのを Undo → A が選び直され Effect になる。同じ層が残る Undo / Redo ではモードが変わらない。同じ層の押し直し・削除・追加も分けて検査 (`canvas_tests.rs:1971〜2004` を広げる)。
   - 後始末: Mask → Effect で未確定の多角形が消え、Effect → Mask で確定前の点が消える。波紋の中心をドラッグ中に `LaToolBrush` を押すと、ドラッグが終わり、後の Release が筆に届かない。同じ frame に古い Release → 新しい Press が来ても混ざらない。
   - ふつうの推論の採用で Range、呼吸の推論・取消・失敗では変わらない。水面の 1 層目を塗って 2 層目を選び、そのまま塗れる。
 - キー: 持ち主が Effect のとき `LaConfirmPolygon`・`LaDeleteShape`・多角形の点の Undo が働かない。`LaShowMask` を Esc に割り当てて押しても閉じない。
@@ -122,7 +122,7 @@
 | 指摘 | 対応 |
 | --- | --- |
 | P1-1 Undo / Redo の選び直しが初期化を通らない | 選ぶもの・モードを変えるのを遷移の関数 1 つにし、`history_ui_boundary` も通す。同じ層が残るときは保つ (§9、§10) |
-| P1-2 「範囲を塗る」で既定の層は塗れない | 名前を「範囲を編集」に、全体のときの案内、道具の `.clicked()`、全体と手動を分けた検査 (§9、§10) |
+| P1-2 「範囲を塗る」で既定の層は塗れない | 名前を「画面で範囲を描く」に、全体のときの案内、道具の `.clicked()`、全体と手動を分けた検査 (§9、§10) |
 | P2-1 進行中の操作の終わらせ方 | 遷移の関数の後始末を列挙 (筆・点・図形・波紋・view_drag・short_space・捕捉の Cancel)、`PointerScope` は関数の結果から (§9) |
 | P2-2 推論の受付と待ち | 子の phase と推論は今の 1 枚の画面・スピナーのまま (縮小案を採用、§2、§7) |
 | P2-3 プレビューへの入力 | 押下・ホイール・パン・ズームを編集の枠に限る。枠の判定を画像の判定より先に。カーソルも (§3、§10) |
@@ -162,3 +162,125 @@
 
 回帰テストと新規ダークのスナップショット定義を `src/ui_loop_anim/mask_progress_tests.rs` に置く。
 既存の状態遷移テストと画像の基準は変更しない。
+
+## マスクの見え方とモードのボタン (2026-12-19 利用者決定)
+
+- 控えめなマスクでは範囲が分かりづらいとの感想に対応する。App の保存しない `local_adjust_mask_color_preset.colors()` を毎フレーム描画へ渡す。文書・UI 状態・自動保存へは追加しない。塗りは encoded sRGB の `base_rgb` × マスク値 × 155/255、縁は `boundary_rgb` × 235/255。
+- `Frame` の末尾に名前付き `overlay_base` / `overlay_edge` を追加し、サイズ・バイト列・全 callback 構築を合わせる。プレビューと書き出しは overlay なしのまま。追加サンプルは編集で選んだ 1 枚だけ。
+- 0.5 の等値線は上下左右の 4 サンプルの中心差分から画面上の距離を近似する。サンプル間隔は物理 px の `frame.paint.zw` の逆数。幅約 2 px (半幅 1 px、外側 0.5 px の平滑化) とし、拡大・縮小に追従する。微分命令を使わず、前段の非一様分岐による naga uniformity 制約を避ける。マスクが一定の所には縁を描かない。
+- 流れ・揺れの入力中の点と確定・削除の組の先頭に「画面で線を置く」、波紋の中心の操作のそばに「画面で中心を置く」を置く。案内はボタン直下に常時表示し、Range の間は weak にする (12-19 補足)。「動かす範囲」の見出し直下に「画面で範囲を描く」を置く。両方とも `egui::Button::selected` で選択状態と accesskit を出す。
+- 点を置かない効果と「動かさない範囲」は常にマスクの操作なので、このボタンは出さない。既存の入力 owner・選択変更・道具やキーによる Range 遷移は維持する。新しい状態や形式移行は不要 (未出荷)。
+- 検証は依頼者が実行する。実装担当は cargo・ビルド・製品起動・他エージェントの呼び出し・git 書き込みを行わない。GPU 回帰と3枚の暗色スナップショットを追加。確認用 PNG は `mask_overlay_review_pngs_when_requested` が `LOOP_ANIM_REVIEW_PNG_DIR` 指定時だけ3配色を出力する。
+- 新規回帰: `mask_overlay_palettes_boundary_physical_width_and_preview_export` (3配色の内外・境界・64/128物理px・Preview/書き出し不変)、`canvas_mode_buttons_sections_accessibility_and_tool_selection` (配置・選択状態・道具・対象外)、既存 `two_view_effect_guidance_keeps_space_in_both_modes` の案内位置検査を更新。
+- 新規スナップショット: `loop_anim_canvas_mode_flow_effect_dark` / `loop_anim_canvas_mode_flow_range_dark` / `loop_anim_canvas_mode_ripple_effect_dark`。既存 `loop_anim_mask_progress_pending_notice_dark` は波紋の選択欄が写るため更新見込み。Stage D の色・光・粒子と書き出し設定の画像は今回のボタンを描かず不変の見込み。画像の生成・比較は未実施。
+
+
+### 12-19 追加依頼: 優先1〜4の実装と残件
+
+- HEAD `5ccb1f6da` から続行。マスクの濃さ155/255・縁235/255と中心差分の方式は維持する。
+- `mask_overlay_review_pngs_when_requested` の確認用PNGを9枚へ拡張。同じ `LOOP_ANIM_REVIEW_PNG_DIR` 指定時のみ、明るい淡色・暗い模様・色相が一周する模様の各3配色を出す。512pxの作業/出力画像に、幅12pxの滑らかな円の縁と、ぼかしなしの矩形を両方置く。`mask_overlay_{light,dark,color}_{pink_cyan,cyan_orange,yellow_violet}.png`。指定なしではファイルを書かない。`docs/ui-review-checklist.md` はこのHEADには無かったため参照を省略。
+- 確認の配置: 共通の `confirmation_dialog` (`egui::Modal`) に文・直下の横並びボタン・×をまとめる。テーマの `Frame::window` を使用し、背景クリックを無視、Enterでは確定しない。Esc/×/各ボタンの既存の処理は保つ。`ConfirmReset` と `ConfirmClearFixed` は描くだけの2枚表示と無効化した右/下の欄を使い回す。`ChooseDraft` は絵のない背景に同形の小窓を出す。固定設定の削除文は対象の名前を明示する。
+- 書き出しは `with_dark_context_style` の包みを外す。他の暗色固定は無かった。通常のアプリDarkと従来のdark_visualsは同じapp_visualsを使うため、既存の暗色書き出し3画像は不変の見込み。Lightでは窓の塗り・文字色をそのStyleから取り、表示前後のLight/Dark両Styleとtheme_preferenceを変えない。
+- 利用者の補足「行数が変わって下のUIがずれたので見間違えた」に対応し、点を置く説明文は常時表示、Range中はweakにした。他に右の欄でcanvas_modeによる行の増減は無い。流れ・揺れ・波紋についてボタン押下による往復で、範囲の見出しと種類欄の矩形が変わらない回帰を追加。
+- 今夜の優先順に従い、優先5 (一覧の行の意味の統一)、6 (設定の枠と名前の見出し)、7 (絵の外の見出し) は残す。選択型・カメラの選択・enabledの保存・削除のライフサイクルは変更していない。ConfirmClearFixed/FixedTargetと関連action/腕は引き続き使用するため削除しない。これら残件用の途中コードは入れていない。優先8の各欄の操作ボタンは前回の実装を維持する。
+- 追加テスト: `confirmation_dialog_centers_message_buttons_ignores_backdrop_and_enter`、`reset_confirmation_preserves_two_views_and_blocks_background`、`export_dialog_inherits_light_colors_and_preserves_both_styles_on_close`、`canvas_mode_switch_preserves_range_control_positions`。既存の削除確認・Esc/Spaceの検査は継続し、削除対象の新しい文言に追従。
+- 新規スナップショット: `loop_anim_confirm_reset_dark` / `loop_anim_confirm_reset_light` / `loop_anim_export_settings_light`。既存 `loop_anim_canvas_mode_flow_range_dark` は説明文と配置が変わる。Effectの流れ/波紋、`loop_anim_mask_progress_pending_notice_dark` は今回不変の見込み (pending fixtureはRangeではない)。絵の矩形は変えていない。残した5〜7用の画像は未追加。
+- 実装担当はcargo/ビルド/製品起動/git書き込み/他エージェント呼び出しを行わない。依頼者がテストとPNG生成・比較を行う。
+
+
+### 12-19 続きその3 (HEAD a90afe0b1)
+
+前節の残件5〜7を実装した。この節が固定行・確認の旧記述より優先する。
+
+- 選択は既存の `Option<u32>` (効果/動かさない範囲) を維持し、許可された代案としてカメラは選択せず開閉する。`camera_settings_open` は開閉だけのUI状態で、選択の番兵ではない。名前のボタンを「カメラの設定を開く/閉じる」と明示し、開閉しても画像の入力対象を変えない旨を表示。追加時は枠を開く。選択型全体の置換を避け、既存のマスク・履歴・入力の所有境界を維持する。
+- 固定行も効果と同じ空ラベルのチェック (accesskit名は「〜を使用」)、枠付きの名前ボタン、削除ボタン。無いときは追加ボタン。チェックは `LoopAnimDoc::freeze_enabled` / `camera_enabled` (既定true) のみ変え、内容は保持。draft/recipe/自動保存の文書に入る。未出荷なので移行なし。SlowZoomの適用はカメラを有効に戻す。
+- 無効な固定範囲は変位計算で0として扱うが、編集overlayの元の値とtextureは保持。カメラ無効は固定crop、出力寸法のzoom計算も1にする。編集overlayは選択中なら従来の効果同様に無効でも表示。
+- 削除はその場で文書に反映し既存adopt/履歴に乗る。選択中の固定範囲を消すと効果と同じ末尾選択へ移す。set_canvas_targetとretire_removed_mask_targetによる筆/多角形の後始末を維持。`ConfirmClearFixed`、`FixedTarget`、`fixed_setting_has_content`、Ask/Clear/CancelClearFixedのactionと、poll/close/自動保存/VRAM等の腕を撤去。削除確認を前提にしたテストは直接削除・実際のUndo・有効状態保持の検査へ置き換え、カメラの制約/保存/履歴のテストは継続する。
+- 効果と固定範囲の設定を `Frame::group` で、名前の見出しからマスク道具まで囲む。長い名前は1行にtruncateし、名前が種類と違うときは「種類: …」。通常のテーマ色のみを使用。モードによる説明の高さは維持する。
+- `canvas_views(ctx,bounds,landscape)` がsplit後の各枠からBody文字の高さ+6pxを取り、同じ画像矩形を編集入力・描画のみ・pending・確認背景に渡す。見出しは画像の上の外側、Body/通常文字色で描画のみ。既存の座標/heading検査を新しい矩形と「見出しでは入力しない」条件に更新。
+- 先行の8件: Light検査はdraw closureで開いている各frameだけテーマを適用し、その直後に両Styleとpreferenceを記録。閉じた後は適用せず比較するので検査が変更を覆い隠さない。削除確認の4件は旧仕様として置換。resetのGPU harnessはmask_progress同様、callbackと同じdeviceのPREDICTABLE rendererを登録。header closeのテストはresetでは中央小窓の×、通常段では上の帯の×を検査する。
+- 書き出し2画像のカーソル差とRange説明の変化は利用者が目視して受け入れ済み。dark_visualsとアプリDarkは同じapp_visualsを使っており、今回の調査ではカーソル差の原因までは確定していない。
+- 追加回帰: `fixed_rows_add_toggle_preserve_delete_and_named_group` (draft roundtripを含む)、`fixed_delete_is_immediate_and_undo_restores_configuration`、`disabled_fixed_mask_and_camera_match_absent_in_preview_and_export`。heading回帰を `two_view_headings_above_images_ignore_click_and_preserve_work_coordinates` へ更新。
+- 新規画像: `loop_anim_settings_effect_dark` / `loop_anim_settings_freeze_dark` / `loop_anim_settings_camera_dark` / `loop_anim_settings_add_fixed_dark`。既存のcanvas-mode3枚、Stage Dパネル群/メニュー、mask_progress、confirm_resetは新しい行/枠/見出しで変更見込み。export dialog単独3枚は今回の製品差分による変化は見込まない。画像生成・比較・Rustのコンパイル/テストは依頼者に委ねる。
+
+
+### 12-19 続きその4 (HEAD d8e2da408)
+
+- `LoopAnimDoc::active_camera()` / `active_freeze()` を有無かつ有効の判定の正本にする。UI履歴境界・パネル・footer・render・出力寸法/書き出しで同じカメラ判定を使う。無効中の縦横比はstate.aspectの独立値で、カメラのaspect/poseを書き換えない。有効に戻せばカメラのaspectを採用。固定範囲のGPU情報が残っていても文書から削除済みなら変位を止めない。
+- Enterは確認の持ち主がボタン描画前に全Key event (修飾/リピート/押下/解放によらず) を除く。ボタンは通常の有効な見た目を維持。ResetとChooseDraftは同じ確認定義と描画/ホイール残量破棄経路へ。×は右端、文は閉じる画面と元に戻す方法を明記。
+- 見出しは1行/Body/通常文字色、帯でclipしtruncateする。点を置く効果のみ「編集: 流れ/揺れの線を置く」「編集: 波紋の中心を置く」「編集: 動かす範囲を描く」。それ以外と固定範囲は「編集」を選択。見出しの高さはモードによらない。
+- Effect中のマスクの道具・塗る/消す・編集対象の行は選択中の塗りを出さず、押下でRangeへ。行高は維持。「マスクの種類」「混ぜ方」「縦横比」の見える見出しを追加。全体の制限は範囲操作ボタン直下のmask_controls先頭へ移し、モードで隠さない。Fullの削除範囲は描けることも明記。重複する線入力案内を削除し、効果操作ボタンは全て名前欄のすぐ下へ。
+- カメラは空のチェック+「カメラ」の文字+非選択型の小さい開閉ボタン+削除。設定枠は選んだ設定の下に移す。無いときはsync_camera_uiで閉じる。選び直し/開く際だけ見出しへスクロールし、footer上端に区切り線を引く。ModalLayoutの高さ計算は維持。固定範囲の名前と削除は効果の行と同じ幅/位置。カメラzoomは小数3桁。
+- overlay_metrics.xにpixels_per_pointを渡す。縁は論理約2px (外側0.5px平滑化) とし、200%で物理幅が2倍になる。FRAME_BYTESは1424、他のFrameの既存offsetは不変、出力のoverlay無効も不変。
+- 書き出しの初期高さは620 (最大サイズで制限)。新規snapshotは `loop_anim_editing_flow_effect_dark` / `loop_anim_editing_flow_range_dark`。effect設定画像は固定行が両方存在し、add_fixed画像は両方ない状態へ分離。既存の設定群・mode群・Stage D群・確認群・書き出し群は今回の配置/文/高さの変更で更新見込み。画像は依頼者が生成/比較する。
+- 検査は無効カメラの保存/独立aspect/再有効化、削除済みfreeze+古いGPU資源、修飾Enter/リピート、非選択の道具からRange、カメラ数値の可視性確認を追加/更新する。cargo・製品起動・git書き込み・他エージェント呼び出しは実施しない。
+- 次版候補に残すもの: 他画面と共通のselectable_valueの見た目、ループ画面内のマスク配色切替、波紋の中心数の案内。
+
+### 12-19 続きその5: 関連8件と幅の修正
+
+- HEADはd8e2da408のまま、前回の実装・依頼者のfmtと画像更新が作業ツリーにある状態から続行。依頼者が更新したPNGは触らない。
+- 無効カメラの単独footerテストだけがBackgroundで描かれており、own_popupのForeground popupと異なるOrderを親子にしようとしていた。製品と既存fixture同様、Foregroundのmodal_layerでfooterを描く。異なるOrderを強引につなぐ製品側の回避処理は追加しない。
+- 行の名前幅を「全幅−128、最小48」と見積もると、実際のチェック・削除・↑↓の寸法と間隔を確保できず、ScrollAreaのcontent幅も広がっていた。共通settings_rowでチェックを置き、右から実際の↓・↑・削除を置いて、残りだけを名前に渡す。固定範囲は↑↓が無い分、名前を広げ、削除は行の右端に置く。設定の両Frameは内側の利用可能幅をmin_widthにして欄幅いっぱいにそろえる。
+- zoomのfixed_decimals(3)は表示専用でなく、egui Slider::add_contentsのAlways clamp→set_value→SliderCore::roundedでもmax_decimalsに従い丸めていた。未操作の描画が1.1111112を1.111へ書き戻し、文書の履歴にも影響していた。custom_formatterによる表示のみ3桁へ変更し、保存値・編集精度は保つ。共通sliderの仕様は変えない。
+- 処理中も編集の見出しは現在のモード入りのまま維持する。入力停止は既存の無効化した欄と処理状態表示で示す。mask_progressの2枚検査を選択中の効果/モードに対応する見出しへ直し、縦横比の問い合わせはComboBox役割に限定する。
+- 追加回帰: settings_rows_and_both_groups_fit_the_same_column (326px欄の行部品と両Frame)、camera_display_decimals_do_not_mutate_an_untouched_pose (未操作8frameで値とchangedを検査)。既存のscrollbarの重なり検査、実Undoによる文書一致、処理中/受付frameの2枚とpopup/Esc検査も継続する。
+- 新規画像は追加しない。settings群・editing_flow群と、同じパネルを使うmode/Stage D/確認群は幅・折返し・カメラ枠幅の変更を見込む。pending_noticeは修正した検査の実行後に生成/比較する。実装担当はcargo・製品起動・git書き込み・他エージェント呼び出しを行わない。
+
+
+### 12-19 続きその6 (HEAD e03cc4eac)
+
+- スクロール要求は `LoopAnimUiState::pending_settings_scroll: Option<SettingsScrollTarget>` が単独所有する (Selection/Camera)。本番のctx.dataによる要求と前回選択比較を撤去。行の名前/押し直し/追加/カメラを開く時だけ発行。Undo/Redo/削除では発行しない。履歴境界は保留を捨てる。通常本文では行処理後にtakeし、描く見出しが無くても消す。確認/処理中の無効な本文描画では消費せず保持する (既存のclone表示も同じ)。セッション終了とともに状態ごと破棄する。
+- settings_headingはclip内に全体が見えていれば何もしない。見えていない時だけscroll_to_me(None)で必要量を移動。広い画面のプリセット等を上へ押し出さない。テスト専用のctx.dataは要求回数/移動必要性の観測だけに用いる。
+- zoomのcustom_parserは表示文字列と同じ入力を元のf32の値へ戻し、差分はto_bitsで判定する。押してEnter/別の場所へ移動の両方で保存精度を維持。
+- 縁のサンプル間隔もlogical 1px (=physical pixels_per_point px)へ。傾き・距離の単位をlogical pxへ統一。補間された急な境界で中心差分だけが傾きを過小評価する位置を一方向差分でも評価し、強い線の幅を保つ。OffscreenGpuのrender_scaledでScreenDescriptor.pixels_per_pointを1/2へ実際に変え、硬い境界とぼかし8pxの双方の物理幅を比較する。
+- 塗る/消すのクリックとLaPaintAdd/Eraseはset_mask_paintへ。Range内の進行中ストロークは従来どおり保持し、捕捉済みの筆の操作はreleaseまで変えない。mask.rsの道具/対象変更でset_targetを重ねて呼ばない。
+- 見出しは実際の編集対象から決める。Full元範囲は「全体に効いています (塗るには「手動」)」、手動は「動かす範囲を描く」、削除対象は「動かす範囲から除く」、固定範囲は「動かさない範囲を描く」。無効なら末尾に「 (無効)」。点入力のEffect案内は維持し、いずれも高さ不変の1行truncate。
+- 固定の枠に「流れや揺れなどの変形を止めます。色・光・粒子は止まりません。」を追加。WGSLのmovingは変形/flowにのみ掛かり、color_light/particle_overには掛からないことを照合した。
+- confirmation_dialogはEnterのegui event除去に加えclaim_local_keyでnative側も取る。row残幅はmax(0.)。無効の固定範囲が残る場合のPreview比較も既存の削除済み/Export比較へ追加する。
+- 追加回帰: settings_scroll_is_owned_consumed_once_and_only_moves_when_hidden、disabled_panel_retains_pending_settings_scroll_until_enabled_draw、camera_zoom_focus_round_trips_preserve_bits_and_report_no_change、mask_edge_logical_width_scales_for_sharp_and_feathered_masks、effect_mode_erase_key_routes_canvas_to_mask_without_adding_points、edit_headings_follow_target_and_disabled_state。既存のcaptured_brush_mode_until_releaseも継続。
+- 画像は広い画面の初期スクロール位置、Range/Full/無効/固定範囲の見出し、固定範囲の説明、200%の縁で変更見込み。新規snapshot名は増やさず、既存settings/編集2枚/mode/Stage D/確認/pending画像を依頼者が生成・比較する。実装担当はcargo/製品起動/git書き込み/他エージェント呼び出しを行わない。
+- 次版候補: 名前欄の見出し、揺れの選択欄の見出し、footer「位置」の並び、Light書き出し入力欄の枠。
+
+
+### 12-19 続きその7 (HEAD 896f58c5c)
+
+- 拡大率のparserから表示一致時の特別扱いを撤去。vendor/egui/src/widgets/value_format.rsのNumericFormatはupdate_while_editing=trueが既定。drag_value.rs:533〜557のlost_focus再解析は!update_while_editingのときだけで、580〜608の編集時もresponse.changed()のときだけ解析する。従ってfocus往復用に編集開始値を別途保存する必要は無い。通常の有限数parserで実際に変更した文字を解釈し、zoom変更は引き続きto_bitsで判定。前回のparserは毎frameの1.2001を丸めた「1.200」と入力が一致すると変更を隠していた。
+- 当初はマスクの種類/編集対象/有効状態に応じた見出しを提案したが、以下「続きその8」の統括判断で撤回。見出しの最終仕様はその8に従う。拡大率とP3の修正は維持する。
+- 入力をmask.rsのeffective_target/道具欄とmask_edit/input.rsのmask_source_press/has_target分岐に照合した。手動/追加/削除の面があれば道具、それ以外のColorRange/Segmentationはsourceの取得/選択へ進むため、上の優先順と一致する。線形/円形は未初期化時に作成操作もあるが、筆で描くと断定せず中立の「設定」とする。
+- confirmation_dialogのnative Enter取得もplain_only=falseにし、egui側と同じく修飾によらず受け取る。WGSLは常に中心差分以上となる片側差分のみへ整理し、見た目は変えない。includeされたtwo_view_input_tests.rsの末尾の複文を通常の書式へ。
+- 追加回帰: camera_zoom_deleting_last_digit_applies_real_edit_and_restores_export_candidate (1.2001→別frameでBackspace→1.200、Enter/別の場所で確定、f32 bitsと1280候補)、edit_headings_share_mask_rules_for_effect_and_freeze (手動/Full/反転Full/除く面を持つFull/削除/カラー/追加/領域/輝度/線形、両選択対象と有効/無効)、confirmation_claims_modified_native_enter_only_for_its_viewport (Windowsの合成native edge、Ctrl/Shift/Alt/複合、repeat、main/numpad、他viewportと他キーを保持)。既存のフォーカス往復/未操作精度の検査は残す。
+- 新規snapshotは追加しない。Full・固定範囲・カラー・領域・その他自動マスクの見出しが写る編集/確認/pending画像は変更見込み。縁の見た目は不変の見込み。実装担当はcargo/製品起動/git書き込み/他エージェント呼び出しを実施しない。
+
+
+### 12-19 続きその8: 見出しは操作だけ (統括の判断、2026-12-19)
+
+状態の組み合わせを減らすため、見出しは操作だけにした。マスクの状態を見出しで言い当てる以前の規則 (§その6/その7など) を、この判断で置き換える。
+
+- Flow/SwayのEffect: 「編集: 流れの線を置く」。揺れも同じ文言に統一する。
+- RippleのEffect: 「編集: 中心を置く」。
+- それ以外 (Range、点を置かない効果、固定範囲、編集対象なし): 「編集: 範囲を編集」。
+- `editing_heading()` は選択中の効果と既存CanvasModeだけを見て上の3つの静的文字列を返す。AnimMask・effective_target・反転・追加/削除・有効かどうかは調べず、「 (無効)」も付けない。高さ不変の1行truncateは維持。「全体」の描画制限の案内はマスクの種類の欄のそばの既存案内だけにする。
+- `edit_headings_share_mask_rules_for_effect_and_freeze` は `editing_heading_uses_only_canvas_operation` と `range_heading_ignores_mask_kind_target_and_enabled_state` に置換。全効果のEffect/Rangeと無効状態、固定範囲の有無、範囲操作中の手動/全体/反転/除く範囲/カラー/領域/輝度/線形と各編集対象で見出しが状態を示さないことを確かめる。
+- 続きその7の拡大率の通常parser・ビット比較・文字削除/フォーカス往復の回帰、修飾native Enter取得とテスト、片側差分のみのWGSL、includeテストの書式整理はそのまま維持する。
+- 新規snapshot名は追加しない。編集中のRange・波紋Effect、確認背景とpendingの見出しに変更を見込む。依頼者が生成/比較する。cargo・製品起動・git書き込み・他エージェント呼び出しは実装担当では行わない。
+
+
+### 12-19 続きその9: 線の見出し・空の案内・カメラの数値確定
+
+- Flow/Sway の Effect の見出しを「編集: 線を置く」に統一する。揺れは根元の線を置くため、「流れの線」とは呼ばない。見出しはこれと「編集: 中心を置く」「編集: 範囲を編集」の3種類を維持する。
+- 効果も固定範囲も無いときだけ、一覧の下に「まず「効果を追加」か「動かさない範囲を追加」で、動かすものを決めます。」を弱い文字で表示する。1行に切り詰め、全文はホバーで読める。追加後は消える。カメラだけが有る場合も画像上の編集対象は無いので表示する。
+- 拡大率だけでなく位置 X/Y も camera_frame_controls の next.constrained(size, aspect) を通り、入力途中の値で他の座標まで詰めていた。始まり/途中の3数値欄すべてを update_while_editing(false) にする。文字の編集中は構成を変えず、Enter/フォーカス離脱で一度だけ制約と履歴を適用する。Slider の溝のドラッグは引き続き即時反映する。
+- vendor/egui/src/widgets/drag_value.rs:533〜557 は false のときに離脱時の文字を再解析し、580〜608 も離脱時だけ適用する。そのため表示3桁の文字列と同じなら保持中の値を返す parser を付ける。編集中は値が変わらないので、この値は編集開始時の値のまま。1.2001→1.200 の打ち直しも最後に一度だけ解析される。変更の判定は to_bits。独自の編集状態は足さない。
+- PanelSlider に既存の egui オプションの転送を追加し、既定は true のまま。この3欄だけが例外で、共有部品の他の数値欄の即時反映は変えない。coding-conventions.md の一般の即時反映規則に対し、相互に制約されるカメラの値は本依頼の確定時反映を優先する。
+- 追加回帰: empty_edit_target_hint_disappears_after_adding_effect_or_freeze (実際の追加ボタンとメニュー)、camera_numeric_text_commits_once_without_intermediate_position_clamping (両方の枠の拡大率/位置 X/Y を別frameで1文字ずつ入力、途中の文書とrevisionが不変、確定1回と実際のUndo1回)。camera_zoom_deleting_last_digit_applies_real_edit_and_restores_export_candidate は途中不変/確定後1.2のbits/1280候補を検査する形へ更新。フォーカス往復の精度回帰は維持する。
+- include の two_view_input_tests.rs は standalone rustfmt で書式をそろえる。新規snapshot名は足さず、既存の線を置く編集中の画像、空の状態の画像、カメラ数値欄が写る画像を更新対象とする。テスト/画像生成は依頼者が担当する。
+
+
+### 12-19 続きその10: カメラの数値はmasterと同じ入力ごとの反映へ (統括の判断、2026-12-19)
+
+- 続きその9で採用したカメラの数値欄の確定時反映を取りやめ、masterと同じ入力ごとの反映に戻す。確定の時点を変えると、閉じる・桁の打ち直しなどの新しい組み合わせが出たため、masterの形に戻した。続きその9のカメラ数値の確定待ち/表示一致parser/専用テストを、この判断で撤回する。新しい持ち越し状態やvendorの変更は足さない。
+- 拡大率はその7の通常の有限数parserとto_bitsの変更判定、表示3桁に戻す。位置 X/Y は既存のknobに戻す。PanelSliderのupdate_while_editing転送は利用箇所が無くなるため削除。egui既定のtrueでは変更した文字だけを解析し、フォーカス離脱で表示の丸めを再適用しない (drag_value.rs:533〜557、580〜608)。未編集の精度は保持し、1.2003の表示「1.200」を打ち直した場合は通常の解析で1.2になる。
+- 入力ごとの位置の詰め直しと文字ごとの履歴は従来の動作として残す。入力途中の位置を保つ改善はバックログ候補とし、今回は直さない。マニュアルのEnter/フォーカス離脱で反映する説明も撤去する。
+- camera_zoom_retyping_displayed_precision_applies_real_edit を追加し、1.2001/1.2003から「1.200」への打ち直しをbitsで検査する。camera_zoom_focus_round_trips_preserve_bits_and_report_no_change (位置X/Yも含む)、camera_zoom_deleting_last_digit_applies_real_edit_and_restores_export_candidateは維持し、後者は入力ごとの反映を検査する形へ戻す。camera_numeric_text_commits_once_without_intermediate_position_clampingは仕様が成り立たなくなるため削除する。
+- 空の案内は「まず効果か、動かさない範囲を追加します。」に短縮し、切り詰めず折り返す。追加によって消える既存テストは、実際の右の欄に近い幅310/326で検査する。
+- 続きその8の過去の記録は「流れの線を置く」に復元する。「線を置く」への統一の記録は続きその9に残す。見出しの製品上の最終形はその9から変えない。cargo/製品起動/git書き込み/他エージェント呼び出しは実装担当では行わない。

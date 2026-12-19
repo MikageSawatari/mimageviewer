@@ -20,6 +20,12 @@ pub(super) fn record_view(ctx: &egui::Context, view: CanvasView, phase: f32) {
     });
 }
 
+pub(super) fn recorded_views(ctx: &egui::Context) -> Vec<(CanvasView, f32)> {
+    ctx.data(|data| data.get_temp::<ViewTrace>(egui::Id::unique("mask_progress_views")))
+        .unwrap_or_default()
+        .views
+}
+
 mod gpu_tests {
     use super::super::canvas_tests::gpu_tests::{editing, render_state};
     use super::*;
@@ -166,6 +172,7 @@ mod gpu_tests {
                         &crate::keymap::Keymap::default(),
                         Some(&render),
                         true,
+                        crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
                     )
                     .unwrap();
                     assert!(!close);
@@ -217,13 +224,10 @@ mod gpu_tests {
             [CanvasView::Edit, CanvasView::Preview]
         );
         assert_eq!(h.state().callbacks, 2);
-        assert!(
-            h.state()
-                .texts
-                .clone()
-                .iter()
-                .any(|t| t.galley.job.text == "編集")
-        );
+        // Pending work retains the operation heading; only input is disabled.
+        let session = &h.state().session;
+        let heading = editing_heading(&edit(session).doc, &session.ui);
+        assert!(h.state().texts.iter().any(|t| t.galley.job.text == heading));
         assert!(
             h.state()
                 .texts
@@ -323,8 +327,11 @@ mod gpu_tests {
     fn release_with_canvas_batch(h: &mut Harness, button: egui::Pos2) {
         let layout = h.state().layout.unwrap();
         let s = &h.state().session;
-        let (canvas, _) =
-            split_canvas(layout.canvas, s.ui.aspect.ratio(edit(s).doc.work_size) > 1.);
+        let (canvas, _) = canvas_views(
+            &h.ctx,
+            layout.canvas,
+            s.ui.aspect.ratio(edit(s).doc.work_size) > 1.,
+        );
         let p = canvas.center();
         assert!(h.input_mut().events.is_empty());
         h.input_mut().events.extend([
@@ -504,7 +511,13 @@ mod gpu_tests {
             for escape_on_entry in [false, true] {
                 let mut h = harness(&render, MaskJobKind::Subject, egui::vec2(1093., 614.), 1.);
                 h.run_steps(3);
-                let p = h.get_by_label(label).rect().center();
+                let p = if label == "縦横比" {
+                    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, label)
+                        .rect()
+                        .center()
+                } else {
+                    h.get_by_label(label).rect().center()
+                };
                 click(&mut h, p);
                 h.run_steps(3);
                 assert!(egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT).is_some());
@@ -606,7 +619,7 @@ mod gpu_tests {
             let before = h.state().session.ui.clone();
             let doc = edit(&h.state().session).doc.clone();
             let layout = h.state().layout.unwrap();
-            let (edit_rect, preview_rect) = split_canvas(layout.canvas, true);
+            let (edit_rect, preview_rect) = canvas_views(&h.ctx, layout.canvas, true);
             for p in [edit_rect.center(), preview_rect.center()] {
                 pointer(&mut h, p, true);
                 h.event(egui::Event::PointerMoved(p + egui::vec2(20., 12.)));
@@ -621,8 +634,8 @@ mod gpu_tests {
                 "領域を分ける",
                 "対象",
                 "別の効果",
-                "中心を置く",
-                "範囲を編集",
+                "画面で中心を置く",
+                "画面で範囲を描く",
                 if playing { "停止" } else { "再生" },
                 "縦横比",
                 "書き出し...",
