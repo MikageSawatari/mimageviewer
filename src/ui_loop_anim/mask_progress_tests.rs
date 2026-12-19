@@ -41,6 +41,7 @@ mod gpu_tests {
         // Graphics are drained when the pass ends: capture them inside it.
         texts: Vec<egui::epaint::TextShape>,
         callbacks: usize,
+        popup_drawn: bool,
     }
     type Harness = egui_kittest::Harness<'static, Driver>;
 
@@ -82,6 +83,15 @@ mod gpu_tests {
         kind: MaskJobKind,
         size: egui::Vec2,
         scale: f32,
+    ) -> Harness {
+        harness_with_step_dt(render, kind, size, scale, 0.25)
+    }
+    fn harness_with_step_dt(
+        render: &egui_wgpu::RenderState,
+        kind: MaskJobKind,
+        size: egui::Vec2,
+        scale: f32,
+        step_dt: f32,
     ) -> Harness {
         #[cfg(windows)]
         crate::key_input::arm_test_synthetic_input(0xE1094, egui::ViewportId::ROOT);
@@ -128,10 +138,12 @@ mod gpu_tests {
         let render = render.clone();
         crate::test_ui::builder()
             .renderer(renderer)
+            .with_step_dt(step_dt)
             .with_size(size)
             .with_pixels_per_point(scale)
             .with_context_setup(|ctx| {
                 crate::ui_fonts::configure_fonts(ctx);
+                crate::keyboard_input::install_popup_escape_policy(ctx);
                 crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
             })
             .build_ui_state(
@@ -162,6 +174,7 @@ mod gpu_tests {
                     d.sliders = take_panel_slider_records();
                     d.texts = super::super::tests::modal_text_shapes(ui.ctx());
                     d.callbacks = callback_count(ui.ctx());
+                    d.popup_drawn = ui.ctx().any_popup_open();
                 },
                 Driver {
                     session: s,
@@ -171,6 +184,7 @@ mod gpu_tests {
                     sliders: Vec::new(),
                     texts: Vec::new(),
                     callbacks: 0,
+                    popup_drawn: false,
                 },
             )
     }
@@ -292,6 +306,200 @@ mod gpu_tests {
             })
             .unwrap()
             .0
+    }
+
+    fn line_notch() -> egui::Event {
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0., -1.),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        }
+    }
+
+    // Harness::event processes each queued event in a separate frame. These
+    // regressions require the entire ordered batch in ONE RawInput delivery.
+    fn release_with_canvas_batch(h: &mut Harness, button: egui::Pos2) {
+        let layout = h.state().layout.unwrap();
+        let s = &h.state().session;
+        let (canvas, _) =
+            split_canvas(layout.canvas, s.ui.aspect.ratio(edit(s).doc.work_size) > 1.);
+        let p = canvas.center();
+        assert!(h.input_mut().events.is_empty());
+        h.input_mut().events.extend([
+            egui::Event::PointerMoved(button),
+            egui::Event::PointerButton {
+                pos: button,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerMoved(p),
+            egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            line_notch(),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: egui::vec2(0., 1.),
+                modifiers: egui::Modifiers::SHIFT,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+            },
+        ]);
+        h.step();
+    }
+
+    #[test]
+    fn mask_progress_button_acceptance_rejects_same_frame_canvas_batch() {
+        let _input = crate::key_input::lock_test_input();
+        let render = render_state();
+        for kind in [MaskJobKind::Subject, MaskJobKind::Regions] {
+            let mut h = harness(&render, kind, egui::vec2(1280., 2400.), 1.);
+            h.state_mut().session.ui.canvas_mode = CanvasMode::Range;
+            h.state_mut().session.ui.mask.target =
+                crate::app::LocalAdjustMaskEditTarget::OverrideAdd;
+            h.run_steps(3);
+            let label = if kind == MaskJobKind::Subject {
+                "被写体を選ぶ"
+            } else {
+                "領域を分ける"
+            };
+            let p = h.get_by_label(label).rect().center();
+            pointer(&mut h, p, true);
+            let before = h.state().session.ui.clone();
+            let doc = edit(&h.state().session).doc.clone();
+            release_with_canvas_batch(&mut h, p);
+            assert_eq!(h.state().request, Some(MaskJobRequest::new(kind)));
+            assert_unchanged(&h.state().session, &doc, &before);
+            assert_two_views(&h);
+            let _tx = pending(&mut h.state_mut().session, kind);
+            h.step();
+            assert!(h.state().request.is_none());
+        }
+    }
+
+    #[test]
+    fn mask_progress_preset_acceptance_rejects_same_frame_canvas_batch() {
+        let _input = crate::key_input::lock_test_input();
+        let render = render_state();
+        let mut h = harness(&render, MaskJobKind::Subject, egui::vec2(1093., 614.), 1.);
+        h.run_steps(3);
+        let p = h.get_by_label("プリセット").rect().center();
+        click(&mut h, p);
+        h.run_steps(3);
+        let preset = crate::loop_anim::presets::PresetKind::Breath;
+        let p = h.get_by_label(preset.label()).rect().center();
+        pointer(&mut h, p, true);
+        let mut expected_ui = h.state().session.ui.clone();
+        let expected = crate::loop_anim::presets::apply_preset(
+            &edit(&h.state().session).doc,
+            preset,
+            expected_ui.aspect,
+        )
+        .unwrap();
+        expected_ui.selected_layer = expected.selected_layer;
+        expected_ui.canvas_mode = CanvasMode::Effect;
+        expected_ui.mask.target = crate::app::LocalAdjustMaskEditTarget::None;
+        expected_ui.path.clear();
+        release_with_canvas_batch(&mut h, p);
+        assert_eq!(h.state().request, Some(MaskJobRequest::preset_subject()));
+        assert_unchanged(&h.state().session, &Arc::new(expected.doc), &expected_ui);
+        assert_two_views(&h);
+        let _tx = pending(&mut h.state_mut().session, MaskJobKind::Subject);
+        h.step();
+        assert!(h.state().request.is_none());
+    }
+
+    #[test]
+    fn mask_progress_line_tail_is_discarded_before_return_but_new_notch_scrolls() {
+        let _input = crate::key_input::lock_test_input();
+        let render = render_state();
+        let mut h = harness_with_step_dt(
+            &render,
+            MaskJobKind::Regions,
+            egui::vec2(1093., 614.),
+            1.,
+            1. / 60.,
+        );
+        h.run_steps(3);
+        let before = scroll(&h);
+        assert!(before.content.y > before.inner.height());
+        let tx = pending(&mut h.state_mut().session, MaskJobKind::Regions);
+        h.input_mut().events.extend([
+            egui::Event::PointerMoved(before.inner.center()),
+            line_notch(),
+        ]);
+        h.step();
+        assert_eq!(scroll(&h).offset, before.offset);
+        // Finish immediately; do not let the smoothing tail expire on its own.
+        tx.send(Err("controlled failure".into())).unwrap();
+        assert!(h.state_mut().session.poll_mask_job().is_some());
+        for _ in 0..6 {
+            h.step();
+            assert_eq!(scroll(&h).offset, before.offset);
+        }
+        h.input_mut().events.push(line_notch());
+        h.step();
+        let first = scroll(&h).offset.y;
+        assert!(
+            first > before.offset.y,
+            "fresh input after return must work"
+        );
+        h.run_steps(3);
+        assert!(
+            scroll(&h).offset.y > first,
+            "positive control: live Line smoothing tail"
+        );
+    }
+
+    #[test]
+    fn mask_progress_closes_retained_popup_and_first_escape_cancels() {
+        let _input = crate::key_input::lock_test_input();
+        let render = render_state();
+        for label in ["プリセット", "縦横比"] {
+            for escape_on_entry in [false, true] {
+                let mut h = harness(&render, MaskJobKind::Subject, egui::vec2(1093., 614.), 1.);
+                h.run_steps(3);
+                let p = h.get_by_label(label).rect().center();
+                click(&mut h, p);
+                h.run_steps(3);
+                assert!(egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT).is_some());
+                assert!(h.state().popup_drawn);
+                let _tx = pending(&mut h.state_mut().session, MaskJobKind::Subject);
+                if escape_on_entry {
+                    h.input_mut().events.push(egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: Some(egui::Key::Escape),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                h.step();
+                assert!(egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT).is_none());
+                assert!(
+                    !h.state().popup_drawn,
+                    "disabled controls must not draw a popup Area"
+                );
+                let option = if label == "プリセット" {
+                    crate::loop_anim::presets::PresetKind::Breath.label()
+                } else {
+                    AspectRatio::Square.label()
+                };
+                assert!(h.query_all_by_label(option).next().is_none());
+                if !escape_on_entry {
+                    assert!(!job(&h.state().session).cancelled());
+                    h.key_press(egui::Key::Escape);
+                    h.run_steps(1);
+                }
+                assert!(job(&h.state().session).cancelled());
+            }
+        }
     }
 
     #[test]

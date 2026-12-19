@@ -3320,6 +3320,20 @@ fn draw_session_with_input(
     subject_available: bool,
 ) -> Result<(bool, Option<MaskJobRequest>, ModalAction), String> {
     let panel_wheel = panel_wheel_input(ctx);
+    let mask_pending = matches!(session.phase, LoopAnimPhase::MaskJobPending { .. });
+    if mask_pending {
+        // A modal mask job has no popup owner, including independent popup Areas
+        // retained from the preceding editing pass. Close only that owner's ID.
+        end_panel_wheel_owner(ctx);
+    }
+    // Closing the popup does not change the immutable pass-start Escape owner.
+    // This modal boundary takes cancellation before disabled controls can claim
+    // that delivery for a popup which is no longer allowed to draw.
+    let pending_escape =
+        mask_pending && !text_input_owns(ctx) && local_pressed(ctx, egui::Key::Escape, false);
+    if pending_escape {
+        crate::keyboard_input::claim_local_key(ctx, egui::Key::Escape, true);
+    }
     if !ctx.input(|input| input.focused) {
         session.ui.short_space = None;
     }
@@ -3551,6 +3565,12 @@ fn draw_session_with_input(
     if !canvas_owns {
         finish_panel_wheel_input(ctx, panel_wheel);
     }
+    if mask_pending {
+        // Wheel input has no recipient during this modal job. Retire both this
+        // pass's delta and its smoothing tail in this viewport, never RawInput
+        // belonging to a later pass (which may already be back in Editing).
+        ctx.input_mut_for(ctx.viewport_id(), |input| input.discard_pending_scroll());
+    }
     if let Some(message) = failure {
         // Preserve the adopted doc for the single close/autosave owner.
         ctx.request_repaint();
@@ -3567,7 +3587,7 @@ fn draw_session_with_input(
     let escape_close = handle_modal_keys(ctx, &mut session.ui, period, now, keys);
     if let LoopAnimPhase::MaskJobPending { job, .. } = &session.phase {
         session.ui.short_space = None;
-        if escape_close {
+        if escape_close || pending_escape {
             job.cancel();
         }
         Ok((false, None, action))
