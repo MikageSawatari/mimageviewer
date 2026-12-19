@@ -256,7 +256,7 @@
 
 状態の組み合わせを減らすため、見出しは操作だけにした。マスクの状態を見出しで言い当てる以前の規則 (§その6/その7など) を、この判断で置き換える。
 
-- Flow/SwayのEffect: 「編集: 線を置く」。揺れも同じ文言に統一する。
+- Flow/SwayのEffect: 「編集: 流れの線を置く」。揺れも同じ文言に統一する。
 - RippleのEffect: 「編集: 中心を置く」。
 - それ以外 (Range、点を置かない効果、固定範囲、編集対象なし): 「編集: 範囲を編集」。
 - `editing_heading()` は選択中の効果と既存CanvasModeだけを見て上の3つの静的文字列を返す。AnimMask・effective_target・反転・追加/削除・有効かどうかは調べず、「 (無効)」も付けない。高さ不変の1行truncateは維持。「全体」の描画制限の案内はマスクの種類の欄のそばの既存案内だけにする。
@@ -274,3 +274,13 @@
 - PanelSlider に既存の egui オプションの転送を追加し、既定は true のまま。この3欄だけが例外で、共有部品の他の数値欄の即時反映は変えない。coding-conventions.md の一般の即時反映規則に対し、相互に制約されるカメラの値は本依頼の確定時反映を優先する。
 - 追加回帰: empty_edit_target_hint_disappears_after_adding_effect_or_freeze (実際の追加ボタンとメニュー)、camera_numeric_text_commits_once_without_intermediate_position_clamping (両方の枠の拡大率/位置 X/Y を別frameで1文字ずつ入力、途中の文書とrevisionが不変、確定1回と実際のUndo1回)。camera_zoom_deleting_last_digit_applies_real_edit_and_restores_export_candidate は途中不変/確定後1.2のbits/1280候補を検査する形へ更新。フォーカス往復の精度回帰は維持する。
 - include の two_view_input_tests.rs は standalone rustfmt で書式をそろえる。新規snapshot名は足さず、既存の線を置く編集中の画像、空の状態の画像、カメラ数値欄が写る画像を更新対象とする。テスト/画像生成は依頼者が担当する。
+
+
+### 12-19 続きその10: カメラの数値はmasterと同じ入力ごとの反映へ (統括の判断、2026-12-19)
+
+- 続きその10の作業依頼は取り消し、続きその11の指示を採用する。確定の時点を変えると、閉じる・桁の打ち直しなどの新しい組み合わせが出たため、masterの形に戻した。続きその9のカメラ数値の確定待ち/表示一致parser/専用テストを、この判断で撤回する。新しい持ち越し状態やvendorの変更は足さない。
+- 拡大率はその7の通常の有限数parserとto_bitsの変更判定、表示3桁に戻す。位置 X/Y は既存のknobに戻す。PanelSliderのupdate_while_editing転送は利用箇所が無くなるため削除。egui既定のtrueでは変更した文字だけを解析し、フォーカス離脱で表示の丸めを再適用しない (drag_value.rs:533〜557、580〜608)。未編集の精度は保持し、1.2003の表示「1.200」を打ち直した場合は通常の解析で1.2になる。
+- 入力ごとの位置の詰め直しと文字ごとの履歴は従来の動作として残す。入力途中の位置を保つ改善はバックログ候補とし、今回は直さない。マニュアルのEnter/フォーカス離脱で反映する説明も撤去する。
+- camera_zoom_retyping_displayed_precision_applies_real_edit を追加し、1.2001/1.2003から「1.200」への打ち直しをbitsで検査する。camera_zoom_focus_round_trips_preserve_bits_and_report_no_change (位置X/Yも含む)、camera_zoom_deleting_last_digit_applies_real_edit_and_restores_export_candidateは維持し、後者は入力ごとの反映を検査する形へ戻す。camera_numeric_text_commits_once_without_intermediate_position_clampingは仕様が成り立たなくなるため削除する。
+- 空の案内は「まず効果か、動かさない範囲を追加します。」に短縮し、切り詰めず折り返す。追加によって消える既存テストは、実際の右の欄に近い幅310/326で検査する。
+- 続きその8の過去の記録は「流れの線を置く」に復元する。「線を置く」への統一の記録は続きその9に残す。見出しの製品上の最終形はその9から変えない。cargo/製品起動/git書き込み/他エージェント呼び出しは実装担当では行わない。

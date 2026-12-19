@@ -1817,37 +1817,6 @@ fn mask_controls(ui: &mut egui::Ui, mask: &mut AnimMask, size: [u32; 2]) -> bool
     changed
 }
 
-fn camera_value_control(
-    ui: &mut egui::Ui,
-    label: &str,
-    value: &mut f32,
-    range: ParamRange,
-) -> bool {
-    let original = *value;
-    let displayed = format!("{original:.3}");
-    let _ = numeric_slider(
-        ui,
-        PanelSlider::new(value, range.min..=range.max)
-            .text(label)
-            .update_while_editing(false)
-            .custom_formatter(|value, _| format!("{value:.3}"))
-            .custom_parser(move |text| {
-                // Numeric text is not applied during editing. The current stored
-                // value therefore remains the value at edit start, so replaying
-                // unchanged display text on focus loss must return its exact bits.
-                if text.trim() == displayed {
-                    Some(f64::from(original))
-                } else {
-                    text.trim()
-                        .parse::<f64>()
-                        .ok()
-                        .filter(|value| value.is_finite())
-                }
-            }),
-    );
-    value.to_bits() != original.to_bits()
-}
-
 fn camera_frame_controls(
     ui: &mut egui::Ui,
     pose: &mut CameraPose,
@@ -1855,9 +1824,26 @@ fn camera_frame_controls(
     aspect: AspectRatio,
 ) -> bool {
     let mut next = *pose;
-    let mut changed = camera_value_control(ui, "拡大率", &mut next.zoom, limits::CAMERA_ZOOM);
-    changed |= camera_value_control(ui, "位置 X", &mut next.center[0], limits::UNIT);
-    changed |= camera_value_control(ui, "位置 Y", &mut next.center[1], limits::UNIT);
+    let _ = numeric_slider(
+        ui,
+        PanelSlider::new(
+            &mut next.zoom,
+            limits::CAMERA_ZOOM.min..=limits::CAMERA_ZOOM.max,
+        )
+        .text("拡大率")
+        .custom_formatter(|value, _| format!("{value:.3}"))
+        // DragValue applies only changed text with update_while_editing=true.
+        // Parse real edits normally; the display text must not mask deletions.
+        .custom_parser(|text| {
+            text.trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.is_finite())
+        }),
+    );
+    let mut changed = next.zoom.to_bits() != pose.zoom.to_bits();
+    changed |= knob(ui, "位置 X", &mut next.center[0], limits::UNIT);
+    changed |= knob(ui, "位置 Y", &mut next.center[1], limits::UNIT);
     if changed {
         *pose = next.constrained(size, aspect);
     }
@@ -2078,9 +2064,12 @@ fn panel_body_with_target(
         changed = true;
     }
     if doc.layers.is_empty() && doc.freeze.is_none() {
-        let hint = "まず「効果を追加」か「動かさない範囲を追加」で、動かすものを決めます。";
-        ui.add(egui::Label::new(egui::RichText::new(hint).weak()).truncate())
-            .on_hover_text(hint);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new("まず効果か、動かさない範囲を追加します。").weak(),
+            )
+            .wrap(),
+        );
     }
     ui.separator();
     if doc.freeze.is_some() {

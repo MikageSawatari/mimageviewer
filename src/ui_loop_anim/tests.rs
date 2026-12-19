@@ -1635,7 +1635,7 @@ fn camera_zoom_deleting_last_digit_applies_real_edit_and_restores_export_candida
                 |ui, pose| {
                     camera_frame_controls(ui, pose, [1536, 864], AspectRatio::Source);
                 },
-                CameraPose::new(1.25, [0.5, 0.5]),
+                CameraPose::default(),
             );
         h.run();
         h.get_all_by_role(egui::accesskit::Role::SpinButton)
@@ -1646,7 +1646,7 @@ fn camera_zoom_deleting_last_digit_applies_real_edit_and_restores_export_candida
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         h.event(egui::Event::Text("1.2001".into()));
         h.run();
-        assert_eq!(h.state().zoom.to_bits(), 1.25_f32.to_bits());
+        assert_eq!(h.state().zoom.to_bits(), 1.2001_f32.to_bits());
         let mut doc = document();
         doc.layers.clear();
         doc.work_size = [1536, 864];
@@ -1661,7 +1661,7 @@ fn camera_zoom_deleting_last_digit_applies_real_edit_and_restores_export_candida
         assert!(!options.long_edge_candidates(&doc).contains(&1280));
         h.key_press(egui::Key::Backspace);
         h.run();
-        assert_eq!(h.state().zoom.to_bits(), 1.25_f32.to_bits());
+        assert_eq!(h.state().zoom.to_bits(), 1.2_f32.to_bits());
         if enter {
             h.key_press(egui::Key::Enter);
         } else {
@@ -1678,6 +1678,54 @@ fn camera_zoom_deleting_last_digit_applies_real_edit_and_restores_export_candida
         assert_eq!(h.state().zoom.to_bits(), 1.2_f32.to_bits());
         doc.camera.as_mut().unwrap().start = *h.state();
         assert!(options.long_edge_candidates(&doc).contains(&1280));
+    }
+}
+
+#[test]
+fn camera_zoom_retyping_displayed_precision_applies_real_edit() {
+    use egui_kittest::kittest::Queryable;
+    for original in [1.2001_f32, 1.2003_f32] {
+        for enter in [false, true] {
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(400., 200.))
+                .build_ui_state(
+                    |ui, (pose, changed)| {
+                        *changed |=
+                            camera_frame_controls(ui, pose, [1536, 864], AspectRatio::Source);
+                    },
+                    (CameraPose::new(original, [0.5, 0.5]), false),
+                );
+            h.run();
+            h.get_all_by_role(egui::accesskit::Role::SpinButton)
+                .next()
+                .unwrap()
+                .click();
+            h.run();
+            assert_eq!(h.state().0.zoom.to_bits(), original.to_bits());
+            assert!(!h.state().1);
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.event(egui::Event::Text("1.200".into()));
+            h.run();
+            // Replacing the displayed text is a real edit, even though the
+            // replacement has the same three digits as the original display.
+            assert_eq!(h.state().0.zoom.to_bits(), 1.2_f32.to_bits());
+            assert!(h.state().1);
+            if enter {
+                h.key_press(egui::Key::Enter);
+            } else {
+                for pressed in [true, false] {
+                    h.event(egui::Event::PointerButton {
+                        pos: egui::pos2(390., 190.),
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+            }
+            h.run_steps(3);
+            assert_eq!(h.state().0.zoom.to_bits(), 1.2_f32.to_bits());
+        }
     }
 }
 
