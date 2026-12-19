@@ -35,9 +35,10 @@
 ## 3. 採らない手
 
 - **`WindowFromPoint` で捕捉の解除時にカーソルの下の窓を決める (候補 a の素直な形)。** 2026-08-02
-  (e1940617b) に、pump から `WindowFromPoint` を呼ぶと別プロセスの VST の編集画面へ `WM_NCHITTEST` を
-  同期で送り UI が固まった経緯があり、`docs/video-architecture.md` が「cursor ownership 判定には同期
-  hit-test を使わず、`WindowFromPoint` / `SendMessage` はこの経路へ導入しない」と決めている。
+  (e1940617b) の前の Stage 5 で、pump から 8 ms ごとに `WindowFromPoint` を呼ぶ形が UI の固まりと
+  同時に起き、差し戻された (固まりの原因はその時点で確定していない)。以後 `docs/video-architecture.md` が
+  「cursor ownership 判定には同期 hit-test を使わず、`WindowFromPoint` / `SendMessage` はこの経路へ導入しない」
+  と決めている。この決まりを破ってまで使う理由が無い (OS の離脱通知で同じ問いに答えられる)。
   client rect の幾何で決める手も、同じ rect の上に VST の編集画面が乗る場合に誤る (同じ経緯)。
 - **捕捉を外した窓をそのまま「持ち主」に戻す (`CapturedHud` → `Hud`)。** カーソルが外部の窓の上で
   離された場合 (VST の編集画面の上でドラッグを終えた等)、OS の離脱通知が届くまでの 1 drain の間、
@@ -53,8 +54,14 @@
 ### 4.1 OS に「その窓の上に無い」を答えさせる
 
 presenter (`src/video/native_window.rs`) と HUD (`src/video/native_window_host/hud_window.rs`) の
-`WM_CAPTURECHANGED | WM_CANCELMODE` で、今の `CaptureLost` の送信と後始末 (合成のボタン離し) の後に、
-自分の HWND の `TrackMouseEvent(TME_LEAVE)` を張り直す。
+**`WM_CAPTURECHANGED` で `lParam` (捕捉を得る窓) が NULL のとき** (= 自分の `ReleaseCapture`) だけ、
+今の `CaptureLost` の送信と後始末 (合成のボタン離し) の後に、自分の HWND の `TrackMouseEvent(TME_LEAVE)` を張り直す。
+
+- `WM_CANCELMODE` は捕捉解除の完了通知ではなく、捕捉していなくても届く。これは今の意味 (候補の無効化) の
+  `CursorOwnership(Canceled)` を送り、張り直さない。後続の `DefWindowProcW` が捕捉を外せば、その
+  `WM_CAPTURECHANGED` が来るが、候補はもう無いので reducer は `Unknown` のまま。
+- `WM_CAPTURECHANGED` で `lParam` が NULL でない (別の窓へ捕捉が移った) ときも `Canceled` を送り、張り直さない。
+  移った先が自分の presenter / HUD なら、その窓の押下・移動が候補を作る。
 
 - カーソルがその窓の上に無ければ、OS は直ちに `WM_MOUSELEAVE` を post する (TRACKMOUSEEVENT の仕様)。
   これが既存の `CursorOwnership(Leave)` になり、持ち主は (A) の `Unknown` へ進む。OS は window region
@@ -65,7 +72,13 @@ presenter (`src/video/native_window.rs`) と HUD (`src/video/native_window_host/
   登録は残っていることが記録で見えている: 捕捉解除後に HUD の移動が無いまま `Leave` が届いた)。
 - HUD の `WM_MOUSELEAVE` は今も egui へ流さない (cursor の持ち主の edge だけ送る)。張り直しで
   「捕捉の喪失が `MouseLeave` を作らない」という HUD の決まりは崩れない。presenter の `WM_MOUSELEAVE` は
-  今も egui へ汎用の `MouseLeave` を流すが、それは今の (A) の経路と同じ。
+  今も汎用の `MouseLeave` を流す (App の操作状態の解除にも使う) が、overlay の受け手の扱いを §4.3 で変える。
+- 既存の追跡とのぶつかり: presenter は `WM_MOUSEMOVE` ごとに `TrackMouseEvent` を呼び、HUD は鏡の
+  `mouse_tracking` で二重登録を避けている。同じ HWND への登録のやり直しは OS 上は 1 つの登録のままで、
+  取消 (`TME_CANCEL`) はどこにも無い。張り直しは HUD では鏡を立て、presenter は今と同じ素の呼び出し。
+  OS が追跡するのはカーソルの下の窓 1 つなので、上に無い窓を張り直すと直ちに離脱が来るだけで、
+  もう一方の窓の登録を壊さない。登録の成功は追跡の継続の証明ではないので、状態の終わりは
+  離脱通知か次の移動に任せる。
 
 ### 4.2 routing の状態を増やす
 
@@ -78,12 +91,15 @@ presenter (`src/video/native_window.rs`) と HUD (`src/video/native_window_host/
 - `Move(X)` と `Explicit{establishes_target:true}`(X) は X を確定の候補にする (今と同じ)。
 - `CaptureLost(X)` は、その時点の候補の窓が X のとき、候補を「X、未確定 (Released)」にし、sequence を進める。
   候補が別の窓なら何もしない。**今のように X を無効にしない。**
-- `Leave(X)` / `TrackingFailed(X)` は、候補が X ならそれを消す (今と同じ。Released でも同じ)。
+- `Leave(X)` / `TrackingFailed(X)` / `Canceled(X)` は、候補が X ならそれを消す (今の `CaptureLost` の無効化と同じ意味。
+  Released でも同じ)。
 - `Captured(S)` のまま drain が終わり、`local_capture=None` で、S の `CaptureLost` も新しい移動も無い
   (捕捉が edge 無しで消えた) ときは `Unknown` (今と同じ)。
 - 最後に、候補が確定なら `Presenter`/`Hud`、未確定なら `Released*`、無ければ `Unknown`。
 - タッチの `Cancel` は今は `CaptureLost` に写しているが、これは捕捉の解除ではなく stream の取消なので、
-  新しい種類 (例: `TouchCanceled`) に分け、今の無効化の意味 (候補が X なら消す) を保つ。
+  `Canceled` に写し、今の無効化の意味を保つ。
+- 状態は 1 つの enum なので、presenter と HUD が同時に Released になることは無い (候補は常に 1 つ)。
+  `ReleasedHud` の間の presenter の離脱は候補に触れず、`ReleasedPresenter` の間の HUD の離脱も同じ。
 
 同じ drain で押して離した場合 (`[down establishing, up, CaptureLost]`、開始は `Hud`) も `ReleasedHud`
 になる (今は `Unknown`)。
@@ -96,16 +112,40 @@ presenter (`src/video/native_window.rs`) と HUD (`src/video/native_window_host/
 - auto-hide の reducer (`CursorAutoHideReducer`) と `apply_cursor_icon` の門は `Owned` のときだけ
   カーソルを書く。`Released` は今の `Unknown` と同じ扱い (隠さない・書かない・外部の `WM_SETCURSOR` に任せる)。
 - `NativeWindowObservation.cursor_input_owned: bool` を型 (`cursor_input: CursorInputOwnership`) に替える。
-  - `cursor_polling_tick`: `in_range = cursor_input != Unknown && client rect の内側`。`Released` で内側なら
-    合成の離脱を流さない。外側なら今どおり流す。
-  - `NativeEvent::MouseLeave` の受け手: 無視するのは今どおり `has_hud && cursor_input == Owned` のときだけ。
-    `Released` で届いた離脱 (rect の外側への合成の離脱、presenter の本物の `WM_MOUSELEAVE`) は受け取る。
+  - `cursor_polling_tick` は 3 通りに分ける (`in_range` は離脱だけでなく合成の移動と HUD の前面化にも
+    使われているため)。
+
+    | 観測 | client rect の内側 | 外側 |
+    | --- | --- | --- |
+    | `Owned` | 今どおり (合成の移動・activation zone での前面化) | 今と同じ結果 (今は「合成の離脱 → 受け手が無視」で `pointer_pos` は残り、HUD が暗いときだけ `raw_hover_pos` が消える) |
+    | `Released` | 今のポインタ位置を保って何もしない (合成の移動も前面化も離脱もしない) | ポインタを消す |
+    | `Unknown` | ポインタを消す (今どおり) | ポインタを消す (今どおり) |
+
+  - polling がポインタを消すときは、汎用の `MouseLeave` を overlay に積むのをやめ、polling 専用の消去
+    (今の `MouseLeave` の受け手と同じ処理: `pointer_pos=None`・`PointerGone`・`dirty`、HUD が暗いときの
+    `raw_hover_pos` の消去も含む) を呼ぶ。消すかどうかは上の表だけで決まる。
+  - 汎用の `MouseLeave` (presenter の本物の `WM_MOUSELEAVE`) の overlay の受け手: `has_hud` のときは
+    `cursor_input != Unknown` (Owned か Released) なら無視する。HUD がある間のポインタの消去は、持ち主の
+    確定結果を読む polling に任せる。`has_hud` でないとき (HUD の窓が無い経路) は今どおり受け取る。
+    App への転送 (`src/app/native_video.rs` の操作状態の解除) は変えない。
+  - render が古い観測を読む順序 (HUD の移動と presenter の離脱が同じ drain で、render が観測の更新前に
+    presenter の離脱を受ける) は今の presenter⇄HUD の受け渡しにもある既存の競争で、この直しでは
+    増えも減りもしない (観測が `Unknown` のときだけ消す点は今と同じ)。v6.4 の範囲外とする。
 - health の記録 (`native_window_health.rs`) は bool の `Owned` を保ちつつ、ログに型の値を出す。
 
 ### 4.4 状態の組み合わせ
 
-`Released` は、OS の離脱通知 (上に無ければ直ちに来る) か、次の移動で必ず終わる。カーソルが動かず
-窓の上にあり続ける間だけ続き、その間は実際に窓の上にある。新しい時間・猶予・再試行は無い。
+`Released` は、OS の離脱通知 (上に無ければ直ちに来る) か、次の移動で終わる。新しい時間・猶予・再試行は無い。
+公開仕様は捕捉解除の後の位置不変の移動の必着までは保証しないが、サブ PC2 の記録 (24 試行) では、離した後
+26〜36 ms で毎回、位置不変の `WM_MOUSEMOVE` が HUD か presenter に届いている (`panel-lines-D1.txt` 25・28・43 行など)。
+届かずにカーソルが静止したまま窓の上にある間は `Released` が続き、カーソルは隠れない (今の `Unknown` と同じ)。
+動かせば確定する。
+
+遷移では `Released` も今の `Unknown` への初期化に含まれる (`native_window_pump.rs` の
+`reset_cursor_for_transition` は `cursor_routing` を丸ごと `Unknown` にする)。呼ばれる所: 開く (`PumpCommand::Open`)、
+置き場所の切り替え (全画面を抜ける・F12・音声モードへの切り替えを含む `PumpCommand::Switch`)、隠す
+(`PumpCommand::Visibility`)、公開の世代の切り替え (`publish_host`、動画の切り替え)、窓を壊す (`destroy_host`)、
+窓を失う (`remove_lost_host`)、終了 (`begin_shutdown`)。古い epoch / generation の出来事は今どおり採らない。
 
 | 状況 | 今 | 新 |
 | --- | --- | --- |
@@ -115,7 +155,9 @@ presenter (`src/video/native_window.rs`) と HUD (`src/video/native_window_host/
 | HUD で押して VST の編集画面の上で離す | Unknown、カーソルを書かない | ReleasedHud (書かない) → HUD の離脱通知で Unknown |
 | presenter のドラッグを離す | Unknown | ReleasedPresenter → 上なら次の移動で Presenter、HUD の上なら presenter の離脱で Unknown → HUD の移動で Hud |
 | 張り直しに失敗 | — | TrackingFailed で Unknown (今の Unknown と同じ) |
-| WM_CANCELMODE (捕捉していない) | 候補を無効化して Unknown | 候補を Released にして張り直す。上なら次の移動で確定、無ければ離脱で Unknown |
+| WM_CANCELMODE | 候補を無効化して Unknown | 同じ (`Canceled`)。張り直さない |
+| 捕捉が別の窓へ移る (`lParam` が NULL でない) | Unknown | 同じ (`Canceled`)。移った先の自分の窓は押下・移動で候補になる |
+| presenter の離脱が `ReleasedHud` の間に届く | — | reducer は `ReleasedHud` のまま、overlay も無視する |
 
 ## 5. 触る所 (同型の入口)
 
@@ -128,7 +170,11 @@ presenter (`src/video/native_window.rs`) と HUD (`src/video/native_window_host/
 - `src/video/native_presenter/render_core.rs`: `cursor_polling_tick` の `in_range`、`MouseLeave` の受け手、
   `window_observation` を使う他の所 (全部を列挙して型に合わせる)。
 - `src/video/native_window_health.rs`: 記録。
-- `docs/video-architecture.md`: 「capture 喪失で `Unknown` に戻し」を新しい規則に書き換える。
+- 観測を受け渡す所 (`src/video/mod.rs` の `window_observation` の受け渡し) と、汎用の `MouseLeave` を
+  App で使う所 (`src/app/native_video.rs`、変えない) を確認する。
+- `docs/video-architecture.md`: native presenter の「カーソル auto-hide、input ownership」の節で、
+  「capture 喪失で `Unknown` に戻し」を新しい規則に書き換え、`Released` の意味、polling の 3 通り、
+  `WindowFromPoint` を使わずに OS の離脱通知に答えさせる理由を書き足す。
 
 F12 の別ウィンドウ・複数ウィンドウの動画も同じ pump と wndproc を使う。detached の述語・viewport 経路
 そのものには触れない (pump の cursor routing と native window の wndproc だけ)。
@@ -139,14 +185,21 @@ F12 の別ウィンドウ・複数ウィンドウの動画も同じ pump と wnd
   presenter の両順 (今の `self_release_capture_returns_to_unknown_...` を置き換え) → `ReleasedPresenter`。
   同じ drain の押して離す → `ReleasedHud`。`Released` + `Move(S)` → S、`Move(他)` → 他、`Leave(S)` / `TrackingFailed(S)` →
   `Unknown`、`Leave(他)` → `Released` のまま。`CaptureLost` の後の `TrackingFailed` → `Unknown`。
-  edge 無しで捕捉が消える → `Unknown`。タッチの取消 → 今どおり無効化。
+  edge 無しで捕捉が消える → `Unknown`。`Canceled` (タッチの取消・`WM_CANCELMODE`・別の窓への移転) → 今どおり無効化。
+  今の `external_capture_loss_without_local_capture_returns_to_unknown` は、`Canceled` を使う形に書き換え、
+  `CaptureLost` だけなら `ReleasedHud` になることを別のテストにする。既存の双方向の zero-delta handoff の
+  テスト (hidden と活動の時刻を保つ) は変えずに通す。
 - auto-hide reducer: `Released` ではカーソルを書かず隠さない。`Released` → `Owned` で今の `Unknown` → `Owned` と同じ復帰。
-- render (handler-level): `cursor_polling_tick` が、`Released` + 内側 + overlay にポインタありで `MouseLeave`
-  を積まない、`Unknown` + 内側では積む (今の挙動)、`Released` + 外側では積む。`MouseLeave` の受け手が
-  `Released` で `pointer_pos` を消す、`Owned` で無視する。可能なら、ラッチが `PointerMissing` で落ちない
+- render (handler-level): `cursor_polling_tick` が §4.3 の表どおりに動く。特に `Released` + 内側で、
+  ポインタを消さず、合成の移動も HUD の前面化 (activation zone の中でも) も起こさない。`Unknown` + 内側では
+  消す (今の挙動)。`Released` + 外側では消す。`Owned` + 外側では消さない。汎用の `MouseLeave` は has_hud で
+  `Owned` / `Released` なら無視、`Unknown` なら消す、has_hud でなければ今どおり消す。HUD が暗いときの
+  `raw_hover_pos` の扱いが polling の消去でも今と同じになる。可能なら、ラッチが `PointerMissing` で落ちない
   ことまで (左パネルを開いた overlay で、観測を `Released` にして tick を回す)。
-- wndproc (handler-level): presenter・HUD の `WM_CAPTURECHANGED` / `WM_CANCELMODE` が `CaptureLost` の後に
-  離脱の追跡を張り直す (HUD の鏡が true)、失敗時に `TrackingFailed` を送る。実 HWND のテストの仕組みがあればそれを使う。
+- wndproc (handler-level): presenter・HUD の `WM_CAPTURECHANGED` (`lParam` NULL) が `CaptureLost` の後に
+  離脱の追跡を張り直す (HUD の鏡が true)、失敗時に `TrackingFailed` を送る。`lParam` が NULL でないときと
+  `WM_CANCELMODE` は `Canceled` を送り張り直さない。実 HWND の基盤 (`hud_window.rs` のテスト) を使う。
+- pump の写し替え (`cursor_routing_event_for_epoch`): タッチの Cancel が `Canceled` になる。
 
 まれな失敗は割り切り (ログ + 既存の Unknown への倒し)。v6.4 に入れる (2026-12-19 利用者決定) ため、
 直すのはふつうの操作で起きる P1・P2 だけにする。まれな組み合わせと P3 は割り切り、レビューで出たら
