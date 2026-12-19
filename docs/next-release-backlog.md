@@ -79,10 +79,12 @@
 
 ### 1.1159 環境設定の「現在動作中」が、TensorRT を選んでいてもワーカーの起動前は「DirectML」と出る — §1.1122 のサブ PC の確認 (2026-12-18)
 
-- 状態: 実装済み・独立レビュー ACCEPT (Astra、r2、2026-12-18。agy の第 3 の意見も r1 で反映)。ブランチ `claude/trt-1159-current-backend-label` (404cc102a)、master への取り込みは統括。関連テスト・見た目のテストは成功 (観測: ClaudeCode)。実機では誰も確かめていない。[設計・実装記録](trt-1159-current-backend-label-plan.md) を参照。動きは正しく、表示の言葉だけの問題。§1.1122 より前からある (df64aa517 から、v6.3.0 にもある)。
+- 状態: 実装済み・独立レビュー ACCEPT (Astra、r2、2026-12-18。agy の第 3 の意見も r1 で反映)。master に取り込み済み (9f9e1915c)。関連テスト・見た目のテストは成功 (観測: ClaudeCode)。サブ PC の実機確認で、画面の 15 行すべてが期待どおり (2026-12-19、観測: サブ PC の Claude、master cf91a20cd)。[設計・実装記録](trt-1159-current-backend-label-plan.md) を参照。動きは正しく、表示の言葉だけの問題。§1.1122 より前からある (df64aa517 から、v6.3.0 にもある)。
 - 観測 (サブ PC の Claude、master 5c348faec): 前のパックから更新したデータでは、TensorRT を選んでいても更新の前後とも「現在動作中: DirectML」と出た。拡大はすべて route=trt。新規取得では取得の直後にワーカーを起動する (cause=PackInstalled) ので「TensorRT (ワーカー稼働中)」と出た。
 - 経路 (§1.1122 のセッション、コードから): 表示は `trt_worker_active` だけで決まる (`pages.rs` の `page_ai_backend`)。TensorRT を選んだまま起動するとワーカーは最初の AI の処理で起動する (LazyDemand、設計どおり) ので、それまでは「DirectML」と出る。
 - 実装: owner の段階から起動前・起動中・稼働中を表示する。起動前は「対応する AI 処理のときに起動します」とし、パック導入済みなら組み込みエンジンの数に依存しない。更新・ファイル不足の案内、未導入の注記と OK 待ちの条件は維持する。AI バックエンドのページを表示し Starting の間だけ 100 ms 後の再描画を予約する。状態の表テスト・描画テスト・再描画判定テストと見た目のテスト 2 枚の定義を追加した。
+- 実機 (サブ PC の Claude、2026-12-19、RTX 4060 Ti、master cf91a20cd): 起動し直した直後は「現在動作中: TensorRT (対応する AI 処理のときに起動します)」と出た。「高速汎用」で拡大した後は「TensorRT (ワーカー稼働中)」と出た。DirectML を押しただけのときは水色の「(OK を押すと反映、再起動不要)」が付き、DirectML を保存した後と DirectML のまま起動し直した後は「DirectML」と出た。パック無しの DirectML でも表示は変わらない。ログでは、`lifecycle start cause=LazyDemand` が高速汎用を押した直後 (最初の拡大の前) にだけ出て、環境設定を開いただけでは出なかった。「起動中」は約 0.08 秒で、画面では見ていない。報告は `C:\home\mimageviewer-subpc\v640o\1159\results\report-1159.md`。
+- 実機で期待と違った 1 点 (ログ): DirectML に変えた後の拡大で `route=dml` の `Upscale complete` が出ず、TensorRT のときの結果が `Retained final AI hit` で再利用された。判断 (§1.1159 の担当、コードから): コードどおりの動きで、§1.1159 の不具合ではない。理由は 3 つ。(1) 保持結果の鍵 `RetainedFinalAiKey` (`src/app.rs` 11701、`retained_final_ai_key_for` 97299) はページ・寸法・補正・背景だけで、バックエンドを含まない。(2) `apply_ai_backend_change` (91892) は worker の owner の `select_backend` を呼ぶだけで、AI の結果のキャッシュを失効させない。AI 利用範囲の変更 (`apply_ai_feature_mode_change` 91851) や処理サイズ上限の変更 (`apply_ai_size_limit_change` 91871) とは扱いが違う。(3) この扱いはホットリロード化 (df64aa517、2026-04) から変わっておらず、出荷済み。バックエンドは同じモデルの計算の場所を変えるだけで、結果は同じ画像として扱っている。設計書に明文の決定は無い。「バックエンドを変えたら作り直す」にするかは別の判断で、今は起票しない。
 
 ### 1.1158 環境設定「表示時の AI 処理」の「なし」の説明が、白黒漫画のモデルと AI 着色も止まることに触れていない — 着色 V6 の設計の調べ (2026-12-18)
 
