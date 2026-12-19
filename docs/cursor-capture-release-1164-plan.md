@@ -148,7 +148,9 @@ F12 の別ウィンドウ・複数ウィンドウの動画も同じ pump と wnd
 - wndproc (handler-level): presenter・HUD の `WM_CAPTURECHANGED` / `WM_CANCELMODE` が `CaptureLost` の後に
   離脱の追跡を張り直す (HUD の鏡が true)、失敗時に `TrackingFailed` を送る。実 HWND のテストの仕組みがあればそれを使う。
 
-まれな失敗は割り切り (ログ + 既存の Unknown への倒し)。
+まれな失敗は割り切り (ログ + 既存の Unknown への倒し)。v6.4 に入れる (2026-12-19 利用者決定) ため、
+直すのはふつうの操作で起きる P1・P2 だけにする。まれな組み合わせと P3 は割り切り、レビューで出たら
+この節に書き足す。
 
 ## 7. 実機での確かめ
 
