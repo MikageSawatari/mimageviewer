@@ -47,6 +47,7 @@ pub(crate) struct PanelSlider<'a, N: egui::emath::Numeric> {
     parser: Option<Parser<'a>>,
     clamping: egui::SliderClamping,
     show_value: bool,
+    update_while_editing: bool,
     integer: bool,
 }
 
@@ -78,6 +79,7 @@ impl<'a, N: egui::emath::Numeric> PanelSlider<'a, N> {
             parser: None,
             clamping: egui::SliderClamping::Always,
             show_value: true,
+            update_while_editing: true,
             integer: false,
         }
     }
@@ -133,6 +135,12 @@ impl<'a, N: egui::emath::Numeric> PanelSlider<'a, N> {
         self.clamping = value;
         self
     }
+    /// Commit numeric text on Enter/focus loss when false; rail dragging is live.
+    pub(crate) fn update_while_editing(mut self, update: bool) -> Self {
+        self.update_while_editing = update;
+        self
+    }
+
     pub(crate) fn show_value(mut self, value: bool) -> Self {
         self.show_value = value;
         self
@@ -205,7 +213,8 @@ impl<N: egui::emath::Numeric> Widget for PanelSlider<'_, N> {
                 .logarithmic(self.logarithmic)
                 .smart_aim(self.smart_aim)
                 .clamping(self.clamping)
-                .show_value(self.show_value);
+                .show_value(self.show_value)
+                .update_while_editing(self.update_while_editing);
                 if self.integer {
                     slider = slider.integer();
                 }

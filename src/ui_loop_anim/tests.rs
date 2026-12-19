@@ -1463,40 +1463,47 @@ fn settings_scroll_is_owned_consumed_once_and_only_moves_when_hidden() {
 fn camera_zoom_focus_round_trips_preserve_bits_and_report_no_change() {
     use egui_kittest::kittest::Queryable;
     for enter in [false, true] {
-        let original = CameraPose {
-            zoom: 1. / 0.9,
-            center: [0.5, 0.5],
-        };
-        let mut h = crate::test_ui::builder()
-            .with_context_setup(crate::ui_fonts::configure_fonts)
-            .with_size(egui::vec2(400., 200.))
-            .build_ui_state(
-                |ui, (pose, changed)| {
-                    *changed |= camera_frame_controls(ui, pose, [1200, 800], AspectRatio::Source);
-                },
-                (original, false),
-            );
-        h.run();
-        h.get_all_by_role(egui::accesskit::Role::SpinButton)
-            .next()
-            .unwrap()
-            .click();
-        h.run();
-        if enter {
-            h.key_press(egui::Key::Enter);
-        } else {
-            for pressed in [true, false] {
-                h.event(egui::Event::PointerButton {
-                    pos: egui::pos2(390., 190.),
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                });
+        for field in 0..3 {
+            let original = CameraPose {
+                zoom: 1. / 0.9,
+                center: [0.456789, 0.47654321],
+            };
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(400., 200.))
+                .build_ui_state(
+                    |ui, (pose, changed)| {
+                        *changed |=
+                            camera_frame_controls(ui, pose, [1200, 800], AspectRatio::Source);
+                    },
+                    (original, false),
+                );
+            h.run();
+            h.get_all_by_role(egui::accesskit::Role::SpinButton)
+                .nth(field)
+                .unwrap()
+                .click();
+            h.run();
+            if enter {
+                h.key_press(egui::Key::Enter);
+            } else {
+                for pressed in [true, false] {
+                    h.event(egui::Event::PointerButton {
+                        pos: egui::pos2(390., 190.),
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
             }
+            h.run_steps(3);
+            assert_eq!(h.state().0.zoom.to_bits(), original.zoom.to_bits());
+            assert_eq!(
+                h.state().0.center.map(f32::to_bits),
+                original.center.map(f32::to_bits)
+            );
+            assert!(!h.state().1);
         }
-        h.run_steps(3);
-        assert_eq!(h.state().0.zoom.to_bits(), original.zoom.to_bits());
-        assert!(!h.state().1);
     }
 }
 
@@ -1512,9 +1519,7 @@ fn editing_heading_uses_only_canvas_operation() {
             for mode in [CanvasMode::Effect, CanvasMode::Range] {
                 state.canvas_mode = mode;
                 let expected = match (mode, kind) {
-                    (CanvasMode::Effect, EffectKind::Flow | EffectKind::Sway) => {
-                        "編集: 流れの線を置く"
-                    }
+                    (CanvasMode::Effect, EffectKind::Flow | EffectKind::Sway) => "編集: 線を置く",
                     (CanvasMode::Effect, EffectKind::Ripple) => "編集: 中心を置く",
                     _ => "編集: 範囲を編集",
                 };
@@ -1630,7 +1635,7 @@ fn camera_zoom_deleting_last_digit_applies_real_edit_and_restores_export_candida
                 |ui, pose| {
                     camera_frame_controls(ui, pose, [1536, 864], AspectRatio::Source);
                 },
-                CameraPose::default(),
+                CameraPose::new(1.25, [0.5, 0.5]),
             );
         h.run();
         h.get_all_by_role(egui::accesskit::Role::SpinButton)
@@ -1641,7 +1646,7 @@ fn camera_zoom_deleting_last_digit_applies_real_edit_and_restores_export_candida
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         h.event(egui::Event::Text("1.2001".into()));
         h.run();
-        assert_eq!(h.state().zoom.to_bits(), 1.2001_f32.to_bits());
+        assert_eq!(h.state().zoom.to_bits(), 1.25_f32.to_bits());
         let mut doc = document();
         doc.layers.clear();
         doc.work_size = [1536, 864];
@@ -1656,7 +1661,7 @@ fn camera_zoom_deleting_last_digit_applies_real_edit_and_restores_export_candida
         assert!(!options.long_edge_candidates(&doc).contains(&1280));
         h.key_press(egui::Key::Backspace);
         h.run();
-        assert_eq!(h.state().zoom.to_bits(), 1.2_f32.to_bits());
+        assert_eq!(h.state().zoom.to_bits(), 1.25_f32.to_bits());
         if enter {
             h.key_press(egui::Key::Enter);
         } else {

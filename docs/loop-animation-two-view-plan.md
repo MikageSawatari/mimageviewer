@@ -256,10 +256,21 @@
 
 状態の組み合わせを減らすため、見出しは操作だけにした。マスクの状態を見出しで言い当てる以前の規則 (§その6/その7など) を、この判断で置き換える。
 
-- Flow/SwayのEffect: 「編集: 流れの線を置く」。揺れも同じ文言に統一する。
+- Flow/SwayのEffect: 「編集: 線を置く」。揺れも同じ文言に統一する。
 - RippleのEffect: 「編集: 中心を置く」。
 - それ以外 (Range、点を置かない効果、固定範囲、編集対象なし): 「編集: 範囲を編集」。
 - `editing_heading()` は選択中の効果と既存CanvasModeだけを見て上の3つの静的文字列を返す。AnimMask・effective_target・反転・追加/削除・有効かどうかは調べず、「 (無効)」も付けない。高さ不変の1行truncateは維持。「全体」の描画制限の案内はマスクの種類の欄のそばの既存案内だけにする。
 - `edit_headings_share_mask_rules_for_effect_and_freeze` は `editing_heading_uses_only_canvas_operation` と `range_heading_ignores_mask_kind_target_and_enabled_state` に置換。全効果のEffect/Rangeと無効状態、固定範囲の有無、範囲操作中の手動/全体/反転/除く範囲/カラー/領域/輝度/線形と各編集対象で見出しが状態を示さないことを確かめる。
 - 続きその7の拡大率の通常parser・ビット比較・文字削除/フォーカス往復の回帰、修飾native Enter取得とテスト、片側差分のみのWGSL、includeテストの書式整理はそのまま維持する。
 - 新規snapshot名は追加しない。編集中のRange・波紋Effect、確認背景とpendingの見出しに変更を見込む。依頼者が生成/比較する。cargo・製品起動・git書き込み・他エージェント呼び出しは実装担当では行わない。
+
+
+### 12-19 続きその9: 線の見出し・空の案内・カメラの数値確定
+
+- Flow/Sway の Effect の見出しを「編集: 線を置く」に統一する。揺れは根元の線を置くため、「流れの線」とは呼ばない。見出しはこれと「編集: 中心を置く」「編集: 範囲を編集」の3種類を維持する。
+- 効果も固定範囲も無いときだけ、一覧の下に「まず「効果を追加」か「動かさない範囲を追加」で、動かすものを決めます。」を弱い文字で表示する。1行に切り詰め、全文はホバーで読める。追加後は消える。カメラだけが有る場合も画像上の編集対象は無いので表示する。
+- 拡大率だけでなく位置 X/Y も camera_frame_controls の next.constrained(size, aspect) を通り、入力途中の値で他の座標まで詰めていた。始まり/途中の3数値欄すべてを update_while_editing(false) にする。文字の編集中は構成を変えず、Enter/フォーカス離脱で一度だけ制約と履歴を適用する。Slider の溝のドラッグは引き続き即時反映する。
+- vendor/egui/src/widgets/drag_value.rs:533〜557 は false のときに離脱時の文字を再解析し、580〜608 も離脱時だけ適用する。そのため表示3桁の文字列と同じなら保持中の値を返す parser を付ける。編集中は値が変わらないので、この値は編集開始時の値のまま。1.2001→1.200 の打ち直しも最後に一度だけ解析される。変更の判定は to_bits。独自の編集状態は足さない。
+- PanelSlider に既存の egui オプションの転送を追加し、既定は true のまま。この3欄だけが例外で、共有部品の他の数値欄の即時反映は変えない。coding-conventions.md の一般の即時反映規則に対し、相互に制約されるカメラの値は本依頼の確定時反映を優先する。
+- 追加回帰: empty_edit_target_hint_disappears_after_adding_effect_or_freeze (実際の追加ボタンとメニュー)、camera_numeric_text_commits_once_without_intermediate_position_clamping (両方の枠の拡大率/位置 X/Y を別frameで1文字ずつ入力、途中の文書とrevisionが不変、確定1回と実際のUndo1回)。camera_zoom_deleting_last_digit_applies_real_edit_and_restores_export_candidate は途中不変/確定後1.2のbits/1280候補を検査する形へ更新。フォーカス往復の精度回帰は維持する。
+- include の two_view_input_tests.rs は standalone rustfmt で書式をそろえる。新規snapshot名は足さず、既存の線を置く編集中の画像、空の状態の画像、カメラ数値欄が写る画像を更新対象とする。テスト/画像生成は依頼者が担当する。

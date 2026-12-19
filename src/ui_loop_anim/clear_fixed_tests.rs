@@ -390,7 +390,7 @@ mod gpu_tests {
         h.run_steps(3);
         click(h, ratio.label());
     }
-    fn camera_number(h: &mut Harness, index: usize, text: &str) {
+    fn begin_camera_number(h: &mut Harness, index: usize) {
         if let Some(open) = h.query_by_label("設定を開く") {
             open.scroll_to_me();
             drop(open);
@@ -438,9 +438,64 @@ mod gpu_tests {
         node.click();
         h.run_steps(2);
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    }
+    fn camera_number(h: &mut Harness, index: usize, text: &str) {
+        begin_camera_number(h, index);
         h.event(egui::Event::Text(text.into()));
         h.key_press(egui::Key::Enter);
         h.run_steps(3);
+    }
+
+    #[test]
+    fn camera_numeric_text_commits_once_without_intermediate_position_clamping() {
+        let render = render_state();
+        for base in [0, 3] {
+            for field in 0..3 {
+                let mut doc = fixture(false);
+                doc.freeze = None;
+                let camera = doc.camera.as_mut().unwrap();
+                camera.start = CameraPose::new(1.3, [0.4, 0.45]);
+                camera.middle = camera.start;
+                let mut h = harness(&render, doc);
+                h.run_steps(3);
+                begin_camera_number(&mut h, base + field);
+                let before = edit(h.state()).doc.clone();
+                let revision = edit(h.state()).revision;
+                let characters = match field {
+                    0 => ["1", ".", "2", "5"],
+                    1 => ["0", ".", "4", "2"],
+                    2 => ["0", ".", "4", "8"],
+                    _ => unreachable!(),
+                };
+                for character in characters {
+                    h.event(egui::Event::Text(character.into()));
+                    h.run();
+                    assert_eq!(edit(h.state()).doc, before);
+                    assert_eq!(edit(h.state()).revision, revision);
+                }
+                h.key_press(egui::Key::Enter);
+                h.run_steps(3);
+                let mut expected = (*before).clone();
+                let camera = expected.camera.as_mut().unwrap();
+                let aspect = camera.aspect;
+                let pose = if base == 0 {
+                    &mut camera.start
+                } else {
+                    &mut camera.middle
+                };
+                match field {
+                    0 => pose.zoom = 1.25,
+                    1 => pose.center[0] = 0.42,
+                    2 => pose.center[1] = 0.48,
+                    _ => unreachable!(),
+                }
+                *pose = pose.constrained(expected.work_size, aspect);
+                assert_eq!(*edit(h.state()).doc, expected);
+                assert_eq!(edit(h.state()).revision, revision + 1);
+                history(&mut h, false);
+                assert_eq!(edit(h.state()).doc, before);
+            }
+        }
     }
 
     #[test]

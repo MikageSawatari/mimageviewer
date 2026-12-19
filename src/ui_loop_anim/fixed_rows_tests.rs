@@ -17,6 +17,49 @@ fn panel() -> egui_kittest::Harness<'static, (LoopAnimDoc, LoopAnimUiState)> {
 }
 
 #[test]
+fn empty_edit_target_hint_disappears_after_adding_effect_or_freeze() {
+    let hint = "まず「効果を追加」か「動かさない範囲を追加」で、動かすものを決めます。";
+    for add_effect in [false, true] {
+        let mut doc = tests::document();
+        doc.layers.clear();
+        doc.freeze = None;
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(500., 2000.))
+            .build_ui_state(
+                |ui, (doc, state)| {
+                    // Menu popups share the real panel's Foreground owner.
+                    let layer = modal_layer();
+                    egui::Area::new(layer.id)
+                        .order(layer.order)
+                        .fixed_pos(ui.ctx().content_rect().min)
+                        .show(ui.ctx(), |ui| {
+                            ui.set_width(480.);
+                            panel_body(ui, doc, state, None);
+                        });
+                },
+                (doc, tests::state()),
+            );
+        h.run();
+        h.get_by_label(hint);
+        if add_effect {
+            h.get_by_label("効果を追加").click();
+            h.run();
+            h.get_by_label("流れ").click();
+        } else {
+            h.get_by_label("動かさない範囲を追加").click();
+        }
+        h.run_steps(3);
+        assert!(h.query_by_label(hint).is_none());
+        assert!(if add_effect {
+            h.state().0.layers.len() == 1
+        } else {
+            h.state().0.freeze.is_some()
+        });
+    }
+}
+
+#[test]
 fn fixed_rows_add_toggle_preserve_delete_and_named_group() {
     let mut h = panel();
     h.run();
