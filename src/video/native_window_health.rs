@@ -463,9 +463,13 @@ impl NativeWindowHealth {
         &self,
         epoch: u64,
         cursor_hidden: bool,
-        cursor_input_owned: bool,
+        cursor_input: super::native_cursor::CursorInputOwnership,
         cursor_last_activity: Option<Instant>,
     ) {
+        let cursor_input_owned = cursor_input == super::native_cursor::CursorInputOwnership::Owned;
+        super::cursor_debug::log(format_args!(
+            "layer=health event=cursor_state epoch={epoch} cursor_input_owned={cursor_input_owned} cursor_input={cursor_input:?}",
+        ));
         self.cursor_hidden.store(cursor_hidden, Ordering::Relaxed);
         self.cursor_input_owned
             .store(cursor_input_owned, Ordering::Relaxed);

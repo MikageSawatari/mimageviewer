@@ -90,6 +90,7 @@ impl NativeVideoWindowSource {
 pub enum NativeCursorOwnershipEdge {
     Leave,
     CaptureLost,
+    Canceled,
     TrackingFailed,
 }
 
@@ -2958,7 +2959,11 @@ unsafe extern "system" fn wnd_proc(
                     });
                 if let Some(sink) = state.event_sink.as_ref() {
                     sink.send(NativeVideoWindowEvent::CursorOwnership(
-                        NativeCursorOwnershipEdge::CaptureLost,
+                        if msg == WM_CAPTURECHANGED && lparam.0 == 0 {
+                            NativeCursorOwnershipEdge::CaptureLost
+                        } else {
+                            NativeCursorOwnershipEdge::Canceled
+                        },
                     ));
                     let owner = sink.mouse_input_owner(hwnd.0 as usize as u64);
                     emit_synthetic_mouse_button_cleanup(
@@ -2967,6 +2972,10 @@ unsafe extern "system" fn wnd_proc(
                         owner,
                         msg,
                     );
+                    // §1.1164: let the OS resolve region/z-order after self release.
+                    if msg == WM_CAPTURECHANGED && lparam.0 == 0 {
+                        rearm_mouse_leave_after_capture_release(hwnd, sink);
+                    }
                 } else {
                     state.held_mouse_buttons = NativeHeldMouseButtons::default();
                 }
@@ -3298,6 +3307,15 @@ fn mouse_shift(wparam: WPARAM) -> bool {
 
 fn mouse_ctrl(wparam: WPARAM) -> bool {
     (wparam.0 & 0x0008) != 0
+}
+
+fn rearm_mouse_leave_after_capture_release(hwnd: HWND, sink: &NativeVideoWindowEventSink) {
+    if !track_mouse_leave(hwnd) {
+        crate::logger::log("[CURSOR] presenter release tracking failed".to_string());
+        sink.send(NativeVideoWindowEvent::CursorOwnership(
+            NativeCursorOwnershipEdge::TrackingFailed,
+        ));
+    }
 }
 
 fn track_mouse_leave(hwnd: HWND) -> bool {

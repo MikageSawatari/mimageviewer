@@ -939,13 +939,35 @@ region 化は passive な source swap 表示なので、カーソルの auto-hid
   ownership router へ送る。HUD の generic `MouseLeave` は region 振動防止のため従来どおり
   egui へ流さず、cursor ownership edge と意味を分離する。`TrackMouseEvent` 失敗は `Unknown`。
 - pump は同じ drain 内の enter 相当 move / leave / button / wheel / capture edge をすべて集約し、
-  `Unknown / Presenter / Hud / CapturedPresenter / CapturedHud` の typed routing state を 1 回だけ
+  `Unknown / Presenter / Hud / CapturedPresenter / CapturedHud / ReleasedPresenter / ReleasedHud` の typed routing state を 1 回だけ
   更新する。presenter→HUD / HUD→presenter の handoff は通知順にかかわらず一時的な unowned を
   publish せず、zero-delta move では hidden 状態と activity clock を維持する。own capture は
   同じ pump thread 上の `GetCapture` で確認し、範囲外 drag も `Captured*` として所有する。
+- §1.1164: 自分の `ReleaseCapture` による `WM_CAPTURECHANGED` (lParam NULL) は、
+  `CaptureLost` とボタン等の後始末の後で `TrackMouseEvent(TME_LEAVE)` を張り直す。
+  routing の同じ窓の候補を `ReleasedPresenter` / `ReleasedHud` にする。この状態は「捕捉を
+  外した窓の上にまだカーソルがあり得るが、未確定」を表す。次の移動・target を作る押下で
+  確定し、その窓の Leave / TrackingFailed / Canceled で Unknown になる。他方の窓の離脱は
+  候補を消さない。候補の無い CaptureLost は候補を復活させず、edge 無しの捕捉消失は Unknown。
+  `WM_CANCELMODE`、他の窓への捕捉移転 (lParam 非 NULL)、タッチ Cancel は `Canceled` で候補を
+  無効化し、そこで追跡を張り直さない。張り直し失敗はログと TrackingFailed で Unknown に倒す。
+- 観測 `cursor_input` は `Unknown / Released / Owned` の3値。Released は Unknown と同じく
+  カーソルを書かず隠さず、外部 window の `WM_SETCURSOR` に任せる。
+  polling は Owned + client rect 内だけ合成の移動と activation zone の前面化を行う。
+  Owned + 外側は何もしない。Released + 内側は現ポインタを保ち、合成の移動・前面化・消去を
+  行わない。Released + 外側と Unknown (内外とも) は polling 専用の消去で pointer_pos、
+  raw_hover_pos (暗転 HUD の実座標)、速度ホイールの端数を消し、PointerGone と dirty を発行する。
+  HUD がある間の汎用 MouseLeave は Owned / Released なら、暗転処理や端数リセットより前に
+  無視する。HUD がない経路と App への汎用 MouseLeave 転送、HUD の leave を egui へ流さない
+  規則は維持する。
+- 解除時の窓判定にも `WindowFromPoint` / `SendMessage` の同期 hit-test を使わない。
+  幾何だけでは同じ rect 上の VST editor を区別できず、同期 hit-test は過去の pump 固まりと
+  同時に起きた経緯がある。OS の離脱通知なら region と z 順を OS 自身が判断できる。
+  張り直した窓の上に無ければ OS が WM_MOUSELEAVE を post し、上なら次の移動を待てる。
+  時間の猶予・遅延・再試行は設けない。静止したまま上にある Released は隠れず、動けば確定する。
 - auto-hide reducer (`native_cursor.rs`) は routing 結果、直近 client 座標、render の cursor policy
   を単独所有する。Open / placement switch / publish 世代切替 / hide / close / host lost /
-  quarantine / capture 喪失で `Unknown` に戻し、stale epoch/generation event は採用しない。
+  quarantine で `Unknown` に戻し、stale epoch/generation event は採用しない。
   `Unknown` は隠す側に倒さず、window show で届く最初の zero-delta `WM_MOUSEMOVE` が local state を
   seed する。Button / Wheel と App の明示 activity は genuine activity として扱う。
 - `SetCursor` は reducer が local client ownership または own capture を確定できた間だけ pump が

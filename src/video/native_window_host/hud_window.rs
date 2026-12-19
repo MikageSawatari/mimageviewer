@@ -752,6 +752,29 @@ fn emit_input_cleanup(state: &mut WindowState, hwnd: HWND, cause_message: u32) {
     emit_synthetic_button_cleanup(state, hwnd, cause_message);
 }
 
+// §1.1164: shared handler body also permits a failed-HWND regression.
+fn handle_cursor_capture_change(hwnd: HWND, msg: u32, lparam: LPARAM, state: &mut WindowState) {
+    state
+        .event_sink
+        .send(NativeVideoWindowEvent::CursorOwnership(
+            if msg == WM_CAPTURECHANGED && lparam.0 == 0 {
+                NativeCursorOwnershipEdge::CaptureLost
+            } else {
+                NativeCursorOwnershipEdge::Canceled
+            },
+        ));
+    emit_input_cleanup(state, hwnd, msg);
+    // §1.1164: cleanup cleared the mirror; rearm only for self release.
+    if msg == WM_CAPTURECHANGED && lparam.0 == 0 && !track_mouse_leave(hwnd, state) {
+        crate::logger::log("[CURSOR] HUD release tracking failed".to_string());
+        state
+            .event_sink
+            .send(NativeVideoWindowEvent::CursorOwnership(
+                NativeCursorOwnershipEdge::TrackingFailed,
+            ));
+    }
+}
+
 fn window_state(hwnd: HWND) -> Option<&'static mut WindowState> {
     let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut WindowState;
     if ptr.is_null() {
@@ -1127,12 +1150,7 @@ unsafe extern "system" fn hud_wnd_proc(
                 ));
             }
             if let Some(state) = window_state(hwnd) {
-                state
-                    .event_sink
-                    .send(NativeVideoWindowEvent::CursorOwnership(
-                        NativeCursorOwnershipEdge::CaptureLost,
-                    ));
-                emit_input_cleanup(state, hwnd, msg);
+                handle_cursor_capture_change(hwnd, msg, lparam, state);
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
@@ -1279,6 +1297,65 @@ mod tests {
         };
         let _ = pump_events.drain(); // Creation notifications are outside the operation under test.
         (hud, pump_events)
+    }
+
+    #[test]
+    fn capture_release_1164_hud_self_release_rearms_tracking_but_cancel_does_not() {
+        for (message, target, expected, tracking) in [
+            (
+                WM_CAPTURECHANGED,
+                0,
+                NativeCursorOwnershipEdge::CaptureLost,
+                true,
+            ),
+            (
+                WM_CAPTURECHANGED,
+                1,
+                NativeCursorOwnershipEdge::Canceled,
+                false,
+            ),
+            (WM_CANCELMODE, 0, NativeCursorOwnershipEdge::Canceled, false),
+        ] {
+            let (hud, events) = hidden_hud();
+            // Stale true mirror must be cleared by cleanup and then rearmed.
+            window_state(hud.hwnd).unwrap().mouse_tracking = true;
+            unsafe {
+                hud_wnd_proc(hud.hwnd, message, WPARAM(0), LPARAM(target));
+            }
+            assert_eq!(window_state(hud.hwnd).unwrap().mouse_tracking, tracking);
+            let edges: Vec<_> = events
+                .drain()
+                .into_iter()
+                .filter_map(|e| match e.event {
+                    NativeVideoWindowEvent::CursorOwnership(edge) => Some(edge),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(edges, vec![expected]);
+        }
+    }
+
+    #[test]
+    fn capture_release_1164_hud_tracking_failure_follows_capture_lost() {
+        let (hud, events) = hidden_hud();
+        let state = window_state(hud.hwnd).unwrap();
+        handle_cursor_capture_change(HWND::default(), WM_CAPTURECHANGED, LPARAM(0), state);
+        assert!(!state.mouse_tracking);
+        let edges: Vec<_> = events
+            .drain()
+            .into_iter()
+            .filter_map(|e| match e.event {
+                NativeVideoWindowEvent::CursorOwnership(edge) => Some(edge),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            edges,
+            vec![
+                NativeCursorOwnershipEdge::CaptureLost,
+                NativeCursorOwnershipEdge::TrackingFailed
+            ]
+        );
     }
 
     fn raise_requests(events: &NativeWindowEventReceiver) -> usize {

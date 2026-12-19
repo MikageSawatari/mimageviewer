@@ -629,3 +629,53 @@ fn browser_key_echo_hud_appcommand_after_presenter_press_routes_once() {
         .collect();
     assert_synthesized(&keys, 0xA6, "during_peek");
 }
+
+#[test]
+fn capture_release_1164_presenter_self_release_and_cancel_edges() {
+    for (message, target, expected) in [
+        (WM_CAPTURECHANGED, 0, NativeCursorOwnershipEdge::CaptureLost),
+        (WM_CAPTURECHANGED, 1, NativeCursorOwnershipEdge::Canceled),
+        (WM_CANCELMODE, 0, NativeCursorOwnershipEdge::Canceled),
+    ] {
+        let fixture = Fixture::new(false);
+        unsafe {
+            SendMessageW(
+                fixture.hwnd(),
+                message,
+                Some(WPARAM(0)),
+                Some(LPARAM(target)),
+            );
+        }
+        let edges: Vec<_> = fixture
+            ._pump_receiver
+            .drain()
+            .into_iter()
+            .filter_map(|e| match e.event {
+                NativeVideoWindowEvent::CursorOwnership(edge) => Some(edge),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(edges, vec![expected]);
+    }
+}
+
+#[test]
+fn capture_release_1164_presenter_tracking_failure_reports_edge() {
+    let fixture = Fixture::new(false);
+    let sink = window_state(fixture.hwnd())
+        .unwrap()
+        .event_sink
+        .as_ref()
+        .unwrap();
+    rearm_mouse_leave_after_capture_release(HWND::default(), sink);
+    let edges: Vec<_> = fixture
+        ._pump_receiver
+        .drain()
+        .into_iter()
+        .filter_map(|e| match e.event {
+            NativeVideoWindowEvent::CursorOwnership(edge) => Some(edge),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(edges, vec![NativeCursorOwnershipEdge::TrackingFailed]);
+}

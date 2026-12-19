@@ -2307,7 +2307,7 @@ impl PumpRuntime {
 
     fn observe_window(&self, epoch: WindowEpoch) -> Option<NativeWindowObservation> {
         let mut observation = self.hosts.get(&epoch)?.observe();
-        observation.cursor_input_owned = self.cursor.input_owned();
+        observation.cursor_input = self.cursor_routing.input_ownership();
         observation.cursor_hidden = self.cursor.hidden();
         observation.cursor_last_activity = self.cursor.last_activity();
         Some(observation)
@@ -2385,7 +2385,7 @@ impl PumpRuntime {
         self.health.record_cursor_state(
             epoch.0,
             self.cursor.hidden(),
-            self.cursor.input_owned(),
+            self.cursor_routing.input_ownership(),
             self.cursor.last_activity(),
         );
     }
@@ -2431,11 +2431,12 @@ fn cursor_routing_event_for_epoch(
                 position: [touch.x, touch.y],
                 establishes_target: false,
             },
-            NativeVideoTouchPhase::Cancel => CursorRoutingEventKind::CaptureLost,
+            NativeVideoTouchPhase::Cancel => CursorRoutingEventKind::Canceled,
         },
         NativeVideoWindowEvent::CursorOwnership(edge) => match edge {
             NativeCursorOwnershipEdge::Leave => CursorRoutingEventKind::Leave,
             NativeCursorOwnershipEdge::CaptureLost => CursorRoutingEventKind::CaptureLost,
+            NativeCursorOwnershipEdge::Canceled => CursorRoutingEventKind::Canceled,
             NativeCursorOwnershipEdge::TrackingFailed => CursorRoutingEventKind::TrackingFailed,
         },
         _ => return None,
@@ -3857,6 +3858,31 @@ mod tests {
             user_rotation: crate::rotation_db::Rotation::None,
             display_color_transform: None,
         }
+    }
+
+    #[test]
+    fn capture_release_1164_touch_cancel_maps_to_canceled() {
+        let envelope = NativeVideoWindowEventEnvelope {
+            raise_diagnostic: None,
+            sequence: 1,
+            epoch: 8,
+            generation: 8,
+            source: NativeVideoWindowSource::Hud,
+            event: NativeVideoWindowEvent::Touch(
+                super::super::native_window::NativeVideoTouchEvent {
+                    source: NativeVideoWindowSource::Hud,
+                    pointer_id: 42,
+                    x: 150,
+                    y: 202,
+                    phase: NativeVideoTouchPhase::Cancel,
+                    suppress_widget_primary: false,
+                },
+            ),
+            #[cfg(feature = "test-script")]
+            smoke_metadata: None,
+        };
+        let event = cursor_routing_event_for_epoch(Some(WindowEpoch(8)), &envelope).unwrap();
+        assert_eq!(event.kind, CursorRoutingEventKind::Canceled);
     }
 
     #[test]
