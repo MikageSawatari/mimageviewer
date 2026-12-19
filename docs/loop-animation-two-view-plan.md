@@ -403,8 +403,17 @@
 
 ### 流れの参照位置の制限 (2026-12-19 夜 利用者決定: 案A)
 
-- 流れの各位相の参照位置q1/q2で、moving(q)=1-mask_at(freeze,q)*freeze_enabled と、その層のmask_at(layer,q)の積を、三角の位相重みw1/w2へ掛ける。補正した和sumが1e-4以上ならsumで割り直し、未満ならsample_source(p-delta)へ戻す。変位deltaの合成、送り先での層の重み、複数層の正規化は変更しない。
+- 現行式 (2026-12-20、利用者決定): perm(q)=moving(q)*mask_at(layer,q)、moving(q)=1-mask_at(freeze,q)*freeze_enabled。各位相の4つの画素中心でperm_kと色col_kを取り、双線形重みb_kでP_i=Σb_k*perm_k、N_i=Σb_k*perm_k*col_kを作る。c_i=N_i/P_i、r_i=clamp(P_i/max(perm(p),1e-6),0,1)、c0=sample_source(p-delta)として、c=Σw_i*(r_i*c_i+(1-r_i)*c0)。w1+w2=1の三角重みは割り直さない。P_i=0ならr_i=0でc0だけになる。シェーダ/CPUは同値のN_i/max(P_i,perm(p),1e-6)+(1-r_i)*c0を使い、0/0を避ける。従来のsumの1e-4閾値は廃止する。変位deltaの合成、送り先の層の重み、複数層の正規化は変更しない。
 - 固定範囲や層の範囲外の色を使わないため、縁のすぐ近くでは背景の流れが少し弱まる。この性質は利用者へ説明済み。ぼかしの度合いも許可度に反映する。端の不足した画像を生成したり埋めたりする処理は足さない。
-- Previewと書き出しのLoopAnimFrameRendererは同じrender.wgslとDrawResourcesのpipelineを使う。CPUのflow_phasesは空間マスク前の位相と三角重みの参照式として維持し、テスト専用flow_sample_weightsで上記の掛け算・再正規化・None (無移動へ戻す) を表す。製品側の時間計算は従来どおりtimingに一元化する。
+- Previewと書き出しのLoopAnimFrameRendererは同じrender.wgslとDrawResourcesのpipelineを使う。CPUのflow_phasesは空間マスク前の位相と三角重みの参照式として維持し、テスト専用flow_sample_weightsで位相色2つとc0の係数を表し、flow_source_sample/flow_phase_colorで4画素の集計と連続した補完の同じ式を表す。製品側の時間計算は従来どおりtimingに一元化する。
 - GPU回帰はflow_never_pulls_frozen_colors_into_moving_background、flow_never_pulls_colors_from_outside_its_layer_mask、flow_uses_unshifted_color_when_both_source_positions_are_forbidden。64角の左半分は赤/右半分は青、流れの場は実際のbuild_flow_fieldで右向きに作る。距離.25/周期1/8位相は参照のずれが整数pxなので、境界の線形補間による混色と引き込みを区別できる。縁から3px以上右は赤<=2/青>=253、左の赤の保持、全画素のPreview/書き出しの一致を検査する。旧式の位相.25のx=35はx=31 (赤) と39 (青) を.5ずつ混ぜるため赤127.5となり失敗する。3番目は層の許可範囲をx=35だけにして、同じ位相の両参照が禁止される条件も検査する。
-- CPU回帰flow_sample_permissions_renormalize_or_use_unshifted_fallbackは固定/層の禁止、両方ゼロ、微小な重み、部分的な許可の再正規化を検査する。既存の継ぎ目/まだら/曲がった場のしきい値は変えない。flow_boundaryの全面マスク診断は、新しく増えた参照位置の許可も1に置き換え、従来の診断の意味を保つ。画像出力の環境変数の条件は維持する。この差分は流れの参照制限だけとして独立に取り消せる範囲にする。
+- CPU回帰flow_sample_permissions_renormalize_or_use_unshifted_fallbackは元の名前を維持し、固定/層の禁止、両方ゼロ、微小な許可度に対する連続したc0補完、一様0.5マスクでの係数不変を検査する。既存の継ぎ目/まだら/曲がった場のしきい値は変えない。flow_boundaryの全面マスク診断は、新しく増えた参照位置の許可も1に置き換え、従来の診断の意味を保つ。画像出力の環境変数の条件は維持する。この差分は流れの参照制限だけとして独立に取り消せる範囲にする。
+
+### 案Aの参照補間と連続性 (2026-12-20)
+
+- 狭いぼかし付き範囲でごく小さい許可度の色を100%にする問題を避け、参照位置/描画位置の許可度の比で無移動の色を補う。許可度が一様ならr_i=1なので、範囲全体を薄くしても位相の流れの強さは変わらない。
+- 位相の色だけはsample_sourceの通常の線形補間を使わず、同じhalf_pixel clampと4画素中心を使ってtextureLoadで集計する。許可度0の画素は色の分子に入れない。流れの層1枚・位相1つにつき色4回+マスク8回 (moving/層) の読み取りとなる。二位相では色8回+マスク16回に、従来の描画位置の評価とc0の参照が加わる。Preview/書き出しは共通のWGSLのまま。
+- flow_fractional_samples_do_not_pull_frozen_red_at_frames_9_10_11は1280角、左赤/右青、左を固定、ぼかし0、距離.125/周期3秒/2回/Smooth/30fpsの9・10・11フレームを使う。X=675を含め境から3px以上右を赤<=2/青>=253とし、CPU式と照合する。整数への縮小はしない。
+- flow_feathered_50px_band_stays_blue_and_changes_continuouslyは1280角、X=615..664の青い帯だけ許可し、実際のevaluate_mask_with_cancelで12pxぼかしを掛け、deriveと同じUNORM丸めでアップロードする。同じ流れの10..13フレームを0.25フレーム刻みで描き、中央X=640/Y=640を赤<=32/青>=223、隣接時刻の各成分差<=12 (255の約4.7%) としCPU式とも照合する。旧式の赤/青の切替はこれらの上限を超える。GPU実行は依頼者が行う。
+- 既存4件は維持。flow_four_texel_filter_rejects_forbidden_colors_and_fills_continuouslyで4画素がすべて禁止ならc0、禁止の赤画素の混入排除、許可度0..1の連続性を確認する。flow_uniform_half_permission_preserves_phase_motion_strengthはGPUでmask=.5の結果を(.5*元画像+.5*全体マスクの流れ)と比較する。既存の継ぎ目/まだら/曲がった場の閾値は変更しない。
+- 許可度0の画素は位相の色から除かれるが、ぼかし部分には0より大きい許可度があり、c0も通常の線形補間を使うため、マニュアルは「引き込みにくくしています」とする。「1回に流れる移動」は「1周期で移動する距離」に直す。

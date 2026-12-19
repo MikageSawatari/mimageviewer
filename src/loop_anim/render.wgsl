@@ -286,6 +286,33 @@ fn flow_sample_permission(layer: Layer, p: vec2<f32>) -> f32 {
     let moving=1.-mask_at(frame.freeze.x,frame.freeze.y,p)*frame.freeze.z;
     return moving*mask_at(layer.header.y,layer.header.z,p);
 }
+struct FlowSourceSample { weighted_color: vec4<f32>, permission: f32 };
+fn flow_source_sample(layer: Layer, p: vec2<f32>) -> FlowSourceSample {
+    // Match sample_source's texel-center clamp, but filter color and permission
+    // together. A forbidden texel never contributes color to the footprint.
+    let half_pixel=.5/frame.work.xy;
+    let pixel=clamp(p,half_pixel,vec2(1.)-half_pixel)*frame.work.xy-.5;
+    let origin=vec2<i32>(floor(pixel)); let f=fract(pixel);
+    var result=FlowSourceSample(vec4(0.),0.);
+    for(var y=0;y<2;y+=1) {
+        for(var x=0;x<2;x+=1) {
+            let index=clamp(origin+vec2(x,y),vec2(0),vec2<i32>(frame.work.xy)-vec2(1));
+            let center=(vec2<f32>(index)+.5)/frame.work.xy;
+            let permission=flow_sample_permission(layer,center);
+            let b=select(1.-f.x,f.x,x==1)*select(1.-f.y,f.y,y==1);
+            result.weighted_color+=b*permission*textureLoad(source,index,0);
+            result.permission+=b*permission;
+        }
+    }
+    return result;
+}
+fn flow_phase_color(sample: FlowSourceSample, destination: f32, base: vec4<f32>) -> vec4<f32> {
+    let denominator=max(destination,.000001);
+    let ratio=clamp(sample.permission/denominator,0.,1.);
+    // Equivalent to ratio*(weighted_color/permission)+(1-ratio)*base.
+    // This fused form also handles a wholly forbidden footprint without 0/0.
+    return sample.weighted_color/max(sample.permission,denominator)+(1.-ratio)*base;
+}
 @fragment fn fs_main(v: Vertex) -> @location(0) vec4<f32> {
     let q=(v.position.xy-frame.paint.xy)/frame.paint.zw;
     if any(q<vec2(0.)) || any(q>vec2(1.)) {discard;}
@@ -312,16 +339,10 @@ fn flow_sample_permission(layer: Layer, p: vec2<f32>) -> f32 {
             let f1=fract(l.time.z+eta); let f2=fract(f1+.5);
             let direction=field*l.params.x/frame.work.xy;
             let q1=p-delta-direction*(f1-.5); let q2=p-delta-direction*(f2-.5);
-            // Reject colors at forbidden source positions, not just destinations.
-            let w1=(1.-abs(2.*f1-1.))*flow_sample_permission(l,q1);
-            let w2=(1.-abs(2.*f2-1.))*flow_sample_permission(l,q2);
-            let sum=w1+w2;
-            var c=vec4(0.);
-            if sum>=.0001 {
-                c=(w1*sample_source(q1)+w2*sample_source(q2))/sum;
-            } else {
-                c=sample_source(p-delta);
-            }
+            let w1=1.-abs(2.*f1-1.); let w2=1.-abs(2.*f2-1.);
+            let base=sample_source(p-delta);
+            let c=w1*flow_phase_color(flow_source_sample(l,q1),weight,base)
+                +w2*flow_phase_color(flow_source_sample(l,q2),weight,base);
             total+=weight; flow_color+=weight*c;
         }
     }
