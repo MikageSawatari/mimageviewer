@@ -284,3 +284,79 @@
 - camera_zoom_retyping_displayed_precision_applies_real_edit を追加し、1.2001/1.2003から「1.200」への打ち直しをbitsで検査する。camera_zoom_focus_round_trips_preserve_bits_and_report_no_change (位置X/Yも含む)、camera_zoom_deleting_last_digit_applies_real_edit_and_restores_export_candidateは維持し、後者は入力ごとの反映を検査する形へ戻す。camera_numeric_text_commits_once_without_intermediate_position_clampingは仕様が成り立たなくなるため削除する。
 - 空の案内は「まず効果か、動かさない範囲を追加します。」に短縮し、切り詰めず折り返す。追加によって消える既存テストは、実際の右の欄に近い幅310/326で検査する。
 - 続きその8の過去の記録は「流れの線を置く」に復元する。「線を置く」への統一の記録は続きその9に残す。見出しの製品上の最終形はその9から変えない。cargo/製品起動/git書き込み/他エージェント呼び出しは実装担当では行わない。
+
+
+### 利用者の確認後の追補 (2026-12-19)
+
+- 設定の表示だけを排他にする。camera_settings_open=trueではカメラの枠だけ、falseではselected_layerの効果または固定範囲の枠だけを描く。カメラの行もsettings_rowの名前のボタンにそろえ、押し直してもカメラを表示する。行の選択や追加ではカメラ表示をやめる。削除/履歴などでカメラが無くなった場合は既存sync_camera_uiで閉じる。カメラの表示自体は構成の履歴には入れない。
+- selected_layerとCanvasModeは変更しない。カメラの表示中でも絵の入力は最後の編集対象に効き、絵の見出しもその実際の操作を示す。カメラを表示したことを理由に範囲モードへ変えると入力と状態の組み合わせを増やすため、その方式は使わない。見出しへの一回のスクロール要求は既存の経路を使う。
+- 補正パネルの表示色の行をdraw_mask_color_preset_controlsへ抽出し、ループのマスク種類の前にも置く。Appのlocal_adjust_mask_color_presetを可変参照で渡し、変更後の配色を同じ描画のEdit callbackへ渡す。文書/自動保存/LoopAnimUiStateには色を持たせない。確認/処理中は既存の無効UIの経路で同じ行を描く。
+- 新規の表示/履歴/色の検査: camera_and_selected_settings_are_exclusive_and_share_app_palette、settings_remain_exclusive_after_camera_delete_undo_redo、shared_app_palette_reaches_next_edit_callback。新規snapshot: loop_anim_followup_camera_with_effect_dark、loop_anim_followup_mask_colors_dark。既存settings/mode/編集中/確認/pendingなど右の欄が写る画像は変更見込み。
+- 最初のクリックは未特定。canvas_inputのPress捕捉→eguiのclick判定を伴うRelease→handle_canvas_inputで追加、という経路には、一点目だけ捨てる処理は見つからない。two_view_first_click_after_effect_button_and_after_line_confirmationを実際の二枚描画のharnessに追加し、Flow/Swayのモードボタン直後・線確定後・Rippleで、Press/Releaseを別frameにして検査する。修正前に落ちることをソースから説明できる段階ではなく、症状への特別扱いは入れない。入力中の点が0か1か、線ごとに起きるかの観察を依頼している。
+- 流れの境界の診断: render.wgslのdirection=field*distance*short/work、sample_source(p-delta-direction*(f-.5))は画像外を端のtexel centerへclampする。右向きの場でf<.5の参照は右端の画素を伸ばす。帯の開始はx=1-half_pixel-direction.x*(.5-f)。distance=.080、正方形、単位場、他の変形なしでは端から最大4%+半texel (512pxなら約95.9%の位置) までで、写真の約90%とは一致しない。横方向に参照座標が端へ達する条件なので縦に近い帯になるが、まだらのetaは場所で変わるため常に直線とは限らない。
+- noise2(p*8)のセル幅12.5%はタイルの貼り合わせではなく、smoothstep補間された連続ノイズ。流れの場は線へのGaussian重み、遠方の最近傍への切替、5tap平滑化と線形サンプル。複数の線があれば方向の切替も候補だが、一方向の線だけなら定数場でそれは起こらない。
+- flow_patchy_edge_boundary_review_pngs_when_requestedは実際のbuild_flow_fieldとGPUを使い、距離.080/まだら/上半分のマスク/右向きの一本線を描く。LOOP_ANIM_REVIEW_PNG_DIRがあるときだけflow_patchy_edge_phase_0〜5.pngと同名_columns.csvを出す。位相は順に0/.125/.25/.375/.5/.75。海の各列の平均横差と、近傍4列との差の最大値/位置を出力し、画像由来の縞と余分な列の跳ねを比較できるようにする。未実行なので、写真と同じ境界が再現したとは扱わない。
+- 境界の製品修正は保留。ミラーは伸ばしを消すが模様を折り返し、端で流れを弱める方式は伸ばしを抑えるが境目との速度差を作る。どちらも写真の原因が確定していない段階では採用しない。診断PNG/数値を依頼者が確認してから選ぶ。cargo/製品起動/git書き込み/別エージェントは実装担当では実行しない。
+
+
+### 追補その2/その3: 診断の分解と線のドラッグ (2026-12-19)
+
+- x=448の境界は依頼者が診断PNG/CSVで確認した (位相.25、列差23.4、他の列は最大約11)。一様な場なので、その診断の場は原因から除ける。hash4の隣接角が丸めで違うという仮説には反論があり、原因は未確定。hash/noiseの製品の式は変更しない。
+- pipeline_with_sourceを切り出し、診断テストだけ別のWGSL文字列で描く。製品は従来と同じSHADERを渡す。phase=.25でeta/weight/total/f1,w1,f2,w2/二つの参照座標/最終色を出す。PNGとCSVはUNORM8 (値は0〜255、正規化値は255で割る)。CSVはy=64..249の各画素で、x=448の前後の値を比較する。座標はUNORM8なので画像外はクリップされるが、448付近は有効範囲にある。
+- LOOP_ANIM_REVIEW_PNG_DIRに、従来のflow_patchy_edge_phase_0〜5.pngと_columns.csvに加え、flow_{patchy_mask,smooth_mask,patchy_full}_stage_{eta,weight,total,phase_weights,sample_1,sample_2,color}.{png,csv}、flow_stage_layout.txtを出す。smoothは診断シェーダのetaを0 (FlowBlend::Smooth相当)、fullは唯一の層のweightを1に置き換える。ほかの式/テクスチャ/位相は共通。生成と比較は依頼者のGPUで行う。
+- 見分け方: etaの跳ねがsmoothで消えるなら位相オフセット側、weight/totalの跳ねがfullで消えるならマスク側。f1だけの0/1の折り返しは正常で、そのときw1が0になるかも見る。eta/weightが連続でも参照位置で飛ぶならdirection/delta、最終色だけならサンプリング/合成側を調べる。source/field/mask/work/composedは512角、cropは全面、層は1枚。448にテクスチャ端はない。snapshotのboundsは64角だがFlowの該当合成はboundsを読まない。測定前に境界の製品修正や成功基準のassertは入れない。
+- 曲がった線の場は別件として修正。上端寄りのL字の線で、旧1e-6閾値から最近傍の向きに切り替える式は、同じfloat32式のNumPy補助計算で平滑化後の最大隣接差0.2828427。最小距離を引いてGaussianを正規化すると0.0380319。これはRustの実測ではない。最小距離を引く因子は分子/分母で相殺し、非空の線では最大重みが1になるので閾値分岐が不要になる。空の線は従来同様ゼロの場。curved_flow_field_has_no_far_nearest_tangent_jumpで実際のRust結果と最大差<0.08を検査する (旧式と新式の補助値の間で、新式に約2倍の余裕)。このL字の場の問題を、一本線のPNGの原因とは扱わない。
+- 線の点が消える原因: canvas_inputはeguiのclick_countを解放時に渡すが、距離がmax_click_distを超えるとクリックでなくなり、handle_canvas_inputのclicked条件に入らなかった。Captureに押した位置を保持し、非クリックの解放でFlow/Swayだけ始点/終点を順に追加する。途中のMoveは追加しない。各点で画像内とMAX_PATH_POINTSを検査する。画像の余白内で始まる線入力も捕捉するが、編集領域外 (右欄やプレビュー) の押下は捕捉しない。
+- クリックは従来どおり解放位置に1点、ダブルクリックは確定のまま。波紋は空所のクリックで中心追加/既存の中心をドラッグする従来動作を維持する。入力中の線の点はstate.pathなので、2回のクリックと同じく構成の履歴には入らず、確定時に構成を変更する。PointerScopeはEffectでもtool/targetを比較して変更時に取り消す。実害は確認しておらず、今回はこの寿命規則を変えない。
+- two_view_line_drags_add_only_valid_endpoints_with_capacity_limitを追加。実際の二枚描画と入力経路で、閾値+2px/長いドラッグ/途中の点なし/片側が画像外/上限/クリック/ダブルクリックと、構成とrevision不変を確かめる。旧式は非クリックの解放でpathが0のままなので、このテストの2点の検査に失敗する。既存の最初のクリックのテストも維持する。
+- settings_rows_and_both_groups_fit_the_same_columnは、カメラ表示中に効果の名前もあることを仮定していた。製品の排他表示が正しいため、効果を表示して幅を測った後にカメラを選び直し、カメラの幅と同じ欄に収まることを比較する形へ修正した。
+
+### 追補その4: ノイズの格子点は整数hash (2026-12-19)
+
+- 依頼者のGPU実測でnoise2由来のetaがx=448で最大184/255跳ね、eta=0で消え、weight/totalと全面マスクでは変わらなかったため、ノイズの格子点の作り方を修正する。特定のコンパイラの式変形そのものは未確認だが、浮動小数のdot/sin/fractの丸めに依存しない形を選ぶ。
+- noise2は整数のセル座標とu32化したseedを既存cell_randomで混ぜ、noise4も整数の4次元セル座標をhash_u32で混ぜる。同じ角は両側から整数で同じ入力になり、上位24bitをf32へ変えるまで浮動小数の演算をしない。hash4は削除し、fbm2/fbmもこの変更を引き継ぐ。
+- 既存flow_patchy_edge_boundary_review_pngs_when_requested内で、環境変数が無くてもseed=0/17/1023のetaを描き、マスク内の横/縦の隣接差を各16以下とする (修正前184、連続部分最大6に余裕)。画像とCSVは従来同様LOOP_ANIM_REVIEW_PNG_DIRがあるときだけ出力する。流れ(まだら)/ラインボイル/揺らぎの描画は変わるが、揺れ/粒子単独の式は今回変えない。
+
+
+### 追補その5: 線の入力の所有と表示の整合 (2026-12-19)
+
+- LineInputをUIの一つの状態として、Idle/AfterDrag/Pressed (押下時の画像座標、余白ならNone、次のdouble-click抑止) にまとめる。線の始点を解放時に再変換しない。ホイールズームや中ボタンパンを挟んでも始点を保持し、終点だけ解放時の変換を使う。中ボタンのビュー操作は主ボタンの解放を飲み込まない。確定/取消/対象変更/履歴の文脈変更でこの状態を消す。
+- Captureは画面の点単位でmax_click_distを一度でも超えたかを保持し、距離超過だけをドラッグとする。時間だけ超えた長押しは1点、閾値を超えて戻った場合は2点。ドラッグの後の最初のクリックはeguiのcount=2でも点追加にし、ドラッグ前のクリックと線確定をつなげない。
+- 通常の効果追加とプリセットが新しい層を選ぶ場合はshow_selected_settingsを共用し、カメラ設定の表示をやめる。SlowZoomなど選択を変えないものは現在の表示を保つ。
+- 旧sin/dotのCPUノイズモデルと模様の検査を撤去し、Rustのseed折畳みの検査は残す。GPUのeta検査で各seedの列内の最大変動幅>64/255、seed間の平均絶対差>8/255を追加する。一定値/seed無視を検出するための余裕のある下限で、隣接差<=16の連続性検査と併用する。fbm2の11.7は、整数化後と同じ11と書く。
+- 配色部品はMaskColorControlsLayoutの引数で選ぶ。Adjustmentは従来の「表示:」+右寄せ+逆順挿入、LoopAnimationは「マスクの色」+左寄せ+順順挿入。ボタンの色/枠/hoverと選択の中身は一つのまま。補正パネルは同じUI階層と同じ順序・寸法・ラベルで描き、見た目を変えない。ループの色の行が写るsnapshotだけを更新対象とする。
+- 回帰: line_press_survives_view_changes_and_classifies_duration_and_motion (長押し/閾値を超えて戻る/ズーム/余白からズーム/中ボタンパン/Aクリック→ドラッグ→Aクリック)、layer_preset_switches_from_camera_to_new_layer_settings、mask_color_controls_layout_keeps_loop_buttons_near_the_label。GPU検査は既存flow_patchy_edge_boundary_review_pngs_when_requested内で常時実行する。実装担当はcargo/製品起動/git書き込み/他エージェントの呼び出しをしない。
+
+
+### 追補その6: ライトの配色とセル乱数の成分分離 (2026-12-19)
+
+- マスク色の共通部品はLoopAnimationかつライトのときだけ、不透明なbase色、テーマの文字色の数字/枠を使う。選択中は枠を2px、未選択は1pxにする。黄色も白文字にせず、WCAG比3:1以上を標準/強い文字設定と全3色の選択/未選択で検査する。Adjustmentとダークの分岐は白文字/既存alpha/既存の枠のまま。loop_anim_followup_mask_colors_lightを追加し、画像は依頼者が生成する。
+- cell_randomはx→y→seed→streamの各段でhash_u32をかけてから次の成分を混ぜる。以前のhash(y)^hash(seed)がy==seedの行全体で消える問題を避ける。同じ入力の隣接タイル問い合わせが同じ値になる性質は保つ。flow_boundaryのGPU検査でy==seedの行をseed=0/11/17/1023で描き、行同士と同じ行の別seedの平均差を8/255超として、旧式なら同一になる行の縮退を検出する。CPUの式の写しは足さない。
+- 乱数の変更が及ぶのは流れ(まだら)/ラインボイル/きらめき/粒子。noise4の揺らぎは今回のcell_randomを使わない。ほかのGPU検査は現行の乱数から位置/位相を求めるか、不変な合成/seed往復を比較している。粒子の単体合成probeだけは他の粒が重ならないという固定seedの仮定を撤去し、診断シェーダ内で対象cell/indexを一つに限定する。近傍探索とseedごとの模様はほかのGPU検査で引き続き確認する。
+- 新規数値検査: loop_light_mask_color_buttons_have_three_to_one_contrast、dark_and_adjustment_mask_color_button_visuals_are_unchanged。cell_randomの検査は既存flow_patchy_edge_boundary_review_pngs_when_requested内で環境変数なしでも実行する。PNG/CSVの出力条件は変更しない。cargo/製品起動/git書き込み/他エージェントは実装担当では行わない。
+
+### 追補その7: 解放の観測はdispatch時に記録 (2026-12-19)
+
+- cross-drag double-clickのテストでrun_steps後のctx.inputを読むと、再passのbegin_passで消えたpointer_eventsを参照しうる。canvas_inputが実際にdispatchする解放のclick_count/dragged/buttonをcfg(test)の要求中だけ記録し、読み取りで記録を終了する。製品の入力判定は変更しない。
+- case 5は最後のクリック直前に観測を開始し、描画後のrequest_discardを意図的に挟む。記録された解放がprimary/Some(2)/dragged=falseであることに続けて、path.len()==4と線が未確定であることを検査する。記録をpassごとに消さず、再pass後も入力処理が受け取った事実を検査する。
+
+
+### 追補その8: 線のクリック列を一つにする (2026-12-19)
+
+- 線の確定はeguiのグローバルなcount=2/3を参照しない。LineInputを直前のクリックの時刻/画面位置のOptionだけにし、Idle/AfterDrag/Pressedとsuppress_doubleを削除する。線が受け取った解放の時刻 (ctx.input.time) と距離をinput_optionsのmax_double_click_delay/max_click_distで比べる。距離超過のない長押しもクリックの1回目にする。ドラッグ/確定/取消/対象変更/履歴境界でクリック列を切り、トリプルクリックの3回目は新しい列の1回目にする。
+- 押下時の画像座標はUIのクリック列とは別の寿命なので、既存Captureに移す。dispatchが押下を受理した時点の変換結果を返し、PointerOwnerが解放まで持つ。余白ならNone、ドラッグの終点だけ解放時の変換で解決する。中ボタンパン中も捕捉済みの線の解放は受け、他の入力を新しく開始する経路は従来どおり遮断する。波紋などはeguiのクリック判定を維持する。
+- history_ui_boundaryでPointerOwner::cancelも呼び、Undo/Redoと同じframeに残る古い解放をdispatchしない。cancelは捕捉だけを落とし、追加のCancelサンプルは出さない。stroke/parameterは既存のapply_mask_cleanupで確定・片付ける。
+- line_press_survives_view_changes_and_classifies_duration_and_motionのcase 5に、さらにAのクリックを足し、A/ドラッグ始点/終点/Aの4点の線1本で確定することを検査する。依頼者が入れた30frame待ちは保持する。two_view_line_drags_add_only_valid_endpoints_with_capacity_limitには通常のcount=3で次の線に1点入る検査を追加。undo_with_same_frame_release_retires_line_and_brush_captureは線/手動ブラシで押下→解放とCtrl+Zを同じframeに送り、構成・path・stroke・解放dispatchの後始末を検査する。handlerの既存検査も解放時刻を渡す形にそろえる。
+
+### 追補その10: Undoと解放のテストの送信順を明示 (2026-12-19)
+
+- 直前の「同じframe」という記載はテストの前提違いだった。egui_kittest 0.38.0のHarness::step (registryのsrc/lib.rs:389付近) はキューのイベント一件ごとにstep_implする。h.event(解放)→key_press_modifiers(Ctrl,Z)は、解放→ModifiersChanged→Z down→Z up→ModifiersChangedを別frameで送り、解放のdispatchはUndoより前。最終状態が正しくても「解放は一切dispatchしない」というassertは成立しない。
+- 製品の入力処理は変えない。テストにframe/pass、解放/Undoキーの入力、前後のrevision、実際の解放dispatchを記録する。元のキュー順序の線/筆では解放がUndoより前であること、RawInput.eventsへ直接まとめた線ではUndoと解放が同じframeに入り、古い解放がdispatchされないことを検査する。筆はstroke中のUndoをcanvas_shortcutsの既存ガードが受けないため、解放後Undoの経路を検査する。
+- Undo適用をrevisionとキー入力で確認してから、それ以後に古い解放が無いことを検査する。追加の移動とidle frameでもdoc/stroke/path/line_inputが復活しないことを検査する。失敗時の記録にはbrush/batchedを含め、経路と時刻を区別できるようにする。実装担当はcargo/GPUの実行をしていないので、実フレーム番号は依頼者のテスト出力で確認する。
+
+### 追補その11: 線のクリック列の時刻と区切り (2026-12-19)
+
+- 線の解放時刻はフレーム時刻ではなくpointer.button_edges()のEdgeTimeを運び、LineClick同士はEdgeTime::sinceで比較する。両端の入力時刻が分かる場合だけ実間隔を使い、不明な場合はeguiと同じくフレーム時刻へ戻る。Captureは押下のEdgeTimeも保持し、max_click_durationを超える長押しは前のクリックとつなげず、新しい列の1点目とする。
+- ホイールズーム、中ボタン/Spaceのパン、スクラブズームを受理したら直前のクリック記録だけを消す。押下中のCapture.line_originは変更せず、始点は押したときの画像座標を保持する。画像外の単独クリックも列を切り、点を加えない。余白から始まるドラッグの有効な端点を加える規則と、波紋の入力は変えない。
+- 同じRawInputに実時刻1秒差/0.2秒差の2解放を入れる検査、ズーム/パン後の同じ画面位置、余白の直外から直内、長いOSダブルクリック間隔の中の長押しの検査を追加する。描画の再pass後の入力を読むのではなく、実際の入力経路とpath/確定した線を検査する。
+- 線の入力では、1フレームの中に複数の操作 (押す・離す・ショートカットなど) が重なる組み合わせは扱わず、「線を確定」のボタンでも確定できるため、ダブルクリックの判定に残る端の場合は直さない (統括決定、2026-12-19)。

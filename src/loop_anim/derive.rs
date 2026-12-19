@@ -778,6 +778,39 @@ fn path_direction(size: [u32; 2], paths: &[Vec<[f32; 2]>]) -> [f32; 2] {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn curved_flow_field_has_no_far_nearest_tangent_jump() {
+    let DerivedData::FlowField { size, vectors, .. } = build_flow_field(
+        [512, 512],
+        &[vec![[0.05, 0.05], [0.25, 0.05], [0.25, 0.25]]],
+        &AtomicBool::new(false),
+    )
+    .unwrap() else {
+        unreachable!()
+    };
+    let mut maximum = 0_f32;
+    let width = size[0] as usize;
+    for y in 0..size[1] as usize {
+        for x in 0..width {
+            let a = vectors[y * width + x];
+            for index in [
+                (x + 1 < width).then_some(y * width + x + 1),
+                (y + 1 < size[1] as usize).then_some((y + 1) * width + x),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let b = vectors[index];
+                maximum = maximum.max((a[0] - b[0]).hypot(a[1] - b[1]));
+            }
+        }
+    }
+    eprintln!("curved field maximum adjacent difference: {maximum}");
+    // Float32 model: old threshold fallback ~0.283, normalized weights ~0.038.
+    assert!(maximum < 0.08, "flow field jump: {maximum}");
+}
+
 pub fn build_flow_field(
     size: [u32; 2],
     paths: &[Vec<[f32; 2]>],
@@ -801,23 +834,26 @@ pub fn build_flow_field(
                     (x as f32 + 0.5) * size[0] as f32 / width as f32,
                     (y as f32 + 0.5) * size[1] as f32 / height as f32,
                 ];
-                let mut nearest = (f32::INFINITY, [0.0, 0.0]);
+                // Subtract the minimum distance in the exponent. This common
+                // factor cancels during normalization, and at least one weight
+                // is exactly one. Never switch abruptly to a nearest tangent.
+                let nearest = segments
+                    .iter()
+                    .map(|s| distance_squared(p, s))
+                    .fold(f32::INFINITY, f32::min);
                 let mut sum = [0.0, 0.0];
                 let mut total = 0.0;
                 for segment in &segments {
                     let distance = distance_squared(p, segment);
-                    if distance < nearest.0 {
-                        nearest = (distance, segment.tangent);
-                    }
-                    let weight = (-distance / denominator).exp();
+                    let weight = (-(distance - nearest) / denominator).exp();
                     sum[0] += weight * segment.tangent[0];
                     sum[1] += weight * segment.tangent[1];
                     total += weight;
                 }
-                *value = if total > 1.0e-6 {
+                *value = if total > 0.0 {
                     [sum[0] / total, sum[1] / total]
                 } else {
-                    nearest.1
+                    [0.0, 0.0] // no segments
                 };
             }
             Ok(())

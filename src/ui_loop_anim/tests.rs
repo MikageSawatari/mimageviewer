@@ -25,6 +25,7 @@ pub(super) fn state() -> LoopAnimUiState {
         zoom: 1.0,
         pan: egui::Vec2::ZERO,
         path: Vec::new(),
+        line_input: None,
         ripple_drag: None,
         short_space: None,
         mask: MaskUi::default(),
@@ -143,7 +144,7 @@ fn canvas_mode_buttons_sections_accessibility_and_tool_selection() {
 #[test]
 fn two_view_effect_guidance_keeps_space_in_both_modes() {
     use egui_kittest::kittest::Queryable;
-    let path_hint = "編集の画面でクリックして点を置き、ダブルクリックか「線を確定」で決めます。";
+    let path_hint = "編集の画面でクリックして点、ドラッグして両端を置き、ダブルクリックか「線を確定」で決めます。";
     let ripple_hint = "編集の画面でクリックして中心を置き、中心をドラッグして動かします。";
     for kind in EffectKind::ALL {
         for mode in [CanvasMode::Effect, CanvasMode::Range] {
@@ -288,6 +289,7 @@ pub(super) fn document() -> LoopAnimDoc {
 fn pointer_input(position: egui::Pos2) -> CanvasInput {
     CanvasInput {
         pointer: Some(position),
+        click_options: egui::InputOptions::default(),
         focused: true,
         ..Default::default()
     }
@@ -531,7 +533,7 @@ fn flow_and_sway_handlers_start_without_fixed_default_lines() {
             1.0,
             egui::Vec2::ZERO,
         );
-        // egui reports the second press at B as both clicked and double_clicked.
+        // The second nearby line release confirms, independently of egui counts.
         for (index, point) in [[0.2, 0.3], [0.8, 0.7], [0.8, 0.7]].into_iter().enumerate() {
             let changed = handle_canvas_input(
                 &mut doc,
@@ -539,7 +541,8 @@ fn flow_and_sway_handlers_start_without_fixed_default_lines() {
                 &transform,
                 CanvasInput {
                     clicked: true,
-                    double_clicked: index == 2,
+                    released: true,
+                    time: index as f64 * 0.1,
                     ..pointer_input(transform.point(point))
                 },
             );
@@ -572,14 +575,15 @@ fn flow_and_sway_handlers_discard_single_point_and_zero_length_paths() {
         );
         let position = transform.point([0.3, 0.4]);
         for _ in 0..limits::MAX_FLOW_PATHS + limits::MAX_ROOT_PATHS {
-            for double_clicked in [false, true] {
+            for time in [0., 0.1] {
                 assert!(!handle_canvas_input(
                     &mut doc,
                     &mut state,
                     &transform,
                     CanvasInput {
                         clicked: true,
-                        double_clicked,
+                        released: true,
+                        time,
                         ..pointer_input(position)
                     }
                 ));
@@ -1413,10 +1417,11 @@ fn settings_scroll_is_owned_consumed_once_and_only_moves_when_hidden() {
     h.run();
     assert_eq!(h.state().requests.len(), 1);
     h.state_mut().requests.clear();
-    h.get_by_label("設定を閉じる").click();
+    h.get_by_label("カメラ").click();
     h.run();
-    assert!(h.state().requests.is_empty());
-    h.get_by_label("設定を開く").click();
+    assert_eq!(h.state().requests.len(), 1);
+    h.state_mut().requests.clear();
+    h.get_by_label("カメラ").click();
     h.run();
     assert_eq!(h.state().requests.len(), 1);
     h.state_mut().requests.clear();

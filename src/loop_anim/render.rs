@@ -398,8 +398,8 @@ impl LoopAnimGpuSet {
     }
 }
 
-// Fold all 32 bits before converting to f32. An unbounded seed in hash4's dot
-// product can round away the spatial cell coordinates used by Patchy flow.
+// Fold all 32 bits into the existing exactly representable 0..1023 uniform.
+// noise2 converts this value back to u32 for its integer lattice hash.
 fn flow_noise_seed(seed: u32) -> f32 {
     ((seed ^ (seed >> 10) ^ (seed >> 20) ^ (seed >> 30)) & 1023) as f32
 }
@@ -684,9 +684,17 @@ fn pipeline(
     layout: &wgpu::BindGroupLayout,
     format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
+    pipeline_with_source(device, layout, format, SHADER)
+}
+fn pipeline_with_source(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+    source: &str,
+) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("loop animation WGSL"),
-        source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("loop animation pipeline layout"),
@@ -1422,24 +1430,12 @@ mod tests {
         );
     }
 
-    // CPU evaluation of hash4(vec4(cell, seed, 0)) at noise2's lattice corners.
-    // This is test-only; rendering still uses the single common WGSL shader.
-    fn flow_cell_hash(cell: [f32; 2], seed: u32) -> f32 {
-        let dot = cell[0] * 127.1 + cell[1] * 311.7 + flow_noise_seed(seed) * 74.7;
-        let value = dot.sin() * 43758.5453;
-        value - value.floor()
-    }
-
     #[test]
-    fn flow_seed_changes_the_spatial_pattern_and_uses_high_bits() {
+    fn flow_noise_seed_preserves_high_bits() {
         assert_ne!(flow_noise_seed(0), flow_noise_seed(1 << 24));
-        let differs = (0..8).any(|y| {
-            (0..8).any(|x| {
-                let cell = [x as f32, y as f32];
-                (flow_cell_hash(cell, 1) - flow_cell_hash(cell, 2)).abs() > 0.05
-            })
-        });
-        assert!(differs);
+        for seed in [0, 1, 1023, 1 << 24, 0xffff_0000, u32::MAX] {
+            assert!((0.0..=1023.0).contains(&flow_noise_seed(seed)));
+        }
     }
 
     #[test]
@@ -1452,23 +1448,6 @@ mod tests {
                 maximum_allocation_bytes(edge),
                 shared + export_allocation_bytes([edge.min(1920); 2]) + DRAW_BYTES * 3
             );
-        }
-    }
-
-    #[test]
-    fn large_flow_seeds_preserve_the_cell_contribution() {
-        for seed in [0, 1, 1023, 1 << 24, 0xffff_0000, u32::MAX] {
-            assert!((0.0..=1023.0).contains(&flow_noise_seed(seed)));
-            let mut min = 1.0_f32;
-            let mut max = 0.0_f32;
-            for y in 0..8 {
-                for x in 0..8 {
-                    let value = flow_cell_hash([x as f32, y as f32], seed);
-                    min = min.min(value);
-                    max = max.max(value);
-                }
-            }
-            assert!(max - min > 0.25, "seed {seed}: {min}..{max}");
         }
     }
 
@@ -1494,6 +1473,7 @@ mod tests {
 
 #[cfg(test)]
 mod gpu_tests {
+    mod flow_boundary;
     mod mask_overlay;
     mod stage_d;
     use super::super::derive::DeriveWarnings;
