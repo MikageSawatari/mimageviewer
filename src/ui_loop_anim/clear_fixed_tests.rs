@@ -1587,6 +1587,112 @@ mod gpu_tests {
     }
 
     #[test]
+    fn line_draft_cancel_button_and_escape_preserve_committed_lines_and_history() {
+        let render = render_state();
+        for kind in [EffectKind::Flow, EffectKind::Sway] {
+            for escape in [false, true] {
+                let mut doc = super::super::tests::document();
+                doc.layers.truncate(1);
+                doc.work_size = [64, 48];
+                doc.basis.composed_size = doc.work_size;
+                doc.layers[0].name = kind.label().into();
+                doc.layers[0].effect = kind.effect();
+                let path = vec![[0.2, 0.2], [0.8, 0.4]];
+                match &mut doc.layers[0].effect {
+                    LoopAnimEffect::Flow(p) => p.paths.push(path),
+                    LoopAnimEffect::Sway(p) => p.roots.push(path),
+                    _ => unreachable!(),
+                }
+                let mut h = harness(&render, doc);
+                h.set_size(egui::vec2(1093., 1000.));
+                h.run_steps(3);
+                click(&mut h, kind.label());
+                assert!(h.query_by_label("入力中の線をやめる").is_none());
+                let before = edit(h.state()).doc.clone();
+                let revision = edit(h.state()).revision;
+                let ui = &mut session_mut(h.state_mut()).ui;
+                ui.path = vec![[0.2, 0.7], [0.5, 0.8]];
+                ui.line_input = Some(LineClick {
+                    time: 0.0.into(),
+                    position: egui::Pos2::ZERO,
+                });
+                // A line's Esc must not fall through to mask cancellation.
+                ui.mask.polygon = vec![[1., 1.], [2., 2.]];
+                ui.mask.selected_shape = Some(0);
+                h.run_steps(3);
+                if escape {
+                    edge(&mut h, egui::Key::Escape, true, egui::Modifiers::NONE);
+                    edge(&mut h, egui::Key::Escape, false, egui::Modifiers::NONE);
+                } else {
+                    click(&mut h, "入力中の線をやめる");
+                }
+                h.run_steps(3);
+                let s = session(h.state());
+                assert!(s.ui.path.is_empty());
+                assert!(s.ui.line_input.is_none());
+                assert_eq!(s.ui.mask.polygon.len(), 2);
+                assert_eq!(s.ui.mask.selected_shape, Some(0));
+                assert!(matches!(&s.phase, LoopAnimPhase::Editing(_)));
+                assert!(!h.state().close, "draft Esc must not close the modal");
+                assert_eq!(edit(h.state()).doc, before);
+                assert_eq!(edit(h.state()).revision, revision);
+                assert!(h.query_by_label("入力中の線をやめる").is_none());
+                let mut probe = before;
+                assert!(!edit_mut(h.state_mut()).history.undo(&mut probe));
+            }
+        }
+    }
+
+    fn line_draft_snapshot(state: usize, name: &str) {
+        let render = render_state();
+        let mut doc = super::super::tests::document();
+        doc.layers.truncate(1);
+        doc.work_size = [64, 48];
+        doc.basis.composed_size = doc.work_size;
+        let LoopAnimEffect::Flow(p) = &mut doc.layers[0].effect else {
+            unreachable!()
+        };
+        if state > 0 {
+            p.paths = vec![vec![[0.15, 0.25], [0.4, 0.2], [0.8, 0.35]]];
+        }
+        if state == 2 {
+            p.paths.push(vec![[0.2, 0.65], [0.5, 0.8], [0.8, 0.6]]);
+        }
+        let mut h = harness(&render, doc);
+        h.set_size(egui::vec2(1093., 1000.));
+        crate::os_theme::apply_resolved(&h.ctx, crate::os_theme::ResolvedTheme::Dark);
+        h.run_steps(3);
+        click(&mut h, "流れ");
+        if state == 1 {
+            session_mut(h.state_mut()).ui.path = vec![[0.2, 0.65], [0.5, 0.8], [0.8, 0.6]];
+        }
+        h.run_steps(12);
+        h.get_by_label(if state == 1 {
+            "入力中の点: 3"
+        } else {
+            "入力中の点: 0"
+        });
+        h.get_by_label("線を確定");
+        assert_eq!(h.query_by_label("入力中の線をやめる").is_some(), state == 1);
+        h.snapshot(name);
+    }
+
+    #[test]
+    fn loop_anim_line_draft_flow_dark() {
+        line_draft_snapshot(1, "loop_anim_line_draft_flow_dark");
+    }
+
+    #[test]
+    fn loop_anim_lines_committed_flow_dark() {
+        line_draft_snapshot(2, "loop_anim_lines_committed_flow_dark");
+    }
+
+    #[test]
+    fn loop_anim_line_empty_flow_dark() {
+        line_draft_snapshot(0, "loop_anim_line_empty_flow_dark");
+    }
+
+    #[test]
     fn settings_selection_and_camera_open_scroll_heading_into_view_at_200_percent() {
         let render = render_state();
         let mut doc = fixture(false);

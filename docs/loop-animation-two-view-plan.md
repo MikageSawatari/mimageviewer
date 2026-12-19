@@ -360,3 +360,19 @@
 - ホイールズーム、中ボタン/Spaceのパン、スクラブズームを受理したら直前のクリック記録だけを消す。押下中のCapture.line_originは変更せず、始点は押したときの画像座標を保持する。画像外の単独クリックも列を切り、点を加えない。余白から始まるドラッグの有効な端点を加える規則と、波紋の入力は変えない。
 - 同じRawInputに実時刻1秒差/0.2秒差の2解放を入れる検査、ズーム/パン後の同じ画面位置、余白の直外から直内、長いOSダブルクリック間隔の中の長押しの検査を追加する。描画の再pass後の入力を読むのではなく、実際の入力経路とpath/確定した線を検査する。
 - 線の入力では、1フレームの中に複数の操作 (押す・離す・ショートカットなど) が重なる組み合わせは扱わず、「線を確定」のボタンでも確定できるため、ダブルクリックの判定に残る端の場合は直さない (統括決定、2026-12-19)。
+
+### 線の入力の見せ方 (2026-12-19 夜 利用者確認後)
+
+- 複数の線、ドラッグは2クリック相当、確定時にプレビューへ反映する規則は維持する。未確定の線を派生データへ渡す機構は追加せず、案内で反映時点を伝える。
+- line_overlay_styleに見た目を集約する。入力中はedit色alpha255/線幅3pt/点半径3.5pt/最後の点6pt、確定済みはbase色alpha120/線幅1.25pt/点半径2pt。マスクの1/2/3の配色を使い、テーマのextreme_bg_colorとtext_colorで線幅+4/+2ptの二重の縁を描く (点も半径+2/+1pt)。確定済みの縁はgamma_multiply(0.45)で薄くする。線はeguiでGPUコールバックより後に描くので、kittestでも重ね描きが写る経路を使う。
+- Flow/Sway共通のline_controlsを「画面で線を置く」と案内の直下に置き、入力中の点/確定本数/確定/案内/消去を一つの枠にまとめ、その後に効果のパラメーターを置く。波紋は変更しない。線を消す処理と履歴は従来どおり。
+- MIN_PATH_POINTS以上で確定ボタンをselection.bg_fillとselection.stroke.colorにし、「確定でプレビューに反映します」を通常文字色で表示する。1点は「もう1点置くと確定できます」、0点は案内なし。CanvasModeでは出し分けないので、モードを変えても配置は変わらない。
+- 回帰テスト: line_overlay_styles_distinguish_draft_committed_and_last_point、line_controls_precede_effect_parameters_and_show_draft_guidance。新規snapshot: loop_anim_line_draft_flow_dark (未確定3点+確定1本)、loop_anim_lines_committed_flow_dark (確定2本、入力中なし)。GPU資源を持つ既存harnessで編集の画面と右欄を一緒に描く。画像生成/ビルド/テストは依頼者が実施する。
+- 既存のloop_anim_canvas_mode_flow_effect_dark/range_dark、loop_anim_editing_flow_effect_dark/range_dark、loop_anim_settings_effect_dark、loop_anim_followup_mask_colors_dark/light、およびFlow/Swayの設定を背面に描く確認/処理中のsnapshotは、枠と本数の追加・並び替えにより更新対象となる。
+
+### 入力中の線をやめる手段 (2026-12-19 夜 追補)
+
+- 点がある間だけ、確定の案内の下に「入力中の線をやめる」を表示する。確定済みを消す「線を消す」は区切り線の下に分け、名前を維持する。cancel_line_draftでpathとLineInputだけを消し、doc/履歴/確定済みの線は変更しない。
+- Escの固定キー/IME/popup/実効La*の既存所有規則を維持し、筆の取消の次にFlow/SwayのEffectモードの点列を取り消す。取消後にegui/nativeをclaimし、多角形/図形/モーダルを閉じる操作へ流さない。
+- line_draft_cancel_button_and_escape_preserve_committed_lines_and_historyでFlow/Swayのボタン/Escの4経路と履歴不変を検査し、既存line_controls_precede_effect_parameters_and_show_draft_guidanceに0点の非表示とボタン位置を追加する。
+- 新規snapshotはloop_anim_line_empty_flow_dark (流れ、未確定0点・確定0本)。既存loop_anim_line_draft_flow_darkには取消ボタンを写し、loop_anim_lines_committed_flow_darkと合わせて3状態にする。画像生成とテスト実行は依頼者が行う。

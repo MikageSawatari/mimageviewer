@@ -57,6 +57,102 @@ pub(super) fn modal_text_shapes(ctx: &egui::Context) -> Vec<egui::epaint::TextSh
 }
 
 #[test]
+fn line_overlay_styles_distinguish_draft_committed_and_last_point() {
+    for visuals in [egui::Visuals::dark(), egui::Visuals::light()] {
+        for preset in crate::app::LocalAdjustMaskColorPreset::ALL {
+            let draft = line_overlay_style(&visuals, preset.colors(), true);
+            let committed = line_overlay_style(&visuals, preset.colors(), false);
+            assert!(draft.stroke.width > committed.stroke.width);
+            assert_ne!(draft.stroke.color, committed.stroke.color);
+            assert_eq!(draft.stroke.color.a(), 255);
+            assert!(committed.stroke.color.a() < draft.stroke.color.a());
+            assert!(draft.last_radius > draft.point_radius);
+            assert!(draft.point_radius > committed.point_radius);
+            for style in [&draft, &committed] {
+                assert!(style.halos[0].width > style.halos[1].width);
+                assert!(style.halos[1].width > style.stroke.width);
+                assert_ne!(style.halos[0].color, style.halos[1].color);
+            }
+        }
+    }
+}
+
+#[test]
+fn line_controls_precede_effect_parameters_and_show_draft_guidance() {
+    use egui_kittest::kittest::Queryable;
+    for kind in [EffectKind::Flow, EffectKind::Sway] {
+        for points in [0, 1, 3] {
+            let mut doc = document();
+            doc.layers.truncate(1);
+            doc.layers[0].effect = kind.effect();
+            doc.layers[0].name = kind.label().into();
+            let mut state = state();
+            state.path = vec![[0.2, 0.3], [0.4, 0.5], [0.7, 0.6]][..points].to_vec();
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(326., 2200.))
+                .build_ui_state(
+                    |ui, (doc, state)| {
+                        panel_body(ui, doc, state, None);
+                    },
+                    (doc, state),
+                );
+            h.run();
+            let top = |label: &str| h.get_by_label(label).rect().top();
+            let place = top("画面で線を置く");
+            let count = top(&format!("入力中の点: {points}"));
+            let confirm = top("線を確定");
+            let clear = top("線を消す");
+            assert!(place < count && count < confirm && confirm < clear);
+            for label in [
+                "1 ループの回数",
+                if kind == EffectKind::Flow {
+                    "1 周期で流れる距離"
+                } else {
+                    "強さ"
+                },
+            ] {
+                let nodes = h.get_all_by_label(label).collect::<Vec<_>>();
+                assert!(
+                    !nodes.is_empty(),
+                    "effect parameter {label} must be present"
+                );
+                for node in nodes {
+                    assert!(
+                        clear < node.rect().top(),
+                        "line controls must precede {label}"
+                    );
+                }
+            }
+            let (hint, fill) = line_draft_presentation(&h.ctx.global_style().visuals, points);
+            assert_eq!(fill.is_some(), points >= limits::MIN_PATH_POINTS);
+            if let Some(fill) = fill {
+                assert_eq!(fill, h.ctx.global_style().visuals.selection.bg_fill);
+            }
+            assert_eq!(
+                h.get_by_label("線を確定").accesskit_node().is_disabled(),
+                points < limits::MIN_PATH_POINTS
+            );
+            if let Some(hint) = hint {
+                h.get_by_label(hint);
+            }
+            for absent in ["もう1点置くと確定できます", "確定でプレビューに反映します"]
+            {
+                if Some(absent) != hint {
+                    assert!(h.query_by_label(absent).is_none());
+                }
+            }
+            assert_eq!(hint.is_some(), points > 0);
+            assert_eq!(h.query_by_label("入力中の線をやめる").is_some(), points > 0);
+            if points > 0 {
+                let cancel = top("入力中の線をやめる");
+                assert!(confirm < cancel && cancel < clear);
+            }
+        }
+    }
+}
+
+#[test]
 fn canvas_mode_buttons_sections_accessibility_and_tool_selection() {
     use egui_kittest::kittest::Queryable;
     for kind in EffectKind::ALL {
