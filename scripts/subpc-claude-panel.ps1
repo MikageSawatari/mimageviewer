@@ -39,6 +39,7 @@ public static class SubPcWin {
     [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr h, uint f);
     [DllImport("user32.dll")] public static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO mi);
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
 
     public static List<IntPtr> Visible() {
         var list = new List<IntPtr>();
@@ -48,6 +49,8 @@ public static class SubPcWin {
     public static uint Pid(IntPtr h) { uint p; GetWindowThreadProcessId(h, out p); return p; }
     public static RECT Rect(IntPtr h) { RECT r; GetWindowRect(h, out r); return r; }
     public static bool Topmost(IntPtr h) { return (GetWindowLong(h, -20) & 0x8) != 0; }
+    public static int ExStyle(IntPtr h) { return GetWindowLong(h, -20); }
+    public static string ClassName(IntPtr h) { var b = new System.Text.StringBuilder(256); GetClassName(h, b, 256); return b.ToString(); }
     public static RECT Work(IntPtr h) {
         var mi = new MONITORINFO(); mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
         GetMonitorInfo(MonitorFromWindow(h, 2), ref mi); return mi.rcWork;
@@ -68,7 +71,11 @@ foreach ($h in [SubPcWin]::Visible()) {
     if ([SubPcWin]::IsIconic($h)) { continue }
     $r = [SubPcWin]::Rect($h)
     if (($r.R - $r.L) -lt 100 -or ($r.B - $r.T) -lt 100) { continue }
-    $claudeWindows += [pscustomobject]@{ Handle = $h; Rect = $r; Topmost = [SubPcWin]::Topmost($h) }
+    $ex = [SubPcWin]::ExStyle($h)
+    # WS_EX_TRANSPARENT (0x20): click-through overlay (e.g. the full-screen frame shown
+    # while computer use runs). It never receives clicks, so it is not a blocker.
+    $clickThrough = ($ex -band 0x20) -ne 0
+    $claudeWindows += [pscustomobject]@{ Handle = $h; Rect = $r; Topmost = [SubPcWin]::Topmost($h); ExStyle = $ex; Class = [SubPcWin]::ClassName($h); ClickThrough = $clickThrough }
 }
 
 $target = $null
@@ -94,7 +101,7 @@ if ($Mode -eq 'Unpin') {
 }
 
 Write-Output "Claude windows ($($claudePids.Count) claude processes):"
-foreach ($w in $claudeWindows) { Write-Output "  $($w.Handle) topmost=$($w.Topmost) $(Format-Rect $w.Rect)" }
+foreach ($w in $claudeWindows) { Write-Output ("  $($w.Handle) topmost=$($w.Topmost) clickThrough=$($w.ClickThrough) exstyle=0x{0:X8} class=$($w.Class) $(Format-Rect $w.Rect)" -f $w.ExStyle) }
 if ($claudeWindows.Count -eq 0) { Write-Output '  (none visible)' }
 if ($null -eq $target) { exit 0 }
 
@@ -102,7 +109,7 @@ $work = [SubPcWin]::Work($target)
 $rect = [SubPcWin]::Rect($target)
 Write-Output "Work area: $(Format-Rect $work)"
 Write-Output "Target:    $(Format-Rect $rect) maximized=$([SubPcWin]::IsZoomed($target))"
-$blocking = @($claudeWindows | Where-Object { $_.Topmost -and (Test-Overlap $_.Rect $work) })
+$blocking = @($claudeWindows | Where-Object { $_.Topmost -and -not $_.ClickThrough -and (Test-Overlap $_.Rect $work) })
 
 if ($Mode -eq 'Info') {
     $hit = @($blocking | Where-Object { Test-Overlap $_.Rect $rect })
