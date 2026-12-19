@@ -4072,12 +4072,8 @@ fn draw_local_adjust_left_panel(
     });
 }
 
-fn draw_local_adjust_display_controls(
-    keymap: &crate::keymap::Keymap,
+pub(crate) fn draw_mask_color_preset_controls(
     ui: &mut egui::Ui,
-    btn_size: egui::Vec2,
-    show_source: &mut bool,
-    show_mask: &mut bool,
     mask_color_preset: &mut LocalAdjustMaskColorPreset,
 ) {
     ui.horizontal(|ui| {
@@ -4092,6 +4088,7 @@ fn draw_local_adjust_display_controls(
                         .size(10.0)
                         .color(egui::Color32::WHITE),
                 )
+                .selected(selected)
                 .fill(colors.base(if selected { 145 } else { 80 }))
                 .stroke(if selected {
                     egui::Stroke::new(1.5, colors.edit(255))
@@ -4111,6 +4108,17 @@ fn draw_local_adjust_display_controls(
             }
         });
     });
+}
+
+fn draw_local_adjust_display_controls(
+    keymap: &crate::keymap::Keymap,
+    ui: &mut egui::Ui,
+    btn_size: egui::Vec2,
+    show_source: &mut bool,
+    show_mask: &mut bool,
+    mask_color_preset: &mut LocalAdjustMaskColorPreset,
+) {
+    draw_mask_color_preset_controls(ui, mask_color_preset);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         if local_adjust_panel_toggle_button(

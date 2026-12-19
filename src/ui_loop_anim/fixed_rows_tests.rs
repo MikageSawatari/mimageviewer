@@ -62,6 +62,62 @@ fn empty_edit_target_hint_disappears_after_adding_effect_or_freeze() {
 }
 
 #[test]
+fn camera_and_selected_settings_are_exclusive_and_share_app_palette() {
+    let mut doc = tests::document();
+    doc.layers.truncate(1);
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(500., 2000.))
+        .build_ui_state(
+            |ui,
+             (doc, state, app): &mut (
+                LoopAnimDoc,
+                LoopAnimUiState,
+                crate::app::AppTestEnvForTest,
+            )| {
+                panel_body_with_palette(
+                    ui,
+                    doc,
+                    state,
+                    None,
+                    &mut tests::panel_target,
+                    Some(&mut app.local_adjust_mask_color_preset),
+                );
+            },
+            (doc, tests::state(), tests::app()),
+        );
+    h.run();
+    h.get_by_label("「流れ」の設定");
+    h.get_by_label("カメラを追加").click();
+    h.run();
+    h.get_by_label("「カメラ」の設定");
+    assert!(h.query_by_label("「流れ」の設定").is_none());
+    let target = h.state().1.selected_layer;
+    h.get_by_label("流れ").click();
+    h.run();
+    assert_eq!(h.state().1.selected_layer, target);
+    assert!(h.query_by_label("「カメラ」の設定").is_none());
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "2")
+        .click();
+    h.run();
+    assert_eq!(
+        h.state().2.local_adjust_mask_color_preset,
+        crate::app::LocalAdjustMaskColorPreset::ALL[1]
+    );
+    h.get_by_label("動かさない範囲を追加").click();
+    h.run();
+    h.get_by_label("「動かさない範囲」の設定");
+    assert!(h.query_by_label("「流れ」の設定").is_none());
+    h.get_by_label("カメラ").click();
+    h.run();
+    assert!(h.query_by_label("「動かさない範囲」の設定").is_none());
+    h.get_by_label("カメラを削除").click();
+    h.run();
+    assert!(!h.state().1.camera_settings_open);
+    h.get_by_label("「動かさない範囲」の設定");
+}
+
+#[test]
 fn fixed_rows_add_toggle_preserve_delete_and_named_group() {
     let mut h = panel();
     h.run();
@@ -157,6 +213,14 @@ pub(super) mod gpu_tests {
         crate::os_theme::apply_resolved(&h.ctx, crate::os_theme::ResolvedTheme::Dark);
         h.run();
         h.snapshot(name);
+    }
+    #[test]
+    fn loop_anim_followup_camera_with_effect_dark() {
+        snapshot(2, "loop_anim_followup_camera_with_effect_dark");
+    }
+    #[test]
+    fn loop_anim_followup_mask_colors_dark() {
+        snapshot(1, "loop_anim_followup_mask_colors_dark");
     }
     #[test]
     fn loop_anim_settings_effect_dark() {
@@ -276,7 +340,7 @@ fn settings_rows_and_both_groups_fit_the_same_column() {
     let size = h.state().0.work_size;
     h.state_mut().0.freeze = Some(initial_freeze(size));
     h.state_mut().0.camera = Some(CameraMotion::new(AspectRatio::Source));
-    h.state_mut().1.camera_settings_open = true;
+    h.state_mut().1.camera_settings_open = false;
     h.run_steps(4);
     let bounds = h.ctx.content_rect();
     for label in ["流れ", "動かさない範囲", "↑", "↓", "効果の名前"] {
@@ -291,6 +355,9 @@ fn settings_rows_and_both_groups_fit_the_same_column() {
         .ctx
         .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("loop_settings_rect")))
         .unwrap();
+    h.get_by_label("カメラ").click();
+    h.run_steps(4);
+    assert!(h.query_by_label("効果の名前").is_none());
     let camera = h
         .ctx
         .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("loop_camera_rect")))

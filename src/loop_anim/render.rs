@@ -684,9 +684,17 @@ fn pipeline(
     layout: &wgpu::BindGroupLayout,
     format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
+    pipeline_with_source(device, layout, format, SHADER)
+}
+fn pipeline_with_source(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+    source: &str,
+) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("loop animation WGSL"),
-        source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("loop animation pipeline layout"),
@@ -1494,6 +1502,7 @@ mod tests {
 
 #[cfg(test)]
 mod gpu_tests {
+    mod flow_boundary;
     mod mask_overlay;
     mod stage_d;
     use super::super::derive::DeriveWarnings;

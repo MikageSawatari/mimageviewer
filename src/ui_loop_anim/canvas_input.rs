@@ -34,6 +34,7 @@ impl Default for PointerOwner {
 }
 #[derive(Clone)]
 struct Capture {
+    origin: egui::Pos2,
     scope: PointerScope,
     position: egui::Pos2,
     modifiers: egui::Modifiers,
@@ -62,6 +63,7 @@ pub(super) enum Sample {
         button: egui::PointerButton,
         input: I,
         click_count: Option<u32>,
+        origin: Option<egui::Pos2>,
         holds: ViewHolds,
     },
     Wheel {
@@ -121,6 +123,7 @@ fn emit(
         button,
         input,
         click_count,
+        origin: None,
         holds,
     })
 }
@@ -213,12 +216,13 @@ pub(super) fn pointer_inputs(
                         )?
                     {
                         owner.captures[index] = Some(Capture {
+                            origin: pos,
                             scope,
                             position: pos,
                             modifiers,
                         });
                     }
-                } else if owner.captures[index].take().is_some() {
+                } else if let Some(capture) = owner.captures[index].take() {
                     emit(
                         &mut dispatch,
                         &mut emitted,
@@ -227,14 +231,14 @@ pub(super) fn pointer_inputs(
                         None,
                         holds,
                     )?;
-                    emit(
-                        &mut dispatch,
-                        &mut emitted,
+                    emitted = true;
+                    dispatch(Sample::Pointer {
                         button,
-                        I::Release(pos, modifiers),
+                        input: I::Release(pos, modifiers),
                         click_count,
+                        origin: Some(capture.origin),
                         holds,
-                    )?;
+                    })?;
                 }
             }
             egui::Event::PointerMoved(pos) => {

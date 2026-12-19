@@ -271,14 +271,16 @@ mod gpu_tests {
                             e.poll(ui.ctx(), &render, &mut s.0.uploaded_frame).unwrap();
                         }
                     }
-                    let (close, job, action) = draw_session_with_input(
+                    let keymap = d.app.keymap.clone();
+                    let (close, job, action) = draw_session_with_palette(
                         ui.ctx(),
                         &mut s.0,
                         d.now,
-                        &d.app.keymap,
+                        &keymap,
                         Some(&render),
                         false,
                         crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
+                        Some(&mut d.app.local_adjust_mask_color_preset),
                     )
                     .unwrap();
                     assert!(job.is_none());
@@ -391,11 +393,11 @@ mod gpu_tests {
         click(h, ratio.label());
     }
     fn camera_number(h: &mut Harness, index: usize, text: &str) {
-        if let Some(open) = h.query_by_label("設定を開く") {
+        if let Some(open) = h.query_by_label("カメラ") {
             open.scroll_to_me();
             drop(open);
             h.run_steps(12);
-            click(h, "設定を開く");
+            click(h, "カメラ");
             h.run_steps(12);
         }
         let group = h
@@ -441,6 +443,237 @@ mod gpu_tests {
         h.event(egui::Event::Text(text.into()));
         h.key_press(egui::Key::Enter);
         h.run_steps(3);
+    }
+
+    #[test]
+    fn shared_app_palette_reaches_next_edit_callback() {
+        let render = render_state();
+        let mut doc = super::super::tests::document();
+        doc.layers.truncate(1);
+        let mut h = harness(&render, doc);
+        h.set_size(egui::vec2(1093., 900.));
+        h.run_steps(3);
+        click(&mut h, "流れ");
+        h.get_by_label("2").scroll_to_me();
+        h.run_steps(12);
+        click(&mut h, "2");
+        h.run_steps(3);
+        let preset = h.state().app.local_adjust_mask_color_preset;
+        assert_eq!(preset, crate::app::LocalAdjustMaskColorPreset::ALL[1]);
+        let colors = h
+            .ctx
+            .data(|d| {
+                d.get_temp::<crate::app::LocalAdjustMaskPreviewColors>(egui::Id::unique(
+                    "loop_overlay_colors",
+                ))
+            })
+            .unwrap();
+        assert_eq!(colors.base_rgb, preset.colors().base_rgb);
+        assert_eq!(colors.boundary_rgb, preset.colors().boundary_rgb);
+    }
+
+    #[test]
+    fn settings_remain_exclusive_after_camera_delete_undo_redo() {
+        let render = render_state();
+        let mut doc = super::super::tests::document();
+        doc.layers.truncate(1);
+        doc.freeze = Some(initial_freeze(doc.work_size));
+        doc.camera = Some(CameraMotion::new(AspectRatio::Source));
+        let mut h = harness(&render, doc);
+        h.set_size(egui::vec2(1093., 900.));
+        h.run_steps(3);
+        let check = |h: &Harness| {
+            assert_eq!(
+                [
+                    "「カメラ」の設定",
+                    "「流れ」の設定",
+                    "「動かさない範囲」の設定"
+                ]
+                .iter()
+                .filter(|label| h.query_by_label(**label).is_some())
+                .count(),
+                1
+            );
+        };
+        check(&h);
+        click(&mut h, "流れ");
+        check(&h);
+        click(&mut h, "カメラ");
+        check(&h);
+        click(&mut h, "カメラを削除");
+        check(&h);
+        history(&mut h, false);
+        check(&h);
+        history(&mut h, true);
+        check(&h);
+    }
+
+    #[test]
+    fn two_view_first_click_after_effect_button_and_after_line_confirmation() {
+        let render = render_state();
+        for kind in [EffectKind::Flow, EffectKind::Sway, EffectKind::Ripple] {
+            let mut doc = super::super::tests::document();
+            doc.layers.truncate(1);
+            doc.layers[0].effect = kind.effect();
+            doc.layers[0].name = kind.label().into();
+            let mut h = harness(&render, doc);
+            h.set_size(egui::vec2(1093., 900.));
+            h.run_steps(3);
+            click(&mut h, kind.label());
+            click(&mut h, "画面で範囲を描く");
+            click(
+                &mut h,
+                if kind == EffectKind::Ripple {
+                    "画面で中心を置く"
+                } else {
+                    "画面で線を置く"
+                },
+            );
+            let canvas_click = |h: &mut Harness, uv: egui::Vec2| {
+                let paint = h
+                    .ctx
+                    .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("loop_edit_paint")))
+                    .unwrap();
+                let position = paint.min + paint.size() * uv;
+                for pressed in [true, false] {
+                    h.event(egui::Event::PointerMoved(position));
+                    h.event(egui::Event::PointerButton {
+                        pos: position,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                    h.run_steps(1);
+                }
+            };
+            let centers = match &edit(h.state()).doc.layers[0].effect {
+                LoopAnimEffect::Ripple(p) => p.centers.len(),
+                _ => 0,
+            };
+            canvas_click(&mut h, egui::vec2(0.3, 0.3));
+            if kind == EffectKind::Ripple {
+                let LoopAnimEffect::Ripple(p) = &edit(h.state()).doc.layers[0].effect else {
+                    unreachable!()
+                };
+                assert_eq!(p.centers.len(), centers + 1);
+            } else {
+                assert_eq!(session(h.state()).ui.path.len(), 1);
+                canvas_click(&mut h, egui::vec2(0.65, 0.45));
+                click(&mut h, "線を確定");
+                assert!(session(h.state()).ui.path.is_empty());
+                canvas_click(&mut h, egui::vec2(0.4, 0.6));
+                assert_eq!(session(h.state()).ui.path.len(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn two_view_line_drags_add_only_valid_endpoints_with_capacity_limit() {
+        let render = render_state();
+        for kind in [EffectKind::Flow, EffectKind::Sway] {
+            for case in 0..5 {
+                let mut doc = super::super::tests::document();
+                doc.layers.truncate(1);
+                doc.work_size = [128, 64];
+                doc.basis.composed_size = doc.work_size;
+                doc.layers[0].effect = kind.effect();
+                doc.layers[0].name = kind.label().into();
+                let mut h = harness(&render, doc);
+                h.set_size(egui::vec2(1093., 900.));
+                h.run_steps(3);
+                click(&mut h, kind.label());
+                let paint = h
+                    .ctx
+                    .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("loop_edit_paint")))
+                    .unwrap();
+                let start = if case == 2 {
+                    paint.min - egui::vec2(2., 0.)
+                } else {
+                    paint.min + paint.size() * egui::vec2(0.3, 0.3)
+                };
+                let end = match case {
+                    0 => {
+                        start
+                            + egui::vec2(h.ctx.options(|o| o.input_options.max_click_dist) + 2., 0.)
+                    }
+                    3 => paint.max + egui::vec2(2., 0.),
+                    _ => paint.min + paint.size() * egui::vec2(0.7, 0.7),
+                };
+                if case == 4 {
+                    session_mut(h.state_mut()).ui.path =
+                        vec![[0.2, 0.2]; limits::MAX_PATH_POINTS - 1];
+                }
+                let before = edit(h.state()).doc.clone();
+                let revision = edit(h.state()).revision;
+                let button = |pos, pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                h.event(egui::Event::PointerMoved(start));
+                h.event(button(start, true));
+                h.run_steps(1);
+                h.event(egui::Event::PointerMoved(start.lerp(end, 0.5)));
+                h.run_steps(1);
+                assert_eq!(
+                    session(h.state()).ui.path.len(),
+                    if case == 4 {
+                        limits::MAX_PATH_POINTS - 1
+                    } else {
+                        0
+                    }
+                );
+                h.event(egui::Event::PointerMoved(end));
+                h.event(button(end, false));
+                h.run_steps(1);
+                let path = &session(h.state()).ui.path;
+                assert_eq!(
+                    path.len(),
+                    if case == 4 {
+                        limits::MAX_PATH_POINTS
+                    } else if case == 2 || case == 3 {
+                        1
+                    } else {
+                        2
+                    }
+                );
+                if case != 4 {
+                    let valid: Vec<_> = [start, end]
+                        .into_iter()
+                        .filter_map(|p| {
+                            let uv = (p - paint.min) / paint.size();
+                            (uv.x >= 0. && uv.x <= 1. && uv.y >= 0. && uv.y <= 1.)
+                                .then_some([uv.x, uv.y])
+                        })
+                        .collect();
+                    for (point, expected) in path.iter().zip(valid) {
+                        assert!(
+                            (point[0] - expected[0]).abs() < 1e-5
+                                && (point[1] - expected[1]).abs() < 1e-5
+                        );
+                    }
+                }
+                assert_eq!(edit(h.state()).doc, before);
+                assert_eq!(edit(h.state()).revision, revision);
+                if case == 1 {
+                    // A fresh click still appends one; the second click at the
+                    // same position finalizes the draft without another point.
+                    h.run_steps(30);
+                    let pos = paint.center();
+                    for count in [1, 2] {
+                        h.event(button(pos, true));
+                        h.run_steps(1);
+                        h.event(button(pos, false));
+                        h.run_steps(1);
+                        assert_eq!(
+                            session(h.state()).ui.path.len(),
+                            if count == 1 { 3 } else { 0 }
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -815,12 +1048,12 @@ mod gpu_tests {
             );
         };
         check(&h, "「効果1」の設定");
-        h.get_by_label("設定を閉じる").scroll_to_me();
+        h.get_by_label("カメラ").scroll_to_me();
         h.run_steps(12);
-        click(&mut h, "設定を閉じる");
-        h.get_by_label("設定を開く").scroll_to_me();
+        click(&mut h, "カメラ");
+        h.get_by_label("カメラ").scroll_to_me();
         h.run_steps(12);
-        click(&mut h, "設定を開く");
+        click(&mut h, "カメラ");
         h.run_steps(12);
         check(&h, "「カメラ」の設定");
     }

@@ -45,29 +45,33 @@ struct Frame {
 @group(0) @binding(13) var stroke_preview_7: texture_2d<f32>;
 @group(0) @binding(14) var stroke_preview_8: texture_2d<f32>;
 const TAU: f32 = 6.283185307179586;
-fn hash4(p: vec4<f32>) -> f32 {
-    return fract(sin(dot(p,vec4(127.1,311.7,74.7,269.5)))*43758.5453);
+fn lattice_random4(cell: vec4<i32>) -> f32 {
+    // Integer corner identities must agree across adjacent cell queries.
+    let xy=hash_u32(hash_u32(bitcast<u32>(cell.x))^bitcast<u32>(cell.y));
+    let xyz=hash_u32(xy^bitcast<u32>(cell.z));
+    return f32(hash_u32(xyz^bitcast<u32>(cell.w))>>8u)/16777216.;
 }
 fn noise2(p: vec2<f32>, seed: f32) -> f32 {
-    // Flow seeds are folded to 0..1023 in Rust before conversion to f32, so
-    // hash4's dot product retains the contribution from each spatial cell.
-    let cell=floor(p); let f=fract(p); let u=f*f*(3.-2.*f);
-    let a=hash4(vec4(cell,seed,0.));
-    let b=hash4(vec4(cell+vec2(1.,0.),seed,0.));
-    let c=hash4(vec4(cell+vec2(0.,1.),seed,0.));
-    let d=hash4(vec4(cell+vec2(1.,1.),seed,0.));
+    // Form shared corners in integer space before mixing the folded seed.
+    // This avoids floating-point dot/sin reassociation changing corner values.
+    let cell=vec2<i32>(floor(p)); let f=fract(p); let u=f*f*(3.-2.*f);
+    let s=u32(seed);
+    let a=cell_random(cell,s,0u);
+    let b=cell_random(cell+vec2<i32>(1,0),s,0u);
+    let c=cell_random(cell+vec2<i32>(0,1),s,0u);
+    let d=cell_random(cell+vec2<i32>(1,1),s,0u);
     return mix(mix(a,b,u.x),mix(c,d,u.x),u.y)*2.-1.;
 }
 fn fbm2(p: vec2<f32>) -> f32 {
     return (noise2(p,0.)+.5*noise2(p*2.+vec2(19.1,7.3),11.7))/1.5;
 }
 fn noise4(p: vec4<f32>) -> f32 {
-    let cell=floor(p); let f=fract(p); let u=f*f*(3.-2.*f);
+    let cell=vec4<i32>(floor(p)); let f=fract(p); let u=f*f*(3.-2.*f);
     var value=0.;
     for(var i=0u;i<16u;i+=1u) {
-        let b=vec4(f32(i&1u),f32((i>>1u)&1u),f32((i>>2u)&1u),f32((i>>3u)&1u));
-        let w=mix(vec4(1.)-u,u,b);
-        value+=hash4(cell+b)*w.x*w.y*w.z*w.w;
+        let b=vec4<i32>(i32(i&1u),i32((i>>1u)&1u),i32((i>>2u)&1u),i32((i>>3u)&1u));
+        let w=mix(vec4(1.)-u,u,vec4<f32>(b));
+        value+=lattice_random4(cell+b)*w.x*w.y*w.z*w.w;
     }
     return value*2.-1.;
 }

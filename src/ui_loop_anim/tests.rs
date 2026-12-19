@@ -143,7 +143,7 @@ fn canvas_mode_buttons_sections_accessibility_and_tool_selection() {
 #[test]
 fn two_view_effect_guidance_keeps_space_in_both_modes() {
     use egui_kittest::kittest::Queryable;
-    let path_hint = "編集の画面でクリックして点を置き、ダブルクリックか「線を確定」で決めます。";
+    let path_hint = "編集の画面でクリックして点、ドラッグして両端を置き、ダブルクリックか「線を確定」で決めます。";
     let ripple_hint = "編集の画面でクリックして中心を置き、中心をドラッグして動かします。";
     for kind in EffectKind::ALL {
         for mode in [CanvasMode::Effect, CanvasMode::Range] {
@@ -1413,10 +1413,11 @@ fn settings_scroll_is_owned_consumed_once_and_only_moves_when_hidden() {
     h.run();
     assert_eq!(h.state().requests.len(), 1);
     h.state_mut().requests.clear();
-    h.get_by_label("設定を閉じる").click();
+    h.get_by_label("カメラ").click();
     h.run();
-    assert!(h.state().requests.is_empty());
-    h.get_by_label("設定を開く").click();
+    assert_eq!(h.state().requests.len(), 1);
+    h.state_mut().requests.clear();
+    h.get_by_label("カメラ").click();
     h.run();
     assert_eq!(h.state().requests.len(), 1);
     h.state_mut().requests.clear();
