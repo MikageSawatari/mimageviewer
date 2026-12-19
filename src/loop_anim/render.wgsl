@@ -282,6 +282,10 @@ fn displacement(layer: Layer, p: vec2<f32>) -> vec2<f32> {
     }
     return vec2(0.);
 }
+fn flow_sample_permission(layer: Layer, p: vec2<f32>) -> f32 {
+    let moving=1.-mask_at(frame.freeze.x,frame.freeze.y,p)*frame.freeze.z;
+    return moving*mask_at(layer.header.y,layer.header.z,p);
+}
 @fragment fn fs_main(v: Vertex) -> @location(0) vec4<f32> {
     let q=(v.position.xy-frame.paint.xy)/frame.paint.zw;
     if any(q<vec2(0.)) || any(q>vec2(1.)) {discard;}
@@ -306,10 +310,18 @@ fn displacement(layer: Layer, p: vec2<f32>) -> vec2<f32> {
             }
             // Spatial eta must enter BOTH phases and their weights.
             let f1=fract(l.time.z+eta); let f2=fract(f1+.5);
-            let w1=1.-abs(2.*f1-1.); let w2=1.-abs(2.*f2-1.);
             let direction=field*l.params.x/frame.work.xy;
-            let c=w1*sample_source(p-delta-direction*(f1-.5))
-                +w2*sample_source(p-delta-direction*(f2-.5));
+            let q1=p-delta-direction*(f1-.5); let q2=p-delta-direction*(f2-.5);
+            // Reject colors at forbidden source positions, not just destinations.
+            let w1=(1.-abs(2.*f1-1.))*flow_sample_permission(l,q1);
+            let w2=(1.-abs(2.*f2-1.))*flow_sample_permission(l,q2);
+            let sum=w1+w2;
+            var c=vec4(0.);
+            if sum>=.0001 {
+                c=(w1*sample_source(q1)+w2*sample_source(q2))/sum;
+            } else {
+                c=sample_source(p-delta);
+            }
             total+=weight; flow_color+=weight*c;
         }
     }

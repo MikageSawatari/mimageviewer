@@ -72,6 +72,16 @@ pub fn flow_phases(base_phase: f32, eta: f32) -> FlowPhases {
     }
 }
 
+/// Test oracle for render.wgsl's source-position permissions and normalization.
+/// `None` means use the unshifted sample (p-delta), rather than either phase.
+/// Each moving value is 1 - freeze_at(q) * freeze_enabled.
+#[cfg(test)]
+pub fn flow_sample_weights(flow: FlowPhases, moving: [f32; 2], mask: [f32; 2]) -> Option<[f32; 2]> {
+    let weights: [f32; 2] = std::array::from_fn(|i| flow.weight[i] * moving[i] * mask[i]);
+    let sum = weights[0] + weights[1];
+    (sum >= 1e-4).then(|| weights.map(|w| w / sum))
+}
+
 #[cfg(test)]
 fn flow_weight(value: f32) -> f32 {
     1.0 - (2.0 * value - 1.0).abs()
@@ -163,6 +173,25 @@ mod tests {
             let second = flow_phases(1.5 - eta, eta);
             close(second.weight[1], 0.0);
         }
+    }
+
+    #[test]
+    fn flow_sample_permissions_renormalize_or_use_unshifted_fallback() {
+        let flow = flow_phases(0.25, 0.);
+        assert_eq!(
+            flow_sample_weights(flow, [0., 1.], [1., 1.]),
+            Some([0., 1.])
+        );
+        assert_eq!(
+            flow_sample_weights(flow, [1., 1.], [0., 1.]),
+            Some([0., 1.])
+        );
+        assert_eq!(flow_sample_weights(flow, [0., 0.], [1., 1.]), None);
+        assert_eq!(flow_sample_weights(flow, [1., 1.], [1e-5, 1e-5]), None);
+        let weights = flow_sample_weights(flow, [0.5, 1.], [0.25, 0.5]).unwrap();
+        close(weights[0], 0.2);
+        close(weights[1], 0.8);
+        close(weights.iter().sum(), 1.);
     }
 
     #[test]
