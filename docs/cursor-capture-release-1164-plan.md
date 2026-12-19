@@ -149,7 +149,7 @@ wndproc の受信時刻そのものではない。`panel-lines-D1.txt` 25・28�
 遷移では `Released` も今の `Unknown` への初期化に含まれる (`native_window_pump.rs` の
 `reset_cursor_for_transition` は `cursor_routing` を丸ごと `Unknown` にする)。呼ばれる所: 開く (`PumpCommand::Open`)、
 置き場所の切り替え (全画面を抜ける・F12・音声モードへの切り替えを含む `PumpCommand::Switch`)、隠す
-(`PumpCommand::Visibility`)、公開の世代の切り替え (`publish_host`、動画の切り替え)、窓を壊す (`destroy_host`)、
+(`PumpCommand::Visibility`)、公開の世代の切り替え (`publish_host`。同じ置き場所での動画の切り替え `SwitchSource` は HWND と epoch を使い続けるので通らず、`Released` は OS の離脱通知か次の移動で抜ける)、窓を壊す (`destroy_host`)、
 窓を失う (`remove_lost_host`)、終了 (`begin_shutdown`)。古い epoch / generation の出来事は今どおり採らない。
 
 | 状況 | 今 | 新 |
@@ -210,6 +210,21 @@ F12 の別ウィンドウ・複数ウィンドウの動画も同じ pump と wnd
 まれな失敗は割り切り (ログ + 既存の Unknown への倒し)。v6.4 に入れる (2026-12-19 利用者決定) ため、
 直すのはふつうの操作で起きる P1・P2 だけにする。まれな組み合わせと P3 は割り切り、レビューで出たら
 この節に書き足す。
+
+実装レビュー (Astra・agy とも ACCEPT) で出た P3 と、割り切った扱い:
+
+- 保留された非表示 (`deferred_visibility`): `z_order_recovery_permitted` が false の間に隠す要求が来ると、先に
+  初期化してから非表示を保留する。その間のクリックの離しで `Released`(または `Owned`) になると、遅れて
+  適用される非表示は初期化しない。今の `Owned` が残る隙間と同じで、`Released` はカーソルを書かないので
+  今より悪くならない。次の移動か離脱で抜ける (agy)。
+- reducer は入力が sequence の昇順であることに頼る。本番の唯一の呼び出し元 (`NativeWindowEventReceiver::drain`) が
+  並べ替えている (agy)。
+- health の stall / quarantine の記録 (`format_snapshot`) は bool のままで、`Released` と `Unknown` を区別しない。
+  3 値は `MIV_CURSOR_DEBUG` のログに出る (agy)。
+- presenter の張り直しのテストは、wndproc の正常系では edge だけを見て、失敗系は張り直しの関数を直接呼ぶ。
+  HUD と同じ handler 単位のテストは後日 (Astra)。
+- pump は drain に cursor の出来事が 1 つも無いと reducer を呼ばないので、通知も入力も無いまま捕捉が消えると
+  次の出来事まで `Captured*` が残る。今からある挙動 (Astra)。
 
 ## 7. 実機での確かめ
 
