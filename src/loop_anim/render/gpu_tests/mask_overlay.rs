@@ -1,5 +1,51 @@
 use super::*;
 
+#[test]
+fn disabled_fixed_mask_and_camera_match_absent_in_preview_and_export() {
+    crate::test_gpu_group::assert_gpu_test_group();
+    let mut gpu = OffscreenGpu::new();
+    let source = image(false);
+    let mut doc = make_doc(vec![EffectKind::Turbulence.effect()]);
+    let mut resources = install(&gpu, &source, &doc, 1.);
+    let mut freeze = resources.uniforms.get(&SlotId::Layer(0)).unwrap().clone();
+    freeze.effect = None;
+    freeze.mask_constant = Some(1.);
+    Arc::make_mut(&mut resources)
+        .upload_unit(
+            &gpu.device,
+            &gpu.queue,
+            UploadUnit::LayerUniforms(SlotId::Freeze),
+            &DerivedData::LayerUniforms(freeze),
+        )
+        .unwrap();
+    doc.freeze = Some(AnimMask::default());
+    doc.freeze_enabled = false;
+    let mut camera = CameraMotion::new(AspectRatio::Source);
+    camera.middle = CameraPose::new(1.2, [0.5, 0.5]);
+    doc.camera = Some(camera);
+    doc.camera_enabled = false;
+    let mut absent = doc.clone();
+    absent.freeze = None;
+    absent.camera = None;
+    let baseline = export(&gpu, install(&gpu, &source, &absent, 1.))
+        .render(&absent, 0.3, FULL)
+        .unwrap();
+    assert_eq!(camera_crop(&doc, 0.3, FULL), FULL);
+    let shown = preview(&mut gpu, resources.clone(), &doc, 0.3, FULL);
+    for (a, b) in shown.iter().zip(baseline.chunks_exact(4)) {
+        assert_rgba(*a, b.try_into().unwrap());
+    }
+    assert_eq!(
+        export(&gpu, resources).render(&doc, 0.3, FULL).unwrap(),
+        baseline
+    );
+    let options = LoopAnimExportOptions::for_document(&doc, ExportFormat::Mp4, AspectRatio::Source);
+    assert_eq!(
+        options.available_size(&doc),
+        options.available_size(&absent)
+    );
+}
+
 fn masked_resources(
     gpu: &OffscreenGpu,
     source: &egui::ColorImage,
@@ -28,7 +74,7 @@ fn install_mask(
     doc: &mut LoopAnimDoc,
     alpha: Vec<f32>,
 ) -> Arc<LoopAnimGpuSet> {
-    let size = source.size().map(|v| v as u32);
+    let size = source.resolution().map(|v| v as u32);
     doc.layers[0].mask.source =
         local_adjust_core::LocalMask::Raster(local_adjust_core::RasterMask {
             width: size[0] as usize,

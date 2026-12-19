@@ -55,10 +55,6 @@ enum LoopAnimPhase {
         reason: String,
     },
     ConfirmReset(Editing),
-    ConfirmClearFixed {
-        edit: Editing,
-        target: FixedTarget,
-    },
     ExportDialog {
         edit: Editing,
         dialog: export_dialog::Dialog,
@@ -119,6 +115,7 @@ struct Editing {
 #[derive(Clone)]
 struct LoopAnimUiState {
     selected_layer: Option<u32>,
+    camera_settings_open: bool,
     playback: Playback,
     aspect: AspectRatio,
     canvas_mode: CanvasMode,
@@ -237,12 +234,6 @@ fn set_canvas_target(
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FixedTarget {
-    Freeze,
-    Camera,
-}
-
 fn initial_freeze(size: [u32; 2]) -> AnimMask {
     AnimMask {
         source: local_adjust_core::LocalMask::RasterVector(
@@ -253,26 +244,6 @@ fn initial_freeze(size: [u32; 2]) -> AnimMask {
 }
 fn initial_camera(_size: [u32; 2], aspect: AspectRatio) -> CameraMotion {
     CameraMotion::new(aspect)
-}
-
-fn fixed_setting_has_content(doc: &LoopAnimDoc, _aspect: AspectRatio, target: FixedTarget) -> bool {
-    match target {
-        FixedTarget::Freeze => doc.freeze.as_ref().is_some_and(|m| {
-            let defaults = AnimMask::default();
-            // Inspect the existing plane without allocating a work-sized empty
-            // mask just to decide whether this destructive action needs consent.
-            let empty = matches!(&m.source, local_adjust_core::LocalMask::RasterVector(r)
-                if r.width == doc.work_size[0] as usize && r.height == doc.work_size[1] as usize
-                    && r.alpha.len() == r.width * r.height && r.shapes.is_empty()
-                    && r.alpha.iter().all(|&a| a == 0.));
-            !empty
-                || m.manual_override != defaults.manual_override
-                || m.inverted != defaults.inverted
-                || m.expand_px != defaults.expand_px
-                || m.feather_px != defaults.feather_px
-        }),
-        FixedTarget::Camera => doc.camera.is_some_and(|c| c != CameraMotion::new(c.aspect)),
-    }
 }
 
 #[derive(Clone)]
@@ -515,7 +486,6 @@ impl App {
             LoopAnimPhase::Editing(edit)
             | LoopAnimPhase::MaskJobPending { edit, .. }
             | LoopAnimPhase::ConfirmReset(edit)
-            | LoopAnimPhase::ConfirmClearFixed { edit, .. }
             | LoopAnimPhase::ExportDialog { edit, .. }
             | LoopAnimPhase::Exporting { edit, .. }
             | LoopAnimPhase::ExportDone { edit, .. } => {
@@ -606,17 +576,13 @@ impl App {
             (
                 LoopAnimPhase::Editing(edit)
                 | LoopAnimPhase::ConfirmReset(edit)
-                | LoopAnimPhase::ConfirmClearFixed { edit, .. }
                 | LoopAnimPhase::ExportDialog { edit, .. }
                 | LoopAnimPhase::ExportDone { edit, .. },
                 Some(render),
             ) => edit.poll(ctx, render, &mut session.0.uploaded_frame).err(),
-            (
-                LoopAnimPhase::Editing(_)
-                | LoopAnimPhase::ConfirmReset(_)
-                | LoopAnimPhase::ConfirmClearFixed { .. },
-                None,
-            ) => Some("GPU の描画を利用できません".into()),
+            (LoopAnimPhase::Editing(_) | LoopAnimPhase::ConfirmReset(_), None) => {
+                Some("GPU の描画を利用できません".into())
+            }
             _ => None,
         };
         let mut failed = match &session.0.phase {
@@ -701,6 +667,7 @@ impl Session {
             phase: LoopAnimPhase::Reading { request, job },
             ui: LoopAnimUiState {
                 selected_layer: None,
+                camera_settings_open: false,
                 playback: Playback::Paused(0.),
                 aspect: export_options.aspect,
                 canvas_mode: CanvasMode::Effect,
@@ -725,7 +692,6 @@ impl Session {
             LoopAnimPhase::Loading(Loading::Source { job, .. }) => job.cancel(),
             LoopAnimPhase::Editing(edit)
             | LoopAnimPhase::ConfirmReset(edit)
-            | LoopAnimPhase::ConfirmClearFixed { edit, .. }
             | LoopAnimPhase::ExportDialog { edit, .. }
             | LoopAnimPhase::ExportDone { edit, .. } => edit.worker.cancel(),
             LoopAnimPhase::Exporting {
@@ -749,7 +715,6 @@ impl Session {
             LoopAnimPhase::Loading(Loading::Source { job, .. }) => job.discard_if_finished(),
             LoopAnimPhase::Editing(edit)
             | LoopAnimPhase::ConfirmReset(edit)
-            | LoopAnimPhase::ConfirmClearFixed { edit, .. }
             | LoopAnimPhase::ExportDialog { edit, .. }
             | LoopAnimPhase::ExportDone { edit, .. } => {
                 let _ = edit.worker.poll(edit.revision);
@@ -778,7 +743,6 @@ impl Session {
                 LoopAnimPhase::Editing(edit)
                 | LoopAnimPhase::MaskJobPending { edit, .. }
                 | LoopAnimPhase::ConfirmReset(edit)
-                | LoopAnimPhase::ConfirmClearFixed { edit, .. }
                 | LoopAnimPhase::ExportDialog { edit, .. }
                 | LoopAnimPhase::Exporting { edit, .. }
                 | LoopAnimPhase::ExportDone { edit, .. } => {
@@ -1874,7 +1838,7 @@ fn panel_body(
     doc: &mut LoopAnimDoc,
     state: &mut LoopAnimUiState,
     warnings: Option<&DeriveWarnings>,
-) -> (bool, Option<FixedTarget>) {
+) -> bool {
     panel_body_with_target(ui, doc, state, warnings, &mut tests::panel_target)
 }
 
@@ -1884,7 +1848,7 @@ fn panel_body_with_target(
     state: &mut LoopAnimUiState,
     warnings: Option<&DeriveWarnings>,
     set_target: &mut impl FnMut(&mut LoopAnimUiState, Option<u32>, CanvasMode),
-) -> (bool, Option<FixedTarget>) {
+) -> bool {
     if let Some(camera) = doc.camera {
         state.aspect = camera.aspect;
     }
@@ -1893,7 +1857,6 @@ fn panel_body_with_target(
     let before_source_kind =
         mask::mask_ref(doc, before_slot).map(|m| std::mem::discriminant(&m.source));
     let mut changed = false;
-    let mut clear_fixed = None;
     ui.weak("元の画像を使用しています");
     let menu = ui.menu_button("効果を追加", |ui| {
         for kind in EffectKind::ALL {
@@ -1943,11 +1906,10 @@ fn panel_body_with_target(
                 if ui
                     .add_sized(
                         [name_width, ui.spacing().interact_size.y],
-                        egui::Button::selectable(
-                            state.selected_layer == Some(layer.id),
-                            egui::RichText::new(&layer.name),
-                        )
-                        .truncate(),
+                        egui::Button::new(egui::RichText::new(&layer.name))
+                            .frame(true)
+                            .selected(state.selected_layer == Some(layer.id))
+                            .truncate(),
                     )
                     .clicked()
                 {
@@ -1983,122 +1945,186 @@ fn panel_body_with_target(
         changed = true;
     }
     ui.separator();
-    let mut freeze_on = doc.freeze.is_some();
-    ui.horizontal(|ui| {
-        let freeze = ui.checkbox(&mut freeze_on, "");
-        crate::ui_helpers::set_accessibility_label_with(&freeze, || "動かさない範囲を使用");
-        if freeze.changed() {
-            if !freeze_on && fixed_setting_has_content(doc, state.aspect, FixedTarget::Freeze) {
-                clear_fixed = Some(FixedTarget::Freeze);
-            } else {
-                doc.freeze = freeze_on.then(|| initial_freeze(doc.work_size));
+    if doc.freeze.is_some() {
+        ui.horizontal(|ui| {
+            let enabled = ui.checkbox(&mut doc.freeze_enabled, "");
+            crate::ui_helpers::set_accessibility_label(&enabled, "動かさない範囲を使用");
+            changed |= enabled.changed();
+            if ui
+                .add(
+                    egui::Button::new("動かさない範囲")
+                        .selected(state.selected_layer.is_none())
+                        .truncate(),
+                )
+                .clicked()
+            {
+                set_target(state, None, mode);
+            }
+            let remove = ui.small_button("削除");
+            crate::ui_helpers::set_accessibility_label(&remove, "動かさない範囲を削除");
+            if remove.clicked() {
+                doc.freeze = None;
+                changed = true;
+                if state.selected_layer.is_none() {
+                    set_target(state, doc.layers.last().map(|l| l.id), mode);
+                }
+            }
+        });
+    } else if ui.button("動かさない範囲を追加").clicked() {
+        doc.freeze = Some(initial_freeze(doc.work_size));
+        doc.freeze_enabled = true;
+        set_target(state, None, mode);
+        changed = true;
+    }
+    if doc.camera.is_some() {
+        ui.horizontal(|ui| {
+            let enabled = ui.checkbox(&mut doc.camera_enabled, "");
+            crate::ui_helpers::set_accessibility_label(&enabled, "カメラを使用");
+            changed |= enabled.changed();
+            if ui
+                .add(
+                    egui::Button::new(if state.camera_settings_open {
+                        "カメラの設定を閉じる"
+                    } else {
+                        "カメラの設定を開く"
+                    })
+                    .selected(state.camera_settings_open)
+                    .truncate(),
+                )
+                .clicked()
+            {
+                state.camera_settings_open = !state.camera_settings_open;
+            }
+            let remove = ui.small_button("削除");
+            crate::ui_helpers::set_accessibility_label(&remove, "カメラを削除");
+            if remove.clicked() {
+                doc.camera = None;
                 changed = true;
             }
-        }
-        if ui
-            .selectable_label(state.selected_layer.is_none(), "動かさない範囲")
-            .clicked()
-        {
-            set_target(state, None, mode);
-        }
-    });
-    let mut camera_on = doc.camera.is_some();
-    if ui.checkbox(&mut camera_on, "カメラ").changed() {
-        if !camera_on && fixed_setting_has_content(doc, state.aspect, FixedTarget::Camera) {
-            clear_fixed = Some(FixedTarget::Camera);
-        } else {
-            doc.camera = camera_on.then(|| initial_camera(doc.work_size, state.aspect));
-            changed = true;
-        }
-    }
-    if let Some(camera) = &mut doc.camera {
-        let aspect = camera.aspect;
-        ui.push_id("camera_start", |ui| {
-            ui.label("始まりの枠");
-            changed |= camera_frame_controls(ui, &mut camera.start, doc.work_size, aspect);
         });
-        ui.push_id("camera_middle", |ui| {
-            ui.label("途中の枠");
-            changed |= camera_frame_controls(ui, &mut camera.middle, doc.work_size, aspect);
+    } else if ui.button("カメラを追加").clicked() {
+        doc.camera = Some(initial_camera(doc.work_size, state.aspect));
+        doc.camera_enabled = true;
+        state.camera_settings_open = true;
+        changed = true;
+    }
+    if state.camera_settings_open
+        && let Some(camera) = &mut doc.camera
+    {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.add(egui::Label::new(egui::RichText::new("「カメラ」の設定").heading()).truncate());
+            ui.weak("このボタンはカメラの設定欄を開閉します。画像上の操作は切り替えません。");
+            let aspect = camera.aspect;
+            ui.push_id("camera_start", |ui| {
+                ui.label("始まりの枠");
+                changed |= camera_frame_controls(ui, &mut camera.start, doc.work_size, aspect);
+            });
+            ui.push_id("camera_middle", |ui| {
+                ui.label("途中の枠");
+                changed |= camera_frame_controls(ui, &mut camera.middle, doc.work_size, aspect);
+            });
         });
     }
     ui.separator();
     let mut confirm_path = false;
-    if let Some(layer) = doc
-        .layers
-        .iter_mut()
-        .find(|layer| Some(layer.id) == state.selected_layer)
-    {
-        ui.push_id(layer.id, |ui| {
-            ui.heading(layer.effect.kind().label());
-            let name = crate::ime_focus::show_singleline(ui, &mut layer.name, None, |edit| {
-                edit.char_limit(limits::MAX_NAME_CHARS).desired_width(240.)
-            });
-            crate::ui_helpers::set_accessibility_label_with(&name.response, || "効果の名前");
-            changed |= name.response.changed();
-            if matches!(layer.effect, LoopAnimEffect::Ripple(_)) {
-                effect_canvas_button(ui, state, layer.id, true, set_target);
-            }
-            changed |= effect_controls(ui, &mut layer.effect, &mut layer.mask, doc.period_s);
-            if matches!(
-                &layer.effect,
-                LoopAnimEffect::Flow(_) | LoopAnimEffect::Sway(_)
-            ) {
-                effect_canvas_button(ui, state, layer.id, false, set_target);
-                ui.label(format!("入力中の点: {}", state.path.len()));
-                if ui
-                    .add_enabled(
-                        state.path.len() >= limits::MIN_PATH_POINTS,
-                        egui::Button::new("線を確定"),
+    let settings_frame = if state.selected_layer.is_some() || doc.freeze.is_some() {
+        egui::Frame::group(ui.style())
+    } else {
+        egui::Frame::NONE
+    };
+    let group = settings_frame.show(ui, |ui| {
+        if let Some(layer) = doc
+            .layers
+            .iter_mut()
+            .find(|layer| Some(layer.id) == state.selected_layer)
+        {
+            ui.push_id(layer.id, |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!("「{}」の設定", layer.name)).heading(),
                     )
-                    .clicked()
-                {
-                    confirm_path = true;
+                    .truncate(),
+                );
+                if layer.name != layer.effect.kind().label() {
+                    ui.weak(format!("種類: {}", layer.effect.kind().label()));
                 }
-                if ui.button("線を消す").clicked() {
-                    match &mut layer.effect {
-                        LoopAnimEffect::Flow(p) => p.paths.clear(),
-                        LoopAnimEffect::Sway(p) => p.roots.clear(),
-                        _ => (),
+                let name = crate::ime_focus::show_singleline(ui, &mut layer.name, None, |edit| {
+                    edit.char_limit(limits::MAX_NAME_CHARS).desired_width(240.)
+                });
+                crate::ui_helpers::set_accessibility_label_with(&name.response, || "効果の名前");
+                changed |= name.response.changed();
+                if matches!(layer.effect, LoopAnimEffect::Ripple(_)) {
+                    effect_canvas_button(ui, state, layer.id, true, set_target);
+                }
+                changed |= effect_controls(ui, &mut layer.effect, &mut layer.mask, doc.period_s);
+                if matches!(
+                    &layer.effect,
+                    LoopAnimEffect::Flow(_) | LoopAnimEffect::Sway(_)
+                ) {
+                    effect_canvas_button(ui, state, layer.id, false, set_target);
+                    ui.label(format!("入力中の点: {}", state.path.len()));
+                    if ui
+                        .add_enabled(
+                            state.path.len() >= limits::MIN_PATH_POINTS,
+                            egui::Button::new("線を確定"),
+                        )
+                        .clicked()
+                    {
+                        confirm_path = true;
                     }
-                    state.path.clear();
-                    changed = true;
+                    if ui.button("線を消す").clicked() {
+                        match &mut layer.effect {
+                            LoopAnimEffect::Flow(p) => p.paths.clear(),
+                            LoopAnimEffect::Sway(p) => p.roots.clear(),
+                            _ => (),
+                        }
+                        state.path.clear();
+                        changed = true;
+                    }
                 }
-            }
-            ui.separator();
-            ui.label("動かす範囲");
-            if point_effect(&layer.effect)
-                && ui
-                    .add(
-                        egui::Button::new("画面で範囲を描く")
-                            .frame(true)
-                            .selected(state.canvas_mode == CanvasMode::Range),
-                    )
-                    .clicked()
-            {
-                set_target(state, Some(layer.id), CanvasMode::Range);
-            }
-            changed |= mask_controls(ui, &mut layer.mask, doc.work_size);
-        });
-    }
-    if state.selected_layer.is_none()
-        && let Some(mask) = &mut doc.freeze
-    {
-        changed |= mask_controls(ui, mask, doc.work_size);
-    }
-    let slot = state.selected_layer.map_or(SlotId::Freeze, SlotId::Layer);
-    if slot == before_slot
-        && let Some(mask) = mask::mask_ref(doc, slot)
-        && before_source_kind != Some(std::mem::discriminant(&mask.source))
-    {
-        // The released mask-kind switch starts in its source plane and retires
-        // selection even when the target enum happens to stay unchanged.
-        state.mask.target =
-            mask::effective_target(mask, crate::app::LocalAdjustMaskEditTarget::None)
-                .unwrap_or(crate::app::LocalAdjustMaskEditTarget::None);
-        state.mask.selected_shape = None;
-    }
-    changed |= mask::tool_panel_with_target(ui, doc, state, set_target);
+                ui.separator();
+                ui.label("動かす範囲");
+                if point_effect(&layer.effect)
+                    && ui
+                        .add(
+                            egui::Button::new("画面で範囲を描く")
+                                .frame(true)
+                                .selected(state.canvas_mode == CanvasMode::Range),
+                        )
+                        .clicked()
+                {
+                    set_target(state, Some(layer.id), CanvasMode::Range);
+                }
+                changed |= mask_controls(ui, &mut layer.mask, doc.work_size);
+            });
+        }
+        if state.selected_layer.is_none()
+            && let Some(mask) = &mut doc.freeze
+        {
+            ui.add(
+                egui::Label::new(egui::RichText::new("「動かさない範囲」の設定").heading())
+                    .truncate(),
+            );
+            changed |= mask_controls(ui, mask, doc.work_size);
+        }
+        let slot = state.selected_layer.map_or(SlotId::Freeze, SlotId::Layer);
+        if slot == before_slot
+            && let Some(mask) = mask::mask_ref(doc, slot)
+            && before_source_kind != Some(std::mem::discriminant(&mask.source))
+        {
+            // The released mask-kind switch starts in its source plane and retires
+            // selection even when the target enum happens to stay unchanged.
+            state.mask.target =
+                mask::effective_target(mask, crate::app::LocalAdjustMaskEditTarget::None)
+                    .unwrap_or(crate::app::LocalAdjustMaskEditTarget::None);
+            state.mask.selected_shape = None;
+        }
+        changed |= mask::tool_panel_with_target(ui, doc, state, set_target);
+    });
+    #[cfg(test)]
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(egui::Id::unique("loop_settings_rect"), group.response.rect));
+    let _ = group;
     if confirm_path {
         changed |= finish_path(state, doc);
     }
@@ -2116,7 +2142,7 @@ fn panel_body_with_target(
             );
         }
     }
-    (changed, clear_fixed)
+    changed
 }
 
 /// One work-to-canvas transform owns paint, point entry and overlay geometry.
@@ -2283,22 +2309,40 @@ fn split_canvas(canvas: egui::Rect, landscape: bool) -> (egui::Rect, egui::Rect)
     }
 }
 
-// Paint only: the heading must not allocate space or intercept canvas input.
+fn canvas_heading_height(ctx: &egui::Context) -> f32 {
+    let font = egui::TextStyle::Body.resolve(&ctx.global_style());
+    ctx.fonts_mut(|fonts| fonts.row_height(&font)) + 6.
+}
+fn canvas_views(
+    ctx: &egui::Context,
+    bounds: egui::Rect,
+    landscape: bool,
+) -> (egui::Rect, egui::Rect) {
+    let (mut a, mut b) = split_canvas(bounds, landscape);
+    let height = canvas_heading_height(ctx);
+    a.min.y = (a.top() + height).min(a.bottom());
+    b.min.y = (b.top() + height).min(b.bottom());
+    (a, b)
+}
 fn paint_canvas_heading(ui: &egui::Ui, rect: egui::Rect, text: &str) {
-    let painter = ui.painter().with_clip_rect(rect);
-    let color = ui.visuals().weak_text_color();
+    let pos = egui::pos2(
+        rect.left() + 8.,
+        rect.top() - canvas_heading_height(ui.ctx()),
+    );
+    let painter = ui.painter();
     let galley = painter.layout_no_wrap(
         text.into(),
-        egui::TextStyle::Small.resolve(ui.style()),
-        color,
+        egui::TextStyle::Body.resolve(ui.style()),
+        ui.visuals().text_color(),
     );
-    let pos = rect.min + egui::vec2(8., 8.);
-    painter.rect_filled(
-        egui::Rect::from_min_size(pos, galley.size()).expand(3.),
-        3.,
-        ui.visuals().window_fill().gamma_multiply(0.85),
-    );
-    painter.galley(pos, galley, color);
+    #[cfg(test)]
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            egui::Id::unique(("loop_heading", text)),
+            egui::Rect::from_min_size(pos, galley.size()),
+        )
+    });
+    painter.galley(pos, galley, ui.visuals().text_color());
 }
 
 fn paint_view_callback(
@@ -2353,8 +2397,11 @@ fn two_view_canvas(
     input: Option<(&crate::keymap::Keymap, &egui_wgpu::RenderState)>,
     overlay_colors: crate::app::LocalAdjustMaskPreviewColors,
 ) -> Result<(), String> {
-    let (edit_rect, preview_rect) =
-        split_canvas(bounds, state.aspect.ratio(edit.doc.work_size) > 1.);
+    let (edit_rect, preview_rect) = canvas_views(
+        ui.ctx(),
+        bounds,
+        state.aspect.ratio(edit.doc.work_size) > 1.,
+    );
     let result = ui
         .scope_builder(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
             if let Some((keymap, render)) = input {
@@ -3154,9 +3201,6 @@ enum ModalAction {
     None,
     DiscardDraft,
     AskReset,
-    AskClearFixed(FixedTarget),
-    ClearFixed,
-    CancelClearFixed,
     AskExport,
     CloseExportDone,
     Reset,
@@ -3248,7 +3292,7 @@ fn editing_panel_and_footer(
                                         preset_request = stage_d::preset_menu(ui);
                                         let warnings =
                                             edit.uploads.target().map(|s| s.warnings.clone());
-                                        let (changed, clear_fixed) = panel_body_with_target(
+                                        let changed = panel_body_with_target(
                                             ui,
                                             next,
                                             state,
@@ -3259,9 +3303,6 @@ fn editing_panel_and_footer(
                                                 }
                                             },
                                         );
-                                        if let Some(target) = clear_fixed {
-                                            action = ModalAction::AskClearFixed(target);
-                                        }
                                         changed
                                     })
                                     .inner;
@@ -3590,7 +3631,7 @@ fn draw_session_with_input(
                         if discard { action = ModalAction::DiscardDraft; } else { close = true; }
                     }
                 }
-                LoopAnimPhase::ConfirmReset(edit) | LoopAnimPhase::ConfirmClearFixed { edit, .. } => {
+                LoopAnimPhase::ConfirmReset(edit) => {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(layout.status), |ui| {
                         editing_status(ui, edit.worker.is_busy() || !edit.uploads.is_current(edit.revision), &edit.notice);
                     });
@@ -3643,16 +3684,6 @@ fn draw_session_with_input(
             ModalAction::Reset,
             ModalAction::CancelReset,
         )),
-        LoopAnimPhase::ConfirmClearFixed { target, .. } => Some((
-            match target {
-                FixedTarget::Freeze => "動かさない範囲の設定を消します。よろしいですか？",
-                FixedTarget::Camera => "カメラの設定を消します。よろしいですか？",
-            },
-            "消す",
-            "やめる",
-            ModalAction::ClearFixed,
-            ModalAction::CancelClearFixed,
-        )),
         _ => None,
     };
     if let Some((message, accept, cancel, yes, no)) = confirmation {
@@ -3700,11 +3731,6 @@ fn draw_session_with_input(
             action = ModalAction::CloseExportDone;
         }
         Ok((false, None, action))
-    } else if matches!(session.phase, LoopAnimPhase::ConfirmClearFixed { .. }) {
-        if escape_close {
-            action = ModalAction::CancelClearFixed;
-        }
-        Ok((close, None, action))
     } else if matches!(session.phase, LoopAnimPhase::ConfirmReset(_)) {
         if escape_close {
             action = ModalAction::CancelReset;
@@ -3859,3 +3885,6 @@ mod numeric_pair_tests;
 
 #[cfg(test)]
 mod mask_progress_tests;
+
+#[cfg(test)]
+mod fixed_rows_tests;

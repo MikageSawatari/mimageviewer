@@ -56,15 +56,24 @@ fn export_dialog_inherits_light_colors_and_preserves_both_styles_on_close() {
         .with_context_setup(|ctx| {
             crate::ui_fonts::configure_fonts(ctx);
             crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Light);
-            let before = (
-                ctx.style_of(egui::Theme::Light),
-                ctx.style_of(egui::Theme::Dark),
-                ctx.options(|o| o.theme_preference),
-            );
-            ctx.data_mut(|d| d.insert_temp(egui::Id::unique("loop_export_before_styles"), before));
         })
         .build_ui_state(
             |ui, (dialog, open): &mut (Dialog, bool)| {
+                if *open {
+                    crate::os_theme::apply_resolved(
+                        ui.ctx(),
+                        crate::os_theme::ResolvedTheme::Light,
+                    );
+                    let ctx = ui.ctx();
+                    let before = (
+                        ctx.style_of(egui::Theme::Light),
+                        ctx.style_of(egui::Theme::Dark),
+                        ctx.options(|o| o.theme_preference),
+                    );
+                    ctx.data_mut(|d| {
+                        d.insert_temp(egui::Id::unique("loop_export_before_styles"), before)
+                    });
+                }
                 if *open
                     && matches!(
                         dialog.draw(ui.ctx(), &crate::keymap::Keymap::default()),

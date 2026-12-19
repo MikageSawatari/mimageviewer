@@ -356,7 +356,7 @@ pub(super) fn fit_options(
 ) -> LoopAnimExportOptions {
     // A configured camera owns its aspect, including after history and reopen.
     // Without a camera, the process-local export preference remains authoritative.
-    if let Some(camera) = doc.camera {
+    if let Some(camera) = doc.camera.filter(|_| doc.camera_enabled) {
         options.aspect = camera.aspect;
     }
     let candidates = options.long_edge_candidates(doc);

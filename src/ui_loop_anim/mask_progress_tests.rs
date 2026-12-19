@@ -330,8 +330,11 @@ mod gpu_tests {
     fn release_with_canvas_batch(h: &mut Harness, button: egui::Pos2) {
         let layout = h.state().layout.unwrap();
         let s = &h.state().session;
-        let (canvas, _) =
-            split_canvas(layout.canvas, s.ui.aspect.ratio(edit(s).doc.work_size) > 1.);
+        let (canvas, _) = canvas_views(
+            &h.ctx,
+            layout.canvas,
+            s.ui.aspect.ratio(edit(s).doc.work_size) > 1.,
+        );
         let p = canvas.center();
         assert!(h.input_mut().events.is_empty());
         h.input_mut().events.extend([
@@ -613,7 +616,7 @@ mod gpu_tests {
             let before = h.state().session.ui.clone();
             let doc = edit(&h.state().session).doc.clone();
             let layout = h.state().layout.unwrap();
-            let (edit_rect, preview_rect) = split_canvas(layout.canvas, true);
+            let (edit_rect, preview_rect) = canvas_views(&h.ctx, layout.canvas, true);
             for p in [edit_rect.center(), preview_rect.center()] {
                 pointer(&mut h, p, true);
                 h.event(egui::Event::PointerMoved(p + egui::vec2(20., 12.)));

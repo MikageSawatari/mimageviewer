@@ -43,7 +43,7 @@ pub(crate) fn choose_work_long_edge(budget: u64) -> u32 {
 }
 
 pub(crate) fn camera_crop(doc: &LoopAnimDoc, phase: f32, fixed: [f32; 4]) -> [f32; 4] {
-    let Some(camera) = &doc.camera else {
+    let Some(camera) = doc.camera.as_ref().filter(|_| doc.camera_enabled) else {
         return fixed;
     };
     let [first, halfway] = camera.frames(doc.work_size);
@@ -438,7 +438,12 @@ fn frame_bytes(
     } else {
         -1.
     };
-    values[16..20].copy_from_slice(&[freeze_index, freeze, 0., 0.]);
+    values[16..20].copy_from_slice(&[
+        freeze_index,
+        freeze,
+        if doc.freeze_enabled { 1. } else { 0. },
+        0.,
+    ]);
     values[340..344].copy_from_slice(&[-3., -3., 0., 0.]);
     for (i, layer) in doc.layers.iter().take(8).enumerate() {
         let slot = SlotId::Layer(layer.id);

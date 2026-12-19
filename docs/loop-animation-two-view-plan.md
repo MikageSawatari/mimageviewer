@@ -186,3 +186,19 @@
 - 追加テスト: `confirmation_dialog_centers_message_buttons_ignores_backdrop_and_enter`、`reset_confirmation_preserves_two_views_and_blocks_background`、`export_dialog_inherits_light_colors_and_preserves_both_styles_on_close`、`canvas_mode_switch_preserves_range_control_positions`。既存の削除確認・Esc/Spaceの検査は継続し、削除対象の新しい文言に追従。
 - 新規スナップショット: `loop_anim_confirm_reset_dark` / `loop_anim_confirm_reset_light` / `loop_anim_export_settings_light`。既存 `loop_anim_canvas_mode_flow_range_dark` は説明文と配置が変わる。Effectの流れ/波紋、`loop_anim_mask_progress_pending_notice_dark` は今回不変の見込み (pending fixtureはRangeではない)。絵の矩形は変えていない。残した5〜7用の画像は未追加。
 - 実装担当はcargo/ビルド/製品起動/git書き込み/他エージェント呼び出しを行わない。依頼者がテストとPNG生成・比較を行う。
+
+
+### 12-19 続きその3 (HEAD a90afe0b1)
+
+前節の残件5〜7を実装した。この節が固定行・確認の旧記述より優先する。
+
+- 選択は既存の `Option<u32>` (効果/動かさない範囲) を維持し、許可された代案としてカメラは選択せず開閉する。`camera_settings_open` は開閉だけのUI状態で、選択の番兵ではない。名前のボタンを「カメラの設定を開く/閉じる」と明示し、開閉しても画像の入力対象を変えない旨を表示。追加時は枠を開く。選択型全体の置換を避け、既存のマスク・履歴・入力の所有境界を維持する。
+- 固定行も効果と同じ空ラベルのチェック (accesskit名は「〜を使用」)、枠付きの名前ボタン、削除ボタン。無いときは追加ボタン。チェックは `LoopAnimDoc::freeze_enabled` / `camera_enabled` (既定true) のみ変え、内容は保持。draft/recipe/自動保存の文書に入る。未出荷なので移行なし。SlowZoomの適用はカメラを有効に戻す。
+- 無効な固定範囲は変位計算で0として扱うが、編集overlayの元の値とtextureは保持。カメラ無効は固定crop、出力寸法のzoom計算も1にする。編集overlayは選択中なら従来の効果同様に無効でも表示。
+- 削除はその場で文書に反映し既存adopt/履歴に乗る。選択中の固定範囲を消すと効果と同じ末尾選択へ移す。set_canvas_targetとretire_removed_mask_targetによる筆/多角形の後始末を維持。`ConfirmClearFixed`、`FixedTarget`、`fixed_setting_has_content`、Ask/Clear/CancelClearFixedのactionと、poll/close/自動保存/VRAM等の腕を撤去。削除確認を前提にしたテストは直接削除・実際のUndo・有効状態保持の検査へ置き換え、カメラの制約/保存/履歴のテストは継続する。
+- 効果と固定範囲の設定を `Frame::group` で、名前の見出しからマスク道具まで囲む。長い名前は1行にtruncateし、名前が種類と違うときは「種類: …」。通常のテーマ色のみを使用。モードによる説明の高さは維持する。
+- `canvas_views(ctx,bounds,landscape)` がsplit後の各枠からBody文字の高さ+6pxを取り、同じ画像矩形を編集入力・描画のみ・pending・確認背景に渡す。見出しは画像の上の外側、Body/通常文字色で描画のみ。既存の座標/heading検査を新しい矩形と「見出しでは入力しない」条件に更新。
+- 先行の8件: Light検査はdraw closureで開いている各frameだけテーマを適用し、その直後に両Styleとpreferenceを記録。閉じた後は適用せず比較するので検査が変更を覆い隠さない。削除確認の4件は旧仕様として置換。resetのGPU harnessはmask_progress同様、callbackと同じdeviceのPREDICTABLE rendererを登録。header closeのテストはresetでは中央小窓の×、通常段では上の帯の×を検査する。
+- 書き出し2画像のカーソル差とRange説明の変化は利用者が目視して受け入れ済み。dark_visualsとアプリDarkは同じapp_visualsを使っており、今回の調査ではカーソル差の原因までは確定していない。
+- 追加回帰: `fixed_rows_add_toggle_preserve_delete_and_named_group` (draft roundtripを含む)、`fixed_delete_is_immediate_and_undo_restores_configuration`、`disabled_fixed_mask_and_camera_match_absent_in_preview_and_export`。heading回帰を `two_view_headings_above_images_ignore_click_and_preserve_work_coordinates` へ更新。
+- 新規画像: `loop_anim_settings_effect_dark` / `loop_anim_settings_freeze_dark` / `loop_anim_settings_camera_dark` / `loop_anim_settings_add_fixed_dark`。既存のcanvas-mode3枚、Stage Dパネル群/メニュー、mask_progress、confirm_resetは新しい行/枠/見出しで変更見込み。export dialog単独3枚は今回の製品差分による変化は見込まない。画像生成・比較・Rustのコンパイル/テストは依頼者に委ねる。

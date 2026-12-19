@@ -17,6 +17,7 @@ pub(super) fn panel_target(state: &mut LoopAnimUiState, layer: Option<u32>, mode
 pub(super) fn state() -> LoopAnimUiState {
     LoopAnimUiState {
         selected_layer: Some(1),
+        camera_settings_open: false,
         playback: Playback::Paused(0.0),
         aspect: AspectRatio::Source,
         canvas_mode: CanvasMode::Effect,

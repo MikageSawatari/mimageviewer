@@ -23,7 +23,7 @@ struct Frame {
     paint: vec4<f32>, crop: vec4<f32>,
     // work width,height,short edge, layer count
     work: vec4<f32>, underlay: vec4<f32>,
-    // freeze array index, freeze constant, unused, unused
+    // freeze array index, freeze constant, displacement enabled, unused
     freeze: vec4<f32>, layers: array<Layer,8>, editing: vec4<f32>,
     overlay_base: vec4<f32>, overlay_edge: vec4<f32>,
 };
@@ -277,7 +277,7 @@ fn displacement(layer: Layer, p: vec2<f32>) -> vec2<f32> {
     let q=(v.position.xy-frame.paint.xy)/frame.paint.zw;
     if any(q<vec2(0.)) || any(q>vec2(1.)) {discard;}
     let p=mix(frame.crop.xy,frame.crop.zw,q);
-    let moving=1.-mask_at(frame.freeze.x,frame.freeze.y,p);
+    let moving=1.-mask_at(frame.freeze.x,frame.freeze.y,p)*frame.freeze.z;
     var delta=vec2(0.);
     for(var i=0u;i<u32(frame.work.w);i+=1u) {
         let l=frame.layers[i];

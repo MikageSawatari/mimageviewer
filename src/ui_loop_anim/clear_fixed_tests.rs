@@ -25,120 +25,6 @@ fn fixture(content: bool) -> LoopAnimDoc {
     doc
 }
 
-struct PanelState {
-    doc: LoopAnimDoc,
-    ui: LoopAnimUiState,
-    request: Option<FixedTarget>,
-    changed: bool,
-}
-
-fn uncheck(doc: LoopAnimDoc, target: FixedTarget) -> PanelState {
-    uncheck_at_aspect(doc, target, AspectRatio::Source)
-}
-
-fn uncheck_at_aspect(doc: LoopAnimDoc, target: FixedTarget, aspect: AspectRatio) -> PanelState {
-    let mut state = super::tests::state();
-    state.aspect = aspect;
-    let mut h = crate::test_ui::builder()
-        .with_context_setup(crate::ui_fonts::configure_fonts)
-        .with_size(egui::vec2(1093., 1200.))
-        .build_ui_state(
-            |ui, state: &mut PanelState| {
-                let (changed, request) = panel_body(ui, &mut state.doc, &mut state.ui, None);
-                state.changed |= changed;
-                if request.is_some() {
-                    state.request = request;
-                }
-            },
-            PanelState {
-                doc,
-                ui: state,
-                request: None,
-                changed: false,
-            },
-        );
-    h.run_steps(3);
-    h.get_by_label(match target {
-        FixedTarget::Freeze => "動かさない範囲を使用",
-        FixedTarget::Camera => "カメラ",
-    })
-    .click();
-    h.run_steps(3);
-    h.into_state()
-}
-
-#[test]
-fn clear_fixed_camera_initial_value_uses_the_current_non_source_aspect() {
-    let mut doc = fixture(false);
-    doc.work_size = [8, 4];
-    doc.freeze = None;
-    doc.camera = Some(CameraMotion::new(AspectRatio::Square));
-    let state = uncheck_at_aspect(doc, FixedTarget::Camera, AspectRatio::Square);
-    assert!(state.changed);
-    assert!(state.request.is_none());
-    assert!(state.doc.camera.is_none());
-}
-
-#[test]
-fn clear_fixed_initial_values_uncheck_without_confirmation_through_panel() {
-    for target in [FixedTarget::Freeze, FixedTarget::Camera] {
-        let state = uncheck(fixture(false), target);
-        assert!(state.changed);
-        assert!(state.request.is_none());
-        match target {
-            FixedTarget::Freeze => assert!(state.doc.freeze.is_none()),
-            FixedTarget::Camera => assert!(state.doc.camera.is_none()),
-        }
-    }
-}
-
-#[test]
-fn clear_fixed_content_uncheck_requests_confirmation_without_editing_document() {
-    for target in [FixedTarget::Freeze, FixedTarget::Camera] {
-        let before = fixture(true);
-        let state = uncheck(before.clone(), target);
-        assert_eq!(state.doc, before);
-        assert!(!state.changed);
-        assert_eq!(state.request, Some(target));
-        // The next panel pass reads the still-present setting, so the checkbox
-        // remains on until ClearFixed is actually accepted.
-    }
-}
-
-#[test]
-fn clear_fixed_empty_pixels_with_other_mask_content_still_require_confirmation() {
-    for kind in 0..5 {
-        let mut before = fixture(false);
-        let mask = before.freeze.as_mut().unwrap();
-        match kind {
-            0 => mask.inverted = true,
-            1 => mask.feather_px += 1.,
-            2 => mask.expand_px = 1.,
-            3 => mask.manual_override.add = Some(local_adjust_core::RasterVectorMask::empty(8, 8)),
-            _ => {
-                let local_adjust_core::LocalMask::RasterVector(raster) = &mut mask.source else {
-                    unreachable!()
-                };
-                raster.shapes.push(local_adjust_core::MaskShape::Rect {
-                    op: local_adjust_core::ShapeOp::Add,
-                    center: [4., 4.],
-                    half_w: 1.,
-                    half_h: 1.,
-                    rotation_rad: 0.,
-                });
-            }
-        }
-        let state = uncheck(before.clone(), FixedTarget::Freeze);
-        assert_eq!(
-            state.request,
-            Some(FixedTarget::Freeze),
-            "mask content kind {kind}"
-        );
-        assert!(!state.changed);
-        assert_eq!(state.doc, before);
-    }
-}
-
 #[test]
 fn clear_fixed_extreme_camera_parameters_save_at_noncentral_positions() {
     for (size, aspect) in [
@@ -283,6 +169,9 @@ mod gpu_tests {
         }
         h.key_press(egui::Key::Enter);
         h.run_steps(3);
+        h.key_press(egui::Key::Space);
+        h.run_steps(3);
+        assert!(h.state().consumed_space);
         assert!(matches!(
             session(h.state()).phase,
             LoopAnimPhase::ConfirmReset(_)
@@ -329,6 +218,7 @@ mod gpu_tests {
         crate::key_input::arm_test_synthetic_input(0xE1094, egui::ViewportId::ROOT);
         let ctx = egui::Context::default();
         let mut ui = super::super::tests::state();
+        ui.camera_settings_open = true;
         ui.selected_layer = None;
         app.loop_anim = Some(LoopAnimSession(Box::new(Session {
             underlay: doc.underlay,
@@ -347,8 +237,17 @@ mod gpu_tests {
             origin: LoopAnimOrigin::New,
             export_options: Default::default(),
         })));
+        let mut paint_state = render.clone();
+        paint_state.renderer =
+            Arc::new(egui::epaint::mutex::RwLock::new(egui_wgpu::Renderer::new(
+                &render.device,
+                render.target_format,
+                egui_wgpu::RendererOptions::PREDICTABLE,
+            )));
+        let renderer = egui_kittest::wgpu::WgpuTestRenderer::from_render_state(paint_state);
         let render = render.clone();
         crate::test_ui::builder()
+            .renderer(renderer)
             .with_step_dt(1.0 / 60.0)
             .with_context_setup(crate::ui_fonts::configure_fonts)
             .with_size(egui::vec2(1093., 614.))
@@ -420,36 +319,30 @@ mod gpu_tests {
     }
     fn edit(d: &Driver) -> &Editing {
         match &session(d).phase {
-            LoopAnimPhase::Editing(e)
-            | LoopAnimPhase::ConfirmReset(e)
-            | LoopAnimPhase::ConfirmClearFixed { edit: e, .. } => e,
+            LoopAnimPhase::Editing(e) | LoopAnimPhase::ConfirmReset(e) => e,
             _ => panic!("adopted edit"),
         }
     }
     fn edit_mut(d: &mut Driver) -> &mut Editing {
         match &mut session_mut(d).phase {
-            LoopAnimPhase::Editing(e)
-            | LoopAnimPhase::ConfirmReset(e)
-            | LoopAnimPhase::ConfirmClearFixed { edit: e, .. } => e,
+            LoopAnimPhase::Editing(e) | LoopAnimPhase::ConfirmReset(e) => e,
             _ => panic!("adopted edit"),
         }
     }
     fn click(h: &mut Harness, label: &str) {
+        let label = if label == "カメラ" {
+            if edit(h.state()).doc.camera.is_some() {
+                "カメラを削除"
+            } else {
+                "カメラを追加"
+            }
+        } else {
+            label
+        };
         h.get_by_label(label).click();
         h.run_steps(3);
     }
-    fn ask(h: &mut Harness, target: FixedTarget) {
-        click(
-            h,
-            match target {
-                FixedTarget::Freeze => "動かさない範囲を使用",
-                FixedTarget::Camera => "カメラ",
-            },
-        );
-        assert!(
-            matches!(session(h.state()).phase,LoopAnimPhase::ConfirmClearFixed {target:t,..} if t==target)
-        );
-    }
+
     fn edge(h: &mut Harness, key: egui::Key, down: bool, modifiers: egui::Modifiers) {
         if key == egui::Key::Space {
             h.state_mut().consumed_space = false;
@@ -499,212 +392,7 @@ mod gpu_tests {
             }
         }
     }
-    fn assert_other(doc: &LoopAnimDoc, before: &LoopAnimDoc, target: FixedTarget) {
-        match target {
-            FixedTarget::Freeze => assert_eq!(doc.camera, before.camera),
-            FixedTarget::Camera => assert_eq!(doc.freeze, before.freeze),
-        }
-    }
-    #[test]
-    fn clear_fixed_real_confirmation_delete_adopts_one_undo_and_initial_delete_also_adopts() {
-        let render = render_state();
-        for content in [true, false] {
-            for target in [FixedTarget::Freeze, FixedTarget::Camera] {
-                let before = fixture(content);
-                let mut h = harness(&render, before.clone());
-                h.run_steps(3);
-                if content {
-                    ask(&mut h, target);
-                    assert_eq!(edit(h.state()).revision, 0);
-                    click(&mut h, "消す");
-                } else {
-                    click(
-                        &mut h,
-                        match target {
-                            FixedTarget::Freeze => "動かさない範囲を使用",
-                            FixedTarget::Camera => "カメラ",
-                        },
-                    );
-                }
-                assert!(matches!(
-                    session(h.state()).phase,
-                    LoopAnimPhase::Editing(_)
-                ));
-                let deleted = edit(h.state()).doc.clone();
-                match target {
-                    FixedTarget::Freeze => assert!(deleted.freeze.is_none()),
-                    FixedTarget::Camera => assert!(deleted.camera.is_none()),
-                }
-                assert_other(&deleted, &before, target);
-                assert_eq!(edit(h.state()).revision, 1);
-                history(&mut h, false);
-                assert_eq!(*edit(h.state()).doc, before);
-                assert_eq!(edit(h.state()).revision, 2);
-                history(&mut h, false);
-                assert_eq!(edit(h.state()).revision, 2, "only one undo entry");
-                history(&mut h, true);
-                assert_eq!(edit(h.state()).doc, deleted);
-                assert_eq!(edit(h.state()).revision, 3);
-            }
-        }
-    }
-    #[test]
-    fn clear_fixed_cancel_button_title_cross_escape_and_space_preserve_document_and_history() {
-        let render = render_state();
-        for target in [FixedTarget::Freeze, FixedTarget::Camera] {
-            for button in ["やめる", "×", "Esc"] {
-                let before = fixture(true);
-                let mut h = harness(&render, before.clone());
-                h.run_steps(3);
-                ask(&mut h, target);
-                for size in [egui::vec2(1093., 614.), egui::vec2(546.5, 307.)] {
-                    h.set_size(size);
-                    h.run_steps(3);
-                    let bounds = h.ctx.content_rect();
-                    for label in [
-                        match target {
-                            FixedTarget::Freeze => {
-                                "動かさない範囲の設定を消します。よろしいですか？"
-                            }
-                            FixedTarget::Camera => "カメラの設定を消します。よろしいですか？",
-                        },
-                        "消す",
-                        "やめる",
-                        "×",
-                    ] {
-                        assert!(
-                            bounds
-                                .expand(1.)
-                                .contains_rect(h.get_by_label(label).rect()),
-                            "{label} clipped at {size:?}"
-                        );
-                    }
-                }
-                if button == "Esc" {
-                    edge(&mut h, egui::Key::Escape, true, egui::Modifiers::NONE);
-                    edge(&mut h, egui::Key::Escape, false, egui::Modifiers::NONE);
-                } else {
-                    click(&mut h, button);
-                }
-                assert!(!h.state().close);
-                assert!(matches!(
-                    session(h.state()).phase,
-                    LoopAnimPhase::Editing(_)
-                ));
-                assert_eq!(*edit(h.state()).doc, before);
-                assert_eq!(edit(h.state()).revision, 0);
-                history(&mut h, false);
-                assert_eq!(edit(h.state()).revision, 0);
-            }
-        }
-    }
-    #[test]
-    fn clear_fixed_enter_does_not_confirm_or_close_the_child() {
-        let render = render_state();
-        for target in [FixedTarget::Freeze, FixedTarget::Camera] {
-            let before = fixture(true);
-            let mut h = harness(&render, before.clone());
-            h.run_steps(3);
-            ask(&mut h, target);
-            edge(&mut h, egui::Key::Enter, true, egui::Modifiers::NONE);
-            edge(&mut h, egui::Key::Enter, false, egui::Modifiers::NONE);
-            assert!(matches!(
-                session(h.state()).phase,
-                LoopAnimPhase::ConfirmClearFixed { .. }
-            ));
-            assert_eq!(*edit(h.state()).doc, before);
-            assert_eq!(edit(h.state()).revision, 0);
-            assert!(!h.state().close);
-        }
-    }
 
-    #[test]
-    fn clear_fixed_space_press_cannot_cross_clear_or_reset_child_into_playback() {
-        let render = render_state();
-        for reset in [false, true] {
-            for button in if reset {
-                vec!["キャンセル", "リセット", "×", "Esc"]
-            } else {
-                vec!["やめる", "消す", "×", "Esc"]
-            } {
-                let mut h = harness(&render, fixture(true));
-                h.run_steps(3);
-                if reset {
-                    click(&mut h, "作業をリセット");
-                } else {
-                    ask(&mut h, FixedTarget::Freeze);
-                }
-                // Remove button focus through an actual background pointer click.
-                h.input_mut().events = vec![egui::Event::PointerButton {
-                    pos: egui::pos2(30., 30.),
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                }];
-                h.run_steps(1);
-                h.input_mut().events = vec![egui::Event::PointerButton {
-                    pos: egui::pos2(30., 30.),
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::NONE,
-                }];
-                h.run_steps(1);
-                edge(&mut h, egui::Key::Space, true, egui::Modifiers::NONE);
-                assert!(
-                    h.state().consumed_space,
-                    "child consumes the actual Space event"
-                );
-                if button == "Esc" {
-                    edge(&mut h, egui::Key::Escape, true, egui::Modifiers::NONE);
-                    edge(&mut h, egui::Key::Escape, false, egui::Modifiers::NONE);
-                } else {
-                    click(&mut h, button);
-                }
-                edge(&mut h, egui::Key::Space, false, egui::Modifiers::NONE);
-                assert!(h.state().consumed_space);
-                assert!(!h.state().close);
-                assert!(matches!(
-                    session(h.state()).ui.playback,
-                    Playback::Paused(_)
-                ));
-            }
-        }
-    }
-    #[test]
-    fn clear_fixed_freeze_delete_discards_only_its_selected_unconfirmed_input_before_real_undo() {
-        let render = render_state();
-        for content in [true, false] {
-            for selected in [true, false] {
-                let mut doc = fixture(content);
-                let layer = super::super::tests::document().layers.remove(0);
-                doc.layers.push(layer);
-                let before = doc.clone();
-                let mut h = harness(&render, doc);
-                h.run_steps(3);
-                {
-                    let s = session_mut(h.state_mut());
-                    s.ui.selected_layer = if selected { None } else { Some(1) };
-                    s.ui.canvas_mode = CanvasMode::Range;
-                    s.ui.mask.tool = crate::app::LocalAdjustMaskTool::Polygon;
-                    s.ui.mask.polygon = vec![[1., 1.], [2., 2.]];
-                    s.ui.mask.selected_shape = Some(0);
-                }
-                click(&mut h, "動かさない範囲を使用");
-                if content {
-                    click(&mut h, "消す");
-                }
-                if selected {
-                    assert!(session(h.state()).ui.mask.polygon.is_empty());
-                    assert!(session(h.state()).ui.mask.selected_shape.is_none());
-                    history(&mut h, false);
-                    assert_eq!(*edit(h.state()).doc, before);
-                } else {
-                    assert_eq!(session(h.state()).ui.mask.polygon.len(), 2);
-                    assert_eq!(session(h.state()).ui.mask.selected_shape, Some(0));
-                }
-            }
-        }
-    }
     fn aspect(h: &mut Harness, ratio: AspectRatio) {
         click(h, "縦横比");
         click(h, ratio.label());
@@ -976,8 +664,7 @@ mod gpu_tests {
         h.run_steps(3);
         preset(&mut h);
         let camera = edit(h.state()).doc.camera.unwrap();
-        ask(&mut h, FixedTarget::Camera);
-        click(&mut h, "消す");
+        click(&mut h, "カメラを削除");
         aspect(&mut h, AspectRatio::Square);
         history(&mut h, false);
         assert_eq!(edit(h.state()).doc.camera, Some(camera));
@@ -1021,98 +708,22 @@ mod gpu_tests {
         validate_camera_ui(h.state());
     }
     #[test]
-    fn clear_fixed_cancel_keeps_selected_freeze_unconfirmed_polygon() {
+    fn fixed_delete_is_immediate_and_undo_restores_configuration() {
         let render = render_state();
-        let mut h = harness(&render, fixture(true));
+        let before = fixture(true);
+        let mut h = harness(&render, before.clone());
         h.run_steps(3);
-        {
-            let s = session_mut(h.state_mut());
-            s.ui.canvas_mode = CanvasMode::Range;
-            s.ui.mask.tool = crate::app::LocalAdjustMaskTool::Polygon;
-            s.ui.mask.polygon = vec![[1., 1.], [2., 2.]];
-            s.ui.mask.selected_shape = Some(0);
-        }
-        ask(&mut h, FixedTarget::Freeze);
-        click(&mut h, "やめる");
-        assert_eq!(session(h.state()).ui.mask.polygon.len(), 2);
-        assert_eq!(session(h.state()).ui.mask.selected_shape, Some(0));
-    }
-    #[test]
-    fn clear_fixed_active_stroke_cannot_open_confirmation() {
-        let render = render_state();
-        let mut h = harness(&render, fixture(true));
-        h.run_steps(3);
-        session_mut(h.state_mut()).ui.canvas_mode = CanvasMode::Range;
-        h.input_mut().events = vec![
-            egui::Event::PointerMoved(egui::pos2(350., 250.)),
-            egui::Event::PointerButton {
-                pos: egui::pos2(350., 250.),
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::NONE,
-            },
-        ];
-        h.run_steps(2);
-        assert!(edit(h.state()).stroke.is_some());
-        assert!(
-            h.get_by_label("動かさない範囲を使用")
-                .accesskit_node()
-                .is_disabled()
-        );
-        let ctx = h.ctx.clone();
-        let d = h.state_mut();
-        let mut s = d.app.loop_anim.take().unwrap();
-        d.app.apply_loop_anim_modal_action(
-            &mut s.0,
-            ModalAction::AskClearFixed(FixedTarget::Freeze),
-            &ctx,
-        );
-        d.app.loop_anim = Some(s);
+        click(&mut h, "動かさない範囲を削除");
         assert!(matches!(
             session(h.state()).phase,
             LoopAnimPhase::Editing(_)
         ));
-        assert!(edit(h.state()).stroke.is_some());
-    }
-
-    #[test]
-    fn clear_fixed_confirmation_user_exit_and_remote_close_flush_the_unchanged_settings() {
-        let render = render_state();
-        for target in [FixedTarget::Freeze, FixedTarget::Camera] {
-            for reason in [
-                LoopAnimCloseReason::User,
-                LoopAnimCloseReason::AppExit,
-                LoopAnimCloseReason::RemoteAcquired,
-            ] {
-                let mut h = harness(&render, fixture(true));
-                let mut doc = super::super::c2_tests::prepare_file(&mut h.state_mut().app);
-                let settings = fixture(true);
-                doc.freeze = settings.freeze;
-                doc.camera = settings.camera;
-                doc.period_s = 4.;
-                edit_mut(h.state_mut()).adopt(doc.clone(), false).unwrap();
-                let key = opening::source_key(&doc.source);
-                let data = crate::data_dir::get();
-                let mut owner = LoopAnimDraftProcessOwner::start(data.clone()).unwrap();
-                h.state_mut().app.loop_anim_draft_writer = Some(owner.client());
-                session_mut(h.state_mut()).autosave = Some(LoopAnimAutosave::new(key.clone(), 0));
-                h.run_steps(3);
-                ask(&mut h, target);
-                h.state_mut().app.close_loop_anim(reason);
-                owner.shutdown_and_join();
-                assert!(owner.client().errors().is_empty());
-                assert_eq!(
-                    store::read_draft(&data, &key, doc.source.clone()).unwrap(),
-                    Some(doc)
-                );
-                let deadline = Instant::now() + std::time::Duration::from_secs(30);
-                while h.state().app.loop_anim_tail.is_some() {
-                    let ctx = h.ctx.clone();
-                    h.state_mut().app.poll_loop_anim_tail(&ctx);
-                    assert!(Instant::now() < deadline);
-                    std::thread::yield_now();
-                }
-            }
-        }
+        assert!(edit(h.state()).doc.freeze.is_none());
+        history(&mut h, false);
+        assert_eq!(*edit(h.state()).doc, before);
+        click(&mut h, "カメラを削除");
+        assert!(edit(h.state()).doc.camera.is_none());
+        history(&mut h, false);
+        assert_eq!(*edit(h.state()).doc, before);
     }
 }

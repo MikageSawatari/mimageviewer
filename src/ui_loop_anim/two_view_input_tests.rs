@@ -24,14 +24,14 @@ fn full_panel_contents(ui: &mut egui::Ui, session: &mut Session) {
     let LoopAnimPhase::Editing(edit) = &mut session.phase else { panic!() };
     let before = session.ui.mask.clone();
     let mut next = (*edit.doc).clone();
-    let (changed, _) = panel_body_with_target(ui, &mut next, &mut session.ui, None,
+    let changed = panel_body_with_target(ui, &mut next, &mut session.ui, None,
         &mut |state, id, mode| set_canvas_target(edit, state, id, mode));
     edit.mask_ui_changed(&mut session.ui, &before);
     if changed { edit.adopt(next, false).unwrap(); }
 }
 
 #[test]
-fn two_view_headings_stay_inside_frames_and_edit_heading_click_places_point() {
+fn two_view_headings_above_images_ignore_click_and_preserve_work_coordinates() {
     let _input = crate::key_input::lock_test_input();
     let render = render_state();
     for aspect in AspectRatio::ALL {
@@ -72,7 +72,7 @@ fn two_view_headings_stay_inside_frames_and_edit_heading_click_places_point() {
                     // Same row height as the product's modal layout (row height, not font size).
                     let layout =
                         ModalLayout::new(ctx.content_rect(), row, ui.spacing().item_spacing.y);
-                    *frames = split_canvas(layout.canvas, aspect.ratio(edit(&s).doc.work_size) > 1.);
+                    *frames = canvas_views(ui.ctx(), layout.canvas, aspect.ratio(edit(&s).doc.work_size) > 1.);
                     draw_session_with_input(
                         &ctx,
                         &mut s,
@@ -102,16 +102,14 @@ fn two_view_headings_stay_inside_frames_and_edit_heading_click_places_point() {
                 .collect();
             assert_eq!(headings.len(), 1);
             let heading = headings[0];
-            assert!(frame.contains_rect(
-                egui::Rect::from_min_size(heading.pos, heading.galley.size()).expand(3.)
-            ));
-            assert_eq!(heading.pos, frame.min + egui::vec2(8., 8.));
+            assert!(heading.pos.y + heading.galley.size().y <= frame.top());
+            assert_eq!(heading.pos.x, frame.left()+8.);
             let faded_in: Vec<_> = color_texts
                 .iter()
                 .filter(|text| text.galley.job.text == label)
                 .collect();
             assert_eq!(faded_in.len(), 1);
-            let weak = ctx.global_style().visuals.weak_text_color();
+            let weak = ctx.global_style().visuals.text_color();
             assert_eq!(faded_in[0].fallback_color, weak);
             // The galley's own section colour wins over fallback_color when painted.
             assert!(!faded_in[0].galley.job.sections.is_empty());
@@ -128,8 +126,9 @@ fn two_view_headings_stay_inside_frames_and_edit_heading_click_places_point() {
             s.ui.zoom,
             s.ui.pan,
         )
-        .inverse(click)
+        .inverse(frames.0.center())
         .unwrap();
+        for click in [click, frames.0.center()] {
         for pressed in [true, false] {
             ctx.run_ui(
                 egui::RawInput {
@@ -158,10 +157,11 @@ fn two_view_headings_stay_inside_frames_and_edit_heading_click_places_point() {
             )
             .drop_without_applying_deltas();
         }
+        }
         assert_eq!(
             s.ui.path.len(),
             1,
-            "heading must not intercept the edit canvas press"
+            "heading ignores the press, image receives the press"
         );
         for axis in 0..2 {
             // f32 rounding through the zoom-3 transform; 1e-4 is under 0.3 px of the work image.
@@ -509,7 +509,7 @@ fn two_view_child_return_wheel_uses_child_pointer_position() {
         let mut preview_rect = egui::Rect::NOTHING;
         ctx.run_ui(egui::RawInput { focused: true, screen_rect: Some(screen), ..Default::default() }, |ui| {
             let row = ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Heading));
-            (edit_rect, preview_rect) = split_canvas(ModalLayout::new(screen, row, ui.spacing().item_spacing.y).canvas, true);
+            (edit_rect, preview_rect) = canvas_views(ui.ctx(), ModalLayout::new(screen, row, ui.spacing().item_spacing.y).canvas, true);
         }).drop_without_applying_deltas();
         // Establish a genuine old position in the editing half.
         ctx.run_ui(egui::RawInput { focused: true, screen_rect: Some(screen),

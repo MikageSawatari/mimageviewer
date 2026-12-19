@@ -259,6 +259,8 @@ pub struct LoopAnimDoc {
     pub underlay: [u8; 3],
     pub layers: Vec<LoopAnimLayer>,
     pub freeze: Option<AnimMask>,
+    pub freeze_enabled: bool,
+    pub camera_enabled: bool,
     pub camera: Option<CameraMotion>,
 }
 
@@ -872,8 +874,15 @@ struct DocWire {
     period_s: f32,
     underlay: [u8; 3],
     layers: Vec<LoopAnimLayer>,
+    #[serde(default = "enabled_default")]
+    freeze_enabled: bool,
+    #[serde(default = "enabled_default")]
+    camera_enabled: bool,
     freeze: Option<AnimMask>,
     camera: Option<CameraMotion>,
+}
+fn enabled_default() -> bool {
+    true
 }
 impl DocWire {
     fn document(self, source: LoopAnimSource) -> LoopAnimDoc {
@@ -884,6 +893,8 @@ impl DocWire {
             period_s: self.period_s,
             underlay: self.underlay,
             layers: self.layers,
+            freeze_enabled: self.freeze_enabled,
+            camera_enabled: self.camera_enabled,
             freeze: self.freeze,
             camera: self.camera,
         }
@@ -991,6 +1002,8 @@ impl LoopAnimDoc {
             period_s: limits::PERIOD.default,
             underlay,
             layers: Vec::new(),
+            freeze_enabled: true,
+            camera_enabled: true,
             freeze: None,
             camera: None,
         }
@@ -1021,6 +1034,8 @@ impl LoopAnimDoc {
             period_s: f32,
             underlay: [u8; 3],
             layers: &'a [LoopAnimLayer],
+            freeze_enabled: bool,
+            camera_enabled: bool,
             freeze: &'a Option<AnimMask>,
             camera: Option<CameraMotion>,
         }
@@ -1030,6 +1045,8 @@ impl LoopAnimDoc {
             period_s: self.period_s,
             underlay: self.underlay,
             layers: &self.layers,
+            freeze_enabled: self.freeze_enabled,
+            camera_enabled: self.camera_enabled,
             freeze: &self.freeze,
             camera: self.camera,
         })
@@ -2182,7 +2199,7 @@ impl LoopAnimExportOptions {
         if self.format == ExportFormat::Gif && self.repeats != 1 {
             return Err(invalid("GIFは1ループを書き出します"));
         }
-        if let Some(camera) = doc.camera {
+        if let Some(camera) = doc.camera.filter(|_| doc.camera_enabled) {
             validate_camera(camera, doc.work_size, Some(self.aspect))?;
         }
         if !self.long_edge_candidates(doc).contains(&self.long_edge) {
@@ -2191,7 +2208,10 @@ impl LoopAnimExportOptions {
         Ok(())
     }
     fn base_size_pixels(&self, doc: &LoopAnimDoc) -> [f64; 2] {
-        let aspect = doc.camera.map_or(self.aspect, |c| c.aspect);
+        let aspect = doc
+            .camera
+            .filter(|_| doc.camera_enabled)
+            .map_or(self.aspect, |c| c.aspect);
         let [w, h] = doc.work_size.map(f64::from);
         match aspect {
             AspectRatio::Source => [w, h],
@@ -2212,7 +2232,10 @@ impl LoopAnimExportOptions {
         }
     }
     pub fn available_size(&self, doc: &LoopAnimDoc) -> [f32; 2] {
-        let zoom = doc.camera.map_or(1., |c| c.start.zoom.max(c.middle.zoom));
+        let zoom = doc
+            .camera
+            .filter(|_| doc.camera_enabled)
+            .map_or(1., |c| c.start.zoom.max(c.middle.zoom));
         self.base_size_pixels(doc)
             .map(|edge| floor_available_edge(edge, zoom) as f32)
     }
@@ -2221,7 +2244,10 @@ impl LoopAnimExportOptions {
     pub fn preview_size(&self, doc: &LoopAnimDoc) -> [u32; 2] {
         let available = self.available_size(doc);
         let options = Self {
-            aspect: doc.camera.map_or(self.aspect, |c| c.aspect),
+            aspect: doc
+                .camera
+                .filter(|_| doc.camera_enabled)
+                .map_or(self.aspect, |c| c.aspect),
             long_edge: available[0].max(available[1]).max(1.) as u32,
             ..self.clone()
         };
