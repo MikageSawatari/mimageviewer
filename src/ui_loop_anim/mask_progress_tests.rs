@@ -166,6 +166,7 @@ mod gpu_tests {
                         &crate::keymap::Keymap::default(),
                         Some(&render),
                         true,
+                        crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
                     )
                     .unwrap();
                     assert!(!close);
@@ -621,8 +622,8 @@ mod gpu_tests {
                 "領域を分ける",
                 "対象",
                 "別の効果",
-                "中心を置く",
-                "範囲を編集",
+                "画面で中心を置く",
+                "画面で範囲を描く",
                 if playing { "停止" } else { "再生" },
                 "縦横比",
                 "書き出し...",

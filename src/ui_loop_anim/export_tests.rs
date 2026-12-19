@@ -546,6 +546,7 @@ mod gpu_tests {
                                 &crate::keymap::Keymap::default(),
                                 None,
                                 false,
+                                crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
                             )
                             .unwrap();
                             data.1 |= close;
@@ -644,6 +645,7 @@ mod gpu_tests {
                         &crate::keymap::Keymap::default(),
                         None,
                         false,
+                        crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
                     )
                     .unwrap();
                 })
@@ -838,6 +840,7 @@ mod gpu_tests {
                 &keymap,
                 Some(&render),
                 false,
+                crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
             )
             .unwrap();
             assert!(!close && request.is_none());
@@ -886,6 +889,7 @@ mod gpu_tests {
                 &keymap,
                 Some(&render),
                 false,
+                crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
             )
             .unwrap();
             assert!(!close && request.is_none());

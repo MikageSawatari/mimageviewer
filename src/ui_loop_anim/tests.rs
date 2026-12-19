@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::{AppTestEnvForTest, setup_app_for_test};
+use egui_kittest::kittest::NodeT;
 use std::path::PathBuf;
 
 // Panel-only fixtures have no Editing/GPU payloads. Product panels supply the
@@ -53,6 +54,91 @@ pub(super) fn modal_text_shapes(ctx: &egui::Context) -> Vec<egui::epaint::TextSh
 }
 
 #[test]
+fn canvas_mode_buttons_sections_accessibility_and_tool_selection() {
+    use egui_kittest::kittest::Queryable;
+    for kind in EffectKind::ALL {
+        let mut doc = document();
+        doc.layers.truncate(1);
+        doc.layers[0].effect = kind.effect();
+        doc.layers[0].mask.source = local_adjust_core::LocalMask::RasterVector(
+            local_adjust_core::RasterVectorMask::empty(64, 64),
+        );
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(400., 2200.))
+            .build_ui_state(
+                |ui, (doc, state)| {
+                    panel_body(ui, doc, state, None);
+                },
+                (doc, state()),
+            );
+        h.run();
+        let point = matches!(
+            kind,
+            EffectKind::Flow | EffectKind::Sway | EffectKind::Ripple
+        );
+        let effect_label = if kind == EffectKind::Ripple {
+            "画面で中心を置く"
+        } else {
+            "画面で線を置く"
+        };
+        assert_eq!(h.query_by_label(effect_label).is_some(), point);
+        assert_eq!(h.query_by_label("画面で範囲を描く").is_some(), point);
+        if !point {
+            continue;
+        }
+        assert!(
+            h.get_by_label(effect_label).rect().bottom()
+                < h.get_by_label("動かす範囲").rect().top()
+        );
+        assert!(
+            h.get_by_label("画面で範囲を描く").rect().top()
+                >= h.get_by_label("動かす範囲").rect().bottom()
+        );
+        for (mode, label) in [
+            (CanvasMode::Range, "画面で範囲を描く"),
+            (CanvasMode::Effect, effect_label),
+        ] {
+            h.get_by_label(label).click();
+            h.run();
+            assert_eq!(h.state().1.canvas_mode, mode);
+            for (button, selected) in [
+                (effect_label, mode == CanvasMode::Effect),
+                ("画面で範囲を描く", mode == CanvasMode::Range),
+            ] {
+                let node = h.get_by_label(button);
+                assert_eq!(node.accesskit_node().role(), egui::accesskit::Role::Button);
+                assert_eq!(
+                    node.accesskit_node().toggled(),
+                    Some(if selected {
+                        egui::accesskit::Toggled::True
+                    } else {
+                        egui::accesskit::Toggled::False
+                    })
+                );
+            }
+        }
+        h.get_by_label("筆").click();
+        h.run();
+        assert_eq!(h.state().1.canvas_mode, CanvasMode::Range);
+        assert_eq!(
+            h.get_by_label("画面で範囲を描く")
+                .accesskit_node()
+                .toggled(),
+            Some(egui::accesskit::Toggled::True)
+        );
+        let freeze = h.state().0.layers[0].mask.clone();
+        h.state_mut().0.freeze = Some(freeze);
+        h.state_mut().1.selected_layer = None;
+        h.run();
+        for label in ["画面で線を置く", "画面で中心を置く", "画面で範囲を描く"]
+        {
+            assert!(h.query_by_label(label).is_none());
+        }
+    }
+}
+
+#[test]
 fn two_view_effect_guidance_only_for_point_effect_mode() {
     use egui_kittest::kittest::Queryable;
     let path_hint = "編集の画面でクリックして点を置き、ダブルクリックか「線を確定」で決めます。";
@@ -91,9 +177,15 @@ fn two_view_effect_guidance_only_for_point_effect_mode() {
                 let hint = h
                     .get_by_label(if path { path_hint } else { ripple_hint })
                     .rect();
-                let button = h.get_by_label("範囲を編集").rect();
+                let button = h
+                    .get_by_label(if path {
+                        "画面で線を置く"
+                    } else {
+                        "画面で中心を置く"
+                    })
+                    .rect();
                 assert!(hint.top() >= button.bottom());
-                assert!(hint.bottom() <= h.get_by_label("効果の名前").rect().top());
+                assert!(hint.bottom() <= h.get_by_label("動かす範囲").rect().top());
             }
         }
     }

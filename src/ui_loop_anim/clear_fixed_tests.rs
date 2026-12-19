@@ -274,6 +274,7 @@ mod gpu_tests {
                         &d.app.keymap,
                         Some(&render),
                         false,
+                        crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
                     )
                     .unwrap();
                     assert!(job.is_none());

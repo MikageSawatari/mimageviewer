@@ -80,7 +80,7 @@ fn two_view_headings_stay_inside_frames_and_edit_heading_click_places_point() {
                         &crate::keymap::Keymap::default(),
                         Some(&render),
                         false,
-                    )
+                     crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors())
                     .unwrap();
                     *texts = super::super::tests::modal_text_shapes(&ctx);
                 },
@@ -152,7 +152,7 @@ fn two_view_headings_stay_inside_frames_and_edit_heading_click_places_point() {
                         &crate::keymap::Keymap::default(),
                         Some(&render),
                         false,
-                    )
+                     crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors())
                     .unwrap();
                 },
             )
@@ -234,7 +234,7 @@ fn two_view_full_range_hint_brush_key_and_manual_brush_reclick() {
         .with_size(egui::vec2(400., 1800.))
         .build_ui_state(full_panel, s);
     h.run();
-    h.get_by_label("範囲を編集").click(); h.run();
+    h.get_by_label("画面で範囲を描く").click(); h.run();
     h.get_by_label("「全体」の「元の範囲」を筆で塗るには、マスクの種類を「手動」にします");
     let ctx = h.ctx.clone();
     let s = h.state_mut();
@@ -514,7 +514,7 @@ fn two_view_child_return_wheel_uses_child_pointer_position() {
         // Establish a genuine old position in the editing half.
         ctx.run_ui(egui::RawInput { focused: true, screen_rect: Some(screen),
             events: vec![egui::Event::PointerMoved(edit_rect.center())], ..Default::default() }, |ui| {
-            draw_session_with_input(ui.ctx(), &mut s, Instant::now(), &crate::keymap::Keymap::default(), Some(&render), false).unwrap();
+            draw_session_with_input(ui.ctx(), &mut s, Instant::now(), &crate::keymap::Keymap::default(), Some(&render), false, crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors()).unwrap();
         }).drop_without_applying_deltas();
         let LoopAnimPhase::Editing(edit) = std::mem::replace(&mut s.phase,
             LoopAnimPhase::Loading(Loading::Failed(String::new()))) else { panic!() };
@@ -528,7 +528,7 @@ fn two_view_child_return_wheel_uses_child_pointer_position() {
             focused: true,
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 800.))),
             events: child_events, ..Default::default()
-        }, |ui| { draw_session_with_input(ui.ctx(), &mut s, Instant::now(), &crate::keymap::Keymap::default(), Some(&render), false).unwrap(); })
+        }, |ui| { draw_session_with_input(ui.ctx(), &mut s, Instant::now(), &crate::keymap::Keymap::default(), Some(&render), false, crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors()).unwrap(); })
             .drop_without_applying_deltas();
         let mut app = super::super::tests::app();
         // A release keeps interact_pos alive in this frame even after PointerGone.
@@ -539,7 +539,7 @@ fn two_view_child_return_wheel_uses_child_pointer_position() {
         }
         ctx.run_ui(egui::RawInput { focused: true, screen_rect: Some(screen),
             events: exit_events, ..Default::default() }, |ui| {
-            draw_session_with_input(ui.ctx(), &mut s, Instant::now(), &crate::keymap::Keymap::default(), Some(&render), false).unwrap();
+            draw_session_with_input(ui.ctx(), &mut s, Instant::now(), &crate::keymap::Keymap::default(), Some(&render), false, crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors()).unwrap();
             if gone {
                 assert_eq!(ui.ctx().input(|i| i.pointer.latest_pos()), None);
                 assert_eq!(ui.ctx().input(|i| i.pointer.interact_pos()), Some(p));
@@ -551,7 +551,7 @@ fn two_view_child_return_wheel_uses_child_pointer_position() {
         if let egui::Event::MouseWheel { modifiers, .. } = &mut wheel { modifiers.shift = shift; }
         let radius = s.ui.mask.radius;
         ctx.run_ui(egui::RawInput { focused: true, screen_rect: Some(screen), events: vec![wheel], ..Default::default() }, |ui| {
-            draw_session_with_input(ui.ctx(), &mut s, Instant::now(), &crate::keymap::Keymap::default(), Some(&render), false).unwrap();
+            draw_session_with_input(ui.ctx(), &mut s, Instant::now(), &crate::keymap::Keymap::default(), Some(&render), false, crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors()).unwrap();
         }).drop_without_applying_deltas();
         assert_eq!(s.ui.zoom, 1.);
         assert_eq!(s.ui.mask.radius, radius);
@@ -572,7 +572,7 @@ fn two_view_show_mask_escape_is_consumed_without_closing() {
         events: key(egui::Key::Escape, egui::Modifiers::NONE), ..Default::default()
     }, |ui| {
         crate::keyboard_input::cache_keyboard_owner(ui.ctx(), crate::keyboard_input::KeyboardOwner::Modal);
-        let (close, _, _) = draw_session_with_input(ui.ctx(), &mut s, Instant::now(), &keymap, Some(&render), false).unwrap();
+        let (close, _, _) = draw_session_with_input(ui.ctx(), &mut s, Instant::now(), &keymap, Some(&render), false, crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors()).unwrap();
         assert!(!close);
     }).drop_without_applying_deltas();
     assert_eq!(edit(&s).doc, before);
@@ -682,11 +682,11 @@ fn two_view_panel_selection_deletion_and_mode_buttons_use_transition() {
     h.get_by_label("B").click(); h.run();
     assert_eq!(h.state().ui.canvas_mode, CanvasMode::Effect);
     assert!(h.state().ui.path.is_empty());
-    h.get_by_label("範囲を編集").click(); h.run();
+    h.get_by_label("画面で範囲を描く").click(); h.run();
     assert_eq!(canvas_input_owner(&edit(h.state()).doc, &h.state().ui), InputOwner::Mask);
-    h.get_by_label("中心を置く").click(); h.run();
+    h.get_by_label("画面で中心を置く").click(); h.run();
     assert_eq!(canvas_input_owner(&edit(h.state()).doc, &h.state().ui), InputOwner::Effect);
-    h.get_by_label("範囲を編集").click(); h.run();
+    h.get_by_label("画面で範囲を描く").click(); h.run();
     h.get_all_by_label("削除").nth(1).unwrap().click(); h.run();
     assert_eq!(h.state().ui.selected_layer, Some(1));
     assert_eq!(h.state().ui.canvas_mode, CanvasMode::Effect);

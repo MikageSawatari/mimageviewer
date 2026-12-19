@@ -226,6 +226,7 @@ fn c2_corrupt_draft_esc_preserves_row_and_missing_material_never_adopts() {
                 &crate::keymap::Keymap::default(),
                 None,
                 false,
+                crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
             )
             .unwrap();
             close = outcome.0;
@@ -521,6 +522,7 @@ pub(super) mod gpu_tests {
                     &crate::keymap::Keymap::default(),
                     Some(&render),
                     false,
+                    crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
                 )
                 .unwrap();
                 assert!(!close);

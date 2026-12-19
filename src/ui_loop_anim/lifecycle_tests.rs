@@ -142,6 +142,7 @@ fn loading_escape_closes_without_adoption_and_cancels_source() {
                 &crate::keymap::Keymap::default(),
                 None,
                 false,
+                crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
             )
             .unwrap();
             close = requested;
@@ -186,6 +187,7 @@ fn loading_cancel_button_is_visible_and_clickable_at_small_screen_and_double_sca
                     &crate::keymap::Keymap::default(),
                     None,
                     false,
+                    crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
                 )
                 .unwrap();
                 assert!(request.is_none());
@@ -774,6 +776,7 @@ pub(super) mod gpu_tests {
                     &keymap,
                     None,
                     true,
+                    crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
                 )
                 .unwrap();
                 assert!(!close);

@@ -574,6 +574,7 @@ impl App {
         let Some(mut session) = self.loop_anim.take() else {
             return;
         };
+        let overlay_colors = self.local_adjust_mask_color_preset.colors();
         let now = Instant::now();
         let began = now;
         // A pre-adoption child owns this delivery before a ready worker can
@@ -591,6 +592,7 @@ impl App {
                 &self.keymap,
                 self.wgpu_render_state.as_ref(),
                 self.subject_matte_path.is_some(),
+                overlay_colors,
             )
         });
         if !matches!(
@@ -630,6 +632,7 @@ impl App {
                 &self.keymap,
                 self.wgpu_render_state.as_ref(),
                 self.subject_matte_path.is_some(),
+                overlay_colors,
             )
         });
         let (close, mask_request, action) = match outcome {
@@ -1523,6 +1526,37 @@ fn cycles(ui: &mut egui::Ui, value: &mut u32, period: f32) -> bool {
     changed
 }
 
+fn effect_canvas_button(
+    ui: &mut egui::Ui,
+    state: &mut LoopAnimUiState,
+    id: u32,
+    ripple: bool,
+    set_target: &mut impl FnMut(&mut LoopAnimUiState, Option<u32>, CanvasMode),
+) {
+    let label = if ripple {
+        "画面で中心を置く"
+    } else {
+        "画面で線を置く"
+    };
+    if ui
+        .add(
+            egui::Button::new(label)
+                .frame(true)
+                .selected(state.canvas_mode == CanvasMode::Effect),
+        )
+        .clicked()
+    {
+        set_target(state, Some(id), CanvasMode::Effect);
+    }
+    if state.canvas_mode == CanvasMode::Effect {
+        ui.label(if ripple {
+            "編集の画面でクリックして中心を置き、中心をドラッグして動かします。"
+        } else {
+            "編集の画面でクリックして点を置き、ダブルクリックか「線を確定」で決めます。"
+        });
+    }
+}
+
 fn effect_controls(
     ui: &mut egui::Ui,
     effect: &mut LoopAnimEffect,
@@ -1616,7 +1650,6 @@ fn effect_controls(
             changed |= cycles(ui, &mut p.cycles, period);
         }
         LoopAnimEffect::Ripple(p) => {
-            ui.label("キャンバスのクリックで中心を追加します (最大 4 点)");
             changed |= knob(ui, "強さ", &mut p.strength, RIPPLE_STRENGTH);
             changed |= knob(ui, "波の長さ", &mut p.wavelength, RIPPLE_WAVELENGTH);
             changed |= knob(ui, "広がる半径", &mut p.radius, RIPPLE_RADIUS);
@@ -1994,46 +2027,21 @@ fn panel_body_with_target(
         .find(|layer| Some(layer.id) == state.selected_layer)
     {
         ui.push_id(layer.id, |ui| {
-            if point_effect(&layer.effect) {
-                ui.horizontal(|ui| {
-                    let label = if matches!(layer.effect, LoopAnimEffect::Ripple(_)) {
-                        "中心を置く"
-                    } else {
-                        "線を置く"
-                    };
-                    for (mode, label) in [
-                        (CanvasMode::Effect, label),
-                        (CanvasMode::Range, "範囲を編集"),
-                    ] {
-                        if ui
-                            .selectable_label(state.canvas_mode == mode, label)
-                            .clicked()
-                        {
-                            let id = state.selected_layer;
-                            set_target(state, id, mode);
-                        }
-                    }
-                });
-                let hint = if matches!(layer.effect, LoopAnimEffect::Ripple(_)) {
-                    "編集の画面でクリックして中心を置き、中心をドラッグして動かします。"
-                } else {
-                    "編集の画面でクリックして点を置き、ダブルクリックか「線を確定」で決めます。"
-                };
-                if state.canvas_mode == CanvasMode::Effect {
-                    ui.label(hint);
-                }
-            }
             ui.heading(layer.effect.kind().label());
             let name = crate::ime_focus::show_singleline(ui, &mut layer.name, None, |edit| {
                 edit.char_limit(limits::MAX_NAME_CHARS).desired_width(240.)
             });
             crate::ui_helpers::set_accessibility_label_with(&name.response, || "効果の名前");
             changed |= name.response.changed();
+            if matches!(layer.effect, LoopAnimEffect::Ripple(_)) {
+                effect_canvas_button(ui, state, layer.id, true, set_target);
+            }
             changed |= effect_controls(ui, &mut layer.effect, &mut layer.mask, doc.period_s);
             if matches!(
                 &layer.effect,
                 LoopAnimEffect::Flow(_) | LoopAnimEffect::Sway(_)
             ) {
+                effect_canvas_button(ui, state, layer.id, false, set_target);
                 ui.label(format!("入力中の点: {}", state.path.len()));
                 if ui
                     .add_enabled(
@@ -2056,6 +2064,17 @@ fn panel_body_with_target(
             }
             ui.separator();
             ui.label("動かす範囲");
+            if point_effect(&layer.effect)
+                && ui
+                    .add(
+                        egui::Button::new("画面で範囲を描く")
+                            .frame(true)
+                            .selected(state.canvas_mode == CanvasMode::Range),
+                    )
+                    .clicked()
+            {
+                set_target(state, Some(layer.id), CanvasMode::Range);
+            }
             changed |= mask_controls(ui, &mut layer.mask, doc.work_size);
         });
     }
@@ -2305,6 +2324,7 @@ fn paint_preview(
         &ui.painter().with_clip_rect(rect),
         paint.intersect(rect),
         LoopAnimShaderCallback {
+            overlay_colors: crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
             view: CanvasView::Preview,
             overlay: None,
             preview: edit.preview.clone(),
@@ -2328,15 +2348,25 @@ fn two_view_canvas(
     phase: f32,
     format: ExportFormat,
     input: Option<(&crate::keymap::Keymap, &egui_wgpu::RenderState)>,
+    overlay_colors: crate::app::LocalAdjustMaskPreviewColors,
 ) -> Result<(), String> {
     let (edit_rect, preview_rect) =
         split_canvas(bounds, state.aspect.ratio(edit.doc.work_size) > 1.);
     let result = ui
         .scope_builder(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
             if let Some((keymap, render)) = input {
-                canvas(ui, edit, state, phase, keymap, render, format)
+                canvas(
+                    ui,
+                    edit,
+                    state,
+                    phase,
+                    keymap,
+                    render,
+                    format,
+                    overlay_colors,
+                )
             } else {
-                paint_edit_view(ui, edit, state, phase);
+                paint_edit_view(ui, edit, state, phase, overlay_colors);
                 Ok(())
             }
         })
@@ -2357,6 +2387,7 @@ fn canvas(
     keymap: &crate::keymap::Keymap,
     render: &egui_wgpu::RenderState,
     _format: ExportFormat,
+    overlay_colors: crate::app::LocalAdjustMaskPreviewColors,
 ) -> Result<(), String> {
     use crate::app::LocalAdjustMaskTool as Tool;
     use crate::mask_edit::{
@@ -2718,16 +2749,22 @@ fn canvas(
             ));
         }
     }
-    paint_edit_contents(ui, rect, edit, state, phase, brush);
+    paint_edit_contents(ui, rect, edit, state, phase, brush, overlay_colors);
     Ok(())
 }
 
 // Read-only counterpart of canvas(): no pointer, wheel or keyboard dispatch.
-fn paint_edit_view(ui: &mut egui::Ui, edit: &Editing, state: &LoopAnimUiState, phase: f32) {
+fn paint_edit_view(
+    ui: &mut egui::Ui,
+    edit: &Editing,
+    state: &LoopAnimUiState,
+    phase: f32,
+    overlay_colors: crate::app::LocalAdjustMaskPreviewColors,
+) {
     let rect = ui
         .allocate_exact_size(ui.available_size(), egui::Sense::hover())
         .0;
-    paint_edit_contents(ui, rect, edit, state, phase, None);
+    paint_edit_contents(ui, rect, edit, state, phase, None, overlay_colors);
 }
 
 fn paint_edit_contents(
@@ -2737,6 +2774,7 @@ fn paint_edit_contents(
     state: &LoopAnimUiState,
     phase: f32,
     brush: Option<egui::Shape>,
+    overlay_colors: crate::app::LocalAdjustMaskPreviewColors,
 ) {
     let canvas_from_work =
         CanvasTransform::fit(rect.shrink(8.), edit.doc.work_size, state.zoom, state.pan);
@@ -2749,6 +2787,7 @@ fn paint_edit_contents(
         &painter,
         paint.intersect(rect),
         LoopAnimShaderCallback {
+            overlay_colors,
             view: CanvasView::Edit,
             overlay: mask::mask_ref(doc, slot).map(|_| slot),
             preview: edit.preview.clone(),
@@ -3318,6 +3357,7 @@ fn draw_session_with_input(
     keymap: &crate::keymap::Keymap,
     render: Option<&egui_wgpu::RenderState>,
     subject_available: bool,
+    overlay_colors: crate::app::LocalAdjustMaskPreviewColors,
 ) -> Result<(bool, Option<MaskJobRequest>, ModalAction), String> {
     let panel_wheel = panel_wheel_input(ctx);
     let mask_pending = matches!(session.phase, LoopAnimPhase::MaskJobPending { .. });
@@ -3461,7 +3501,7 @@ fn draw_session_with_input(
                             render.map(|render| (keymap, render))
                         };
                         if let Err(message) = two_view_canvas(ui, layout.canvas, edit, &mut session.ui,
-                            phase, session.export_options.format, input) {
+                            phase, session.export_options.format, input, overlay_colors) {
                             failure = Some(message);
                         }
                     }
@@ -3552,7 +3592,7 @@ fn draw_session_with_input(
                     let phase = session.ui.playback.phase(now, edit.doc.period_s);
                     // This path only paints; even its hover regions cannot edit.
                     let _ = two_view_canvas(ui, layout.canvas, edit, &mut session.ui,
-                        phase, session.export_options.format, None);
+                        phase, session.export_options.format, None, overlay_colors);
                     if matches!(session.ui.playback, Playback::Playing { .. }) {
                         ctx.request_repaint();
                     }

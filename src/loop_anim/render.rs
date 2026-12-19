@@ -10,7 +10,7 @@ use std::sync::{Arc, mpsc};
 
 pub(crate) const SHADER: &str = include_str!("render.wgsl");
 const MAX_MASK_PREVIEWS: u32 = (super::model::limits::MAX_LAYERS + 1) as u32;
-const FRAME_BYTES: u64 = (6 + 8 * 10) * 16;
+const FRAME_BYTES: u64 = (8 + 8 * 10) * 16;
 // One uniform plus the 1x1 R8 fallback for unused preview bindings.
 const DRAW_BYTES: u64 = FRAME_BYTES + 1;
 
@@ -1088,6 +1088,7 @@ pub(crate) enum CanvasView {
 pub(crate) struct LoopAnimShaderCallback {
     pub view: CanvasView,
     pub overlay: Option<SlotId>,
+    pub overlay_colors: crate::app::LocalAdjustMaskPreviewColors,
     pub preview: Arc<LoopAnimPreview>,
     pub doc: Arc<LoopAnimDoc>,
     pub phase: f32,
@@ -1163,6 +1164,16 @@ impl egui_wgpu::CallbackTrait for LoopAnimShaderCallback {
             },
         );
         if self.view == CanvasView::Edit {
+            let colors = self.overlay_colors;
+            for (start, rgb, alpha) in [
+                (344, colors.base_rgb, 155.),
+                (348, colors.boundary_rgb, 235.),
+            ] {
+                for (i, value) in rgb.into_iter().map(f32::from).chain([alpha]).enumerate() {
+                    bytes[(start + i) * 4..(start + i + 1) * 4]
+                        .copy_from_slice(&(value / 255.).to_le_bytes());
+                }
+            }
             // Transient masks may enable their layer above. Disable effects last,
             // preserving mask selectors and layer count for the editing overlay.
             for i in 0..self.doc.layers.len().min(8) {
@@ -1473,6 +1484,7 @@ mod tests {
 
 #[cfg(test)]
 mod gpu_tests {
+    mod mask_overlay;
     mod stage_d;
     use super::super::derive::DeriveWarnings;
     use super::super::model::*;
@@ -1537,6 +1549,7 @@ mod gpu_tests {
                 let jobs = [callback(
                     rect,
                     LoopAnimShaderCallback {
+                        overlay_colors: crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
                         view: CanvasView::Edit,
                         overlay,
                         preview: plain.clone(),
@@ -1694,6 +1707,7 @@ mod gpu_tests {
             &[callback(
                 paint,
                 LoopAnimShaderCallback {
+                    overlay_colors: crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
                     view: CanvasView::Preview,
                     overlay: None,
                     preview,
@@ -2102,6 +2116,7 @@ mod gpu_tests {
                 &[callback(
                     paint,
                     LoopAnimShaderCallback {
+                        overlay_colors: crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
                         view: CanvasView::Preview,
                         overlay: None,
                         preview,
@@ -2229,6 +2244,7 @@ mod gpu_tests {
             &[callback(
                 paint,
                 LoopAnimShaderCallback {
+                    overlay_colors: crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
                     view: CanvasView::Preview,
                     overlay: None,
                     preview,
@@ -2276,6 +2292,7 @@ mod gpu_tests {
                 &[callback(
                     paint,
                     LoopAnimShaderCallback {
+                        overlay_colors: crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
                         view: CanvasView::Preview,
                         overlay: None,
                         preview,
@@ -2347,6 +2364,7 @@ mod gpu_tests {
                 &[callback(
                     paint,
                     LoopAnimShaderCallback {
+                        overlay_colors: crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
                         view: CanvasView::Preview,
                         overlay: None,
                         preview: shown,

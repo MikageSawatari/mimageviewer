@@ -264,6 +264,7 @@ pub(super) mod gpu_tests {
                     keymap,
                     render,
                     ExportFormat::Mp4,
+                    crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
                 )
                 .unwrap();
             });
@@ -384,6 +385,7 @@ pub(super) mod gpu_tests {
                 &crate::keymap::Keymap::default(),
                 render,
                 ExportFormat::Mp4,
+                crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
             )
             .unwrap();
         });
@@ -1767,6 +1769,7 @@ pub(super) mod gpu_tests {
                     &crate::keymap::Keymap::default(),
                     Some(&render),
                     false,
+                    crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
                 )
                 .unwrap();
             },
@@ -1819,6 +1822,7 @@ pub(super) mod gpu_tests {
                         &crate::keymap::Keymap::default(),
                         Some(&render),
                         false,
+                        crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
                     )
                     .unwrap();
                 },

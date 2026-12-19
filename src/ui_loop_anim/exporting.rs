@@ -476,6 +476,7 @@ pub(super) fn paint_frozen_canvas(
         .add(egui_wgpu::Callback::new_paint_callback(
             paint.intersect(rect),
             LoopAnimShaderCallback {
+                overlay_colors: crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
                 view: CanvasView::Preview,
                 overlay: None,
                 preview: edit.preview.clone(),
