@@ -229,6 +229,7 @@ detail into linked documents instead of growing it.
   section of `docs/coding-conventions.md` first.
 - Changes that affect visible UI should include or update snapshot coverage
   when practical (`docs/ui-snapshot-policy.md`).
+- UI-change reviews look at the snapshot images first: `docs/ui-review-checklist.md`.
 - Run the narrowest relevant tests first, then broaden when the change touches
   shared behavior. During iteration use `scripts/test-focused.ps1` or an
   explicit filter (`cargo check -p mimageviewer --bin mimageviewer-core`,
