@@ -81,6 +81,7 @@ fn line_overlay_styles_distinguish_draft_committed_and_last_point() {
 fn line_controls_precede_effect_parameters_and_show_draft_guidance() {
     use egui_kittest::kittest::Queryable;
     for kind in [EffectKind::Flow, EffectKind::Sway] {
+        let mut parameter_top: Option<f32> = None;
         for points in [0, 1, 3] {
             let mut doc = document();
             doc.layers.truncate(1);
@@ -104,6 +105,19 @@ fn line_controls_precede_effect_parameters_and_show_draft_guidance() {
             let confirm = top("線を確定");
             let clear = top("線を消す");
             assert!(place < count && count < confirm && confirm < clear);
+            let first = h
+                .get_all_by_label(if kind == EffectKind::Flow {
+                    "1 周期で流れる距離"
+                } else {
+                    "強さ"
+                })
+                .map(|n| n.rect().top())
+                .fold(f32::INFINITY, f32::min);
+            assert!(first.is_finite());
+            if let Some(previous) = parameter_top {
+                assert!((first - previous).abs() < 0.01);
+            }
+            parameter_top = Some(first);
             for label in [
                 "1 ループの回数",
                 if kind == EffectKind::Flow {
@@ -133,21 +147,25 @@ fn line_controls_precede_effect_parameters_and_show_draft_guidance() {
                 h.get_by_label("線を確定").accesskit_node().is_disabled(),
                 points < limits::MIN_PATH_POINTS
             );
-            if let Some(hint) = hint {
-                h.get_by_label(hint);
-            }
-            for absent in ["もう1点置くと確定できます", "確定でプレビューに反映します"]
-            {
-                if Some(absent) != hint {
+            h.get_by_label(hint);
+            for absent in [
+                "確定済みの線だけを反映します",
+                "もう1点置くと確定できます",
+                "確定でプレビューに反映します",
+            ] {
+                if absent != hint {
                     assert!(h.query_by_label(absent).is_none());
                 }
             }
-            assert_eq!(hint.is_some(), points > 0);
-            assert_eq!(h.query_by_label("入力中の線をやめる").is_some(), points > 0);
-            if points > 0 {
-                let cancel = top("入力中の線をやめる");
-                assert!(confirm < cancel && cancel < clear);
-            }
+            assert_eq!(
+                h.get_by_label("入力中の線をやめる")
+                    .accesskit_node()
+                    .is_disabled(),
+                points == 0
+            );
+            assert!(h.get_by_label("線を消す").accesskit_node().is_disabled());
+            let cancel = top("入力中の線をやめる");
+            assert!(confirm < cancel && cancel < clear);
         }
     }
 }

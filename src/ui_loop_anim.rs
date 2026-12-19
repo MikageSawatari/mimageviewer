@@ -1587,22 +1587,37 @@ fn effect_canvas_button(
 fn line_draft_presentation(
     visuals: &egui::Visuals,
     points: usize,
-) -> (Option<&'static str>, Option<egui::Color32>) {
+) -> (&'static str, Option<egui::Color32>) {
     if points >= limits::MIN_PATH_POINTS {
         (
-            Some("確定でプレビューに反映します"),
+            "確定でプレビューに反映します",
             Some(visuals.selection.bg_fill),
         )
     } else if points > 0 {
-        (Some("もう1点置くと確定できます"), None)
+        ("もう1点置くと確定できます", None)
     } else {
-        (None, None)
+        ("確定済みの線だけを反映します", None)
     }
+}
+
+fn line_press_captured(state: &LoopAnimUiState) -> bool {
+    // The primary stream can instead belong to Space-pan or scrub zoom.
+    // line_origin=None also covers a valid line press in the image margin.
+    state
+        .view_drag
+        .is_none_or(|view| view.button() != egui::PointerButton::Primary)
+        && state.mask.pointer.captured(egui::PointerButton::Primary)
 }
 
 fn cancel_line_draft(state: &mut LoopAnimUiState) {
     state.path.clear();
     state.line_input = None;
+    if line_press_captured(state) {
+        state
+            .mask
+            .pointer
+            .cancel_button(egui::PointerButton::Primary);
+    }
 }
 
 fn line_controls(
@@ -1632,16 +1647,29 @@ fn line_controls(
         confirm = ui
             .add_enabled(state.path.len() >= limits::MIN_PATH_POINTS, button)
             .clicked();
-        if let Some(hint) = hint {
-            ui.add(
-                egui::Label::new(egui::RichText::new(hint).color(ui.visuals().text_color())).wrap(),
-            );
-        }
-        if !state.path.is_empty() && ui.button("入力中の線をやめる").clicked() {
+        let text = egui::RichText::new(hint);
+        ui.add(
+            egui::Label::new(if state.path.is_empty() {
+                text.weak()
+            } else {
+                text.color(ui.visuals().text_color())
+            })
+            .truncate(),
+        );
+        if ui
+            .add_enabled(
+                !state.path.is_empty(),
+                egui::Button::new("入力中の線をやめる"),
+            )
+            .clicked()
+        {
             cancel_line_draft(state);
         }
         ui.separator();
-        if ui.button("線を消す").clicked() {
+        if ui
+            .add_enabled(count > 0, egui::Button::new("線を消す"))
+            .clicked()
+        {
             match effect {
                 LoopAnimEffect::Flow(p) => p.paths.clear(),
                 LoopAnimEffect::Sway(p) => p.roots.clear(),
@@ -3615,7 +3643,7 @@ fn canvas_shortcuts(
             // revision, history and an older committed preview stay intact.
             crate::keyboard_input::claim_local_key(ctx, egui::Key::Escape, true);
         } else if state.canvas_mode == CanvasMode::Effect
-            && !state.path.is_empty()
+            && (!state.path.is_empty() || line_press_captured(state))
             && edit.doc.layers.iter().any(|layer| {
                 Some(layer.id) == state.selected_layer
                     && matches!(

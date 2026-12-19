@@ -372,7 +372,24 @@
 
 ### 入力中の線をやめる手段 (2026-12-19 夜 追補)
 
-- 点がある間だけ、確定の案内の下に「入力中の線をやめる」を表示する。確定済みを消す「線を消す」は区切り線の下に分け、名前を維持する。cancel_line_draftでpathとLineInputだけを消し、doc/履歴/確定済みの線は変更しない。
+- 点がある間だけ、確定の案内の下に「入力中の線をやめる」を表示する。確定済みを消す「線を消す」は区切り線の下に分け、名前を維持する。cancel_line_draftでpath/LineInput/線入力の左ボタン捕捉を消し、doc/履歴/確定済みの線は変更しない。
 - Escの固定キー/IME/popup/実効La*の既存所有規則を維持し、筆の取消の次にFlow/SwayのEffectモードの点列を取り消す。取消後にegui/nativeをclaimし、多角形/図形/モーダルを閉じる操作へ流さない。
 - line_draft_cancel_button_and_escape_preserve_committed_lines_and_historyでFlow/Swayのボタン/Escの4経路と履歴不変を検査し、既存line_controls_precede_effect_parameters_and_show_draft_guidanceに0点の非表示とボタン位置を追加する。
 - 新規snapshotはloop_anim_line_empty_flow_dark (流れ、未確定0点・確定0本)。既存loop_anim_line_draft_flow_darkには取消ボタンを写し、loop_anim_lines_committed_flow_darkと合わせて3状態にする。画像生成とテスト実行は依頼者が行う。
+
+### 線のドラッグ中の取消 (2026-12-19 夜 追補)
+
+- 点がまだ0でも、EffectモードのFlow/Swayで左ボタンの線入力を捕捉中ならEscが線の取消を所有する。cancel_line_draftはPointerOwner::cancel_button(Primary)も使い、残ったCapture.line_originが解放時に点を再追加する経路を終わらせる。ボタンからも同じ関数を通す。
+- 捕捉の破棄はボタンごとに行い、他ボタンの捕捉を消さない。左ボタンでもview_dragの所有中 (Spaceパン/スクラブズーム/AwaitRelease) は線の捕捉とは見なさず残す。余白のline_origin=Noneの線入力も捕捉中として扱う。Cancel/Releaseの追加サンプルは出さない。
+- line_escape_retires_drag_capture_before_release_and_preserves_middle_panでFlow/Sway×既存点0/1×中ボタンパンなし/併用を、押下/移動/Esc/解放の別フレームで検査する。確定した線/doc/revision不変、解放後も点なし、中ボタンの継続と単独パン中Escの既存の閉じる挙動を検査する。line_draft_escape_does_not_retire_primary_space_pan_captureでSpaceパンの左ボタン捕捉も保つことを検査する。
+
+### 線の枠の高さを固定 (2026-12-19 夜 追補)
+
+- 点数で行が出入りしないよう、以前の「0点は案内なし・取消ボタンなし」を変更する。案内は常にBodyの1行 (truncate)、0点は弱い「確定済みの線だけを反映します」、1点は通常色「もう1点置くと確定できます」、2点以上は通常色「確定でプレビューに反映します」。取消ボタンも常時描いて0点だけ無効にする。確定ボタンの強調条件は変えない。取消を続けて押しても、下から消去ボタンが移動して来ない。
+- 確定本数0では「線を消す」を無効にし、空の削除による履歴追加やRedo消去を防ぐ。既存line_controls_precede_effect_parameters_and_show_draft_guidanceをFlow/Sway×0/1/3点で最初のつまみのY座標が一致する検査へ更新し、disabled_clear_lines_preserves_redo_historyを追加する。3枚のline_* snapshotは案内/無効ボタンの追加と消去ボタンの無効状態の分が更新対象。マニュアルの#keysにも線の取消を追記する。
+- Spaceパンのテストの準備だけを修正する。Windowsのkey_held_chordはeguiのkey_downでなく物理キーの保持を使うため、egui::Event::Keyだけではpan_heldがfalseだった。canvas_testsと同じSyntheticKeyCommandのDown/Upとadvance_test_synthetic_inputを使い、実際の保持とedgeを両方渡す。Spaceを何フレーム待つという条件は無い。short_spaceは0.5秒以内の短押し再生用で、パンを受理したときに消える。製品のSpaceパン処理は変えない。
+
+### Spaceパンのfixtureの入力所有者 (2026-12-19 夜 追補)
+
+- 物理保持の補正後もPanにならなかった原因は、clear_fixed_testsのharnessがAppを通さずdraw_sessionを呼び、各passのKeyboardOwnerを登録していなかったこと。canvas_tests::frame_input_with_keymapはModalを登録している。key_held_actionは所有者未登録ならkeymap_owner_blocks_shortcutsで拒否するため、physical_key_down=trueでもpan_held=falseになる。harnessの描画closureの先頭で毎pass Modalを登録する。Appの製品経路はkeyboard_owner_for_passが登録するので変更しない。
+- 比較結果: focused_key_state_permitはviewportのfocusから発行され、テストにもSomeの検査を追加する。ViewHoldsは各frameのpointer_inputsでイベントのdispatchより先に一度読む。パンの受理はhandle_canvas_inputより前なので、線が先に押下を奪う分岐ではない。Spaceと押下を同じframeに詰めたり、待ちframeを足したりしても所有者未登録は解消しない。canvas_testsのcancel_allに対し、このharnessはarm_test_synthetic_inputで合成状態全体を初期化している。Spaceパン中のEscが左ボタン捕捉を残すという検査内容と、既存のDown/Up・別frameの操作順は維持する。

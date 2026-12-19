@@ -69,6 +69,19 @@ impl PointerOwner {
     pub(super) fn cancel(&mut self) {
         self.captures = [None, None];
     }
+    pub(super) fn captured(&self, button: egui::PointerButton) -> bool {
+        BUTTONS
+            .iter()
+            .position(|b| *b == button)
+            .is_some_and(|index| self.captures[index].is_some())
+    }
+    // Retire only this stream, without emitting a release or touching a pan
+    // owned by another button. Its later physical release has no recipient.
+    pub(super) fn cancel_button(&mut self, button: egui::PointerButton) {
+        if let Some(index) = BUTTONS.iter().position(|b| *b == button) {
+            self.captures[index] = None;
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
