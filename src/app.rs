@@ -68791,7 +68791,7 @@ impl App {
                 position,
             );
             let outcome = self.open_deferred_fullscreen_after_enumerate(deferred);
-            if last_landing && outcome == DeferredFsOpenOutcome::Opened {
+            if last_landing && outcome.0 == DeferredFsOpenOutcome::Opened {
                 if let Some(idx) = self.fullscreen_idx {
                     self.restore_folder_navigation_video_tile(ctx, idx, restore_video_tile);
                 }

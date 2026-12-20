@@ -4,7 +4,6 @@ use crate::app::list_order_virtual_tests::{
     TargetKind, assert_single_last_open, book_1053_seed_resume, configure_previous_fixture,
     finish_reopen, replace_pdf_preflight, wait_for_folder_result,
 };
-use crate::ui_fullscreen::FsPageNav;
 
 fn enable(app: &mut App) {
     app.settings.fullscreen_manual_nav_wrap = false;
