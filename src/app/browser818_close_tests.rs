@@ -56,12 +56,15 @@ fn fixture_with_seed(
     let moved = PhysicalWindowPlacement {
         outer: crate::detached_window_geometry::PhysicalRect {
             left: saved.outer.left + 8,
-            right: saved.outer.right + 8,
+            right: saved.outer.right + 48,
+            bottom: saved.outer.bottom + 24,
             ..saved.outer
         },
         ..saved
     };
     assert!(App::detached_window_runtime_placement_is_usable(moved));
+    assert_ne!(moved.outer.width(), saved.outer.width());
+    assert_ne!(moved.outer.height(), saved.outer.height());
     app.settings.detached_viewer_window_physical_placement = Some(saved);
     app.set_detached_window_runtime_placement(WINDOW, moved, "browser818_fixture");
     (app, saved, moved)

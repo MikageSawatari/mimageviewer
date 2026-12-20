@@ -1,7 +1,7 @@
 # §1.1168 実装報告 (2026-12-21)
 
 対象: `claude/view-placement-1168`、基点 `28311e504068fa65835aaa494d11d6b0cc7db0ce`。
-実装済み。共有 runner の初回 lib ビルドはコンパイルエラーで停止 (設計担当報告)。2 回目の修正後のビルド・テスト・独立レビューは未実施。
+実装済み。共有 runner の初回 lib ビルドはコンパイルエラーで停止 (設計担当報告)。独立レビュー 1 回目は ACCEPT・凍結ルールにも同意との利用者報告を受領。P3 2 件とマニュアル文言を修正した今回差分のビルド・テスト・再レビューは未実施。
 
 ## 変更したファイル
 
@@ -80,10 +80,17 @@ test(section1168_) | test(browser818_) | test(section1463_) | test(section1119_)
 test(section1129_) | test(operation_script_runtime) | test(script_927_) | test(gamepad) | test(plain_snapshot_command_sync_main_mount_executes_exactly_once) | test(detached_window_manager)
 ```
 
-共有 runner で型検査・上記回帰・整形確認を行い、必要な既存 gate と実機確認は設計担当が判断する。独立レビュー結果は未受領。
+共有 runner で型検査・上記回帰・整形確認を行い、必要な既存 gate と実機確認は設計担当が判断する。初回引き継ぎ時点では独立レビュー結果は未受領。
 
 ## 実装 2 回目: E0425 の修正
 
 - `section1463_media_direct_adoption_forces_detached_for_every_window_preference` に誤って追加した未定義の `browser` 参照を修正。既存の要求 `adopted(MainReturn::Minimize)` は位置指定が None のため、このテストは Saved だけを検査する方を選んだ。ウィンドウ設定の既存の組み合わせは維持し、Some は `section1168_` のテストに任せる。
 - `native_video.rs` の master 側の問題には触れていない。cargo・ビルド・テスト・コミット・他 agent への依頼は実行していない。修正後のコンパイル確認は共有 runner 待ち。
 - 再実行用 nextest filter: `test(section1463_media_direct_adoption_forces_detached_for_every_window_preference) | test(section1168_)`。
+
+## 実装 3 回目: 独立レビュー P3 への対応
+
+- P3-1: `browser818_close_tests.rs` の共通 fixture を、位置に加えて幅 +40 px・高さ +24 px も変わる `moved` に変更。寸法が異なることも明示検査し、構造体全体の `assert_eq!` は維持。全利用箇所をソースで確認し、終了・置換・Remote・F12 は同じ `moved` 全体を期待し、F11 は host geometry にも `moved.outer` を渡しているため、旧寸法への依存は見つからなかった。実行による確認は未実施。
+- P3-2: `architecture-overview.md` の旧 `BrowserOverlay` を現行の `Preferences` / `ExternalViewReceived` / `ExternalView` に修正。採用時に `main_return` を確定し、位置指定の None / Some を保つことを追記。
+- `external-tools.html` に最大化の状態も覚えることを明記。`native_video.rs` は変更していない。
+- `git diff --check` は成功。cargo・ビルド・テスト・コミット・ブランチ操作・他 agent への依頼は実行していない。共有 runner の再実行用 filter: `test(browser818_close_tests) | test(section1168_)`。

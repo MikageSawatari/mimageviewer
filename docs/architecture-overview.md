@@ -1787,8 +1787,9 @@ UI は利用不可／準備中／利用可能／処理中の snapshot と、解�
 
 ## ブラウザからの表示要求と中継 exe（§1.818 段階2〜6）
 
-`app/external_open.rs` の `ViewerOpenRequest` が相関 ID と `Preferences` / `BrowserOverlay` の意図を持ち、
+`app/external_open.rs` の `ViewerOpenRequest` が相関 ID と `Preferences` / `ExternalViewReceived` / `ExternalView` の意図を持ち、
 `ExplicitOpenPath`・startup/navigation owner・既存 `ViewerOpenAdoption` を通して表示確定まで運ぶ。
+外部要求の採用時は `ExternalViewReceived` から `ExternalView` へ移し、`main_return` を確定しつつ位置の指定の有無 (`placement` の None / Some) を保つ。
 明示選択は sidecar/composition 復元中も同じ要求が所有し、履歴のスクロール等の復元は維持する。
 `app/browser_presentation.rs` は生成値 `DetachedWindowSeed` を既存の linked/loading/materialized 経路へ渡す。
 用途 `Normal` / `BrowserView` は `DetachedWindowRuntime` の生成時に固定し、placement の新しい保存先は作らない。
