@@ -69,4 +69,14 @@
 
 ## 6. 記録
 
-2026-12-21: 実装済み、コンパイル・テスト・独立レビューは未実施。`DetachedPlacementOrigin` を seed → runtime → close owner に保持し、媒体→静止画の窓交換にも引き継ぐ。設計 §1 の前提はコードと一致した。調査・テストと共有 runner への引き継ぎは [実装報告](view-placement-1168-implementation.md) を参照。
+2026-12-21 (実装時点): 実装済み、コンパイル・テスト・独立レビューは未実施。`DetachedPlacementOrigin` を seed → runtime → close owner に保持し、媒体→静止画の窓交換にも引き継ぐ。設計 §1 の前提はコードと一致した。調査・テストと共有 runner への引き継ぎは [実装報告](view-placement-1168-implementation.md) を参照。
+
+2026-12-21 (レビューと検証、設計担当):
+- 実装の独立レビュー (GPT-6.3 Astra / high、read-only): 1 回目 (`72e37692c`) は ACCEPT、凍結ルールに AGREE。P3 2 件
+  (テストの `moved` の大きさが保存値と同じ、architecture-overview の旧い意図の名前) を Sol が `8bc8c6ff0` で直し、2 回目も ACCEPT・AGREE。
+  同じ id に別の seed が来て新しく契約違反になる本番の経路は無い、未起動からの `--view` でも placement は設定の保存まで届く、との確認あり。
+- agy の第 3 の意見 (gemini-4-neon-high、約 3.7 分): ACCEPT、P3 2 件。1 件目 (F12 の窓に位置の指定がある seed と既定の生成が混ざると照合で止まり得る) は、
+  既定の生成が照合しない `or_insert_with` のため今の本番に経路が無い潜在の指摘で直さない。2 件目 (交換時の引き継ぎと利用者以外の閉じ方を検査していない) は誤り
+  (`section1463_media_exchange_transfers_current_purpose_and_return_before_new_runtime_creation` と `browser818_close_policy_table_covers_every_purpose_and_typed_cause` で検査済み)。
+- 関連 nextest (`8bc8c6ff0`): 641 件のうち 640 件成功。失敗 1 件は master の §1.1079 (`list_video_preview_handler_tests.rs` の `add_plugin` が一覧に未登録) で無関係、統括へ報告。
+- 実機は未確認 (利用者の確認用に build-dev を用意する)。
