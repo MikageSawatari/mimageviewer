@@ -12,6 +12,18 @@
 
 ---
 
+## v6.4.0 (公開作業 2026-12-20)
+
+- **対象**: ループアニメーション (§1.1094)・音声の出力先と WASAPI 排他・エフェクトの一時解除・A-B リピート・動画の操作行の「…」メニュー・進み具合の表示・クリックで再生の設定・付箋の書き方・標準モデルの TensorRT 化・マニュアルの目次・不具合の修正 12 件 (CHANGELOG の v6.4.0、利用者が 12-20 に承認、TensorRT パックの更新の補足を利用者の指示で追加)。
+- **配布ビルドの入力**: master `c8340853b`。`6e8335fd2` (ループアニメーションの追加修正の取り込み・版番号 6.4.0・サイトマップ 229 URL) の上に、build-dist の警告の検査で止まったループアニメーションのテストのコードの警告 7 件 (使っていない import・何もしない `drop`・古い関数の呼び方) を直した 1 コミット。製品のコードは `6e8335fd2` と同じ。
+- **依存**: 上げていない。`check-dependency-updates.ps1` で PDFium・FFmpeg・LibRaw・ONNX Runtime・DirectML は最新。egui 一式 0.38.1・クレート 28 件・mIV Sound の上流 v0.23.0 は公開日に上げず見送り。Cargo.lock は v6.3.0 から差あり (機能追加に伴うクレートの追加・入れ替え、新しい版の 15 件)。VST3 host は v6.3.0 から変更なし (`git diff v6.3.0 HEAD -- crates/vst3-host` は空)。
+- **panic.log**: `check-panic-log.ps1` は 18 種 55 件すべてに処理が記録済みで OK。
+- **自動テスト**: master の lib 全件 (`6e8335fd2`) 27,513 件成功・154 件 skip (1,521 秒)。test-script 版の lib 全件 (`6e8335fd2`) 27,698 件成功・154 件 skip (1,470 秒)。`c8340853b` で警告の検査 OK (62 件) と `ui_loop_anim::` 272 件成功。配布ビルドの test-full (`c8340853b`) は workspace 29,975 件成功・161 件 skip、ほかの群も全成功。1 回目の build-dist は test-full の警告の検査 (増加 7 件) で止まり、上の修正の後に流し直した。
+- **ReleaseChecks**: キット `relcheck-6e8335fd2-20261220-024717` をサブ PC へ送ったが、事前確認が NOT_READY (サブ PC の Claude の報告: Adobe Creative Cloud Desktop が前面を取り続け、mIV の窓が 20 秒前面にならなかった)。本番 run は未実行。入力が `c8340853b` に変わったので、キットを作り直して再依頼する。
+- **署名・成果物** (`build-dist.ps1 -PreserveRuntime -SkipVst3Bridge`、2026-12-20 14:30 完了、利用者が SimplySign にログインして依頼「今SimplySignログインしたので、ビルドおねがいします」): 単体 exe と setup.exe は Authenticode の署名が Valid。portable の中の exe・DLL も署名済み。PE 依存の閉包 (vcrt-pe、portable 36・installer 1) と app icon の検査、vst3-identity の照合も通過。ProductVersion 6.4.0.0。SHA-256: `mimageviewer.exe` `2e51c5a5e5cb6107c7e6bc70963eb07284dcba94df8d80d5560f209c28f7a419` (547,157,080 bytes)、`mImageViewer_setup.exe` `f44be23fea0df6720491cbf80682cbf4e50b4692993b37993e739159082e67f7` (183,230,120)、`mImageViewer_portable_v6.4.0.zip` `c0e7a50bcb92bc4b89d1ad3053f806fbb459cc91e5994225759be7f79e5b1cc1` (205,952,203)、`mImageViewer_installer_v6.4.0.zip` (Vector 用、setup.exe + readme.txt) `c83f2bba5a396c770e9b4a6193b4334e84139908ece94f2ccd5f69de7be62b10` (182,767,663)。
+- **VirusTotal**: 省略。VST3 host は変更なし (`-SkipVst3Bridge`、vst3-identity の照合を通過)。再署名のみ。
+- **確認**: 利用者のインストーラ版での確認待ち。
+
 ## v6.3.0 (公開作業 2026-12-16〜17)
 
 - **対象**: 付箋ボードの画像への書き込み (§1.1113)・数値欄の打ちかけの値 (§1.1031)・AI アップスケールのモデルの初回取得と持ち込み (§1.1051・§1.1072・§1.1073)・書庫の自動キャッシュ (§1.1078、§1.1065 も)・外部アプリへ戻る (§1.463)・アニメーション WebP の先行再生 (§1.1082)・Remote の読んだ位置 (§1.1084)・動画のホイールのシーク (§1.1098)・タグの折り返し (§1.1095)・AI 状態の枠 (§1.1086)・runtime の掃除 (§1.1081 の残り)・小さな不具合 6 件 (§1.1017・1019・246・640・1011・1013)・依存の更新 (§1.1070・§1.1071) (CHANGELOG の v6.3.0)。
