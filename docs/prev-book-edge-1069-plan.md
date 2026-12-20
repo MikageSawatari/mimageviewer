@@ -1,6 +1,6 @@
 # 先頭でさらに前へ送ると前の本の末尾へ戻る設定 (§1.1069) 設計
 
-作成: 2026-12-20 (設計 = ClaudeCode Opus 5.5)。状態: **設計案 第 2 版 (独立レビュー 1 回目 REVISE への対応、§11)**。
+作成: 2026-12-20 (設計 = ClaudeCode Opus 5.5)。状態: **設計確定 第 3 版 (独立レビュー 2 回、第 2 回 ACCEPT_WITH_CHANGES の指摘を反映。§11)**。実装前。
 バックログ: [next-release-backlog.md §1.1069](next-release-backlog.md)。5ch 新スレ >>135。
 
 関連: [末尾から次へ §1.1023](boundary-advance-1023-plan.md) (本設計はその router と受付をそのまま使い、§7 の
@@ -33,7 +33,7 @@
 | 4 つ目の選択肢を**同じ相互排他の 1 つの選択**に足す | 採用 | 「先頭の前」と「末尾の次」を別々の設定にすると、ループ × 先頭で戻る などの組み合わせを定義しなければならない。4 択なら読み口の enum 1 つで決まる |
 | 境界の結果は **§1.1023 の router 1 か所**で決める | 採用 | 境界の 6 経路 (同期・非同期) は既に router を呼んでいる。router の中で向きごとに「移るか」を決めるだけで、各経路に分岐を散らさない |
 | 着地は **§1.1040 の Last を読み込み要求に載せて運ぶ** | 採用 | 移動後に End を予約する仕組み (別の pending) を作らない。§1.1040 で列挙・変換・hydration・本の構成の許可の各 owner が既に位置を運ぶので、Ctrl+↑ の要求にも同じ値を載せる |
-| Last を運ぶ FolderNavMode を **`Fullscreen` に 1 つ足す** (`Fullscreen { position }`) | 採用 | 物理 DFS の結果処理 (`reopen_fullscreen_after_folder_nav_load_for_mode`) は既に位置を受け取る。兄弟移動の `SiblingFullscreen { position }` と同じ形にする |
+| `FolderNavMode::Fullscreen` に **二値の着地の指定** (`Configured` / `Last`) を足す | 採用 | 物理 DFS の結果処理 (`reopen_fullscreen_after_folder_nav_load_for_mode`) は既に位置を受け取る。通常の Ctrl+↑↓ が設定を読む時点は変えない (§5.5) |
 | コレクション・スマートフォルダ・★固定・検索にも Last を運ぶ | 不採用 (第 2 段) | §1.1040 と同じ判断。各 owner に位置を足すと割り込みの組み合わせが増える。移らずに案内する。§1.1127 のまとめでこれらの経路は作り直されるので、その後に広げる |
 | Last の巻が全部非表示なら前の巻を探し直す | 不採用 | §1.1040 D4' と同じ。「この巻には表示できるページがありません」で終える |
 | 戻った先で「続きから」の保存位置を使う | 不採用 | 「前へ戻る」の着地が保存位置で揺れる。前へ読み戻る操作として末尾に固定する |
@@ -124,9 +124,9 @@ if end_action.moves_folder_at(at_end):
 
 ### 5.2 Ctrl+↑ の入口に位置を足す
 
-`handle_fullscreen_ctrl_nav_context_with_admission` (`src/ui_fullscreen.rs` 49398) に `position: BookOpenPosition` を足す
-(仮称 `handle_fullscreen_ctrl_nav_context_at`)。既存の呼び出し (Ctrl+↑↓ のキー・router の前向き・admission 付きの再入) は
-今と同じ位置を渡す (§5.5)。新しい値を渡すのは router の後ろ向きだけ。各分岐での Last の扱いは、§1.1040 の兄弟末尾
+`handle_fullscreen_ctrl_nav_context_with_admission` (`src/ui_fullscreen.rs` 49398) に `landing: FolderNavLanding` (§5.5) を足す
+(仮称 `handle_fullscreen_ctrl_nav_context_at`)。既存の呼び出し (Ctrl+↑↓ のキー・router の前向き・Hidden 継続の admission 付きの再入) は
+`Configured` を渡し、今と同じ動作にする。`Last` を渡すのは router の後ろ向きだけ。各分岐での Last の扱いは、§1.1040 の兄弟末尾
 (`handle_fullscreen_sibling_nav_context_with_position`、同 49636) の表と同じ考え方にする:
 
 | 元の順序 (Ctrl 入口) | Last の扱い |
@@ -137,17 +137,17 @@ if end_action.moves_folder_at(at_end):
 | スライドショー停止・deferred delta の破棄 | 今と同じ |
 | detached collection 由来 + ZIP 内 | ZIP 内 DFS に Last を渡す (§5.6)。端なら次の行へ |
 | detached collection 由来の一覧由来移動 | **移らず案内** (§5.3) |
-| 独立 detached の物理 DFS | `Fullscreen { position: Last }` で物理 DFS (still-only の規則はそのまま) |
+| 独立 detached の物理 DFS | `Fullscreen { landing: Last }` で物理 DFS (still-only の規則はそのまま) |
 | CollectionRoot の一覧由来移動 | 移らず案内 |
 | DetachedIndependent | 今と同じ no-op 案内 |
 | ★固定 (`is_snapshot_active`) | 移らず案内 (`snapshot_navigate` を呼ばない) |
 | アイテム検索: 掘り下げ中 | 移らず案内。掘り下げていない結果一覧は今と同じ no-op |
 | お気に入り検索 | nav_stack が空なら今と同じ no-op、空でなければ移らず案内 |
-| タグビュー | nav_stack が空なら今と同じ no-op、空でなければ一覧順の handler へ Last を渡す (`handle_fullscreen_list_order_nav_context_with_position`、§1.1040 で対応済み) |
+| タグビュー | nav_stack が空なら今と同じ no-op。空でなければ、`Configured` は今の handler (`handle_fullscreen_list_order_nav_context`)、`Last` は位置つきの handler (`handle_fullscreen_list_order_nav_context_with_position`、§1.1040 で対応済み) |
 | 検索欄 / サブフォルダ展開 | 今と同じ no-op |
 | ZIP 内 DFS | Last を渡す (§5.6)。端なら下へ続く |
 | コレクション・スマートフォルダの一覧由来移動 (`start_list_origin_fullscreen_navigation_with_admission`) | 移らず案内。判定は **副作用のない述語**で行い、start 関数を試し呼びしない |
-| 物理 DFS (`effective_folder` 起点) | `Fullscreen { position: Last }` |
+| 物理 DFS (`effective_folder` 起点) | `Fullscreen { landing: Last }` |
 
 - 一覧由来移動に入るかどうかの述語は、`start_list_origin_fullscreen_navigation_with_admission(.., sibling = false, ..)`
   (`src/app/collection_navigation.rs` 2715) が true を返す条件と一致させる。レビューの読みでは
@@ -158,7 +158,7 @@ if end_action.moves_folder_at(at_end):
 
 - 新しい `FsNavNoOpReason::PreviousBookLastUnavailable` を足し、`show_fullscreen_nav_noop` で出す (native の窓でも同じ関数が native toast にする)。
   native には題 (`nav_noop_title`) だけが届くので、**題だけで意味が通る**文にする: 「この場所では前の本の末尾へ戻れません」。
-  egui の補足行は、`FsCtrlNavPrev` の実効割り当てがあれば「{キー} で前のフォルダ・本へ移れます」(移動先があることは保証しない書き方)、無ければ補足なし。
+  egui の補足行は、`FsCtrlNavPrev` の実効割り当てがあれば「{キー} 前のフォルダ・本へ」(操作名の表示。移動先があることは保証しない)、無ければ補足なし。
 - 境界案内 (`FsBoundaryHint::Edge`、「先頭です」) は出さない (移動の対象を探した結果の案内なので、Ctrl+↑ の no-op と同じ扱い)。
 - 案内の表示の有無は既存の no-op 案内の規則に従う (境界案内の表示設定の影響も既存の no-op と同じ)。
 
@@ -184,7 +184,8 @@ if end_action.moves_folder_at(at_end):
   `inflight_fullscreen_folder_nav_mode` (Last を返さない。兄弟と同じ規則を `Fullscreen` にも) が Last を単発として扱う。
   通常の兄弟・一覧順・`SlideshowNext` は変えない。
 - 結果処理は、`Last` のときだけ位置 `Last` で `reopen_fullscreen_after_folder_nav_load_for_mode` を呼び、continuation の mode に
-  元の `Fullscreen { Last }` を渡す。`Configured` は今の `reopen_fullscreen_after_folder_nav_load_with_adoption` のまま。
+  元の `Fullscreen { Last }` を渡す。`Configured` は今の呼び分け (結果処理の `with_adoption`、hydration の後・即時結果の `for_mode` 直呼び。`src/app.rs` 50899, 69416) のままにし、
+  `book_position()` の拡張だけで Last を見分ける。ZIP 内 DFS の `Configured` も今の設定の参照 (46083) のまま。
 - 名指しの match (`SiblingFullscreen` と `Fullscreen`。`src/app.rs` 66275, 66697, 68553, 68989, 69122, 69206, 69227, 69358, 91372、
   `src/app/archive_modal.rs` 366、`src/app/page_overview.rs` 768、`src/app/snapshot_ops.rs` 3014、`src/ui_fullscreen.rs` 49099, 49135 など。
   漏れは `rg 'FolderNavMode::(Sibling)?Fullscreen'` で確かめる) を 3 つに分類し、実装報告に表で残す:
@@ -208,7 +209,8 @@ if end_action.moves_folder_at(at_end):
 - **単発の受付**: 物理 DFS は `start_folder_nav_with_admission` が `SingleBookNavigation(ExplicitLast)` を付ける (`src/app.rs` 66249)。
   ZIP 内 DFS はここを通らず `begin_fs_folder_navigation_sequence` の `Ordinary` のまま (46049、`src/ui_fullscreen.rs` 14929)。
   既存の単発分類の設定を小さな共通関数に抜き出し、ZIP 内で `Last` の移動が確定したときにも同じ分類を付ける。表示待ちへの移譲・再 capture の後も同じ分類が残ることをテストで確かめる。
-- ZIP の最初の巻で前へ送ると、今の Ctrl+↑ と同じく ZIP を抜けて物理 DFS (`Fullscreen { Last }`) へ続く。前の本が巻だけの ZIP なら
+- 逆 DFS で直下画像を持つ前の階層が見つからないとき (最初の子から親へ戻り、親に直下画像があればそこで止まる。`src/zip_tree.rs` 613, 736)、今の Ctrl+↑ と同じく ZIP を抜け、
+  ZIP の外の既存の順 (一覧由来の判定 → 物理 DFS `Fullscreen { landing: Last }`) へ続く。前の本が巻だけの ZIP なら
   §1.1040 の `seek_last_images` で直下画像を持つ最後の巻を選ぶ。
 - 独立 detached の物理 DFS が通常の ZIP 内 DFS より先に分岐する今の順 (`src/ui_fullscreen.rs` 49451, 49589) は変えない。
 - スライドショーの経路 (`sequence_ctx = None`) は今のまま。
@@ -220,6 +222,9 @@ if end_action.moves_folder_at(at_end):
 - native 動画のタイル表示中もホイールは前後移動に入る (`src/app/native_video.rs` 7683)。通常の動画の着地はタイルを戻す処理
   (`src/app.rs` 68775) を通るが、Last は 68738 の共通着地へ進み、そこを通らない。今回 native のページ送りから初めて Last に届くので、
   Last で動画に着いたときも通常の Ctrl+↑ と同じタイルの扱い (`restore_video_tile`) になるよう、着地の後段を共用する。
+  タイルへ戻すかの判定は**最終の着地の index** (Last の解決後、`src/app.rs` 47230 付近) で行い、通常の入場の先頭候補 (68666) では判定しない
+  (先頭が静止画で末尾が動画のフォルダ、またはその逆で結果が変わるため)。`restore_video_tile` は hydration の継続には残る (68638) が
+  `DeferredFsReopen` には無い。通常フォルダの動画は構成の許可の対象外なので、同期で確定した最終の着地から既存の復帰処理を共用する見込み。
   共用に新しい状態が要る場合は、作らずに設計担当へ返す。
 
 | 移動先 | 着地 |
@@ -279,7 +284,8 @@ if end_action.moves_folder_at(at_end):
 11. 割り込み: 通常の Ctrl+↑↓ と Last の相互の割り込み、取消・close の後に遅れて届く完了、設定変更を挟む hydration。
     初回の open と履歴の記録がそれぞれ 1 回であること。
 12. 着地の検査は最後の index だけでなく、分割の slice と、仮の先頭 open が起きないこと (`list_order_virtual_tests.rs` 406 の形) も見る。
-13. native 動画: タイル表示中の先頭からの後ろ向きで、前のフォルダの末尾の動画に通常の Ctrl+↑ と同じタイルの扱いで着く。案内の題が native toast に出る。
+13. native 動画: タイル表示中の先頭からの後ろ向きで、前のフォルダの末尾の動画に通常の Ctrl+↑ と同じタイルの扱いで着く。
+    混在フォルダの両方向 (先頭が静止画・末尾が動画 / その逆) と、連結読みで末尾が静止画になる場合。案内の題が native toast に出る。
 
 実装担当は、本番の変更を戻すと新しいテストが落ちることを、少なくとも 2・4・6・7 の代表で確かめる。
 
@@ -313,3 +319,13 @@ if end_action.moves_folder_at(at_end):
 - P3 設定の部分取り込み・旧版の保存、match の 3 分類 → §8 の 1・§5.5。
 - 一覧由来の判定の述語は `collection_outer_fullscreen_navigation_available(fs_idx) || top_level_grid_view.smart_folder().is_some()`
   (`collection_navigation.rs` 2715, 2893)。兄弟用の `smart_folder_book_navigation_available()` は Root を除くので使わない (§5.2 に反映)。
+
+### 設計レビュー第 2 回 (0ef988018、同じ会話) — ACCEPT_WITH_CHANGES
+
+全文は共有メモ `prevbook-1069-design-review-r2.md`。P1 は解消。detached の主張への合意は変わらない。
+
+- P2-1 §2・§5.2 に旧版の位置型が残っていた → `FolderNavLanding` に統一。Configured の呼び分けは今のまま (§5.5)。タグビューは着地の指定で handler を選ぶ。
+- P2-2 動画タイルの判定は最終の着地の index で → §5.7・§8 の 13。
+- P3 ZIP を抜ける条件の書き方、案内の補足を操作名の表示に → §5.6・§5.3。
+- scope を作れない巻は既存の `IndexOnlyAfterPrepare::OpenArchiveBook` に位置つき要求を渡せ、新しい待機状態は不要との読み (`sidecar_restore.rs` 1273, 2247)。
+- 設計担当の判断: 第 2 回の指摘は書き方と検証条件の明確化だけなので、第 3 回の設計レビューは行わず実装へ進み、実装レビューで確かめる。
