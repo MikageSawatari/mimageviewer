@@ -15115,6 +15115,7 @@ mod tests {
             vec![
                 MenuCommandId::HelpAbout,
                 MenuCommandId::HelpOpenManual,
+                MenuCommandId::HelpAskManual,
                 MenuCommandId::HelpAskAi,
                 MenuCommandId::HelpShowWhatsNew,
             ]

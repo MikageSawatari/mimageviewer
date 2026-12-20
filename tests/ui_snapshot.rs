@@ -38,6 +38,7 @@ fn help_ask_results_small_screen() {
         })
         .build_ui(|ui| mimageviewer::draw_help_ask_snapshot_fixture(ui.ctx()));
     h.run_steps(6);
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "知りたいことを書いてください");
     for label in ["質問する", "閉じる", "フルスクリーン表示 > 360 度パノラマビュー"] {
         let node = h.get_by_label(label);
         assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0, 614.0))

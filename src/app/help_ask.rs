@@ -263,7 +263,7 @@ mod tests {
         assert!(lifetime.exit.load(std::sync::atomic::Ordering::Acquire));
         assert!(handle.try_local_modal_lease().is_some());
         assert!(!app.window_visible);
-        let _ = ctx.end_pass();
+        ctx.end_pass().drop_without_applying_deltas();
     }
 
     #[cfg(windows)]
