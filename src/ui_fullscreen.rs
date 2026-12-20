@@ -11972,14 +11972,112 @@ fn feedback_toast_layer_id(drawing_surface: crate::app::ActionSurface) -> egui::
     egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique(id))
 }
 
+fn feedback_toast_margin(full_rect: egui::Rect) -> f32 {
+    // Keep the usual 20pt whenever at least one point of content fits.
+    20.0_f32.min((full_rect.width() - 1.0).max(0.0) * 0.5)
+}
+
+fn feedback_toast_text_bounds(full_rect: egui::Rect) -> (f32, egui::Vec2) {
+    let available = (full_rect.width() - 2.0 * feedback_toast_margin(full_rect)).max(0.0);
+    let padding = egui::vec2(16.0_f32.min(available * 0.25), 10.0);
+    ((available - 2.0 * padding.x).clamp(1.0, 720.0), padding)
+}
+
+fn feedback_toast_layout(
+    painter: &egui::Painter,
+    text: &str,
+    full_rect: egui::Rect,
+) -> (std::sync::Arc<egui::Galley>, egui::Vec2) {
+    let (width, padding) = feedback_toast_text_bounds(full_rect);
+    let font = egui::FontId::proportional(18.0);
+    let single = painter.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE);
+    if single.size().x <= width {
+        return (single, padding);
+    }
+    // Feedback text is mostly Japanese plus long paths. Word-boundary wrapping
+    // leaves very short rows around path separators, so fill each row instead.
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, egui::Color32::WHITE, width);
+    job.wrap.break_anywhere = true;
+    (painter.layout_job(job), padding)
+}
+
+// Keep a quarter of the retained Unicode scalar values at the head (which
+// operation failed) and the rest at the tail, where messages put the reason
+// ("別のプロセスが使用中です。 (os error 32)").
+fn feedback_toast_middle_ellipsis(text: &str, boundaries: &[usize], retained: usize) -> String {
+    let head = retained / 4;
+    let tail = retained - head;
+    let count = boundaries.len() - 1;
+    format!(
+        "{}…{}",
+        &text[..boundaries[head]],
+        &text[boundaries[count - tail]..]
+    )
+}
+
+fn feedback_toast_fitted_layout(
+    painter: &egui::Painter,
+    text: &str,
+    full_rect: egui::Rect,
+    avoid_rect: Option<egui::Rect>,
+) -> (std::sync::Arc<egui::Galley>, egui::Vec2, egui::Rect) {
+    let measure = |text: &str| {
+        let (galley, padding) = feedback_toast_layout(painter, text, full_rect);
+        let size = galley.size() + padding * 2.0;
+        let rect = feedback_toast_rect(full_rect, size, avoid_rect);
+        let fits = size.y <= rect.height() + 0.01;
+        ((galley, padding, rect), fits)
+    };
+    let (original, fits) = measure(text);
+    if fits {
+        return original;
+    }
+    let boundaries: Vec<_> = text
+        .char_indices()
+        .map(|(at, _)| at)
+        .chain(std::iter::once(text.len()))
+        .collect();
+    let (mut best, fits) = measure("…");
+    // If even one line cannot fit, the bounded rectangle clips the remainder.
+    if !fits {
+        return best;
+    }
+    let mut low = 0;
+    let mut high = boundaries.len() - 1;
+    // At most ceil(log2(char_count)) candidates, plus original and ellipsis.
+    while low + 1 < high {
+        let mid = low + (high - low) / 2;
+        let candidate = feedback_toast_middle_ellipsis(text, &boundaries, mid);
+        let (layout, fits) = measure(&candidate);
+        if fits {
+            low = mid;
+            best = layout;
+        } else {
+            high = mid;
+        }
+    }
+    best
+}
+
+#[cfg(test)]
+#[path = "ui_fullscreen/feedback_toast_tests.rs"]
+mod feedback_toast_tests;
+
 fn feedback_toast_rect(
     full_rect: egui::Rect,
     toast_size: egui::Vec2,
     avoid_rect: Option<egui::Rect>,
 ) -> egui::Rect {
+    let margin = feedback_toast_margin(full_rect);
+    let toast_size = egui::vec2(
+        toast_size
+            .x
+            .min((full_rect.width() - 2.0 * margin).max(0.0)),
+        toast_size.y,
+    );
     let mut toast_rect = egui::Rect::from_min_size(
         egui::pos2(
-            full_rect.max.x - toast_size.x - 20.0,
+            full_rect.max.x - toast_size.x - margin,
             full_rect.min.y + 60.0,
         ),
         toast_size,
@@ -11992,6 +12090,11 @@ fn feedback_toast_rect(
             avoid_rect.bottom() + 8.0 - toast_rect.top(),
         ));
     }
+    let bottom = (full_rect.bottom() - margin).max(full_rect.top());
+    if toast_rect.top() > bottom {
+        toast_rect = toast_rect.translate(egui::vec2(0.0, bottom - toast_rect.top()));
+    }
+    toast_rect.max.y = toast_rect.bottom().min(bottom).max(toast_rect.top());
     toast_rect
 }
 /// 境界ヒント（最初/最後の項目に達した案内）の表示時間（秒）
@@ -62466,15 +62569,6 @@ impl App {
                 .layer_id(toast_layer_id)
                 .max_rect(full_rect),
         );
-        let font = egui::FontId::proportional(18.0);
-        let galley =
-            toast_ui
-                .painter()
-                .layout_no_wrap(text.clone(), font.clone(), egui::Color32::WHITE);
-        let text_size = galley.size();
-        let padding = egui::vec2(16.0, 10.0);
-        let toast_size = text_size + padding * 2.0;
-
         // 一覧では実測したチェック件数パネルの下へ逃がし、「選択解除」を覆わない。
         // フルスクリーン、ダイアログ中などパネルが出ない場面は従来位置を維持する。
         let checked_overlay_rect = (drawing_surface == crate::app::ActionSurface::MainWindow
@@ -62489,20 +62583,30 @@ impl App {
             })
         })
         .flatten();
-        let toast_rect = feedback_toast_rect(full_rect, toast_size, checked_overlay_rect);
+        let (galley, padding, toast_rect) =
+            feedback_toast_fitted_layout(toast_ui.painter(), text, full_rect, checked_overlay_rect);
+        let text_size = galley.size();
 
         toast_ui.painter().rect_filled(
             toast_rect,
             8.0,
             egui::Color32::from_rgba_unmultiplied(30, 30, 30, alpha_u8),
         );
-        toast_ui.painter().text(
-            toast_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            text,
-            font,
-            egui::Color32::from_rgba_unmultiplied(255, 255, 255, (alpha * 255.0) as u8),
-        );
+        let text_pos = if galley.rows.len() == 1 {
+            egui::Align2::CENTER_CENTER
+                .anchor_size(toast_rect.center(), text_size)
+                .min
+        } else {
+            toast_rect.min + padding
+        };
+        toast_ui
+            .painter()
+            .with_clip_rect(toast_rect.intersect(full_rect))
+            .galley_with_override_text_color(
+                text_pos,
+                galley,
+                egui::Color32::from_rgba_unmultiplied(255, 255, 255, (alpha * 255.0) as u8),
+            );
 
         if let Some(action) = self.fs_feedback_toast_action.clone() {
             let resp = action.response(&toast_ui, toast_rect);

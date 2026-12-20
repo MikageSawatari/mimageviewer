@@ -116139,6 +116139,10 @@ impl App {
     pub(crate) fn projected_viewer_context_id_for_test(&self) -> ViewerContextId {
         self.projected_viewer_context_id()
     }
+
+    pub(crate) fn projected_viewer_context_serial_for_test(&self) -> u64 {
+        self.projected_viewer_context_id().serial()
+    }
 }
 
 #[cfg(all(test, windows))]
