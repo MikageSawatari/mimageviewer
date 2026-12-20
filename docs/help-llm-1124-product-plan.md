@@ -237,7 +237,7 @@
 | `preparation` が決まる (§7.1) | App が `Configure` を 1 回だけ送る。`SearchOnly` なら session はすぐ `Ready(SearchOnly)` を返す。`Chat` なら session が worker を起動・`hello`・`load` し、成功で `Ready(Chat)`、失敗で `Ready(SearchOnly(LlmFailed))` を返す |
 | 質問する (Enter / 「質問する」) | 1 つの受付の処理 (§8.2) だけが受ける。`Idle` なら `request_id` を進めて `Ask` を送り `Working` へ。`Preparing` なら `PreparingWithQuestion` に移して質問を保つ (送らない)。それ以外は無視 (二重の送信を作らない) |
 | `Ready(mode)` が届く | `PreparingWithQuestion` なら保っていた質問をこのときに 1 回だけ `Ask` で送り `Working` へ。`Preparing` なら `Idle` へ。`SearchOnly(reason)` なら理由の 1 行を出す |
-| 処理中の段 B の失敗 | session がその質問を持っているので、同じ `request_id` で段 A の結果を 1 回だけ返す。質問だけの失敗 (`truncated`・`input_too_long`・有効な引用なし) なら client は残す。client を退かせる失敗 (§5) なら worker を終え、`llm_retired` に理由を入れて返し、以後この窓は段 A だけ |
+| 処理中の段 B の失敗 | session がその質問を持っているので、同じ `request_id` で段 A の結果を 1 回だけ返す。質問だけの失敗 (`truncated`・`input_too_long`) なら client は残す。**有効な引用の無い答えは失敗に入れない**: 段 B の抜粋の場所を保ち、「根拠なし」と同じ決まった文と場所を出す (§3・§5、client も残す、r3 P2-2)。client を退かせる失敗 (§5) なら worker を終え、`llm_retired` に理由を入れて返し、以後この窓は段 A だけ |
 | `Result` が届く | `Working{request_id}` と一致するときだけ採り、`Idle` へ戻す。古いものは捨てる。`llm_retired` があれば理由の 1 行を出す |
 | 窓を閉じる (× / 閉じる / Escape / 「設定を開く」) | `lifetime` に終了を要求し (公開済みなら kill handle で worker を終える)、`Sender` を落とし、**その後に** `remote_lease` を落とす。UI は thread を join しない。thread は、準備の区切りごと (exe の展開の後・起動の後・`hello` の前・`load` の後) と各 `complete` の前に終了の印を見て、立っていれば worker を終えて抜ける (kill はプロセスの終了を待たない、`src/job_process.rs:46-66`) |
 | メイン窓を閉じる (トレイへ隠す設定を含む) | トレイの扱いに入る前に、ヘルプの窓を閉じる (上と同じ)。窓を残したまま隠さない (r1 P1-3)。描画に依存しない root の lifecycle の中で行う (`src/app/root_lifecycle.rs`) |
@@ -272,7 +272,9 @@
 
 1. **作成中のジョブ**: `App.caption_job` (AI 説明文の作成) または `App.transcript_job` (文字起こし) が動いているか停止の処理中、
    または **取得の完了を待って作成を始める予約** がある (r1 P1-2)。予約は、説明文は `VlmSetup` の `Dialog::Running(CaptionTargets)` で対象が空でないもの、
-   文字起こしは `AsrSetup` の `Dialog::Downloading(TranscriptTargets)` (`src/ui_dialogs/vlm_addon.rs:25-44`・`src/ui_dialogs/asr_addon.rs:21-29`、r2 P3-1)。
+   文字起こしは `AsrSetup` の `Dialog::Downloading(TranscriptTargets)` で対象が空でないもの (取り消すと対象が空の `Downloading` が残る、
+   `src/ui_dialogs/asr_addon.rs:137-146,208-211`) (`src/ui_dialogs/vlm_addon.rs:25-44`・`src/ui_dialogs/asr_addon.rs:21-29`、r2 P3-1・r3 P3-1)。
+   どちらも「取得の完了時に実際に作成へ渡す対象があること」で判定する。
    それぞれの setup の持ち主に「作成の予約があるか」を返す判定を足す。設定からの対象なしの取得 (説明文の対象なしの `Running`) とは区別する。
    既に受け付けたジョブはそのまま進める (延期・再開の仕組みは作らない)。
 2. **モデルの取得・削除の処理中**: `VlmSetup` のパックの変更の処理中 (取得・削除・`Cancelling`、`src/addon.rs:915-927`) なら段 A
@@ -310,6 +312,11 @@ Remote は判定の理由に入らない (Remote が操作権を持っている�
   (worker の終了の要求の後に) 落とす** (先例 `src/app/depth_export.rs:767-797`、r2 P1-1)。端末には
   「PC でマニュアルに質問の窓を使っています。閉じてから接続してください」。
   - lease を取れない (Remote がすでに操作権を持っている) ときは、**窓を開かない**。トースト「リモート閲覧中は使えません」(先例と同じ形)。
+    Remote の通知は窓を開く受付だけに置き、窓の中の理由 (`SearchOnlyReason`) には Remote を作らない (r3 P3-2)。
+  - **操作権の返却の処理がまだのとき** (r3 P2-1): 操作権が `Local` に戻ってから、App が返却を処理する (`pending_local_display` を消費して
+    再読み込みを始める) までの間に時間差がある (`src/remote_ipc/session.rs:850-893`・`src/remote_ipc/ui.rs:1121-1162,4725-4744`)。
+    lease を取った後に、Remote の側の `control_return_sequence` と App が処理済みの値が一致し、`pending_local_display` が残っていないことを確かめ、
+    まだなら取った lease を落として窓を開かない (トースト「少し待ってから使ってください」)。待つ状態・再試行は作らない (利用者が開き直す)。
     Remote が操作権を持っている間は、もともと共通のモーダルの判定でも断られる側にある (`src/app.rs:25922`)。
   - Remote の server が動いていない (`remote_session_handle()` が無い) ときは lease を取らずに開く。**窓が開いている間に Remote の
     server を始める入口 (トレイ・設定) があるかを実装で確かめ**、あればモーダルの間は受け付けない (窓の中で lease を取り直す経路は作らない)。
@@ -375,7 +382,7 @@ Remote は判定の理由に入らない (Remote が操作権を持っている�
 
 - 段 B が使えない理由の 1 行 (弱い文字): 「この PC では答えの文は出せません (Vulkan 対応で VRAM 8GB 以上が必要)。場所の検索は使えます」/
   「答えの文を出すには AI 説明文のモデル (約 3.5GB) が要ります [設定を開く]」/「AI 説明文・文字起こしの作成中は、答えの文は出せません」/
-  「AI の準備に失敗しました。場所の検索は使えます」/「リモート閲覧中は、答えの文は出せません」/
+  「AI の準備に失敗しました。場所の検索は使えます」/
   「AI 説明文のモデルの取得・削除の途中は、答えの文は出せません」。GPU の判定の失敗は「mIV を起動し直すと判定し直します」を添える (§7.1)。
 - **受付の処理は 1 つ** (r1 P2-7): 入力欄の Enter と「質問する」のボタンは、同じ 1 つの受付の関数を呼ぶ。Enter は入力欄にフォーカスがあるときだけ
   受け、場所のリンク・「閉じる」にフォーカスがあるときの Enter は質問を送らない。確定したら既存の `finish_text_input_submit`
@@ -519,3 +526,8 @@ Remote は判定の理由に入らない (Remote が操作権を持っている�
   - P2-3 ページを足しただけの増分ビルド → マニュアルのディレクトリを見る (§4.1)。
   - P3-1 説明文の作成の予約の型名 → `Dialog::Running(CaptionTargets)` で対象が空でないもの、`Cancelling` も含める (§7.1)。
   - P3-2 古い参照 → A0・新しい固定の形に直した (§4.2・§14)。
+- **設計 r3** (2026-12-20、同じセッションの続き、対象 `78ccad8e7`): REVISE (P1 なし、P2 2 件・P3 2 件)。全部を入れた (本文の「r3 P…」の印)。
+  - P2-1 Remote の操作権の返却の処理より先にヘルプを開ける時間差 → 返却の処理済みを確かめてから窓を成立させる (§7.3)。
+  - P2-2 有効な引用の無い答えの扱いが §5 と §6.2 で違う → §5 に統一 (段 B の抜粋の場所 + 決まった文、§6.2)。
+  - P3-1 文字起こしの取り消し後の空の `Downloading` → 作成へ渡す対象があることで判定 (§7.1)。
+  - P3-2 届かない Remote の理由の表示 → 削った (§8.2・§7.3)。
