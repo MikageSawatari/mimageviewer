@@ -2982,7 +2982,21 @@ fn section1069_last_tile_hydration_wait_lands_on_video_without_restore() {
         assert_eq!(env.video_tile_mode_active, initial_active);
         assert!(env.video_tile_reopen_pending);
         assert_eq!(env.video_tile_reopen_deadline, Some(tile_deadline));
-        assert_single_last_open(&env, &target, expected_idx);
+        if last {
+            assert_single_last_open(&env, &target, expected_idx);
+        } else {
+            // A folder that mixes pages and media has no page-history position
+            // (`current_reading_history_page_position` stops at the video row),
+            // so the still landing records only the single accepted open.
+            assert_eq!(
+                env.fullscreen_open_events_for_test.as_slice(),
+                &[crate::app::FullscreenOpenTestEvent::Accepted {
+                    source: Some(target.clone()),
+                    index: expected_idx,
+                    history_trigger: HistoryTrigger::UserChosen,
+                }]
+            );
+        }
     }
 }
 
