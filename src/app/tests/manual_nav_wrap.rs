@@ -85,7 +85,7 @@ impl App {
 // RAR investigation: real archive enumeration/conversion and DFS workers, synthetic
 // egui input only. No native window, external compressor, or real profile is used.
 #[cfg(windows)]
-mod rar_boundary_tests {
+pub(super) mod rar_boundary_tests {
     use super::*;
 
     fn rar_boundary_fixture(name: &str) -> PathBuf {
@@ -258,7 +258,7 @@ mod rar_boundary_tests {
         )
     }
 
-    fn rar_boundary_grid_enter(app: &mut App, ctx: &egui::Context, index: usize) {
+    pub(crate) fn rar_boundary_grid_enter(app: &mut App, ctx: &egui::Context, index: usize) {
         rar_boundary_grid_open(app, ctx, index, true);
     }
 
@@ -375,7 +375,7 @@ mod rar_boundary_tests {
         }
     }
 
-    fn rar_boundary_settle(app: &mut App, ctx: &egui::Context) {
+    pub(crate) fn rar_boundary_settle(app: &mut App, ctx: &egui::Context) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
             rar_boundary_tick(app, ctx);
@@ -1291,7 +1291,13 @@ mod rar_boundary_tests {
         app.video_presentation_transition
             .reset_stable(ViewerPresentation::Fullscreen);
         assert!(app.native_video_fullscreen_active_for_main_backdrop());
-        app.start_folder_nav(first, true, FolderNavMode::Fullscreen);
+        app.start_folder_nav(
+            first,
+            true,
+            FolderNavMode::Fullscreen {
+                landing: crate::app::FolderNavLanding::Configured,
+            },
+        );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
             ctx.run_pass(Default::default(), |ctx| {
@@ -1517,7 +1523,7 @@ mod rar_boundary_tests {
         rar_boundary_ready_page(app, ctx, last);
     }
 
-    fn rar_boundary_ready_page(app: &mut App, ctx: &egui::Context, last: usize) {
+    pub(crate) fn rar_boundary_ready_page(app: &mut App, ctx: &egui::Context, last: usize) {
         app.spread_mode = crate::settings::SpreadMode::Single;
         app.reading_flow = crate::settings::ReadingFlow::Paged;
         app.reading_direction = crate::settings::ReadingDirection::Ltr;
@@ -2817,13 +2823,13 @@ mod rar_boundary_tests {
     }
 
     #[derive(Clone, Copy, Debug)]
-    enum RarBoundaryBranchBook {
+    pub(crate) enum RarBoundaryBranchBook {
         DirectRar,
         CachedRar,
         Zip,
     }
 
-    fn rar_boundary_subfolders_fixture(
+    pub(crate) fn rar_boundary_subfolders_fixture(
         kind: RarBoundaryBranchBook,
     ) -> (crate::app::AppTestEnvForTest, PathBuf, PathBuf) {
         rar_boundary_subfolders_fixture_at_depth(kind, false)
@@ -3793,7 +3799,9 @@ mod rar_boundary_tests {
                         }),
                         hit_image_folder: true,
                         forward: true,
-                        mode: FolderNavMode::Fullscreen,
+                        mode: FolderNavMode::Fullscreen {
+                            landing: crate::app::FolderNavLanding::Configured,
+                        },
                         queued_steps: 0,
                     },
                 );
@@ -4274,7 +4282,7 @@ mod rar_boundary_tests {
         rar_boundary_ready_page(app, &ctx, 0);
     }
 
-    fn section1047_write_scope_rejected_zip(book: &Path, source: &Path, chapters: bool) {
+    pub(crate) fn section1047_write_scope_rejected_zip(book: &Path, source: &Path, chapters: bool) {
         let mut writer = zip::ZipWriter::new(std::fs::File::create(book).unwrap());
         for page in 1..=if chapters { 4 } else { 2 } {
             let bytes =
@@ -4438,7 +4446,7 @@ mod rar_boundary_tests {
         rar_boundary_ready_page(app, &ctx, 0);
     }
 
-    fn section1041b_fixture(
+    pub(crate) fn section1041b_fixture(
         kind: RarBoundaryBranchBook,
         chapters: bool,
     ) -> (crate::app::AppTestEnvForTest, egui::Context, [PathBuf; 3]) {
@@ -4512,7 +4520,7 @@ mod rar_boundary_tests {
         assert_eq!(app.fullscreen_idx, Some(page - 1));
     }
 
-    fn section1041b_open(app: &mut App, ctx: &egui::Context, book: &Path) {
+    pub(crate) fn section1041b_open(app: &mut App, ctx: &egui::Context, book: &Path) {
         // This fixture uses ZIP files or RAR files (direct/cached); only RAR needs classification.
         let expected = if book.extension().and_then(|ext| ext.to_str()) == Some("zip") {
             FolderOpenOutcome::Loaded
@@ -5559,7 +5567,12 @@ fn boundary_advance_1023_detached_physical_dfs_keeps_main_sibling_unchanged() {
         mounted.handle_fs_navigation(&ctx, false, false, None, None, None, nav, None, 0);
         let pending = mounted.folder_nav_pending.as_ref().expect("detached DFS");
         assert!(pending.forward);
-        assert!(matches!(&pending.mode, FolderNavMode::Fullscreen));
+        assert!(matches!(
+            &pending.mode,
+            FolderNavMode::Fullscreen {
+                landing: crate::app::FolderNavLanding::Configured
+            }
+        ));
         assert_eq!(mounted.pending_folder_nav_steps, 0);
         assert!(mounted.fs_boundary_hint.is_none());
     })
@@ -5601,7 +5614,13 @@ fn boundary_advance_1023_dfs_drops_five_page_events_but_ctrl_down_accumulates() 
     app.fullscreen_idx = Some(0);
     app.viewer_navigation_caches.invalidate();
     // Start the existing DFS owner without a display sequence, isolating the pending-worker gate.
-    app.start_folder_nav(first, true, FolderNavMode::Fullscreen);
+    app.start_folder_nav(
+        first,
+        true,
+        FolderNavMode::Fullscreen {
+            landing: crate::app::FolderNavLanding::Configured,
+        },
+    );
     let cancel = Arc::clone(&app.folder_nav_pending.as_ref().unwrap().cancel);
     assert!(app.fullscreen_context_navigation_in_progress());
     assert!(app.fullscreen_folder_navigation_in_progress());
@@ -5738,7 +5757,12 @@ fn boundary_advance_1023_no_next_folder_matches_ctrl_down_hint() {
             .take()
             .expect("fullscreen DFS started");
         assert!(pending.forward);
-        assert!(matches!(&pending.mode, FolderNavMode::Fullscreen));
+        assert!(matches!(
+            &pending.mode,
+            FolderNavMode::Fullscreen {
+                landing: crate::app::FolderNavLanding::Configured
+            }
+        ));
         pending.cancel.store(true, Ordering::Relaxed);
         // Filesystem DFS can leave a temporary directory via its ancestors. Inject the
         // existing worker's no-target outcome so this test never depends on its neighbors.

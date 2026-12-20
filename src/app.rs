@@ -4932,6 +4932,12 @@ impl HistoryTrigger {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FolderNavLanding {
+    Configured,
+    Last,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum FolderNavMode {
     /// 通常グリッド。DFS 結果をそのまま `load_folder` する。
@@ -4940,7 +4946,7 @@ pub(crate) enum FolderNavMode {
     SiblingGrid,
     /// フルスクリーン表示中。DFS 結果で `load_folder` 後、先頭の画像系
     /// アイテムを `open_fullscreen` で再表示する。
-    Fullscreen,
+    Fullscreen { landing: FolderNavLanding },
     /// フルスクリーン表示中。現在地と同じ親の前後兄弟だけを対象にする。
     SiblingFullscreen { position: BookOpenPosition },
     /// 最後に通常フォルダ一覧から開いたときの凍結した表示順。位置は入力時に導く。
@@ -9050,6 +9056,9 @@ pub(crate) enum SearchThreadResult {
 impl FolderNavMode {
     pub(crate) fn book_position(&self) -> Option<&BookOpenPosition> {
         match self {
+            Self::Fullscreen {
+                landing: FolderNavLanding::Last,
+            } => Some(&BookOpenPosition::Last),
             Self::SiblingFullscreen { position } | Self::ListOrder { position, .. } => {
                 Some(position)
             }
@@ -9093,7 +9102,7 @@ impl FolderNavMode {
         match self {
             FolderNavMode::Grid => "grid",
             FolderNavMode::SiblingGrid => "grid_sibling",
-            FolderNavMode::Fullscreen => "fullscreen",
+            FolderNavMode::Fullscreen { .. } => "fullscreen",
             FolderNavMode::ListOrder { .. } => "list_order",
             FolderNavMode::SiblingFullscreen { .. } => "fullscreen_sibling",
             FolderNavMode::Favsearch { .. } => "favsearch",
@@ -9128,7 +9137,7 @@ fn folder_nav_mode_same_kind(a: &FolderNavMode, b: &FolderNavMode) -> bool {
     match (a, b) {
         (FolderNavMode::Grid, FolderNavMode::Grid)
         | (FolderNavMode::SiblingGrid, FolderNavMode::SiblingGrid)
-        | (FolderNavMode::Fullscreen, FolderNavMode::Fullscreen)
+        | (FolderNavMode::Fullscreen { .. }, FolderNavMode::Fullscreen { .. })
         | (FolderNavMode::SiblingFullscreen { .. }, FolderNavMode::SiblingFullscreen { .. }) => {
             true
         }
@@ -46047,6 +46056,7 @@ impl App {
             fs_idx,
             forward,
             &book_composition_permission::BookDfsAdmission::NewRequest,
+            FolderNavLanding::Configured,
         )
     }
 
@@ -46056,6 +46066,7 @@ impl App {
         fs_idx: usize,
         forward: bool,
         admission: &book_composition_permission::BookDfsAdmission,
+        landing: FolderNavLanding,
     ) -> bool {
         if !admission.allows(self) {
             // A refusal is handled; only a real tree boundary allows outer DFS.
@@ -46076,6 +46087,9 @@ impl App {
         // 移動確定 → holdover を取ってから items を差し替える。
         if let Some(ctx) = sequence_ctx {
             self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
+            if landing == FolderNavLanding::Last {
+                self.stamp_single_book_navigation(BookNavigationAdmission::ExplicitLast);
+            }
         } else {
             self.capture_fs_nav_holdover(fs_idx);
         }
@@ -46106,8 +46120,11 @@ impl App {
                     history_trigger: HistoryTrigger::UserChosen,
                     resume_slideshow: sequence_ctx.is_none(),
                     target: DeferredFsTarget::CurrentArchiveBook(target),
-                    position: (sequence_ctx.is_some() && self.settings.book_nav_resume.resumes())
-                        .into(),
+                    position: if landing == FolderNavLanding::Last {
+                        BookOpenPosition::Last
+                    } else {
+                        (sequence_ctx.is_some() && self.settings.book_nav_resume.resumes()).into()
+                    },
                     from_explicit_open: false,
                     preserve_after_password_prompt: false,
                 };
@@ -46118,7 +46135,21 @@ impl App {
             }
             Err(reason) => {
                 crate::logger::log(format!("archive DFS: unsupported book scope: {reason}"));
-                if let Some(FullscreenNavTarget::Page(idx)) =
+                if landing == FolderNavLanding::Last {
+                    let deferred = DeferredFsReopen {
+                        viewer_adoption: ViewerOpenAdoption::ContextContinuation,
+                        history_trigger: HistoryTrigger::UserChosen,
+                        resume_slideshow: false,
+                        target: DeferredFsTarget::First(ArchiveBookEntry::Activation),
+                        position: BookOpenPosition::Last,
+                        from_explicit_open: false,
+                        preserve_after_password_prompt: false,
+                    };
+                    if !self.attach_archive_book_index_continuation(deferred) {
+                        crate::logger::log("archive DFS: missing index continuation");
+                        self.finish_visible_container_fs_nav_failed();
+                    }
+                } else if let Some(FullscreenNavTarget::Page(idx)) =
                     self.find_fullscreen_nav_target_filtered(true, ArchiveBookEntry::Activation)
                 {
                     let ctx = sequence_ctx.cloned().unwrap_or_default();
@@ -66275,17 +66306,21 @@ impl App {
         // Stamp only after admission. The handler's fresh FolderItems sequence starts as
         // Ordinary, so the initial request is admitted while every later request is rejected.
         if let Some(origin) = mode.single_book_admission() {
-            match self.fs_holdover_tex.as_deref_mut() {
-                Some(FsHoldover::NavigationSequence(sequence)) => {
-                    sequence.purpose = FsNavigationPurpose::SingleBookNavigation(origin);
-                }
-                Some(FsHoldover::FolderNavigation(_, owner)) => {
-                    *owner = FsFolderNavigationOrigin::Single(origin);
-                }
-                _ => {}
-            }
+            self.stamp_single_book_navigation(origin);
         }
         self.spawn_folder_nav(current, forward, mode);
+    }
+
+    fn stamp_single_book_navigation(&mut self, origin: BookNavigationAdmission) {
+        match self.fs_holdover_tex.as_deref_mut() {
+            Some(FsHoldover::NavigationSequence(sequence)) => {
+                sequence.purpose = FsNavigationPurpose::SingleBookNavigation(origin);
+            }
+            Some(FsHoldover::FolderNavigation(_, owner)) => {
+                *owner = FsFolderNavigationOrigin::Single(origin);
+            }
+            _ => {}
+        }
     }
 
     /// フルスクリーンの表示待ち lock 中に、既に進行中の DFS が所有する mode を返す。
@@ -66302,15 +66337,15 @@ impl App {
         } else {
             matches!(
                 &mode,
-                FolderNavMode::Fullscreen
-                    | FolderNavMode::Favsearch {
-                        fullscreen: true,
-                        ..
-                    }
-                    | FolderNavMode::SmartFolder {
-                        fullscreen: true,
-                        ..
-                    }
+                FolderNavMode::Fullscreen {
+                    landing: FolderNavLanding::Configured
+                } | FolderNavMode::Favsearch {
+                    fullscreen: true,
+                    ..
+                } | FolderNavMode::SmartFolder {
+                    fullscreen: true,
+                    ..
+                }
             )
         };
         accepted.then_some(mode)
@@ -66719,7 +66754,7 @@ impl App {
             if self.fs_nav_locked_gen.is_some()
                 && matches!(
                     &mode,
-                    FolderNavMode::Fullscreen
+                    FolderNavMode::Fullscreen { .. }
                         | FolderNavMode::SiblingFullscreen { .. }
                         | FolderNavMode::SlideshowNext
                         | FolderNavMode::Favsearch {
@@ -68576,13 +68611,15 @@ impl App {
         position: BookOpenPosition,
     ) -> &'static str {
         let mode = if position.is_last() {
-            FolderNavMode::SiblingFullscreen {
-                position: position.clone(),
+            FolderNavMode::Fullscreen {
+                landing: FolderNavLanding::Last,
             }
         } else if resume_slideshow {
             FolderNavMode::SlideshowNext
         } else {
-            FolderNavMode::Fullscreen
+            FolderNavMode::Fullscreen {
+                landing: crate::app::FolderNavLanding::Configured,
+            }
         };
         self.reopen_fullscreen_after_folder_nav_load_for_mode(
             ctx,
@@ -68782,11 +68819,6 @@ impl App {
             return "done";
         }
         if let Some(new_idx) = target_idx {
-            #[cfg(windows)]
-            let target_is_video = matches!(self.items.get(new_idx), Some(GridItem::Video(_)));
-            #[cfg(not(windows))]
-            let _ = restore_video_tile;
-
             self.move_grid_cursor(Some(new_idx), crate::app::GridCursorIntent::Automatic);
             self.grid_scroll.set_reveal_requested(true);
             self.update_last_selected_image();
@@ -68798,23 +68830,7 @@ impl App {
                 self.schedule_next_slideshow_from_now();
             }
 
-            #[cfg(windows)]
-            if restore_video_tile {
-                if target_is_video {
-                    if !self.video_tile_mode_active {
-                        self.close_music_playback_controls();
-                    }
-                    self.video_tile_mode_active = true;
-                    self.video_tile_reopen_pending = true;
-                    self.video_tile_reopen_deadline =
-                        Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
-                    ctx.request_repaint();
-                } else {
-                    self.video_tile_mode_active = false;
-                    self.video_tile_reopen_pending = false;
-                    self.video_tile_reopen_deadline = None;
-                }
-            }
+            self.restore_folder_navigation_video_tile(ctx, new_idx, restore_video_tile);
         } else {
             // navigate_folder_with_skip は画像ありフォルダを返す前提だが、
             // レーティングフィルタ等で visible_indices が空の場合はここに来る。
@@ -68843,6 +68859,37 @@ impl App {
             self.release_fs_nav_lock();
         }
         "done"
+    }
+
+    /// Apply the existing tile policy only after the final book landing is resolved.
+    fn restore_folder_navigation_video_tile(
+        &mut self,
+        ctx: &egui::Context,
+        idx: usize,
+        restore_video_tile: bool,
+    ) {
+        #[cfg(not(windows))]
+        let _ = (ctx, idx, restore_video_tile);
+        #[cfg(windows)]
+        {
+            let target_is_video = matches!(self.items.get(idx), Some(GridItem::Video(_)));
+            if restore_video_tile {
+                if target_is_video {
+                    if !self.video_tile_mode_active {
+                        self.close_music_playback_controls();
+                    }
+                    self.video_tile_mode_active = true;
+                    self.video_tile_reopen_pending = true;
+                    self.video_tile_reopen_deadline =
+                        Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+                    ctx.request_repaint();
+                } else {
+                    self.video_tile_mode_active = false;
+                    self.video_tile_reopen_pending = false;
+                    self.video_tile_reopen_deadline = None;
+                }
+            }
+        }
     }
 
     /// Result-to-result fullscreen moves retain the source until physical adoption.
@@ -69077,7 +69124,7 @@ impl App {
                     }
                     self.clear_pending_folder_nav_steps();
                 }
-                FolderNavMode::Fullscreen => {
+                FolderNavMode::Fullscreen { .. } => {
                     // DFS がツリー末端に達した: フルスクリーンは維持して中央にヒントを出す。
                     // 累積された連打は打ち切る (次回以降も同じ末端に向かうだけ)。
                     let hint = crate::ui_fullscreen::FsBoundaryHint::NoImageFolder {
@@ -69139,7 +69186,7 @@ impl App {
         // 中央ヒントを出す。Grid モードは従来通り移動 (段階的に進める導線)。
         if (matches!(
             result.mode,
-            FolderNavMode::Fullscreen
+            FolderNavMode::Fullscreen { .. }
                 | FolderNavMode::ListOrder {
                     fullscreen: true,
                     ..
@@ -69227,7 +69274,7 @@ impl App {
                 &result.mode,
                 FolderNavMode::Grid
                     | FolderNavMode::SiblingGrid
-                    | FolderNavMode::Fullscreen
+                    | FolderNavMode::Fullscreen { .. }
                     | FolderNavMode::ListOrder { .. }
                     | FolderNavMode::SiblingFullscreen { .. }
                     | FolderNavMode::SlideshowNext
@@ -69245,7 +69292,7 @@ impl App {
             // commit once at adoption; the synchronous Favsearch push is bypassed.
             let fullscreen = matches!(
                 result.mode,
-                FolderNavMode::Fullscreen
+                FolderNavMode::Fullscreen { .. }
                     | FolderNavMode::ListOrder {
                         fullscreen: true,
                         ..
@@ -69377,7 +69424,7 @@ impl App {
                 }
                 return;
             }
-            FolderNavMode::Fullscreen
+            FolderNavMode::Fullscreen { .. }
             | FolderNavMode::ListOrder {
                 fullscreen: true, ..
             }
@@ -91638,7 +91685,7 @@ impl App {
         if let Some(pending) = self.folder_nav_pending.as_ref() {
             if matches!(
                 pending.mode,
-                FolderNavMode::Fullscreen
+                FolderNavMode::Fullscreen { .. }
                     | FolderNavMode::ListOrder {
                         fullscreen: true,
                         ..
@@ -119689,7 +119736,9 @@ mod depth_slideshow_folder_tests {
             mode: if automatic {
                 FolderNavMode::SlideshowNext
             } else {
-                FolderNavMode::Fullscreen
+                FolderNavMode::Fullscreen {
+                    landing: crate::app::FolderNavLanding::Configured,
+                }
             },
             queued_steps: 0,
         }
@@ -119982,7 +120031,9 @@ mod depth_slideshow_folder_tests {
                 mode: if automatic {
                     FolderNavMode::SlideshowNext
                 } else {
-                    FolderNavMode::Fullscreen
+                    FolderNavMode::Fullscreen {
+                        landing: crate::app::FolderNavLanding::Configured,
+                    }
                 },
                 queued_steps: 0,
             };

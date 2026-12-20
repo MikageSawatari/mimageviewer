@@ -45,6 +45,8 @@ CPU式・遷移・resolver・naga検証・PDF配置枠の比較はこの子modul
 
 ## 含める経路
 
+§1.1069 の `section1069_manual_nav_wrap_setting_snapshot_dark_both_ways` は、既存の同設定snapshot 3件と同じ `.config/nextest.toml` の完全名regexへ追加する。共有snapshot helperが実rendererを作るため。PNG作成とnextestの所属・実行確認は設計担当が行い、今回の実装担当ではcargoを実行していない。
+
 §1.823〜§1.826 の環境設定snapshotは、既存の
 `fullscreen_in_page_scroll_settings_snapshot_light_default` /
 `fullscreen_in_page_scroll_settings_snapshot_dark_enabled` と、新規の

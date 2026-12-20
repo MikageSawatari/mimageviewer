@@ -826,10 +826,18 @@ fn section1078_hidden_scan_repeated_dfs_input_accumulates_without_replacing_arch
         owner: app.capture_folder_nav_request_owner_with_cancel(Arc::clone(&dfs_cancel)),
         rx: rx.into(),
         forward: true,
-        mode: FolderNavMode::Fullscreen,
+        mode: FolderNavMode::Fullscreen {
+            landing: crate::app::FolderNavLanding::Configured,
+        },
     });
     let shown = app.tmp.path().join("shown");
-    app.start_folder_nav(shown, true, FolderNavMode::Fullscreen);
+    app.start_folder_nav(
+        shown,
+        true,
+        FolderNavMode::Fullscreen {
+            landing: crate::app::FolderNavLanding::Configured,
+        },
+    );
     assert_eq!(app.pending_folder_nav_steps, 1);
     assert!(!dfs_cancel.load(Ordering::Relaxed));
     assert!(!cancel.load(Ordering::Relaxed));

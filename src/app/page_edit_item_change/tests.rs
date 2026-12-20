@@ -671,7 +671,9 @@ fn page_edit_920_foreground_exit_does_not_touch_parked_items_cache_generation_or
             owner: app.capture_folder_nav_request_owner_with_cancel(pending_cancel.clone()),
             rx: (receiver).into(),
             forward: true,
-            mode: FolderNavMode::Fullscreen,
+            mode: FolderNavMode::Fullscreen {
+                landing: crate::app::FolderNavLanding::Configured,
+            },
         });
     });
     let state = |app: &mut App| {

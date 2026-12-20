@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::{BookNavigationAdmission, BookOpenPosition, FsFolderNavigationOrigin};
 
-fn ready(ctx: &egui::Context) -> crate::app::AppTestEnvForTest {
+pub(super) fn ready(ctx: &egui::Context) -> crate::app::AppTestEnvForTest {
     let mut app = page_turn_submission_tests::ready_app(ctx, SpreadMode::Single);
     app.viewer_presentation = ViewerPresentation::MainWindow;
     app.settings.page_turn_animation_enabled = false;

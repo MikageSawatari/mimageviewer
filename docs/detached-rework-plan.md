@@ -10293,3 +10293,9 @@ vendorでは構造の探索とnative読みを分け、scheduler配線のheadless
 [変更箇所とテスト](keep-minimized-browser-view-1119-implementation.md)を参照。
 `9dfd3cbac` で vendor eframe の lib テストと本体の関連 filter が成功 (設計担当が実行)。再レビューは2回目 ACCEPT WITH CHANGES
 (テストと文書だけ)、3回目 ACCEPT。
+
+### §1.1069 先頭から前の本の末尾へ戻る (実装記録)
+
+既存の Ctrl 移動入口と FolderNavMode / DeferredFsReopen の要求 payload に Last を載せる。独立静止画窓は既存の物理 DFS 述語と still-only を共用し、操作した mounted context の要求だけを扱う。ui_fullscreen のルーティング、app の受理分類・結果処理・着地、archive modal の共通 match を変更。detached 述語、viewport の生成・配送・寿命、context の mount / swap は変更しない。受理済み要求の位置を既存 owner で運ぶ構造であり、症状への遅延・再試行・状態追加ではない。この判断について設計レビューと実装レビューの双方で合意を取る (本記録は合意済みを意味しない)。
+修正5: Lastはタイル状態に触れない (出荷済み§1.1040と同じ)。修正4の即時Last用の復帰も撤去する。hydration継続が復帰指定trueを渡してもLastの共通着地で完了し、通常同期の後段へ進まない。Lastで動画に着いてもタイル表示が続かない既知の制限と、通常同期で兄弟窓のタイルを解除する既存問題を残す。所有者の判定は作らず、closeの判定、detached移動述語、viewport生成/配送/寿命、mount/swapは変更しない。双方のレビューでこの範囲の合意を取る (修正後の合意済みを意味しない)。
+合意 (2026-12-21 追記): 修正5の範囲が症状パッチではなく構造的な追加であることに、実装の独立レビュー4回目 (GPT-6.3 Astra / high、ACCEPT_WITH_CHANGES) と設計担当 (ClaudeCode Opus 5.5) が合意した。記録は [prev-book-edge-1069-plan.md](prev-book-edge-1069-plan.md) の「実装レビュー」。

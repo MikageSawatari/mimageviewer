@@ -1360,3 +1360,89 @@ fn boundary_advance_1023_hidden_exhaustion_excludes_first_explicit_and_zip_dfs()
         owner.shutdown_and_join();
     }
 }
+
+#[test]
+fn section1069_hidden_previous_exhaustion_routes_only_both_ways() {
+    for backward in [false, true] {
+        let (mut env, ctx, owner) = fixture(SpreadMode::Single, &[0, 1, 2], None);
+        env.settings.fullscreen_manual_nav_wrap = false;
+        env.settings.fullscreen_manual_nav_advance_folder = true;
+        env.settings.fullscreen_manual_nav_advance_backward = backward;
+        env.current_folder = Some(env.tmp.path().to_path_buf());
+        env.fullscreen_idx = Some(3);
+        env.selected = Some(3);
+        navigate(&mut env, &ctx, 3, -1);
+        for idx in (0..3).rev() {
+            assert!(matches!(&env.book_composition_permission.open,
+                OpenPermission::Checking { intent, .. }
+                if intent.idx == idx && intent.purpose == BookTargetPurpose::Previous));
+            complete_current(&mut env, &ctx);
+        }
+        assert_eq!(env.folder_nav_pending.is_some(), backward);
+        if backward {
+            assert!(matches!(
+                env.pending_folder_nav_mode,
+                crate::app::FolderNavMode::Fullscreen {
+                    landing: crate::app::FolderNavLanding::Last
+                }
+            ));
+            assert_eq!(env.fullscreen_idx, Some(3));
+            env.cancel_pending_folder_nav();
+        } else {
+            assert_eq!(env.fullscreen_idx, None);
+        }
+        owner.shutdown_and_join();
+    }
+}
+
+#[test]
+fn section1069_hidden_previous_origin_uses_router_after_setting_change() {
+    let (mut env, ctx, owner) = fixture(SpreadMode::Single, &[1, 2, 3], None);
+    env.current_folder = Some(env.tmp.path().to_path_buf());
+    env.fullscreen_idx = Some(0);
+    env.selected = Some(0);
+    navigate(&mut env, &ctx, 0, -1);
+    env.settings.fullscreen_manual_nav_advance_folder = true;
+    env.settings.fullscreen_manual_nav_advance_backward = true;
+    for _ in 0..4 {
+        complete_current(&mut env, &ctx);
+    }
+    assert!(env.folder_nav_pending.is_some());
+    assert!(matches!(
+        env.pending_folder_nav_mode,
+        crate::app::FolderNavMode::Fullscreen {
+            landing: crate::app::FolderNavLanding::Last
+        }
+    ));
+    assert_eq!(env.fullscreen_idx, Some(0));
+    assert!(env.fs_boundary_hint.is_none());
+    env.cancel_pending_folder_nav();
+    owner.shutdown_and_join();
+}
+
+#[test]
+fn section1069_hidden_first_in_book_never_routes_for_all_settings() {
+    for (wrap, advance, backward) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, true, true),
+    ] {
+        let (mut env, ctx, owner) = fixture(SpreadMode::Single, &[3], None);
+        env.settings.fullscreen_manual_nav_wrap = false;
+        env.current_folder = Some(env.tmp.path().to_path_buf());
+        env.fullscreen_idx = Some(2);
+        navigate(&mut env, &ctx, 2, 1);
+        let OpenPermission::Checking { intent, .. } = &mut env.book_composition_permission.open
+        else {
+            panic!("expected pending permission");
+        };
+        intent.purpose = BookTargetPurpose::FirstInBook;
+        env.settings.fullscreen_manual_nav_wrap = wrap;
+        env.settings.fullscreen_manual_nav_advance_folder = advance;
+        env.settings.fullscreen_manual_nav_advance_backward = backward;
+        complete_current(&mut env, &ctx);
+        assert!(env.folder_nav_pending.is_none());
+        owner.shutdown_and_join();
+    }
+}

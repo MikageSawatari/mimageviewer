@@ -1080,7 +1080,9 @@ fn start_ordinary_inner_book_preflight(app: &mut AppTestEnvForTest) -> (PathBuf,
             }),
             hit_image_folder: true,
             forward: true,
-            mode: FolderNavMode::Fullscreen,
+            mode: FolderNavMode::Fullscreen {
+                landing: crate::app::FolderNavLanding::Configured,
+            },
             queued_steps: 0,
         },
     );

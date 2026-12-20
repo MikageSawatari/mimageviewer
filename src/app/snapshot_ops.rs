@@ -2329,7 +2329,9 @@ impl App {
                         mode: if *resume_slideshow {
                             super::FolderNavMode::SlideshowNext
                         } else {
-                            super::FolderNavMode::Fullscreen
+                            super::FolderNavMode::Fullscreen {
+                                landing: crate::app::FolderNavLanding::Configured,
+                            }
                         },
                         history_trigger: *history_trigger,
                         restore_video_tile: false,
@@ -2460,7 +2462,9 @@ impl App {
             mode: if resume_slideshow {
                 super::FolderNavMode::SlideshowNext
             } else {
-                super::FolderNavMode::Fullscreen
+                super::FolderNavMode::Fullscreen {
+                    landing: crate::app::FolderNavLanding::Configured,
+                }
             },
             history_trigger,
             restore_video_tile: false,

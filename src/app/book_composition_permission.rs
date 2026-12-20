@@ -930,6 +930,14 @@ impl App {
         self.book_presentation_allowed(demand)
     }
     #[cfg(test)]
+    pub(crate) fn section1069_has_dfs_continuation_for_test(&self) -> bool {
+        matches!(
+            self.book_composition_permission.open,
+            OpenPermission::ContinueDfs(_)
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn pending_book_target_demand_for_test(&self) -> Vec<PresentationOccurrence> {
         match &self.book_composition_permission.open {
             OpenPermission::Checking { candidates, .. }
@@ -2570,9 +2578,13 @@ impl App {
                                 let demand = self.book_target_presentation_demand(target);
                                 self.begin_qualified_book_unit(intent, demand);
                             }
-                        } else if self.settings.fullscreen_manual_nav_end_action()
-                            == crate::settings::FsManualNavEndAction::AdvanceFolder
-                            && intent.purpose == BookTargetPurpose::Next
+                        } else if matches!(
+                            intent.purpose,
+                            BookTargetPurpose::Next | BookTargetPurpose::Previous
+                        ) && self
+                            .settings
+                            .fullscreen_manual_nav_end_action()
+                            .moves_folder_at(intent.purpose == BookTargetPurpose::Next)
                             && matches!(
                                 intent.route,
                                 BookTargetRoute::FullscreenNavigation { .. }
@@ -2582,7 +2594,12 @@ impl App {
                         {
                             // This poll took its own OpenPermission before resolving Hidden.
                             // No page sequence/lock has been started before permission admission.
-                            self.finish_manual_page_navigation_at_edge(ctx, fs_idx, true, false);
+                            self.finish_manual_page_navigation_at_edge(
+                                ctx,
+                                fs_idx,
+                                intent.purpose == BookTargetPurpose::Next,
+                                false,
+                            );
                         } else if let Some(continuation) = intent.route.zip_dfs_continuation() {
                             self.book_composition_permission.open = OpenPermission::ContinueDfs(
                                 self.accepted_book_dfs_continuation(continuation),

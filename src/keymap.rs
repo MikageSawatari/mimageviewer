@@ -9494,6 +9494,13 @@ impl Keymap {
         )
     }
 
+    pub fn folder_advance_both_ways_hint(&self) -> String {
+        format!(
+            "先頭でさらに前へ送ると、{}前のフォルダや本を開き、最後のページから表示します。連結読みではスクロールで端に着いても移らず、縦連結の左右キーや横連結の上下キーなどでさらに前後の画像へ送ると移ります。",
+            self.ui_hint_prefix(KeyAction::FsCtrlNavPrev, "", " と同じ順で")
+        )
+    }
+
     pub fn snapshot_scope_hint(&self) -> String {
         let keys = self
             .ui_action_group_label(
