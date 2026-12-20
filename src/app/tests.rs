@@ -87782,21 +87782,34 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             Some(crate::filename_stack_ui::GridItemInputBlock::ViewOrderRefreshScan)
         );
         let generation = app.items_generation;
+        // Snapshot construction has already read and memoized rotation. Refusal
+        // must preserve those values, not require an artificially empty memo.
+        let rotation_before = app.get_rotation(image);
+        let rotations_before: std::collections::HashMap<_, _> = app
+            .rotation_cache
+            .iter()
+            .map(|(&idx, &rotation)| (idx, rotation))
+            .collect();
+        assert_eq!(rotation_before, crate::rotation_db::Rotation::None);
         assert!(app.queue_recognized_detached_right_drag_command(
             window_id,
             passive_rotate_command(),
             "scan_refusal"
         ));
-        let frame = ctx.run_ui(Default::default(), |_| {
+        let mut committed = false;
+        let mut frame = ctx.run_ui(Default::default(), |_| {
             ctx.show_viewport_deferred(old.viewport_id(), Default::default(), |_, _| {});
-            assert!(!app.commit_pending_deferred_detached_window_activation(&ctx));
+            committed = app.commit_pending_deferred_detached_window_activation(&ctx);
         });
+        frame.textures_delta.clear();
+        assert!(!committed);
         assert!(
             app.detached_window_manager
                 .activation_intent(window_id)
                 .is_none()
         );
-        assert!(app.rotation_cache.is_empty());
+        assert_eq!(&*app.rotation_cache, &rotations_before);
+        assert_eq!(app.get_rotation(image), rotation_before);
         assert!(app.fs_viewport_output.unwrap().same_output(&old));
         assert!(matches!(
             app.fs_viewport_output,

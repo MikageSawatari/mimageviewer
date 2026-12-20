@@ -401,14 +401,23 @@ fn native_video_menu_896_detached_keeps_existing_viewport_consumer() {
     let (mut app, ctx) = fixture();
     let menu = MenuCapture::new();
     app.viewer_presentation = ViewerPresentation::DetachedWindow;
+    // A detached presentation is backed by a published window binding and runtime.
+    // Let the real renderer establish its output instead of fabricating shown state.
+    let window_id = 896_401;
+    app.begin_mounted_detached_session_for_test(window_id, crate::app::DetachedSource::Video);
     app.fs_context_menu_idx = Some(0);
     app.fs_context_menu_pos = egui::pos2(120.0, 80.0);
     assert!(app.viewer_session_is_detached_or_switching());
     render(&mut app, &ctx);
     assert_eq!(menu.calls(), vec![(0, egui::pos2(120.0, 80.0))]);
     assert!(
-        app.fs_viewport_output.is_some(),
+        matches!(app.fs_viewport_output,
+            Some(crate::app::ShownViewportOutput::Detached { window_id: actual }) if actual == window_id),
         "detached still uses its existing viewport drawing path"
+    );
+    assert_eq!(
+        app.fs_viewport_output.unwrap().owner_context(&app),
+        Some(app.viewer_context_main())
     );
     assert_eq!(app.viewer_presentation, ViewerPresentation::DetachedWindow);
     assert_next_left_click_toggles_playback(&mut app, &ctx);

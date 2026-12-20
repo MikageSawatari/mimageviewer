@@ -495,3 +495,13 @@ Astra and agy findings were checked against source; all reported defects were co
 - 設計担当が旧式 patch を実行した結果は、追跡未初期化の panic による FAIL であり、cleanup assertion の RED 証明ではなかった。現行 T1 にも同じ欠陥があるとコードで確認した。`ScenarioDriver::with_ctx` 自体は navigator tracking を install せず、他の実 root シナリオが fixture ごとに登録している。T1 だけ登録が抜けていた。
 - 現行 T1 と旧式 patch に `install_fs_navigator_input_tracking(&driver.ctx)` を追加した。hook は同じ Context の ROOT/子 viewport の begin-pass で走るため、子用の別 Context や追加描画は不要。実 root update と実 tail 判定の観測は維持する。更新 patch は一時 index の基点29759d83dへの適用確認に成功した。狙った assertion の旧式 RED と現行 GREEN は未実行で、設計担当の再実行待ち。
 - 今回も変更行の型・借用を静的確認し、cargo fmt 以外の cargo、コミットは実行しない。コンパイル・lib 全件・実装レビュー ACCEPT はまだ記録しない。
+
+#### lib 全件失敗への対応 (基点 ba10db908)
+
+利用者引き継ぎ: 0fbd78867 は Astra 実装レビュー6回目で ACCEPT。その後の lib 全件は10件失敗した。master 取り込み ba10db908 に含まれる既知の AI fixture 修正は変更せず、残る9件を junit.xml とコードで調査した。以下はテスト修正であり、製品コードは変更していない。修正後の実行結果は共有 runner 待ち。
+
+- T4 rendered F12／T11 real close／T9 precommit は navigator begin-pass 追跡の初期化漏れ。T1 と同じ install を追加した。1165 の全 fullscreen render 呼び出しを監査し、T1 は修正済み、他の lifecycle/retirement テストは loading shell または registration/callback のみで navigator 本体を描かないと確認した。
+- T4 initial claim／T9 failed switch cleanup／T11 cleanup の hidden assertion は、default Context の embed=true で子 viewport を作っていなかった fixture が原因。実 immediate child renderer と embed=false を用意し、F12 も子の raw input へ届ける。専用 thread で renderer の thread-local な影響を隔離する。保存 ID/HWND/cleanup の既存検査は維持した。FullOutput は assertion 前に既存 headless helper で texture delta だけを処理し、命令の観測を残したまま二重 panic を避ける。
+- メニュー896の Detached fixture は presentation だけを変更して窓 identity がなかった。正常な open/switch と同じ束縛・session/runtime を既存 helper で用意し、renderer の claim を検査する。旧末尾 shown=true を前提にせず、同じ出力 ID と owner も検査する。メニュー一回・次の左クリックの再生切替という目的は維持した。
+- depth linked dialog fixture は sibling の直接描画中に main viewport を登録しない。旧 global session ID の共有では area が残ったが、context ごとの ID 分離後は main の area が GC され、戻った初回は sizing pass で不可視になる。main/sibling の異なる ID と main 復帰 ID を検査し、初回表示と同じ layout 準備を行ってから可視ラベルを検査する。main 所有・sibling 非漏出・close 後 ROOT・cancel の検査は維持した。ログだけでは2箇所の label 呼び出しのどちらで失敗したかは断定できず、この原因判断は共有 runner の再検証が必要。
+- scan refusal テストの rotation_cache.is_empty は誤った前提。snapshot 作成が get_rotation を通り、未回転の None も memo に保存する。拒否直前の回転値と cache 内容を保存し、拒否後の不変・intent 消費を検査する形に直した。cache を空にして通す変更はしていない。

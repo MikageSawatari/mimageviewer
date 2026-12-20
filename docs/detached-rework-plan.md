@@ -1464,6 +1464,12 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-20: §1.1165 lib 全件失敗のテスト修正 (修正済み・再実行待ち)
+
+- 利用者から 0fbd78867 の Astra 6回目 ACCEPT と lib 10件失敗を引き継ぎ、master 取り込み ba10db908 で残る9件を調査。既知の AI fixture 修正には触れない。
+- tracking 初期化、専用 viewport を想定したテストの埋め込み設定、Detached identity、ID 分離後の depth dialog layout、回転 memo の初期値という fixture の前提を修正した。命令・owner・非漏出・復帰・入力消費の検査目的は維持し、製品コードの guard/delay/repaint は追加していない。depth の viewport 分離による差と再検証の限界は設計書 §9.10 に記録。
+- 全件ログとコードによる判断であり、今回の修正後のコンパイル・テストは共有 runner 待ち。cargo fmt 以外の cargo とコミットは実行しない。
+
 ### 2026-12-20: §1.1165 実装レビュー5回目・T1 fixture 修正 (実装済み・修正後のコンパイル/テスト未実行・再レビュー前)
 
 - Astra の P2 3件と P3 1件をコードで確認して修正。Closing 中の ActivateOnly を保持する既存契約・既存テストは変更せず、操作コマンドの破棄を分離。main-mounted の close は既存 user-close batch を通して通常 Focus と外部 return policy を保つ。
