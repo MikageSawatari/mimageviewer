@@ -845,4 +845,201 @@ mod root_connection {
             "stationary pointer must not restart after geometry changes"
         );
     }
+    /// This wrapper changes selection only after App::ui has painted and
+    /// registered the real input cell, then enters the product redraw handler.
+    struct SelectionProgressRedraw<'a>(&'a mut App);
+    impl eframe::App for SelectionProgressRedraw<'_> {
+        fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+            <App as eframe::App>::logic(self.0, ctx, frame);
+        }
+        fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+            <App as eframe::App>::ui(self.0, ui, frame);
+            self.0
+                .test_toggle_grid_cell_selection_and_repaint(ui.ctx(), 0);
+        }
+    }
+
+    fn root_progress_shapes_use_product_completion(
+        hit_first: bool,
+        selection_redraw: bool,
+        media_secs: f64,
+    ) {
+        let (mut env, ctx, mut backend) = prepared();
+        env.settings.grid_cols = 2;
+        env.settings.grid_background_double_click_parent = hit_first;
+        env.settings.thumb_show_type_icon = true;
+        env.settings.thumb_show_resume_meter = true;
+        let pos = settle(&mut env, &mut backend);
+        full(
+            &mut backend,
+            &mut env.app,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        let t = target(&env);
+        env.tags_cache.insert(
+            crate::tags_db::item_key_for_path(&t.path),
+            vec!["visible-tag".into()],
+        );
+        env.checked.insert(0);
+        env.items_are_bookmark_view = true;
+        env.bookmark_browser_rows = vec![crate::bookmark_browser::BookmarkBrowserRow {
+            source: crate::bookmark_browser::BookmarkRowSource::Media {
+                id: 1,
+                path: t.path.clone(),
+                pts_secs: 45.0,
+                title: Some("visible-bookmark".into()),
+                is_audio: false,
+            },
+            item: env.items[0].clone(),
+            relative_page_provenance: None,
+            image_meta: None,
+            marker_thumbnail: None,
+            created_at_ms: 0,
+            missing: false,
+        }];
+        env.list_video_preview
+            .test_activate(t.clone(), Instant::now(), &ctx);
+        env.list_video_preview
+            .test_show_frame(&ctx, media_secs, Some(10.0));
+        let texture = env.list_video_preview_shown(0).unwrap().texture.id();
+        let output = crate::test_ui::headless_paint_output(if selection_redraw {
+            backend.update(&mut SelectionProgressRedraw(&mut env.app), raw(vec![]))
+        } else {
+            backend.update(&mut env.app, raw(vec![]))
+        });
+        if selection_redraw {
+            assert_eq!(env.selected, None, "the real redraw must change selection");
+        }
+        assert_eq!(env.list_video_preview.test_state(), "active");
+        let cell = env
+            .selected_cell_rect
+            .expect("the actual ROOT cell was painted");
+        let row = env
+            .bookmark_view_row(0)
+            .expect("real bookmark data must be present");
+        let time = row.badge_label();
+        // Layout inspection measures only. It never draws a line or decoration;
+        // every shape below comes from actual App::ui / its product redraw path.
+        let painter = ctx.layer_painter(egui::LayerId::background());
+        let layout = crate::app::layout_cell_overlays(
+            &painter,
+            cell,
+            crate::thumb_overlay_layout::EditBadgeFlags::default(),
+            0,
+            &env.items[0],
+            &env.thumbnails[0],
+            env.cell_tag_list(0),
+            Some(&time),
+            row.title(),
+            false,
+            env.settings.video_thumbnail_indicator,
+            env.settings.audio_thumbnail_indicator,
+            true,
+            None,
+            None,
+            None,
+            env.settings.thumb_show_resume_meter,
+            crate::thumb_overlay_layout::ThumbnailNameStyle::from_settings(&env.settings),
+            true,
+            false,
+        );
+        let kind = layout.type_icon.as_ref().expect("type icon placement").rect;
+        let tag = layout.top_left.tag.as_ref().expect("tag placement").rect;
+        let bookmark_time = layout
+            .top_left
+            .bookmark_time
+            .as_ref()
+            .expect("bookmark time placement")
+            .rect;
+        let bookmark_title = layout
+            .bookmark_title
+            .as_ref()
+            .expect("bookmark title placement")
+            .rect;
+        let check = layout.check.expect("check placement");
+        let shapes = &output.shapes;
+        let last_image = shapes
+            .iter()
+            .rposition(|s| matches!(&s.shape,egui::Shape::Mesh(m) if m.texture_id==texture))
+            .expect("ROOT paints the shown preview frame");
+        let palette = crate::os_theme::list_video_preview_progress_palette(
+            ctx.global_style().visuals.dark_mode,
+        );
+        let track = shapes
+            .iter()
+            .enumerate()
+            .skip(last_image + 1)
+            .find_map(|(i, s)| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == palette.track && cell.contains_rect(r.rect) => {
+                    Some(i)
+                }
+                _ => None,
+            })
+            .expect("product caller must paint the track after the latest cell image");
+        let fill = shapes
+            .iter()
+            .enumerate()
+            .skip(track + 1)
+            .find_map(|(i, s)| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == palette.fill && cell.contains_rect(r.rect) => {
+                    Some(i)
+                }
+                _ => None,
+            });
+        if media_secs == 0.0 {
+            assert!(fill.is_none(), "zero position must have no fill shape");
+        } else {
+            assert_eq!(
+                fill,
+                Some(track + 1),
+                "product caller must paint fill after track"
+            );
+        }
+        for (name, rect) in [
+            ("type icon", kind),
+            ("tag", tag),
+            ("bookmark time", bookmark_time),
+            ("bookmark title", bookmark_title),
+        ] {
+            let indices: Vec<_> = shapes
+                .iter()
+                .enumerate()
+                .skip(last_image + 1)
+                .filter_map(|(i, s)| {
+                    matches!(&s.shape,egui::Shape::Rect(r) if r.rect==rect).then_some(i)
+                })
+                .collect();
+            assert!(
+                !indices.is_empty(),
+                "actual {name} plate must have been drawn"
+            );
+            assert!(
+                indices.iter().all(|i| *i < track),
+                "{name} must be behind the line"
+            );
+        }
+        let check_index = shapes.iter().enumerate().skip(last_image+1).find_map(|(i,s)| {
+            matches!(&s.shape,egui::Shape::Circle(c) if c.center==check.center() && c.fill==egui::Color32::from_rgb(40,140,40)).then_some(i)
+        }).expect("actual check shape");
+        assert!(check_index < track);
+    }
+
+    #[test]
+    fn list_video_preview_connection_root_shapes_finish_progress_after_all_overlays() {
+        for hit_first in [false, true] {
+            root_progress_shapes_use_product_completion(hit_first, false, 8.0);
+        }
+    }
+    #[test]
+    fn list_video_preview_connection_selection_redraw_finishes_progress_after_all_overlays() {
+        for hit_first in [false, true] {
+            root_progress_shapes_use_product_completion(hit_first, true, 8.0);
+        }
+    }
+    #[test]
+    fn list_video_preview_connection_zero_position_keeps_root_track_without_fill() {
+        for hit_first in [false, true] {
+            root_progress_shapes_use_product_completion(hit_first, false, 0.0);
+        }
+    }
 }

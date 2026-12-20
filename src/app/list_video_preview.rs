@@ -338,6 +338,26 @@ impl ListVideoPreviewOwner {
             last_progress: at,
         });
     }
+    pub(crate) fn test_show_frame(
+        &mut self,
+        ctx: &egui::Context,
+        media_secs: f64,
+        duration_secs: Option<f64>,
+    ) {
+        let State::Active(session) = &mut self.state else {
+            panic!("seed an active session before its frame");
+        };
+        session.shown = Some(ShownFrame {
+            seq: 1,
+            media_secs,
+            duration_secs,
+            texture: ctx.load_texture(
+                "root-video-preview-frame",
+                egui::ColorImage::filled([80, 40], egui::Color32::WHITE),
+                egui::TextureOptions::LINEAR,
+            ),
+        });
+    }
     pub(crate) fn test_target(&self) -> Option<HoverTarget> {
         match &self.state {
             State::Dwelling(t) => Some(t.clone()),

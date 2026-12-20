@@ -959,7 +959,9 @@ impl PreviewProgressPaint {
         let palette = crate::os_theme::list_video_preview_progress_palette(ui.visuals().dark_mode);
         // Status colors stay opaque even when cut image content is faded.
         ui.painter().rect_filled(self.track, 0.0, palette.track);
-        ui.painter().rect_filled(self.fill, 0.0, palette.fill);
+        if self.fill.is_positive() {
+            ui.painter().rect_filled(self.fill, 0.0, palette.fill);
+        }
     }
 }
 
@@ -1286,23 +1288,27 @@ fn paint_cell(
     )
 }
 
-/// The progress band stays inside the displayed image, above all cell overlays.
-fn preview_progress_rect(
+/// Sole placement boundary for both track and fill. Keep the current image-top
+/// position here until the user decides whether to move it to the cell margin.
+fn preview_progress_geometry(
     image: egui::Rect,
     media_secs: f64,
     duration_secs: Option<f64>,
-) -> Option<egui::Rect> {
+) -> Option<PreviewProgressPaint> {
     let duration = duration_secs.filter(|value| value.is_finite() && *value > 0.0)?;
-    if !media_secs.is_finite() || !image.is_positive() {
+    if !media_secs.is_finite() || media_secs < 0.0 || !image.is_positive() {
         return None;
     }
     let fraction = (media_secs / duration).clamp(0.0, 1.0) as f32;
-    (fraction > 0.0).then(|| {
-        egui::Rect::from_min_size(
-            image.min,
-            egui::vec2(image.width() * fraction, 3.0_f32.min(image.height())),
-        )
-    })
+    let track = egui::Rect::from_min_size(
+        image.min,
+        egui::vec2(image.width(), 3.0_f32.min(image.height())),
+    );
+    let fill = egui::Rect::from_min_size(
+        track.min,
+        egui::vec2(track.width() * fraction, track.height()),
+    );
+    Some(PreviewProgressPaint { track, fill })
 }
 
 #[cfg(test)]
@@ -1320,29 +1326,62 @@ mod video_preview_paint_tests {
             Some(f64::NAN),
             Some(f64::INFINITY),
         ] {
-            assert!(preview_progress_rect(image, 2.0, duration).is_none());
+            assert!(preview_progress_geometry(image, 2.0, duration).is_none());
         }
-        for time in [-1.0, 0.0, f64::NAN, f64::INFINITY] {
-            assert!(preview_progress_rect(image, time, Some(10.0)).is_none());
+        for time in [-1.0, f64::NAN, f64::INFINITY] {
+            assert!(preview_progress_geometry(image, time, Some(10.0)).is_none());
         }
-        let quarter = preview_progress_rect(image, 2.5, Some(10.0)).unwrap();
-        assert_eq!(quarter.min, image.min);
-        assert_eq!(quarter.size(), egui::vec2(20.0, 3.0));
+        let quarter = preview_progress_geometry(image, 2.5, Some(10.0)).unwrap();
+        assert_eq!(quarter.fill.min, image.min);
+        assert_eq!(quarter.fill.size(), egui::vec2(20.0, 3.0));
         let shallow = egui::Rect::from_min_size(image.min, egui::vec2(80.0, 1.5));
         assert_eq!(
-            preview_progress_rect(shallow, 2.5, Some(10.0))
+            preview_progress_geometry(shallow, 2.5, Some(10.0))
                 .unwrap()
+                .fill
                 .height(),
             1.5
         );
         assert_eq!(
-            preview_progress_rect(image, 15.0, Some(10.0))
+            preview_progress_geometry(image, 15.0, Some(10.0))
                 .unwrap()
+                .fill
                 .width(),
             image.width()
         );
     }
 
+    #[test]
+    fn video_preview_progress_at_zero_keeps_opaque_track_without_fill() {
+        let ctx = egui::Context::default();
+        let image = egui::Rect::from_min_size(egui::pos2(10.0, 15.0), egui::vec2(80.0, 50.0));
+        let geometry = preview_progress_geometry(image, 0.0, Some(10.0)).unwrap();
+        assert_eq!(
+            geometry.track,
+            egui::Rect::from_min_size(image.min, egui::vec2(80.0, 3.0))
+        );
+        assert_eq!(geometry.fill.width(), 0.0);
+        let output = crate::test_ui::headless_paint_output(ctx.run_pass(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(160.0, 100.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| ctx.root_ui(|ui| geometry.paint(ui)),
+        ));
+        let palette = crate::os_theme::list_video_preview_progress_palette(
+            ctx.global_style().visuals.dark_mode,
+        );
+        assert_eq!(output.shapes.iter().filter(|s| matches!(&s.shape,egui::Shape::Rect(r) if r.rect==geometry.track && r.fill==palette.track)).count(),1);
+        assert!(
+            !output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape,egui::Shape::Rect(r) if r.fill==palette.fill))
+        );
+    }
     #[test]
     fn video_preview_paint_uses_frame_for_all_thumbnail_states_and_preserves_meter() {
         for state in 0..5 {
@@ -1464,7 +1503,7 @@ mod video_preview_paint_tests {
                             .iter()
                             .position(|shape| {
                                 matches!(shape, egui::Shape::Rect(rect)
-                            if rect.rect == preview_progress_rect(image, 3.0, Some(12.0)).unwrap()
+                            if rect.rect == preview_progress_geometry(image, 3.0, Some(12.0)).unwrap().fill
                                 && rect.fill == palette.fill)
                             })
                             .expect("progress remains opaque");
@@ -1789,17 +1828,11 @@ fn paint_cell_with_video_preview(
                     rotation,
                 );
                 record(image_rect);
-                if let Some(progress) =
-                    preview_progress_rect(image_rect, preview.media_secs, preview.duration_secs)
-                {
-                    video_progress = Some(PreviewProgressPaint {
-                        track: egui::Rect::from_min_size(
-                            image_rect.min,
-                            egui::vec2(image_rect.width(), progress.height()),
-                        ),
-                        fill: progress,
-                    });
-                }
+                video_progress = preview_progress_geometry(
+                    image_rect,
+                    preview.media_secs,
+                    preview.duration_secs,
+                );
             } else {
                 match thumb {
                     ThumbnailState::Pending if display_image.is_some() => {
