@@ -16,9 +16,9 @@ from analyze_perf import PerfEvents, analyze_idle_health, percentile, validate_d
 from release_check_geometry import case_geometry, static_geometry
 
 REQUIRED_CASES = (
-    "multiwindow-image-foreground", "multiwindow-list-foreground",
     "static-foreground", "static-background", "video-pin-background",
     "tray-close-while-loading", "tray-close-after-loading", "perf-cached", "perf-uncached",
+    "multiwindow-image-foreground", "multiwindow-list-foreground",
 )
 HITCH_MS = 100.0
 STARTUP_FIRST_FRAME_MAX_GAP_MS = 500.0
@@ -1031,12 +1031,17 @@ def analyze_idle_case(events: list[dict], sampler: dict, evidence: dict,
         if result["case_id"] == "static-foreground" or result["case_id"].startswith("multiwindow-"):
             root_hwnd = sampler.get("root_hwnd")
             if result["case_id"].startswith("multiwindow-"):
-                targets = sampler.get("multiwindow", {})
+                targets = sampler.get("multiwindow")
+                targets = targets if isinstance(targets, dict) else {}
                 result["evidence"]["multiwindow"] = targets
-                observed = evidence.get("multiwindow", {})
+                observed = evidence.get("multiwindow")
+                observed = observed if isinstance(observed, dict) else {}
                 for role in ("root", "image"):
-                    target = targets.get(role, {})
-                    window = observed.get(role, {})
+                    target = targets.get(role)
+                    target = target if isinstance(target, dict) else {}
+                    window = observed.get(role)
+                    window = window if isinstance(window, dict) else {}
+                    targets[role] = target
                     if (target.get("pid") != expected_pid or not uint(target.get("hwnd"), positive=True)
                             or not isinstance(target.get("viewport"), str) or not target.get("viewport")
                             or target.get("viewport") != window.get("viewport")
@@ -1049,15 +1054,16 @@ def analyze_idle_case(events: list[dict], sampler: dict, evidence: dict,
                         or targets.get("image", {}).get("hwnd") == root_hwnd):
                     result["environment_errors"].append("multiwindow root/image HWND mismatch")
                 root_hwnd = targets.get("image" if result["case_id"] == "multiwindow-image-foreground" else "root", {}).get("hwnd")
-                for sample in samples:
-                    for role in ("root", "image"):
-                        state = sample.get("multiwindow", {}).get(role, {})
-                        if (state.get("root_pid") != expected_pid
-                                or state.get("root_hwnd") != targets.get(role, {}).get("hwnd")
-                                or state.get("root_alive") is not True or state.get("root_visible") is not True
-                                or state.get("root_minimized") is not False or state.get("root_hung") is not False):
-                            result["environment_errors"].append(f"multiwindow {role} lifetime not proven")
-                            break
+                def alive(sample, role):
+                    states = sample.get("multiwindow")
+                    state = states.get(role) if isinstance(states, dict) else None
+                    return (isinstance(state, dict) and state.get("root_pid") == expected_pid
+                            and state.get("root_hwnd") == targets[role].get("hwnd")
+                            and state.get("root_alive") is True and state.get("root_visible") is True
+                            and state.get("root_minimized") is False and state.get("root_hung") is False)
+                for role in ("root", "image"):
+                    if any(not alive(sample, role) for sample in samples):
+                        result["environment_errors"].append(f"multiwindow {role} lifetime not proven")
             if (not isinstance(root_hwnd, int) or root_hwnd <= 0 or
                     any(s.get("foreground_pid") != expected_pid or s.get("foreground_hwnd") != root_hwnd for s in samples)):
                 result["environment_errors"].append("exact App PID was not foreground throughout measurement")

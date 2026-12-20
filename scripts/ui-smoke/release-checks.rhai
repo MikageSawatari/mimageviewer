@@ -26,15 +26,34 @@ fn multiwindow_ready(s) {
     for w in s.windows {
         if w.role == "detached" {
             images += 1;
-            if !w.host_ready || w.media_kind != "image" || w.draw == ()
-                || w.pages.len() == 0 || w.blockers.len() != 0 { return false; }
-            if w.draw.unit != "current" || w.draw.pages.len() == 0 { return false; }
-            for page in w.draw.pages {
-                if page.kind != "content" { return false; }
+            if !w.host_ready || w.media_kind != "image" || !w.page_ready
+                || w.page_index != 0 || w.blockers.len() != 0 { return false; }
+            let painted = false;
+            for paint in w.paints {
+                if paint.context_serial == w.context_serial
+                    && paint.items_generation == w.items_generation
+                    && paint.page_index == w.page_index
+                    && paint.item_identity == w.item_identity
+                    && (paint.final_composite_complete || paint.source == "full_or_processed") {
+                    painted = true;
+                }
             }
+            if !painted { return false; }
         }
     }
     images == 1
+}
+
+fn multiwindow_foreground(s, role) {
+    for w in s.windows {
+        if w.role == role && w.host_ready {
+            for host in s.host_styles {
+                if host.role == role && host.hwnd == w.hwnd
+                    && host.foreground_hwnd == w.hwnd { return true; }
+            }
+        }
+    }
+    false
 }
 
 // Win32 canonical paths can carry a verbatim prefix and backslash separators.
@@ -186,7 +205,14 @@ if CASE_ID == "seed-profile" || CASE_ID == "seed-perf-cached" {
             evidence.multiwindow = targets;
             // Existing trace writes on the worker, before pause/ready. No UI command.
             trace(#{ t: "release_check_multiwindow", pid: evidence.pid, windows: targets });
+            // The image host takes focus when its page mounts. Finish that
+            // handoff before asking the product's targeted action path for root.
+            wait_until(|s| multiwindow_foreground(s, "detached"), 20000);
             select_root();
+            if CASE_ID == "multiwindow-list-foreground" {
+                run_action("GridMoveFirst");
+                wait_until(|s| s.focused && multiwindow_foreground(s, "root"), 20000);
+            }
         }
         if CASE_ID == "tray-close-after-loading" { release_check_close("after-loading"); }
     }

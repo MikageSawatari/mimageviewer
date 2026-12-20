@@ -59,8 +59,6 @@ def cache_seed_sessions(paths: dict, perf: dict) -> list[dict]:
 MANY_NAMES = ("cached", "uncached")
 TRAY_NAMES = ("tray-while", "tray-after")
 CASE_PATHS = {
-    "multiwindow-image-foreground": "static",
-    "multiwindow-list-foreground": "static",
     "static-foreground": "static",
     "static-background": "static",
     "video-pin-background": "video-pin",
@@ -68,6 +66,8 @@ CASE_PATHS = {
     "tray-close-after-loading": "tray-after",
     "perf-cached": "cached",
     "perf-uncached": "uncached",
+    "multiwindow-image-foreground": "static",
+    "multiwindow-list-foreground": "static",
 }
 
 

@@ -45,6 +45,20 @@ foreach($case in @('static-foreground','tray-close-after-loading','perf-uncached
 }
 Assert-True (-not (Test-ReleaseCheckContinueAfterAnalysis 'perf-cached' 2)) 'Environment-only cached SKIPPED bypassed the stop condition.'
 & {
+    $id='multiwindow-image-foreground'
+    $analysis=[pscustomobject]@{case_id=$id;verdict='FAIL';exit_code=1;failures=@('frame rate exceeded');environment_errors=@()}
+    Assert-True (Test-ReleaseCheckContinueAfterAnalysis $id 1 $analysis) 'Pure image performance failure blocked list evidence.'
+    $analysis.environment_errors=@('wrong foreground')
+    Assert-True (-not (Test-ReleaseCheckContinueAfterAnalysis $id 1 $analysis)) 'Mixed environment/performance failure continued.'
+    Assert-True (-not (Test-ReleaseCheckContinueAfterAnalysis $id 1)) 'Missing analysis continued.'
+    Assert-True (-not (Test-ReleaseCheckContinueAfterAnalysis $id 2 $analysis)) 'Skipped image case continued.'
+    foreach($mutation in @(@{name='case_id';value='other'},@{name='verdict';value='PASS'},@{name='exit_code';value=0},@{name='failures';value=@()})){
+        $bad=[pscustomobject]@{case_id=$id;verdict='FAIL';exit_code=1;failures=@('frame rate exceeded');environment_errors=@()}
+        $bad.($mutation.name)=$mutation.value
+        Assert-True (-not (Test-ReleaseCheckContinueAfterAnalysis $id 1 $bad)) 'Unproven performance result continued.'
+    }
+}
+& {
     # Exercise the actual per-session substitutions without invoking the runner.
     # In PS5 a pipeline ConvertTo-Json unwraps a one-element path list.
     $ast=Get-TestAst (Join-Path $PSScriptRoot 'ui-smoke\release-checks\Run.ps1')
@@ -103,6 +117,8 @@ public static class MivReleaseCheckNative {
  public static object ForegroundSample;
  public static long CapturedRootHwnd;
  public static object CaptureForeground(uint app,long root){CapturedRootHwnd=root;return ForegroundSample;}
+ public static long MissingHwnd=0;
+ public static object CaptureWindowLifetime(uint app,long hwnd){return new {root_pid=app,root_hwnd=hwnd,root_alive=hwnd!=MissingHwnd,root_visible=true,root_minimized=false,root_hung=false};}
  public static int GeometryDpi=96;
  public static int[] WorkArea=new[]{0,0,1920,1040};
  public static int[] ClientSize=new[]{1420,900};
@@ -126,6 +142,37 @@ public static class MivReleaseCheckNative {
 }
 & {
     # Publication and foreground proof only; the native calls below are fakes.
+    $traceDir=Join-Path ([IO.Path]::GetTempPath()) ('miv-multiwindow-'+[Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $traceDir | Out-Null
+    try{
+        $trace=[ordered]@{t='release_check_multiwindow';pid=101;windows=@{
+            root=@{role='root';host_ready=$true;hwnd='0x378';viewport='FFFF';window_id=$null;context_serial=0;pages=@();draw=$null}
+            image=@{role='detached';host_ready=$true;hwnd='0x3e7';viewport='ABCD';window_id=1;context_serial=2;pages=@();draw=$null;page_index=0;page_ready=$true;media_kind='image';blockers=@();paints=@(@{context_serial=2;items_generation=3;page_index=0;item_identity='fixture/static-001.png';final_composite_complete=$true;source='full_or_processed'})}
+        }}
+        $path=Join-Path $traceDir 'trace.jsonl'
+        [MivReleaseCheckNative]::BackgroundOwner=101
+        [IO.File]::WriteAllText($path,(ConvertTo-Json $trace -Depth 15 -Compress),(New-Object Text.UTF8Encoding($false)))
+        $targets=Read-ReleaseCheckMultiwindow $traceDir 101 888
+        Assert-True ($targets.root.hwnd -eq 888 -and $targets.image.hwnd -eq 999 -and $targets.image.viewport -eq 'ABCD' -and $targets.image.context_serial -eq 2) 'Real-shaped trace identity was lost.'
+        $states=Get-ReleaseCheckMultiwindowSample 101 $targets
+        Assert-True ($states.root.root_hwnd -eq 888 -and $states.image.root_hwnd -eq 999) 'Lifetime query used a sibling HWND.'
+        [MivReleaseCheckNative]::MissingHwnd=999
+        Assert-True (-not (Get-ReleaseCheckMultiwindowSample 101 $targets).image.root_alive) 'Disappearance evidence was lost.'
+        [MivReleaseCheckNative]::MissingHwnd=0
+        Assert-Throws {Read-ReleaseCheckMultiwindow $traceDir 102 888} 'Trace PID mismatch accepted.'
+        Assert-Throws {Read-ReleaseCheckMultiwindow $traceDir 101 777} 'Trace root mismatch accepted.'
+        [MivReleaseCheckNative]::BackgroundOwner=202
+        Assert-Throws {Read-ReleaseCheckMultiwindow $traceDir 101 888} 'Foreign image HWND owner accepted.'
+        [MivReleaseCheckNative]::BackgroundOwner=101
+        $line=ConvertTo-Json $trace -Depth 15 -Compress
+        [IO.File]::WriteAllText($path,$line+"`n"+$line,(New-Object Text.UTF8Encoding($false)))
+        Assert-Throws {Read-ReleaseCheckMultiwindow $traceDir 101 888} 'Duplicate trace accepted.'
+    }finally{
+        $resolved=[IO.Path]::GetFullPath($traceDir)
+        Assert-True ($resolved.StartsWith([IO.Path]::GetFullPath([IO.Path]::GetTempPath()),[StringComparison]::OrdinalIgnoreCase)) 'Unsafe trace cleanup path.'
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+        [MivReleaseCheckNative]::BackgroundOwner=202
+    }
     $temporaryBase=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
     $temporary=Join-Path $temporaryBase ('miv-root-window-safety-'+[Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $temporary | Out-Null
@@ -331,6 +378,28 @@ public static class MivReleaseCheckNative {
     $native=@($support.FindAll({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Initialize-ReleaseCheckNative'},$true))[0]
     $compile=@($native.FindAll({param($n)$n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Add-Type'},$true))[0]
     $source=$compile.CommandElements[1].Value.Replace('MivReleaseCheckNative','MivReleaseCheckGeometryCompilationOnly')
+    $method=[regex]::Match($source,'(?s) public static ForegroundRecord CaptureWindowLifetime.*?\n }').Value
+    Assert-True ($method.Length -gt 0) 'Lifetime method missing.'
+    # Execute the real C# method body with fake Win32 reads. No native API runs.
+    Add-Type -TypeDefinition (@'
+using System;
+public static class MivLifetimeBodyTest {
+ public class ForegroundRecord {public long unix_ms,root_hwnd;public uint app_pid,root_pid;public bool root_alive,root_visible,root_minimized,root_hung;}
+ public static bool Alive=true,Visible=true,Minimized=false,Hung=false;
+ static bool IsWindow(IntPtr h){return Alive;}
+ static uint GetWindowThreadProcessId(IntPtr h,out uint pid){pid=101;return 1;}
+ static bool IsWindowVisible(IntPtr h){return Visible;}
+ static bool IsIconic(IntPtr h){return Minimized;}
+ static bool IsHungAppWindow(IntPtr h){return Hung;}
+'@ + $method + '}')
+    $life=[MivLifetimeBodyTest]::CaptureWindowLifetime(101,888)
+    Assert-True ($life.root_alive -and $life.root_visible -and $life.root_pid -eq 101 -and $life.root_hwnd -eq 888 -and -not $life.root_minimized -and -not $life.root_hung) 'Lifetime native projection lost identity/state.'
+    [MivLifetimeBodyTest]::Minimized=$true;[MivLifetimeBodyTest]::Hung=$true;[MivLifetimeBodyTest]::Visible=$false
+    $life=[MivLifetimeBodyTest]::CaptureWindowLifetime(101,888)
+    Assert-True ($life.root_minimized -and $life.root_hung -and -not $life.root_visible) 'Lifetime native projection hid state.'
+    [MivLifetimeBodyTest]::Alive=$false
+    Assert-True (-not ([MivLifetimeBodyTest]::CaptureWindowLifetime(101,888)).root_alive) 'Destroyed HWND remained alive.'
+    Assert-True (-not ([MivLifetimeBodyTest]::CaptureWindowLifetime(101,0)).root_alive) 'Zero HWND remained alive.'
     Assert-True ($source.Contains('SetThreadDpiAwarenessContext') -and $source.Contains('AdjustWindowRectExForDpi') -and $source.Contains('GetClientRect')) 'Physical geometry native declarations missing.'
     Add-Type -TypeDefinition $source
 }
@@ -665,7 +734,7 @@ Assert-True ($samplerText.Contains("perf_evaluation='deferred_until_normal_exit'
     Import-ReleaseCheckFunctions (Join-Path $PSScriptRoot 'ui-smoke\release-checks\Sampler.ps1') @('Get-ExactMeasuredProcess')
     $thresholds=[pscustomobject]@{warmup_seconds=0;measure_seconds=0.3;max_cpu_core_ratio=0.02;target_cpu_core_ratio=0.01;max_app_log_growth_bytes=100;max_perf_log_growth_bytes=100}
     $report=[ordered]@{failures=@();environment_errors=@();warnings=@();verdict='SKIPPED';exit_code=2}
-    $ProcessId=101;$Scenario='tray-residency';$TargetKey='';$RootHwnd=1001;$BackgroundHwnd=0;$BackgroundProcessId=0
+    $CaseId='tray-close-after-loading';$ProcessId=101;$Scenario='tray-residency';$TargetKey='';$RootHwnd=1001;$BackgroundHwnd=0;$BackgroundProcessId=0
     $script:windowPlan=Get-ReleaseCheckCaseGeometry 'static-background' 96
     $perf='fake-perf';$app='fake-app';$reportPath='fake-report';$OutputDirectory='fake-output';$SleepEvidencePath='fake-completion';$scripts='fake-scripts';$ExpectedStartTimeUtc=[datetime]'2026-10-09T00:00:00Z'
     $script:fakeCpuCounter=0;$script:fakeProcessQueries=0
@@ -734,6 +803,26 @@ Assert-True ($samplerText.Contains("perf_evaluation='deferred_until_normal_exit'
     foreach($statement in $verdicts){& ([scriptblock]::Create($statement.Extent.Text))}
     Assert-True ($report.verdict -eq 'SKIPPED' -and $report.environment_errors -contains 'fake lost runner background') 'Lost background condition was erased by successful clock proof.'
     Assert-True ($report.sleep_start_unix_ms -eq 1 -and $report.sleep_end_unix_ms -eq 2 -and $script:fakeClockConverted -and $report.evidence.clock.included) 'Window failure discarded independent UTC/sleep/clock evidence.'
+    foreach($case in @('multiwindow-image-foreground','multiwindow-list-foreground')){
+        $CaseId=$case;$Scenario='static-foreground';$RootHwnd=888
+        function Read-ReleaseCheckMultiwindow {param($Directory,$AppPid,$RootHwnd) @{root=@{hwnd=888};image=@{hwnd=999}}}
+        function Get-ReleaseCheckWindowSample {param($ProcessId) [pscustomobject]@{unix_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();foreground_pid=101;foreground_hwnd=$script:fakeForeground;window_geometry=@{}}}
+        function Assert-ReleaseCheckWindowSamples {param($Samples,$Scenario,$ProcessId,$RootHwnd,$BackgroundHwnd,$BackgroundProcessId)
+            $script:checkedForeground=$RootHwnd
+            foreach($sample in $Samples){if($sample.foreground_hwnd -ne $RootHwnd){throw 'fake wrong foreground'}}
+        }
+        foreach($wrong in @($false,$true)){
+            $report=[ordered]@{failures=@();environment_errors=@();warnings=@();verdict='SKIPPED';exit_code=2}
+            $script:fakeForeground=if($case -eq 'multiwindow-image-foreground'){999}else{888}
+            if($wrong){$script:fakeForeground=777}
+            [MivReleaseCheckNative]::MissingHwnd=999
+            & ([scriptblock]::Create($body[0].Extent.Text))
+            Assert-True ($script:checkedForeground -eq $(if($case -eq 'multiwindow-image-foreground'){999}else{888})) 'Sampler checked the wrong foreground target.'
+            Assert-True (($report.environment_errors -contains 'fake wrong foreground') -eq $wrong) 'Sampler ignored foreground mismatch.'
+            Assert-True (-not $report.window_samples[0].multiwindow.image.root_alive -and $report.window_samples[0].multiwindow.root.root_alive) 'Sampler lost per-window disappearance evidence.'
+        }
+        [MivReleaseCheckNative]::MissingHwnd=0
+    }
 }
 & {
     . (Join-Path $PSScriptRoot 'relcheck-kit\KitSupport.ps1')
@@ -1046,8 +1135,12 @@ Path(sys.argv[3]).write_text(release_record(summary), encoding='utf-8')
             $artifactRepo=New-FakeKit 'artifact-repo'
             Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'build-portable.ps1') -Destination (Join-Path $artifactRepo 'scripts\build-portable.ps1')
             Write-FakeFile (Join-Path $artifactRepo 'Cargo.toml') '# fingerprint fixture; never build'
+            # The current fingerprint also inventories embedded manual inputs.
+            # Supply real fixture directories/files instead of weakening that gate.
+            Write-FakeFile (Join-Path $artifactRepo 'htdocs\mimageviewer\manual\fixture.html') '<p>fixture manual</p>'
+            Write-FakeFile (Join-Path $artifactRepo 'htdocs\mimageviewer\manual\sound\fixture.html') '<p>fixture manual</p>'
             $null=Invoke-FixtureGit $artifactRepo @('init','--quiet')
-            $null=Invoke-FixtureGit $artifactRepo @('add','--','Cargo.toml','scripts/build-portable.ps1')
+            $null=Invoke-FixtureGit $artifactRepo @('add','--','Cargo.toml','scripts/build-portable.ps1','htdocs')
             $null=Invoke-FixtureGit $artifactRepo @('commit','--quiet','-m','fixture artifact source')
             Import-ReleaseCheckFunctions (Join-Path $PSScriptRoot 'build-portable.ps1') @('Get-NormalizedPath','Get-MivOrdinalUniquePaths','Get-MivSourceFingerprintRecords','Get-MivSourceFingerprint')
             $buildPath=Join-Path $artifactRepo 'target\portable-smoke-package\.test-script-build.json'

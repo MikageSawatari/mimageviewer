@@ -434,7 +434,7 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
      `python scripts/check_bench_regression.py vendor/bench_baseline.json run1.json run2.json run3.json`。
      **ノイズと判断した場合に `--save` で baseline を上書きしない** (`--save` は 1 ファイルだけ受け付ける)。
 
-9.6. **perf smoke** (正規手順は idle 5ケースと合わせた ReleaseChecks suite。毎リリース実施。
+9.6. **perf smoke** (正規手順は idle 7ケースと合わせた ReleaseChecks suite。毎リリース実施。
    **2026-11-21 から、公開前にサブ PC で流す**。利用者決定: メイン PC では build 直後に計測が急に始まり、
    その間 PC に触れなくなるため):
    1. **メイン PC で診断 portable とキットを作る** (計測も起動もしない)。診断 portable は、
@@ -471,7 +471,7 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
       違う path に置くと、事前確認と本番は mIV を起動する前に止まる) → **ターミナル パネルから**事前確認
       `Run-SubPcProbe.cmd` (mIV を起動せず、使い捨ての窓で前面・DPI の表・作業領域の条件を確かめる) が READY なら、
       同じパネルから本番 `Run-SubPcSuite.cmd` (どちらもキットの `scripts\relcheck-kit\`、最後に `EXIT=<値>` を出す) →
-      run フォルダをメイン PC の `C:\home\mimageviewer-subpc\relcheck\<kit-id>-results\` へ戻す。所要はコピーを除き約 10 分。
+      run フォルダをメイン PC の `C:\home\mimageviewer-subpc\relcheck\<kit-id>-results\` へ戻す。サブPCのキットはseed込みの本番約12分＋事前確認約1分。コピーとメインPCのbuildは別。
       **本番のあいだ、サブ PC 担当はシェルの命令 (待機のループや sleep を含む) を流さず、ターミナル パネルを読むだけにする**
       (2026-11-22 の 4 回目は、待機の命令だけを動かしていた回で前面を失った。その後は流さない形で通っている)。
       NOT_READY・SKIPPED・FAIL は回避策を足さずに止め、観測を返してもらう。
@@ -501,7 +501,8 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
      FFmpeg CLI (`ffmpeg.exe`) が PATH に必要。
    - どちらの経路も、生成fixture／隔離dataのseed、7 idle、cached／uncached perf、通常終了・
      証跡保存・解析まで逐次実行する。**9.7も同じ1回のsuiteで確認し、重複実行しない**。
-     suiteはseed込み約7〜10分を見込む。AI追加は別途準備・実行時間を見積もる。
+     repository経路はseed込み約7〜10分、初回buildは別。サブPCのキットは上記の約13分。
+     いずれも新しい2ケースで従来より約2分増の概算。AI追加は別途準備・実行時間を見積もる。
      exact rootのforeground取得、runner所有窓への背面移行、測定中の状態を検証する。
      foreground不成立時は記録を残して停止し、環境を整えた別runでやり直す。自動retryはしない。
    - 結果は `target/ui-smoke/runs/<run-id>/summary.json` と `release-record.md` (サブ PC ではキットの root の下)。

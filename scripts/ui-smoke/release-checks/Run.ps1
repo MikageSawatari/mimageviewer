@@ -230,7 +230,6 @@ function Invoke-ReleaseSession {
                 $targets=Read-ReleaseCheckMultiwindow $dir $script:owned.Id $publishedRoot
                 Write-ReleaseCheckJson (Join-Path $dir 'window-targets.json') $targets
                 $targetHwnd=if($CaseId -eq 'multiwindow-image-foreground'){$targets.image.hwnd}else{$publishedRoot}
-                $null=[MivReleaseCheckNative]::SetForegroundWindow([IntPtr]$targetHwnd)
                 Assert-ReleaseCheckWindowSamples @((Get-ReleaseCheckWindowSample $script:owned.Id)) 'static-foreground' $script:owned.Id $targetHwnd 0
             }
             $scenario=if($CaseId -like 'multiwindow-*'){'static-foreground'}elseif($CaseId.StartsWith('tray-')){'tray-residency'}else{$CaseId}
@@ -322,7 +321,7 @@ try {
         if($seedExit -ne 0){throw 'Normal seed cache/pin/index persistence was not proven.'}
     }
     $seed=Join-Path $run 'seed-perf-cached-stopped'
-    $caseIds=@('multiwindow-image-foreground','multiwindow-list-foreground','static-foreground','static-background','video-pin-background','tray-close-while-loading','tray-close-after-loading','perf-cached','perf-uncached')
+    $caseIds=@('static-foreground','static-background','video-pin-background','tray-close-while-loading','tray-close-after-loading','perf-cached','perf-uncached','multiwindow-image-foreground','multiwindow-list-foreground')
     if($IncludeFirstAi){$caseIds+='first-ai';$metadata.approval_scope+=' + isolated first AI'}
     foreach($id in $caseIds){
         Restore-ReleaseSeed $seed
@@ -338,7 +337,7 @@ try {
         $verdictExit=$LASTEXITCODE
         if(-not (Test-Path -LiteralPath $resultPath)){throw "$id analysis did not produce evidence."}
         $cases.Add($resultPath)
-        if(-not (Test-ReleaseCheckContinueAfterAnalysis $id $verdictExit)){break}
+        if(-not (Test-ReleaseCheckContinueAfterAnalysis $id $verdictExit -Analysis (Get-Content -LiteralPath $resultPath -Encoding UTF8 -Raw | ConvertFrom-Json))){break}
     }
 }catch{
     $cases.Add((New-ReleaseCheckRunnerErrorResult $_))

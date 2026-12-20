@@ -116,18 +116,20 @@ fixture の root と全親の絶対パス・reparse を確認してからコピ�
 
 ### §1.1165: 複数ウィンドウの静止画 idle (2026-12-21)
 
-サブ PC の Claude の観測と perf ログ (2026-12-20、master `cf91a20cd`、各30秒・入力なし) では、
+修正前 (2026-12-20、master `cf91a20cd`、各30秒・入力なし) は、
 画像の窓が前面982 frame、一覧が前面982 frame、画像の窓2つ983 frame、tail reason はすべて
-`fs_viewport_cleanup` だった。master `86ebae706` の修正後は同じ手順ですべて0 frame。
+`fs_viewport_cleanup` だった。修正後 (2026-12-21、master `86ebae706`) は同じ手順ですべて0 frame。
+操作・前面の窓・CPU と GPU の値はサブ PC の Claude の観測、フレーム数はサブ PC の perf ログをメイン PC で数え直したもの。
 従来の単一ウィンドウのケースではこの退行を拾えないため、以下の2ケースを追加する。
 
 | case ID | 手順・前面の対象 |
 | --- | --- |
-| `multiwindow-image-foreground` | 停止済みseedを復元し、overlayで `detached_viewer_enabled=true` と `detached_viewer_open_images_in_window=true`。生成staticフォルダで通常のHome / Enterを送り、静止画を画像窓1つに開く。画像描画完了を待ち、その画像窓のHWNDを前面にする |
-| `multiwindow-list-foreground` | 同じ準備を別sessionで行い、画像窓を残してrootのHWNDを前面にする |
+| `multiwindow-image-foreground` | 停止済みseedを復元し、overlayで `detached_viewer_enabled=true` と `detached_viewer_open_images_in_window=true`。生成staticフォルダで通常のHome / Enterを送り、先頭の静止画を画像窓1つに開く。現在のページの `paints` と `page_ready` を待ち、画像窓自身の前面化を `host_styles` のHWNDで確認する |
+| `multiwindow-list-foreground` | 同じ準備を別sessionで行い、画像窓を残す。`select_root()` 後の `run_action("GridMoveFirst")` が既存の対象アクションのFocus経路を通ってrootへ前面を戻し、rootのHWNDと `focused` を確認する |
 
 両ケースは既存 `release_check_pause` の前に、既存snapshot / traceでrootと画像窓の識別を記録する。
-runnerはPID・公開rootとの一致と各HWNDの所有PIDを検査し、選んだ窓を一度前面化して実foregroundを照合する。
+台本内で前面を確定してからpauseへ入り、runnerはPID・公開rootとの一致と各HWNDの所有PID・実foregroundを照合するだけにする。
+detachedにはroot専用の `draw/pages` を要求せず、context・世代・page index・item identityが一致する最終画像の `paints` を使う。
 5秒warmup / 15秒測定・`idle_health_thresholds.json` はstatic-foregroundと同じ。
 測定区間の全外部sample (開始・終了を含む) でexact PID / 対象HWNDの前面を要求し、両窓の生存・可視・非最小化・応答も確認する。
 前面が取れなければ既存どおり止めて記録し、自動retryを追加しない。
@@ -140,7 +142,10 @@ Rust / test-script API の追加は不要で、製品コードも変更しない
 完全sleepでperf eventも0の場合は既存仕様のPASS_WITH_WARNINGS / exit 0であり、この警告も保持する。
 対象と違う窓が前面ならSKIPPED (独立した性能FAILがあればFAILを維持)。
 実比較はサブPCで修正前 `29759d83d` の診断artifact + 新scriptsのキット (§11の別コミット指定) と、
-masterの修正版artifact + 同じscriptsのキットをそれぞれ使う。各ケースで前者FAIL・後者成功、reason内訳・framesを確認する。
+masterの修正版artifact + 同じscriptsのキットをそれぞれ使う。全件を流し、末尾 (`perf-uncached` の後) の
+image-foreground → list-foregroundで前者FAIL・後者成功、reason内訳・framesを確認する。ケース選択引数は追加しない。
+画像前面ケースが正常終了し、case結果の環境エラーが空で性能FAIL (exit 1) の場合だけ一覧前面へ続ける。
+環境エラーを伴うFAIL・SKIPPED・異常終了では停止し、画像前面のFAILはsuite結果に残す。
 実機比較は今回の実装作業では未実施。
 
 簡素化: 2つの前面状態を1session内で切り替える案は採らず、既存のケースごとの終了・seed復元を使う。
@@ -347,11 +352,11 @@ run-id と case、対象 SHA / dirty fingerprint、exe hash / feature / profile�
   source <SHA / dirty fingerprint>、artifact <exe SHA256>、release + portable,test-script、fixture <version>。
   環境 <OS / CPU / GPU / DPI / 窓>、run <証跡へのパス>、了承範囲 <suite / AI有無>。
 - **idle health**: static-foreground <判定 CPU / update / streak / same-work / input / log増加>、
-  multiwindow-image-foreground <同上 + root / image PID・HWND・viewport / tail reason内訳>、
-  multiwindow-list-foreground <同上 + root / image PID・HWND・viewport / tail reason内訳>、
   static-background <同上>、video-pin-background <同上 + TargetKey / cached / upgrade証跡>、
   tray-close-while-loading <同上 + close受理時未完了 / 保存省略・cache不在・格納後source・Finalized-backlog / total-visible開始終了>、
-  tray-close-after-loading <同上 + close受理時完了 / 保存省略・cache不在・格納後source・Finalized-backlog / total-visible開始終了>。
+  tray-close-after-loading <同上 + close受理時完了 / 保存省略・cache不在・格納後source・Finalized-backlog / total-visible開始終了>、
+  multiwindow-image-foreground <同上 + root / image PID・HWND・viewport / tail reason内訳>、
+  multiwindow-list-foreground <同上 + root / image PID・HWND・viewport / tail reason内訳> (実行順はperfの後)。
   warmup / measure <秒>、index settle <結果>、閾値 <version>、SKIPPED / warning <理由>。
   sampler UTC境界 <開始終了> / session clock anchor <wall_unix_ms, wall_t> /
   perf測定窓 <start_t, end_t> / sleep包含 <結果>、tray旧版FAIL・修正版PASS <両ケースの証跡>。
@@ -378,12 +383,14 @@ run-id と case、対象 SHA / dirty fingerprint、exe hash / feature / profile�
 diagnostic feature の overhead / portable 非同梱（VST / EffeTune）もあり、配布版の厳密性能・包装検証とは区別する。
 
 **隔離 data の起動はエージェント実行可**。ただし実 PC の前面・入力を使うため、既存の実行了承を維持する。
-suite が具体化した後、7 idle ケース・2 perf ケース、見込み **7〜10分 + Appを使うseed準備時間（初回buildは別）**、
+suite が具体化した後、7 idle ケース・2 perf ケース、repository経路の見込み **seed込み7〜10分（初回buildは別）**、
 窓切替・synthetic キー・root WM_CLOSE、使い捨て保存先、AI 追加の有無を示し、対象 run の明示了承後だけ
 `-InteractiveApproved` を付ける。今回の設計依頼は実行了承ではなく、アプリは起動しない。
 ビルド / 媒体fixture生成 / 解析テストは非対話で進められる。cache / pin / index の App seed 作成は
 同じ実行了承の対象に含め、了承前に起動しない。`test-full.ps1` / 配布 build に自動連結しない。
 エージェントは normal-profile executable を起動せず、実設定が必要なら利用者へ build と手順を渡す。
+サブPCのキット経路はseed込みの本番約12分、事前確認約1分で計約13分 (コピーとメインPCのbuildは別)。
+両経路とも複数ウィンドウ2ケース追加で従来の見込みに約2分を加えた概算で、実測所要時間ではない。
 
 ## 8. 段階と利用者決定
 

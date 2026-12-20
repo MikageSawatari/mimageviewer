@@ -45,7 +45,9 @@ video-pin-background、tray-close-while-loading、tray-close-after-loading、
 multiwindow-image-foreground、multiwindow-list-foregroundの7 idleケースと、
 cached／uncached perfを逐次実行する。通常終了後に証跡を保存して解析し、途中のEnterや手動setupは不要。
 **CLAUDE Phase 2 9.6／9.7は同じ1回のrunで確認する**。FFmpeg CLIがPATHに必要。
-seed込み約7〜10分、初回buildは別（採用確認日のbuildは約7.5分）。
+repository経路はseed込み約7〜10分、初回buildは別（採用確認日のbuildは約7.5分）。
+サブPCのキットはseed込み本番約12分＋事前確認約1分、コピー・メインPCのbuildは別。
+いずれも新しい2ケースで従来より約2分増の概算。
 
 複数ウィンドウの2ケースは、生成静止画を画像窓1つに開き、画像窓／一覧をそれぞれ前面にする。
 両窓のPID・HWND・viewportと測定区間のtail repaint reason内訳を保存する。

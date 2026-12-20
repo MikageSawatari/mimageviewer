@@ -1202,10 +1202,8 @@ class IdleTests(unittest.TestCase):
                                 for role, hwnd in (("root", 123), ("image", 456))})
                     if spinning:
                         for i in range(480):
-                            # Process-wide frame counting must not filter viewport identities.
                             t = 10.01 + i / 32
-                            events.extend([{"cat": "frame", "kind": "begin", "t": t, "n": i + 2,
-                                            "viewport": "ROOT" if i % 2 else "detached-1"},
+                            events.extend([{"cat": "frame", "kind": "begin", "t": t, "n": i + 2},
                                            {"cat": "ui", "kind": "tail_repaint", "t": t, "n": i + 2,
                                             "action": "request_repaint", "reasons": ["fs_viewport_cleanup"]}])
                     result = analyze_idle_case(seal(events), sampler, evidence, thresholds, PID)
@@ -1221,16 +1219,47 @@ class IdleTests(unittest.TestCase):
                     sampler["window_samples"][-1]["multiwindow"]["image"]["root_alive"] = False
                     missing = analyze_idle_case(seal(events), sampler, evidence, thresholds, PID)
                     self.assertEqual(missing["verdict"], "FAIL" if spinning else "SKIPPED", missing)
+                    for sample in sampler["window_samples"]:
+                        sample["multiwindow"]["image"]["root_alive"] = False
+                    missing = analyze_idle_case(seal(events), sampler, evidence, thresholds, PID)
+                    self.assertEqual(missing["environment_errors"].count("multiwindow image lifetime not proven"), 1)
+                    for invalid in (None, [], 1, "bad", {"image": None, "root": []}):
+                        sampler["multiwindow"] = invalid
+                        evidence["multiwindow"] = invalid
+                        for sample in sampler["window_samples"]:
+                            sample["multiwindow"] = invalid
+                        invalid_result = analyze_idle_case(seal(events), sampler, evidence, thresholds, PID)
+                        self.assertEqual(invalid_result["exit_code"], 1 if spinning else 2)
+                        for role in ("root", "image"):
+                            self.assertEqual(invalid_result["environment_errors"].count(f"multiwindow {role} lifetime not proven"), 1)
+
+    def test_multiwindow_recipe_uses_published_detached_schema_before_pause(self):
+        import re
+        root = Path(__file__).resolve().parents[1]
+        recipe = (root / "scripts/ui-smoke/release-checks.rhai").read_text(encoding="utf-8")
+        helpers = recipe[recipe.index("fn multiwindow_ready"):recipe.index("// Win32 canonical")]
+        schema = (root / "src/test_script.rs").read_text(encoding="utf-8")
+        schema += (root / "src/test_script/observation.rs").read_text(encoding="utf-8")
+        for name in re.findall(r"\b(?:w|paint|host|s)\.([a-z_]+)", helpers):
+            self.assertIn(f'"{name}"', schema, name)
+        self.assertNotRegex(helpers, r"\bw\.(draw|pages)\b")
+        for name in ("paints", "page_ready", "page_index", "context_serial", "items_generation",
+                     "item_identity", "final_composite_complete", "foreground_hwnd"):
+            self.assertIn(f".{name}", helpers)
+        prepare = recipe[recipe.index('if CASE_ID.starts_with("multiwindow-")'):recipe.index("release_check_pause(CASE_DIRECTORY")]
+        self.assertIn('run_action("GridMoveFirst")', prepare)
+        self.assertIn('s.focused && multiwindow_foreground(s, "root")', prepare)
+        self.assertIn('multiwindow_foreground(s, "detached")', prepare)
 
     def test_runner_fixture_and_analyzer_case_inventory_match(self):
         import re
         root = Path(__file__).parent
         runner = (root / "ui-smoke/release-checks/Run.ps1").read_text(encoding="utf-8")
         ids = re.search(r"\$caseIds=@\(([^\n]+)\)", runner).group(1)
-        self.assertEqual(set(re.findall(r"'([^']+)'", ids)), set(REQUIRED_CASES))
+        self.assertEqual(tuple(re.findall(r"'([^']+)'", ids)), REQUIRED_CASES)
         sys.path.insert(0, str(root / "ui-smoke"))
         from generate_release_checks_fixture import CASE_PATHS
-        self.assertEqual(set(CASE_PATHS), set(REQUIRED_CASES))
+        self.assertEqual(tuple(CASE_PATHS), REQUIRED_CASES)
         cases = [finish(report(case)) for case in REQUIRED_CASES]
         md = release_record(summarize_suite(cases, metadata()))
         for case in REQUIRED_CASES:

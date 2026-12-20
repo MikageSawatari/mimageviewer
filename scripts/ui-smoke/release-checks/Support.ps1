@@ -31,10 +31,16 @@ function Get-ReleaseCheckMultiwindowSample {
 }
 
 function Test-ReleaseCheckContinueAfterAnalysis {
-    param([string]$CaseId,[int]$ExitCode)
+    param([string]$CaseId,[int]$ExitCode,$Analysis=$null)
     # Called only after normal process completion. Collect the independent
     # uncached performance evidence even if cached has a real performance FAIL.
-    # Its recorded failure still determines the suite verdict.
+    # The multiwindow pair continues only with a complete, environment-clean
+    # performance failure report. Its failure still determines the suite verdict.
+    if($CaseId -eq 'multiwindow-image-foreground' -and $ExitCode -eq 1){
+        return $null -ne $Analysis -and $Analysis.case_id -eq $CaseId -and
+            $Analysis.verdict -eq 'FAIL' -and $Analysis.exit_code -eq 1 -and
+            @($Analysis.environment_errors).Count -eq 0 -and @($Analysis.failures).Count -gt 0
+    }
     return $ExitCode -eq 0 -or ($CaseId -eq 'perf-cached' -and $ExitCode -eq 1)
 }
 
