@@ -25734,8 +25734,7 @@ mod section1463_close_route_tests {
         app.selected = Some(0);
         app.fullscreen_idx = Some(0);
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
-        app.fs_viewport_output =
-            Some(crate::app::ShownViewportOutput::Detached { window_id: WINDOW });
+        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
         app.fs_cache.insert(0, FsCacheEntry::Failed);
         app.detached_window_manager
             .create_with_purpose(
