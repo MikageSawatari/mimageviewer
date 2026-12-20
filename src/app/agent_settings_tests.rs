@@ -76,6 +76,72 @@ fn changes(value: Value) -> Map<String, Value> {
 }
 
 #[test]
+fn music_bass_threads_1162_mcp_get_set_persists_and_rejects_invalid_atomically() {
+    use crate::settings::MusicBassAnalysis;
+
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    app.settings.music_bass_analysis = MusicBassAnalysis::Light;
+    assert!(app.settings.save_checked());
+    let row = detail(&app, "music_bass_analysis");
+    assert_eq!(row.value, json!("Light"));
+    let choices = row.choices.unwrap().unwrap();
+    assert_eq!(choices.len(), MusicBassAnalysis::all().len());
+    for (choice, mode) in choices.iter().zip(MusicBassAnalysis::all()) {
+        assert_eq!(choice.value, serde_json::to_value(mode).unwrap());
+        assert_eq!(choice.label, mode.label());
+    }
+    for mode in [
+        MusicBassAnalysis::Fast,
+        MusicBassAnalysis::Off,
+        MusicBassAnalysis::Light,
+    ] {
+        let raw = serde_json::to_value(mode).unwrap();
+        let result = app
+            .agent_set_settings(
+                &changes(json!({"music_bass_analysis":raw})),
+                "music-analysis-client",
+                &ctx,
+            )
+            .unwrap();
+        assert_eq!(app.settings.music_bass_analysis, mode);
+        assert_eq!(Settings::load().music_bass_analysis, mode);
+        assert_eq!(detail(&app, "music_bass_analysis").value, raw);
+        assert_eq!(result.changed.len(), 1);
+        assert_eq!(result.changed[0].key, "music_bass_analysis");
+        assert_eq!(result.changed[0].after, raw);
+        assert!(app.pref_state.is_none());
+        assert_final_budget(&result);
+    }
+    let before = serde_json::to_value(app.settings.preferences_snapshot()).unwrap();
+    for invalid in [
+        json!("light"),
+        json!("Future"),
+        json!(1),
+        json!(false),
+        Value::Null,
+    ] {
+        assert!(
+            app.agent_set_settings(
+                &changes(json!({"music_bass_analysis":invalid, "notification_duration":"long"})),
+                "music-analysis-client",
+                &ctx,
+            )
+            .is_err()
+        );
+        assert_eq!(
+            serde_json::to_value(app.settings.preferences_snapshot()).unwrap(),
+            before
+        );
+        assert_eq!(
+            Settings::load().music_bass_analysis,
+            MusicBassAnalysis::Light
+        );
+        assert!(app.pref_state.is_none());
+    }
+}
+
+#[test]
 fn preferences_operation_customize_primary_click_agent_set_settings_survives_ok() {
     use crate::settings::FullscreenPrimaryClickMode;
 

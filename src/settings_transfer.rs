@@ -610,6 +610,7 @@ preferences_policy! {
         fullscreen_manual_nav_advance_folder: bool => @prefs("閲覧表示の末尾から次のフォルダ・本へ進む", "spread/manual-nav-wrap", |_, _| true, plain, plain);
         fullscreen_manual_nav_advance_backward: bool => @prefs("閲覧表示の先頭から前のフォルダ・本へ移る", "spread/manual-nav-wrap", |_, _| true, plain, plain);
         thumb_video_hover_preview: bool => @prefs("動画サムネイルの音声なし再生", "thumbnail/video-hover-preview", |_, _| true, plain, plain);
+        music_bass_analysis: MusicBassAnalysis => @prefs("音楽のベースと調の解析", "parallelism/music_bass", |_, _| true, plain, plain);
         video_speed_cycle: Vec<f64> => @prefs("速度の順送り", "video/speed-cycle", |v: &Vec<f64>, _| *v == crate::settings::sanitized_video_speed_cycle(v), plain, plain);
         video_click_toggles_playback: bool => @prefs("動画の画面のクリックで再生 / 一時停止する", "video/click-play-pause", |_, _| true, plain, plain);
         auto_tag_threshold_general: f32 => @prefs("一般のしきい値", "ai-tagging/threshold-general", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
@@ -1142,6 +1143,55 @@ pub fn write_preferences(path: &Path, json: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn music_bass_threads_1162_transfer_roundtrip_missing_and_invalid() {
+        let mut destination = Settings::default();
+        assert_eq!(destination.music_bass_analysis, MusicBassAnalysis::Light);
+        for mode in MusicBassAnalysis::all() {
+            let source = Settings {
+                music_bass_analysis: *mode,
+                ..Settings::default()
+            };
+            let exported = export_preferences(&source).unwrap();
+            assert!(exported.issues.is_empty());
+            let raw: Value = serde_json::from_str(&exported.json).unwrap();
+            assert_eq!(
+                raw["preferences"]["music_bass_analysis"],
+                serde_json::to_value(mode).unwrap()
+            );
+            destination.music_bass_analysis = if *mode == MusicBassAnalysis::Off {
+                MusicBassAnalysis::Fast
+            } else {
+                MusicBassAnalysis::Off
+            };
+            let report = parse_preferences(&exported.json)
+                .unwrap()
+                .apply_to(&mut destination);
+            assert!(report.issues.is_empty());
+            assert_eq!(destination.music_bass_analysis, *mode);
+            let report = parse_preferences(&document(json!({})))
+                .unwrap()
+                .apply_to(&mut destination);
+            assert_eq!(report.accepted_count, 0);
+            assert_eq!(destination.music_bass_analysis, *mode);
+            for invalid in [
+                json!("light"),
+                json!("Future"),
+                json!(1),
+                json!(false),
+                Value::Null,
+            ] {
+                let report = parse_preferences(&document(json!({"music_bass_analysis":invalid})))
+                    .unwrap()
+                    .apply_to(&mut destination);
+                assert_eq!(report.accepted_count, 0);
+                assert_eq!(report.unknown_count, 0);
+                assert_eq!(report.issues.len(), 1);
+                assert_eq!(destination.music_bass_analysis, *mode);
+            }
+        }
+    }
+
     #[test]
     fn upscale_select_slots_transfer_preserves_both_rules_unknown_targets_and_empty_slots() {
         use crate::ai::upscale_slots::{SelectionSizeMetric, UpscaleSelectRule, UpscaleSelectSlot};
@@ -2704,6 +2754,7 @@ mod tests {
             &settings.music_nav_resume,
             &[ResumeMode::Resume, ResumeMode::FromStart],
         );
+        settings.music_bass_analysis = MusicBassAnalysis::Fast;
         settings.set_still_bottom_lock(BottomBarLock::BarAndStrip);
         settings.set_still_seek_strip_visible(true);
         settings
@@ -3514,13 +3565,13 @@ mod tests {
             );
             assert!(!wire_keys().contains(&key));
         }
-        assert_eq!(entries.len(), 570); // Includes video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079) and fullscreen_manual_nav_advance_backward (§1.1069).
+        assert_eq!(entries.len(), 571); // Includes video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162).
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            201 // Includes video_speed_cycle (§1.1141), fullscreen_progress_style, the §1.1147 preference, thumb_video_hover_preview (§1.1079) and fullscreen_manual_nav_advance_backward (§1.1069).
+            202 // Includes video_speed_cycle (§1.1141), fullscreen_progress_style, the §1.1147 preference, thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162).
         );
         assert_eq!(
             entries
@@ -3606,8 +3657,8 @@ mod tests {
                 "AI permissions must not become writable: {key}"
             );
         }
-        // 201 transferable fields include thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and three still-chrome fields grouped into one wire key.
-        assert_eq!(wire.len(), 199); // 201 - 3 + 1, including video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079) and fullscreen_manual_nav_advance_backward (§1.1069).
+        // 202 transferable fields include thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069), music_bass_analysis (§1.1162) and three still-chrome fields grouped into one wire key.
+        assert_eq!(wire.len(), 200); // 202 - 3 + 1, including video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162).
         assert!(wire.contains(&"video_speed_cycle"));
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();

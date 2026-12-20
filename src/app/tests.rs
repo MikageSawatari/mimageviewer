@@ -72393,6 +72393,8 @@ mod still_window_mode_key_tests {
         tx.send(MusicAnalysisMsg::Pcm(pcm.clone())).unwrap();
         app.music_analysis_source = Some(source.clone());
         app.music_analysis_pending = Some(MusicAnalysisPending {
+            lru_key: None,
+            bass_from_cache: false,
             source: source.clone(),
             cancel: cancel.clone(),
             rx,
@@ -72462,6 +72464,8 @@ mod still_window_mode_key_tests {
         tx.send(MusicAnalysisMsg::Bass(next_bass.clone())).unwrap();
         app.music_analysis_source = Some(old_source.clone());
         app.music_analysis_pending = Some(MusicAnalysisPending {
+            lru_key: None,
+            bass_from_cache: false,
             source: old_source.clone(),
             cancel: cancel.clone(),
             rx,
@@ -86317,6 +86321,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (_tx, rx) = std::sync::mpsc::channel();
         app.music_analysis_pending = Some(MusicAnalysisPending {
+            lru_key: None,
+            bass_from_cache: false,
             source: music_source_for_test(&app, deleting.clone()),
             cancel: std::sync::Arc::clone(&cancel),
             rx,
@@ -86368,6 +86374,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let cancel2 = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (_tx2, rx2) = std::sync::mpsc::channel();
         app.music_analysis_pending = Some(MusicAnalysisPending {
+            lru_key: None,
+            bass_from_cache: false,
             source: music_source_for_test(&app, stale.clone()),
             cancel: std::sync::Arc::clone(&cancel2),
             rx: rx2,

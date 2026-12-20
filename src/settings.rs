@@ -3584,6 +3584,48 @@ impl Parallelism {
     }
 }
 
+/// CPU workers for the music view's full-song bass and key analysis (§1.1162).
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MusicBassAnalysis {
+    #[default]
+    Light,
+    Fast,
+    Off,
+}
+
+impl MusicBassAnalysis {
+    pub fn worker_count(self) -> usize {
+        match self {
+            Self::Light => 1,
+            Self::Fast => std::thread::available_parallelism()
+                .map(|count| count.get())
+                .unwrap_or(1)
+                .min(4),
+            Self::Off => 0,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Fast => "fast",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn all() -> &'static [Self] {
+        &[Self::Light, Self::Fast, Self::Off]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Light => "少なめ (1 スレッド、既定)",
+            Self::Fast => "多め (最大 4 スレッド)",
+            Self::Off => "解析しない",
+        }
+    }
+}
+
 // -----------------------------------------------------------------------
 // UiTheme (UI 背景色テーマ)
 // -----------------------------------------------------------------------
@@ -7431,6 +7473,9 @@ pub struct Settings {
     /// Pitch-class palette selected from the music HUD.
     #[serde(default)]
     pub music_note_color_scheme: crate::music_note_color::MusicNoteColorScheme,
+    /// Full-song bass/key analysis policy, captured when the next song opens.
+    #[serde(default)]
+    pub music_bass_analysis: MusicBassAnalysis,
     /// ユーザーが開いた本 / 動画 / 音声を閲覧履歴に記録するか。
     #[serde(default = "default_true")]
     pub reading_history_enabled: bool,
@@ -9660,6 +9705,7 @@ impl Default for Settings {
             music_open_resume: ResumeMode::FromStart,
             music_nav_resume: ResumeMode::FromStart,
             music_note_color_scheme: Default::default(),
+            music_bass_analysis: MusicBassAnalysis::default(),
             reading_history_enabled: true,
             reading_history_limit: default_reading_history_limit(),
             video_hw_decode: true,
@@ -14396,6 +14442,51 @@ mod tests {
             stored.image_ext_priority,
             loaded.settings.image_ext_priority
         );
+    }
+
+    #[test]
+    fn music_bass_threads_1162_defaults_and_legacy_json() {
+        assert_eq!(
+            Settings::default().music_bass_analysis,
+            MusicBassAnalysis::Light
+        );
+        let legacy: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.music_bass_analysis, MusicBassAnalysis::Light);
+        assert_eq!(MusicBassAnalysis::Light.worker_count(), 1);
+        assert_eq!(MusicBassAnalysis::Off.worker_count(), 0);
+        let available = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1);
+        assert_eq!(MusicBassAnalysis::Fast.worker_count(), available.min(4));
+    }
+
+    #[test]
+    fn music_bass_threads_1162_roundtrips_and_preferences_merge() {
+        for (mode, name) in [
+            (MusicBassAnalysis::Light, "light"),
+            (MusicBassAnalysis::Fast, "fast"),
+            (MusicBassAnalysis::Off, "off"),
+        ] {
+            assert_eq!(mode.as_str(), name);
+            let mut draft = Settings {
+                music_bass_analysis: mode,
+                ..Settings::default()
+            };
+            let restored: Settings =
+                serde_json::from_str(&serde_json::to_string(&draft).unwrap()).unwrap();
+            assert_eq!(restored.music_bass_analysis, mode);
+            let mut live = Settings {
+                music_bass_analysis: if mode == MusicBassAnalysis::Off {
+                    MusicBassAnalysis::Fast
+                } else {
+                    MusicBassAnalysis::Off
+                },
+                ..Settings::default()
+            };
+            // This preference belongs to the draft, unlike live music HUD choices.
+            draft.overwrite_non_preferences_from(&mut live);
+            assert_eq!(draft.music_bass_analysis, mode);
+        }
     }
 
     #[test]

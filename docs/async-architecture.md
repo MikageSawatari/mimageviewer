@@ -767,10 +767,17 @@ F12は同ownerを移し、forkはpending／receiver／取消tokenを共有しな
 ## 音楽タイムラインのベース計算（鍵盤設計 §13）
 
 `run_music_analysis` はデコード成功と取消なしを確認し、必要な `TimelineComplete` の送信後に
-独立したベース計算を始める。LRUヒットでも実行し、失敗／取消時の `MusicPcm::mark_complete`
-を成功の印には使わない。スコープ付きスレッドは最大 `min(4, available_parallelism)` 本、
+独立したベース計算を必要時に始める。§1.1162 (2026-12) で LRU に timeline と完了ベースの組を保持し、有効なベース付きヒットでは計算を省く。失敗／取消時の `MusicPcm::mark_complete`
+を成功の印には使わない。pending のキーは `TimelineComplete.meta` で更新し、全区間計算済み `Bass` だけを既存LRUキーへ順序を変えず付ける。stale の最初のtimeline (途中・失敗・確定) でキャッシュ由来の旧ベースを外し、途中・失敗では旧キーも外す。PCMデコードは毎回行う。
+§1.1162 B2: `music_bass_analysis` は既定 Light (1 本)、Fast (`min(4, available_parallelism)`)、Off (0 本)。ensure が開く時点の本数を worker に渡し、変更は次に開いた曲から有効。
+Off はベース計算と LRU ベースの表示を省き、LRU の組・PCM・timeline は維持する (`bass_from_cache=false`、`skip_bass.reason=off`、`end.stage=bass_off`、`ensure.bass_mode` を記録)。
+スコープ付きスレッドはこの設定の本数、
 Windowsでは `THREAD_PRIORITY_BELOW_NORMAL`。atomicの次区間番号を取得し、20秒ごとの区間に
 58フレームの助走を付け、各推論フレームで既存の取消トークンを確認する。
+
+§1.1162 の perf 計装は `music_analysis` カテゴリで `ensure` / `probe` / `decode_done` /
+`timeline_final` または `skip_analyze` / `bass_start`・`bass_done` または `skip_bass` / `end` を記録する (`ensure.bass_cached`、省略時 `end.stage=bass_cached`、`end.cancelled` は出口時点の cancel の bool 値)。
+全段をプロセス内連番 `run_id`（seqにも使用）で相関し、partial解析時間とBassの区間計算時間の合計も測る。ファイルパスは記録しない。
 
 区間workerは番号と区間の値だけをmpscで持ち主へ返す。持ち主が `TimelineBassTrack` へ結合して
 計算済みの印を立て、全体のimmutable snapshotを `MusicAnalysisMsg::Bass` で公開する唯一の
@@ -782,7 +789,7 @@ tooltipはその表示中textureの票を参照する。旧snapshotをUIで複�
 
 曲／適用済み音声トラックの変更・closeではBassを破棄し、park／復帰は同じsourceの状態を保持する。
 スレッド生成のまれな失敗はログを残し、生成できた本数で続ける。再試行や回復機構は追加しない。
-ベース結果のLRU保存も行わない。
+§1.1162 B1 から、全区間を計算し終えたベースはtimelineと組でLRUに載せ、開き直しでは計算しない (上の LRU の節)。
 
 ## 実Folderの自動観測（§1.375 R10）
 
@@ -1564,7 +1571,7 @@ session 取消で通知・未開始仕事を失効させ、最後の fetch / sav
 | main 直接移動の事前走査（§1.805・§1.853 C/D/E、上記workerを共有） | `std::thread` + mpsc | 上記pendingと共有 | 未走査の main の既定。呼び出しの引数と予約は continuation が所有し、取消時に破棄する。旧一覧の項目入力・Esc・スタック切替キーは既存の DirectNavigationScan で止め、移動は後勝ち。他目的の pane／detached は巻き込まない。DFS・saved-group・共通退役と通常 nav の優先順位は維持。500 ms の待機表示（C5 の全画面は表示無し）。policy 不一致だけ同じ要求を再走査。`nav/folder_open_scan` は owner／intent／auto_fs／rescan を追加。失敗はログ＋通知 |
 | メディア前後送り候補の存在確認 | 常駐 `std::thread` (`media-nav-resolver`) + mpsc mailbox | App-global 0 or 1 (初回要求時に lazy 起動) | EOF / 手動前後送り時、UI が bundle items から抽出した方向付き候補列の実ファイルだけを `Path::exists` で順次検証する。worker は受信時に mailbox を drain して最新 request だけを処理し、キャンセル不能な `Path::exists` 中の新要求も同じ 1 thread に滞留させる。結果は単調増加 request id が最新 pending と一致する場合だけ検討し、`items_generation` / owner window / 開始時 `fullscreen_idx` を context-local stale 条件とする。App-global `input_seq` の一致は owner なしの mounted context だけで要求し、ParkedLive では無関係な main 入力を stale 理由にしない。owner 不一致中は結果を受信せず保留する。EOF action を stale / superseded / context close・load / resolver 切断 / apply 拒否のいずれかで捨てる場合は、対応する `(fs_idx, seek_serial)` と現在値が一致するときだけ video / 動画音声モード / music 共通 dedup latch を解除して次 tick の再試行を許す。ZIP/PDF 仮想 entry は I/O せず候補に残す。App drop で request sender が drop され、in-flight I/O が戻った後に receiver disconnect で自然終了する (終了時 join なし)。 |
 | ファイル名スタック分類 | `std::thread` (`stack-script`) + mpsc | スタックモード ON かつスクリプト有効時、フォルダ読込ごとに最大 1 本 | ユーザー定義 Rhai スクリプト ([`filename_stack_script`](../src/filename_stack_script.rs)) でフォルダ内画像のグループキーを算出する。重くなり得る (実測 10 万件 ~1 秒) ので UI スレッドから外す。通常フォルダを先に表示し、完了後 `poll_stack_script` が `start_loading_items` 経由で集約ビューへ差し替える。`StackScriptPending` の cancel + folder 一致で stale 判定、別フォルダ移動 / スタック OFF / 再ロードで cancel、失敗は組み込み既定へフォールバック。組み込み既定 (separator) ルールは軽量なので同期構築のまま。詳細 [filename-stack-scripting-plan.md](filename-stack-scripting-plan.md) |
-| 音楽ビュー解析 | `std::thread` (`miv-music-analysis`) + 区間worker最大4本 + mpsc | 音楽sourceにつき解析owner 1本、デコード後のみ区間並列 | `run_music_analysis` がFFmpeg progressive decode、取消可能な部分／確定timeline解析、独立Bass計算を全てUI外で行う。`TimelineComplete`のみをin-memory LRU（path+applied stream+size+mtime）へ保存し、UIの楽観ヒットはworkerのfresh statで検証する。PCMはデコード開始前に空の追記式 `Arc<MusicPcm>` を送り、以降appendする。`RwLock`のreadによりtimeline／Bassの長い読取とspectrumの短い窓コピーを並行できる。メッセージは `MusicAnalysisMsg::{Probe,Pcm,Timeline,TimelineComplete,Bass}`。デコード成功・取消なし→必要なTimelineComplete送信→最大 `min(4,available_parallelism)` 本のBELOW_NORMAL区間workerによるBass計算（LRUヒットでも実行）。各推論フレームで既存cancelを確認し、唯一の公開者である解析ownerが区間を結合し、全体snapshotを最短250ms間隔と完了時に公開する。UIは既存source一致内でdrainし最新Bassだけを採用、共有版数更新は1回。新source／closeでcancelとBass破棄、同じ音源のpark／復帰では保持。詳細は本書冒頭と鍵盤設計§13。 |
+| 音楽ビュー解析 | `std::thread` (`miv-music-analysis`) + 区間worker最大4本 + mpsc | 音楽sourceにつき解析owner 1本、デコード後のみ区間並列 | `run_music_analysis` がFFmpeg progressive decode、取消可能な部分／確定timeline解析、独立Bass計算を全てUI外で行う。`TimelineComplete`と完了Bassをin-memory LRU（path+applied stream+size+mtime）へ保存し、UIの楽観ヒットはworkerのfresh statで検証する。PCMはデコード開始前に空の追記式 `Arc<MusicPcm>` を送り、以降appendする。`RwLock`のreadによりtimeline／Bassの長い読取とspectrumの短い窓コピーを並行できる。メッセージは `MusicAnalysisMsg::{Probe,Pcm,Timeline,TimelineComplete,Bass}`。デコード成功・取消なし→必要なTimelineComplete送信→最大 `min(4,available_parallelism)` 本のBELOW_NORMAL区間workerによるBass計算（§1.1162: 有効なベース付きLRUヒットは省略）。各推論フレームで既存cancelを確認し、唯一の公開者である解析ownerが区間を結合し、全体snapshotを最短250ms間隔と完了時に公開する。UIは既存source一致内でdrainし最新Bassだけを採用、共有版数更新は1回。新source／closeでcancelとBass破棄、同じ音源のpark／復帰では保持。詳細は本書冒頭と鍵盤設計§13。 |
 | 音楽ビュー row raster | `std::thread` (`miv-music-timeline-raster`) + mpsc | 音楽ビュー 1 つにつき 1 本 (`TimelineTextureCache`) | `TimelineAnalysis` から DJ 風波形タイムラインを **1 行 (row) ずつ** `egui::ColorImage` にラスタライズ。UI は request に `Arc<TimelineAnalysis>` を渡すだけ (行ウィンドウ切り出しは worker 側で zero-copy) で、結果は generation / row_version / key が現要求と一致するものだけを 1 フレーム 1 枚 `load_texture` する。旧 key / generation の結果は採用側で破棄。`ensure` (key 変更) / `clear` (ファイル変更・close) で worker を作り直す。詳細は [`src/ui_music_timeline.rs`](../src/ui_music_timeline.rs) |
 | 音楽ビュー spectrum | `std::thread` (`miv-music-spectrum`) + mpsc | App 全体で 1 本 (`MusicSpectrumState`) | 常駐 `SpectrumAnalyzer` と `HarmNetTracker` を所有する。UI から `Arc<MusicPcm>` + `center_secs` を受け、棒グラフ／倍音比率は再生位置周辺 **±1 秒**を `copy_window` で短くコピーして `analyze_moving_window`、鍵盤中央は HarmNet L の基音確率から求める。tracker は PCM の `Arc::ptr_eq` と絶対フレーム番号で継続を判断し、別 PCM・後退・58 フレームを超える移動なら約 1 秒の助走から作り直す。20ms hop・160ms 先読みの推定を同じ要求の `SpectrumAnalysis` に入れ、既存の 1 本の結果チャネルで返す。助走／先読みの PCM は `copy_range` で取得し、デコード完了後の末尾より後は 0 埋め、未デコードの先端は未取得 (`pitch_probabilities: None`) とする。UI は確率未取得を入力 0 として残光を減衰し、一時停止中も直近の確率が `None` なら 16ms 間引きで再要求／repaint を予約する (有効な全 0 の `Some` と区別)。in-flight は高々 1 件で最新へ coalesce、曲全体の事前計算・保存や別 pending は追加しない。追記式 `MusicPcm` の `RwLock` により timeline の長い read と窓コピーの短い read を並行させる。新ファイル／close の既存 `clear` は worker ごと捨て、park／復帰は同じ PCM を保持する。棒グラフの窓も取れない間は空バンドと「解析中…」表示。詳細は [鍵盤の基音推定設計](music-keyboard-harmnet-plan.md) と [`src/ui_music_spectrum.rs`](../src/ui_music_spectrum.rs) |
 
