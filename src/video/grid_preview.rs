@@ -142,20 +142,31 @@ impl GridPreviewPlayer {
                 permit: Some(permit),
                 wake: worker_wake,
             };
+            if worker_cancel.load(Ordering::Acquire) {
+                return;
+            }
             let started = Instant::now();
-            let source = open_local(&path, file_attributes, || {
-                FfmpegSource::open(&path, out_size)
-            });
-            let cloud = matches!(source, Err(OpenError::Cloud));
-            perf(
+            let source = open_local(
                 &path,
-                "open",
-                &[
-                    ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
-                    ("ok", source.is_ok().into()),
-                    ("cloud", cloud.into()),
-                ],
+                || worker_cancel.load(Ordering::Acquire),
+                file_attributes,
+                || FfmpegSource::open(&path, out_size),
             );
+            if matches!(source, Err(OpenError::Cancelled)) {
+                return;
+            }
+            let cloud = matches!(source, Err(OpenError::Cloud));
+            if crate::perf::is_enabled() {
+                perf(
+                    &path,
+                    "open",
+                    &[
+                        ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
+                        ("ok", source.is_ok().into()),
+                        ("cloud", cloud.into()),
+                    ],
+                );
+            }
             let outcome = match source {
                 Ok(mut source) => {
                     if worker_cancel.load(Ordering::Acquire) {
@@ -164,7 +175,6 @@ impl GridPreviewPlayer {
                     worker_shared.lock().unwrap().open = PreviewOpenState::Ready {
                         duration_secs: source.duration,
                     };
-                    _exit.wake.wake();
                     let mut clock = WallClock {
                         origin: started,
                         stop: stop_rx,
@@ -173,25 +183,33 @@ impl GridPreviewPlayer {
                     play(&mut source, &mut clock, |event| match event {
                         Event::Decoded => {
                             worker_shared.lock().unwrap().stats.decoded_frames += 1;
+                            0.0
                         }
                         Event::Reanchor => {
                             worker_shared.lock().unwrap().stats.reanchors += 1;
+                            0.0
                         }
                         Event::Frame(frame) => {
                             let frame = Arc::new(frame);
-                            let cpu_ms = worker_cpu_ms();
+                            let cpu_ms = if crate::perf::is_enabled() {
+                                worker_cpu_ms()
+                            } else {
+                                0.0
+                            };
                             let first;
                             let previous;
+                            let published_at;
                             {
                                 let mut shared = worker_shared.lock().unwrap();
                                 first = shared.seq == 0;
                                 shared.seq += 1;
                                 previous = shared.latest.replace(frame);
+                                published_at = started.elapsed().as_secs_f64();
                                 shared.stats.publications += 1;
                                 shared.stats.cpu_ms = cpu_ms;
                             }
                             drop(previous);
-                            if first {
+                            if first && crate::perf::is_enabled() {
                                 perf(
                                     &path,
                                     "first_frame",
@@ -199,20 +217,25 @@ impl GridPreviewPlayer {
                                 );
                             }
                             _exit.wake.wake();
+                            published_at
                         }
                     })
                 }
+                Err(OpenError::Cancelled) => return,
                 Err(OpenError::Cloud) => Err("cloud placeholder skipped".into()),
                 Err(OpenError::Other(error)) => Err(error),
             };
             if let Err(error) = outcome {
                 crate::logger::log(format!("grid preview: {}: {error}", path.display()));
                 worker_shared.lock().unwrap().open = PreviewOpenState::Failed;
-                perf(&path, "end", &[("reason", "failed".into())]);
-                _exit.wake.wake();
+                if crate::perf::is_enabled() {
+                    perf(&path, "failed", &[("reason", "failed".into())]);
+                }
             }
-            let cpu_ms = worker_cpu_ms();
-            worker_shared.lock().unwrap().stats.cpu_ms = cpu_ms;
+            if crate::perf::is_enabled() {
+                let cpu_ms = worker_cpu_ms();
+                worker_shared.lock().unwrap().stats.cpu_ms = cpu_ms;
+            }
         }));
         if let Err(error) = result {
             crate::logger::log(format!("grid preview spawn failed: {error}"));
@@ -223,6 +246,15 @@ impl GridPreviewPlayer {
             shared,
             stop_tx: Some(stop_tx),
             cancel,
+        }
+    }
+    #[cfg(all(test, windows))]
+    pub(crate) fn test_inert() -> Self {
+        let (stop_tx, _) = bounded(0);
+        Self {
+            shared: Arc::new(Mutex::new(Shared::default())),
+            stop_tx: Some(stop_tx),
+            cancel: Arc::new(AtomicBool::new(false)),
         }
     }
     pub(crate) fn snapshot(&self) -> (PreviewOpenState, u64, Option<Arc<PreviewFrame>>) {
@@ -253,15 +285,25 @@ fn perf(path: &Path, kind: &str, fields: &[(&str, serde_json::Value)]) {
 }
 #[derive(Debug)]
 enum OpenError {
+    Cancelled,
     Cloud,
     Other(String),
 }
 fn open_local<T>(
     path: &Path,
+    cancelled: impl Fn() -> bool,
     attributes: impl FnOnce(&Path) -> Result<u32, String>,
     open: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, OpenError> {
-    if attributes(path).map_err(OpenError::Other)? & CLOUD_ATTRIBUTES != 0 {
+    if cancelled() {
+        return Err(OpenError::Cancelled);
+    }
+    let attributes = attributes(path);
+    if cancelled() {
+        return Err(OpenError::Cancelled);
+    }
+    let attributes = attributes.map_err(OpenError::Other)?;
+    if attributes & CLOUD_ATTRIBUTES != 0 {
         return Err(OpenError::Cloud);
     }
     open().map_err(OpenError::Other)
@@ -389,7 +431,6 @@ impl Pacing {
         let valid = timestamp
             .filter(|t| t.is_finite() && *t >= 0.0 && self.previous.is_none_or(|p| *t >= p));
         let time = valid.unwrap_or(fallback);
-        self.last_duration = self.previous.map_or(step, |p| time - p).max(FRAME_INTERVAL);
         self.previous = Some(time);
         (time, timestamp.is_some() && valid.is_none())
     }
@@ -414,7 +455,11 @@ impl Pacing {
             reanchor,
         ))
     }
-    fn published(&mut self, time: f64, wall: f64) {
+    fn published(&mut self, time: f64, wall: f64, step: f64) {
+        self.last_duration = self
+            .last_media
+            .map_or(step, |previous| time - previous)
+            .max(FRAME_INTERVAL);
         self.last_media = Some(time);
         self.last_wall = Some(wall);
         self.published += 1;
@@ -428,7 +473,7 @@ enum Event {
 fn play<S: PreviewSource, C: PreviewClock>(
     source: &mut S,
     clock: &mut C,
-    mut publish: impl FnMut(Event),
+    mut publish: impl FnMut(Event) -> f64,
 ) -> Result<(), String> {
     let mut pacing = Pacing::default();
     let mut warned = false;
@@ -446,7 +491,10 @@ fn play<S: PreviewSource, C: PreviewClock>(
             if pacing.published == 1 {
                 return Ok(());
             }
-            if !clock.wait_until(pacing.last_wall.unwrap() + pacing.last_duration) {
+            // The retained public frame covers skipped tail frames as well.
+            // Its public cadence supplies the final decoded frame's end.
+            let tail = pacing.previous.unwrap() - pacing.last_media.unwrap();
+            if !clock.wait_until(pacing.last_wall.unwrap() + tail + pacing.last_duration) {
                 return Ok(());
             }
             match source.rewind(|| clock.cancelled()) {
@@ -482,8 +530,8 @@ fn play<S: PreviewSource, C: PreviewClock>(
             return Ok(());
         }
         // Actual publication time, including scale cost, caps the next frame.
-        publish(Event::Frame(frame));
-        pacing.published(time, clock.now());
+        let published_at = publish(Event::Frame(frame));
+        pacing.published(time, published_at, source.frame_duration());
     }
 }
 
@@ -538,7 +586,15 @@ impl FfmpegSource {
         let step = frame_duration(video.avg_frame_rate(), video.rate());
         let orientation = super::display_metadata::orientation_from_stream(&video);
         let parameters = video.parameters();
-        let sar = parameters.sample_aspect_ratio();
+        // Container SAR lives on AVStream for formats such as Y4M, even when
+        // codecpar leaves it unspecified. Follow the container display ratio.
+        // SAFETY: video borrows the live input and this is an immutable read.
+        let stream_sar = unsafe { (*video.as_ptr()).sample_aspect_ratio };
+        let sar = if stream_sar.num > 0 && stream_sar.den > 0 {
+            ffmpeg::Rational(stream_sar.num, stream_sar.den)
+        } else {
+            parameters.sample_aspect_ratio()
+        };
         let (sar_num, sar_den) = super::decoder::normalize_sar(sar.numerator(), sar.denominator());
         let params = super::decoder::clone_codec_parameters(&parameters)?;
         let mut decoder = super::decoder::open_aux_video_decoder_with_sw_threads(
@@ -780,10 +836,13 @@ mod tests {
         let mut decoded = 0;
         let mut reanchors = 0;
         let now = clock.now.clone();
-        play(source, clock, |event| match event {
-            Event::Frame(frame) => frames.push((frame.media_secs, now.get())),
-            Event::Decoded => decoded += 1,
-            Event::Reanchor => reanchors += 1,
+        play(source, clock, |event| {
+            match event {
+                Event::Frame(frame) => frames.push((frame.media_secs, now.get())),
+                Event::Decoded => decoded += 1,
+                Event::Reanchor => reanchors += 1,
+            };
+            now.get()
         })
         .unwrap();
         (frames, decoded, reanchors)
@@ -822,6 +881,40 @@ mod tests {
         clock.stop_at = Some(1.0);
         assert_eq!(run(&mut source, &mut clock).0.len(), 1);
         assert_eq!(source.rewinds, 0);
+    }
+    #[test]
+    fn grid_preview_vfr_skipped_tail_preserves_public_frame_duration() {
+        let (mut source, mut clock) =
+            fixture(vec![Some(0.0), Some(2.0), Some(2.01), Some(2.02)], 0.01);
+        source.loops = 1;
+        let (frames, decoded, _) = run(&mut source, &mut clock);
+        assert_eq!(decoded, 8);
+        // The two discarded tail frames remain covered by the frame at 2s.
+        // Public cadence is 2s, so the last decoded frame ends at 4.02s.
+        assert_eq!(frames.len(), 4);
+        close(frames[2].0, 0.0);
+        close(frames[2].1, 4.02);
+        close(clock.now(), 8.04);
+    }
+    #[test]
+    fn grid_preview_publication_time_excludes_notification_delay() {
+        let (mut source, mut clock) =
+            fixture(vec![Some(0.0), Some(FRAME_INTERVAL)], FRAME_INTERVAL);
+        let now = clock.now.clone();
+        let mut walls = Vec::new();
+        play(&mut source, &mut clock, |event| {
+            let published_at = now.get();
+            if let Event::Frame(_) = event {
+                walls.push(published_at);
+                // Only notification is slow: replacement was already visible.
+                now.set(published_at + 0.4);
+            }
+            published_at
+        })
+        .unwrap();
+        assert_eq!(walls.len(), 2);
+        close(walls[0], 0.0);
+        close(walls[1], 0.4);
     }
     #[test]
     fn grid_preview_loop_preserves_last_frame_and_resets_all_timing() {
@@ -874,6 +967,7 @@ mod tests {
         for attribute in [0x0040_0000, 0x0004_0000, 0x0000_1000] {
             let result: Result<(), _> = open_local(
                 Path::new("unused"),
+                || false,
                 |_| Ok(attribute),
                 || panic!("cloud file must not open"),
             );
@@ -881,14 +975,72 @@ mod tests {
         }
         let result: Result<(), _> = open_local(
             Path::new("unused"),
+            || false,
             |_| Err("attributes".into()),
             || panic!("no open after attribute failure"),
         );
         assert!(matches!(result, Err(OpenError::Other(_))));
         assert_eq!(
-            open_local(Path::new("unused"), |_| Ok(0), || Ok(42)).unwrap(),
+            open_local(Path::new("unused"), || false, |_| Ok(0), || Ok(42)).unwrap(),
             42
         );
+    }
+    #[test]
+    fn grid_preview_cancel_before_and_during_attributes_never_opens() {
+        let cancel = Cell::new(true);
+        let result: Result<(), _> = open_local(
+            Path::new("unused"),
+            || cancel.get(),
+            |_| panic!("already cancelled: do not query attributes"),
+            || panic!("already cancelled: do not open"),
+        );
+        assert!(matches!(result, Err(OpenError::Cancelled)));
+        cancel.set(false);
+        let reads = Cell::new(0);
+        let result: Result<(), _> = open_local(
+            Path::new("unused"),
+            || cancel.get(),
+            |_| {
+                reads.set(reads.get() + 1);
+                cancel.set(true);
+                Ok(0)
+            },
+            || panic!("cancelled during attributes: do not open"),
+        );
+        assert!(matches!(result, Err(OpenError::Cancelled)));
+        assert_eq!(reads.get(), 1);
+    }
+    #[test]
+    fn grid_preview_cancel_before_worker_start_is_normal_completion() {
+        let (counter, permit) = local_permit();
+        let ctx = egui::Context::default();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let captured = requests.clone();
+        ctx.set_repaint_observer(move |_| {
+            assert_eq!(counter.load(Ordering::Acquire), 0);
+            captured.fetch_add(1, Ordering::Relaxed);
+        });
+        let mut deferred = None;
+        let player = GridPreviewPlayer::spawn_using(
+            PathBuf::from("nonexistent-cancelled-preview"),
+            [32, 32],
+            PreviewWake::new(&ctx),
+            permit,
+            |worker| {
+                deferred = Some(worker);
+                Ok(())
+            },
+        );
+        let shared = player.shared.clone();
+        drop(player);
+        deferred.unwrap()();
+        assert_eq!(
+            shared.lock().unwrap().open,
+            PreviewOpenState::Opening,
+            "cancelled open is not a Failed result"
+        );
+        assert_eq!(counter.load(Ordering::Acquire), 0);
+        assert_eq!(requests.load(Ordering::Relaxed), 1);
     }
     fn local_permit() -> (&'static AtomicUsize, PreviewPermit) {
         let counter = Box::leak(Box::new(AtomicUsize::new(0)));

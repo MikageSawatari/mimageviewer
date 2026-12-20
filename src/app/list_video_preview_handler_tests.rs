@@ -190,7 +190,6 @@ fn list_video_preview_handler_admission_rejections_cancel_existing_dwell() {
         "occluded",
         "unfocused",
         "unknown_focus",
-        "popup",
         "modal",
         "external_drag",
         "touch",
@@ -231,7 +230,6 @@ fn list_video_preview_handler_admission_rejections_cancel_existing_dwell() {
                     .unwrap()
                     .focused = None
             }
-            "popup" => egui::Popup::open_id(&ctx, egui::Id::unique("preview_test_popup")),
             "modal" => app.show_about_dialog = true,
             "external_drag" => app.main_drop.borrow_mut().external_drag_active = true,
             "prefetch_recent" => app.last_prefetch_scroll_at = Some(now),
@@ -505,4 +503,301 @@ fn list_video_preview_handler_reenabled_setting_requires_new_mouse_motion() {
         app.list_video_preview.test_motion().unwrap().1,
         now + Duration::from_millis(4)
     );
+}
+
+#[test]
+fn list_video_preview_handler_rendered_popup_blocks_but_tooltip_keeps_dwell() {
+    let mut app = fixture();
+    let now = Instant::now();
+    for tooltip in [false, true] {
+        let ctx = egui::Context::default();
+        prime(&mut app, &ctx, now);
+        let mark = app.list_video_preview.test_motion();
+        ctx.run_ui(input(vec![]), |ui| {
+            let anchor = egui::pos2(240.0, 200.0);
+            let id = egui::Id::unique("preview_popup_or_tooltip");
+            if tooltip {
+                assert!(
+                    egui::Tooltip::always_open(ctx.clone(), ui.layer_id(), id, anchor)
+                        .show(|ui| {
+                            ui.label("tooltip");
+                        })
+                        .is_some()
+                );
+                assert!(!ctx.any_popup_open(), "a tooltip is not a blocking popup");
+            } else {
+                assert!(
+                    egui::Popup::new(id, ctx.clone(), anchor, ui.layer_id())
+                        .open(true)
+                        .show(|ui| {
+                            ui.label("popup");
+                        })
+                        .is_some()
+                );
+                assert!(
+                    ctx.any_popup_open(),
+                    "test must render an actual popup before service"
+                );
+            }
+            app.service_list_video_preview(
+                ui,
+                ORIGIN,
+                1,
+                CELL,
+                false,
+                false,
+                now + Duration::from_millis(2),
+            );
+            ui.interact(
+                egui::Rect::from_min_size(ORIGIN, CELL),
+                ui.scope_id().with(0usize),
+                egui::Sense::click(),
+            );
+        })
+        .drop_without_applying_deltas();
+        if tooltip {
+            assert_eq!(app.list_video_preview.test_state(), "dwelling");
+            assert_eq!(app.list_video_preview.test_motion(), mark);
+        } else {
+            assert_cancelled(&app, "rendered popup");
+        }
+    }
+}
+
+// Exercise the actual eframe root driver as well as the narrow admission seam above.
+#[cfg(windows)]
+mod root_connection {
+    use super::*;
+    use crate::app::list_video_preview::HoverTarget;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    fn prepared() -> (AppTestEnv, egui::Context, eframe::HeadlessEpiIntegration) {
+        let mut env = fixture();
+        env.initialized = true;
+        env.settings.update_check_enabled = false;
+        env.settings.minimize_to_tray_on_close = false;
+        env.indexer_init = crate::app::IndexerInit::Unavailable;
+        env.last_main_focused = true;
+        env.settings.creative_luts.clear();
+        env.creative_lut_library = crate::creative_lut::CreativeLutLibrary::default();
+        env.current_folder = Some(env.tmp.path().to_path_buf());
+        env.thumbnails = vec![crate::grid_item::ThumbnailState::NoArt];
+        env.image_metas = vec![None];
+        env.selected = Some(0);
+        let ctx = egui::Context::default();
+        crate::ui_fullscreen::install_fs_navigator_input_tracking(&ctx);
+        let backend = eframe::HeadlessEpiIntegration::new(ctx.clone());
+        (env, ctx, backend)
+    }
+    fn raw(events: Vec<egui::Event>) -> egui::RawInput {
+        let mut raw = input(events);
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(960.0, 640.0),
+        ));
+        raw
+    }
+    fn full(backend: &mut eframe::HeadlessEpiIntegration, app: &mut App, events: Vec<egui::Event>) {
+        backend
+            .update(app, raw(events))
+            .drop_without_applying_deltas();
+    }
+    fn settle(env: &mut AppTestEnv, backend: &mut eframe::HeadlessEpiIntegration) -> egui::Pos2 {
+        full(backend, &mut env.app, vec![]);
+        full(backend, &mut env.app, vec![]);
+        env.selected_cell_rect
+            .expect("the real ROOT thumbnail grid was painted")
+            .center()
+    }
+    fn target(app: &App) -> HoverTarget {
+        let GridItem::Video(path) = &app.items[0] else {
+            panic!("video fixture");
+        };
+        HoverTarget {
+            items_generation: app.items_generation,
+            idx: 0,
+            path: path.clone(),
+        }
+    }
+    struct Replay {
+        armed: Arc<AtomicBool>,
+        passes: Arc<AtomicUsize>,
+    }
+    impl egui::Plugin for Replay {
+        fn debug_name(&self) -> &'static str {
+            "list_video_preview_replay"
+        }
+        fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+            if self.armed.load(Ordering::Relaxed) {
+                self.passes.fetch_add(1, Ordering::Relaxed);
+                if ui.ctx().current_pass_index() == 0 {
+                    ui.ctx().request_discard("preview retry coverage");
+                }
+            }
+        }
+    }
+    #[test]
+    fn list_video_preview_connection_logic_ui_and_two_pass_preserve_session_and_dwell_clock() {
+        let (mut env, ctx, mut backend) = prepared();
+        let pos = settle(&mut env, &mut backend);
+        full(
+            &mut backend,
+            &mut env.app,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        let t = target(&env);
+        let at = Instant::now() + Duration::from_secs(120);
+        let armed = Arc::new(AtomicBool::new(false));
+        let passes = Arc::new(AtomicUsize::new(0));
+        ctx.add_plugin(Replay {
+            armed: armed.clone(),
+            passes: passes.clone(),
+        });
+        for active in [false, true] {
+            if active {
+                env.list_video_preview.test_activate(t.clone(), at, &ctx);
+            } else {
+                env.list_video_preview.test_seed_dwell(t.clone(), at);
+            }
+            let expected = if active { "active" } else { "dwelling" };
+            for retry in [false, true] {
+                armed.store(retry, Ordering::Relaxed);
+                passes.store(0, Ordering::Relaxed);
+                full(&mut backend, &mut env.app, vec![]);
+                assert_eq!(env.list_video_preview.test_state(), expected);
+                assert_eq!(env.list_video_preview.test_target(), Some(t.clone()));
+                if active {
+                    assert_eq!(env.list_video_preview.test_started(), Some(at));
+                } else {
+                    assert_eq!(
+                        env.list_video_preview.test_motion().unwrap().1,
+                        at,
+                        "logic and redraw do not reset the 300ms origin"
+                    );
+                }
+                if retry {
+                    assert_eq!(
+                        passes.load(Ordering::Relaxed),
+                        2,
+                        "exercise an actual discarded pass and retry"
+                    );
+                }
+            }
+            armed.store(false, Ordering::Relaxed);
+        }
+    }
+    // Resume UI on the already-combined input after the genuine logic-only call.
+    struct UiOnly<'a>(&'a mut App);
+    impl eframe::App for UiOnly<'_> {
+        fn logic(&mut self, _: &egui::Context, _: &mut eframe::Frame) {}
+        fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+            <App as eframe::App>::ui(self.0, ui, frame);
+        }
+    }
+    #[test]
+    fn list_video_preview_connection_logic_only_cancels_and_same_frame_ui_cannot_restart() {
+        let (mut env, ctx, mut backend) = prepared();
+        let pos = settle(&mut env, &mut backend);
+        for case in ["minimized", "unfocused", "tray"] {
+            full(
+                &mut backend,
+                &mut env.app,
+                vec![egui::Event::PointerMoved(pos)],
+            );
+            let t = target(&env);
+            let at = Instant::now() + Duration::from_secs(120);
+            env.list_video_preview.test_seed_dwell(t, at);
+            let mut blocked = raw(vec![]);
+            match case {
+                "minimized" => {
+                    blocked
+                        .viewports
+                        .get_mut(&egui::ViewportId::ROOT)
+                        .unwrap()
+                        .minimized = Some(true)
+                }
+                "unfocused" => {
+                    blocked.focused = false;
+                    blocked
+                        .viewports
+                        .get_mut(&egui::ViewportId::ROOT)
+                        .unwrap()
+                        .focused = Some(false);
+                }
+                "tray" => env.window_visible = false,
+                _ => unreachable!(),
+            }
+            let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+            let (_, remaining) = backend.update_logic_only(&mut env.app, blocked);
+            assert_eq!(ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT), frame);
+            assert_cancelled(&env, case);
+            backend
+                .update(&mut UiOnly(&mut env.app), remaining)
+                .drop_without_applying_deltas();
+            assert_cancelled(&env, "UI on blocked logic frame");
+            env.window_visible = true;
+            full(&mut backend, &mut env.app, vec![]);
+            assert_cancelled(&env, "restored stationary pointer");
+            full(
+                &mut backend,
+                &mut env.app,
+                vec![egui::Event::PointerMoved(pos)],
+            );
+            assert!(
+                env.list_video_preview.test_motion().is_some(),
+                "fresh movement can dwell again"
+            );
+        }
+    }
+    #[test]
+    fn list_video_preview_connection_ui_without_thumbnail_grid_finishes_session() {
+        let (mut env, ctx, mut backend) = prepared();
+        let pos = settle(&mut env, &mut backend);
+        full(
+            &mut backend,
+            &mut env.app,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        let t = target(&env);
+        env.list_video_preview
+            .test_activate(t, Instant::now(), &ctx);
+        // Details paints the same list through its other renderer and does not
+        // call thumbnail preview service. The outer App::ui finish_pass owns cleanup.
+        env.settings.grid_view_mode = GridViewMode::Details;
+        full(&mut backend, &mut env.app, vec![]);
+        assert_eq!(env.list_video_preview.test_state(), "idle");
+        assert!(env.list_video_preview.test_motion().is_none());
+        env.settings.grid_view_mode = GridViewMode::Thumbnail;
+        full(&mut backend, &mut env.app, vec![]);
+        assert_eq!(env.list_video_preview.test_state(), "idle");
+    }
+    #[test]
+    fn list_video_preview_connection_geometry_column_change_cancels_before_same_cell_service() {
+        let (mut env, ctx, mut backend) = prepared();
+        let pos = settle(&mut env, &mut backend);
+        full(
+            &mut backend,
+            &mut env.app,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        let t = target(&env);
+        env.list_video_preview
+            .test_activate(t, Instant::now(), &ctx);
+        let old = env.settings.grid_cols;
+        // Every producer (Alt+number, scripts, pad) writes this setting; none
+        // needs a preview-specific cancellation branch.
+        env.settings.grid_cols = if old == 3 { 4 } else { 3 };
+        full(&mut backend, &mut env.app, vec![]);
+        assert_eq!(env.list_video_preview.test_state(), "idle");
+        assert!(env.list_video_preview.test_motion().is_none());
+        full(&mut backend, &mut env.app, vec![]);
+        assert_eq!(
+            env.list_video_preview.test_state(),
+            "idle",
+            "stationary pointer must not restart after geometry changes"
+        );
+    }
 }

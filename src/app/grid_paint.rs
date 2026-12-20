@@ -1046,6 +1046,7 @@ pub(crate) fn draw_cell_with_hit_areas(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn draw_cell_with_display_image(
     ui: &egui::Ui,
     rect: egui::Rect,
@@ -1134,6 +1135,7 @@ pub(crate) fn draw_cell_with_display_image_and_video_preview(
     );
 }
 
+#[cfg(test)]
 pub(crate) fn draw_cell_with_hit_areas_and_display_image(
     ui: &egui::Ui,
     rect: egui::Rect,

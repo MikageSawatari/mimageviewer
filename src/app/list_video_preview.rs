@@ -34,7 +34,7 @@ pub(crate) struct ShownFrame {
     pub texture: egui::TextureHandle,
 }
 
-trait Player {
+pub(crate) trait Player {
     fn snapshot(&self) -> (PreviewOpenState, u64, Option<Arc<PreviewFrame>>);
     fn counters(&self) -> (u64, u64, u64, f64);
 }
@@ -59,6 +59,7 @@ struct Session<P> {
     shown: Option<ShownFrame>,
     uploads: u64,
     root_start: u64,
+    root_ctx: egui::Context,
     last_progress: Instant,
 }
 pub(crate) struct ListVideoPreviewOwner<P = GridPreviewPlayer> {
@@ -66,8 +67,6 @@ pub(crate) struct ListVideoPreviewOwner<P = GridPreviewPlayer> {
     motion: Option<MotionMark>,
     last_service_pass: Option<u64>,
     last_upload_frame: Option<u64>,
-    last_root_frame: Option<u64>,
-    root_frames: u64,
 }
 impl<P> Default for ListVideoPreviewOwner<P> {
     fn default() -> Self {
@@ -76,8 +75,6 @@ impl<P> Default for ListVideoPreviewOwner<P> {
             motion: None,
             last_service_pass: None,
             last_upload_frame: None,
-            last_root_frame: None,
-            root_frames: 0,
         }
     }
 }
@@ -100,15 +97,21 @@ impl<P: Player> ListVideoPreviewOwner<P> {
     }
     pub(crate) fn cancel(&mut self, reason: &'static str) {
         if let State::Active(s) = &self.state {
-            Self::progress(s, self.root_frames, "end", Some(reason));
+            Self::progress(s, "end", Some(reason));
         }
         self.state = State::Idle;
         self.motion = None;
     }
-    fn progress(s: &Session<P>, roots: u64, kind: &str, reason: Option<&str>) {
+    fn progress(s: &Session<P>, kind: &str, reason: Option<&str>) {
         if !crate::perf::is_enabled() {
             return;
         }
+        let reason = if kind == "end" && s.player.snapshot().0 == PreviewOpenState::Failed {
+            Some("failed")
+        } else {
+            reason
+        };
+        let roots = s.root_ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
         let (decoded, published, reanchors, cpu) = s.player.counters();
         crate::perf::event(
             "list_video_preview",
@@ -133,34 +136,6 @@ impl<P: Player> ListVideoPreviewOwner<P> {
                 ),
             ],
         );
-    }
-    pub(crate) fn root_frame(&mut self, ctx: &egui::Context, enabled: bool) {
-        let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
-        crate::perf::event(
-            "list_video_preview",
-            "root_pass",
-            None,
-            0,
-            &[
-                ("frame", frame.into()),
-                (
-                    "pass",
-                    ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT).into(),
-                ),
-                ("enabled", enabled.into()),
-            ],
-        );
-        if self.last_root_frame != Some(frame) {
-            self.last_root_frame = Some(frame);
-            self.root_frames += 1;
-            crate::perf::event(
-                "list_video_preview",
-                "root_frame",
-                None,
-                0,
-                &[("frame", frame.into()), ("enabled", enabled.into())],
-            );
-        }
     }
     pub(crate) fn finish_pass(&mut self, ctx: &egui::Context) {
         if self.last_service_pass != Some(ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT)) {
@@ -208,7 +183,7 @@ impl<P: Player> ListVideoPreviewOwner<P> {
                 };
                 if !same {
                     if let State::Active(s) = &self.state {
-                        Self::progress(s, self.root_frames, "end", Some("other_cell"));
+                        Self::progress(s, "end", Some("other_cell"));
                     }
                     self.state = State::Idle;
                 }
@@ -227,7 +202,7 @@ impl<P: Player> ListVideoPreviewOwner<P> {
         };
         if !same {
             if let State::Active(s) = &self.state {
-                Self::progress(s, self.root_frames, "end", Some("other_cell"));
+                Self::progress(s, "end", Some("other_cell"));
             }
             self.state = if self.motion.as_ref().is_some_and(|m| m.target == target) {
                 State::Dwelling(target.clone())
@@ -246,30 +221,34 @@ impl<P: Player> ListVideoPreviewOwner<P> {
                 return;
             }
             if let Some(player) = spawn(&target) {
-                crate::perf::event(
-                    "list_video_preview",
-                    "activate",
-                    target.path.to_str(),
-                    0,
-                    &[
-                        ("dwell_ms", waited.as_secs_f64().mul_add(1000.0, 0.0).into()),
-                        (
-                            "permit_wait_ms",
-                            waited
-                                .saturating_sub(DWELL)
-                                .as_secs_f64()
-                                .mul_add(1000.0, 0.0)
-                                .into(),
-                        ),
-                    ],
-                );
+                if crate::perf::is_enabled() {
+                    crate::perf::event(
+                        "list_video_preview",
+                        "activate",
+                        target.path.to_str(),
+                        0,
+                        &[
+                            ("dwell_ms", waited.as_secs_f64().mul_add(1000.0, 0.0).into()),
+                            (
+                                "permit_wait_ms",
+                                waited
+                                    .saturating_sub(DWELL)
+                                    .as_secs_f64()
+                                    .mul_add(1000.0, 0.0)
+                                    .into(),
+                            ),
+                        ],
+                    );
+                }
+
                 self.state = State::Active(Session {
                     target,
                     player,
                     started: now,
                     shown: None,
                     uploads: 0,
-                    root_start: self.root_frames,
+                    root_start: ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT),
+                    root_ctx: ctx.clone(),
                     last_progress: now,
                 });
             }
@@ -312,20 +291,64 @@ impl<P: Player> ListVideoPreviewOwner<P> {
                         });
                     }
                     self.last_upload_frame = Some(nr);
-                    s.uploads += 1;
-                    crate::perf::event(
-                        "list_video_preview",
-                        "texture_upload",
-                        s.target.path.to_str(),
-                        seq,
-                        &[("frame", nr.into())],
-                    );
+                    if crate::perf::is_enabled() {
+                        s.uploads += 1;
+                        crate::perf::event(
+                            "list_video_preview",
+                            "texture_upload",
+                            s.target.path.to_str(),
+                            seq,
+                            &[("frame", nr.into())],
+                        );
+                    }
                 }
             }
         }
-        if now.saturating_duration_since(s.last_progress) >= Duration::from_secs(3) {
-            Self::progress(s, self.root_frames, "progress", None);
+        if crate::perf::is_enabled()
+            && now.saturating_duration_since(s.last_progress) >= Duration::from_secs(3)
+        {
+            Self::progress(s, "progress", None);
             s.last_progress = now;
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+impl ListVideoPreviewOwner {
+    pub(crate) fn test_seed_dwell(&mut self, target: HoverTarget, at: Instant) {
+        self.motion = Some(MotionMark {
+            target: target.clone(),
+            at,
+        });
+        self.state = State::Dwelling(target);
+    }
+    pub(crate) fn test_activate(&mut self, target: HoverTarget, at: Instant, ctx: &egui::Context) {
+        self.motion = Some(MotionMark {
+            target: target.clone(),
+            at,
+        });
+        self.state = State::Active(Session {
+            target,
+            player: GridPreviewPlayer::test_inert(),
+            started: at,
+            shown: None,
+            uploads: 0,
+            root_start: ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT),
+            root_ctx: ctx.clone(),
+            last_progress: at,
+        });
+    }
+    pub(crate) fn test_target(&self) -> Option<HoverTarget> {
+        match &self.state {
+            State::Dwelling(t) => Some(t.clone()),
+            State::Active(s) => Some(s.target.clone()),
+            State::Idle => None,
+        }
+    }
+    pub(crate) fn test_started(&self) -> Option<Instant> {
+        match &self.state {
+            State::Active(s) => Some(s.started),
+            _ => None,
         }
     }
 }
@@ -715,5 +738,72 @@ mod tests {
         r.service(ListVideoPreviewInput::AwaitingHit(target(1, 1)));
         assert_eq!(r.owner.test_state(), "idle");
         assert!(r.owner.motion.is_none());
+    }
+    #[test]
+    fn list_video_preview_repaint_observer_covers_every_deadline() {
+        let mut r = Rig::new();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let captured = requests.clone();
+        r.ctx.set_repaint_observer(move |info| {
+            captured
+                .lock()
+                .unwrap()
+                .push((info.viewport_id, info.delay))
+        });
+        let take = || std::mem::take(&mut *requests.lock().unwrap());
+        let root = egui::ViewportId::ROOT;
+        let t = target(0, 1);
+        r.motion(&t);
+        r.service(ListVideoPreviewInput::AwaitingHit(t.clone()));
+        assert_eq!(take(), vec![(root, Duration::from_millis(1))]);
+        r.advance(100);
+        r.hover(&t);
+        assert_eq!(take(), vec![(root, Duration::from_millis(200))]);
+        r.advance(200);
+        r.hover(&t);
+        assert_eq!(take(), vec![(root, LIMIT)]);
+        r.advance(1234);
+        r.hover(&t);
+        assert_eq!(take(), vec![(root, LIMIT - Duration::from_millis(1234))]);
+        r.seq.store(2, Ordering::Relaxed);
+        r.hover(&t);
+        assert_eq!(
+            take(),
+            vec![
+                (root, LIMIT - Duration::from_millis(1234)),
+                (root, Duration::from_millis(1))
+            ]
+        );
+        // All four scheduling paths use nonzero ROOT delays; no incidental
+        // input or worker repaint can make a removed LIMIT reservation pass.
+    }
+    #[test]
+    fn list_video_preview_direct_unmarked_target_cancels_active_and_dwell() {
+        for active in [false, true] {
+            let mut r = Rig::new();
+            let t = target(0, 1);
+            if active {
+                r.start(&t);
+            } else {
+                r.motion(&t);
+                r.hover(&t);
+            }
+            r.hover(&target(1, 1));
+            assert_eq!(r.owner.test_state(), "idle");
+            assert_eq!(r.drops.load(Ordering::Relaxed), usize::from(active));
+        }
+    }
+    #[test]
+    fn list_video_preview_path_alone_switches_session_identity() {
+        let mut r = Rig::new();
+        let t = target(0, 1);
+        r.start(&t);
+        let mut changed = t.clone();
+        changed.path = "replacement.mp4".into();
+        r.motion(&changed);
+        r.hover(&changed);
+        assert_eq!(r.drops.load(Ordering::Relaxed), 1);
+        assert!(matches!(&r.owner.state,State::Dwelling(t) if t==&changed));
+        assert!(r.owner.shown(1, 0, &t.path).is_none());
     }
 }

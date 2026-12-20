@@ -24,6 +24,24 @@ PNG は設計担当が `UPDATE_SNAPSHOTS=1` で生成し、画像を確認した
 `clockless_transcode` を既存 runner の有効な検証記録と照合し、必要な不足分を実行する。
 最終 gate と検証バイナリ作成は [ビルド・テスト方針](development-build-and-test.md) に従い設計担当が行う。
 
+### 1 回目のレビュー対応で追加したテスト
+
+指摘はすべて採用。SAR は stream の有効値が codecpar に無い場合の実装を修正し、
+生成動画の期待 `(64, 16)` は維持した。PNG は生成していない。以下は追加定義で、実行結果ではない。
+
+- `grid_preview_vfr_skipped_tail_preserves_public_frame_duration`
+- `grid_preview_publication_time_excludes_notification_delay`
+- `grid_preview_cancel_before_and_during_attributes_never_opens`
+- `grid_preview_cancel_before_worker_start_is_normal_completion`
+- `list_video_preview_repaint_observer_covers_every_deadline`
+- `list_video_preview_direct_unmarked_target_cancels_active_and_dwell`
+- `list_video_preview_path_alone_switches_session_identity`
+- `list_video_preview_handler_rendered_popup_blocks_but_tooltip_keeps_dwell`
+- `list_video_preview_connection_logic_ui_and_two_pass_preserve_session_and_dwell_clock`
+- `list_video_preview_connection_logic_only_cancels_and_same_frame_ui_cannot_restart`
+- `list_video_preview_connection_ui_without_thumbnail_grid_finishes_session`
+- `list_video_preview_connection_geometry_column_change_cancels_before_same_cell_service`
+
 ## OFF / ON の実機比較
 
 実行担当: メイン PC は設計担当（隔離した data-dir）、サブ PC / サブ PC2 は統括経由。
@@ -37,8 +55,12 @@ PNG は設計担当が `UPDATE_SNAPSHOTS=1` で生成し、画像を確認した
 3. `cat=list_video_preview` の `progress` / `end` はセッション開始からの累積値。
    `publications`、`decoded_frames`、`texture_uploads`、`root_frames`、`reanchors` の区間差をそれぞれ数える。
    公開と decode、テクスチャ差し替え、ROOT 描画を同じ数として扱わない。
-   区間を厳密に揃える場合、`texture_upload` と `root_frame` のイベント時刻・frame を使う。
-   `root_frame` は OFF でも出る。`root_pass` は再 pass を含む UI 呼出数を別に数える。
+   OFF / ON の ROOT 描画数は、同区間の既存 `frame/root_outside` を数える。
+   preview 独自の `root_frame` / `root_pass` 毎フレームイベントは出さない。
+   session の `root_frames` は開始時からの `cumulative_frame_nr_for(ROOT)` の差で、
+   `progress` / `end` のときだけ取得する。既存 frame の時刻と `texture_upload` の frame を照合して区間を揃える。
+   session の `end` は owner だけが出し、その時点で player が Failed なら reason=failed。
+   worker の失敗は別名の `failed` イベントで記録する。
    `open` / `first_frame` は worker 作成からの ms、`activate` は最後の動きからの dwell_ms と枠待ちの permit_wait_ms。
 4. 同区間のプロセス CPU 時間差 / 実時間を比較する。`worker_cpu_ms` は worker 自身だけで、
    FFmpeg の frame threads と UI を含まないため、合計 CPU の代用にはしない。
@@ -50,6 +72,6 @@ PNG は設計担当が `UPDATE_SNAPSHOTS=1` で生成し、画像を確認した
 6. 上限、フォーカス喪失、最小化、トレイ、モーダル、スクロール、外部ドラッグで元のサムネイルへ戻り、
    戻った後は新しいマウス移動まで始まらないことも確認する。
 
-比較表には公開 / decode / 差し替え / ROOT frame / ROOT pass の毎秒数、プロセス CPU、
+比較表には公開 / decode / 差し替え / ROOT frame の毎秒数、プロセス CPU、
 UI 時間、スクロール開始・全画面クリックの応答時間を OFF / ON 並記する。
 計測前に受け入れ済みとは扱わない。

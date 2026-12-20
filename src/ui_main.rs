@@ -25096,6 +25096,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 );
                 let viewport_h = geometry.viewport_h;
                 self.last_viewport_h = viewport_h;
+                let preview_columns_changed = self.last_grid_cols != cols;
                 self.last_grid_cols = cols;
                 self.record_grid_thumbnail_geometry(geometry, cell_w);
                 let selected_position = scroll_to.then(|| self.selected.map(|selected|
@@ -25546,7 +25547,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
 
                         self.service_list_video_preview(
                             ui, content_rect.min, cols, egui::vec2(cell_w, cell_h),
-                            touch_input_changed || touch_scroll_active || snap_glide_active
+                            preview_columns_changed || touch_input_changed || touch_scroll_active || snap_glide_active
                                 || glide_advanced || touch_owns_native_y
                                 || grid_touch_fraction_is_visible(fractional_drag_y)
                                 || touch_frame.is_active(),
