@@ -52,16 +52,52 @@ fn bm25_empty_and_tie_order_are_stable() {
 }
 
 #[test]
-#[ignore = "TODO(ClaudeCode): fill from helpsearch.py"]
 fn bm25_python_fixture_scores_and_ranks() {
-    // Fixture is FIXTURE above. Export it as [{id,title,sections:[{id,heading,text}]}],
-    // text=parts.join("\n\n"). Then in scripts/help-llm-eval:
+    // Expected values come from scripts/help-llm-eval/helpsearch.py (2026-12-20, ClaudeCode):
+    // FIXTURE exported as [{id,title,sections:[{id,heading,text}]}] with text=parts.join("\n\n"),
     // Bigram(index, aliases={"a.html#size":{"aliases":["小さくて読めない"]},
-    // "b.html#play":{"aliases":["動画を止める"]}}, alias_weight=8).scores(query)
-    // for query in ["画像", "読めない", "video", "動画を止める"].
-    // TODO(ClaudeCode): fill from helpsearch.py (ids AND f64 scores; tolerance 1e-12).
-    let _ = Bm25Index::build(FIXTURE);
-    panic!("TODO(ClaudeCode): fill from helpsearch.py");
+    // "b.html#play":{"aliases":["動画を止める"]}}, alias_weight=8).scores(query).
+    // The last case is the stage-B form: question + terms repeated terms_weight times
+    // ("画像 回転 回転" in Python).
+    let index = Bm25Index::build(FIXTURE);
+    let cases: &[(&str, &[&str], usize, &[(&str, f64)])] = &[
+        (
+            "画像",
+            &[],
+            0,
+            &[
+                ("a.html#rotate", 0.8778008957971827),
+                ("a.html#size", 0.653653628727021),
+            ],
+        ),
+        ("読めない", &[], 0, &[("a.html#size", 5.313927962345828)]),
+        ("video", &[], 0, &[("b.html#play", 1.4983252777008005)]),
+        (
+            "動画を止める",
+            &[],
+            0,
+            &[("b.html#play", 9.260579312037724)],
+        ),
+        (
+            "画像",
+            &["回転"],
+            2,
+            &[
+                ("a.html#rotate", 4.5414866349880425),
+                ("a.html#size", 0.653653628727021),
+            ],
+        ),
+    ];
+    for (query, terms, weight, expected) in cases {
+        let terms: Vec<String> = terms.iter().map(|t| t.to_string()).collect();
+        let hits = index.search(query, &terms, *weight);
+        let got: Vec<(&str, f64)> = hits.iter().map(|h| (h.section.id, h.score)).collect();
+        assert_eq!(got.len(), expected.len(), "{query}: {got:?}");
+        for ((gid, gs), (eid, es)) in got.iter().zip(expected.iter()) {
+            assert_eq!(gid, eid, "{query}: {got:?}");
+            assert!((gs - es).abs() < 1e-12, "{query}: {gid} {gs} != {es}");
+        }
+    }
 }
 
 #[test]
