@@ -5056,7 +5056,7 @@ fn list_video_preview_snapshot(
     theme: mimageviewer::os_theme::ResolvedTheme,
     meter: bool,
 ) {
-    snapshot_with_theme_at_size(name, theme, egui::vec2(480.0, 450.0), None, move |ui| {
+    snapshot_with_theme_at_size(name, theme, egui::vec2(480.0, 580.0), None, move |ui| {
         mimageviewer::draw_list_video_preview_snapshot_fixture(ui, meter)
     });
 }

@@ -44,6 +44,19 @@ PNG は設計担当が `UPDATE_SNAPSHOTS=1` で生成し、画像を確認した
 
 ## OFF / ON の実機比較
 
+2 回目のレビュー対応では EOF の表示時間を「最後の decode 時刻 + その直前との decode 間隔 − 最後の公開時刻」
+（全体を最小 1/30 秒にする）へ修正した。公開同士の間隔は使わない。
+既存 `grid_preview_vfr_skipped_tail_preserves_public_frame_duration` の期待も修正し、次のテストを追加した。
+ここに記したのは追加定義であり、実行結果ではない。
+
+- `grid_preview_eof_cycle_uses_decoded_media_end_at_60_and_30_fps`
+- `grid_preview_real_worker_wakes_only_for_frame_and_exit`
+- `list_video_preview_limit_is_reserved_without_frames_in_every_open_state`
+- `list_video_preview_connection_tray_close_in_logic_blocks_same_frame_motion`
+
+セル fixture は既存 9 セルの後ろに「タグなし・80%」を追加し、画像の高さを拡張した。
+線の描画順は変えていない。共有 runner では既存 4 件のセル PNG を再生成して目視・通常比較する。
+
 実行担当: メイン PC は設計担当（隔離した data-dir）、サブ PC / サブ PC2 は統括経由。
 対話操作は [実機検証の手順](interactive-release-verification.md) に従って事前に実行承認を得る。
 

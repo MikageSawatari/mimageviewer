@@ -753,6 +753,50 @@ mod root_connection {
         }
     }
     #[test]
+    fn list_video_preview_connection_tray_close_in_logic_blocks_same_frame_motion() {
+        let (mut env, ctx, mut backend) = prepared();
+        let pos = settle(&mut env, &mut backend);
+        full(
+            &mut backend,
+            &mut env.app,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        let t = target(&env);
+        env.list_video_preview
+            .test_seed_dwell(t, Instant::now() + Duration::from_secs(120));
+        env.settings.minimize_to_tray_on_close = true;
+        env.tray_controller = Some(crate::tray::TrayController::controller_for_test());
+        assert!(env.window_visible);
+        let mut close = raw(vec![egui::Event::PointerMoved(pos + egui::vec2(1.0, 0.0))]);
+        close
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .events
+            .push(egui::ViewportEvent::Close);
+        let (output, remaining) = backend.update_logic_only(&mut env.app, close);
+        assert!(
+            !env.window_visible,
+            "the real logic service must hide to tray first"
+        );
+        assert!(!backend.should_close());
+        assert!(
+            output.viewport_commands[&egui::ViewportId::ROOT]
+                .contains(&egui::ViewportCommand::CancelClose)
+        );
+        assert_cancelled(&env, "tray close during logic");
+        assert!(
+            remaining
+                .events
+                .iter()
+                .any(|e| matches!(e, egui::Event::PointerMoved(_)))
+        );
+        backend
+            .update(&mut UiOnly(&mut env.app), remaining)
+            .drop_without_applying_deltas();
+        assert_cancelled(&env, "same-frame motion while tray-hidden");
+    }
+    #[test]
     fn list_video_preview_connection_ui_without_thumbnail_grid_finishes_session() {
         let (mut env, ctx, mut backend) = prepared();
         let pos = settle(&mut env, &mut backend);

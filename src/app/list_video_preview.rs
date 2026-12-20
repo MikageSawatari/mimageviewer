@@ -778,6 +778,44 @@ mod tests {
         // input or worker repaint can make a removed LIMIT reservation pass.
     }
     #[test]
+    fn list_video_preview_limit_is_reserved_without_frames_in_every_open_state() {
+        for open in [
+            PreviewOpenState::Opening,
+            PreviewOpenState::Failed,
+            PreviewOpenState::Ready {
+                duration_secs: None,
+            },
+        ] {
+            let mut r = Rig::new();
+            r.seq.store(0, Ordering::Relaxed);
+            *r.open.lock().unwrap() = open;
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let captured = requests.clone();
+            r.ctx.set_repaint_observer(move |info| {
+                captured
+                    .lock()
+                    .unwrap()
+                    .push((info.viewport_id, info.delay))
+            });
+            let take = || std::mem::take(&mut *requests.lock().unwrap());
+            let t = target(0, 1);
+            r.motion(&t);
+            r.hover(&t);
+            take();
+            r.advance(300);
+            r.hover(&t);
+            assert!(r.owner.shown(1, 0, &t.path).is_none());
+            assert_eq!(take(), vec![(egui::ViewportId::ROOT, LIMIT)], "{open:?}");
+            r.advance(1234);
+            r.hover(&t);
+            assert_eq!(
+                take(),
+                vec![(egui::ViewportId::ROOT, LIMIT - Duration::from_millis(1234))],
+                "{open:?}"
+            );
+        }
+    }
+    #[test]
     fn list_video_preview_direct_unmarked_target_cancels_active_and_dwell() {
         for active in [false, true] {
             let mut r = Rig::new();

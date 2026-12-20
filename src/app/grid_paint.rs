@@ -4624,10 +4624,13 @@ pub fn draw_list_video_preview_snapshot_fixture(ui: &mut egui::Ui, meter: bool) 
     } else {
         "前回の位置 OFF"
     });
-    for row in 0..3 {
+    for row in 0..4 {
         ui.horizontal(|ui| {
             for col in 0..3 {
                 let case = row * 3 + col;
+                if case >= 10 {
+                    break;
+                }
                 ui.vertical(|ui| {
                     ui.label(
                         [
@@ -4640,6 +4643,7 @@ pub fn draw_list_video_preview_snapshot_fixture(ui: &mut egui::Ui, meter: bool) 
                             "読込失敗",
                             "小さいセル",
                             "長さ不明",
+                            "タグなし・80%",
                         ][case],
                     );
                     let size = if case == 7 {
@@ -4666,7 +4670,11 @@ pub fn draw_list_video_preview_snapshot_fixture(ui: &mut egui::Ui, meter: bool) 
                         3,
                         &video,
                         thumb,
-                        &["旅行".to_owned()],
+                        &if case == 9 {
+                            Vec::new()
+                        } else {
+                            vec!["旅行".to_owned()]
+                        },
                         None,
                         None,
                         false,
@@ -4683,7 +4691,7 @@ pub fn draw_list_video_preview_snapshot_fixture(ui: &mut egui::Ui, meter: bool) 
                     );
                     let shown = super::list_video_preview::ShownFrame {
                         seq: 1,
-                        media_secs: 45.0,
+                        media_secs: if case == 9 { 96.0 } else { 45.0 },
                         duration_secs: (case != 8).then_some(120.0),
                         texture: if case == 2 {
                             portrait.clone()

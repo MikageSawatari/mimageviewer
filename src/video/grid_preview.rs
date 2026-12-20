@@ -422,7 +422,7 @@ struct Pacing {
     last_media: Option<f64>,
     last_wall: Option<f64>,
     anchor: Option<(f64, f64)>,
-    last_duration: f64,
+    last_decoded_duration: f64,
     published: u64,
 }
 impl Pacing {
@@ -431,6 +431,7 @@ impl Pacing {
         let valid = timestamp
             .filter(|t| t.is_finite() && *t >= 0.0 && self.previous.is_none_or(|p| *t >= p));
         let time = valid.unwrap_or(fallback);
+        self.last_decoded_duration = self.previous.map_or(step, |previous| time - previous);
         self.previous = Some(time);
         (time, timestamp.is_some() && valid.is_none())
     }
@@ -455,11 +456,7 @@ impl Pacing {
             reanchor,
         ))
     }
-    fn published(&mut self, time: f64, wall: f64, step: f64) {
-        self.last_duration = self
-            .last_media
-            .map_or(step, |previous| time - previous)
-            .max(FRAME_INTERVAL);
+    fn published(&mut self, time: f64, wall: f64) {
         self.last_media = Some(time);
         self.last_wall = Some(wall);
         self.published += 1;
@@ -492,9 +489,12 @@ fn play<S: PreviewSource, C: PreviewClock>(
                 return Ok(());
             }
             // The retained public frame covers skipped tail frames as well.
-            // Its public cadence supplies the final decoded frame's end.
-            let tail = pacing.previous.unwrap() - pacing.last_media.unwrap();
-            if !clock.wait_until(pacing.last_wall.unwrap() + tail + pacing.last_duration) {
+            // The last decoded interval supplies the media end, independently
+            // of publication thinning. Clamp only the complete retained duration.
+            let remaining = (pacing.previous.unwrap() + pacing.last_decoded_duration
+                - pacing.last_media.unwrap())
+            .max(FRAME_INTERVAL);
+            if !clock.wait_until(pacing.last_wall.unwrap() + remaining) {
                 return Ok(());
             }
             match source.rewind(|| clock.cancelled()) {
@@ -531,7 +531,7 @@ fn play<S: PreviewSource, C: PreviewClock>(
         }
         // Actual publication time, including scale cost, caps the next frame.
         let published_at = publish(Event::Frame(frame));
-        pacing.published(time, published_at, source.frame_duration());
+        pacing.published(time, published_at);
     }
 }
 
@@ -890,11 +890,29 @@ mod tests {
         let (frames, decoded, _) = run(&mut source, &mut clock);
         assert_eq!(decoded, 8);
         // The two discarded tail frames remain covered by the frame at 2s.
-        // Public cadence is 2s, so the last decoded frame ends at 4.02s.
+        // The last decoded frame ends at 2.03s; retain the published
+        // frame for at least 1/30s, rather than using its 2s public cadence.
         assert_eq!(frames.len(), 4);
         close(frames[2].0, 0.0);
-        close(frames[2].1, 4.02);
-        close(clock.now(), 8.04);
+        close(frames[2].1, 2.0 + FRAME_INTERVAL);
+        close(clock.now(), 2.0 * (2.0 + FRAME_INTERVAL));
+    }
+    #[test]
+    fn grid_preview_eof_cycle_uses_decoded_media_end_at_60_and_30_fps() {
+        for fps in [60, 30] {
+            let step = 1.0 / f64::from(fps);
+            let (mut source, mut clock) =
+                fixture((0..4).map(|i| Some(f64::from(i) * step)).collect(), step);
+            source.loops = 1;
+            let (frames, decoded, _) = run(&mut source, &mut clock);
+            assert_eq!(decoded, 8);
+            let per_loop = if fps == 60 { 2 } else { 4 };
+            assert_eq!(frames.len(), per_loop * 2);
+            close(frames[1].0, FRAME_INTERVAL);
+            close(frames[per_loop].0, 0.0);
+            close(frames[per_loop].1, 4.0 * step);
+            close(clock.now(), 8.0 * step);
+        }
     }
     #[test]
     fn grid_preview_publication_time_excludes_notification_delay() {
@@ -1085,6 +1103,59 @@ mod tests {
             vec![(egui::ViewportId::ROOT, Duration::from_millis(1))]
         );
         // No timer or self-rescheduling callback is installed by this wake.
+    }
+    #[test]
+    fn grid_preview_real_worker_wakes_only_for_frame_and_exit() {
+        let directory = tempfile::tempdir().unwrap();
+        let generated = make_video(directory.path(), 1, (30, 1));
+        for valid in [true, false] {
+            let (counter, permit) = local_permit();
+            let ctx = egui::Context::default();
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let captured = requests.clone();
+            ctx.set_repaint_observer(move |info| {
+                captured.lock().unwrap().push((
+                    info.viewport_id,
+                    info.delay,
+                    counter.load(Ordering::Acquire),
+                ));
+            });
+            let mut handle = None;
+            let path = if valid {
+                generated.clone()
+            } else {
+                directory.path().join("missing.mp4")
+            };
+            let player = GridPreviewPlayer::spawn_using(
+                path,
+                [32, 32],
+                PreviewWake::new(&ctx),
+                permit,
+                |worker| {
+                    handle = Some(std::thread::spawn(worker));
+                    Ok(())
+                },
+            );
+            handle.unwrap().join().unwrap();
+            let root = egui::ViewportId::ROOT;
+            let delay = Duration::from_millis(1);
+            let expected = if valid {
+                vec![(root, delay, 1), (root, delay, 0)]
+            } else {
+                vec![(root, delay, 0)]
+            };
+            assert_eq!(*requests.lock().unwrap(), expected);
+            assert_eq!(counter.load(Ordering::Acquire), 0);
+            assert_eq!(player.snapshot().1, u64::from(valid));
+            if valid {
+                assert!(matches!(
+                    player.snapshot().0,
+                    PreviewOpenState::Ready { .. }
+                ));
+            } else {
+                assert_eq!(player.snapshot().0, PreviewOpenState::Failed);
+            }
+        }
     }
     #[test]
     fn grid_preview_drop_interrupts_long_wait_returns_permit_before_wake() {
