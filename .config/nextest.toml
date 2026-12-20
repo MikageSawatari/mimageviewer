@@ -59,6 +59,10 @@ slow-timeout = { period = "120s", terminate-after = 5 }
 # libs (standalone graphs); kind(test) keeps the vendor libs' CPU tests out, and
 # the module prefix selects the four former GPU binaries inside integration
 # (section 1.908), including their CPU tests.
+# priority 90 starts this group right after the priority-100 tests above. In
+# name order its 2 slots sat idle mid-run and the backlog ran alone at the end
+# (2026-12-20 lib runs: only GPU tests ran for the last 157-218s); see
+# docs/test-speed-report.md, section 2026-12-20.
 [[profile.default.overrides]]
 filter = '''
     test(/(^|::)gpu_tests::/)
@@ -217,3 +221,10 @@ filter = '''
     | test(=winit::tests::zero_client_surface_skips_configure_and_acquire_then_resumes_rendering)
 '''
 test-group = "gpu"
+priority = 90
+
+# Start the long video upscale job tests (111 tests, ~950s in all) after the GPU
+# group; in name order they began near the end and became the next tail.
+[[profile.default.overrides]]
+filter = 'test(/^video::upscale::job::/)'
+priority = 80

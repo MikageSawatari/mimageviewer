@@ -1274,3 +1274,229 @@ lib テスト実行体の空に近いテスト 1 件（`bake_stage::tests::the_d
 
 独立レビュー（Sol xhigh）は実装 `f4a632a0b`〜`e788eeb32` に ACCEPT（P3 1 件は `8a7dcad67` で対応）、
 `d89bd637d` に P2 1 件で REJECT、`15e3489c1` で解消を確認して ACCEPT。
+
+## lib 全件の時間の内訳と短縮案（2026-12-20）
+
+lib 全件（`test-lib-full.ps1`、nextest 12 並列）が 12 月初めの約 2.3 万件・約 17 分から、12-20 には 2.75 万件・約 25 分に
+なった。この節では、どのテストに時間を使っているかを測り、短縮案を出す。**実装はしていない**（nextest の設定・runner は
+テストの共通基盤なので、案を統括へ返して決めてもらう）。担当は ClaudeCode（統括から依頼された別セッション）。
+
+### 条件と手段
+
+- 新たに全件は流していない。12-20 の master の全件の記録を 2 つ読んだ（統括の指示）。
+  - **10:42 の記録**: `target\test-lib-full\runs\20261220T014247051Z-862aa6d5`（27,513 件すべて成功、nextest 1,521 秒、
+    その前のビルド 12 分 43 秒）
+  - **16:33 の記録**（カラー化の取り込み後）: `target\test-lib-full\runs\20261220T073338250Z-a2931942`（27,654 件、2 件失敗、
+    nextest 1,815 秒、ビルド 19 分 41 秒）。v6.5 の作業と重なっていて、1 件あたりの時間の合計が 10:42 より 17% 長い。
+    以下の数字は、断りがなければ 10:42 の記録のもの。
+- nextest の JUnit には、テストごとに開始時刻（`timestamp`）と時間（`time`）が残る。これだけを使って集計した。
+  - 集計: `scripts/analyze_nextest_junit.py`。モジュールごとの合計、長いテスト、GPU の組の占有、空いた枠、最後に残る時間を出す。
+  - 並べ方を変えた場合の模擬: `scripts/simulate_nextest_schedule.py`。各テストの時間は測った値のまま、取り出す順番だけを変える。
+- GPU の組（`gpu`、`max-threads = 2`）に入るテストは、run ディレクトリに保存された `nextest.toml` の GPU の override にある
+  `test()` の条件から判定した（`kind(test) & binary(...)` の行は lib の実行体に当たらないので除いた）。
+
+### 全体の形
+
+| 項目 | 10:42 | 16:33 |
+| --- | ---: | ---: |
+| 件数 | 27,513 | 27,654 |
+| nextest の実行時間 | 1,521 秒 | 1,815 秒 |
+| 1 件の時間の合計（仕事量） | 16,335 秒 | 19,192 秒 |
+| 仕事量 ÷ 12 | 1,361 秒 | 1,599 秒 |
+| 12 枠のうち使われた割合 | 89.5% | 88.1% |
+| 空いた枠（枠秒） | 1,911 | 2,592 |
+| そのうち最後の区間の分 | 1,905（最後の 195 秒） | 2,588（最後の 263 秒） |
+| 1 件の時間 p10 / p50 / p90 | 0.109 / 0.232 / 1.03 秒 | 0.123 / 0.260 / 1.17 秒 |
+| ビルド（`Finished test profile`） | 12 分 43 秒 | 19 分 41 秒 |
+
+**25 分の内訳**: 1,521 秒のうち 1,361 秒（89.5%）は「仕事量 ÷ 12」で説明できる。残りの約 160 秒は、最後の 195 秒間に
+12 枠のうち GPU の組の 2 枠しか使われなかった分（空いた枠 1,905 枠秒 ÷ 12 ≈ 159 秒）。最後の区間より前は、
+1 分ごとの平均でつねに 12 本が走っていた。16:33 も同じ形で、1,815 秒 = 1,599 秒 + 最後の 263 秒の空き（約 216 秒）。
+
+1 件の時間の分布（10:42）: 0.2 秒以上の 17,154 件が仕事量の 91%、1 秒以上の 2,808 件が 60%、30 秒以上の 35 件が 13%、
+60 秒以上の 14 件が 8%（1,318 秒）。p10 × 件数 ≈ 3,000 秒（18%）は、どのテストにも付く固定費の上限の見積もり。
+12-09 の記録の p10 は 0.128 秒だったので、起動の固定費を減らした（上の節）後も 0.11 秒前後が残っている。直接起動した
+12 並列の 31ms との差（nextest 自身の処理と全件実行中の負荷）は分けていない。
+
+### モジュールごと（上位 15）
+
+先頭の 1 段:
+
+| モジュール | 件数 | 合計 (10:42) | 割合 | 1 件平均 | 合計 (16:33) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `app::` | 8,772 | 6,211 秒 | 38.0% | 0.71 秒 | 7,356 秒 |
+| `ui_fullscreen::` | 2,289 | 1,626 秒 | 10.0% | 0.71 秒 | 1,995 秒 |
+| `video::` | 1,869 | 1,532 秒 | 9.4% | 0.82 秒 | 1,736 秒 |
+| `ui_dialogs::` | 1,397 | 1,503 秒 | 9.2% | 1.08 秒 | 1,803 秒 |
+| `ui_loop_anim::` | 272 | 451 秒 | 2.8% | 1.66 秒 | 592 秒 |
+| `ui_main::` | 582 | 344 秒 | 2.1% | 0.59 秒 | 381 秒 |
+| `ui_adjustment_panel::` | 216 | 252 秒 | 1.5% | 1.17 秒 | 285 秒 |
+| `remote_ipc::` | 654 | 224 秒 | 1.4% | 0.34 秒 | 260 秒 |
+| `ai::` | 694 | 209 秒 | 1.3% | 0.30 秒 | 298 秒 |
+| `agent_ipc::` | 306 | 204 秒 | 1.2% | 0.67 秒 | 267 秒 |
+| `raw::` | 24 | 194 秒 | 1.2% | 8.06 秒 | 263 秒 |
+| `loop_anim::` | 128 | 140 秒 | 0.9% | 1.09 秒 | 184 秒 |
+| `ref_board::` | 553 | 133 秒 | 0.8% | 0.24 秒 | 131 秒 |
+| `page_turn_animation::` | 66 | 127 秒 | 0.8% | 1.92 秒 | 134 秒 |
+| `thumb_loader::` | 273 | 120 秒 | 0.7% | 0.44 秒 | 123 秒 |
+
+2 段:
+
+| モジュール | 件数 | 合計 (10:42) | 割合 | 1 件平均 | 合計 (16:33) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `app::tests::` | 3,922 | 2,682 秒 | 16.4% | 0.68 秒 | 3,227 秒 |
+| `video::upscale::` | 139 | 957 秒 | 5.9% | 6.89 秒 | 1,134 秒 |
+| `ui_dialogs::preferences::` | 412 | 783 秒 | 4.8% | 1.90 秒 | 965 秒 |
+| `ui_fullscreen::tests::` | 821 | 357 秒 | 2.2% | 0.43 秒 | 381 秒 |
+| `ui_fullscreen::plane_view_tests::` | 85 | 218 秒 | 1.3% | 2.56 秒 | 228 秒 |
+| `raw::tests::` | 6 | 191 秒 | 1.2% | 31.79 秒 | 260 秒 |
+| `ui_fullscreen::page_turn::` | 248 | 189 秒 | 1.2% | 0.76 秒 | 218 秒 |
+| `app::multiwindow_scenario_tests::` | 85 | 184 秒 | 1.1% | 2.17 秒 | 200 秒 |
+| `app::search_nav_entry_inventory_tests::` | 64 | 151 秒 | 0.9% | 2.36 秒 | 177 秒 |
+| `app::folder_pane_refresh_tests::` | 176 | 147 秒 | 0.9% | 0.84 秒 | 188 秒 |
+| `ui_loop_anim::canvas_tests::` | 51 | 145 秒 | 0.9% | 2.85 秒 | 187 秒 |
+| `app::depth_view_tests::` | 49 | 142 秒 | 0.9% | 2.91 秒 | 174 秒 |
+| `video::native_presenter::` | 349 | 132 秒 | 0.8% | 0.38 秒 | 142 秒 |
+| `ui_fullscreen::in_page_scroll::` | 243 | 130 秒 | 0.8% | 0.54 秒 | 187 秒 |
+| `remote_ipc::container::` | 248 | 127 秒 | 0.8% | 0.51 秒 | 149 秒 |
+
+`app::` が仕事量の 38% で、件数も 32%（8,772 件、p10 0.147 秒・p50 0.322 秒）。ほかのモジュールの p10（`ai::` 0.057 秒、
+`remote_ipc::` 0.092 秒）より 1 件あたりの底が高い。App の test fixture を作る費用と見られるが、JUnit では中を分けられない（未確認）。
+1 件平均で重いのは `video::upscale::`（139 件・平均 6.9 秒・5.9%）と `ui_dialogs::preferences::`（412 件・平均 1.9 秒・4.8%）。
+
+### 1 件が長いテスト（上位 30、10:42 の順）
+
+「開始」は全件の始まりからの秒数。+0 秒のものは、`nextest.toml` の priority 100 の一覧（先に始める設定）に入っている。
+
+| # | テスト | 10:42 | 開始 | 16:33 |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | `raw::tests::all_cc0_samples_info_develop_and_preview_orientation` | 167.2 秒 | +0 秒 | 230.3 秒 |
+| 2 | `video::upscale::job::sequential::tests::sequential_long_gop` | 116.6 秒 | +1247 秒 | 140.2 秒 |
+| 3 | `book_append_undo::tests::section1373_metadata_database_cold_and_warm_per_file_benchmark` | 108.7 秒 | +0 秒 | 91.4 秒 |
+| 4 | `ui_music_timeline::tests::key_synthetic_harmonic_major_minor_progressions_and_percussion_comparison` | 106.4 秒 | +0 秒 | 156.1 秒 |
+| 5 | `ui_dialogs::preferences::tests::preferences_context_menu_layout_fractional_scale_fit_and_controls_work` | 92.7 秒 | +951 秒 | 140.0 秒 |
+| 6 | `ui_dialogs::preferences::tests::preferences_context_menu_layout_default_and_minimum_width_fit_and_controls_work` | 91.8 秒 | +951 秒 | 139.2 秒 |
+| 7 | `video::upscale::job::sequential::tests::sequential_legacy_manifest_changed_settings_restarts_with_current_settings` | 86.8 秒 | +1237 秒 | 103.3 秒 |
+| 8 | `app::folder_scan::section1375_scan_perf_tests::section1375_large_physical_scan_10k_100k` | 84.8 秒 | +0 秒 | 114.2 秒 |
+| 9 | `video::upscale::job::sequential::tests::mjpeg_damaged_roundtrip_resume_hashes_timing_and_notice_counts` | 83.9 秒 | +1229 秒 | 103.9 秒 |
+| 10 | `ui_adjustment_panel::panel_slider_tests::panel_slider_all_local_effects_accept_each_character_with_preceding_ui_changes` | 79.3 秒 | +865 秒 | 89.1 秒 |
+| 11 | `ui_dialogs::preferences::pages::tests::command_chords_keep_one_line_and_reserve_measured_column_width` | 77.0 秒 | +934 秒 | 91.1 秒 |
+| 12 | `ui_dialogs::preferences::pages::tests::hover811_rows_match_original_overview_and_list_for_all_contexts_and_filters` | 76.1 秒 | +936 秒 | 91.7 秒 |
+| 13 | `video::tests::real_decoder_eof_full_loop_preserves_single_tail_burst_per_epoch` | 75.2 秒 | +0 秒 | 75.9 秒 |
+| 14 | `agent_ipc::folder::tests::recursive::recursive_near_limit_performance_and_over_limit_rejection` | 71.1 秒 | +9 秒 | 95.2 秒 |
+| 15 | `video::upscale::job::sequential::tests::sequential_legacy_manifest_stale_source_or_foreign_owner_preserves_data` | 57.5 秒 | +1239 秒 | 68.6 秒 |
+| 16 | `ui_dialogs::cover_crop::automatic_tests::cover_crop_worker_and_dialog_match_all_four_angles_for_png_jpeg_and_binding` | 48.0 秒 | +895 秒 | 49.6 秒 |
+| 17 | `video::upscale::job::sequential::tests::sequential_control_mp4` | 44.7 秒 | +1232 秒 | 49.5 秒 |
+| 18 | `video::upscale::job::sequential::tests::sequential_h264_small` | 44.7 秒 | +1234 秒 | 49.9 秒 |
+| 19 | `video::upscale::job::sequential::tests::sequential_hevc_open` | 44.6 秒 | +1234 秒 | 49.8 秒 |
+| 20 | `video::upscale::job::sequential::tests::sequential_mpeg2_large` | 43.7 秒 | +1270 秒 | 54.8 秒 |
+| 21 | `video::upscale::job::sequential::tests::sequential_mpeg2_missing_pts` | 43.3 秒 | +1277 秒 | 54.0 秒 |
+| 22 | `video::upscale::job::sequential::tests::sequential_pts_delayed` | 42.3 秒 | +1288 秒 | 49.0 秒 |
+| 23 | `video::upscale::job::sequential::tests::sequential_mid_gop_ts` | 41.9 秒 | +1267 秒 | 53.4 秒 |
+| 24 | `video::upscale::job::sequential::tests::sequential_mid_gop_ps` | 41.6 秒 | +1267 秒 | 52.4 秒 |
+| 25 | `video::upscale::job::sequential::tests::sequential_short_key_gap` | 39.6 秒 | +1301 秒 | 44.0 秒 |
+| 26 | `auto_tag_panel::tests::auto_tag_panel_group_chip_actions_capture_all_terms_and_representative_name` | 39.1 秒 | +601 秒 | 42.6 秒 |
+| 27 | `video::upscale::job::sequential::tests::mid_stream_damaged_sof_sampling` | 38.0 秒 | +1229 秒 | 42.3 秒 |
+| 28 | `video::upscale::job::sequential::tests::mid_stream_damaged_sof_height` | 38.0 秒 | +1229 秒 | 42.4 秒 |
+| 29 | `app::tests::history_parent_1473::section1473_other_synthetic_roots_parent_inventory` | 37.6 秒 | +437 秒 | 47.8 秒 |
+| 30 | `plane_view::revision_tests::plane_revision_all_pixel_centers_and_dense_boundary_match_sixteen_inequalities` | 34.8 秒 | +741 秒 | 44.2 秒 |
+
+- priority 100 の長いテストは最初に始まり、最後の区間には残っていない。
+- 最後の区間の手前に残っていた長いものは `video::upscale::job::sequential` の束（111 件・954 秒、+1229〜1364 秒）。
+  名前の順で後ろにあるため、全体の終わり近くに始まる。
+- 環境設定の配置のテスト（5・6・11・12 位）は +934〜951 秒に始まり、+1044 秒までに終わっている。全体の終わりには効いていない。
+
+### GPU の組の待ち（開始時刻からの推定）
+
+JUnit には始まった時刻しかなく、「順番が来てから GPU の組の空きを待った時間」そのものは残らない。以下は開始時刻の並びからの**推定**。
+
+- nextest は priority の順、次に名前の順にテストを取り出している。GPU 以外の 26,703 件では、名前の順と開始の順の逆転
+  （0.5 秒を超えるもの）は 10 件で、どれも priority 100 のテストだった。
+- GPU の組のテストの「順番が来た時刻」を、名前の順で次にある GPU 以外のテストの開始時刻とみなした。
+- 10:42: GPU の組は 810 件・合計 2,287 秒（2 本ずつで最低 1,143 秒）。1 件の待ちの中央値は 77 秒・90% 点は 297 秒。
+  最後の GPU のテストは +1,210 秒に順番が来て、+1,507 秒に始まった（約 300 秒待った）。
+  16:33: 816 件・2,841 秒。待ちの中央値 103 秒、最後のテストは +1,416 秒に順番が来て +1,802 秒に始まった（約 390 秒）。
+- GPU のテストは名前の順に散らばっているため、2 枠が埋まらない時間がある（10:42 では +7〜10 分にほぼ 0 本）。
+  +11 分以降は 2 本で詰まり続け、ほかのテストがなくなった後も、溜まった GPU のテストが 2 本ずつ流れた。これが最後の 195 秒
+  （171 件・373 秒、主に `ui_loop_anim::*::gpu_tests::`）。
+- GPU の組の待ちで GPU 以外のテストが止まることはない（待っている間もほかの枠は埋まっていた）。待ちが全体の時間に効くのは、
+  最後の区間だけ。
+
+### 模擬の確かめ
+
+`simulate_nextest_schedule.py` は、取り出しの順番に並べた各テストを、枠が空いたら先頭から順に始める（GPU の組が 2 本で
+埋まっているときは GPU のテストを飛ばす）。今の並べ方で流すと、10:42 は 1,520 秒（実際 1,521 秒）、16:33 は 1,815 秒（実際 1,815 秒）
+になり、実際の時間を再現した。下の案の見込みはこの模擬からのもので、並べ方が変わったときの 1 件の時間の変化
+（GPU のテストと重い CPU のテストが同時に走るなど）は入っていない。
+
+| 並べ方（12 並列） | 10:42 | 16:33 |
+| --- | ---: | ---: |
+| 今の並べ方（priority 100 → 名前の順） | 1,520 秒 | 1,815 秒 |
+| GPU の組を先に | 1,400 秒 | 1,647 秒 |
+| GPU の組の上限を 3（今の並べ方） | 1,401 秒 | 1,641 秒 |
+| GPU の組の上限を 4（今の並べ方） | 1,410 秒 | 1,662 秒 |
+| **GPU の組を先に → `video::upscale::job::` → 残り** | **1,361 秒** | **1,599 秒** |
+| GPU の組を先に → 30 秒以上の全テスト → 残り | 1,361 秒 | 1,599 秒 |
+| （参考）上の太字の並べ方で 16 並列 | 1,150 秒 | 1,427 秒 |
+| 下限（仕事量 ÷ 12） | 1,361 秒 | 1,599 秒 |
+
+### ビルド
+
+テストの前のビルド（`cargo nextest` の `Finished test profile`）は、12-18〜12-20 の 12 回の全件で 3 分 40 秒〜19 分 41 秒だった。
+
+- 10:42（12 分 43 秒）: コンパイルされたのは workspace の crate だけ（直前の 10:24 に版番号を 6.4.0 に上げたため、全部の workspace crate が対象）。
+  12-20 11:54 の全件（14 分 15 秒）は `mimageviewer` 1 本だけのコンパイルだった。
+  **本体 crate 1 本のテスト用のコンパイルとリンクに 12〜14 分**かかっている。12-19 前後のほかの全件のビルドは 3 分 40 秒〜10 分 47 秒で、
+  変更の量と、同時に動いていたもう 1 本の重いジョブ（run-heavy は 2 枠）によって大きく変わる（どちらの影響かは分けていない）。
+- 16:33（19 分 41 秒）: 依存 crate を含む 541 本がコンパイルし直された。原因は特定できていない（Cargo.lock・`Cargo.toml`・
+  `.cargo/config.toml` の変更は 10:24 の版上げだけ。`build-dist.ps1` の `cargo clean` は release の workspace package だけが対象）。
+- コンパイルの中の内訳（型検査・コード生成・リンクの比率）は測っていない。test-lib-full の最初の `cargo check --lib --bins`
+  の時間は画面にだけ出て、run ディレクトリに残らないので、ここでは数えていない。
+
+### 短縮案
+
+| 案 | 見込みの短縮（推定） | 見張る範囲 | 変える場所 |
+| --- | --- | --- | --- |
+| 1. GPU の組と `video::upscale::job::` を先に始める | nextest の 1,521 → 1,361 秒（−160 秒、−10.5%）、16:33 では 1,815 → 1,599 秒（−216 秒、−12%） | 狭まらない（同じテストを全部流す） | `.config/nextest.toml` |
+| 2. 重いテストの組み直し | 案 1 の後は、仕事量 ÷ 12 を通してだけ効く。30 秒以上の 35 件の合計 2,159 秒 ÷ 12 = 180 秒が上限、現実的には数十秒 | 中身による（下） | 各テスト、`Cargo.toml` の profile |
+| 3. 依存 crate をテストでも最適化する | 未計測（全テストの計算部分に効く可能性がある。試しの 1 回が要る） | 狭まらない | `Cargo.toml` の `[profile.test.package."*"]` |
+| 4. ビルドの 12〜20 分を測って減らす | 未計測。全件 1 回の待ち時間のうち、テストの実行（25 分）に次ぐ大きさ | 狭まらない | 計測が先（下） |
+| （参考）並列数を 12 → 16 | 案 1 の並べ方の模擬で 1,361 → 1,150 秒 | 狭まらない | `nextest.toml`・run-heavy。12 は PC が固まった件（11-20）を受けた利用者決定なので、変えるなら利用者の判断が要る。負荷が上がると 1 件の時間も伸びるので、模擬より効果は小さいはず |
+
+**案 1（推す）**: `.config/nextest.toml` の GPU の override に `priority = 90` を足し、`video::upscale::job::` に `priority = 80` の
+override を足す（priority 100 の一覧はそのまま最初に始まる）。override の設定は項目ごとに最初に当たったものが効くので、
+両方に当たるテストがあっても 100 のまま。GPU の組だけを先にすると、今度は `video::upscale::job::sequential` の束が
+最後に残る（模擬で 1,400 秒）ので、両方が要る。代わりに「30 秒以上の全テスト」を先にしても模擬は同じ 1,361 秒だが、
+一覧の保守が増える。注意: GPU のテストが最初から重い CPU のテストと同時に走るので、GPU のテスト 1 件の時間が伸びるかもしれない。
+入れたら 1 回の全件で、実際の時間と最後の区間を `analyze_nextest_junit.py` で確かめる。
+
+**案 2**: 案 1 で全体の終わりに長いテストが残らなくなると、長いテストは「仕事量 ÷ 12」を通してだけ効く。
+1 本を半分にしても、全体では 1/12 しか縮まない。候補:
+- `raw::tests::all_cc0_samples_info_develop_and_preview_orientation`（167〜230 秒）: CC0 の RAW の見本をすべて LibRaw で現像する。
+  `crates/libraw-sys/build.rs` は `cc::Build` に最適化の段階を指定していないので、テストのビルドでは LibRaw の C++ が最適化なしで
+  コンパイルされているはず（コードの読みから。計測なし）。`[profile.test.package.libraw-sys] opt-level = 3` のような
+  指定で、この 1 本は大きく縮む見込み。見張る範囲は変わらない（製品と同じく最適化した LibRaw を試すことになる）。全体への効果は
+  raw の合計 191 秒 ÷ 12 ≈ 16 秒が上限。
+- 性能を測るテスト（`section1373_..._benchmark` 109 秒、`section1375_large_physical_scan_10k_100k` 85 秒、
+  `recursive_near_limit_performance...` 71 秒、`ui_music_timeline::...comparison` 106 秒など）を lib 全件から外し、
+  リリース前の test-full でだけ流す。全体で約 30 秒。**master への取り込みの後の全件では見張らなくなる**（性能の退行の発見が
+  リリース前まで遅れる）。
+- `video::upscale::job::`（111 件・954 秒）と環境設定の配置（`ui_dialogs::preferences::`）は、1 件を細かく分けても仕事量は減らない。
+  中身を軽くするには各テストの設計を見直すことになり、範囲が狭まるかどうかはテストごとに決まる。今回は中を調べていない。
+
+**案 3**: 依存 crate（`image`・`png`・`egui`・`wgpu`・`rusqlite` の C 部分など）は、テストのビルドでは最適化なし。
+`[profile.test.package."*"] opt-level = 1〜2` にすると、多くのテストの計算が速くなる可能性がある。本体 crate は最適化しないので
+`debug_assertions` やテストの書き方は変わらない。代わりに、依存をコンパイルし直すとき（16:33 のような 541 本の再コンパイル）が長くなる。
+効果は試しの全件 1 回で測るまで分からない。
+
+**案 4**: ビルドは実行（25 分）の半分ほどの長さがあり、全件 1 回の待ち時間を縮めるには実行と同じくらい効く。先に計測する:
+`cargo nextest run --no-run --timings`（crate ごとの時間）と、test-lib-full の `cargo check --lib --bins` の時間を run ディレクトリに残すこと。
+その結果を見て、本体 crate のコンパイルのどこが重いか（型検査・コード生成・リンク）を分け、手を考える。16:33 の 541 本の
+コンパイルし直しの原因も、ほかのセッションのビルドとの共有（同じ `target\`）を含めて調べる。
+
+### 分からなかったこと
+
+- GPU の組の待ちは開始時刻からの推定で、nextest の内部の待ち行列は見ていない。
+- 1 件あたり 0.11 秒前後の底のうち、nextest 自身の処理と全件実行中の負荷の内訳。
+- 16:33 の記録の 1 件あたりの時間が 17% 長かった理由（v6.5 の作業との重なりと見られるが、PC の負荷は記録していない）。
+- ビルドの中の内訳と、16:33 のコンパイルし直しの原因。
