@@ -205,13 +205,16 @@ gate と同一制約のため据え置き。実機検証 (音が鳴る / seek / 
 | D5.1 | ブックマーク import/export | **動画のブックマーク機構をそのまま再利用**（ユーザー確定 2026-07-01「フォーマットは動画と同じ」）。フォーマットは純関数モジュール `src/video_bookmarks_parser.rs`（`parse_chapter_text` / `format_chapter_lines`）= `mm:ss タイトル` / `h:mm:ss タイトル`（markdown リンク耐性・ms 精度・秒 floor の互換モード）。import = 動画と同じ一括登録ダイアログ（貼り付け→プレビュー→エラー行表示）、export = クリップボード（`seconds_only` トグル）、現在位置に追加 = 動画の `KeyAction::VideoBookmark`（既定 `B`）と同系。保存も動画のブックマーク保存経路を音声 path key で共有（別テーブルを作らず動画機構に相乗り、`music-core::MusicBookmark` は左パネル表示用の変換型）。 |
 | D6 | VST3 | **既存 audio pump のチェーンを共有**。`VideoPlayer::open(...)` に `dsp_bridge` を渡すだけで normalize→VST3→limiter を通る。上バーに VST3 トグル（`overlay_draw.rs` の `NativeOverlayCommand::ToggleVst3Gui` / `NativeTopButtonGlyph::Vst3` を音楽ビューにも）。追加配線はほぼ不要。 |
 | D7 | 動画→音声モード | `MediaVisualMode::Music` + `MusicModeSource::VideoAudioOnly`。**同一 `VideoPlayer` の映像面のみ停止/隠蔽**し、音声は継続。位置・音量・VST を引き継ぐ。逆トグルで映像復帰。**状態は記憶しない（セッション中の一時トグル、永続スキーマ無し）**（ユーザー確定 2026-07-01）。**最難関につき単独 Inc（§8 Inc 7）に隔離**。 |
-| D8 | 永続化 | **タイムライン解析は永続化しない = in-memory LRU（2026-07-03 方針転換）**。当初は中央 `audio_analysis.db`（SQLite）に `TimelineAnalysis` を保存する設計だったが、**spectrum が再生位置 ±1 秒窓のため全尺 PCM を毎回デコードする**ので、永続キャッシュが節約するのは解析パスだけで実利が薄い（progressive 表示で miss 体験も滑らか）。→ 直近 N 曲（`MUSIC_ANALYSIS_LRU_MAX=6` 件 or `MUSIC_ANALYSIS_LRU_MAX_BINS=150万` bin 予算のどちらか先）だけ `Arc<TimelineAnalysis>` をメモリ保持し、セッション内の A/B 切替を即時にする（`src/app.rs` `music_analysis_lru`）。ブックマークは動画 `video_bookmarks.rs` 経路に相乗り（別テーブル無し、D5.1）。row texture / spectrum frame / playback buffer は transient。 |
+| D8 | 永続化 | **タイムライン解析は永続化しない = in-memory LRU（2026-07-03 方針転換）**。当初は中央 `audio_analysis.db`（SQLite）に `TimelineAnalysis` を保存する設計だったが、**spectrum が再生位置 ±1 秒窓のため全尺 PCM を毎回デコードする**ので、永続キャッシュが節約するのは解析パスだけで実利が薄い（progressive 表示で miss 体験も滑らか）。→ 直近 N 曲（`MUSIC_ANALYSIS_LRU_MAX=6` 件 or `MUSIC_ANALYSIS_LRU_MAX_BINS=150万` bin 予算のどちらか先）だけ timeline と完了ベースの組をメモリ保持し、セッション内の A/B 切替を即時にする（`src/app.rs` `music_analysis_lru`）。ブックマークは動画 `video_bookmarks.rs` 経路に相乗り（別テーブル無し、D5.1）。row texture / spectrum frame / playback buffer は transient。 |
 | D9 | 解析経路 | **再生と独立した解析ワーカー**が FFmpeg でファイルを PCM decode → `analyze_stereo_timeline`。再生 pacing と非同期。spectrum は同じ全尺 PCM から再生位置周辺 ±1 秒をスライスする。UI スレッドで解析しない。 |
 | D10 | ロジック | `music-core` を再利用（§2.1）。加法ヘルパーのみ許容。 |
 | D11 | マイグレーション | **新機能＝未リリース**。旧 mIV データからの移行は不要（コミットにその旨記載）。ラボ `.music.json` からの取り込みは別途指示があるまで行わない。 |
 | D12 | 運用 | 実装 = Claude Code、レビュー = Codex（各 Inc、read-only、同一 Inc は resume）、仕上げ実機 = ユーザー GUI。 |
 | D13 | 音量ノーマライズ | **動画と同じ設定に従う**（音声専用トグルは新設しない。既存ノーマライズ設定が ON なら音声も曲ごとに初回スキャンして音量を揃える）（ユーザー確定 2026-07-01）。 |
 | D14 | 音声を開く振る舞い | **動画と同じ = ダブルクリックで全画面音楽ビュー ＋ 自動再生**（ユーザー確定 2026-07-01）。 |
+
+§1.1162 (2026-12): in-memory LRU は timeline と完了ベースの組を保持する。再入時に両方を即座に置き、ベースがあれば計算を省く。
+未完ベースは保存せず、stale は再解析の確定 timeline で旧ベースを外す。PCM は spectrum 用に毎回デコードし、予算は従来どおり timeline の bin 数 (ベース分の約14%超過を許容) とする。
 
 ---
 
@@ -241,7 +244,7 @@ gate と同一制約のため据え置き。実機検証 (音が鳴る / seek / 
   `TimelineComplete` を送った後、最大 `min(4, available_parallelism)` 本の BELOW_NORMAL
   スレッドで20秒ごとの区間を助走付きで計算する。スコープの持ち主だけが結果を結合し、
   `MusicAnalysisMsg::Bass(Arc<TimelineBassTrack>)` を250ms以上の間隔と完了時に公開する。
-  ベースとchromaは同じ計算済み印を共有する。LRUヒットでも毎回計算し、この結果はLRUへ保存しない。UIは既存のsource一致判定内で
+  ベースとchromaは同じ計算済み印を共有する。§1.1162 (2026-12) で完了結果をLRUのtimelineと併置し、有効なヒットではベース計算を省く。UIは既存のsource一致判定内で
   1 drainの最新結果だけを採用し、タイムラインと共通の版数を1回進める。
   曲・適用済みトラックの変更とcloseで破棄し、同じ音源のpark／復帰では保持する。
 - `docs/async-architecture.md` のワーカーテンプレ（`XxxPending { cancel, rx }` + `start_xxx` /
@@ -252,8 +255,8 @@ gate と同一制約のため据え置き。実機検証 (音が鳴る / seek / 
 - ワーカー内: **FFmpeg で PCM decode → インターリーブ stereo f32 → `analyze_stereo_timeline`**。
   decode = `src/audio_decode.rs`（`decode_audio_file_to_stereo_f32_streaming`、48kHz stereo）。
 - **永続化はしない（2026-07-03 方針転換、D8）**。旧 `src/audio_analysis_db.rs`（SQLite）は削除。
-  代わりに UI スレッドが `Arc<TimelineAnalysis>` を **in-memory LRU**（`music_analysis_lru`）で保持
-  する。LRU キー = path (正規化) + size + mtime。
+  代わりに UI スレッドが `MusicAnalysisCacheEntry` (timeline の Arc と任意の完了ベースの Arc) を **in-memory LRU**（`music_analysis_lru`）で保持
+  する。LRU キー = path (正規化) + applied stream index + size + mtime。
   `ensure_music_analysis` が **`image_metas` の (mtime,size) で楽観的に LRU を lookup**（UI スレッド
   stat しない）。ヒットならタイムラインを即セット + ワーカーを `want_analysis=false` で起動、miss なら
   `want_analysis=true`。**ワーカーは背景で実ファイルを fresh stat** し、`want_analysis=false` でも

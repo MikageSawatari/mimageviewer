@@ -16030,23 +16030,42 @@ pub(crate) const MUSIC_ANALYSIS_LRU_MAX: usize = 6;
 /// PCM が数百MB〜GB になり得るのに比べれば小さい)。件数上限とこの予算のどちらか先に達した
 /// 方で古いものから追い出す。単曲がこの予算を超える場合はそもそも LRU に載せない (小さい有用
 /// エントリを追い出さないため、Codex P2)。
+/// §1.1162: ベースは約57B×50フレーム/秒でtimelineの約14%。予算はbinだけで数え、
+/// 完了ベースを併置する分の約14%の超過は許容する。
 pub(crate) const MUSIC_ANALYSIS_LRU_MAX_BINS: usize = 1_500_000;
 
-type MusicAnalysisLru = Vec<(
-    MusicAnalysisKey,
-    std::sync::Arc<music_core::TimelineAnalysis>,
-)>;
+/// §1.1162: immutable full-file results shared across viewer contexts.
+#[derive(Clone)]
+pub(crate) struct MusicAnalysisCacheEntry {
+    timeline: Arc<music_core::TimelineAnalysis>,
+    bass: Option<Arc<music_core::bass::TimelineBassTrack>>,
+}
+
+type MusicAnalysisLru = Vec<(MusicAnalysisKey, MusicAnalysisCacheEntry)>;
+
+/// Attach only complete bass to an existing entry, without changing LRU order (§1.1162).
+fn music_analysis_lru_attach_bass(
+    lru: &mut MusicAnalysisLru,
+    key: &MusicAnalysisKey,
+    bass: Arc<music_core::bass::TimelineBassTrack>,
+) {
+    if bass.computed_frames() == bass.frame_count()
+        && let Some((_, entry)) = lru.iter_mut().find(|(k, _)| k == key)
+    {
+        entry.bass = Some(bass);
+    }
+}
 
 /// LRU からキー一致の解析結果を取り出し、最新位置へ繰り上げる (move-to-front)。
 fn music_analysis_lru_get(
     lru: &mut MusicAnalysisLru,
     key: &MusicAnalysisKey,
-) -> Option<std::sync::Arc<music_core::TimelineAnalysis>> {
+) -> Option<MusicAnalysisCacheEntry> {
     let pos = lru.iter().position(|(k, _)| k == key)?;
     let entry = lru.remove(pos);
-    let arc = entry.1.clone();
+    let cached = entry.1.clone();
     lru.insert(0, entry);
-    Some(arc)
+    Some(cached)
 }
 
 /// 確定した解析結果を LRU に載せる。`max_count` 件 + `max_bins` bin 予算で先頭 (新しい方) を
@@ -16055,7 +16074,7 @@ fn music_analysis_lru_get(
 fn music_analysis_lru_insert_bounded(
     lru: &mut MusicAnalysisLru,
     key: MusicAnalysisKey,
-    analysis: std::sync::Arc<music_core::TimelineAnalysis>,
+    analysis: MusicAnalysisCacheEntry,
     max_count: usize,
     max_bins: usize,
 ) {
@@ -16065,7 +16084,7 @@ fn music_analysis_lru_insert_bounded(
     }
     // 単曲が予算超なら LRU に載せない (現在ファイルとしては music_analysis に載っているので表示は
     // できる。次に開き直したら再解析するだけ = decode はどのみち走る)。
-    if analysis.bins.len() > max_bins {
+    if analysis.timeline.bins.len() > max_bins {
         return;
     }
     lru.insert(0, (key, analysis));
@@ -16073,7 +16092,7 @@ fn music_analysis_lru_insert_bounded(
     let mut total_bins = 0usize;
     let mut keep = 0usize;
     for (_, a) in lru.iter() {
-        let next = total_bins.saturating_add(a.bins.len());
+        let next = total_bins.saturating_add(a.timeline.bins.len());
         if keep >= max_count || next > max_bins {
             break;
         }
@@ -16086,7 +16105,7 @@ fn music_analysis_lru_insert_bounded(
 fn music_analysis_lru_insert(
     lru: &mut MusicAnalysisLru,
     key: MusicAnalysisKey,
-    analysis: std::sync::Arc<music_core::TimelineAnalysis>,
+    analysis: MusicAnalysisCacheEntry,
 ) {
     music_analysis_lru_insert_bounded(
         lru,
@@ -16125,14 +16144,62 @@ mod music_analysis_lru_tests {
         assert!(music_analysis_lru_get(&mut lru, &first).is_some());
     }
 
-    fn analysis(bins: usize) -> Arc<music_core::TimelineAnalysis> {
+    fn analysis(bins: usize) -> super::MusicAnalysisCacheEntry {
         let mut ta = music_core::TimelineAnalysis::default();
         ta.bins = vec![music_core::WaveformBin::default(); bins];
-        Arc::new(ta)
+        super::MusicAnalysisCacheEntry {
+            timeline: Arc::new(ta),
+            bass: None,
+        }
     }
 
     fn keys(lru: &MusicAnalysisLru) -> Vec<String> {
         lru.iter().map(|(k, _)| k.path.clone()).collect()
+    }
+
+    #[test]
+    fn music_bass_lru_1162_entry_get_attach_and_timeline_replacement() {
+        let mut lru = Vec::new();
+        let entry = analysis(3);
+        let timeline = entry.timeline.clone();
+        music_analysis_lru_insert_bounded(&mut lru, key("a"), entry, 6, 10);
+        let hit = music_analysis_lru_get(&mut lru, &key("a")).unwrap();
+        assert!(Arc::ptr_eq(&hit.timeline, &timeline));
+        assert!(hit.bass.is_none());
+        music_analysis_lru_insert_bounded(&mut lru, key("b"), analysis(2), 6, 10);
+        let bass = super::music_bass::tests::complete_bass_for_lru_test();
+        super::music_analysis_lru_attach_bass(&mut lru, &key("a"), bass.clone());
+        assert_eq!(keys(&lru), vec!["b", "a"]);
+        assert!(Arc::ptr_eq(
+            music_analysis_lru_get(&mut lru, &key("a"))
+                .unwrap()
+                .bass
+                .as_ref()
+                .unwrap(),
+            &bass,
+        ));
+        music_analysis_lru_insert_bounded(&mut lru, key("a"), analysis(4), 6, 10);
+        assert!(
+            music_analysis_lru_get(&mut lru, &key("a"))
+                .unwrap()
+                .bass
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn music_bass_lru_1162_missing_key_and_bin_only_budget() {
+        let mut lru = Vec::new();
+        let bass = super::music_bass::tests::complete_bass_for_lru_test();
+        super::music_analysis_lru_attach_bass(&mut lru, &key("missing"), bass.clone());
+        assert!(lru.is_empty());
+        let mut entry = analysis(5);
+        entry.bass = Some(bass);
+        music_analysis_lru_insert_bounded(&mut lru, key("a"), entry, 6, 10);
+        music_analysis_lru_insert_bounded(&mut lru, key("b"), analysis(5), 6, 10);
+        assert_eq!(keys(&lru), vec!["b", "a"]);
+        music_analysis_lru_insert_bounded(&mut lru, key("c"), analysis(1), 6, 10);
+        assert_eq!(keys(&lru), vec!["c", "b"]);
     }
 
     #[test]
@@ -16184,12 +16251,12 @@ mod music_analysis_lru_tests {
 
 /// 音楽ビュー解析ワーカー → UI スレッドのメッセージ (Inc 3b timeline + Inc 4 spectrum PCM)。
 pub(crate) enum MusicAnalysisMsg {
-    /// Independently inferred bass snapshot, never cached in the LRU.
+    /// Independently inferred bass snapshot; complete results join the LRU (§1.1162).
     Bass(Arc<music_core::bass::TimelineBassTrack>),
     /// progressive 途中経過のタイムライン (成功=部分解析 / 失敗=メッセージ)。display 専用で
     /// LRU には入れない (途中まで解析した prefix なので確定版ではない)。
     Timeline(Result<music_core::TimelineAnalysis, String>),
-    /// 全尺デコード後の確定タイムライン解析。これだけを in-memory LRU にキャッシュする
+    /// 全尺デコード後の確定タイムライン解析。timeline はこれだけを in-memory LRU に載せる
     /// (partial を誤って確定版としてキャッシュしないため専用メッセージに分ける)。`meta` =
     /// ワーカーが実ファイルを fresh stat した (mtime, size)。UI はこの**検証済み**キーで LRU に
     /// 載せるので、`image_metas` スナップショットが stale でも正しい key になる (Codex code P2)。
@@ -16216,6 +16283,10 @@ pub(crate) enum MusicAnalysisMsg {
 pub(crate) struct MusicAnalysisPending {
     /// 解析を開始した viewer / player / source / stream の完全な identity。
     pub(crate) source: MusicAnalysisSource,
+    /// §1.1162: verified timeline key (or optimistic hit until TimelineComplete).
+    pub(crate) lru_key: Option<MusicAnalysisKey>,
+    /// This run initially displayed cached bass; clear it on a rebuilt timeline.
+    pub(crate) bass_from_cache: bool,
     /// キャンセルトークン。新しいファイルを開いたら旧ワーカーを止める。
     pub(crate) cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// 解析結果 (timeline + spectrum PCM) を受け取るチャネル。ワーカーは複数メッセージを送り、
@@ -16280,6 +16351,7 @@ fn run_music_analysis(
     cancel: &std::sync::atomic::AtomicBool,
     tx: &std::sync::mpsc::Sender<MusicAnalysisMsg>,
     want_analysis: bool,
+    want_bass: bool,
     hit_meta: Option<(i64, i64)>,
     run_id: u64,
 ) {
@@ -16492,12 +16564,25 @@ fn run_music_analysis(
         );
     }
     // Pcm は既にデコード開始前に送信済み (共有 Arc に append してきた)。ここでは再送しない。
-    // Only a successful, uncancelled decode starts bass, also on LRU hits.
-    perf.stage = "bass";
-    music_bass::run(&pcm, cancel, run_id, |bass| {
-        tx.send(MusicAnalysisMsg::Bass(bass)).is_ok()
-    });
-    perf.stage = "bass_finished";
+    // §1.1162: decode remains necessary for spectrum even with cached bass.
+    if want_bass || hit_meta != fresh_meta {
+        perf.stage = "bass";
+        music_bass::run(&pcm, cancel, run_id, |bass| {
+            tx.send(MusicAnalysisMsg::Bass(bass)).is_ok()
+        });
+        perf.stage = "bass_finished";
+    } else {
+        if perf_enabled {
+            crate::perf::event(
+                "music_analysis",
+                "skip_bass",
+                None,
+                run_id,
+                &[("run_id", run_id.into())],
+            );
+        }
+        perf.stage = "bass_cached";
+    }
 }
 
 /// 削除 / リネームされた path 群に対する正規化キー一致判定 closure を作る
@@ -20566,10 +20651,7 @@ pub struct App {
     /// キャッシュの実利は薄く、セッション内の A/B 切替を即時にする効果だけで十分 (§D9)。
     /// 件数上限 (`MUSIC_ANALYSIS_LRU_MAX`) と bin 総数予算 (`MUSIC_ANALYSIS_LRU_MAX_BINS`) の
     /// 両方で境界を切り、長尺 1 曲でメモリを食い潰さない (Codex P2)。
-    pub(crate) music_analysis_lru: Vec<(
-        MusicAnalysisKey,
-        std::sync::Arc<music_core::TimelineAnalysis>,
-    )>,
+    pub(crate) music_analysis_lru: MusicAnalysisLru,
     /// 解析に失敗したときのエラーメッセージ (中央に表示)。
     pub(crate) music_analysis_error: Option<String>,
     /// 実行中の解析ワーカー (cancel + mpsc)。
@@ -88084,11 +88166,17 @@ impl App {
         // hit_meta = ヒットに使った (mtime,size)。worker はこれと fresh stat を突き合わせて
         // stale なら解析し直す。
         let mut want_analysis = true;
+        let mut want_bass = true;
+        let mut lru_key = None;
         let mut hit_meta: Option<(i64, i64)> = None;
         if let Some(k) = key.as_ref()
-            && let Some(arc) = self.music_analysis_lru_get(k)
+            && let Some(entry) = self.music_analysis_lru_get(k)
         {
-            self.set_music_analysis(Some(arc));
+            // §1.1162: timeline and bass use the same set_music_analysis version change.
+            want_bass = entry.bass.is_none();
+            self.music_bass = entry.bass;
+            self.set_music_analysis(Some(entry.timeline));
+            lru_key = Some(k.clone());
             want_analysis = false;
             hit_meta = Some((k.mtime, k.size));
         }
@@ -88110,6 +88198,7 @@ impl App {
                     &worker_cancel,
                     &tx,
                     want_analysis,
+                    want_bass,
                     hit_meta,
                     run_id,
                 );
@@ -88123,13 +88212,20 @@ impl App {
                 &[
                     ("run_id", run_id.into()),
                     ("lru_hit", (!want_analysis).into()),
+                    ("bass_cached", (!want_bass).into()),
                     ("stream_index", worker_stream_index.into()),
                     ("spawned", spawned.is_ok().into()),
                 ],
             );
         }
         if spawned.is_ok() {
-            self.music_analysis_pending = Some(MusicAnalysisPending { source, cancel, rx });
+            self.music_analysis_pending = Some(MusicAnalysisPending {
+                source,
+                lru_key,
+                bass_from_cache: !want_bass,
+                cancel,
+                rx,
+            });
         } else {
             // スレッド生成に失敗したら「解析中」で固まらないようエラーを出す (Codex P3)。
             // LRU ヒットで既にタイムラインがある (want_analysis=false) ならエラーにしない。
@@ -88157,7 +88253,7 @@ impl App {
     fn music_analysis_lru_get(
         &mut self,
         key: &MusicAnalysisKey,
-    ) -> Option<std::sync::Arc<music_core::TimelineAnalysis>> {
+    ) -> Option<MusicAnalysisCacheEntry> {
         music_analysis_lru_get(&mut self.music_analysis_lru, key)
     }
 
@@ -88204,8 +88300,11 @@ impl App {
             size,
             mtime,
         };
-        self.music_analysis_lru_get(&key).map(|analysis| {
-            crate::video::seek_strip_wave::CompletedTimelineAnalysis { identity, analysis }
+        self.music_analysis_lru_get(&key).map(|entry| {
+            crate::video::seek_strip_wave::CompletedTimelineAnalysis {
+                identity,
+                analysis: entry.timeline,
+            }
         })
     }
 
@@ -88214,7 +88313,7 @@ impl App {
     fn music_analysis_lru_insert(
         &mut self,
         key: MusicAnalysisKey,
-        analysis: std::sync::Arc<music_core::TimelineAnalysis>,
+        analysis: MusicAnalysisCacheEntry,
     ) {
         music_analysis_lru_insert(&mut self.music_analysis_lru, key, analysis);
     }
@@ -88227,7 +88326,7 @@ impl App {
     pub(crate) fn poll_music_analysis(&mut self, ctx: &egui::Context) {
         // pending を一旦 self から取り出す (drain ループ中に self.music_* を書き換えるため、
         // pending 経由の self 借用と衝突させない)。まだ続くなら末尾で戻す。
-        let Some(pending) = self.music_analysis_pending.take() else {
+        let Some(mut pending) = self.music_analysis_pending.take() else {
             return;
         };
         // Shared inbox belongs to exactly one mounted viewer and its current player/source.
@@ -88273,19 +88372,37 @@ impl App {
                                 let arc = std::sync::Arc::new(analysis);
                                 latest_analysis = Some(Some(arc.clone()));
                                 self.music_analysis_error = None;
-                                if let Some((mtime, size)) = meta {
-                                    let key = MusicAnalysisKey {
-                                        path: crate::adjustment_db::normalize_path(
-                                            &pending.source.path,
-                                        ),
-                                        stream_index: pending.source.stream_index,
-                                        size,
-                                        mtime,
-                                    };
-                                    self.music_analysis_lru_insert(key, arc);
+                                // §1.1162: rebuilt timeline must never retain optimistic old bass.
+                                if pending.bass_from_cache {
+                                    self.music_bass = None;
+                                    pending.bass_from_cache = false;
+                                }
+                                pending.lru_key = meta.map(|(mtime, size)| MusicAnalysisKey {
+                                    path: crate::adjustment_db::normalize_path(
+                                        &pending.source.path,
+                                    ),
+                                    stream_index: pending.source.stream_index,
+                                    size,
+                                    mtime,
+                                });
+                                if let Some(key) = pending.lru_key.clone() {
+                                    self.music_analysis_lru_insert(
+                                        key,
+                                        MusicAnalysisCacheEntry {
+                                            timeline: arc,
+                                            bass: None,
+                                        },
+                                    );
                                 }
                             }
                             MusicAnalysisMsg::Bass(bass) => {
+                                if let Some(key) = pending.lru_key.as_ref() {
+                                    music_analysis_lru_attach_bass(
+                                        &mut self.music_analysis_lru,
+                                        key,
+                                        bass.clone(),
+                                    );
+                                }
                                 latest_bass = Some(bass);
                             }
                             MusicAnalysisMsg::Pcm(pcm) => {

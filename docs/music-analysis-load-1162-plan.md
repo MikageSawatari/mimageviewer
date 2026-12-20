@@ -52,6 +52,12 @@ timeline だけ載っているので次はベースだけ計算する。B6 (キ�
 (50 フレーム/秒) で、timeline の bin (約 200 バイト、100 bin/秒) の約 14%。予算は bin の数のままにし、超過は 14% までと割り切る。
 - 効くのは同じ曲を開き直したときだけ。報告の「開くたびに」(別の曲を次々に開く) には効かない。
 
+B1 は実装した (2026-12-20、ビルド・テストは設計担当へ引き継ぎ、未実行)。`MusicAnalysisCacheEntry` に組を保持し、
+`music_analysis_lru_get` / `music_analysis_lru_insert_bounded` / `music_analysis_lru_insert` と App の同名メソッド、
+`completed_music_analysis_for_seek_strip`、`ensure_music_analysis`、`run_music_analysis`、`poll_music_analysis` を変更した。
+`music_analysis_lru_attach_bass` は全区間計算済みのベースだけを既存キーへ付け、LRU 順を変えない。
+pending はキーとキャッシュ由来の印を持ち、stale の `TimelineComplete` で旧ベースを外す。新しい状態機構は追加せず既存 owner 内で完結する。
+
 (2) **ベースのスレッドの本数を減らす**。結果は同じで、埋まるまでの時間が延びる (3 分の曲で 2 秒 → 1 本なら約 8 秒の見込み。
 再生位置より十分先まで埋まる)。リリース済みの挙動 (遠くのベースの色・調が出るまでの時間) が遅くなるので、既定を変えるなら利用者に相談する。
 

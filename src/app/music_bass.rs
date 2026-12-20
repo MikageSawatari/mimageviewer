@@ -45,7 +45,7 @@ impl BassPublisher {
     }
 }
 
-/// Called only after successful decode and TimelineComplete publication, including LRU hits.
+/// Called after successful decode and required TimelineComplete publication when bass is needed.
 pub(super) fn run(
     pcm: &crate::ui_music_spectrum::MusicPcm,
     cancel: &AtomicBool,
@@ -175,17 +175,245 @@ pub(super) fn run(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use music_core::bass::BassEstimate;
 
+    pub(in crate::app) fn complete_bass_for_lru_test() -> Arc<TimelineBassTrack> {
+        let mut track = TimelineBassTrack::new(960, 48_000);
+        let count = track.frame_count();
+        assert!(track.merge_segment(TimelineBassSegment {
+            segment_index: 0,
+            chroma: vec![[0.0; 12]; count],
+            estimates: vec![BassEstimate::default(); count],
+        }));
+        assert_eq!(track.computed_frames(), count);
+        Arc::new(track)
+    }
+
     #[test]
-    fn music_analysis_1162_perf_events_cover_each_stage() {
+    fn music_bass_lru_1162_worker_cached_and_stale_metadata() {
+        use super::super::MusicAnalysisMsg;
+        let path = std::path::Path::new("testdata/audio-tail/tail30ms.wav");
+        let meta = std::fs::metadata(path).unwrap();
+        let mtime = crate::ui_helpers::mtime_secs(&meta);
+        let size = meta.len() as i64;
+        for stale in [false, true] {
+            let (tx, rx) = mpsc::channel();
+            super::super::run_music_analysis(
+                path,
+                0,
+                &AtomicBool::new(false),
+                &tx,
+                false,
+                false,
+                Some((mtime, size + i64::from(stale))),
+                0,
+            );
+            drop(tx);
+            let mut timeline = false;
+            let mut bass_count = 0;
+            let mut pcm = None;
+            for message in rx {
+                match message {
+                    MusicAnalysisMsg::TimelineComplete { .. } => {
+                        assert_eq!(bass_count, 0);
+                        timeline = true;
+                    }
+                    MusicAnalysisMsg::Bass(track) => {
+                        assert!(timeline);
+                        assert_eq!(track.computed_frames(), track.frame_count());
+                        bass_count += 1;
+                    }
+                    MusicAnalysisMsg::Pcm(value) => pcm = Some(value),
+                    MusicAnalysisMsg::Timeline(Err(error)) => panic!("decode: {error}"),
+                    _ => {}
+                }
+            }
+            assert_eq!(timeline, stale);
+            assert_eq!(bass_count, usize::from(stale));
+            pcm.unwrap()
+                .with_prefix(|samples, _| assert!(!samples.is_empty()));
+        }
+    }
+
+    #[test]
+    fn music_bass_lru_1162_ensure_restores_pair_and_marks_cached_worker() {
+        use super::super::{FsCacheEntry, MusicAnalysisCacheEntry, MusicAnalysisKey};
+        let mut app = super::super::tests::phase_c_support::setup_app();
+        let path = app.tmp.path().join("cached-music.wav");
+        let mut player =
+            crate::video::VideoPlayer::stream_ready_disconnected_for_test(path.clone());
+        player.set_opened_audio_stream_for_test(1, 1);
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::Video {
+                player: Box::new(player),
+                load_seq: 1,
+            },
+        );
+        let key = MusicAnalysisKey {
+            path: crate::adjustment_db::normalize_path(&path),
+            stream_index: 1,
+            mtime: 1,
+            size: 1,
+        };
+        let timeline = Arc::new(music_core::TimelineAnalysis::default());
+        let bass = complete_bass_for_lru_test();
+        app.music_analysis_lru_insert(
+            key.clone(),
+            MusicAnalysisCacheEntry {
+                timeline: timeline.clone(),
+                bass: Some(bass.clone()),
+            },
+        );
+        let version = app.music_analysis_version;
+        app.ensure_music_analysis(0, &path, Some((1, 1)));
+        assert!(Arc::ptr_eq(app.music_analysis.as_ref().unwrap(), &timeline));
+        assert!(Arc::ptr_eq(app.music_bass.as_ref().unwrap(), &bass));
+        // Existing source reset + one shared timeline/bass installation, no extra bass version.
+        assert_eq!(app.music_analysis_version, version + 2);
+        let pending = app.music_analysis_pending.as_ref().unwrap();
+        assert!(pending.bass_from_cache); // same !want_bass used by the worker spawn
+        assert!(pending.lru_key.as_ref() == Some(&key));
+        app.cancel_music_analysis();
+    }
+
+    #[test]
+    fn music_bass_lru_1162_poll_attaches_complete_only_and_clears_stale_bass() {
+        use super::super::{
+            FsCacheEntry, MusicAnalysisCacheEntry, MusicAnalysisKey, MusicAnalysisMsg,
+            MusicAnalysisPending,
+        };
+        let mut app = super::super::tests::phase_c_support::setup_app();
+        let path = app.tmp.path().join("bass-cache-poll.mkv");
+        let mut player =
+            crate::video::VideoPlayer::stream_ready_disconnected_for_test(path.clone());
+        player.set_opened_audio_stream_for_test(1, 1);
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::Video {
+                player: Box::new(player),
+                load_seq: 1,
+            },
+        );
+        let source = app.music_analysis_source_for_player(0).unwrap();
+        app.music_analysis_source = Some(source.clone());
+        let key = MusicAnalysisKey {
+            path: crate::adjustment_db::normalize_path(&path),
+            stream_index: 1,
+            mtime: 1,
+            size: 1,
+        };
+        app.music_analysis_lru_insert(
+            key.clone(),
+            MusicAnalysisCacheEntry {
+                timeline: Arc::new(music_core::TimelineAnalysis::default()),
+                bass: None,
+            },
+        );
+        let (tx, rx) = mpsc::channel();
+        app.music_analysis_pending = Some(MusicAnalysisPending {
+            source,
+            lru_key: Some(key.clone()),
+            bass_from_cache: false,
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx,
+        });
+        let ctx = egui::Context::default();
+        let mut partial = TimelineBassTrack::new(40 * 48_000, 48_000);
+        assert!(partial.merge_segment(TimelineBassSegment {
+            segment_index: 0,
+            chroma: vec![[0.0; 12]; 1000],
+            estimates: vec![BassEstimate::default(); 1000],
+        }));
+        assert!(partial.computed_frames() < partial.frame_count());
+        tx.send(MusicAnalysisMsg::Bass(Arc::new(partial))).unwrap();
+        app.poll_music_analysis(&ctx);
+        assert!(app.music_analysis_lru_get(&key).unwrap().bass.is_none());
+
+        let bass = complete_bass_for_lru_test();
+        tx.send(MusicAnalysisMsg::Bass(bass.clone())).unwrap();
+        app.poll_music_analysis(&ctx);
+        assert!(Arc::ptr_eq(
+            app.music_analysis_lru_get(&key)
+                .unwrap()
+                .bass
+                .as_ref()
+                .unwrap(),
+            &bass,
+        ));
+
+        // A complete snapshot with no timeline key must not attach to an unrelated entry.
+        app.music_analysis_pending.as_mut().unwrap().lru_key = None;
+        let other = complete_bass_for_lru_test();
+        tx.send(MusicAnalysisMsg::Bass(other)).unwrap();
+        app.poll_music_analysis(&ctx);
+        assert!(Arc::ptr_eq(
+            app.music_analysis_lru_get(&key)
+                .unwrap()
+                .bass
+                .as_ref()
+                .unwrap(),
+            &bass,
+        ));
+
+        app.music_bass = Some(bass);
+        app.music_analysis_pending.as_mut().unwrap().bass_from_cache = true;
+        let version = app.music_analysis_version;
+        tx.send(MusicAnalysisMsg::TimelineComplete {
+            analysis: music_core::TimelineAnalysis::default(),
+            meta: Some((2, 2)),
+        })
+        .unwrap();
+        app.poll_music_analysis(&ctx);
+        assert!(app.music_bass.is_none());
+        assert_eq!(app.music_analysis_version, version + 1);
+        let mut fresh_key = key.clone();
+        fresh_key.mtime = 2;
+        fresh_key.size = 2;
+        let pending = app.music_analysis_pending.as_ref().unwrap();
+        assert!(pending.lru_key.as_ref() == Some(&fresh_key));
+        assert!(!pending.bass_from_cache);
+        assert!(
+            app.music_analysis_lru_get(&fresh_key)
+                .unwrap()
+                .bass
+                .is_none()
+        );
+        let fresh_bass = complete_bass_for_lru_test();
+        tx.send(MusicAnalysisMsg::Bass(fresh_bass.clone())).unwrap();
+        app.poll_music_analysis(&ctx);
+        assert!(Arc::ptr_eq(
+            app.music_analysis_lru_get(&fresh_key)
+                .unwrap()
+                .bass
+                .as_ref()
+                .unwrap(),
+            &fresh_bass,
+        ));
+        tx.send(MusicAnalysisMsg::TimelineComplete {
+            analysis: music_core::TimelineAnalysis::default(),
+            meta: None,
+        })
+        .unwrap();
+        app.poll_music_analysis(&ctx);
+        assert!(
+            app.music_analysis_pending
+                .as_ref()
+                .unwrap()
+                .lru_key
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn music_bass_lru_1162_perf_events_cover_each_stage() {
         // The real writer/clock are process-global OnceLocks: isolate this fixture.
         const CHILD: &str = "MIV_MUSIC_ANALYSIS_1162_PERF_CHILD";
         if std::env::var_os(CHILD).is_none() {
             let module = module_path!().split_once("::").unwrap().1;
-            let name = format!("{module}::music_analysis_1162_perf_events_cover_each_stage");
+            let name = format!("{module}::music_bass_lru_1162_perf_events_cover_each_stage");
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", &name, "--nocapture"])
                 .env(CHILD, "1")
@@ -207,7 +435,7 @@ mod tests {
         let meta = std::fs::metadata(path).unwrap();
         let hit_meta = Some((crate::ui_helpers::mtime_secs(&meta), meta.len() as i64));
         let mut runs = Vec::new();
-        for want_analysis in [true, false] {
+        for (want_analysis, want_bass) in [(true, true), (false, true), (false, false)] {
             let run_id = super::super::MUSIC_ANALYSIS_RUN_ID.fetch_add(1, Ordering::Relaxed);
             let (tx, _rx) = mpsc::channel();
             super::super::run_music_analysis(
@@ -216,10 +444,11 @@ mod tests {
                 &AtomicBool::new(false),
                 &tx,
                 want_analysis,
+                want_bass,
                 hit_meta,
                 run_id,
             );
-            runs.push((run_id, want_analysis));
+            runs.push((run_id, want_analysis, want_bass));
         }
         assert!(writer.shutdown());
         let log = std::fs::read_to_string(directory.path().join("perf_events.jsonl")).unwrap();
@@ -228,35 +457,43 @@ mod tests {
             .map(|line| serde_json::from_str(line).unwrap())
             .filter(|row: &serde_json::Value| row["cat"] == "music_analysis")
             .collect();
-        for (run_id, want_analysis) in runs {
+        for (run_id, want_analysis, want_bass) in runs {
             let events: Vec<_> = rows.iter().filter(|row| row["run_id"] == run_id).collect();
             let kinds: Vec<_> = events
                 .iter()
                 .map(|row| row["kind"].as_str().unwrap())
                 .collect();
-            assert_eq!(
-                kinds,
-                [
-                    "probe",
-                    "decode_done",
-                    if want_analysis {
-                        "timeline_final"
-                    } else {
-                        "skip_analyze"
-                    },
-                    "bass_start",
-                    "bass_done",
-                    "end",
-                ]
-            );
+            let mut expected = vec![
+                "probe",
+                "decode_done",
+                if want_analysis {
+                    "timeline_final"
+                } else {
+                    "skip_analyze"
+                },
+            ];
+            if want_bass {
+                expected.extend(["bass_start", "bass_done"]);
+            } else {
+                expected.push("skip_bass");
+            }
+            expected.push("end");
+            assert_eq!(kinds, expected);
             assert!(
                 events
                     .iter()
                     .all(|row| row["seq"] == run_id && row.get("key").is_none())
             );
-            assert_eq!(events.last().unwrap()["stage"], "bass_finished");
+            assert_eq!(
+                events.last().unwrap()["stage"],
+                if want_bass {
+                    "bass_finished"
+                } else {
+                    "bass_cached"
+                },
+            );
         }
-        assert_eq!(rows.len(), 12);
+        assert_eq!(rows.len(), 17);
     }
 
     #[test]
@@ -330,7 +567,7 @@ mod tests {
     }
 
     #[test]
-    fn music_bass_decode_success_orders_final_before_bass_and_lru_hit_still_computes() {
+    fn music_bass_lru_1162_decode_success_orders_final_before_bass_when_wanted() {
         let path = std::path::Path::new("testdata/audio-tail/tail30ms.wav");
         let meta = std::fs::metadata(path).unwrap();
         let hit_meta = Some((crate::ui_helpers::mtime_secs(&meta), meta.len() as i64));
@@ -342,6 +579,7 @@ mod tests {
                 &AtomicBool::new(false),
                 &tx,
                 want_analysis,
+                true,
                 hit_meta,
                 0,
             );
@@ -380,6 +618,7 @@ mod tests {
                 0,
                 &AtomicBool::new(cancelled),
                 &tx,
+                true,
                 true,
                 None,
                 0,
@@ -421,6 +660,8 @@ mod tests {
         }
         let cancel = Arc::new(AtomicBool::new(false));
         app.music_analysis_pending = Some(MusicAnalysisPending {
+            lru_key: None,
+            bass_from_cache: false,
             source: source.clone(),
             cancel: cancel.clone(),
             rx,
@@ -450,6 +691,8 @@ mod tests {
                 .unwrap();
             let old_cancel = Arc::new(AtomicBool::new(false));
             app.music_analysis_pending = Some(MusicAnalysisPending {
+                lru_key: None,
+                bass_from_cache: false,
                 source: old,
                 cancel: old_cancel.clone(),
                 rx: old_rx,
