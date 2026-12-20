@@ -12001,10 +12001,11 @@ fn feedback_toast_layout(
     (painter.layout_job(job), padding)
 }
 
-// Retain an equal number of Unicode scalar values at each end; an odd
-// retained count gives the extra character to the error reason at the tail.
+// Keep a quarter of the retained Unicode scalar values at the head (which
+// operation failed) and the rest at the tail, where messages put the reason
+// ("別のプロセスが使用中です。 (os error 32)").
 fn feedback_toast_middle_ellipsis(text: &str, boundaries: &[usize], retained: usize) -> String {
-    let head = retained / 2;
+    let head = retained / 4;
     let tail = retained - head;
     let count = boundaries.len() - 1;
     format!(

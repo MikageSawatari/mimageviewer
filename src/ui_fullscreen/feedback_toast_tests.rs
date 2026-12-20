@@ -116,9 +116,11 @@ fn feedback_toast_narrow_list_elides_middle_and_preserves_error_reason() {
             assert!(head.starts_with("ファイルを"));
             assert!(LONG_ERROR.ends_with(tail));
             assert!(shown.ends_with("(os error 32)"));
+            // The Japanese reason before the OS error number must survive too.
+            assert!(tail.contains("使用中です"), "{shown}");
             let head_count = head.chars().count();
             let tail_count = tail.chars().count();
-            assert!(tail_count == head_count || tail_count == head_count + 1);
+            assert_eq!(head_count, (head_count + tail_count) / 4);
             if let Some(overlay) = avoid {
                 assert!(!rect.intersects(overlay));
                 assert_eq!(rect.top(), overlay.bottom() + 8.);
@@ -154,11 +156,15 @@ fn feedback_toast_middle_elision_uses_char_boundaries_and_gives_extra_to_tail() 
         .collect();
     assert_eq!(
         feedback_toast_middle_ellipsis(text, &boundaries, 5),
-        "A界…C終D"
+        "A…漢C終D"
     );
     assert_eq!(
         feedback_toast_middle_ellipsis(text, &boundaries, 4),
-        "A界…終D"
+        "A…C終D"
+    );
+    assert_eq!(
+        feedback_toast_middle_ellipsis(text, &boundaries, 3),
+        "…C終D"
     );
     assert_eq!(feedback_toast_middle_ellipsis(text, &boundaries, 0), "…");
 }
