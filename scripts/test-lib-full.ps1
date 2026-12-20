@@ -118,11 +118,12 @@ if ($ExcludeReleaseOnly) {
         $ErrorActionPreference = 'Continue'
         $global:LASTEXITCODE = 1
         & cargo @listArgs | ForEach-Object {
-            # Verbose output may append metadata; match names anywhere in the line.
-            # This also permits NEXTEST_VERBOSE without changing the environment.
-            $plainLine = [regex]::Replace($_.ToString(), '\x1b\[[0-9;]*m', '')
-            foreach ($word in ($plainLine -split '\s+')) {
-                if ($seen.Contains($word)) { [void] $listedNames.Add($word) }
+            # Oneline names follow the binary id; verbose metadata follows names.
+            # Verbose also includes filtered-out tests marked with (skipped).
+            $plainLine = [regex]::Replace($_.ToString(), '\x1b\[[0-9;]*m', '').TrimEnd()
+            if (-not $plainLine.EndsWith(' (skipped)', [StringComparison]::Ordinal)) {
+                $words = $plainLine.TrimStart() -split '\s+'
+                if ($words.Count -ge 2 -and $seen.Contains($words[1])) { [void] $listedNames.Add($words[1]) }
             }
         }
         $listExit = $global:LASTEXITCODE

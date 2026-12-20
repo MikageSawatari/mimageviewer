@@ -61,7 +61,8 @@ function cargo {
             if ($name -and -not $name.StartsWith('#') -and $script:mockSettings.MissingNames -notcontains $name) {
                 # Include plain, ANSI, trailing metadata and both together.
                 $display = if ($index -eq 0 -or $index -eq 2) { "$([char]27)[1;32m$name$([char]27)[0m" } else { $name }
-                $suffix = if ($index -eq 1 -or $index -eq 2) { ' (extra verbose information)' } else { '' }
+                $suffix = if ($index -eq 1 -or $index -eq 2) { ' [bin: fixture] [cwd: fixture] [build platform: host]' } else { '' }
+                if ($script:mockSettings.SkippedNames -contains $name) { $suffix += " (skipped)`t " }
                 "mimageviewer   $display$suffix"
                 $index++
             }
@@ -93,7 +94,7 @@ Fixture-Text (Join-Path $scripts 'test-tools-common.ps1') $common
 function Run-Wrapper {
     param([hashtable] $Settings = @{}, [string[]] $Arguments = @(), [switch] $ChildScope)
     $values = @{ CheckExit = 0; NextestExit = 0; SourceFailure = $false; LedgerFailure = $false; CheckThrows = $false
-        MissingNames = @(); ListExit = 0; ListThrows = $false }
+        MissingNames = @(); SkippedNames = @(); ListExit = 0; ListThrows = $false }
     foreach ($key in $Settings.Keys) { $values[$key] = $Settings[$key] }
     Fixture-Text (Join-Path $fixture 'settings.json') ($values | ConvertTo-Json)
     Fixture-Text $log ''
@@ -254,6 +255,19 @@ try {
         }
     }
     Write-Host '[test-lib-preflight] unmatched names, list failure and launch error stop before run with exit 7 PASS'
+
+    # Names present only in skipped rows must remain unmatched, including ANSI,
+    # verbose metadata and trailing whitespace. Other matching rows stay valid.
+    $skippedNames = @($names[0], $names[1], $names[3])
+    $probe = Run-Wrapper -Arguments @('-ExcludeReleaseOnly', '-Force') -Settings @{ SkippedNames = $skippedNames }
+    $calls = @(Read-Calls)
+    Assert-That ($probe.ExitCode -eq 7 -and $calls.Count -eq 2 -and $calls[0].StartsWith('check ') -and $calls[1].StartsWith('nextest list ')) 'skipped-only names reached nextest run or returned wrong exit code'
+    $unmatchedLines = @($probe.StdOut -split '\r?\n' | Where-Object { $_.StartsWith('[test-lib-full] Unmatched release-only test:') })
+    Assert-That ($unmatchedLines.Count -eq $skippedNames.Count) 'matching ANSI/verbose rows were incorrectly rejected'
+    foreach ($name in $skippedNames) {
+        Assert-That ($unmatchedLines -ccontains "[test-lib-full] Unmatched release-only test: $name") "skipped-only name was accepted: $name"
+    }
+    Write-Host '[test-lib-preflight] skipped-only ANSI/verbose/plain names exit 7 before run; matching rows still accepted PASS'
 
     foreach ($badList in @("$($names[0])`n$($names[0])", 'bad::name()', "# comments only`n`n", $null)) {
         if ($null -eq $badList) { [IO.File]::Delete($listPath) } else { Fixture-Text $listPath $badList }
