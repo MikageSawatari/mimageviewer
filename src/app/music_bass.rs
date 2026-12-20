@@ -496,6 +496,93 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn music_bass_threads_1162_poll_preserves_same_key_completed_bass_without_display() {
+        use super::super::{MusicAnalysisCacheEntry, MusicAnalysisMsg};
+        use crate::settings::MusicBassAnalysis;
+        for mode in [
+            MusicBassAnalysis::Off,
+            MusicBassAnalysis::Light,
+            MusicBassAnalysis::Fast,
+        ] {
+            let mut app = super::super::tests::phase_c_support::setup_app();
+            let path = app.tmp.path().join("rebuilt-same-key.wav");
+            let (tx, key, bass) = cached_bass_poll_for_lru_test(&mut app, path);
+            app.settings.music_bass_analysis = mode;
+            if mode == MusicBassAnalysis::Off {
+                app.music_bass = None;
+            }
+            let pending = app.music_analysis_pending.as_mut().unwrap();
+            // Off misses the optimistic lookup; Light/Fast also cover stale-display retirement.
+            pending.lru_key = None;
+            pending.bass_from_cache = mode != MusicBassAnalysis::Off;
+            let mut other_key = key.clone();
+            other_key.path.push_str(".other");
+            app.music_analysis_lru_insert(
+                other_key.clone(),
+                MusicAnalysisCacheEntry {
+                    timeline: Arc::new(music_core::TimelineAnalysis::default()),
+                    bass: None,
+                },
+            );
+            assert!(app.music_analysis_lru[0].0 == other_key);
+            tx.send(MusicAnalysisMsg::TimelineComplete {
+                analysis: music_core::TimelineAnalysis::default(),
+                meta: Some((key.mtime, key.size)),
+            })
+            .unwrap();
+            app.poll_music_analysis(&egui::Context::default());
+            assert!(app.music_bass.is_none());
+            let pending = app.music_analysis_pending.as_ref().unwrap();
+            assert!(!pending.bass_from_cache);
+            assert!(pending.lru_key.as_ref() == Some(&key));
+            assert_eq!(app.music_analysis_lru.len(), 2);
+            assert!(app.music_analysis_lru[0].0 == key);
+            assert!(app.music_analysis_lru[1].0 == other_key);
+            assert!(Arc::ptr_eq(
+                app.music_analysis_lru[0].1.bass.as_ref().unwrap(),
+                &bass
+            ));
+            assert!(Arc::ptr_eq(
+                app.music_analysis.as_ref().unwrap(),
+                &app.music_analysis_lru[0].1.timeline
+            ));
+        }
+    }
+
+    #[test]
+    fn music_bass_threads_1162_poll_off_does_not_carry_bass_to_different_metadata() {
+        use super::super::MusicAnalysisMsg;
+        let mut app = super::super::tests::phase_c_support::setup_app();
+        let path = app.tmp.path().join("rebuilt-new-mtime.wav");
+        let (tx, old_key, bass) = cached_bass_poll_for_lru_test(&mut app, path);
+        app.settings.music_bass_analysis = crate::settings::MusicBassAnalysis::Off;
+        app.music_bass = None;
+        let pending = app.music_analysis_pending.as_mut().unwrap();
+        pending.lru_key = None;
+        pending.bass_from_cache = false;
+        let mut new_key = old_key.clone();
+        new_key.mtime += 1;
+        tx.send(MusicAnalysisMsg::TimelineComplete {
+            analysis: music_core::TimelineAnalysis::default(),
+            meta: Some((new_key.mtime, new_key.size)),
+        })
+        .unwrap();
+        app.poll_music_analysis(&egui::Context::default());
+        assert!(app.music_bass.is_none());
+        assert_eq!(app.music_analysis_lru.len(), 2);
+        assert!(app.music_analysis_lru[0].0 == new_key);
+        assert!(app.music_analysis_lru[0].1.bass.is_none());
+        assert!(app.music_analysis_lru[1].0 == old_key);
+        assert!(Arc::ptr_eq(
+            app.music_analysis_lru[1].1.bass.as_ref().unwrap(),
+            &bass
+        ));
+        let pending = app.music_analysis_pending.as_ref().unwrap();
+        assert!(!pending.bass_from_cache);
+        assert!(pending.lru_key.as_ref() == Some(&new_key));
+    }
+
+    #[test]
     fn music_bass_lru_1162_poll_partial_drops_cached_bass_and_rekeys_complete() {
         use super::super::MusicAnalysisMsg;
         let mut app = super::super::tests::phase_c_support::setup_app();

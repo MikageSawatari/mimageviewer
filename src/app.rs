@@ -88420,11 +88420,21 @@ impl App {
                                     mtime,
                                 });
                                 if let Some(key) = pending.lru_key.clone() {
+                                    // §1.1162: verified same-file bass survives a timeline rebuild
+                                    // (including Off). Peek only; insert owns LRU promotion.
+                                    // Keep it in the cache, never restore it to the display here.
+                                    let bass = self
+                                        .music_analysis_lru
+                                        .iter()
+                                        .find(|(cached_key, _)| cached_key == &key)
+                                        .and_then(|(_, entry)| entry.bass.as_ref())
+                                        .filter(|bass| bass.computed_frames() == bass.frame_count())
+                                        .cloned();
                                     self.music_analysis_lru_insert(
                                         key,
                                         MusicAnalysisCacheEntry {
                                             timeline: arc,
-                                            bass: None,
+                                            bass,
                                         },
                                     );
                                 }

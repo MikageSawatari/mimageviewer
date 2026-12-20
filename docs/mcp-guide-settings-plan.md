@@ -323,9 +323,9 @@ AI アプリが起動したままだと、MCP exe は本体より古い版のこ
 
 設定の書き出し・取り込みの表 `preferences_policy!` (`src/settings_transfer.rs:181-777`) をそのまま使う。
 
-- export 側 197 項目: 項目名・型・日本語の表記・検証・読み書き。
-  **鍵の数は 198** (197 の field と、3 つの field をまとめた group の鍵 `still_bottom_chrome` 1 つ)。
-  field と鍵を区別する (独立レビュー r3 P3)。master 取り込みで値だけの 3 field が増えた。
+- export 側 201 field: 項目名・型・日本語の表記・検証・読み書き。
+  **鍵の数は 199** (201 field のうち 3 field を group の鍵 `still_bottom_chrome` 1 つにまとめるため、201 − 3 + 1)。
+  field と鍵を区別する。
 - exclude 側 369 項目: 除外の理由つき。表示やツールバーの状態、利用データ (お気に入り・タグ・履歴)、
   PC 固有のパス、外部ツール・フォント・LUT・Susie・VST、キー割り当て・リング、通信 (`update_check_enabled`・
   `remote_*`)、AI 連携の許可 (`agent_*`)、スクリプト (`stack_script_enabled`)。
@@ -335,11 +335,16 @@ AI アプリが起動したままだと、MCP exe は本体より古い版のこ
 `thumb_show_media_duration` と同じ値だけの表示方針なので export / 第 1 段の対象。
 `get_settings` は共通定義から生成した行を返し、`set_settings` は同じ bool 検査で読み書きする。
 環境設定の実 anchor `thumbnail/video-hover-preview` を `@prefs` に登録する。
-上の現行件数は全 Settings 569 field = 転送対象 200（group の 3 field を含む）+ 除外 369 に対応する。
-第 1 段は export 198 鍵 + 除外側の環境設定 60 鍵 = 258 行、明示した実 anchor は 70 件。
+
+§1.1162 の `music_bass_analysis` は export / 第 1 段の対象。保存値と選択肢は `Light`
+（少なめ、1 スレッド、既定）、`Fast`（多め、最大 4 スレッド）、`Off`（解析しない）。
+環境設定の実 anchor `parallelism/music_bass` を `@prefs` に登録し、共通定義で読み書き・選択肢・検証を扱う。
+変更は次に開いた曲から有効で、表示中の曲の解析・表示は変更しない。
+上の現行件数は §1.1079 と §1.1162 の両方を含み、全 Settings 570 field = 転送対象 201（group の 3 field を含む）+ 除外 369 に対応する。
+第 1 段は export 199 鍵 + 除外側の環境設定 60 鍵 = 259 行、明示した実 anchor は 71 件。
 
 **この表は AI に扱わせる範囲の線ではない** (2026-11-21 利用者決定で置き直した、§6.4.1)。表は「別の PC へ持っていって
-よい環境設定」の線で、AI が扱う第 1 段の鍵は「export 側の 198 鍵」+「除外側のうち環境設定の下書きが持つ項目」
+よい環境設定」の線で、AI が扱う第 1 段の鍵は「export 側の 199 鍵」+「除外側のうち環境設定の下書きが持つ項目」
 (§6.4.3)。この表を使うのは、鍵・値の形・表示名・検査・新しい項目の分類の強制をそのまま借りるため。
 
 **export 側の鍵と値の形は、書き出しファイルの `preferences` の中身と同じ**にする (鍵は項目名、値は書き出しと同じ JSON)。
