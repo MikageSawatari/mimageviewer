@@ -25795,6 +25795,67 @@ mod section1463_close_route_tests {
     }
 
     #[test]
+    fn section1119_transition_back_to_list_reveals_once_without_return_owner() {
+        let mut app = fixture();
+        app.main_hwnd = None;
+        app.window_visible = true;
+        app.keymap = crate::keymap::Keymap::from_ini_str("[FsVideo]\nFsBackToList = F16\n");
+        app.video_presentation_transition.request_transition(
+            ViewerPresentation::MainWindow,
+            false,
+            false,
+            0,
+            None,
+            None,
+        );
+        assert!(app.video_presentation_transition.is_transitioning());
+        let effects = crate::app::root_dialog_test_effects::Scope::new();
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .minimized = Some(true);
+        let mut close_owner = None;
+        ctx.run_pass(raw, |ctx| {
+            close_owner = app.handle_native_video_key_event(ctx, 0, key(0x7f));
+        })
+        .drop_without_applying_deltas();
+        assert!(close_owner.is_none());
+        assert!(
+            app.video_presentation_transition
+                .has_pending_terminal_close()
+        );
+        assert_eq!(
+            app.fullscreen_idx,
+            Some(0),
+            "teardown must still be deferred"
+        );
+        assert_eq!(
+            effects.take(),
+            vec![(MainReturn::Minimize, egui::ViewportId::ROOT)]
+        );
+
+        let completed = app.execute_video_presentation_transition_effects_owned(&ctx);
+        assert!(completed.detached_close_owner.is_none());
+        assert!(app.fullscreen_idx.is_none());
+        assert!(
+            !app.video_presentation_transition
+                .has_pending_terminal_close()
+        );
+        assert!(
+            effects.take().is_empty(),
+            "terminal effect must not reveal main again"
+        );
+        assert!(
+            app.execute_video_presentation_transition_effects_owned(&ctx)
+                .detached_close_owner
+                .is_none()
+        );
+        assert!(effects.take().is_empty());
+    }
+
+    #[test]
     fn section1119_back_to_list_activation_and_refused_close() {
         let _keys = crate::key_input::lock_test_input();
         for (minimized, refused) in [(false, false), (true, false), (true, true)] {

@@ -5881,6 +5881,34 @@ mod delete_confirm_tests {
     #[test]
     fn section1119_external_tools_native_and_egui_admission() {
         use egui_kittest::kittest::Queryable;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        // Observe every output, including the click frame before Harness::run
+        // reaches its final idle frame. Do not clone or take texture deltas.
+        struct RootFocusProbe(Arc<AtomicUsize>);
+        impl egui::Plugin for RootFocusProbe {
+            fn debug_name(&self) -> &'static str {
+                "section1119 root focus probe"
+            }
+            fn output_hook(&mut self, _: &egui::Context, output: &mut egui::FullOutput) {
+                let count =
+                    output
+                        .viewport_output
+                        .get(&egui::ViewportId::ROOT)
+                        .map_or(0, |viewport| {
+                            viewport
+                                .commands
+                                .iter()
+                                .filter(|command| matches!(command, egui::ViewportCommand::Focus))
+                                .count()
+                        });
+                self.0.fetch_add(count, Ordering::Relaxed);
+            }
+        }
+
         for native in [false, true] {
             for refusal in [0, 1, 2] {
                 let mut app = crate::app::setup_app_for_test();
@@ -5906,8 +5934,10 @@ mod delete_confirm_tests {
                     "refusal={refusal}"
                 );
                 let effects = crate::app::root_dialog_test_effects::Scope::new();
+                let root_focus_count = Arc::new(AtomicUsize::new(0));
                 if native {
                     let ctx = egui::Context::default();
+                    ctx.add_plugin(RootFocusProbe(Arc::clone(&root_focus_count)));
                     let target = target(&app, app.items[0].clone(), ContextMenuSurface::Fullscreen);
                     let mut raw = egui::RawInput::default();
                     raw.viewports
@@ -5934,8 +5964,12 @@ mod delete_confirm_tests {
                 } else {
                     app.fs_context_menu_idx = Some(0);
                     app.fs_context_menu_pos = egui::pos2(20.0, 20.0);
+                    let root_focus_probe = Arc::clone(&root_focus_count);
                     let mut harness = crate::test_ui::builder()
-                        .with_context_setup(crate::ui_fonts::configure_fonts)
+                        .with_context_setup(move |ctx| {
+                            crate::ui_fonts::configure_fonts(ctx);
+                            ctx.add_plugin(RootFocusProbe(root_focus_probe));
+                        })
                         .with_size(egui::vec2(1000.0, 1000.0))
                         .build_ui_state(
                             |ui,
@@ -5996,6 +6030,11 @@ mod delete_confirm_tests {
                     assert_eq!(harness.state().1.iter().any(|close| *close), refusal != 1);
                     assert_eq!(harness.state().0.show_preferences, refusal == 0);
                 }
+                assert_eq!(
+                    root_focus_count.load(Ordering::Relaxed),
+                    0,
+                    "no ROOT Focus on native={native}, refusal={refusal}"
+                );
                 assert_eq!(effects.take().len(), usize::from(refusal == 0));
             }
         }

@@ -17598,6 +17598,70 @@ mod section1463_input_close_tests {
     }
 
     #[test]
+    fn section1119_favorite_picker_reveals_only_accepted_minimized_main() {
+        use crate::ring_shortcut::{
+            GamepadFavoritePickerState, GamepadFavoritePickerTab, GamepadListCursor,
+        };
+        for video in [false, true] {
+            for (minimized, refused) in [(true, false), (false, false), (true, true)] {
+                let mut app = fixture(video);
+                app.main_hwnd = None;
+                app.window_visible = true;
+                let target = app.tmp.path().to_owned();
+                app.current_folder = Some(target.clone());
+                app.settings.favorites = vec![crate::settings::FavoriteEntry::new(
+                    "picker target".into(),
+                    target.clone(),
+                )];
+                app.gamepad_favorite_picker = Some(GamepadFavoritePickerState {
+                    tab: GamepadFavoritePickerTab::Favorites,
+                    favorites: GamepadListCursor::new(0),
+                    smart_folders: GamepadListCursor::new(0),
+                });
+                if refused {
+                    crate::app::root_dialog_test_effects::refuse_close(&mut app, &target);
+                }
+                let effects = crate::app::root_dialog_test_effects::Scope::new();
+                let ctx = egui::Context::default();
+                let mut raw = egui::RawInput::default();
+                raw.viewports
+                    .entry(egui::ViewportId::ROOT)
+                    .or_default()
+                    .minimized = Some(minimized);
+                let mut navigation = None;
+                ctx.run_pass(raw, |ctx| {
+                    navigation = app.dispatch_gamepad_favorite_picker_button(
+                        ctx,
+                        PadAction {
+                            operation_id: PadOperationId::unassigned(),
+                            button: PadButton::South,
+                            kind: PadActionKind::Press,
+                        },
+                    );
+                })
+                .drop_without_applying_deltas();
+                assert!(
+                    matches!(navigation, Some(AddressBarNav::WorkerFavorite(path)) if path == target)
+                );
+                assert!(app.gamepad_favorite_picker.is_none());
+                assert_eq!(
+                    app.fullscreen_idx.is_some(),
+                    refused,
+                    "video={video}, refused={refused}"
+                );
+                assert_eq!(
+                    effects.take(),
+                    vec![
+                        (MainReturn::Minimize, egui::ViewportId::ROOT);
+                        usize::from(minimized && !refused)
+                    ],
+                    "video={video}, minimized={minimized}, refused={refused}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn section1119_navigation_to_main_activation_table() {
         for route in ["favorite", "location", "drive", "saved-group"] {
             for (minimized, refused) in [(false, false), (true, false), (true, true)] {
