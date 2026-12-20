@@ -430,6 +430,13 @@ Closing になる」(archive_root_list_fallback_tests.rs 593〜620 のシナリ�
 - standalone OS close は出力 ID を照合後、その owner を mount して modal 判定と close を行う。close return も同じ owner へ移譲する。旧 generation の callback は新出力を変更しない。
 - 簡素化: 既存の registration retirement・runtime Closing・commit 境界を正本にして、rollback や新しい pending 状態は作らない。窓の操作を新しく modal にする案は、既存の切替操作を削るため採らない。Phase A2 の content/runtime 分離を保つ。
 
+#### コンパイル指摘と設計レビュー 5 回目の注意点への対応 (2026-12-20)
+
+- 設計担当の共有 runner が `919c19d86` で報告した未定義 ID は fixture の出力代入を ID 確保・束縛後へ移動して修正。可視性は既存の `projected_viewer_context_id_for_test` と `clear_detached_window_hwnd_for_window_id` を使用し、公開範囲は広げない。
+- 利用者から引き継がれた Astra 設計レビュー 5 回目 ACCEPT の P3-1 をコードで確認: 通常 render・backdrop は `need_show` を claim 前に捕捉し、claim は immediate callback の外側。loading shell も未所有の分岐に入った事実を用い、show 直前・callback 外で claim する。P3-2 は `Option<(出力 O, cleanup 判定)>` で false の場合も O を返す現実装が満たしている。
+- claim の所有衝突はログ + `debug_assert!` に変更。release では新 claim を拒否し、旧出力とその recreate 要求を保持する。未解放出力を上書きすると、その出力への hide / retirement の管理権限が失われるため。これは解放漏れ自体の回復機構ではなく、不変条件違反時の取り扱いである。
+- claim 衝突と root の owner 不整合のログは、それぞれプロセスで最初の 1 件だけ記録する (`std::sync::Once`)。毎フレーム判定からの連続出力を止める。診断の記録済み状態は所有判定へ使わず、App のフィールドや時間窓は追加しない。繰り返しの claim / 末尾判定でも旧出力を保持しログが増え続けない検査を追加した。コンパイル・テスト再確認は共有 runner 待ち。
+
 **T1 の RED を確認する順序**:
 
 1. 共有 runner の使い捨ての checkout を基点 `29759d83d` に用意する (この作業ツリーを巻き戻さない)。

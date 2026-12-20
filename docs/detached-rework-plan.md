@@ -1471,6 +1471,7 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 - 判断理由: BA-7 の所有不一致 (子の出力の表示状態と main の fullscreen_idx を合成) を、出力の identity・生成時 owner・generation と、owner の mount 最後の判定にそろえる。Phase A2 の content / active output runtime の分離を保ち、bundle に表示状態を戻さない。継続判定は共通 helper、退役は既存 registration の移譲とし、時間窓・retry・追加 repaint・一括 reset は追加しない。
 - 合意の経緯: Astra 設計レビュー 1 回目は案 A の bundle 回帰を指摘し合意なし。2 回目は案 A' を構造的修正と合意し、所有者・終了順序・commit 公開・recreate の 4 条件を提示。3 回目は R1〜R5、4 回目は S1〜S5 で成立時点・正確な retirement・unmount 後の terminal・always-new 再束縛を具体化した。ClaudeCode の設計とこの実装はその条件を採用する。実装レビューの結果はまだない。
 - 検証: 利用者の明示指示により cargo の build/check/test/nextest/clippy は一切実行しない。T1 の旧式抽出だけの RED 確認用 patch を保存し、共有 runner での確認を設計担当へ引き継ぐ。実機確認・検証バイナリの作成も未実施。
+- 追補: `919c19d86` に対する共有 runner のコンパイル指摘を修正 (fixture の ID 公開順序、既存 helper の利用、可視性拡張なし)。利用者引き継ぎの設計レビュー 5 回目 ACCEPT の P3-1/P3-2 は既存の判定順序・tuple 戻り値で満たすことを確認。claim 衝突は旧出力を保持して診断し、release の panic を廃止。owner 不整合を含む診断は各種プロセス 1 回とし、所有判定用の状態は増やさない。詳細は設計書 §9.10、修正後のコンパイル・テストは共有 runner 待ち。
 
 ### 2026-12-18: §1.1118 連動の窓でも一覧のサムネイル保持帯を毎フレームの bookkeeping と同じ判定で保つ (実装済み・Astra の実装レビュー 3 回目で ACCEPT・関連テスト成功・実機未確認)
 

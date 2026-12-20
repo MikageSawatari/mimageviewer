@@ -81876,13 +81876,13 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.fullscreen_idx = Some(first);
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
         app.detached_viewer_independent_active = true;
-        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
-            window_id: first_window_id,
-        });
         app.fs_open_intent_from_grid = true.into();
         let first_window_id = app.ensure_detached_viewer_window_id();
         assert_eq!(first_window_id, 1);
         app.begin_mounted_detached_session_for_test(first_window_id, DetachedSource::Image);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: first_window_id,
+        });
 
         app.open_fullscreen(second, crate::app::HistoryTrigger::UserChosen);
         let first_window_id = app.detached_image_windows[0].id;
@@ -87301,13 +87301,13 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.settings.detached_viewer_open_images_in_window = true;
         app.fullscreen_idx = Some(first);
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
-        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
-            window_id: first_window_id,
-        });
         app.fs_open_intent_from_grid = true.into();
         let first_window_id = app.ensure_detached_viewer_window_id();
         assert_eq!(first_window_id, 1);
         app.begin_mounted_detached_session_for_test(first_window_id, DetachedSource::Image);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: first_window_id,
+        });
 
         app.open_fullscreen(second, crate::app::HistoryTrigger::UserChosen);
 
@@ -87442,12 +87442,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.analysis_mode = true;
         app.analysis_zoom = 2.0;
         app.analysis_pan = egui::vec2(8.0, -3.0);
-        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
-            window_id: first_window_id,
-        });
         app.fs_open_intent_from_grid = true.into();
         let first_window_id = app.ensure_detached_viewer_window_id();
         app.begin_mounted_detached_session_for_test(first_window_id, DetachedSource::Image);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: first_window_id,
+        });
 
         app.open_fullscreen(second, crate::app::HistoryTrigger::UserChosen);
 
@@ -87480,14 +87480,14 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.settings.detached_viewer_open_images_in_window = true;
         app.fullscreen_idx = Some(first);
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
-        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
-            window_id: first_window_id,
-        });
         app.fs_open_intent_from_grid = true.into();
         app.toggle_panorama_mode(first);
         assert!(app.panorama_intent.on, "V で 360 に入ったので意図が立つ");
         let first_window_id = app.ensure_detached_viewer_window_id();
         app.begin_mounted_detached_session_for_test(first_window_id, DetachedSource::Image);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: first_window_id,
+        });
 
         app.open_fullscreen(second, crate::app::HistoryTrigger::UserChosen);
 
@@ -87523,12 +87523,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             ),
             "panorama_on",
         );
-        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
-            window_id: initial_window_id,
-        });
         app.fs_open_intent_from_grid = true.into();
         let initial_window_id = app.ensure_detached_viewer_window_id();
         app.begin_mounted_detached_session_for_test(initial_window_id, DetachedSource::Image);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: initial_window_id,
+        });
 
         app.open_fullscreen(second, crate::app::HistoryTrigger::UserChosen);
 

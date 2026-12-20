@@ -146,7 +146,7 @@ fn retained_media_modal_app() -> crate::app::AppTestEnvForTest {
     app.fullscreen_idx = Some(0);
     app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
     app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
-        owner: app.projected_viewer_context_id(),
+        owner: app.projected_viewer_context_id_for_test(),
         generation: app.fs_viewport_generation,
         recreate_after_hide: false,
     });

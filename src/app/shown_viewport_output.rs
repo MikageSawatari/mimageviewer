@@ -6,6 +6,76 @@ mod identity_tests {
     use super::*;
 
     #[test]
+    fn conflicting_claim_retains_unreleased_output_and_bounds_diagnostics() {
+        let mut app = crate::app::setup_app_for_test();
+        let old = ShownViewportOutput::Standalone {
+            owner: app.viewer_context_main(),
+            generation: 10,
+            recreate_after_hide: true,
+        };
+        let proposed = ShownViewportOutput::Standalone {
+            owner: app.viewer_context_main(),
+            generation: 11,
+            recreate_after_hide: false,
+        };
+        app.fs_viewport_output = Some(old);
+        let (_, lines) = crate::logger::capture_for_test(|| {
+            for _ in 0..3 {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    app.claim_shown_viewport_output(proposed);
+                }));
+                assert_eq!(result.is_err(), cfg!(debug_assertions));
+                assert!(app.fs_viewport_output.unwrap().same_output(&old));
+                assert!(matches!(
+                    app.fs_viewport_output,
+                    Some(ShownViewportOutput::Standalone {
+                        recreate_after_hide: true,
+                        ..
+                    })
+                ));
+            }
+        });
+        assert!(
+            lines
+                .iter()
+                .filter(|line| line.contains("shown_output_claim_invariant"))
+                .count()
+                <= 1
+        );
+    }
+
+    #[test]
+    fn orphaned_output_checks_do_not_log_every_frame_or_discard_output() {
+        let mut app = crate::app::setup_app_for_test();
+        let orphan = ShownViewportOutput::Standalone {
+            owner: ViewerContextId::for_test(u64::MAX),
+            generation: 10,
+            recreate_after_hide: false,
+        };
+        app.fs_viewport_output = Some(orphan);
+        let (_, lines) = crate::logger::capture_for_test(|| {
+            for _ in 0..3 {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    app.fs_viewport_cleanup_pending(None)
+                }));
+                if cfg!(debug_assertions) {
+                    assert!(result.is_err());
+                } else {
+                    assert!(!result.unwrap());
+                }
+                assert!(app.fs_viewport_output.unwrap().same_output(&orphan));
+            }
+        });
+        assert!(
+            lines
+                .iter()
+                .filter(|line| line.contains("shown_output_owner_invariant"))
+                .count()
+                <= 1
+        );
+    }
+
+    #[test]
     fn section1165_same_output_ignores_recreate_but_compares_owner_and_generation() {
         let owner = ViewerContextId::for_test(1);
         let original = ShownViewportOutput::Standalone {
@@ -133,10 +203,22 @@ impl App {
             }
         };
         if eligible {
-            assert!(
-                self.fs_viewport_output.is_none(),
-                "existing output must be released before claim"
-            );
+            if let Some(old) = self.fs_viewport_output {
+                // Diagnostic only: once per process, never part of ownership decisions.
+                static REPORTED: std::sync::Once = std::sync::Once::new();
+                REPORTED.call_once(|| {
+                    crate::logger::log(format!(
+                        "shown_output_claim_invariant retained={old:?} rejected={output:?}"
+                    ));
+                });
+                debug_assert!(
+                    self.fs_viewport_output.is_none(),
+                    "existing output must be released before claim"
+                );
+                // Only hide, handoff, and retirement can release the old owner.
+                // Overwriting it here would lose the outstanding cleanup authority.
+                return;
+            }
             self.fs_viewport_output = Some(output);
         }
     }
@@ -168,9 +250,12 @@ impl App {
         let active_owner = self.active_viewer_context_id();
         let owned_by_active = owner.is_some() && owner == active_owner;
         if !owned_by_active {
-            crate::logger::log(format!(
-                "shown_output_owner_invariant output={output:?} active={active_owner:?}"
-            ));
+            static REPORTED: std::sync::Once = std::sync::Once::new();
+            REPORTED.call_once(|| {
+                crate::logger::log(format!(
+                    "shown_output_owner_invariant output={output:?} active={active_owner:?}"
+                ));
+            });
             debug_assert!(
                 owned_by_active,
                 "shown output has neither projected nor active owner"

@@ -30100,6 +30100,7 @@ impl App {
         }
         let output = self.proposed_shown_viewport_output();
         let fs_id = output.viewport_id();
+        // Snapshot before claim; ownership begins before show but must not suppress first visibility.
         let need_show = !self
             .fs_viewport_output
             .is_some_and(|shown| shown.same_output(&output));
@@ -35600,7 +35601,7 @@ impl App {
         match output {
             ShownViewportOutput::Detached { window_id } => {
                 self.request_detached_window_visibility(ctx, window_id, false, None, false);
-                self.detached_window_hwnd_clear(window_id);
+                self.clear_detached_window_hwnd_for_window_id(window_id);
             }
             ShownViewportOutput::Standalone {
                 recreate_after_hide,
@@ -35641,6 +35642,7 @@ impl App {
         }
         let output = self.proposed_shown_viewport_output();
         let fs_id = output.viewport_id();
+        // Keep the pre-claim visibility decision across all immediate callback layout passes.
         let need_show = !self
             .fs_viewport_output
             .is_some_and(|shown| shown.same_output(&output));
@@ -70548,7 +70550,7 @@ mod tests {
             let expected = Some(crate::settings::viewer_window_level(enabled));
 
             app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
-                owner: app.projected_viewer_context_id(),
+                owner: app.projected_viewer_context_id_for_test(),
                 generation: app.fs_viewport_generation,
                 recreate_after_hide: false,
             });
