@@ -364,6 +364,7 @@ fn section1674_grid_double_click_direct_open_and_scroll_share_display_loading() 
                             position: (false).into(),
                             from_explicit_open: true,
                             preserve_after_password_prompt: true,
+                            restore_video_tile: false,
                         });
                     } else {
                         app.open_fullscreen(3, crate::app::HistoryTrigger::UserChosen);

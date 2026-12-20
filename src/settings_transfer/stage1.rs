@@ -1312,9 +1312,9 @@ mod tests {
         assert_eq!(rows.len(), keys.len());
         let (export, issues) = project(capture_export(&settings));
         assert!(issues.is_empty(), "{issues:?}");
-        assert_eq!(export.len(), 197); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one transferable video preference; §1.1141 adds video_speed_cycle.
-        assert_eq!(STAGE1_MARKED_ANCHORS.len(), 69); // §1.1141 adds video_speed_cycle.
-        assert_eq!(rows.len(), 257); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one writable MCP row; §1.1141 adds video_speed_cycle.
+        assert_eq!(export.len(), 198); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one transferable video preference; §1.1141 adds video_speed_cycle.
+        assert_eq!(STAGE1_MARKED_ANCHORS.len(), 72); // §1.1069 marks all three manual edge settings.
+        assert_eq!(rows.len(), 258); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one writable MCP row; §1.1141 adds video_speed_cycle.
         for key in export.keys() {
             assert!(keys.contains(key.as_str()), "{key}");
         }
@@ -1355,6 +1355,31 @@ mod tests {
         assert!(
             include_str!("../../htdocs/mimageviewer/manual/grid.html").contains("id=\"flipbook\"")
         );
+    }
+    #[test]
+    fn section1069_manual_edge_settings_share_export_classification_and_preferences_anchor() {
+        let settings = default_settings();
+        let rows = capture_stage1(&settings, false, false);
+        let classified = classifications();
+        let (export, issues) = project(capture_export(&settings));
+        assert!(issues.is_empty());
+        for key in [
+            "fullscreen_manual_nav_wrap",
+            "fullscreen_manual_nav_advance_folder",
+            "fullscreen_manual_nav_advance_backward",
+        ] {
+            assert!(classified.contains(&(key, None)));
+            assert!(STAGE1_MARKED_ANCHORS.contains(&(key, "spread/manual-nav-wrap")));
+            let row = rows.iter().find(|row| row.key == key).unwrap();
+            assert_eq!(row.value, json!(false));
+            assert_eq!(export.get(key), Some(&json!(false)));
+            let candidate = stage1_validate(&settings, &change(key, json!(true))).unwrap();
+            let row = capture_stage1(&candidate, false, false)
+                .into_iter()
+                .find(|row| row.key == key)
+                .unwrap();
+            assert_eq!(row.value, json!(true));
+        }
     }
     #[test]
     fn stage1_margin_color_edits_keep_the_other_color_independent() {

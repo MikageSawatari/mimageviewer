@@ -543,9 +543,6 @@ preferences_policy! {
         fullscreen_side_panel_mode: FsSidePanelMode => ("閲覧表示の左右パネル", |v, _raw| FsSidePanelMode::all().contains(v), plain, plain);
         top_bar_name_display: TopBarNameDisplay => ("上部バーの名前表示", |v, _raw| TopBarNameDisplay::all().contains(v), plain, plain);
         fullscreen_chrome_suppression: FullscreenChromeSuppression => ("全画面中の固定表示の一時抑制", |_, _| true, plain, plain);
-        fullscreen_manual_nav_wrap: bool => ("閲覧表示の手動前後移動ループ", |_, _| true, plain, plain);
-        fullscreen_manual_nav_advance_folder: bool => ("閲覧表示の末尾から次のフォルダ・本へ進む", |_, _| true, plain, plain);
-        fullscreen_manual_nav_advance_backward: bool => ("閲覧表示の先頭から前のフォルダ・本へ移る", |_, _| true, plain, plain);
         fullscreen_boundary_notice_visible: bool => ("閲覧表示の境界通知", |_, _| true, plain, plain);
         fullscreen_processing_status_visible: bool => ("閲覧表示の処理状況", |_, _| true, plain, plain);
         fullscreen_prefetch_status_visible: bool => ("閲覧表示の先読み状況", |_, _| true, plain, plain);
@@ -609,6 +606,9 @@ preferences_policy! {
         ref_board_border_enabled: bool => ("付箋に枠を表示する", |_, _| true, plain, plain);
     }
     prefs_export {
+        fullscreen_manual_nav_wrap: bool => @prefs("閲覧表示の手動前後移動ループ", "spread/manual-nav-wrap", |_, _| true, plain, plain);
+        fullscreen_manual_nav_advance_folder: bool => @prefs("閲覧表示の末尾から次のフォルダ・本へ進む", "spread/manual-nav-wrap", |_, _| true, plain, plain);
+        fullscreen_manual_nav_advance_backward: bool => @prefs("閲覧表示の先頭から前のフォルダ・本へ移る", "spread/manual-nav-wrap", |_, _| true, plain, plain);
         video_speed_cycle: Vec<f64> => @prefs("速度の順送り", "video/speed-cycle", |v: &Vec<f64>, _| *v == crate::settings::sanitized_video_speed_cycle(v), plain, plain);
         video_click_toggles_playback: bool => @prefs("動画の画面のクリックで再生 / 一時停止する", "video/click-play-pause", |_, _| true, plain, plain);
         auto_tag_threshold_general: f32 => @prefs("一般のしきい値", "ai-tagging/threshold-general", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
@@ -3512,13 +3512,13 @@ mod tests {
             );
             assert!(!wire_keys().contains(&key));
         }
-        assert_eq!(entries.len(), 568); // Includes video_speed_cycle (§1.1141).
+        assert_eq!(entries.len(), 569); // Includes video_speed_cycle (§1.1141).
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            199 // Includes video_speed_cycle (§1.1141), fullscreen_progress_style and the §1.1147 preference.
+            200 // Includes fullscreen_manual_nav_advance_backward (§1.1069) and video_speed_cycle (§1.1141), fullscreen_progress_style and the §1.1147 preference.
         );
         assert_eq!(
             entries
@@ -3604,8 +3604,8 @@ mod tests {
                 "AI permissions must not become writable: {key}"
             );
         }
-        // 199 transferable fields include three still-chrome fields grouped into one wire key.
-        assert_eq!(wire.len(), 197); // 199 - 3 + 1, including video_speed_cycle (§1.1141).
+        // 200 transferable fields include three still-chrome fields grouped into one wire key.
+        assert_eq!(wire.len(), 198); // 200 - 3 + 1, including video_speed_cycle (§1.1141).
         assert!(wire.contains(&"video_speed_cycle"));
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();

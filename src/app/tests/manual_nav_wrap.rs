@@ -2095,6 +2095,7 @@ pub(super) mod rar_boundary_tests {
                 position: BookOpenPosition::First,
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
+                restore_video_tile: false,
             };
             // Independent outstanding owners make accidental cross-context cleanup
             // observable, even if items and selected indices happen to be identical.

@@ -131,6 +131,7 @@ fn g3_hidden_required_detached_open_terminates_session_runtime_and_preserves_sib
                 position: (false).into(),
                 from_explicit_open: true,
                 preserve_after_password_prompt: true,
+                restore_video_tile: false,
             };
             assert_eq!(
                 app.open_deferred_fullscreen_after_enumerate(deferred).0,

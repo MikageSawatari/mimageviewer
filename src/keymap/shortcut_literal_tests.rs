@@ -270,12 +270,12 @@ fn section1069_backward_hint_uses_effective_or_unassigned_shortcut() {
     let rebound = Keymap::from_ini_str("[FsImage]\nFsCtrlNavPrev = F13\n");
     assert_eq!(
         rebound.folder_advance_both_ways_hint(),
-        "先頭でさらに前へ送ると、F13 と同じ順で前のフォルダや本を開き、最後のページから表示します。"
+        "先頭でさらに前へ送ると、F13 と同じ順で前のフォルダや本を開き、最後のページから表示します。連結読みではスクロールで端に着いても移らず、縦連結の左右キーや横連結の上下キーなどでさらに前後の画像へ送ると移ります。"
     );
     let empty = Keymap::from_ini_str("[FsImage]\nFsCtrlNavPrev = none\n");
     assert_eq!(
         empty.folder_advance_both_ways_hint(),
-        "先頭でさらに前へ送ると、前のフォルダや本を開き、最後のページから表示します。"
+        "先頭でさらに前へ送ると、前のフォルダや本を開き、最後のページから表示します。連結読みではスクロールで端に着いても移らず、縦連結の左右キーや横連結の上下キーなどでさらに前後の画像へ送ると移ります。"
     );
 }
 

@@ -686,6 +686,7 @@ fn section1936_zero_visible_pages_notice_is_initial_detached_only() {
                 position: false.into(),
                 from_explicit_open: true,
                 preserve_after_password_prompt: false,
+                restore_video_tile: false,
             });
             let _ = app.finish_pdf_enumerate_success(
                 pdf.clone(),

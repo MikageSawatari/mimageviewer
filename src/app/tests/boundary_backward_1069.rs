@@ -120,38 +120,69 @@ fn section1069_last_mode_never_coalesces_or_reenters_locked_ctrl_request() {
 #[test]
 fn section1069_hydration_completion_keeps_last_and_reads_configured_setting_at_completion() {
     for landing in [FolderNavLanding::Configured, FolderNavLanding::Last] {
-        let mut env = phase_c_support::setup_app();
-        let (_, target, _) = configure_previous_fixture(&mut env, TargetKind::Folder);
-        env.load_folder_and_finish_for_test(target.clone());
-        env.finish_page_identity_preparation_for_test();
-        env.fullscreen_idx = None;
-        env.fullscreen_open_events_for_test.clear();
-        env.settings.book_nav_resume = crate::settings::ResumeMode::Resume;
-        let ctx = egui::Context::default();
-        // Preserve the same typed action that the hydration owner retains. Changing
-        // the setting while it is retained must only affect Configured requests.
-        let action = MainListAfterHydration::Dfs {
-            continuation: PhysicalHistoryDfsContinuation {
-                queued_steps: 0,
-                mode: FolderNavMode::Fullscreen { landing },
-                history_trigger: HistoryTrigger::UserChosen,
-                restore_video_tile: false,
-                resume_slideshow: false,
-                fullscreen: true,
-                target: None,
-            },
-            ctx: ctx.clone(),
-        };
-        env.settings.book_nav_resume = crate::settings::ResumeMode::FromStart;
-        env.finish_main_list_after_hydration(action);
-        finish_reopen(&mut env, &ctx);
-        let expected = if landing == FolderNavLanding::Last {
-            2
-        } else {
-            0
-        };
-        assert_eq!(env.fullscreen_idx, Some(expected));
-        assert_single_last_open(&env, &target, expected);
+        for initial_resume in [false, true] {
+            let mut env = phase_c_support::setup_app();
+            let (source, target, _) = configure_previous_fixture(&mut env, TargetKind::Zip);
+            let current = source.with_file_name("z-source");
+            std::fs::rename(source, &current).unwrap();
+            env.load_folder_and_finish_for_test(current);
+            env.finish_page_identity_preparation_for_test();
+            env.fullscreen_idx = Some(0);
+            env.fullscreen_open_events_for_test.clear();
+            enable(&mut env);
+            book_1053_seed_resume(&env, &target, Some(1));
+            env.settings.book_nav_resume = if initial_resume {
+                crate::settings::ResumeMode::Resume
+            } else {
+                crate::settings::ResumeMode::FromStart
+            };
+            let ctx = egui::Context::default();
+            if landing == FolderNavLanding::Last {
+                previous(&mut env, &ctx);
+            } else {
+                env.handle_fullscreen_ctrl_nav_context(&ctx, 0, false, false);
+            }
+            let result = wait_for_folder_result(&mut env, &ctx);
+            env.apply_folder_nav_result(&ctx, result);
+            // Pump actual adoption/enumeration, but do not poll the hydration
+            // owner. Its worker may finish, yet its completion remains queued.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !env.sidecar_restore_active() {
+                env.settle_open_path_classification_for_test();
+                env.poll_direct_navigation_scan_for_test(&ctx);
+                env.poll_history_navigation_transition_for_test(&ctx);
+                env.poll_zip_enumerate();
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "ZIP hydration did not start"
+                );
+                std::thread::yield_now();
+            }
+            assert_eq!(env.effective_folder(), Some(target.clone()));
+            assert!(env.fullscreen_idx.is_none());
+            assert!(env.fullscreen_open_events_for_test.is_empty());
+            // Both directions are material: a stale admission-time policy would
+            // choose the opposite Configured landing (0 versus saved page 1).
+            env.settings.book_nav_resume = if initial_resume {
+                crate::settings::ResumeMode::FromStart
+            } else {
+                crate::settings::ResumeMode::Resume
+            };
+            finish_reopen(&mut env, &ctx);
+            let expected = if landing == FolderNavLanding::Last {
+                2
+            } else if initial_resume {
+                0
+            } else {
+                1
+            };
+            assert_eq!(
+                env.fullscreen_idx,
+                Some(expected),
+                "{landing:?}, initial_resume={initial_resume}"
+            );
+            assert_single_last_open(&env, &target, expected);
+        }
     }
 }
 
@@ -326,6 +357,11 @@ fn section1069_last_mixed_video_tile_policy_uses_final_endpoint_including_contin
     use crate::settings::ReadingFlow;
     for video_first in [false, true] {
         for continuous in [false, true] {
+            let (expected_idx, video_endpoint) = match (video_first, continuous) {
+                (false, false) => (2, true),
+                (false, true) => (1, false),
+                (true, false) | (true, true) => (2, false),
+            };
             let mut env = phase_c_support::setup_app();
             let (_, target, _) = configure_previous_fixture(&mut env, TargetKind::Folder);
             env.load_folder_and_finish_for_test(target.clone());
@@ -359,7 +395,11 @@ fn section1069_last_mixed_video_tile_policy_uses_final_endpoint_including_contin
             );
             finish_reopen(&mut env, &ctx);
             let idx = env.fullscreen_idx.unwrap();
-            let video_endpoint = matches!(env.items.get(idx), Some(GridItem::Video(_)));
+            assert_eq!(idx, expected_idx);
+            assert_eq!(
+                matches!(env.items.get(idx), Some(GridItem::Video(_))),
+                video_endpoint
+            );
             assert_eq!(
                 env.video_tile_mode_active, video_endpoint,
                 "video_first={video_first}, continuous={continuous}, endpoint={idx}"
@@ -382,7 +422,7 @@ mod archives {
     use super::super::manual_nav_wrap::rar_boundary_tests::{
         RarBoundaryBranchBook, rar_boundary_grid_enter, rar_boundary_ready_page,
         rar_boundary_settle, rar_boundary_subfolders_fixture, section1041b_fixture,
-        section1041b_open, section1047_write_scope_rejected_zip,
+        section1041b_open,
     };
     use super::*;
 
@@ -423,19 +463,74 @@ mod archives {
         }
     }
 
+    fn three_volumes(book: &Path, source: &Path, unsupported_middle: bool) {
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(book).unwrap());
+        for prefix in [
+            "01巻",
+            if unsupported_middle {
+                "02:巻"
+            } else {
+                "02巻"
+            },
+            "03巻",
+        ] {
+            for page in 1..=2 {
+                let bytes =
+                    crate::rar_loader::read_entry_bytes(source, &format!("page{page:02}.png"))
+                        .unwrap();
+                writer
+                    .start_file(
+                        format!("{prefix}/page{page:02}.png"),
+                        zip::write::SimpleFileOptions::default(),
+                    )
+                    .unwrap();
+                std::io::Write::write_all(&mut writer, &bytes).unwrap();
+            }
+        }
+        writer.finish().unwrap();
+    }
+
+    fn assert_single_origin(app: &App) {
+        assert_eq!(
+            app.fs_holdover_tex
+                .as_deref()
+                .map(FsHoldover::folder_navigation_origin),
+            Some(FsFolderNavigationOrigin::Single(
+                BookNavigationAdmission::ExplicitLast
+            ))
+        );
+    }
+
+    // Stop at the index/permission -> displayed-page handoff, before polling
+    // display readiness. rar_boundary_settle also polls fs_nav_lock and may
+    // legitimately finish the navigation when its texture worker wins the race.
+    fn pump_zip_landing_before_display(app: &mut App, ctx: &egui::Context) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while app.fullscreen_idx != Some(1)
+            || app.sidecar_restore_active()
+            || app.book_composition.is_pending()
+            || app.book_composition_permission.pending()
+        {
+            app.poll_sidecar_restore(ctx);
+            app.poll_book_composition_service_for_test(ctx);
+            app.poll_book_presentation_permission(ctx);
+            assert!(
+                std::time::Instant::now() < deadline,
+                "ZIP last landing did not finish"
+            );
+            std::thread::yield_now();
+        }
+    }
+
     #[test]
     fn section1069_zip_previous_volume_scope_rejected_and_first_volume_exit() {
         for unsupported in [false, true] {
             let (mut env, outer, book) =
                 rar_boundary_subfolders_fixture(RarBoundaryBranchBook::Zip);
-            if unsupported {
-                section1047_write_scope_rejected_zip(&book, &outer, true);
-            }
+            three_volumes(&book, &outer, unsupported);
             let ctx = egui::Context::default();
             section1041b_open_outer(&mut env.app, &ctx, &book);
-            // Install the second volume as the already displayed origin; the tested
-            // backward step itself must use the actual ZIP DFS and landing owner.
-            env.app.zip_nav.as_mut().unwrap().enter("02巻/");
+            env.app.zip_nav.as_mut().unwrap().enter("03巻/");
             env.app
                 .zip_nav_show_current_level(StartupListIntent::ExplicitList);
             env.app.finish_page_identity_preparation_for_test();
@@ -444,18 +539,10 @@ mod archives {
             env.app.settings.reading_history_enabled = true;
             env.app
                 .boundary_advance_rar_input_for_test(&ctx, "wheel-back");
-            assert_eq!(
-                env.app
-                    .fs_holdover_tex
-                    .as_deref()
-                    .map(FsHoldover::folder_navigation_origin),
-                Some(FsFolderNavigationOrigin::Single(
-                    BookNavigationAdmission::ExplicitLast
-                ))
-            );
-            rar_boundary_settle(&mut env.app, &ctx);
+            assert_single_origin(&env.app);
+            pump_zip_landing_before_display(&mut env.app, &ctx);
+            let prefix = if unsupported { "02:巻" } else { "02巻" };
             assert_eq!(env.app.effective_folder().as_ref(), Some(&book));
-            let prefix = if unsupported { "01:巻" } else { "01巻" };
             assert_eq!(
                 env.app.zip_nav.as_ref().unwrap().current().join("/"),
                 prefix
@@ -466,16 +553,18 @@ mod archives {
                 if entry_name == &format!("{prefix}/page02.png"))
             );
             assert_single_last_open(&env.app, &book, 1);
-            assert_eq!(
-                env.app
-                    .fs_holdover_tex
-                    .as_deref()
-                    .map(FsHoldover::folder_navigation_origin),
-                Some(FsFolderNavigationOrigin::Single(
-                    BookNavigationAdmission::ExplicitLast
-                ))
-            );
+            assert_single_origin(&env.app);
             rar_boundary_ready_page(&mut env.app, &ctx, 1);
+            // Step into the first volume, then verify the original ZIP-exit case.
+            first(&mut env.app, &ctx);
+            env.app
+                .boundary_advance_rar_input_for_test(&ctx, "wheel-back");
+            rar_boundary_settle(&mut env.app, &ctx);
+            assert_eq!(
+                env.app.zip_nav.as_ref().unwrap().current().join("/"),
+                "01巻"
+            );
+            assert_eq!(env.app.fullscreen_idx, Some(1));
             first(&mut env.app, &ctx);
             env.app
                 .boundary_advance_rar_input_for_test(&ctx, "wheel-back");
@@ -484,6 +573,77 @@ mod archives {
             assert_eq!(env.app.fullscreen_idx, Some(3));
             assert_single_last_open(&env.app, &outer, 3);
         }
+    }
+
+    #[test]
+    fn section1069_previous_middle_volume_all_hidden_never_continues_to_first() {
+        let (mut env, outer, book) = rar_boundary_subfolders_fixture(RarBoundaryBranchBook::Zip);
+        three_volumes(&book, &outer, false);
+        let (service, _owner) = crate::book_composition::BookCompositionService::spawn_at(
+            env.tmp.path().join("middle-hidden-composition"),
+            None,
+        )
+        .unwrap();
+        let pages = (1..=2)
+            .map(
+                |page| crate::book_composition::CompositionPageRef::ArchiveEntry {
+                    entry_name: format!("02巻/page{page:02}.png"),
+                },
+            )
+            .collect::<Vec<_>>();
+        let mut record = crate::book_composition::BookComposition::new(
+            crate::book_composition::ReadingDirection::Ltr,
+            pages.clone(),
+        );
+        record.hidden_pages = pages;
+        service
+            .save(
+                crate::book_scope::BookScopeKey::archive(&book, &["02巻".into()]).unwrap(),
+                crate::book_composition::PageDomain::ArchiveLevel {
+                    prefix: "02巻".into(),
+                },
+                record,
+            )
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap()
+            .status
+            .unwrap();
+        env.app.install_book_composition_runtime(service);
+        let ctx = egui::Context::default();
+        section1041b_open_outer(&mut env.app, &ctx, &book);
+        env.app.zip_nav.as_mut().unwrap().enter("03巻/");
+        env.app
+            .zip_nav_show_current_level(StartupListIntent::ExplicitList);
+        env.app.finish_page_identity_preparation_for_test();
+        first(&mut env.app, &ctx);
+        enable(&mut env.app);
+        env.app
+            .boundary_advance_rar_input_for_test(&ctx, "wheel-back");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while env.app.sidecar_restore_active()
+            || env.app.book_composition.is_pending()
+            || env.app.book_composition_permission.pending()
+            || env.app.fs_nav_deferred_reopen_wait_active()
+        {
+            env.app.poll_sidecar_restore(&ctx);
+            env.app.poll_book_composition_service_for_test(&ctx);
+            env.app.poll_book_presentation_permission(&ctx);
+            assert!(!env.app.section1069_has_dfs_continuation_for_test());
+            assert!(
+                std::time::Instant::now() < deadline,
+                "hidden middle volume did not finish"
+            );
+            std::thread::yield_now();
+        }
+        assert_eq!(env.app.effective_folder().as_ref(), Some(&book));
+        assert_eq!(
+            env.app.zip_nav.as_ref().unwrap().current().join("/"),
+            "02巻"
+        );
+        assert!(env.app.fullscreen_idx.is_none());
+        assert!(env.app.fullscreen_open_events_for_test.is_empty());
+        assert!(!env.app.fs_nav_is_locked());
+        assert!(!env.app.book_composition_permission.pending());
     }
 
     fn section1041b_open_outer(app: &mut App, ctx: &egui::Context, book: &Path) {

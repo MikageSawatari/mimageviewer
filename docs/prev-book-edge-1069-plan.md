@@ -345,6 +345,45 @@ if end_action.moves_folder_at(at_end):
 2. close後の完了: Last は `finish_fullscreen_navigation_for_true_close` → `cancel_inflight_order_dependent_folder_nav` と `close_fullscreen` の共通取消対象に含まれる。しかし元テストは先にpollし、unique owner/受信口を `FolderNavResult` としてAppからローカルへ取り出していた。closeはApp内の受信口を取消すため、このローカルownerのtokenを取消さない。`folder_nav_request_is_current` の条件もConfigured/Last共通であり、通常Ctrl+↑でも同じ手順では移動先を採用する。製品callerはpollからapplyへ同じ同期処理内で進む。`boundary_backward_1069.rs` の元名のテストをConfigured/Last × 受信口保持/結果取り出し済みの比較へ変更した。保持中はtoken取消・一覧維持・再表示無し、取り出し済みの人工的な割り込みでは両方とも採用し、Configuredは先頭、Lastは末尾に一度だけ開くことを検査する。これはコードから導いた期待で、変更後テストの実行は設計担当待ち。
 3. 新snapshot: `.config/nextest.toml` にある同設定snapshot 3件のgpu分類regexへ新規1件を追加。`docs/gpu-test-groups.md` に理由を記録。テスト名とPNGは変更しない。nextest所属の実確認・PNG作成は設計担当待ち。
 
+### 関連1295件・独立レビュー後の対応 (2026-12-20)
+
+設計担当から HEAD 07a50bcfb の1295件中1289件成功・6件失敗、独立実装レビュー/第3の意見とも ACCEPT_WITH_CHANGES・P1なしとの報告を受けた。今回開始時の実HEADは、その後のPNG追加を含む6f0d42d19だった。既存変更は保持。以下の差分でcargo・コミット・PNG更新は行っていない。
+
+| 件 | 原因・変更場所・区分 |
+| --- | --- |
+| A1 | backwardは既にexport macro経由のclassification/stage1行に登録されていたが、件数期待が旧値だった。明示anchorは既存2項目も未登録。`settings_transfer.rs` で3項目を同じ `prefs_export @prefs(..., "spread/manual-nav-wrap", ...)` にそろえ、`stage1.rs` で実classification/export/anchor/validateの検査を追加。表とテストの修正 |
+| A2 | `rar_boundary_settle` はindex/許可だけでなく表示完了lockもpollするため、texture完了の速さで正常終了済みのholdover=Noneを読んでいた。`boundary_backward_1069.rs` にindex/許可を明示pumpし表示lockはpollしないhelperを置き、移譲直後のSingle分類を検査。分類落ちの本番修正は無し |
+| B3 | 旧テストは通常フォルダと完了action直呼びで、保存位置と実hydrationを区別できなかった。同名テストを実ZIP要求・列挙・hydrationへ変更。保存位置page1、受付から完了までの設定反転両方向についてConfigured=0/1、Last=2を検査。テスト修正 |
+| B4 | 旧2巻fixtureでは選定巻と先頭巻が同じだった。3巻fixtureで03巻から02巻/02:巻の末尾へ戻る。新規の02巻全非表示では01巻へ継続しないことを各pump時点のread-only helperでも検査。テスト追加/修正 |
+| B5 | 同期Opened後だけのタイル復帰ではWaitingComposition時に指定が失われた。`DeferredFsReopen.restore_video_tile` を追加し、Lastの読み込み要求へ保持。`open_selected_deferred_book_page` の最終indexで既存helperを呼ぶため、同期/投影/許可の確定後に同じ後段を通る。列挙・index・変換へ同payloadを運び、他の既存producerはfalse。Appへの状態追加無し。本番修正と回帰追加 |
+| B6 | 拒否述語が偽ならLastでも一覧startを呼べた。`ui_fullscreen.rs` の3呼び出しを `!last` に限定。本番修正 |
+| B7 | 旧タイル期待は実際の着地種類から作っていた。4条件の期待index/種類を入力側で固定。テスト修正 |
+| B8 | 4択目の説明に連結読みの補足が無かった。`Keymap::folder_advance_both_ways_hint` に追加し、既存の画面helper経由で表示。hintテストも更新。本番UI修正 |
+| B9 | 中央案内だけ生のchord表示だった。`ui_key_parts` を共有し、再割当/未割当のheadless描画検査を追加。本番UI修正 |
+
+B5の新payloadに伴い既存の `DeferredFsReopen` literalへfalseを明記した。これは既存producerの振る舞いを保つ機械的変更。投影待ちテストの動画側は、generic deferred ownerの契約を検査するため実保留channelの完了replyを混在行へ差し替えるheadless fixtureであり、ZIP内の動画を再生したという主張ではない。許可待ち側は実ZIP/Hidden fixtureで最終静止画へのタイル解除を検査する。取消は同payloadの破棄を検査する。
+
+追加テスト:
+
+- `settings_transfer::stage1::tests::section1069_manual_edge_settings_share_export_classification_and_preferences_anchor`
+- `ui_fullscreen::boundary_backward_1069_tests::section1069_previous_last_noop_paints_effective_key_parts_or_no_body`
+- `app::tests::boundary_backward_1069::archives::section1069_previous_middle_volume_all_hidden_never_continues_to_first`
+- `app::book_composition_permission::tests::section1069_last_tile_projection_wait_restores_only_final_video_or_still`
+- `app::book_composition_permission::tests::section1069_last_tile_permission_wait_clears_tile_for_final_still`
+- `app::book_composition_permission::tests::section1069_last_tile_projection_close_drops_restore_intent`
+
+書き換えたテスト (既存名を維持):
+
+- `all_settings_fields_are_classified`
+- `stage1_has_every_export_key_and_unique_keys_and_real_anchors`
+- `section1069_zip_previous_volume_scope_rejected_and_first_volume_exit`
+- `section1069_hydration_completion_keeps_last_and_reads_configured_setting_at_completion`
+- `section1069_last_mixed_video_tile_policy_uses_final_endpoint_including_continuous`
+- `section1069_backward_hint_uses_effective_or_unassigned_shortcut`
+
+検証は設計担当へ引き継ぐ。新規/既存のsection1069、設定分類/stage1網羅、既存book_1040/1053とdeferred/変換/取消の関連テストを対象にする。既存3枚と新規1枚のPNG更新は設計担当が行う。
+範囲外の指摘: 外から巻だけのZIPにLastで入るFirstPage経路がIndexOnlyを待たず、見開きずれ復元前に末尾を開く可能性 (既存§1.1040由来) は今回変更していない。
+
 ### 12.1 変更ファイルと要点
 
 - `src/settings.rs`、`settings_transfer.rs`: 既定 false の backward、4択の読み口、方向別/入口用の述語、転送の共通項目表。MCP は `app/agent_settings.rs` の `stage1_validate` を共有することを確認し、個別対応表は追加していない。

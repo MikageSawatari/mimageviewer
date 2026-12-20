@@ -49529,7 +49529,8 @@ impl App {
             );
             return;
         }
-        if detached_collection_origin
+        if !last
+            && detached_collection_origin
             && self.start_list_origin_fullscreen_navigation_with_admission(
                 ctx,
                 fs_idx,
@@ -49576,17 +49577,20 @@ impl App {
         }
 
         #[cfg(windows)]
-        if matches!(
-            self.navigation_scope,
-            crate::app::ViewerNavigationScope::CollectionRoot
-        ) && self.start_list_origin_fullscreen_navigation_with_admission(
-            ctx,
-            fs_idx,
-            forward,
-            native_toast,
-            false,
-            admission,
-        ) {
+        if !last
+            && matches!(
+                self.navigation_scope,
+                crate::app::ViewerNavigationScope::CollectionRoot
+            )
+            && self.start_list_origin_fullscreen_navigation_with_admission(
+                ctx,
+                fs_idx,
+                forward,
+                native_toast,
+                false,
+                admission,
+            )
+        {
             return;
         }
 
@@ -49740,14 +49744,16 @@ impl App {
             );
             return;
         }
-        if self.start_list_origin_fullscreen_navigation_with_admission(
-            ctx,
-            fs_idx,
-            forward,
-            native_toast,
-            false,
-            admission,
-        ) {
+        if !last
+            && self.start_list_origin_fullscreen_navigation_with_admission(
+                ctx,
+                fs_idx,
+                forward,
+                native_toast,
+                false,
+                admission,
+            )
+        {
             return;
         }
 
@@ -63127,7 +63133,7 @@ impl App {
             } => (
                 nav_title.as_str(),
                 self.keymap
-                    .ui_chord_label(KeyAction::FsCtrlNavPrev)
+                    .ui_key_parts(KeyAction::FsCtrlNavPrev)
                     .map(|key| format!("{key} 前のフォルダ・本へ"))
                     .into_iter()
                     .collect(),

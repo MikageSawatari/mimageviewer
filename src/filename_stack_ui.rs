@@ -3039,6 +3039,7 @@ mod tests {
                 position: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
+                restore_video_tile: false,
             });
             app.viewer_presentation = presentation;
             #[cfg(windows)]

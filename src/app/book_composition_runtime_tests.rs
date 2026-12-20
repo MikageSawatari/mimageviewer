@@ -1306,6 +1306,7 @@ fn resume_refusal_composed_fallback_saves_canonical_first_page_position() {
             position: (true).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
+            restore_video_tile: false,
         })
         .0;
     assert!(matches!(
@@ -1389,6 +1390,7 @@ fn g3_initial_deferred_entry_waits_for_projection_then_opens_first_visible_real(
                 position: (false).into(),
                 from_explicit_open: true,
                 preserve_after_password_prompt: true,
+                restore_video_tile: false,
             })
             .0;
         assert_eq!(outcome, DeferredFsOpenOutcome::WaitingComposition);
@@ -1446,6 +1448,7 @@ fn g3_composition_poll_cannot_consume_source_owned_deferred_reopen() {
             position: (false).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
+            restore_video_tile: false,
         };
         env.fs_nav_after_pdf_enumerate = Some(deferred.clone());
         let process = with_service.then(|| {
@@ -1487,6 +1490,7 @@ fn g3_source_terminal_reopen_survives_automatic_projection() {
             position: (false).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
+            restore_video_tile: false,
         })
         .0;
     assert_eq!(outcome, DeferredFsOpenOutcome::WaitingComposition);
@@ -1527,6 +1531,7 @@ fn g3_source_terminal_reopen_opens_immediately_after_automatic_startup() {
             position: (false).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
+            restore_video_tile: false,
         })
         .0;
     assert_eq!(outcome, DeferredFsOpenOutcome::Opened);
@@ -1576,6 +1581,7 @@ fn startup_notices_book_wait_escape_and_close_retire_reopen_before_late_completi
                 position: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
+                restore_video_tile: false,
             };
             let (late_projection, receiver) = mpsc::channel();
             let prepared = projection.then(|| {
@@ -1714,6 +1720,7 @@ fn g3_source_terminal_required_hidden_or_missing_target_never_uses_another_page(
             position: (false).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
+            restore_video_tile: false,
         };
         let outcome = env
             .open_deferred_fullscreen_after_enumerate(deferred.clone())

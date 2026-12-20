@@ -4877,6 +4877,7 @@ fn epub_modal_rejects_second_direct_open_and_cancel_preserves_history() {
         position: (false).into(),
         from_explicit_open: false,
         preserve_after_password_prompt: false,
+        restore_video_tile: false,
     });
     app.fs_nav_locked_gen = Some(7);
     assert_eq!(
@@ -5115,6 +5116,7 @@ fn epub_modal_blocks_pane_scan_until_cancel() {
         position: (false).into(),
         from_explicit_open: false,
         preserve_after_password_prompt: false,
+        restore_video_tile: false,
     });
     app.fs_nav_locked_gen = Some(app.items_generation);
 
@@ -5184,6 +5186,7 @@ fn epub_modal_blocks_failed_pane_scan_and_cancel_restores_source() {
         position: (false).into(),
         from_explicit_open: false,
         preserve_after_password_prompt: false,
+        restore_video_tile: false,
     });
     assert_eq!(
         app.folder_nav_history_snapshot().back_stack,
@@ -5259,6 +5262,7 @@ fn epub_ready_pane_replacement_scenario(c_succeeds: bool) {
         position: (false).into(),
         from_explicit_open: false,
         preserve_after_password_prompt: false,
+        restore_video_tile: false,
     });
     assert_eq!(
         app.folder_nav_history_snapshot().back_stack,
@@ -5398,6 +5402,7 @@ fn epub_published_stale_collection_reopen_preserves_other_pending_attachments() 
         position: (false).into(),
         from_explicit_open: false,
         preserve_after_password_prompt: false,
+        restore_video_tile: false,
     });
     app.epub_convert = Some(state);
     let ctx = egui::Context::default();
@@ -45807,6 +45812,7 @@ mod favorite_adjustment_defaults_tests {
             position: (true).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
+            restore_video_tile: false,
         });
         app.prepare_deferred_reopen_for_pdf_password_prompt();
         assert!(
@@ -45822,6 +45828,7 @@ mod favorite_adjustment_defaults_tests {
             position: (false).into(),
             from_explicit_open: false,
             preserve_after_password_prompt: false,
+            restore_video_tile: false,
         });
         app.prepare_deferred_reopen_for_pdf_password_prompt();
         assert!(
@@ -55717,6 +55724,7 @@ mod favorite_adjustment_defaults_tests {
             position: (false).into(),
             from_explicit_open: false,
             preserve_after_password_prompt: false,
+            restore_video_tile: false,
         });
 
         assert!(
@@ -56729,6 +56737,7 @@ mod favorite_adjustment_defaults_tests {
             position: (false).into(),
             from_explicit_open: false,
             preserve_after_password_prompt: false,
+            restore_video_tile: false,
         });
 
         app.poll_fs_nav_lock(&ctx);
@@ -73147,6 +73156,7 @@ mod still_window_mode_key_tests {
             position: (false).into(),
             from_explicit_open: false,
             preserve_after_password_prompt: false,
+            restore_video_tile: false,
         });
     }
 
@@ -73249,6 +73259,7 @@ mod still_window_mode_key_tests {
                 position: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
+                restore_video_tile: false,
             });
             bundle.items_generation = 5;
             bundle.fs_nav_locked_gen = Some(4);
@@ -80936,6 +80947,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 position: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
+                restore_video_tile: false,
             });
         });
         assert!(app.active_detached_session.is_some());
@@ -80976,6 +80988,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 position: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
+                restore_video_tile: false,
             });
         });
         let runtime_placement = app
@@ -81593,6 +81606,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 position: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
+                restore_video_tile: false,
             });
         });
         let mut input = egui::RawInput::default();
@@ -87588,6 +87602,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             position: (false).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
+            restore_video_tile: false,
         })
         .0;
 
@@ -87640,6 +87655,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 position: (true).into(),
                 from_explicit_open: true,
                 preserve_after_password_prompt: true,
+                restore_video_tile: false,
             })
             .0;
 
@@ -88244,6 +88260,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 position: (false).into(),
                 from_explicit_open: true,
                 preserve_after_password_prompt: true,
+                restore_video_tile: false,
             });
         });
 
@@ -104134,6 +104151,7 @@ mod smart_folder_transition_tests {
                     position: (false).into(),
                     from_explicit_open: false,
                     preserve_after_password_prompt: false,
+                    restore_video_tile: false,
                 },
             }
         });
@@ -104459,6 +104477,7 @@ mod smart_folder_transition_tests {
             position: false.into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
+            restore_video_tile: false,
         });
         app.finish_installed_zip_first_display(true, StartupListIntent::PageContinuation);
         let Some(HistoryNavigationTransition::Physical(request)) =

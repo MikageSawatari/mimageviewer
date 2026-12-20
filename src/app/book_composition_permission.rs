@@ -930,6 +930,14 @@ impl App {
         self.book_presentation_allowed(demand)
     }
     #[cfg(test)]
+    pub(crate) fn section1069_has_dfs_continuation_for_test(&self) -> bool {
+        matches!(
+            self.book_composition_permission.open,
+            OpenPermission::ContinueDfs(_)
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn pending_book_target_demand_for_test(&self) -> Vec<PresentationOccurrence> {
         match &self.book_composition_permission.open {
             OpenPermission::Checking { candidates, .. }
@@ -2776,6 +2784,7 @@ mod section1463_terminal_tests {
             position: BookOpenPosition::First,
             from_explicit_open: true,
             preserve_after_password_prompt: true,
+            restore_video_tile: false,
         }
     }
 

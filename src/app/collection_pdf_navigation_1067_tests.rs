@@ -1273,6 +1273,7 @@ fn legacy_archive_confirmation_cancel(action: ArchiveConfirmationAction) {
                     position: crate::app::BookOpenPosition::First,
                     from_explicit_open: false,
                     preserve_after_password_prompt: false,
+                    restore_video_tile: false,
                 });
             };
             seed_foreign(app);
@@ -1560,6 +1561,7 @@ fn legacy_pdf_admission_refusal(action: PdfAdmissionRefusalAction) {
                     position: crate::app::BookOpenPosition::First,
                     from_explicit_open: false,
                     preserve_after_password_prompt: false,
+                    restore_video_tile: false,
                 });
             };
             seed_foreign(app);

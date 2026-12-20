@@ -2127,6 +2127,7 @@ mod tests {
                             position: true.into(),
                             from_explicit_open: requested,
                             preserve_after_password_prompt: requested,
+                            restore_video_tile: false,
                         },
                     });
                 sender

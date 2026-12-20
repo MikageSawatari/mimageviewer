@@ -280,3 +280,61 @@ fn section1069_home_and_end_still_use_boundary_hints() {
         );
     }
 }
+
+#[test]
+fn section1069_previous_last_noop_paints_effective_key_parts_or_no_body() {
+    fn collect_text(shape: &egui::Shape, text: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(shape) => text.push(shape.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect_text(shape, text);
+                }
+            }
+            _ => {}
+        }
+    }
+    for assigned in [true, false] {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::setup_app_for_test();
+        app.keymap = crate::keymap::Keymap::from_ini_str(if assigned {
+            "[FsImage]\nFsCtrlNavPrev = F13\n"
+        } else {
+            "[FsImage]\nFsCtrlNavPrev = none\n"
+        });
+        app.settings.fullscreen_boundary_notice_visible = true;
+        app.fs_boundary_hint = Some(FsBoundaryHint::NavNoOp {
+            reason: FsNavNoOpReason::PreviousBookLastUnavailable,
+            at: std::time::Instant::now(),
+        });
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 600.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let rect = ui.max_rect();
+                app.draw_boundary_hint(ui, rect, &ctx);
+            },
+        );
+        let mut lines = Vec::new();
+        for clipped in &output.shapes {
+            collect_text(&clipped.shape, &mut lines);
+        }
+        assert!(
+            lines
+                .iter()
+                .any(|line| line == "この場所では前の本の末尾へ戻れません")
+        );
+        if assigned {
+            assert!(lines.iter().any(|line| line == "[F13] 前のフォルダ・本へ"));
+            assert!(!lines.iter().any(|line| line == "F13 前のフォルダ・本へ"));
+        } else {
+            assert_eq!(lines.len(), 1);
+        }
+        crate::egui_output::discard_headless_output(output);
+    }
+}

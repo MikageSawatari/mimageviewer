@@ -1590,6 +1590,7 @@ impl App {
                 from_explicit_open: false,
                 viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
                 preserve_after_password_prompt: false,
+                restore_video_tile: false,
             })
     }
 
