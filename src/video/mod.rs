@@ -12207,6 +12207,14 @@ impl VideoPlayer {
     }
 
     #[cfg(test)]
+    pub(crate) fn consume_post_seek_output_for_test(&self) {
+        // Readiness alone does not retire a playing seek's override. Model the
+        // first output consumption separately, without a device or presenter.
+        self.clock
+            .clear_seek_target_override(self.clock.current_seek_serial());
+    }
+
+    #[cfg(test)]
     pub(crate) fn complete_frame_step_for_test(&self, base_secs: f64, picture_secs: f64) {
         let info = self
             .info

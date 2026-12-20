@@ -233,7 +233,7 @@ fn rate3_next(s) {
     実行の途中で対象が変わったり操作を受け付けられなくなった場合は、残りを実行せず通知します。先に行った変更は戻しません。</p>
     <div class="table-wrap"><table><thead><tr><th>種類</th><th>画面</th><th>操作名</th></tr></thead><tbody>
       <tr><td>A</td><td>画像の全画面</td><td><code>FsSpreadSingle</code>、<code>FsViewSpread</code>、<code>FsSpreadLtr</code>、<code>FsSpreadLtrCover</code>、<code>FsSpreadRtl</code>、<code>FsSpreadRtlCover</code>、<code>FsReadingDirectionToggle</code>、<code>FsBgCycle</code>、<code>FsFitModeCycle</code>、<code>FsZoomIn</code>、<code>FsZoomOut</code>、<code>FsToggleMetadata</code>、<code>FsNavigatorToggle</code>、<code>FsPixelGrid</code>、<code>FsPageTurnAnimationToggle</code>、<code>FsDepthParallax</code>、<code>FsSlideshow</code></td></tr>
-      <tr><td>A</td><td>動画・音声の全画面</td><td><code>VideoPlayPause</code>、<code>VideoAudioEffectsToggle</code>、<code>VideoMute</code>、<code>VideoVolumeUp</code>、<code>VideoVolumeDown</code>、<code>VideoLoop</code>、<code>VideoAbRepeat</code>、<code>VideoSeekStart</code>、<code>VideoSeekBackSmall</code>、<code>VideoSeekForwardSmall</code>、<code>VideoSeekBackMedium</code>、<code>VideoSeekForwardMedium</code>、<code>VideoSeekBackLarge</code>、<code>VideoSeekForwardLarge</code>、<code>VideoSeekStripToggle</code></td></tr>
+      <tr><td>A</td><td>動画・音声の全画面</td><td><code>VideoPlayPause</code>、<code>VideoAudioEffectsToggle</code>、<code>VideoMute</code>、<code>VideoVolumeUp</code>、<code>VideoVolumeDown</code>、<code>VideoLoop</code>、<code>VideoAbRepeat</code>、<code>VideoAbRepeatSetStart</code>、<code>VideoAbRepeatSetEnd</code>、<code>VideoAbRepeatClear</code>、<code>VideoSeekStart</code>、<code>VideoSeekBackSmall</code>、<code>VideoSeekForwardSmall</code>、<code>VideoSeekBackMedium</code>、<code>VideoSeekForwardMedium</code>、<code>VideoSeekBackLarge</code>、<code>VideoSeekForwardLarge</code>、<code>VideoSeekStripToggle</code></td></tr>
       <tr><td>A</td><td>一覧</td><td><code>GridColumnCount1..20</code>、<code>GridToggleDetailsView</code></td></tr>
       <tr><td>B</td><td>画像の全画面</td><td><code>FsPagePrev</code>、<code>FsPageNext</code>、<code>FsJumpFirst</code>、<code>FsJumpLast</code>、<code>FsFixedJumpPrev</code>、<code>FsFixedJumpNext</code></td></tr>
       <tr><td>B</td><td>一覧</td><td><code>GridMoveFirst</code>、<code>GridMoveLast</code></td></tr>
@@ -296,6 +296,9 @@ fn rate3_next(s) {
     3D 写真は準備の確認が開く場合があり、スライドショーは後からページを送るためです。
     動画のこれらの操作は再生や次のファイルへの移動につながり、自動操作が繰り返されるおそれがあるためです。
     移動・レーティング・タグ・保存・コピーもイベントからは使えません。必要な場合はスロットへ登録し、手動で呼び出してください。</p>
+    <p><code>VideoAbRepeatSetStart</code> は始点だけを今の位置に、<code>VideoAbRepeatSetEnd</code> は終点だけを今の位置に変えます。
+    始点が未指定なら先頭からの区間になります。逆転する指定や 0.25 秒未満の区間は受け付けません。
+    <code>VideoAbRepeatClear</code> は指定済みの A-B リピートを解除します。いずれもイベントからは使えず、連続再生中は受け付けません。</p>
     <p><code>VideoAbRepeat</code> は A を決める → B を決める → 解除の順に進みます。
     イベントからは使えず、連続再生中も受け付けません。A だけを決めた状態も含め、
     A-B リピート中は <code>VideoLoop</code> を受け付けません。</p>

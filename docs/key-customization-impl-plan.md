@@ -4,6 +4,8 @@
 egui は `consume_action_no_repeat`、native は repeat なしの dispatch を使う。
 通常ループとは別の一時操作で、リングには追加しない。詳細は [動画設計](video-architecture.md) の A-B リピート。
 
+§1.1169: `VideoAbRepeatSetStart` / `VideoAbRepeatSetEnd` / `VideoAbRepeatClear` は FsVideo / Press・既定キーなし。順送りと状態を共有し、動画・音楽・操作スクリプトへ配送する。リング対象外。規則は [動画設計](video-architecture.md#始点終点解除の個別の操作-11169)。
+
 §1.938: 既存の `GridOpenSelectedAsList` は複数ウィンドウでも main の一覧移動に使う。
 ZipDir も同じ操作を受け付ける。`GridOpenSelectedAsPage` だけを複数ウィンドウで無効にし、
 ショートカット一覧の絞り込みも開き方ごとの共通判定を使う。新しい Action・既定キー・ini 名は追加しない。

@@ -2076,6 +2076,9 @@ SNS 中の通常 `FsExport` は案内だけを表示し、枠の確定・取消�
 | キー / 入力 | 動作 | 備考 |
 |---|---|---|
 | <kbd>Shift</kbd>+<kbd>L</kbd> | A-B リピートの A・B を決める / 解除する | Action: `VideoAbRepeat`。FsVideo / Press、自動繰り返しなし。動画・音楽の HUD「A-B」と共通。連続再生中は無効、A だけの状態も含め通常ループの切り替えは受けない。リングは対象外 |
+| 既定なし | A-B リピートの始点 (A) を今の位置にする | Action: `VideoAbRepeatSetStart`。FsVideo / Press、自動繰り返しなし、リング対象外。既定なしの理由と規則は [動画設計 §1.1169](video-architecture.md#始点終点解除の個別の操作-11169) を参照 |
+| 既定なし | A-B リピートの終点 (B) を今の位置にする | Action: `VideoAbRepeatSetEnd`。FsVideo / Press、自動繰り返しなし、リング対象外。既定なしの理由と規則は [動画設計 §1.1169](video-architecture.md#始点終点解除の個別の操作-11169) を参照 |
+| 既定なし | A-B リピートを解除する | Action: `VideoAbRepeatClear`。FsVideo / Press、自動繰り返しなし、リング対象外。既定なしの理由と規則は [動画設計 §1.1169](video-architecture.md#始点終点解除の個別の操作-11169) を参照 |
 | <kbd>]</kbd> | 再生速度を上げる | Action: `VideoSpeedUp`。FsVideo / Press、自動繰り返しなし。次の速度段階へ進み、上限で止まる |
 | <kbd>[</kbd> | 再生速度を下げる | Action: `VideoSpeedDown`。FsVideo / Press、自動繰り返しなし。前の速度段階へ戻り、下限で止まる |
 | 既定キーなし | 再生速度を x1 に戻す | Action: `VideoSpeedReset`。FsVideo / Press、自動繰り返しなし |

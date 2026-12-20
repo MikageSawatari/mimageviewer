@@ -38916,8 +38916,13 @@ impl App {
                     || (key_action == KeyAction::VideoLoop
                         && (self.video_continuous_mode.is_enabled()
                             || !self.player_ab_repeat(fs_idx).is_off()))
-                    || (key_action == KeyAction::VideoAbRepeat
-                        && self.video_continuous_mode.is_enabled())
+                    || (matches!(
+                        key_action,
+                        KeyAction::VideoAbRepeat
+                            | KeyAction::VideoAbRepeatSetStart
+                            | KeyAction::VideoAbRepeatSetEnd
+                            | KeyAction::VideoAbRepeatClear
+                    ) && self.video_continuous_mode.is_enabled())
                     || (self.fs_music_view_active(fs_idx)
                         && self.music_fullscreen_editor_or_modal_blocks_input(ctx, fs_idx))
                 {
@@ -39886,6 +39891,66 @@ impl App {
                 ctx,
                 fs_idx,
                 KeyAction::VideoAbRepeat,
+                VideoKeyActionSurface::EguiMusic,
+            );
+            #[cfg(not(windows))]
+            let _ = (ctx, fs_idx);
+        }
+
+        if fs_music_view_active
+            && self.fs_context_menu_idx.is_none()
+            && !self.ime_input_active(ctx)
+            && !ctx.egui_wants_keyboard_input()
+            && !self.music_bookmark_modal_open()
+            && self
+                .keymap
+                .consume_action_no_repeat(ctx, KeyAction::VideoAbRepeatSetStart)
+        {
+            #[cfg(windows)]
+            self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoAbRepeatSetStart,
+                VideoKeyActionSurface::EguiMusic,
+            );
+            #[cfg(not(windows))]
+            let _ = (ctx, fs_idx);
+        }
+
+        if fs_music_view_active
+            && self.fs_context_menu_idx.is_none()
+            && !self.ime_input_active(ctx)
+            && !ctx.egui_wants_keyboard_input()
+            && !self.music_bookmark_modal_open()
+            && self
+                .keymap
+                .consume_action_no_repeat(ctx, KeyAction::VideoAbRepeatSetEnd)
+        {
+            #[cfg(windows)]
+            self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoAbRepeatSetEnd,
+                VideoKeyActionSurface::EguiMusic,
+            );
+            #[cfg(not(windows))]
+            let _ = (ctx, fs_idx);
+        }
+
+        if fs_music_view_active
+            && self.fs_context_menu_idx.is_none()
+            && !self.ime_input_active(ctx)
+            && !ctx.egui_wants_keyboard_input()
+            && !self.music_bookmark_modal_open()
+            && self
+                .keymap
+                .consume_action_no_repeat(ctx, KeyAction::VideoAbRepeatClear)
+        {
+            #[cfg(windows)]
+            self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoAbRepeatClear,
                 VideoKeyActionSurface::EguiMusic,
             );
             #[cfg(not(windows))]
@@ -66776,6 +66841,15 @@ impl App {
         let ab_repeat_key = self
             .keymap
             .consume_action_no_repeat(ctx, KeyAction::VideoAbRepeat);
+        let ab_repeat_start_key = self
+            .keymap
+            .consume_action_no_repeat(ctx, KeyAction::VideoAbRepeatSetStart);
+        let ab_repeat_end_key = self
+            .keymap
+            .consume_action_no_repeat(ctx, KeyAction::VideoAbRepeatSetEnd);
+        let ab_repeat_clear_key = self
+            .keymap
+            .consume_action_no_repeat(ctx, KeyAction::VideoAbRepeatClear);
         // Phase 5.4.1: B キーで現在位置にブックマーク追加 (動画モード限定)。
         // 画像モードの Shift+B (透過背景循環) とは handle_video_input 先行 consume で分離。
         let bookmark_key = self.keymap.consume_action(ctx, KeyAction::VideoBookmark);
@@ -67134,6 +67208,33 @@ impl App {
                 ctx,
                 fs_idx,
                 KeyAction::VideoAbRepeat,
+                VideoKeyActionSurface::EguiVideo,
+            );
+        }
+        #[cfg(windows)]
+        if ab_repeat_start_key {
+            key_action = self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoAbRepeatSetStart,
+                VideoKeyActionSurface::EguiVideo,
+            );
+        }
+        #[cfg(windows)]
+        if ab_repeat_end_key {
+            key_action = self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoAbRepeatSetEnd,
+                VideoKeyActionSurface::EguiVideo,
+            );
+        }
+        #[cfg(windows)]
+        if ab_repeat_clear_key {
+            key_action = self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoAbRepeatClear,
                 VideoKeyActionSurface::EguiVideo,
             );
         }
