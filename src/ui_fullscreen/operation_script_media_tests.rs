@@ -1039,3 +1039,126 @@ fn audio_effects_real_egui_handlers_ignore_held_key_in_all_media_views() {
         crate::key_input::clear_test_frame();
     }
 }
+
+#[test]
+fn ab_repeat_individual_real_egui_video_and_music_keys_use_bindings_and_ignore_repeat() {
+    use crate::video::{
+        AbRepeatState, PlaybackStartOrigin, SeekOrigin, SeekPlayback, VideoContinuousMode,
+    };
+    let _input = crate::key_input::lock_test_input();
+    for audio in [false, true] {
+        for (input_key, initial, pos, expected, expected_pos) in [
+            (
+                egui::Key::F16,
+                AbRepeatState::Active { a: 2.0, b: 8.0 },
+                3.0,
+                AbRepeatState::Active { a: 3.0, b: 8.0 },
+                3.0,
+            ),
+            (
+                egui::Key::F17,
+                AbRepeatState::APending { a: 2.0 },
+                8.0,
+                AbRepeatState::Active { a: 2.0, b: 8.0 },
+                2.0,
+            ),
+            (
+                egui::Key::F18,
+                AbRepeatState::Active { a: 2.0, b: 8.0 },
+                3.0,
+                AbRepeatState::Off,
+                3.0,
+            ),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = ready(&ctx, Some(audio), "[]");
+            app.video_audio_mode = None;
+            app.settings.audio_normalize_enabled = false;
+            app.settings.video_loop_mode = crate::settings::VideoLoopMode::Off;
+            app.video_continuous_mode = VideoContinuousMode::Off;
+            let path = app.fs_video_player(0).unwrap().path().clone();
+            let mut player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(path);
+            player.set_has_video_for_test(!audio);
+            player.set_playing_with_origin(false, PlaybackStartOrigin::UserPlay);
+            player.set_position_for_test(pos);
+            player.set_ab_repeat(initial);
+            app.fs_cache.insert(
+                0,
+                FsCacheEntry::Video {
+                    player: Box::new(player),
+                    load_seq: 0,
+                },
+            );
+            app.apply_current_media_loop_mode(0);
+            assert_eq!(
+                app.fs_music_view_active(0),
+                audio,
+                "exercise the intended egui branch"
+            );
+            app.keymap = crate::keymap::Keymap::from_ini_str(
+                "[FsVideo]\nVideoAbRepeatSetStart = F16\nVideoAbRepeatSetEnd = F17\nVideoAbRepeatClear = F18\n",
+            );
+            assert!(app.keymap.warnings().is_empty());
+            let event = |pressed, repeat| egui::Event::Key {
+                key: input_key,
+                physical_key: Some(input_key),
+                pressed,
+                repeat,
+                modifiers: egui::Modifiers::NONE,
+            };
+            ctx.run_pass(raw(vec![event(true, false)]), |ctx| {
+                app.handle_fs_key_input(ctx, 0, false);
+            })
+            .drop_without_applying_deltas();
+            let player = app.fs_video_player(0).unwrap();
+            assert_eq!(
+                player.ab_repeat(),
+                expected,
+                "audio={audio}, key={input_key:?}"
+            );
+            assert_eq!(player.user_seek_base_secs(), expected_pos);
+            assert!(!player.intent_playing());
+            assert_eq!(player.loop_enabled_for_test(), !expected.is_off());
+            assert_eq!(
+                player.loop_target_secs(),
+                if expected.is_off() { 0.0 } else { expected_pos }
+            );
+            crate::key_input::clear_test_frame();
+
+            // Rearm while the key stays held so even idempotent set/clear operations
+            // would make an observable change if a repeat were incorrectly accepted.
+            player.seek_immediate(pos, SeekPlayback::PreserveIntent, SeekOrigin::User);
+            player.set_ab_repeat(initial);
+            app.apply_current_media_loop_mode(0);
+            let player = app.fs_video_player(0).unwrap();
+            let serial = player.current_seek_serial();
+            let target = player.loop_target_secs();
+            let enabled = player.loop_enabled_for_test();
+            ctx.run_pass(raw(vec![event(true, true)]), |ctx| {
+                assert!(ctx.input(|i| i.events.iter().any(|e| matches!(e,
+                    egui::Event::Key { key, pressed: true, repeat: true, .. } if *key == input_key
+                ))));
+                app.handle_fs_key_input(ctx, 0, false);
+            })
+            .drop_without_applying_deltas();
+            let player = app.fs_video_player(0).unwrap();
+            assert_eq!(
+                player.ab_repeat(),
+                initial,
+                "repeat: audio={audio}, key={input_key:?}"
+            );
+            assert_eq!(player.user_seek_base_secs(), pos);
+            assert_eq!(player.current_seek_serial(), serial);
+            assert_eq!(player.loop_target_secs(), target);
+            assert_eq!(player.loop_enabled_for_test(), enabled);
+            assert!(!player.intent_playing());
+            crate::key_input::clear_test_frame();
+            ctx.run_pass(raw(vec![event(false, false)]), |ctx| {
+                app.handle_fs_key_input(ctx, 0, false);
+            })
+            .drop_without_applying_deltas();
+            assert_eq!(app.player_ab_repeat(0), initial);
+            crate::key_input::clear_test_frame();
+        }
+    }
+}
