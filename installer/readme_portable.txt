@@ -1,5 +1,5 @@
 ﻿================================================================
- mImageViewer (エムイメージビューワー) ポータブル版 Version 6.3.0
+ mImageViewer (エムイメージビューワー) ポータブル版 Version 6.4.0
 ================================================================
 
 Windows 向け 高速サムネイル画像ビューワー（ポータブル版）
@@ -237,6 +237,13 @@ AI 着色の追加モデル（任意ダウンロード）:
   - Sana Manga Coloring v1 (Apache License 2.0)
     LICENSE と NOTICE はモデルと一緒に取得します。
     保存先は実行ファイルと同じ場所の data\addons\sana-colorize\ 内です。
+
+  - Manga Light Colorizer V6 (CC BY-NC-SA 4.0)
+    作者: sharky172
+    入手元: https://huggingface.co/sharky172/manga-light-colorizer
+    本体には同梱せず、利用者の操作で mImageViewer の GitHub Releases から取得します。
+    LICENSE と NOTICE はモデルと一緒に取得します。
+    保存先は実行ファイルと同じ場所の data\addons\light-v6-colorize\ 内です。
 
 文字起こしの追加モデル（任意ダウンロード）:
 

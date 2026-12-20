@@ -80,7 +80,7 @@ AI 拡大中の Esc も egui / native の両経路で消費し、discard の再 
 FSの入力所有権・permit・native/egui両方の消費は既存App側に残す。Ctrl+Shift+Zは頂点戻しに一致せず
 Redoへ進む。対象変更は保留の確定後に図形選択を外し、道具変更だけでは図形選択を外さない。
 ループ側も同じ判断を使う。未確定Polygonの頂点戻しをtool変更・文書履歴より先に扱う。
-ループの編集OFFでは点列と選択を外し、LaDeleteShape／LaConfirmPolygonで文書を変更しない。
+ループは `canvas_input_owner` が Effect の間、LaDeleteShape／LaConfirmPolygon・多角形の頂点戻しで文書を変更しない。Mask の間だけマスク操作へ配送する。選択・CanvasMode の変更は `set_canvas_target` に集約し、持ち主または選択IDが変われば筆を確定し、未確定の多角形・図形選択・点・波紋ドラッグ・ビューのドラッグ・短押しSpaceを捨てる。選択IDが変われば種類によらずEffect、同じIDの履歴ではモードを保つ。
 塗る／消すの変更は進行中の筆を打ち切らず、筆は押下時のpaintを離上まで保持する。
 道具変更やfocus喪失は適用済みを確定し、未完の囲み／図形作成を捨てる。Escはworkの取消。
 詳しくは[段Bの対応表](sns-animation-tool-stage-b-implementation.md#第2段の分岐対応表-b)を参照。
@@ -91,8 +91,9 @@ Redoへ進む。対象変更は保留の確定後に図形選択を外し、道�
 書き出し中のEscは取消要求だけで、終端まで画面を保持する。ExportDoneのEsc/×/閉じるはEditingへ戻る。
 これらの子画面ではLa*へ配送しない。ExportDialogはSpace/Enter/Escを、Exporting・ExportDone・ConfirmReset・ConfirmClearFixedはSpace/Escをeguiとnativeの両配送で消費し、背面の再生・道具へ渡さない。後者はEnterを消費せず、専用のEnter確定操作を設けない。ConfirmClearFixedのEsc/×/「やめる」は削除取消でEditingへ戻り、背面のモーダルを閉じない。Spaceは背面の再生へ渡さない。
 
-LaShowMask・LaPaintAdd/Erase・LaToolBrush〜Ellipse・LaConfirmPolygon・LaDeleteShape・LaSpacePan・
+LaPaintAdd/Erase・LaToolBrush〜Ellipse・LaConfirmPolygon・LaDeleteShape・LaSpacePan・
 LaScrubZoomHold は、App の実効 Keymap をそのまま使う。利用者の変更と `none` に従う。
+LaTool* は押し直しも含め Range へ切り替える。LaShowMask は実効割当を消費するだけで表示を変えず、`fixed_key_overridden` にも残す（Escに割り当てても閉じない）。
 元に戻すは `UndoLastAction` の実効割当。やり直しは既存アプリの固定 Ctrl+Y / Ctrl+Shift+Z。
 筆／図形のドラッグ・ビューのドラッグ・ポインター保持中は履歴を操作しない。
 
@@ -111,14 +112,14 @@ Space は押してから0.5秒以内、ポインターを5pt超動かさずに�
 パン／ズームの保持キーは補正レイヤーと同じ、フレーム単位の実効KeyHoldを読む。
 同frameのキーedgeとpointerの前後は扱わない。物理slotの区別を再実装せず、状態の組合せを増やさないため。
 repeat は消費するだけで切り替えを繰り返さない。固定キーは egui / native の両配送から消費する。
-Esc は筆の途中なら取消→多角形の頂点列の取消→選択中の図形の選択解除→閉じる。面処理の専用待機状態は持たない。
+Esc は筆の途中なら取消→流れ・揺れのEffectモードの入力中の線の取消→多角形の頂点列の取消→選択中の図形の選択解除→閉じる。線の取消は点または線入力の左ボタン捕捉があれば行い、点/LineInput/線入力の左ボタン捕捉を消してegui/nativeでclaimする。中ボタンやSpaceパン/スクラブズームの捕捉は残す。既存のモーダル内の局所取消なので固定キーのままとする。面処理の専用待機状態は持たない。
 MaskJobPendingのEscは取消を立て、終端を待ってEditingへ戻る。同時に届いた結果も捨て、repeatで繰り返さない。
 処理中は×を出さず、キャンセルだけを受け付ける。Space・La*・Undoは編集へ渡さない。
 実際の閉じる入口は `close_loop_anim` のままとし、筆はそこで確定する。
 
 ホイールでズーム、中ボタン／LaSpacePan の保持ドラッグでパン、LaScrubZoomHold の保持ドラッグで
 左右ズーム。筆系の Shift+ホイールは既存の半径変更 helper を使う。
-書き出しの枠で見る間は画像上の道具、wheelズーム、中ボタンpan、文書Undo/Redoを受け付けない。
+Editing は編集とプレビューの2枚。新しい押下・wheel・パン・左右ズームの開始は編集の枠内だけで受け付け、画像内判定より先に枠を判定する。捕捉済みのドラッグは枠外へ出ても継続する。プレビューは入力を受けない。子画面の間もpointerの最後の位置を更新し、戻った直後のwheelが古い編集位置を使わない。
 名前は IME helper を使い、その編集中は La*・固定キー・画面の Undo を受け付けない。
 数値の文字編集は `track_drag_value_focus` の wrapper へ登録する。描画前の所有を保持して、
 Esc で数値の focus 契約が消えた後もモーダルを閉じず、Space は欄へ残す。
@@ -2074,6 +2075,10 @@ SNS 中の通常 `FsExport` は案内だけを表示し、枠の確定・取消�
 | キー / 入力 | 動作 | 備考 |
 |---|---|---|
 | <kbd>Shift</kbd>+<kbd>L</kbd> | A-B リピートの A・B を決める / 解除する | Action: `VideoAbRepeat`。FsVideo / Press、自動繰り返しなし。動画・音楽の HUD「A-B」と共通。連続再生中は無効、A だけの状態も含め通常ループの切り替えは受けない。リングは対象外 |
+| <kbd>]</kbd> | 再生速度を上げる | Action: `VideoSpeedUp`。FsVideo / Press、自動繰り返しなし。次の速度段階へ進み、上限で止まる |
+| <kbd>[</kbd> | 再生速度を下げる | Action: `VideoSpeedDown`。FsVideo / Press、自動繰り返しなし。前の速度段階へ戻り、下限で止まる |
+| 既定キーなし | 再生速度を x1 に戻す | Action: `VideoSpeedReset`。FsVideo / Press、自動繰り返しなし |
+| 既定キーなし | 決めた再生速度を順に切り替える | Action: `VideoSpeedCycle`。FsVideo / Press、自動繰り返しなし。環境設定「動画」の「速度の順送り」で選んだ値を小さい順に切り替え、最後から先頭へ戻る |
 | <kbd>?</kbd> (既定) | 現在の動画フルスクリーンコンテキストで使えるショートカット一覧を表示 | Action: `HelpShowContextShortcuts`。egui 経路と Windows native 動画 overlay の両方で対応 |
 | <kbd>Space</kbd> / <kbd>Enter</kbd> | 再生 / 一時停止トグル | Action: `VideoPlayPause`。動画 HUD 2 段化リデザイン (Phase 1) で Space を再生/停止に変更 (旧: 選択トグル)。チェックしたい場合は Esc で一覧へ戻る |
 | 既定キーなし | 動画フルスクリーンを閉じて一覧へ戻る | Action: `VideoCloseFullscreen`。<kbd>Esc</kbd> は固定入力として残しつつ、操作カスタマイズで追加の閉じるキーを割り当てられる |
@@ -2116,6 +2121,18 @@ SNS 中の通常 `FsExport` は案内だけを表示し、枠の確定・取消�
 | マウス左クリック / 左ドラッグ | 通常時は再生 / 一時停止トグル (環境設定 → 動画の「動画の画面のクリックで再生 / 一時停止する」で OFF にできる。既定 ON)。通常動画の拡大・縮小表示中は表示位置を移動 | HUD / パネルを除く。100%未満は動画全体を表示領域内に保った範囲で移動できる |
 | マウスホイール | 通常時は上記の通常ホイール設定に従う。通常動画の拡大・縮小表示中はfit比10%〜1600%で倍率を変更し、全倍率でポインタ位置を保つ | シークストリップ、端パネル、モーダルが所有する領域では拡大・縮小表示が奪わない。表示範囲の端では画像を失わない制約を優先する |
 | <kbd>Ctrl</kbd>+ホイール (タイル中) | 列数切替 (4/6/10/16/20/26/30) | 上部バーの 3x3 / 5x5 アイコンボタンでも同じ操作可 |
+
+再生速度のボタンは、修飾キーなしのホイールで1段ずつ変更し、ダブルクリックで x1 に戻す。
+バーの速度ボタン上の Alt / Ctrl / Shift 付きホイールは既存操作へ渡す。「…」で開いた板と速度の選択欄は、
+修飾に関係なくその欄が所有し、背後のシーク・音量・項目送りへ渡さない。板の速度ボタンは見えている部分だけで
+修飾なしのホイールを受ける。音楽は板・速度選択を開いている間、欄の外でも通常ホイールを止める。
+上へ回すと速く、下へ回すと遅くなり、0.5 / 3.0 の端で止まる。
+`VideoSpeedUp` / `VideoSpeedDown` の既定 `]` / `[` は、既存の動画・共通・Global・Rating の既定と衝突しない対のキーを使う。
+US / JIS とも刻印に対応する VK_OEM_6 / VK_OEM_4 と既存の scan code 判定を使う。
+`VideoSpeedReset` / `VideoSpeedCycle` は既存のキーを奪わないよう既定なしとし、操作カスタマイズで割り当てる。
+順送りは環境設定「動画」の「速度の順送り」で選んだ速度を小さい順に進み、最後から先頭へ戻る。
+速度キー4操作は動画・音楽で共通の適用・保存経路を使い、速度が変わったときだけ通知する。
+音楽 HUD のクリック・ホイールでの速度変更は設定へ保存しない。
 
 ## 不整合の解消 (Phase 7.H 適用後)
 
@@ -2292,3 +2309,71 @@ CRLF は LF に正規化して件数を照合する。見開きの既存 snapsho
 既定で文言が変わる意図した変更には、分析を閉じる Shift+Z、一覧へ戻って親移動する案内に加え、
 前の AI モデル・前のフィルタ・フィルタのリセット通知で実際の操作キーを示す訂正
 （Shift+U / Shift+T / Alt+T 等）を含む。従来の U / T だけの表記へは戻さない。
+
+実機確認 (2026-12-18、サブ PC2 の Claude、master @ c458772b4): data-dir に置いた keymap.ini を初回起動で取り込み、
+分析モードを Shift+Y、送りを Ctrl+Shift+J / K、保存を割り当てなしに替えた。取り込み、Shift+Z で開かず Shift+Y で開くこと、
+「閉じる [Shift+Y]」、操作の一覧の最後の行「Shift+Y / 分析モード 切替」、動画の操作バーの「前のフレーム [Ctrl+Shift+J]」
+「現在フレームをファイル保存」「次のフレーム [Ctrl+Shift+K]」は期待どおりと報告された (写真で文字を照合)。
+変えたキーでの送りは未確認: サブ PC2 に常駐の Notion が Ctrl+Shift+K / J を横取りし、`[native-video-key]` には
+Ctrl と Shift の行だけが残った (mIV 側の問題ではない)。送りのキーを A / D に替えた 2 回目 (同日、同じビルド) で、
+説明「前のフレーム [A]」「次のフレーム [D]」、A / D での送り、既定の Ctrl+Shift+→ が `no_match` で進まないことが期待どおりと報告された。
+補正パネルの「個別設定を解除」、フォルダの端の案内、通知などのほかの表示は、自動テストとスナップショットだけで確かめている。
+
+## キー名に角括弧を含むラベルの表示
+
+`format_shortcut_label(label, keys)` は、キー名（複数なら ` / ` 区切り）に `[` または `]` が
+含まれる場合だけ `名前 (キー: キー名)` とする。それ以外は従来と同じ `名前 [キー名]`、
+未割り当て・空なら名前だけ。キー名の組み立てと表示規則を所有するkeymapに置き、各描画面はこの規則を共有する。
+キー単独の表示は `format_shortcut_key_token(keys)` を使い、`[キー名]` または `(キー: キー名)` とする。
+`format_shortcut_label` もこのtokenを使う。説明を連結する呼び出し元は
+`format_shortcut_key_token_with(keys, inner)` に判定用のキー名と包む文字列を別々に渡す。
+「循環」・コロン形式の通知・評価の付与／解除・動画の拡大方式・AIモデルのスロット通知でも、
+説明や利用者のモデル名の角括弧は判定に使わない（例: `[U:選択 1「写真 [高精細]」]`）。
+本の見開き案内と境界案内はキー名だけを包むため、単独tokenを使う。
+
+次は4つのラベルhelperの全製品呼び出し元。利用者が角括弧キーを割り当てると、対象の表示が変わり得る。
+
+| 表示の場所 | 呼び出し元の関数 |
+|---|---|
+| 画像分析パネルの「閉じる」 | `ui_analysis_panel::App::draw_analysis_panel` (`ui_action_label`) |
+| 隠蔽加工の処理タイプ・描画／消去・結果プレビュー、ツール名 | `ui_conceal::App::draw_conceal_panel`、`conceal_tool_label` (`ui_action_label` / `chord_list_bracket_label` / `compact_action_label`) |
+| 消しゴムの描画／消去・結果プレビュー、ツール名 | `ui_erase::App::draw_erase_panel`、`erase_tool_label` (`chord_list_bracket_label` / `compact_action_label`) |
+| 部分補正の元画像／マスク表示 | `ui_adjustment_panel::draw_local_adjust_display_controls` (`compact_action_label`) |
+| 部分補正の手動マスクの描画／消去・ツール選択 | `ui_adjustment_panel::draw_local_manual_mask_tool_panel` (`compact_action_label`) |
+| 本のブックマークパネルの現在ページ追加 | `ui_adjustment_panel::App::draw_bookmark_panel_body` (`chord_list_bracket_label`) |
+| 音楽の上部バーの情報パネル | `ui_fullscreen::draw_music_top_chrome_surface` (`chord_list_bracket_label`) |
+| 閲覧上部「…」のページ一覧・ナビゲータ・ページめくりアニメーション・画像分析・ピクセルグリッド・ルーペ固定・左右反転・別ウィンドウの項目名 | `ui_fullscreen::App::fullscreen_overflow_panel_view` (`first_chord_bracket_label`) |
+| 閲覧上部バーの全画面／ウィンドウ切替・タイル・スライドショー・回転・情報パネル・360度・投影方式の吹き出し | `ui_fullscreen::App::draw_fs_hover_bar` (`first_chord_bracket_label` / `chord_list_bracket_label`) |
+
+追加で発見した同形の組み立ても共通化した。
+
+| 表示の場所 | 呼び出し元の関数 |
+|---|---|
+| native動画・音楽の下部ボタンの吹き出し（速度を含む） | `overlay_draw::native_label_with_shortcut`、`ui_music_panels::label_with_shortcut` |
+| native動画ジャンプパネルのピン留め・ブックマーク | `overlay_draw::draw_native_jump_panel_body` → `native_label_with_shortcut` |
+| native動画の前／次ファイルの吹き出し | `overlay_draw::draw_native_file_navigation_ui` → `native_label_with_shortcut` |
+| native動画の上部「…」の別ウィンドウ表示・左右反転 | `overlay_draw::draw_native_more_popup` → `native_label_with_shortcut` |
+| native動画の上部バーのウィンドウ切替・360度・投影・音声モード・サムネイル一覧・Perfグラフ | `overlay_draw::draw_native_top_bar` → `native_label_with_shortcut` |
+| native動画のサムネイル一覧から動画に戻る | `overlay_draw::draw_native_top_bar_tile` → `native_label_with_shortcut` |
+| native動画シークプレビューのピン留め・ブックマーク | `render_core::NativeEguiOverlayState::render_logical_once` → `native_label_with_shortcut` |
+| 音楽の音量の吹き出し | `ui_music_panels::draw_music_falling_control` |
+| FXの吹き出し、mIV Soundツールバーの復帰案内 | `video::audio::AudioEffectsHudState::tooltip`、`App::effetune_toolbar_tooltip` |
+| 3D写真・3D写真の設定パネル・表示モード・連結方式／横方向の吹き出し、見開き選択欄と連結方式の行のキー表示 | `ui_fullscreen::App::draw_fs_hover_bar`、`draw_spread_mode_rows` |
+| 閲覧の境界案内の「最初に戻る」「最後に移動」 | `ui_fullscreen::App::draw_boundary_hint` |
+| ズーム／フィット選択欄の循環案内 | `ui_fullscreen::draw_fs_fit_popup` |
+| 見開き切替の通知のキー表示 | `ui_fullscreen::App::apply_fullscreen_spread_mode` |
+| フォルダーの評価の吹き出し・アドレスバーの前／次フォルダー案内 | `ui_main::folder_rating_tooltip`、`App::render_address_bar` |
+| 評価の付与／解除の吹き出し | `ui_main::rating_tooltip` |
+| 画像分析のグレースケール／グリッドのキー表示 | `ui_analysis_panel::App::draw_analysis_panel` |
+| 補正パネルの「個別設定を解除」 | `ui_adjustment_panel::App::draw_adjustment_panel` → `Keymap::clear_adjust_label` |
+| 補正パネルのAIノイズ除去・モデル／フィルタ循環案内 | `Keymap::ui_cycle_label` を使う `ui_adjustment_panel` の描画 |
+| 閲覧のフィット方式・方向・連結方式・AI操作の通知 | `Keymap::ui_colon_label` を使う `ui_fullscreen` のキー処理と `try_cycle_fullscreen_fit_mode`、`apply_fullscreen_ai_model_selection`、`apply_fullscreen_post_filter_selection`、`apply_fullscreen_colorize_selection` |
+| 動画の拡大方式の通知 | `video::format_video_scale_feedback_label` |
+
+既定の角括弧キーは `VideoSpeedUp` と `VideoSpeedDown` だけであり、この変更で既定表示が変わるのは
+動画・音楽の速度ボタンの吹き出しだけ。操作の一覧・`?` のヘルプは `CommandDisplayRow.shortcut_labels` の
+キー列をそのまま表示し、この4つの包みhelperを通らないため、角括弧キーを再割り当てしてもこの書式変更の対象ではない。
+`[キー: 操作]` のように説明を一緒に囲む通知も、角括弧キーではtokenの規則を使う。
+FXの復帰案内は既に丸括弧の文中なので、角括弧キーの場合は「キー ] または操作バーの FX」とし、括弧を重ねない。
+`ui_key_parts` は修飾キーと本体を別々のキーキャップとして示す書式なので対象外。
+固定マウス操作の説明は変更しない。本の見開きの固定キー案内もtokenを使うが、固定値2〜5なので表示は変わらない。

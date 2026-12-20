@@ -223,8 +223,8 @@ fn hue_preserves_luminance_neutrals_and_optional_chroma_norm() {
 #[test]
 fn stage_d_masks_freeze_loops_and_preview_export_bytes() {
     let mut gpu = OffscreenGpu::new();
-    assert_eq!(FRAME_BYTES, 1376);
-    assert_eq!((FRAME_BYTES - 6 * 16) / 8, 160);
+    assert_eq!(FRAME_BYTES, 1424);
+    assert_eq!((FRAME_BYTES - 9 * 16) / 8, 160);
     assert!(FRAME_BYTES <= u64::from(gpu.device.limits().max_uniform_buffer_binding_size));
     let source = solid([210, 190, 140, 255]);
     for effect in stage_d_effects() {
@@ -371,8 +371,8 @@ fn sparkle_and_particle_three_by_three_cover_tile_borders() {
 fn particles_are_premultiplied_over_and_color_layers_follow_ui_order() {
     let gpu = OffscreenGpu::new();
     let doc = make_doc(vec![EffectKind::Particles.effect()]);
-    // Probe one known particle center through its lifetime. Others have finite
-    // support and cannot intersect this tiny radius for this fixed seed/cell.
+    // Probe one particle through its lifetime. Isolate its cell/index in the
+    // test shader so random neighbours cannot change the compositing oracle.
     let body = r#"
         var l=frame.layers[0]; l.params=vec4(.001,10.,0.,64.);
         l.field=vec4(1.,0.,4.,1.); l.aux=vec4(1.,0.,0.,.5);
@@ -386,7 +386,12 @@ fn particles_are_premultiplied_over_and_color_layers_follow_ui_order() {
         return vec4(particle_over(vec3(0.,0.,1.),l,point/64.,1.),1.);
     "#;
     let source = solid([0, 0, 0, 255]);
-    let renderer = shader_renderer(&gpu, install(&gpu, &source, &doc, 1.), probe_shader(body));
+    let isolated = probe_shader(body)
+        .replace("for(var y=-1;y<=1;y+=1)", "for(var y=0;y<=0;y+=1)")
+        .replace("for(var x=-1;x<=1;x+=1)", "for(var x=0;x<=0;x+=1)")
+        .replace("let neighbor=cell+vec2(x,y);", "let neighbor=vec2<i32>(0);")
+        .replace("for(var i=0u;i<4u;i+=1u)", "for(var i=0u;i<1u;i+=1u)");
+    let renderer = shader_renderer(&gpu, install(&gpu, &source, &doc, 1.), isolated);
     let output = renderer.render(&doc, 0., FULL).unwrap();
     assert_rgba(pixel(&output, 8, 32), [0, 0, 255, 255]);
     assert_rgba(pixel(&output, 24, 32), [64, 0, 191, 255]);
@@ -439,41 +444,126 @@ fn particles_are_premultiplied_over_and_color_layers_follow_ui_order() {
 }
 
 #[test]
-fn editing_mask_overlay_is_above_color_and_particles() {
+fn two_view_callbacks_isolate_effect_camera_and_overlay_in_one_frame() {
     let mut gpu = OffscreenGpu::new();
-    let source = solid([210, 190, 140, 255]);
-    let doc = make_doc(stage_d_effects());
-    let resources = install(&gpu, &source, &doc, 1.);
-    let plain = preview(&mut gpu, resources.clone(), &doc, 0.137, FULL);
-    let marked = LoopAnimPreview::new(&gpu.device, resources, FORMAT).with_editing(
-        &gpu.device,
-        BTreeMap::new(),
-        Some(SlotId::Layer(0)),
-    );
-    let paint = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64., 64.));
-    let shown = gpu.render(
-        &[callback(
-            paint,
-            LoopAnimShaderCallback {
-                preview: marked,
-                doc: Arc::new(doc),
-                phase: 0.137,
-                paint,
-                crop: FULL,
-            },
-        )],
-        SIZE,
-        [0, 0, 0, 255],
-    );
-    for i in [0, 2000, 4095] {
-        let expected = std::array::from_fn(|c| {
-            if c == 3 {
-                255
-            } else {
-                (f32::from(plain[i][c]) * 0.7 + [0.25, 0.65, 1.][c] * 255. * 0.3).round() as u8
-            }
+    let source = image(false);
+    // Include committed coverage, a disabled layer, an empty mask and an
+    // in-progress brush over a committed empty mask.
+    for (enabled, committed, transient) in [
+        (true, 1., None),
+        (false, 1., None),
+        (true, 0., None),
+        (true, 0., Some(0.5)),
+        (false, 0., Some(0.5)),
+    ] {
+        let mut doc = make_doc(stage_d_effects());
+        let pose = CameraPose {
+            zoom: limits::CAMERA_ZOOM.max,
+            ..Default::default()
+        };
+        doc.camera = Some(CameraMotion {
+            aspect: AspectRatio::Square,
+            start: pose,
+            middle: pose,
         });
-        assert_rgba(shown[i], expected);
+        let crop = camera_crop(&doc, 0.137, FULL);
+        assert_ne!(crop, FULL);
+        for layer in &mut doc.layers {
+            layer.enabled = enabled;
+        }
+        let mut resources = install(&gpu, &source, &doc, committed);
+        for uniform in Arc::make_mut(&mut resources).uniforms.values_mut() {
+            uniform.enabled = enabled;
+        }
+        let mut strokes = BTreeMap::new();
+        if let Some(alpha) = transient {
+            // The selected layer has a transient mask; other layers stay empty.
+            let slot = SlotId::Layer(0);
+            let stroke = StrokePreview::new(&gpu.device, &gpu.queue, &resources, slot);
+            stroke.update(
+                &gpu.queue,
+                local_adjust_core::MaskRect::full(64, 64),
+                &vec![alpha; 64 * 64],
+            );
+            strokes.insert(slot, stroke);
+        }
+        let preview = LoopAnimPreview::new(&gpu.device, resources.clone(), FORMAT)
+            .with_editing(&gpu.device, strokes);
+        assert_eq!(preview.draw_bytes(), DRAW_BYTES * 2);
+        let edit_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64., 64.));
+        let preview_rect = edit_rect.translate(egui::vec2(64., 0.));
+        let job = |view, paint, overlay| {
+            callback(
+                paint,
+                LoopAnimShaderCallback {
+                    overlay_colors: crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
+                    view,
+                    overlay,
+                    preview: preview.clone(),
+                    doc: Arc::new(doc.clone()),
+                    phase: 0.137,
+                    paint,
+                    crop,
+                },
+            )
+        };
+        let shown = gpu.render(
+            &[
+                job(CanvasView::Edit, edit_rect, Some(SlotId::Layer(0))),
+                job(CanvasView::Preview, preview_rect, None),
+            ],
+            [128, 64],
+            [0, 0, 0, 255],
+        );
+        // A separate renderer/callback supplies the existing export appearance.
+        // It is prepared in a different frame so cannot conceal buffer aliasing.
+        let expected_preview = gpu.render(
+            &[job(CanvasView::Preview, edit_rect, None)],
+            SIZE,
+            [0, 0, 0, 255],
+        );
+        let alpha = transient.unwrap_or(committed);
+        for y in 0..64 {
+            for x in 0..64 {
+                let i = y * 64 + x;
+                let original = source.pixels()[i].to_array();
+                let expected = std::array::from_fn(|c| {
+                    if c == 3 {
+                        255
+                    } else {
+                        (f32::from(original[c]) * (1. - alpha * (155. / 255.))
+                            + f32::from(
+                                crate::app::LocalAdjustMaskColorPreset::PinkCyan
+                                    .colors()
+                                    .base_rgb[c],
+                            ) * alpha
+                                * (155. / 255.))
+                            .round() as u8
+                    }
+                });
+                assert_rgba(shown[y * 128 + x], expected);
+                assert_rgba(shown[y * 128 + 64 + x], expected_preview[i]);
+            }
+        }
+        let exported = export(&gpu, resources).render(&doc, 0.137, crop).unwrap();
+        if transient.is_none() || !enabled {
+            for (actual, expected) in expected_preview.iter().zip(exported.chunks_exact(4)) {
+                assert_rgba(*actual, expected.try_into().unwrap());
+            }
+        } else {
+            assert!(
+                expected_preview
+                    .iter()
+                    .zip(exported.chunks_exact(4))
+                    .any(|(a, b)| a.as_slice() != b),
+                "in-progress brush must affect the preview"
+            );
+        }
+        assert_ne!(
+            expected_preview[0],
+            source.pixels()[0].to_array(),
+            "camera crop is applied"
+        );
     }
 }
 

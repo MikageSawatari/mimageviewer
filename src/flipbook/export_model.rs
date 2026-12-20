@@ -95,14 +95,14 @@ impl FrameExportMetadata {
         }
     }
 
-    pub(crate) fn preview_stem(&self, template: &str) -> String {
-        crate::export_batch::preview_template_stem(
-            template,
-            &self.filename,
-            &self.dirname,
-            &self.source_ext,
-            1,
-        )
+    /// The naming source the shared export UI shows and expands.
+    pub(crate) fn source_naming(&self) -> crate::anim_export_ui::SourceNaming {
+        crate::anim_export_ui::SourceNaming {
+            visible_source_path: self.visible_source_path.clone(),
+            filename: self.filename.clone(),
+            dirname: self.dirname.clone(),
+            source_ext: self.source_ext.clone(),
+        }
     }
 
     pub(crate) fn item_stem(&self, template: &str, datetime: Option<&(String, String)>) -> String {
@@ -502,10 +502,15 @@ mod tests {
             PathBuf::from("D:/second")
         );
         assert_eq!(
-            first.preview_stem("<dirname>_<filename>_<num>_<num:2>_<ext>.<ext>"),
+            first
+                .source_naming()
+                .preview_stem("<dirname>_<filename>_<num>_<num:2>_<ext>.<ext>"),
             "books_b_0001_01_jpg"
         );
-        assert_eq!(first.preview_stem("<date>_<time>.<ext>"), "<date>_<time>");
+        assert_eq!(
+            first.source_naming().preview_stem("<date>_<time>.<ext>"),
+            "<date>_<time>"
+        );
         assert_eq!(
             first.item_stem(
                 "<date>_<time>_<num>.<ext>",

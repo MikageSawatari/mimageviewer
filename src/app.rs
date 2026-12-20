@@ -5682,6 +5682,19 @@ impl PlayTestState {
 }
 
 #[cfg(windows)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum NativeVideoSecondaryPress {
+    #[default]
+    Idle,
+    Pending {
+        at: std::time::Instant,
+        pos: egui::Pos2,
+    },
+    /// The press was spent cancelling a drag or dismissing a menu; its release is inert.
+    Consumed,
+}
+
+#[cfg(windows)]
 #[derive(Clone, Copy, Debug)]
 enum NativeVideoPointerDown {
     PlaybackClick {
@@ -8781,10 +8794,13 @@ fn hash_adjust_color_ai_params(
         params.auto_mode.map(|mode| format!("{mode:?}")).hash(h);
         params.upscale_model.hash(h);
         params.denoise_model.hash(h);
-        // The Sana-input bit is fed only for AI colorize, so LUT/no-colorize keys keep
+        // The model input tag is fed only for AI colorize; Sana keeps its true byte,
+        // V6 uses a distinct byte, and LUT/no-colorize keys keep
         // the established stream (`mangajanai_hash_compatibility_and_availability_invalidation`).
-        if params.colorize.method == crate::colorize::ColorizeMethod::Ai {
-            true.hash(h);
+        match params.colorize.method.ai_model() {
+            Some(crate::ai::sana_colorize::input::AiColorizeInputKind::Sana) => true.hash(h),
+            Some(crate::ai::sana_colorize::input::AiColorizeInputKind::LightV6) => 2u8.hash(h),
+            None => {}
         }
         ai_feature_mode.hash(h);
         size_limits.hash(h);
@@ -12041,7 +12057,10 @@ pub(crate) enum AiJobPriority {
 /// 「UI THREAD HANG (推論ロック飢餓)」の止血になる (旧 per-job spawn 設計では
 /// UI スレッドが `is_loaded` / `load_model` を呼んでロックを待っていた)。
 pub(crate) struct AiJob {
-    pub(crate) sana_source: Option<Arc<egui::ColorImage>>,
+    pub(crate) sana_source: Option<(
+        crate::ai::sana_colorize::input::AiColorizeInputKind,
+        Arc<egui::ColorImage>,
+    )>,
     pub(crate) diagnostic: Option<JobLease>,
     pub(crate) canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
     pub(crate) job_id: u64,
@@ -14036,11 +14055,10 @@ fn build_passthrough_rendition_pixels(
         colorize_applicable_override,
         colorize_source,
     );
-    if colorize_applicability.applies
-        && params.colorize.method == crate::colorize::ColorizeMethod::Ai
-    {
+    if colorize_applicability.applies && params.colorize.method.is_ai() {
         if let Some(result) = ai_colorize_result {
-            pixels = Some(crate::ai::sana_colorize::compose::compose(
+            pixels = Some(crate::ai::sana_colorize::compose::compose_ai(
+                params.colorize.method.ai_compose().expect("AI composition"),
                 colorize_source,
                 result,
                 params.colorize.ai_mix,
@@ -18720,6 +18738,7 @@ pub struct App {
     pub(crate) epub_convert: Option<Box<crate::ui_dialogs::epub_convert::EpubConvertState>>,
     pub(crate) video_upscale: Option<crate::ui_dialogs::video_upscale::VideoUpscaleState>,
     pub(crate) show_video_upscale_tasks: bool,
+    pub(crate) video_upscale_task_window_diag: crate::ui_dialogs::task_window_diag::TaskWindowDiag,
     pub(crate) video_upscale_queue: crate::video::upscale::queue::TaskQueue,
     pub(crate) video_upscale_queue_path: PathBuf,
     pub(crate) video_upscale_queue_lock: Option<crate::video::upscale::queue::QueueLock>,
@@ -20472,10 +20491,10 @@ pub struct App {
     /// `draw_overlay_volume_slider` がドラッグ中に最後の目標値を書き、`drag_stopped`
     /// で取り出して永続化する。
     pub(crate) music_hud_last_volume_target: Option<f64>,
-    /// 音楽 HUD 速度ボタンのプリセット popup 開閉 (Inc 5c-B2)。動画 overlay の
-    /// `video_speed_popup_open` と同じ役割。共有の `draw_overlay_speed_control` が
-    /// トグルし、選択 / popup 外クリックで閉じる。
-    pub(crate) music_speed_popup_open: bool,
+    /// 音楽 HUD の速度 popup と、隠れた操作部品を置く板の排他的な開閉状態。
+    pub(crate) music_playback_popup: crate::video::playback_controls::PlaybackPopup,
+    pub(crate) music_hud_runtime: Box<crate::ui_music_panels::MusicHudRuntime>,
+    pub(crate) music_speed_wheel_remainder: f32,
     /// 音楽 HUD リミッターインジケータ用: 直近に読んだ player の
     /// `limiter_ceiling_hit_seq`。増加を検知したら `music_limiter_visible_until` を
     /// 一定時間先に延ばして赤ドットを点灯する (動画 native HUD の
@@ -20589,6 +20608,7 @@ pub struct App {
     pub(crate) depth_setup: crate::ui_dialogs::depth_addon::DepthSetup,
     pub(crate) hq_setup: crate::ui_dialogs::hq_model_addon::HqSetup,
     pub(crate) sana_colorize_addon: crate::sana_colorize_addon::SanaColorizeAddon,
+    pub(crate) light_v6_colorize_addon: crate::light_v6_colorize_addon::LightV6ColorizeAddon,
     pub(crate) sana_colorize_setup: Box<crate::ui_dialogs::sana_colorize_addon::SanaSetup>,
     sana_colorize: SanaColorizeApp,
     pub(crate) mangajanai_setup: Box<crate::ui_dialogs::mangajanai_addon::MangaSetup>,
@@ -21322,9 +21342,9 @@ pub struct App {
     /// 対応する left up または短い stale 上限で破棄する。
     native_video_context_menu_dismiss_click_started_at: Option<std::time::Instant>,
     #[cfg(windows)]
-    /// Native fullscreen presenter 上の右クリック候補。egui 側の pointer 状態とは
-    /// 別に release 時の押下時間と移動量で close / 長押しメニューを判定する。
-    native_video_secondary_press_start: Option<(std::time::Instant, egui::Pos2)>,
+    /// Native presenter の右押下。長押し候補と左押下による取消の終端を所有し、
+    /// egui の idle や ParkedLive 復帰をまたいでも native の右離しで終える。
+    native_video_secondary_press_start: NativeVideoSecondaryPress,
     #[cfg(windows)]
     /// Native fullscreen presenter 上の中ボタン短クリック候補。
     native_video_middle_press_start: Option<NativeVideoMiddlePressStart>,
@@ -21474,9 +21494,7 @@ impl Drop for App {
 
         self.ref_board_service.retire();
         // Export workers may retain an Arc; application shutdown still closes admission now.
-        if let Some(service) = self.sana_colorize.service() {
-            service.shutdown();
-        }
+        self.sana_colorize.shutdown();
         if let Some(pending) = self.tag_view_pending.take() {
             pending.cancel();
         }
@@ -22837,6 +22855,7 @@ impl App {
             epub_convert: None,
             video_upscale: None,
             show_video_upscale_tasks: false,
+            video_upscale_task_window_diag: Default::default(),
             video_upscale_queue,
             video_upscale_queue_path,
             video_upscale_queue_lock,
@@ -23479,7 +23498,9 @@ impl App {
             music_spectrum: Box::new(crate::ui_music_spectrum::MusicSpectrumState::default()),
             music_probe: None,
             music_hud_last_volume_target: None,
-            music_speed_popup_open: false,
+            music_playback_popup: crate::video::playback_controls::PlaybackPopup::Closed,
+            music_hud_runtime: Box::default(),
+            music_speed_wheel_remainder: 0.0,
             music_limiter_last_seq: 0,
             music_limiter_visible_until: None,
             music_left_panel_active: false,
@@ -23518,6 +23539,7 @@ impl App {
             depth_setup: Default::default(),
             hq_setup: Default::default(),
             sana_colorize_addon: Default::default(),
+            light_v6_colorize_addon: Default::default(),
             sana_colorize_setup: Default::default(),
             sana_colorize: Default::default(),
             mangajanai_setup: Default::default(),
@@ -23797,7 +23819,7 @@ impl App {
             #[cfg(windows)]
             native_video_context_menu_dismiss_click_started_at: None,
             #[cfg(windows)]
-            native_video_secondary_press_start: None,
+            native_video_secondary_press_start: NativeVideoSecondaryPress::Idle,
             #[cfg(windows)]
             native_video_middle_press_start: None,
             #[cfg(windows)]
@@ -31991,6 +32013,14 @@ impl App {
         self.passthrough_rendition_cache.clear();
         self.thumb_edit_preview_layers.clear();
         self.thumb_adjust_tex.clear();
+        #[cfg(windows)]
+        if self.fs_cache.values().any(|entry| {
+            matches!(entry,
+                FsCacheEntry::Video { player, .. } if player.native_source_epoch().is_some()
+            )
+        }) {
+            self.reset_native_video_input_press_state();
+        }
         self.fs_cache.clear();
         self.raw_pages.clear();
         self.fs_lanczos_cache.clear();
@@ -36835,7 +36865,11 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub(crate) fn toggle_audio_effects_bypass(&mut self, ctx: &egui::Context) {
+    pub(crate) fn toggle_audio_effects_bypass(
+        &mut self,
+        ctx: &egui::Context,
+        surface: VideoKeyActionSurface,
+    ) {
         let bypassed = !self.audio_effects_bypassed();
         self.audio_effects_bypass
             .store(bypassed, std::sync::atomic::Ordering::Release);
@@ -36845,7 +36879,20 @@ impl App {
             "音響調整: オン"
         }
         .to_string();
-        self.show_feedback_toast(text);
+        if surface == VideoKeyActionSurface::Native {
+            self.show_native_video_feedback(
+                text,
+                false,
+                crate::feedback::FeedbackKind::Info,
+                crate::feedback::FeedbackTiming::Text,
+            );
+        } else {
+            self.show_music_feedback(
+                self.fullscreen_idx,
+                text,
+                crate::feedback::FeedbackKind::Info,
+            );
+        }
         ctx.request_repaint_of(egui::ViewportId::ROOT);
         self.request_native_video_hud_repaint(ctx);
     }
@@ -36922,7 +36969,14 @@ impl App {
             .ui_chord_label(crate::keymap::KeyAction::VideoAudioEffectsToggle);
         let restore = shortcut.map_or_else(
             || "操作バーの FX".to_string(),
-            |key| format!("[{key}] または操作バーの FX"),
+            |key| {
+                let key = if key.contains('[') || key.contains(']') {
+                    format!("キー {key}")
+                } else {
+                    crate::keymap::format_shortcut_key_token(&key)
+                };
+                format!("{key} または操作バーの FX")
+            },
         );
         let line = format!("音響調整の効果を一時的にオフにしています ({restore} で戻します)");
         if matches!(
@@ -53249,6 +53303,14 @@ impl App {
         self.comic_cache.clear();
         self.cancel_all_comic_bakes();
         self.fs_early_dims.clear();
+        #[cfg(windows)]
+        if self.fs_cache.values().any(|entry| {
+            matches!(entry,
+                FsCacheEntry::Video { player, .. } if player.native_source_epoch().is_some()
+            )
+        }) {
+            self.reset_native_video_input_press_state();
+        }
         self.fs_cache.clear();
         self.raw_pages.clear();
         self.fs_lanczos_cache.clear();
@@ -54540,6 +54602,7 @@ impl App {
                     });
             if discard_source_swap {
                 if let Some(pending) = self.native_video_source_swap_pending.take() {
+                    self.reset_native_video_input_press_state();
                     // source-swap は presenter を pending.native_output だけで保持するため、
                     // state を単に drop せず close_fullscreen と同じ overlay 後始末を通す。
                     pending.native_output.set_navigation_preview(None);
@@ -63395,6 +63458,12 @@ impl App {
         self.reconcile_foreground_thumbnail_keep_owners(None);
     }
 
+    /// The projected context receives per-frame Grid bookkeeping
+    /// (`update_thumbnail_frame_bookkeeping` in the main update) exactly when it is main.
+    fn projected_context_owns_grid_thumbnail_band(&self) -> bool {
+        self.projected_viewer_context_id() == self.viewer_context_main()
+    }
+
     pub(crate) fn reconcile_foreground_thumbnail_keep_owners(
         &mut self,
         ctx: Option<&egui::Context>,
@@ -63402,9 +63471,9 @@ impl App {
         if self.sidecar_restore_active() || self.delete_pending.is_some() {
             return;
         }
-        let detached = self.viewer_session_is_detached();
+        let owns_grid_band = self.projected_context_owns_grid_thumbnail_band();
         let details = self.settings.grid_view_mode == crate::settings::GridViewMode::Details;
-        let grid_pages = if detached || details {
+        let grid_pages = if !owns_grid_band || details {
             Vec::new()
         } else {
             // Mutation-only closes without a UI context use the existing mutation/frame boundary.
@@ -68706,6 +68775,9 @@ impl App {
             #[cfg(windows)]
             if restore_video_tile {
                 if target_is_video {
+                    if !self.video_tile_mode_active {
+                        self.close_music_playback_controls();
+                    }
                     self.video_tile_mode_active = true;
                     self.video_tile_reopen_pending = true;
                     self.video_tile_reopen_deadline =
@@ -71994,6 +72066,9 @@ impl App {
 
     #[cfg(windows)]
     fn handoff_active_detached_viewport_to_passive(&mut self, reason: &'static str) {
+        // End the active music input owner before handing the same viewport to
+        // passive rendering. This also commits an outstanding volume drag once.
+        self.close_music_playback_controls();
         self.fs_front_pointer = Default::default();
         let session_before = self.active_detached_session;
         let shown_before = self.fs_viewport_shown;
@@ -73508,6 +73583,9 @@ impl App {
                     "remote_session_acquired",
                 );
             }
+            if self.current_context_holds_source_swap_output() {
+                self.reset_native_video_input_press_state();
+            }
             self.clear_mounted_native_video_pending();
         }
         let continuous_pending_cancelled =
@@ -73583,7 +73661,12 @@ impl App {
             self.cancel_bookmark_open_request(request_id, "remote_session_acquired");
         }
         #[cfg(windows)]
-        self.clear_mounted_native_video_pending();
+        {
+            if self.current_context_holds_source_swap_output() {
+                self.reset_native_video_input_press_state();
+            }
+            self.clear_mounted_native_video_pending();
+        }
         self.discard_media_navigation_pending("remote_session_acquired");
     }
 
@@ -88162,6 +88245,7 @@ impl App {
     }
 
     pub(crate) fn clear_music_view_state(&mut self) {
+        self.close_music_playback_controls();
         if self.fs_overflow_panel_state == FsOverflowPanelState::MusicNoteColor {
             self.fs_overflow_panel_state = FsOverflowPanelState::Closed;
         }
@@ -88776,6 +88860,11 @@ impl App {
                 for k in other_video_idxs {
                     #[cfg(windows)]
                     self.cleanup_normalize_state_for_fs_idx(k);
+                    #[cfg(windows)]
+                    if matches!(self.fs_cache.get(&k), Some(FsCacheEntry::Video { player, .. }) if player.native_source_epoch().is_some())
+                    {
+                        self.reset_native_video_input_press_state();
+                    }
                     self.fs_cache.remove(&k);
                     self.fs_margin_bbox_cache.remove(&k);
                 }
@@ -88929,6 +89018,11 @@ impl App {
             for k in other_player_idxs {
                 #[cfg(windows)]
                 self.cleanup_normalize_state_for_fs_idx(k);
+                #[cfg(windows)]
+                if matches!(self.fs_cache.get(&k), Some(FsCacheEntry::Video { player, .. }) if player.native_source_epoch().is_some())
+                {
+                    self.reset_native_video_input_press_state();
+                }
                 self.fs_cache.remove(&k);
                 self.fs_margin_bbox_cache.remove(&k);
                 // ループ境界 baseline を掃除 (player を畳んだので stale entry を残さない、Codex P3)。
@@ -90433,6 +90527,15 @@ impl App {
         for idx in raw_evicted {
             self.discard_fs_page(idx);
         }
+        #[cfg(windows)]
+        if self.fs_cache.iter().any(|(k, entry)| {
+            !keep_set.contains(k)
+                && matches!(entry,
+                    FsCacheEntry::Video { player, .. } if player.native_source_epoch().is_some()
+                )
+        }) {
+            self.reset_native_video_input_press_state();
+        }
         self.fs_cache.retain(|k, _| keep_set.contains(k));
         self.fs_lanczos_cache.retain_page_indices(&keep_set);
         self.fs_margin_bbox_cache
@@ -90676,6 +90779,7 @@ impl App {
         &mut self,
         native_video_was_active: bool,
         closing_presentation: ViewerPresentation,
+        closing_owns_native_output: bool,
     ) {
         self.clear_native_video_mouse_seek_holds("presentation_close");
         // A content close does not release the context's window binding. The registry
@@ -90714,13 +90818,9 @@ impl App {
             );
         }
         self.vst3_deferred_media_open = None;
-        self.native_video_front_synced_hwnd = 0;
-        self.native_video_front_last_raise = None;
-        self.native_video_front_recover_after_external_foreground = false;
-        self.native_video_pointer_down = None;
-        self.native_video_context_menu_dismiss_click_started_at = None;
-        self.native_video_secondary_press_start = None;
-        self.native_video_middle_press_start = None;
+        if closing_owns_native_output {
+            self.reset_native_video_input_press_state();
+        }
         self.schedule_native_video_main_chrome_restore();
         if native_video_was_active || self.native_video_main_cloaked {
             // SetForegroundWindow cannot reliably target a cloaked HWND. Bring
@@ -91074,6 +91174,10 @@ impl App {
         #[cfg(windows)]
         let native_video_was_active =
             self.native_video_close_active_for_main_backdrop(closing_presentation);
+        // Capture actual output ownership before navigation cancellation drops pending
+        // output or cache teardown removes the player. Backdrop visibility is a different fact.
+        #[cfg(windows)]
+        let closing_owns_native_output = self.current_context_owns_native_video_output();
         retire_spread_step(&mut self.spread_step);
         self.clear_fs_initial_placement_request();
         self.fs_page_scroll_animation = None;
@@ -91192,7 +91296,11 @@ impl App {
             }
         }
         #[cfg(windows)]
-        self.prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
+        self.prepare_viewer_presentation_close(
+            native_video_was_active,
+            closing_presentation,
+            closing_owns_native_output,
+        );
         #[cfg(windows)]
         if self.show_vst3_manager || self.settings.vst3_gui_visible {
             self.native_video_owner_synced_hwnd = 0;
@@ -91455,11 +91563,6 @@ impl App {
         self.fs_front_pointer = Default::default();
         self.fs_primary_suppression = Default::default();
         self.fs_secondary_press.cancel();
-        #[cfg(windows)]
-        {
-            self.native_video_secondary_press_start = None;
-            self.native_video_middle_press_start = None;
-        }
         self.mouse_ring_flick = None;
         self.mouse_gesture = None;
         self.gamepad_favorite_picker = None;
@@ -91961,6 +92064,11 @@ impl App {
     pub(crate) fn book_ai_materials(&self) -> crate::books::BookAiMaterials {
         crate::books::BookAiMaterials {
             sana: self.sana_colorize.service().cloned(),
+            light_v6: Some(
+                self.sana_colorize.service_source_for(
+                    crate::ai::sana_colorize::input::AiColorizeInputKind::LightV6,
+                ),
+            ),
             selection: self.upscale_selection.capture(),
             canonical_dims: None,
             manager: Arc::clone(&self.ai_model_manager),
@@ -92014,8 +92122,9 @@ impl App {
             book_op_pending: self.book_op_pending.is_some() || self.book_structural_op.is_some(),
             sana_colorize_pending: self
                 .sana_colorize
-                .service()
-                .map_or(0, |service| service.pending_count()),
+                .services()
+                .map(|service| service.pending_count())
+                .sum(),
             local_ai_activity: self.local_ai_activity.load(Ordering::Acquire),
             trt_worker_starting: self
                 .ai_runtime_init
@@ -99172,11 +99281,14 @@ impl App {
             &self.mangajanai_addon.snapshot(),
             self.ai_size_limit_key(params),
         );
-        if params.colorize.method == crate::colorize::ColorizeMethod::Ai {
+        if params.colorize.method.is_ai() {
             runtime_hash_with(|h| {
                 use std::hash::Hash;
                 base.hash(h);
-                self.ai_colorize_availability().hash(h);
+                self.ai_colorize_availability_for(
+                    params.colorize.method.ai_model().expect("AI model"),
+                )
+                .hash(h);
             })
         } else {
             base
@@ -99480,12 +99592,18 @@ impl App {
             )
         });
         if let Some(queue) = self.ai_job_queue.as_ref() {
-            let sana_source = if params.colorize.method == crate::colorize::ColorizeMethod::Ai {
+            let sana_source = if params.colorize.method.is_ai() {
                 sana_source
                     .or_else(|| (!source_is_color_adjusted).then(|| Arc::clone(&source_image)))
             } else {
                 None
             };
+            let sana_source = sana_source.map(|pixels| {
+                (
+                    params.colorize.method.ai_model().expect("AI input kind"),
+                    pixels,
+                )
+            });
             let adjust_before_ai =
                 (!source_is_color_adjusted && !params.is_color_identity()).then_some(params);
             queue.enqueue(AiJob {
@@ -102719,6 +102837,37 @@ impl App {
         );
     }
 
+    /// Music operations keep their input context while the VST shell may own rendering.
+    /// FX can be toggled without a current item; that case retains the egui Viewer target.
+    /// 面は 1 つ、時間は元の呼び出しと同じ本文長方式。
+    pub(crate) fn show_music_feedback(
+        &mut self,
+        fs_idx: Option<usize>,
+        text: String,
+        kind: crate::feedback::FeedbackKind,
+    ) {
+        #[cfg(windows)]
+        if self.music_vst_shell.is_some_and(|shell| {
+            shell.activated && Some(shell.fs_idx) == fs_idx && self.fullscreen_idx == fs_idx
+        }) {
+            self.show_native_video_feedback(
+                text,
+                false,
+                kind,
+                crate::feedback::FeedbackTiming::Text,
+            );
+            return;
+        }
+        #[cfg(not(windows))]
+        let _ = fs_idx;
+        self.publish_feedback_toast(
+            text,
+            Some(ActionSurface::Viewer),
+            kind,
+            crate::feedback::FeedbackTiming::Text,
+        );
+    }
+
     pub(crate) fn show_feedback_warning_on(&mut self, text: String, surface: ActionSurface) {
         self.publish_feedback_toast(
             text,
@@ -102923,6 +103072,12 @@ impl App {
     ///
     /// 所有権が必要な呼び出し側は `.clone()` する。毎フレーム呼ばれるので無用なクローンを避ける。
     pub(crate) fn effective_params(&self, idx: usize) -> &crate::adjustment::AdjustParams {
+        #[cfg(test)]
+        EFFECTIVE_PARAMS_CALLS_FOR_TEST.with(|count| {
+            if let Some(value) = count.get() {
+                count.set(Some(value + 1));
+            }
+        });
         resolve_effective_params(
             self.adjustment_page_params.get(&idx),
             || self.location_default_adjust_params(idx),
@@ -109026,7 +109181,7 @@ impl App {
         #[cfg(windows)]
         {
             if self.fs_music_view_active(fs_idx) {
-                self.show_feedback_toast(toast);
+                self.show_music_feedback(Some(fs_idx), toast, crate::feedback::FeedbackKind::Info);
             } else {
                 self.show_native_video_overlay_toast(toast, false);
             }
@@ -109498,11 +109653,19 @@ impl App {
             return;
         }
         if self.video_continuous_mode.is_enabled() {
-            self.show_feedback_warning("連続再生中はループ無効".to_string());
+            self.show_music_feedback(
+                Some(fs_idx),
+                "連続再生中はループ無効".to_string(),
+                crate::feedback::FeedbackKind::Warning,
+            );
             return;
         }
         if !self.player_ab_repeat(fs_idx).is_off() {
-            self.show_feedback_warning("A-B リピート中はループを切り替えられません".into());
+            self.show_music_feedback(
+                Some(fs_idx),
+                "A-B リピート中はループを切り替えられません".into(),
+                crate::feedback::FeedbackKind::Warning,
+            );
             return;
         }
         let has_bm = !self.music_bookmark_starts_for(fs_idx).is_empty();
@@ -109512,7 +109675,11 @@ impl App {
         self.settings.video_loop = !matches!(next, crate::settings::VideoLoopMode::Off);
         self.settings.save();
         self.apply_music_loop_mode(fs_idx);
-        self.show_feedback_toast(format!("ループ: {}", next.label()));
+        self.show_music_feedback(
+            Some(fs_idx),
+            format!("ループ: {}", next.label()),
+            crate::feedback::FeedbackKind::Info,
+        );
     }
 
     /// 音楽ビューの連続再生モード切替 (HUD の連続再生ボタン)。共有 `video_continuous_mode`。
@@ -109541,7 +109708,11 @@ impl App {
             self.settings.save();
         }
         self.apply_current_media_loop_mode(fs_idx);
-        self.show_feedback_toast(mode.label().to_string());
+        self.show_music_feedback(
+            Some(fs_idx),
+            mode.label().to_string(),
+            crate::feedback::FeedbackKind::Info,
+        );
     }
 
     /// 音声の連続再生 EOF ハンドラ (映像 `handle_video_continuous_eof` の音声版)。
@@ -115619,8 +115790,10 @@ mod ai_1126_denoise_tests {
 fn run_final_ai_job(job: &AiJob) -> FinalAiResult {
     let _diagnostic_scope = crate::ai::diagnostic_observation::enter(job.diagnostic.clone());
     diagnostic_stage(&job.diagnostic, JobStage::ModelLoad);
-    let sana_input = job.sana_source.as_ref().map(|pixels| {
-        Arc::new(crate::ai::sana_colorize::input::SanaInput::from_edit_result(pixels))
+    let sana_input = job.sana_source.as_ref().map(|(kind, pixels)| {
+        Arc::new(
+            crate::ai::sana_colorize::input::SanaInput::from_edit_result_with_kind(pixels, *kind),
+        )
     });
     let job_id = job.job_id;
     let key = job.key;
@@ -115993,6 +116166,10 @@ pub(crate) use tests::seed_snapshot_context as seed_snapshot_context_for_test;
 impl App {
     pub(crate) fn projected_viewer_context_id_for_test(&self) -> ViewerContextId {
         self.projected_viewer_context_id()
+    }
+
+    pub(crate) fn projected_viewer_context_serial_for_test(&self) -> u64 {
+        self.projected_viewer_context_id().serial()
     }
 }
 
@@ -119823,3 +120000,375 @@ mod epub_cover_request_tests {
 }
 #[cfg(test)]
 mod archive_modal_1078_tests;
+
+#[cfg(all(test, windows))]
+mod playback_overflow_handoff_tests {
+    use eframe::egui;
+    #[test]
+    fn playback_overflow_more_press_handoff_release_does_not_reopen_panel() {
+        use crate::ui_music_panels::MusicHudPresentation::Interactive;
+        use crate::video::playback_controls::PlaybackPopup;
+        for initial in [PlaybackPopup::Closed, PlaybackPopup::Overflow] {
+            let mut app = super::setup_app_for_test();
+            app.fullscreen_idx = Some(0);
+            let ctx = egui::Context::default();
+            ctx.set_embed_viewports(false);
+            crate::ui_fonts::configure_fonts(&ctx);
+            let owner = egui::ViewportId::from_hash_of("music_more_owner");
+            let raw = |viewport_id, events, time| {
+                let mut raw = egui::RawInput {
+                    viewport_id,
+                    events,
+                    time: Some(time),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(360.0, 300.0),
+                    )),
+                    ..Default::default()
+                };
+                raw.viewports.entry(owner).or_default().parent = Some(egui::ViewportId::ROOT);
+                raw
+            };
+            let parent = |app: &mut super::App, handoff, time| {
+                ctx.run_ui(raw(egui::ViewportId::ROOT, vec![], time), |ui| {
+                    ui.ctx()
+                        .show_viewport_deferred(owner, Default::default(), |_, _| {});
+                    if handoff {
+                        app.handoff_active_detached_viewport_to_passive("music_more_test");
+                    }
+                })
+                .drop_without_applying_deltas();
+            };
+            parent(&mut app, false, 0.0);
+            let registration = ctx.viewport_registration(owner).unwrap();
+            let draw = |app: &mut super::App, events, time| {
+                let mut more = egui::Rect::NOTHING;
+                ctx.run_ui(raw(owner, events, time), |ui| {
+                    let hud = egui::Rect::from_min_size(
+                        egui::pos2(0.0, 220.0),
+                        egui::vec2(360.0, crate::ui_music_panels::MUSIC_HUD_HEIGHT),
+                    );
+                    app.draw_music_bottom_hud(
+                        ui,
+                        hud,
+                        0,
+                        &crate::ui_music_panels::music_hud_snapshot_chrome(),
+                        true,
+                        Interactive,
+                    );
+                    more = ctx
+                        .read_response(ui.scope_id().with(("music_hud_more", 0usize)))
+                        .unwrap()
+                        .rect;
+                })
+                .drop_without_applying_deltas();
+                more.center()
+            };
+            app.music_playback_popup = initial;
+            let mut pos = egui::Pos2::ZERO;
+            for n in 1..=3 {
+                pos = draw(&mut app, vec![], n as f64 / 100.0);
+            }
+            assert!(pos.is_finite());
+            draw(&mut app, vec![egui::Event::PointerMoved(pos)], 0.04);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            draw(&mut app, vec![button(true)], 0.05);
+            assert!(ctx.viewport_for(owner, |v| v.input.pointer.primary_down()));
+            let saves = crate::settings::save_generation();
+            parent(&mut app, true, 0.06);
+            assert_eq!(ctx.viewport_registration(owner), Some(registration));
+            assert_eq!(app.music_playback_popup, PlaybackPopup::Closed);
+            // Direct reactivation, no Passive draw; the release is within click time.
+            draw(&mut app, vec![button(false)], 0.07);
+            assert_eq!(app.music_playback_popup, PlaybackPopup::Closed);
+            draw(&mut app, vec![], 0.08);
+            assert_eq!(app.music_playback_popup, PlaybackPopup::Closed);
+            assert_eq!(crate::settings::save_generation(), saves);
+        }
+    }
+
+    #[test]
+    fn playback_overflow_nonroot_drag_handoff_ends_only_owner_before_reactivation() {
+        for (passive_first, next_case) in [(true, 0), (false, 0), (false, 1), (false, 2)] {
+            let mut app = super::setup_app_for_test();
+            app.fullscreen_idx = Some(0);
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            let owner = egui::ViewportId::from_hash_of("music_owner");
+            ctx.set_embed_viewports(false);
+            let raw = |viewport_id, events| {
+                let mut raw = egui::RawInput {
+                    viewport_id,
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(2000.0, 720.0),
+                    )),
+                    ..Default::default()
+                };
+                raw.viewports.entry(owner).or_default().parent = Some(egui::ViewportId::ROOT);
+                raw
+            };
+            // RawInput.viewports is backend information, not a declaration that
+            // keeps a deferred child alive. Match the real parent render path.
+            ctx.run_ui(raw(egui::ViewportId::ROOT, vec![]), |ui| {
+                ui.ctx()
+                    .show_viewport_deferred(owner, Default::default(), |_, _| {});
+            })
+            .drop_without_applying_deltas();
+            let owner_registration = ctx.viewport_registration(owner).unwrap();
+            let mut volume_rect = egui::Rect::NOTHING;
+            let mut other_rect = egui::Rect::NOTHING;
+            let mut run_music = |app: &mut super::App, events, presentation| {
+                let output = ctx.run_ui(raw(owner, events), |ui| {
+                    let hud = egui::Rect::from_min_size(
+                        egui::pos2(0.0, 640.0),
+                        egui::vec2(2000.0, crate::ui_music_panels::MUSIC_HUD_HEIGHT),
+                    );
+                    app.draw_music_bottom_hud(
+                        ui,
+                        hud,
+                        0,
+                        &crate::ui_music_panels::music_hud_snapshot_chrome(),
+                        true,
+                        presentation,
+                    );
+                    if let Some(response) =
+                        ctx.read_response(ui.scope_id().with(("music_hud_vol", 0usize)))
+                    {
+                        volume_rect = response.rect;
+                    }
+                    if let Some(response) =
+                        ctx.read_response(ui.scope_id().with(("music_hud_play", 0usize)))
+                    {
+                        other_rect = response.rect;
+                    }
+                    let volume_down = ctx
+                        .read_response(ui.scope_id().with(("music_hud_vol", 0usize)))
+                        .is_some_and(|r| r.is_pointer_button_down_on());
+                    let play_down = ctx
+                        .read_response(ui.scope_id().with(("music_hud_play", 0usize)))
+                        .is_some_and(|r| r.is_pointer_button_down_on());
+                    ctx.data_mut(|data| {
+                        data.insert_temp(
+                            egui::Id::unique("handoff_new_press_owner"),
+                            (volume_down, play_down),
+                        )
+                    });
+                });
+                crate::egui_output::discard_headless_output(output);
+                (volume_rect.center(), other_rect.center())
+            };
+            use crate::ui_music_panels::MusicHudPresentation::{Interactive, Passive};
+            let mut pos = egui::Pos2::ZERO;
+            let mut other = egui::Pos2::ZERO;
+            for _ in 0..3 {
+                (pos, other) = run_music(&mut app, vec![], Interactive);
+            }
+            assert!(pos.is_finite());
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            run_music(&mut app, vec![egui::Event::PointerMoved(pos)], Interactive);
+            run_music(&mut app, vec![button(pos, true)], Interactive);
+            run_music(
+                &mut app,
+                vec![egui::Event::PointerMoved(pos + egui::vec2(20.0, 0.0))],
+                Interactive,
+            );
+            assert!(app.music_hud_last_volume_target.is_some());
+            assert!(ctx.viewport_for(owner, |v| v.interact_widgets.dragged.is_some()));
+            let root_id = egui::Id::unique("root_drag");
+            let root_rect =
+                egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(100.0, 30.0));
+            for (events, handoff) in [
+                (vec![], false),
+                (vec![egui::Event::PointerMoved(root_rect.center())], false),
+                (vec![button(root_rect.center(), true)], false),
+                (
+                    vec![egui::Event::PointerMoved(
+                        root_rect.center() + egui::vec2(30.0, 0.0),
+                    )],
+                    true,
+                ),
+            ] {
+                let output = ctx.run_ui(raw(egui::ViewportId::ROOT, events), |ui| {
+                    ui.ctx()
+                        .show_viewport_deferred(owner, Default::default(), |_, _| {});
+                    ui.interact(root_rect, root_id, egui::Sense::click_and_drag());
+                    if handoff {
+                        assert_eq!(ctx.dragged_id(), Some(root_id));
+                        let saves = crate::settings::save_generation();
+                        app.handoff_active_detached_viewport_to_passive("nonroot_music_test");
+                        assert_eq!(crate::settings::save_generation(), saves + 1);
+                        assert_eq!(ctx.dragged_id(), Some(root_id));
+                    }
+                });
+                crate::egui_output::discard_headless_output(output);
+                assert_eq!(
+                    ctx.viewport_registration(owner),
+                    Some(owner_registration),
+                    "ROOT must preserve the handoff owner's viewport and widget history"
+                );
+                assert!(
+                    ctx.viewport_for(owner, |v| v.interact_widgets.dragged.is_some()),
+                    "the old drag must remain live until the owner's pre-input cancellation"
+                );
+            }
+            let saved = crate::settings::save_generation();
+            let volume = app.settings.video_volume;
+            if passive_first {
+                run_music(&mut app, vec![], Passive);
+            }
+            let next_pos = if next_case == 2 { other } else { pos };
+            let mut events = vec![button(pos, false)];
+            if next_case != 0 {
+                events.push(egui::Event::PointerMoved(next_pos));
+                events.push(button(next_pos, true));
+            }
+            run_music(&mut app, events, Interactive);
+            assert_eq!(
+                ctx.viewport_registration(owner),
+                Some(owner_registration),
+                "reactivation must reuse the original viewport registration"
+            );
+            assert_eq!(app.settings.video_volume, volume);
+            assert_eq!(
+                crate::settings::save_generation(),
+                saved,
+                "old release must not persist twice"
+            );
+            assert_eq!(
+                ctx.viewport_for(owner, |v| v.input.pointer.primary_down()),
+                next_case != 0,
+                "fresh press must survive cancellation"
+            );
+            let (volume_down, play_down) = ctx
+                .data(|data| {
+                    data.get_temp::<(bool, bool)>(egui::Id::unique("handoff_new_press_owner"))
+                })
+                .unwrap();
+            assert_eq!(
+                volume_down,
+                next_case == 1,
+                "passive_first={passive_first}, next_case={next_case}"
+            );
+            assert_eq!(
+                play_down,
+                next_case == 2,
+                "passive_first={passive_first}, next_case={next_case}"
+            );
+            if next_case == 1 {
+                run_music(
+                    &mut app,
+                    vec![egui::Event::PointerMoved(next_pos + egui::vec2(30.0, 0.0))],
+                    Interactive,
+                );
+                assert!(
+                    ctx.viewport_for(owner, |v| v.interact_widgets.dragged.is_some()),
+                    "new press of the same slider must start a new drag"
+                );
+            } else if next_case == 2 {
+                // The distinct Play button must also retain its new press.
+                assert!(ctx.viewport_for(owner, |v| v.input.pointer.primary_down()));
+            }
+            assert_eq!(
+                ctx.viewport_for(egui::ViewportId::ROOT, |v| v.interact_widgets.dragged),
+                Some(root_id)
+            );
+        }
+    }
+
+    #[test]
+    fn playback_overflow_handoff_ends_owner_once_and_same_viewport_passive_draw_is_read_only() {
+        let mut app = super::setup_app_for_test();
+        app.fullscreen_idx = Some(0);
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let hud = egui::Rect::from_min_size(
+                egui::pos2(0.0, 200.0),
+                egui::vec2(360.0, crate::ui_music_panels::MUSIC_HUD_HEIGHT),
+            );
+            app.draw_music_bottom_hud(
+                ui,
+                hud,
+                0,
+                &crate::ui_music_panels::music_hud_snapshot_chrome(),
+                true,
+                crate::ui_music_panels::MusicHudPresentation::Interactive,
+            );
+        });
+        crate::egui_output::discard_headless_output(output);
+        assert!(!app.music_hud_runtime.is_reset_for_test());
+        app.music_playback_popup = crate::video::playback_controls::PlaybackPopup::OverflowSpeed;
+        app.music_speed_wheel_remainder = 0.75;
+        app.music_hud_last_volume_target = Some(0.5);
+        app.settings.video_volume = 0.5; // drag has already applied its live value
+        let saved = crate::settings::save_generation();
+        app.handoff_active_detached_viewport_to_passive("playback_overflow_test");
+        assert_eq!(crate::settings::save_generation(), saved + 1);
+        assert_eq!(
+            app.music_playback_popup,
+            crate::video::playback_controls::PlaybackPopup::Closed
+        );
+        assert_eq!(app.music_speed_wheel_remainder, 0.0);
+        assert!(app.music_hud_last_volume_target.is_none());
+        assert!(app.music_hud_runtime.is_reset_for_test());
+        for _ in 0..3 {
+            let output = ctx.run_ui(Default::default(), |ui| {
+                let hud = egui::Rect::from_min_size(
+                    egui::pos2(0.0, 200.0),
+                    egui::vec2(360.0, crate::ui_music_panels::MUSIC_HUD_HEIGHT),
+                );
+                app.draw_music_bottom_hud(
+                    ui,
+                    hud,
+                    0,
+                    &crate::ui_music_panels::music_hud_snapshot_chrome(),
+                    true,
+                    crate::ui_music_panels::MusicHudPresentation::Passive,
+                );
+            });
+            crate::egui_output::discard_headless_output(output);
+            assert!(app.music_hud_runtime.is_reset_for_test());
+            assert_eq!(
+                app.music_playback_popup,
+                crate::video::playback_controls::PlaybackPopup::Closed
+            );
+            assert!(app.music_hud_last_volume_target.is_none());
+            assert_eq!(app.settings.video_volume, 0.5);
+            assert_eq!(crate::settings::save_generation(), saved + 1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod light_v6_b1_tests;
+
+#[cfg(test)]
+thread_local! {
+    static EFFECTIVE_PARAMS_CALLS_FOR_TEST: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_effective_params_count_for_test<T>(run: impl FnOnce() -> T) -> (T, usize) {
+    struct Restore(Option<usize>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            EFFECTIVE_PARAMS_CALLS_FOR_TEST.with(|count| count.set(self.0));
+        }
+    }
+    let _restore = Restore(EFFECTIVE_PARAMS_CALLS_FOR_TEST.with(|count| count.replace(Some(0))));
+    let result = run();
+    let calls = EFFECTIVE_PARAMS_CALLS_FOR_TEST.with(|count| count.get().unwrap());
+    (result, calls)
+}

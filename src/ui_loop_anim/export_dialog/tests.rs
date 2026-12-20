@@ -49,6 +49,66 @@ struct Fixture {
     escape_left: bool,
 }
 
+#[test]
+fn export_dialog_inherits_light_colors_and_preserves_both_styles_on_close() {
+    let mut h = crate::test_ui::builder()
+        .with_size(egui::vec2(1093., 900.))
+        .with_context_setup(|ctx| {
+            crate::ui_fonts::configure_fonts(ctx);
+            crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Light);
+        })
+        .build_ui_state(
+            |ui, (dialog, open): &mut (Dialog, bool)| {
+                if *open {
+                    crate::os_theme::apply_resolved(
+                        ui.ctx(),
+                        crate::os_theme::ResolvedTheme::Light,
+                    );
+                    let ctx = ui.ctx();
+                    let before = (
+                        ctx.style_of(egui::Theme::Light),
+                        ctx.style_of(egui::Theme::Dark),
+                        ctx.options(|o| o.theme_preference),
+                    );
+                    ctx.data_mut(|d| {
+                        d.insert_temp(egui::Id::unique("loop_export_before_styles"), before)
+                    });
+                }
+                if *open
+                    && matches!(
+                        dialog.draw(ui.ctx(), &crate::keymap::Keymap::default()),
+                        Some(Action::Cancel)
+                    )
+                {
+                    *open = false;
+                }
+            },
+            (dialog(ExportFormat::Mp4, false), true),
+        );
+    h.run_steps(8);
+    let ctx = h.ctx.clone();
+    let (light, dark, preference) = ctx
+        .data(|d| {
+            d.get_temp::<(
+                std::sync::Arc<egui::Style>,
+                std::sync::Arc<egui::Style>,
+                egui::ThemePreference,
+            )>(egui::Id::unique("loop_export_before_styles"))
+        })
+        .unwrap();
+    assert_eq!(
+        ctx.data(|data| data
+            .get_temp::<(egui::Color32, egui::Color32)>(egui::Id::unique("loop_export_colors"))),
+        Some((light.visuals.window_fill(), light.visuals.text_color()))
+    );
+    h.get_by_label("キャンセル").click();
+    h.run_steps(3);
+    assert!(!h.state().1);
+    assert_eq!(ctx.style_of(egui::Theme::Light), light);
+    assert_eq!(ctx.style_of(egui::Theme::Dark), dark);
+    assert_eq!(ctx.options(|o| o.theme_preference), preference);
+}
+
 fn harness(size: egui::Vec2, format: ExportFormat, reopened: bool) -> Harness<'static, Fixture> {
     let mut harness = crate::test_ui::builder()
         .with_size(size)
@@ -359,6 +419,16 @@ fn loop_anim_export_popup_escape_keeps_child_open() {
 
 pub(super) mod gpu_tests {
     use super::*;
+
+    #[test]
+    fn loop_anim_export_settings_light() {
+        let mut h = harness(egui::vec2(1093., 900.), ExportFormat::Mp4, false);
+        crate::os_theme::apply_resolved(&h.ctx, crate::os_theme::ResolvedTheme::Light);
+        h.run_steps(8);
+        h.get_by_label("MP4");
+        h.get_by_label("GIF");
+        h.snapshot("loop_anim_export_settings_light");
+    }
 
     #[test]
     fn loop_anim_export_snapshot_mp4_settings_small_screen() {

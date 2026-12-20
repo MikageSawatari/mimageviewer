@@ -3837,9 +3837,9 @@ impl AiFeatureMode {
             Self::Disabled => {
                 "低スペック環境向け。AI アップスケールと AI ノイズ除去を実行しません。"
             }
-            Self::Light => "軽め。高速汎用と漫画トーン保持モデルだけを使います。",
+            Self::Light => "軽め。高速汎用・漫画トーン保持モデルと AI 着色 (V6) を使えます。",
             Self::HighQuality => {
-                "GPU負荷高め。全アップスケールモデルとノイズ除去、白黒漫画モデルと AI 着色を使えます。"
+                "GPU負荷高め。全アップスケールモデルとノイズ除去、白黒漫画モデルと AI 着色 (Sana / V6) を使えます。"
             }
         }
     }
@@ -7256,6 +7256,10 @@ pub struct Settings {
     /// 動画再生速度。HUD の速度ボタンから変更され、動画切替 / アプリ再起動後も維持する。
     #[serde(default = "default_video_playback_speed")]
     pub video_playback_speed: f64,
+    /// 順送りのキーで使う再生速度。既定は [1.0, 1.5, 2.0]。
+    /// 読み込み時は選択肢以外を除き、重複のない昇順にする。2 個未満なら既定に戻す。
+    #[serde(default = "default_video_speed_cycle")]
+    pub video_speed_cycle: Vec<f64>,
     /// Relative seek distances selected by the Small / Medium / Large input
     /// actions. Stored values are retained verbatim for forward compatibility;
     /// every consumer resolves them through `video_seek_seconds`.
@@ -8016,6 +8020,25 @@ impl VideoDeinterlaceMode {
 
 fn default_video_volume() -> f64 {
     VIDEO_VOLUME_DEFAULT
+}
+
+fn default_video_speed_cycle() -> Vec<f64> {
+    vec![1.0, 1.5, 2.0]
+}
+
+pub(crate) fn sanitized_video_speed_cycle(values: &[f64]) -> Vec<f64> {
+    let mut values: Vec<f64> = values
+        .iter()
+        .copied()
+        .filter(|v| crate::video::clock::PLAYBACK_SPEED_CHOICES.contains(v))
+        .collect();
+    values.sort_by(f64::total_cmp);
+    values.dedup();
+    if values.len() < 2 {
+        default_video_speed_cycle()
+    } else {
+        values
+    }
 }
 
 fn default_video_playback_speed() -> f64 {
@@ -9574,6 +9597,7 @@ impl Default for Settings {
             remote_video_hide_local_output: true,
             video_volume: default_video_volume(),
             video_playback_speed: default_video_playback_speed(),
+            video_speed_cycle: default_video_speed_cycle(),
             video_seek_small_secs: default_video_seek_small_secs(),
             video_seek_medium_secs: default_video_seek_medium_secs(),
             video_seek_large_secs: default_video_seek_large_secs(),
@@ -11267,6 +11291,7 @@ impl Settings {
         let video_volume_before_sanitize = settings.video_volume;
         let image_ext_priority_len_before_sanitize = settings.image_ext_priority.len();
         let video_playback_speed_before_sanitize = settings.video_playback_speed;
+        let video_speed_cycle_before_sanitize = settings.video_speed_cycle.clone();
         let video_seek_thumbnail_tolerance_before_sanitize =
             settings.video_seek_thumbnail_tolerance_secs;
         let video_seek_strip_min_interval_before_sanitize =
@@ -11449,6 +11474,7 @@ impl Settings {
             || toolbar_cols_20_options_migrated
             || video_volume_sanitized
             || video_playback_speed_sanitized
+            || settings.video_speed_cycle != video_speed_cycle_before_sanitize
             || video_seek_thumbnail_tolerance_sanitized
             || video_seek_strip_min_interval_sanitized
             || video_seek_strip_waveform_span_sanitized
@@ -12039,6 +12065,7 @@ impl Settings {
         self.remote_video_segment_window = self.remote_video_segment_window.clamp(1, 300);
         self.video_playback_speed =
             crate::video::clock::clamp_playback_speed(self.video_playback_speed);
+        self.video_speed_cycle = sanitized_video_speed_cycle(&self.video_speed_cycle);
         self.video_adjustments.sanitize();
         self.video_preset_slots.sanitize();
         let builtin_entries = crate::creative_lut::builtin_creative_lut_entries();
@@ -25693,5 +25720,29 @@ mod numeric_1031_filter_range_tests {
             preset.matches_mtime(now, now),
             preset.sanitized().matches_mtime(now, now)
         );
+    }
+}
+
+#[cfg(test)]
+mod playback_speed_cycle_tests {
+    use super::*;
+
+    #[test]
+    fn playback_speed_cycle_sanitize_and_missing_legacy_field() {
+        for invalid in [vec![], vec![1.0], vec![1.0, 1.0], vec![f64::NAN, 0.6, 9.0]] {
+            assert_eq!(sanitized_video_speed_cycle(&invalid), vec![1.0, 1.5, 2.0]);
+        }
+        assert_eq!(
+            sanitized_video_speed_cycle(&[3.0, 1.5, f64::NAN, 0.6, 0.5, 1.5]),
+            vec![0.5, 1.5, 3.0]
+        );
+        let mut legacy = serde_json::to_value(Settings::default()).unwrap();
+        legacy.as_object_mut().unwrap().remove("video_speed_cycle");
+        let loaded: Settings = serde_json::from_value(legacy).unwrap();
+        assert_eq!(loaded.video_speed_cycle, vec![1.0, 1.5, 2.0]);
+        let mut loaded = loaded;
+        loaded.video_speed_cycle = vec![3.0, 0.5, 0.5, 0.6];
+        loaded.sanitize();
+        assert_eq!(loaded.video_speed_cycle, vec![0.5, 3.0]);
     }
 }

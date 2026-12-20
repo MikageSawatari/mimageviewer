@@ -65,7 +65,9 @@ impl From<AiError> for FinalAiFailure {
             AiError::Ort(_)
             | AiError::InvalidTileOutput(_)
             | AiError::SessionDiscardedAfterDeviceLoss => (FailureKind::Inference, None),
-            AiError::ModelNotFound(_) => (FailureKind::ModelLoad, None),
+            AiError::ModelNotFound(_) | AiError::BuiltinTrtEngineMissing(_) => {
+                (FailureKind::ModelLoad, None)
+            }
             AiError::ImageProcessing(_) => (FailureKind::ImageProcessing, None),
             AiError::Io(_) => (FailureKind::Io, None),
             AiError::Cancelled => (FailureKind::Unknown, None),

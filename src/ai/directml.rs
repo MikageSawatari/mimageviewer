@@ -838,6 +838,25 @@ pub(crate) fn create_session_directml_only_typed(
     create_session_directml_only_profiled(environment, path, None)
 }
 
+/// Explicit CPU execution for Light V6. This is a construction choice, never
+/// a fallback from a failed DirectML session. Keep the common Level3 / four
+/// intra-op-thread settings and leave all free dimensions dynamic.
+pub(crate) fn create_session_cpu_only_profiled(
+    environment: &Environment,
+    path: &Path,
+    profile_prefix: Option<&Path>,
+) -> Result<Session, AiError> {
+    let mut builder = configured_session_builder(environment, SESSION_SETTINGS)?;
+    if let Some(prefix) = profile_prefix {
+        builder = builder
+            .with_profiling(prefix)
+            .map_err(|e| AiError::ort_status(&e, format!("Light V6 profiling: {e}")))?;
+    }
+    builder
+        .commit_from_file(path)
+        .map_err(|e| AiError::ort_status(&e, format!("Failed to load {}: {e}", path.display())))
+}
+
 /// Optional worker-side ORT profiling for the opt-in GPU regression. A prefix
 /// is supplied by the test, never inferred from the read-only model directory.
 /// Never use a CPU-only session. Allow small CPU nodes inside the DirectML EP:

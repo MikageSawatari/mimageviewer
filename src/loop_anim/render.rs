@@ -10,7 +10,7 @@ use std::sync::{Arc, mpsc};
 
 pub(crate) const SHADER: &str = include_str!("render.wgsl");
 const MAX_MASK_PREVIEWS: u32 = (super::model::limits::MAX_LAYERS + 1) as u32;
-const FRAME_BYTES: u64 = (6 + 8 * 10) * 16;
+const FRAME_BYTES: u64 = (9 + 8 * 10) * 16;
 // One uniform plus the 1x1 R8 fallback for unused preview bindings.
 const DRAW_BYTES: u64 = FRAME_BYTES + 1;
 
@@ -31,7 +31,7 @@ pub(crate) fn maximum_allocation_bytes(long_edge: u32) -> u64 {
     pixels * (4 + 9 + 2 + u64::from(MAX_MASK_PREVIEWS) + 1)
         + 512 * 512 * 8 * (4 + 2)
         + export_allocation_bytes([long_edge.min(1920); 2])
-        + DRAW_BYTES * 2
+        + DRAW_BYTES * 3
 }
 
 pub(crate) fn choose_work_long_edge(budget: u64) -> u32 {
@@ -43,7 +43,7 @@ pub(crate) fn choose_work_long_edge(budget: u64) -> u32 {
 }
 
 pub(crate) fn camera_crop(doc: &LoopAnimDoc, phase: f32, fixed: [f32; 4]) -> [f32; 4] {
-    let Some(camera) = &doc.camera else {
+    let Some(camera) = doc.active_camera() else {
         return fixed;
     };
     let [first, halfway] = camera.frames(doc.work_size);
@@ -398,8 +398,8 @@ impl LoopAnimGpuSet {
     }
 }
 
-// Fold all 32 bits before converting to f32. An unbounded seed in hash4's dot
-// product can round away the spatial cell coordinates used by Patchy flow.
+// Fold all 32 bits into the existing exactly representable 0..1023 uniform.
+// noise2 converts this value back to u32 for its integer lattice hash.
 fn flow_noise_seed(seed: u32) -> f32 {
     ((seed ^ (seed >> 10) ^ (seed >> 20) ^ (seed >> 30)) & 1023) as f32
 }
@@ -438,7 +438,16 @@ fn frame_bytes(
     } else {
         -1.
     };
-    values[16..20].copy_from_slice(&[freeze_index, freeze, 0., 0.]);
+    values[16..20].copy_from_slice(&[
+        freeze_index,
+        freeze,
+        if doc.active_freeze().is_some() {
+            1.
+        } else {
+            0.
+        },
+        0.,
+    ]);
     values[340..344].copy_from_slice(&[-3., -3., 0., 0.]);
     for (i, layer) in doc.layers.iter().take(8).enumerate() {
         let slot = SlotId::Layer(layer.id);
@@ -675,9 +684,17 @@ fn pipeline(
     layout: &wgpu::BindGroupLayout,
     format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
+    pipeline_with_source(device, layout, format, SHADER)
+}
+fn pipeline_with_source(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+    source: &str,
+) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("loop animation WGSL"),
-        source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("loop animation pipeline layout"),
@@ -810,8 +827,8 @@ pub(crate) struct LoopAnimPreview {
     device: wgpu::Device,
     gpu: Arc<LoopAnimGpuSet>,
     draw: DrawResources,
+    edit_draw: DrawResources,
     strokes: BTreeMap<SlotId, Arc<StrokePreview>>,
-    overlay: Option<SlotId>,
 }
 impl LoopAnimPreview {
     pub(crate) fn new(
@@ -819,16 +836,19 @@ impl LoopAnimPreview {
         gpu: Arc<LoopAnimGpuSet>,
         target_format: wgpu::TextureFormat,
     ) -> Arc<Self> {
+        let draw = DrawResources::new(device, &gpu, target_format);
+        let edit_draw =
+            DrawResources::with_strokes(device, &gpu, draw.pipeline.clone(), &BTreeMap::new());
         Arc::new(Self {
-            draw: DrawResources::new(device, &gpu, target_format),
+            draw,
+            edit_draw,
             device: device.clone(),
             gpu,
             strokes: BTreeMap::new(),
-            overlay: None,
         })
     }
     pub(crate) fn draw_bytes(&self) -> u64 {
-        DRAW_BYTES
+        DRAW_BYTES * 2
     }
     pub(crate) fn stroke_previews(&self) -> impl Iterator<Item = &Arc<StrokePreview>> {
         self.strokes.values()
@@ -838,7 +858,7 @@ impl LoopAnimPreview {
         self: &Arc<Self>,
         strokes: BTreeMap<SlotId, Arc<StrokePreview>>,
     ) -> Arc<Self> {
-        self.with_editing(&self.device, strokes, self.overlay)
+        self.with_editing(&self.device, strokes)
     }
     pub(crate) fn with_gpu(&self, device: &wgpu::Device, gpu: Arc<LoopAnimGpuSet>) -> Arc<Self> {
         Arc::new(Self {
@@ -849,19 +869,20 @@ impl LoopAnimPreview {
                 self.draw.pipeline.clone(),
                 &self.strokes,
             ),
+            edit_draw: DrawResources::with_strokes(
+                device,
+                &gpu,
+                self.edit_draw.pipeline.clone(),
+                &self.strokes,
+            ),
             gpu,
             strokes: self.strokes.clone(),
-            overlay: self.overlay,
         })
-    }
-    pub(crate) fn overlay_slot(&self) -> Option<SlotId> {
-        self.overlay
     }
     pub(crate) fn with_editing(
         self: &Arc<Self>,
         device: &wgpu::Device,
         strokes: BTreeMap<SlotId, Arc<StrokePreview>>,
-        overlay: Option<SlotId>,
     ) -> Arc<Self> {
         debug_assert!(strokes.len() <= MAX_MASK_PREVIEWS as usize);
         let same = self.strokes.len() == strokes.len()
@@ -870,7 +891,7 @@ impl LoopAnimPreview {
                     .get(slot)
                     .is_some_and(|old| Arc::ptr_eq(old, p))
             });
-        if same && self.overlay == overlay {
+        if same {
             return self.clone();
         }
         Arc::new(Self {
@@ -880,10 +901,15 @@ impl LoopAnimPreview {
                 self.draw.pipeline.clone(),
                 &strokes,
             ),
+            edit_draw: DrawResources::with_strokes(
+                device,
+                &self.gpu,
+                self.edit_draw.pipeline.clone(),
+                &strokes,
+            ),
             device: device.clone(),
             gpu: self.gpu.clone(),
             strokes,
-            overlay,
         })
     }
 }
@@ -1070,7 +1096,16 @@ impl StrokePreview {
         );
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CanvasView {
+    Edit,
+    Preview,
+}
+
 pub(crate) struct LoopAnimShaderCallback {
+    pub view: CanvasView,
+    pub overlay: Option<SlotId>,
+    pub overlay_colors: crate::app::LocalAdjustMaskPreviewColors,
     pub preview: Arc<LoopAnimPreview>,
     pub doc: Arc<LoopAnimDoc>,
     pub phase: f32,
@@ -1130,14 +1165,41 @@ impl egui_wgpu::CallbackTrait for LoopAnimShaderCallback {
             self.paint.min * screen.pixels_per_point,
             self.paint.max * screen.pixels_per_point,
         );
-        let mut bytes = frame_bytes(&self.preview.gpu, &self.doc, self.phase, paint, self.crop);
+        let crop = match self.view {
+            CanvasView::Edit => [0., 0., 1., 1.],
+            CanvasView::Preview => self.crop,
+        };
+        let mut bytes = frame_bytes(&self.preview.gpu, &self.doc, self.phase, paint, crop);
         apply_editing_uniforms(
             &mut bytes,
             &self.doc,
             self.preview.strokes.keys().copied(),
-            self.preview.overlay,
+            if self.view == CanvasView::Edit {
+                self.overlay
+            } else {
+                None
+            },
         );
-        queue.write_buffer(&self.preview.draw.uniform, 0, &bytes);
+        if self.view == CanvasView::Edit {
+            bytes[352 * 4..353 * 4].copy_from_slice(&screen.pixels_per_point.to_le_bytes());
+            let colors = self.overlay_colors;
+            for (start, rgb, alpha) in [
+                (344, colors.base_rgb, 155.),
+                (348, colors.boundary_rgb, 235.),
+            ] {
+                for (i, value) in rgb.into_iter().map(f32::from).chain([alpha]).enumerate() {
+                    bytes[(start + i) * 4..(start + i + 1) * 4]
+                        .copy_from_slice(&(value / 255.).to_le_bytes());
+                }
+            }
+            // Transient masks may enable their layer above. Disable effects last,
+            // preserving mask selectors and layer count for the editing overlay.
+            for i in 0..self.doc.layers.len().min(8) {
+                let offset = (20 + i * 40 + 3) * 4;
+                bytes[offset..offset + 4].copy_from_slice(&0_f32.to_le_bytes());
+            }
+        }
+        queue.write_buffer(&self.draw().uniform, 0, &bytes);
         Vec::new()
     }
     fn paint(
@@ -1146,9 +1208,18 @@ impl egui_wgpu::CallbackTrait for LoopAnimShaderCallback {
         pass: &mut wgpu::RenderPass<'static>,
         _resources: &egui_wgpu::CallbackResources,
     ) {
-        pass.set_pipeline(&self.preview.draw.pipeline);
-        pass.set_bind_group(0, &self.preview.draw.bind_group, &[]);
+        pass.set_pipeline(&self.draw().pipeline);
+        pass.set_bind_group(0, &self.draw().bind_group, &[]);
         pass.draw(0..3, 0..1);
+    }
+}
+
+impl LoopAnimShaderCallback {
+    fn draw(&self) -> &DrawResources {
+        match self.view {
+            CanvasView::Edit => &self.preview.edit_draw,
+            CanvasView::Preview => &self.preview.draw,
+        }
     }
 }
 
@@ -1359,40 +1430,24 @@ mod tests {
         );
     }
 
-    // CPU evaluation of hash4(vec4(cell, seed, 0)) at noise2's lattice corners.
-    // This is test-only; rendering still uses the single common WGSL shader.
-    fn flow_cell_hash(cell: [f32; 2], seed: u32) -> f32 {
-        let dot = cell[0] * 127.1 + cell[1] * 311.7 + flow_noise_seed(seed) * 74.7;
-        let value = dot.sin() * 43758.5453;
-        value - value.floor()
-    }
-
     #[test]
-    fn flow_seed_changes_the_spatial_pattern_and_uses_high_bits() {
+    fn flow_noise_seed_preserves_high_bits() {
         assert_ne!(flow_noise_seed(0), flow_noise_seed(1 << 24));
-        let differs = (0..8).any(|y| {
-            (0..8).any(|x| {
-                let cell = [x as f32, y as f32];
-                (flow_cell_hash(cell, 1) - flow_cell_hash(cell, 2)).abs() > 0.05
-            })
-        });
-        assert!(differs);
-    }
-
-    #[test]
-    fn large_flow_seeds_preserve_the_cell_contribution() {
         for seed in [0, 1, 1023, 1 << 24, 0xffff_0000, u32::MAX] {
             assert!((0.0..=1023.0).contains(&flow_noise_seed(seed)));
-            let mut min = 1.0_f32;
-            let mut max = 0.0_f32;
-            for y in 0..8 {
-                for x in 0..8 {
-                    let value = flow_cell_hash([x as f32, y as f32], seed);
-                    min = min.min(value);
-                    max = max.max(value);
-                }
-            }
-            assert!(max - min > 0.25, "seed {seed}: {min}..{max}");
+        }
+    }
+
+    #[test]
+    fn two_view_vram_budget_counts_two_preview_draws_and_one_export_draw() {
+        for edge in [512_u32, 1024, 2048] {
+            let pixels = u64::from(edge).pow(2);
+            let shared =
+                pixels * (4 + 9 + 2 + u64::from(MAX_MASK_PREVIEWS) + 1) + 512 * 512 * 8 * (4 + 2);
+            assert_eq!(
+                maximum_allocation_bytes(edge),
+                shared + export_allocation_bytes([edge.min(1920); 2]) + DRAW_BYTES * 3
+            );
         }
     }
 
@@ -1418,6 +1473,8 @@ mod tests {
 
 #[cfg(test)]
 mod gpu_tests {
+    mod flow_boundary;
+    mod mask_overlay;
     mod stage_d;
     use super::super::derive::DeriveWarnings;
     use super::super::model::*;
@@ -1477,13 +1534,15 @@ mod gpu_tests {
                 -1.
             );
             let plain = LoopAnimPreview::new(&gpu.device, resources, FORMAT);
-            let marked = plain.with_editing(&gpu.device, BTreeMap::new(), Some(slot));
-            let draw = |gpu: &mut OffscreenGpu, preview: Arc<LoopAnimPreview>| {
+            let draw = |gpu: &mut OffscreenGpu, overlay: Option<SlotId>| {
                 let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64., 64.));
                 let jobs = [callback(
                     rect,
                     LoopAnimShaderCallback {
-                        preview,
+                        overlay_colors: crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
+                        view: CanvasView::Edit,
+                        overlay,
+                        preview: plain.clone(),
                         doc: Arc::new(doc.clone()),
                         phase: 0.,
                         paint: rect,
@@ -1492,7 +1551,7 @@ mod gpu_tests {
                 )];
                 gpu.render(&jobs, [64, 64], [0, 0, 0, 255])
             };
-            assert_eq!(draw(&mut gpu, marked), draw(&mut gpu, plain));
+            assert_eq!(draw(&mut gpu, Some(slot)), draw(&mut gpu, None));
         }
     }
 
@@ -1638,6 +1697,9 @@ mod gpu_tests {
             &[callback(
                 paint,
                 LoopAnimShaderCallback {
+                    overlay_colors: crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
+                    view: CanvasView::Preview,
+                    overlay: None,
                     preview,
                     doc: Arc::new(doc.clone()),
                     phase,
@@ -1716,6 +1778,8 @@ mod gpu_tests {
                 );
             }
         }
+        let mut doc = doc;
+        doc.freeze = Some(super::super::model::AnimMask::default());
         let mut resources = (*install(&gpu, &source, &doc, 1.)).clone();
         let mut freeze =
             match snapshot(&doc, 1.).units[&UploadUnit::LayerUniforms(SlotId::Layer(0))].as_ref() {
@@ -2044,6 +2108,9 @@ mod gpu_tests {
                 &[callback(
                     paint,
                     LoopAnimShaderCallback {
+                        overlay_colors: crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
+                        view: CanvasView::Preview,
+                        overlay: None,
                         preview,
                         doc: Arc::new(doc.clone()),
                         phase: 0.333,
@@ -2162,16 +2229,16 @@ mod gpu_tests {
             local_adjust_core::MaskRect::full(64, 64),
             &vec![0.; 64 * 64],
         );
-        let preview = LoopAnimPreview::new(&gpu.device, resources.clone(), FORMAT).with_editing(
-            &gpu.device,
-            BTreeMap::from([(slot, stroke)]),
-            None,
-        );
+        let preview = LoopAnimPreview::new(&gpu.device, resources.clone(), FORMAT)
+            .with_editing(&gpu.device, BTreeMap::from([(slot, stroke)]));
         let paint = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64., 64.));
         let shown = gpu.render(
             &[callback(
                 paint,
                 LoopAnimShaderCallback {
+                    overlay_colors: crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
+                    view: CanvasView::Preview,
+                    overlay: None,
                     preview,
                     doc: Arc::new(doc.clone()),
                     phase: 0.333,
@@ -2209,17 +2276,17 @@ mod gpu_tests {
             },
             &vec![0.; 32 * 64],
         );
-        let first = LoopAnimPreview::new(&gpu.device, resources, FORMAT).with_editing(
-            &gpu.device,
-            BTreeMap::from([(slot, prior.clone())]),
-            None,
-        );
+        let first = LoopAnimPreview::new(&gpu.device, resources, FORMAT)
+            .with_editing(&gpu.device, BTreeMap::from([(slot, prior.clone())]));
         let draw = |gpu: &mut OffscreenGpu, preview: Arc<LoopAnimPreview>| {
             let paint = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64., 64.));
             gpu.render(
                 &[callback(
                     paint,
                     LoopAnimShaderCallback {
+                        overlay_colors: crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
+                        view: CanvasView::Preview,
+                        overlay: None,
                         preview,
                         doc: Arc::new(doc.clone()),
                         phase: 0.333,
@@ -2243,7 +2310,7 @@ mod gpu_tests {
             },
             &vec![0.; 32 * 64],
         );
-        let second = first.with_editing(&gpu.device, BTreeMap::from([(slot, next)]), None);
+        let second = first.with_editing(&gpu.device, BTreeMap::from([(slot, next)]));
         assert_ne!(before, draw(&mut gpu, second));
         assert_eq!(before, draw(&mut gpu, first));
     }
@@ -2283,12 +2350,15 @@ mod gpu_tests {
         );
         let preview = LoopAnimPreview::new(&gpu.device, resources.clone(), FORMAT);
         let draw = |gpu: &mut OffscreenGpu, previews| {
-            let shown = preview.with_editing(&gpu.device, previews, None);
+            let shown = preview.with_editing(&gpu.device, previews);
             let paint = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64., 64.));
             gpu.render(
                 &[callback(
                     paint,
                     LoopAnimShaderCallback {
+                        overlay_colors: crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
+                        view: CanvasView::Preview,
+                        overlay: None,
                         preview: shown,
                         doc: Arc::new(doc.clone()),
                         phase: 0.333,

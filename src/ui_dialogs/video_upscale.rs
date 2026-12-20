@@ -7,7 +7,14 @@ use std::time::Duration;
 use eframe::egui;
 use uuid::Uuid;
 
+use super::task_window_diag::{
+    CloseCause, DrawFlags, OpenCause, Screen, ShowResult, TaskWindowEvent, line,
+};
 use crate::app::App;
+
+#[cfg(all(test, windows))]
+#[path = "video_upscale_diag_tests.rs"]
+mod task_window_diag_tests;
 use crate::video::upscale::job::{
     VideoUpscaleJob, VideoUpscaleMessage, VideoUpscaleOptions, VideoUpscalePreflight,
     VideoUpscaleProgressShared, VideoUpscaleQuality, VideoUpscaleScale, preflight, run_job,
@@ -316,7 +323,17 @@ impl App {
     }
 
     pub(crate) fn show_video_upscale_tasks_window(&mut self, ctx: &egui::Context) {
+        if let Some(cause) = self
+            .video_upscale_task_window_diag
+            .enter(self.show_video_upscale_tasks)
+        {
+            crate::logger::log(line(
+                TaskWindowEvent::Opened,
+                format!("cause={}", cause.as_str()),
+            ));
+        }
         if !self.show_video_upscale_tasks {
+            self.log_video_upscale_tasks_after_menu(ctx, ShowResult::NotCalled);
             return;
         }
 
@@ -340,7 +357,7 @@ impl App {
                 .is_some_and(|r| !r.paused_idle.load(Ordering::Relaxed));
         let mut action = TaskUiAction::None;
 
-        egui::Window::new("アップスケールタスク")
+        let response = egui::Window::new("アップスケールタスク")
             .drag_area(egui::WindowDrag::Anywhere)
             .id(egui::Id::unique("video_upscale_tasks_window"))
             .open(&mut open)
@@ -401,6 +418,47 @@ impl App {
                     });
             });
 
+        let screen = Screen::read(ctx);
+        let flags = response.as_ref().map_or(DrawFlags::default(), |result| {
+            let rect = result.response.rect;
+            DrawFlags {
+                returned: true,
+                visible: result.response.visible(),
+                sizing_pass: !result.response.visible(),
+                collapsed: result.inner.is_none(),
+                zero_size: rect.width() < 1.0 || rect.height() < 1.0,
+                off_screen: !rect.intersects(screen.content_rect),
+            }
+        });
+        if let Some(message) = self.video_upscale_task_window_diag.observe_draw(
+            flags,
+            response.as_ref().map(|r| r.response.rect),
+            screen,
+            self.frame_counter,
+            ctx.cumulative_frame_nr(),
+            ctx.input(|i| i.time),
+        ) {
+            crate::logger::log(message);
+        }
+        self.log_video_upscale_tasks_after_menu(
+            ctx,
+            if response.is_some() {
+                ShowResult::Returned
+            } else {
+                ShowResult::NoneReturned
+            },
+        );
+        if !open {
+            crate::logger::log(line(
+                TaskWindowEvent::Closed,
+                format!(
+                    "cause={} {}",
+                    CloseCause::CloseButton.as_str(),
+                    self.video_upscale_task_window_observation(ctx)
+                ),
+            ));
+            self.video_upscale_task_window_diag.closed();
+        }
         self.show_video_upscale_tasks = open;
         self.apply_video_upscale_task_action(action);
     }
@@ -483,6 +541,8 @@ impl App {
         );
         self.save_video_upscale_queue();
         self.show_feedback_toast("[アップスケールをキューに登録]".to_owned());
+        self.video_upscale_task_window_diag
+            .record_open_cause(OpenCause::Registered);
         self.show_video_upscale_tasks = true;
         self.video_upscale = None;
     }

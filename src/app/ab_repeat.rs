@@ -12,7 +12,7 @@ impl App {
     #[cfg(windows)]
     fn ab_repeat_feedback(&mut self, fs_idx: usize, message: String) {
         if self.fs_music_view_active(fs_idx) {
-            self.show_feedback_toast(message);
+            self.show_music_feedback(Some(fs_idx), message, crate::feedback::FeedbackKind::Info);
         } else {
             self.show_native_video_overlay_toast(message, false);
         }

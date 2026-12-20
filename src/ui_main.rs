@@ -2083,14 +2083,30 @@ fn rating_tooltip(keymap: &Keymap, idx: usize) -> String {
     let shortcut = keymap.first_rating_chord_label(false, idx as u8);
     if idx == 0 {
         let shortcut = shortcut
-            .map(|label| format!(" [{label} で解除]"))
+            .map(|label| {
+                format!(
+                    " {}",
+                    crate::keymap::format_shortcut_key_token_with(
+                        &label,
+                        &format!("{label} で解除")
+                    )
+                )
+            })
             .unwrap_or_default();
         format!(
             "未評価を表示{shortcut}\n通常クリック: 切り替え\nCtrl+クリック: これのみ\nShift+クリック: すべて表示"
         )
     } else {
         let shortcut = shortcut
-            .map(|label| format!(" [{label} で付与]"))
+            .map(|label| {
+                format!(
+                    " {}",
+                    crate::keymap::format_shortcut_key_token_with(
+                        &label,
+                        &format!("{label} で付与")
+                    )
+                )
+            })
             .unwrap_or_default();
         format!(
             "★{idx} を表示{shortcut}\n通常クリック: 切り替え\nCtrl+クリック: これのみ\nShift+クリック: ★{idx} 以上\nCtrl+Shift+クリック: ★{idx} と未評価"
@@ -2100,7 +2116,10 @@ fn rating_tooltip(keymap: &Keymap, idx: usize) -> String {
 
 fn folder_rating_tooltip(keymap: &Keymap) -> String {
     match keymap.rating_chord_summary_label(true) {
-        Some(label) => format!("このフォルダ / ZIP / PDF のレーティング [{label}]"),
+        Some(label) => crate::keymap::format_shortcut_label(
+            "このフォルダ / ZIP / PDF のレーティング",
+            Some(&label),
+        ),
         None => "このフォルダ / ZIP / PDF のレーティング".to_string(),
     }
 }
@@ -12398,7 +12417,10 @@ impl App {
                                             self.request_video_upscale_artifact_delete(path);
                                         }
                                     }
-                                    MenuCommandId::VideoShowUpscaleTasks => self.show_video_upscale_tasks = true,
+                                    MenuCommandId::VideoShowUpscaleTasks => {
+                                        self.record_video_upscale_tasks_menu_request(ctx);
+                                        self.show_video_upscale_tasks = true;
+                                    }
                                     _ => {}
                                 }
                             }
@@ -19322,12 +19344,12 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         let tree_prev_hint = self
             .keymap
             .ui_chord_label(crate::keymap::KeyAction::GridTreeFolderPrev)
-            .map(|key| format!(" [{key}]"))
+            .map(|key| crate::keymap::format_shortcut_label("", Some(&key)))
             .unwrap_or_default();
         let tree_next_hint = self
             .keymap
             .ui_chord_label(crate::keymap::KeyAction::GridTreeFolderNext)
-            .map(|key| format!(" [{key}]"))
+            .map(|key| crate::keymap::format_shortcut_label("", Some(&key)))
             .unwrap_or_default();
 
         let ctx = &ui.ctx().clone();

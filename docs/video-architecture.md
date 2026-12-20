@@ -711,6 +711,14 @@ Windows の owner rule (= owned は owner より常に手前) で、presenter HW
 
 **入力 3 層化**:
 
+native 出力の実破棄では `reset_native_video_input_press_state` が押下・メニュー閉鎖相関・last_move・前面復旧状態を終える。close は入口で捕捉した所有事実を渡して1回だけ呼び、同じ reader の動画→静止画ホスト交換でも出力を捨てる前に呼ぶ。同じ presenter を移譲する source swap と ParkedLive の移行・復帰では呼ばない。破棄／移譲の棚卸しは [§1.1149 設計書 §3.2](activate-click-1149-plan.md) を参照。
+
+native の右ドラッグ取消後の右離しは、既存フィールドを型置換した `NativeVideoSecondaryPress::Consumed` が所有する。一覧の egui idle で消える抑止印には依存せず、ParkedLive の復帰をまたいでも native の右離しを消費する。通常の左押下と前面化クリックは同じ取消関数を通し、所有する player または source-swap pending 出力の ring/gesture ガイドも消す。
+
+presenter の前面化クリック (§1.1149) は `WM_MOUSEACTIVATE` で判定する。クライアント領域の左押下だけを対象に、子窓は `GetAncestor(hwnd, GA_ROOT)` が現在の非 NULL の前面 HWND と一致しなければ捨てる (同じプロセスの別窓も含む)。トップレベルは従来どおり捨てる。捨てた事実 `MouseActivationEaten` は通常のボタンと同じ順序付き経路で送り、世代照合後は overlay の入力所有・modal・HUD の薄暗表示によらず App へ転送する。overlay の押下には変換しない。
+
+App の通常出力と source-swap pending 出力は、所有者照合後に共通の `route_native_video_parked_live_window_input` を通す。捨てた押下と ParkedLive の通常の左押下は、単一 native 出力の古い押下記録を破棄し、同じ所有窓・`VideoFullscreen` の右ドラッグを既存経路で取り消す。ParkedLive では戻る要求へ変換し、それ以外の捨てた押下は egui fallback メニューを閉じるだけで、再生・ドラッグ開始・HUD 活動を作らない。タッチも自分のルートが前面かで合成クリック抑止と focus claim を決め、ジェスチャと受け身の入力所有は従来どおりとする。
+
 - **Mouse**: HUD wndproc が region 内で受けて bounded event route に enqueue する。region 外は `SetWindowRgn` で
   物理的に「存在しない」領域として穴を空けているので、OS が下層 (VST or presenter) に直接 mouse を
   配送する (= クロスプロセスでも安定)。`HTTRANSPARENT` のクロスプロセス透過には頼らない。
@@ -931,13 +939,35 @@ region 化は passive な source swap 表示なので、カーソルの auto-hid
   ownership router へ送る。HUD の generic `MouseLeave` は region 振動防止のため従来どおり
   egui へ流さず、cursor ownership edge と意味を分離する。`TrackMouseEvent` 失敗は `Unknown`。
 - pump は同じ drain 内の enter 相当 move / leave / button / wheel / capture edge をすべて集約し、
-  `Unknown / Presenter / Hud / CapturedPresenter / CapturedHud` の typed routing state を 1 回だけ
+  `Unknown / Presenter / Hud / CapturedPresenter / CapturedHud / ReleasedPresenter / ReleasedHud` の typed routing state を 1 回だけ
   更新する。presenter→HUD / HUD→presenter の handoff は通知順にかかわらず一時的な unowned を
   publish せず、zero-delta move では hidden 状態と activity clock を維持する。own capture は
   同じ pump thread 上の `GetCapture` で確認し、範囲外 drag も `Captured*` として所有する。
+- §1.1164: 自分の `ReleaseCapture` による `WM_CAPTURECHANGED` (lParam NULL) は、
+  `CaptureLost` とボタン等の後始末の後で `TrackMouseEvent(TME_LEAVE)` を張り直す。
+  routing の同じ窓の候補を `ReleasedPresenter` / `ReleasedHud` にする。この状態は「捕捉を
+  外した窓の上にまだカーソルがあり得るが、未確定」を表す。次の移動・target を作る押下で
+  確定し、その窓の Leave / TrackingFailed / Canceled で Unknown になる。他方の窓の離脱は
+  候補を消さない。候補の無い CaptureLost は候補を復活させず、edge 無しの捕捉消失は Unknown。
+  `WM_CANCELMODE`、他の窓への捕捉移転 (lParam 非 NULL)、タッチ Cancel は `Canceled` で候補を
+  無効化し、そこで追跡を張り直さない。張り直し失敗はログと TrackingFailed で Unknown に倒す。
+- 観測 `cursor_input` は `Unknown / Released / Owned` の3値。Released は Unknown と同じく
+  カーソルを書かず隠さず、外部 window の `WM_SETCURSOR` に任せる。
+  polling は Owned + client rect 内だけ合成の移動と activation zone の前面化を行う。
+  Owned + 外側は何もしない。Released + 内側は現ポインタを保ち、合成の移動・前面化・消去を
+  行わない。Released + 外側と Unknown (内外とも) は polling 専用の消去で pointer_pos、
+  raw_hover_pos (暗転 HUD の実座標)、速度ホイールの端数を消し、PointerGone と dirty を発行する。
+  HUD がある間の汎用 MouseLeave は Owned / Released なら、暗転処理や端数リセットより前に
+  無視する。HUD がない経路と App への汎用 MouseLeave 転送、HUD の leave を egui へ流さない
+  規則は維持する。
+- 解除時の窓判定にも `WindowFromPoint` / `SendMessage` の同期 hit-test を使わない。
+  幾何だけでは同じ rect 上の VST editor を区別できず、同期 hit-test は過去の pump 固まりと
+  同時に起きた経緯がある。OS の離脱通知なら region と z 順を OS 自身が判断できる。
+  張り直した窓の上に無ければ OS が WM_MOUSELEAVE を post し、上なら次の移動を待てる。
+  時間の猶予・遅延・再試行は設けない。静止したまま上にある Released は隠れず、動けば確定する。
 - auto-hide reducer (`native_cursor.rs`) は routing 結果、直近 client 座標、render の cursor policy
   を単独所有する。Open / placement switch / publish 世代切替 / hide / close / host lost /
-  quarantine / capture 喪失で `Unknown` に戻し、stale epoch/generation event は採用しない。
+  quarantine で `Unknown` に戻し、stale epoch/generation event は採用しない。
   `Unknown` は隠す側に倒さず、window show で届く最初の zero-delta `WM_MOUSEMOVE` が local state を
   seed する。Button / Wheel と App の明示 activity は genuine activity として扱う。
 - `SetCursor` は reducer が local client ownership または own capture を確定できた間だけ pump が
@@ -2402,7 +2432,9 @@ warm-up の stream も service が所有し、150ms の保持期限を FIFO の�
    `frame_step_active` は通常 pause と frame-step pause を分離するための共有フラグ。
    frame-step pause は音声 callback が drain されないため、
   最初の表示フレームで `set_paused_position()` + `clear_seek_target_override()` を実行し、
-  seek 中扱いが残って後続フレームを強制表示し続けることを防ぐ。上部ボタン長押しは
+  seek 中扱いが残って後続フレームを強制表示し続けることを防ぐ。ただし §1.1151 では、従来の
+  解除条件を満たさない送りの serial は時計を書かず override だけ解除する分岐を追加した
+  （下の「送りの既存の不具合の直し」参照）。上部ボタン長押しは
   UI/overlay 側の 100ms repeat state だけで実現し、decoder 側には通常の seek として流す。
 - 動画ブックマークの任意名称は `video_bookmarks.title` に保存する。左ジャンプパネルの
   ✏ 操作だけが名称を更新し、追加時は従来通り title=NULL のままにする。native DComp
@@ -3943,6 +3975,42 @@ L の循環に A/B を決める操作を混ぜることもできない。
 - 不採用 (今回): ゲームパッドのリングの項目。
 - まれな失敗は割り切り (ログ + 通知)。保存しないので、作り直しの入口も要らない。
 
+#### 実機確認 (2026-12-18)
+
+観測者はサブ PC の Claude (DESKTOP-4060TI、表示の拡大率 100%、master @ c458772b4、§1.1140・§1.1141・§1.1155 入り)。
+試験動画は中央に再生時刻を大きく描いた 10 分の動画、音楽は 3 分の単音。結果は
+`C:\home\mimageviewer-subpc\v640n\1143\results-return\` (`report-1143.md` の表と写真 80 枚余り)。
+報告では次の項目がすべて期待どおりだった。くり返しは写真の中央の時刻で判断している (A + 30 秒の B を過ぎると A の近くへ戻る)。
+
+- 動画: 一時停止のまま Shift+L で A、Ctrl+→ で 30 秒進めて Shift+L で B。B を決めると A へ戻り、一時停止は保たれる。
+  L で「A-B リピート中はループを切り替えられません」。再生すると A〜B をくり返す。
+- 連続再生を入れると A-B のボタンと帯が灰色になり、B を過ぎても進む。Shift+L で「連続再生中は A-B リピート無効」。
+  連続再生を切ると A-B は元の色に戻る。シークバーの帯の真ん中をクリックして区間へ入ると、またくり返す。
+- Shift+L で解除すると帯と線が消え、前の B を過ぎても進む。B を A より前に置くと入れ替わる
+  (Q − 30 秒〜Q)。↓ で別のファイルへ移ると A-B は消える。開き直したときも消えていた。
+- 音楽: 操作バーの「A-B」ボタンで A → B → 解除。動画と同じく A へ戻り、くり返す。
+- ウィンドウ内表示で窓を幅 520 (拡大率 100%) にすると、1 回目から A-B とループが操作バーから消えて「…」の板へ移る。
+  板の中の A-B で A と B を決め、くり返し、Shift+L で解除できた。板は Space の後も開いたまま。
+
+報告の「気づいたこと」とコードでの判断 (開発側の読み):
+
+- A を決めた時点 (APending と Active) でループのボタンが灰色になる: 設計どおり (上の「今のループとの関係」の
+  排他。`render_core.rs` の `loop_blocked = continuous_active || !ab_repeat.is_off()`、音楽も同じ)。
+  報告の表には連続再生中にループのボタンが「白に戻った」とあるが、その写真のループのアイコンの明るさは
+  灰色の 120 前後で、連続再生中も灰色のまま (コードも同じ判定)。書き取りの読み違いと見る。
+- 音楽の画面で解除したとき、押して約 1 秒後の写真に通知が写っていない: 不具合ではないと判断した。
+  音楽の画面の通知は egui の通知 (`show_feedback_toast`) で、通知の長さが既定の「標準」なら 20 文字以下の文言は 1.2 秒で消え、最後の 0.3 秒で薄れる
+  (`feedback.rs` の `FEEDBACK_TOAST_DURATION`)。「A-B リピートを解除」は 10 文字なので 1.2 秒、写真の時刻は ±2 秒ずれ得る。
+  A と B を決めたときの通知は 27〜30 文字で約 2.0〜2.4 秒出るので写った。動画の通知は native の overlay で、
+  1.8 秒まで残る。動画の解除 (E-9) で「薄れかけ」に写ったこととも合う。解除の処理自体は同じ関数
+  (`advance_ab_repeat`) で、帯と線が消えたことは写真で確かめられている。
+- 音楽の画面のキーが `[native-video-key]` の行に出ない: 設計どおり。この行は native presenter の窓が受けたキーの記録で、
+  音楽の画面は egui の画面なので、キーは egui の keymap で受ける。
+
+実機では確かめていないこと: 音、A だけ決めた状態での L、連続再生を入れたままのファイル移動、
+末尾 1 秒以内の A の拒否・0.25 秒未満の B の取り消し・準備中の通知 (写真で時点を狙えない。状態遷移のテストだけ)、
+音声モード (Z) をまたいだ A-B、別ウィンドウ (F12) と複数ウィンドウ。
+
 ### F11の固定表示抑制とnative chrome snapshot (§1.344)
 
 `NativeChromeSnapshot` はraw bar / context info state / 抑制対象を一体で運び、従来のbar・side-panel別更新を置換する。
@@ -4960,7 +5028,7 @@ HEAD修正前の同じ入口は`:13062` / `:13139` / `:13171` / `:13597`。
 
 `native_presenter/bottom_hud.rs`のフレーム内`Metrics` / `Layout`を唯一の下段配置ownerとする。
 HUDの実フォントで時間・速度・Norm・dB・「音声 N」を測定し、全項目が収まる場合だけ
-従来座標を使う。それ以外は固定順でリミッター → dB → 速度 → Norm → 連続再生 → ループ →
+従来座標を使う。それ以外は固定順で FX → リミッター → dB → 速度 → Norm → 連続再生 → A-B → ループ →
 音量スライダー → フレーム送り / capture一組 → マーカー一組 → 頭出しを省略する。
 まだ足りなければ時間を現在位置に短縮、次に時間を省略、最後に基本操作の幅・隙間を縮める。
 残るボタンのアイコン・ラベルは割当矩形にclipする。幅の拡大では同じ計算により復帰する。
@@ -4986,6 +5054,114 @@ detached述語・viewport経路・window / transition ownerには触れず、det
 実slider drag→省略→releaseの一度だけ確定、既存F11抑制・touch latch・測定shieldの回帰も維持する。
 snapshotは実共有row rendererを使い、3トラックの動画 / 音楽を543 / 360ptで追加する。
 既存native測定snapshotも実row rendererへ接続する。製品は起動しない。
+
+#### 狭い操作バーの「…」と速度操作（§1.1140 / §1.1141）
+
+配置 owner は動画の `bottom_hud::Layout` と音楽の `music_hud_row_layout_reserved` のまま。
+まず More なしで配置し、操作できる部品が隠れた場合だけ More（28pt と隙間約8pt）を予約して再計算する。
+dB・Limiter だけの省略では More を出さない。予約による追加の省略は幅最大36pt分に収める。
+FX の追加後は、狭い Limiter と続く dB の2組が同時に早く板へ移る場合もあるため、組数では制限しない。
+動画のフレーム送り / capture の4ボタンは組を保つ。全部収まる幅の座標は変えない。
+配置結果が隠れた項目、元の幅、時間の完全版と短縮版を持つ。時間が短縮された場合も板には完全版を出す。
+
+動画の落ちる部品は Replay、Loop、A-B、Continuous、前後マーカー、フレーム送り / capture 4個、
+Time、Speed、Norm、FX、Volume、Db、Limiter。音楽は Start、Loop、A-B、Continuous、前後マーカー、
+Time、Speed、Norm、FX、Volume、Db、Limiter。各部品の描画・入力関数をバーと板で共用する。
+FX は最初に省略する操作部品なので、FX だけが省略対象になっても More を予約する。板でも Norm と音量の間の順を保ち、
+同じ切り替え入口を呼ぶ。FX の機能・状態は[音響調整の設計 §2.4](audio-effects-bypass-1142-plan.md#24-操作と表示)に従う。
+音楽の既定測定値では885ptは圧縮配置、886ptは従来座標。885ptではまだ全操作が収まり More は不要で、
+さらに狭めて FX が落ちると More を予約する（予約によりリミッター表示も先に板へ移る場合がある）。
+板の順はバーの順なので A-B はループの右隣に置く。A-B の省略順も連続再生の次、ループの前を保つ。
+動画の Play、前後ファイル、Track、Mute、Strip、Lock、More（音楽は対応するバー専用部品）は板に移さない。
+`overflow_panel_layout` が折り返し・組の保持・狭幅での分割と縮小・高さ上限を求め、Foreground の Area 内を
+縦 ScrollArea にする。板の中の描画と入力はその clip を使う。
+
+バーの egui ID は既存値のまま、板だけ同じ ID に `overflow_panel` を加える。音楽はバーの scope ID と
+`fs_idx` も板へ渡す。配置 owner に前回の置き場所を記録し、移動した旧 ID の実 Response が押下中か
+`dragged_id` を所有している場合だけ `finish_moved_control` で操作を終える。音量は未確定値を一度だけ保存し、
+フレーム送りの hold を解除する。後の移動・release を新しい操作へ転用せず、他の ID の drag は止めない。
+バーと板の双方を描いた外側で、どちらにも無い部品の後始末を一度だけ行う。
+
+速度選択と板は共通の `PlaybackPopup { Closed, BarSpeed, Overflow, OverflowSpeed }` で管理する。
+バーの速度ボタンは BarSpeed をトグルし、「…」は Closed / BarSpeed から Overflow、
+Overflow / OverflowSpeed から Closed へ移る。板の速度ボタンは Overflow と OverflowSpeed をトグルする。
+速度を選ぶと BarSpeed は Closed、OverflowSpeed は Overflow に戻る。速度の置き場所が変わると選択を閉じ、
+板がまだあれば板だけ残す。More 消失、外側 press、source 切替、音声モード離脱、タイル入場、移動プレビュー、
+測定開始、HUD 非表示で閉じる。音楽では music view の離脱でも閉じる。
+外側 press は `any_button_press_origin` で判定し、More とバー / 板の速度ボタン自身を除く。
+共有速度 helper の bool は前後で変化した場合だけ `write_speed` で書き戻し、同じフレームの別メニューへの遷移を上書きしない。
+音声トラック、ストリップ、上部 More とは開く地点で排他にする。板を閉じればその子の速度選択も閉じる。
+
+native の前面入力矩形は `native_bottom_front_regions` に集約する。前フレームの実描画矩形を使い、
+wheel の優先順位は次のとおり。
+
+1. 子の速度選択：修飾に関係なくその UI が所有する。
+2. 板の見えている枠：修飾に関係なく板が所有する。修飾なしで速度ボタンと clip の交差内なら速度変更、
+   それ以外は板のスクロールまたは何もしない。
+3. バーの可視・操作可能な速度ボタン：修飾なしだけ速度変更。Alt / Ctrl / Shift は従来の経路へ渡す。
+4. ストリップ、通常 wheel、拡大・360 の既存操作。
+
+wheel 所有とストリップの wheel 消費・hover preview・drag 開始・シーク行 hover は同じ前面矩形を使う。
+ストリップが raw wheel を全て消費した場合だけ `smooth_scroll_delta` を0にし、一部が前面用に残る場合は維持する。
+板と子の実矩形を `last_drawn_overflow_panel_rect` / `last_drawn_speed_popup_rect` に残し、
+HUD の SetWindowRgn、デバッグ矩形、CVD indicator の障害物へ音声トラックメニューと同じ形で加える。
+速度選択の幅は min(356, コンテナ幅−16)、46pt の選択肢と隙間から列数・行数・高さを求める。
+バーまたは板の上に置き、空き高さを超えれば内部を縦スクロールにする。入力領域には実矩形を使う。
+
+gate は用途を分ける。以前の速度 popup の gate（右・ジャンプパネルと予約幅、touch handle、callout、
+tooltip repaint、seek preview、F11 抑止）は `playback_popup.is_open()` で板も含める。
+HUD の下部操作中の表示は `bottom_popup_open()` で既存の音声トラック・ストリップも含める。
+音声トラック・ストリップのメニューを開くだけで固定情報パネルを隠す変更はしない。
+板を開いた場合は速度選択と同様に固定情報パネルが一時的に隠れる。
+
+native の速度 wheel は raw delta を1つの f32 に蓄積し、±120ごとに1段とする。
+1イベント内の同じ向きの段は `NativeOverlayCommand::StepPlaybackSpeed { delta: n }` の1件にまとめる。
+方向の異なるイベントはまとめない。同名の output event を App が既存の source epoch 検査後に受け、
+player の現在速度から `step_video_playback_speed` で段を逐次適用し、最終値を1回反映・保存する。
+ParkedLive の分類は NormalWheel と同じで、活性化要求にはしない。方向反転・ボタン離脱・source 切替で端数を捨てる。
+端では値を変えず wheel を消費する。クリックや wheel では通知せず、速度キーで変化した場合だけ既存の通知を出す。
+
+音楽は通常 wheel の判定前に `music_hud_rects` から現フレームのバー配置と板の枠を一度だけ求め、描画と共有する。
+前フレームの矩形には頼らない。子選択か板が開いている間は、矩形の外も含めて全ての通常 wheel を止める。
+閉じている場合はバーの速度ボタン上の修飾なしだけを消費する。Line は1行、Point は egui の行換算ごとに
+1段とし、raw event を順番に仮の速度へ適用した最終値を `set_speed` で返す。合算した段数にはしない。
+端数は App の表示 owner が1つだけ持ち、反転・離脱・source 切替で捨てる。
+音楽 HUD のクリック・wheel による速度変更は設定へ保存しない。キーは動画・音楽とも共通の保存経路を通す。
+`video_speed_cycle` は選択肢内の2個以上を重複のない昇順で保存し、次の大きい値、無ければ先頭へ巡回する。
+隣の段と順送りの比較には共に1e-6の許容を使う。
+
+この追加の自動テストと snapshot の生成は実施済み。
+
+実機確認 (2026-12-18、サブ PC の Claude、DESKTOP-4060TI、master @ c458772b4、100%):
+幅ごとの「…」と板の中身、時間の板への移動 (動画 400 / 340pt・音楽 300pt)、速度ボタンのホイール・ダブルクリック・選択欄、
+`]` / `[`、板の中の速度ボタンは期待どおりと報告された。報告で記録された違い 4 点のコードでの判断:
+- 板の外 (動画の中央) を押して閉じると動画も一時停止する: 前からの動き。板・速度の選択欄・投影の選択欄など native の popup は、
+  押下の起点で閉じるだけでクリックを消費せず、同じクリックが canvas のクリック (§1.1147 `video_click_toggles_playback`、既定 ON) にも届く。
+  板はこの既存の閉じ方に揃えた。閉じる 1 回目を下へ通さない形にするなら、popup 全体の変更として別項目で扱う。
+- 速度ボタンの吹き出しのキー名が `[] / []` に見える: 今回の変更の不具合 (豆腐ではない)。`native_label_with_shortcut` が
+  `"{label} [{shortcut}]"` で包み、速度の 2 キー `]` / `[` を `native_joined_shortcuts` で `] / [` にするため、括弧どうしが並んで読めない。音楽の吹き出しも同じ組み立て。
+- 動画を Esc で閉じた後にメインで「初回設定」が出る: 設計どおり (依頼文の書き方の誤り)。`first_setup_visible` は閲覧の窓が開いている間
+  (`startup_notice_viewer_open`) は出さず、閉じた後に出す (§1.232、2026-10-19 から)。
+- 音楽で `]` を押すと「再生速度 x1.25」が 2 か所に出る: 今回の変更の不具合。音楽 (EguiMusic) の速度キーは `show_feedback_toast` (面の指定なし) を使い、
+  `publish_feedback_toast_with_delivery` が面の無い通知を native の overlay と egui の両方へ出す。音楽のループのキーの通知も同じ呼び方で、
+  同じ二重表示が前からあるかは未確認。音楽の `]` が `[native-video-key]` の行を残さないのは、egui の鍵の経路を通るため (設計どおり)。
+実機確認後の修正では、キー名に角括弧を含むラベルをkeymapの共通helperで `(キー: …)` とする。
+音楽の速度キー・ループ（警告を含む）・FX・A-B・連続再生・音声トラック関連・動画専用操作の警告は、
+`App::show_music_feedback` が通知を実際に描く面を決め、通常の音楽ビューはeguiのViewerだけ、
+対象の `music_vst_shell.activated` が真で前面を持つ間はnative overlayだけに送る。
+`fs_music_view_active` の意味と、Nativeの面として届くキー・HUDのnative通知、面指定なしの通知の仕様自体は変えない。
+EguiVideoの面指定の通知はnativeへ送る。nativeの出力が無いまれな失敗の間は出ない（割り切り）。
+回帰テストを追加した。
+
+実機再確認 (2026-12-18、サブ PC2 の Claude、master @ cf91a20cd、100%、結果は `C:\home\mimageviewer-subpc\v640o\1140b\results-return\`):
+速度ボタンの吹き出しは動画・音楽とも「再生速度 (ホイールで変更、ダブルクリックで x1) (キー: ] / [)」、ほかの吹き出しは
+「次のフレーム [Ctrl+Shift+→]」の形のままと報告された。短い表示は動画の `]` `[`、音楽の `]` `[` `l`・A-B ボタン・連続再生ボタン (2 回) とも
+閲覧の窓の右上に 1 個だけで、見えていたメインの窓の部分には出なかった (写真で照合)。ログの native の通知は動画の 2 回分だけで、音楽の間は 0。
+音声 VST シェルの間の通知は、キットに vst3-host が無いため確かめていない (自動テストだけ)。
+報告の「気づいたこと」の判断 (開発側の読み): A-B で A を決めた後にループのボタンが消灯 (灰色) したのは §1.1143 の設計どおり
+(APending でもループの切り替えを止め、ボタンは灰色。`ui_music_panels.rs` の `continuous_active = continuous || !ab_repeat.is_off()`)。
+連続再生を入れた後に A-B のボタンが「A」のまま暗くなったのも、連続再生中は A-B を無効として灰色にし、データは残す設計どおり。
+依頼文の「連続再生 = いちばん左のボタン」は依頼文の誤りで、いちばん左は「頭出し [W]」、連続再生は左から 5 つ目。結果への影響は無い。
 
 自動検証（2026-10-09）: 新規9件・既存音楽配置9件・測定入力13件、全lib 10,995件成功 /
 52件ignored、ui_snapshot 123件成功（直列、追加4枚と更新1枚を目視確認）。各testのexitは0。
@@ -5085,6 +5261,9 @@ nativeのfade終端は倍率適用済みの旧1.8秒/中央2.5秒とlingerの大
 という報告に対する計装。停止中・HUD 非表示だったかは未確認。表示条件・配送・起床・前面化は変えていない。
 常時有効の通常ログ（`crate::logger::log`）を次の順で読む。毎フレームの出力はしない。
 
+動画アップスケールのタスク一覧は `[TaskWindow] window=VideoUpscaleTasks` に開閉・メニュー要求・描画結果と画面履歴を記録する。
+観測のみで窓の動作は変えない。詳細と検証項目は [タスク一覧の診断ログ](task-window-diagnostics-1130-plan.md) を参照。
+
 | ログ | 読み方 |
 | --- | --- |
 | `[display-mirror] source=... enabled=... notification=...` | 入口は `NativeHudMenu` / `EguiHudMenu` / `NativeContextMenu` / `EguiContextMenu` / `Key`。`Published` は既存の通知関数を呼ぶ判断。出さない理由は `NoFullscreenIndex` / `NotImageOrVideo` / `WindowedPresentation` |
@@ -5151,6 +5330,17 @@ Ready / NoFrame は確定済み、Superseded は未確定。同じ worker の確
 実シーク・再生の開始時に解除し、EOF 再生では DSP の取得待ちへ入る前に解除する。
 音楽ビューのブックマークは従来の seek 基準、右クリックの現在位置ピンは従来の position() を保つ。
 
+実機確認 (2026-12-18、サブ PC2 の Claude、master @ c458772b4): 1 回目は送りのキー Ctrl+Shift+K / J を常駐の Notion が
+横取りして打ち切り、2 回目は送りを A / D に替えて行った (フレーム番号を描いた 24 fps の試験動画)。送ってから 1 拍おいて付けた
+ブックマークは、色の切り替わりの直後・隣り合うフレーム (7192 / 7191) を含めて画面の番号とサムネイルが一致したと報告された。
+違いは 2 種類。(1) 送りのキーの 65〜71 ms 後に B / P を続けて押すと、送る前のフレームになる。ログでは B / P が送りの
+`frame-step selected`・`FirstFrameReady` より前に処理されている。上の規則は「処理した時点で表示公開済みの PTS」なので、
+送りを受けてから新しいフレームを公開するまでの窓では送る前のフレームを返す。この窓はこの規則の対象外で、直す前も時計 (送る前の位置) を
+使っていた。キーの順序の意図に合わせるには、送りの確定までマーカーの要求を預かる形が要る (backlog の §1.1146 の「残り」)。
+(2) 送りなしの一時停止では、時計が 2 つのフレームの間 (14.0234s) で止まり、厳密 decode が target 以上の最初のフレームを採るので、
+サムネイルが表示中のフレームの 1 つ後になる。§1.1146 の前からの動き。修正前のビルドとは比べていないので、報告の症状が
+(a) 位置の基準と (b) キャッシュの取り違えのどちらだったかは実機では切り分けていない。
+
 ## フレーム送りの停止位置と再開 (§1.1150)
 
 EngineActor は `frame_step_epoch` で送りの seek 世代を識別し、通常の seek (内部の周回を含む) と
@@ -5168,6 +5358,23 @@ readiness より前の窓を扱う §1.1146 の `current_marker_secs` / `configu
 長い逆送りの override・末尾で候補なし・開始順序と出力中止・egui の readiness 送信失敗は
 §1.1151 に切り出し、音楽ビューへの切替中の競合も今回の対象外。
 範囲とループ境界での挙動は [設計書](framestep-position-1150-plan.md) §3・§4 を参照。
+
+## 送りの既存の不具合の直し (§1.1151)
+
+AvClock の `frame_step_serial` は、現在の override とフレームの serial が一致し、override が
+未解除の場合だけ送りを識別する。presenter は従来の距離判定で解除できる場合は従来どおり、
+それ以外の送りのフレームは時計を書かず override だけ解除する。egui で送りの途中に Play しても同じ。
+候補なしの映像 EOS・選択後の出力失敗は decoder がその serial の override を解除した後、
+`FrameStepUnresolved { epoch, base }` を cancel に応じながら配送する。出力失敗では残りの破棄も維持する。
+engine は送りの世代が一致するときだけ base を映像 readiness として採り、停止なら base、
+autoplay なら `max(base, 音声)` にする。decoder の終了処理は時計を書かない。
+
+送りの要求は serial・override を立てた後、音声バッファのクリアと engine の Seeking・停止意図の
+設定を済ませてから公開する。音声バッファと engine のロックは重ねない。
+egui の FirstFrameReady は lane を通さず engine に直接渡し、世代ごとの一度だけの通知を保つ。
+step_frame は境界・表示待ちで拒否する判定の後に、再生開始通知・保留 seek・DSP 取得待ちを取り消す。
+presenter の時計書き込みの競合など、変更しない経路は [設計書 §8](framestep-1151-plan.md#8-割り切りと残件-統括へ報告)、
+音楽ビュー切替は同 §5 を参照。実装後のビルド・テスト・実機確認は設計担当へ引き継ぐ。
 
 ## 音響調整の FX (§1.1142)
 

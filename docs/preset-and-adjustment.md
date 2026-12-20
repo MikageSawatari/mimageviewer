@@ -477,25 +477,32 @@ Levels (黒点/白点/中間調) → Gamma → Brightness/Contrast → Saturatio
 `AdjustParams` の一部として含まれる。カラー化自体の初期値は OFF。有効化したときは
 `MonochromeOnly` が初期選択となる。
 
-方式は `ColorizeMethod::Lut / Ai` (既定 Lut)。AI 着色は Sana Manga Coloring v1 の DirectML INT8 を使い、
-混ぜ具合 `ai_mix` は 0〜200% (既定 100%)、`ai_tags` は雰囲気・時間帯・光・彩度・配色の 5 項目 (既定はすべて「おまかせ」)。
+方式は `ColorizeMethod::Lut / Ai / LightV6Chroma / LightV6Rgb` (既定 Lut) の 4 つ。
+LUT は階調へ色を割り当て、Sana は推定色差を合成、V6 色差は原画の線・濃淡を保って色差を合成、V6 RGB はモデルの RGB を下地へ混合する。
+混ぜ具合 `ai_mix` は Sana・V6 色差が 0〜200%、V6 RGB が 0〜100% (既定 100%)。
+RGB の表示・方式切替では保存済みの 100% 超を変更せず、利用者の編集時だけ更新する。
+`ai_tags` は Sana 専用の雰囲気・時間帯・光・彩度・配色の 5 項目 (既定はすべて「おまかせ」)。
 同じ `ColorizeParams` として個別・標準・補正スロット・カラー化専用スロットへ保存する。方式を切り替えても他方の値を保持する。
-近モノクロの適用判定は両方式で共通。LUT のパレット・濃さ・トーン変換の設定は AI の推論には使わない。
+近モノクロの適用判定は 4 方式で共通。LUT のパレット・濃さ・トーン変換の設定は AI の推論には使わない。
 実判定の `ColorizeApplicability` (適用可否と p95) は summary override または final composite の判定から timing → entry へ渡す。
 パネルは現在の key に一致する entry の p95 だけを読み、画素を再走査しない。AllImages / Disabled の p95 は None とする。
 
 AI の入力 `SanaInput` は worker が raw → 消しゴム → 補正レイヤー → 隠蔽加工の edit 結果から一度だけ作る。
-BT.709 輝度を上下 0.5% のレベル補正で正規化し、短辺 512 / 長辺 1536 以内を基準に 32 の倍数へ面積縮小する。
+入力 kind `LightV6` は BT.601・濃淡補正なし・正方形 512・専用 digest。独立 runner / サービスと専用アドオンを App / UI / 出力経路へ接続済み。
+共通入口 `compose_ai` は従来の色差合成と、新しい `compose_rgb` (Lanczos3 拡大後に非乗算 RGB を混合、alpha 維持、mix は 100% が上限) を選ぶ。
+Sana は BT.709 輝度を上下 0.5% のレベル補正で正規化し、短辺 512 / 長辺 1536 以内を基準に 32 の倍数へ面積縮小する。
 色調補正や final AI の後から作り直さず、final AI・保持 cache・PDF 復元にも同じ入力を持ち回る。
-最終段ではスマートシャープ後の下地の輝度と alpha を保ち、AI 結果の色差を混ぜ具合に応じて合成してから Creative LUT → post_filter を通す。
-混ぜ具合 0% は下地の輝度を使った白黒になる。色は AI の推定であり、作品の正しい配色の復元を保証しない。
+最終段ではスマートシャープ後の下地に `compose_ai` で色差または RGB を合成し、alpha を保って Creative LUT → post_filter を通す。
+Sana・V6 色差の混ぜ具合 0% は下地の輝度を使った白黒、V6 RGB の 0% は下地と同一になる。色は AI の推定であり、作品の正しい配色の復元を保証しない。
 
-高画質モード・導入済み追加モデル・DirectML が必要。CPU だけのセッションは作らず、TensorRT 選択中も DirectML を使う。
+Sana は高画質モード・導入済み追加モデル・DirectML が必要。CPU だけのセッションは作らず、TensorRT 選択中も DirectML を使う。
+V6 は軽量・高画質モードで動く。導入済みになってから DisplayProbe の結果を待ち、Ready なら DirectML、Unavailable なら CPU を runner 構築時に固定する。
+書き出し lease は操作ごと・モデルごとに最大 1 個。共通 setup が取得・削除の対象モデルを持ち、Running 中の別モデル要求を通知して拒否する。
 利用不可・推論失敗は AI 着色なしで終端し、LUT で代用しない。Remote は着色せず、方式・混ぜ具合・タグの保存値を維持する。
 表示は NonBlocking、`BakeStage::DisplayAdjust` の書き出し・編集コピー・実体化は worker で Blocking とし、
 使えなかったページは既存の完了通知へ「AI 着色なし N 件」を足す。`Edits / Ai` の出力にはカラー化を含めない。
 モデルの導入・受付・セッション寿命は [非同期設計](async-architecture.md)、表示の待ち・仕上げ・フェードは
-[表示パイプライン §2.3](display-pipeline.md#23-表示テクスチャの優先順位-決定版)、正本と検証状況は [AI 着色計画](ai-colorize-1020-plan.md)。
+[表示パイプライン §2.3](display-pipeline.md#23-表示テクスチャの優先順位-決定版)、正本と検証状況は [Sana 計画](ai-colorize-1020-plan.md)・[4 方式の拡張計画](ai-colorize-v6-plan.md)。
 
 以下のパレット・濃さ・スクリーントーン濃淡変換は LUT 方式の処理である。
 

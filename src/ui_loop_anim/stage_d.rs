@@ -253,26 +253,34 @@ pub(super) fn preset_menu(ui: &mut egui::Ui) -> Option<PresetKind> {
     selected
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum PresetAdoption {
+    Rejected,
+    Adopted(Option<MaskJobRequest>),
+}
+
 impl Editing {
     pub(super) fn apply_builtin_preset(
         &mut self,
         state: &mut LoopAnimUiState,
         preset: PresetKind,
         subject_available: bool,
-    ) -> Result<Option<MaskJobRequest>, String> {
+    ) -> Result<PresetAdoption, String> {
         // Finish any earlier parameter gesture before creating this one undo.
         // Rejection keeps doc, selection, tools, previews and history intact.
         let applied = match apply_preset(&self.doc, preset, state.aspect) {
             Ok(applied) => applied,
             Err(error) => {
                 self.notice = error.to_string();
-                return Ok(None);
+                return Ok(PresetAdoption::Rejected);
             }
         };
         self.finish_parameters();
         self.adopt(applied.doc, false)?;
         if let Some(id) = applied.selected_layer {
-            state.select_layer(Some(id));
+            show_selected_settings(state);
+            let mode = state.canvas_mode;
+            set_canvas_target(self, state, Some(id), mode);
             // A preset creates a new editing context. Do not carry a target
             // from the previously selected layer into its new mask source.
             state.mask.target = match &mask::mask_ref(&self.doc, SlotId::Layer(id))
@@ -286,25 +294,37 @@ impl Editing {
                 _ => crate::app::LocalAdjustMaskEditTarget::None,
             };
         }
-        self.notice.clear();
+        self.notice = if preset.layer_count() == 0 {
+            format!("プリセット「{}」: カメラを置き換えました", preset.label())
+        } else {
+            let effects = self.doc.layers[..preset.layer_count()]
+                .iter()
+                .map(|layer| layer.effect.kind().label())
+                .collect::<Vec<_>>()
+                .join("・");
+            format!(
+                "プリセット「{}」を入れました: {effects}。今の効果に足しました",
+                preset.label()
+            )
+        };
         match applied.follow_up {
-            PresetFollowUp::None => Ok(None),
-            PresetFollowUp::Subject if subject_available => {
-                Ok(Some(MaskJobRequest::preset_subject()))
-            }
+            PresetFollowUp::None => Ok(PresetAdoption::Adopted(None)),
+            PresetFollowUp::Subject if subject_available => Ok(PresetAdoption::Adopted(Some(
+                MaskJobRequest::preset_subject(),
+            ))),
             PresetFollowUp::Subject => {
                 self.notice = "被写体を選ぶには編集用の追加ファイルが必要です".into();
-                Ok(None)
+                Ok(PresetAdoption::Adopted(None))
             }
             PresetFollowUp::Brush => {
-                state.export_view = false;
-                state.mask.active = true;
-                state.mask.show = true;
                 state.mask.tool = crate::app::LocalAdjustMaskTool::Brush;
                 state.mask.target = crate::app::LocalAdjustMaskEditTarget::Base;
                 state.mask.paint = true;
-                self.notice = "動かす所を塗ってください".into();
-                Ok(None)
+                self.notice = format!(
+                    "動かす所を塗ってください。揺らぎと光の走りは別々に塗ります。{}",
+                    self.notice
+                );
+                Ok(PresetAdoption::Adopted(None))
             }
         }
     }

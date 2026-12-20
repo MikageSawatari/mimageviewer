@@ -226,55 +226,60 @@ impl Dialog {
         }
         let mut action = None;
         let mut open = true;
-        crate::os_theme::with_dark_context_style(ctx, || {
-            egui::Window::new("ループアニメーションの書き出し")
-                .id(id)
-                .order(egui::Order::Foreground)
-                .collapsible(false)
-                .resizable(true)
-                .default_pos(screen.min + egui::vec2(60.0, 40.0))
-                .default_size(egui::vec2(540.0, 440.0).min(max_size))
-                .min_size(egui::vec2(360.0, 200.0).min(max_size))
-                .max_size(max_size)
-                .constrain_to(bounds)
-                .fade_in(false)
-                .open(&mut open)
-                .show(ctx, |ui| {
-                    let footer_height = self.measure_footer(ui, "before", enter);
-                    let frame_bottom = egui::Frame::window(ui.style()).total_margin().bottom;
-                    let body_height = (ui.available_height() - footer_height)
-                        .min(bounds.bottom() - frame_bottom - ui.cursor().top() - footer_height)
-                        .max(1.0);
-                    ui.spacing_mut().scroll.floating_allocated_width =
-                        ui.spacing().scroll.bar_inner_margin + ui.spacing().scroll.bar_width;
-                    let body = egui::ScrollArea::vertical()
-                        .id_salt("loop_anim_export_body")
-                        .max_height(body_height)
-                        .min_scrolled_height(0.0)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            if self.draw_settings(ui) {
-                                action = Some(Action::ChooseFolder);
-                            }
-                        });
-                    #[cfg(test)]
-                    ctx.data_mut(|data| {
-                        data.insert_temp(
-                            egui::Id::unique("loop_anim_export_scroll_layout"),
-                            crate::test_ui::scroll_layout::ScrollLayout::from_output(&body),
-                        )
-                    });
-                    #[cfg(not(test))]
-                    let _ = body;
-                    let updated_footer = self.measure_footer(ui, "after", enter);
-                    if (updated_footer - footer_height).abs() > 0.5 / ctx.pixels_per_point() {
-                        ctx.request_discard("loop animation export footer changed");
-                    }
-                    if let Some(chosen) = self.draw_footer(ui, enter) {
-                        action = Some(chosen);
-                    }
+        egui::Window::new("ループアニメーションの書き出し")
+            .id(id)
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(true)
+            .default_pos(screen.min + egui::vec2(60.0, 40.0))
+            .default_size(egui::vec2(540.0, 620.0).min(max_size))
+            .min_size(egui::vec2(360.0, 200.0).min(max_size))
+            .max_size(max_size)
+            .constrain_to(bounds)
+            .fade_in(false)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                #[cfg(test)]
+                ctx.data_mut(|data| {
+                    data.insert_temp(
+                        egui::Id::unique("loop_export_colors"),
+                        (ui.visuals().window_fill(), ui.visuals().text_color()),
+                    )
                 });
-        });
+                let footer_height = self.measure_footer(ui, "before", enter);
+                let frame_bottom = egui::Frame::window(ui.style()).total_margin().bottom;
+                let body_height = (ui.available_height() - footer_height)
+                    .min(bounds.bottom() - frame_bottom - ui.cursor().top() - footer_height)
+                    .max(1.0);
+                ui.spacing_mut().scroll.floating_allocated_width =
+                    ui.spacing().scroll.bar_inner_margin + ui.spacing().scroll.bar_width;
+                let body = egui::ScrollArea::vertical()
+                    .id_salt("loop_anim_export_body")
+                    .max_height(body_height)
+                    .min_scrolled_height(0.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        if self.draw_settings(ui) {
+                            action = Some(Action::ChooseFolder);
+                        }
+                    });
+                #[cfg(test)]
+                ctx.data_mut(|data| {
+                    data.insert_temp(
+                        egui::Id::unique("loop_anim_export_scroll_layout"),
+                        crate::test_ui::scroll_layout::ScrollLayout::from_output(&body),
+                    )
+                });
+                #[cfg(not(test))]
+                let _ = body;
+                let updated_footer = self.measure_footer(ui, "after", enter);
+                if (updated_footer - footer_height).abs() > 0.5 / ctx.pixels_per_point() {
+                    ctx.request_discard("loop animation export footer changed");
+                }
+                if let Some(chosen) = self.draw_footer(ui, enter) {
+                    action = Some(chosen);
+                }
+            });
         if !open || escape {
             action = Some(Action::Cancel);
         }

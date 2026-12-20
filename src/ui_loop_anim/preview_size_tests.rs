@@ -59,6 +59,7 @@ mod gpu_tests {
             );
             let phase = match phase {
                 "dialog" => LoopAnimPhase::ExportDialog {
+                    frozen_phase: 0.375,
                     edit,
                     dialog: export_dialog::Dialog::new(
                         &doc,
@@ -72,6 +73,7 @@ mod gpu_tests {
                     let (job, _terminal, _cancel) =
                         DepthExportJob::<LoopAnimExportOutcome>::controlled_typed_for_test();
                     LoopAnimPhase::Exporting {
+                        frozen_phase: 0.375,
                         edit,
                         operation: exporting::Operation {
                             job,
@@ -86,6 +88,7 @@ mod gpu_tests {
                     }
                 }
                 "done" => LoopAnimPhase::ExportDone {
+                    frozen_phase: 0.375,
                     edit,
                     summary: exporting::Summary {
                         path: app.tmp.path().join("output.mp4"),
@@ -106,11 +109,16 @@ mod gpu_tests {
                 origin: LoopAnimOrigin::New,
                 export_options: options,
             };
+            let started = Instant::now();
+            session.ui.playback = Playback::Playing {
+                started,
+                position: 0.1,
+            };
             let mut rects = Vec::new();
             // Area's first pass measures its size with an invisible painter
             // (callbacks become Noop). Keep the same Context/session and inspect
             // the following visible pass, as other modal fixtures warm up first.
-            for pass in 0..2 {
+            for pass in 0..3 {
                 ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
@@ -124,15 +132,33 @@ mod gpu_tests {
                         let (close, job, _) = draw_session_with_input(
                             ui.ctx(),
                             &mut session,
-                            Instant::now(),
+                            started + std::time::Duration::from_millis(pass * 1375),
                             &app.keymap,
                             Some(&render),
                             false,
+                            crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
                         )
                         .unwrap();
                         assert!(!close && job.is_none());
+                        assert_eq!(
+                            ui.ctx().data(|data| data.get_temp::<f32>(egui::Id::unique(
+                                "loop_anim_frozen_canvas_phase"
+                            ))),
+                            Some(0.375)
+                        );
                         if pass == 1 {
                             rects = callback_rects(ui.ctx());
+                            assert!(
+                                super::super::tests::modal_text_shapes(ui.ctx()).iter().all(
+                                    |text| {
+                                        !matches!(
+                                            text.galley.job.text.as_str(),
+                                            "編集" | "プレビュー"
+                                        )
+                                    }
+                                ),
+                                "frozen child phases must not have two-view headings"
+                            );
                         }
                     },
                 )

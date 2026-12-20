@@ -177,6 +177,28 @@ codex exec resume "$SID" -o /tmp/codex-2.txt - < /tmp/codex-prompt.txt > /tmp/co
 - 分からない場合はユーザーに「基準コミットはどこにしますか?」と聞く。推測で `HEAD~1` を決め打ちしない
   (直近 1 コミット以外にもレビュー対象があるケースが多い)。
 
+### UI を変えたブランチのレビュー (画像を渡す)
+
+画面の見た目・配置・文言を変えたブランチでは、コードのレビューに加えて、描いた画面の画像を渡す
+(2026-12-19 から。経緯とチェックリストは [ui-review-checklist.md](ui-review-checklist.md))。
+
+- 渡す画像は `tests/snapshots/*.png` の該当画像 (切り替えのある画面は各状態)。無ければ egui_kittest で撮る。
+  master に無いブランチの画像は `git show <ブランチ>:tests/snapshots/<名前>.png > <scratchpad>/<名前>.png` で取り出す。
+- `codex exec` の `-i <png>` で添付する。複数なら `-i` を繰り返す。`-i` は値を続けて取るので、
+  **stdin のプロンプトを表す `-` を `-i` の直後に置かない**。間に `-o <FILE>` などを挟む
+  (2026-12-19 に codex-cli 0.179.0 で、下の並びで 2 枚とも読めたことを確かめた)。
+  ```bash
+  codex exec --model gpt-6.3-astra -c 'model_reasoning_effort="high"' --sandbox read-only \
+    -c 'mcp_servers.mimageviewer.enabled=false' \
+    -i <scratchpad>/a.png -i <scratchpad>/b.png \
+    -o <scratchpad>/codex-ui-review.txt - < <scratchpad>/prompt.txt
+  ```
+- `codex exec resume` にも `-i` がある (再開後のプロンプトに付く)。修正後の画像を見せ直すときに使う。
+- 依頼文には [ui-review-checklist.md §2.6](ui-review-checklist.md#26-依頼文に入れる段-codexagy-共通) の段を入れる。
+  **1 段目 (画像だけを見て、初めて使う人として各部品が何をするか・どこに効くかを書く) をコードを読む前に置く。**
+  可能なら 1 段目だけを先に頼み、答えが返ってから同じセッションの resume で 2 段目 (設計の意図と比べる) を頼む。
+  意図を同じ依頼文に書くと、1 段目が意図に引っ張られる。
+
 ### 結果の扱い
 
 Codex の出力は `[P1]` / `[P2]` / `[P3]` のような severity 付きで返る。指摘 1 件ごとに:

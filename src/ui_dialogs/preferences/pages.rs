@@ -353,9 +353,11 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
             egui::RichText::new(
                 "画像を見るときの自動アップスケール・ノイズ除去と、白黒漫画モデル・AI 着色に効きます。\n\
              表示が重い、オンボード GPU、低スペック環境では「なし」を推奨します。\n\
-             軽量は高速汎用と漫画トーン保持モデルのみを使用し、ノイズ除去は実行しません。\n\
-             高画質では写真・イラスト・質感保持モデルとノイズ除去、白黒漫画モデルと AI 着色も使えます。\n\
-             追加モデルが無い場合は、確定後に取得の画面が開きます。\n\
+             軽量では高速汎用・漫画トーン保持モデルと AI 着色 (V6) を使えます。ノイズ除去は実行しません。\n\
+             高画質では写真・イラスト・質感保持モデルとノイズ除去、白黒漫画モデルと AI 着色 (Sana / V6) も使えます。\n\
+             AI 着色の Sana モデルには「高画質」が必要です。\n\
+             「高画質」を選び、その追加モデルが無い場合は、確定後に取得の画面が開きます。\n\
+             AI 着色のモデルは補正パネルか、拡張と診断の「AI 着色モデル」から別に追加します。\n\
              消しゴムや補正の被写体マスクなど編集ツールの AI、動画アップスケールは\n\
              この設定の影響を受けません。",
             )
@@ -8387,6 +8389,434 @@ fn draw_ai_gpu_info(
 /// The page owns the displayed title; the shared editor and fixtures reuse it.
 pub(super) const UPSCALE_SELECT_HEADING: &str = "条件でモデルを選ぶ";
 
+#[derive(Debug, PartialEq, Eq)]
+enum CurrentBackendNote {
+    PackUnavailable,
+    ChangePending,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct CurrentBackendLine {
+    label: &'static str,
+    note: Option<CurrentBackendNote>,
+}
+
+/// 保存済みの owner の段階を表示する。下書きで未導入の TensorRT を選ぶ場合は
+/// 従来どおり未導入の注記を優先し、変更待ちの注記は出さない。I/O・状態取得はしない。
+fn trt_current_backend_label(
+    state: &PreferencesState,
+    selected: crate::ai::AiBackend,
+) -> CurrentBackendLine {
+    use crate::ai::trt_worker_lifecycle::TrtWorkerPhase;
+
+    if selected == crate::ai::AiBackend::TensorRt && !state.trt_pack_installed {
+        return CurrentBackendLine {
+            label: "現在動作中: DirectML",
+            note: Some(CurrentBackendNote::PackUnavailable),
+        };
+    }
+    let label = match state.trt_worker_phase {
+        TrtWorkerPhase::Attached => "現在動作中: TensorRT (ワーカー稼働中)",
+        TrtWorkerPhase::Starting => "現在動作中: TensorRT (起動中)",
+        TrtWorkerPhase::Eligible if state.trt_pack_installed => {
+            "現在動作中: TensorRT (対応する AI 処理のときに起動します)"
+        }
+        TrtWorkerPhase::Disabled | TrtWorkerPhase::Eligible | TrtWorkerPhase::Failed => {
+            "現在動作中: DirectML"
+        }
+    };
+    CurrentBackendLine {
+        label,
+        note: state
+            .ai_backend_change_pending(selected)
+            .then_some(CurrentBackendNote::ChangePending),
+    }
+}
+
+fn draw_trt_current_backend(
+    ui: &mut egui::Ui,
+    state: &PreferencesState,
+    selected: crate::ai::AiBackend,
+) {
+    let line = trt_current_backend_label(state, selected);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(line.label);
+        match line.note {
+            Some(CurrentBackendNote::PackUnavailable) => {
+                ui.colored_label(
+                    egui::Color32::from_rgb(220, 160, 50),
+                    "(パックが未インストールのため TensorRT は使用されません)",
+                );
+            }
+            Some(CurrentBackendNote::ChangePending) => {
+                ui.colored_label(
+                    egui::Color32::from_rgb(120, 180, 220),
+                    "(OK を押すと反映、再起動不要)",
+                );
+            }
+            None => {}
+        }
+    });
+}
+
+fn trt_pack_update_message(state: &PreferencesState) -> Option<&'static str> {
+    if !state.trt_pack_installed {
+        return None;
+    }
+    let engines = state.trt_builtin_engines.as_deref()?;
+    if crate::ai::model_catalog::TRT_WORKER_MODELS
+        .iter()
+        .all(|kind| engines.contains(*kind))
+    {
+        return None;
+    }
+    if engines.engine_set == Some(crate::ai::trt_engine_table::ENGINE_SET_ALL_STANDARD) {
+        Some(
+            "TensorRT のエンジンのファイルが足りません。パックを更新すると直ります。\n(最大 約 151 MB)",
+        )
+    } else {
+        Some(
+            "パックの更新があります。更新すると「高速汎用」と「写真 (2 倍)」も TensorRT で動きます (約 151 MB)",
+        )
+    }
+}
+
+fn draw_trt_pack_update(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    if let Some(message) = trt_pack_update_message(state) {
+        ui.label(message);
+        if ui.button("パックを更新").clicked() {
+            state.trt_install_requested =
+                Some(crate::ai::tensorrt_installer::InstallOperation::Update);
+        }
+    }
+}
+
+#[cfg(test)]
+mod trt_stage2c_preferences_tests {
+    use super::*;
+
+    fn state(engine_set: Option<u32>, missing: bool) -> PreferencesState {
+        let mut state = PreferencesState::for_trt_ui_test(&crate::settings::Settings::default());
+        state.trt_pack_installed = true;
+        let mut engines = crate::ai::tensorrt_pack::BuiltinEngineSet::for_test(engine_set);
+        if missing {
+            engines.usable_kinds.pop();
+        }
+        state.trt_builtin_engines = Some(std::sync::Arc::new(engines));
+        state
+    }
+
+    #[test]
+    fn trt_update_guidance_distinguishes_legacy_missing_files_complete_and_pending() {
+        for engine_set in [None, Some(99)] {
+            assert_eq!(
+                trt_pack_update_message(&state(engine_set, false)),
+                Some(
+                    "パックの更新があります。更新すると「高速汎用」と「写真 (2 倍)」も TensorRT で動きます (約 151 MB)"
+                )
+            );
+        }
+        assert_eq!(
+            trt_pack_update_message(&state(Some(2), true)),
+            Some(
+                "TensorRT のエンジンのファイルが足りません。パックを更新すると直ります。\n(最大 約 151 MB)"
+            )
+        );
+        assert_eq!(trt_pack_update_message(&state(Some(2), false)), None);
+        let mut pending = state(None, false);
+        pending.trt_builtin_engines = None;
+        assert_eq!(trt_pack_update_message(&pending), None);
+        pending = state(None, false);
+        pending.trt_pack_installed = false;
+        assert_eq!(trt_pack_update_message(&pending), None);
+    }
+
+    #[test]
+    fn trt_update_button_requests_update_without_changing_draft() {
+        use egui_kittest::kittest::Queryable;
+        let mut draft = state(None, false);
+        draft.settings.ai_backend = Some("tensorrt".into());
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(560., 180.))
+            .build_ui_state(
+                |root, state| {
+                    egui::CentralPanel::default().show(root, |ui| draw_trt_pack_update(ui, state));
+                },
+                draft,
+            );
+        harness.run();
+        harness.get_by_label("パックを更新").click();
+        harness.run();
+        assert_eq!(
+            harness.state().trt_install_requested,
+            Some(crate::ai::tensorrt_installer::InstallOperation::Update)
+        );
+        assert_eq!(
+            harness.state().settings.ai_backend.as_deref(),
+            Some("tensorrt")
+        );
+    }
+
+    mod gpu_tests {
+        fn snapshot(name: &str, missing: bool, theme: crate::os_theme::ResolvedTheme) {
+            let mut state = super::state(if missing { Some(2) } else { None }, missing);
+            let mut ready = false;
+            let mut harness = crate::test_ui::builder()
+                .with_size(egui::vec2(560., 180.))
+                .build_ui(move |root| {
+                    crate::test_ui::full_viewport_ui(root, |root| {
+                        crate::os_theme::apply_resolved(root.ctx(), theme);
+                        if !ready {
+                            crate::ui_fonts::configure_fonts(root.ctx());
+                            ready = true;
+                            root.ctx().request_repaint();
+                            return;
+                        }
+                        egui::CentralPanel::default()
+                            .show(root, |ui| super::draw_trt_pack_update(ui, &mut state));
+                    });
+                });
+            harness.run();
+            harness.snapshot(name);
+        }
+        #[test]
+        fn trt_stage2c_legacy_update_light() {
+            snapshot(
+                "trt_stage2c_legacy_update_light",
+                false,
+                crate::os_theme::ResolvedTheme::Light,
+            );
+        }
+        #[test]
+        fn trt_stage2c_missing_files_dark() {
+            snapshot(
+                "trt_stage2c_missing_files_dark",
+                true,
+                crate::os_theme::ResolvedTheme::Dark,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod trt_1159_current_backend_tests {
+    use super::*;
+    use crate::ai::AiBackend;
+    use crate::ai::tensorrt_pack::BuiltinEngineSet;
+    use crate::ai::trt_worker_lifecycle::TrtWorkerPhase;
+
+    fn state(phase: TrtWorkerPhase) -> PreferencesState {
+        let mut settings = crate::settings::Settings::default();
+        settings.ai_backend = Some("tensorrt".into());
+        let mut state = PreferencesState::for_trt_ui_test(&settings);
+        state.trt_pack_installed = true;
+        state.trt_worker_phase = phase;
+        state
+    }
+
+    #[test]
+    fn trt_1159_current_backend_label_table() {
+        use TrtWorkerPhase::{Attached, Disabled, Eligible, Failed, Starting};
+
+        let directml = "現在動作中: DirectML";
+        let eligible = "現在動作中: TensorRT (対応する AI 処理のときに起動します)";
+        let starting = "現在動作中: TensorRT (起動中)";
+        let attached = "現在動作中: TensorRT (ワーカー稼働中)";
+        let legacy = BuiltinEngineSet::for_test(None);
+        let complete = BuiltinEngineSet::for_test(Some(2));
+        let mut partial = complete.clone();
+        partial.usable_kinds.truncate(1);
+        let empty = BuiltinEngineSet::default();
+        // 最後の列は [パック未導入, 導入済み]。更新案内の有無は行の判定と独立。
+        let cases = [
+            (Disabled, None, [directml, directml]),
+            (Disabled, Some(complete.clone()), [directml, directml]),
+            (Failed, None, [directml, directml]),
+            (Failed, Some(complete.clone()), [directml, directml]),
+            (Attached, None, [attached, attached]),
+            (Attached, Some(empty.clone()), [attached, attached]),
+            (Starting, None, [starting, starting]),
+            (Starting, Some(empty.clone()), [starting, starting]),
+            (Eligible, None, [directml, eligible]),
+            (Eligible, Some(legacy), [directml, eligible]),
+            (Eligible, Some(partial), [directml, eligible]),
+            (Eligible, Some(complete), [directml, eligible]),
+            (Eligible, Some(empty), [directml, eligible]),
+        ];
+        for (phase, engines, labels) in cases {
+            for installed in [false, true] {
+                for saved in [AiBackend::DirectMl, AiBackend::TensorRt] {
+                    for selected in [AiBackend::DirectMl, AiBackend::TensorRt] {
+                        let mut state = state(phase);
+                        state.trt_pack_installed = installed;
+                        state.trt_builtin_engines = engines.clone().map(std::sync::Arc::new);
+                        state.saved_ai_backend = saved;
+                        state.settings.ai_backend = Some(selected.as_str().into());
+                        let expected = if !installed && selected == AiBackend::TensorRt {
+                            CurrentBackendLine {
+                                label: directml,
+                                note: Some(CurrentBackendNote::PackUnavailable),
+                            }
+                        } else {
+                            CurrentBackendLine {
+                                label: labels[usize::from(installed)],
+                                note: (selected != saved)
+                                    .then_some(CurrentBackendNote::ChangePending),
+                            }
+                        };
+                        assert_eq!(
+                            trt_current_backend_label(&state, selected),
+                            expected,
+                            "phase={phase:?}, engines={engines:?}, installed={installed}, saved={saved:?}, selected={selected:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn assert_current_backend_drawn(phase: TrtWorkerPhase, label: &str) {
+        use egui_kittest::kittest::Queryable;
+
+        let mut draft = state(phase);
+        // 下書きだけ DirectML に変えても、保存済みの owner の段階を表示する。
+        draft.settings.ai_backend = Some("directml".into());
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(560., 180.))
+            .build_ui_state(
+                |root, state| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        draw_trt_current_backend(ui, state, AiBackend::DirectMl);
+                    });
+                },
+                draft,
+            );
+        harness.run();
+        harness.get_by_label(label);
+        harness.get_by_label("(OK を押すと反映、再起動不要)");
+    }
+
+    #[test]
+    fn trt_1159_eligible_label_is_drawn() {
+        assert_current_backend_drawn(
+            TrtWorkerPhase::Eligible,
+            "現在動作中: TensorRT (対応する AI 処理のときに起動します)",
+        );
+    }
+
+    #[test]
+    fn trt_1159_starting_label_is_drawn() {
+        assert_current_backend_drawn(TrtWorkerPhase::Starting, "現在動作中: TensorRT (起動中)");
+    }
+
+    #[test]
+    fn trt_1159_saved_tensorrt_has_no_pending_note() {
+        use egui_kittest::kittest::Queryable;
+
+        for (phase, label) in [
+            (
+                TrtWorkerPhase::Eligible,
+                "現在動作中: TensorRT (対応する AI 処理のときに起動します)",
+            ),
+            (TrtWorkerPhase::Starting, "現在動作中: TensorRT (起動中)"),
+        ] {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(560., 180.))
+                .build_ui_state(
+                    |root, state| {
+                        egui::CentralPanel::default().show(root, |ui| {
+                            draw_trt_current_backend(ui, state, AiBackend::TensorRt);
+                        });
+                    },
+                    state(phase),
+                );
+            harness.run();
+            harness.get_by_label(label);
+            assert!(
+                harness
+                    .query_by_label("(OK を押すと反映、再起動不要)")
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn trt_1159_unavailable_pack_shows_warning_without_pending_note() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut draft = state(TrtWorkerPhase::Eligible);
+        draft.trt_pack_installed = false;
+        draft.saved_ai_backend = AiBackend::DirectMl;
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(560., 180.))
+            .build_ui_state(
+                |root, state| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        draw_trt_current_backend(ui, state, AiBackend::TensorRt);
+                    });
+                },
+                draft,
+            );
+        harness.run();
+        harness.get_by_label("現在動作中: DirectML");
+        harness.get_by_label("(パックが未インストールのため TensorRT は使用されません)");
+        assert!(
+            harness
+                .query_by_label("(OK を押すと反映、再起動不要)")
+                .is_none()
+        );
+    }
+
+    mod gpu_tests {
+        use super::*;
+
+        fn snapshot(name: &str, phase: TrtWorkerPhase, theme: crate::os_theme::ResolvedTheme) {
+            let state = state(phase);
+            let mut ready = false;
+            let mut harness = crate::test_ui::builder()
+                .with_size(egui::vec2(560., 180.))
+                .build_ui(move |root| {
+                    crate::test_ui::full_viewport_ui(root, |root| {
+                        crate::os_theme::apply_resolved(root.ctx(), theme);
+                        if !ready {
+                            crate::ui_fonts::configure_fonts(root.ctx());
+                            ready = true;
+                            root.ctx().request_repaint();
+                            return;
+                        }
+                        egui::CentralPanel::default().show(root, |ui| {
+                            draw_trt_current_backend(ui, &state, AiBackend::TensorRt);
+                        });
+                    });
+                });
+            harness.run();
+            harness.snapshot(name);
+        }
+
+        #[test]
+        fn trt_1159_eligible_light() {
+            snapshot(
+                "trt_1159_eligible_light",
+                TrtWorkerPhase::Eligible,
+                crate::os_theme::ResolvedTheme::Light,
+            );
+        }
+
+        #[test]
+        fn trt_1159_starting_dark() {
+            snapshot(
+                "trt_1159_starting_dark",
+                TrtWorkerPhase::Starting,
+                crate::os_theme::ResolvedTheme::Dark,
+            );
+        }
+    }
+}
+
 /// AI 推論バックエンド (DirectML / TensorRT) の選択ページ。
 ///
 /// Phase 3 アーキテクチャ:
@@ -8432,13 +8862,6 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
          (アップスケール 1.5-2.7x、ノイズ除去 2.6-2.8x)。",
     );
     ui.add_space(4.0);
-    ui.label(
-        egui::RichText::new(
-            "※「高速汎用」と 2 倍の写真モデルは TensorRT を選択しても DirectML で動作します。",
-        )
-        .size(12.0)
-        .color(ui.visuals().weak_text_color()),
-    );
     ui.add_space(8.0);
 
     ui.separator();
@@ -8501,40 +8924,7 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.add_space(8.0);
 
     // 現在の動作状態 (ホットリロード対応 = 再起動不要)
-    let current_label = if state.trt_worker_active {
-        "TensorRT (ワーカー稼働中)"
-    } else {
-        "DirectML"
-    };
-    // TensorRT を選択しているが pack が未インストールの場合、UI 上で「実際には
-    // DirectML で動作する」ことを明示する。lifecycle owner も pack status を
-    // `Disabled(PackUnavailable)` として保持し、AI demand ごとの再検査はしない。
-    let trt_unavailable = new_choice == AiBackend::TensorRt && !state.trt_pack_installed;
-    let pending_change = if trt_unavailable {
-        false
-    } else {
-        match new_choice {
-            AiBackend::TensorRt => !state.trt_worker_active,
-            AiBackend::DirectMl | AiBackend::Cpu => state.trt_worker_active,
-        }
-    };
-    ui.horizontal_wrapped(|ui| {
-        if trt_unavailable {
-            ui.label("現在動作中: DirectML");
-            ui.colored_label(
-                egui::Color32::from_rgb(220, 160, 50),
-                "(パックが未インストールのため TensorRT は使用されません)",
-            );
-        } else {
-            ui.label(format!("現在動作中: {current_label}"));
-            if pending_change {
-                ui.colored_label(
-                    egui::Color32::from_rgb(120, 180, 220),
-                    "(OK を押すと反映、再起動不要)",
-                );
-            }
-        }
-    });
+    draw_trt_current_backend(ui, state, new_choice);
     ui.add_space(8.0);
 
     // TensorRT 詳細
@@ -8547,34 +8937,36 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
         if !state.trt_pack_installed {
             // pack 未インストール
             ui.colored_label(
-                egui::Color32::from_rgb(220, 100, 100),
+                ui.visuals().error_fg_color,
                 "❌ TensorRT パックが未インストールです",
             );
             ui.add_space(4.0);
             ui.label(
-                "TensorRT 高速化パック (約 1.97 GB) を GitHub からダウンロードします。\n\
-                 完了後、次回起動時に TensorRT が自動で有効になります。",
+                "TensorRT 高速化パック (約 2.36 GB) を GitHub からダウンロードします。\n\
+                 完了後、TensorRT がその場で自動的に有効になります。",
             );
             ui.add_space(8.0);
             if ui
                 .button("TensorRT パックをダウンロード (即時実行)")
                 .on_hover_text(
-                    "押すとすぐダウンロードを開始します。\n\
+                    "確認画面で「開始」を押すとダウンロードします。\n\
                      OK / キャンセルとは無関係です。\n\n\
                      GitHub Releases から CUDA / cuDNN / TensorRT runtime と \
-                     事前ビルド済み AI エンジンをダウンロードします (約 1.97 GB)。\n\
+                     事前ビルド済み AI エンジンをダウンロードします (約 2.36 GB)。\n\
                      対応 GPU: RTX 30 / 40 / 50 シリーズ。",
                 )
                 .clicked()
             {
-                state.start_trt_install_requested = true;
+                state.trt_install_requested =
+                    Some(crate::ai::tensorrt_installer::InstallOperation::Install);
             }
         } else {
             // pack インストール済み
             ui.colored_label(
-                egui::Color32::from_rgb(100, 200, 100),
+                ui.visuals().text_color(),
                 format!("✓ パック展開済み ({} MiB)", state.trt_pack_size_mib),
             );
+            draw_trt_pack_update(ui, state);
             ui.add_space(8.0);
 
             // パック削除 / 再 DL 管理
@@ -8814,17 +9206,42 @@ pub(super) fn page_manga_addon(ui: &mut egui::Ui, state: &mut PreferencesState) 
 }
 
 pub(super) fn page_sana_colorize_addon(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    use crate::ai::sana_colorize::input::AiColorizeInputKind;
     (state.directml_display_starter)(ui.ctx());
     anchored(ui, state, "sana-colorize-addon/manage", |ui, state| {
-        let (download, remove, folder) = super::super::sana_colorize_addon::draw_preferences(
-            ui,
-            &state.sana_colorize_view,
-            state.settings.ai_feature_mode,
-        );
-        state.sana_colorize_download_requested |= download;
-        state.sana_colorize_remove_requested |= remove;
-        state.sana_colorize_folder_requested |= folder;
+        draw_ai_colorize_addon_preferences(ui, state, AiColorizeInputKind::Sana);
     });
+    ui.separator();
+    anchored(ui, state, "light-v6-colorize-addon/manage", |ui, state| {
+        draw_ai_colorize_addon_preferences(ui, state, AiColorizeInputKind::LightV6);
+    });
+}
+
+fn draw_ai_colorize_addon_preferences(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    model: crate::ai::sana_colorize::input::AiColorizeInputKind,
+) {
+    use crate::ai::sana_colorize::input::AiColorizeInputKind;
+    let view = match model {
+        AiColorizeInputKind::Sana => &state.sana_colorize_view,
+        AiColorizeInputKind::LightV6 => &state.light_v6_colorize_view,
+    };
+    let (download, remove, folder) = super::super::sana_colorize_addon::draw_preferences_for(
+        ui,
+        view,
+        state.settings.ai_feature_mode,
+        model,
+    );
+    if download {
+        state.sana_colorize_download_requested = Some(model);
+    }
+    if remove {
+        state.sana_colorize_remove_requested = Some(model);
+    }
+    if folder {
+        state.sana_colorize_folder_requested = Some(model);
+    }
 }
 
 /// 編集用追加パック (オノマトペ向けフォント + 被写体分離モデル) の管理ページ。
@@ -9691,6 +10108,37 @@ pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
                     s.video_loop = !matches!(current, crate::settings::VideoLoopMode::Off);
                 }
             });
+        });
+        anchored(ui, state, "video/speed-cycle", |ui, state| {
+            let s = &mut state.settings;
+            s.video_speed_cycle =
+                crate::settings::sanitized_video_speed_cycle(&s.video_speed_cycle);
+            ui.label("速度の順送り");
+            ui.horizontal_wrapped(|ui| {
+                for speed in crate::video::clock::PLAYBACK_SPEED_CHOICES {
+                    let mut selected = s.video_speed_cycle.contains(&speed);
+                    let enabled = !selected || s.video_speed_cycle.len() > 2;
+                    if ui
+                        .add_enabled(
+                            enabled,
+                            egui::Checkbox::new(
+                                &mut selected,
+                                crate::video::clock::format_playback_speed(speed),
+                            ),
+                        )
+                        .changed()
+                    {
+                        if selected {
+                            s.video_speed_cycle.push(speed);
+                        } else {
+                            s.video_speed_cycle.retain(|value| *value != speed);
+                        }
+                        s.video_speed_cycle =
+                            crate::settings::sanitized_video_speed_cycle(&s.video_speed_cycle);
+                    }
+                }
+            });
+            ui.small("順送りのキーで、選んだ速度を小さい順に切り替えます。");
         });
         anchored(ui, state, "video/start-muted", |ui, state| {
             let s = &mut state.settings;
@@ -14373,6 +14821,168 @@ mod ai_model_info_tests {
         assert!(STARTS.with(|starts| starts.get()) > 0);
     }
 
+    fn ai_colorize_v6_preferences_fixture(installed: bool) -> PreferencesState {
+        let mut state = PreferencesState::for_commit(
+            &Settings::default(),
+            #[cfg(windows)]
+            &[],
+        );
+        let mut app = crate::app::setup_app_for_test();
+        app.sana_colorize_addon = crate::sana_colorize_addon::SanaColorizeAddon::new(
+            r"C:\mIV\addons\sana-colorize".into(),
+        );
+        app.light_v6_colorize_addon = crate::light_v6_colorize_addon::LightV6ColorizeAddon::new(
+            r"C:\mIV\addons\light-v6-colorize".into(),
+        );
+        let mut sana = crate::sana_colorize_addon::Snapshot::installed_for_test(1).state;
+        let mut v6 = crate::light_v6_colorize_addon::Snapshot::installed_for_test(1).state;
+        if let crate::sana_colorize_addon::InstallationState::Installed(models) = &mut sana {
+            models.bytes = 2_700_000_000;
+        }
+        if let crate::light_v6_colorize_addon::InstallationState::Installed(models) = &mut v6 {
+            models.bytes = 191_335_312;
+        }
+        app.sana_colorize_addon
+            .queue_completion_for_test(if installed {
+                sana
+            } else {
+                crate::sana_colorize_addon::InstallationState::Missing
+            });
+        app.light_v6_colorize_addon
+            .queue_completion_for_test(if installed {
+                v6
+            } else {
+                crate::light_v6_colorize_addon::InstallationState::Missing
+            });
+        app.sana_colorize_addon.poll();
+        app.light_v6_colorize_addon.poll();
+        use crate::ai::sana_colorize::input::AiColorizeInputKind;
+        state.sana_colorize_view = app.ai_colorize_preferences_view(AiColorizeInputKind::Sana);
+        state.light_v6_colorize_view =
+            app.ai_colorize_preferences_view(AiColorizeInputKind::LightV6);
+        assert_eq!(state.sana_colorize_view.size.is_some(), installed);
+        assert_eq!(state.light_v6_colorize_view.size.is_some(), installed);
+        state
+    }
+
+    #[test]
+    fn ai_colorize_v6_preferences_rows_route_download_remove_and_folder_to_model() {
+        use crate::ai::sana_colorize::input::AiColorizeInputKind;
+        for (label, installed) in [
+            ("ダウンロード", false),
+            ("削除", true),
+            ("フォルダを開く", true),
+        ] {
+            for (index, model) in [AiColorizeInputKind::Sana, AiColorizeInputKind::LightV6]
+                .into_iter()
+                .enumerate()
+            {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(1093.0, 1400.0))
+                    .build_ui_state(
+                        |ui, state| page_sana_colorize_addon(ui, state),
+                        ai_colorize_v6_preferences_fixture(installed),
+                    );
+                harness.run();
+                harness.get_by_label(super::super::super::sana_colorize_addon::DIALOG_TITLE);
+                harness.get_by_label("AI 着色モデル (V6)");
+                assert_eq!(
+                    harness
+                        .get_all_by_label(if installed {
+                            "導入済みです"
+                        } else {
+                            "未導入です"
+                        })
+                        .count(),
+                    2
+                );
+                harness
+                    .get_all_by_label(label)
+                    .nth(index)
+                    .expect("both model rows")
+                    .click();
+                harness.run();
+                let state = harness.state();
+                assert_eq!(
+                    state.sana_colorize_download_requested,
+                    (label == "ダウンロード").then_some(model)
+                );
+                assert_eq!(
+                    state.sana_colorize_remove_requested,
+                    (label == "削除").then_some(model)
+                );
+                assert_eq!(
+                    state.sana_colorize_folder_requested,
+                    (label == "フォルダを開く").then_some(model)
+                );
+            }
+        }
+    }
+
+    mod gpu_tests {
+        #[test]
+        fn ai_colorize_v6_preferences_rows_snapshots() {
+            use super::*;
+            let mut results = egui_kittest::SnapshotResults::default();
+            for (name, theme, installed) in [
+                (
+                    "preferences_ai_colorize_v6_missing_light",
+                    crate::os_theme::ResolvedTheme::Light,
+                    false,
+                ),
+                (
+                    "preferences_ai_colorize_v6_installed_dark",
+                    crate::os_theme::ResolvedTheme::Dark,
+                    true,
+                ),
+            ] {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(1093.0, 1400.0))
+                    .build_ui_state(
+                        move |ui, state| {
+                            crate::os_theme::apply_resolved(ui.ctx(), theme);
+                            page_sana_colorize_addon(ui, state);
+                        },
+                        ai_colorize_v6_preferences_fixture(installed),
+                    );
+                harness.run();
+                harness.snapshot(name);
+                results.extend(harness.take_snapshot_results());
+            }
+            results.unwrap();
+        }
+
+        #[test]
+        fn hq_preferences_mode_choices_available_snapshot_dark() {
+            use super::*;
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(620.0, 110.0))
+                .build_ui_state(
+                    |root_ui, selected| {
+                        crate::os_theme::apply_resolved(
+                            root_ui.ctx(),
+                            crate::os_theme::ResolvedTheme::Dark,
+                        );
+                        crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
+                            egui::CentralPanel::default().show(root_ui, |ui| {
+                                draw_ai_feature_modes(
+                                    ui,
+                                    selected,
+                                    crate::hq_model_addon::Admission::Downloaded,
+                                );
+                            });
+                        });
+                    },
+                    AiFeatureMode::HighQuality,
+                );
+            harness.run();
+            harness.snapshot("hq_preferences_mode_choices_available_dark");
+        }
+    }
+
     #[test]
     fn backend_gpu_information_shows_pending_failure_memory_kind_and_creation_route() {
         for theme in [
@@ -14510,37 +15120,6 @@ mod ai_model_info_tests {
                     page_editing_addon(ui, &mut state);
                 });
             }
-        }
-    }
-
-    mod gpu_tests {
-        use super::*;
-
-        #[test]
-        fn hq_preferences_mode_choices_available_snapshot_dark() {
-            let mut harness = crate::test_ui::builder()
-                .with_context_setup(crate::ui_fonts::configure_fonts)
-                .with_size(egui::vec2(620.0, 110.0))
-                .build_ui_state(
-                    |root_ui, selected| {
-                        crate::os_theme::apply_resolved(
-                            root_ui.ctx(),
-                            crate::os_theme::ResolvedTheme::Dark,
-                        );
-                        crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
-                            egui::CentralPanel::default().show(root_ui, |ui| {
-                                draw_ai_feature_modes(
-                                    ui,
-                                    selected,
-                                    crate::hq_model_addon::Admission::Downloaded,
-                                );
-                            });
-                        });
-                    },
-                    AiFeatureMode::HighQuality,
-                );
-            harness.run();
-            harness.snapshot("hq_preferences_mode_choices_available_dark");
         }
     }
 
@@ -15274,6 +15853,11 @@ mod tests {
                     KeyAction::VideoLoop,
                     "動画のループ方式を順".to_string(),
                     "動画のループ方式".to_string(),
+                ),
+                (
+                    KeyAction::VideoSpeedCycle,
+                    "決めた再生速度を順".to_string(),
+                    "決めた再生速度".to_string(),
                 ),
                 (
                     KeyAction::VideoScaleFilterNext,

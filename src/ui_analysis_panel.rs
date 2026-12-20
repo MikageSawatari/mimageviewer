@@ -1030,7 +1030,7 @@ impl App {
             if self.analysis_grayscale {
                 self.keymap
                     .ui_chord_label(crate::keymap::KeyAction::FsPixelGrid)
-                    .map(|key| format!(" [{key}]"))
+                    .map(|key| crate::keymap::format_shortcut_label("", Some(&key)))
                     .unwrap_or_default()
             } else {
                 String::new()
@@ -1038,7 +1038,7 @@ impl App {
             if self.analysis_mosaic_grid {
                 self.keymap
                     .ui_chord_label(crate::keymap::KeyAction::FsLoupeLockToggle)
-                    .map(|key| format!(" [{key}]"))
+                    .map(|key| crate::keymap::format_shortcut_label("", Some(&key)))
                     .unwrap_or_default()
             } else {
                 String::new()

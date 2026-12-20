@@ -23,8 +23,11 @@ struct Frame {
     paint: vec4<f32>, crop: vec4<f32>,
     // work width,height,short edge, layer count
     work: vec4<f32>, underlay: vec4<f32>,
-    // freeze array index, freeze constant, unused, unused
+    // freeze array index, freeze constant, displacement enabled, unused
     freeze: vec4<f32>, layers: array<Layer,8>, editing: vec4<f32>,
+    overlay_base: vec4<f32>, overlay_edge: vec4<f32>,
+    // x: physical pixels per egui point; remaining elements reserved.
+    overlay_metrics: vec4<f32>,
 };
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var masks: texture_2d_array<f32>;
@@ -42,29 +45,33 @@ struct Frame {
 @group(0) @binding(13) var stroke_preview_7: texture_2d<f32>;
 @group(0) @binding(14) var stroke_preview_8: texture_2d<f32>;
 const TAU: f32 = 6.283185307179586;
-fn hash4(p: vec4<f32>) -> f32 {
-    return fract(sin(dot(p,vec4(127.1,311.7,74.7,269.5)))*43758.5453);
+fn lattice_random4(cell: vec4<i32>) -> f32 {
+    // Integer corner identities must agree across adjacent cell queries.
+    let xy=hash_u32(hash_u32(bitcast<u32>(cell.x))^bitcast<u32>(cell.y));
+    let xyz=hash_u32(xy^bitcast<u32>(cell.z));
+    return f32(hash_u32(xyz^bitcast<u32>(cell.w))>>8u)/16777216.;
 }
 fn noise2(p: vec2<f32>, seed: f32) -> f32 {
-    // Flow seeds are folded to 0..1023 in Rust before conversion to f32, so
-    // hash4's dot product retains the contribution from each spatial cell.
-    let cell=floor(p); let f=fract(p); let u=f*f*(3.-2.*f);
-    let a=hash4(vec4(cell,seed,0.));
-    let b=hash4(vec4(cell+vec2(1.,0.),seed,0.));
-    let c=hash4(vec4(cell+vec2(0.,1.),seed,0.));
-    let d=hash4(vec4(cell+vec2(1.,1.),seed,0.));
+    // Form shared corners in integer space before mixing the folded seed.
+    // This avoids floating-point dot/sin reassociation changing corner values.
+    let cell=vec2<i32>(floor(p)); let f=fract(p); let u=f*f*(3.-2.*f);
+    let s=u32(seed);
+    let a=cell_random(cell,s,0u);
+    let b=cell_random(cell+vec2<i32>(1,0),s,0u);
+    let c=cell_random(cell+vec2<i32>(0,1),s,0u);
+    let d=cell_random(cell+vec2<i32>(1,1),s,0u);
     return mix(mix(a,b,u.x),mix(c,d,u.x),u.y)*2.-1.;
 }
 fn fbm2(p: vec2<f32>) -> f32 {
-    return (noise2(p,0.)+.5*noise2(p*2.+vec2(19.1,7.3),11.7))/1.5;
+    return (noise2(p,0.)+.5*noise2(p*2.+vec2(19.1,7.3),11.))/1.5;
 }
 fn noise4(p: vec4<f32>) -> f32 {
-    let cell=floor(p); let f=fract(p); let u=f*f*(3.-2.*f);
+    let cell=vec4<i32>(floor(p)); let f=fract(p); let u=f*f*(3.-2.*f);
     var value=0.;
     for(var i=0u;i<16u;i+=1u) {
-        let b=vec4(f32(i&1u),f32((i>>1u)&1u),f32((i>>2u)&1u),f32((i>>3u)&1u));
-        let w=mix(vec4(1.)-u,u,b);
-        value+=hash4(cell+b)*w.x*w.y*w.z*w.w;
+        let b=vec4<i32>(i32(i&1u),i32((i>>1u)&1u),i32((i>>2u)&1u),i32((i>>3u)&1u));
+        let w=mix(vec4(1.)-u,u,vec4<f32>(b));
+        value+=lattice_random4(cell+b)*w.x*w.y*w.z*w.w;
     }
     return value*2.-1.;
 }
@@ -100,7 +107,10 @@ fn hash_u32(value: u32) -> u32 {
     h=(h^(h>>15u))*0x846ca68bu; return h^(h>>16u);
 }
 fn cell_random(cell: vec2<i32>, seed: u32, stream: u32) -> f32 {
-    let h=hash_u32(bitcast<u32>(cell.x)^hash_u32(bitcast<u32>(cell.y))^hash_u32(seed+stream*0x9e3779b9u));
+    // Mix each component before the next so y==seed cannot cancel a whole row.
+    let xy=hash_u32(hash_u32(bitcast<u32>(cell.x))^bitcast<u32>(cell.y));
+    let seeded=hash_u32(xy^seed);
+    let h=hash_u32(seeded^stream);
     return f32(h>>8u)/16777216.;
 }
 fn seed_u32(halves: vec2<f32>) -> u32 {
@@ -272,11 +282,42 @@ fn displacement(layer: Layer, p: vec2<f32>) -> vec2<f32> {
     }
     return vec2(0.);
 }
+fn flow_sample_permission(layer: Layer, p: vec2<f32>) -> f32 {
+    let moving=1.-mask_at(frame.freeze.x,frame.freeze.y,p)*frame.freeze.z;
+    return moving*mask_at(layer.header.y,layer.header.z,p);
+}
+struct FlowSourceSample { weighted_color: vec4<f32>, permission: f32 };
+fn flow_source_sample(layer: Layer, p: vec2<f32>) -> FlowSourceSample {
+    // Match sample_source's texel-center clamp, but filter color and permission
+    // together. A forbidden texel never contributes color to the footprint.
+    let half_pixel=.5/frame.work.xy;
+    let pixel=clamp(p,half_pixel,vec2(1.)-half_pixel)*frame.work.xy-.5;
+    let origin=vec2<i32>(floor(pixel)); let f=fract(pixel);
+    var result=FlowSourceSample(vec4(0.),0.);
+    for(var y=0;y<2;y+=1) {
+        for(var x=0;x<2;x+=1) {
+            let index=clamp(origin+vec2(x,y),vec2(0),vec2<i32>(frame.work.xy)-vec2(1));
+            let center=(vec2<f32>(index)+.5)/frame.work.xy;
+            let permission=flow_sample_permission(layer,center);
+            let b=select(1.-f.x,f.x,x==1)*select(1.-f.y,f.y,y==1);
+            result.weighted_color+=b*permission*textureLoad(source,index,0);
+            result.permission+=b*permission;
+        }
+    }
+    return result;
+}
+fn flow_phase_color(sample: FlowSourceSample, destination: f32, base: vec4<f32>) -> vec4<f32> {
+    let denominator=max(destination,.000001);
+    let ratio=clamp(sample.permission/denominator,0.,1.);
+    // Equivalent to ratio*(weighted_color/permission)+(1-ratio)*base.
+    // This fused form also handles a wholly forbidden footprint without 0/0.
+    return sample.weighted_color/max(sample.permission,denominator)+(1.-ratio)*base;
+}
 @fragment fn fs_main(v: Vertex) -> @location(0) vec4<f32> {
     let q=(v.position.xy-frame.paint.xy)/frame.paint.zw;
     if any(q<vec2(0.)) || any(q>vec2(1.)) {discard;}
     let p=mix(frame.crop.xy,frame.crop.zw,q);
-    let moving=1.-mask_at(frame.freeze.x,frame.freeze.y,p);
+    let moving=1.-mask_at(frame.freeze.x,frame.freeze.y,p)*frame.freeze.z;
     var delta=vec2(0.);
     for(var i=0u;i<u32(frame.work.w);i+=1u) {
         let l=frame.layers[i];
@@ -296,10 +337,12 @@ fn displacement(layer: Layer, p: vec2<f32>) -> vec2<f32> {
             }
             // Spatial eta must enter BOTH phases and their weights.
             let f1=fract(l.time.z+eta); let f2=fract(f1+.5);
-            let w1=1.-abs(2.*f1-1.); let w2=1.-abs(2.*f2-1.);
             let direction=field*l.params.x/frame.work.xy;
-            let c=w1*sample_source(p-delta-direction*(f1-.5))
-                +w2*sample_source(p-delta-direction*(f2-.5));
+            let q1=p-delta-direction*(f1-.5); let q2=p-delta-direction*(f2-.5);
+            let w1=1.-abs(2.*f1-1.); let w2=1.-abs(2.*f2-1.);
+            let base=sample_source(p-delta);
+            let c=w1*flow_phase_color(flow_source_sample(l,q1),weight,base)
+                +w2*flow_phase_color(flow_source_sample(l,q2),weight,base);
             total+=weight; flow_color+=weight*c;
         }
     }
@@ -319,12 +362,31 @@ fn displacement(layer: Layer, p: vec2<f32>) -> vec2<f32> {
             opaque=particle_over(opaque,l,p,mask_at(l.header.y,l.header.z,p));
         }
     }
-    var overlay=0.;
-    if frame.editing.y == -2. {overlay=mask_at(frame.freeze.x,frame.freeze.y,p);}
-    if frame.editing.y>=0. && frame.editing.y<frame.work.w {
-        let i=u32(frame.editing.y); let l=frame.layers[i];
-        overlay=mask_at(l.header.y,l.header.z,p);
+    // Only the selected editing mask incurs the four extra samples.
+    if frame.editing.y == -2. || (frame.editing.y>=0. && frame.editing.y<frame.work.w) {
+        var selector=frame.freeze.xy;
+        if frame.editing.y>=0. {
+            selector=frame.layers[u32(frame.editing.y)].header.yz;
+        }
+        let overlay=mask_at(selector.x,selector.y,p);
+        opaque=mix(opaque,frame.overlay_base.rgb,clamp(overlay,0.,1.)*frame.overlay_base.a);
+        // Differences over one logical screen pixel avoid derivative
+        // uniformity requirements after the effect branches above.
+        let step=vec2(max(frame.overlay_metrics.x,.001))/frame.paint.zw;
+        let left=mask_at(selector.x,selector.y,p-vec2(step.x,0.));
+        let right=mask_at(selector.x,selector.y,p+vec2(step.x,0.));
+        let top=mask_at(selector.x,selector.y,p-vec2(0.,step.y));
+        let bottom=mask_at(selector.x,selector.y,p+vec2(0.,step.y));
+        // Per-logical-pixel one-sided slopes cover hard interpolated steps
+        // whose center lies beyond the transition ramp.
+        let sided=vec2(max(abs(right-overlay),abs(overlay-left)),max(abs(bottom-overlay),abs(overlay-top)));
+        let gradient=length(sided);
+        if gradient>0.000001 {
+            let distance=abs(overlay-.5)/gradient;
+            // 2 logical pixels wide, with a half-pixel antialias fringe.
+            let edge=1.-smoothstep(1.,1.5,distance);
+            opaque=mix(opaque,frame.overlay_edge.rgb,edge*frame.overlay_edge.a);
+        }
     }
-    opaque=mix(opaque,vec3(.25,.65,1.),clamp(overlay,0.,1.)*.3);
     return vec4(clamp(opaque,vec3(0.),vec3(1.)),1.);
 }

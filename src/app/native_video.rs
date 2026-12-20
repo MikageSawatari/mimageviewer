@@ -1901,7 +1901,11 @@ impl App {
             })
         {
             if self.fs_music_view_active(fs_idx) {
-                self.show_feedback_warning(message.to_string());
+                self.show_music_feedback(
+                    Some(fs_idx),
+                    message.to_string(),
+                    crate::feedback::FeedbackKind::Warning,
+                );
             } else {
                 self.show_native_video_overlay_warning(message.to_string(), false);
             }
@@ -3467,12 +3471,21 @@ impl App {
         reason: &'static str,
         history_trigger: crate::app::HistoryTrigger,
     ) -> bool {
+        if self.native_video_source_swap_pending.is_some()
+            && !self.current_context_holds_source_swap_output()
+        {
+            return false;
+        }
+
         let target_path = match self.items.get(target_idx).cloned() {
             Some(GridItem::Video(path)) => path,
             _ => {
                 // pending 中に画像などへ移動した場合は、保持していた native presenter を
                 // 解放して通常の fullscreen 遷移に任せる。
-                self.native_video_source_swap_pending = None;
+                if self.native_video_source_swap_pending.is_some() {
+                    self.reset_native_video_input_press_state();
+                    self.native_video_source_swap_pending = None;
+                }
                 return false;
             }
         };
@@ -3764,6 +3777,7 @@ impl App {
                     }
                     if let Some(window_id) = parked_live_window_id {
                         if let Some(pending) = self.native_video_source_swap_pending.take() {
+                            self.reset_native_video_input_press_state();
                             pending.native_output.set_navigation_preview(None);
                         }
                         crate::logger::log(format!(
@@ -3775,6 +3789,9 @@ impl App {
                     return self.close_fullscreen_to_page_list_for_user();
                 }
                 crate::video::NativeVideoOutputEvent::Window(event) => {
+                    if self.route_native_video_parked_live_window_input(ctx, fs_idx, &event) {
+                        continue;
+                    }
                     if let Some(owner) = self.handle_native_video_window_event(ctx, fs_idx, event) {
                         return Some(owner);
                     }
@@ -3802,6 +3819,7 @@ impl App {
                     }
                     if let Some(window_id) = parked_live_window_id {
                         if let Some(pending) = self.native_video_source_swap_pending.take() {
+                            self.reset_native_video_input_press_state();
                             pending.native_output.set_navigation_preview(None);
                         }
                         crate::logger::log(format!(
@@ -3922,7 +3940,7 @@ impl App {
         pending_window_id.is_none() || pending_window_id == current_parked_input_window_id
     }
 
-    /// F12 の入口が、現在 mount 中の context 所有 source-swap を見ているか。
+    /// F12 / tag-field の入口が、入力 stamp の一致する source-swap を見ているか。
     /// owner=None は mounted/active の共通 stamp なので、active bundle が unmount 中の
     /// root 処理からは所有扱いしない (review-v2.3.0 追補3: 角度B-1)。
     #[cfg(windows)]
@@ -3934,6 +3952,51 @@ impl App {
                     && (self.native_video_parked_live_input_window_id.is_some()
                         || !self.other_active_viewer_context_contains_video())
             })
+    }
+
+    /// Resource ownership, including a mounted parked owner outside its input poll.
+    /// This is distinct from the legacy input-stamp gate above (F12/tag-field admission).
+    #[cfg(windows)]
+    pub(crate) fn current_context_holds_source_swap_output(&self) -> bool {
+        self.native_video_source_swap_pending
+            .as_ref()
+            .is_some_and(|pending| {
+                self.native_video_swap_owner_matches_current_context(pending.parked_live_window_id)
+            })
+    }
+
+    /// All phases of one native swap share this owner identity.
+    #[cfg(windows)]
+    fn native_video_swap_owner_matches_current_context(
+        &self,
+        parked_window_id: Option<u64>,
+    ) -> bool {
+        match parked_window_id {
+            Some(window_id) => self
+                .locate_window_context(window_id)
+                .is_some_and(|(id, _)| id == self.projected_viewer_context_id()),
+            None => {
+                self.native_video_parked_live_input_window_id.is_none()
+                    && !self.other_active_viewer_context_contains_video()
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn current_context_owns_ready_native_video_swap(&self) -> bool {
+        self.video_tile_swap_pending
+            .as_ref()
+            .is_some_and(|pending| {
+                self.native_video_swap_owner_matches_current_context(pending.parked_live_window_id)
+            })
+            || self
+                .native_video_fast_swap_pending
+                .as_ref()
+                .is_some_and(|pending| {
+                    self.native_video_swap_owner_matches_current_context(
+                        pending.parked_live_window_id,
+                    )
+                })
     }
 
     #[cfg(windows)]
@@ -4039,6 +4102,7 @@ impl App {
             return false;
         }
         if let Some(pending) = self.native_video_source_swap_pending.take() {
+            self.reset_native_video_input_press_state();
             pending.native_output.set_navigation_preview(None);
             crate::logger::log(format!(
                 "[native-video] parked deferred source swap discarded: \
@@ -4155,6 +4219,7 @@ impl App {
             || !matches!(self.items.get(target_idx), Some(GridItem::Video(path)) if path == &target_path)
         {
             if let Some(pending) = self.native_video_source_swap_pending.take() {
+                self.reset_native_video_input_press_state();
                 pending.native_output.set_navigation_preview(None);
             }
             let item_kind = self
@@ -4173,6 +4238,7 @@ impl App {
 
         if !pending.native_output.reusable_for_swap() {
             if let Some(pending) = self.native_video_source_swap_pending.take() {
+                self.reset_native_video_input_press_state();
                 pending.native_output.set_navigation_preview(None);
             }
             crate::logger::log(format!(
@@ -4213,6 +4279,7 @@ impl App {
             let now = std::time::Instant::now();
             if now >= deadline {
                 if let Some(pending) = self.native_video_source_swap_pending.take() {
+                    self.reset_native_video_input_press_state();
                     pending.native_output.set_navigation_preview(None);
                 }
                 crate::logger::log(format!(
@@ -4391,6 +4458,9 @@ impl App {
         if reason == "tile" {
             if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&target_idx) {
                 player.set_playing_with_origin(false, crate::video::PlaybackStartOrigin::UserPlay);
+            }
+            if !self.video_tile_mode_active {
+                self.close_music_playback_controls();
             }
             self.video_tile_mode_active = true;
             self.video_tile_swap_pending = Some(VideoTileSwapPending {
@@ -5076,6 +5146,28 @@ impl App {
         )
     }
 
+    /// End the input lifetime of an output that is being destroyed, never transferred.
+    #[cfg(windows)]
+    pub(super) fn reset_native_video_input_press_state(&mut self) {
+        self.native_video_front_synced_hwnd = 0;
+        self.native_video_front_last_raise = None;
+        self.native_video_front_recover_after_external_foreground = false;
+        self.native_video_pointer_down = None;
+        self.native_video_context_menu_dismiss_click_started_at = None;
+        self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
+        self.native_video_middle_press_start = None;
+        self.native_video_last_move_client = None;
+    }
+
+    #[cfg(windows)]
+    pub(super) fn current_context_owns_native_video_output(&self) -> bool {
+        self.fs_cache.values().any(|entry| {
+            matches!(entry,
+                FsCacheEntry::Video { player, .. } if player.native_source_epoch().is_some()
+            )
+        }) || self.current_context_holds_source_swap_output()
+    }
+
     #[cfg(windows)]
     pub(super) fn native_video_close_active_for_main_backdrop(
         &self,
@@ -5613,6 +5705,9 @@ impl App {
     /// Item departure for a host exchange. Keep the reader's still caches and queues.
     #[cfg(windows)]
     pub(super) fn retire_media_item_for_detached_host_exchange(&mut self, fs_idx: usize) {
+        if self.current_context_owns_native_video_output() {
+            self.reset_native_video_input_press_state();
+        }
         self.save_all_video_resume_positions();
         self.cleanup_normalize_state_for_fs_idx(fs_idx);
         self.close_video_seek_strip(crate::video::seek_strip::SeekStripCloseCause::VideoChanged);
@@ -5704,6 +5799,7 @@ impl App {
         match event {
             // Placement completion/failure is lifecycle bookkeeping from an in-flight presenter
             // operation, not user input. Dropping it can leave pending switch state stale.
+            Ev::FinishVolumeDrag { .. } => true,
             Ev::PlacementReady { .. }
             | Ev::PlacementCommitted { .. }
             | Ev::PlacementRetired { .. }
@@ -5823,13 +5919,16 @@ impl App {
             // Emitted both when the user finishes dragging the VST panel and when a saved position
             // is clamped back inside changed bounds. The drag already requests activation through
             // the left-button path above, so the renderer half must not add a second request.
+            Ev::FinishVolumeDrag { .. } => false,
             Ev::SetVst3PanelPos { .. } => false,
             // No presenter produces this today. Default-deny until one does.
             Ev::SetVst3PanelVisible { .. } => false,
             // Both producers are user input (Ctrl+wheel and the HUD column buttons), but neither
             // has requested activation while parked since R2. Telling them apart needs provenance
             // in the payload, which is a change this fix does not need; see backlog §1.131.
-            Ev::TileColumnsDelta { .. } | Ev::NormalWheel { .. } => false,
+            Ev::TileColumnsDelta { .. } | Ev::NormalWheel { .. } | Ev::StepPlaybackSpeed { .. } => {
+                false
+            }
             // Events that carry their own cause: ask the cause, not the variant. The presenter
             // converts a plain wheel into `NavigateItem`; an explicit strip close carries its
             // own dismissal cause, while transient HUD visibility is classified above.
@@ -5929,6 +6028,113 @@ impl App {
         !Self::native_video_output_event_is_parked_live_maintenance(event)
             && !Self::native_video_output_event_is_parked_live_left_button(event, true)
             && !Self::native_video_output_event_is_parked_live_left_button(event, false)
+            && !matches!(
+                event,
+                crate::video::NativeVideoOutputEvent::Window(
+                    crate::video::native_window::NativeVideoWindowEvent::MouseActivationEaten(_)
+                )
+            )
+    }
+
+    #[cfg(windows)]
+    fn route_native_video_parked_live_window_input(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        event: &crate::video::native_window::NativeVideoWindowEvent,
+    ) -> bool {
+        use crate::ring_shortcut::RightDragOwner;
+        use crate::video::native_window::{
+            NativeVideoMouseButton, NativeVideoWindowEvent as WinEv,
+        };
+
+        if self.fullscreen_idx != Some(fs_idx) {
+            return false;
+        }
+        let parked = self.native_video_parked_live_input_window_id;
+        let eaten = matches!(event, WinEv::MouseActivationEaten(_));
+        let left = match event {
+            WinEv::MouseButton(button)
+                if button.button == NativeVideoMouseButton::Left && !button.double_click =>
+            {
+                Some(button.down)
+            }
+            _ => None,
+        };
+        if !eaten && (parked.is_none() || left.is_none()) {
+            return false;
+        }
+        if eaten || left == Some(true) {
+            // There is only one native video output, including while it is held
+            // by source-swap pending. Never pair its old press with a later up.
+            self.native_video_pointer_down = None;
+            let owner = parked
+                .map(RightDragOwner::DetachedWindow)
+                .unwrap_or(RightDragOwner::Root);
+            self.cancel_native_video_right_drag_on_primary_press(ctx, fs_idx, owner);
+        }
+        if let Some(window_id) = parked {
+            if eaten {
+                self.native_video_parked_live_left_down_window_id = None;
+                self.queue_native_video_parked_live_activation_request(
+                    ctx,
+                    fs_idx,
+                    window_id,
+                    "activation_click",
+                );
+            } else if left == Some(true) {
+                self.native_video_parked_live_left_down_window_id = Some(window_id);
+            } else {
+                if self.native_video_parked_live_left_down_window_id == Some(window_id) {
+                    self.queue_native_video_parked_live_activation_request(
+                        ctx,
+                        fs_idx,
+                        window_id,
+                        "left_click",
+                    );
+                }
+                self.native_video_parked_live_left_down_window_id = None;
+            }
+        } else if self.fs_context_menu_idx.take().is_some() {
+            ctx.request_repaint();
+        }
+        true
+    }
+
+    #[cfg(windows)]
+    fn cancel_native_video_right_drag_on_primary_press(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        owner: crate::ring_shortcut::RightDragOwner,
+    ) -> bool {
+        if !self.right_drag_in_progress_for_owner(
+            owner,
+            crate::ring_shortcut::RightDragContext::VideoFullscreen,
+        ) || !self.cancel_mouse_right_drag_on_primary_press(owner, true)
+        {
+            return false;
+        }
+        // Native release ownership survives egui idle and ParkedLive restoration.
+        self.native_video_secondary_press_start = NativeVideoSecondaryPress::Consumed;
+        if let Some(pending) = self
+            .native_video_source_swap_pending
+            .as_ref()
+            .filter(|pending| {
+                pending.target_idx == fs_idx
+                    && Self::parked_source_swap_poll_owner_matches(
+                        pending.parked_live_window_id,
+                        self.native_video_parked_live_input_window_id,
+                    )
+            })
+        {
+            pending.native_output.set_ring_guide_overlay(None);
+            pending.native_output.set_ring_picker_overlay(None);
+        } else {
+            self.clear_native_video_ring_guide_overlay(ctx);
+            self.clear_native_video_mouse_gesture_overlay(ctx);
+        }
+        true
     }
 
     #[cfg(windows)]
@@ -5968,6 +6174,12 @@ impl App {
             && !self.native_video_output_event_allowed_while_parked_live(event)
             && !Self::native_video_output_event_is_parked_live_left_button(event, true)
             && !Self::native_video_output_event_is_parked_live_left_button(event, false)
+            && !matches!(
+                event,
+                crate::video::NativeVideoOutputEvent::Window(
+                    crate::video::native_window::NativeVideoWindowEvent::MouseActivationEaten(_)
+                )
+            )
     }
 
     #[cfg(windows)]
@@ -6145,26 +6357,12 @@ impl App {
             );
             return None;
         }
+        if let crate::video::NativeVideoOutputEvent::Window(window_event) = &event
+            && self.route_native_video_parked_live_window_input(ctx, fs_idx, window_event)
+        {
+            return None;
+        }
         if let Some(window_id) = self.native_video_parked_live_input_window_id {
-            if Self::native_video_output_event_is_parked_live_left_button(&event, true) {
-                self.native_video_parked_live_left_down_window_id = Some(window_id);
-                crate::logger::log(format!(
-                    "[native-video] parked-live left-down captured: idx={fs_idx} window_id={window_id}"
-                ));
-                return None;
-            }
-            if Self::native_video_output_event_is_parked_live_left_button(&event, false) {
-                if self.native_video_parked_live_left_down_window_id == Some(window_id) {
-                    self.queue_native_video_parked_live_activation_request(
-                        ctx,
-                        fs_idx,
-                        window_id,
-                        "left_click",
-                    );
-                }
-                self.native_video_parked_live_left_down_window_id = None;
-                return None;
-            }
             if Self::native_video_output_event_is_parked_live_hud_click_activation(&event) {
                 self.native_video_parked_live_left_down_window_id = None;
                 self.queue_native_video_parked_live_activation_request(
@@ -7107,6 +7305,9 @@ impl App {
             crate::video::NativeVideoOutputEvent::ToggleContinuous => {
                 self.cycle_video_continuous_mode_common(ctx, fs_idx);
             }
+            crate::video::NativeVideoOutputEvent::FinishVolumeDrag { volume } => {
+                self.handle_native_video_set_volume_command(ctx, fs_idx, volume, true);
+            }
             crate::video::NativeVideoOutputEvent::SetVolume { volume, persist } => {
                 self.handle_native_video_set_volume_command(ctx, fs_idx, volume, persist);
             }
@@ -7184,6 +7385,9 @@ impl App {
             }
             crate::video::NativeVideoOutputEvent::SetPlaybackSpeed { speed } => {
                 self.handle_video_playback_speed_command(ctx, fs_idx, speed);
+            }
+            crate::video::NativeVideoOutputEvent::StepPlaybackSpeed { delta } => {
+                self.step_video_playback_speed(ctx, fs_idx, delta);
             }
             crate::video::NativeVideoOutputEvent::CopyFrameToClipboard => {
                 self.copy_video_frame_to_clipboard(fs_idx);
@@ -7268,7 +7472,7 @@ impl App {
                 self.mark_native_video_hud_activity(ctx);
             }
             crate::video::NativeVideoOutputEvent::ToggleAudioEffects => {
-                self.toggle_audio_effects_bypass(ctx);
+                self.toggle_audio_effects_bypass(ctx, VideoKeyActionSurface::Native);
                 self.mark_native_video_hud_activity(ctx);
             }
             crate::video::NativeVideoOutputEvent::ToggleNormalize => {
@@ -7316,6 +7520,8 @@ impl App {
             .map(crate::ring_shortcut::RightDragOwner::DetachedWindow)
             .unwrap_or(crate::ring_shortcut::RightDragOwner::Root);
         match event {
+            // The validated normal/pending output routes consume this before dispatch.
+            crate::video::native_window::NativeVideoWindowEvent::MouseActivationEaten(_) => {}
             crate::video::native_window::NativeVideoWindowEvent::CloseRequested { generation } => {
                 if !self.accept_native_video_close(fs_idx, generation, "window_close_requested") {
                     return None;
@@ -7485,7 +7691,12 @@ impl App {
             crate::video::native_window::NativeVideoWindowEvent::MouseLeave => {
                 self.native_video_pointer_down = None;
                 self.native_video_context_menu_dismiss_click_started_at = None;
-                self.native_video_secondary_press_start = None;
+                if matches!(
+                    self.native_video_secondary_press_start,
+                    NativeVideoSecondaryPress::Pending { .. }
+                ) {
+                    self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
+                }
                 self.native_video_middle_press_start = None;
                 let gesture_was_active = self.mouse_gesture.is_some();
                 self.cancel_mouse_ring_flick();
@@ -8869,6 +9080,31 @@ impl App {
     }
 
     #[cfg(windows)]
+    /// Apply relative input at the App owner, never against a presenter metadata snapshot.
+    pub(super) fn step_video_playback_speed(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        delta: i32,
+    ) {
+        let mut current = match self.fs_cache.get(&fs_idx) {
+            Some(FsCacheEntry::Video { player, .. }) => player.playback_speed(),
+            _ => self.video_playback_speed,
+        };
+        let before = current;
+        for _ in 0..delta.unsigned_abs() {
+            let Some(next) = crate::video::clock::step_playback_speed(current, delta.signum())
+            else {
+                break;
+            };
+            current = next;
+        }
+        if current != before {
+            self.handle_video_playback_speed_command(ctx, fs_idx, current);
+        }
+    }
+
+    #[cfg(windows)]
     pub(super) fn handle_video_playback_speed_command(
         &mut self,
         ctx: &egui::Context,
@@ -9343,7 +9579,9 @@ impl App {
                 .keymap
                 .ui_chord_label(KeyAction::VideoAudioEffectsToggle),
             loop_mode: self.keymap.first_chord_label(KeyAction::VideoLoop),
-            ab_repeat: self.keymap.first_chord_label(KeyAction::VideoAbRepeat),
+            ab_repeat: self.keymap.ui_chord_label(KeyAction::VideoAbRepeat),
+            speed_up: self.keymap.ui_chord_label(KeyAction::VideoSpeedUp),
+            speed_down: self.keymap.ui_chord_label(KeyAction::VideoSpeedDown),
             marker_prev: self.keymap.first_chord_label(KeyAction::VideoMarkerPrev),
             marker_next: self.keymap.first_chord_label(KeyAction::VideoMarkerNext),
             pin: self.keymap.first_chord_label(KeyAction::VideoPin),
@@ -10376,6 +10614,9 @@ impl App {
         match status {
             SwapStatus::Ready => {
                 let screen = self.video_tile_layout_size(target_idx, ctx);
+                if !self.video_tile_mode_active {
+                    self.close_music_playback_controls();
+                }
                 self.video_tile_mode_active = true;
                 self.video_tile_state = self.build_video_tile_state_for(target_idx, screen);
                 self.video_tile_swap_pending = None;
@@ -10395,6 +10636,9 @@ impl App {
             SwapStatus::Timeout => {
                 self.video_tile_swap_pending = None;
                 self.video_tile_state = None;
+                if !self.video_tile_mode_active {
+                    self.close_music_playback_controls();
+                }
                 self.video_tile_mode_active = true;
                 self.video_tile_reopen_pending = true;
                 self.video_tile_reopen_deadline = Some(now + std::time::Duration::from_secs(3));
@@ -10426,6 +10670,9 @@ impl App {
                 // During rapid wheel navigation the target can fail to produce metadata for a few
                 // frames (or be an unsupported video), but the next wheel tick should still use the
                 // tile fast-swap path instead of falling back to normal fullscreen navigation.
+                if !self.video_tile_mode_active {
+                    self.close_music_playback_controls();
+                }
                 self.video_tile_mode_active = true;
                 self.video_tile_reopen_pending = true;
                 self.video_tile_reopen_deadline = Some(now + std::time::Duration::from_secs(3));
@@ -10451,10 +10698,18 @@ impl App {
         if self.video_tile_mode_active {
             return;
         }
-        let had_pending = self.video_tile_reopen_pending || self.video_tile_swap_pending.is_some();
+        let cancel_swap = self
+            .video_tile_swap_pending
+            .as_ref()
+            .is_some_and(|pending| {
+                self.native_video_swap_owner_matches_current_context(pending.parked_live_window_id)
+            });
+        let had_pending = self.video_tile_reopen_pending || cancel_swap;
         self.video_tile_reopen_pending = false;
         self.video_tile_reopen_deadline = None;
-        self.video_tile_swap_pending = None;
+        if cancel_swap {
+            self.video_tile_swap_pending = None;
+        }
         if let Some(idx) = fs_idx {
             if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&idx) {
                 player.set_native_tile_overlay(None);
@@ -12192,6 +12447,9 @@ impl App {
                 let screen = self.video_tile_layout_size(fs_idx, ctx);
                 self.video_tile_state = self.build_video_tile_state_for(fs_idx, screen);
                 if self.video_tile_state.is_some() {
+                    if !self.video_tile_mode_active {
+                        self.close_music_playback_controls();
+                    }
                     self.video_tile_mode_active = true;
                     self.video_tile_reopen_pending = false;
                     self.video_tile_reopen_deadline = None;
@@ -13086,6 +13344,10 @@ impl App {
                     | KeyAction::VideoVolumeDown
                     | KeyAction::VideoLoop
                     | KeyAction::VideoAbRepeat
+                    | KeyAction::VideoSpeedUp
+                    | KeyAction::VideoSpeedDown
+                    | KeyAction::VideoSpeedReset
+                    | KeyAction::VideoSpeedCycle
                     | KeyAction::VideoSeekStart
                     | KeyAction::VideoSeekBackSmall
                     | KeyAction::VideoSeekForwardSmall
@@ -13243,6 +13505,65 @@ impl App {
         if !matches!(self.fs_cache.get(&fs_idx), Some(FsCacheEntry::Video { .. })) {
             return rejected();
         }
+        if matches!(
+            action,
+            KeyAction::VideoSpeedUp
+                | KeyAction::VideoSpeedDown
+                | KeyAction::VideoSpeedReset
+                | KeyAction::VideoSpeedCycle
+        ) {
+            let before = self
+                .fs_cache
+                .get(&fs_idx)
+                .and_then(|entry| match entry {
+                    FsCacheEntry::Video { player, .. } => Some(player.playback_speed()),
+                    _ => None,
+                })
+                .unwrap_or(self.video_playback_speed);
+            match action {
+                KeyAction::VideoSpeedUp => self.step_video_playback_speed(ctx, fs_idx, 1),
+                KeyAction::VideoSpeedDown => self.step_video_playback_speed(ctx, fs_idx, -1),
+                _ => {
+                    let next = if action == KeyAction::VideoSpeedReset {
+                        Some(1.0)
+                    } else {
+                        crate::video::clock::cycle_playback_speed(
+                            before,
+                            &self.settings.video_speed_cycle,
+                        )
+                    };
+                    if let Some(next) = next
+                        && next != before
+                    {
+                        self.handle_video_playback_speed_command(ctx, fs_idx, next);
+                    }
+                }
+            }
+            let after = self
+                .fs_cache
+                .get(&fs_idx)
+                .and_then(|entry| match entry {
+                    FsCacheEntry::Video { player, .. } => Some(player.playback_speed()),
+                    _ => None,
+                })
+                .unwrap_or(self.video_playback_speed);
+            if after != before {
+                let text = format!(
+                    "再生速度 {}",
+                    crate::video::clock::format_playback_speed(after)
+                );
+                if surface == Native {
+                    self.show_native_video_overlay_toast(text, false);
+                } else {
+                    self.show_music_feedback(
+                        Some(fs_idx),
+                        text,
+                        crate::feedback::FeedbackKind::Info,
+                    );
+                }
+            }
+            return accepted(FsKeyAction::default());
+        }
         match action {
             KeyAction::VideoRotateCw | KeyAction::VideoRotateCcw => {
                 if surface == EguiMusic
@@ -13324,7 +13645,7 @@ impl App {
                 }
             }
             KeyAction::VideoAudioEffectsToggle => {
-                self.toggle_audio_effects_bypass(ctx);
+                self.toggle_audio_effects_bypass(ctx, surface);
             }
             KeyAction::VideoMute => {
                 if self.toggle_video_session_mute_for_fs_idx(fs_idx) && surface == Native {
@@ -14147,7 +14468,58 @@ impl App {
                 hud_activity = false;
                 NativeVideoKeyOutcome::Action(KeyAction::VideoMute)
             }
-            // L: loop (4 段階サイクル: Off → Full → Chapter → Bookmark)
+            _ if !key.repeat && self.keymap.matches_vk_action(KeyAction::VideoSpeedUp, &key) => {
+                self.execute_video_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoSpeedUp,
+                    VideoKeyActionSurface::Native,
+                );
+                hud_activity = false;
+                NativeVideoKeyOutcome::Action(KeyAction::VideoSpeedUp)
+            }
+            _ if !key.repeat
+                && self
+                    .keymap
+                    .matches_vk_action(KeyAction::VideoSpeedDown, &key) =>
+            {
+                self.execute_video_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoSpeedDown,
+                    VideoKeyActionSurface::Native,
+                );
+                hud_activity = false;
+                NativeVideoKeyOutcome::Action(KeyAction::VideoSpeedDown)
+            }
+            _ if !key.repeat
+                && self
+                    .keymap
+                    .matches_vk_action(KeyAction::VideoSpeedReset, &key) =>
+            {
+                self.execute_video_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoSpeedReset,
+                    VideoKeyActionSurface::Native,
+                );
+                hud_activity = false;
+                NativeVideoKeyOutcome::Action(KeyAction::VideoSpeedReset)
+            }
+            _ if !key.repeat
+                && self
+                    .keymap
+                    .matches_vk_action(KeyAction::VideoSpeedCycle, &key) =>
+            {
+                self.execute_video_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoSpeedCycle,
+                    VideoKeyActionSurface::Native,
+                );
+                hud_activity = false;
+                NativeVideoKeyOutcome::Action(KeyAction::VideoSpeedCycle)
+            }
             _ if !key.repeat
                 && self
                     .keymap
@@ -14162,6 +14534,7 @@ impl App {
                 hud_activity = false;
                 NativeVideoKeyOutcome::Action(KeyAction::VideoAbRepeat)
             }
+            // L: loop (4 段階サイクル: Off → Full → Chapter → Bookmark)
             _ if !key.repeat && self.keymap.matches_vk_action(KeyAction::VideoLoop, &key) => {
                 self.execute_video_key_action(
                     ctx,
@@ -14819,6 +15192,7 @@ impl App {
         match attach {
             Ok(()) => {
                 self.video_zoom_state = None;
+                self.close_music_playback_controls();
                 self.music_vst_shell = Some(super::MusicVstShell {
                     fs_idx,
                     activated: false,
@@ -14924,6 +15298,10 @@ impl App {
         self.native_video_front_last_raise = None;
         self.native_video_front_recover_after_external_foreground = false;
         // native 出力だけ drop (presenter スレッド cancel+join)。音声は不触。
+        if matches!(self.fs_cache.get(&shell.fs_idx), Some(FsCacheEntry::Video { player, .. }) if player.native_source_epoch().is_some())
+        {
+            self.reset_native_video_input_press_state();
+        }
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get_mut(&shell.fs_idx) {
             let _ = player.take_native_output();
         }
@@ -14953,7 +15331,9 @@ impl App {
                 // audio とずれる) に流れるので no-op。ループ/連続は egui 音楽ビューで設定する
                 // (Codex Medium)。
                 | Ev::SetVolume { .. }
+                | Ev::FinishVolumeDrag { .. }
                 | Ev::SetPlaybackSpeed { .. }
+                | Ev::StepPlaybackSpeed { .. }
                 | Ev::SelectAudioTrack { .. }
                 | Ev::TogglePerfOverlay
                 | Ev::ToggleSidePanelMode
@@ -14988,6 +15368,7 @@ impl App {
     /// (`NativeVideoOutputEvent::ToggleAudioMode`)、音声モード維持 source-swap の deferred completion。
     #[cfg(windows)]
     pub(crate) fn reset_video_audio_side_panel_sessions(&mut self, fs_idx: usize) {
+        self.close_music_playback_controls();
         self.music_transcript_panel.reset();
         self.music_left_panel_active = false;
         self.music_right_panel_active = false;
@@ -15681,6 +16062,10 @@ impl App {
                 self.initialize_native_display_color_config(config)
             })
         });
+        if matches!(self.fs_cache.get(&fs_idx), Some(FsCacheEntry::Video { player, .. }) if player.native_source_epoch().is_some())
+        {
+            self.reset_native_video_input_press_state();
+        }
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get_mut(&fs_idx) {
             player.set_media_visual_mode(music_core::MediaVisualMode::Video);
             let pos = player.position().max(0.0);
@@ -15791,6 +16176,7 @@ impl App {
         if let Some(runtime) = self.video_audio_mode_runtime.as_mut() {
             runtime.presenter_phase = super::VideoAudioPresenterPhase::HandoffCancelled;
         }
+        self.close_music_playback_controls();
         self.video_audio_vst = Some(super::VideoAudioVstState {
             fs_idx,
             phase: super::VideoAudioVstPhase::Opening,
@@ -15996,7 +16382,7 @@ impl App {
     }
 
     #[cfg(windows)]
-    fn show_native_video_feedback(
+    pub(super) fn show_native_video_feedback(
         &self,
         text: String,
         centered: bool,
@@ -16624,6 +17010,12 @@ impl App {
         ctx: &egui::Context,
         target_idx: usize,
     ) -> bool {
+        if self.native_video_source_swap_pending.is_some()
+            && !self.current_context_holds_source_swap_output()
+        {
+            return false;
+        }
+
         // tile fast-swap も regular fast-swap と同じ video decode thread を spawn する
         // ため、`try_start_native_video_fast_swap` と同じ live count 上限で抑制する。
         // ただし throttle は「これは tile fast-swap の候補」と確定したあとに見る
@@ -16649,7 +17041,7 @@ impl App {
             );
         }
         if self.video_tile_swap_pending.is_some() || self.native_video_fast_swap_pending.is_some() {
-            return true;
+            return self.current_context_owns_ready_native_video_swap();
         }
         // tile fast-swap は target/from が動画前提だが、念のため明示チェック。
         // `start_native_video_source_swap` 内でも同じチェックがあるが、ここで先に判定
@@ -16694,6 +17086,9 @@ impl App {
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&target_idx) {
             player.set_playing_with_origin(false, crate::video::PlaybackStartOrigin::UserPlay);
         }
+        if !self.video_tile_mode_active {
+            self.close_music_playback_controls();
+        }
         self.video_tile_mode_active = true;
         self.video_tile_swap_pending = Some(VideoTileSwapPending {
             target_idx: started.target_idx,
@@ -16721,6 +17116,12 @@ impl App {
         ignore_resume: bool,
         history_trigger: crate::app::HistoryTrigger,
     ) -> bool {
+        if self.native_video_source_swap_pending.is_some()
+            && !self.current_context_holds_source_swap_output()
+        {
+            return false;
+        }
+
         // Gate checks first: 「これは本当に video→video fast-swap の候補か」が確定する
         // までは throttle 判定もしない。`live_count >= MAX` のときに throttle が早く
         // 走ると、動画→画像のような fast-swap 対象外の navigation まで握り潰してしまう
@@ -16737,7 +17138,7 @@ impl App {
             );
         }
         if self.native_video_fast_swap_pending.is_some() || self.video_tile_swap_pending.is_some() {
-            return true;
+            return self.current_context_owns_ready_native_video_swap();
         }
         if self.video_tile_mode_active {
             return false;
@@ -16963,6 +17364,9 @@ impl App {
                 self.set_native_video_tile_preparing_overlay(current_idx);
             }
             if restore_target_is_video {
+                if !self.video_tile_mode_active {
+                    self.close_music_playback_controls();
+                }
                 self.video_tile_mode_active = true;
                 self.video_tile_reopen_pending = true;
                 self.video_tile_reopen_deadline =
@@ -17030,9 +17434,12 @@ impl App {
             .unwrap_or(crate::ring_shortcut::RightDragOwner::Root);
         if event.button == NativeVideoMouseButton::Right && !event.double_click {
             let pos = egui::pos2(event.x as f32, event.y as f32);
-            if !event.down && self.mouse_ring_suppress_context_menu_once {
+            if event.down {
+                self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
+            } else if self.native_video_secondary_press_start == NativeVideoSecondaryPress::Consumed
+            {
+                self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
                 self.mouse_ring_suppress_context_menu_once = false;
-                self.native_video_secondary_press_start = None;
                 return None;
             }
             let right_drag_mode = self
@@ -17044,10 +17451,12 @@ impl App {
                 // press and release: letting the press through starts a ring/gesture whose
                 // release is then swallowed, leaving a stuck interaction. A new right press
                 // dismisses the menu only, matching the existing left-click dismissal.
-                self.native_video_secondary_press_start = None;
                 if event.down {
+                    self.native_video_secondary_press_start = NativeVideoSecondaryPress::Consumed;
                     self.fs_context_menu_idx = None;
                     ctx.request_repaint();
+                } else {
+                    self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
                 }
                 return None;
             }
@@ -17073,11 +17482,15 @@ impl App {
                     | crate::ring_shortcut::RightDragMode::Unknown(_) => {
                         if right_drag_owner == crate::ring_shortcut::RightDragOwner::Root {
                             self.native_video_secondary_press_start =
-                                Some((std::time::Instant::now(), pos));
+                                NativeVideoSecondaryPress::Pending {
+                                    at: std::time::Instant::now(),
+                                    pos,
+                                };
                             ctx.request_repaint_after(std::time::Duration::from_millis(400));
                         } else {
                             // Disabled right-drag keeps passive right-click as a no-op.
-                            self.native_video_secondary_press_start = None;
+                            self.native_video_secondary_press_start =
+                                NativeVideoSecondaryPress::Idle;
                         }
                     }
                 }
@@ -17145,7 +17558,11 @@ impl App {
                     );
                 }
             }
-            if let Some((start_time, start_pos)) = self.native_video_secondary_press_start.take() {
+            if let NativeVideoSecondaryPress::Pending {
+                at: start_time,
+                pos: start_pos,
+            } = std::mem::take(&mut self.native_video_secondary_press_start)
+            {
                 #[cfg(test)]
                 let start_time = context_menu_tests::PressTimeForTest(start_time);
                 if pos.distance(start_pos) < 20.0 {
@@ -17176,7 +17593,8 @@ impl App {
         }
         if event.button == NativeVideoMouseButton::Left
             && !event.double_click
-            && self.cancel_mouse_right_drag_on_primary_press(right_drag_owner, event.down)
+            && event.down
+            && self.cancel_native_video_right_drag_on_primary_press(ctx, fs_idx, right_drag_owner)
         {
             // Native clicks become actions only when a remembered down is paired
             // with its up. Dropping the down here therefore consumes both halves.
@@ -17448,7 +17866,11 @@ impl App {
         {
             return;
         }
-        let Some((start_time, pos)) = self.native_video_secondary_press_start else {
+        let NativeVideoSecondaryPress::Pending {
+            at: start_time,
+            pos,
+        } = self.native_video_secondary_press_start
+        else {
             return;
         };
         let current_pos = self
@@ -17462,7 +17884,7 @@ impl App {
         let start_time = context_menu_tests::PressTimeForTest(start_time);
         let remaining = std::time::Duration::from_millis(400).saturating_sub(start_time.elapsed());
         if remaining.is_zero() {
-            self.native_video_secondary_press_start = None;
+            self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
             self.fs_context_menu_idx = Some(fs_idx);
             self.fs_context_menu_pos = pos;
             ctx.request_repaint();
@@ -19463,6 +19885,693 @@ mod configurable_video_seek_dispatch_tests {
         reset_seek_player(&mut app, idx);
         app.fullscreen_idx = Some(idx);
         (app, idx)
+    }
+
+    #[test]
+    fn playback_speed_native_steps_use_current_player_and_reject_old_epoch_or_parked_input() {
+        use crate::video::NativeVideoOutputEvent as Ev;
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        let epoch = app
+            .fs_video_player(idx)
+            .unwrap()
+            .native_source_epoch()
+            .unwrap();
+        app.fs_video_player(idx).unwrap().set_playback_speed(3.0);
+        app.video_playback_speed = 1.0; // presenter/settings snapshots cannot supply the step base
+        app.handle_native_video_output_event(
+            &ctx,
+            idx,
+            epoch.wrapping_add(1),
+            Ev::StepPlaybackSpeed { delta: -1 },
+        );
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 3.0);
+        for (delta, expected) in [(1, 3.0), (-1, 2.75), (-1, 2.5), (1, 2.75)] {
+            app.handle_native_video_output_event(&ctx, idx, epoch, Ev::StepPlaybackSpeed { delta });
+            assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), expected);
+        }
+        assert_eq!(app.settings.video_playback_speed, 2.75);
+        assert!(app.fs_feedback_toast.is_none(), "wheel does not notify");
+        app.native_video_parked_live_input_window_id = Some(77);
+        let event = Ev::StepPlaybackSpeed { delta: -1 };
+        assert!(!App::native_video_output_event_is_parked_live_hud_click_activation(&event));
+        app.handle_native_video_output_event(&ctx, idx, epoch, event);
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 2.75);
+        assert!(app.native_video_parked_live_activation_requests.is_empty());
+    }
+
+    #[test]
+    fn playback_speed_command_event_bridge_and_modal_key_gate() {
+        use crate::video::NativeVideoOutputEvent;
+        use crate::video::native_presenter::{NativeOverlayCommand, NativeOverlayInputRouting};
+        use crate::video::native_window::NativeVideoWindowEvent;
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        let probe = match app.fs_cache.get_mut(&idx) {
+            Some(FsCacheEntry::Video { player, .. }) => player.install_native_ui_probe_for_test(),
+            _ => unreachable!(),
+        };
+        for delta in [1, 1, -1] {
+            probe.send_overlay_command(NativeOverlayCommand::StepPlaybackSpeed { delta });
+        }
+        let events = app
+            .fs_video_player(idx)
+            .unwrap()
+            .drain_native_presenter_events();
+        assert_eq!(events.len(), 3);
+        for (envelope, expected) in events.into_iter().zip([1.25, 1.5, 1.25]) {
+            assert!(matches!(
+                envelope.event,
+                NativeVideoOutputEvent::StepPlaybackSpeed { .. }
+            ));
+            app.handle_native_video_output_event(&ctx, idx, envelope.source_epoch, envelope.event);
+            assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), expected);
+        }
+        assert!(probe.drain_toasts().is_empty());
+        install_normal_wheel_modal_scan(&mut app, idx);
+        for action in [
+            KeyAction::VideoSpeedUp,
+            KeyAction::VideoSpeedDown,
+            KeyAction::VideoSpeedReset,
+            KeyAction::VideoSpeedCycle,
+        ] {
+            app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                "[FsVideo]\n{} = F16\n",
+                action.ini_name()
+            ));
+            let key = native_key(0x7F, false, false);
+            let ime_routing = NativeOverlayInputRouting {
+                text_input_active: true,
+                ..Default::default()
+            };
+            assert!(!ime_routing.should_forward_to_ui(&NativeVideoWindowEvent::KeyDown(key)));
+            assert!(matches!(
+                app.dispatch_native_video_key_event(&ctx, idx, key),
+                NativeVideoKeyOutcome::Blocked(NativeVideoKeyBlockReason::NormalizeModal)
+            ));
+            assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 1.25);
+        }
+    }
+
+    #[test]
+    fn playback_speed_missing_player_rejects_all_surfaces_without_mutation() {
+        for surface in [
+            VideoKeyActionSurface::Native,
+            VideoKeyActionSurface::EguiVideo,
+            VideoKeyActionSurface::EguiMusic,
+        ] {
+            for action in [
+                KeyAction::VideoSpeedUp,
+                KeyAction::VideoSpeedDown,
+                KeyAction::VideoSpeedReset,
+                KeyAction::VideoSpeedCycle,
+            ] {
+                let (mut app, idx) = setup_seek_app();
+                app.fs_cache.remove(&idx);
+                app.video_playback_speed = 1.25;
+                app.settings.video_playback_speed = 1.25;
+                app.fs_feedback_toast = None;
+                let result =
+                    app.execute_video_key_action(&egui::Context::default(), idx, action, surface);
+                assert!(matches!(result, VideoKeyActionResult::Rejected));
+                assert_eq!(app.video_playback_speed, 1.25);
+                assert_eq!(app.settings.video_playback_speed, 1.25);
+                assert!(app.fs_feedback_toast.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn playback_overflow_bar_volume_source_switch_discards_commit_and_preview_commit() {
+        for preview in [false, true] {
+            let (mut app, idx) = setup_seek_app();
+            let ctx = egui::Context::default();
+            let probe = match app.fs_cache.get_mut(&idx) {
+                Some(FsCacheEntry::Video { player, .. }) => {
+                    player.install_native_ui_probe_for_test()
+                }
+                _ => unreachable!(),
+            };
+            let (old, after) =
+                crate::video::native_presenter::native_volume_drag_source_switch_for_test(preview);
+            assert!(old.iter().any(|c| matches!(
+                c,
+                crate::video::native_presenter::NativeOverlayCommand::SetVolume {
+                    persist: true,
+                    ..
+                }
+            )));
+            assert!(after.iter().all(|c| !matches!(
+                c,
+                crate::video::native_presenter::NativeOverlayCommand::SetVolume { .. }
+                    | crate::video::native_presenter::NativeOverlayCommand::FinishVolumeDrag { .. }
+            )));
+            app.fs_video_player(idx).unwrap().set_volume(0.8);
+            app.settings.video_volume = 0.8;
+            app.settings.save();
+            let saves = crate::settings::save_generation();
+            for command in after {
+                probe.send_overlay_command(command);
+            }
+            for envelope in app
+                .fs_video_player(idx)
+                .unwrap()
+                .drain_native_presenter_events()
+            {
+                app.handle_native_video_output_event(
+                    &ctx,
+                    idx,
+                    envelope.source_epoch,
+                    envelope.event,
+                );
+            }
+            assert_eq!(app.fs_video_player(idx).unwrap().volume(), 0.8);
+            assert_eq!(app.settings.video_volume, 0.8);
+            assert_eq!(crate::settings::save_generation(), saves);
+            let stored = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+            assert_eq!(stored.video_volume, 0.8);
+        }
+    }
+
+    #[test]
+    fn playback_overflow_dimmed_then_source_switch_drops_old_volume_and_preserves_epoch() {
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        let probe = match app.fs_cache.get_mut(&idx) {
+            Some(FsCacheEntry::Video { player, .. }) => player.install_native_ui_probe_for_test(),
+            _ => unreachable!(),
+        };
+        let epoch = app
+            .fs_video_player(idx)
+            .unwrap()
+            .native_source_epoch()
+            .unwrap();
+        let old_epoch = epoch.wrapping_add(1);
+        let (in_flight, after_switch) =
+            crate::video::native_presenter::native_volume_finish_source_switch_for_test(old_epoch);
+        assert!(
+            after_switch.is_empty(),
+            "source reset must discard the old undelivered finish"
+        );
+        assert_eq!(in_flight.len(), 1);
+        app.fs_video_player(idx).unwrap().set_volume(0.8);
+        app.settings.video_volume = 0.8;
+        app.settings.save();
+        let saved = crate::settings::save_generation();
+        for command in in_flight {
+            probe.send_overlay_command(command);
+        }
+        let events = app
+            .fs_video_player(idx)
+            .unwrap()
+            .drain_native_presenter_events();
+        assert_eq!(events.len(), 1);
+        for envelope in events {
+            assert_eq!(
+                envelope.source_epoch, old_epoch,
+                "dispatch must not stamp the new source epoch"
+            );
+            app.handle_native_video_output_event(&ctx, idx, envelope.source_epoch, envelope.event);
+        }
+        // Match the existing stale-volume policy for an ordinary drag command.
+        app.handle_native_video_output_event(
+            &ctx,
+            idx,
+            old_epoch,
+            crate::video::NativeVideoOutputEvent::SetVolume {
+                volume: 0.5,
+                persist: true,
+            },
+        );
+        assert_eq!(app.fs_video_player(idx).unwrap().volume(), 0.8);
+        assert_eq!(app.settings.video_volume, 0.8);
+        assert_eq!(crate::settings::save_generation(), saved);
+        let stored = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+        assert_eq!(stored.video_volume, 0.8);
+    }
+
+    #[test]
+    fn playback_overflow_dimmed_volume_finish_saves_without_parked_activation() {
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        let epoch = app
+            .fs_video_player(idx)
+            .unwrap()
+            .native_source_epoch()
+            .unwrap();
+        app.native_video_parked_live_input_window_id = Some(77);
+        let event = crate::video::NativeVideoOutputEvent::FinishVolumeDrag { volume: 0.5 };
+        assert!(!App::native_video_output_event_is_parked_live_hud_click_activation(&event));
+        assert!(!app.native_video_event_blocked_by_parked_live_filter(&event));
+        let saves = crate::settings::save_generation();
+        app.handle_native_video_output_event(&ctx, idx, epoch, event);
+        assert_eq!(crate::settings::save_generation(), saves + 1);
+        assert_eq!(app.settings.video_volume, 0.5);
+        assert!(app.native_video_parked_live_activation_requests.is_empty());
+    }
+
+    #[test]
+    fn playback_speed_presenter_multinotch_event_saves_once_and_preserves_reversal() {
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        let probe = match app.fs_cache.get_mut(&idx) {
+            Some(FsCacheEntry::Video { player, .. }) => player.install_native_ui_probe_for_test(),
+            _ => unreachable!(),
+        };
+        app.fs_video_player(idx).unwrap().set_playback_speed(1.0);
+        app.settings.video_playback_speed = 1.0;
+        let commands = crate::video::native_presenter::native_speed_wheel_commands_for_test(&[240]);
+        assert_eq!(commands.len(), 1);
+        let saves = crate::settings::save_generation();
+        for command in commands {
+            probe.send_overlay_command(command);
+        }
+        let events = app
+            .fs_video_player(idx)
+            .unwrap()
+            .drain_native_presenter_events();
+        assert_eq!(events.len(), 1);
+        for envelope in events {
+            app.handle_native_video_output_event(&ctx, idx, envelope.source_epoch, envelope.event);
+        }
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 1.5);
+        assert_eq!(crate::settings::save_generation(), saves + 1);
+        app.fs_video_player(idx).unwrap().set_playback_speed(3.0);
+        for command in
+            crate::video::native_presenter::native_speed_wheel_commands_for_test(&[240, -120])
+        {
+            probe.send_overlay_command(command);
+        }
+        for envelope in app
+            .fs_video_player(idx)
+            .unwrap()
+            .drain_native_presenter_events()
+        {
+            app.handle_native_video_output_event(&ctx, idx, envelope.source_epoch, envelope.event);
+        }
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 2.75);
+    }
+
+    #[test]
+    fn playback_speed_multistep_applies_final_value() {
+        let (mut app, idx) = setup_seek_app();
+        app.fs_video_player(idx).unwrap().set_playback_speed(1.0);
+        let saves = crate::settings::save_generation();
+        app.step_video_playback_speed(&egui::Context::default(), idx, 3);
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 1.75);
+        assert_eq!(app.settings.video_playback_speed, 1.75);
+        assert_eq!(crate::settings::save_generation(), saves + 1);
+    }
+
+    #[test]
+    fn music_vst_shell_feedback_follows_activated_player_surface() {
+        use crate::ring_shortcut::{RingActionId, RingShortcutContext};
+        for shell_case in 0..4 {
+            for action in ["picker", "ab", "tile", "speed_music", "speed_native"] {
+                if action == "speed_native" && shell_case != 2 {
+                    continue;
+                }
+                let (mut app, idx) = setup_seek_app();
+                let ctx = egui::Context::default();
+                let path = std::path::PathBuf::from(r"C:\clips\feedback.mp3");
+                app.items[idx] = GridItem::Audio(path.clone());
+                let mut player =
+                    crate::video::VideoPlayer::stream_ready_disconnected_for_test(path);
+                player.set_duration_for_test(300.0);
+                player.set_position_for_test(100.0);
+                let probe = player.install_native_ui_probe_for_test();
+                app.fs_cache.insert(
+                    idx,
+                    FsCacheEntry::Video {
+                        player: Box::new(player),
+                        load_seq: 0,
+                    },
+                );
+                app.music_vst_shell = match shell_case {
+                    0 => None,
+                    _ => Some(super::super::MusicVstShell {
+                        fs_idx: if shell_case == 3 { idx + 1 } else { idx },
+                        activated: shell_case != 1,
+                    }),
+                };
+                assert!(app.fs_music_view_active(idx));
+                app.fs_feedback_toast = None;
+                app.fs_feedback_toast_surface = None;
+                let count = app.feedback_toasts_for_test.len();
+                match action {
+                    "picker" => app.set_video_continuous_mode_common(
+                        &ctx,
+                        idx,
+                        crate::video::VideoContinuousMode::Continuous,
+                    ),
+                    "ab" => {
+                        assert!(app.advance_ab_repeat(&ctx, idx, VideoKeyActionSurface::EguiMusic));
+                    }
+                    "tile" => {
+                        app.apply_ring_action(
+                            &ctx,
+                            RingShortcutContext::VideoFullscreen,
+                            RingActionId::VideoTileMode,
+                            "music-feedback-test",
+                        );
+                    }
+                    _ => {
+                        app.execute_video_key_action(
+                            &ctx,
+                            idx,
+                            KeyAction::VideoSpeedUp,
+                            if action == "speed_native" {
+                                VideoKeyActionSurface::Native
+                            } else {
+                                VideoKeyActionSurface::EguiMusic
+                            },
+                        );
+                    }
+                }
+                let native = probe.drain_toasts();
+                if shell_case == 2 {
+                    assert_eq!(native.len(), 1, "{action}");
+                    if action == "tile" {
+                        assert_eq!(native[0].0, "タイル表示は動画のみ対応です");
+                    }
+                    assert!(app.fs_feedback_toast.is_none(), "{action}");
+                    assert_eq!(app.feedback_toasts_for_test.len(), count, "{action}");
+                } else {
+                    assert!(native.is_empty(), "case={shell_case} {action}");
+                    assert!(app.fs_feedback_toast.is_some(), "{action}");
+                    if action == "tile" {
+                        assert_eq!(
+                            app.fs_feedback_toast.as_ref().unwrap().0,
+                            "タイル表示は動画のみ対応です"
+                        );
+                    }
+                    assert_eq!(
+                        app.fs_feedback_toast_surface,
+                        Some(crate::app::ActionSurface::Viewer)
+                    );
+                    assert_eq!(app.feedback_toasts_for_test.len(), count + 1, "{action}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn music_continuous_picker_feedback_targets_only_viewer() {
+        for music in [false, true] {
+            let (mut app, idx) = setup_seek_app();
+            let ctx = egui::Context::default();
+            if music {
+                app.video_audio_mode = Some(idx);
+            }
+            assert_eq!(app.fs_music_view_active(idx), music);
+            let probe = match app.fs_cache.get_mut(&idx) {
+                Some(FsCacheEntry::Video { player, .. }) => {
+                    player.install_native_ui_probe_for_test()
+                }
+                _ => unreachable!(),
+            };
+            app.fs_feedback_toast = None;
+            app.fs_feedback_toast_surface = None;
+            let feedback_count = app.feedback_toasts_for_test.len();
+            app.set_video_continuous_mode_common(
+                &ctx,
+                idx,
+                crate::video::VideoContinuousMode::Continuous,
+            );
+            assert_eq!(
+                app.video_continuous_mode,
+                crate::video::VideoContinuousMode::Continuous
+            );
+            assert_eq!(
+                app.feedback_toasts_for_test.len() - feedback_count,
+                usize::from(music)
+            );
+            if music {
+                assert!(probe.drain_toasts().is_empty());
+                assert!(app.fs_feedback_toast.is_some());
+                assert_eq!(
+                    app.fs_feedback_toast_surface,
+                    Some(crate::app::ActionSurface::Viewer)
+                );
+            } else {
+                assert_eq!(probe.drain_toasts().len(), 1);
+                assert!(app.fs_feedback_toast.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn playback_key_feedback_is_single_surface_for_music_native_and_fx_hud() {
+        use VideoKeyActionSurface::{EguiMusic, Native};
+        for surface in [Native, EguiMusic] {
+            let (mut app, idx) = setup_seek_app();
+            let ctx = egui::Context::default();
+            if surface == EguiMusic {
+                app.video_audio_mode = Some(idx);
+            }
+            assert_eq!(app.fs_music_view_active(idx), surface == EguiMusic);
+            let probe = match app.fs_cache.get_mut(&idx) {
+                Some(FsCacheEntry::Video { player, .. }) => {
+                    player.install_native_ui_probe_for_test()
+                }
+                _ => unreachable!(),
+            };
+            for action in [
+                KeyAction::VideoSpeedUp,
+                KeyAction::VideoLoop,
+                KeyAction::VideoAudioEffectsToggle,
+                KeyAction::VideoAbRepeat,
+            ] {
+                app.fs_feedback_toast = None;
+                probe.drain_toasts();
+                let feedback_count = app.feedback_toasts_for_test.len();
+                app.execute_video_key_action(&ctx, idx, action, surface);
+                let native = probe.drain_toasts();
+                assert_eq!(
+                    app.feedback_toasts_for_test.len() - feedback_count,
+                    usize::from(surface == EguiMusic),
+                    "{action:?}"
+                );
+                if surface == EguiMusic {
+                    assert!(app.fs_feedback_toast.is_some(), "{action:?}");
+                    assert_eq!(
+                        app.fs_feedback_toast_surface,
+                        Some(crate::app::ActionSurface::Viewer)
+                    );
+                    assert!(
+                        native.is_empty(),
+                        "music must not publish native: {action:?}"
+                    );
+                } else {
+                    assert_eq!(native.len(), 1, "{action:?}");
+                    assert!(app.fs_feedback_toast.is_none());
+                }
+            }
+            let notification_duration = app.settings.notification_duration;
+            for (setting, factor) in [
+                (crate::settings::NotificationDuration::Short, 0.6),
+                (crate::settings::NotificationDuration::Standard, 1.0),
+                (crate::settings::NotificationDuration::Long, 1.5),
+            ] {
+                app.settings.notification_duration = setting;
+                app.fs_feedback_toast = None;
+                app.fs_feedback_toast_surface = None;
+                probe.drain_toasts();
+                app.toggle_audio_effects_bypass(&ctx, surface);
+                let native = probe.drain_toast_timings();
+                if surface == EguiMusic {
+                    let toast = app.fs_feedback_toast.as_ref().unwrap();
+                    assert_eq!(
+                        toast.2,
+                        crate::feedback::feedback_toast_duration(&toast.0) * factor
+                    );
+                    assert_eq!(
+                        app.fs_feedback_toast_surface,
+                        Some(crate::app::ActionSurface::Viewer)
+                    );
+                    assert!(native.is_empty());
+                } else {
+                    assert!(app.fs_feedback_toast.is_none());
+                    assert_eq!(native.len(), 1);
+                    assert_eq!(
+                        native[0].1.unwrap().native_linger(),
+                        std::time::Duration::from_secs_f32(
+                            crate::feedback::feedback_toast_duration(&native[0].0) * factor
+                        )
+                    );
+                }
+            }
+            app.settings.notification_duration = notification_duration;
+            if surface == EguiMusic {
+                app.fs_feedback_toast = None;
+                app.fs_feedback_toast_surface = None;
+                let feedback_count = app.feedback_toasts_for_test.len();
+                app.cycle_music_continuous_mode(&ctx, idx);
+                assert_eq!(app.feedback_toasts_for_test.len(), feedback_count + 1);
+                assert!(app.fs_feedback_toast.is_some());
+                assert_eq!(
+                    app.fs_feedback_toast_surface,
+                    Some(crate::app::ActionSurface::Viewer)
+                );
+                assert!(probe.drain_toasts().is_empty());
+                for blocked_by_ab in [false, true] {
+                    app.fs_feedback_toast = None;
+                    probe.drain_toasts();
+                    let feedback_count = app.feedback_toasts_for_test.len();
+                    app.video_continuous_mode = if blocked_by_ab {
+                        crate::video::VideoContinuousMode::Off
+                    } else {
+                        crate::video::VideoContinuousMode::Continuous
+                    };
+                    if blocked_by_ab {
+                        app.fs_video_player(idx)
+                            .unwrap()
+                            .set_ab_repeat(crate::video::AbRepeatState::APending { a: 5.0 });
+                    }
+                    app.cycle_music_loop_mode(&ctx, idx);
+                    assert!(app.fs_feedback_toast.is_some());
+                    assert_eq!(app.feedback_toasts_for_test.len(), feedback_count + 1);
+                    assert!(probe.drain_toasts().is_empty());
+                    assert_eq!(
+                        app.fs_feedback_toast_surface,
+                        Some(crate::app::ActionSurface::Viewer)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn playback_speed_three_surfaces_save_and_notify_only_on_change() {
+        use VideoKeyActionSurface::*;
+        for surface in [Native, EguiVideo, EguiMusic] {
+            let (mut app, idx) = setup_seek_app();
+            let ctx = egui::Context::default();
+            if surface == EguiMusic {
+                app.video_audio_mode = Some(idx);
+            }
+            app.settings.notification_duration =
+                crate::settings::Settings::default().notification_duration;
+            let probe = match app.fs_cache.get_mut(&idx) {
+                Some(FsCacheEntry::Video { player, .. }) => {
+                    player.install_native_ui_probe_for_test()
+                }
+                _ => unreachable!(),
+            };
+            app.settings.video_speed_cycle = vec![1.0, 1.5, 2.0];
+            for (action, before, expected) in [
+                (KeyAction::VideoSpeedUp, 1.25, 1.5),
+                (KeyAction::VideoSpeedDown, 1.5, 1.25),
+                (KeyAction::VideoSpeedReset, 1.25, 1.0),
+                (KeyAction::VideoSpeedCycle, 1.25, 1.5),
+                (KeyAction::VideoSpeedCycle, 2.0, 1.0),
+            ] {
+                app.fs_video_player(idx).unwrap().set_playback_speed(before);
+                app.fs_feedback_toast = None;
+                probe.drain_toasts();
+                app.execute_video_key_action(&ctx, idx, action, surface);
+                assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), expected);
+                assert_eq!(app.settings.video_playback_speed, expected);
+                let stored =
+                    crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+                assert_eq!(stored.video_playback_speed, expected);
+                let text = format!(
+                    "再生速度 {}",
+                    crate::video::clock::format_playback_speed(expected)
+                );
+                // This fixture has a native presenter, so Viewer targets it for video.
+                if surface != EguiMusic {
+                    assert_eq!(
+                        probe
+                            .drain_toasts()
+                            .iter()
+                            .map(|t| t.0.as_str())
+                            .collect::<Vec<_>>(),
+                        vec![text.as_str()]
+                    );
+                } else {
+                    assert_eq!(
+                        app.fs_feedback_toast.as_ref().map(|t| t.0.as_str()),
+                        Some(text.as_str())
+                    );
+                }
+            }
+            for (action, current) in [
+                (KeyAction::VideoSpeedUp, 3.0),
+                (KeyAction::VideoSpeedDown, 0.5),
+                (KeyAction::VideoSpeedReset, 1.0),
+            ] {
+                app.fs_video_player(idx)
+                    .unwrap()
+                    .set_playback_speed(current);
+                app.fs_feedback_toast = None;
+                probe.drain_toasts();
+                app.execute_video_key_action(&ctx, idx, action, surface);
+                assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), current);
+                assert!(app.fs_feedback_toast.is_none());
+                assert!(probe.drain_toasts().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn playback_speed_and_ab_repeat_native_labels_use_ui_chords() {
+        let (mut app, _) = setup_seek_app();
+        app.keymap = crate::keymap::Keymap::from_ini_str(
+            "[FsVideo]\nVideoSpeedUp = Ctrl+Up\nVideoSpeedDown = Alt+Down\nVideoSpeedReset = Shift+Right\nVideoSpeedCycle = Ctrl+Left\nVideoAbRepeat = Shift+Left\n",
+        );
+        let labels = app.native_overlay_shortcut_labels();
+        assert_eq!(
+            labels.speed_up,
+            app.keymap.ui_chord_label(KeyAction::VideoSpeedUp)
+        );
+        assert_eq!(
+            labels.speed_down,
+            app.keymap.ui_chord_label(KeyAction::VideoSpeedDown)
+        );
+        assert_eq!(
+            labels.ab_repeat,
+            app.keymap.ui_chord_label(KeyAction::VideoAbRepeat)
+        );
+        for action in [KeyAction::VideoSpeedReset, KeyAction::VideoSpeedCycle] {
+            let label = app.keymap.ui_chord_label(action).unwrap();
+            assert!(label.contains('+'));
+            assert!(!label.contains("Left") && !label.contains("Right"));
+        }
+    }
+
+    #[test]
+    fn playback_speed_native_dispatch_repeat_rebind_unbind_and_vst_gate() {
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        app.fs_video_player(idx).unwrap().set_playback_speed(1.0);
+        let mut key = native_key(0xDD, false, false);
+        key.repeat = true;
+        app.dispatch_native_video_key_event(&ctx, idx, key);
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 1.0);
+        key.repeat = false;
+        assert!(matches!(
+            app.dispatch_native_video_key_event(&ctx, idx, key),
+            NativeVideoKeyOutcome::Action(KeyAction::VideoSpeedUp)
+        ));
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 1.25);
+        app.keymap = crate::keymap::Keymap::from_ini_str(
+            "[FsVideo]\nVideoSpeedUp = F16\nVideoSpeedDown = none\n",
+        );
+        app.dispatch_native_video_key_event(&ctx, idx, key);
+        app.dispatch_native_video_key_event(&ctx, idx, native_key(0xDB, false, false));
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 1.25);
+        app.dispatch_native_video_key_event(&ctx, idx, native_key(0x7F, false, false));
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 1.5);
+        app.music_vst_shell = Some(super::super::MusicVstShell {
+            fs_idx: idx,
+            activated: true,
+        });
+        assert!(matches!(
+            app.dispatch_native_video_key_event(&ctx, idx, native_key(0x7F, false, false)),
+            NativeVideoKeyOutcome::Blocked(NativeVideoKeyBlockReason::MusicVstShell)
+        ));
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 1.5);
     }
 
     #[test]
@@ -23132,6 +24241,10 @@ mod native_video_fault_swap_tests {
         let mut app = fixture();
         let ctx = egui::Context::default();
         let identity = player(&app, 0).native_output_identity_for_test();
+        let at = std::time::Instant::now();
+        let pos = egui::pos2(12.0, 34.0);
+        app.native_video_secondary_press_start = NativeVideoSecondaryPress::Pending { at, pos };
+        app.native_video_last_move_client = Some((12, 34));
         assert!(app.defer_native_video_source_swap_until_decoder_free(
             &ctx,
             1,
@@ -23141,6 +24254,11 @@ mod native_video_fault_swap_tests {
             "navigation",
             crate::app::HistoryTrigger::UserChosen
         ));
+        assert_eq!(
+            app.native_video_secondary_press_start,
+            NativeVideoSecondaryPress::Pending { at, pos }
+        );
+        assert_eq!(app.native_video_last_move_client, Some((12, 34)));
         let pending = app.native_video_source_swap_pending.as_mut().unwrap();
         assert_eq!(Some(pending.native_output.identity_for_test()), identity);
         pending.requested_at -= std::time::Duration::from_secs(1);
@@ -23150,6 +24268,11 @@ mod native_video_fault_swap_tests {
         assert_eq!(opens, [false]);
         assert!(app.native_video_source_swap_pending.is_none());
         assert_eq!(player(&app, 1).native_output_identity_for_test(), identity);
+        assert_eq!(
+            app.native_video_secondary_press_start,
+            NativeVideoSecondaryPress::Pending { at, pos }
+        );
+        assert_eq!(app.native_video_last_move_client, Some((12, 34)));
         assert!(player(&app, 1).reusable_for_swap());
     }
 
@@ -23197,6 +24320,10 @@ mod native_video_fault_swap_tests {
 }
 
 #[cfg(all(test, windows))]
+#[path = "native_video/activation_click_tests.rs"]
+mod activation_click_tests;
+
+#[cfg(all(test, windows))]
 mod section1463_close_route_tests {
     use super::*;
     use crate::app::detached_window_manager::DetachedWindowPurpose;
@@ -23205,9 +24332,9 @@ mod section1463_close_route_tests {
     use crate::video::native_window::{NativeVideoKeyEvent, NativeVideoWindowEvent};
     use crate::video::{NativeUiProbeForTest, NativeVideoOutputEvent, VideoPlayer};
 
-    const WINDOW: u64 = 1_463_901;
+    pub(super) const WINDOW: u64 = 1_463_901;
 
-    fn fixture() -> AppTestEnv {
+    pub(super) fn fixture() -> AppTestEnv {
         fixture_for(DetachedWindowPurpose::BrowserView, MainReturn::Minimize)
     }
 
@@ -23260,7 +24387,7 @@ mod section1463_close_route_tests {
             .unwrap()
     }
 
-    fn install_swap(app: &mut App, parked: bool) -> NativeUiProbeForTest {
+    pub(super) fn install_swap(app: &mut App, parked: bool) -> NativeUiProbeForTest {
         let (probe, output) = match app.fs_cache.get_mut(&0).unwrap() {
             FsCacheEntry::Video { player, .. } => {
                 let probe = player.install_native_ui_probe_for_test();

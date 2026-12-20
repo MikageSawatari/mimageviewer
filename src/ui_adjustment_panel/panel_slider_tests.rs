@@ -356,11 +356,18 @@ impl AdjustmentFixture {
             None,
             false,
             &mut false,
-            &crate::final_composite::AiColorizeAvailability {
-                kind: crate::final_composite::AiColorizeAvailabilityKind::Ready,
-                revision: 1,
+            &crate::ui_sana_colorize::AiColorizePanelAvailability {
+                light_v6_installed: false,
+                sana: crate::final_composite::AiColorizeAvailability {
+                    kind: crate::final_composite::AiColorizeAvailabilityKind::Ready,
+                    revision: 1,
+                },
+                light_v6: crate::final_composite::AiColorizeAvailability {
+                    kind: crate::final_composite::AiColorizeAvailabilityKind::Ready,
+                    revision: 1,
+                },
             },
-            &mut false,
+            &mut None,
             Some(crate::final_composite::ColorizeApplicability::monochrome(
                 9.9, 12,
             )),
@@ -391,14 +398,20 @@ fn panel_slider_all_adjustment_tabs_accept_each_character_with_preceding_ui_chan
             AdjustmentFixture::draw,
         ));
         if tab == AdjustmentSettingsTab::Colorize {
-            let mut fixture = AdjustmentFixture::new(tab);
-            fixture.params.colorize.mode = ColorizeMode::MonochromeOnly;
-            fixture.params.colorize.method = ColorizeMethod::Ai;
-            coverage.extend(exercise_numeric_inputs(
-                "adjustment/AI colorize",
-                fixture,
-                AdjustmentFixture::draw,
-            ));
+            for method in [
+                ColorizeMethod::Ai,
+                ColorizeMethod::LightV6Chroma,
+                ColorizeMethod::LightV6Rgb,
+            ] {
+                let mut fixture = AdjustmentFixture::new(tab);
+                fixture.params.colorize.mode = ColorizeMode::MonochromeOnly;
+                fixture.params.colorize.method = method;
+                coverage.extend(exercise_numeric_inputs(
+                    &format!("adjustment/AI colorize/{method:?}"),
+                    fixture,
+                    AdjustmentFixture::draw,
+                ));
+            }
         }
     }
     for (name, fixture) in local_mask_fixtures() {

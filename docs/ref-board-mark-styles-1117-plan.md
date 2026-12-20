@@ -281,7 +281,7 @@ MarkStyle { color: MarkColor, width: f32, text_size: f32 }   // これから置�
 マニュアル [ref-board.html](../htdocs/mimageviewer/manual/ref-board.html) の書き込みの節、[§1.1113 の設計](ref-board-marks-1113-plan.md) の §3.1・§10 から本書への参照、
 バックログ §1.1117。キーは足さないので keymap は変えない。
 
-## 12. 実機で確かめること (未確認)
+## 12. 実機で確かめること (2026-12-19 にサブ PC で一部を確認、§15。v6.3 へ戻す確認はしていない)
 
 2 段目の見た目と大きさ、6 色の読みやすさ (明るい地図・暗い地図での縁)、太い線と大きい文字の見え方、v6.3 へ戻したときに色付きのボードが開けること。
 
@@ -446,3 +446,15 @@ recording host の変更は `board_driver::contracts` 全体にも共通する�
 - agy P3 (RGB 範囲): `MarkColor(0x1000000)` の丸・四角・文字を、それぞれ `valid` と `to_json` が拒否する回帰を追加。
 - 追加テスト: `ref_board::board_state::tests::marks::toolbar_render_and_screen_input_agree_at_128_dpi_fit_boundary`、`ref_board::marks::styles_tests::width_five_halo_is_visible_and_erasable_three_pixels_outside_clip`、`ref_board::board_driver::contracts::marks::eraser_removes_width_five_mark_through_recording_host`、`ref_board::render_plan::tests::open_style_button_and_preset_choices_have_selected_backgrounds`、`ref_board::marks::styles_tests::colors_above_rgb_range_reject_all_mark_variants`。既存の `ref_board::marks::styles_tests::legacy_json_and_arbitrary_styles_roundtrip_keep_v1_keys` と `ref_board::store::tests::legacy_v3_marks_load_and_styled_marks_save_reload_duplicate` を強化。
 - 変更は `src/ref_board/` の `board_marks.rs`・`board_input.rs`・`board_marks_tests.rs`・`render_plan.rs`・`mark_styles_tests.rs`・`store.rs`・`board_marks_contract_tests.rs` と本書 §5 の指定文・§14 のみ。cargo・ビルド・テスト・rustfmt・コミットは実行していない。追加した試験の成否と実描画は未確認。
+
+## 15. サブ PC の実機確認 (2026-12-19)
+
+- 観測者: **サブ PC の Claude** (写真とその拡大、2026-12-19 01:07〜01:33 JST、画面 1920×1200、DPI 96)。ビルドは master cf91a20cd の dev-runtime (core の SHA-256 `8F1F3B22…E984`)。依頼文と結果は `C:\home\mimageviewer-subpc\v640o\1117\` (`brief-subpc-1117.md`・`results\report-1117.md`・写真・ログ・`ref_board.db`)。
+- 素材は設計担当が作った合成の PNG 3 枚 (明るい灰色 `#EDEDED`・暗い紺 `#1E2630` の 1000×700 と、灰色の 240×180。方眼と英字のラベルだけ)。
+- 結果 (報告から): 25 手順中 20 行が一致。次は期待どおりと報告された: 書き方のボタンの出方と閉じ方 (値を選んでも開いたまま・道具の切り替え・再押下・Esc で閉じる)、線の太さと文字の大きさが別の値、付箋を替えても書き方が続く、右クリックの「書き込み」の印、最後の書き込みを消すと最後の 1 つだけが消えて書き方は変わらない、消しゴムと小さな付箋で「書き方」が出ない、小さな付箋でも右クリックから色を選べる、終了と再起動で書き込みが残り書き方は 赤・ふつう・中 に戻る、複製で書き込みが写る。黄・白の暗い縁は明るい地の上で見えた (10・11)。ログに `[RefBoard]` のエラーは無い。
+- **保存された値** (設計担当が `results\ref_board.db` を読み取り専用で開いて読んだ。`user_version` 3、JSON は `"v":1`): 明るい付箋は 赤の丸 `w` 3 (手順 4)・黄の四角 `w` 2 (10)・白の四角 `w` 3 (11)・緑の文字「ABC」`s` 43.75 (12)・赤の丸 `w` 3 (17) の 5 つ。7 の青い太い丸は 18 の消しゴムで消えて無い。暗い付箋は黒の文字「xyz」`s` 21.875 (13) だけで、14 の黄の丸は 15 の「最後の書き込みを消す」で消えて無い。小さな付箋は緑の丸 `w` 3 (20)。複製 (24) は元と同じ 5 つ。文字の `s` は、置いたときの付箋の表示倍率 0.5486 で 24 ÷ 0.5486 = 43.75 (大)・12 ÷ 0.5486 = 21.875 (小) となり、選んだ大きさと合う。色はすべて `c` に、丸・四角の太さはすべて `w` に書かれている。どれも手順どおり。
+- **縁の色を写真で判断できなかった 5 行** (4・7・12・17 は明るい地の上の白い縁、14 は暗い地の上の暗い縁): 縁は保存せず、描くときに書き込みの色から `marks::halo_for` で決める (§2)。保存された色は上のとおり手順どおり (赤・青・緑は白い縁、黄は暗い縁になる色)。`halo_for` の 6 色の結果はテスト `ref_board::marks::styles_tests::halo_uses_luminance_for_presets_and_arbitrary_rgb` で固定してある。写真の画素も見た (設計担当、縮小された写真なので参考): 7 では青い線の脇に地 (237) より明るい画素があり、14 では黄の線の脇に地より暗い画素があって、それぞれ白い縁・暗い縁と矛盾しない。ただし縁そのものを見た人はいないので、この 5 行の縁の色は**未確認**のままとする。見分けられなかったのは、地の色を縁の色に近く選んだ素材の問題 (白い縁と `#EDEDED`、暗い縁 `#1A1A1A` と `#1E2630`)。確かめ直すなら、中間の灰色の地で撮る。
+- 確かめていないこと: v6.3 へ戻したときに色付きのボードが開けること (§3。読み込みの形はテスト `ref_board::store::tests::legacy_v3_marks_load_and_styled_marks_save_reload_duplicate` と同じ鍵の読み方による判断だけ)、DPI 96 以外での見た目。
+- **期待にない事として報告された 2 件** (どちらも §1.1117 で生じたものではない。コードで判断):
+  - 文字の入力欄の右端が付箋の外へはみ出す (12): 入力欄の位置と幅は §1.1113 の設計 (§4 の 3 つの違いの 1 つ「押した点の右下、幅は画面で 200 論理 px を作業領域に収める」) のとおりで、付箋の幅には合わせない。`memo::editor_image` の幅 `200 × dpi / 96` は v6.3.0 と master で同じで、§1.1117 は `Target::TextMark` に色を足しただけ (v6.3.0 からの memo.rs の差分はこの 1 行とテストだけ)。
+  - 複製が元のすぐ右下に重なって出る (24): `store.rs` の複製は v6.3.0 から元の位置に 24 論理 px (DPI 換算) ずつ右下へずらして置く。§1.1117 では変えていない。

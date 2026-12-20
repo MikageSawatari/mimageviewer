@@ -57,9 +57,6 @@ impl Target {
             Self::Tagger => {
                 Some("tagger uses the external DirectML session path; not a TensorRT target")
             }
-            Self::Model(ModelKind::UpscaleRealEsrGeneralV3) => {
-                Some("general v3 is not a TensorRT target")
-            }
             Self::Model(ModelKind::InpaintMiGan) => Some("migan is not a TensorRT target"),
             Self::Model(ModelKind::SubjectMatte) => Some("subject_matte is not a TensorRT target"),
             Self::Model(ModelKind::DepthDa3MonoLarge) => Some("depth_da3 is not a TensorRT target"),
@@ -1056,13 +1053,7 @@ mod tests {
     }
     #[test]
     fn footprint_tensorrt_skips_are_explicit_without_requiring_unused_files() {
-        for name in [
-            "realesr_general_v3",
-            "tagger",
-            "migan",
-            "subject_matte",
-            "depth_da3",
-        ] {
+        for name in ["tagger", "migan", "subject_matte", "depth_da3"] {
             let target = Target::parse(name).unwrap();
             assert!(target.trt_skip_reason().unwrap().contains("TensorRT"));
             assert!(
@@ -1082,10 +1073,7 @@ mod tests {
             ModelKind::UpscaleMangaJaNai2x1600p,
             ModelKind::UpscaleMangaJaNai4x1600p,
         ]) {
-            assert_eq!(
-                Target::Model(kind).trt_skip_reason().is_none(),
-                kind != ModelKind::UpscaleRealEsrGeneralV3
-            );
+            assert!(Target::Model(kind).trt_skip_reason().is_none());
         }
     }
 }

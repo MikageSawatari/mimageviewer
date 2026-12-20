@@ -146,8 +146,10 @@ fn mangajanai_concrete_models_roundtrip_and_stay_out_of_the_menu_and_trt() {
         [
             ModelKind::UpscaleRealEsrganX4Plus,
             ModelKind::UpscaleRealEsrganAnime6B,
+            ModelKind::UpscaleRealEsrGeneralV3,
             ModelKind::UpscaleRealCugan4x,
             ModelKind::UpscaleNmkdSiax4x,
+            ModelKind::UpscaleNomosUni2x,
             ModelKind::DenoiseRealplksr,
         ]
     );

@@ -59,9 +59,12 @@ mod gpu_tests {
                 );
                 let mut ui = super::super::tests::state();
                 ui.mask.target = previous;
-                let request = edit
+                let stage_d::PresetAdoption::Adopted(request) = edit
                     .apply_builtin_preset(&mut ui, PresetKind::Breath, available)
-                    .unwrap();
+                    .unwrap()
+                else {
+                    panic!("preset must be adopted")
+                };
                 assert_eq!(request.is_some(), available);
                 assert_eq!(ui.mask.target, Target::None);
                 let slot = SlotId::Layer(ui.selected_layer.unwrap());
@@ -73,7 +76,7 @@ mod gpu_tests {
     }
 
     #[test]
-    fn stage_d_water_preset_leaves_export_view_and_accepts_canvas_brush() {
+    fn stage_d_water_preset_accepts_canvas_brush_on_both_layers() {
         let _input = crate::key_input::lock_test_input();
         let render = render_state();
         let ctx = egui::Context::default();
@@ -87,68 +90,79 @@ mod gpu_tests {
             egui::ColorImage::new([64, 48], vec![egui::Color32::WHITE; 64 * 48]),
         );
         let mut ui = super::super::tests::state();
-        ui.export_view = true;
+        ui.canvas_mode = CanvasMode::Range;
         edit.apply_builtin_preset(&mut ui, PresetKind::WaterSurface, false)
             .unwrap();
-        assert!(
-            !ui.export_view,
-            "the preset's next operation is canvas painting"
-        );
-        assert!(ui.mask.active && ui.mask.show && ui.mask.paint);
+        assert_eq!(canvas_input_owner(&edit.doc, &ui), InputOwner::Mask);
+        assert!(ui.mask.paint);
         assert_eq!(ui.mask.tool, crate::app::LocalAdjustMaskTool::Brush);
-        let slot = SlotId::Layer(ui.selected_layer.unwrap());
-        let before = mask::mask_ref(&edit.doc, slot).unwrap().clone();
-        let area = crate::ui_loop_anim::canvas_tests::gpu_tests::area();
-        let transform = CanvasTransform::fit(area.shrink(8.), [64, 48], ui.zoom, ui.pan);
-        let start = transform.point([0.25, 0.4]);
-        let end = transform.point([0.65, 0.6]);
-        let button = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        for events in [
-            vec![],
-            vec![egui::Event::PointerMoved(start), button(start, true)],
-            vec![egui::Event::PointerMoved(end), button(end, false)],
-        ] {
-            ctx.run_ui(
-                egui::RawInput {
-                    focused: true,
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1280., 800.),
-                    )),
-                    events,
-                    ..Default::default()
-                },
-                |ui_canvas| {
-                    ui_canvas.scope_builder(egui::UiBuilder::new().max_rect(area), |ui_canvas| {
-                        canvas(
-                            ui_canvas,
-                            &mut edit,
-                            &mut ui,
-                            0.,
-                            &crate::keymap::Keymap::default(),
-                            &render,
-                            ExportFormat::Mp4,
-                        )
-                        .unwrap();
-                    });
-                },
+        let ids = [
+            ui.selected_layer.unwrap(),
+            edit.doc.layers.last().unwrap().id,
+        ];
+        assert_ne!(ids[0], ids[1]);
+        for id in ids {
+            let mode = ui.canvas_mode;
+            set_canvas_target(&mut edit, &mut ui, Some(id), mode);
+            assert_eq!(canvas_input_owner(&edit.doc, &ui), InputOwner::Mask);
+            let slot = SlotId::Layer(id);
+            let before = mask::mask_ref(&edit.doc, slot).unwrap().clone();
+            let area = crate::ui_loop_anim::canvas_tests::gpu_tests::area();
+            let transform = CanvasTransform::fit(area.shrink(8.), [64, 48], ui.zoom, ui.pan);
+            let start = transform.point([0.25, 0.4]);
+            let end = transform.point([0.65, 0.6]);
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            for events in [
+                vec![],
+                vec![egui::Event::PointerMoved(start), button(start, true)],
+                vec![egui::Event::PointerMoved(end), button(end, false)],
+            ] {
+                ctx.run_ui(
+                    egui::RawInput {
+                        focused: true,
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1280., 800.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui_canvas| {
+                        ui_canvas.scope_builder(
+                            egui::UiBuilder::new().max_rect(area),
+                            |ui_canvas| {
+                                canvas(
+                                    ui_canvas,
+                                    &mut edit,
+                                    &mut ui,
+                                    0.,
+                                    &crate::keymap::Keymap::default(),
+                                    &render,
+                                    ExportFormat::Mp4,
+                                    crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
+                                )
+                                .unwrap();
+                            },
+                        );
+                    },
+                )
+                .drop_without_applying_deltas();
+            }
+            assert!(edit.stroke.is_none());
+            assert_ne!(mask::mask_ref(&edit.doc, slot).unwrap(), &before);
+            let evaluated = local_adjust_core::evaluate_mask_before_expand_rect(
+                edit.mask_image.as_ref().as_ref(),
+                &mask::mask_ref(&edit.doc, slot).unwrap().as_spec(),
+                local_adjust_core::MaskRect::full(64, 48),
             )
-            .drop_without_applying_deltas();
+            .unwrap();
+            assert!(evaluated.iter().any(|alpha| *alpha > 0.));
         }
-        assert!(edit.stroke.is_none());
-        assert_ne!(mask::mask_ref(&edit.doc, slot).unwrap(), &before);
-        let evaluated = local_adjust_core::evaluate_mask_before_expand_rect(
-            edit.mask_image.as_ref().as_ref(),
-            &mask::mask_ref(&edit.doc, slot).unwrap().as_spec(),
-            local_adjust_core::MaskRect::full(64, 48),
-        )
-        .unwrap();
-        assert!(evaluated.iter().any(|alpha| *alpha > 0.));
     }
 
     #[test]
@@ -180,10 +194,12 @@ mod gpu_tests {
             );
             let mut ui = super::super::tests::state();
             ui.mask.target = previous_target;
-            let request = edit
+            let stage_d::PresetAdoption::Adopted(Some(request)) = edit
                 .apply_builtin_preset(&mut ui, PresetKind::Breath, true)
                 .unwrap()
-                .expect("preset requests subject inference");
+            else {
+                panic!("preset requests subject inference")
+            };
             assert_eq!(request.history, jobs::MaskJobHistory::ExtendPreset);
             assert_eq!(ui.mask.target, crate::app::LocalAdjustMaskEditTarget::None);
             let id = ui.selected_layer.unwrap();
@@ -227,10 +243,21 @@ mod gpu_tests {
             if outcome == "success" {
                 assert_ne!(edit.doc.layers[0].mask, added.layers[0].mask);
                 assert_eq!(edit.revision, 2);
-                assert!(edit.notice.is_empty());
+                assert_eq!(
+                    edit.notice,
+                    "プリセット「呼吸する」を入れました: ぷるぷる。今の効果に足しました"
+                );
             } else {
                 assert_eq!(edit.doc, added);
                 assert_eq!(edit.revision, 1);
+                assert_eq!(
+                    edit.notice,
+                    if outcome == "cancelled" {
+                        "マスクの処理をキャンセルしました"
+                    } else {
+                        "controlled inference failure"
+                    }
+                );
             }
             assert!(edit.history.undo(&mut edit.doc));
             assert_eq!(*edit.doc, original);

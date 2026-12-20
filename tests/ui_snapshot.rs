@@ -7292,10 +7292,82 @@ fn fullscreen_cvd_indicator_corner_dark() {
 
 #[test]
 #[cfg(windows)]
+fn playback_native_overflow_dark() {
+    snapshot_with_theme_at_size(
+        "playback_native_overflow_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(543.0, 360.0),
+        None,
+        mimageviewer::video::native_presenter::draw_native_overflow_snapshot_fixture,
+    );
+}
+
+#[test]
+#[cfg(windows)]
 fn audio_effects_hud_states_dark() {
     snapshot_with_theme_at_size("audio_effects_hud_states_dark",
         mimageviewer::os_theme::ResolvedTheme::Dark, egui::vec2(220.0, 80.0), None,
         mimageviewer::video::native_presenter::draw_audio_effects_snapshot_fixture);
+}
+
+#[test]
+#[cfg(windows)]
+fn playback_native_bar_speed_dark() {
+    snapshot_with_theme_at_size(
+        "playback_native_bar_speed_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(1400.0, 360.0),
+        None,
+        mimageviewer::video::native_presenter::draw_native_bar_speed_snapshot_fixture,
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn playback_native_overflow_speed_dark() {
+    snapshot_with_theme_at_size(
+        "playback_native_overflow_speed_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(543.0, 360.0),
+        None,
+        mimageviewer::video::native_presenter::draw_native_overflow_speed_snapshot_fixture,
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn playback_music_overflow_dark() {
+    snapshot_with_theme_at_size(
+        "playback_music_overflow_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(543.0, 360.0),
+        None,
+        mimageviewer::ui_music_panels::draw_music_overflow_snapshot_fixture,
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn playback_music_bar_speed_dark() {
+    snapshot_with_theme_at_size(
+        "playback_music_bar_speed_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(1400.0, 360.0),
+        None,
+        mimageviewer::ui_music_panels::draw_music_bar_speed_snapshot_fixture,
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn playback_music_overflow_speed_dark() {
+    snapshot_with_theme_at_size(
+        "playback_music_overflow_speed_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(543.0, 360.0),
+        None,
+        mimageviewer::ui_music_panels::draw_music_overflow_speed_snapshot_fixture,
+    );
 }
 
 #[test]

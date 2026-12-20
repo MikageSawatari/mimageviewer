@@ -72,6 +72,45 @@ pub fn flow_phases(base_phase: f32, eta: f32) -> FlowPhases {
     }
 }
 
+/// Test oracle for the shader's phase coefficients plus unshifted-color coefficient.
+#[cfg(test)]
+pub fn flow_sample_weights(
+    flow: FlowPhases,
+    destination: f32,
+    moving: [f32; 2],
+    mask: [f32; 2],
+) -> [f32; 3] {
+    let phase: [f32; 2] = std::array::from_fn(|i| {
+        flow.weight[i] * (moving[i] * mask[i] / destination.max(1e-6)).clamp(0., 1.)
+    });
+    [
+        phase[0],
+        phase[1],
+        flow.weight[0] + flow.weight[1] - phase[0] - phase[1],
+    ]
+}
+
+/// Same four-texel weighted color/permission footprint as flow_source_sample.
+#[cfg(test)]
+pub fn flow_source_sample(
+    colors: [[f32; 4]; 4],
+    bilinear: [f32; 4],
+    permissions: [f32; 4],
+) -> ([f32; 4], f32) {
+    let weights: [f32; 4] = std::array::from_fn(|i| bilinear[i] * permissions[i]);
+    (
+        std::array::from_fn(|c| (0..4).map(|i| weights[i] * colors[i][c]).sum()),
+        weights.iter().sum(),
+    )
+}
+
+#[cfg(test)]
+pub fn flow_phase_color(sample: ([f32; 4], f32), destination: f32, base: [f32; 4]) -> [f32; 4] {
+    let denominator = destination.max(1e-6);
+    let ratio = (sample.1 / denominator).clamp(0., 1.);
+    std::array::from_fn(|c| sample.0[c] / sample.1.max(denominator) + (1. - ratio) * base[c])
+}
+
 #[cfg(test)]
 fn flow_weight(value: f32) -> f32 {
     1.0 - (2.0 * value - 1.0).abs()
@@ -162,6 +201,51 @@ mod tests {
             close(first.weight[0], 0.0);
             let second = flow_phases(1.5 - eta, eta);
             close(second.weight[1], 0.0);
+        }
+    }
+
+    #[test]
+    fn flow_sample_permissions_renormalize_or_use_unshifted_fallback() {
+        // Keep this original regression name; the rule now fills missing
+        // permission with the unshifted color instead of renormalizing phases.
+        let flow = flow_phases(0.25, 0.);
+        assert_eq!(
+            flow_sample_weights(flow, 1., [0., 1.], [1., 1.]),
+            [0., 0.5, 0.5]
+        );
+        assert_eq!(
+            flow_sample_weights(flow, 1., [1., 1.], [0., 1.]),
+            [0., 0.5, 0.5]
+        );
+        assert_eq!(
+            flow_sample_weights(flow, 1., [0., 0.], [1., 1.]),
+            [0., 0., 1.]
+        );
+        let tiny = flow_sample_weights(flow, 1., [1., 1.], [1e-5, 1e-5]);
+        close(tiny[0], 5e-6);
+        close(tiny[2], 1. - 1e-5);
+        assert_eq!(
+            flow_sample_weights(flow, 0.5, [1., 1.], [0.5, 0.5]),
+            [0.5, 0.5, 0.]
+        );
+    }
+
+    #[test]
+    fn flow_four_texel_filter_rejects_forbidden_colors_and_fills_continuously() {
+        let red = [1., 0., 0., 1.];
+        let blue = [0., 0., 1., 1.];
+        let colors = [red, blue, red, blue];
+        let forbidden = flow_source_sample(colors, [0.25; 4], [0.; 4]);
+        assert_eq!(forbidden, ([0.; 4], 0.));
+        assert_eq!(flow_phase_color(forbidden, 1., blue), blue);
+        let filtered = flow_source_sample(colors, [0.25; 4], [0., 1., 0., 1.]);
+        assert_eq!(flow_phase_color(filtered, 1., blue), blue);
+        for i in 0..100 {
+            let p = i as f32 / 100.;
+            let sample = flow_source_sample([red; 4], [0.25; 4], [p; 4]);
+            let color = flow_phase_color(sample, 1., blue);
+            close(color[0], p);
+            close(color[2], 1. - p);
         }
     }
 

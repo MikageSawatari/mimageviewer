@@ -339,7 +339,14 @@ fn main_and_detached_same_pdf_search_replacement_preserves_sibling_completion() 
                     &detached_queue
                 ));
                 assert!(!mounted.cancel_token.load(Ordering::Relaxed));
-                assert_eq!(mounted.keep_range, (0, 1));
+                // Non-main contexts have no Grid band (section 1.1118);
+                // exact seek demand stays outside the bounded range.
+                assert_eq!(mounted.keep_range, (0, 0));
+                assert_eq!(mounted.keep_set, HashSet::from([0]));
+                assert_eq!(
+                    *mounted.still_seek_thumbnail_pages_shared.read().unwrap(),
+                    HashSet::from([0])
+                );
                 assert_eq!(mounted.still_seek_thumbnail_pages, HashSet::from([0]));
                 assert!(detached_queue.0.lock().unwrap().is_empty());
                 mounted.tx.send(ready(mounted)).unwrap();

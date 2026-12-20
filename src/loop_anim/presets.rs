@@ -105,6 +105,7 @@ pub fn apply_preset(
         follow_up: PresetFollowUp::None,
     };
     if kind == PresetKind::SlowZoom {
+        result.doc.camera_enabled = true;
         result.doc.camera = Some(CameraMotion {
             aspect,
             start: CameraPose::default(),
@@ -212,7 +213,11 @@ pub fn apply_preset(
         }
         additions.push(LoopAnimLayer {
             id,
-            name: effect.kind().label().into(),
+            name: if kind.layer_count() == 1 {
+                kind.label().into()
+            } else {
+                format!("{} ({})", kind.label(), effect.kind().label())
+            },
             enabled: true,
             effect,
             mask,
@@ -248,6 +253,31 @@ mod tests {
             [16, 8],
             [10, 20, 30],
         )
+    }
+
+    #[test]
+    fn preset_layer_names_identify_recipe_and_multi_layer_effects() {
+        let doc = document();
+        let expected: &[&[&str]] = &[
+            &["手描き風の線"],
+            &["真ん中がゆらめく"],
+            &["明るい所が光る (きらめき)", "明るい所が光る (明滅)"],
+            &["呼吸する"],
+            &[],
+            &["水面のきらめき (揺らぎ)", "水面のきらめき (光の走り)"],
+            &["雪が降る"],
+            &["雨が降る"],
+        ];
+        for (preset, names) in PresetKind::ALL.into_iter().zip(expected) {
+            let applied = apply_preset(&doc, preset, AspectRatio::Source).unwrap();
+            let actual: Vec<_> = applied
+                .doc
+                .layers
+                .iter()
+                .map(|layer| layer.name.as_str())
+                .collect();
+            assert_eq!(actual, *names, "{preset:?}");
+        }
     }
 
     #[test]

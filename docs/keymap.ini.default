@@ -723,6 +723,10 @@
 # VideoAudioEffectsToggle = Shift+M ; 音響調整 (mIV Sound・VST3) の効果を一時的にオン・オフする
 # VideoLoop = L ; 動画のループ方式を順に切り替える
 # VideoAbRepeat = Shift+L ; A-B リピートの A・B を決める / 解除する
+# VideoSpeedUp = ] ; 再生速度を上げる
+# VideoSpeedDown = [ ; 再生速度を下げる
+# VideoSpeedReset = none ; 再生速度を x1 に戻す
+# VideoSpeedCycle = none ; 決めた再生速度を順に切り替える
 # VideoRotateCw = R ; 現在の動画を右に90度回転する
 # VideoRotateCcw = Shift+R ; 現在の動画を左に90度回転する
 # VideoMarkerPrev = J ; 前のチャプター/ブックマーク/ピンへ移動する

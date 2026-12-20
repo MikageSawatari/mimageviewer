@@ -22,6 +22,7 @@ pub(crate) enum CursorActivity {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CursorInputOwnership {
     Unknown,
+    Released,
     Owned,
 }
 
@@ -32,22 +33,26 @@ pub(crate) enum CursorRoutingState {
     Hud,
     CapturedPresenter,
     CapturedHud,
+    ReleasedPresenter,
+    ReleasedHud,
 }
 
 impl CursorRoutingState {
     pub(crate) fn input_ownership(self) -> CursorInputOwnership {
-        if self == Self::Unknown {
-            CursorInputOwnership::Unknown
-        } else {
-            CursorInputOwnership::Owned
+        match self {
+            Self::Unknown => CursorInputOwnership::Unknown,
+            Self::ReleasedPresenter | Self::ReleasedHud => CursorInputOwnership::Released,
+            _ => CursorInputOwnership::Owned,
         }
     }
 
     pub(crate) fn source(self) -> Option<NativeVideoWindowSource> {
         match self {
             Self::Unknown => None,
-            Self::Presenter | Self::CapturedPresenter => Some(NativeVideoWindowSource::Presenter),
-            Self::Hud | Self::CapturedHud => Some(NativeVideoWindowSource::Hud),
+            Self::Presenter | Self::CapturedPresenter | Self::ReleasedPresenter => {
+                Some(NativeVideoWindowSource::Presenter)
+            }
+            Self::Hud | Self::CapturedHud | Self::ReleasedHud => Some(NativeVideoWindowSource::Hud),
         }
     }
 
@@ -74,6 +79,7 @@ pub(crate) enum CursorRoutingEventKind {
     },
     Leave,
     CaptureLost,
+    Canceled,
     TrackingFailed,
 }
 
@@ -98,16 +104,21 @@ pub(crate) fn reduce_cursor_routing_batch(
     events: &[CursorRoutingEvent],
     local_capture: Option<NativeVideoWindowSource>,
 ) -> CursorRoutingBatchResult {
-    let mut routed = current.source().map(|source| (0_u64, source));
-    let mut presenter_invalidated = None::<u64>;
-    let mut hud_invalidated = None::<u64>;
+    // §1.1164: a released candidate awaits OS leave or a new target message.
+    let mut routed = current.source().map(|source| {
+        (
+            0_u64,
+            source,
+            current.input_ownership() == CursorInputOwnership::Released,
+        )
+    });
     let mut latest_position = None::<(u64, [i32; 2])>;
     let mut explicit_activity = false;
 
     for event in events {
         match event.kind {
             CursorRoutingEventKind::Move(position) => {
-                routed = Some((event.sequence, event.source));
+                routed = Some((event.sequence, event.source, false));
                 if latest_position.is_none_or(|(sequence, _)| event.sequence >= sequence) {
                     latest_position = Some((event.sequence, position));
                 }
@@ -121,36 +132,37 @@ pub(crate) fn reduce_cursor_routing_batch(
                     latest_position = Some((event.sequence, position));
                 }
                 if establishes_target {
-                    routed = Some((event.sequence, event.source));
+                    routed = Some((event.sequence, event.source, false));
+                }
+            }
+            CursorRoutingEventKind::CaptureLost => {
+                if routed.is_some_and(|(_, source, _)| source == event.source) {
+                    routed = Some((event.sequence, event.source, true));
                 }
             }
             CursorRoutingEventKind::Leave
-            | CursorRoutingEventKind::CaptureLost
+            | CursorRoutingEventKind::Canceled
             | CursorRoutingEventKind::TrackingFailed => {
-                let invalidated = match event.source {
-                    NativeVideoWindowSource::Presenter => &mut presenter_invalidated,
-                    NativeVideoWindowSource::Hud => &mut hud_invalidated,
-                };
-                *invalidated =
-                    Some(invalidated.map_or(event.sequence, |prior| prior.max(event.sequence)));
+                if routed.is_some_and(|(_, source, _)| source == event.source) {
+                    routed = None;
+                }
             }
         }
     }
 
     let state = if let Some(source) = local_capture {
         CursorRoutingState::from_source(source, true)
-    } else if current.is_captured() && routed.is_some_and(|(sequence, _)| sequence == 0) {
+    } else if current.is_captured() && routed.is_some_and(|(sequence, _, _)| sequence == 0) {
         // GetCapture is the pump-thread fact for our own presenter/HUD capture.
         // If it vanished without a newer target message, ownership is unknown.
         CursorRoutingState::Unknown
     } else {
-        routed.map_or(CursorRoutingState::Unknown, |(routed_sequence, source)| {
-            let invalidated_sequence = match source {
-                NativeVideoWindowSource::Presenter => presenter_invalidated,
-                NativeVideoWindowSource::Hud => hud_invalidated,
-            };
-            if invalidated_sequence.is_some_and(|sequence| sequence >= routed_sequence) {
-                CursorRoutingState::Unknown
+        routed.map_or(CursorRoutingState::Unknown, |(_, source, released)| {
+            if released {
+                match source {
+                    NativeVideoWindowSource::Presenter => CursorRoutingState::ReleasedPresenter,
+                    NativeVideoWindowSource::Hud => CursorRoutingState::ReleasedHud,
+                }
             } else {
                 CursorRoutingState::from_source(source, false)
             }
@@ -203,7 +215,7 @@ impl CursorAutoHideReducer {
     ) -> Option<NativeCursorIcon> {
         let ownership_changed = self.input_owned != input_owned;
         self.input_owned = input_owned;
-        if input_owned == CursorInputOwnership::Unknown {
+        if input_owned != CursorInputOwnership::Owned {
             if let Some(activity) = activity {
                 self.last_position = Some(activity.position());
             }
@@ -497,7 +509,7 @@ mod tests {
     }
 
     #[test]
-    fn self_release_capture_returns_to_unknown_even_when_button_up_is_in_same_drain() {
+    fn capture_release_1164_self_release_returns_to_released_even_with_button_up() {
         for events in [
             [
                 event(
@@ -532,18 +544,18 @@ mod tests {
         ] {
             let batch =
                 reduce_cursor_routing_batch(CursorRoutingState::CapturedPresenter, &events, None);
-            assert_eq!(batch.state, CursorRoutingState::Unknown);
+            assert_eq!(batch.state, CursorRoutingState::ReleasedPresenter);
         }
     }
 
     #[test]
-    fn external_capture_loss_without_local_capture_returns_to_unknown() {
+    fn capture_release_1164_external_capture_cancel_returns_to_unknown() {
         let batch = reduce_cursor_routing_batch(
             CursorRoutingState::CapturedHud,
             &[event(
                 1,
                 NativeVideoWindowSource::Hud,
-                CursorRoutingEventKind::CaptureLost,
+                CursorRoutingEventKind::Canceled,
             )],
             None,
         );
@@ -650,5 +662,185 @@ mod tests {
         );
         assert_eq!(reducer.tick(now + Duration::from_secs(1)), None);
         assert!(!reducer.hidden());
+    }
+
+    #[test]
+    fn capture_release_1164_observed_hud_up_and_capture_lost_become_released() {
+        use NativeVideoWindowSource::Hud;
+        let up = CursorRoutingEventKind::Explicit {
+            position: [150, 202],
+            establishes_target: false,
+        };
+        let events = [
+            event(1, Hud, up),
+            event(2, Hud, CursorRoutingEventKind::CaptureLost),
+        ];
+        assert_eq!(
+            reduce_cursor_routing_batch(CursorRoutingState::CapturedHud, &events, None).state,
+            CursorRoutingState::ReleasedHud
+        );
+        let down = event(
+            1,
+            Hud,
+            CursorRoutingEventKind::Explicit {
+                position: [150, 202],
+                establishes_target: true,
+            },
+        );
+        assert_eq!(
+            reduce_cursor_routing_batch(
+                CursorRoutingState::Hud,
+                &[
+                    down,
+                    event(2, Hud, up),
+                    event(3, Hud, CursorRoutingEventKind::CaptureLost)
+                ],
+                None
+            )
+            .state,
+            CursorRoutingState::ReleasedHud
+        );
+        assert_eq!(
+            reduce_cursor_routing_batch(
+                CursorRoutingState::CapturedHud,
+                &[event(1, Hud, CursorRoutingEventKind::CaptureLost)],
+                None
+            )
+            .state,
+            CursorRoutingState::ReleasedHud
+        );
+    }
+
+    #[test]
+    fn capture_release_1164_released_candidate_resolves_only_matching_edges() {
+        use CursorRoutingEventKind::{Canceled, CaptureLost, Leave, Move, TrackingFailed};
+        use NativeVideoWindowSource::{Hud, Presenter};
+        for (state, source, other, owned, other_owned) in [
+            (
+                CursorRoutingState::ReleasedHud,
+                Hud,
+                Presenter,
+                CursorRoutingState::Hud,
+                CursorRoutingState::Presenter,
+            ),
+            (
+                CursorRoutingState::ReleasedPresenter,
+                Presenter,
+                Hud,
+                CursorRoutingState::Presenter,
+                CursorRoutingState::Hud,
+            ),
+        ] {
+            assert_eq!(state.input_ownership(), CursorInputOwnership::Released);
+            assert_eq!(reduce_cursor_routing_batch(state, &[], None).state, state);
+            assert_eq!(
+                reduce_cursor_routing_batch(
+                    state,
+                    &[event(
+                        1,
+                        source,
+                        CursorRoutingEventKind::Explicit {
+                            position: [1, 2],
+                            establishes_target: true
+                        }
+                    )],
+                    None
+                )
+                .state,
+                owned
+            );
+            for (kind, expected) in [
+                (Move([1, 2]), owned),
+                (Leave, CursorRoutingState::Unknown),
+                (TrackingFailed, CursorRoutingState::Unknown),
+                (Canceled, CursorRoutingState::Unknown),
+                (CaptureLost, state),
+            ] {
+                assert_eq!(
+                    reduce_cursor_routing_batch(state, &[event(1, source, kind)], None).state,
+                    expected
+                );
+            }
+            for kind in [Leave, TrackingFailed, Canceled, CaptureLost] {
+                assert_eq!(
+                    reduce_cursor_routing_batch(state, &[event(1, other, kind)], None).state,
+                    state
+                );
+            }
+            assert_eq!(
+                reduce_cursor_routing_batch(state, &[event(1, other, Move([1, 2]))], None).state,
+                other_owned
+            );
+            for invalidation in [TrackingFailed, Canceled, Leave] {
+                assert_eq!(
+                    reduce_cursor_routing_batch(
+                        owned,
+                        &[
+                            event(1, source, CaptureLost),
+                            event(2, source, invalidation)
+                        ],
+                        None
+                    )
+                    .state,
+                    CursorRoutingState::Unknown
+                );
+            }
+            assert_eq!(
+                reduce_cursor_routing_batch(
+                    owned,
+                    &[event(1, source, Canceled), event(2, source, CaptureLost)],
+                    None
+                )
+                .state,
+                CursorRoutingState::Unknown
+            );
+        }
+    }
+
+    #[test]
+    fn capture_release_1164_capture_vanishing_without_edge_is_unknown() {
+        for state in [
+            CursorRoutingState::CapturedHud,
+            CursorRoutingState::CapturedPresenter,
+        ] {
+            assert_eq!(
+                reduce_cursor_routing_batch(state, &[], None).state,
+                CursorRoutingState::Unknown
+            );
+        }
+    }
+
+    #[test]
+    fn capture_release_1164_released_never_writes_or_hides_and_owned_recovers() {
+        let now = Instant::now();
+        let mut reducer = hidden_reducer(now);
+        assert_eq!(
+            reducer.apply_input_batch(
+                CursorInputOwnership::Released,
+                Some(CursorActivity::Explicit([50, 50])),
+                now + Duration::from_millis(151)
+            ),
+            None
+        );
+        assert!(!reducer.hidden());
+        assert_eq!(reducer.tick(now + Duration::from_secs(2)), None);
+        assert_eq!(
+            reducer.set_render_policy(NativeCursorIcon::Hand, true, now + Duration::from_secs(2)),
+            None
+        );
+        assert_eq!(
+            reducer.record_external_activity(now + Duration::from_secs(2)),
+            None
+        );
+        assert!(!reducer.hidden());
+        assert_eq!(
+            reducer.apply_input_batch(
+                CursorInputOwnership::Owned,
+                Some(CursorActivity::Move([50, 50])),
+                now + Duration::from_secs(3)
+            ),
+            Some(NativeCursorIcon::Hand)
+        );
+        assert_eq!(reducer.last_activity(), Some(now + Duration::from_secs(3)));
     }
 }

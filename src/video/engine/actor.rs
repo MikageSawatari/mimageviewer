@@ -804,6 +804,17 @@ impl EngineActor {
                 self.transition_to_buffering(actual_pts);
                 self.try_transition_from_buffering();
             }
+            DecoderEvent::FrameStepUnresolved { epoch, base } => {
+                if self.frame_step_epoch != Some(epoch) {
+                    return;
+                }
+                if epoch > self.latch.epoch {
+                    self.latch = ReadinessLatch::new(epoch);
+                }
+                self.latch.first_frame = true;
+                self.latch.first_frame_pts = Some(base);
+                self.try_transition_from_buffering();
+            }
             DecoderEvent::FirstFrameReady { epoch, pts } => {
                 if epoch < self.current_seek_epoch() {
                     return;
@@ -1060,6 +1071,80 @@ mod tests {
     }
 
     #[test]
+    fn frame_step_unresolved_pauses_at_base_and_play_resumes() {
+        for has_audio in [false, true] {
+            let mut actor = frame_step_actor(has_audio);
+            let epoch = actor.current_seek_epoch();
+            actor.av_clock.clear_seek_target_override(epoch);
+            actor.handle_decoder_event(DecoderEvent::SeekCompleted {
+                epoch,
+                actual_pts: 9.0,
+            });
+            if has_audio {
+                actor.handle_audio_event(AudioEvent::BufferReady {
+                    epoch,
+                    pts: 10.5,
+                    wall_now: Instant::now(),
+                });
+            }
+            actor.handle_decoder_event(DecoderEvent::FrameStepUnresolved { epoch, base: 10.0 });
+            assert_eq!(actor.state, EngineState::Paused);
+            assert_eq!(actor.av_clock.now_secs(), 10.0);
+            actor.apply_command(TransportCommand::Play);
+            assert_eq!(actor.state, EngineState::Playing);
+            assert_eq!(
+                actor.clock.anchor().pts_secs,
+                if has_audio { 10.5 } else { 10.0 }
+            );
+        }
+    }
+
+    #[test]
+    fn frame_step_unresolved_autoplay_uses_max_base_audio() {
+        for audio in [9.0, 11.0] {
+            let mut actor = frame_step_actor(true);
+            let epoch = actor.current_seek_epoch();
+            actor.apply_command(TransportCommand::Play);
+            actor.handle_decoder_event(DecoderEvent::SeekCompleted {
+                epoch,
+                actual_pts: 9.0,
+            });
+            actor.handle_audio_event(AudioEvent::BufferReady {
+                epoch,
+                pts: audio,
+                wall_now: Instant::now(),
+            });
+            actor.handle_decoder_event(DecoderEvent::FrameStepUnresolved { epoch, base: 10.0 });
+            assert_eq!(actor.state, EngineState::Playing);
+            assert_eq!(actor.clock.anchor().pts_secs, 10.0_f64.max(audio));
+        }
+    }
+
+    #[test]
+    fn frame_step_unresolved_ignores_stale_and_retired_epoch() {
+        let mut actor = frame_step_actor(false);
+        let epoch = actor.current_seek_epoch();
+        actor.handle_decoder_event(DecoderEvent::FrameStepUnresolved {
+            epoch: epoch - 1,
+            base: 1.0,
+        });
+        assert!(!actor.latch.first_frame);
+        finish_frame_step_readiness(&mut actor, 10.04, 10.0, false);
+        actor.apply_command(TransportCommand::Play);
+        actor.apply_command(TransportCommand::Pause);
+        let before = actor.av_clock.now_secs();
+        actor.handle_decoder_event(DecoderEvent::FrameStepUnresolved { epoch, base: 1.0 });
+        assert_eq!(actor.av_clock.now_secs(), before);
+        assert_eq!(actor.latch.first_frame_pts, Some(10.04));
+        actor.handle_seek_request(20.0);
+        actor.handle_decoder_event(DecoderEvent::FrameStepUnresolved {
+            epoch: actor.current_seek_epoch(),
+            base: 1.0,
+        });
+        assert!(!actor.latch.first_frame);
+    }
+
+    #[test]
     fn frame_step_readiness_pauses_at_picture_in_both_event_orders() {
         for first_frame_first in [false, true] {
             for has_audio in [false, true] {
@@ -1123,7 +1208,9 @@ mod tests {
     #[test]
     fn frame_step_autoplay_uses_max_of_picture_and_audio() {
         for has_audio in [false, true] {
-            for (picture_pts, audio_pts) in [(10.04, 10.0), (9.96, 10.0), (10.04, 10.2)] {
+            for (picture_pts, audio_pts) in
+                [(10.04, 10.0), (9.96, 10.0), (10.04, 10.2), (8.0, 10.0)]
+            {
                 for first_frame_first in [false, true] {
                     let mut actor = frame_step_actor(has_audio);
                     actor.handle_play();

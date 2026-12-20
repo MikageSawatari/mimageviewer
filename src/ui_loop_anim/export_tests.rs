@@ -234,6 +234,7 @@ mod gpu_tests {
             unreachable!()
         };
         s.phase = LoopAnimPhase::Exporting {
+            frozen_phase: 0.375,
             edit,
             operation: exporting::Operation {
                 job,
@@ -260,7 +261,7 @@ mod gpu_tests {
         edit.parameter_before = None;
         let mut ui = super::super::tests::state();
         ui.selected_layer = None;
-        ui.mask.active = true;
+        ui.canvas_mode = CanvasMode::Range;
         let transform = CanvasTransform::fit(
             egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(80., 80.)),
             [8, 8],
@@ -487,13 +488,271 @@ mod gpu_tests {
     }
 
     #[test]
+    fn loop_anim_panel_scrollbar_gutter_and_header_close_at_100_and_200_percent() {
+        use crate::test_ui::scroll_layout::{HeightExpectation, ScrollGutter, ScrollLayout};
+        use egui_kittest::kittest::Queryable;
+        let app = super::super::tests::app();
+        let render = render_state();
+        for scale in [1.0, 2.0] {
+            for phase in ["editing", "empty", "reset", "done"] {
+                if phase == "empty" && scale != 1.0 {
+                    continue;
+                }
+                let ctx = egui::Context::default();
+                let mut edit = ready(&app, &render, &ctx);
+                if phase == "editing" {
+                    // The empty document fits at 100%. Exercise a genuinely
+                    // scrolling panel at both scales; this fixture does not render GPU previews.
+                    Arc::make_mut(&mut edit.doc).layers = super::super::tests::document().layers;
+                }
+                let mut s = session(edit);
+                let LoopAnimPhase::Editing(edit) = s.phase else {
+                    unreachable!()
+                };
+                s.phase = match phase {
+                    "reset" => LoopAnimPhase::ConfirmReset(edit),
+                    "done" => LoopAnimPhase::ExportDone {
+                        edit,
+                        frozen_phase: 0.375,
+                        summary: exporting::Summary {
+                            path: app.tmp.path().join("out.gif"),
+                            size: [8, 8],
+                            bytes: Some(100),
+                            notice: String::new(),
+                            warnings: (0..40)
+                                .map(|i| format!("warning {i}: a wrapping export notice"))
+                                .collect(),
+                        },
+                    },
+                    _ => LoopAnimPhase::Editing(edit),
+                };
+                let mut harness = crate::test_ui::builder()
+                    .with_size(egui::vec2(1093.0 / scale, 614.0 / scale))
+                    .with_pixels_per_point(scale)
+                    .with_context_setup(|ctx| {
+                        crate::ui_fonts::configure_fonts(ctx);
+                        crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
+                    })
+                    .build_ui_state(
+                        |ui, data: &mut (Session, bool, Option<ModalAction>)| {
+                            let (close, _, action) = draw_session_with_input(
+                                ui.ctx(),
+                                &mut data.0,
+                                Instant::now(),
+                                &crate::keymap::Keymap::default(),
+                                None,
+                                false,
+                                crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
+                            )
+                            .unwrap();
+                            data.1 |= close;
+                            if !matches!(action, ModalAction::None) {
+                                data.2 = Some(action);
+                            }
+                        },
+                        (s, false, None),
+                    );
+                harness.run_steps(5);
+                let close = harness.get_by_label("×").rect();
+                let layout = ModalLayout::new(
+                    harness.ctx.content_rect(),
+                    harness.ctx.global_style().spacing.interact_size.y.max(
+                        egui::TextStyle::Heading
+                            .resolve(harness.ctx.global_style().as_ref())
+                            .size,
+                    ),
+                    harness.ctx.global_style().spacing.item_spacing.y,
+                );
+                // Header height is font-dependent; compare its horizontal bounds here.
+                if phase == "reset" || phase == "draft" {
+                    let dialog = harness
+                        .ctx
+                        .data(|d| {
+                            d.get_temp::<egui::Rect>(egui::Id::unique("loop_confirmation_rect"))
+                        })
+                        .unwrap();
+                    assert!(dialog.contains_rect(close));
+                } else {
+                    assert!((close.right() - layout.header.right()).abs() <= 1.0 / scale);
+                }
+                assert!(harness.ctx.content_rect().contains_rect(close));
+                if phase == "editing" || phase == "empty" || phase == "done" {
+                    let (scroll, bounds, gutter) = harness
+                        .ctx
+                        .data(|data| {
+                            data.get_temp::<(ScrollLayout, egui::Rect, ScrollGutter)>(
+                                egui::Id::unique("loop_anim_panel_scroll_layout"),
+                            )
+                        })
+                        .unwrap();
+                    if phase == "empty" {
+                        scroll.assert_height(HeightExpectation::Fits, bounds, scale);
+                        assert!(
+                            gutter.bar.is_none(),
+                            "fitting panel must not show a scrollbar"
+                        );
+                    } else {
+                        scroll.assert_height(HeightExpectation::Scrolls, bounds, scale);
+                        gutter.assert_no_overlap(scale);
+                    }
+                }
+                harness.get_by_label("×").click();
+                harness.run_steps(3);
+                let (_, closed, action) = harness.state();
+                match phase {
+                    "editing" | "empty" => assert!(*closed && action.is_none()),
+                    "reset" => assert!(!closed && matches!(action, Some(ModalAction::CancelReset))),
+                    "done" => {
+                        assert!(!closed && matches!(action, Some(ModalAction::CloseExportDone)))
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn c3_export_dialog_preserves_playback_and_freezes_canvas_until_cancel() {
+        let mut app = super::super::tests::app();
+        let render = render_state();
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        for playing in [false, true] {
+            let edit = ready(&app, &render, &ctx);
+            let period = edit.doc.period_s;
+            let mut s = session(edit);
+            let started = Instant::now();
+            s.ui.playback = if playing {
+                Playback::Playing {
+                    started,
+                    position: 0.375,
+                }
+            } else {
+                Playback::Paused(0.375)
+            };
+            app.open_loop_anim_export_dialog(&mut s, &ctx);
+            let LoopAnimPhase::ExportDialog { frozen_phase, .. } = &s.phase else {
+                panic!()
+            };
+            let frozen = *frozen_phase;
+            assert!((0.0..1.0).contains(&frozen));
+            if !playing {
+                assert_eq!(frozen, 0.375);
+            }
+            for seconds in [0.0, period * 0.5, period * 2.75] {
+                ctx.run_ui(Default::default(), |ui| {
+                    draw_session_with_input(
+                        ui.ctx(),
+                        &mut s,
+                        started + std::time::Duration::from_secs_f32(seconds),
+                        &crate::keymap::Keymap::default(),
+                        None,
+                        false,
+                        crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
+                    )
+                    .unwrap();
+                })
+                .drop_without_applying_deltas();
+                assert_eq!(
+                    ctx.data(|data| data
+                        .get_temp::<f32>(egui::Id::unique("loop_anim_frozen_canvas_phase"))),
+                    Some(frozen)
+                );
+            }
+            app.apply_loop_anim_export_dialog_action(
+                &mut s,
+                &ctx,
+                export_dialog::Action::Cancel,
+                |_| panic!(),
+            );
+            assert!(matches!(s.phase, LoopAnimPhase::Editing(_)));
+            assert_playback(&s, playing, started);
+        }
+    }
+
+    fn assert_playback(s: &Session, playing: bool, started: Instant) {
+        if playing {
+            assert!(
+                matches!(s.ui.playback, Playback::Playing { started: actual, position }
+                if actual == started && position == 0.375)
+            );
+        } else {
+            assert!(matches!(s.ui.playback, Playback::Paused(0.375)));
+        }
+    }
+
+    #[test]
+    fn c3_export_terminal_and_done_close_preserve_playback_and_frozen_phase() {
+        let mut app = super::super::tests::app();
+        let render = render_state();
+        let ctx = egui::Context::default();
+        for playing in [false, true] {
+            for terminal in ["cancelled", "failed", "published"] {
+                let edit = ready(&app, &render, &ctx);
+                let (mut s, tx, _) = controlled(&app, edit);
+                let started = Instant::now();
+                s.ui.playback = if playing {
+                    Playback::Playing {
+                        started,
+                        position: 0.375,
+                    }
+                } else {
+                    Playback::Paused(0.375)
+                };
+                let outcome = match terminal {
+                    "cancelled" => LoopAnimExportOutcome::Cancelled,
+                    "failed" => LoopAnimExportOutcome::Failed(ExportFailure::Failed(
+                        "controlled export failure".into(),
+                    )),
+                    _ => LoopAnimExportOutcome::Published {
+                        path: app.tmp.path().join("out.gif"),
+                        bytes: Some(100),
+                        recipe: RecipeSave::Saved {
+                            effects: saved_effects(),
+                        },
+                    },
+                };
+                if terminal == "cancelled" {
+                    let LoopAnimPhase::Exporting { operation, .. } = &mut s.phase else {
+                        panic!()
+                    };
+                    operation.cancel();
+                    assert_playback(&s, playing, started);
+                }
+                tx.send(DepthExportEvent::Finished(Ok(outcome))).unwrap();
+                app.poll_loop_anim_export(&mut s);
+                assert_playback(&s, playing, started);
+                if terminal == "published" {
+                    let LoopAnimPhase::ExportDone { frozen_phase, .. } = &s.phase else {
+                        panic!()
+                    };
+                    assert_eq!(*frozen_phase, 0.375);
+                    app.apply_loop_anim_modal_action(&mut s, ModalAction::CloseExportDone, &ctx);
+                    assert_playback(&s, playing, started);
+                }
+                assert!(matches!(s.phase, LoopAnimPhase::Editing(_)));
+            }
+        }
+    }
+
+    #[test]
     fn c3_export_dialog_folder_cancel_and_done_close_request_root_repaint_after_mutation() {
         let mut app = super::super::tests::app();
         let render = render_state();
         let ctx = egui::Context::default();
         let edit = ready(&app, &render, &ctx);
+        let period = edit.doc.period_s;
         let mut s = session(edit);
+        s.ui.playback = Playback::Playing {
+            started: Instant::now(),
+            position: 0.375,
+        };
+        s.ui.playback.toggle(Instant::now(), period);
+        let Playback::Paused(position) = s.ui.playback else {
+            panic!("playback must be stopped before opening export settings")
+        };
         app.open_loop_anim_export_dialog(&mut s, &ctx);
+        assert!(matches!(s.ui.playback, Playback::Paused(p) if p == position));
         let (repaint, requests) = std::sync::mpsc::channel();
         ctx.set_repaint_observer(move |request| {
             let _ = repaint.send((request.viewport_id, request.delay));
@@ -527,6 +786,7 @@ mod gpu_tests {
             |_| panic!("Cancel must not open a picker"),
         );
         assert!(matches!(s.phase, LoopAnimPhase::Editing(_)));
+        assert!(matches!(s.ui.playback, Playback::Paused(p) if p == position));
         assert_eq!(
             requests.try_recv().unwrap(),
             (egui::ViewportId::ROOT, std::time::Duration::ZERO)
@@ -535,6 +795,7 @@ mod gpu_tests {
             unreachable!()
         };
         s.phase = LoopAnimPhase::ExportDone {
+            frozen_phase: 0.375,
             edit,
             summary: exporting::Summary {
                 path: app.tmp.path().join("out.gif"),
@@ -546,6 +807,7 @@ mod gpu_tests {
         };
         app.apply_loop_anim_modal_action(&mut s, ModalAction::CloseExportDone, &ctx);
         assert!(matches!(s.phase, LoopAnimPhase::Editing(_)));
+        assert!(matches!(s.ui.playback, Playback::Paused(p) if p == position));
         assert_eq!(
             requests.try_recv().unwrap(),
             (egui::ViewportId::ROOT, std::time::Duration::ZERO)
@@ -581,6 +843,7 @@ mod gpu_tests {
                 &keymap,
                 Some(&render),
                 false,
+                crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
             )
             .unwrap();
             assert!(!close && request.is_none());
@@ -594,6 +857,7 @@ mod gpu_tests {
             unreachable!()
         };
         s.phase = LoopAnimPhase::ExportDone {
+            frozen_phase: 0.375,
             edit,
             summary: exporting::Summary {
                 path: app.tmp.path().join("out.gif"),
@@ -628,6 +892,7 @@ mod gpu_tests {
                 &keymap,
                 Some(&render),
                 false,
+                crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
             )
             .unwrap();
             assert!(!close && request.is_none());
@@ -693,8 +958,17 @@ mod gpu_tests {
         let expected = edit.doc.clone();
         let mut s = session(edit);
         s.export_options = options.clone();
+        let started = Instant::now();
+        s.ui.playback = Playback::Playing {
+            started,
+            position: 0.375,
+        };
         app.open_loop_anim_export_dialog(&mut s, &ctx);
-        assert!(matches!(s.phase, LoopAnimPhase::ExportDialog { .. }));
+        let LoopAnimPhase::ExportDialog { frozen_phase, .. } = &s.phase else {
+            panic!()
+        };
+        let frozen = *frozen_phase;
+        assert_playback(&s, true, started);
         let folder = app.tmp.path().join("exports");
         let submission = export_dialog::Submission {
             options: options.clone(),
@@ -711,7 +985,10 @@ mod gpu_tests {
             replace_origin: None,
         };
         app.start_loop_anim_export(&mut s, &ctx, submission);
-        assert!(matches!(s.phase, LoopAnimPhase::Exporting { .. }));
+        assert!(
+            matches!(s.phase, LoopAnimPhase::Exporting { frozen_phase, .. } if frozen_phase == frozen)
+        );
+        assert_playback(&s, true, started);
         assert!(app.loop_anim_last_export_options.is_some());
         let deadline = Instant::now() + std::time::Duration::from_secs(30);
         while matches!(s.phase, LoopAnimPhase::Exporting { .. }) {
@@ -719,9 +996,16 @@ mod gpu_tests {
             assert!(Instant::now() < deadline);
             std::thread::yield_now();
         }
-        let LoopAnimPhase::ExportDone { summary, .. } = &s.phase else {
+        let LoopAnimPhase::ExportDone {
+            summary,
+            frozen_phase,
+            ..
+        } = &s.phase
+        else {
             panic!("expected published completion")
         };
+        assert_eq!(*frozen_phase, frozen);
+        assert_playback(&s, true, started);
         assert_eq!(summary.path, folder.join("out.gif"));
         assert_eq!(summary.size, [8, 8]);
         let recipe = crate::loop_anim::store::read_recipe(&crate::data_dir::get(), &summary.path)
@@ -763,5 +1047,6 @@ mod gpu_tests {
         app.apply_loop_anim_modal_action(&mut s, ModalAction::CloseExportDone, &ctx);
         assert!(matches!(s.phase, LoopAnimPhase::Editing(_)));
         owner.shutdown_and_join();
+        assert_playback(&s, true, started);
     }
 }

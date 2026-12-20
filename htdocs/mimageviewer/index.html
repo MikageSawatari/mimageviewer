@@ -31,8 +31,8 @@
     "applicationCategory": "MultimediaApplication",
     "applicationSubCategory": "画像ビューア",
     "operatingSystem": "Windows 11 (64bit)",
-    "softwareVersion": "6.3.0",
-    "dateModified": "2026-12-17",
+    "softwareVersion": "6.4.0",
+    "dateModified": "2026-12-20",
     "inLanguage": "ja",
     "description": "フォルダを開くだけで、数十万枚でもサムネイルで一覧できる Windows 用の画像ビューア。ZIP・PDF はディスクに展開せずに中のページを閲覧でき、長い動画はタイル表示で全体を見渡せます。RAW・HEIC・AVIF に対応し、AI アップスケールと非破壊編集を内蔵します。mImageViewer 本体の画像 AI 処理は利用者の PC 内で完結します。",
     "screenshot": "https://mikage.to/mimageviewer/ogp.jpg",
@@ -981,8 +981,9 @@
       <p>
         標準は DirectML で全 DirectX 12 対応 GPU で動きますが、NVIDIA GeForce RTX 30 / 40 / 50 シリーズ
         利用時は環境設定から <strong>TensorRT バックエンド</strong>に切り替えることで AI 処理を大幅に
-        高速化できます（アップスケール 1.4〜3.4 倍、ノイズ除去 約 4.5 倍）。専用ランタイム（約 1.97 GB）は
-        ボタン 1 つで自動ダウンロードされ、アプリの再起動なしですぐ有効になります。
+        高速化できます（アップスケール 1.4〜3.4 倍、ノイズ除去 約 4.5 倍）。高速化パック（約 2.36 GB）は
+        確認画面で「開始」を押すとダウンロードされ、アプリの再起動なしですぐ有効になります。
+        標準の拡大・ノイズ除去モデルすべてに対応します。
         複数の GPU がある場合、DirectML は性能を優先して選びます。TensorRT の初回準備中も、ページ送りなどの閲覧操作を続けられます。
         環境設定で優先 GPU を確認でき、モデルを選ぶときには GPU メモリと処理時間の目安を見られます。<a href="manual/settings.html#ai-processing-time">目安の表を見る</a>。
       </p>
@@ -1188,7 +1189,7 @@
       <div class="feature-card">
         <div class="icon">🎨</div>
         <h3>画像補正・編集（非破壊）</h3>
-        <p>明るさや色温度、補正レイヤー、AI 消しゴム、注釈、隠蔽加工を元ファイルを変えずに重ねます。モノクロ画像には階調カラー化と AI 着色を選べ、AI が推定した色を混ぜられます。編集一式は別ページへコピーできます。<a href="manual/adjustment.html#colorize">カラー化の使い方</a></p>
+        <p>明るさや色温度、補正レイヤー、AI 消しゴム、注釈、隠蔽加工を元ファイルを変えずに重ねます。カラー化は階調カラー化・Sana・V6 色差・V6 RGB の 4 方式。編集一式は別ページへコピーできます。<a href="manual/adjustment.html#colorize">カラー化の使い方</a></p>
       </div>
       <div class="feature-card">
         <div class="icon">📦</div>
@@ -1403,13 +1404,13 @@
     <h2>ダウンロード</h2>
     <div class="download-box" style="flex-direction:column; align-items:stretch;">
       <div class="download-info" style="text-align:center;">
-        <div class="version">mImageViewer v6.3.0</div>
-        <div class="meta">Windows 11（64bit） &nbsp;·&nbsp; 最終更新: 2026-12-17</div>
+        <div class="version">mImageViewer v6.4.0</div>
+        <div class="meta">Windows 11（64bit） &nbsp;·&nbsp; 最終更新: 2026-12-20</div>
       </div>
       <div style="display:flex; gap:1rem; justify-content:center; flex-wrap:wrap;">
         <a class="btn-download" href="https://github.com/MikageSawatari/mimageviewer/releases/latest/download/mImageViewer_setup.exe">インストーラ版</a>
         <a class="btn-download" style="background:linear-gradient(135deg,#ffb0d9,#d63384);" href="https://github.com/MikageSawatari/mimageviewer/releases/latest/download/mimageviewer.exe">単体 exe 版</a>
-        <a class="btn-download" style="background:linear-gradient(135deg,#7ee0c0,#1f9e7a);" href="https://github.com/MikageSawatari/mimageviewer/releases/latest/download/mImageViewer_portable_v6.3.0.zip">ポータブル版（zip）</a>
+        <a class="btn-download" style="background:linear-gradient(135deg,#7ee0c0,#1f9e7a);" href="https://github.com/MikageSawatari/mimageviewer/releases/latest/download/mImageViewer_portable_v6.4.0.zip">ポータブル版（zip）</a>
       </div>
 
       <!-- Microsoft Store（副導線） -->
@@ -1576,8 +1577,12 @@
 
     <h3 style="margin-top:1.6rem;">追加モデル（写真の 2 倍拡大）</h3>
     <p><a href="https://github.com/Phhofm/models/releases/tag/2xNomosUni_esrgan_multijpg">2xNomosUni_esrgan_multijpg</a>（作者: Philip Hofmann / Phhofm）は
-      <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> です。作者が配布した ONNX を変換・変更せずに使用します。
+      <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> です。DirectML では作者が配布したモデルを変換・変更せずに使い、TensorRT では mImageViewer が変換したものを使います。追加の学習は行っていません。
       高画質の追加モデルとまとめて取得できます。利用方法は <a href="manual/adjustment.html">AI 補正の説明</a>をご覧ください。</p>
+
+    <h3 style="margin-top:1.6rem;">標準モデル用の TensorRT パック</h3>
+    <p>標準の拡大・ノイズ除去モデルを mImageViewer が TensorRT 用に変換したものを含みます。追加の学習は行っていません。
+      パック内の NOTICE-models.txt に各モデルの帰属と変更内容、LICENSE-models.txt にライセンスの本文または参照先を記載しています。</p>
 
     <h3 style="margin-top:1.6rem;">同梱モデル（顔の自動検出）</h3>
     <p style="font-size:0.9rem;">
@@ -1599,6 +1604,10 @@
       DirectML で動作するよう画像の形を扱う指定を変更しており、重みは変更していません。
       LICENSE と変更内容を記した NOTICE はモデルと一緒に取得します。
       <a href="manual/settings.html#sana-colorize-addon">管理方法</a></p>
+    <p>Manga Light Colorizer V6（作者: sharky172）も任意で追加でき、
+      <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode">CC BY-NC-SA 4.0（表示・非営利・継承）</a> に従って再配布しています。
+      入手元は <a href="https://huggingface.co/sharky172/manga-light-colorizer">Hugging Face sharky172/manga-light-colorizer</a> です。
+      アプリには同梱せず、ダウンロードを選んだときにモデルと LICENSE・NOTICE を一緒に取得します。</p>
     <h3 style="margin-top:1.6rem;">追加モデル（3D 写真）</h3>
     <p style="font-size:0.9rem;">
       3D 写真には Depth Anything 3（DA3 Mono-Large、Apache-2.0）の派生モデルを使用します。

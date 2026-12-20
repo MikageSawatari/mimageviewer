@@ -170,7 +170,7 @@ struct LoadedItem {
 }
 
 type Materializer =
-    Box<dyn FnMut(&BatchExportItem, &Arc<AtomicBool>) -> Result<LoadedPixels, String> + Send>;
+    Box<dyn FnMut(&mut BatchExportItem, &Arc<AtomicBool>) -> Result<LoadedPixels, String> + Send>;
 
 struct LoadedPixels {
     info: crate::ai::upscale_selection::AiResultInfo,
@@ -435,8 +435,11 @@ impl Worker {
         let mut canvas = create_canvas(&layout, options, 1.0).map_err(|e| e.to_string())?;
         for (index, (id, _)) in spec.render.items.iter().enumerate() {
             check_cancel(&self.cancel)?;
-            let loaded = &self.items[id];
-            let pixels = (self.load)(&loaded.item, &self.cancel)?;
+            let loaded = self
+                .items
+                .get_mut(id)
+                .ok_or("読めない画像を外してください")?;
+            let pixels = (self.load)(&mut loaded.item, &self.cancel)?;
             ai_results.push(pixels.info);
             let image = &pixels.image;
             let (decode_ms, compose_ms) = (pixels.decode_ms, pixels.compose_ms);

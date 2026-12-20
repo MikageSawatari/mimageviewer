@@ -14,7 +14,8 @@ param(
     [ValidateRange(1,10000)][int]$Runs=5,
     [Parameter(Mandatory=$true)][ValidateSet('sub-pc','sub-pc2')][string]$MachineRole,
     [Parameter(Mandatory=$true)][string]$Observer,
-    [Parameter(Mandatory=$true)][string]$EnvironmentNote
+    [Parameter(Mandatory=$true)][string]$EnvironmentNote,
+    [hashtable]$RunState
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version 2
@@ -203,10 +204,13 @@ namespace UpscaleBench926 {
     }
 }
 
+# Optional in-process handoff to the wrapper, including failures before results exist.
+if($null -ne $RunState){$RunState.Clear();$RunState.phase='entry'}
 $KitPath=(Resolve-Path -LiteralPath $KitPath).Path.TrimEnd('\','/')
 if($KitPath.StartsWith('\\')){throw 'Copy the whole kit to a local drive before running; do not benchmark over tsclient.'}
 Assert-NoReparse $KitPath
 if(Test-Within $KitPath $env:APPDATA){throw 'KitPath must be outside APPDATA.'}
+if($null -ne $RunState){$RunState.phase='kit_check'}
 $manifestPath=Join-Path $KitPath 'kit-manifest.json'
 $hashPath=Join-Path $KitPath 'kit-manifest.sha256'
 Assert-NoReparse $manifestPath
@@ -244,6 +248,7 @@ foreach($tree in @('artifacts','template-data','images')){
 foreach($name in @('artifacts\A\bench_ai.exe','artifacts\B\bench_ai.exe','artifacts\A\mimageviewer-core.exe','artifacts\B\mimageviewer-core.exe')){
     if(-not $listed.ContainsKey((Join-Path $KitPath $name))){throw "Required manifest entry missing: $name"}
 }
+if($null -ne $RunState){$RunState.phase='before_shared_use'}
 foreach($model in $Models){if($model -notmatch '^[a-z0-9_]+$'){throw "Invalid model name: $model"}}
 foreach($spec in $Synthetic){if($spec -notmatch '^[1-9][0-9]*x[1-9][0-9]*(:alpha)?$'){throw "Invalid synthetic input: $spec"}}
 if(-not $Models.Count -or -not $Backends.Count -or -not $Routes.Count){throw 'Models, Backends, and Routes must not be empty.'}
@@ -300,6 +305,7 @@ foreach($backend in $Backends){foreach($model in $Models){foreach($route in $Rou
         $sequence++
         $runName=('{0:D4}-{1}-{2}-{3}-r{4}-{5}' -f $sequence,$backend,$model,$route,$round,$label)
         $runPath=Join-Path $ResultsPath $runName
+        if($null -ne $RunState){$RunState.phase='shared_use'}
         New-Item -ItemType Directory -Path $runPath | Out-Null
         $dataPath=Join-Path $runPath 'data'
         $linkedFiles=Initialize-RunData (Join-Path $KitPath 'template-data') $dataPath $listed
@@ -335,6 +341,7 @@ foreach($backend in $Backends){foreach($model in $Models){foreach($route in $Rou
         }catch{$record.process_error=$_.Exception.Message}finally{$process.Dispose()}
         $record['finished_utc']=[DateTime]::UtcNow.ToString('o')
         $integrity=Test-SharedAssets $linkedFiles
+        if($null -ne $RunState){$RunState.phase=$(if($integrity.unchanged){'between_runs'}else{'shared_failed'})}
         Write-Json (Join-Path $runPath 'shared-assets-check.json') $integrity
         $record.shared_assets_unchanged=$integrity.unchanged
         Write-Json (Join-Path $runPath 'invocation.json') $record
@@ -352,5 +359,6 @@ foreach($backend in $Backends){foreach($model in $Models){foreach($route in $Rou
     }}
 }}}
 Write-Json (Join-Path $ResultsPath 'environment-after.json') (Get-EnvironmentRecord)
+if($null -ne $RunState){$RunState.phase='complete'}
 Write-Host "Results: $ResultsPath"
 Write-Host 'Return the JSON/log handoff described in the guide. Keep the kit unchanged for repeat measurements.'

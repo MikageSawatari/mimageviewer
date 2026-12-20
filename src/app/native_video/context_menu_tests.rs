@@ -43,12 +43,13 @@ fn freeze_press_elapsed(
     elapsed: Duration,
 ) -> FrozenPressClock {
     let started_at = match button {
-        NativeVideoMouseButton::Right => app
-            .native_video_secondary_press_start
-            .map(|(at, _)| at)
-            .or_else(|| app.mouse_ring_flick.as_ref().map(|flick| flick.start_time))
-            .or_else(|| app.mouse_gesture.as_ref().map(|gesture| gesture.start_time))
-            .expect("right-button down must own a recorded press"),
+        NativeVideoMouseButton::Right => (match app.native_video_secondary_press_start {
+            NativeVideoSecondaryPress::Pending { at, .. } => Some(at),
+            _ => None,
+        })
+        .or_else(|| app.mouse_ring_flick.as_ref().map(|flick| flick.start_time))
+        .or_else(|| app.mouse_gesture.as_ref().map(|gesture| gesture.start_time))
+        .expect("right-button down must own a recorded press"),
         NativeVideoMouseButton::Left => {
             let Some(NativeVideoPointerDown::PlaybackClick { at, .. }) =
                 app.native_video_pointer_down.as_ref()
@@ -383,11 +384,14 @@ fn native_video_menu_896_held_press_keeps_main_release_timing() {
     render(&mut app, &ctx);
     assert!(menu.calls().is_empty());
     assert!(app.fs_context_menu_idx.is_none());
-    assert!(app.native_video_secondary_press_start.is_some());
+    assert!(matches!(
+        app.native_video_secondary_press_start,
+        NativeVideoSecondaryPress::Pending { .. }
+    ));
     app.handle_native_video_mouse_button(&ctx, 0, button(NativeVideoMouseButton::Right, false));
     render(&mut app, &ctx);
     assert_eq!(menu.calls(), vec![(0, egui::pos2(120.0, 80.0))]);
-    assert!(app.native_video_secondary_press_start.is_none());
+    assert!(app.native_video_secondary_press_start == NativeVideoSecondaryPress::Idle);
     assert_next_left_click_toggles_playback(&mut app, &ctx);
 }
 
@@ -669,4 +673,73 @@ fn display_mirror_1039_native_toast_transport_reports_delivery_without_egui_fall
     drop(probe);
     assert_eq!(publish(&app, true), NativeVideoToastDelivery::OutputClosed);
     assert!(app.fs_feedback_toast.is_none());
+}
+
+#[test]
+fn activation_1149_menu_dismiss_right_press_consumes_its_release_for_all_drag_modes() {
+    use crate::ring_shortcut::{RightDragMode, ViewerShortRightClickAction};
+    let _input = crate::key_input::lock_test_input();
+    for mode in [
+        RightDragMode::RingShortcut,
+        RightDragMode::MouseGesture,
+        RightDragMode::Disabled,
+    ] {
+        for after in [
+            ViewerShortRightClickAction::ContextMenu,
+            ViewerShortRightClickAction::CloseFullscreen,
+        ] {
+            let (mut app, ctx) = fixture();
+            app.settings.ring_shortcuts.right_drag_video = Some(mode.clone());
+            app.settings.ring_shortcuts.short_right_click_video =
+                ViewerShortRightClickAction::ContextMenu;
+            app.handle_native_video_mouse_button(
+                &ctx,
+                0,
+                button(NativeVideoMouseButton::Right, true),
+            );
+            {
+                let _clock = freeze_press_elapsed(
+                    &app,
+                    NativeVideoMouseButton::Right,
+                    Duration::from_millis(if mode == RightDragMode::Disabled {
+                        401
+                    } else {
+                        10
+                    }),
+                );
+                app.handle_native_video_mouse_button(
+                    &ctx,
+                    0,
+                    button(NativeVideoMouseButton::Right, false),
+                );
+            }
+            assert_eq!(app.fs_context_menu_idx, Some(0));
+            app.settings.ring_shortcuts.short_right_click_video = after;
+            app.handle_native_video_mouse_button(
+                &ctx,
+                0,
+                button(NativeVideoMouseButton::Right, true),
+            );
+            assert!(app.fs_context_menu_idx.is_none());
+            assert_eq!(
+                app.native_video_secondary_press_start,
+                NativeVideoSecondaryPress::Consumed
+            );
+            app.clear_mouse_ring_context_menu_suppression_if_idle(&ctx);
+            assert!(
+                app.handle_native_video_mouse_button(
+                    &ctx,
+                    0,
+                    button(NativeVideoMouseButton::Right, false)
+                )
+                .is_none()
+            );
+            assert_eq!(app.fullscreen_idx, Some(0));
+            assert!(app.fs_context_menu_idx.is_none());
+            assert_eq!(
+                app.native_video_secondary_press_start,
+                NativeVideoSecondaryPress::Idle
+            );
+        }
+    }
 }

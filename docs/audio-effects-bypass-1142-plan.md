@@ -3,7 +3,7 @@
 5ch >>194・>>195 の要望「再生中の音響調整効果の一括でのオンオフを UI やショートカットで」(2026-12-18)。
 利用者は 2026-12-18 に並行開発し、間に合う範囲で v6.4 に入れると決めた。
 
-状態: 設計 第 2 版 (2026-12-18、統括の依頼で ClaudeCode が作成)。独立設計レビュー r1 (GPT-6.3 Astra / high) は REVISE、第 2 版への r2 は ACCEPT WITH CHANGES (P1 なし)。r2 の P2/P3 を第 3 版として §2.3・§2.4・§3 に反映。 実装 (Codex Sol) は 2026-12-18 に完了し、独立実装レビュー 1 回目 (Astra REVISE・agy ACCEPT WITH CHANGES) と 2 回目 (Astra ACCEPT WITH CHANGES、P3 のみ) の指摘に対応済み。経緯は [実装の引き継ぎ書](audio-effects-bypass-1142-implementation.md) と [r1 対応](audio-effects-bypass-1142-review-r1-response.md)。利用者の実機確認は未実施。
+状態: 設計 第 2 版 (2026-12-18、統括の依頼で ClaudeCode が作成)。独立設計レビュー r1 (GPT-6.3 Astra / high) は REVISE、第 2 版への r2 は ACCEPT WITH CHANGES (P1 なし)。r2 の P2/P3 を第 3 版として §2.3・§2.4・§3 に反映。 実装 (Codex Sol) は 2026-12-18 に完了し、独立実装レビュー 1 回目 (Astra REVISE・agy ACCEPT WITH CHANGES) と 2 回目 (Astra ACCEPT WITH CHANGES、P3 のみ) の指摘に対応済み。経緯は [実装の引き継ぎ書](audio-effects-bypass-1142-implementation.md) と [r1 対応](audio-effects-bypass-1142-review-r1-response.md)。master 取り込み済み (5936388f1)。画面の表示の実機確認はサブ PC で済み (§5.1)、音を聞く確認は利用者で未実施。
 
 ## 1. 今のコード (コードの読み)
 
@@ -202,6 +202,34 @@ reset されないまま戻る。EOF で止まっている player が再生を�
 
 `.\scripts\build-dev.ps1 -PreserveRuntime` の確認用ビルドで、mIV Sound と VST3 を設定した状態で動画と曲を再生し、
 FX と Shift+M で効果が消える・戻ること、mIV Sound の画面を開いたままでも切り替わること、ツールバーの点灯、再起動でオンに戻ることを確かめてもらう。
+
+### 5.1 サブ PC の実機確認 (2026-12-18、画面の表示だけ)
+
+観測者はサブ PC の Claude (DESKTOP-4060TI、1920×1200・100%、master @ c458772b4)。依頼文は `C:\home\mimageviewer-subpc\v640n\1142\brief-subpc-1142.md`、
+結果は同じフォルダの `results-return\report-1142.md`・写真・ログ。新しい data-dir で、mIV Sound は同梱のまま、VST3 は有効にするだけでプラグインは足していない。
+
+| 確かめたこと | 報告 | 照らし合わせ |
+|---|---|---|
+| FX の表示 3 通り (§2.4) | 点灯・斜線。ツールチップは「…[Shift+M] / 有効な効果の設定を確認済みです」と、一時オフ中は「音響調整を一時的にオフにしています」 | 期待どおり |
+| 切り替えの通知 | 「音響調整: 一時オフ」/「音響調整: オン」(全画面では右上) | 期待どおり |
+| 効く場所 | 全画面・動画→音声モード・音楽ビュー・ウィンドウ内表示・VST3 パネル表示中・音楽の VST の画面。FX の押下と Shift+M の両方 | 期待どおり |
+| 保存しない (§2.2) | 動画を開き直しても一時オフのまま、起動し直すとツールバーも FX も点灯 | 期待どおり |
+| ツールバー | 一時オフ中は消灯、説明の有効の行が「音響調整の効果を一時的にオフにしています ([Shift+M] または操作バーの FX で戻します)」に置き換わる | 期待どおり |
+| 音声の流れ (§2.3) | mIV Sound の窓を並べると、一時オフ中は Visualizer が止まって見え、オンでまた動く | 期待どおり (効果を通らないことの間接の確認。音は聞いていない) |
+| VST3 パネル | 一時オフで注記の行が足され下端が 1 行伸びる。左上は動かず、オンで消える | 期待どおり (パネルの下に余裕があるので押し上げは起きていない) |
+| 音楽の VST の画面のキー | Shift の行は `blocked:music_vst_shell`、M の行は `action:VideoAudioEffectsToggle` | 期待どおり (Esc と FX のキーだけを通す) |
+| ログ | ERROR・panic なし。`[EffeTune] capture … state=Effective` は mIV Sound の窓を一度閉じた後 | 期待どおり (§1.695) |
+
+確かめられなかったこと: 押し続けのリピートの無視 (画面操作ツールでは keydown が 1 回だけで repeat が出ない。根拠は自動テスト)、音を聞く確認、
+遅延の大きい効果の切り替えの途切れ・オンに戻したときのリセット (音を聞くか録音の解析が要る)、読み込み済みの VST3 プラグインだけでの点灯。
+
+気づいたこと 2 件。どちらも §1.1142 の差分では変わっていない前からの件で、直すかは統括の判断待ち。
+
+1. 音楽の VST の画面で Esc を押すと、音楽ビューを通らずに一覧まで戻った。コード (`dispatch_native_video_key_event_owned` の Esc の分岐と `exit_music_vst_shell` の説明) の意図は「VST の画面を抜けて音楽ビューへ戻る (全画面は維持)」。
+   ログでは `[music-vst] exited VST shell` の約 34 ms 後に `fullscreen: main focus guard closing session` が出ている。native presenter を外したことでメインの窓に焦点が移り、
+   `reconcile_fullscreen_after_main_focus` が全画面を閉じたと読める。§1.1142 は Esc の分岐・`exit_music_vst_shell`・焦点の判定に触れていない (古い版で確かめた人はいない)。
+   VST ボタンで抜ける経路も同じ関数を呼ぶので同じになる見込み (未確認)。
+2. mIV Sound の窓を幅 760 にすると、ヘッダの「mIV Sound」のロゴに Effect Pipeline / Visualizer のボタンが重なる。mIV Sound の画面 (EffeTune 派生版の webview) の配置で、§1.1142 は触れていない。
 
 ## 6. 並行作業との関係
 

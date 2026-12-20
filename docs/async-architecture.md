@@ -2,44 +2,47 @@
 
 ## AI 着色サービス (§1.1020)
 
-App 共通の `SanaColorizeService` は `Mutex + Condvar` の投入順の 1 列と常駐 `ai-colorize-worker` 1 本を持つ。
+App の process 共通 holder は Sana / LightV6 ごとに独立した `SanaColorizeService` を持つ。
+各サービスが `Mutex + Condvar` の投入順の 1 列と常駐 worker 1 本を所有し、受付・revision・実行中・待ち件数・セッション寿命をモデル間で共有しない。
 優先度は購読ごとの `SubscriptionPriority` が所有する。worker は次の取り出し境界で待ち依頼と生きた Weak ticket 購読を一度走査し、
 Display の購読は「表示単位の世代 + 単位内の読む順の順位」を持つ。context 所有の `FinalCompositeCache` 内の持ち主だけが、
 items 世代と完成した表示ページの並びを照合し、変わったときにプロセス共通の連番から世代を取得する。
 新世代は残る Display ページを含む単位全体へ配り直し、同世代の値は保つ。表示セッション終了では持ち主を終了し、park / mount では保持する。
 依頼ごとの生きた Display 購読のうち最優先の値を比較し、新世代を先、同世代では小さい順位を先、同値は投入順に選ぶ。
 Display が無ければ Background を FIFO で選ぶ。サービスはページ番号や画面の左右を判断しない。
-値の変更は列の移動や実行中の中断をせず、単位全体を一度の queue mutex 境界で更新して worker を一度だけ起こす。
+値の変更は列の移動や実行中の中断をせず、表示単位の購読 owner を所有サービス別に分け、それぞれ一度の queue mutex 境界で更新して worker を一度だけ起こす。購読 owner は 1 つのサービスだけに属するが、診断専用 owner はどのサービスにも属さず、サービスのキュー更新に混ぜない。
 最終合成の pending・計画・ticket・未採用の結果・entry は同じ持ち主を引き継ぐ。mounted context は完成した表示計画からフレームごと 1 回、
 自身の pending / cache だけを表示単位へ同期する。ページ送りは既存の見開き構成、連結読みは配置計画の `unit_id` (段) と構成由来の `reading_rank` を使い、
 各ページの描画用 lookup 前に公開する。個別 lookup は優先度を変更しない。新規 job は未bindの持ち主を確定済みの世代・順位で初期化し、未確定ページは Background とする。
 画面順の `presentation` と並行する `ContinuousReadingUnitSpec::reading_ranks` が構成の読む順を保持し、許可投影・index remap 後も各配置ページへ引き継ぐ。idx の大小は読む順として使わない。
 優先度の Arc だけでは購読の生存を延ばさず、別 context の同じ鍵の購読を降格しない。
-共通のセッション読み込みは 512×768 のゼロ入力で 5 グラフを各 1 回慣らしてから成功し、慣らしも `session_load` の計測に含む。
+Sana のセッション読み込みは 512×768 のゼロ入力で 5 グラフを各 1 回慣らしてから成功し、慣らしも `session_load` の計測に含む。
 同じ内容アドレスの要求を相乗りさせ、各購読者の ticket slot を `Weak` で持つ。slot の `OnceLock` に終端結果を公開し、
-UI の `state()` は待たない。ticket を全て落とした要求は step 境界で放棄し、後の同鍵要求は新しい要求になる。
+UI の `state()` は待たない。ticket を全て落とした要求は Sana の step 境界 / V6 の推論境界で放棄し、後の同鍵要求は新しい要求になる。
 購読の優先度を更新しても列は動かさず、worker が次の取り出しで生きた購読の値を評価する。
 終端は受付時に固定した Context/ViewportId へ repaint する。
 サービスは context を書き換えず、停止中の context も entry の ticket から再開時に終端を読める。
 
-受付は `Accepting(pack_root) / Suspended(Remote) / Closed(reason)`。App の `derive_admission` が AI 機能モード・
-導入 snapshot・削除予約・DirectML 利用不可・Remote の状態から一か所で導出する。起動時は `Closed(Checking)`。
+受付は `Accepting(pack_root) / Suspended(Remote) / Closed(reason)`。App が AI 機能モード・
+導入 snapshot・削除予約・DirectML 利用不可・Remote の状態からモデル別に導出する。Sana は高画質のみ、V6 は軽量・高画質で受け付ける。起動時は `Closed(Checking)`。
+V6 は導入済みかつ必要なときだけ DisplayProbe を要求し、Checking 中はサービスを構築せず holder が Closed(Checking) を返す。
+Ready なら DirectML、Unavailable なら CPU を runner 構築時に決め、プロセス中は変更しない。実行先は runner だけが持ち、Accepting には追加しない。
 `set_admission` は同じキューロックで受付を止め、revision を進め、待ち行列を Cancelled にする。
-実行中の ticket は step 境界まで Waiting を保ち、その境界で Cancelled になる。停止後の遅い submit は Rejected になり、
+実行中の ticket は Sana の step 境界 / V6 の推論境界まで Waiting を保ち、その境界で Cancelled になる。停止後の遅い submit は Rejected になり、
 入力作成中の worker から新しい要求が入り込まない。表示の利用可否 `(kind, revision)` を final composite の鍵へ入れるため、
 モードが元に戻っても旧 Cancelled entry は再利用されない。推論結果の内容アドレスには revision を入れない。
-DirectML provider の作成失敗は起動中固定の Closed、モデル・推論の失敗は鍵ごとの Failed として記録し、同じ起動中に再試行しない。
+Sana の DirectML provider の作成失敗は起動中固定の Closed、モデル・推論の失敗は鍵ごとの Failed として記録し、同じ起動中に再試行しない。
 
-セッションの作成・解放・推論とディスク I/O 中はキューロックを持たない。5 グラフの動的寸法 DirectML セッションは worker 専有で、
-CPU だけのセッションへの fallback はしない。セッションの保持期限は worker だけが所有し、全画面の開閉や context の mount / park には依存しない。
-`DisplayAdjust` の 6 系統 (単体・一括書き出し、外部ツール、画像結合、編集コピー、本への追加) は、操作全体で RAII の `ExportLease` を持つ。
-最初の submit より前に同じ mutex の下で取得し、最後の guard の返却で worker を起こす。各ページでは取り直さない。
+セッションの作成・解放・推論とディスク I/O 中はキューロックを持たない。Sana の 5 グラフの動的寸法 DirectML セッションは専用 worker が所有し、CPU だけのセッションへの fallback はしない。V6 は別 worker が構築時に決めた実行先を使い、DirectML 作成失敗を CPU で再試行しない。
+セッションの保持期限は各 worker だけが所有し、全画面の開閉や context の mount / park には依存しない。
+`DisplayAdjust` の 6 系統 (単体・一括書き出し、外部ツール、画像結合、編集コピー、本への追加) は、操作全体で共通の `AiColorizeExportLeases` を持つ。
+使用するモデルごとに最大 1 個の RAII `ExportLease` を最初の submit より前に取得し、最後の guard の返却で該当 worker を起こす。各ページでは取り直さず、未使用モデルには取得しない。
 最後の推論終了または着色有効・Ready の表示単位の変化から固定 60 秒、新しい依頼が無く `export_leases==0` なら全セッションを解放する。
 成功・失敗・取消のどの場合も推論の戻りで時計を更新する。App は完成した表示単位の世代が進んだときだけ `note_display_activity` を送り、
 キャッシュ済みページを含めて延長する。同じ単位の repaint・lookup 自体・書き出し等の非表示経路では延長しない。
 worker だけが保持時計を書き、キューと同じ mutex 内のセッション情報を見て通知を受け付ける。未ロード・受付停止中は無視する。
 通知は時刻付きで合流させ、lease 0・実行中の要求なしの期限待ちだけを Condvar で起こす。worker は待ち・解放判定の前に同じ mutex の下で消費し、
-後で届いた古い時刻で推論終了の時計を巻き戻さない。lease 中に処理を延期しても通知の時刻を用いる。全 context が同じセッションを共有するため、どの表示変化でも延長する。
+後で届いた古い時刻で推論終了の時計を巻き戻さない。lease 中に処理を延期しても通知の時刻を用いる。同じモデルを使う全 context がそのセッションを共有するため、いずれの context の表示変化でも該当モデルの期限を延長する。
 保存済みページだけを読み進めた後の再ロード (利用者の試用ログで約 5.4〜5.7 秒) を避けるための 2026-12-10 利用者決定 (§15.5)。
 ロード成功後に推論前で取り消された場合はロード完了を起点にする。lease 返却では数え直さず、期限を過ぎていればその時点で解放する。
 worker は依頼が無いとき、解放可能なセッションがあれば Condvar の期限待ち、なければ通常の通知待ちを使う。ポーリングはしない。
@@ -47,16 +50,18 @@ Closed または pack の変更では既存の取消境界後に旧セッショ�
 lease は受付停止やアプリ終了を妨げず、UI で解放・join を待たない。
 
 書き出し worker は `BookAiColorizeSnapshot::resolve` から `wait_admission_blocking` を呼び、受付自身の Condvar で Checking の終わりを待つ。
-アドオン snapshot の確定を別に待たず、同じ確定値を実行と実体化指紋へ使う。着色は Background の Blocking ticket で待ち、
+V6 のサービス未構築時は holder の provider 確定を待ち、その後受付を待つ。同じ確定値を実行と実体化指紋へ使う。着色は選択モデルのサービスの Background / Blocking ticket で待ち、
 取消・拒否・失敗の終端ならそのページを AI 着色なしとして既存の件数通知へ載せる (操作自体の取消は既存の全体取消)。
 再試行・受付の回復待ち・ページの書き直しはしない。編集コピーと本への追加も既存の非モーダル動作を保つ。
 
 導入完了の poll と `reconcile_sana_colorize_service` は `service_app_logic` で `service_remote_session` より前に進める。
 描画や取得画面の寿命に依存しないため、全窓をトレイへ隠しても Checking の確定と受付・解放が進む。
-Remote barrier の開始境界も同じ reconcile を呼び、受付を Suspended にしてから `pending_count` (表示列・背景列・実行中) を読む。
+Remote barrier の開始境界も同じ reconcile を呼び、両モデルの受付を再導出する。利用可能なモデルは Suspended になり、モード制限・DirectML 利用不可・未導入・削除予約中などで利用できないモデルは、該当する Closed のままとする。構築済みサービスの `pending_count` (表示列・背景列・実行中) を合計する。
 `LocalAiRemoteBarrierSnapshot` はこの件数と共通 `LocalAiActivityLease` を静止条件と診断へ含める。解除後も中央の導出に従う。
 
 表示の仕上げは context の producer 境界で観測し、実行中の所有は既存 `final_effect_pending` だけに置く。
+計画の `AiCompose` を Run / Finish まで保持し、`compose_ai` が Sana・V6 色差には色差合成、V6 RGB には RGB 合成を使う。App の finish 開始上限はモデル別に増やさず共通のまま。
+代役 rendition の BuildPixels も同じ `compose_ai` を使い、V6 RGB は RGB 合成とする。
 同じ key の Pending と base の Arc 同一性を採用条件にし、表示への昇格と既存の取消・upload admission を共有する。
 詳細は [表示の完成度と仕上げ](display-pipeline.md#23-表示テクスチャの優先順位-決定版) を参照。
 App の `on_exit_inner` と `Drop` は、書き出し worker がサービスの Arc や lease を保持していても `service.shutdown()` を明示的に呼び、操作全体の終了待ちを追加せずに受付を閉じる。
@@ -207,7 +212,7 @@ ASR の child inventory の待ちで TensorRT の表示・選択が遅れない�
 ページ移動・ダイアログの閉鎖では取り消さず、再表示も同じ結果／起動中の印を使う。
 UI は結果取得・終了の待機や join をせず、未取得は「確認中」、失敗は確認不能と表示する。
 再試行や定期照会はなく、`ai/gpu_display_probe` で取得時間と結果を記録する。
-選択・セッション・既存 worker のジョブ寿命は変えない。[計画 §3・§6](ai-model-info-951-plan.md) を参照。
+V6 着色はこの DirectML probe の結果も読み、導入済みで必要なときに logic service から要求する。Checking 中はサービス未構築、Ready / Unavailable により DirectML / CPU を構築時に固定する。他モデルの選択・セッション・既存 worker のジョブ寿命は変えない。[GPU 表示計画 §3・§6](ai-model-info-951-plan.md)・[V6 計画 §4.4](ai-colorize-v6-plan.md) を参照。
 
 ## tags.db の世代バックアップ（§1.935）
 
@@ -2552,8 +2557,9 @@ PDF／変換済みEPUBは、master取込み後に§1.377の既存 `PdfRenderEpoc
 別のcancel identity API、Unscopedへの迂回、新しいretry ownerは作らない。
 一覧のcloseはこの前面需要の撤回であり、PDF render owner全体のadvance／retireではない。
 需要置換／取消は既存のkeep投影を再計算し、相関付き局所queued pruneとRAW ticket取消へ渡す。
-通常surfaceではGridの保持帯・VRAM cap・ROOTのtouch余白を既存bookkeepingと同じ計算で保ち、
-detachedではGrid保持を足さない。parkはbounded描画投影を採取後、Open metadataを保持して
+main context（一覧の毎フレームのbookkeepingを受けるcontext）では表示形態によらずGridの保持帯・
+VRAM cap・ROOTのtouch余白を既存bookkeepingと同じ計算で保ち、独立窓のcontextにはGrid保持を足さない。
+parkはbounded描画投影を採取後、Open metadataを保持して
 当該contextのexact需要を撤回する。worker取得後の要求は保存終端まで既存ownerに残る。
 PDF接続・最終修正の独立レビューはACCEPT、自動検証はfull 1回後のaffected範囲・vendor gateを補完済み。所有契約は
 [一覧計画§18](detached-book-page-overview-plan.md#18-t2-pdf昇格は1377の既存owner-scoped-apiへ接続する2026-10-12決定)、検証実数・残工程は同書§20を参照する。

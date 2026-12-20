@@ -4,33 +4,56 @@ use sha2::{Digest, Sha256};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SanaInput {
+    pub kind: AiColorizeInputKind,
     pub w: usize,
     pub h: usize,
     pub luma: Vec<u8>,
     pub digest: [u8; 32],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AiColorizeInputKind {
+    Sana,
+    LightV6,
+}
+
 impl SanaInput {
     pub fn from_edit_result(source: &ColorImage) -> Self {
+        Self::from_edit_result_with_kind(source, AiColorizeInputKind::Sana)
+    }
+
+    pub fn from_edit_result_with_kind(source: &ColorImage, kind: AiColorizeInputKind) -> Self {
         let [width, height] = source.resolution();
         if width == 0 || height == 0 || width.checked_mul(height) != Some(source.pixels().len()) {
-            return Self::from_luma(0, 0, Vec::new());
+            return Self::from_luma_with_kind(0, 0, Vec::new(), kind);
         }
         let mut luma: Vec<u8> = source
             .pixels()
             .iter()
             .map(|pixel| {
                 let [r, g, b, _] = pixel.to_srgba_unmultiplied();
-                (0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b))
-                    .round()
-                    .clamp(0.0, 255.0) as u8
+                match kind {
+                    AiColorizeInputKind::Sana => {
+                        (0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b))
+                            .round()
+                            .clamp(0.0, 255.0) as u8
+                    }
+                    AiColorizeInputKind::LightV6 => {
+                        (f32::from(r) * 0.299 + f32::from(g) * 0.587 + f32::from(b) * 0.114)
+                            .round_ties_even()
+                            .clamp(0.0, 255.0) as u8
+                    }
+                }
             })
             .collect();
         // Same sampling, alpha eligibility, clipping and 100% levels formula as
         // MangaJaNai's final_pipeline::apply_manga_levels. Sana uses BT.709.
-        if let Some((black, white)) = crate::colorize::density_bounds_from_luma(&luma, |index| {
-            source.pixels()[index].a() >= 16
-        }) {
+        if kind == AiColorizeInputKind::Sana
+            && let Some((black, white)) =
+                crate::colorize::density_bounds_from_luma(&luma, |index| {
+                    source.pixels()[index].a() >= 16
+                })
+        {
             for value in &mut luma {
                 *value = (((f32::from(*value) - f32::from(black)) / f32::from(white - black))
                     .clamp(0.0, 1.0)
@@ -38,17 +61,32 @@ impl SanaInput {
                     .round() as u8;
             }
         }
-        let (w, h) = inference_dimensions(width, height);
-        Self::from_luma(w, h, resize_area(&luma, width, height, w, h))
+        let (w, h) = match kind {
+            AiColorizeInputKind::Sana => inference_dimensions(width, height),
+            AiColorizeInputKind::LightV6 => (512, 512),
+        };
+        let resized = match kind {
+            AiColorizeInputKind::Sana => resize_area(&luma, width, height, w, h),
+            AiColorizeInputKind::LightV6 => resize_pillow_box(&luma, width, height, w, h),
+        };
+        Self::from_luma_with_kind(w, h, resized, kind)
     }
 
     fn from_luma(w: usize, h: usize, luma: Vec<u8>) -> Self {
+        Self::from_luma_with_kind(w, h, luma, AiColorizeInputKind::Sana)
+    }
+
+    fn from_luma_with_kind(w: usize, h: usize, luma: Vec<u8>, kind: AiColorizeInputKind) -> Self {
         let mut hash = Sha256::new();
+        if kind == AiColorizeInputKind::LightV6 {
+            hash.update(b"light-v6-input-v1");
+        }
         // Fixed-width little endian dimensions, independent of host usize size.
         hash.update((w as u64).to_le_bytes());
         hash.update((h as u64).to_le_bytes());
         hash.update(&luma);
         Self {
+            kind,
             w,
             h,
             luma,
@@ -116,6 +154,76 @@ fn resize_area(src: &[u8], w: usize, h: usize, dw: usize, dh: usize) -> Vec<u8> 
         }
     }
     output
+}
+
+/// Center-sampled BOX weights, upper end included, with 22-bit pixel precision.
+/// Independently implemented from the comparison preprocessing specification.
+fn pillow_box_coefficients(n: usize, dn: usize) -> Vec<(usize, Vec<i64>)> {
+    let scale = n as f64 / dn as f64;
+    let filterscale = scale.max(1.0);
+    let support = 0.5 * filterscale;
+    (0..dn)
+        .map(|o| {
+            let center = (o as f64 + 0.5) * scale;
+            let xmin = (center - support + 0.5).trunc().max(0.0) as usize;
+            let xmax = (center + support + 0.5).trunc().min(n as f64) as usize;
+            let weights: Vec<f64> = (xmin..xmax)
+                .map(|i| {
+                    let t = (i as f64 - center + 0.5) / filterscale;
+                    if t > -0.5 && t <= 0.5 { 1.0 } else { 0.0 }
+                })
+                .collect();
+            let sum: f64 = weights.iter().sum();
+            let fixed = weights
+                .into_iter()
+                .map(|k| {
+                    let normalized = if sum == 0.0 { k } else { k / sum };
+                    (0.5 + normalized * (1u64 << 22) as f64).trunc() as i64
+                })
+                .collect();
+            (xmin, fixed)
+        })
+        .collect()
+}
+
+/// Horizontal then vertical, rounding to an intermediate u8 image between passes.
+/// Pillow's size-dependent pass order is deliberately not reproduced.
+/// This differs from exact area averaging even when both axes are downscaled.
+fn resize_pillow_box(src: &[u8], w: usize, h: usize, dw: usize, dh: usize) -> Vec<u8> {
+    let rounded = |sum: i64| ((sum + (1 << 21)) >> 22).clamp(0, 255) as u8;
+    let horizontal = if w == dw {
+        src.to_vec()
+    } else {
+        let coefficients = pillow_box_coefficients(w, dw);
+        let mut pixels = vec![0; dw * h];
+        for y in 0..h {
+            for (x, (start, weights)) in coefficients.iter().enumerate() {
+                let sum = weights
+                    .iter()
+                    .enumerate()
+                    .map(|(i, k)| i64::from(src[y * w + start + i]) * k)
+                    .sum();
+                pixels[y * dw + x] = rounded(sum);
+            }
+        }
+        pixels
+    };
+    if h == dh {
+        return horizontal;
+    }
+    let coefficients = pillow_box_coefficients(h, dh);
+    let mut pixels = vec![0; dw * dh];
+    for (y, (start, weights)) in coefficients.iter().enumerate() {
+        for x in 0..dw {
+            let sum = weights
+                .iter()
+                .enumerate()
+                .map(|(i, k)| i64::from(horizontal[(start + i) * dw + x]) * k)
+                .sum();
+            pixels[y * dw + x] = rounded(sum);
+        }
+    }
+    pixels
 }
 
 #[cfg(test)]
@@ -240,7 +348,7 @@ mod sana_colorize_input_tests {
     }
 
     #[test]
-    fn bt709_and_digest_fixture() {
+    fn light_v6_preserves_released_sana_bt709_and_digest_fixture() {
         // Too few eligible pixels for density normalization: pure red -> 54.
         let source = ColorImage::filled([1, 1], Color32::RED);
         let input = SanaInput::from_edit_result(&source);
@@ -259,6 +367,139 @@ mod sana_colorize_input_tests {
         assert_ne!(
             input.digest,
             SanaInput::from_edit_result(&ColorImage::filled([1, 1], Color32::BLUE)).digest
+        );
+    }
+
+    #[test]
+    fn light_v6_square_bt601_without_density_correction() {
+        for size in [[1, 1], [32, 64], [128, 32], [1024, 512]] {
+            for (pixel, expected) in [
+                (Color32::RED, 76),
+                (Color32::GREEN, 150),
+                (Color32::BLUE, 29),
+                (Color32::from_gray(40), 40),
+                (Color32::from_gray(220), 220),
+            ] {
+                let input = SanaInput::from_edit_result_with_kind(
+                    &ColorImage::filled(size, pixel),
+                    AiColorizeInputKind::LightV6,
+                );
+                assert!(input.valid());
+                assert_eq!((input.w, input.h), (512, 512));
+                assert!(input.luma.iter().all(|&v| v == expected));
+            }
+        }
+        let source = ColorImage::new(
+            [1024, 512],
+            (0..1024 * 512)
+                .map(|i| Color32::from_gray(if i % 2 == 0 { 40 } else { 220 }))
+                .collect(),
+        );
+        let input = SanaInput::from_edit_result_with_kind(&source, AiColorizeInputKind::LightV6);
+        assert_eq!(input.luma, vec![130; 512 * 512]);
+        // A noninteger ratio distinguishes BOX center sampling from area averaging.
+        let source = ColorImage::new(
+            [768, 512],
+            (0..768 * 512)
+                .map(|i| Color32::from_gray(if i % 3 == 2 { 220 } else { 40 }))
+                .collect(),
+        );
+        let input = SanaInput::from_edit_result_with_kind(&source, AiColorizeInputKind::LightV6);
+        assert!(
+            input
+                .luma
+                .iter()
+                .enumerate()
+                .all(|(i, &v)| v == if i % 2 == 0 { 40 } else { 220 })
+        );
+    }
+
+    fn light_v6_pattern(w: usize, h: usize) -> Vec<u8> {
+        (0..h)
+            .flat_map(|y| (0..w).map(move |x| ((x * 37 + y * 91 + ((x * y) % 13) * 7) % 256) as u8))
+            .collect()
+    }
+
+    #[test]
+    fn light_v6_pillow_box_noninteger_two_pass_exact_pixels() {
+        let expected = [
+            107, 125, 151, 102, 140, 122, 149, 100, 134, 104, 141, 139, 113, 130, 110, 165, 106,
+            116, 137, 127, 146, 132, 134, 153, 115, 133, 125, 116, 106, 135, 151, 141, 103, 122,
+            134, 118, 149, 113, 102, 116, 118, 139, 150, 163, 127, 101, 114, 132, 125, 156, 81,
+            140, 102, 128, 133, 116, 157, 97, 124, 135, 155, 117, 100, 140, 124, 129, 112, 129,
+            152, 113, 111, 148, 107, 110, 108, 145, 123, 149, 101, 127, 144, 147, 126, 124, 151,
+            133, 153, 115, 105, 121, 122, 113, 131, 121, 142, 132, 123, 123, 111, 101, 120, 139,
+            122, 107, 138, 130, 133, 104, 135, 156, 138, 123, 144, 147, 102, 121, 113, 116, 155,
+            122, 117, 122, 127, 132, 86, 91, 124, 155, 104, 108, 171, 137, 158, 163, 140, 133, 148,
+            155, 124, 121, 137, 152, 150, 90, 105, 113, 139, 107, 123, 110, 136, 133, 92, 122, 133,
+            149, 130, 131, 145, 118, 120, 135, 118, 141, 157, 143, 129, 153, 126, 128, 111, 152,
+            126, 147, 164, 121, 123, 144, 127, 111, 161, 106, 112, 109, 130, 132, 143, 139, 162,
+            139, 143, 120, 131, 164, 112, 144, 92, 125, 130, 104, 146, 123, 99, 149, 107, 115, 141,
+            109, 125, 112, 138, 135, 122, 130, 98, 153, 111, 156, 96, 150, 137,
+        ];
+        assert_eq!(
+            resize_pillow_box(&light_v6_pattern(53, 41), 53, 41, 17, 13),
+            expected
+        );
+    }
+
+    #[test]
+    fn light_v6_pillow_box_vertical_only_exact_pixels() {
+        let expected = [
+            46, 86, 127, 167, 80, 120, 161, 73, 114, 154, 67, 107, 148, 102, 160, 133, 106, 133,
+            161, 134, 131, 189, 131, 159, 132, 104, 117, 64, 140, 124, 72, 230, 132, 34, 192, 94,
+            169, 154, 101, 171, 132, 131, 92, 91, 135, 179, 223, 139, 55, 53, 143, 141,
+        ];
+        assert_eq!(
+            resize_pillow_box(&light_v6_pattern(13, 9), 13, 9, 13, 4),
+            expected
+        );
+    }
+
+    #[test]
+    fn light_v6_pillow_box_portrait_differs_from_sana_area_average() {
+        let source = light_v6_pattern(848, 1200);
+        let output = resize_pillow_box(&source, 848, 1200, 512, 512);
+        assert_eq!(output.len(), 512 * 512);
+        assert_ne!(output, resize_area(&source, 848, 1200, 512, 512));
+    }
+
+    #[test]
+    fn light_v6_pillow_box_spread_exact_digest() {
+        let output = resize_pillow_box(&light_v6_pattern(1696, 1200), 1696, 1200, 512, 512);
+        assert_eq!(
+            format!("{:x}", Sha256::digest(output)),
+            "5f6af5fc50c122fcaddadf923bf4f814fbcb33d7478090986e2452facdd00dbb"
+        );
+    }
+
+    #[test]
+    fn light_v6_pillow_box_luma_float32_ties_even() {
+        // float32 BT.601 blue 250 is exactly 28.5: tie rounds down to even 28.
+        let source = ColorImage::filled([1, 1], Color32::from_rgb(0, 0, 250));
+        let input = SanaInput::from_edit_result_with_kind(&source, AiColorizeInputKind::LightV6);
+        assert_eq!(input.luma, vec![28; 512 * 512]);
+    }
+
+    #[test]
+    fn light_v6_digest_has_kind_and_fixed_prefix() {
+        let luma = vec![76; 512 * 512];
+        let sana = SanaInput::from_luma(512, 512, luma.clone());
+        let v6 =
+            SanaInput::from_luma_with_kind(512, 512, luma.clone(), AiColorizeInputKind::LightV6);
+        let mut expected = Sha256::new();
+        expected.update(b"light-v6-input-v1");
+        expected.update(512u64.to_le_bytes());
+        expected.update(512u64.to_le_bytes());
+        expected.update(luma);
+        assert_eq!(v6.digest, <[u8; 32]>::from(expected.finalize()));
+        assert_ne!(sana.digest, v6.digest);
+        assert!(
+            !SanaInput::from_edit_result_with_kind(
+                &ColorImage::new([0, 0], vec![]),
+                AiColorizeInputKind::LightV6
+            )
+            .valid()
         );
     }
 }

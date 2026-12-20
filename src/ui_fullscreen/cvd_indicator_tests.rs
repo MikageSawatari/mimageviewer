@@ -627,7 +627,7 @@ fn cvd_music_popup_frame(
         let selector = crate::ui_music_panels::music_audio_track_selector_id(backing, 0, path);
         let (button_id, popup_id, open) = if speed {
             (backing.with(("music_hud_speed", 0usize)),
-                backing.with(("music_hud_speed_popup", 0usize)), app.music_speed_popup_open)
+                backing.with(("music_hud_speed_popup", 0usize)), app.music_playback_popup.speed_open())
         } else {
             (selector.with("button"), selector.with("popup"),
                 crate::ui_music_panels::music_audio_track_popup_open(ctx, backing, 0, path))
@@ -742,11 +742,9 @@ fn cvd_indicator_music_real_buttons_open_speed_and_audio_popups_without_overlap(
         let hud = music_hud_rects(ctx.content_rect())[1];
         assert!(!indicator.intersects(hud));
         if speed {
-            // The reported composition: avoiding only the bottom HUD lands on the speed choices.
-            let label = crate::cvd_sim::label(app.settings.cvd_sim_kind, 50);
-            let old = crate::cvd_sim::indicator_rect(frame.owner_layout.free, &[hud],
-                crate::cvd_sim::indicator_label_size(&ctx, &label)).unwrap();
-            assert!(old.intersects(popup), "the old HUD-only layout reproduces the overlap");
+            // The speed choices now use their actual row height and sit above the HUD.
+            // Owner/plugin registration and indicator non-overlap are still checked above.
+            assert!(popup.bottom() <= hud.top() - 6.0 + 0.01);
         }
         // Close through real outside input; the next normal pass must not reuse the popup rect.
         let outside = egui::pos2(10.0, 100.0);

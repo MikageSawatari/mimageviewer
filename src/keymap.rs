@@ -2080,6 +2080,11 @@ pub enum KeyAction {
     VideoAudioEffectsToggle,
     VideoLoop,
     VideoAbRepeat,
+    VideoSpeedUp,
+    VideoSpeedDown,
+    VideoSpeedReset,
+    VideoSpeedCycle,
+
     VideoRotateCw,
     VideoRotateCcw,
     VideoMarkerPrev,
@@ -2812,6 +2817,10 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::VideoAudioEffectsToggle,
     KeyAction::VideoLoop,
     KeyAction::VideoAbRepeat,
+    KeyAction::VideoSpeedUp,
+    KeyAction::VideoSpeedDown,
+    KeyAction::VideoSpeedReset,
+    KeyAction::VideoSpeedCycle,
     KeyAction::VideoRotateCw,
     KeyAction::VideoRotateCcw,
     KeyAction::VideoMarkerPrev,
@@ -5268,6 +5277,11 @@ impl KeyAction {
             VideoAudioEffectsToggle => "VideoAudioEffectsToggle",
             VideoLoop => "VideoLoop",
             VideoAbRepeat => "VideoAbRepeat",
+            VideoSpeedUp => "VideoSpeedUp",
+            VideoSpeedDown => "VideoSpeedDown",
+            VideoSpeedReset => "VideoSpeedReset",
+            VideoSpeedCycle => "VideoSpeedCycle",
+
             VideoRotateCw => "VideoRotateCw",
             VideoRotateCcw => "VideoRotateCcw",
             VideoMarkerPrev => "VideoMarkerPrev",
@@ -6163,6 +6177,11 @@ impl KeyAction {
             VideoAudioEffectsToggle => "音響調整 (mIV Sound・VST3) の効果を一時的にオン・オフする",
             VideoLoop => "動画のループ方式を順に切り替える",
             VideoAbRepeat => "A-B リピートの A・B を決める / 解除する",
+            VideoSpeedUp => "再生速度を上げる",
+            VideoSpeedDown => "再生速度を下げる",
+            VideoSpeedReset => "再生速度を x1 に戻す",
+            VideoSpeedCycle => "決めた再生速度を順に切り替える",
+
             VideoRotateCw => "現在の動画を右に90度回転する",
             VideoRotateCcw => "現在の動画を左に90度回転する",
             VideoMarkerPrev => "前のチャプター/ブックマーク/ピンへ移動する",
@@ -6846,6 +6865,10 @@ impl KeyAction {
             | VideoAudioEffectsToggle
             | VideoLoop
             | VideoAbRepeat
+            | VideoSpeedUp
+            | VideoSpeedDown
+            | VideoSpeedReset
+            | VideoSpeedCycle
             | VideoRotateCw
             | VideoRotateCcw
             | VideoMarkerPrev
@@ -7525,6 +7548,10 @@ impl KeyAction {
             | VideoAudioEffectsToggle
             | VideoLoop
             | VideoAbRepeat
+            | VideoSpeedUp
+            | VideoSpeedDown
+            | VideoSpeedReset
+            | VideoSpeedCycle
             | VideoRotateCw
             | VideoRotateCcw
             | VideoMarkerPrev
@@ -8219,6 +8246,9 @@ impl KeyAction {
             VideoAudioEffectsToggle => ChordList::one(Chord::shift(M)),
             VideoLoop => ChordList::one(Chord::key(L)),
             VideoAbRepeat => ChordList::one(Chord::shift(L)),
+            VideoSpeedUp => ChordList::one(Chord::key(CloseBracket)),
+            VideoSpeedDown => ChordList::one(Chord::key(OpenBracket)),
+            VideoSpeedReset | VideoSpeedCycle => ChordList::EMPTY,
             VideoRotateCw => ChordList::one(Chord::key(R)),
             VideoRotateCcw => ChordList::one(Chord::shift(R)),
             VideoMarkerPrev => ChordList::one(Chord::key(J)),
@@ -9039,6 +9069,32 @@ fn reserved_binding_overlaps_scope(
     reserved_scope == KeyContext::Global || command_scopes_overlap(binding_scope, reserved_scope)
 }
 
+/// A shortcut token whose wrapper depends only on the key names.
+pub fn format_shortcut_key_token(keys: &str) -> String {
+    format_shortcut_key_token_with(keys, keys)
+}
+
+/// Wrap `inner` (keys plus explanatory text), inspecting only `keys`.
+pub fn format_shortcut_key_token_with(keys: &str, inner: &str) -> String {
+    if inner.trim().is_empty() {
+        String::new()
+    } else if keys.contains('[') || keys.contains(']') {
+        format!("(キー: {inner})")
+    } else {
+        format!("[{inner}]")
+    }
+}
+
+/// Shared suffix for user-configurable shortcut names on every UI surface.
+pub fn format_shortcut_label(label: &str, keys: Option<&str>) -> String {
+    match keys {
+        Some(keys) if !keys.trim().is_empty() => {
+            format!("{label} {}", format_shortcut_key_token(keys))
+        }
+        _ => label.to_owned(),
+    }
+}
+
 impl Keymap {
     pub fn empty() -> Self {
         Self::default()
@@ -9304,15 +9360,22 @@ impl Keymap {
     pub fn ui_cycle_label(&self, label: &str, actions: &[(KeyAction, &str)]) -> String {
         let hints = actions
             .iter()
-            .filter_map(|(action, desc)| {
-                self.ui_chord_label(*action)
-                    .map(|key| format!("{key}: {desc}"))
-            })
+            .filter_map(|(action, desc)| self.ui_chord_label(*action).map(|key| (key, desc)))
             .collect::<Vec<_>>();
         if hints.is_empty() {
             label.to_owned()
         } else {
-            format!("{label} [{}]", hints.join(" / "))
+            let keys = hints
+                .iter()
+                .map(|(key, _)| key.as_str())
+                .collect::<Vec<_>>()
+                .join(" / ");
+            let inner = hints
+                .iter()
+                .map(|(key, desc)| format!("{key}: {desc}"))
+                .collect::<Vec<_>>()
+                .join(" / ");
+            format!("{label} {}", format_shortcut_key_token_with(&keys, &inner))
         }
     }
 
@@ -9414,7 +9477,7 @@ impl Keymap {
 
     pub fn ui_colon_label(&self, label: &str, action: KeyAction) -> String {
         self.ui_chord_label(action)
-            .map(|key| format!("[{key}:{label}]"))
+            .map(|key| format_shortcut_key_token_with(&key, &format!("{key}:{label}")))
             .unwrap_or_else(|| label.to_owned())
     }
 
@@ -9482,9 +9545,7 @@ impl Keymap {
     }
 
     pub fn ui_action_label(&self, label: &str, action: KeyAction) -> String {
-        self.ui_chord_label(action)
-            .map(|key| format!("{label} [{key}]"))
-            .unwrap_or_else(|| label.to_owned())
+        format_shortcut_label(label, self.ui_chord_label(action).as_deref())
     }
 
     pub fn ui_action_parenthesis_label(&self, label: &str, action: KeyAction) -> String {
@@ -9510,7 +9571,9 @@ impl Keymap {
             })
             .or_else(|| chords.first());
         chord
-            .map(|chord| format!("個別設定を解除 [{}]", chord.ui_parts(false).join("+")))
+            .map(|chord| {
+                format_shortcut_label("個別設定を解除", Some(&chord.ui_parts(false).join("+")))
+            })
             .unwrap_or_else(|| "個別設定を解除".to_owned())
     }
 
@@ -9625,19 +9688,12 @@ impl Keymap {
     }
 
     pub fn first_chord_bracket_label(&self, label: &str, action: KeyAction) -> String {
-        match self.first_chord_label(action) {
-            Some(key_label) => format!("{label} [{key_label}]"),
-            None => label.to_owned(),
-        }
+        format_shortcut_label(label, self.first_chord_label(action).as_deref())
     }
 
     pub fn chord_list_bracket_label(&self, label: &str, action: KeyAction) -> String {
         let key_labels = self.chord_labels(action);
-        if key_labels.is_empty() {
-            label.to_owned()
-        } else {
-            format!("{label} [{}]", key_labels.join(" / "))
-        }
+        format_shortcut_label(label, Some(&key_labels.join(" / ")))
     }
 
     pub fn compact_single_key_label(&self, action: KeyAction) -> Option<&'static str> {
@@ -9654,10 +9710,7 @@ impl Keymap {
     }
 
     pub fn compact_action_label(&self, label: &str, action: KeyAction) -> String {
-        match self.compact_single_key_label(action) {
-            Some(key_label) => format!("{label} [{key_label}]"),
-            None => label.to_owned(),
-        }
+        format_shortcut_label(label, self.compact_single_key_label(action))
     }
 
     pub fn resolve_first_action_for_chord(
@@ -13552,6 +13605,24 @@ mod tests {
             "egui video file-navigation route changed; update this inventory test with it"
         );
         egui_actions.extend([KeyAction::VideoPrevFile, KeyAction::VideoNextFile]);
+
+        // These routes consume a selected array element rather than a literal action.
+        let speed_actions = "KeyAction::VideoSpeedUp,KeyAction::VideoSpeedDown,KeyAction::VideoSpeedReset,KeyAction::VideoSpeedCycle,";
+        assert!(
+            egui_compact.contains(&format!(
+                "foractionin[{speed_actions}]{{ifself.keymap.consume_action_no_repeat(ctx,action)"
+            )),
+            "music speed consume route changed"
+        );
+        assert!(egui_compact.contains(&format!(
+            "[KeyAction::VideoRotateCw,KeyAction::VideoRotateCcw,{speed_actions}].into_iter().find(|action|self.keymap.consume_action_no_repeat(ctx,*action))"
+        )), "egui video speed consume route changed");
+        egui_actions.extend([
+            KeyAction::VideoSpeedUp,
+            KeyAction::VideoSpeedDown,
+            KeyAction::VideoSpeedReset,
+            KeyAction::VideoSpeedCycle,
+        ]);
 
         // Intentionally native-only actions belong here only with a reason explaining why the
         // main-window egui path must not support them. There are currently none.
@@ -18815,6 +18886,122 @@ mod tests {
     }
 
     #[test]
+    fn shortcut_token_brackets_in_description_do_not_change_key_wrapper() {
+        let description = "標準アップスケール 選択 1「写真 [高精細]」";
+        for (key, expected) in [
+            ("U", "[U:標準アップスケール 選択 1「写真 [高精細]」]"),
+            ("]", "(キー: ]:標準アップスケール 選択 1「写真 [高精細]」)"),
+        ] {
+            assert_eq!(
+                format_shortcut_key_token_with(key, &format!("{key}:{description}")),
+                expected
+            );
+            let map = Keymap::from_ini_str(&format!("[FsVideo]\nVideoSpeedUp = {key}\n"));
+            assert_eq!(
+                map.ui_colon_label(description, KeyAction::VideoSpeedUp),
+                expected
+            );
+            let cycle = map.ui_cycle_label("循環", &[(KeyAction::VideoSpeedUp, description)]);
+            let expected = if key == "U" {
+                format!("循環 [U: {description}]")
+            } else {
+                format!("循環 (キー: ]: {description})")
+            };
+            assert_eq!(cycle, expected);
+        }
+        assert_eq!(
+            format_shortcut_key_token_with("U", "Uで循環 [説明]"),
+            "[Uで循環 [説明]]"
+        );
+    }
+
+    #[test]
+    fn shortcut_key_token_preserves_plain_keys_and_instructions() {
+        for (keys, expected) in [
+            ("", ""),
+            ("  ", ""),
+            ("Home", "[Home]"),
+            ("End", "[End]"),
+            ("G循環", "[G循環]"),
+            ("]", "(キー: ])"),
+            ("[", "(キー: [)"),
+            ("] 循環", "(キー: ] 循環)"),
+            ("]で循環", "(キー: ]で循環)"),
+            ("] / [", "(キー: ] / [)"),
+            ("]: 操作", "(キー: ]: 操作)"),
+        ] {
+            assert_eq!(format_shortcut_key_token(keys), expected);
+        }
+        for (key, text, expected) in [
+            ("Home", "最初に戻る", "[Home] 最初に戻る"),
+            ("End", "最後に移動", "[End] 最後に移動"),
+            ("]", "最初に戻る", "(キー: ]) 最初に戻る"),
+        ] {
+            assert_eq!(
+                format!("{} {text}", format_shortcut_key_token(key)),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn shortcut_suffix_preserves_plain_keys_and_disambiguates_bracket_keys() {
+        for key in [None, Some(""), Some("  ")] {
+            assert_eq!(format_shortcut_label("label", key), "label");
+        }
+        for keys in ["M", "Shift+Z", "Ctrl+Left / M"] {
+            assert_eq!(
+                format_shortcut_label("label", Some(keys)),
+                format!("label [{keys}]")
+            );
+        }
+        for keys in ["[", "]", "] / [", "Ctrl+[ / M"] {
+            assert_eq!(
+                format_shortcut_label("label", Some(keys)),
+                format!("label (キー: {keys})")
+            );
+        }
+        for (binding, expected) in [
+            ("M", "label [M]"),
+            ("[", "label (キー: [)"),
+            ("]", "label (キー: ])"),
+            ("none", "label"),
+        ] {
+            let keymap = Keymap::from_ini_str(&format!("[FsVideo]\nVideoSpeedUp = {binding}\n"));
+            let action = KeyAction::VideoSpeedUp;
+            assert_eq!(keymap.ui_action_label("label", action), expected);
+            assert_eq!(keymap.first_chord_bracket_label("label", action), expected);
+            assert_eq!(keymap.chord_list_bracket_label("label", action), expected);
+            assert_eq!(keymap.compact_action_label("label", action), expected);
+        }
+        for (binding, expected) in [
+            ("M", "個別設定を解除 [M]"),
+            ("]", "個別設定を解除 (キー: ])"),
+            ("none", "個別設定を解除"),
+        ] {
+            let keymap = Keymap::from_ini_str(&format!("[FsImage]\nFsClearAdjust = {binding}\n"));
+            assert_eq!(
+                keymap.clear_adjust_label(KeyAction::FsClearAdjust),
+                expected
+            );
+        }
+        let keymap = Keymap::empty();
+        let mut changed = ALL_ACTIONS
+            .iter()
+            .copied()
+            .filter(|&action| {
+                keymap
+                    .chord_labels(action)
+                    .iter()
+                    .any(|keys| keys.contains('[') || keys.contains(']'))
+            })
+            .map(|a| a.ini_name())
+            .collect::<Vec<_>>();
+        changed.sort_unstable();
+        assert_eq!(changed, vec!["VideoSpeedDown", "VideoSpeedUp"]);
+    }
+
+    #[test]
     fn bracket_action_labels_follow_first_or_all_effective_chords() {
         let keymap = Keymap::empty();
         assert_eq!(
@@ -20760,6 +20947,94 @@ mod local_search_history_tests {
                 !expected
             );
             ctx.end_pass().drop_without_applying_deltas();
+        }
+    }
+}
+
+#[cfg(test)]
+mod playback_speed_tests {
+    use super::*;
+
+    #[test]
+    fn playback_speed_actions_inventory_ini_rebind_unbind_and_default_conflicts() {
+        let actions = [
+            KeyAction::VideoSpeedUp,
+            KeyAction::VideoSpeedDown,
+            KeyAction::VideoSpeedReset,
+            KeyAction::VideoSpeedCycle,
+        ];
+        let defaults = Keymap::empty();
+        assert!(
+            defaults
+                .binding_conflicts_for_effective_bindings()
+                .is_empty()
+        );
+        // Explicit defaults exercise the conflict detector without its no-overrides fast path.
+        let explicit = Keymap::from_ini_str(
+            "[FsVideo]\nVideoSpeedUp = ]\nVideoSpeedDown = [\nVideoAbRepeat = Shift+L\n",
+        );
+        assert!(
+            explicit.binding_conflicts().is_empty(),
+            "{:?}",
+            explicit.binding_conflicts()
+        );
+        for action in actions {
+            assert!(ALL_ACTIONS.contains(&action));
+            assert_eq!(KeyAction::from_ini_name(action.ini_name()), Some(action));
+            assert_eq!(action.context(), KeyContext::FsVideo);
+            assert_eq!(action.trigger(), KeyTrigger::Press);
+            assert!(native_video_shortcut_action(action));
+            assert!(
+                defaults
+                    .command_display_rows_for_active_scopes(FS_VIDEO_ACTIVE_SCOPES, true)
+                    .iter()
+                    .any(|r| r.spec.action == action)
+            );
+            let ini = format!("[FsVideo]\n{} = F16\n", action.ini_name());
+            let rebound = Keymap::from_ini_str(&ini);
+            assert!(rebound.warnings().is_empty());
+            let restored = Keymap::from_settings(
+                &serde_json::from_str(
+                    &serde_json::to_string(&KeymapSettings::from_keymap(&rebound)).unwrap(),
+                )
+                .unwrap(),
+            );
+            assert_eq!(
+                restored.effective_chords(action),
+                vec![Chord::key(KeyName::F16)]
+            );
+            assert!(
+                Keymap::from_ini_str(&format!("[FsVideo]\n{} = none\n", action.ini_name()))
+                    .effective_chords(action)
+                    .is_empty()
+            );
+        }
+        assert!(
+            defaults
+                .effective_chords(KeyAction::VideoSpeedReset)
+                .is_empty()
+        );
+        assert!(
+            defaults
+                .effective_chords(KeyAction::VideoSpeedCycle)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn playback_speed_brackets_us_jis_vk_and_scan_code() {
+        for (action, vk, scans) in [
+            (KeyAction::VideoSpeedDown, 0xDB, [0x1A, 0x1B]),
+            (KeyAction::VideoSpeedUp, 0xDD, [0x1B, 0x2B]),
+        ] {
+            let chords = Keymap::empty().effective_chords(action);
+            assert_eq!(chords.len(), 1);
+            for scan in scans {
+                assert!(chords[0].matches_win32_parts(vk, scan, false, false, false, false));
+                assert!(!chords[0].matches_win32_parts(vk, scan, false, true, false, false));
+                assert!(!chords[0].matches_win32_parts(vk, scan, false, false, true, false));
+                assert!(!chords[0].matches_win32_parts(vk, scan, false, false, false, true));
+            }
         }
     }
 }

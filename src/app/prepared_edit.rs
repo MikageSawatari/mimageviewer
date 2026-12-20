@@ -1768,6 +1768,7 @@ mod ai_colorize_worker_tests {
         // Executing this unresolved stage would fail rather than preserve the
         // ticket. A completed rendition bypasses every final CPU/AI stage.
         input.plan.ai_colorize = AiColorizeStage::Run {
+            compose: crate::ai::sana_colorize::compose::AiCompose::Chroma,
             input: SanaInputSource::FromEditInWorker,
             tags: Default::default(),
             mix: 100,

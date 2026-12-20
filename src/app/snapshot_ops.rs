@@ -387,6 +387,7 @@ impl App {
                 });
             if discard {
                 if let Some(pending) = self.native_video_source_swap_pending.take() {
+                    self.reset_native_video_input_press_state();
                     pending.native_output.set_navigation_preview(None);
                     if pending.reason == "tile" {
                         self.video_tile_state = None;

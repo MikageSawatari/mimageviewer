@@ -9743,7 +9743,11 @@ impl App {
                     .fullscreen_idx
                     .is_some_and(|i| self.fs_music_view_active(i))
                 {
-                    self.show_feedback_warning("タイル表示は動画のみ対応です".to_string());
+                    self.show_music_feedback(
+                        self.fullscreen_idx,
+                        "タイル表示は動画のみ対応です".to_string(),
+                        crate::feedback::FeedbackKind::Warning,
+                    );
                 } else {
                     self.toggle_ring_video_tile_mode(ctx);
                 }
@@ -10148,8 +10152,10 @@ impl App {
                     .fullscreen_idx
                     .is_some_and(|i| self.fs_music_view_active(i))
                 {
-                    self.show_feedback_warning(
+                    self.show_music_feedback(
+                        self.fullscreen_idx,
                         "代表サムネのピン留めは動画のみ対応です".to_string(),
+                        crate::feedback::FeedbackKind::Warning,
                     );
                 } else {
                     self.pin_ring_video_frame(ctx);

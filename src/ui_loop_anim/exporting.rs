@@ -122,6 +122,7 @@ impl App {
         let LoopAnimPhase::Exporting {
             mut edit,
             operation,
+            frozen_phase,
         } = std::mem::replace(
             &mut session.phase,
             LoopAnimPhase::Loading(Loading::Failed(String::new())),
@@ -135,6 +136,7 @@ impl App {
             let warnings = export_dialog::warnings(&edit.doc, &operation.options, bytes);
             LoopAnimPhase::ExportDone {
                 edit,
+                frozen_phase,
                 summary: Summary {
                     path,
                     size,
@@ -191,20 +193,21 @@ impl App {
         );
         dialog.set_source_naming(source);
         if let Some(render) = &self.wgpu_render_state {
-            edit.preview = edit
-                .preview
-                .with_editing(&render.device, BTreeMap::new(), None);
+            edit.preview = edit.preview.with_editing(&render.device, BTreeMap::new());
         }
         session.ui.short_space = None;
-        session.ui.playback =
-            Playback::Paused(session.ui.playback.phase(Instant::now(), edit.doc.period_s));
+        let frozen_phase = session.ui.playback.phase(Instant::now(), edit.doc.period_s);
         let LoopAnimPhase::Editing(edit) = std::mem::replace(
             &mut session.phase,
             LoopAnimPhase::Loading(Loading::Failed(String::new())),
         ) else {
             unreachable!()
         };
-        session.phase = LoopAnimPhase::ExportDialog { edit, dialog };
+        session.phase = LoopAnimPhase::ExportDialog {
+            edit,
+            dialog,
+            frozen_phase,
+        };
         ctx.request_repaint();
     }
 
@@ -245,7 +248,7 @@ impl App {
                 }
             }
             export_dialog::Action::Cancel => {
-                let LoopAnimPhase::ExportDialog { edit, dialog } = std::mem::replace(
+                let LoopAnimPhase::ExportDialog { edit, dialog, .. } = std::mem::replace(
                     &mut session.phase,
                     LoopAnimPhase::Loading(Loading::Failed(String::new())),
                 ) else {
@@ -320,13 +323,20 @@ impl App {
                 session.export_options = operation.options.clone();
                 session.ui.aspect = session.export_options.aspect;
                 self.loop_anim_last_export_options = Some(session.export_options.clone());
-                let LoopAnimPhase::ExportDialog { edit, .. } = std::mem::replace(
+                let LoopAnimPhase::ExportDialog {
+                    edit, frozen_phase, ..
+                } = std::mem::replace(
                     &mut session.phase,
                     LoopAnimPhase::Loading(Loading::Failed(String::new())),
-                ) else {
+                )
+                else {
                     unreachable!()
                 };
-                session.phase = LoopAnimPhase::Exporting { edit, operation };
+                session.phase = LoopAnimPhase::Exporting {
+                    edit,
+                    operation,
+                    frozen_phase,
+                };
                 ctx.request_repaint();
             }
             Err(reason) => {
@@ -346,7 +356,7 @@ pub(super) fn fit_options(
 ) -> LoopAnimExportOptions {
     // A configured camera owns its aspect, including after history and reopen.
     // Without a camera, the process-local export preference remains authoritative.
-    if let Some(camera) = doc.camera {
+    if let Some(camera) = doc.active_camera() {
         options.aspect = camera.aspect;
     }
     let candidates = options.long_edge_candidates(doc);
@@ -445,24 +455,30 @@ pub(super) fn paint_frozen_canvas(
     ui: &mut egui::Ui,
     edit: &Editing,
     state: &LoopAnimUiState,
-    now: Instant,
+    phase: f32,
     size: [u32; 2],
 ) {
     let rect = ui
         .allocate_exact_size(ui.available_size(), egui::Sense::hover())
         .0;
-    let phase = state.playback.phase(now, edit.doc.period_s);
     let crop = camera_crop(
         &edit.doc,
         phase,
         rect_array(state.aspect.crop(edit.doc.work_size)),
     );
+    #[cfg(test)]
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(egui::Id::unique("loop_anim_frozen_canvas_phase"), phase)
+    });
     let paint = CanvasTransform::fit(rect.shrink(8.), size, 1., egui::Vec2::ZERO).rect();
     ui.painter()
         .with_clip_rect(rect)
         .add(egui_wgpu::Callback::new_paint_callback(
             paint.intersect(rect),
             LoopAnimShaderCallback {
+                overlay_colors: crate::app::LocalAdjustMaskColorPreset::PinkCyan.colors(),
+                view: CanvasView::Preview,
+                overlay: None,
                 preview: edit.preview.clone(),
                 doc: edit.doc.clone(),
                 phase,

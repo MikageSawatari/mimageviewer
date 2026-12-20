@@ -1464,11 +1464,70 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-18: §1.1118 連動の窓でも一覧のサムネイル保持帯を毎フレームの bookkeeping と同じ判定で保つ (実装済み・Astra の実装レビュー 3 回目で ACCEPT・関連テスト成功・実機未確認)
+
+- 対象: ブランチ `claude/thumb-keep-1118-91ec1f` (`45a54b210`・`05fc93397`・`0b1122448`)。設計: [サムネイル保持帯の所有者](thumbnail-keep-owner-1118-plan.md)。
+- 触れた範囲: `reconcile_foreground_thumbnail_keep_owners` (src/app.rs) が grid band を入れるかを、`viewer_session_is_detached()` (表示形態) ではなく、投影中の context が main か (`projected_viewer_context_id() == viewer_context_main()`、毎フレームの Grid bookkeeping を受ける context) で決める。連動の窓 (`--view` の窓を含む) は main context なので、シーク列・ページ一覧の需要が変わっても一覧のサムネイルを捨てない。独立窓 (main 以外の context・Building 中の context) は今までどおり grid band を足さない。あわせて `fork_mounted_context` は、registry の identity が `pending` 中に読めないので、ページ一覧の close を `plan_fork` の前へ出し、直後に `debug_assert` を置いた (split の中の close は fork 以外の呼び出し元のため残す)。新しい状態・時間窓・retry・repaint は足していない。viewport の生成・破棄・placement・HWND・入力配送は変えていない。
+- fork した子が元の `keep_set` / `thumbnails` の複製を持つのは既存の動き (子の最初の表示の素材) で、本件では変えない。fork 後に子を再投影する案は、子が再要求できず素材まで捨てるため取り下げた (設計書 §2.0)。子が持つ範囲の定義は別件。
+- 判断理由: 同じ context の保持集合を作る 2 つの所有者が別の述語で grid band を決めていた (BA-7 に近い) のを、既存の context identity 1 つにそろえる構造的修正。GPT-6.3 Astra / high が設計レビュー (1・2 回目) と実装レビュー (1〜3 回目) で「症状パッチではなく構造的修正」と明示して合意。agy (gemini-4-neon-high) も実装 `45a54b210` を構造的修正と判断。ClaudeCode も同じ判断。
+
+### 2026-12-18: §1.1149 窓の中の動画を前面に出すクリックを、窓単位の前面の事実で捨て、ParkedLive の復帰は App が答える (実装済み・Astra 実装レビュー 8 回目で ACCEPT)
+
+- 関連542件の3件失敗への対応: F12・タグ欄の既存 input stamp 契約を復元し、poll 外の parked 所有者を含む出力更新・破棄の binding 判定とは別名で区別した。兄弟連続 nav テストは本番の描画ラッチを通す fixture に訂正し、0→1→2と所有 pending 不変の期待を維持。修正後の検証は未実施。
+
+- stale reopen 取消の補強: `cancel_stale_video_tile_reopen` の tile pending 消去にも共通の所有照合を適用し、兄弟静止画の連続 nav から所有出力の待機を保護する。6呼び出し元と owner 情報のない companion 状態の扱い、未実行の連続 nav／所有者取消テストを設計書に記録した。
+
+- 後段 swap の所有補強: 出力移譲後の fast/tile pending も source pending と同じ helper で照合し、兄弟の静止画 nav を止めず所有者自身だけ待機させる。兄弟タイル表示状態の後処理は今回は変更せず、別番号での起票候補とした。未実行テストと受領指摘は設計書 §7・§10 に記録した。
+
+- 所有境界の追加補強: 他 context の deferred pending はナビゲーション入口で変更せず通常経路へ戻す。registry の payload 直接 drop と Collection の退避 player の非再挿入で実出力の破棄を検出し、所有する場合だけ入力を初期化する。棚卸しと未実行の回帰テストは設計書 §3.2・§7 に追記した。
+
+- 出力寿命の補強: `reset_native_video_input_press_state` に初期化を集約。close は捕捉した所有事実で1回だけ呼び、動画→静止画ホスト交換など出力の実破棄でも呼ぶ。source swap・ParkedLive の移譲には適用しない。経路の表と未実行の回帰テストは [設計書 §3.2・§7](activate-click-1149-plan.md) に記録した。
+
+- 追加の実装: native の右押下の既存フィールドを `Idle / Pending / Consumed` に型置換し、取消後の右離しを native 自身が所有する。一覧 idle と復帰確定をまたぐ取消、通常/pending 出力それぞれのガイド消去、対象 idx 照合を補強した。detached 専用のフィールド・時間窓・retry は追加していない。コンパイル・テスト・整形・実機確認は未実施。指摘の記録と対応は [§1.1149 設計書 §10](activate-click-1149-plan.md) を参照。
+
+- 対象: ブランチ `claude/activate-click-1149-8181d3`。設計: [前面化クリック](activate-click-1149-plan.md)。
+- 触れる範囲: presenter の `WM_MOUSEACTIVATE` (`src/video/native_window.rs`) の子窓の判定を、プロセスが前面か (`foreground_belongs_to_current_process_strict`) から、自分のルート (`GetAncestor(hwnd, GA_ROOT)`) が前面かに替える。捨てた前面化クリックは新しい窓のイベントとして `MouseButton` と同じ render route で App へ送り、overlay は入力の所有にかかわらず転送する。App は通常の出力と動画の切り替え待ちの出力の両方で、所有者の確認の後に共通の受け口を通し、ParkedLive の左ボタンの変換・押下の境界 (押下の記録の破棄・同じ窓の右ドラッグの取消)・戻る要求を答える。タッチの前面化タップの判定も同じ窓単位の述語にする (合成クリックの抑止と前面の取り戻しの 2 点だけ)。detached の入力の表・公開時点・allocation・viewport の生成と破棄・placement・HWND の捕捉は変えない。App に detached 用の状態を足さない (既存の `native_video_parked_live_input_window_id` / `native_video_parked_live_left_down_window_id` を使う)。
+- 判断理由 (BA-7): 入力が属する窓の判定をプロセスで代用していたのを窓の事実に直す。§1.1147 §5 の「受け身の受け付け先の表を WndProc が読む」案は、描画の末尾で公開される写しを所有者とみなす点で §2 第 5 項に反し、Astra が 2 回とも合意しなかった。今回は WndProc が OS の事実 (クリックの時点で自分のルートが前面か) だけで答え、「受け身の窓へ戻る操作か」は所有者の App が自分の状態で答えるので、写しと所有者のずれが無くなる。時間窓・retry・guard・追加の repaint は使わない。
+- 合意: Astra (gpt-6.3-astra / high) の設計レビュー 2 回目で「症状パッチではなく構造的修正である」に明示で合意 (1 回目は切り替え待ちの出力が ParkedLive の分岐を通らない P1 で保留)、3 回目で ACCEPT と合意の維持。ClaudeCode も同じ判断。
+- 後続 (今回は変えない): 切り替え待ちの出力では、左ボタン以外の受け身の入力の絞り込み (`native_video_event_blocked_by_parked_live_filter`) が通常の出力と違って効いていない (既存の差、Astra も後続に回すことに賛成)。タッチの受け身の窓の判定 (`NativeMediaTouchRoute::ActivateOnly`) は今も公開済みの登録を読むので、公開の時間差が残る。
+- 実装記録: 上の範囲で `MouseActivationEaten` と通常/pending 出力共通の受け口を追加。取消は `right_drag_in_progress_for_owner(owner, VideoFullscreen)` を先に照合する。handler-level テストを追加し、既存の detached テストは維持した。cargo は依頼の制約により実行しておらず、コンパイル・テスト・整形・検証ビルド・実装レビュー・実機確認は未実施。
+
+### §1.1140 音楽 HUD の Active → Passive の所有移行（2026-12-18）
+
+- `App::handoff_active_detached_viewport_to_passive` の移行開始時に、既存の
+  `close_music_playback_controls` を呼ぶ。板・速度の選択欄とwheel端数は移行時に終了し、
+  未確定の音量は既存のdrag終了処理と同じく、適用済みの設定値を1回保存する。
+  所有viewportの各HUD passで、実際にPrimaryを押下・drag中の1つのIDを
+  `(ViewportRegistration, Id)` として記録し、移行時にその記録だけを取り出す。
+  記録対象には下部Moreとバー・板の速度ボタンも含め、旧押下のreleaseで板を開き直さない。
+  HUD専用の `PlaybackInputPlugin` が、所有viewportの新しいraw inputを処理する前に
+  1回だけeguiのボタン取消APIへ渡す。描画後の状態を見て取消対象を決め直さない。
+  合成入力とは所有する状態が異なるため、既存のSyntheticInputPluginとは分離する。
+  pluginは各input hookで閉じたviewport・登録寿命の異なる要求を破棄する。
+  Contextの一時データには取消予約を残さず、別viewportのdragや後続の新しいpressを取消さない。
+- `MusicHudPresentation::Passive` を追加し、ParkedLiveの描画から指定する。
+  `Disabled` は所有側のモーダルによる操作無効化として残す。同じViewportId / HWND / fs_idxでも、
+  受動描画はpopup・runtime・未確定音量を変更せず、現在のmounted contextからの配置準備に入らない。
+- 動画は `NativeEguiOverlayState::set_hud_dimmed` のfalse→trueで板・速度選択と操作を終了する。
+  未確定音量は発生時のsource epochを持つ `FinishVolumeDrag` として送り、
+  配送時の新しいepochへ付け替えず、Appのsource epoch検査後に保存する。
+  `reset_overlay_source_session` では未確定のdrag値と未配送の旧sourceの音量コマンドを破棄する。
+  通常の `SetVolume` と、移動プレビューで先に生成された未配送の確定も対象に含める。
+  既存の旧epochのSetVolumeと同じく、新しいplayerへ旧音量を適用・保存しない。
+  この終了イベントはParkedLiveの保守処理として許可し、HUDクリックによる活性化要求とは区別する。
+  undimは終了済みの板を開き直さない。
+  `SetHudDimmed` の集約で消えた中間遷移は配送しない。presenterが所有喪失を見る前に
+  所有が戻った場合は、最終の所有状態とpresenterの継続状態が矛盾しないため。
+- 判定のguardや時間窓、viewportの生成・破棄、HWND、placement、フォーカスの変更ではなく、
+  終了処理を既存の所有移行へ置き、描画の種類を型で区別する構造的な修正。
+  設計担当・レビュー担当の構造的修正とする方針に従った実装記録であり、修正後の検証結果は別途確認する。
+
 ### 2026-12-17: §1.1129 閲覧の中から開くメイン専用ダイアログを、受け付けた 1 回だけ閲覧の close へ渡す (設計の合意、実装済み・Astra の実装レビュー 3 回目で ACCEPT)
 
 - 対象: ブランチ `claude/fs-dialogs-1129-1130-b01cc9`。設計: [全画面からのメイン専用ダイアログ](fullscreen-main-dialog-1129-1130-plan.md) §2。
 - 触れる範囲: 補正パネル・情報パネルの類似画像から環境設定・お気に入りの編集を開く入口を、App の 1 つの入口 (`request_main_window_dialog_from_viewer`) に集める。既存の `viewer_session_blocks_main_window()` を読むだけ。受け付けたら全画面のフレームの既存の `close_fs` に 1 回だけ OR し、close の実行 (親へ戻る走査を含む) は既存の所有者に任せる。detached の要求は、この変更の前と同じ (detached の窓を閉じずにメインの窓へ開く)。設計の途中で「メインの窓が別の閲覧で占められていれば断る」案を入れたが、メインの context の占有 (埋め込み・列挙後の再表示待ち・ROOT が隠れている・最小化) を detached 側から正しく読む述語が無く、読むための状態を足すことになるため、実装レビュー 2 回目の後に外した。detached の要求でメインの窓が見えない場合は、この変更の前からある兄弟 context の不具合として後続に回す ([設計](fullscreen-main-dialog-1129-1130-plan.md) §5)。
 - 判断理由: 描く面 (ROOT) が見えないのに共通モーダルの表が全画面の入力を止める食い違いを、入口の受け付けで解く構造的修正。viewport の生成・破棄・placement・HWND の検出・入力配送は変えず、detached 用の状態を足さない。Astra の設計レビュー 1 回目・2 回目で「症状パッチではなく構造的修正」と明示して合意 (毎フレーム状態から close を導く 1 回目の案には合意せず、取り下げた)。ClaudeCode も同じ判断。
+- 実機確認 (2026-12-18、サブ PC2 の Claude、master @ c458772b4): `F12` の別ウィンドウから「モデルを管理…」を押すと、別ウィンドウは残り、環境設定はメインの窓に開いたが、前面は別ウィンドウのままだったと報告。v6.3.0 も同じで (どちらの版も ROOT へ Focus を送らない)、この変更で変わった点ではない。メインの窓を前に出すかは、メインの窓が見えない兄弟 context の件と合わせて後続に回した ([設計](fullscreen-main-dialog-1129-1130-plan.md) §2.5・§5)。
 
 ### 2026-12-16: §1.1018 右クリックからのダイアログ入口を共通受付に乗せる（実装・コンパイル/実行未確認）
 

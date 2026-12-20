@@ -1602,6 +1602,10 @@ pub(crate) struct PreferencesState {
     initial_keymap: crate::keymap::KeymapSettings,
     initial_ring_shortcuts: crate::ring_shortcut::RingShortcutSettings,
     initial_gamepad_enabled: bool,
+    /// 開いた後の取得完了と、この画面での明示編集を区別する基点。
+    initial_ai_backend: Option<String>,
+    /// 保存値の表示用投影。未保存の選択とworkerの稼働状態を混同しない。
+    saved_ai_backend: crate::ai::AiBackend,
     /// 現在選択中のページ
     pub selected: PreferencesPage,
     /// 拡張子の追加欄。入力途中の値は永続設定へ混ぜない。
@@ -1789,9 +1793,8 @@ pub(crate) struct PreferencesState {
     pub directml_display_starter: fn(&egui::Context),
     /// 表示 worker が得た従来の primary vendor 判定 (NVIDIA なら TRT を選べる)。
     pub gpu_vendor: Option<crate::gpu_info::GpuVendor>,
-    /// TRT lifecycle owner が現在 `Attached` か (Phase 3、ホットリロード)。
-    /// `true` ならアップスケール/デノイズはワーカー経由 TRT で動いている。
-    pub trt_worker_active: bool,
+    /// TRT lifecycle owner の現在の段階 (環境設定を開くときと描画時に投影)。
+    pub trt_worker_phase: crate::ai::trt_worker_lifecycle::TrtWorkerPhase,
     /// 起動時にフォールバックが起きた場合の理由 (UI バナー表示用)
     pub current_runtime_fallback_reason: Option<String>,
     /// TRT pack インストール済みか
@@ -1800,9 +1803,11 @@ pub(crate) struct PreferencesState {
     pub trt_pack_size_mib: u64,
     /// TRT engine cache の総ディスク使用量 (MiB)
     pub trt_engine_cache_size_mib: u64,
-    /// 「TensorRT パックをダウンロード」ボタンが押されたか。
-    /// 環境設定の Apply/Cancel 後に App 側で読み取って TRT install dialog を開く。
-    pub start_trt_install_requested: bool,
+    /// 取得・更新の要求。Appが一度消費し、更新では環境設定を開いたままにする。
+    pub trt_install_requested: Option<crate::ai::tensorrt_installer::InstallOperation>,
+    /// 取得成功後のサイズだけを背景で取り直す。閉じる・削除時は受信口を捨てる。
+    trt_sizes_pending: Option<std::sync::mpsc::Receiver<(u64, u64)>>,
+    pub trt_builtin_engines: Option<std::sync::Arc<crate::ai::tensorrt_pack::BuiltinEngineSet>>,
     /// エンジンキャッシュ削除の確認ダイアログ表示中フラグ (Codex P3-2)。
     pub trt_cache_delete_confirm_open: bool,
     /// 「TensorRT パックを削除」ボタンで実行された pack 全体削除をリクエスト。
@@ -1827,9 +1832,13 @@ pub(crate) struct PreferencesState {
     pub manga_remove_requested: bool,
     pub manga_folder_requested: bool,
     pub sana_colorize_view: super::sana_colorize_addon::PreferencesView,
-    pub sana_colorize_download_requested: bool,
-    pub sana_colorize_remove_requested: bool,
-    pub sana_colorize_folder_requested: bool,
+    pub light_v6_colorize_view: super::sana_colorize_addon::PreferencesView,
+    pub sana_colorize_download_requested:
+        Option<crate::ai::sana_colorize::input::AiColorizeInputKind>,
+    pub sana_colorize_remove_requested:
+        Option<crate::ai::sana_colorize::input::AiColorizeInputKind>,
+    pub sana_colorize_folder_requested:
+        Option<crate::ai::sana_colorize::input::AiColorizeInputKind>,
     pub manga_engine_download_requested: bool,
     pub manga_engine_remove_requested: bool,
     pub manga_engine_folder_requested: bool,
@@ -2250,6 +2259,12 @@ impl PreferencesState {
             initial_keymap: s.keymap.clone(),
             initial_ring_shortcuts: s.ring_shortcuts.clone(),
             initial_gamepad_enabled: s.gamepad_enabled,
+            initial_ai_backend: s.ai_backend.clone(),
+            saved_ai_backend: s
+                .ai_backend
+                .as_deref()
+                .and_then(crate::ai::AiBackend::from_str)
+                .unwrap_or_default(),
             selected: PreferencesPage::General,
             file_type_extension_input: String::new(),
             file_type_extension_error: None,
@@ -2383,12 +2398,14 @@ impl PreferencesState {
             gpu_display_starter: start_ai_gpu_display,
             directml_display_starter: start_directml_display,
             gpu_vendor: None,
-            trt_worker_active: false,
+            trt_worker_phase: crate::ai::trt_worker_lifecycle::TrtWorkerPhase::Disabled,
             current_runtime_fallback_reason: None,
             trt_pack_installed: false,
             trt_pack_size_mib: 0,
             trt_engine_cache_size_mib: 0,
-            start_trt_install_requested: false,
+            trt_install_requested: None,
+            trt_sizes_pending: None,
+            trt_builtin_engines: None,
             trt_cache_delete_confirm_open: false,
             uninstall_trt_pack_requested: false,
             editing_addon_status: crate::editing_addon::AddonStatus::Missing,
@@ -2405,9 +2422,10 @@ impl PreferencesState {
             manga_remove_requested: false,
             manga_folder_requested: false,
             sana_colorize_view: Default::default(),
-            sana_colorize_download_requested: false,
-            sana_colorize_remove_requested: false,
-            sana_colorize_folder_requested: false,
+            light_v6_colorize_view: Default::default(),
+            sana_colorize_download_requested: None,
+            sana_colorize_remove_requested: None,
+            sana_colorize_folder_requested: None,
             manga_engine_download_requested: false,
             manga_engine_remove_requested: false,
             manga_engine_folder_requested: false,
@@ -2488,17 +2506,24 @@ impl PreferencesState {
         };
 
         // AI バックエンドページ用の情報を 1 回だけ取得 (環境設定ダイアログを開いた時点)
-        let current_runtime_fallback_reason =
-            ai_runtime.and_then(|runtime| runtime.active_backend().fallback_reason.clone());
-        let trt_worker_active = trt_worker_snapshot.is_attached();
-        let trt_pack_installed = crate::ai::tensorrt_pack::is_pack_installed();
+        let current_runtime_fallback_reason = if trt_worker_snapshot.is_pack_uninstalling() {
+            None
+        } else {
+            ai_runtime.and_then(|runtime| runtime.active_backend().fallback_reason.clone())
+        };
+        let trt_worker_phase = trt_worker_snapshot.phase;
+        let trt_pack_installed = !trt_worker_snapshot.is_pack_uninstalling()
+            && crate::ai::tensorrt_pack::is_pack_installed();
         let trt_pack_size_mib = if trt_pack_installed {
             dir_size_bytes(&crate::ai::tensorrt_pack::pack_dir()) / (1024 * 1024)
         } else {
             0
         };
-        let trt_engine_cache_size_mib =
-            dir_size_bytes(&crate::ai::tensorrt_pack::engine_cache_dir()) / (1024 * 1024);
+        let trt_engine_cache_size_mib = if trt_worker_snapshot.is_pack_uninstalling() {
+            0
+        } else {
+            dir_size_bytes(&crate::ai::tensorrt_pack::engine_cache_dir()) / (1024 * 1024)
+        };
 
         // 編集用追加パックの状態を 1 回だけ取得。size / フォント数 / モデル名はすべて
         // manifest 1 回読みで賄い、ディレクトリ再帰走査 (dir_size_bytes) や read_dir
@@ -2532,7 +2557,7 @@ impl PreferencesState {
         self.audio_normalize_entry_count = audio_normalize_entry_count;
         self.book_resume_entry_count = book_resume_entry_count;
         self.reading_history_entry_count = reading_history_entry_count;
-        self.trt_worker_active = trt_worker_active;
+        self.trt_worker_phase = trt_worker_phase;
         self.current_runtime_fallback_reason = current_runtime_fallback_reason;
         self.trt_pack_installed = trt_pack_installed;
         self.trt_pack_size_mib = trt_pack_size_mib;
@@ -2541,6 +2566,78 @@ impl PreferencesState {
         self.editing_addon_size_mib = editing_addon_size_mib;
         self.editing_addon_font_count = editing_addon_font_count;
         self.editing_addon_subject_model = editing_addon_subject_model;
+    }
+
+    pub(super) fn trt_install_succeeded(&mut self, installed: bool, live_backend: Option<&str>) {
+        self.saved_ai_backend = live_backend
+            .and_then(crate::ai::AiBackend::from_str)
+            .unwrap_or_default();
+        if installed {
+            self.settings.ai_backend = resolve_dialog_edited_value(
+                self.initial_ai_backend.as_deref(),
+                self.settings.ai_backend.as_deref(),
+                live_backend,
+            )
+            .map(str::to_owned);
+        }
+        self.trt_pack_installed = true;
+        self.trt_cache_delete_confirm_open = false;
+    }
+
+    pub(super) fn ai_backend_change_pending(&self, selected: crate::ai::AiBackend) -> bool {
+        selected != self.saved_ai_backend
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_trt_ui_test(settings: &Settings) -> Self {
+        Self::for_commit(
+            settings,
+            #[cfg(windows)]
+            &[],
+        )
+    }
+
+    /// 成功の通知から既存の同期表示初期化へ戻らない。UI は結果を poll するだけ。
+    pub(super) fn refresh_trt_sizes(&mut self, ctx: &egui::Context) -> Result<(), String> {
+        self.trt_sizes_pending = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        let pack_dir = crate::ai::tensorrt_pack::pack_dir();
+        let engine_dir = crate::ai::tensorrt_pack::engine_cache_dir();
+        let _ = std::thread::Builder::new()
+            .name("trt-pack-sizes".into())
+            .spawn(move || {
+                let sizes = (
+                    dir_size_bytes(&pack_dir) / (1024 * 1024),
+                    dir_size_bytes(&engine_dir) / (1024 * 1024),
+                );
+                let _ = tx.send(sizes);
+                ctx.request_repaint();
+            })
+            .map_err(|error| format!("TensorRT パックの大きさを確認できませんでした: {error}"))?;
+        self.trt_sizes_pending = Some(rx);
+        Ok(())
+    }
+
+    fn poll_trt_sizes(&mut self, ctx: &egui::Context) -> Option<String> {
+        let rx = self.trt_sizes_pending.as_ref()?;
+        match rx.try_recv() {
+            Ok((pack, engines)) => {
+                self.trt_pack_size_mib = pack;
+                self.trt_engine_cache_size_mib = engines;
+                self.trt_sizes_pending = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.trt_sizes_pending = None;
+                let message = "TensorRT パックの大きさを確認できませんでした".to_owned();
+                crate::logger::log(format!("[AI] {message}"));
+                return Some(message);
+            }
+        }
+        None
     }
 
     pub(super) fn ensure_ui_font_tasks_started(&mut self, ctx: &egui::Context) {
@@ -4045,6 +4142,13 @@ impl App {
 
         // 初回: 一時コピーを作成
         self.ensure_preferences_state();
+        let trt_size_error = self
+            .pref_state
+            .as_mut()
+            .and_then(|state| state.poll_trt_sizes(ctx));
+        if let Some(message) = trt_size_error {
+            self.show_feedback_warning(message);
+        }
         if let Some(state) = self.pref_state.as_mut() {
             state.search_input_history_entry_count = self.settings.search_input_history.len();
         }
@@ -4191,6 +4295,26 @@ impl App {
                     state.audio_plugin_startup = self.audio_plugin_migration.gate();
                 }
                 state.poll_external_tool_workers(ctx);
+                let lifecycle = self.ai_runtime_init.trt_worker_lifecycle();
+                state.saved_ai_backend = self
+                    .settings
+                    .ai_backend
+                    .as_deref()
+                    .and_then(crate::ai::AiBackend::from_str)
+                    .unwrap_or_default();
+                if state.selected == PreferencesPage::AiBackend && state.trt_pack_installed {
+                    state.trt_builtin_engines = lifecycle.builtin_engine_set();
+                    if state.trt_builtin_engines.is_none() {
+                        lifecycle.request_builtin_engine_set();
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(100));
+                    }
+                }
+                state.trt_worker_phase = lifecycle.snapshot().phase;
+                if trt_current_backend_needs_repaint(state.selected, state.trt_worker_phase) {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(100));
+                }
                 if state.ui_font_catalog_started {
                     state.poll_ui_font_tasks(ctx);
                 }
@@ -4664,34 +4788,7 @@ impl App {
         // 履歴と復元ページ: 閲覧履歴クリア (one-shot)。
         self.apply_reading_history_clear_request();
 
-        // 「TensorRT パックをダウンロード」ボタンが押されていたら、環境設定ダイアログを
-        // 閉じて TRT install dialog を開く (= ユーザーは設定変更を保存しなくてもインストール
-        // フローへ進める。完了後の TensorRT 有効化は再起動 + AiBackend 設定で行う想定)。
-        let trt_pack_uninstalling = self
-            .ai_runtime_init
-            .trt_worker_lifecycle()
-            .snapshot()
-            .is_pack_uninstalling();
-        if let Some(ps) = self.pref_state.as_mut() {
-            if ps.start_trt_install_requested && !trt_pack_uninstalling {
-                ps.start_trt_install_requested = false;
-                self.pref_state = None;
-                self.show_preferences = false;
-                let target_sm = crate::gpu_info::query_primary_gpu_sm();
-                self.trt_install_state = Some(
-                    crate::ui_dialogs::trt_install::TrtInstallState::new(target_sm),
-                );
-            }
-        }
-
-        // 「TensorRT パックを削除」ボタンが確定されていたら、lifecycle retire →
-        // background file delete → live settings DirectML をまとめて開始する。
-        if let Some(ps) = self.pref_state.as_mut() {
-            if ps.uninstall_trt_pack_requested {
-                ps.uninstall_trt_pack_requested = false;
-                let _ = self.uninstall_trt_pack_now();
-            }
-        }
+        self.apply_trt_pack_requests(ctx);
 
         // 「編集用追加ファイルをダウンロード / 更新」ボタンが押されていたら、環境設定を
         // 閉じて editing addon install dialog を開く (TRT と同じ即時実行フロー)。
@@ -5039,16 +5136,75 @@ impl App {
         crate::ui_helpers::open_external_player(&dir);
     }
 
-    /// TRT パック削除フロー本体。
-    /// - lifecycle owner を先に `PackUninstalling` にし、走行中 request / start / pool の
-    ///   retirement barrier を取得する
-    /// - live `settings.ai_backend` を DirectML に切替して save (UI thread、瞬時)
-    /// - barrier 完了後だけ `tensorrt/` と `tensorrt-engines/` を背景 thread で削除する
-    ///   (= active child の DLL handle と競合させず、UI thread もブロックしない)
+    /// 取得・更新・削除の要求を一度消費し、画面の所有者との重複を防ぐ。
+    pub(crate) fn apply_trt_pack_requests(&mut self, ctx: &egui::Context) {
+        let Some(state) = self.pref_state.as_mut() else {
+            return;
+        };
+        // 要求は先に消費する。取得の画面が存在する間は終端の表示中も含め保留しない。
+        let operation = state.trt_install_requested.take();
+        let uninstall = std::mem::take(&mut state.uninstall_trt_pack_requested);
+        if operation.is_none() && !uninstall {
+            return;
+        }
+        if self.trt_install_state.is_some() {
+            crate::logger::log(
+                "[AI] TensorRT 取得の画面があるため削除・取得・更新の要求を破棄しました",
+            );
+            return;
+        }
+        if self
+            .ai_runtime_init
+            .trt_worker_lifecycle()
+            .snapshot()
+            .is_pack_uninstalling()
+        {
+            if operation == Some(crate::ai::tensorrt_installer::InstallOperation::Install) {
+                state.trt_install_requested = operation;
+                // 遅延予約は各passで初期化される。保持し直したpassで必ず予約し、
+                // 最終passの累積番号を持つcallbackをeframeへ渡す。
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            } else {
+                crate::logger::log("[AI] TensorRT 削除中のため削除・更新の要求を破棄しました");
+            }
+            return;
+        }
+        if uninstall {
+            let _ = self.uninstall_trt_pack_now();
+            return;
+        }
+        if let Some(operation) = operation {
+            // 新規取得は従来の入口。更新では環境設定を閉じず未保存の編集を保持する。
+            let target_sm = if operation == crate::ai::tensorrt_installer::InstallOperation::Install
+            {
+                self.pref_state = None;
+                self.show_preferences = false;
+                #[cfg(not(test))]
+                let sm = crate::gpu_info::query_primary_gpu_sm();
+                #[cfg(test)]
+                let sm = None; // headlessの要求受付テストではGPUを照会しない。
+                sm
+            } else {
+                None // 更新の既存パック確認は取得thread。UIでGPUやファイルを調べない。
+            };
+            self.trt_install_state = Some(match operation {
+                crate::ai::tensorrt_installer::InstallOperation::Install => {
+                    crate::ui_dialogs::trt_install::TrtInstallState::new(target_sm)
+                }
+                crate::ai::tensorrt_installer::InstallOperation::Update => {
+                    crate::ui_dialogs::trt_install::TrtInstallState::for_operation(
+                        target_sm, operation,
+                    )
+                }
+            });
+        }
+    }
+
+    /// TRT パック削除。lifecycleのretire barrierの後でだけ背景threadがファイルを消す。
     pub(crate) fn uninstall_trt_pack_now(&mut self) -> bool {
         // Install completion atomically publishes the new pack before notifying App. Do not let
         // a pre-existing install dialog race that publish with directory removal. New install
-        // requests are separately held while the owner reports PackUninstalling.
+        // install requests remain on the preferences draft until PackUninstalling ends.
         if self.trt_install_state.is_some() {
             crate::logger::log("[AI] TensorRT インストール処理中のためパック削除を開始しません");
             return false;
@@ -5074,15 +5230,18 @@ impl App {
         }
         if let Some(state) = self.pref_state.as_mut() {
             state.trt_pack_installed = false;
+            state.trt_sizes_pending = None;
+            state.trt_builtin_engines = None;
             state.trt_pack_size_mib = 0;
             state.trt_engine_cache_size_mib = 0;
-            state.trt_worker_active = false;
+            state.trt_worker_phase = crate::ai::trt_worker_lifecycle::TrtWorkerPhase::Disabled;
             state.current_runtime_fallback_reason = None;
             state.settings.ai_backend = Some(crate::ai::AiBackend::DirectMl.as_str().to_string());
         }
 
-        // 3. ファイル削除は背景 thread に逃がす。PackUninstalling 中の install request は
-        // App 側で保留され、backend/pack rearm も owner が削除完了まで start しない。
+        // 3. ファイル削除は背景 thread に逃がす。PackUninstalling 中の新規取得要求は
+        // 同じ環境設定で保持し、完了後に確認画面へ進む。更新要求は破棄する。
+        // backend/pack rearm も owner が削除完了まで start しない。
         let pack_dir = crate::ai::tensorrt_pack::pack_dir();
         let engine_cache_dir = crate::ai::tensorrt_pack::engine_cache_dir();
         let uninstall_work = std::sync::Arc::new(std::sync::Mutex::new(Some((
@@ -5572,9 +5731,77 @@ pub(crate) fn commit_in_page_scroll_preferences_ui_for_test(
     persisted
 }
 
+fn trt_current_backend_needs_repaint(
+    page: PreferencesPage,
+    phase: crate::ai::trt_worker_lifecycle::TrtWorkerPhase,
+) -> bool {
+    page == PreferencesPage::AiBackend
+        && phase == crate::ai::trt_worker_lifecycle::TrtWorkerPhase::Starting
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trt_1159_current_backend_repaint_only_while_visible_and_starting() {
+        use crate::ai::trt_worker_lifecycle::TrtWorkerPhase;
+
+        for page in [PreferencesPage::AiBackend, PreferencesPage::General] {
+            for (phase, starting) in [
+                (TrtWorkerPhase::Disabled, false),
+                (TrtWorkerPhase::Eligible, false),
+                (TrtWorkerPhase::Starting, true),
+                (TrtWorkerPhase::Attached, false),
+                (TrtWorkerPhase::Failed, false),
+            ] {
+                assert_eq!(
+                    trt_current_backend_needs_repaint(page, phase),
+                    page == PreferencesPage::AiBackend && starting,
+                    "page={page:?}, phase={phase:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn trt_stage2c_size_result_refreshes_only_pack_projection() {
+        let mut state = PreferencesState::for_trt_ui_test(&Settings::default());
+        state.settings.ai_backend = Some("cpu".into());
+        state.trt_install_succeeded(false, Some("directml"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        state.trt_sizes_pending = Some(rx);
+        tx.send((2247, 305)).unwrap();
+        assert_eq!(state.poll_trt_sizes(&egui::Context::default()), None);
+        assert_eq!(
+            (state.trt_pack_size_mib, state.trt_engine_cache_size_mib),
+            (2247, 305)
+        );
+        assert!(state.trt_sizes_pending.is_none());
+        assert!(state.trt_pack_installed);
+        assert_eq!(state.settings.ai_backend.as_deref(), Some("cpu"));
+    }
+
+    #[test]
+    fn trt_stage2c_pending_backend_change_is_independent_of_worker_activity() {
+        use crate::ai::AiBackend;
+        use crate::ai::trt_worker_lifecycle::TrtWorkerPhase;
+
+        let mut settings = Settings::default();
+        settings.ai_backend = Some("tensorrt".into());
+        let mut state = PreferencesState::for_trt_ui_test(&settings);
+        for phase in [
+            TrtWorkerPhase::Disabled,
+            TrtWorkerPhase::Eligible,
+            TrtWorkerPhase::Starting,
+            TrtWorkerPhase::Attached,
+            TrtWorkerPhase::Failed,
+        ] {
+            state.trt_worker_phase = phase;
+            assert!(!state.ai_backend_change_pending(AiBackend::TensorRt));
+            assert!(state.ai_backend_change_pending(AiBackend::DirectMl));
+        }
+    }
 
     fn assert_empty_preferences_lut_transaction(state: &PreferencesState) {
         match &state.creative_lut_transaction.state {
@@ -5589,7 +5816,10 @@ mod tests {
     fn assert_no_preferences_display_enrichment(state: &PreferencesState) {
         assert_eq!(state.gpu_vendor, None);
         assert_eq!(state.vram_mib, None);
-        assert!(!state.trt_worker_active);
+        assert_eq!(
+            state.trt_worker_phase,
+            crate::ai::trt_worker_lifecycle::TrtWorkerPhase::Disabled
+        );
         assert_eq!(state.current_runtime_fallback_reason, None);
         assert!(!state.trt_pack_installed);
         assert_eq!(state.trt_pack_size_mib, 0);
@@ -10139,7 +10369,10 @@ mod tests {
             0,
         );
 
-        assert!(state.trt_worker_active);
+        assert_eq!(
+            state.trt_worker_phase,
+            crate::ai::trt_worker_lifecycle::TrtWorkerPhase::Attached
+        );
         assert!(state.current_runtime_fallback_reason.is_none());
     }
 
