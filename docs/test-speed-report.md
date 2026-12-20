@@ -1500,3 +1500,170 @@ override を足す（priority 100 の一覧はそのまま最初に始まる）�
 - 1 件あたり 0.11 秒前後の底のうち、nextest 自身の処理と全件実行中の負荷の内訳。
 - 16:33 の記録の 1 件あたりの時間が 17% 長かった理由（v6.5 の作業との重なりと見られるが、PC の負荷は記録していない）。
 - ビルドの中の内訳と、16:33 のコンパイルし直しの原因。
+
+## 案 1 の実装と、重いテストの段分けの案（2026-12-20）
+
+上の節の続き。利用者の決定（12-20）: 「テストの並べ方を変える案は取り入れてOKです」「重いテストは、普段は実行せず、
+リリース前などのまとまったタイミングでだけ実行するのもよさそうです」。案 1 は実装した。段分けは案だけで、実装していない。
+
+### 案 1 の実装
+
+- `.config/nextest.toml`: GPU の組の override に `priority = 90`、`test(/^video::upscale::job::/)` の override を足して `priority = 80`
+  （コミット `7c2bff203`、コメントの訂正 `071a17a47`）。最初の override の priority 100 の一覧はそのまま。
+- 独立レビュー（GPT-6.3 Astra / high、read-only）: **ACCEPT**、P3 1 件（コメントの「最後の 195〜263 秒」は、その区間の
+  初めに動画のテストもまだ走っていた。GPU だけが走っていたのは最後の 157〜218 秒）を `071a17a47` で直した。
+  レビューが確かめたこと: nextest（ローカルの 0.9.148、nextest-runner 0.126.0）は一致した override を順に見て、項目ごとに
+  まだ決まっていないものだけを採る。priority の範囲は −100〜100 で、0.9.91 から使える。GPU の組の所属・timeout・retry は変わらない
+  （2 つの記録で、変更前後の GPU の組の所属の差は 0 件）。`test()` は該当のない graph でも設定エラーにならない。
+  `.config/` は source の hash に入るので、変更前の成功の記録は再利用されない。
+- 設定を nextest が実際に読めることは、下の計測の `cargo nextest show-config test-groups` で確かめる予定（**未計測**。run-heavy の待ち行列にある）。
+- 効果は、次の master の lib 全件の記録を `scripts/analyze_nextest_junit.py` で集計して確かめる（統括が流す）。
+  模擬の見込みは 1,521 → 1,361 秒、1,815 → 1,599 秒。並べ方が変わったことによる 1 件の時間の伸びは模擬に入っていない。
+
+### 今の決まり（2026-11-20 の利用者決定、[開発ビルドとテスト](development-build-and-test.md#テストの段階分け-2026-11-20-利用者決定)）
+
+| 段階 | 流すテスト | 担当 |
+| --- | --- | --- |
+| ① ブランチ | 変えたモジュールのテスト + 足したテスト + 指示書が名指しした関連テスト（共有の土台を変えるブランチだけ lib 全件） | 各ブランチの担当 |
+| ② master への取り込みの後 | lib 全件 1 回（`test-lib-full.ps1`） | 統括 |
+| ③ リリース前 | `test-full.ps1`（workspace 全体。lib のテストも全件入る）と `test-lib-full.ps1 -Features test-script` | 統括 |
+
+`#[ignore]` は、実機の Windows が要るテスト（`test-live-windows.ps1` が `--run-ignored only` で流す）に使われている。
+どのスクリプトも `--ignore-default-filter` を付けていて、nextest の `default-filter` は使っていない。
+
+### 段分けの案: 「重いテスト」を②から外して③だけにする
+
+**外す一覧の案（43 件、2 つの記録のどちらかで 30 秒以上）**。性質で 3 つに分けた。
+
+(a) 実データ・実処理を通す網羅（21 件、合計 1,155 秒 / 1,411 秒）
+
+| テスト | 10:42 | 16:33 |
+| --- | ---: | ---: |
+| `raw::tests::all_cc0_samples_info_develop_and_preview_orientation` | 167.2 秒 | 230.3 秒 |
+| `video::upscale::job::sequential::tests::sequential_long_gop` | 116.6 秒 | 140.2 秒 |
+| `video::upscale::job::sequential::tests::mjpeg_damaged_roundtrip_resume_hashes_timing_and_notice_counts` | 83.9 秒 | 103.9 秒 |
+| `video::upscale::job::sequential::tests::sequential_legacy_manifest_changed_settings_restarts_with_current_settings` | 86.8 秒 | 103.3 秒 |
+| `video::tests::real_decoder_eof_full_loop_preserves_single_tail_burst_per_epoch` | 75.2 秒 | 75.9 秒 |
+| `video::upscale::job::sequential::tests::sequential_legacy_manifest_stale_source_or_foreign_owner_preserves_data` | 57.5 秒 | 68.6 秒 |
+| `video::upscale::job::sequential::tests::sequential_mpeg2_large` | 43.7 秒 | 54.8 秒 |
+| `video::upscale::job::sequential::tests::sequential_mpeg2_missing_pts` | 43.3 秒 | 54.0 秒 |
+| `video::upscale::job::sequential::tests::sequential_mid_gop_ts` | 41.9 秒 | 53.4 秒 |
+| `video::upscale::job::sequential::tests::sequential_mid_gop_ps` | 41.6 秒 | 52.4 秒 |
+| `video::upscale::job::sequential::tests::sequential_h264_small` | 44.7 秒 | 49.9 秒 |
+| `video::upscale::job::sequential::tests::sequential_hevc_open` | 44.6 秒 | 49.8 秒 |
+| `video::upscale::job::sequential::tests::sequential_control_mp4` | 44.7 秒 | 49.5 秒 |
+| `video::upscale::job::sequential::tests::sequential_pts_delayed` | 42.3 秒 | 49.0 秒 |
+| `video::upscale::job::sequential::tests::sequential_short_key_gap` | 39.6 秒 | 44.0 秒 |
+| `video::upscale::job::sequential::tests::mid_stream_damaged_sof_height` | 38.0 秒 | 42.4 秒 |
+| `video::upscale::job::sequential::tests::mid_stream_damaged_sof_sampling` | 38.0 秒 | 42.3 秒 |
+| `agent_ipc::tests::stdio_exe_uses_real_core_fixture_handlers` | 15.5 秒 | 39.3 秒 |
+| `video::upscale::job::sequential::tests::sequential_legacy_manifest_same_settings_restarts_from_first_frame` | 33.1 秒 | 37.2 秒 |
+| `ai::upscale::mangajanai_cpu_tests::pipeline_scale_matches_vendor_models_cpu_output_sizes` | 22.1 秒 | 36.5 秒 |
+| `mangajanai_addon::tests::mangajanai_invalid_index_size_or_hash_never_publishes` | 34.2 秒 | 34.3 秒 |
+
+(b) 性能を測るテスト（5 件、合計 398 秒 / 490 秒）
+
+| テスト | 10:42 | 16:33 |
+| --- | ---: | ---: |
+| `ui_music_timeline::tests::key_synthetic_harmonic_major_minor_progressions_and_percussion_comparison` | 106.4 秒 | 156.1 秒 |
+| `app::folder_scan::section1375_scan_perf_tests::section1375_large_physical_scan_10k_100k` | 84.8 秒 | 114.2 秒 |
+| `book_append_undo::tests::section1373_metadata_database_cold_and_warm_per_file_benchmark` | 108.7 秒 | 91.4 秒 |
+| `agent_ipc::folder::tests::recursive::recursive_near_limit_performance_and_over_limit_rejection` | 71.1 秒 | 95.2 秒 |
+| `ai::upscale::upscale_926_tests::upscale_926_cpu_pipeline_dimensions_pixels_and_perf` | 26.9 秒 | 33.4 秒 |
+
+(c) UI・状態の網羅（17 件、合計 796 秒 / 1,014 秒）
+
+| テスト | 10:42 | 16:33 |
+| --- | ---: | ---: |
+| `ui_dialogs::preferences::tests::preferences_context_menu_layout_fractional_scale_fit_and_controls_work` | 92.7 秒 | 140.0 秒 |
+| `ui_dialogs::preferences::tests::preferences_context_menu_layout_default_and_minimum_width_fit_and_controls_work` | 91.8 秒 | 139.2 秒 |
+| `ui_dialogs::preferences::pages::tests::hover811_rows_match_original_overview_and_list_for_all_contexts_and_filters` | 76.1 秒 | 91.7 秒 |
+| `ui_dialogs::preferences::pages::tests::command_chords_keep_one_line_and_reserve_measured_column_width` | 77.0 秒 | 91.1 秒 |
+| `ui_adjustment_panel::panel_slider_tests::panel_slider_all_local_effects_accept_each_character_with_preceding_ui_changes` | 79.3 秒 | 89.1 秒 |
+| `ui_dialogs::cover_crop::automatic_tests::cover_crop_worker_and_dialog_match_all_four_angles_for_png_jpeg_and_binding` | 48.0 秒 | 49.6 秒 |
+| `app::tests::history_parent_1473::section1473_other_synthetic_roots_parent_inventory` | 37.6 秒 | 47.8 秒 |
+| `plane_view::revision_tests::plane_revision_all_pixel_centers_and_dense_boundary_match_sixteen_inequalities` | 34.8 秒 | 44.2 秒 |
+| `auto_tag_panel::tests::auto_tag_panel_group_chip_actions_capture_all_terms_and_representative_name` | 39.1 秒 | 42.6 秒 |
+| `ui_dialogs::whats_new::tests::version_highlights_initial_width_respects_037_window_budget` | 20.9 秒 | 39.5 秒 |
+| `ui_fullscreen::tests::still_seek_f4_screen_last_pixel_closes_strip_with_real_geometry` | 31.2 秒 | 37.3 秒 |
+| `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1041b_cached_pending_inputs_recover` | 25.9 秒 | 35.1 秒 |
+| `ui_dialogs::preferences::pages::tests::command_chords_catalog_snapshot_dark` | 27.0 秒 | 34.7 秒 |
+| `remote_ipc::container::tests::spread_page_uses_both_raw_pins_after_third_completion_evicts_cache` | 30.6 秒 | 34.3 秒 |
+| `app::tests::section1328_session::section1328_session_reading_tall_return_destination_layout_and_late_samples` | 33.0 秒 | 32.5 秒 |
+| `app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1041b_direct_pending_inputs_recover` | 24.5 秒 | 32.9 秒 |
+| `app::tests::history_parent_1473::section1473_reading_history_root_parent_never_opens_internal_data` | 26.2 秒 | 32.7 秒 |
+
+**時間の見込み（案 1 の並べ方のうえでの模擬）**
+
+| 外すもの | 件数 | 10:42 | 16:33 |
+| --- | ---: | ---: | ---: |
+| 外さない（案 1 だけ） | 0 | 1,361 秒 | 1,599 秒 |
+| 30 秒以上（上の一覧） | 43 | 1,166 秒（−195 秒） | 1,390 秒（−209 秒） |
+| （参考）10 秒以上 | 135 | 1,070 秒 | 1,271 秒 |
+| （参考）5 秒以上 | 388 | 953 秒 | 1,099 秒 |
+
+案 1 と合わせると、10:42 の記録では 1,521 → 1,166 秒（−355 秒、−23%）、16:33 では 1,815 → 1,390 秒（−425 秒）。
+10 秒・5 秒で線を引くと件数が急に増え、外れる範囲も広くなるので、案は 30 秒にした。
+
+**取り込みの後に見張らなくなる範囲**
+
+- 共通: この 43 件が壊れたことに気付くのが、③（リリース前）まで遅れる。そのとき、どの取り込みで壊れたかを探す手間が増える。
+  ①では、そのテストのモジュールを変えたブランチなら今までどおり流れる（`test-focused.ps1` と指示書の filter は変えない）。
+  見張らなくなるのは「ほかのモジュールの変更が、遠くのこの 43 件を壊す」場合。
+- (a) 実データを通す網羅（RAW の全見本の現像、動画アップスケールの実動画の一連、実デコーダの EOF の繰り返し、AI の CPU パイプライン）:
+  FFmpeg・LibRaw・ONNX Runtime などの依存や vendor の更新、共通のデコード経路の変更で壊れたとき、気付くのが遅れる。
+  依存の更新は①で lib 全件を流す例外（共有の土台）に入るので、そのブランチでは今までどおり流れる（`test-lib-full.ps1` を `-ExcludeReleaseOnly` なしで流す。下）。
+- (b) 性能を測るテスト（`..._benchmark`、`..._10k_100k`、`..._near_limit_performance...`、`..._comparison`）:
+  性能の退行に気付くのがリリース前まで遅れる。予算の判定は PC の負荷で揺れるので、まとまった時期に流すほうが向いている面もある。
+- (c) UI の網羅（環境設定の配置の全幅・全倍率、全モジュール・全フィルタの行、全効果の各文字、表紙の 4 方向など）:
+  egui・`os_theme`・共通の UI helper の変更で配置が崩れたとき、気付くのが遅れる。**範囲が一番広く失われる組**。
+  代わりに、各テストを「代表の 1 条件（既定の幅・倍率 1.0 など）」と「全条件」に分け、代表だけを②に残す手がある
+  （テストのコードの変更になる。今回は案だけ）。
+
+**仕組みの案**
+
+1. 外す一覧を 1 か所に置く: `.config/nextest-release-only.txt`（nextest の filterset の式。`test(=完全名)` か、まとまりなら
+   `test(/^モジュール::/)`）。nextest の設定ファイルには名前付きの filterset が無いので、別ファイルにしてスクリプトが読む。
+2. `test-lib-full.ps1` に `-ExcludeReleaseOnly` を足す。付けたときだけ `-E 'all() - (<一覧の式>)'` で流す。
+   **既定（何も付けない）は今までどおり全件**にして、③の `test-lib-full.ps1 -Features test-script` やほかの呼び出しが黙って狭まらないようにする。
+   統括が②で流すときだけ `-ExcludeReleaseOnly` を付ける。
+   再利用の記録の鍵（`$commandId`）には選び方（`$selection`）が入っているので、外した実行の成功が、全件の実行の成功として再利用されることはない。
+   外した件数を、実行の始めと終わりに表示する。
+3. `test-full.ps1`（③）は変えない（全部流す）。
+4. 一覧の名前が変わって一致しなくなったテストは、②で流れる側に戻る（外れすぎない向きに失敗する）。`test()` は一致が 0 件でも
+   エラーにならないので、一覧の式ごとに 1 件以上一致することを、`test-test-tools.ps1` の検査か、実行時の表示で確かめる。
+5. 文書: `docs/development-build-and-test.md` の段階分けの表に「②は重いテストを除く」と一覧の場所を書き、
+   `docs/release-checklist.md` の 9.8 に「③で重いテストも流れる」と書く。CLAUDE.md の段階分けの要約も 1 行直す。
+6. 新しく重いテストを書いたときの決まり: 30 秒を超えるものは一覧に足すかを統括が決める（自動では足さない）。
+
+nextest の profile（`[profile.daily]` に `default-filter` を置く）でも分けられるが、どのスクリプトも `--ignore-default-filter` を付けていて
+（既定の絞り込みでテストが落ちないように）、その前提を崩すことになる。スクリプトの引数で分けるほうが、今の作りに合う。
+
+### LibRaw をテストのビルドでも最適化する件（計測）
+
+**未計測**（run-heavy の待ち行列にある。結果は後でこの節に足す）。分かっていることと計測の段取り:
+
+- `crates/libraw-sys/build.rs` は `cc::Build::new()` に `opt_level` を指定していない。cc は Cargo の `OPT_LEVEL` に従うので、
+  test のビルド（`[profile.dev]` を継ぐ。opt-level 0）では LibRaw と同梱の zlib が最適化なしでコンパイルされる
+  （コードからの推論。実測していない）。`dev-runtime` と `release` は `release` を継ぐので最適化されている。
+- 変える場所の候補: `Cargo.toml` に `[profile.dev.package.libraw-sys]` `opt-level = 3`（test は dev を継ぐので両方に効く）。
+  Rust 側の本体のビルドは変わらない。テストの範囲は狭まらない（同じテストが同じ条件で流れる。C 側の最適化の有無だけが違う）。
+- 効果が見込めるのは `raw::` のテスト。とくに `raw::tests::all_cc0_samples_info_develop_and_preview_orientation`（167 秒 / 230 秒、
+  lib 全件で最長）。短くなる倍率は未計測。十分に短くなるなら、このテストは上の「外す一覧」から外せる。
+- 計測の段取り（`scripts/measure-lib-test-build-timings.ps1`、run-heavy `-Priority other`、`-j 8`、メモリの安全弁つき）:
+  今の設定で `cargo nextest run -p mimageviewer --lib -E 'test(/^raw::/)'` を流し、
+  `--config profile.test.package.libraw-sys.opt-level=3` でビルドし直して同じテストを流す。テストの時間の差と、
+  libraw-sys を最適化してビルドし直す時間（毎回ではなく LibRaw を変えたときだけ掛かる）を比べる。
+
+### テストのビルドの内訳（`--timings`、計測）
+
+**未計測**（同じ計測の中で流す。結果は後でこの節に足す）。今ある記録から分かること:
+
+- 最近 12 回の lib 全件のビルドは 3 分 40 秒〜19 分 41 秒。11:54 の実行は `mimageviewer` の 1 crate だけをコンパイルして
+  14 分 15 秒だったので、本体 crate のコンパイルとリンクだけで 12〜14 分掛かっているらしい（記録の時刻からの推定）。
+  16:33 の 19 分 41 秒は 541 crate のビルドし直しで、何がきっかけかは分かっていない。
+- 計測の段取り: `-j 8`（`test-full` と同じ）で、(1) 冷えた状態の `cargo check -p mimageviewer --lib --bins --timings`、
+  (2) 冷えた状態の `cargo test -p mimageviewer --lib --no-run --timings`、(3) `src/lib.rs` の更新時刻だけを変えて (1)、
+  (4) 同じく (2)。それぞれの所要時間、commit charge の最大、`--timings` の crate ごとの内訳を記録する。
+  本体 crate の中で codegen とリンクのどちらに時間が掛かっているかが分かれば、テストのビルドの短縮案（codegen-units・
+  debug 情報・リンカなど）を判断できる。
