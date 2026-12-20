@@ -616,3 +616,16 @@ hydrationの専用回帰は実completion分岐に保持済みactionを渡し、�
 - `fullscreen_manual_nav_wrap_setting_snapshot_dark_on`
 - `boundary_advance_1023_setting_snapshot_dark_advance`
 - `boundary_advance_1023_setting_radios_preserve_other_policies_and_show_priority`
+
+## 13. 実機確認 (サブ PC2、2026-12-21)
+
+- 観測者: サブ PC2 担当 (RTX 3080 Laptop)。ビルドは master 04dd9a3be の build-dev (core の SHA-256 `D99FD292…BA942`)、隔離した `--data-dir`、合成の試験本 4 冊 (A = 画像フォルダ 3 ページ、B = ZIP 4 ページ、C = PDF 4 ページ、D = ZIP 5 ページ)。写真・録画・ログはサブ PC2 の `C:\miv-test-v5\v650\r1069\results\` にあり、メイン PC へは写していない。
+- 結果はすべて期待どおり。ERROR・panic は無し。
+  - 設定: 既定は「止まる」。4 つ目を選ぶと、再起動後も選ばれたまま。「止まる」に戻すと D 1/5 で「先頭です」の案内が出て、そのまま動かない。
+  - 単ページ: D 1 → C 4/4 (PDF) → B 4/4 (ZIP) → A 3/3 (画像フォルダ)。A 3/3 の次は B 1/4 で、末尾から次の本へ進む今までの動きも変わらない。
+  - A 1/3 から前へ送ると、books の外にある、Ctrl+↑ の順で前のフォルダ (49 枚) の最後の画像に着いた。下へ 1 ノッチで A 1/3 に戻れた。
+  - 見開き (2 キーは押した本にだけ覚えられる): 見開きの B の後の C 1 から前へ送ると B 3・4 (ZIP)。見開きの C の後の D 1 から前へ送ると C 3・4 (PDF)。
+  - 途中の表示: サブ PC2 担当が 30 fps の画面録画で、移り先の 1 ページ目などが一瞬でも見えないかを確かめた。どの移動も、直前のページから 1 コマで切り替わっていた。
+- 確かめていないこと:
+  - 見開きの本の 1 ページ目から、見開きを覚えていない本へ戻る組み合わせ。2 キーの見開きは本ごとに覚えられるので、依頼文の手順ではこの組み合わせにならなかった。
+  - 分割表示、RAR・EPUB、複数ウィンドウ・F12。自動テストだけで確かめている。
