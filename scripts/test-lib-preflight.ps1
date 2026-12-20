@@ -18,6 +18,13 @@ function Fixture-Text([string] $Path, [string] $Text) {
 }
 # Execute the real wrapper unchanged, with only its external dependencies mocked.
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'test-lib-full.ps1') -Destination $scripts
+$listPath = Join-Path $fixture '.config/nextest-release-only.txt'
+[void] [IO.Directory]::CreateDirectory((Split-Path -Parent $listPath))
+$validList = [IO.File]::ReadAllText((Join-Path $repo '.config/nextest-release-only.txt'))
+Fixture-Text $listPath $validList
+$names = @($validList -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') })
+$onlyExpression = ($names | ForEach-Object { "test(=$_)" }) -join ' | '
+$excludeExpression = "all() - ($onlyExpression)"
 Fixture-Text (Join-Path $scripts 'setup-test-dlls.ps1') '# No DLL staging in this fixture.'
 $common = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'test-tools-common.ps1'))
 $common += @'
@@ -43,7 +50,16 @@ function cargo {
         [Console]::Error.WriteLine('mock check stderr: src/non_test.rs:17')
         if ($script:mockSettings.CheckThrows) { throw 'mock Cargo launch failure' }
         $global:LASTEXITCODE = [int] $script:mockSettings.CheckExit
-    } elseif ($command[0] -eq 'nextest') {
+    } elseif ($command[0] -eq 'nextest' -and $command[1] -eq 'list') {
+        foreach ($line in [IO.File]::ReadAllLines((Join-Path $script:mockRoot '.config/nextest-release-only.txt'))) {
+            $name = $line.Trim()
+            if ($name -and -not $name.StartsWith('#') -and $script:mockSettings.MissingNames -notcontains $name) {
+                "mimageviewer   $name"
+            }
+        }
+        if ($script:mockSettings.ListThrows) { throw 'mock list launch failure' }
+        $global:LASTEXITCODE = [int] $script:mockSettings.ListExit
+    } elseif ($command[0] -eq 'nextest' -and $command[1] -eq 'run') {
         $global:LASTEXITCODE = [int] $script:mockSettings.NextestExit
     } else { throw 'Unexpected mock Cargo command' }
 }
@@ -67,7 +83,8 @@ function Invoke-MivNextest {
 Fixture-Text (Join-Path $scripts 'test-tools-common.ps1') $common
 function Run-Wrapper {
     param([hashtable] $Settings = @{}, [string[]] $Arguments = @(), [switch] $ChildScope)
-    $values = @{ CheckExit = 0; NextestExit = 0; SourceFailure = $false; LedgerFailure = $false; CheckThrows = $false }
+    $values = @{ CheckExit = 0; NextestExit = 0; SourceFailure = $false; LedgerFailure = $false; CheckThrows = $false
+        MissingNames = @(); ListExit = 0; ListThrows = $false }
     foreach ($key in $Settings.Keys) { $values[$key] = $Settings[$key] }
     Fixture-Text (Join-Path $fixture 'settings.json') ($values | ConvertTo-Json)
     Fixture-Text $log ''
@@ -102,6 +119,12 @@ try {
     $calls = @(Read-Calls)
     Assert-That ($run.ExitCode -eq 0 -and $run.StdOut.Contains('MISS') -and -not $run.StdOut.Contains('HIT:')) "old receipt reused: $($run.StdOut) $($run.StdErr)"
     Assert-That ($calls.Count -eq 3 -and $calls[0] -eq 'check -p mimageviewer --lib --bins' -and $calls[1] -eq 'prepare-ledger' -and $calls[2].StartsWith('nextest run ')) 'check did not run once before ledger/nextest'
+    Assert-That ($calls[2] -eq 'nextest run -p mimageviewer --lib -E all()') 'default selection changed or list was called'
+    $defaultCommand = @('nextest-run-v2-with-non-test-check', 'check', '-p', 'mimageviewer', '--lib', '--bins',
+        'then-nextest', '-p', 'mimageviewer', '--lib', '-E', 'all()', 'test', 'default',
+        'ignore-default-filter', 'run-ignored=default', 'retries=0', 'fail-fast=false')
+    $defaultKey = Get-MivTextHash (($defaultCommand -join "`n") + "`nmock-source`nmock-environment`nmock-runtime")
+    Assert-That ([IO.File]::Exists((Join-Path $store ($defaultKey + '.json')))) 'default receipt key changed'
     Assert-That ($run.StdOut.Contains('mock check stdout') -and $run.StdErr.Contains('src/non_test.rs:17') -and $run.StdOut -match '\[test-lib-full\] non-test check: \d+\.\ds') 'check diagnostics or elapsed time hidden'
     Assert-That ((Receipt-Count) -eq 2) 'new success receipt missing'
     Write-Host '[test-lib-preflight] old receipt MISS; check then nextest; output/time; new receipt PASS'
@@ -152,6 +175,60 @@ try {
     $scopedFallback = Run-Wrapper -ChildScope -Settings @{ LedgerFailure = $true; NextestExit = 100 }
     Assert-That ($scopedFallback.ExitCode -eq 100 -and @(Read-Calls).Count -eq 3) 'child-scope fallback hid nextest exit code'
     Write-Host '[test-lib-preflight] -Command child-scope success, check failure and fallback exit PASS'
+
+    # Separate feature identities let each direction start with only one receipt.
+    foreach ($excludeFirst in @($true, $false)) {
+        $feature = if ($excludeFirst) { 'exclude-first' } else { 'default-first' }
+        foreach ($exclude in @($excludeFirst, (-not $excludeFirst))) {
+            $arguments = @('-Features', $feature)
+            if ($exclude) { $arguments += '-ExcludeReleaseOnly' }
+            $probe = Run-Wrapper -Arguments $arguments
+            $calls = @(Read-Calls)
+            Assert-That ($probe.ExitCode -eq 0 -and $probe.StdOut.Contains('MISS')) 'opposite selection reused success'
+            if ($exclude) {
+                Assert-That ($calls.Count -eq 4 -and $calls[0].StartsWith('check ') -and $calls[1] -eq "nextest list -p mimageviewer --lib --features $feature --cargo-profile test --ignore-default-filter --run-ignored default -E $onlyExpression --message-format oneline" -and $calls[2] -eq 'prepare-ledger' -and $calls[3] -eq "nextest run -p mimageviewer --lib -E $excludeExpression --features $feature") 'exclusion expression, arguments or check/list/run order changed'
+                Assert-That ($probe.StdOut.Contains("excluding $($names.Count) release-only tests (.config/nextest-release-only.txt)") -and $probe.StdOut -match 'PASS:.*excluding') 'exclusion start/PASS display missing'
+                $markedCommand = @('nextest-run-v2-with-non-test-check', 'check', '-p', 'mimageviewer', '--lib', '--bins',
+                    '--features', $feature, 'then-nextest', '-p', 'mimageviewer', '--lib', '-E', $excludeExpression,
+                    '--features', $feature, 'test', 'default', 'ignore-default-filter', 'run-ignored=default',
+                    'retries=0', 'fail-fast=false', 'exclude-release-only')
+                $markedKey = Get-MivTextHash (($markedCommand -join "`n") + "`nmock-source`nmock-environment`nmock-runtime")
+                Assert-That ([IO.File]::Exists((Join-Path $store ($markedKey + '.json')))) 'explicit exclusion command identity marker missing'
+            } else {
+                Assert-That ($calls.Count -eq 3 -and $calls[2] -eq "nextest run -p mimageviewer --lib -E all() --features $feature") 'default selection no longer all()'
+            }
+            $hit = Run-Wrapper -Arguments $arguments -Settings @{ ListExit = 37 }
+            Assert-That ($hit.ExitCode -eq 0 -and $hit.StdOut.Contains('HIT:') -and @(Read-Calls).Count -eq 0) 'second selection run was not HIT or listed tests'
+            $expectedDisplay = if ($exclude) { 'excluding' } else { 'exclusion disabled' }
+            Assert-That ($hit.StdOut -match "HIT:.*$expectedDisplay") 'HIT selection display missing'
+        }
+    }
+    $receipts = @(Get-ChildItem -LiteralPath $store -Filter '*.json' | ForEach-Object { ConvertFrom-Json ([IO.File]::ReadAllText($_.FullName)) })
+    Assert-That (@($receipts | Where-Object { $_.PSObject.Properties['excluded_release_only'] -and $_.excluded_release_only -eq $names.Count }).Count -eq 2) 'excluded count missing in receipt'
+    Write-Host '[test-lib-preflight] default key unchanged; full/excluded MISS/HIT in both directions; count/display PASS'
+
+    foreach ($settings in @(@{ MissingNames = @($names[0]) }, @{ MissingNames = @($names[0], $names[-1]) }, @{ ListExit = 37 }, @{ ListThrows = $true })) {
+        $probe = Run-Wrapper -Arguments @('-ExcludeReleaseOnly', '-Force') -Settings $settings
+        $calls = @(Read-Calls)
+        Assert-That ($probe.ExitCode -eq 7 -and $calls.Count -eq 2 -and $calls[1].StartsWith('nextest list ')) 'invalid list result reached nextest run'
+        if ($settings.ContainsKey('MissingNames')) {
+            foreach ($name in $settings.MissingNames) { Assert-That ($probe.StdOut.Contains("Unmatched release-only test: $name")) "missing name hidden: $name" }
+        }
+    }
+    Write-Host '[test-lib-preflight] unmatched names, list failure and launch error stop before run with exit 7 PASS'
+
+    foreach ($badList in @("$($names[0])`n$($names[0])", 'bad::name()', "# comments only`n`n", $null)) {
+        if ($null -eq $badList) { [IO.File]::Delete($listPath) } else { Fixture-Text $listPath $badList }
+        $probe = Run-Wrapper -Arguments @('-ExcludeReleaseOnly')
+        Assert-That ($probe.ExitCode -eq 7 -and @(Read-Calls).Count -eq 0 -and $probe.StdOut.Contains('.config/nextest-release-only.txt')) 'malformed/missing file did not stop before check/list/run'
+    }
+    Fixture-Text $listPath $validList
+    Write-Host '[test-lib-preflight] duplicate, invalid name, empty and missing list exit 7 without Cargo PASS'
+
+    $probe = Run-Wrapper -Arguments @('-ExcludeReleaseOnly', '-Features', 'extra,test-script', '-NoDefaultFeatures', '-CargoProfile', 'dev', '-Force') -Settings @{ LedgerFailure = $true }
+    $calls = @(Read-Calls)
+    Assert-That ($probe.ExitCode -eq 0 -and $calls.Count -eq 4 -and $calls[1].Contains('--features extra,test-script --no-default-features --cargo-profile dev --ignore-default-filter --run-ignored default') -and $calls[3].Contains("-E $excludeExpression --features extra,test-script --no-default-features --cargo-profile dev")) 'excluded fallback/profile/features selection changed'
+    Write-Host '[test-lib-preflight] exclusion fallback shares selection/profile/features PASS'
     Write-Host "[test-lib-preflight] PASS; fixture/logs: $fixture"
 } catch {
     Write-Host "[test-lib-preflight] FAIL: $_"

@@ -635,6 +635,7 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
      ```powershell
      .\scripts\test-lib-full.ps1 -Features test-script
      ```
+     リリース前は `-ExcludeReleaseOnly` を付けない (重いテストもここで流れる)。
      同じソース・環境で成功済みなら記録を返して再実行しない。失敗したら公開前に直す。
    - エージェントが run-heavy で流すときは、`test-lib-full.ps1`・`test-full.ps1`・`build-dist.ps1` (中で全体テストを流す) のどれも
      `-FullTest` を付ける。run-heavy は呼び出し側が付けたときだけ全件のロックを取る。

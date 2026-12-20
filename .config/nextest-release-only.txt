@@ -1,0 +1,53 @@
+# Release-only slow library tests; test-lib-full.ps1 -ExcludeReleaseOnly reads this list.
+# Exclude from post-merge runs; default and pre-release runs still include them.
+# Update this list when a test is renamed.
+# The coordinator decides whether to add new tests taking over 30 seconds.
+
+# (a) Real data and processing
+raw::tests::all_cc0_samples_info_develop_and_preview_orientation
+video::upscale::job::sequential::tests::sequential_long_gop
+video::upscale::job::sequential::tests::mjpeg_damaged_roundtrip_resume_hashes_timing_and_notice_counts
+video::upscale::job::sequential::tests::sequential_legacy_manifest_changed_settings_restarts_with_current_settings
+video::tests::real_decoder_eof_full_loop_preserves_single_tail_burst_per_epoch
+video::upscale::job::sequential::tests::sequential_legacy_manifest_stale_source_or_foreign_owner_preserves_data
+video::upscale::job::sequential::tests::sequential_mpeg2_large
+video::upscale::job::sequential::tests::sequential_mpeg2_missing_pts
+video::upscale::job::sequential::tests::sequential_mid_gop_ts
+video::upscale::job::sequential::tests::sequential_mid_gop_ps
+video::upscale::job::sequential::tests::sequential_h264_small
+video::upscale::job::sequential::tests::sequential_hevc_open
+video::upscale::job::sequential::tests::sequential_control_mp4
+video::upscale::job::sequential::tests::sequential_pts_delayed
+video::upscale::job::sequential::tests::sequential_short_key_gap
+video::upscale::job::sequential::tests::mid_stream_damaged_sof_height
+video::upscale::job::sequential::tests::mid_stream_damaged_sof_sampling
+agent_ipc::tests::stdio_exe_uses_real_core_fixture_handlers
+video::upscale::job::sequential::tests::sequential_legacy_manifest_same_settings_restarts_from_first_frame
+ai::upscale::mangajanai_cpu_tests::pipeline_scale_matches_vendor_models_cpu_output_sizes
+mangajanai_addon::tests::mangajanai_invalid_index_size_or_hash_never_publishes
+
+# (b) Performance measurements
+ui_music_timeline::tests::key_synthetic_harmonic_major_minor_progressions_and_percussion_comparison
+app::folder_scan::section1375_scan_perf_tests::section1375_large_physical_scan_10k_100k
+book_append_undo::tests::section1373_metadata_database_cold_and_warm_per_file_benchmark
+agent_ipc::folder::tests::recursive::recursive_near_limit_performance_and_over_limit_rejection
+ai::upscale::upscale_926_tests::upscale_926_cpu_pipeline_dimensions_pixels_and_perf
+
+# (c) UI and state coverage
+ui_dialogs::preferences::tests::preferences_context_menu_layout_fractional_scale_fit_and_controls_work
+ui_dialogs::preferences::tests::preferences_context_menu_layout_default_and_minimum_width_fit_and_controls_work
+ui_dialogs::preferences::pages::tests::hover811_rows_match_original_overview_and_list_for_all_contexts_and_filters
+ui_dialogs::preferences::pages::tests::command_chords_keep_one_line_and_reserve_measured_column_width
+ui_adjustment_panel::panel_slider_tests::panel_slider_all_local_effects_accept_each_character_with_preceding_ui_changes
+ui_dialogs::cover_crop::automatic_tests::cover_crop_worker_and_dialog_match_all_four_angles_for_png_jpeg_and_binding
+app::tests::history_parent_1473::section1473_other_synthetic_roots_parent_inventory
+plane_view::revision_tests::plane_revision_all_pixel_centers_and_dense_boundary_match_sixteen_inequalities
+auto_tag_panel::tests::auto_tag_panel_group_chip_actions_capture_all_terms_and_representative_name
+ui_dialogs::whats_new::tests::version_highlights_initial_width_respects_037_window_budget
+ui_fullscreen::tests::still_seek_f4_screen_last_pixel_closes_strip_with_real_geometry
+app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1041b_cached_pending_inputs_recover
+ui_dialogs::preferences::pages::tests::command_chords_catalog_snapshot_dark
+remote_ipc::container::tests::spread_page_uses_both_raw_pins_after_third_completion_evicts_cache
+app::tests::section1328_session::section1328_session_reading_tall_return_destination_layout_and_late_samples
+app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1041b_direct_pending_inputs_recover
+app::tests::history_parent_1473::section1473_reading_history_root_parent_never_opens_internal_data
