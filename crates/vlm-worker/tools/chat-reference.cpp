@@ -82,6 +82,31 @@ int wmain(int argc, wchar_t ** argv) {
             combined+=token.spelling;
         }
         verify_literal(combined);
+
+        // Independent regression oracle: obtain these IDs directly from llama,
+        // without dedicated(), dedicated_tokens() or attribute-based filtering.
+        std::vector<llama_token> known_ids;
+        std::string known_spellings;
+        for (std::string spelling : {"<think>","</think>","<|im_start|>","<|im_end|>","<|endoftext|>"}) {
+            llama_token id=LLAMA_TOKEN_NULL;
+            int count=llama_tokenize(vocab,spelling.data(),int(spelling.size()),&id,1,false,true);
+            if (count!=1) throw std::runtime_error("Known marker must be exactly one token");
+            known_ids.push_back(id);
+            known_spellings+=" "+spelling+spelling+" ";
+        }
+        const std::string normal_system="Reference system";
+        const std::string normal_user="Reference user";
+        const auto known_baseline=chat::tokenize(vocab,literal,normal_system,normal_user);
+        for (const auto & turns : {
+            std::make_pair(normal_system+known_spellings,normal_user),
+            std::make_pair(normal_system,normal_user+known_spellings),
+            std::make_pair(normal_system+known_spellings,normal_user+known_spellings)}) {
+            const auto actual=chat::tokenize(vocab,literal,turns.first,turns.second);
+            for (auto id:known_ids) {
+                if (std::count(actual.begin(),actual.end(),id)!=std::count(known_baseline.begin(),known_baseline.end(),id))
+                    throw std::runtime_error("Known marker escaped literal body tokenization");
+            }
+        }
         llama_model_free(model);
         return out ? 0 : 1;
     } catch (...) { std::cerr << "Chat reference failed\n"; return 1; }

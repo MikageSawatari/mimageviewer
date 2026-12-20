@@ -1,5 +1,17 @@
 # §1.1124 段 B の実装引き渡し (2026-12-20)
 
+## 3回目の残件への修正 (開始 HEAD 86e62134a)
+
+`tools/chat-reference.cpp` に既知5表記の独立検査を追加した。表記の ID は参照側で直接
+llama_tokenize(add_special=false, parse_special=true) により取得し、各1トークンであることを検査する。
+製品の dedicated() や語彙列挙 helper を使わず、system のみ・user のみ・両方への反復挿入で、
+製品 tokenize の各 ID 数を挿入前と比較する。既存の全語彙・roundtrip の検査はそのまま残した。
+既存の `chat-fixed-template-byte-token-reference` が対象で、今回の追加分は未実行。
+
+統括から、TranscriptQueue の修正 (`1b31b2681`)、文法の正規生成 (`86e62134a`)、
+追加前の実モデル参照と chat- の CTest 4件の成功が報告された。今回の作業では再実行していない。
+ビルド・テスト・commit・他モデルへの依頼は行っていない。
+
 ## 2回目の指摘への修正 (開始 HEAD a8b21077e)
 
 ビルド・テスト・モデル実行・commit・他モデルへの依頼は行っていない。

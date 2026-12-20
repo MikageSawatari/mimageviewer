@@ -26,8 +26,8 @@ CONTROL / USER_DEFINED の表記を本文で見つけたら、先頭の UTF-8 �
 ### 設計担当が行う参照生成
 
 この実装作業では CMake・worker・モデルを実行していない。
-`chat-grammar.h` は schema から導いた候補で、以下で b12032 の生成結果に置き換える必要がある。
-最初の reference build は候補を読み込むが、文法の生成モードは候補を評価しない。
+`chat-grammar.h` は `86e62134a` で b12032 の生成結果に置き換えた。以下は schema 変更時の再生成手順。
+文法の生成モードは既存の文法を評価しない。
 
 ```powershell
 cmake -S crates/vlm-worker -B crates/vlm-worker/build -G 'Visual Studio 18 2026' -A x64 -DVLM_REFERENCE_TOOLS=ON
@@ -47,6 +47,9 @@ ctest --test-dir crates/vlm-worker/build -C Release --output-on-failure -R chat-
 語彙にある専用表記それぞれの反復・前後の通常文・全表記の連結を system/user に渡す。
 本文の専用 ID が0個で、完成 prompt の専用 ID 列が固定形だけの場合と同じであること、
 本文と prompt を detokenize して元の UTF-8 バイト列へ戻ることも調べる。
+さらに製品の属性判定から独立して、既知の5表記 (`<think>`、`</think>`、`<|im_start|>`、
+`<|im_end|>`、`<|endoftext|>`) を llama_tokenize(parse_special=true) で各1トークンとして取得する。
+system のみ・user のみ・両方の本文へ表記を入れても、それぞれの ID 数が増減しないことを検査する。
 同じ入口は2つの固定文法を json_schema_to_grammar の結果と完全比較する。
 生成した参照 JSONL は repo に持ち込まず検証の記録と一緒に保持する。
 
