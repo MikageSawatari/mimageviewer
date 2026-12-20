@@ -497,6 +497,11 @@ fn app_test_constructors_require_explicit_ai_runtime_fixture() {
             "headless driver invokes existing App UI without constructing another App",
         ),
         (
+            "src/app/list_video_preview_handler_tests.rs",
+            "<App as eframe::App>::ui(",
+            "headless driver invokes existing App UI without constructing another App",
+        ),
+        (
             "src/app/similar_navigation_tests.rs",
             "<App as eframe::App>::logic(",
             "headless driver invokes existing App logic without constructing another App",

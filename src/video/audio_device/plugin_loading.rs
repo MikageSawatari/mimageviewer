@@ -331,6 +331,7 @@ mod direct_load_inventory_tests {
         // Includes egui and integration-test calls: additions need explicit classification.
         let expected: std::collections::BTreeMap<_, _> = [
             ("app/egui037_connection_tests.rs", 2),
+            ("app/list_video_preview_handler_tests.rs", 1),
             ("app.rs", 1),
             ("cvd_sim.rs", 2),
             ("focus_debug.rs", 1),
