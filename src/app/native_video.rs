@@ -25720,7 +25720,6 @@ mod section1463_close_route_tests {
         app.selected = Some(0);
         app.fullscreen_idx = Some(0);
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
         app.fs_cache.insert(0, FsCacheEntry::Failed);
         app.detached_window_manager
             .create_with_purpose(
@@ -25731,6 +25730,8 @@ mod section1463_close_route_tests {
             )
             .unwrap();
         app.begin_mounted_detached_session_for_test(WINDOW, DetachedSource::Image);
+        app.fs_viewport_output =
+            app.shown_viewport_fixture_output(ViewerPresentation::DetachedWindow);
         app.video_presentation_transition
             .reset_stable(ViewerPresentation::DetachedWindow);
         app
