@@ -92,9 +92,6 @@ fn clear_fixed_recipe_and_draft_restore_camera_owned_aspect_over_runtime_prefere
 mod gpu_tests {
     use super::super::canvas_tests::gpu_tests::{editing, render_state};
     use super::*;
-    use crate::loop_anim::{
-        autosave::LoopAnimAutosave, draft_writer::LoopAnimDraftProcessOwner, store,
-    };
 
     #[derive(Debug)]
     struct InputFrameTrace {
@@ -464,7 +461,6 @@ mod gpu_tests {
     fn camera_number(h: &mut Harness, index: usize, text: &str) {
         if let Some(open) = h.query_by_label("カメラ") {
             open.scroll_to_me();
-            drop(open);
             h.run_steps(12);
             click(h, "カメラ");
             h.run_steps(12);
@@ -479,7 +475,6 @@ mod gpu_tests {
             .nth(index)
             .expect("camera numeric editor");
         node.scroll_to_me();
-        drop(node);
         h.run_steps(12);
         let group = h
             .ctx
@@ -1906,7 +1901,6 @@ mod gpu_tests {
         let button = h.get_by_label("線を消す");
         assert!(button.accesskit_node().is_disabled());
         let pos = button.rect().center();
-        drop(button);
         for pressed in [true, false] {
             h.input_mut().events = vec![egui::Event::PointerButton {
                 pos,

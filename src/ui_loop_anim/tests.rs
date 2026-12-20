@@ -1495,7 +1495,7 @@ fn settings_scroll_is_owned_consumed_once_and_only_moves_when_hidden() {
                     stage_d::preset_menu(ui);
                     panel_body(ui, &mut f.doc, &mut f.state, None);
                 });
-                f.offset = out.state.offset().y;
+                f.offset = out.state.clamped_offset().y;
                 f.requests.extend(
                     ui.ctx()
                         .data(|d| {
