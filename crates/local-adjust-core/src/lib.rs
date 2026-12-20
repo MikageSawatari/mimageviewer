@@ -4977,7 +4977,20 @@ where
                 apply_tilt_shift(&image.pixels, image.width, image.height, *params)
             }
             LocalEffect::LensBlur(params) => {
-                apply_lens_blur(&image.pixels, image.width, image.height, *params, cancel)?
+                // 背景ぼかしで人物の色が輪郭の外へ混ざるのを防ぐ。不透明度は含めない。
+                // 全面マスクは None にして、マスク無しの見た目を従来と完全に保つ。
+                let weights = (layer.mask_after_effect
+                    && !layer.mask_before_effect
+                    && !base_mask.iter().all(|&w| w >= 1.0))
+                .then_some(base_mask.as_slice());
+                apply_lens_blur(
+                    &image.pixels,
+                    image.width,
+                    image.height,
+                    *params,
+                    weights,
+                    cancel,
+                )?
             }
             LocalEffect::BokehSprite(params) => {
                 apply_bokeh_sprite(&image.pixels, image.width, image.height, *params)
@@ -7350,14 +7363,24 @@ fn normalized_coord(value: usize, size: usize) -> f32 {
 const LENS_BLUR_BAND_HEIGHT: usize = 128;
 const LENS_BLUR_FIXED_SCALE: f32 = 4096.0;
 
+// weights は width*height 個の 0..=1 の値。None は従来の重み無し計算を保つ。
 fn apply_lens_blur(
     src: &[u8],
     width: usize,
     height: usize,
     params: LensBlurParams,
+    weights: Option<&[f32]>,
     cancel: Option<&AtomicBool>,
 ) -> Result<Vec<u8>> {
-    apply_lens_blur_banded(src, width, height, params, LENS_BLUR_BAND_HEIGHT, cancel)
+    apply_lens_blur_banded(
+        src,
+        width,
+        height,
+        params,
+        LENS_BLUR_BAND_HEIGHT,
+        weights,
+        cancel,
+    )
 }
 
 fn apply_lens_blur_banded(
@@ -7366,9 +7389,19 @@ fn apply_lens_blur_banded(
     height: usize,
     params: LensBlurParams,
     band_height: usize,
+    weights: Option<&[f32]>,
     cancel: Option<&AtomicBool>,
 ) -> Result<Vec<u8>> {
-    apply_lens_blur_banded_impl(src, width, height, params, band_height, cancel, |_| {})
+    apply_lens_blur_banded_impl(
+        src,
+        width,
+        height,
+        params,
+        band_height,
+        weights,
+        cancel,
+        |_| {},
+    )
 }
 
 // 帯完了の通知は、通常は空のクロージャ。試験では処理途中の取消を決定的に行う。
@@ -7378,9 +7411,22 @@ fn apply_lens_blur_banded_impl(
     height: usize,
     params: LensBlurParams,
     band_height: usize,
+    weights: Option<&[f32]>,
     cancel: Option<&AtomicBool>,
     mut band_completed: impl FnMut(usize),
 ) -> Result<Vec<u8>> {
+    if let Some(weights) = weights {
+        return apply_lens_blur_weighted_banded_impl(
+            src,
+            width,
+            height,
+            params,
+            band_height,
+            weights,
+            cancel,
+            band_completed,
+        );
+    }
     if !params.radius_px.is_finite() || !params.strength.is_finite() {
         return Ok(src.to_vec());
     }
@@ -7482,6 +7528,135 @@ fn apply_lens_blur_banded_impl(
                     }
                     for c in 0..3 {
                         px[c] = lerp_u8(px[c], to_u8(sum[c] * inv_area_fixed), strength);
+                    }
+                }
+                Ok(())
+            })?;
+        band_completed(band_end);
+    }
+    check_cancel(cancel)?;
+    Ok(out)
+}
+
+fn apply_lens_blur_weighted_banded_impl(
+    src: &[u8],
+    width: usize,
+    height: usize,
+    params: LensBlurParams,
+    band_height: usize,
+    weights: &[f32],
+    cancel: Option<&AtomicBool>,
+    mut band_completed: impl FnMut(usize),
+) -> Result<Vec<u8>> {
+    if !params.radius_px.is_finite() || !params.strength.is_finite() {
+        return Ok(src.to_vec());
+    }
+    let radius = params.radius_px.clamp(0.0, 96.0);
+    let strength = params.strength.clamp(0.0, 1.0);
+    if width == 0 || height == 0 || radius <= 0.5 || strength <= f32::EPSILON {
+        return Ok(src.to_vec());
+    }
+    check_cancel(cancel)?;
+    let kernel = lens_blur_kernel(radius, params.aperture, params.rotation_degrees);
+    let area: f64 = kernel.iter().map(LensBlurKernelRow::area).sum();
+    if !area.is_finite() || area <= 0.0 {
+        return Ok(src.to_vec());
+    }
+    // 羽根付きマスクの 1/4096 未満の裾も量子化で失わないよう、Q12 より細かい Q20。
+    const FIXED_SCALE: f32 = 1_048_576.0;
+    let threshold = if params.highlight_threshold.is_finite() {
+        params.highlight_threshold.clamp(0.0, 0.999)
+    } else {
+        0.96
+    };
+    let inv_highlight_range = 1.0 / (1.0 - threshold).max(0.001);
+    let highlight_boost = if params.highlight_boost.is_finite() {
+        params.highlight_boost.clamp(0.0, 3.0)
+    } else {
+        0.0
+    };
+    let mut out = src.to_vec();
+    let halo = radius.ceil() as usize;
+    for band_start in (0..height).step_by(band_height.max(1)) {
+        check_cancel(cancel)?;
+        let band_end = band_start.saturating_add(band_height.max(1)).min(height);
+        let input_start = band_start.saturating_sub(halo);
+        let input_end = band_end.saturating_add(halo).min(height);
+        // 全画像分を保持せず、最大 (128 + 2*ceil(radius)) 行だけを確保する。
+        let mut prefixes = vec![[0_u64; 4]; (width + 1) * (input_end - input_start)];
+        prefixes
+            .par_chunks_mut(width + 1)
+            .enumerate()
+            .try_for_each(|(row, prefix)| -> Result<()> {
+                check_cancel(cancel)?;
+                let start = (input_start + row) * width * 4;
+                for (x, px) in src[start..start + width * 4].chunks_exact(4).enumerate() {
+                    let rgb = [
+                        px[0] as f32 / 255.0,
+                        px[1] as f32 / 255.0,
+                        px[2] as f32 / 255.0,
+                    ];
+                    let highlight = ((luma01(rgb[0], rgb[1], rgb[2]) - threshold)
+                        * inv_highlight_range)
+                        .clamp(0.0, 1.0);
+                    let boost = 1.0 + highlight_boost * highlight.powf(1.5);
+                    let weight = weights[(input_start + row) * width + x];
+                    // Q20: 色×重みは 0..=4*2^20、重みは 0..=2^20。
+                    // 加算・差は mod 2^64。参照区間は最大193画素なので
+                    // 差は 193*4*2^20 < 2^30、端の延長を含めても同じ上限。
+                    // 行の総和が一周しても短い区間の整数差は正確である。
+                    for c in 0..3 {
+                        let fixed = (rgb[c] * boost * weight * FIXED_SCALE).round() as u64;
+                        prefix[x + 1][c] = prefix[x][c].wrapping_add(fixed);
+                    }
+                    prefix[x + 1][3] =
+                        prefix[x][3].wrapping_add((weight * FIXED_SCALE).round() as u64);
+                }
+                Ok(())
+            })?;
+        out[band_start * width * 4..band_end * width * 4]
+            .par_chunks_mut(width * 4)
+            .enumerate()
+            .try_for_each(|(row, output)| -> Result<()> {
+                check_cancel(cancel)?;
+                let y = band_start + row;
+                for (x, px) in output.chunks_exact_mut(4).enumerate() {
+                    let mut sum = [0.0_f64; 4];
+                    for row in &kernel {
+                        let sy = (y as isize + row.dy).clamp(0, height as isize - 1) as usize;
+                        let start = (sy - input_start) * (width + 1);
+                        let prefix = &prefixes[start..start + width + 1];
+                        if let Some((a, b)) = row.full {
+                            let left = x as isize + a;
+                            let right = x as isize + b + 1;
+                            let li = left.clamp(0, width as isize) as usize;
+                            let ri = right.clamp(0, width as isize) as usize;
+                            let left_count = (right.min(0) - left.min(0)) as u64;
+                            let right_count =
+                                (right.max(width as isize) - left.max(width as isize)) as u64;
+                            for c in 0..4 {
+                                // 端画素の延長も整数のまま加算する。
+                                let total = prefix[ri][c].wrapping_sub(prefix[li][c])
+                                    + left_count * prefix[1][c].wrapping_sub(prefix[0][c])
+                                    + right_count
+                                        * prefix[width][c].wrapping_sub(prefix[width - 1][c]);
+                                sum[c] += total as f64;
+                            }
+                        }
+                        for &(dx, weight) in &row.edges {
+                            let k = (x as isize + dx).clamp(0, width as isize - 1) as usize;
+                            for c in 0..4 {
+                                sum[c] += weight as f64
+                                    * prefix[k + 1][c].wrapping_sub(prefix[k][c]) as f64;
+                            }
+                        }
+                    }
+                    // ごく小さい総重みでは固定小数点の丸めで色が不安定になりうるが、
+                    // その画素は合成でもマスクがほぼ0なので寄与が小さい。
+                    if sum[3] > 0.0 {
+                        for c in 0..3 {
+                            px[c] = lerp_u8(px[c], to_u8((sum[c] / sum[3]) as f32), strength);
+                        }
                     }
                 }
                 Ok(())
@@ -18591,6 +18766,16 @@ mod tests {
         height: usize,
         params: LensBlurParams,
     ) -> Vec<u8> {
+        lens_blur_reference_with_weights(src, width, height, params, None)
+    }
+
+    fn lens_blur_reference_with_weights(
+        src: &[u8],
+        width: usize,
+        height: usize,
+        params: LensBlurParams,
+        mask: Option<&[f32]>,
+    ) -> Vec<u8> {
         let extent = params.radius_px.ceil() as isize;
         let sides = match params.aperture {
             LensBlurAperture::Circular => 0,
@@ -18664,10 +18849,13 @@ mod tests {
         for y in 0..height {
             for x in 0..width {
                 let mut sum = [0.0_f64; 3];
+                let mut weight_sum = 0.0;
                 for &(dy, dx, weight) in &coverage {
                     let sy = (y as isize + dy).clamp(0, height as isize - 1) as usize;
                     let sx = (x as isize + dx).clamp(0, width as isize - 1) as usize;
                     let si = (sy * width + sx) * 4;
+                    let weight = weight * mask.map_or(1.0, |m| m[si / 4] as f64);
+                    weight_sum += weight;
                     let rgb = [
                         src[si] as f32 / 255.0,
                         src[si + 1] as f32 / 255.0,
@@ -18681,8 +18869,12 @@ mod tests {
                     }
                 }
                 let oi = (y * width + x) * 4;
+                let denominator = if mask.is_some() { weight_sum } else { area };
+                if denominator == 0.0 {
+                    continue;
+                }
                 for c in 0..3 {
-                    let blurred = ((sum[c] / area).clamp(0.0, 1.0) * 255.0).round() as u8;
+                    let blurred = ((sum[c] / denominator).clamp(0.0, 1.0) * 255.0).round() as u8;
                     out[oi + c] = lerp_u8(src[oi + c], blurred, params.strength);
                 }
             }
@@ -18701,6 +18893,269 @@ mod tests {
         }
     }
 
+    fn lens_blur_raster_mask(width: usize, height: usize, alpha: Vec<f32>) -> LocalMask {
+        LocalMask::Raster(RasterMask {
+            width,
+            height,
+            alpha: MaskAlpha::new(alpha),
+        })
+    }
+
+    #[test]
+    fn lens_blur_full_masks_preserve_unweighted_bytes() {
+        let (width, height) = (19, 23);
+        let src = RgbaImageBuf::new(width, height, lens_blur_test_pattern(width, height)).unwrap();
+        for aperture in LENS_BLUR_TEST_APERTURES {
+            let mut params = lens_blur_test_params(aperture, 5.7);
+            params.highlight_boost = 1.3;
+            params.strength = 0.73;
+            let expected = apply_lens_blur(&src.pixels, width, height, params, None, None).unwrap();
+            for mask in [
+                LocalMask::Full,
+                lens_blur_raster_mask(width, height, vec![1.0; width * height]),
+            ] {
+                let layer =
+                    LocalAdjustmentLayer::new("full lens", mask, LocalEffect::LensBlur(params));
+                assert!(!layer.mask_before_effect && layer.mask_after_effect);
+                assert_eq!(
+                    apply_layers(src.as_ref(), &[layer]).unwrap().pixels,
+                    expected
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn lens_blur_background_mask_removes_subject_halo() {
+        let (width, height) = (89, 89);
+        for feathered in [false, true] {
+            let mut pixels = Vec::new();
+            let mut weights = Vec::new();
+            let mut ring = Vec::new();
+            for y in 0..height {
+                for x in 0..width {
+                    let distance = ((x as f32 - 44.0).powi(2) + (y as f32 - 44.0).powi(2)).sqrt();
+                    let value = if distance <= 20.0 { 240 } else { 60 };
+                    pixels.extend_from_slice(&[value, value, value, 173]);
+                    // Feather outward, retaining zero weight throughout the subject.
+                    weights.push(if feathered {
+                        ((distance - 20.0) / 4.0).clamp(0.0, 1.0)
+                    } else if distance <= 20.0 {
+                        0.0
+                    } else {
+                        1.0
+                    });
+                    if distance > 20.0 && distance <= 32.0 {
+                        ring.push(y * width + x);
+                    }
+                }
+            }
+            let src = RgbaImageBuf::new(width, height, pixels).unwrap();
+            for boost in [0.0, 2.0] {
+                let mut params = lens_blur_test_params(LensBlurAperture::Circular, 12.0);
+                params.highlight_boost = boost;
+                let layer = LocalAdjustmentLayer::new(
+                    "background",
+                    lens_blur_raster_mask(width, height, weights.clone()),
+                    LocalEffect::LensBlur(params),
+                );
+                let actual = apply_layers(src.as_ref(), &[layer]).unwrap().pixels;
+                let mut old = src.pixels.clone();
+                let blurred =
+                    apply_lens_blur(&src.pixels, width, height, params, None, None).unwrap();
+                blend_rgb_with_mask(&mut old, &blurred, &weights);
+                let mean = |p: &[u8]| {
+                    ring.iter().map(|&i| p[i * 4] as f64).sum::<f64>() / ring.len() as f64
+                };
+                assert!((mean(&actual) - 60.0).abs() <= 1.0);
+                assert!(mean(&old) > 65.0, "unweighted mean: {}", mean(&old));
+                assert!(actual.chunks_exact(4).all(|p| p[3] == 173));
+            }
+        }
+    }
+
+    #[test]
+    fn lens_blur_mask_preserves_distant_background() {
+        let (width, height) = (79, 53);
+        let pixels: Vec<u8> = (0..width * height)
+            .flat_map(|i| {
+                let v = ((i % width * 3 + i / width * 2) % 256) as u8;
+                [v, v / 2, 80, 197]
+            })
+            .collect();
+        let weights: Vec<f32> = (0..width * height)
+            .map(|i| if i % width < 23 { 0.0 } else { 1.0 })
+            .collect();
+        for aperture in LENS_BLUR_TEST_APERTURES {
+            let params = lens_blur_test_params(aperture, 12.0);
+            let old = apply_lens_blur(&pixels, width, height, params, None, None).unwrap();
+            let actual =
+                apply_lens_blur(&pixels, width, height, params, Some(&weights), None).unwrap();
+            for y in 0..height {
+                for x in 37..width {
+                    let i = (y * width + x) * 4;
+                    assert_lens_blur_pixels_close(&actual[i..i + 4], &old[i..i + 4], params);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lens_blur_weighted_matches_direct_reference_across_bands() {
+        for (width, height) in [(7, LENS_BLUR_BAND_HEIGHT + 3), (1, 17), (17, 1)] {
+            let src = lens_blur_test_pattern(width, height);
+            let weights: Vec<f32> = src
+                .chunks_exact(4)
+                .map(|p| match p[3] % 5 {
+                    0 => 0.0,
+                    1 => 1.0,
+                    2 => 1.0 / 16384.0,
+                    _ => p[0] as f32 / 255.0,
+                })
+                .collect();
+            for aperture in LENS_BLUR_TEST_APERTURES {
+                for boost in [0.0, 2.0] {
+                    let mut params = lens_blur_test_params(aperture, 3.7);
+                    params.highlight_boost = boost;
+                    params.strength = 0.81;
+                    let expected = lens_blur_reference_with_weights(
+                        &src,
+                        width,
+                        height,
+                        params,
+                        Some(&weights),
+                    );
+                    let actual =
+                        apply_lens_blur(&src, width, height, params, Some(&weights), None).unwrap();
+                    assert_lens_blur_pixels_close(&actual, &expected, params);
+                    let narrow = apply_lens_blur_banded(
+                        &src,
+                        width,
+                        height,
+                        params,
+                        7,
+                        Some(&weights),
+                        None,
+                    )
+                    .unwrap();
+                    assert_eq!(actual, narrow);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lens_blur_zero_weight_keeps_original_pixels() {
+        let (width, height) = (43, 31);
+        let src = lens_blur_test_pattern(width, height);
+        let params = lens_blur_test_params(LensBlurAperture::Circular, 4.0);
+        let mut weights = vec![0.0; width * height];
+        assert_eq!(
+            apply_lens_blur(&src, width, height, params, Some(&weights), None).unwrap(),
+            src
+        );
+        weights[0] = 1.0;
+        let actual = apply_lens_blur(&src, width, height, params, Some(&weights), None).unwrap();
+        for y in 6..height {
+            let i = y * width * 4;
+            assert_eq!(&actual[i..i + width * 4], &src[i..i + width * 4]);
+        }
+    }
+
+    #[test]
+    fn lens_blur_layer_uses_feathered_mask_without_opacity() {
+        let (width, height) = (19, 23);
+        let src = RgbaImageBuf::new(width, height, lens_blur_test_pattern(width, height)).unwrap();
+        let mask: Vec<f32> = (0..width * height)
+            .map(|i| if i % width < 9 { 0.0 } else { 1.0 })
+            .collect();
+        let params = lens_blur_test_params(LensBlurAperture::Hexagon, 4.0);
+        let mut layer = LocalAdjustmentLayer::new(
+            "feather",
+            lens_blur_raster_mask(width, height, mask.clone()),
+            LocalEffect::LensBlur(params),
+        );
+        layer.mask_feather_px = 3.0;
+        let weights = apply_layer_mask_feather(mask, width, height, 3.0);
+        let blurred =
+            apply_lens_blur(&src.pixels, width, height, params, Some(&weights), None).unwrap();
+        for opacity in [0.13, 1.0] {
+            layer.opacity = opacity;
+            let mut output_mask = weights.clone();
+            apply_mask_opacity(&mut output_mask, opacity);
+            let mut expected = src.pixels.clone();
+            blend_rgb_with_mask(&mut expected, &blurred, &output_mask);
+            assert_eq!(
+                apply_layers(src.as_ref(), &[layer.clone()]).unwrap().pixels,
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn lens_blur_before_mask_combinations_preserve_unweighted_bytes() {
+        let (width, height) = (19, 23);
+        let src = RgbaImageBuf::new(width, height, lens_blur_test_pattern(width, height)).unwrap();
+        let mask: Vec<f32> = src
+            .pixels
+            .chunks_exact(4)
+            .map(|p| p[0] as f32 / 255.0)
+            .collect();
+        for aperture in LENS_BLUR_TEST_APERTURES {
+            let params = lens_blur_test_params(aperture, 4.7);
+            for after in [false, true] {
+                let mut layer = LocalAdjustmentLayer::new(
+                    "before",
+                    lens_blur_raster_mask(width, height, mask.clone()),
+                    LocalEffect::LensBlur(params),
+                );
+                layer.mask_before_effect = true;
+                layer.mask_after_effect = after;
+                layer.mask_feather_px = 2.0;
+                layer.opacity = 0.61;
+                let base = apply_layer_mask_feather(mask.clone(), width, height, 2.0);
+                let input = mask_rgba_input(&src.pixels, &base);
+                let blurred = apply_lens_blur(&input, width, height, params, None, None).unwrap();
+                let mut expected = src.pixels.clone();
+                if after {
+                    let mut output_mask = base;
+                    apply_mask_opacity(&mut output_mask, layer.opacity);
+                    blend_rgb_with_mask(&mut expected, &blurred, &output_mask);
+                } else {
+                    add_rgb_effect_delta(&mut expected, &blurred, &input, layer.opacity);
+                }
+                assert_eq!(
+                    apply_layers(src.as_ref(), &[layer]).unwrap().pixels,
+                    expected
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn lens_blur_weighted_cancels_after_completed_band() {
+        let src = lens_blur_test_pattern(7, 9);
+        let weights = vec![0.5; 7 * 9];
+        let params = lens_blur_test_params(LensBlurAperture::Circular, 2.3);
+        let cancel = AtomicBool::new(false);
+        let mut completed = 0;
+        let result = apply_lens_blur_banded_impl(
+            &src,
+            7,
+            9,
+            params,
+            2,
+            Some(&weights),
+            Some(&cancel),
+            |rows| {
+                completed = rows;
+                cancel.store(true, Ordering::Relaxed);
+            },
+        );
+        assert_eq!(result, Err(LocalAdjustError::Cancelled));
+        assert_eq!(completed, 2);
+    }
+
     #[test]
     fn lens_blur_point_fills_aperture_interior() {
         let width = 33;
@@ -18709,7 +19164,7 @@ mod tests {
         src[(center * width + center) * 4..(center * width + center) * 4 + 3].fill(255);
         for aperture in LENS_BLUR_TEST_APERTURES {
             let params = lens_blur_test_params(aperture, 6.0);
-            let out = apply_lens_blur(&src, width, width, params, None).unwrap();
+            let out = apply_lens_blur(&src, width, width, params, None, None).unwrap();
             let level = out[(center * width + center) * 4];
             assert!(level >= 2, "point image must remain visible: {aperture:?}");
             for y in 0..width {
@@ -18758,7 +19213,7 @@ mod tests {
             src[(y * width + center) * 4..(y * width + center) * 4 + 3].fill(255);
         }
         let params = lens_blur_test_params(LensBlurAperture::Circular, 24.0);
-        let out = apply_lens_blur(&src, width, height, params, None).unwrap();
+        let out = apply_lens_blur(&src, width, height, params, None, None).unwrap();
         let row = &out[height / 2 * width * 4..(height / 2 + 1) * width * 4];
         assert!(row[center * 4] > 0);
         for sign in [-1_isize, 1] {
@@ -18785,7 +19240,7 @@ mod tests {
                 for rotation in [0.0, 15.0, 30.0, 91.0] {
                     let mut params = lens_blur_test_params(aperture, radius);
                     params.rotation_degrees = rotation;
-                    let out = apply_lens_blur(&src, width, height, params, None).unwrap();
+                    let out = apply_lens_blur(&src, width, height, params, None, None).unwrap();
                     assert_lens_blur_pixels_close(&out, &src, params);
                 }
             }
@@ -18798,7 +19253,7 @@ mod tests {
         let src = lens_blur_test_pattern(width, height);
         for aperture in LENS_BLUR_TEST_APERTURES {
             let params = lens_blur_test_params(aperture, 9.0);
-            let out = apply_lens_blur(&src, width, height, params, None).unwrap();
+            let out = apply_lens_blur(&src, width, height, params, None, None).unwrap();
             for c in 0..3 {
                 let difference: i64 = out
                     .chunks_exact(4)
@@ -18824,10 +19279,10 @@ mod tests {
                     let mut params = lens_blur_test_params(aperture, radius);
                     params.highlight_boost = boost;
                     let expected = lens_blur_reference(&src, width, height, params);
-                    let actual = apply_lens_blur(&src, width, height, params, None).unwrap();
+                    let actual = apply_lens_blur(&src, width, height, params, None, None).unwrap();
                     assert_lens_blur_pixels_close(&actual, &expected, params);
                     let banded =
-                        apply_lens_blur_banded(&src, width, height, params, 7, None).unwrap();
+                        apply_lens_blur_banded(&src, width, height, params, 7, None, None).unwrap();
                     assert_eq!(actual, banded, "band boundaries: {params:?}");
                 }
             }
@@ -18838,7 +19293,7 @@ mod tests {
         let mut params = lens_blur_test_params(LensBlurAperture::Hexagon, 3.7);
         params.strength = 0.63;
         params.highlight_boost = 1.2;
-        let actual = apply_lens_blur(&src, 5, height, params, None).unwrap();
+        let actual = apply_lens_blur(&src, 5, height, params, None, None).unwrap();
         let expected = lens_blur_reference(&src, 5, height, params);
         assert_lens_blur_pixels_close(&actual, &expected, params);
     }
@@ -18851,7 +19306,7 @@ mod tests {
         let mut src = vec![0; width * width * 4];
         src[(center * width + center) * 4..(center * width + center) * 4 + 3].fill(255);
         let params = lens_blur_test_params(LensBlurAperture::Hexagon, radius as f32);
-        let out = apply_lens_blur(&src, width, width, params, None).unwrap();
+        let out = apply_lens_blur(&src, width, width, params, None, None).unwrap();
         let vertical_extent = (radius as f64 * (std::f64::consts::PI / 6.0).cos()).floor() as usize;
         for sign in [-1_isize, 1] {
             let horizontal = (center as isize + sign * radius as isize) as usize;
@@ -18873,7 +19328,7 @@ mod tests {
         let src = tile.repeat(2048);
         let mut params = lens_blur_test_params(LensBlurAperture::Circular, 3.7);
         params.highlight_boost = 1.2;
-        let actual = apply_lens_blur(&src, width, 1, params, None).unwrap();
+        let actual = apply_lens_blur(&src, width, 1, params, None, None).unwrap();
         let expected = lens_blur_reference(&tile.repeat(3), tile_width * 3, 1, params);
         for (output_x, reference_x) in [
             (0, 0),
@@ -18895,7 +19350,8 @@ mod tests {
             for aperture in LENS_BLUR_TEST_APERTURES {
                 let mut params = lens_blur_test_params(aperture, 24.0);
                 params.highlight_boost = 3.0;
-                let actual = apply_lens_blur_banded(&src, width, height, params, 3, None).unwrap();
+                let actual =
+                    apply_lens_blur_banded(&src, width, height, params, 3, None, None).unwrap();
                 let expected = lens_blur_reference(&src, width, height, params);
                 assert_lens_blur_pixels_close(&actual, &expected, params);
             }
@@ -18912,7 +19368,7 @@ mod tests {
             for aperture in LENS_BLUR_TEST_APERTURES {
                 let mut params = lens_blur_test_params(aperture, radius);
                 params.rotation_degrees = 0.0;
-                let out = apply_lens_blur(&src, width, width, params, None).unwrap();
+                let out = apply_lens_blur(&src, width, width, params, None, None).unwrap();
                 let reference = lens_blur_reference(&src, width, width, params);
                 assert_lens_blur_pixels_close(&out, &reference, params);
                 if aperture == LensBlurAperture::Circular {
@@ -18931,7 +19387,7 @@ mod tests {
                     assert!(out[((center + 1) * width + center) * 4] > 0);
                 } else {
                     params.rotation_degrees = 90.0;
-                    let rotated = apply_lens_blur(&src, width, width, params, None).unwrap();
+                    let rotated = apply_lens_blur(&src, width, width, params, None, None).unwrap();
                     for y in 0..width {
                         for x in 0..width {
                             assert!(
@@ -19011,7 +19467,7 @@ mod tests {
                 let mut params = lens_blur_test_params(aperture, radius);
                 params.rotation_degrees = rotation;
                 params.highlight_boost = 3.0;
-                let actual = apply_lens_blur(&src, 1, 3, params, None).unwrap();
+                let actual = apply_lens_blur(&src, 1, 3, params, None, None).unwrap();
                 let expected = lens_blur_reference(&src, 1, 3, params);
                 assert_lens_blur_pixels_close(&actual, &expected, params);
             }
@@ -19027,15 +19483,18 @@ mod tests {
         }
         for aperture in LENS_BLUR_TEST_APERTURES {
             let mut params = lens_blur_test_params(aperture, 0.5);
-            assert_eq!(apply_lens_blur(&src, 1, height, params, None).unwrap(), src);
+            assert_eq!(
+                apply_lens_blur(&src, 1, height, params, None, None).unwrap(),
+                src
+            );
             params.radius_px = 96.0;
             params.highlight_boost = 3.0;
-            let actual = apply_lens_blur(&src, 1, height, params, None).unwrap();
+            let actual = apply_lens_blur(&src, 1, height, params, None, None).unwrap();
             let expected = lens_blur_reference(&src, 1, height, params);
             assert_lens_blur_pixels_close(&actual, &expected, params);
             params.radius_px = 120.0;
             assert_eq!(
-                apply_lens_blur(&src, 1, height, params, None).unwrap(),
+                apply_lens_blur(&src, 1, height, params, None, None).unwrap(),
                 actual
             );
         }
@@ -19056,17 +19515,18 @@ mod tests {
         threshold_params.highlight_threshold = 0.96;
         threshold_params.highlight_boost = 1.2;
         let default_threshold =
-            apply_lens_blur(&highlight_src, 7, 9, threshold_params, None).unwrap();
+            apply_lens_blur(&highlight_src, 7, 9, threshold_params, None, None).unwrap();
         threshold_params.highlight_threshold = 0.999;
-        let high_threshold = apply_lens_blur(&highlight_src, 7, 9, threshold_params, None).unwrap();
+        let high_threshold =
+            apply_lens_blur(&highlight_src, 7, 9, threshold_params, None, None).unwrap();
         assert!(default_threshold[center] > high_threshold[center]);
 
         let mut boost_params = params;
         boost_params.highlight_threshold = 0.5;
         boost_params.highlight_boost = 0.0;
-        let zero_boost = apply_lens_blur(&highlight_src, 7, 9, boost_params, None).unwrap();
+        let zero_boost = apply_lens_blur(&highlight_src, 7, 9, boost_params, None, None).unwrap();
         boost_params.highlight_boost = 3.0;
-        let max_boost = apply_lens_blur(&highlight_src, 7, 9, boost_params, None).unwrap();
+        let max_boost = apply_lens_blur(&highlight_src, 7, 9, boost_params, None, None).unwrap();
         assert!(max_boost[center] > zero_boost[center]);
 
         for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
@@ -19077,26 +19537,26 @@ mod tests {
                 } else {
                     p.radius_px = invalid;
                 }
-                assert_eq!(apply_lens_blur(&src, 7, 9, p, None).unwrap(), src);
+                assert_eq!(apply_lens_blur(&src, 7, 9, p, None, None).unwrap(), src);
             }
             let mut p = params;
             p.rotation_degrees = invalid;
             let mut expected = params;
             expected.rotation_degrees = 0.0;
             assert_eq!(
-                apply_lens_blur(&src, 7, 9, p, None).unwrap(),
-                apply_lens_blur(&src, 7, 9, expected, None).unwrap()
+                apply_lens_blur(&src, 7, 9, p, None, None).unwrap(),
+                apply_lens_blur(&src, 7, 9, expected, None, None).unwrap()
             );
             p = params;
             p.highlight_threshold = invalid;
             p.highlight_boost = 1.2;
-            let actual = apply_lens_blur(&highlight_src, 7, 9, p, None).unwrap();
+            let actual = apply_lens_blur(&highlight_src, 7, 9, p, None, None).unwrap();
             assert_eq!(actual, default_threshold);
             assert_ne!(actual, high_threshold);
             // thresholdを有限値に戻し、boostの既定値を独立に検査する。
             p = boost_params;
             p.highlight_boost = invalid;
-            let actual = apply_lens_blur(&highlight_src, 7, 9, p, None).unwrap();
+            let actual = apply_lens_blur(&highlight_src, 7, 9, p, None, None).unwrap();
             assert_eq!(actual, zero_boost);
             assert_ne!(actual, max_boost);
         }
@@ -19106,8 +19566,8 @@ mod tests {
             let mut expected = p;
             expected.rotation_degrees = (rotation as f64).rem_euclid(360.0) as f32;
             assert_eq!(
-                apply_lens_blur(&src, 7, 9, p, None).unwrap(),
-                apply_lens_blur(&src, 7, 9, expected, None).unwrap()
+                apply_lens_blur(&src, 7, 9, p, None, None).unwrap(),
+                apply_lens_blur(&src, 7, 9, expected, None, None).unwrap()
             );
         }
     }
@@ -19118,16 +19578,17 @@ mod tests {
         let mut params = lens_blur_test_params(LensBlurAperture::Circular, 2.3);
         let cancel = AtomicBool::new(false);
         let mut completed = 0;
-        let result = apply_lens_blur_banded_impl(&src, 7, 9, params, 2, Some(&cancel), |rows| {
-            completed = rows;
-            cancel.store(true, Ordering::Relaxed);
-        });
+        let result =
+            apply_lens_blur_banded_impl(&src, 7, 9, params, 2, None, Some(&cancel), |rows| {
+                completed = rows;
+                cancel.store(true, Ordering::Relaxed);
+            });
         assert_eq!(result, Err(LocalAdjustError::Cancelled));
         assert_eq!(completed, 2);
         // キャンセル済みでも、何もしない条件は従来どおり元画像をOkで返す。
         params.strength = 0.0;
         assert_eq!(
-            apply_lens_blur(&src, 7, 9, params, Some(&cancel)).unwrap(),
+            apply_lens_blur(&src, 7, 9, params, None, Some(&cancel)).unwrap(),
             src
         );
     }
@@ -19138,12 +19599,23 @@ mod tests {
         let params = lens_blur_test_params(LensBlurAperture::Circular, 24.0);
         let mut no_strength = params;
         no_strength.strength = f32::EPSILON;
-        assert_eq!(apply_lens_blur(&src, 3, 2, no_strength, None).unwrap(), src);
-        assert!(apply_lens_blur(&[], 0, 2, params, None).unwrap().is_empty());
-        assert!(apply_lens_blur(&[], 3, 0, params, None).unwrap().is_empty());
+        assert_eq!(
+            apply_lens_blur(&src, 3, 2, no_strength, None, None).unwrap(),
+            src
+        );
+        assert!(
+            apply_lens_blur(&[], 0, 2, params, None, None)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            apply_lens_blur(&[], 3, 0, params, None, None)
+                .unwrap()
+                .is_empty()
+        );
         let cancel = AtomicBool::new(true);
         assert_eq!(
-            apply_lens_blur(&src, 3, 2, params, Some(&cancel)),
+            apply_lens_blur(&src, 3, 2, params, None, Some(&cancel)),
             Err(LocalAdjustError::Cancelled)
         );
     }
