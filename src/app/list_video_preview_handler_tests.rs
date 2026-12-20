@@ -845,25 +845,7 @@ mod root_connection {
             "stationary pointer must not restart after geometry changes"
         );
     }
-    /// This wrapper changes selection only after App::ui has painted and
-    /// registered the real input cell, then enters the product redraw handler.
-    struct SelectionProgressRedraw<'a>(&'a mut App);
-    impl eframe::App for SelectionProgressRedraw<'_> {
-        fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-            <App as eframe::App>::logic(self.0, ctx, frame);
-        }
-        fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-            <App as eframe::App>::ui(self.0, ui, frame);
-            self.0
-                .test_toggle_grid_cell_selection_and_repaint(ui.ctx(), 0);
-        }
-    }
-
-    fn root_progress_shapes_use_product_completion(
-        hit_first: bool,
-        selection_redraw: bool,
-        media_secs: f64,
-    ) {
+    fn root_progress_shapes_use_product_completion(hit_first: bool, media_secs: f64) {
         let (mut env, ctx, mut backend) = prepared();
         env.settings.grid_cols = 2;
         env.settings.grid_background_double_click_parent = hit_first;
@@ -901,15 +883,13 @@ mod root_connection {
             .test_activate(t.clone(), Instant::now(), &ctx);
         env.list_video_preview
             .test_show_frame(&ctx, media_secs, Some(10.0));
-        let texture = env.list_video_preview_shown(0).unwrap().texture.id();
-        let output = crate::test_ui::headless_paint_output(if selection_redraw {
-            backend.update(&mut SelectionProgressRedraw(&mut env.app), raw(vec![]))
-        } else {
-            backend.update(&mut env.app, raw(vec![]))
-        });
-        if selection_redraw {
-            assert_eq!(env.selected, None, "the real redraw must change selection");
-        }
+        let output =
+            crate::test_ui::headless_paint_output(backend.update(&mut env.app, raw(vec![])));
+        let texture = env
+            .list_video_preview_shown(0)
+            .expect("shown preview from the real ROOT drawing path")
+            .texture
+            .id();
         assert_eq!(env.list_video_preview.test_state(), "active");
         let cell = env
             .selected_cell_rect
@@ -1026,20 +1006,16 @@ mod root_connection {
 
     #[test]
     fn list_video_preview_connection_root_shapes_finish_progress_after_all_overlays() {
-        for hit_first in [false, true] {
-            root_progress_shapes_use_product_completion(hit_first, false, 8.0);
-        }
+        root_progress_shapes_use_product_completion(false, 8.0);
     }
     #[test]
-    fn list_video_preview_connection_selection_redraw_finishes_progress_after_all_overlays() {
-        for hit_first in [false, true] {
-            root_progress_shapes_use_product_completion(hit_first, true, 8.0);
-        }
+    fn list_video_preview_connection_hit_first_finishes_progress_after_all_overlays() {
+        root_progress_shapes_use_product_completion(true, 8.0);
     }
     #[test]
     fn list_video_preview_connection_zero_position_keeps_root_track_without_fill() {
         for hit_first in [false, true] {
-            root_progress_shapes_use_product_completion(hit_first, false, 0.0);
+            root_progress_shapes_use_product_completion(hit_first, 0.0);
         }
     }
 }

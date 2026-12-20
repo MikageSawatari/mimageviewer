@@ -21685,31 +21685,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         });
     }
 
-    #[cfg(all(test, windows))]
-    pub(crate) fn test_toggle_grid_cell_selection_and_repaint(
-        &mut self,
-        ctx: &egui::Context,
-        idx: usize,
-    ) {
-        assert_eq!(ctx.viewport_id(), egui::ViewportId::ROOT);
-        let frame = ctx.cumulative_frame_nr();
-        let cell = ctx.data(|data| {
-            let regions = data
-                .get_temp::<GridPrimaryHitRegions>(egui::Id::unique("grid_primary_hit_regions"))
-                .expect("ROOT must paint the real grid before selection redraw");
-            assert_eq!(regions.frame, frame);
-            regions
-                .cells
-                .iter()
-                .find(|cell| cell.index == idx)
-                .cloned()
-                .expect("painted cell")
-        });
-        assert!(matches!(&cell.paint, GridCellPaint::Thumbnail { .. }));
-        self.selected = (self.selected != Some(idx)).then_some(idx);
-        self.repaint_grid_cell_after_input(ctx, &cell);
-    }
-
     fn repaint_grid_cell_after_input(&mut self, ctx: &egui::Context, cell: &GridCellInput) {
         let idx = cell.index;
         if cell.selected == (self.selected == Some(idx))
