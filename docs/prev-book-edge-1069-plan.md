@@ -220,14 +220,15 @@ if end_action.moves_folder_at(at_end):
 
 §1.1040 §22.4 の表をそのまま使う。新しい着地の計算は作らない。
 
-- 動画タイルの扱いは機能追加前の通常の Ctrl+↑↓ と同じにする (修正4の設計担当指示)。
-  `DeferredFsReopen` には復帰指定を持たせず、列挙・構成・許可待ちを経た本の着地では復帰処理をしない。
-  `open_selected_deferred_book_page` もタイルに触れない。待ち経路からの変換引継ぎは既存どおりfalse。
-- 即時Lastは `open_deferred_fullscreen_after_enumerate` の結果が `Opened` かつ実際の `fullscreen_idx` が `Some(idx)` のときだけ、
-  **着地後のitemの種類**を確認する。ZipImage/PdfPageなら同期でも後段を呼ばない。それ以外は通常の同期フォルダ移動と
-  同じ `restore_folder_navigation_video_tile` を一度呼ぶ。最終Videoだけがタイルを復帰し、最終Imageでは通常同期移動と同じ解除になる。
-  先頭候補の種類では判断しない。未成立/再保留でindexが無いときも呼ばない。
-- 別窓のタイル状態に関する通常の同期移動の既存問題は今回は直さない。closeの所有判定、detached述語、viewport、mount/swapは変更しない。
+- **Lastの着地は、出荷済み§1.1040の兄弟末尾と同じく動画タイルを復帰しない。** 兄弟末尾・一覧順末尾・新しい先頭戻り・ZIP内で共通。
+  設計R1 P2-5で「通常Ctrl+↑と同じに」と復帰を追加したが、R3 P1で通常フォルダのhydration後と既存兄弟末尾への回帰が判明したため、この方針を取り下げる (修正5)。
+- `reopen_fullscreen_after_folder_nav_load_for_mode` の `position.is_last() || ZipImage/PdfPage` の共通着地は、
+  `complete_deferred_book_composition_open` だけで完了し、同期/待ち・最終itemの種類にかかわらずタイルの後段を呼ばない。
+  `DeferredFsReopen` にも復帰意図を載せず、`open_selected_deferred_book_page` もタイルに触れない。
+- `PhysicalHistoryDfsContinuation.restore_video_tile` は通常の移動に必要な既存fieldとして残す。
+  hydration後にtrueで再入場しても、Lastは必ず上の共通着地へ入りreturnするため、その下の通常同期用の復帰処理へ到達しない。
+- 既知の制限: Lastで動画に着いてもタイル表示は続かない (出荷済み§1.1040と同じ)。
+  既存問題: 通常Ctrlの同期着地で兄弟窓のタイルを解除する場合がある。今回は所有者の述語もcloseの判定も変更しない。
 
 | 移動先 | 着地 |
 | --- | --- |
@@ -236,7 +237,7 @@ if end_action.moves_folder_at(at_end):
 | ZIP / RAR / 7z (変換・直読み) / PDF / EPUB 変換済み | 列挙・変換・hydration・本の構成の許可を待ってから末尾 (`DeferredFsReopen.position`・`ArchiveConvertDeferredFullscreen.reopen.position`) |
 | まだ列挙していない本 | `fs_nav_after_pdf_enumerate` に Last を保持し、列挙後に末尾 |
 | 巻だけの ZIP | 直下画像を持つ最後の巻の末尾 |
-| 末尾が動画 | 動画を普通に開く (末尾へシークしない)。動画のタイル表示中に戻ったときのタイルの扱いは、**通常の Ctrl+↑ で動画に着いたときと同じ**にする (下記) |
+| 末尾が動画 | 動画を普通に開く (末尾へシークしない)。Lastではタイルの復帰をせず、タイル表示が続かない既知の制限がある (§1.1040と同じ) |
 | 表示できるページが無い | 既存の表示不能の終端と案内 |
 
 ## 6. 受付 (「1 入力で高々 1 冊」)
@@ -333,6 +334,24 @@ if end_action.moves_folder_at(at_end):
 - 設計担当の判断: 第 2 回の指摘は書き方と検証条件の明確化だけなので、第 3 回の設計レビューは行わず実装へ進み、実装レビューで確かめる。
 
 ## 12. 実装の記録
+
+### 修正5: Lastのタイル復帰を全撤回 (基点aa1705e4f)
+
+設計担当の方針変更により、R1 P2-5の「通常Ctrlと同じタイル復帰」を取り下げ、出荷済み§1.1040のLastと同じにする。修正4までの記録は経緯であり、現行方針は本節と§5.7。
+
+- `app.rs` のLast/本共通着地分岐から修正4のOpened/Some/非本判定と復帰を削除。既存の `complete_deferred_book_composition_open` へ戻した。復帰helperの本番呼び出しはその下の通常同期着地1か所だけ。
+- hydrationの `PhysicalHistoryDfsContinuation.restore_video_tile` は維持。trueを渡してもLastの共通着地はreturnし、通常同期の後段へ到達しないことをコードで確認。通常画像フォルダ・独立静止画窓で、兄弟末尾と新先頭戻りの両入口から実hydration待ち後と準備済み即時着地を検査する。
+- 既存混在テストは実close後の三値を保存し、最終Video/静止画・Paged/連結の4条件でLast後も不変にする。修正4の構成/許可待ち・未成立None・本の即時着地の不変テストは保持。
+- 別窓ZIPテストは `detached_viewer_independent_active=true` を追加し、`detached_physical_folder_nav_available()` をassertする。独立窓分岐の要求mode/holdoverも検査する。
+- 所有者の述語、close、viewport、mount/swapは変更しない。Lastで動画タイルが続かない制限と、通常の同期移動による兄弟タイル解除の既存問題は残す。
+
+テストの全名・検査内容は直下 `prevbook-1069-impl-report-fix5.md` に記録する。cargo・コミット・PNG更新・製品起動・実機検証は未実施。修正4の静止画/動画タイル復帰期待は今回の既知の制限へ変更した。
+
+追加テスト: `section1069_independent_folder_last_keeps_parked_tile_through_hydration_and_immediate`。
+変更テスト: `section1069_last_mixed_video_tile_policy_uses_final_endpoint_including_continuous`、`section1069_sibling_zip_last_after_wait_preserves_parked_live_tile`。
+後者と通常フォルダ新規テストは独立静止画の入口述語true、独立sessionの通常fallback拒否述語true、要求直後のFolderNavigation (通常fallbackならNavigationSequence) を検査する。
+通常フォルダは兄弟末尾/先頭戻りそれぞれの実入口→worker→実hydrationを通し、同じ準備済み移動先へ同mode/restore=trueで即時Last再入場も検査する。mainと動画Aの状態保持も比較する。
+
 
 ### 修正4: 通常の移動と同じ即時着地だけのタイル処理
 

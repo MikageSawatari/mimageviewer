@@ -372,15 +372,25 @@ fn section1069_last_mixed_video_tile_policy_uses_final_endpoint_including_contin
             std::fs::write(target.join("fixture.mp4"), b"headless video fixture").unwrap();
             env.items[if video_first { 0 } else { 2 }] = video;
             env.viewer_navigation_caches.invalidate();
-            env.fullscreen_idx = None;
+            env.fullscreen_idx = Some(0);
             env.reading_flow = if continuous {
                 ReadingFlow::Vertical
             } else {
                 ReadingFlow::Paged
             };
             env.video_tile_mode_active = true;
-            env.video_tile_reopen_pending = false;
-            env.video_tile_reopen_deadline = None;
+            env.video_tile_reopen_pending = true;
+            env.video_tile_reopen_deadline =
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
+            env.close_fullscreen_content();
+            assert!(!env.video_tile_mode_active);
+            assert!(!env.video_tile_reopen_pending);
+            assert!(env.video_tile_reopen_deadline.is_none());
+            let after_close = (
+                env.video_tile_mode_active,
+                env.video_tile_reopen_pending,
+                env.video_tile_reopen_deadline,
+            );
             let ctx = egui::Context::default();
             env.reopen_fullscreen_after_folder_nav_load_for_mode(
                 &ctx,
@@ -400,12 +410,17 @@ fn section1069_last_mixed_video_tile_policy_uses_final_endpoint_including_contin
                 matches!(env.items.get(idx), Some(GridItem::Video(_))),
                 video_endpoint
             );
+            // Last keeps the shipped sibling-Last policy, even when the final
+            // item is Video and the pre-close request captured restore=true.
             assert_eq!(
-                env.video_tile_mode_active, video_endpoint,
+                (
+                    env.video_tile_mode_active,
+                    env.video_tile_reopen_pending,
+                    env.video_tile_reopen_deadline,
+                ),
+                after_close,
                 "video_first={video_first}, continuous={continuous}, endpoint={idx}"
             );
-            assert_eq!(env.video_tile_reopen_pending, video_endpoint);
-            assert_eq!(env.video_tile_reopen_deadline.is_some(), video_endpoint);
             if !video_first && continuous {
                 assert!(
                     !video_endpoint,

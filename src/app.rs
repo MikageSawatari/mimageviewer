@@ -68782,7 +68782,6 @@ impl App {
             // The candidate above discovers the destination/level; the existing
             // book request owns First/Saved/Last resolution, composition and
             // permission just as it does after asynchronous enumeration.
-            let last_landing = position.is_last();
             let deferred = self.fullscreen_folder_nav_reopen_request(
                 entry,
                 resume_slideshow,
@@ -68790,19 +68789,7 @@ impl App {
                 viewer_adoption,
                 position,
             );
-            let outcome = self.open_deferred_fullscreen_after_enumerate(deferred);
-            if last_landing && outcome.0 == DeferredFsOpenOutcome::Opened {
-                if let Some(idx) = self.fullscreen_idx {
-                    // Match ordinary synchronous folder navigation. Book pages
-                    // and all deferred completions keep the existing tile policy.
-                    if self.items.get(idx).is_some_and(|item| {
-                        !matches!(item, GridItem::ZipImage { .. } | GridItem::PdfPage { .. })
-                    }) {
-                        self.restore_folder_navigation_video_tile(ctx, idx, restore_video_tile);
-                    }
-                }
-            }
-            self.handle_deferred_fs_open_outcome(outcome);
+            self.complete_deferred_book_composition_open(deferred);
             return "done";
         }
         if let Some(new_idx) = target_idx {

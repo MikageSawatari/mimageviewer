@@ -96195,20 +96195,24 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         assert!(!app.video_presentation_transition.is_transitioning());
     }
 
-    #[test]
     #[cfg(windows)]
-    fn section1069_sibling_zip_last_after_wait_preserves_parked_live_tile() {
-        use crate::app::list_order_virtual_tests::{
-            TargetKind, configure_previous_fixture, finish_reopen, wait_for_folder_result,
-        };
-
-        let ctx = egui::Context::default();
+    fn section1069_parked_video_and_independent_still_fixture(
+        ctx: &egui::Context,
+        kind: crate::app::list_order_virtual_tests::TargetKind,
+    ) -> (
+        AppTestEnv,
+        ViewerContextId,
+        ViewerContextId,
+        PathBuf,
+        std::time::Instant,
+    ) {
+        use crate::app::list_order_virtual_tests::configure_previous_fixture;
         let mut app = setup_app();
-        let (source, target, _) = configure_previous_fixture(&mut app, TargetKind::Zip);
+        let (source, target, _) = configure_previous_fixture(&mut app, kind);
         let current = source.with_file_name("z-source");
         std::fs::rename(source, &current).unwrap();
         let video = app.tmp.path().join("parked-tile.mp4");
-        let video_context = app.push_window_context_for_test(&ctx, 10691, move |bundle| {
+        let video_context = app.push_window_context_for_test(ctx, 10691, move |bundle| {
             bundle.items = vec![GridItem::Video(video)];
             bundle.fullscreen_idx = Some(0);
             bundle.viewer_presentation = ViewerPresentation::Fullscreen;
@@ -96228,16 +96232,39 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             mounted.navigation_scope = ViewerNavigationScope::DetachedPhysical;
             mounted.viewer_presentation = ViewerPresentation::DetachedWindow;
             mounted.fullscreen_idx = Some(0);
+            mounted.detached_viewer_independent_active = true;
         });
         app.video_tile_mode_active = true;
         app.video_tile_reopen_pending = true;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         app.video_tile_reopen_deadline = Some(deadline);
 
+        (app, video_context, image_context, target, deadline)
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn section1069_sibling_zip_last_after_wait_preserves_parked_live_tile() {
+        use crate::app::list_order_virtual_tests::{
+            TargetKind, finish_reopen, wait_for_folder_result,
+        };
+
+        let ctx = egui::Context::default();
+        let (mut app, video_context, image_context, target, deadline) =
+            section1069_parked_video_and_independent_still_fixture(&ctx, TargetKind::Zip);
+
         app.with_window_context_for_test(image_context, |mounted| {
+            assert!(mounted.detached_physical_folder_nav_available());
+            assert!(mounted.detached_independent_session_blocks_folder_nav());
             mounted.settings.fullscreen_manual_nav_advance_folder = true;
             mounted.settings.fullscreen_manual_nav_advance_backward = true;
             assert!(mounted.finish_manual_page_navigation_at_edge(&ctx, 0, false, false));
+            // The independent physical route captures FolderNavigation; the
+            // ordinary DFS fallback would create a NavigationSequence instead.
+            assert!(matches!(
+                mounted.fs_holdover_tex.as_deref(),
+                Some(FsHoldover::FolderNavigation(_, _))
+            ));
             let result = wait_for_folder_result(mounted, &ctx);
             assert_eq!(result.target.as_ref().unwrap().logical_source(), target);
             mounted.apply_folder_nav_result(&ctx, result);
@@ -96268,6 +96295,108 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             assert!(mounted.video_tile_reopen_pending);
             assert_eq!(mounted.video_tile_reopen_deadline, Some(deadline));
         });
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn section1069_independent_folder_last_keeps_parked_tile_through_hydration_and_immediate() {
+        use crate::app::list_order_virtual_tests::{
+            TargetKind, finish_reopen, wait_for_folder_result,
+        };
+        for sibling in [false, true] {
+            let ctx = egui::Context::default();
+            let (mut app, video_context, image_context, target, deadline) =
+                section1069_parked_video_and_independent_still_fixture(&ctx, TargetKind::Folder);
+            let main_items = app.items.clone();
+            let main_folder = app.current_folder.clone();
+            let main_index = app.fullscreen_idx;
+            app.with_window_context_for_test(image_context, |mounted| {
+                assert!(mounted.detached_physical_folder_nav_available());
+                assert!(mounted.detached_independent_session_blocks_folder_nav());
+                mounted.settings.fullscreen_manual_nav_advance_folder = true;
+                mounted.settings.fullscreen_manual_nav_advance_backward = true;
+                if sibling {
+                    mounted.handle_fullscreen_sibling_nav_context_with_position(
+                        &ctx,
+                        0,
+                        false,
+                        false,
+                        BookOpenPosition::Last,
+                    );
+                } else {
+                    assert!(mounted.finish_manual_page_navigation_at_edge(&ctx, 0, false, false));
+                }
+                assert!(matches!(
+                    mounted.fs_holdover_tex.as_deref(),
+                    Some(FsHoldover::FolderNavigation(_, _))
+                ));
+                let pending = mounted
+                    .folder_nav_pending
+                    .as_ref()
+                    .expect("independent Last request");
+                assert!(!pending.forward);
+                assert!(
+                    pending
+                        .mode
+                        .book_position()
+                        .is_some_and(BookOpenPosition::is_last)
+                );
+                assert_eq!(
+                    matches!(pending.mode, FolderNavMode::SiblingFullscreen { .. }),
+                    sibling
+                );
+                let mode = pending.mode.clone();
+                let result = wait_for_folder_result(mounted, &ctx);
+                assert_eq!(result.target.as_ref().unwrap().logical_source(), target);
+                mounted.apply_folder_nav_result(&ctx, result);
+                // A normal image folder also has a real identity/hydration owner.
+                // Its queued completion must not consume A's global tile state.
+                assert!(mounted.sidecar_restore_active(), "sibling={sibling}");
+                assert!(mounted.fullscreen_idx.is_none());
+                assert!(mounted.video_tile_mode_active);
+                assert!(mounted.video_tile_reopen_pending);
+                assert_eq!(mounted.video_tile_reopen_deadline, Some(deadline));
+                finish_reopen(mounted, &ctx);
+                assert_eq!(mounted.effective_folder(), Some(target.clone()));
+                assert_eq!(mounted.fullscreen_idx, Some(2));
+                assert!(mounted.video_tile_mode_active);
+                assert!(mounted.video_tile_reopen_pending);
+                assert_eq!(mounted.video_tile_reopen_deadline, Some(deadline));
+
+                // The same real request's destination is now fully prepared.
+                // Re-enter its Last landing with true (as carried by hydration)
+                // to prove that the synchronous Last branch also ignores it.
+                assert!(!mounted.sidecar_restore_active());
+                mounted.fullscreen_idx = None;
+                let reason = mounted.reopen_fullscreen_after_folder_nav_load_for_mode(
+                    &ctx,
+                    true,
+                    false,
+                    HistoryTrigger::UserChosen,
+                    ViewerOpenAdoption::ContextContinuation,
+                    BookOpenPosition::Last,
+                    mode,
+                );
+                assert_eq!(reason, "done");
+                assert_eq!(
+                    mounted.fullscreen_idx,
+                    Some(2),
+                    "prepared folder opens synchronously"
+                );
+                assert!(!mounted.sidecar_restore_active());
+                assert!(mounted.video_tile_mode_active);
+                assert!(mounted.video_tile_reopen_pending);
+                assert_eq!(mounted.video_tile_reopen_deadline, Some(deadline));
+            });
+            assert_eq!(app.items, main_items);
+            assert_eq!(app.current_folder, main_folder);
+            assert_eq!(app.fullscreen_idx, main_index);
+            app.with_window_context_for_test(video_context, |mounted| {
+                assert!(mounted.video_tile_mode_active);
+                assert!(mounted.video_tile_reopen_pending);
+                assert_eq!(mounted.video_tile_reopen_deadline, Some(deadline));
+            });
+        }
     }
 
     #[test]
