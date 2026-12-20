@@ -424,6 +424,9 @@ impl App {
         targets: CaptionTargets,
         config: CaptionWorkerConfig,
     ) {
+        if self.help_ask.is_some() {
+            return;
+        }
         if self.remote_session_blocks_local_control() {
             self.show_feedback_result(
                 "リモート閲覧中は AI 説明文を作れません".into(),

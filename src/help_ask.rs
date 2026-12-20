@@ -1,4 +1,7 @@
-//! One modal lifetime, one session thread, one outstanding question.
+#[path = "help_ask_chat.rs"]
+mod chat;
+pub(crate) use chat::AnswerStatus;
+// One modal lifetime, one session thread, one outstanding question.
 use crate::ai::worker_lifetime::WorkerLifetime;
 use help_index::{Bm25Index, HelpPage, HelpSection, SectionRef};
 use std::sync::atomic::Ordering;
@@ -15,29 +18,32 @@ pub(crate) const MENU_LABEL: &str = "マニュアルに質問する…";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SearchOnlyReason {
     LlmFailed,
+    JobRunning,
+    PackChanging,
+    GpuIneligible,
+    GpuFailed,
+    ModelMissing,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) enum Configure {
     SearchOnly(Option<SearchOnlyReason>),
-    // Stage B implements this route; stage A never selects it.
-    #[expect(dead_code, reason = "stage B configuration contract")]
     Chat {
         model_path: std::path::PathBuf,
         device_luid: String,
     },
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
     SearchOnly(Option<SearchOnlyReason>),
-    #[expect(dead_code, reason = "stage B ready contract")]
     Chat,
 }
 
 /// App's preparation decision is transferred to the session only once.
-/// Stage B can add the GPU/model-checking phase here without changing question ownership.
+/// GPU/model checks finish before one configuration is sent; question ownership is unchanged.
 pub(crate) enum HelpPreparation {
+    Checking,
     Decided(Configure),
     Configured,
 }
@@ -46,6 +52,10 @@ impl HelpPreparation {
     fn take_configuration(&mut self) -> Option<Configure> {
         match std::mem::replace(self, Self::Configured) {
             Self::Decided(configure) => Some(configure),
+            Self::Checking => {
+                *self = Self::Checking;
+                None
+            }
             Self::Configured => None,
         }
     }
@@ -68,6 +78,11 @@ pub(crate) enum Event {
 #[derive(Default)]
 pub(crate) struct HelpAskResult {
     pub places: Vec<SectionRef>,
+    pub answer: Option<String>,
+    pub status: AnswerStatus,
+    pub cited: Vec<String>,
+    pub terms: Vec<String>,
+    pub excerpt_ids: Vec<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -202,6 +217,21 @@ fn run_session_with_index<'a>(
     repaint: impl Fn(),
     get_index: impl FnOnce() -> &'a Bm25Index,
 ) {
+    run_session_with_factory(commands, events, lifetime, repaint, get_index, chat::start);
+}
+
+fn run_session_with_factory<'a>(
+    commands: Receiver<Command>,
+    events: Sender<Event>,
+    lifetime: &WorkerLifetime,
+    repaint: impl Fn(),
+    get_index: impl FnOnce() -> &'a Bm25Index,
+    start_chat: impl FnOnce(
+        std::path::PathBuf,
+        String,
+        &WorkerLifetime,
+    ) -> Result<Box<dyn chat::Chat>, ()>,
+) {
     let Some(Command::Configure(configure)) = commands.recv().ok() else {
         return;
     };
@@ -212,9 +242,22 @@ fn run_session_with_index<'a>(
     if lifetime.exit.load(Ordering::Acquire) {
         return;
     }
+    let mut client = None;
     let mode = match configure {
         Configure::SearchOnly(reason) => Mode::SearchOnly(reason),
-        Configure::Chat { .. } => Mode::SearchOnly(Some(SearchOnlyReason::LlmFailed)),
+        Configure::Chat {
+            model_path,
+            device_luid,
+        } => match start_chat(model_path, device_luid, lifetime) {
+            Ok(chat) => {
+                client = Some(chat);
+                Mode::Chat
+            }
+            Err(()) => {
+                crate::logger::log("help: chat preparation failed");
+                Mode::SearchOnly(Some(SearchOnlyReason::LlmFailed))
+            }
+        },
     };
     if events.send(Event::Ready(mode)).is_err() {
         return;
@@ -237,11 +280,7 @@ fn run_session_with_index<'a>(
             "help: search request_id={request_id} chars={}",
             question.chars().count()
         ));
-        let places = index
-            .search(&question, &[], 1)
-            .into_iter()
-            .take(4)
-            .collect::<Vec<_>>();
+        let (result, llm_retired) = answer_question(index, &question, &mut client, lifetime);
         crate::perf::event(
             "help",
             "search",
@@ -255,8 +294,8 @@ fn run_session_with_index<'a>(
         if events
             .send(Event::Result {
                 request_id,
-                result: HelpAskResult { places },
-                llm_retired: None,
+                result,
+                llm_retired,
             })
             .is_err()
         {
@@ -264,6 +303,53 @@ fn run_session_with_index<'a>(
         }
         repaint();
     }
+}
+
+fn answer_question(
+    index: &Bm25Index,
+    question: &str,
+    client: &mut Option<Box<dyn chat::Chat>>,
+    lifetime: &WorkerLifetime,
+) -> (HelpAskResult, Option<SearchOnlyReason>) {
+    if let Some(chat) = client.as_mut() {
+        match chat::ask(index, question, chat.as_mut(), lifetime) {
+            Ok(Some(answer)) => {
+                if answer.status == AnswerStatus::QuestionFailed {
+                    crate::logger::log("help: chat question failed");
+                }
+                return (answer, None);
+            }
+            Ok(None) => {
+                crate::logger::log("help: chat question failed");
+                return (
+                    HelpAskResult {
+                        places: index.search(question, &[], 1).into_iter().take(4).collect(),
+                        status: AnswerStatus::QuestionFailed,
+                        ..Default::default()
+                    },
+                    None,
+                );
+            }
+            Err(()) => {
+                client.take();
+                crate::logger::log("help: chat retired");
+                return (
+                    HelpAskResult {
+                        places: index.search(question, &[], 1).into_iter().take(4).collect(),
+                        ..Default::default()
+                    },
+                    Some(SearchOnlyReason::LlmFailed),
+                );
+            }
+        }
+    }
+    (
+        HelpAskResult {
+            places: index.search(question, &[], 1).into_iter().take(4).collect(),
+            ..Default::default()
+        },
+        None,
+    )
 }
 
 // This interface cannot accept submitted text or result bodies.
@@ -281,7 +367,7 @@ pub(crate) struct HelpAskWindow {
     pub input: String,
     pub last_result: Option<HelpAskResult>,
     pub phase: HelpAskPhase,
-    pub reason: Option<SearchOnlyReason>,
+    pub mode: Mode,
     pub preparation: HelpPreparation,
     session: HelpSession,
     lifetime: Arc<WorkerLifetime>,
@@ -299,12 +385,12 @@ impl HelpAskWindow {
     ) -> Result<Self, std::io::Error> {
         let lifetime = Arc::new(WorkerLifetime::default());
         let session = HelpSession::start(ctx.clone(), lifetime.clone())?;
-        let mut window = Self {
+        let window = Self {
             input: String::new(),
             last_result: None,
             phase: HelpAskPhase::Preparing,
-            reason: None,
-            preparation: HelpPreparation::Decided(Configure::SearchOnly(None)),
+            mode: Mode::SearchOnly(None),
+            preparation: HelpPreparation::Checking,
             session,
             lifetime,
             remote_lease,
@@ -313,12 +399,15 @@ impl HelpAskWindow {
             #[cfg(test)]
             drop_observer: None,
         };
-        window.configure_if_decided();
         Ok(window)
     }
 
     pub(crate) fn configure_if_decided(&mut self) {
         if let Some(configure) = self.preparation.take_configuration() {
+            self.mode = match &configure {
+                Configure::Chat { .. } => Mode::Chat,
+                Configure::SearchOnly(reason) => Mode::SearchOnly(*reason),
+            };
             self.session.send(Command::Configure(configure));
         }
     }
@@ -351,9 +440,7 @@ impl HelpAskWindow {
                     ) {
                         continue;
                     }
-                    if let Mode::SearchOnly(reason) = mode {
-                        self.reason = reason;
-                    }
+                    self.mode = mode;
                     if let Some(command) = self.phase.ready() {
                         self.session.send(command);
                     }
@@ -366,7 +453,7 @@ impl HelpAskWindow {
                     if self.phase.complete(request_id) {
                         self.last_result = Some(result);
                         if let Some(reason) = llm_retired {
-                            self.reason = Some(reason);
+                            self.mode = Mode::SearchOnly(Some(reason));
                         }
                     }
                 }
@@ -417,7 +504,7 @@ pub(crate) fn test_window(
             input: String::new(),
             last_result: None,
             phase: HelpAskPhase::Preparing,
-            reason: None,
+            mode: Mode::SearchOnly(None),
             preparation: HelpPreparation::Configured,
             session: HelpSession {
                 commands: Some(tx),
@@ -716,7 +803,7 @@ mod tests {
                 ))))
                 .unwrap();
             window.poll();
-            assert_eq!(window.reason, None);
+            assert_eq!(window.mode, Mode::SearchOnly(None));
         }
     }
 }

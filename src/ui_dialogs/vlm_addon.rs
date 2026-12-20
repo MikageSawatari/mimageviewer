@@ -99,6 +99,32 @@ impl VlmSetup {
         }
     }
 
+    pub(crate) fn help_reserved(&self) -> bool {
+        matches!(&self.dialog, Some(Dialog::Running(targets)) if !targets.paths.is_empty())
+    }
+    pub(crate) fn help_pack_changing(&self) -> bool {
+        self.addon.operation() != AddonOperation::None
+    }
+    pub(crate) fn help_configuration(&self) -> Option<crate::help_ask::Configure> {
+        use crate::help_ask::{Configure, SearchOnlyReason as R};
+        if !self.addon.has_scanned() || self.addon.is_scanning() {
+            return None;
+        }
+        let gpu = match &self.gpu {
+            GpuProbe::Unchecked | GpuProbe::Checking(_) => return None,
+            GpuProbe::Ready(Err(_)) => return Some(Configure::SearchOnly(Some(R::GpuFailed))),
+            GpuProbe::Ready(Ok(GpuDetection::Device(gpu))) if gpu.is_eligible() => gpu,
+            _ => return Some(Configure::SearchOnly(Some(R::GpuIneligible))),
+        };
+        match (self.addon.status(), gpu.device.as_ref()) {
+            (AddonStatus::Valid { model_path, .. }, Some(device)) => Some(Configure::Chat {
+                model_path: model_path.clone(),
+                device_luid: device.luid.clone(),
+            }),
+            _ => Some(Configure::SearchOnly(Some(R::ModelMissing))),
+        }
+    }
+
     fn installed(&mut self, cancelling: bool) -> Option<CaptionTargets> {
         let targets = match self.dialog.take() {
             Some(Dialog::Running(paths)) if !cancelling => Some(paths),
@@ -125,7 +151,7 @@ impl VlmSetup {
             || matches!(self.gpu, GpuProbe::Checking(_))
     }
 
-    fn ensure_checked(&mut self, ctx: &egui::Context) {
+    pub(crate) fn ensure_checked(&mut self, ctx: &egui::Context) {
         self.addon.request_scan();
         if matches!(self.gpu, GpuProbe::Unchecked) {
             let (tx, rx) = mpsc::channel();
@@ -226,6 +252,9 @@ impl App {
         ctx: &egui::Context,
         targets: CaptionTargets,
     ) {
+        if self.help_ask.is_some() {
+            return;
+        }
         // Both creation and settings requests enter here, including queued requests.
         if self.caption_delete.is_some() {
             self.show_feedback_result(
@@ -426,6 +455,7 @@ impl App {
                 self.vlm_setup.dialog = Some(Dialog::Unsupported(GPU_REQUIREMENTS_REASON.into()));
             }
         }
+        self.poll_help_preparation();
         if self.vlm_setup.addon.operation() != AddonOperation::None
             || self.vlm_setup.addon.is_scanning()
             || matches!(self.vlm_setup.gpu, GpuProbe::Checking(_))
@@ -1248,5 +1278,114 @@ mod backdrop_tests {
                 Some(other)
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod help_preparation_tests {
+    use super::*;
+    use crate::help_ask::{Configure, SearchOnlyReason as R};
+    #[test]
+    fn help_gpu_and_model_reasons_wait_for_scan_and_probe() {
+        let mut setup = VlmSetup::default();
+        assert!(setup.help_configuration().is_none());
+        setup.addon.set_status_for_test(AddonStatus::Missing);
+        assert!(setup.help_configuration().is_none());
+        setup.gpu = GpuProbe::Ready(Err("synthetic".into()));
+        assert!(matches!(
+            setup.help_configuration(),
+            Some(Configure::SearchOnly(Some(R::GpuFailed)))
+        ));
+        setup.gpu = GpuProbe::Ready(Ok(GpuDetection::VulkanLoaderUnavailable));
+        assert!(matches!(
+            setup.help_configuration(),
+            Some(Configure::SearchOnly(Some(R::GpuIneligible)))
+        ));
+        let gpu = crate::ai::vlm_worker::GpuDecision {
+            device: Some(crate::ai::vlm_worker::Adapter {
+                name: "fake".into(),
+                luid: "00000000:00000001".into(),
+                dedicated_bytes: 8589934592,
+                software: false,
+            }),
+            vulkan_available: true,
+            vram_total_bytes: 8589934592,
+        };
+        setup.gpu = GpuProbe::Ready(Ok(GpuDetection::Device(gpu)));
+        assert!(matches!(
+            setup.help_configuration(),
+            Some(Configure::SearchOnly(Some(R::ModelMissing)))
+        ));
+        setup.addon.set_status_for_test(AddonStatus::Valid {
+            model_id: "fake".into(),
+            bytes: 1,
+            model_path: "model".into(),
+            mmproj_path: None,
+        });
+        assert!(matches!(
+            setup.help_configuration(),
+            Some(Configure::Chat { .. })
+        ));
+    }
+    #[test]
+    fn help_caption_reservation_and_all_pack_operations() {
+        let mut setup = VlmSetup::default();
+        setup.dialog = Some(Dialog::Running(Vec::new().into()));
+        assert!(!setup.help_reserved());
+        setup.dialog = Some(Dialog::Running(vec![PathBuf::from("fake")].into()));
+        assert!(setup.help_reserved());
+        for operation in [
+            AddonOperation::Installing,
+            AddonOperation::Cancelling,
+            AddonOperation::Removing,
+            AddonOperation::None,
+        ] {
+            setup.addon.set_operation_for_test(operation);
+            assert_eq!(
+                setup.help_pack_changing(),
+                operation != AddonOperation::None
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod help_admission_tests {
+    use super::*;
+    use crate::help_ask::{Mode, SearchOnlyReason};
+    #[test]
+    fn help_cheap_reasons_skip_gpu_and_scan_and_prioritize_reservation() {
+        for reserved in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            app.vlm_setup
+                .addon
+                .set_operation_for_test(AddonOperation::Cancelling);
+            if reserved {
+                app.vlm_setup.dialog = Some(Dialog::Running(vec![PathBuf::from("fake")].into()));
+            }
+            app.open_help_ask(&egui::Context::default());
+            let window = app.help_ask.as_ref().expect("help admission");
+            assert_eq!(
+                window.mode,
+                Mode::SearchOnly(Some(if reserved {
+                    SearchOnlyReason::JobRunning
+                } else {
+                    SearchOnlyReason::PackChanging
+                }))
+            );
+            assert!(matches!(app.vlm_setup.gpu, GpuProbe::Unchecked));
+            assert!(!app.vlm_setup.addon.is_scanning());
+        }
+    }
+    #[test]
+    fn help_window_rejects_new_caption_setup_before_probe() {
+        let mut app = crate::app::setup_app_for_test();
+        let (window, _commands, _events, _) = crate::help_ask::test_window(None);
+        app.help_ask = Some(window);
+        app.request_vlm_caption_setup(&egui::Context::default(), vec![PathBuf::from("fake")]);
+        assert!(app.caption_job.is_none());
+        assert!(app.vlm_setup.dialog.is_none());
+        assert!(matches!(app.vlm_setup.gpu, GpuProbe::Unchecked));
+        assert!(!app.vlm_setup.addon.is_scanning());
     }
 }

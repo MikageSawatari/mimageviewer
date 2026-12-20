@@ -1,6 +1,12 @@
 # UI スレッドの応答性 (Ctrl+↑↓ 連打が引っかからないために)
 
-## マニュアルの検索 (§1.1124 段 A、検証待ち)
+## マニュアルの検索と答え (§1.1124、検証待ち)
+
+段 B の worker の解決・起動・hello・load・complete と引用検証も session thread で行う。
+UI は既存 poll_vlm_setup による GPU/モデルの判定結果と session の通知だけを採用する。
+窓を開かない経路からヘルプの判定・推論は始めない。kill handle は hello より前に共通
+WorkerLifetime に公開し、閉じる際に UI で join やプロセスの終了待ちは行わない。
+質問・抜粋・答えはログや perf に渡さない。まれな失敗は通知と場所の検索へ戻す扱いで、再試行しない。
 
 `help-session` は窓を開いたときだけ起動する thread 一本。BM25 の表の初回作成と検索を所有し、
 表は process の OnceLock で再利用する。UI は入力・単一要求の送信と描画時の try_recv だけで、表を引かない。

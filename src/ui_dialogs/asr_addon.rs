@@ -35,6 +35,9 @@ pub(crate) struct AsrSetup {
 }
 
 impl AsrSetup {
+    pub(crate) fn help_reserved(&self) -> bool {
+        matches!(&self.dialog, Some(Dialog::Downloading(targets)) if !targets.paths.is_empty())
+    }
     pub(crate) fn modal_open(&self) -> bool {
         matches!(
             self.dialog,
@@ -70,6 +73,9 @@ impl AsrSetup {
 
 impl App {
     pub(crate) fn request_asr_setup(&mut self, ctx: &egui::Context, targets: TranscriptTargets) {
+        if self.help_ask.is_some() {
+            return;
+        }
         if self.transcript_delete.is_some() {
             return;
         }
@@ -478,5 +484,43 @@ mod footprint_tests {
                 AddonOperation::None,
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod help_reservation_tests {
+    use super::*;
+    #[test]
+    fn help_asr_reservation_requires_remaining_targets() {
+        let mut s = AsrSetup::default();
+        s.dialog = Some(Dialog::Downloading(TranscriptTargets::default()));
+        assert!(!s.help_reserved());
+        s.dialog = Some(Dialog::Downloading(TranscriptTargets {
+            paths: vec![std::path::PathBuf::from("synthetic").into()],
+            unsupported: 0,
+        }));
+        assert!(s.help_reserved());
+    }
+}
+
+#[cfg(test)]
+mod help_admission_tests {
+    use super::*;
+    #[test]
+    fn help_window_rejects_new_transcript_setup_before_probe() {
+        let mut app = crate::app::setup_app_for_test();
+        let (window, _commands, _events, _) = crate::help_ask::test_window(None);
+        app.help_ask = Some(window);
+        app.request_asr_setup(
+            &egui::Context::default(),
+            TranscriptTargets {
+                paths: vec![std::path::PathBuf::from("fake").into()],
+                unsupported: 0,
+            },
+        );
+        assert!(app.transcript_job.is_none());
+        assert!(app.asr_setup.dialog.is_none());
+        assert!(matches!(app.asr_setup.gpu, Probe::Unchecked));
+        assert!(!app.asr_setup.addon.is_scanning());
     }
 }

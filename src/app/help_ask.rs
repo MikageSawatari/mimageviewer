@@ -9,6 +9,22 @@ pub(crate) enum HelpAskBlock {
 }
 
 impl App {
+    pub(crate) fn poll_help_preparation(&mut self) {
+        use crate::help_ask::HelpPreparation;
+        if !self
+            .help_ask
+            .as_ref()
+            .is_some_and(|w| matches!(w.preparation, HelpPreparation::Checking))
+        {
+            return;
+        }
+        if let Some(configure) = self.vlm_setup.help_configuration() {
+            let window = self.help_ask.as_mut().unwrap();
+            window.preparation = HelpPreparation::Decided(configure);
+            window.configure_if_decided();
+        }
+    }
+
     pub(crate) fn help_ask_block(&self, ctx: &egui::Context) -> Option<HelpAskBlock> {
         if ctx.viewport_id() != egui::ViewportId::ROOT
             || self.startup_notice_viewer_open()
@@ -87,7 +103,32 @@ impl App {
             return;
         }
         match crate::help_ask::HelpAskWindow::open(ctx, lease) {
-            Ok(window) => self.help_ask = Some(window),
+            Ok(mut window) => {
+                use crate::help_ask::{Configure, HelpPreparation, SearchOnlyReason as R};
+                #[cfg(windows)]
+                let reason = if self.caption_job.is_some()
+                    || self.transcript_job.is_some()
+                    || self.vlm_setup.help_reserved()
+                    || self.asr_setup.help_reserved()
+                {
+                    Some(R::JobRunning)
+                } else if self.vlm_setup.help_pack_changing() {
+                    Some(R::PackChanging)
+                } else {
+                    None
+                };
+                #[cfg(not(windows))]
+                let reason = Some(R::GpuIneligible);
+                if let Some(reason) = reason {
+                    window.preparation =
+                        HelpPreparation::Decided(Configure::SearchOnly(Some(reason)));
+                    window.configure_if_decided();
+                } else {
+                    self.vlm_setup.ensure_checked(ctx);
+                }
+                self.help_ask = Some(window);
+                self.poll_help_preparation();
+            }
             Err(_) => {
                 crate::logger::log("help: session thread startup failed");
                 self.show_feedback_toast(

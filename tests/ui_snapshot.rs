@@ -7395,3 +7395,15 @@ fn audio_effects_hud_states_light() {
         mimageviewer::os_theme::ResolvedTheme::Light, egui::vec2(220.0, 80.0), None,
         mimageviewer::video::native_presenter::draw_audio_effects_snapshot_fixture);
 }
+
+#[test]
+fn help_ask_chat_small_screen() {
+    let mut h = test_ui::builder().with_size(egui::vec2(1093.0, 614.0))
+        .with_context_setup(|ctx| { install_app_fonts(ctx); mimageviewer::os_theme::apply_resolved(ctx, mimageviewer::os_theme::ResolvedTheme::Light); })
+        .build_ui(|ui| mimageviewer::draw_help_ask_chat_snapshot_fixture(ui.ctx()));
+    h.run_steps(6);
+    for label in ["????", "???"] {
+        assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0,614.0)).contains_rect(h.get_by_label(label).rect()));
+    }
+    h.snapshot("help_ask_chat_small_screen");
+}

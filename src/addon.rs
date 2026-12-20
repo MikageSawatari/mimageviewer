@@ -923,6 +923,10 @@ impl ModelAddon {
     pub fn progress(&self) -> &InstallProgress {
         &self.progress
     }
+    pub(crate) fn has_scanned(&self) -> bool {
+        self.scanned
+    }
+
     pub fn is_scanning(&self) -> bool {
         matches!(self.state, WorkerState::Scanning(_))
     }

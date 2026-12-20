@@ -27,6 +27,8 @@ pub(crate) mod gpu_pressure;
 mod inference_failure;
 pub(crate) use inference_failure::{failed_due_to_device_loss, inference_lost_device};
 #[cfg(windows)]
+pub(crate) mod chat_worker;
+#[cfg(windows)]
 pub(crate) mod image_job_input;
 pub(crate) mod job_item_timing;
 pub mod model_catalog;

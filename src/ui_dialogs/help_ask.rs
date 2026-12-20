@@ -4,6 +4,7 @@ use crate::help_ask::{HelpAskPhase, HelpAskResult, SearchOnlyReason};
 pub(crate) struct HelpUiAction {
     close: bool,
     submit: bool,
+    settings: bool,
 }
 
 use crate::help_ask::input_id;
@@ -13,11 +14,15 @@ fn draw_window(
     input: &mut String,
     phase: &HelpAskPhase,
     result: Option<&HelpAskResult>,
-    reason: Option<SearchOnlyReason>,
+    mode: crate::help_ask::Mode,
     enter: bool,
     escape: bool,
     open_url: &mut dyn FnMut(&str),
 ) -> HelpUiAction {
+    let reason = match mode {
+        crate::help_ask::Mode::SearchOnly(reason) => reason,
+        crate::help_ask::Mode::Chat => None,
+    };
     let modal = ModalWindow::new(egui::Id::unique("help_ask_window"));
     let backdrop = egui::Id::unique("help_ask_backdrop");
     modal.show_backdrop(ctx, backdrop);
@@ -27,6 +32,7 @@ fn draw_window(
     let mut action = HelpUiAction {
         close: top && escape,
         submit: false,
+        settings: false,
     };
     let screen = ctx.content_rect();
     let width = (screen.width() - 96.0).clamp(240.0, 660.0);
@@ -42,8 +48,19 @@ fn draw_window(
         .show(ctx, |ui| {
             let scroll = &mut ui.spacing_mut().scroll;
             scroll.floating_allocated_width = scroll.bar_inner_margin + scroll.bar_width;
-            if reason.is_some() {
-                ui.weak("AI の準備に失敗しました。場所の検索は使えます");
+            if let Some(reason) = reason {
+                ui.weak(match reason {
+                    SearchOnlyReason::LlmFailed => "AI の準備に失敗しました。場所の検索は使えます",
+                    SearchOnlyReason::JobRunning => "AI 説明文・文字起こしの作成中は、答えの文は出せません",
+                    SearchOnlyReason::PackChanging => "AI 説明文のモデルの取得・削除の途中は、答えの文は出せません",
+                    SearchOnlyReason::GpuIneligible => "この PC では答えの文は出せません (Vulkan 対応で VRAM 8GB 以上が必要)。場所の検索は使えます",
+                    SearchOnlyReason::GpuFailed => "AI の準備に失敗しました。場所の検索は使えます。mIV を起動し直すと判定し直します",
+                    SearchOnlyReason::ModelMissing => "答えの文を出すには AI 説明文のモデル (約 3.5GB) が要ります",
+                });
+                if reason == SearchOnlyReason::ModelMissing && ui.button("設定を開く").clicked() {
+                    action.settings = true;
+                    action.close = true;
+                }
             }
             ui.label("知りたいことを書いてください");
             ui.add_enabled_ui(phase.accepts_question(), |ui| {
@@ -79,7 +96,10 @@ fn draw_window(
                 .interact_size
                 .y
                 .max(ui.text_style_height(&egui::TextStyle::Body));
-            let reserved = row * 2.0 + ui.spacing().item_spacing.y * 3.0;
+            let caution = matches!(mode, crate::help_ask::Mode::Chat);
+            let caution_text = "答えはマニュアルの抜粋から AI が作ったもので、誤りがあり得ます。";
+            let caution_height = if caution { ui.fonts_mut(|f| f.layout(caution_text.into(), egui::TextStyle::Body.resolve(ui.style()), ui.visuals().weak_text_color(), ui.available_width())).size().y + ui.spacing().item_spacing.y } else { 0.0 };
+            let reserved = row * 2.0 + ui.spacing().item_spacing.y * 3.0 + caution_height;
             let height = (ui.available_height() - reserved).max(row);
             egui::ScrollArea::vertical()
                 .id_salt("help_ask_results")
@@ -88,15 +108,26 @@ fn draw_window(
                 .show(ui, |ui| {
                     match phase {
                         HelpAskPhase::Preparing | HelpAskPhase::PreparingWithQuestion { .. } => {
-                            ui.label("マニュアルを準備しています…");
+                            if matches!(mode, crate::help_ask::Mode::Chat) {
+                                ui.label("AI を準備しています… 初めては 1 分ほどかかります");
+                            } else { ui.label("マニュアルを準備しています…"); }
                         }
                         HelpAskPhase::Working { .. } => {
-                            ui.label("マニュアルを探しています…");
+                            if matches!(mode, crate::help_ask::Mode::Chat) {
+                                ui.label("マニュアルから答えを作っています…");
+                            } else { ui.label("マニュアルを探しています…"); }
                         }
                         HelpAskPhase::Idle => {}
                     }
                     if let Some(result) = result {
-                        if result.places.is_empty() {
+                        let declined = matches!(result.status, crate::help_ask::AnswerStatus::ModelDeclined | crate::help_ask::AnswerStatus::NoCitation | crate::help_ask::AnswerStatus::NoExcerpts);
+                        if let Some(answer) = &result.answer { ui.label(answer); }
+                        if declined {
+                            ui.label("マニュアルに、はっきりした答えが見つかりませんでした。近い場所:");
+                            manual_link(ui, "トラブルシューティング", "troubleshooting.html", None, open_url);
+                            manual_link(ui, "よくある質問", "faq.html", None, open_url);
+                        }
+                        if result.places.is_empty() && !declined {
                             ui.label("マニュアルに、近い場所が見つかりませんでした");
                             manual_link(
                                 ui,
@@ -106,7 +137,7 @@ fn draw_window(
                                 open_url,
                             );
                             manual_link(ui, "よくある質問", "faq.html", None, open_url);
-                        } else {
+                        } else if !result.places.is_empty() {
                             ui.heading("マニュアルの場所");
                             for place in &result.places {
                                 if ui
@@ -122,6 +153,7 @@ fn draw_window(
                         }
                     }
                 });
+            if caution { ui.weak(caution_text); }
             manual_link(
                 ui,
                 "詳しく知りたいとき: AI アプリと mIV を連携する",
@@ -184,7 +216,7 @@ impl crate::app::App {
             &mut window.input,
             &window.phase,
             window.last_result.as_ref(),
-            window.reason,
+            window.mode,
             enter,
             escape,
             open_url,
@@ -192,6 +224,9 @@ impl crate::app::App {
         let submitted = !action.close && action.submit && window.submit();
         if action.close {
             self.help_ask.take();
+            if action.settings {
+                self.open_preferences_page(super::preferences::PreferencesPage::AiCaption);
+            }
         } else if submitted {
             self.finish_text_input_submit(ctx, input_id());
         }
@@ -217,13 +252,14 @@ pub fn draw_help_ask_snapshot_fixture(ctx: &egui::Context) {
             section: &PAGES[0].sections[0],
             score: 1.0,
         }],
+        ..Default::default()
     };
     draw_window(
         ctx,
         &mut "パノラマを見たい".to_owned(),
         &HelpAskPhase::Idle,
         Some(&result),
-        None,
+        crate::help_ask::Mode::SearchOnly(None),
         false,
         false,
         &mut |_| {},
@@ -430,4 +466,40 @@ mod tests {
         assert!(should_submit(false, false, true));
         assert!(!should_submit(true, false, false)); // IME-confirmation helper returned false
     }
+}
+
+#[doc(hidden)]
+pub fn draw_help_ask_chat_snapshot_fixture(ctx: &egui::Context) {
+    static PAGES: &[help_index::HelpPage] = &[help_index::HelpPage {
+        id: "index.html",
+        title: "マニュアル",
+        sections: &[help_index::HelpSection {
+            id: "index.html#ask-manual",
+            heading: "マニュアルに質問する",
+            parts: &["ヘルプメニューから開きます。"],
+            aliases: &[],
+        }],
+    }];
+    let result = HelpAskResult {
+        places: vec![help_index::SectionRef {
+            page: &PAGES[0],
+            section: &PAGES[0].sections[0],
+            score: 1.0,
+        }],
+        answer: Some(
+            "ヘルプメニューからマニュアルを開けます。知りたい機能の見出しを選んでください。".into(),
+        ),
+        status: crate::help_ask::AnswerStatus::Answer,
+        ..Default::default()
+    };
+    draw_window(
+        ctx,
+        &mut "マニュアルを開きたい".into(),
+        &HelpAskPhase::Idle,
+        Some(&result),
+        crate::help_ask::Mode::Chat,
+        false,
+        false,
+        &mut |_| {},
+    );
 }

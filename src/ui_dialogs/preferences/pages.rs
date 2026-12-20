@@ -9052,6 +9052,7 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
 
 /// Cached VLM model/GPU view. All management work is dispatched by App.
 pub(super) fn page_ai_caption(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    ui.label("このモデルは「マニュアルに質問」の答えの文にも使います");
     anchored(ui, state, "ai-caption/manage", |ui, state| {
         let (download, remove, folder) =
             super::super::vlm_addon::draw_preferences(ui, &state.vlm_view);

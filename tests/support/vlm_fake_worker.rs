@@ -98,7 +98,8 @@ fn main() {
         );
         return;
     }
-    assert!(args.iter().any(|arg| arg == "--serve"));
+    let chat = args.iter().any(|arg| arg == "--chat-serve");
+    assert!(chat || args.iter().any(|arg| arg == "--serve"));
     let option = |name: &str| {
         args.windows(2)
             .find(|pair| pair[0] == name)
@@ -119,8 +120,9 @@ fn main() {
             if mode == "stall-hello" {
                 stall();
             }
-            let version = if mode == "hello-version" { 999 } else { 2 };
+            let version = if mode == "hello-version" { 999 } else if chat { 1 } else { 2 };
             let prompt = if mode == "hello-prompt" { "999" } else { "1" };
+            let role = if chat { if mode == "hello-role" { ",\"role\":\"asr\"" } else { ",\"role\":\"chat\"" } } else { "" };
             let prompt_field = if mode == "hello-missing-prompt" {
                 String::new()
             } else {
@@ -129,7 +131,7 @@ fn main() {
             send(
                 &mut output,
                 &format!(
-                    "{{\"type\":\"hello\",\"protocol_version\":{version},\"source_identity\":\"fake-worker-v1\"{prompt_field}}}"
+                    "{{\"type\":\"hello\",\"protocol_version\":{version},\"source_identity\":\"fake-worker-v1\"{prompt_field}{role}}}"
                 ),
                 &[],
             );
@@ -167,6 +169,18 @@ fn main() {
             if mode == "stall-read" {
                 stall();
             }
+        } else if kind.starts_with("\"complete\"") {
+            captions += 1;
+            if mode == "stall-complete" || (mode == "stall-second-complete" && captions == 2) { stall(); }
+            if mode == "disconnect-complete" { return; }
+            if mode == "exit-complete" { std::process::exit(42); }
+            let seq = integer(&json,"seq") + u64::from(mode == "wrong-seq");
+            let requested = if field(&json,"kind").starts_with("\"terms\"") { "terms" } else { "answer" };
+            let kind = if mode == "wrong-kind" { "other" } else { requested };
+            let response_type = if mode == "wrong-type" { "caption" } else { "complete" };
+            let status = match mode.as_str() { "fatal" => "fatal", "truncated" => "truncated", "input_too_long" => "input_too_long", _ => "ok" };
+            let text = if mode == "bad-json" { "bad" } else if requested == "terms" { "[\"help\"]" } else { r#"{"found":true,"answer":"answer","cited":[1]}"# };
+            send(&mut output, &format!(r#"{{"type":"{response_type}","seq":{seq},"kind":"{kind}","status":"{status}","text":{},"prompt_tokens":12,"generated_tokens":8,"wall_s":0.1}}"#, quote_json(text)), &[]);
         } else if kind.starts_with("\"caption\"") {
             let id = integer(&json, "request_id");
             let width = integer(&json, "width");

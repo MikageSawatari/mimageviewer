@@ -11,7 +11,14 @@ App の `help_ask` が root のモーダルと session の寿命を所有する�
 OnceLock に保持する。Configure/Ready は一度、質問は一つずつ。閉じると共通 WorkerLifetime に終了を要求し、
 送信口、その後 Remote LocalModalLease を落とす。UI は join しない。
 受付済みの開く処理がある間は開かず、表示中は共通モーダルと文書オープンの両判定で新規受付を止める。
-履歴・設定・DB は追加しない。段 B の client と条件判定は未実装。
+履歴・設定・DB は追加しない。
+
+段 B の実装 (検証待ち) では、App が作成中・作成予約・パック変更を先に確認し、該当しない窓だけ
+既存 VlmSetup の GPU 判定とモデル走査を始める。結果は poll_vlm_setup から HelpPreparation に渡す。
+session thread が ChatWorkerClient と text-only の `--chat-serve` を所有し、検索語、検索、抜粋、
+JSON の答え、引用検証を直列に行う。指示文と組み立ては `help_ask_chat.rs` に集約する。
+入力超過・生成上限・JSON の不正はその質問だけ段 A に戻す。通信・相関・時間切れ・fatal は
+client を終了し、その窓を段 A に固定する。DirectML のセッションには触れない。
 
 ## 持ち込みアップスケールの登録表 (§1.1073 段3、実装済み・検証待ち)
 

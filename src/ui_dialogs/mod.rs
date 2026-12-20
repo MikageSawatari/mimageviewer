@@ -742,3 +742,5 @@ pub(crate) fn draw_mouse_nav_migration_dialog(
 
     choice
 }
+
+pub use help_ask::draw_help_ask_chat_snapshot_fixture;

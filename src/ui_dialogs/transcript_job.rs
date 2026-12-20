@@ -329,6 +329,9 @@ impl App {
         targets: TranscriptTargets,
         config: TranscriptWorkerConfig,
     ) {
+        if self.help_ask.is_some() {
+            return;
+        }
         if self.transcript_delete.is_some()
             || self.transcript_job.is_some()
             || targets.paths.is_empty()
