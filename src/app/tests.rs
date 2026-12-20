@@ -87782,10 +87782,21 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             Some(crate::filename_stack_ui::GridItemInputBlock::ViewOrderRefreshScan)
         );
         let generation = app.items_generation;
+        assert!(app.queue_recognized_detached_right_drag_command(
+            window_id,
+            passive_rotate_command(),
+            "scan_refusal"
+        ));
         let frame = ctx.run_ui(Default::default(), |_| {
             ctx.show_viewport_deferred(old.viewport_id(), Default::default(), |_, _| {});
-            assert!(!app.activate_detached_image_window_snapshot(&ctx, window_id));
+            assert!(!app.commit_pending_deferred_detached_window_activation(&ctx));
         });
+        assert!(
+            app.detached_window_manager
+                .activation_intent(window_id)
+                .is_none()
+        );
+        assert!(app.rotation_cache.is_empty());
         assert!(app.fs_viewport_output.unwrap().same_output(&old));
         assert!(matches!(
             app.fs_viewport_output,
@@ -87846,8 +87857,13 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         assert!(!app.view_order_refresh_scan_pending());
         let target = app.resolve_viewer_sync_stamp_idx(&stamp).unwrap();
         insert_static_fs_entry(&mut app, &ctx, target, "resume_scan_retry");
+        assert!(app.queue_recognized_detached_right_drag_command(
+            window_id,
+            passive_rotate_command(),
+            "scan_retry"
+        ));
         let frame = ctx.run_ui(Default::default(), |_| {
-            assert!(app.activate_detached_image_window_snapshot(&ctx, window_id));
+            assert!(app.commit_pending_deferred_detached_window_activation(&ctx));
         });
         assert_eq!(app.fullscreen_idx, Some(target));
         assert_eq!(app.detached_viewer_window_id(), Some(window_id));
@@ -87861,6 +87877,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 .all(|window| window.id != window_id)
         );
         frame.drop_without_applying_deltas();
+        execute_main_resume_command_once(&mut app, &ctx, target, window_id);
     }
 
     #[test]
@@ -87964,6 +87981,243 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 .all(|window| window.id != window_id)
         );
         frame.drop_without_applying_deltas();
+    }
+
+    fn passive_plain_command_fixture() -> (AppTestEnv, egui::Context, u64, usize, PathBuf) {
+        let mut app = setup_app();
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let folder = app.tmp.path().join("command-resume");
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("a.png");
+        std::fs::write(&path, b"image fixture").unwrap();
+        app.current_folder = Some(folder.clone());
+        let image = push_image(&mut app, path.to_str().unwrap());
+        app.finish_page_identity_preparation_for_test();
+        insert_static_fs_entry(&mut app, &ctx, image, "command_resume_snapshot");
+        app.settings.detached_viewer_open_images_in_window = true;
+        app.fullscreen_idx = Some(image);
+        app.viewer_presentation = ViewerPresentation::DetachedWindow;
+        app.detached_viewer_independent_active = true;
+        let window_id = app.ensure_detached_viewer_window_id();
+        app.begin_mounted_detached_session_for_test(window_id, DetachedSource::Image);
+        app.fs_viewport_output = Some(ShownViewportOutput::Detached { window_id });
+        assert!(app.preserve_active_detached_image_window_for_main_context_change());
+        app.close_fullscreen();
+        assert_eq!(
+            app.detached_window_state(window_id),
+            Some(DetachedWindowState::Parked)
+        );
+        assert!(app.locate_window_context(window_id).is_none());
+        app.viewer_presentation = ViewerPresentation::Fullscreen;
+        app.fs_viewport_generation = 91;
+        let old = ShownViewportOutput::Standalone {
+            owner: app.viewer_context_main(),
+            generation: 91,
+            recreate_after_hide: true,
+        };
+        app.fs_viewport_output = Some(old);
+        ctx.run_ui(Default::default(), |_| {
+            ctx.show_viewport_deferred(old.viewport_id(), Default::default(), |_, _| {});
+        })
+        .drop_without_applying_deltas();
+        app.fullscreen_viewport_binding =
+            viewport_retirement::ViewportCommandBinding::capture(&ctx, old.viewport_id());
+        (app, ctx, window_id, image, folder)
+    }
+
+    fn execute_main_resume_command_once(
+        app: &mut App,
+        ctx: &egui::Context,
+        image: usize,
+        window_id: u64,
+    ) {
+        assert_eq!(app.active_detached_window_id(), Some(window_id));
+        assert_eq!(app.projected_viewer_context_id(), app.viewer_context_main());
+        assert!(!app.active_detached_context_is_at_rest());
+        assert_eq!(app.get_rotation(image), crate::rotation_db::Rotation::None);
+        let (_, logs) = crate::logger::capture_for_test(|| {
+            for _ in 0..2 {
+                ctx.run_ui(Default::default(), |ui| {
+                    app.update_active_viewer_context(ui, None);
+                })
+                .drop_without_applying_deltas();
+            }
+        });
+        assert_eq!(
+            logs.iter()
+                .filter(|line| line.contains("right_drag_command_execute"))
+                .count(),
+            1
+        );
+        assert_eq!(app.get_rotation(image), crate::rotation_db::Rotation::Cw90);
+        assert!(
+            app.detached_window_manager
+                .activation_intent(window_id)
+                .is_none()
+        );
+        assert!(!app.commit_pending_deferred_detached_window_activation(ctx));
+        assert_eq!(app.get_rotation(image), crate::rotation_db::Rotation::Cw90);
+    }
+
+    #[test]
+    fn plain_snapshot_command_sync_main_mount_executes_exactly_once() {
+        let (mut app, ctx, window_id, image, _) = passive_plain_command_fixture();
+        assert!(app.queue_recognized_detached_right_drag_command(
+            window_id,
+            passive_rotate_command(),
+            "sync_resume"
+        ));
+        ctx.run_ui(Default::default(), |_| {
+            assert!(app.commit_pending_deferred_detached_window_activation(&ctx));
+        })
+        .drop_without_applying_deltas();
+        assert!(matches!(
+            app.detached_window_manager.activation_intent(window_id),
+            Some(DetachedActivationIntent::RightDrag(
+                PendingRightDragCommand::PendingExecution { .. }
+            ))
+        ));
+        execute_main_resume_command_once(&mut app, &ctx, image, window_id);
+    }
+
+    #[test]
+    fn plain_snapshot_command_sidecar_acceptance_retains_command_until_actual_commit() {
+        let (mut app, ctx, window_id, image, folder) = passive_plain_command_fixture();
+        let _thumb_rx = app.activate_live_main_sidecar_restore_for_test(folder);
+        assert!(app.queue_recognized_detached_right_drag_command(
+            window_id,
+            passive_rotate_command(),
+            "async_resume"
+        ));
+        ctx.run_ui(Default::default(), |_| {
+            assert!(!app.commit_pending_deferred_detached_window_activation(&ctx));
+        })
+        .drop_without_applying_deltas();
+        assert!(app.sidecar_restore_deferred_fullscreen_wait_active());
+        assert!(matches!(
+            app.detached_window_manager.activation_intent(window_id),
+            Some(DetachedActivationIntent::RightDrag(
+                PendingRightDragCommand::Activating { .. }
+            ))
+        ));
+        assert_eq!(
+            app.detached_window_state(window_id),
+            Some(DetachedWindowState::Parked)
+        );
+        assert!(app.active_detached_session.is_none());
+        assert_eq!(app.get_rotation(image), crate::rotation_db::Rotation::None);
+        ctx.run_ui(Default::default(), |_| {
+            app.poll_sidecar_restore(&ctx);
+        })
+        .drop_without_applying_deltas();
+        assert!(matches!(
+            app.detached_window_manager.activation_intent(window_id),
+            Some(DetachedActivationIntent::RightDrag(
+                PendingRightDragCommand::PendingExecution { .. }
+            ))
+        ));
+        execute_main_resume_command_once(&mut app, &ctx, image, window_id);
+    }
+
+    #[test]
+    fn plain_snapshot_command_cancel_or_target_close_discards_deferred_operation() {
+        for close_target in [false, true] {
+            let (mut app, ctx, window_id, image, folder) = passive_plain_command_fixture();
+            let _thumb_rx = app.activate_live_main_sidecar_restore_for_test(folder);
+            assert!(app.queue_recognized_detached_right_drag_command(
+                window_id,
+                passive_rotate_command(),
+                "cancel_resume"
+            ));
+            ctx.run_ui(Default::default(), |_| {
+                assert!(!app.commit_pending_deferred_detached_window_activation(&ctx));
+            })
+            .drop_without_applying_deltas();
+            assert!(app.sidecar_restore_deferred_fullscreen_wait_active());
+            assert!(matches!(
+                app.detached_window_manager.activation_intent(window_id),
+                Some(DetachedActivationIntent::RightDrag(
+                    PendingRightDragCommand::Activating { .. }
+                ))
+            ));
+            if close_target {
+                app.close_detached_image_windows_by_ids(
+                    &ctx,
+                    &[window_id],
+                    "cancel_command_target",
+                    None,
+                );
+            } else {
+                app.cancel_sidecar_restore_fullscreen_reopen();
+            }
+            assert!(
+                app.detached_window_manager
+                    .activation_intent(window_id)
+                    .is_none()
+            );
+            ctx.run_ui(Default::default(), |ui| {
+                app.poll_sidecar_restore(ui.ctx());
+                app.update_active_viewer_context(ui, None);
+            })
+            .drop_without_applying_deltas();
+            assert_eq!(app.get_rotation(image), crate::rotation_db::Rotation::None);
+            assert!(app.active_detached_session.is_none());
+        }
+    }
+
+    #[test]
+    fn plain_snapshot_command_old_completion_cannot_complete_a_new_same_window_request() {
+        let (mut app, ctx, window_id, image, folder) = passive_plain_command_fixture();
+        let _thumb_rx = app.activate_live_main_sidecar_restore_for_test(folder);
+        assert!(app.queue_recognized_detached_right_drag_command(
+            window_id,
+            passive_rotate_command(),
+            "old_request"
+        ));
+        assert!(!app.commit_pending_deferred_detached_window_activation(&ctx));
+        assert!(app.sidecar_restore_deferred_fullscreen_wait_active());
+        let old_requests = app.detached_window_manager.activating_detached_commands();
+        assert_eq!(old_requests.len(), 1);
+        assert_eq!(old_requests[0].0, window_id);
+        let old_token = old_requests[0].1;
+        app.cancel_sidecar_restore_fullscreen_reopen();
+        assert!(
+            app.detached_window_manager
+                .activation_intent(window_id)
+                .is_none()
+        );
+
+        // The payload is deliberately identical. Only the activation request identity differs.
+        assert!(app.queue_recognized_detached_right_drag_command(
+            window_id,
+            passive_rotate_command(),
+            "new_request"
+        ));
+        assert!(!app.commit_pending_deferred_detached_window_activation(&ctx));
+        assert!(app.sidecar_restore_deferred_fullscreen_wait_active());
+        let current = app.detached_window_manager.activating_detached_commands();
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0].0, window_id);
+        assert_ne!(current[0].1, old_token);
+        assert!(
+            !app.detached_window_manager
+                .complete_activating_detached_command(window_id, old_token)
+        );
+        assert!(
+            !app.detached_window_manager
+                .discard_activating_detached_command(window_id, old_token)
+        );
+        assert_eq!(
+            app.detached_window_manager.activating_detached_commands(),
+            current
+        );
+        assert_eq!(app.get_rotation(image), crate::rotation_db::Rotation::None);
+        ctx.run_ui(Default::default(), |_| {
+            app.poll_sidecar_restore(&ctx);
+        })
+        .drop_without_applying_deltas();
+        execute_main_resume_command_once(&mut app, &ctx, image, window_id);
     }
 
     #[test]

@@ -148,7 +148,7 @@ pub(crate) struct IdentifiedRightDragCommand {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum PendingDetachedCommand<T> {
     Recognized { command: T },
-    Activating { command: T },
+    Activating { command: T, command_activation: u64 },
     PendingExecution { command: T },
 }
 
@@ -186,6 +186,7 @@ pub(crate) enum DetachedActivationIntent {
 pub(crate) struct DetachedActivationDispatch {
     pub(crate) window_id: u64,
     pub(crate) command: Option<DetachedWindowCommand>,
+    pub(crate) command_activation: Option<u64>,
     pub(crate) activation: Option<super::detached_activation::DetachedActivationRequest>,
 }
 
@@ -904,15 +905,14 @@ impl DetachedWindowManager {
             hwnd: runtime.hwnd(),
             linked: runtime.linked,
         };
-        if new_state == DetachedWindowState::Closing
-            && matches!(
-                runtime.activation_intent,
-                Some(DetachedActivationIntent::Discrete(_))
-            )
-            && let Some(DetachedActivationIntent::Discrete(request)) =
+        if new_state == DetachedWindowState::Closing {
+            // Terminal close ends every operation owned by this exact runtime.
+            // Preserve the discrete admission diagnostic before dropping its intent.
+            if let Some(DetachedActivationIntent::Discrete(request)) =
                 runtime.activation_intent.take()
-        {
-            request.log("discard", super::DetachedActivationDecision::CloseOwned);
+            {
+                request.log("discard", super::DetachedActivationDecision::CloseOwned);
+            }
         }
         runtime.state = new_state;
         transition
@@ -1061,15 +1061,22 @@ impl DetachedWindowManager {
         ids.sort_unstable();
         let id = ids.into_iter().next()?;
         let runtime = self.runtimes.get_mut(&id)?;
+        static NEXT_COMMAND_ACTIVATION: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(1);
+        let mut command_activation = None;
         let (command, activation) = match runtime.activation_intent.take()? {
             DetachedActivationIntent::ActivateOnly => (None, None),
             DetachedActivationIntent::Discrete(request) => (None, Some(request)),
             DetachedActivationIntent::RightDrag(PendingRightDragCommand::Recognized {
                 command,
             }) => {
+                let activation =
+                    NEXT_COMMAND_ACTIVATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                command_activation = Some(activation);
                 runtime.activation_intent = Some(DetachedActivationIntent::RightDrag(
                     PendingRightDragCommand::Activating {
                         command: command.clone(),
+                        command_activation: activation,
                     },
                 ));
                 (Some(DetachedWindowCommand::RightDrag(command)), None)
@@ -1077,9 +1084,13 @@ impl DetachedWindowManager {
             DetachedActivationIntent::PageOverview(PendingPageOverviewCommand::Recognized {
                 command,
             }) => {
+                let activation =
+                    NEXT_COMMAND_ACTIVATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                command_activation = Some(activation);
                 runtime.activation_intent = Some(DetachedActivationIntent::PageOverview(
                     PendingPageOverviewCommand::Activating {
                         command: command.clone(),
+                        command_activation: activation,
                     },
                 ));
                 (Some(DetachedWindowCommand::PageOverview(command)), None)
@@ -1092,6 +1103,7 @@ impl DetachedWindowManager {
         Some(DetachedActivationDispatch {
             window_id: id,
             command,
+            command_activation,
             activation,
         })
     }
@@ -1143,6 +1155,7 @@ impl DetachedWindowManager {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn mark_detached_command_pending_execution(
         &mut self,
         window_id: u64,
@@ -1163,6 +1176,7 @@ impl DetachedWindowManager {
                     DetachedActivationIntent::PageOverview(
                         PendingPageOverviewCommand::Activating {
                             command: activating,
+                            ..
                         },
                     ) if activating == command => {
                         runtime.activation_intent = Some(DetachedActivationIntent::PageOverview(
@@ -1210,6 +1224,93 @@ impl DetachedWindowManager {
         }
     }
 
+    /// Only the continuation for this exact activation can advance its command.
+    pub(super) fn complete_activating_detached_command(
+        &mut self,
+        window_id: u64,
+        command_activation: u64,
+    ) -> bool {
+        let Some(runtime) = self.runtimes.get_mut(&window_id) else {
+            return false;
+        };
+        let Some(intent) = runtime.activation_intent.take() else {
+            return false;
+        };
+        let next = match intent {
+            DetachedActivationIntent::RightDrag(PendingRightDragCommand::Activating {
+                command,
+                command_activation: expected,
+            }) if expected == command_activation => {
+                DetachedActivationIntent::RightDrag(PendingRightDragCommand::PendingExecution {
+                    command,
+                })
+            }
+            DetachedActivationIntent::PageOverview(PendingPageOverviewCommand::Activating {
+                command,
+                command_activation: expected,
+            }) if expected == command_activation => DetachedActivationIntent::PageOverview(
+                PendingPageOverviewCommand::PendingExecution { command },
+            ),
+            other => {
+                runtime.activation_intent = Some(other);
+                return false;
+            }
+        };
+        runtime.activation_intent = Some(next);
+        true
+    }
+
+    pub(super) fn activating_detached_command_matches(
+        &self,
+        window_id: u64,
+        command_activation: u64,
+    ) -> bool {
+        self.runtimes.get(&window_id).is_some_and(|runtime| matches!(runtime.activation_intent.as_ref(),
+            Some(DetachedActivationIntent::RightDrag(PendingRightDragCommand::Activating { command_activation: expected, .. })) |
+            Some(DetachedActivationIntent::PageOverview(PendingPageOverviewCommand::Activating { command_activation: expected, .. })) if *expected == command_activation))
+    }
+
+    pub(super) fn activating_detached_commands(&self) -> Vec<(u64, u64)> {
+        self.runtimes
+            .iter()
+            .filter_map(
+                |(&window_id, runtime)| match runtime.activation_intent.as_ref() {
+                    Some(DetachedActivationIntent::RightDrag(
+                        PendingRightDragCommand::Activating {
+                            command_activation, ..
+                        },
+                    ))
+                    | Some(DetachedActivationIntent::PageOverview(
+                        PendingPageOverviewCommand::Activating {
+                            command_activation, ..
+                        },
+                    )) => Some((window_id, *command_activation)),
+                    _ => None,
+                },
+            )
+            .collect()
+    }
+
+    /// Cancellation must not discard a replacement or already executable operation.
+    pub(super) fn discard_activating_detached_command(
+        &mut self,
+        window_id: u64,
+        command_activation: u64,
+    ) -> bool {
+        let Some(runtime) = self.runtimes.get_mut(&window_id) else {
+            return false;
+        };
+        if matches!(runtime.activation_intent.as_ref(),
+            Some(DetachedActivationIntent::RightDrag(PendingRightDragCommand::Activating { command_activation: expected, .. })) |
+            Some(DetachedActivationIntent::PageOverview(PendingPageOverviewCommand::Activating { command_activation: expected, .. })) if *expected == command_activation)
+        {
+            runtime.activation_intent = None;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Activation failure/modal/terminal retirement drops the single command owner.
     pub(super) fn discard_detached_command(&mut self, window_id: u64) -> bool {
         self.runtimes
@@ -1232,6 +1333,7 @@ impl DetachedWindowManager {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn mark_right_drag_pending_execution(
         &mut self,
         window_id: u64,
@@ -1249,6 +1351,7 @@ impl DetachedWindowManager {
         match pending {
             DetachedActivationIntent::RightDrag(PendingRightDragCommand::Activating {
                 command: activating,
+                ..
             }) if activating == command => {
                 runtime.activation_intent = Some(DetachedActivationIntent::RightDrag(
                     PendingRightDragCommand::PendingExecution { command },

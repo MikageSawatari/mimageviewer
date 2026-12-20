@@ -241,7 +241,10 @@ pub(crate) enum ViewerOpenAdoption {
     ContextContinuation,
     /// Retained by the existing composition/sidecar owners until actual open commits.
     #[cfg(windows)]
-    ResumeDetachedStill { window_id: u64 },
+    ResumeDetachedStill {
+        window_id: u64,
+        command_activation: Option<u64>,
+    },
     Requested {
         request: ViewerOpenRequest,
         origin: ViewerOpenOrigin,
@@ -306,7 +309,17 @@ impl ViewerOpenAdoption {
     #[cfg(windows)]
     pub(crate) fn resume_detached_still_window(self) -> Option<u64> {
         match self {
-            Self::ResumeDetachedStill { window_id } => Some(window_id),
+            Self::ResumeDetachedStill { window_id, .. } => Some(window_id),
+            _ => None,
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn resume_detached_still_command_activation(self) -> Option<u64> {
+        match self {
+            Self::ResumeDetachedStill {
+                command_activation, ..
+            } => command_activation,
             _ => None,
         }
     }
@@ -393,6 +406,7 @@ mod tests {
     fn detached_still_resume_keeps_target_through_existing_open_continuations() {
         let original = ViewerOpenAdoption::ResumeDetachedStill {
             window_id: 1165_303,
+            command_activation: Some(73),
         };
         for carried in [
             original.context_continuation(),
@@ -402,6 +416,7 @@ mod tests {
         ] {
             assert_eq!(carried, original);
             assert_eq!(carried.resume_detached_still_window(), Some(1165_303));
+            assert_eq!(carried.resume_detached_still_command_activation(), Some(73));
             assert!(!carried.is_main_new());
             assert!(!carried.needs_main_preparation());
             assert!(!carried.owns_file_selection());

@@ -1079,6 +1079,26 @@ impl App {
             );
         }
     }
+    /// The request remains with the existing presentation-permission owner.
+    #[cfg(windows)]
+    pub(super) fn book_detached_still_resume_pending(
+        &self,
+        window_id: u64,
+        command_activation: u64,
+    ) -> bool {
+        let intent = match &self.book_composition_permission.open {
+            OpenPermission::Checking { intent, .. }
+            | OpenPermission::Ready { intent, .. }
+            | OpenPermission::Resuming { intent, .. } => intent,
+            _ => return false,
+        };
+        intent.context_id == self.spread_shift_context_id().serial()
+            && intent.items_generation == self.items_generation
+            && matches!(&intent.route, BookTargetRoute::FullscreenOpen { viewer_adoption, .. }
+                if viewer_adoption.resume_detached_still_window() == Some(window_id)
+                    && viewer_adoption.resume_detached_still_command_activation() == Some(command_activation))
+    }
+
     #[cfg(test)]
     pub(crate) fn presentation_demand_count_for_test(&self) -> usize {
         self.book_composition_permission.occurrences.len()
@@ -2221,7 +2241,14 @@ impl App {
                 let resume_owner = |route: &BookTargetRoute| match route {
                     BookTargetRoute::FullscreenOpen {
                         viewer_adoption, ..
-                    } => viewer_adoption.resume_detached_still_window(),
+                    } => viewer_adoption
+                        .resume_detached_still_window()
+                        .map(|window_id| {
+                            (
+                                window_id,
+                                viewer_adoption.resume_detached_still_command_activation(),
+                            )
+                        }),
                     _ => None,
                 };
                 resume_owner(left) == resume_owner(right)

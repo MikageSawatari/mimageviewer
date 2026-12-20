@@ -3052,6 +3052,26 @@ impl DetachedImageWindowSnapshot {
     }
 }
 
+/// A retained continuation is accepted without claiming a visible viewer yet.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DetachedResumeOutcome {
+    Rejected,
+    Deferred,
+    Committed,
+}
+
+#[cfg(windows)]
+impl DetachedResumeOutcome {
+    fn from_committed(committed: bool) -> Self {
+        if committed {
+            Self::Committed
+        } else {
+            Self::Rejected
+        }
+    }
+}
+
 /// Admission is independent of whether an input handler must return early.
 /// Accepted includes a request handed to an existing asynchronous owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4001,10 +4021,25 @@ impl App {
     }
 
     #[cfg(windows)]
+    fn discard_cancelled_detached_command_activations(&mut self) {
+        for (window_id, command_activation) in
+            self.detached_window_manager.activating_detached_commands()
+        {
+            if !self.sidecar_detached_still_resume_pending(window_id, command_activation)
+                && !self.book_detached_still_resume_pending(window_id, command_activation)
+            {
+                self.detached_window_manager
+                    .discard_activating_detached_command(window_id, command_activation);
+            }
+        }
+    }
+
+    #[cfg(windows)]
     pub(crate) fn commit_pending_deferred_detached_window_activation(
         &mut self,
         ctx: &egui::Context,
     ) -> bool {
+        self.discard_cancelled_detached_command_activations();
         let Some(dispatch) = self.take_pending_deferred_detached_window_activation() else {
             return false;
         };
@@ -4018,7 +4053,10 @@ impl App {
         }
         if let Some(DetachedWindowCommand::PageOverview(command)) = dispatch.command.as_ref() {
             if !self.can_activate_detached_page_overview_command(id, command) {
-                self.detached_window_manager.discard_detached_command(id);
+                if let Some(command_activation) = dispatch.command_activation {
+                    self.detached_window_manager
+                        .discard_activating_detached_command(id, command_activation);
+                }
                 return false;
             }
         }
@@ -4029,35 +4067,23 @@ impl App {
             self.detached_image_windows.len(),
             self.active_detached_context_is_at_rest()
         ));
-        if self.activate_detached_image_window_snapshot(ctx, id) {
+        let outcome = self.activate_detached_image_window_snapshot_with_outcome(
+            ctx,
+            id,
+            dispatch.command_activation,
+        );
+        if outcome == DetachedResumeOutcome::Deferred {
+            // Activating remains owned by this runtime until its continuation commits/cancels.
+            return false;
+        }
+        if outcome == DetachedResumeOutcome::Committed {
             self.sync_detached_native_input_targets(ctx);
             if let Some(request) = dispatch.activation.as_ref() {
                 request.log("commit", DetachedActivationDecision::Committed);
             }
-            if let Some(command) = dispatch.command {
-                if self.active_detached_window_id() == Some(id) {
-                    if self
-                        .detached_window_manager
-                        .mark_detached_command_pending_execution(id, command)
-                    {
-                        self.log_detached_image_window_debug(format!(
-                            "right_drag_command_pending_execution frame={frame} id={id}"
-                        ));
-                    } else {
-                        self.log_detached_image_window_debug(format!(
-                            "right_drag_command_dropped frame={frame} id={id} \
-                             phase=activating reason=illegal_activation_transition"
-                        ));
-                        self.detached_window_manager.discard_detached_command(id);
-                    }
-                } else {
-                    self.log_detached_image_window_debug(format!(
-                        "right_drag_command_dropped frame={frame} id={id} \
-                         phase=activating reason=active_window_mismatch active_id={:?}",
-                        self.active_detached_window_id()
-                    ));
-                    self.detached_window_manager.discard_detached_command(id);
-                }
+            if let Some(command_activation) = dispatch.command_activation {
+                self.detached_window_manager
+                    .complete_activating_detached_command(id, command_activation);
             }
             self.log_detached_image_window_debug(format!(
                 "deferred_activate_commit_succeeded frame={frame} id={id} \
@@ -4071,7 +4097,10 @@ impl App {
             if let Some(request) = dispatch.activation.as_ref() {
                 request.log("commit", DetachedActivationDecision::ActivationFailed);
             }
-            self.detached_window_manager.discard_detached_command(id);
+            if let Some(command_activation) = dispatch.command_activation {
+                self.detached_window_manager
+                    .discard_activating_detached_command(id, command_activation);
+            }
             self.log_detached_image_window_debug(format!(
                 "deferred_activate_commit_failed frame={frame} id={id} \
                  passive_windows={} active_context={}",
@@ -74190,14 +74219,11 @@ impl App {
     }
 
     #[cfg(windows)]
-    fn reset_active_detached_viewport_runtime_for_new_window(
-        &mut self,
-        generation: u64,
-        reason: &'static str,
-    ) {
+    fn reset_active_detached_viewport_runtime_for_new_window(&mut self, reason: &'static str) {
         self.log_detached_image_window_debug(format!(
-            "active_viewport_runtime_reset_new reason={reason} generation={generation} \
+            "active_viewport_runtime_reset_new reason={reason} standalone_generation={} \
              old_shown={} old_presentation={:?} old_host={}",
+            self.fs_viewport_generation,
             self.fs_viewport_output.is_some(),
             self.fs_viewport_output.map(|output| output.presentation()),
             self.detached_viewer_host_debug_state()
@@ -74556,10 +74582,9 @@ impl App {
         let mut initialize = Some(initialize);
         let mut allocated_window_id = None;
         let built =
-            self.build_viewer_context("start_active_detached_loading_context", |app, reserved| {
+            self.build_viewer_context("start_active_detached_loading_context", |app, _reserved| {
                 app.navigation_scope = ViewerNavigationScope::DetachedPhysical;
                 app.reset_active_detached_viewport_runtime_for_new_window(
-                    reserved.serial(),
                     "start_active_detached_loading_context",
                 );
                 let window_id = app.allocate_detached_viewer_window_id();
@@ -74688,14 +74713,13 @@ impl App {
         let mut allocated_window_id = None;
         let built = self.build_viewer_context(
             "start_active_detached_collection_root_image",
-            |app, reserved| {
+            |app, _reserved| {
                 app.navigation_scope = ViewerNavigationScope::CollectionRoot;
                 let window_id =
                     resume_window_id.unwrap_or_else(|| app.allocate_detached_viewer_window_id());
                 allocated_window_id = Some(window_id);
                 if resume_window_id.is_none() {
                     app.reset_active_detached_viewport_runtime_for_new_window(
-                        reserved.serial(),
                         "start_active_detached_collection_root_image",
                     );
                 }
@@ -75098,7 +75122,6 @@ impl App {
                     resume_window_id.unwrap_or_else(|| app.allocate_detached_viewer_window_id());
                 if resume_window_id.is_none() {
                     app.reset_active_detached_viewport_runtime_for_new_window(
-                        context_serial,
                         "start_active_detached_book_context",
                     );
                 }
@@ -76032,25 +76055,38 @@ impl App {
         ctx: &egui::Context,
         id: u64,
     ) -> bool {
+        self.activate_detached_image_window_snapshot_with_outcome(ctx, id, None)
+            == DetachedResumeOutcome::Committed
+    }
+
+    #[cfg(windows)]
+    fn activate_detached_image_window_snapshot_with_outcome(
+        &mut self,
+        ctx: &egui::Context,
+        id: u64,
+        command_activation: Option<u64>,
+    ) -> DetachedResumeOutcome {
         if self.remote_session_blocks_local_control() {
             crate::logger::log(
                 "remote_ipc: rejected detached window activation outside Local phase",
             );
-            return false;
+            return DetachedResumeOutcome::Rejected;
         }
         if self.document_open_modal_admission_blocked() {
             self.record_document_open_modal_refusal("activate_detached_window");
-            return false;
+            return DetachedResumeOutcome::Rejected;
         }
         if self.detached_window_state_is_parked_live(id) {
-            return self.activate_parked_live_media_window_snapshot(ctx, id);
+            return DetachedResumeOutcome::from_committed(
+                self.activate_parked_live_media_window_snapshot(ctx, id),
+            );
         }
         let Some(snapshot) = self
             .detached_image_windows
             .iter()
             .find(|window| window.id == id)
         else {
-            return false;
+            return DetachedResumeOutcome::Rejected;
         };
         // Resolve and admit the destination while both owners are still intact.
         enum Resume {
@@ -76083,13 +76119,13 @@ impl App {
                     self.log_detached_image_window_debug(format!(
                         "passive_activate_aborted id={id} reason=no_reopen_route"
                     ));
-                    return false;
+                    return DetachedResumeOutcome::Rejected;
                 };
                 if let ViewerContextDescriptor::Pdf { path, .. } = &descriptor
                     && let Some(reason) = self.pdf_open_refusal(path)
                 {
                     self.show_pdf_open_refusal(reason);
-                    return false;
+                    return DetachedResumeOutcome::Rejected;
                 }
                 // Preserve the existing descriptor preflight before handing off the source.
                 if let ViewerContextDescriptor::Image { path } = &descriptor
@@ -76098,23 +76134,32 @@ impl App {
                     self.log_detached_image_window_debug(format!(
                         "passive_activate_aborted id={id} reason=image_parent_missing"
                     ));
-                    return false;
+                    return DetachedResumeOutcome::Rejected;
                 }
                 Resume::Descriptor(descriptor)
             }
         };
         if !self.admit_book_append_followup_mutation() {
-            return false;
+            return DetachedResumeOutcome::Rejected;
         }
         if let Resume::Still(idx) = &resume {
             // Accepted may mean deferred; the retained typed adoption commits only at actual open.
-            self.open_fullscreen_with_adoption(
-                *idx,
-                HistoryTrigger::UserChosen,
-                None,
-                ViewerOpenAdoption::ResumeDetachedStill { window_id: id },
-            );
-            return self.active_detached_window_id() == Some(id)
+            let admission = self
+                .open_fullscreen_with_metadata_boundary_and_adoption_and_landing_with_admission(
+                    *idx,
+                    HistoryTrigger::UserChosen,
+                    FsOpenMaterialization::Eager,
+                    FsPageLoadContract::Sequential,
+                    None,
+                    FsMetadataBoundary::Manual,
+                    None,
+                    ViewerOpenAdoption::ResumeDetachedStill {
+                        window_id: id,
+                        command_activation,
+                    },
+                    None,
+                );
+            let committed = self.active_detached_window_id() == Some(id)
                 && self.detached_viewer_window_id() == Some(id)
                 && self.fullscreen_idx.is_some()
                 && matches!(self.fs_viewport_output, Some(ShownViewportOutput::Detached { window_id }) if window_id == id)
@@ -76122,12 +76167,19 @@ impl App {
                     .detached_image_windows
                     .iter()
                     .any(|snapshot| snapshot.id == id);
+            return if committed {
+                DetachedResumeOutcome::Committed
+            } else if admission == ActionAdmission::Accepted {
+                DetachedResumeOutcome::Deferred
+            } else {
+                DetachedResumeOutcome::Rejected
+            };
         }
         let source = self.active_viewer_context_id();
         let Some((pos, snapshot)) =
             self.take_detached_snapshot_for_activation(ctx, source, id, false)
         else {
-            return false;
+            return DetachedResumeOutcome::Rejected;
         };
         self.update_detached_window_runtime_flags(id, false, "passive_activate_begin");
         self.transition_detached_window_state(
@@ -76201,7 +76253,7 @@ impl App {
                 self.active_detached_session
             ));
         }
-        activated
+        DetachedResumeOutcome::from_committed(activated)
     }
 
     #[cfg(windows)]
@@ -76211,7 +76263,21 @@ impl App {
         gamepad_batch: Option<crate::app::gamepad_input::GamepadFrameBatch>,
     ) -> crate::app::gamepad_input::ActiveContextUpdate {
         let ctx = &ui.ctx().clone();
+        self.discard_cancelled_detached_command_activations();
         if !self.active_detached_context_is_at_rest() {
+            if self
+                .active_detached_window_id()
+                .is_some_and(|id| self.detached_viewer_window_id() == Some(id))
+            {
+                self.execute_pending_page_overview_command_in_mounted_context(ctx);
+                let (_, closes) =
+                    self.execute_pending_right_drag_command_in_mounted_context_owned(ctx);
+                self.apply_detached_close_batch(
+                    ctx,
+                    &closes.detached,
+                    "mounted_activation_command",
+                );
+            }
             return crate::app::gamepad_input::ActiveContextUpdate {
                 updated: false,
                 gamepad_batch,
@@ -77722,7 +77788,6 @@ impl App {
 
         if should_recreate_active_viewport {
             self.reset_active_detached_viewport_runtime_for_new_window(
-                self.fs_viewport_generation,
                 "prepare_detached_image_windows_for_open",
             );
         }
@@ -79467,7 +79532,7 @@ impl App {
                 placement: Some(placement),
             },
         );
-        self.reset_active_detached_viewport_runtime_for_new_window(window_id, reason);
+        self.reset_active_detached_viewport_runtime_for_new_window(reason);
         self.finish_detached_output_activation();
         self.last_active_detached_window_id = Some(window_id);
         self.commit_viewer_session(ViewerPresentation::DetachedWindow, true, reason);
@@ -79849,6 +79914,16 @@ impl App {
         if self.grid_item_input_block().is_some_and(|block| {
             block != crate::filename_stack_ui::GridItemInputBlock::DetachedViewerEditing
         }) {
+            return ActionAdmission::Rejected;
+        }
+        #[cfg(windows)]
+        if let (Some(window_id), Some(command_activation)) = (
+            viewer_adoption.resume_detached_still_window(),
+            viewer_adoption.resume_detached_still_command_activation(),
+        ) && !self
+            .detached_window_manager
+            .activating_detached_command_matches(window_id, command_activation)
+        {
             return ActionAdmission::Rejected;
         }
         #[cfg(windows)]
@@ -80580,6 +80655,12 @@ impl App {
             self.claim_shown_viewport_output(ShownViewportOutput::Detached {
                 window_id: snapshot.id,
             });
+            if let Some(command_activation) =
+                viewer_adoption.resume_detached_still_command_activation()
+            {
+                self.detached_window_manager
+                    .complete_activating_detached_command(snapshot.id, command_activation);
+            }
             snapshot.restore_view_transform(self);
             composition_ctx.request_repaint();
         }

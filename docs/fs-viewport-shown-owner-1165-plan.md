@@ -476,3 +476,12 @@ Astra and agy findings were checked against source; all reported defects were co
 - composition の同じページ向け要求を再利用する際も、この復帰先 ID を照合し、別窓の accepted intent を取り戻さない。既存 adoption の変換も復帰先 ID を保持する。
 - P2-1 は真。Standalone generation と context serial の関連付けを廃止した。共通成功境界から serial 引数と counter 上書きを除き、共有解放処理の recreate 更新を保つ。旧 generation と予約 serial がともに1の実 loading 成功で、counter=2 と次の Standalone の ID 非再利用を検査する。
 - P3-1 は真。session なしの現在アイテム判定を Image/ZipImage/PdfPage の肯定集合に限定した。同窓の descriptor または collection-root snapshot だけを補助の証拠とする。Folder/Stack/CollectionPlaceholder と Video/Audio は肯定せず、別窓の snapshot は使わない。各条件の回帰検査を追加した。
+
+#### 実装レビュー4回目への対応 (基点 138a5a566)
+
+- P2-1 は真。復帰結果を `DetachedResumeOutcome::{Rejected, Deferred, Committed}` で区別し、操作の dispatch 元もこの結果を使う。既存の bool の呼び口は実際の成立だけを true とする。非同期受付ではコマンドを破棄せず Manager の既存 Activating が所有し続け、実 open 完了位置で PendingExecution へ進める。
+- Manager の Activating に操作要求の識別子を付け、dispatch と既存 `ResumeDetachedStill` continuation に通す。これは操作の相関であり、出力世代や時間窓による guard ではない。App の pending フィールドも別のコマンド保持先も追加しない。完了・取消は同じ識別子だけに作用し、取消後に同じ窓へ来た新しい要求を古い完了で進めない。
+- sidecar/composition の既存 continuation に同じ操作要求が残っているかを、通常の dispatch/実行境界で照合する。明示取消、要求の破棄、所有元の変更による無効化で継続が消えた場合は Activating を破棄する。対象窓の close/removal は Manager の既存 lifetime 終了を使う。
+- 同期 Still 復帰が main の mounted context に再束縛されると、従来は `update_active_viewer_context` の early return で操作を実行できなかった。旧版 `29759d83d` でも early return は app.rs:76140、実行は mount closure 内の :76232 のみ。基点では :76214/:76317。同じ既存操作を復帰後に実行するため、所有 window が現在の投影先に一致する場合に、early return 前でも既存実行処理と close 結果処理を通す。PendingExecution の take により実行は一回だけ。
+- dispatch 元を通す同期、sidecar 非同期、拒否、取消、対象 close、同じ窓への新要求と古い完了の検査を追加した。更新を二回通した後も回転が一回だけであることを検査する。今回の変更後のコンパイル・テストは共有 runner 待ち。
+- P3-1 は真。runtime reset の混在する generation 引数を削除し、ログはその時点の実 counter を `standalone_generation` として記録する。context serial は既存の `context_serial` 診断を維持する。

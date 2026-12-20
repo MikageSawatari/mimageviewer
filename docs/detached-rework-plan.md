@@ -1464,6 +1464,12 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-20: §1.1165 実装レビュー4回目への対応 (実装済み・修正後のコンパイル/テスト未実行・再レビュー前)
+
+- Astra の P2-1/P3-1 を確認して修正。復帰要求の拒否・非同期受付・成立を区別し、Manager の Activating と既存 continuation に同じ操作要求の識別子を通す。実際の成立で PendingExecution に進め、取消・対象消滅では同じ要求を破棄する。App の pending フィールド・時間窓・retry・追加 repaint は導入しない。
+- main の mounted context へ同期復帰した操作が未実行になる既存問題も修正する。これは旧版でも active-context 更新の early return が原因で、同じ既存操作を正しい所有 context で一回実行する変更。dispatch 元からの同期・非同期・拒否・取消・対象 close・古い完了の回帰検査を追加。generation ログは実 counter を種類が分かる名前へ変更した。
+- BA-7/Phase A2 の分離を維持。詳細と旧挙動の根拠は設計書 §9.10。今回も cargo fmt 以外の cargo とコミットは実行しない。
+
 ### 2026-12-20: §1.1165 実装レビュー3回目への対応 (実装済み・修正後のコンパイル/テスト未実行・再レビュー前)
 
 - Astra の4指摘を確認し、Option/Result の取り違え、通常画像復帰の成立判定、recreate 世代更新の上書き、session なしカーソルの肯定範囲を修正した。
