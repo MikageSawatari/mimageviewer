@@ -501,4 +501,11 @@ Astra の実装レビュー + agy → 関連テストと lib 全件 → build-de
 ### 検証 (2026-12-20、設計担当が実行)
 
 `9dfd3cbac` で、vendor eframe の lib テスト wgpu 70 件・glow 72 件、本体の関連 filter 562 件が成功。
-実装レビューは §11.5 のとおり 3 回目で ACCEPT。本体 lib 全件とサブ PC での確認 (§7.1) は別に記録する。
+実装レビューは §11.5 のとおり 3 回目で ACCEPT。サブ PC での確認 (§7.1) は別に記録する。
+
+本体 lib 全件 (`f56f7ca51`、2026-12-21) は 27,667 件中 27,665 件成功、失敗 2 件:
+- `app_test_constructors_require_explicit_ai_runtime_fixture`: master から入った `light_v6_b1_tests.rs` (§1.1156) の `App::default()`。
+  master の `376a9b598` で直っていて、このブランチには未取り込み。§1.1119 とは無関係。
+- `plugin_addition_call_inventory_has_no_unregistered_direct_paths`: §1.1119 のテストが足した `RootFocusProbe` の
+  `ctx.add_plugin` 2 か所 (`context_menu.rs`) が一覧に未登録だった。一覧へ足し、この検査と
+  `section1119_external_tools_native_and_egui_admission` の再実行で成功。

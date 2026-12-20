@@ -340,6 +340,7 @@ mod direct_load_inventory_tests {
             ("modifier_probe.rs", 1),
             ("pointer_input_time.rs", 1),
             ("ui_adjustment_panel.rs", 2),
+            ("ui_dialogs/context_menu.rs", 2),
             ("ui_dialogs/thumb_quality_fullscreen.rs", 1),
             ("ui_fullscreen/cvd_indicator_tests.rs", 8),
             ("ui_fullscreen/page_turn.rs", 1),
