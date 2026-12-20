@@ -1431,6 +1431,8 @@ placement に作り直す経路。headless→native の「presenter 無し→有
   - 受け入れ: 音声を開くと自動再生 + timeline 表示 + seek/play/pause + 上下バー常時。ラボと同じ見え/音。
 
   **✅ Inc 3b 実装済み（2026-07-02、commit b89d779a + Codex 修正 7575071c）**:
+  - §1.1162 B2: ベース・調の全曲解析は `music_bass_analysis` で既定 1 本 / 最大 4 本 / Off を選ぶ。ensure が起動時に本数を確定し、変更は次に開いた曲から有効。
+    Off はベースの計算と LRU ベースの表示だけを省き、キャッシュの組・デコード・timeline 解析は保持する。
   - **解析ワーカー**: `src/app.rs` に `MusicAnalysisPending` + `ensure_music_analysis` /
     `poll_music_analysis` / `cancel_music_analysis`。`run_music_analysis`（背景スレッド）が
     `std::fs::metadata` → `audio_analysis_db` 参照 → miss なら FFmpeg decode + analyze + DB 保存を

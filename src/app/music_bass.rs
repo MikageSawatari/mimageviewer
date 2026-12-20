@@ -50,6 +50,7 @@ pub(super) fn run(
     pcm: &crate::ui_music_spectrum::MusicPcm,
     cancel: &AtomicBool,
     run_id: u64,
+    threads: usize, // §1.1162: the open-time setting owns the worker count.
     mut publish: impl FnMut(Arc<TimelineBassTrack>) -> bool,
 ) {
     // §1.1162: sum inference time only while perf logging is enabled; no extra locks.
@@ -58,9 +59,6 @@ pub(super) fn run(
     let busy_us = AtomicU64::new(0);
     let mut segments_done = 0_usize;
     let mut publications = 0_u64;
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(4);
     pcm.with_prefix(|samples, rate| {
         let mut publisher = BassPublisher::new(TimelineBassTrack::new(samples.len() / 2, rate));
         let segments = perf_enabled.then(|| publisher.track.segment_count());
@@ -192,6 +190,133 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn music_bass_threads_1162_off_worker_never_sends_bass_even_when_stale() {
+        use super::super::MusicAnalysisMsg;
+        let path = std::path::Path::new("testdata/audio-tail/tail30ms.wav");
+        for (want_analysis, hit_meta) in [(true, None), (false, Some((0, 1)))] {
+            let (tx, rx) = mpsc::channel();
+            super::super::run_music_analysis(
+                path,
+                0,
+                &AtomicBool::new(false),
+                &tx,
+                want_analysis,
+                false,
+                crate::settings::MusicBassAnalysis::Off.worker_count(),
+                hit_meta,
+                0,
+            );
+            drop(tx);
+            let mut timeline = false;
+            let mut pcm = false;
+            for message in rx {
+                match message {
+                    MusicAnalysisMsg::Bass(_) => panic!("Off must not compute bass"),
+                    MusicAnalysisMsg::TimelineComplete { .. } => timeline = true,
+                    MusicAnalysisMsg::Pcm(_) => pcm = true,
+                    MusicAnalysisMsg::Timeline(Err(error)) => panic!("decode: {error}"),
+                    _ => {}
+                }
+            }
+            assert!(timeline && pcm);
+        }
+    }
+
+    #[test]
+    fn music_bass_threads_1162_one_and_four_workers_produce_identical_tracks() {
+        // §1.1162: two independent segments, with audible changing bass and harmonics.
+        let rate = 48_000;
+        let frames = 40 * rate as usize;
+        let pcm = crate::ui_music_spectrum::MusicPcm::with_capacity(rate, frames);
+        let samples: Vec<f32> = (0..frames)
+            .flat_map(|frame| {
+                let frequency = if frame < frames / 2 { 110.0 } else { 146.832 };
+                let phase = std::f32::consts::TAU * frequency * frame as f32 / rate as f32;
+                let sample = phase.sin() * 0.3 + (phase * 2.0).sin() * 0.1;
+                [sample, sample]
+            })
+            .collect();
+        pcm.append(&samples).unwrap();
+        pcm.mark_complete();
+        let mut tracks = Vec::new();
+        for threads in [1, 4] {
+            let mut final_track = None;
+            run(&pcm, &AtomicBool::new(false), 0, threads, |snapshot| {
+                final_track = Some(snapshot);
+                true
+            });
+            let track = final_track.unwrap();
+            assert!(track.segment_count() >= 2);
+            assert_eq!(track.computed_frames(), track.frame_count());
+            tracks.push(track);
+        }
+        assert_eq!(tracks[0].frame_count(), tracks[1].frame_count());
+        for frame in 0..tracks[0].frame_count() {
+            let time = (frame as f64 * 0.02).min(tracks[0].duration_secs().next_down());
+            assert_eq!(
+                tracks[0].at_secs(time).unwrap(),
+                tracks[1].at_secs(time).unwrap()
+            );
+            assert_eq!(
+                tracks[0].chroma_at_secs(time).unwrap(),
+                tracks[1].chroma_at_secs(time).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn music_bass_threads_1162_ensure_off_hides_cached_bass_and_preserves_lru() {
+        use super::super::{FsCacheEntry, MusicAnalysisCacheEntry, MusicAnalysisKey};
+        use crate::settings::MusicBassAnalysis;
+        let mut app = super::super::tests::phase_c_support::setup_app();
+        let path = app.tmp.path().join("off-cached.wav");
+        let mut player =
+            crate::video::VideoPlayer::stream_ready_disconnected_for_test(path.clone());
+        player.set_opened_audio_stream_for_test(1, 1);
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::Video {
+                player: Box::new(player),
+                load_seq: 1,
+            },
+        );
+        let key = MusicAnalysisKey {
+            path: crate::adjustment_db::normalize_path(&path),
+            stream_index: 1,
+            mtime: 1,
+            size: 1,
+        };
+        let bass = complete_bass_for_lru_test();
+        app.music_analysis_lru_insert(
+            key.clone(),
+            MusicAnalysisCacheEntry {
+                timeline: Arc::new(music_core::TimelineAnalysis::default()),
+                bass: Some(bass.clone()),
+            },
+        );
+        app.settings.music_bass_analysis = MusicBassAnalysis::Off;
+        app.ensure_music_analysis(0, &path, Some((1, 1)));
+        assert!(app.music_bass.is_none());
+        assert!(!app.music_analysis_pending.as_ref().unwrap().bass_from_cache);
+        assert!(Arc::ptr_eq(
+            app.music_analysis_lru_get(&key)
+                .unwrap()
+                .bass
+                .as_ref()
+                .unwrap(),
+            &bass
+        ));
+        app.settings.music_bass_analysis = MusicBassAnalysis::Light;
+        app.ensure_music_analysis(0, &path, Some((1, 1)));
+        assert!(app.music_bass.is_none()); // same source retains the open-time choice
+        app.clear_music_view_state();
+        app.ensure_music_analysis(0, &path, Some((1, 1)));
+        assert!(Arc::ptr_eq(app.music_bass.as_ref().unwrap(), &bass));
+        assert!(app.music_analysis_pending.as_ref().unwrap().bass_from_cache);
+        app.cancel_music_analysis();
+    }
+
+    #[test]
     fn music_bass_lru_1162_worker_cached_and_stale_metadata() {
         use super::super::MusicAnalysisMsg;
         let path = std::path::Path::new("testdata/audio-tail/tail30ms.wav");
@@ -207,6 +332,7 @@ pub(super) mod tests {
                 &tx,
                 false,
                 false,
+                4,
                 Some((mtime, size + i64::from(stale))),
                 0,
             );
@@ -600,7 +726,12 @@ pub(super) mod tests {
         let meta = std::fs::metadata(path).unwrap();
         let hit_meta = Some((crate::ui_helpers::mtime_secs(&meta), meta.len() as i64));
         let mut runs = Vec::new();
-        for (want_analysis, want_bass) in [(true, true), (false, true), (false, false)] {
+        for (want_analysis, want_bass, threads) in [
+            (true, true, 1),
+            (false, true, 4),
+            (false, false, 1),
+            (true, false, 0),
+        ] {
             let run_id = super::super::MUSIC_ANALYSIS_RUN_ID.fetch_add(1, Ordering::Relaxed);
             let (tx, _rx) = mpsc::channel();
             super::super::run_music_analysis(
@@ -610,10 +741,11 @@ pub(super) mod tests {
                 &tx,
                 want_analysis,
                 want_bass,
+                threads,
                 hit_meta,
                 run_id,
             );
-            runs.push((run_id, want_analysis, want_bass));
+            runs.push((run_id, want_analysis, want_bass, threads));
         }
         let cancelled_run_id = super::super::MUSIC_ANALYSIS_RUN_ID.fetch_add(1, Ordering::Relaxed);
         let (tx, _rx) = mpsc::channel();
@@ -624,6 +756,7 @@ pub(super) mod tests {
             &tx,
             true,
             true,
+            4,
             hit_meta,
             cancelled_run_id,
         );
@@ -634,7 +767,7 @@ pub(super) mod tests {
             .map(|line| serde_json::from_str(line).unwrap())
             .filter(|row: &serde_json::Value| row["cat"] == "music_analysis")
             .collect();
-        for (run_id, want_analysis, want_bass) in runs {
+        for (run_id, want_analysis, want_bass, threads) in runs {
             let events: Vec<_> = rows.iter().filter(|row| row["run_id"] == run_id).collect();
             let kinds: Vec<_> = events
                 .iter()
@@ -663,13 +796,28 @@ pub(super) mod tests {
             );
             assert_eq!(
                 events.last().unwrap()["stage"],
-                if want_bass {
+                if threads == 0 {
+                    "bass_off"
+                } else if want_bass {
                     "bass_finished"
                 } else {
                     "bass_cached"
                 },
             );
             assert_eq!(events.last().unwrap()["cancelled"], false);
+            if want_bass {
+                let start = events
+                    .iter()
+                    .find(|row| row["kind"] == "bass_start")
+                    .unwrap();
+                assert_eq!(start["threads"], threads);
+            } else {
+                let skip = events
+                    .iter()
+                    .find(|row| row["kind"] == "skip_bass")
+                    .unwrap();
+                assert_eq!(skip["reason"], if threads == 0 { "off" } else { "cached" });
+            }
         }
         let cancelled_events: Vec<_> = rows
             .iter()
@@ -679,7 +827,7 @@ pub(super) mod tests {
         assert_eq!(cancelled_events[0]["kind"], "end");
         assert_eq!(cancelled_events[0]["stage"], "cancel_before_probe");
         assert_eq!(cancelled_events[0]["cancelled"], true);
-        assert_eq!(rows.len(), 18);
+        assert_eq!(rows.len(), 23);
     }
 
     #[test]
@@ -730,7 +878,7 @@ pub(super) mod tests {
         let pcm = crate::ui_music_spectrum::MusicPcm::with_capacity(48_000, 960);
         pcm.append(&vec![0.0; 1920]).unwrap();
         pcm.mark_complete();
-        run(&pcm, &AtomicBool::new(true), 0, |_| {
+        run(&pcm, &AtomicBool::new(true), 0, 4, |_| {
             panic!("cancelled publication")
         });
     }
@@ -742,7 +890,7 @@ pub(super) mod tests {
         pcm.mark_complete();
         let cancel = AtomicBool::new(false);
         let mut publications = 0;
-        run(&pcm, &cancel, 0, |snapshot| {
+        run(&pcm, &cancel, 0, 4, |snapshot| {
             publications += 1;
             assert!(snapshot.computed_frames() > 0);
             assert!(snapshot.computed_frames() < snapshot.frame_count());
@@ -766,6 +914,7 @@ pub(super) mod tests {
                 &tx,
                 want_analysis,
                 true,
+                4,
                 hit_meta,
                 0,
             );
@@ -806,6 +955,7 @@ pub(super) mod tests {
                 &tx,
                 true,
                 true,
+                4,
                 None,
                 0,
             );

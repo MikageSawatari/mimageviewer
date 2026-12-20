@@ -558,6 +558,17 @@ impl Stage1Value for ResumeMode {
         ])
     }
 }
+impl Stage1Value for MusicBassAnalysis {
+    fn candidates() -> Option<Vec<(Self, String)>> {
+        Some(
+            Self::all()
+                .iter()
+                .copied()
+                .map(|value| (value, value.label().into()))
+                .collect(),
+        )
+    }
+}
 impl Stage1Value for SelectionInfoDisplayMode {
     fn candidates() -> Option<Vec<(Self, String)>> {
         Some(vec![
@@ -1118,6 +1129,41 @@ fn external_tool_lines(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn music_bass_threads_1162_stage1_choices_anchor_and_validation() {
+        let settings = default_settings();
+        let row = capture_stage1(&settings, false, false)
+            .into_iter()
+            .find(|row| row.key == "music_bass_analysis")
+            .unwrap();
+        assert_eq!(row.value, json!("Light"));
+        assert!(STAGE1_MARKED_ANCHORS.contains(&("music_bass_analysis", "parallelism/music_bass")));
+        let choices = row.choices.unwrap();
+        assert_eq!(choices.len(), MusicBassAnalysis::all().len());
+        for (choice, mode) in choices.iter().zip(MusicBassAnalysis::all()) {
+            assert_eq!(choice.value, serde_json::to_value(mode).unwrap());
+            assert_eq!(choice.label, mode.label());
+            let candidate = stage1_validate(
+                &settings,
+                &change("music_bass_analysis", choice.value.clone()),
+            )
+            .unwrap();
+            assert_eq!(candidate.music_bass_analysis, *mode);
+            let edits = stage1_changes(&settings, &candidate, &["music_bass_analysis".into()]);
+            assert_eq!(edits[0].after, choice.value);
+            assert_eq!(edits[0].lines[0].2, mode.label());
+        }
+        for invalid in [
+            json!("light"),
+            json!("Future"),
+            json!(1),
+            json!(false),
+            Value::Null,
+        ] {
+            assert!(stage1_validate(&settings, &change("music_bass_analysis", invalid)).is_err());
+        }
+    }
+
+    #[test]
     fn board_history_mcp_updates_use_the_common_preferences_merge_and_keep_path_local_to_transfer()
     {
         let mut settings = default_settings();
@@ -1312,9 +1358,9 @@ mod tests {
         assert_eq!(rows.len(), keys.len());
         let (export, issues) = project(capture_export(&settings));
         assert!(issues.is_empty(), "{issues:?}");
-        assert_eq!(export.len(), 198); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one transferable video preference; §1.1141 adds video_speed_cycle; §1.1079 adds thumb_video_hover_preview.
-        assert_eq!(STAGE1_MARKED_ANCHORS.len(), 70); // §1.1141 adds video_speed_cycle; §1.1079 marks thumb_video_hover_preview.
-        assert_eq!(rows.len(), 258); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one writable MCP row; §1.1141 adds video_speed_cycle; §1.1079 adds thumb_video_hover_preview.
+        assert_eq!(export.len(), 199); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one transferable video preference; §1.1141 adds video_speed_cycle; §1.1079 adds thumb_video_hover_preview; §1.1162 adds music_bass_analysis.
+        assert_eq!(STAGE1_MARKED_ANCHORS.len(), 71); // §1.1141 adds video_speed_cycle; §1.1079 marks thumb_video_hover_preview; §1.1162 marks music_bass_analysis.
+        assert_eq!(rows.len(), 259); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one writable MCP row; §1.1141 adds video_speed_cycle; §1.1079 adds thumb_video_hover_preview; §1.1162 adds music_bass_analysis.
         for key in export.keys() {
             assert!(keys.contains(key.as_str()), "{key}");
         }

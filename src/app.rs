@@ -16359,6 +16359,7 @@ fn run_music_analysis(
     tx: &std::sync::mpsc::Sender<MusicAnalysisMsg>,
     want_analysis: bool,
     want_bass: bool,
+    bass_threads: usize, // §1.1162: fixed at open, zero disables bass even on stale cache.
     hit_meta: Option<(i64, i64)>,
     run_id: u64,
 ) {
@@ -16573,9 +16574,9 @@ fn run_music_analysis(
     }
     // Pcm は既にデコード開始前に送信済み (共有 Arc に append してきた)。ここでは再送しない。
     // §1.1162: decode remains necessary for spectrum even with cached bass.
-    if want_bass || should_analyze {
+    if bass_threads > 0 && (want_bass || should_analyze) {
         perf.stage = "bass";
-        music_bass::run(&pcm, cancel, run_id, |bass| {
+        music_bass::run(&pcm, cancel, run_id, bass_threads, |bass| {
             tx.send(MusicAnalysisMsg::Bass(bass)).is_ok()
         });
         perf.stage = "bass_finished";
@@ -16586,10 +16587,20 @@ fn run_music_analysis(
                 "skip_bass",
                 None,
                 run_id,
-                &[("run_id", run_id.into())],
+                &[
+                    ("run_id", run_id.into()),
+                    (
+                        "reason",
+                        if bass_threads == 0 { "off" } else { "cached" }.into(),
+                    ),
+                ],
             );
         }
-        perf.stage = "bass_cached";
+        perf.stage = if bass_threads == 0 {
+            "bass_off"
+        } else {
+            "bass_cached"
+        };
     }
 }
 
@@ -88173,16 +88184,21 @@ impl App {
         // LRU ヒットならタイムラインを即セット (worker は spectrum PCM + 検証のために走らせる)。
         // hit_meta = ヒットに使った (mtime,size)。worker はこれと fresh stat を突き合わせて
         // stale なら解析し直す。
+        // §1.1162: setting changes take effect through the existing next-open path.
+        let bass_mode = self.settings.music_bass_analysis;
+        let bass_threads = bass_mode.worker_count();
         let mut want_analysis = true;
-        let mut want_bass = true;
+        let mut want_bass = bass_threads > 0;
+        let mut bass_from_cache = false;
         let mut lru_key = None;
         let mut hit_meta: Option<(i64, i64)> = None;
         if let Some(k) = key.as_ref()
             && let Some(entry) = self.music_analysis_lru_get(k)
         {
             // §1.1162: timeline and bass use the same set_music_analysis version change.
-            want_bass = entry.bass.is_none();
-            self.music_bass = entry.bass;
+            want_bass = bass_threads > 0 && entry.bass.is_none();
+            bass_from_cache = bass_threads > 0 && entry.bass.is_some();
+            self.music_bass = if bass_threads > 0 { entry.bass } else { None };
             self.set_music_analysis(Some(entry.timeline));
             lru_key = Some(k.clone());
             want_analysis = false;
@@ -88207,6 +88223,7 @@ impl App {
                     &tx,
                     want_analysis,
                     want_bass,
+                    bass_threads,
                     hit_meta,
                     run_id,
                 );
@@ -88220,7 +88237,8 @@ impl App {
                 &[
                     ("run_id", run_id.into()),
                     ("lru_hit", (!want_analysis).into()),
-                    ("bass_cached", (!want_bass).into()),
+                    ("bass_cached", bass_from_cache.into()),
+                    ("bass_mode", bass_mode.as_str().into()),
                     ("stream_index", worker_stream_index.into()),
                     ("spawned", spawned.is_ok().into()),
                 ],
@@ -88230,7 +88248,7 @@ impl App {
             self.music_analysis_pending = Some(MusicAnalysisPending {
                 source,
                 lru_key,
-                bass_from_cache: !want_bass,
+                bass_from_cache,
                 cancel,
                 rx,
             });

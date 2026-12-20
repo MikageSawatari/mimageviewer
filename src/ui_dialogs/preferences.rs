@@ -11672,6 +11672,13 @@ mod tests {
 
     #[test]
     fn preferences_parallelism_pdf_count_snapshot() {
+        music_bass_threads_1162_snapshot(
+            crate::settings::MusicBassAnalysis::Light,
+            "preferences_parallelism_pdf_count",
+        );
+    }
+
+    fn music_bass_threads_1162_snapshot(mode: crate::settings::MusicBassAnalysis, name: &str) {
         let mut state = PreferencesState::from_settings(
             &crate::settings::Settings::default(),
             crate::external_tool::LaunchTarget::None,
@@ -11688,9 +11695,10 @@ mod tests {
         // depend on the PC that runs the test (section 1.973).
         state.auto_thread_count = 12;
         state.manual_threads = 12;
+        state.settings.music_bass_analysis = mode;
         let mut fonts_ready = false;
         let mut harness = crate::test_ui::builder()
-            .with_size(egui::vec2(560.0, 340.0))
+            .with_size(egui::vec2(560.0, 580.0))
             .build_ui(move |root_ui| {
                 crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
                     let ctx = &root_ui.ctx().clone();
@@ -11708,7 +11716,7 @@ mod tests {
                 });
             });
         harness.run();
-        harness.snapshot("preferences_parallelism_pdf_count");
+        harness.snapshot(name);
     }
 
     #[test]
@@ -13721,6 +13729,126 @@ mod tests {
         harness.run();
         assert!(harness.state().settings.video_thumb_use_sidecar_image);
         assert!(harness.state().settings.skip_image_if_video_exists);
+    }
+
+    #[test]
+    fn music_bass_threads_1162_preferences_edit_ok_and_search() {
+        use crate::settings::MusicBassAnalysis;
+        use egui_kittest::kittest::Queryable;
+        let mut harness = preferences_view_harness(PreferencesPage::Parallelism);
+        assert_eq!(
+            harness.state().settings.music_bass_analysis,
+            MusicBassAnalysis::Light
+        );
+        harness
+            .get_by_label(MusicBassAnalysis::Fast.label())
+            .click();
+        harness.run_steps(3);
+        assert_eq!(
+            harness.state().settings.music_bass_analysis,
+            MusicBassAnalysis::Light
+        );
+        assert_eq!(
+            harness
+                .state()
+                .pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .music_bass_analysis,
+            MusicBassAnalysis::Fast
+        );
+        harness.get_by_label("  OK  ").click();
+        harness.run_steps(3);
+        assert_eq!(
+            harness.state().settings.music_bass_analysis,
+            MusicBassAnalysis::Fast
+        );
+        let db = crate::settings_db::SettingsDb::open(harness.state().tmp.path()).unwrap();
+        assert_eq!(
+            db.load_into_settings().unwrap().music_bass_analysis,
+            MusicBassAnalysis::Fast
+        );
+        harness
+            .state_mut()
+            .open_preferences_page(PreferencesPage::Parallelism);
+        harness.run_steps(3);
+        harness.get_by_label(MusicBassAnalysis::Off.label()).click();
+        harness.run_steps(3);
+        harness.get_by_label("キャンセル").click();
+        harness.run_steps(3);
+        harness.get_by_label("破棄して閉じる").click();
+        harness.run_steps(3);
+        assert_eq!(
+            harness.state().settings.music_bass_analysis,
+            MusicBassAnalysis::Fast
+        );
+        assert_eq!(
+            db.load_into_settings().unwrap().music_bass_analysis,
+            MusicBassAnalysis::Fast
+        );
+
+        // §1.1162: edit -> OK -> the real next-open worker, not only serialization.
+        harness
+            .state_mut()
+            .open_preferences_page(PreferencesPage::Parallelism);
+        harness.run_steps(3);
+        harness.get_by_label(MusicBassAnalysis::Off.label()).click();
+        harness.run_steps(3);
+        harness.get_by_label("  OK  ").click();
+        harness.run_steps(3);
+        assert_eq!(
+            db.load_into_settings().unwrap().music_bass_analysis,
+            MusicBassAnalysis::Off
+        );
+        let path = std::fs::canonicalize("testdata/audio-tail/tail30ms.wav").unwrap();
+        let mut player =
+            crate::video::VideoPlayer::stream_ready_disconnected_for_test(path.clone());
+        player.set_opened_audio_stream_for_test(0, 0);
+        let app = harness.state_mut();
+        app.fs_cache.insert(
+            0,
+            crate::fs_animation::FsCacheEntry::Video {
+                player: Box::new(player),
+                load_seq: 1,
+            },
+        );
+        app.ensure_music_analysis(0, &path, None);
+        let pending = app.music_analysis_pending.take().unwrap();
+        assert!(!pending.bass_from_cache);
+        let mut completed = false;
+        loop {
+            match pending.rx.recv_timeout(std::time::Duration::from_secs(30)) {
+                Ok(crate::app::MusicAnalysisMsg::Bass(_)) => panic!("Off must not compute bass"),
+                Ok(crate::app::MusicAnalysisMsg::TimelineComplete { .. }) => completed = true,
+                Ok(crate::app::MusicAnalysisMsg::Timeline(Err(error))) => panic!("decode: {error}"),
+                Ok(_) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(error) => panic!("worker: {error}"),
+            }
+        }
+        assert!(completed);
+        assert!(app.music_bass.is_none());
+
+        for query in [
+            "音楽",
+            "ベース",
+            "調",
+            "解析しない",
+            "music bass",
+            "少なめ",
+            "多め",
+        ] {
+            assert!(
+                search_preferences(query, preference_category)
+                    .iter()
+                    .any(|entry| {
+                        entry.page == PreferencesPage::Parallelism
+                            && entry.anchor == "parallelism/music_bass"
+                    }),
+                "missing music analysis search result for {query}"
+            );
+        }
     }
 
     #[test]

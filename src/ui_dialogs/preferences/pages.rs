@@ -8059,6 +8059,28 @@ pub(super) fn page_parallelism(ui: &mut egui::Ui, state: &mut PreferencesState) 
                 .size(11.0),
         );
     });
+
+    ui.add_space(12.0);
+    ui.separator();
+    ui.add_space(8.0);
+    anchored(ui, state, "parallelism/music_bass", |ui, state| {
+        use crate::settings::MusicBassAnalysis;
+        ui.label(egui::RichText::new("音楽のベースと調の解析").strong());
+        ui.add_space(4.0);
+        ui.label(
+            "音楽ビューで曲を開いたとき、タイムラインのベースの色と調を曲全体について計算します。",
+        );
+        ui.label("少なめは CPU の使用を抑えますが、曲全体の色がそろうまでに時間がかかります。");
+        ui.add_space(4.0);
+        for &mode in MusicBassAnalysis::all() {
+            ui.radio_value(&mut state.settings.music_bass_analysis, mode, mode.label());
+        }
+        ui.label(
+            egui::RichText::new("※ 変更は次に開いた曲から有効です。")
+                .weak()
+                .size(11.0),
+        );
+    });
 }
 
 pub(super) fn page_prefetch(ui: &mut egui::Ui, state: &mut PreferencesState) {

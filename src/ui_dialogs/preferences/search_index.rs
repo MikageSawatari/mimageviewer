@@ -736,6 +736,24 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ["PDF", "同時", "プロセス", "メモリ", "次回起動"]
     ),
     entry!(
+        "parallelism/music_bass",
+        Parallelism,
+        "音楽のベースと調の解析",
+        [
+            "音楽",
+            "ベース",
+            "調",
+            "解析",
+            "CPU",
+            "スレッド",
+            "少なめ",
+            "多め",
+            "解析しない",
+            "music",
+            "bass"
+        ]
+    ),
+    entry!(
         "prefetch/full-image",
         Prefetch,
         "フルサイズ画像の先読み",

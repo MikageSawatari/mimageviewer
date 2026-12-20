@@ -769,7 +769,9 @@ F12は同ownerを移し、forkはpending／receiver／取消tokenを共有しな
 `run_music_analysis` はデコード成功と取消なしを確認し、必要な `TimelineComplete` の送信後に
 独立したベース計算を必要時に始める。§1.1162 (2026-12) で LRU に timeline と完了ベースの組を保持し、有効なベース付きヒットでは計算を省く。失敗／取消時の `MusicPcm::mark_complete`
 を成功の印には使わない。pending のキーは `TimelineComplete.meta` で更新し、全区間計算済み `Bass` だけを既存LRUキーへ順序を変えず付ける。stale の最初のtimeline (途中・失敗・確定) でキャッシュ由来の旧ベースを外し、途中・失敗では旧キーも外す。PCMデコードは毎回行う。
-スコープ付きスレッドは最大 `min(4, available_parallelism)` 本、
+§1.1162 B2: `music_bass_analysis` は既定 Light (1 本)、Fast (`min(4, available_parallelism)`)、Off (0 本)。ensure が開く時点の本数を worker に渡し、変更は次に開いた曲から有効。
+Off はベース計算と LRU ベースの表示を省き、LRU の組・PCM・timeline は維持する (`bass_from_cache=false`、`skip_bass.reason=off`、`end.stage=bass_off`、`ensure.bass_mode` を記録)。
+スコープ付きスレッドはこの設定の本数、
 Windowsでは `THREAD_PRIORITY_BELOW_NORMAL`。atomicの次区間番号を取得し、20秒ごとの区間に
 58フレームの助走を付け、各推論フレームで既存の取消トークンを確認する。
 
