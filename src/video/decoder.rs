@@ -9163,6 +9163,25 @@ fn open_video_decoder_with_candidates(
         &std::sync::Arc<crate::video::gpu_renderer::GpuVideoDevice>,
     >,
 ) -> Result<OpenedVideoDecoder, String> {
+    open_video_decoder_with_candidates_and_sw_threads(
+        video_params,
+        codec_id,
+        hw_decode_requested,
+        #[cfg(windows)]
+        gpu_video_device,
+        None,
+    )
+}
+
+fn open_video_decoder_with_candidates_and_sw_threads(
+    video_params: &ffmpeg_the_third::codec::Parameters,
+    codec_id: ffmpeg_the_third::codec::Id,
+    hw_decode_requested: bool,
+    #[cfg(windows)] gpu_video_device: Option<
+        &std::sync::Arc<crate::video::gpu_renderer::GpuVideoDevice>,
+    >,
+    sw_threads: Option<usize>,
+) -> Result<OpenedVideoDecoder, String> {
     let candidates = preferred_video_decoders(codec_id, hw_decode_requested);
     let mut errors = Vec::<String>::new();
     let mut resolved_candidates = Vec::<ResolvedVideoDecoderCandidate>::new();
@@ -9276,9 +9295,10 @@ fn open_video_decoder_with_candidates(
         }
 
         if allow_sw_decode {
-            let ctx =
+            let mut ctx =
                 ffmpeg_the_third::codec::context::Context::from_parameters(video_params.clone())
                     .map_err(|e| format!("{decoder_name}: context_sw: {e}"))?;
+            configure_aux_sw_threads(&mut ctx, sw_threads);
             match ctx.decoder().open_as(codec).and_then(|o| o.video()) {
                 Ok(decoder) => {
                     crate::logger::log(format!(
@@ -9319,9 +9339,27 @@ pub(crate) fn open_aux_video_decoder_with_fallback(
     hw_preferred: bool,
     log_label: &str,
 ) -> Result<AuxVideoDecoder, String> {
+    open_aux_video_decoder_with_sw_threads(video_params, codec_id, hw_preferred, log_label, None)
+}
+
+/// Same candidate/fallback policy, with opt-in software frame threading.
+/// Existing auxiliary callers leave FFmpeg's default threading untouched.
+pub(crate) fn open_aux_video_decoder_with_sw_threads(
+    video_params: &ffmpeg_the_third::codec::Parameters,
+    codec_id: ffmpeg_the_third::codec::Id,
+    hw_preferred: bool,
+    log_label: &str,
+    sw_threads: Option<usize>,
+) -> Result<AuxVideoDecoder, String> {
     if hw_preferred {
         #[cfg(windows)]
-        let hw_result = open_video_decoder_with_candidates(video_params, codec_id, true, None);
+        let hw_result = open_video_decoder_with_candidates_and_sw_threads(
+            video_params,
+            codec_id,
+            true,
+            None,
+            sw_threads,
+        );
         #[cfg(not(windows))]
         let hw_result: Result<OpenedVideoDecoder, String> =
             Err("D3D11VA auxiliary decode is only available on Windows".to_string());
@@ -9352,9 +9390,20 @@ pub(crate) fn open_aux_video_decoder_with_fallback(
     }
 
     #[cfg(windows)]
-    let opened = open_video_decoder_with_candidates(video_params, codec_id, false, None)?;
+    let opened = open_video_decoder_with_candidates_and_sw_threads(
+        video_params,
+        codec_id,
+        false,
+        None,
+        sw_threads,
+    )?;
     #[cfg(not(windows))]
-    let opened = open_video_decoder_with_candidates(video_params, codec_id, false)?;
+    let opened = open_video_decoder_with_candidates_and_sw_threads(
+        video_params,
+        codec_id,
+        false,
+        sw_threads,
+    )?;
     crate::logger::log(format!(
         "{log_label}: auxiliary decoder selected: codec={} decoder={} decode_path=sw d3d11va_supported={} d3d11va_config={}",
         codec_id.name(),
@@ -9363,6 +9412,19 @@ pub(crate) fn open_aux_video_decoder_with_fallback(
         opened.hw_probe.d3d11va_config,
     ));
     Ok(AuxVideoDecoder::from_opened(opened))
+}
+
+fn configure_aux_sw_threads(
+    ctx: &mut ffmpeg_the_third::codec::context::Context,
+    threads: Option<usize>,
+) {
+    if let Some(threads) = threads {
+        // SAFETY: this context is exclusively borrowed and has not been opened.
+        unsafe {
+            (*ctx.as_mut_ptr()).thread_count = threads.clamp(1, i32::MAX as usize) as i32;
+            (*ctx.as_mut_ptr()).thread_type = ffmpeg_the_third::ffi::FF_THREAD_FRAME as i32;
+        }
+    }
 }
 
 struct ResolvedVideoDecoderCandidate {
@@ -14054,5 +14116,38 @@ mod frame_step_unresolved_tests {
             assert!(!clock.seek_was_interrupted(serial));
             assert!(handles.video_rx.is_empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod grid_preview_aux_thread_tests {
+    use super::*;
+
+    #[test]
+    fn grid_preview_aux_default_threading_unchanged_and_opt_in_frame_threads() {
+        let mut context = ffmpeg_the_third::codec::context::Context::new();
+        // SAFETY: this unopened context is exclusively owned by the test.
+        let before = unsafe {
+            (
+                (*context.as_ptr()).thread_count,
+                (*context.as_ptr()).thread_type,
+            )
+        };
+        configure_aux_sw_threads(&mut context, None);
+        assert_eq!(
+            unsafe {
+                (
+                    (*context.as_ptr()).thread_count,
+                    (*context.as_ptr()).thread_type,
+                )
+            },
+            before
+        );
+        configure_aux_sw_threads(&mut context, Some(2));
+        assert_eq!(unsafe { (*context.as_ptr()).thread_count }, 2);
+        assert_eq!(
+            unsafe { (*context.as_ptr()).thread_type },
+            ffmpeg_the_third::ffi::FF_THREAD_FRAME as i32
+        );
     }
 }

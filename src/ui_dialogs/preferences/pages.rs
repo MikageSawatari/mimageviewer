@@ -1877,6 +1877,9 @@ pub(super) fn page_thumbnail(ui: &mut egui::Ui, state: &mut PreferencesState) {
     anchored(ui, state, "thumbnail/video-indicator", |ui, state| {
         draw_video_thumbnail_indicator_settings(ui, &mut state.settings);
     });
+    anchored(ui, state, "thumbnail/video-hover-preview", |ui, state| {
+        draw_video_hover_preview_setting(ui, &mut state.settings);
+    });
     ui.add_space(8.0);
     anchored(ui, state, "thumbnail/audio-indicator", |ui, state| {
         draw_audio_thumbnail_indicator_settings(ui, &mut state.settings);
@@ -2128,6 +2131,64 @@ pub(super) fn draw_video_thumbnail_indicator_settings(
     ui.small(
         "動画の代表画像に重ねる再生アイコンを、左下の小さなバッジへ替えるか、非表示にできます。音声の音楽アイコンには影響しません。",
     );
+}
+
+fn draw_video_hover_preview_setting(ui: &mut egui::Ui, settings: &mut settings::Settings) {
+    ui.checkbox(
+        &mut settings.thumb_video_hover_preview,
+        "動画のサムネイルにマウスを乗せると、音声なしで再生する",
+    );
+}
+
+#[cfg(test)]
+mod video_hover_preview_setting_tests {
+    mod gpu_tests {
+        fn snapshot(name: &str, theme: crate::os_theme::ResolvedTheme, enabled: bool) {
+            let mut ready = false;
+            let mut settings = crate::settings::Settings::default();
+            settings.thumb_video_hover_preview = enabled;
+            let mut harness = crate::test_ui::builder()
+                .with_size(egui::vec2(460.0, 220.0))
+                .build_ui(move |root| {
+                    crate::test_ui::full_viewport_ui(root, |root| {
+                        crate::os_theme::apply_resolved(root.ctx(), theme);
+                        if !ready {
+                            crate::ui_fonts::configure_fonts(root.ctx());
+                            ready = true;
+                            root.ctx().request_repaint();
+                            return;
+                        }
+                        egui::CentralPanel::default().show(root, |ui| {
+                            super::super::draw_video_thumbnail_indicator_settings(
+                                ui,
+                                &mut settings,
+                            );
+                            super::super::draw_video_hover_preview_setting(ui, &mut settings);
+                        });
+                    });
+                });
+            harness.run();
+            harness.snapshot(name);
+        }
+
+        #[test]
+        fn video_hover_preview_setting_light_on() {
+            snapshot(
+                "video_hover_preview_setting_light_on",
+                crate::os_theme::ResolvedTheme::Light,
+                true,
+            );
+        }
+
+        #[test]
+        fn video_hover_preview_setting_dark_off() {
+            snapshot(
+                "video_hover_preview_setting_dark_off",
+                crate::os_theme::ResolvedTheme::Dark,
+                false,
+            );
+        }
+    }
 }
 
 pub(super) fn draw_media_sidecar_thumbnail_settings(

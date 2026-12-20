@@ -443,6 +443,7 @@ preferences_policy! {
         folder_cell_background: crate::folder_cell_background::FolderCellBackground => ("サムネイルのフォルダ背景", |_v, _raw| true, plain, plain);
         grid_display_order: GridDisplayOrder => ("カテゴリの表示順", |v, _raw| v == &v.normalized(), plain, plain);
         video_thumbnail_indicator: VideoThumbnailIndicator => ("動画サムネイルの表示", |v, _raw| !matches!(v, VideoThumbnailIndicator::Unknown), plain, plain);
+        thumb_video_hover_preview: bool => ("動画サムネイルの音声なし再生", |_, _| true, plain, plain);
         audio_thumbnail_indicator: AudioThumbnailIndicator => ("音声サムネイルの表示", |v, _raw| !matches!(v, AudioThumbnailIndicator::Unknown), plain, plain);
         thumb_show_media_duration: bool => ("サムネイルの再生時間表示", |_, _| true, plain, plain);
         thumb_show_page_count: bool => ("サムネイルのページ数表示", |_, _| true, plain, plain);
@@ -1986,6 +1987,7 @@ mod tests {
                 VideoThumbnailIndicator::Hidden,
             ],
         );
+        settings.thumb_video_hover_preview = !settings.thumb_video_hover_preview;
         settings.audio_thumbnail_indicator = different_enum(
             &settings.audio_thumbnail_indicator,
             &[
@@ -4770,6 +4772,26 @@ mod tests {
             .unwrap()
             .apply_to(&mut destination);
         assert_excluded_unchanged(&settings, &destination);
+    }
+
+    #[test]
+    fn thumb_video_hover_preview_transfer_preserves_enabled_and_disabled() {
+        for enabled in [false, true] {
+            let mut source = Settings::default();
+            source.thumb_video_hover_preview = enabled;
+            let exported = export_preferences(&source).unwrap();
+            let document: Value = serde_json::from_str(&exported.json).unwrap();
+            assert_eq!(
+                document["preferences"]["thumb_video_hover_preview"],
+                enabled
+            );
+            let mut destination = Settings::default();
+            destination.thumb_video_hover_preview = !enabled;
+            parse_preferences(&exported.json)
+                .unwrap()
+                .apply_to(&mut destination);
+            assert_eq!(destination.thumb_video_hover_preview, enabled);
+        }
     }
 
     #[test]

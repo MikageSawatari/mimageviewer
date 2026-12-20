@@ -1089,6 +1089,51 @@ pub(crate) fn draw_cell_with_display_image(
     );
 }
 
+pub(crate) fn draw_cell_with_display_image_and_video_preview(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    is_selected: bool,
+    is_checked: bool,
+    is_spread_pair_cursor: bool,
+    overlay_layout: &ThumbnailOverlayLayout,
+    item: &GridItem,
+    thumb: &ThumbnailState,
+    rotation: crate::rotation_db::Rotation,
+    // Some(tex) なら `ThumbnailState::Loaded.tex` の代わりにこちらを描画する
+    // (色調補正済みサムネイルテクスチャ)。None または Loaded 以外なら生サムネ。
+    adjusted_tex: Option<&egui::TextureHandle>,
+    is_drive_list: bool,
+    video_indicator: VideoThumbnailIndicator,
+    audio_indicator: AudioThumbnailIndicator,
+    is_cut: bool,
+    resume_meter: Option<f32>,
+    folder_background: &crate::folder_cell_background::FolderCellBackground,
+    display_image: Option<&ThumbnailDisplayImage>,
+    preview: Option<&super::list_video_preview::ShownFrame>,
+) {
+    let _ = paint_cell_with_video_preview(
+        ui,
+        rect,
+        is_selected,
+        is_checked,
+        is_spread_pair_cursor,
+        overlay_layout,
+        item,
+        thumb,
+        rotation,
+        adjusted_tex,
+        is_drive_list,
+        video_indicator,
+        audio_indicator,
+        is_cut,
+        resume_meter,
+        false,
+        folder_background,
+        display_image,
+        preview,
+    );
+}
+
 pub(crate) fn draw_cell_with_hit_areas_and_display_image(
     ui: &egui::Ui,
     rect: egui::Rect,
@@ -1132,6 +1177,51 @@ pub(crate) fn draw_cell_with_hit_areas_and_display_image(
     )
 }
 
+pub(crate) fn draw_cell_with_hit_areas_and_display_image_and_video_preview(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    is_selected: bool,
+    is_checked: bool,
+    is_spread_pair_cursor: bool,
+    overlay_layout: &ThumbnailOverlayLayout,
+    item: &GridItem,
+    thumb: &ThumbnailState,
+    rotation: crate::rotation_db::Rotation,
+    // Some(tex) なら `ThumbnailState::Loaded.tex` の代わりにこちらを描画する
+    // (色調補正済みサムネイルテクスチャ)。None または Loaded 以外なら生サムネ。
+    adjusted_tex: Option<&egui::TextureHandle>,
+    is_drive_list: bool,
+    video_indicator: VideoThumbnailIndicator,
+    audio_indicator: AudioThumbnailIndicator,
+    is_cut: bool,
+    resume_meter: Option<f32>,
+    folder_background: &crate::folder_cell_background::FolderCellBackground,
+    display_image: Option<&ThumbnailDisplayImage>,
+    preview: Option<&super::list_video_preview::ShownFrame>,
+) -> ThumbnailHitAreas {
+    paint_cell_with_video_preview(
+        ui,
+        rect,
+        is_selected,
+        is_checked,
+        is_spread_pair_cursor,
+        overlay_layout,
+        item,
+        thumb,
+        rotation,
+        adjusted_tex,
+        is_drive_list,
+        video_indicator,
+        audio_indicator,
+        is_cut,
+        resume_meter,
+        true,
+        folder_background,
+        display_image,
+        preview,
+    )
+}
+
 fn paint_cell(
     ui: &egui::Ui,
     rect: egui::Rect,
@@ -1154,6 +1244,250 @@ fn paint_cell(
     folder_background: &crate::folder_cell_background::FolderCellBackground,
     display_image: Option<&ThumbnailDisplayImage>,
 ) -> ThumbnailHitAreas {
+    paint_cell_with_video_preview(
+        ui,
+        rect,
+        is_selected,
+        is_checked,
+        is_spread_pair_cursor,
+        overlay_layout,
+        item,
+        thumb,
+        rotation,
+        adjusted_tex,
+        is_drive_list,
+        video_indicator,
+        audio_indicator,
+        is_cut,
+        resume_meter,
+        collect_hit_areas,
+        folder_background,
+        display_image,
+        None,
+    )
+}
+
+/// The progress band belongs to the displayed image, before all cell overlays.
+fn preview_progress_rect(
+    image: egui::Rect,
+    media_secs: f64,
+    duration_secs: Option<f64>,
+) -> Option<egui::Rect> {
+    let duration = duration_secs.filter(|value| value.is_finite() && *value > 0.0)?;
+    if !media_secs.is_finite() || !image.is_positive() {
+        return None;
+    }
+    let fraction = (media_secs / duration).clamp(0.0, 1.0) as f32;
+    (fraction > 0.0).then(|| {
+        egui::Rect::from_min_size(
+            image.min,
+            egui::vec2(image.width() * fraction, 2.0_f32.min(image.height())),
+        )
+    })
+}
+
+#[cfg(test)]
+mod video_preview_paint_tests {
+    use super::*;
+    use crate::rotation_db::Rotation;
+
+    #[test]
+    fn video_preview_progress_is_bounded_and_omitted_for_unknown_duration() {
+        let image = egui::Rect::from_min_size(egui::pos2(10.0, 15.0), egui::vec2(80.0, 50.0));
+        for duration in [
+            None,
+            Some(0.0),
+            Some(-1.0),
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+        ] {
+            assert!(preview_progress_rect(image, 2.0, duration).is_none());
+        }
+        for time in [-1.0, 0.0, f64::NAN, f64::INFINITY] {
+            assert!(preview_progress_rect(image, time, Some(10.0)).is_none());
+        }
+        let quarter = preview_progress_rect(image, 2.5, Some(10.0)).unwrap();
+        assert_eq!(quarter.min, image.min);
+        assert_eq!(quarter.size(), egui::vec2(20.0, 2.0));
+        assert_eq!(
+            preview_progress_rect(image, 15.0, Some(10.0))
+                .unwrap()
+                .width(),
+            image.width()
+        );
+    }
+
+    #[test]
+    fn video_preview_paint_uses_frame_for_all_thumbnail_states_and_preserves_meter() {
+        for state in 0..5 {
+            for rotated in [false, true] {
+                for cut in [false, true] {
+                    for meter in [false, true] {
+                        let ctx = egui::Context::default();
+                        let cell = egui::Rect::from_min_size(
+                            egui::pos2(20.0, 20.0),
+                            egui::vec2(140.0, 100.0),
+                        );
+                        let mut texture_id = None;
+                        let color = ctx.global_style().visuals.selection.bg_fill;
+                        let output = crate::test_ui::headless_paint_output(ctx.run_pass(
+                            egui::RawInput {
+                                screen_rect: Some(egui::Rect::from_min_size(
+                                    egui::Pos2::ZERO,
+                                    egui::vec2(220.0, 180.0),
+                                )),
+                                ..Default::default()
+                            },
+                            |ctx| {
+                                ctx.root_ui(|root_ui| {
+                                    egui::CentralPanel::default().show(root_ui, |ui| {
+                                        let thumb = match state {
+                                            0 => snapshot_thumbnail(ctx, "ordinary-video-thumb"),
+                                            1 => ThumbnailState::Pending,
+                                            2 => ThumbnailState::Evicted,
+                                            3 => ThumbnailState::NoArt,
+                                            _ => ThumbnailState::Failed,
+                                        };
+                                        let texture = ctx.load_texture(
+                                            "preview-paint-test",
+                                            egui::ColorImage::filled([80, 40], egui::Color32::WHITE),
+                                            Default::default(),
+                                        );
+                                        texture_id = Some(texture.id());
+                                        let shown = super::super::list_video_preview::ShownFrame {
+                                            seq: 1,
+                                            media_secs: 3.0,
+                                            duration_secs: Some(12.0),
+                                            texture,
+                                        };
+                                        let layout = ThumbnailOverlayLayout {
+                                            book_resume_meter: meter.then_some(
+                                                egui::Rect::from_min_max(
+                                                    egui::pos2(20.0, 111.0),
+                                                    egui::pos2(160.0, 120.0),
+                                                ),
+                                            ),
+                                            ..Default::default()
+                                        };
+                                        let hits = draw_cell_with_hit_areas_and_display_image_and_video_preview(
+                                            ui,
+                                            cell,
+                                            false,
+                                            false,
+                                            false,
+                                            &layout,
+                                            &GridItem::Video("movie.mp4".into()),
+                                            &thumb,
+                                            if rotated { Rotation::Cw90 } else { Rotation::None },
+                                            None,
+                                            false,
+                                            VideoThumbnailIndicator::PlayIcon,
+                                            AudioThumbnailIndicator::default(),
+                                            cut,
+                                            meter.then_some(0.7),
+                                            &Default::default(),
+                                            None,
+                                            Some(&shown),
+                                        );
+                                        assert!(!hits.rects.is_empty());
+                                    });
+                                });
+                            },
+                        ));
+                        let shapes: Vec<_> =
+                            output.shapes.iter().map(|shape| &shape.shape).collect();
+                        let mesh = shapes
+                            .iter()
+                            .find_map(|shape| match shape {
+                                egui::Shape::Mesh(mesh) if Some(mesh.texture_id) == texture_id => {
+                                    Some(mesh)
+                                }
+                                _ => None,
+                            })
+                            .expect(
+                                "the preview must replace loaded, pending and failed thumbnails",
+                            );
+                        assert_eq!(
+                            mesh.vertices[0].uv,
+                            if rotated {
+                                egui::pos2(0.0, 1.0)
+                            } else {
+                                egui::Pos2::ZERO
+                            },
+                        );
+                        let image = mesh.calc_bounds();
+                        assert!(cell.shrink(4.0).contains_rect(image));
+                        assert!(
+                            (image.width() / image.height() - if rotated { 0.5 } else { 2.0 })
+                                .abs()
+                                < 0.001
+                        );
+                        let opacity = if cut {
+                            crate::cut_clipboard::CUT_CONTENT_OPACITY
+                        } else {
+                            1.0
+                        };
+                        assert!(
+                            mesh.vertices.iter().all(|vertex| vertex.color
+                                == egui::Color32::WHITE.gamma_multiply(opacity))
+                        );
+                        let progress = shapes
+                            .iter()
+                            .position(|shape| {
+                                matches!(shape, egui::Shape::Rect(rect)
+                            if rect.rect == preview_progress_rect(image, 3.0, Some(12.0)).unwrap()
+                                && rect.fill == color.gamma_multiply(opacity))
+                            })
+                            .expect("progress uses content opacity");
+                        if !cut {
+                            assert!(
+                                !shapes.iter().any(|shape| matches!(
+                                    shape,
+                                    egui::Shape::Circle(_) | egui::Shape::Path(_)
+                                )),
+                                "both normal and deferred play icons must be hidden"
+                            );
+                        }
+                        if meter {
+                            let fill = crate::os_theme::book_resume_meter_palette(
+                                ctx.global_style().visuals.dark_mode,
+                            )
+                            .fill
+                            .gamma_multiply(opacity);
+                            let meter_index = shapes.iter().position(|shape| matches!(shape, egui::Shape::Rect(rect) if rect.fill == fill)).expect("resume meter remains visible");
+                            assert!(progress < meter_index);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn paint_cell_with_video_preview(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    is_selected: bool,
+    is_checked: bool,
+    is_spread_pair_cursor: bool,
+    overlay_layout: &ThumbnailOverlayLayout,
+    item: &GridItem,
+    thumb: &ThumbnailState,
+    rotation: crate::rotation_db::Rotation,
+    // Some(tex) なら `ThumbnailState::Loaded.tex` の代わりにこちらを描画する
+    // (色調補正済みサムネイルテクスチャ)。None または Loaded 以外なら生サムネ。
+    adjusted_tex: Option<&egui::TextureHandle>,
+    is_drive_list: bool,
+    video_indicator: VideoThumbnailIndicator,
+    audio_indicator: AudioThumbnailIndicator,
+    is_cut: bool,
+    resume_meter: Option<f32>,
+    collect_hit_areas: bool,
+    folder_background: &crate::folder_cell_background::FolderCellBackground,
+    display_image: Option<&ThumbnailDisplayImage>,
+    preview: Option<&super::list_video_preview::ShownFrame>,
+) -> ThumbnailHitAreas {
+    let preview = preview.filter(|_| matches!(item, GridItem::Video(_)));
     // Only the image is borrowed from the prior list. Every overlay still reads
     // the new item's real thumbnail state.
     let display_image = display_image.filter(|_| matches!(thumb, ThumbnailState::Pending));
@@ -1290,41 +1624,58 @@ fn paint_cell(
             );
         }
         GridItem::Video(_) => {
-            match thumb {
-                ThumbnailState::Pending if display_image.is_some() => {
-                    let image = display_image.unwrap();
-                    record(draw_thumb_view(
-                        painter,
-                        inner,
-                        &image.tex,
-                        image.view,
-                        image.rotation,
-                    ));
+            if let Some(preview) = preview {
+                let image_rect = draw_thumb_texture(
+                    painter,
+                    inner,
+                    &preview.texture,
+                    &ThumbnailState::Pending,
+                    rotation,
+                );
+                record(image_rect);
+                if let Some(progress) =
+                    preview_progress_rect(image_rect, preview.media_secs, preview.duration_secs)
+                {
+                    painter.rect_filled(progress, 0.0, ui.visuals().selection.bg_fill);
                 }
-                ThumbnailState::Loaded { tex, .. } => {
-                    // 動画サムネは補正対象外 (adjusted_tex は常に None)
-                    record(draw_thumb_texture(painter, inner, tex, thumb, rotation));
-                }
-                ThumbnailState::Pending | ThumbnailState::Evicted => {
-                    painter.rect_filled(inner, 2.0, egui::Color32::from_gray(40));
-                    record(inner);
-                    record(paint_primary_caption(
-                        painter,
-                        inner.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "動画",
-                        egui::FontId::proportional(12.0),
-                        egui::Color32::from_gray(160),
-                        protected,
-                        rect,
-                    ));
-                }
-                ThumbnailState::NoArt | ThumbnailState::Failed => {
-                    painter.rect_filled(inner, 2.0, egui::Color32::from_gray(40));
-                    record(inner);
+            } else {
+                match thumb {
+                    ThumbnailState::Pending if display_image.is_some() => {
+                        let image = display_image.unwrap();
+                        record(draw_thumb_view(
+                            painter,
+                            inner,
+                            &image.tex,
+                            image.view,
+                            image.rotation,
+                        ));
+                    }
+                    ThumbnailState::Loaded { tex, .. } => {
+                        // 動画サムネは補正対象外 (adjusted_tex は常に None)
+                        record(draw_thumb_texture(painter, inner, tex, thumb, rotation));
+                    }
+                    ThumbnailState::Pending | ThumbnailState::Evicted => {
+                        painter.rect_filled(inner, 2.0, egui::Color32::from_gray(40));
+                        record(inner);
+                        record(paint_primary_caption(
+                            painter,
+                            inner.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "動画",
+                            egui::FontId::proportional(12.0),
+                            egui::Color32::from_gray(160),
+                            protected,
+                            rect,
+                        ));
+                    }
+                    ThumbnailState::NoArt | ThumbnailState::Failed => {
+                        painter.rect_filled(inner, 2.0, egui::Color32::from_gray(40));
+                        record(inner);
+                    }
                 }
             }
-            if !defer_primary_markers
+            if preview.is_none()
+                && !defer_primary_markers
                 && !is_cut
                 && video_thumbnail_indicator_parts(item, video_indicator).play_icon
             {
@@ -1763,6 +2114,7 @@ fn paint_cell(
     // 固定帯と接する極小セルでも、媒体アイコンと切り取りマークを隠さない。
     // 位置・大きさ・内容のopacityは従来どおり。
     if defer_primary_markers
+        && preview.is_none()
         && matches!(item, GridItem::Video(_))
         && !is_cut
         && video_thumbnail_indicator_parts(item, video_indicator).play_icon
@@ -4218,6 +4570,153 @@ fn draw_video_indicator_snapshot_cell(
         response.clone().on_hover_text("#hover をタグビューで探す");
     }
     response
+}
+
+/// Fixed cells for the silent video preview. No decoder or filesystem is used.
+#[doc(hidden)]
+pub fn draw_list_video_preview_snapshot_fixture(ui: &mut egui::Ui, meter: bool) {
+    use crate::rotation_db::Rotation;
+    ui.spacing_mut().item_spacing = egui::vec2(8.0, 5.0);
+    let video = GridItem::Video("scene.mp4".into());
+    let thumbnail = snapshot_thumbnail(ui.ctx(), "video-preview-original");
+    let landscape = crate::ui_helpers::load_snapshot_texture(
+        ui.ctx(),
+        "video-preview-landscape",
+        egui::ColorImage::new(
+            [96, 54],
+            (0..54)
+                .flat_map(|y| {
+                    (0..96).map(move |x| {
+                        if x < 48 {
+                            egui::Color32::from_rgb(20, 100 + y as u8 * 2, 180)
+                        } else {
+                            egui::Color32::from_rgb(210, 50 + y as u8 * 2, 40)
+                        }
+                    })
+                })
+                .collect(),
+        ),
+        Default::default(),
+    );
+    let portrait = crate::ui_helpers::load_snapshot_texture(
+        ui.ctx(),
+        "video-preview-portrait",
+        egui::ColorImage::new(
+            [36, 64],
+            (0..64)
+                .flat_map(|y| {
+                    (0..36).map(move |x| {
+                        if y < 32 {
+                            egui::Color32::from_rgb(50 + x as u8 * 4, 170, 60)
+                        } else {
+                            egui::Color32::from_rgb(160, 60, 80 + x as u8 * 4)
+                        }
+                    })
+                })
+                .collect(),
+        ),
+        Default::default(),
+    );
+    ui.label(if meter {
+        "前回の位置 ON"
+    } else {
+        "前回の位置 OFF"
+    });
+    for row in 0..3 {
+        ui.horizontal(|ui| {
+            for col in 0..3 {
+                let case = row * 3 + col;
+                ui.vertical(|ui| {
+                    ui.label(
+                        [
+                            "元の画像",
+                            "再生中",
+                            "縦長",
+                            "右へ回転",
+                            "切り取り",
+                            "生成中",
+                            "読込失敗",
+                            "小さいセル",
+                            "長さ不明",
+                        ][case],
+                    );
+                    let size = if case == 7 {
+                        egui::vec2(32.0, 32.0)
+                    } else {
+                        egui::vec2(140.0, 100.0)
+                    };
+                    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                    let thumb = match case {
+                        5 => &ThumbnailState::Pending,
+                        6 => &ThumbnailState::Failed,
+                        _ => &thumbnail,
+                    };
+                    let indicator = if case == 2 {
+                        VideoThumbnailIndicator::BottomLeftBadge
+                    } else {
+                        VideoThumbnailIndicator::PlayIcon
+                    };
+                    let cut = case == 4;
+                    let layout = layout_cell_overlays(
+                        ui.painter(),
+                        rect,
+                        EditBadgeFlags::default(),
+                        3,
+                        &video,
+                        thumb,
+                        &["旅行".to_owned()],
+                        None,
+                        None,
+                        false,
+                        indicator,
+                        AudioThumbnailIndicator::default(),
+                        true,
+                        None,
+                        Some("2:00"),
+                        None,
+                        meter,
+                        crate::thumb_overlay_layout::ThumbnailNameStyle::default(),
+                        true,
+                        cut,
+                    );
+                    let shown = super::list_video_preview::ShownFrame {
+                        seq: 1,
+                        media_secs: 45.0,
+                        duration_secs: (case != 8).then_some(120.0),
+                        texture: if case == 2 {
+                            portrait.clone()
+                        } else {
+                            landscape.clone()
+                        },
+                    };
+                    draw_cell_with_display_image_and_video_preview(
+                        ui,
+                        rect,
+                        false,
+                        true,
+                        false,
+                        &layout,
+                        &video,
+                        thumb,
+                        if case == 3 {
+                            Rotation::Cw90
+                        } else {
+                            Rotation::None
+                        },
+                        None,
+                        false,
+                        indicator,
+                        AudioThumbnailIndicator::default(),
+                        cut,
+                        meter.then_some(0.7),
+                        &Default::default(),
+                        None,
+                        (case != 0).then_some(&shown),
+                    );
+                });
+            }
+        });
+    }
 }
 
 fn snapshot_thumbnail(ctx: &egui::Context, name: &str) -> ThumbnailState {

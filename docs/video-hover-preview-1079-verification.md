@@ -1,0 +1,55 @@
+# 一覧の動画プレビュー: 実装後の検証引き継ぎ
+
+正本: [設計 §10.4 / §13](video-hover-preview-1079-plan.md)。
+この記録は検証手順であり、コンパイル・Rust テスト・PNG 比較・実機計測の成功記録ではない。
+実装作業ツリーでは cargo、製品起動、コミットを行っていない。
+
+## 共有 runner
+
+まず下記の絞り込みを実行する。既存の試作 probe / ignore テストは残してある。
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/list_video_preview|grid_preview|video_preview_|video_hover_preview|main_drop_target/)'
+cargo nextest run -p mimageviewer --test integration -E 'test(/list_video_preview/)'
+```
+
+設定欄のスナップショットは library の
+`video_hover_preview_setting_tests::gpu_tests`、セルのスナップショットは integration の
+`ui_snapshot::list_video_preview_meter_{on,off}_{light,dark}`。
+PNG は設計担当が `UPDATE_SNAPSHOTS=1` で生成し、画像を確認した後、通常比較を実行する。
+セル fixture には元のサムネイル、公開中のコマ、縦長、小セル、利用者の回転、切り取りの半透明を含む。
+設定欄は明暗の ON / OFF を確認する。
+
+関連回帰として library の `thumbnail` / `tile_thumbnail` / `seek_strip` / `marker` /
+`clockless_transcode` を既存 runner の有効な検証記録と照合し、必要な不足分を実行する。
+最終 gate と検証バイナリ作成は [ビルド・テスト方針](development-build-and-test.md) に従い設計担当が行う。
+
+## OFF / ON の実機比較
+
+実行担当: メイン PC は設計担当（隔離した data-dir）、サブ PC / サブ PC2 は統括経由。
+対話操作は [実機検証の手順](interactive-release-verification.md) に従って事前に実行承認を得る。
+
+1. 同じビルド、一覧、動画、窓サイズ、列数、DPI、電源条件を使う。サムネイル生成が落ち着いた後に測る。
+   `--perf-log` を有効にし、設定 OFF / ON ごとにログとプロセス CPU の採取区間を記録する。
+2. 各設定で、動画へマウスを動かして止める。ON は `activate` → `open` → `first_frame` で起動時間を確認する。
+   最初のコマの後の安定した同じ長さの区間（例: 10 秒）を比較する。60 秒の上限をまたがない。
+   OFF は同じ動画上で同じ待ち・同じ長さを採る。OFF→ON の順番の影響を確認するため順番も入れ替える。
+3. `cat=list_video_preview` の `progress` / `end` はセッション開始からの累積値。
+   `publications`、`decoded_frames`、`texture_uploads`、`root_frames`、`reanchors` の区間差をそれぞれ数える。
+   公開と decode、テクスチャ差し替え、ROOT 描画を同じ数として扱わない。
+   区間を厳密に揃える場合、`texture_upload` と `root_frame` のイベント時刻・frame を使う。
+   `root_frame` は OFF でも出る。`root_pass` は再 pass を含む UI 呼出数を別に数える。
+   `open` / `first_frame` は worker 作成からの ms、`activate` は最後の動きからの dwell_ms と枠待ちの permit_wait_ms。
+4. 同区間のプロセス CPU 時間差 / 実時間を比較する。`worker_cpu_ms` は worker 自身だけで、
+   FFmpeg の frame threads と UI を含まないため、合計 CPU の代用にはしない。
+   既存 `frame/root_outside` 等の UI 時間は同区間の中央値・p95・最大を比較する。
+5. プレビュー中にスクロールを開始する試行と、同じ動画をクリックして全画面を開く試行を別に行う。
+   OFF でも同じ操作を同じ回数行い、入力から最初の表示変化までの時間を既存 input / frame / presenter 記録と
+   採取した表示トレースで照合する。worker 停止の `end(reason=scroll/button)` までの時間だけで
+   表示の応答時間を代用しない。各試行の開始・終了時刻と外れ値の理由を残す。
+6. 上限、フォーカス喪失、最小化、トレイ、モーダル、スクロール、外部ドラッグで元のサムネイルへ戻り、
+   戻った後は新しいマウス移動まで始まらないことも確認する。
+
+比較表には公開 / decode / 差し替え / ROOT frame / ROOT pass の毎秒数、プロセス CPU、
+UI 時間、スクロール開始・全画面クリックの応答時間を OFF / ON 並記する。
+計測前に受け入れ済みとは扱わない。

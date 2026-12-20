@@ -49,6 +49,7 @@ pub mod ffmpeg_loader;
 #[cfg(windows)]
 mod frame_refresh;
 mod frame_selection;
+pub(crate) mod grid_preview;
 #[cfg(windows)]
 use frame_refresh::NativeFrameRefreshPresenter;
 #[cfg(windows)]

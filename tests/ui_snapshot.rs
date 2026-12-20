@@ -5016,6 +5016,52 @@ fn video_thumbnail_indicator_modes_and_dense_badges_dark() {
 }
 
 #[test]
+fn list_video_preview_meter_on_light() {
+    list_video_preview_snapshot(
+        "list_video_preview_meter_on_light",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        true,
+    );
+}
+
+#[test]
+fn list_video_preview_meter_off_light() {
+    list_video_preview_snapshot(
+        "list_video_preview_meter_off_light",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        false,
+    );
+}
+
+#[test]
+fn list_video_preview_meter_on_dark() {
+    list_video_preview_snapshot(
+        "list_video_preview_meter_on_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        true,
+    );
+}
+
+#[test]
+fn list_video_preview_meter_off_dark() {
+    list_video_preview_snapshot(
+        "list_video_preview_meter_off_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        false,
+    );
+}
+
+fn list_video_preview_snapshot(
+    name: &str,
+    theme: mimageviewer::os_theme::ResolvedTheme,
+    meter: bool,
+) {
+    snapshot_with_theme_at_size(name, theme, egui::vec2(480.0, 450.0), None, move |ui| {
+        mimageviewer::draw_list_video_preview_snapshot_fixture(ui, meter)
+    });
+}
+
+#[test]
 fn cut_item_appearance_dark() {
     snapshot_with_theme_at_size(
         "cut_item_appearance_dark",
