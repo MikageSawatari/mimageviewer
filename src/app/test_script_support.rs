@@ -179,8 +179,11 @@ impl App {
                 styles.push(style);
             }
         }
-        let fullscreen_id = self.fullscreen_viewport_id();
-        if self.fs_viewport_shown
+        let fullscreen_id = self
+            .fs_viewport_output
+            .map(|output| output.viewport_id())
+            .unwrap_or_else(|| self.fullscreen_viewport_id());
+        if self.fs_viewport_output.is_some()
             && !styles
                 .iter()
                 .any(|style| style.viewport == format!("{fullscreen_id:?}"))
@@ -462,16 +465,21 @@ impl App {
     ) -> Option<crate::test_script::TestScriptWindowIdentity> {
         let context = self.viewer_context_main();
         if self.mounted_viewer_context_id() != Some(context)
+            || self
+                .fs_viewport_output
+                .and_then(|output| output.owner_context(self))
+                != Some(context)
             || self.fullscreen_idx.is_none()
-            || !self.fs_viewport_shown
+            || !self.fs_viewport_output.is_some()
             || self.viewer_presentation != super::ViewerPresentation::Fullscreen
-            || self.fs_viewport_presentation != Some(super::ViewerPresentation::Fullscreen)
+            || self.fs_viewport_output.map(|output| output.presentation())
+                != Some(super::ViewerPresentation::Fullscreen)
             || self.active_detached_window_id().is_some()
             || self.viewer_session_is_detached_or_switching()
         {
             return None;
         }
-        let viewport_id = self.fullscreen_viewport_id();
+        let viewport_id = self.fs_viewport_output?.viewport_id();
         let witness = eframe::miv_test_script_window_witness::latest(viewport_id)?;
         if !eframe::miv_test_script_window_witness::is_current(
             viewport_id,
@@ -1093,8 +1101,11 @@ mod tests {
         app.main_hwnd = Some(0x4830);
         app.fullscreen_idx = Some(0);
         app.viewer_presentation = super::super::ViewerPresentation::Fullscreen;
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(super::super::ViewerPresentation::Fullscreen);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+            owner: app.projected_viewer_context_id(),
+            generation: app.fs_viewport_generation,
+            recreate_after_hide: false,
+        });
         let ctx = egui::Context::default();
         let root_backend = eframe::miv_test_script_window_witness::WindowWitnessFixture::new();
         let _root_scope = root_backend.enter(&ctx, egui::ViewportId::ROOT, 0x4830);
@@ -1154,15 +1165,16 @@ mod tests {
         let mut app = crate::app::setup_app_for_test();
         app.fullscreen_idx = Some(0);
         app.viewer_presentation = super::super::ViewerPresentation::Fullscreen;
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(super::super::ViewerPresentation::Fullscreen);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+            owner: app.projected_viewer_context_id(),
+            generation: app.fs_viewport_generation,
+            recreate_after_hide: false,
+        });
         let ctx = egui::Context::default();
         let viewport = app.fullscreen_viewport_id();
         let first = eframe::miv_test_script_window_witness::WindowWitnessFixture::new();
-        let original = {
-            let _scope = first.enter(&ctx, viewport, 0x4831);
-            app.test_script_main_fullscreen_identity().unwrap()
-        };
+        let first_scope = first.enter(&ctx, viewport, 0x4831);
+        let original = app.test_script_main_fullscreen_identity().unwrap();
         app.fullscreen_idx = None;
         assert!(app.test_script_main_fullscreen_identity().is_none());
         assert!(
@@ -1171,15 +1183,28 @@ mod tests {
                 .any(|window| window.role == "fullscreen")
         );
         app.fullscreen_idx = Some(0);
-        app.fs_viewport_shown = false;
+        app.fs_viewport_output = None;
         assert!(app.test_script_main_fullscreen_identity().is_none());
-        app.fs_viewport_shown = true;
+        assert!(eframe::miv_test_script_window_witness::latest(viewport).is_some());
         app.fs_viewport_generation += 1;
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+            owner: app.projected_viewer_context_id(),
+            generation: app.fs_viewport_generation,
+            recreate_after_hide: false,
+        });
+        assert_ne!(app.fs_viewport_output.unwrap().viewport_id(), viewport);
         assert!(
             app.test_script_main_fullscreen_identity().is_none(),
             "old viewport witness cannot serve a new host"
         );
+        assert!(eframe::miv_test_script_window_witness::latest(viewport).is_some());
+        drop(first_scope);
         app.fs_viewport_generation -= 1;
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+            owner: app.projected_viewer_context_id(),
+            generation: app.fs_viewport_generation,
+            recreate_after_hide: false,
+        });
         let replacement = eframe::miv_test_script_window_witness::WindowWitnessFixture::new();
         let _scope = replacement.enter(&ctx, viewport, original.hwnd());
         let current = app.test_script_main_fullscreen_identity().unwrap();
@@ -1196,8 +1221,11 @@ mod tests {
         let mut app = crate::app::setup_app_for_test();
         app.fullscreen_idx = Some(0);
         app.viewer_presentation = super::super::ViewerPresentation::Fullscreen;
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(super::super::ViewerPresentation::Fullscreen);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+            owner: app.projected_viewer_context_id(),
+            generation: app.fs_viewport_generation,
+            recreate_after_hide: false,
+        });
         let ctx = egui::Context::default();
         let backend = eframe::miv_test_script_window_witness::WindowWitnessFixture::new();
         let _scope = backend.enter(&ctx, app.fullscreen_viewport_id(), 0x4831);
@@ -1208,9 +1236,14 @@ mod tests {
         })
         .unwrap();
         assert!(app.test_script_main_fullscreen_identity().is_some());
-        app.fs_viewport_presentation = Some(super::super::ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output =
+            Some(crate::app::ShownViewportOutput::Detached { window_id: 7483 });
         assert!(app.test_script_main_fullscreen_identity().is_none());
-        app.fs_viewport_presentation = Some(super::super::ViewerPresentation::Fullscreen);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+            owner: app.projected_viewer_context_id(),
+            generation: app.fs_viewport_generation,
+            recreate_after_hide: false,
+        });
         app.begin_active_detached_session(7483, crate::app::DetachedSource::Image);
         assert!(app.test_script_main_fullscreen_identity().is_none());
     }

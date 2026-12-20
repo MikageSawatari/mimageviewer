@@ -1464,6 +1464,59 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-20: §1.1165 最終状態 (Astra の実装レビュー 6 回目・7 回目で ACCEPT・狙った RED 確認・lib 全件成功・実機未確認)
+
+- 対象: `claude/fs-shown-1165`、基点 `29759d83d`、最終 `96be2e1b0` (途中で master を `ba10db908` で取り込み)。下の同日の記録 7 件は修正の回ごとの経過で、見出しの「未実行・再レビュー前」はその時点の状態。最終の状態はこの記録を正とする。
+- 合意: Astra / high の設計レビューは 2 回目で案 A' を構造的修正と合意し、5 回目で ACCEPT。実装レビューは 1〜5 回目が要修正 (1 回目は agy の第 3 の意見も同じく構造的修正と合意)、6 回目 (`0fbd78867`) で ACCEPT と「症状パッチではなく構造的修正」への合意。7 回目 (`ba10db908..96be2e1b0`、テストだけの修正) も ACCEPT。各回の指摘はすべて実在と判断して修正し、false positive はなかった。
+- 途中で直した既存の問題 (基点 `29759d83d` にもあった): 通常画像の復帰で open が拒否されても成功扱いになっていた点、main の mounted context へ同期で復帰した操作が active-context 更新の early return で実行されなかった点。
+- 検証: T1 の旧式版を基点に当てた RED は、狙った検査 (「real root consumed an idle child cleanup request」) で失敗することを確認。lib 全件は `96be2e1b0` で 27,694 件成功・154 件スキップ (共有 runner、2026-12-20 23:01)。`96be2e1b0` で既存テスト 2 件 (depth の書き出しダイアログ・動画の右クリックメニュー) を実際の detached identity を使う fixture へ移した。検査の目的は変えていない (Astra 7 回目で確認)。
+- 残り: 実機での確認は未実施。Astra 7 回目の任意の P3-1 (T4/T9 の hide しないことの検査で、比較用の viewport を同じ pass で登録する) は入れていない。
+
+### 2026-12-20: §1.1165 lib 全件失敗のテスト修正 (修正済み・再実行待ち。経過記録、最終状態は上の記録)
+
+- 利用者から 0fbd78867 の Astra 6回目 ACCEPT と lib 10件失敗を引き継ぎ、master 取り込み ba10db908 で残る9件を調査。既知の AI fixture 修正には触れない。
+- tracking 初期化、専用 viewport を想定したテストの埋め込み設定、Detached identity、ID 分離後の depth dialog layout、回転 memo の初期値という fixture の前提を修正した。命令・owner・非漏出・復帰・入力消費の検査目的は維持し、製品コードの guard/delay/repaint は追加していない。depth の viewport 分離による差と再検証の限界は設計書 §9.10 に記録。
+- 全件ログとコードによる判断であり、今回の修正後のコンパイル・テストは共有 runner 待ち。cargo fmt 以外の cargo とコミットは実行しない。
+
+### 2026-12-20: §1.1165 実装レビュー5回目・T1 fixture 修正 (実装済み・修正後のコンパイル/テスト未実行・再レビュー前。経過記録、最終状態は上の記録)
+
+- Astra の P2 3件と P3 1件をコードで確認して修正。Closing 中の ActivateOnly を保持する既存契約・既存テストは変更せず、操作コマンドの破棄を分離。main-mounted の close は既存 user-close batch を通して通常 Focus と外部 return policy を保つ。
+- テストは debug ログ依存を除き、状態変化と消費を各更新直後に検査する。旧 test-only mark API を廃止し、本番 token 照合で既存の誤 payload／誤所有の検査目的を維持した。弱体化による解決はしていない。
+- 旧式 T1 の報告 FAIL は begin-pass 追跡未初期化の panic で、RED 証拠ではない。現行にも同じ初期化漏れがあり、新旧 fixture を既存シナリオと同じ登録手順へ修正した。製品の guard・delay・repaint は追加しない。詳細は設計書 §9.10。狙った RED／GREEN と lib 全件は共有 runner 待ち。
+
+### 2026-12-20: §1.1165 実装レビュー4回目への対応 (実装済み・修正後のコンパイル/テスト未実行・再レビュー前。経過記録、最終状態は上の記録)
+
+- Astra の P2-1/P3-1 を確認して修正。復帰要求の拒否・非同期受付・成立を区別し、Manager の Activating と既存 continuation に同じ操作要求の識別子を通す。実際の成立で PendingExecution に進め、取消・対象消滅では同じ要求を破棄する。App の pending フィールド・時間窓・retry・追加 repaint は導入しない。
+- main の mounted context へ同期復帰した操作が未実行になる既存問題も修正する。これは旧版でも active-context 更新の early return が原因で、同じ既存操作を正しい所有 context で一回実行する変更。dispatch 元からの同期・非同期・拒否・取消・対象 close・古い完了の回帰検査を追加。generation ログは実 counter を種類が分かる名前へ変更した。
+- BA-7/Phase A2 の分離を維持。詳細と旧挙動の根拠は設計書 §9.10。今回も cargo fmt 以外の cargo とコミットは実行しない。
+
+### 2026-12-20: §1.1165 実装レビュー3回目への対応 (実装済み・修正後のコンパイル/テスト未実行・再レビュー前。経過記録、最終状態は上の記録)
+
+- Astra の4指摘を確認し、Option/Result の取り違え、通常画像復帰の成立判定、recreate 世代更新の上書き、session なしカーソルの肯定範囲を修正した。
+- 通常画像復帰は既存 `ViewerOpenAdoption` に窓 ID を持つ typed continuation を追加し、snapshot を残したまま admission を通す。非同期 Accepted を成功とせず、実 open の確定時だけ handoff/adopt/claim する。既存 composition/sidecar の継続所有者を使い、新しい App 状態・時間窓・待機・retry・追加 repaint は導入しない。要求の宛先と表示済み runtime を分離し、BA-7/Phase A2 の境界を保つ。
+- Standalone counter は context serial から分離し、recreate 更新を一度だけ維持する。詳細、旧版でも存在した Still 復帰拒否の不備、追加検査は設計書 §9.10。今回も cargo fmt 以外の cargo とコミットは実行しない。
+
+### 2026-12-20: §1.1165 実装レビュー2回目への対応 (実装済み・修正後のコンパイル/テスト未実行・再レビュー前。経過記録、最終状態は上の記録)
+
+- Astra の6指摘をコードで確認して修正。失敗前の Standalone 解放と Building 中の generation 公開を廃止し、成功確定後・新 session/claim 前の共通境界へ集約した。連動画像窓の再利用も同じ境界を通す。旧出力は保存 ID と一致する既存 registration の retirement と共有解放で終え、main の閲覧内容は維持する。
+- session 消失後の静止画カーソル処理は、window_id に対応する context の現在アイテム・画像/本 snapshot descriptor で判別する。Video/Audio に操作を広げない。HUD・popup の fixture を実際の引き継ぎ対象／claim済出力で構成し直し、旧出力と recreate 要求を持つ Abort・連動窓再利用を補強した。
+- BA-7 と Phase A2 の分離を維持。App の状態フィールド、時間窓、retry、追加 repaint は導入しない。詳細と追加 grep 監査は設計書 §9.10 の追補。今回も cargo fmt 以外の cargo・コミットは実行しない。
+
+### 2026-12-20: §1.1165 実装レビュー1回目への対応 (実装済み・修正後のコンパイル/テスト未実行・再レビュー前。経過記録、最終状態は上の記録)
+
+- Astra / high と agy の両レビューは構造的修正に合意し要修正。各指摘をコードと照合し、Standaloneから復帰・新規loadingへの出力終了、正確なOS close registration、sessionなしhandoff、passive claim除外、fixtureとT1/T6/T7/T11の検査を修正。詳細は設計書 §9.10 の追補。
+- 旧版で復帰後に消えていたStandalone出力を、所有移譲境界で保存IDへhideして解放する。mainの閲覧内容は維持する。新しいApp状態・待機・retry・追加repaintを作らず、BA-7とPhase A2のcontent/runtime分離を保つ。通常操作を禁止しない。
+- 共有runnerの556012716でのcargo check成功は利用者引き継ぎ。今回の変更後はcargo fmt以外を実行せず、テスト結果・実装レビューACCEPTはまだ記録しない。
+
+### 2026-12-20: §1.1165 閲覧の出力に identity と所有者を持たせる・案 A' (実装済み・コンパイル/テスト未実行・Astra の実装レビュー前。経過記録、最終状態は上の記録)
+
+- 対象: `claude/fs-shown-1165`、基点 `29759d83d`。正本: [設計 §9](fs-viewport-shown-owner-1165-plan.md#9-確定する設計-案-a-利用者決定-2026-12-20案-a-を-11124-11080-と同じ並行開発の扱いで進める)。具体と検証の引き継ぎは同書 §9.10。
+- 触れた範囲: App の shown / presentation / recreate の 3 フィールドを `Option<ShownViewportOutput>` に集約。通常描画・loading shell・native backdrop の表示管理開始、hide、handoff、resume commit、window/context retirement、standalone OS close、root 末尾判定、tray・focus・chrome・script の読み手とテスト fixture を変更。bundle / swap / fork の構造・placement・入力配送は変更しない。
+- 判断理由: BA-7 の所有不一致 (子の出力の表示状態と main の fullscreen_idx を合成) を、出力の identity・生成時 owner・generation と、owner の mount 最後の判定にそろえる。Phase A2 の content / active output runtime の分離を保ち、bundle に表示状態を戻さない。継続判定は共通 helper、退役は既存 registration の移譲とし、時間窓・retry・追加 repaint・一括 reset は追加しない。
+- 合意の経緯: Astra 設計レビュー 1 回目は案 A の bundle 回帰を指摘し合意なし。2 回目は案 A' を構造的修正と合意し、所有者・終了順序・commit 公開・recreate の 4 条件を提示。3 回目は R1〜R5、4 回目は S1〜S5 で成立時点・正確な retirement・unmount 後の terminal・always-new 再束縛を具体化した。ClaudeCode の設計とこの実装はその条件を採用する。実装レビューの結果はまだない。
+- 検証: 利用者の明示指示により cargo の build/check/test/nextest/clippy は一切実行しない。T1 の旧式抽出だけの RED 確認用 patch を保存し、共有 runner での確認を設計担当へ引き継ぐ。実機確認・検証バイナリの作成も未実施。
+- 追補: `919c19d86` に対する共有 runner のコンパイル指摘を修正 (fixture の ID 公開順序、既存 helper の利用、可視性拡張なし)。利用者引き継ぎの設計レビュー 5 回目 ACCEPT の P3-1/P3-2 は既存の判定順序・tuple 戻り値で満たすことを確認。claim 衝突は旧出力を保持して診断し、release の panic を廃止。owner 不整合を含む診断は各種プロセス 1 回とし、所有判定用の状態は増やさない。詳細は設計書 §9.10、修正後のコンパイル・テストは共有 runner 待ち。
+
 ### 2026-12-18: §1.1118 連動の窓でも一覧のサムネイル保持帯を毎フレームの bookkeeping と同じ判定で保つ (実装済み・Astra の実装レビュー 3 回目で ACCEPT・関連テスト成功・実機未確認)
 
 - 対象: ブランチ `claude/thumb-keep-1118-91ec1f` (`45a54b210`・`05fc93397`・`0b1122448`)。設計: [サムネイル保持帯の所有者](thumbnail-keep-owner-1118-plan.md)。

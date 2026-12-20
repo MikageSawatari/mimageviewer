@@ -274,13 +274,17 @@ fn collection_archive_with_hydration(
     if hydration.is_some() {
         crate::app::source_texture_test_support::seed(app, &ctx, index);
         app.record_page_dims_for_spread(index, (900, 1300));
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::Fullscreen);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+            owner: app.projected_viewer_context_id(),
+            generation: app.fs_viewport_generation,
+            recreate_after_hide: false,
+        });
     }
     if hydration == Some(Hydration1062::LinkedF12) {
         app.settings.detached_viewer_enabled = true;
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output =
+            Some(crate::app::ShownViewportOutput::Detached { window_id: 10622 });
         app.set_detached_window_binding_for_test(Some(10622));
         app.begin_active_detached_session(10622, crate::app::DetachedSource::Image);
         app.update_detached_window_runtime_flags(10622, true, "section1062_collection");

@@ -85,8 +85,11 @@ fn close_grid_driver(app: &mut App, ctx: &egui::Context) -> eframe::HeadlessEpiI
     app.creative_lut_library = crate::creative_lut::CreativeLutLibrary::default();
     app.native_video_in_window_active = false;
     app.fs_prev_focused = true;
-    app.fs_viewport_shown = true;
-    app.fs_viewport_presentation = Some(ViewerPresentation::Fullscreen);
+    app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+        owner: app.projected_viewer_context_id(),
+        generation: app.fs_viewport_generation,
+        recreate_after_hide: false,
+    });
     app.settings.prefetch_back = 0;
     app.settings.prefetch_forward = 0;
     if let Some(idx) = app.fullscreen_idx {

@@ -5342,7 +5342,10 @@ impl App {
             return;
         };
         let now = std::time::Instant::now();
-        if self.fullscreen_idx.is_some() || self.fs_viewport_shown {
+        if self.fullscreen_idx.is_some()
+            || matches!(self.fs_viewport_output,
+                Some(super::ShownViewportOutput::Standalone { owner, .. }) if owner == self.viewer_context_main())
+        {
             self.native_video_main_chrome_restore_at =
                 Some(now + std::time::Duration::from_millis(80));
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
@@ -24351,7 +24354,8 @@ mod section1463_close_route_tests {
         app.fullscreen_idx = Some(0);
         app.settings.audio_normalize_enabled = false;
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output =
+            Some(crate::app::ShownViewportOutput::Detached { window_id: WINDOW });
         app.detached_window_manager
             .create_with_purpose(WINDOW, true, purpose, main_return)
             .unwrap();
@@ -24434,7 +24438,7 @@ mod section1463_close_route_tests {
         app.settings.video_in_window_mode = presentation == ViewerPresentation::MainWindow;
         app.native_video_in_window_active = presentation == ViewerPresentation::MainWindow;
         app.viewer_presentation = presentation;
-        app.fs_viewport_presentation = Some(presentation);
+        app.fs_viewport_output = app.shown_viewport_fixture_output(presentation);
         app.main_hwnd = Some(RECLAIM_MAIN as isize);
         app.video_presentation_transition.reset_stable(presentation);
         app
@@ -24662,11 +24666,12 @@ mod section1463_close_route_tests {
                     owner.visible_indices = vec![0];
                     owner.fullscreen_idx = Some(0);
                     owner.viewer_presentation = ViewerPresentation::DetachedWindow;
-                    owner.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
                     owner
                         .video_presentation_transition
                         .reset_stable(ViewerPresentation::DetachedWindow);
                 });
+            app.fs_viewport_output =
+                Some(crate::app::ShownViewportOutput::Detached { window_id: WINDOW });
             assert!(app.active_detached_context_is_at_rest());
             let owner = app
                 .capture_detached_close_owner(
@@ -25080,18 +25085,31 @@ mod section1463_close_route_tests {
             let mut app = main_reclaim_fixture(ViewerPresentation::Fullscreen);
             let ctx = egui::Context::default();
             app.video_audio_mode = audio_mode.then_some(0);
-            app.fs_viewport_shown = true;
             app.fs_viewport_generation = 17;
+            app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+                owner: app.projected_viewer_context_id(),
+                generation: 17,
+                recreate_after_hide: false,
+            });
             app.begin_fs_folder_navigation_sequence(&ctx, 0);
             assert!(app.fs_navigation_continues_viewer_during_content_teardown());
             app.close_fullscreen_content();
             assert!(app.fullscreen_idx.is_none());
             assert!(app.video_audio_mode.is_none());
-            assert_eq!(app.fs_viewport_recreate_after_hide, !audio_mode);
-            assert!(app.fs_viewport_shown);
+            assert_eq!(
+                matches!(
+                    app.fs_viewport_output,
+                    Some(crate::app::ShownViewportOutput::Standalone {
+                        recreate_after_hide: true,
+                        ..
+                    })
+                ),
+                !audio_mode
+            );
+            assert!(app.fs_viewport_output.is_some());
             assert_eq!(app.fs_viewport_generation, 17);
             assert_eq!(
-                app.fs_viewport_presentation,
+                app.fs_viewport_output.map(|output| output.presentation()),
                 Some(ViewerPresentation::Fullscreen)
             );
             assert!(app.fs_navigation_continues_viewer_during_content_teardown());
@@ -25926,5 +25944,34 @@ mod section1463_close_route_tests {
         let second = app.execute_video_presentation_transition_effects_owned(&ctx);
         assert_eq!(second.outcome, PresentationEffectsOutcome::DidNotClose);
         assert!(second.detached_close_owner.is_none());
+    }
+}
+
+#[cfg(all(test, windows))]
+mod shown_output_chrome_1165_tests {
+    use super::*;
+    #[test]
+    fn unrelated_detached_output_does_not_extend_main_chrome_restore() {
+        for standalone in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let ctx = egui::Context::default();
+            app.native_video_main_chrome_black = true;
+            app.native_video_main_chrome_restore_at =
+                Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+            app.fs_viewport_output = Some(if standalone {
+                crate::app::ShownViewportOutput::Standalone {
+                    owner: app.viewer_context_main(),
+                    generation: 0,
+                    recreate_after_hide: false,
+                }
+            } else {
+                crate::app::ShownViewportOutput::Detached { window_id: 116599 }
+            });
+            app.process_native_video_main_chrome_restore(&ctx);
+            assert_eq!(
+                app.native_video_main_chrome_restore_at.is_some(),
+                standalone
+            );
+        }
     }
 }

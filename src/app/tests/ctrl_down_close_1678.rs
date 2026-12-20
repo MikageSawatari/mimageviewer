@@ -164,8 +164,12 @@ fn main_and_linked_navigation(navigation: Navigation) {
         settle(&mut env, &ctx);
         if linked {
             env.viewer_presentation = ViewerPresentation::DetachedWindow;
-            env.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
-            env.fs_viewport_shown = true;
+            env.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+                window_id: env
+                    .detached_viewer_window_id()
+                    .or_else(|| env.active_detached_window_id())
+                    .expect("fixture owns detached output"),
+            });
         }
         let presentation = env.viewer_presentation.clone();
         assert!(env.main_folder_history_available());
@@ -173,7 +177,10 @@ fn main_and_linked_navigation(navigation: Navigation) {
         assert_first_chapter(&env, &nested);
         assert_eq!(env.viewer_presentation, presentation);
         if linked {
-            assert!(env.fs_viewport_shown, "the linked window must remain shown");
+            assert!(
+                env.fs_viewport_output.is_some(),
+                "the linked window must remain shown"
+            );
         }
         assert_eq!(env.projected_viewer_context_id(), env.viewer_context_main());
         assert!(!env.navigation_scope.is_detached_physical());
@@ -286,7 +293,7 @@ fn independent_navigation_keeps_viewer(sidecar_enabled: bool, navigation: Naviga
         navigate(active, &ctx, &nested, navigation);
         assert_first_chapter(active, &nested);
         assert!(!active.active_detached_transition_outstanding());
-        assert!(active.fs_viewport_shown);
+        assert!(active.fs_viewport_output.is_some());
         ctx.run_pass(egui::RawInput::default(), |ctx| {
             active.keep_fullscreen_viewport_alive(ctx);
         })
@@ -298,7 +305,7 @@ fn independent_navigation_keeps_viewer(sidecar_enabled: bool, navigation: Naviga
             session.window_id
         );
         assert!(
-            active.fs_viewport_shown,
+            active.fs_viewport_output.is_some(),
             "keep-alive must not enter cleanup"
         );
     })

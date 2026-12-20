@@ -1068,8 +1068,8 @@ struct ContextTable<P> {
 
 impl<P> ContextTable<P> {
     fn new() -> Self {
-        // Detached context serials historically start at one. Keep the initial projection at
-        // serial zero so the first reserved detached identity preserves that generation encoding.
+        // Content context identities start at zero for main and one for reserved contexts.
+        // They are independent of the App's standalone viewport generation counter.
         let main = ViewerContextId(0);
         Self {
             projection: Projection::Mounted(main),
@@ -7260,6 +7260,7 @@ impl App {
         self.cancel_image_folder_zip_for_context(id);
         self.viewer_contexts.table.begin_retire(id)?;
         self.retire_viewer_reopen_requests(id);
+        self.release_retiring_context_output(id, retiring_window);
         if let Some(window_id) = retiring_window {
             self.detached_window_manager
                 .transfer_viewport_retirement(window_id);

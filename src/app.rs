@@ -888,7 +888,13 @@ pub(crate) use close_return::{
 mod close_return_tests;
 #[cfg(test)]
 mod egui037_connection_tests;
+#[cfg(windows)]
+mod shown_viewport_output;
 mod viewport_retirement;
+#[cfg(windows)]
+pub(crate) use shown_viewport_output::ShownViewportOutput;
+#[cfg(all(test, windows))]
+mod shown_viewport_lifecycle_tests;
 #[cfg(all(test, windows))]
 mod viewport_retirement_tests;
 pub(crate) use subfolder_expansion::{SubfolderExpansionEntry, listing_sort_metas_for_entries};
@@ -3051,6 +3057,26 @@ impl DetachedImageWindowSnapshot {
     }
 }
 
+/// A retained continuation is accepted without claiming a visible viewer yet.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DetachedResumeOutcome {
+    Rejected,
+    Deferred,
+    Committed,
+}
+
+#[cfg(windows)]
+impl DetachedResumeOutcome {
+    fn from_committed(committed: bool) -> Self {
+        if committed {
+            Self::Committed
+        } else {
+            Self::Rejected
+        }
+    }
+}
+
 /// Admission is independent of whether an input handler must return early.
 /// Accepted includes a request handed to an existing asynchronous owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4000,10 +4026,25 @@ impl App {
     }
 
     #[cfg(windows)]
+    fn discard_cancelled_detached_command_activations(&mut self) {
+        for (window_id, command_activation) in
+            self.detached_window_manager.activating_detached_commands()
+        {
+            if !self.sidecar_detached_still_resume_pending(window_id, command_activation)
+                && !self.book_detached_still_resume_pending(window_id, command_activation)
+            {
+                self.detached_window_manager
+                    .discard_activating_detached_command(window_id, command_activation);
+            }
+        }
+    }
+
+    #[cfg(windows)]
     pub(crate) fn commit_pending_deferred_detached_window_activation(
         &mut self,
         ctx: &egui::Context,
     ) -> bool {
+        self.discard_cancelled_detached_command_activations();
         let Some(dispatch) = self.take_pending_deferred_detached_window_activation() else {
             return false;
         };
@@ -4017,7 +4058,10 @@ impl App {
         }
         if let Some(DetachedWindowCommand::PageOverview(command)) = dispatch.command.as_ref() {
             if !self.can_activate_detached_page_overview_command(id, command) {
-                self.detached_window_manager.discard_detached_command(id);
+                if let Some(command_activation) = dispatch.command_activation {
+                    self.detached_window_manager
+                        .discard_activating_detached_command(id, command_activation);
+                }
                 return false;
             }
         }
@@ -4028,35 +4072,23 @@ impl App {
             self.detached_image_windows.len(),
             self.active_detached_context_is_at_rest()
         ));
-        if self.activate_detached_image_window_snapshot(ctx, id) {
+        let outcome = self.activate_detached_image_window_snapshot_with_outcome(
+            ctx,
+            id,
+            dispatch.command_activation,
+        );
+        if outcome == DetachedResumeOutcome::Deferred {
+            // Activating remains owned by this runtime until its continuation commits/cancels.
+            return false;
+        }
+        if outcome == DetachedResumeOutcome::Committed {
             self.sync_detached_native_input_targets(ctx);
             if let Some(request) = dispatch.activation.as_ref() {
                 request.log("commit", DetachedActivationDecision::Committed);
             }
-            if let Some(command) = dispatch.command {
-                if self.active_detached_window_id() == Some(id) {
-                    if self
-                        .detached_window_manager
-                        .mark_detached_command_pending_execution(id, command)
-                    {
-                        self.log_detached_image_window_debug(format!(
-                            "right_drag_command_pending_execution frame={frame} id={id}"
-                        ));
-                    } else {
-                        self.log_detached_image_window_debug(format!(
-                            "right_drag_command_dropped frame={frame} id={id} \
-                             phase=activating reason=illegal_activation_transition"
-                        ));
-                        self.detached_window_manager.discard_detached_command(id);
-                    }
-                } else {
-                    self.log_detached_image_window_debug(format!(
-                        "right_drag_command_dropped frame={frame} id={id} \
-                         phase=activating reason=active_window_mismatch active_id={:?}",
-                        self.active_detached_window_id()
-                    ));
-                    self.detached_window_manager.discard_detached_command(id);
-                }
+            if let Some(command_activation) = dispatch.command_activation {
+                self.detached_window_manager
+                    .complete_activating_detached_command(id, command_activation);
             }
             self.log_detached_image_window_debug(format!(
                 "deferred_activate_commit_succeeded frame={frame} id={id} \
@@ -4070,7 +4102,10 @@ impl App {
             if let Some(request) = dispatch.activation.as_ref() {
                 request.log("commit", DetachedActivationDecision::ActivationFailed);
             }
-            self.detached_window_manager.discard_detached_command(id);
+            if let Some(command_activation) = dispatch.command_activation {
+                self.detached_window_manager
+                    .discard_activating_detached_command(id, command_activation);
+            }
             self.log_detached_image_window_debug(format!(
                 "deferred_activate_commit_failed frame={frame} id={id} \
                  passive_windows={} active_context={}",
@@ -4270,9 +4305,10 @@ impl App {
             .find(|id| Self::detached_image_window_viewport_id(*id) == viewport_id)
         {
             self.capture_detached_viewport_registration(ctx, window_id);
-        } else if viewport_id
-            == egui::ViewportId::from_hash_of(("fullscreen_viewer", self.fs_viewport_generation))
-        {
+        } else if self.fs_viewport_output.is_some_and(|output| {
+            matches!(output, ShownViewportOutput::Standalone { .. })
+                && output.viewport_id() == viewport_id
+        }) {
             if let Some(binding) =
                 viewport_retirement::ViewportCommandBinding::capture(ctx, viewport_id)
                 && self
@@ -4337,19 +4373,9 @@ impl App {
         }
         self.clear_detached_window_hwnd_for_window_id(window_id);
 
-        let active_session_window_id = self
-            .active_detached_session
-            .map(|session| session.window_id);
-        let owns_active_output = self.detached_viewer_window_id() == Some(window_id)
-            || active_session_window_id == Some(window_id)
-            || (active_session_window_id.is_none()
-                && self.detached_viewer_window_id().is_none()
-                && self.last_active_detached_window_id == Some(window_id)
-                && self.fs_viewport_presentation == Some(ViewerPresentation::DetachedWindow));
-        if owns_active_output {
-            self.fs_viewport_shown = false;
-            self.fs_viewport_presentation = None;
-            self.fs_viewport_recreate_after_hide = false;
+        if matches!(self.fs_viewport_output, Some(ShownViewportOutput::Detached { window_id: id }) if id == window_id)
+        {
+            self.fs_viewport_output = None;
             self.detached_viewer_recreate_on_next_render = false;
         }
 
@@ -19519,18 +19545,11 @@ pub struct App {
     pub(crate) slideshow_scroll_range_cache: Option<(usize, f32, f32)>,
 
     // ── フルスクリーンビューポート ─────────────────────────────
-    /// フルスクリーンビューポートが現在表示中か（Visible+Focus 送信済み）
-    pub(crate) fs_viewport_shown: bool,
+    /// 表示管理を開始し、まだ hide・handoff・retirement で解放していない出力。
+    pub(crate) fs_viewport_output: Option<ShownViewportOutput>,
     /// Exact authority for the standalone fullscreen surface (separate from detached runtimes).
     #[cfg(windows)]
     fullscreen_viewport_binding: Option<viewport_retirement::ViewportCommandBinding>,
-    /// `fs_viewport_shown` が true のとき、その viewport を作った表示形態。
-    ///
-    /// `Fullscreen` と `DetachedWindow` は装飾・サイズ・taskbar 表示が異なるため、
-    /// 同じ OS window を変形して使い回さず、切替時に古い viewport を隠して
-    /// 新しい ViewportId で作り直す。
-    #[cfg(windows)]
-    pub(crate) fs_viewport_presentation: Option<ViewerPresentation>,
     /// 通常フルスクリーン viewport をメインウィンドウと同じ仮想デスクトップへ
     /// 関連付けた HWND。Windows 11 の仮想デスクトップ切替時に fullscreen 窓が
     /// 現在デスクトップへ付いてくる症状を抑えるため、捕捉できた window にだけ適用する。
@@ -19603,7 +19622,6 @@ pub struct App {
     /// Win+Shift+Arrow など OS 側のモニター移動で eframe/winit の viewport state が
     /// 壊れることがあるため、ユーザーがフルスクリーンを閉じたら次回は別 ID で
     /// OS window を作り直す。
-    pub(crate) fs_viewport_recreate_after_hide: bool,
     pub(crate) fs_viewport_generation: u64,
     /// フルスクリーン開始時刻（フォーカス移行のグレース期間用）
     fs_opened_at: Option<std::time::Instant>,
@@ -23147,11 +23165,10 @@ impl App {
             slideshow_anchor_idx: None,
             continuous_reading_scroll_transition: None,
             slideshow_scroll_range_cache: None,
-            fs_viewport_shown: false,
+            fs_viewport_output: None,
             #[cfg(windows)]
             fullscreen_viewport_binding: None,
-            #[cfg(windows)]
-            fs_viewport_presentation: None,
+
             #[cfg(windows)]
             fs_viewport_virtual_desktop_synced_hwnd: 0,
             #[cfg(windows)]
@@ -23186,7 +23203,7 @@ impl App {
             still_fullscreen_viewport_enter_suppress_until: None,
             #[cfg(windows)]
             main_font_update_pending: false,
-            fs_viewport_recreate_after_hide: false,
+
             fs_viewport_generation: 0,
             fs_opened_at: None,
             fs_focus_grace_elapsed: false,
@@ -71751,6 +71768,11 @@ impl App {
             "clear_none"
         };
         let taken = self.active_detached_session.take();
+        if let Some(session) = taken
+            && matches!(self.fs_viewport_output, Some(ShownViewportOutput::Detached { window_id }) if window_id == session.window_id)
+        {
+            self.fs_viewport_output = None;
+        }
         self.record_active_detached_session_write(
             action,
             reason,
@@ -71814,6 +71836,11 @@ impl App {
     fn finish_active_detached_session_handoff(&mut self, reason: &'static str) {
         let previous = self.active_detached_session;
         let taken = self.active_detached_session.take();
+        if let Some(session) = taken
+            && matches!(self.fs_viewport_output, Some(ShownViewportOutput::Detached { window_id }) if window_id == session.window_id)
+        {
+            self.fs_viewport_output = None;
+        }
         self.record_active_detached_session_write(
             if taken.is_some() {
                 "clear"
@@ -71896,7 +71923,10 @@ impl App {
     /// 古い main/fullscreen viewport ではなく **生きている detached 窓** を隠してしまう。
     #[cfg(windows)]
     pub(crate) fn active_detached_session_owns_visible_fullscreen_viewport(&self) -> bool {
-        self.detached_active_window_alive_wanted() && self.fs_viewport_shown
+        self.detached_active_window_alive_wanted()
+            && self.active_detached_session.is_some_and(|session| {
+                matches!(self.fs_viewport_output, Some(ShownViewportOutput::Detached { window_id }) if window_id == session.window_id)
+            })
     }
 
     /// アクティブ detached の `show_viewport_immediate(detached_id, …)` を実際に呼んだ直後に
@@ -72047,7 +72077,7 @@ impl App {
         let snapshot_image_dims = snapshot.image_dims;
         self.detached_image_windows.push(snapshot);
         self.update_detached_window_runtime_flags(snapshot_id, false, "pause_active_context");
-        self.handoff_active_detached_viewport_to_passive("pause_active_context");
+        self.handoff_active_detached_viewport_to_passive(snapshot_id, "pause_active_context");
         self.transition_detached_window_state(
             snapshot_id,
             DetachedWindowState::Parked,
@@ -72072,14 +72102,18 @@ impl App {
     }
 
     #[cfg(windows)]
-    fn handoff_active_detached_viewport_to_passive(&mut self, reason: &'static str) {
+    fn handoff_active_detached_viewport_to_passive(
+        &mut self,
+        window_id: u64,
+        reason: &'static str,
+    ) {
         // End the active music input owner before handing the same viewport to
         // passive rendering. This also commits an outstanding volume drag once.
         self.close_music_playback_controls();
         self.fs_front_pointer = Default::default();
         let session_before = self.active_detached_session;
-        let shown_before = self.fs_viewport_shown;
-        let presentation_before = self.fs_viewport_presentation;
+        let shown_before = self.fs_viewport_output.is_some();
+        let presentation_before = self.fs_viewport_output.map(|output| output.presentation());
         let host_before = self.detached_viewer_host_debug_state();
 
         // 静止画 fullscreen の auto-hide は winit の window 単位の HIDDEN flag として
@@ -72088,15 +72122,44 @@ impl App {
         // handoff された旧画像窓へ後からマウスを戻したときもカーソルが消えたままになる。
         // native presenter が独自管理する Video / Audio には送らず、egui がカーソルを所有する
         // Image / Book だけを対象にする。
-        if let Some(session) = session_before.filter(|session| {
-            matches!(session.source, DetachedSource::Image | DetachedSource::Book)
-        }) {
+        let still_source =
+            if let Some(session) = session_before.filter(|s| s.window_id == window_id) {
+                matches!(session.source, DetachedSource::Image | DetachedSource::Book)
+            } else {
+                let bound_item = self
+                    .locate_window_context(window_id)
+                    .and_then(|(owner, _)| {
+                        self.with_viewer_context_ref(owner, |context| {
+                            context
+                                .fullscreen_idx()
+                                .and_then(|idx| context.items().get(idx))
+                                // Same positive item set as viewer_item_supports_detached_still.
+                                .map(|item| {
+                                    matches!(
+                                        item,
+                                        GridItem::Image(_)
+                                            | GridItem::ZipImage { .. }
+                                            | GridItem::PdfPage { .. }
+                                    )
+                                })
+                        })
+                        .flatten()
+                    });
+                bound_item.unwrap_or_else(|| {
+                    self.detached_image_windows.iter().any(|snapshot| {
+                        snapshot.id == window_id
+                            && (snapshot.reopen_descriptor.is_some()
+                                || snapshot.reopen_collection_root.is_some())
+                    })
+                })
+            };
+        if still_source {
             if !self
                 .detached_image_window_cursor_show_pending
-                .contains(&session.window_id)
+                .contains(&window_id)
             {
                 self.detached_image_window_cursor_show_pending
-                    .push(session.window_id);
+                    .push(window_id);
             }
             // cursor auto-hide state は active viewer の状態なので、passive への所有権移管後に
             // main / 次の viewer へ持ち越さない。新規 viewer は open_fullscreen で timer を
@@ -72111,9 +72174,10 @@ impl App {
         // ユーザーには「ピン留め窓が消えた」ように見える。
         self.begin_active_detached_session_close(reason);
         self.finish_active_detached_session_handoff(reason);
-        self.fs_viewport_shown = false;
-        self.fs_viewport_presentation = None;
-        self.fs_viewport_recreate_after_hide = false;
+        if matches!(self.fs_viewport_output, Some(ShownViewportOutput::Detached { window_id: id }) if id == window_id)
+        {
+            self.fs_viewport_output = None;
+        }
         self.detached_viewer_recreate_on_next_render = false;
         self.detached_active_viewport_rendered_frame = u64::MAX;
         self.log_detached_image_window_debug(format!(
@@ -72368,8 +72432,7 @@ impl App {
             || !self.other_viewer_context_ids().is_empty()
             || self.active_detached_session.is_some()
             || self.viewer_session_is_detached_or_switching()
-            || self.fs_viewport_presentation == Some(ViewerPresentation::DetachedWindow)
-            || self.fs_viewport_shown
+            || self.fs_viewport_output.is_some()
             || !self.detached_image_windows.is_empty()
             || !self.deferred_detached_image_window_views.is_empty()
             || !self.detached_window_manager.is_empty()
@@ -72395,7 +72458,7 @@ impl App {
             self.active_detached_session,
             self.fullscreen_idx,
             self.viewer_presentation,
-            self.fs_viewport_shown,
+            self.fs_viewport_output.is_some(),
             self.detached_image_windows.len(),
             self.detached_window_manager.len(),
             self.detached_video_host_switch_pending()
@@ -72421,10 +72484,7 @@ impl App {
             .map(|session| session.window_id)
             .or(self.detached_viewer_window_id())
             .or(self.last_active_detached_window_id);
-        if self.viewer_session_is_detached_or_switching()
-            || self.fs_viewport_presentation == Some(ViewerPresentation::DetachedWindow)
-            || self.fs_viewport_shown
-        {
+        if self.viewer_session_is_detached_or_switching() || self.fs_viewport_output.is_some() {
             if let Some(window_id) = active_window_id {
                 self.transition_detached_window_state(
                     window_id,
@@ -72554,9 +72614,7 @@ impl App {
         self.detached_viewer_focus_requested = false;
         self.detached_viewer_no_activate_once = false;
         self.fs_open_intent_from_grid = false.into();
-        self.fs_viewport_shown = false;
-        self.fs_viewport_presentation = None;
-        self.fs_viewport_recreate_after_hide = false;
+        self.fs_viewport_output = None;
         self.detached_viewer_recreate_on_next_render = false;
         self.clear_detached_viewer_host_hwnd();
         self.clear_detached_viewer_borderless_fullscreen_state("mode_change_close_all");
@@ -72580,7 +72638,7 @@ impl App {
             self.active_detached_session,
             self.fullscreen_idx,
             self.viewer_presentation,
-            self.fs_viewport_shown,
+            self.fs_viewport_output.is_some(),
             self.detached_image_windows.len(),
             self.detached_window_manager.len()
         ));
@@ -72619,7 +72677,7 @@ impl App {
             self.frame_counter,
             self.fullscreen_idx,
             self.viewer_presentation,
-            self.fs_viewport_presentation,
+            self.fs_viewport_output.map(|output| output.presentation()),
             self.active_detached_session,
             self.detached_viewer_host_debug_state(),
             detail.as_ref()
@@ -72630,7 +72688,7 @@ impl App {
     pub(crate) fn main_flash_probe_interesting(&self) -> bool {
         Self::detached_image_window_debug_enabled()
             && (self.fullscreen_idx.is_some()
-                || self.fs_viewport_shown
+                || self.fs_viewport_output.is_some()
                 || self.viewer_session_is_detached_or_switching()
                 || self.video_presentation_transition.is_transitioning()
                 || self.active_detached_context_is_at_rest()
@@ -72650,8 +72708,8 @@ impl App {
             self.frame_counter,
             self.fullscreen_idx,
             self.viewer_presentation,
-            self.fs_viewport_shown,
-            self.fs_viewport_presentation,
+            self.fs_viewport_output.is_some(),
+            self.fs_viewport_output.map(|output| output.presentation()),
             self.active_detached_session,
             self.active_detached_context_debug_state(),
             self.detached_image_windows.len(),
@@ -72672,7 +72730,8 @@ impl App {
             .or(self.detached_viewer_window_id())
             .or_else(|| {
                 (self.viewer_session_is_detached_or_switching()
-                    || self.fs_viewport_presentation == Some(ViewerPresentation::DetachedWindow))
+                    || self.fs_viewport_output.map(|output| output.presentation())
+                        == Some(ViewerPresentation::DetachedWindow))
                 .then_some(self.last_active_detached_window_id)
                 .flatten()
             })
@@ -74134,7 +74193,9 @@ impl App {
             "parked_live_activate_commit",
         );
         self.last_active_detached_window_id = Some(id);
+        self.finish_detached_output_activation();
         self.begin_active_detached_session(id, source);
+        self.claim_shown_viewport_output(ShownViewportOutput::Detached { window_id: id });
         self.retire_main_depth_for_independent_activation(context_id);
         self.log_detached_image_window_debug(format!(
             "parked_live_activate_committed id={id} passive_remaining={} active_context=true \
@@ -74146,21 +74207,35 @@ impl App {
         true
     }
 
+    /// Called after commit/mount success and before publishing a session or claim.
     #[cfg(windows)]
-    fn reset_active_detached_viewport_runtime_for_new_window(
-        &mut self,
-        generation: u64,
-        reason: &'static str,
-    ) {
+    fn finish_detached_output_activation(&mut self) {
+        if let Some(output @ ShownViewportOutput::Standalone { owner, .. }) =
+            self.fs_viewport_output
+        {
+            self.release_retiring_context_output(owner, None);
+            debug_assert!(
+                !self
+                    .fs_viewport_output
+                    .is_some_and(|current| current.same_output(&output))
+            );
+        }
+        // Detached windows use window_id, not the standalone generation counter.
+        // Keep the increment consumed by retirement; a context serial must never
+        // overwrite it and make a later standalone reuse the retired viewport ID.
+    }
+
+    #[cfg(windows)]
+    fn reset_active_detached_viewport_runtime_for_new_window(&mut self, reason: &'static str) {
         self.log_detached_image_window_debug(format!(
-            "active_viewport_runtime_reset_new reason={reason} generation={generation} \
+            "active_viewport_runtime_reset_new reason={reason} standalone_generation={} \
              old_shown={} old_presentation={:?} old_host={}",
-            self.fs_viewport_shown,
-            self.fs_viewport_presentation,
+            self.fs_viewport_generation,
+            self.fs_viewport_output.is_some(),
+            self.fs_viewport_output.map(|output| output.presentation()),
             self.detached_viewer_host_debug_state()
         ));
-        self.fs_viewport_shown = false;
-        self.fs_viewport_presentation = None;
+
         self.fs_viewport_virtual_desktop_synced_hwnd = 0;
         self.clear_detached_viewer_host_hwnd();
         self.write_detached_viewer_borderless_state(
@@ -74171,8 +74246,8 @@ impl App {
         );
         self.detached_viewer_borderless_transition = None;
         self.still_fullscreen_viewport_enter_suppress_until = None;
-        self.fs_viewport_recreate_after_hide = false;
-        self.fs_viewport_generation = generation;
+
+        // Generation is published only by the successful activation boundary.
         self.detached_viewer_recreate_on_next_render = false;
         self.detached_viewer_focus_requested = false;
         self.detached_viewer_no_activate_once = false;
@@ -74196,13 +74271,12 @@ impl App {
         self.log_detached_image_window_debug(format!(
             "active_viewport_runtime_adopt_passive reason={reason} old_shown={} \
              old_presentation={:?} old_host={} seed_placement={:?}",
-            self.fs_viewport_shown,
-            self.fs_viewport_presentation,
+            self.fs_viewport_output.is_some(),
+            self.fs_viewport_output.map(|output| output.presentation()),
             self.detached_viewer_host_debug_state(),
             seed_placement
         ));
-        self.fs_viewport_shown = true;
-        self.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+
         self.fs_viewport_virtual_desktop_synced_hwnd = 0;
         self.write_detached_viewer_borderless_state(
             false,
@@ -74212,7 +74286,7 @@ impl App {
         );
         self.detached_viewer_borderless_transition = None;
         self.still_fullscreen_viewport_enter_suppress_until = None;
-        self.fs_viewport_recreate_after_hide = false;
+
         self.detached_viewer_recreate_on_next_render = false;
         self.detached_viewer_focus_requested = true;
         self.detached_viewer_no_activate_once = false;
@@ -74273,8 +74347,8 @@ impl App {
             "active_close_finalize begin viewport={viewport_id:?} fs_idx={:?} shown={} \
              presentation={:?} passive_windows={} host={}",
             self.fullscreen_idx,
-            self.fs_viewport_shown,
-            self.fs_viewport_presentation,
+            self.fs_viewport_output.is_some(),
+            self.fs_viewport_output.map(|output| output.presentation()),
             self.detached_image_windows.len(),
             self.detached_viewer_host_debug_state()
         ));
@@ -74294,9 +74368,15 @@ impl App {
         self.log_detached_image_window_debug(format!(
             "active_close_finalize end viewport={viewport_id:?} shown={} presentation={:?} \
              recreate_after_hide={} host={}",
-            self.fs_viewport_shown,
-            self.fs_viewport_presentation,
-            self.fs_viewport_recreate_after_hide,
+            self.fs_viewport_output.is_some(),
+            self.fs_viewport_output.map(|output| output.presentation()),
+            matches!(
+                self.fs_viewport_output,
+                Some(ShownViewportOutput::Standalone {
+                    recreate_after_hide: true,
+                    ..
+                })
+            ),
             self.detached_viewer_host_debug_state()
         ));
     }
@@ -74509,10 +74589,9 @@ impl App {
         let mut initialize = Some(initialize);
         let mut allocated_window_id = None;
         let built =
-            self.build_viewer_context("start_active_detached_loading_context", |app, reserved| {
+            self.build_viewer_context("start_active_detached_loading_context", |app, _reserved| {
                 app.navigation_scope = ViewerNavigationScope::DetachedPhysical;
                 app.reset_active_detached_viewport_runtime_for_new_window(
-                    reserved.serial(),
                     "start_active_detached_loading_context",
                 );
                 let window_id = app.allocate_detached_viewer_window_id();
@@ -74567,6 +74646,7 @@ impl App {
         let window_id = self
             .viewer_context_window(built)
             .expect("committed detached loading context publishes its window identity");
+        self.finish_detached_output_activation();
         self.begin_active_detached_session(window_id, source);
         self.retire_main_depth_for_independent_activation(built);
         ctx.request_repaint();
@@ -74640,14 +74720,13 @@ impl App {
         let mut allocated_window_id = None;
         let built = self.build_viewer_context(
             "start_active_detached_collection_root_image",
-            |app, reserved| {
+            |app, _reserved| {
                 app.navigation_scope = ViewerNavigationScope::CollectionRoot;
                 let window_id =
                     resume_window_id.unwrap_or_else(|| app.allocate_detached_viewer_window_id());
                 allocated_window_id = Some(window_id);
                 if resume_window_id.is_none() {
                     app.reset_active_detached_viewport_runtime_for_new_window(
-                        reserved.serial(),
                         "start_active_detached_collection_root_image",
                     );
                 }
@@ -74773,7 +74852,11 @@ impl App {
         let window_id = self
             .viewer_context_window(built)
             .expect("committed collection root must publish its window binding");
+        self.finish_detached_output_activation();
         self.begin_active_detached_session(window_id, DetachedSource::Image);
+        if resume_window_id.is_some() {
+            self.claim_shown_viewport_output(ShownViewportOutput::Detached { window_id });
+        }
         self.retire_main_depth_for_independent_activation(built);
         self.with_window_viewer_context(window_id, |app| {
             app.detached_viewer_open_next_still_detached_once = true;
@@ -75046,7 +75129,6 @@ impl App {
                     resume_window_id.unwrap_or_else(|| app.allocate_detached_viewer_window_id());
                 if resume_window_id.is_none() {
                     app.reset_active_detached_viewport_runtime_for_new_window(
-                        context_serial,
                         "start_active_detached_book_context",
                     );
                 }
@@ -75163,7 +75245,11 @@ impl App {
                 ViewerContextDescriptor::Image { .. } => DetachedSource::Image,
                 _ => DetachedSource::Book,
             };
+            self.finish_detached_output_activation();
             self.begin_active_detached_session(window_id, session_source);
+            if resume_window_id.is_some() {
+                self.claim_shown_viewport_output(ShownViewportOutput::Detached { window_id });
+            }
             self.retire_main_depth_for_independent_activation(built);
             ctx.request_repaint();
             true
@@ -75976,25 +76062,38 @@ impl App {
         ctx: &egui::Context,
         id: u64,
     ) -> bool {
+        self.activate_detached_image_window_snapshot_with_outcome(ctx, id, None)
+            == DetachedResumeOutcome::Committed
+    }
+
+    #[cfg(windows)]
+    fn activate_detached_image_window_snapshot_with_outcome(
+        &mut self,
+        ctx: &egui::Context,
+        id: u64,
+        command_activation: Option<u64>,
+    ) -> DetachedResumeOutcome {
         if self.remote_session_blocks_local_control() {
             crate::logger::log(
                 "remote_ipc: rejected detached window activation outside Local phase",
             );
-            return false;
+            return DetachedResumeOutcome::Rejected;
         }
         if self.document_open_modal_admission_blocked() {
             self.record_document_open_modal_refusal("activate_detached_window");
-            return false;
+            return DetachedResumeOutcome::Rejected;
         }
         if self.detached_window_state_is_parked_live(id) {
-            return self.activate_parked_live_media_window_snapshot(ctx, id);
+            return DetachedResumeOutcome::from_committed(
+                self.activate_parked_live_media_window_snapshot(ctx, id),
+            );
         }
         let Some(snapshot) = self
             .detached_image_windows
             .iter()
             .find(|window| window.id == id)
         else {
-            return false;
+            return DetachedResumeOutcome::Rejected;
         };
         // Resolve and admit the destination while both owners are still intact.
         enum Resume {
@@ -76027,13 +76126,13 @@ impl App {
                     self.log_detached_image_window_debug(format!(
                         "passive_activate_aborted id={id} reason=no_reopen_route"
                     ));
-                    return false;
+                    return DetachedResumeOutcome::Rejected;
                 };
                 if let ViewerContextDescriptor::Pdf { path, .. } = &descriptor
                     && let Some(reason) = self.pdf_open_refusal(path)
                 {
                     self.show_pdf_open_refusal(reason);
-                    return false;
+                    return DetachedResumeOutcome::Rejected;
                 }
                 // Preserve the existing descriptor preflight before handing off the source.
                 if let ViewerContextDescriptor::Image { path } = &descriptor
@@ -76042,19 +76141,52 @@ impl App {
                     self.log_detached_image_window_debug(format!(
                         "passive_activate_aborted id={id} reason=image_parent_missing"
                     ));
-                    return false;
+                    return DetachedResumeOutcome::Rejected;
                 }
                 Resume::Descriptor(descriptor)
             }
         };
         if !self.admit_book_append_followup_mutation() {
-            return false;
+            return DetachedResumeOutcome::Rejected;
+        }
+        if let Resume::Still(idx) = &resume {
+            // Accepted may mean deferred; the retained typed adoption commits only at actual open.
+            let admission = self
+                .open_fullscreen_with_metadata_boundary_and_adoption_and_landing_with_admission(
+                    *idx,
+                    HistoryTrigger::UserChosen,
+                    FsOpenMaterialization::Eager,
+                    FsPageLoadContract::Sequential,
+                    None,
+                    FsMetadataBoundary::Manual,
+                    None,
+                    ViewerOpenAdoption::ResumeDetachedStill {
+                        window_id: id,
+                        command_activation,
+                    },
+                    None,
+                );
+            let committed = self.active_detached_window_id() == Some(id)
+                && self.detached_viewer_window_id() == Some(id)
+                && self.fullscreen_idx.is_some()
+                && matches!(self.fs_viewport_output, Some(ShownViewportOutput::Detached { window_id }) if window_id == id)
+                && !self
+                    .detached_image_windows
+                    .iter()
+                    .any(|snapshot| snapshot.id == id);
+            return if committed {
+                DetachedResumeOutcome::Committed
+            } else if admission == ActionAdmission::Accepted {
+                DetachedResumeOutcome::Deferred
+            } else {
+                DetachedResumeOutcome::Rejected
+            };
         }
         let source = self.active_viewer_context_id();
         let Some((pos, snapshot)) =
             self.take_detached_snapshot_for_activation(ctx, source, id, false)
         else {
-            return false;
+            return DetachedResumeOutcome::Rejected;
         };
         self.update_detached_window_runtime_flags(id, false, "passive_activate_begin");
         self.transition_detached_window_state(
@@ -76082,7 +76214,11 @@ impl App {
                 });
                 if let Ok(source) = activation {
                     self.last_active_detached_window_id = Some(id);
+                    self.finish_detached_output_activation();
                     self.begin_active_detached_session(id, source);
+                    self.claim_shown_viewport_output(ShownViewportOutput::Detached {
+                        window_id: id,
+                    });
                     self.retire_main_depth_for_independent_activation(context_id);
                     ctx.request_repaint();
                     true
@@ -76102,18 +76238,8 @@ impl App {
                     false
                 }
             }
-            Resume::Still(idx) => {
-                self.ensure_detached_window_runtime_placement(id, "resume_still_snapshot");
-                self.ensure_mounted_detached_session_binding(id);
-                self.commit_viewer_session(self.viewer_presentation, true, "resume_still_snapshot");
-                self.detached_viewer_independent_active = true;
-                self.detached_viewer_open_next_still_detached_once = true;
-                self.fs_open_intent_from_grid = false.into();
-                self.adopt_active_detached_viewport_runtime_from_passive("resume_still_snapshot");
-                self.open_fullscreen(idx, crate::app::HistoryTrigger::UserChosen);
-                snapshot.restore_view_transform(self);
-                ctx.request_repaint();
-                true
+            Resume::Still(_) => {
+                unreachable!("plain still resume is admitted before ownership handoff")
             }
             Resume::Descriptor(descriptor) => {
                 self.ensure_detached_window_runtime_placement(id, "passive_activate_descriptor");
@@ -76134,7 +76260,7 @@ impl App {
                 self.active_detached_session
             ));
         }
-        activated
+        DetachedResumeOutcome::from_committed(activated)
     }
 
     #[cfg(windows)]
@@ -76144,11 +76270,26 @@ impl App {
         gamepad_batch: Option<crate::app::gamepad_input::GamepadFrameBatch>,
     ) -> crate::app::gamepad_input::ActiveContextUpdate {
         let ctx = &ui.ctx().clone();
+        self.discard_cancelled_detached_command_activations();
         if !self.active_detached_context_is_at_rest() {
+            if self
+                .active_detached_window_id()
+                .is_some_and(|id| self.detached_viewer_window_id() == Some(id))
+            {
+                self.execute_pending_page_overview_command_in_mounted_context(ctx);
+                let (_, closes) =
+                    self.execute_pending_right_drag_command_in_mounted_context_owned(ctx);
+                self.finish_detached_user_close_batch(
+                    ctx,
+                    &closes.detached,
+                    "mounted_activation_command",
+                );
+            }
             return crate::app::gamepad_input::ActiveContextUpdate {
                 updated: false,
                 gamepad_batch,
                 gamepad_outcome: None,
+                cleanup_output: None,
             };
         }
 
@@ -76157,14 +76298,24 @@ impl App {
         let processed_lease = self
             .active_detached_session
             .map(|session| Self::detached_session_lease(session.window_id));
-        let (should_drop, detached_viewport_finalized, close_results, finalizer_owner) = self
+        let (
+            should_drop,
+            detached_viewport_finalized,
+            close_results,
+            finalizer_owner,
+            cleanup_output,
+        ) = self
             .with_active_viewer_context(|app| {
                 let mut close_results = close_return::ViewerCloseResults::default();
                 // 閉じる判定に使う識別子は **gamepad を配る前**に取る。Back は viewer を
                 // 閉じ得るので、配った後に読むと閉じた後の値になる。
-                let close_viewport_id = (app.fs_viewport_shown
-                    && app.fs_viewport_presentation == Some(ViewerPresentation::DetachedWindow))
-                .then(|| app.fullscreen_viewport_id());
+                let close_viewport_id = app
+                    .fs_viewport_output
+                    .filter(|output| {
+                        matches!(output, ShownViewportOutput::Detached { .. })
+                            && output.owner_context(app) == Some(app.projected_viewer_context_id())
+                    })
+                    .map(|output| output.viewport_id());
                 let close_owner = app.projected_detached_close_owner(ViewerCloseCause::User);
                 app.poll_retained_shift_readoption(ctx);
                 app.service_final_prepare_before_lookup(ctx);
@@ -76187,8 +76338,8 @@ impl App {
                         app.fullscreen_idx,
                         app.detached_viewer_independent_active,
                         app.active_detached_session,
-                        app.fs_viewport_shown,
-                        app.fs_viewport_presentation,
+                        app.fs_viewport_output.is_some(),
+                        app.fs_viewport_output.map(|output| output.presentation()),
                         app.fullscreen_idx
                             .is_some_and(|idx| app.fs_pending.contains_key(&idx)),
                         app.fs_pending.len(),
@@ -76332,15 +76483,18 @@ impl App {
                 };
                 let should_drop = app.fullscreen_idx.is_none()
                     && !app.active_detached_transition_outstanding()
-                    && !app.fs_viewport_shown;
+                    && !app.owns_shown_viewport_output();
                 (
                     should_drop,
                     detached_viewport_finalized,
                     close_results,
                     detached_viewport_finalized.then_some(close_owner).flatten(),
+                    app.fs_viewport_output
+                        .filter(|_| app.owns_shown_viewport_output())
+                        .map(|output| (output, app.shown_viewport_cleanup_pending())),
                 )
             })
-            .unwrap_or((false, false, Default::default(), None));
+            .unwrap_or((false, false, Default::default(), None, None));
 
         if let Some(lease) = processed_lease {
             self.consume_root_grid_list_terminal(lease);
@@ -76392,6 +76546,7 @@ impl App {
             updated: true,
             gamepad_batch,
             gamepad_outcome,
+            cleanup_output,
         }
     }
 
@@ -76995,7 +77150,7 @@ impl App {
         // 別 parked window の owner は一致しないため変更しない (review-v2.3.0 追補2 BA-7)。
         self.rebind_native_video_pending_owners(None, Some(snapshot_id), "parked_live_park_commit");
         self.update_detached_window_runtime_flags(snapshot_id, false, reason);
-        self.handoff_active_detached_viewport_to_passive(reason);
+        self.handoff_active_detached_viewport_to_passive(snapshot_id, reason);
         self.transition_detached_window_state(snapshot_id, DetachedWindowState::ParkedLive, reason);
         self.fullscreen_epub_source = None;
         self.fullscreen_idx = None;
@@ -77168,7 +77323,7 @@ impl App {
         self.detached_image_windows.push(snapshot);
         self.rebind_native_video_pending_owners(None, Some(snapshot_id), "parked_live_park_commit");
         self.update_detached_window_runtime_flags(snapshot_id, false, reason);
-        self.handoff_active_detached_viewport_to_passive(reason);
+        self.handoff_active_detached_viewport_to_passive(snapshot_id, reason);
         self.transition_detached_window_state(snapshot_id, DetachedWindowState::ParkedLive, reason);
         self.fullscreen_epub_source = None;
         self.fullscreen_idx = None;
@@ -77318,7 +77473,7 @@ impl App {
             let mounted = self
                 .mounted_viewer_context_id()
                 .expect("preserving a detached still requires a mounted context");
-            self.handoff_active_detached_viewport_to_passive("main_context_change");
+            self.handoff_active_detached_viewport_to_passive(window_id, "main_context_change");
             let owner = self
                 .unbind_window(window_id)
                 .expect("preserved detached still window must be bound before handoff");
@@ -77594,6 +77749,10 @@ impl App {
                 .mounted_viewer_context_id()
                 .expect("always-new detached still open requires a mounted context");
             self.finish_active_detached_session_handoff("always_new_window_rebind");
+            if matches!(self.fs_viewport_output, Some(ShownViewportOutput::Detached { window_id: id }) if id == parked_window_id)
+            {
+                self.fs_viewport_output = None;
+            }
             let owner = self
                 .unbind_window(parked_window_id)
                 .expect("parked detached still window must be bound");
@@ -77634,12 +77793,8 @@ impl App {
             should_recreate_active_viewport = true;
         }
 
-        if should_recreate_active_viewport
-            && self.fs_viewport_shown
-            && self.fs_viewport_presentation == Some(ViewerPresentation::DetachedWindow)
-        {
+        if should_recreate_active_viewport {
             self.reset_active_detached_viewport_runtime_for_new_window(
-                self.fs_viewport_generation,
                 "prepare_detached_image_windows_for_open",
             );
         }
@@ -78184,7 +78339,7 @@ impl App {
             since_lost_ms,
             self.fullscreen_idx,
             self.viewer_presentation,
-            self.fs_viewport_presentation,
+            self.fs_viewport_output.map(|output| output.presentation()),
             self.fs_viewport_generation,
             self.detached_viewer_window_id(),
             window_id,
@@ -78949,7 +79104,7 @@ impl App {
 
         let mut restored = false;
         let mut target = "fullscreen_viewport";
-        if self.fs_viewport_shown {
+        if self.fs_viewport_output.is_some() {
             self.restore_fullscreen_focus_commands(ctx);
             restored = true;
         }
@@ -78973,7 +79128,10 @@ impl App {
     }
     /// Commands shared with confirmation admission; the caller owns routing and debounce.
     pub(crate) fn restore_fullscreen_focus_commands(&mut self, ctx: &egui::Context) {
-        let fs_id = self.fullscreen_viewport_id();
+        let Some(output) = self.fs_viewport_output else {
+            return;
+        };
+        let fs_id = output.viewport_id();
         ctx.send_viewport_cmd_to(fs_id, egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd_to(fs_id, egui::ViewportCommand::Visible(true));
         #[cfg(windows)]
@@ -79069,6 +79227,8 @@ impl App {
         self.adopt_active_detached_viewport_runtime_from_passive(
             "fullfeature_linked_still_grid_reuse",
         );
+        self.finish_detached_output_activation();
+        self.claim_shown_viewport_output(ShownViewportOutput::Detached { window_id });
         self.log_detached_image_window_debug(format!(
             "fullfeature_linked_still_reuse id={window_id} idx={idx} title={:?} passive_remaining={}",
             snapshot.title,
@@ -79175,6 +79335,7 @@ impl App {
                 } else {
                     self.detached_source_for_idx(idx)
                 };
+                self.finish_detached_output_activation();
                 self.begin_active_detached_session(id, source);
             }
         } else {
@@ -79378,7 +79539,8 @@ impl App {
                 placement: Some(placement),
             },
         );
-        self.reset_active_detached_viewport_runtime_for_new_window(window_id, reason);
+        self.reset_active_detached_viewport_runtime_for_new_window(reason);
+        self.finish_detached_output_activation();
         self.last_active_detached_window_id = Some(window_id);
         self.commit_viewer_session(ViewerPresentation::DetachedWindow, true, reason);
         self.transition_detached_window_state(window_id, DetachedWindowState::Opening, reason);
@@ -79761,6 +79923,29 @@ impl App {
         }) {
             return ActionAdmission::Rejected;
         }
+        #[cfg(windows)]
+        if let (Some(window_id), Some(command_activation)) = (
+            viewer_adoption.resume_detached_still_window(),
+            viewer_adoption.resume_detached_still_command_activation(),
+        ) && !self
+            .detached_window_manager
+            .activating_detached_command_matches(window_id, command_activation)
+        {
+            return ActionAdmission::Rejected;
+        }
+        #[cfg(windows)]
+        if let Some(window_id) = viewer_adoption.resume_detached_still_window()
+            && (!self
+                .detached_image_windows
+                .iter()
+                .any(|snapshot| snapshot.id == window_id)
+                || !matches!(
+                    self.detached_window_state(window_id),
+                    Some(DetachedWindowState::Parked)
+                ))
+        {
+            return ActionAdmission::Rejected;
+        }
         if self.fullscreen_idx.is_some_and(|current| current != idx) {
             self.end_page_edit_tools_for_viewer_item_change("fullscreen_open");
         }
@@ -79844,6 +80029,7 @@ impl App {
         let route_materialized_perf_t0 = start_fs_open_perf_span(&perf);
         #[cfg(windows)]
         let routed_materialized_physical_still = boundary == FsMetadataBoundary::Manual
+            && viewer_adoption.resume_detached_still_window().is_none()
             && self.route_materialized_physical_still_open_to_active_context(
                 idx,
                 resume_notice.clone(),
@@ -79861,10 +80047,56 @@ impl App {
             return ActionAdmission::Accepted;
         }
 
+        #[cfg(windows)]
+        let resumed_still_snapshot = if let Some(window_id) =
+            viewer_adoption.resume_detached_still_window()
+        {
+            // Recheck the target's identity after composition remapping and asynchronous waits.
+            let eligible = self
+                .detached_image_windows
+                .iter()
+                .find(|snapshot| snapshot.id == window_id)
+                .and_then(|snapshot| snapshot.reopen_sync_stamp.as_ref())
+                .and_then(|stamp| self.resolve_viewer_sync_stamp_idx(stamp))
+                == Some(idx)
+                && self.viewer_item_supports_detached_still(idx);
+            if !eligible {
+                return ActionAdmission::Rejected;
+            }
+            let source = self.active_viewer_context_id();
+            let Some((_, snapshot)) = self.take_detached_snapshot_for_activation(
+                &composition_ctx,
+                source,
+                window_id,
+                false,
+            ) else {
+                return ActionAdmission::Rejected;
+            };
+            self.clear_fullscreen_feedback_for_viewer_switch();
+            self.update_detached_window_runtime_flags(window_id, false, "resume_still_committed");
+            self.transition_detached_window_state(
+                window_id,
+                DetachedWindowState::Resuming,
+                "resume_still_committed",
+            );
+            self.ensure_detached_window_runtime_placement(window_id, "resume_still_snapshot");
+            self.ensure_mounted_detached_session_binding(window_id);
+            self.commit_viewer_session(self.viewer_presentation, true, "resume_still_snapshot");
+            self.detached_viewer_independent_active = true;
+            self.detached_viewer_open_next_still_detached_once = true;
+            self.fs_open_intent_from_grid = false.into();
+            self.adopt_active_detached_viewport_runtime_from_passive("resume_still_snapshot");
+            Some(snapshot)
+        } else {
+            None
+        };
+
         self.fullscreen_epub_source = prepared_source;
 
         #[cfg(windows)]
-        self.exchange_independent_media_window_for_still(idx);
+        if resumed_still_snapshot.is_none() {
+            self.exchange_independent_media_window_for_still(idx);
+        }
 
         // This is the first common boundary after any cross-viewer routing. Cancel an older
         // exact-folder request only when this context is about to open a different valid item;
@@ -80423,6 +80655,22 @@ impl App {
             FsOpenPerfSpan::StartMetadataLoad,
             start_metadata_load_perf_t0,
         );
+        #[cfg(windows)]
+        if let Some(snapshot) = resumed_still_snapshot {
+            debug_assert_eq!(self.active_detached_window_id(), Some(snapshot.id));
+            debug_assert_eq!(self.detached_viewer_window_id(), Some(snapshot.id));
+            self.claim_shown_viewport_output(ShownViewportOutput::Detached {
+                window_id: snapshot.id,
+            });
+            if let Some(command_activation) =
+                viewer_adoption.resume_detached_still_command_activation()
+            {
+                self.detached_window_manager
+                    .complete_activating_detached_command(snapshot.id, command_activation);
+            }
+            snapshot.restore_view_transform(self);
+            composition_ctx.request_repaint();
+        }
         self.notify_book_resume(resume_notice);
         finish_fs_open_perf_span(&mut perf, FsOpenPerfSpan::Total, total_perf_t0);
         ActionAdmission::Accepted
@@ -90880,11 +91128,12 @@ impl App {
         #[cfg(windows)]
         {
             let preserve_detached_viewport = self.viewer_session_is_detached()
-                && self.fs_viewport_shown
-                && self.fs_viewport_presentation == Some(ViewerPresentation::DetachedWindow);
+                && self.owns_shown_viewport_output()
+                && self.fs_viewport_output.map(|output| output.presentation())
+                    == Some(ViewerPresentation::DetachedWindow);
             if preserve_detached_viewport {
                 let viewer_presentation = self.viewer_presentation;
-                let fs_viewport_presentation = self.fs_viewport_presentation;
+                let fs_viewport_output = self.fs_viewport_output;
                 let detached_viewer_window_id = self.detached_viewer_window_id();
                 let detached_viewer_borderless_fullscreen =
                     self.detached_viewer_borderless_fullscreen;
@@ -90899,7 +91148,7 @@ impl App {
                 // allocate a fresh window_id and briefly show the default-sized
                 // viewport instead of reusing the existing detached host.
                 self.fs_open_intent_from_grid = false.into();
-                self.fs_viewport_shown = true;
+                self.fs_viewport_output = fs_viewport_output;
                 self.commit_viewer_session(
                     viewer_presentation,
                     detached_viewer_independent_active,
@@ -90907,7 +91156,7 @@ impl App {
                 );
                 #[cfg(windows)]
                 self.publish_effetune_auto_fullscreen();
-                self.fs_viewport_presentation = fs_viewport_presentation;
+
                 self.write_detached_viewer_borderless_state(
                     detached_viewer_borderless_fullscreen,
                     detached_viewer_restore_placement,
@@ -90918,7 +91167,7 @@ impl App {
                 self.detached_viewer_open_next_still_detached_once =
                     detached_viewer_open_next_still_detached_once;
                 self.fs_viewport_generation = fs_viewport_generation;
-                self.fs_viewport_recreate_after_hide = false;
+
                 self.detached_viewer_folder_nav_reuse_window_once =
                     detached_viewer_window_id.is_some();
                 self.clear_pending_main_foreground_reclaim();
@@ -91060,7 +91309,7 @@ impl App {
                 .fs_cache
                 .values()
                 .any(|entry| matches!(entry, FsCacheEntry::Video { .. }))
-            || self.fs_viewport_shown
+            || self.fs_viewport_output.is_some()
             || self.fullscreen_viewport_binding.is_some()
             || self.active_detached_session.is_some()
             || !self.detached_image_windows.is_empty()
@@ -91092,7 +91341,7 @@ impl App {
                 .fs_cache
                 .values()
                 .any(|entry| matches!(entry, FsCacheEntry::Video { .. }))
-            || self.fs_viewport_shown
+            || self.fs_viewport_output.is_some()
         {
             LocalViewerCloseState::InProgress
         } else {
@@ -91414,15 +91663,15 @@ impl App {
             self.fs_navigation_continues_viewer_during_content_teardown();
         #[cfg(windows)]
         let preserve_viewport_for_folder_nav_reopen = closing_for_folder_nav_reopen
-            && self.fs_viewport_shown
+            && self.owns_shown_viewport_output()
             && matches!(
-                self.fs_viewport_presentation,
+                self.fs_viewport_output.map(|output| output.presentation()),
                 Some(ViewerPresentation::Fullscreen | ViewerPresentation::DetachedWindow)
             )
             && !native_video_was_active;
         #[cfg(not(windows))]
         let preserve_viewport_for_folder_nav_reopen =
-            closing_for_folder_nav_reopen && self.fs_viewport_shown;
+            closing_for_folder_nav_reopen && self.fs_viewport_output.is_some();
 
         self.reset_fs_side_panel_runtime_for_file_change();
         // **フォルダ移動の内部 close→open と、本当の終了を区別する。** この関数はフォルダ
@@ -91530,7 +91779,14 @@ impl App {
         // 数フレーム生じる。この間に viewport を再作成対象へ回すと、列挙完了後の
         // reopen が新規入場のように見える。nav lock が生きている内部遷移では
         // 既存 viewport を維持し、通常の Esc/Enter close だけ再作成対象にする。
-        self.fs_viewport_recreate_after_hide = !preserve_viewport_for_folder_nav_reopen;
+        if self.owns_shown_viewport_output()
+            && let Some(ShownViewportOutput::Standalone {
+                recreate_after_hide,
+                ..
+            }) = &mut self.fs_viewport_output
+        {
+            *recreate_after_hide = !preserve_viewport_for_folder_nav_reopen;
+        }
         #[cfg(windows)]
         {
             self.still_fullscreen_viewport_enter_suppress_until = None;
@@ -110896,7 +111152,7 @@ impl App {
             UpdatePerfStage::DetachedViewportManagement,
         );
         #[cfg(windows)]
-        let active_detached_context_updated = {
+        let (active_detached_context_updated, active_cleanup_output) = {
             let update =
                 self.update_active_viewer_context(ui, gamepad_batch_for_active_context.take());
             // mount が起きなければ batch は返ってくる。活性化がこの frame で変わった等。
@@ -110913,7 +111169,7 @@ impl App {
                 gamepad_nav = outcome.nav.take();
                 gamepad_outcome = Some(outcome);
             }
-            update.updated
+            (update.updated, update.cleanup_output)
         };
         #[cfg(not(windows))]
         let active_detached_context_updated = false;
@@ -111594,9 +111850,11 @@ impl App {
         // close_fullscreen が App::update 内のどこで呼ばれても、次フレームで keep_alive の
         // "Visible(false) 送信" 経路が確実に走るよう repaint を要求する。アイドル時の
         // keep_alive はゼロコスト早期 return するため、偶発的な input/focus repaint に
-        // 依存させない。fs_viewport_shown は次フレーム keep_alive で false になるので、
-        // この経路が連続発火することはない (= 1 フレームの cleanup repaint だけ)。
-        let fs_cleanup_pending = self.fs_viewport_shown && self.fullscreen_idx.is_none();
+        // 依存させない。出力の所有者について未完了の cleanup を評価し、active mount の
+        // 結果は同じ出力にだけ使う。hide / retirement で解放された後は要求しない。
+        let fs_cleanup_pending = self.fs_viewport_cleanup_pending(active_cleanup_output);
+        #[cfg(all(test, windows))]
+        multiwindow_scenario_tests::record_root_fs_cleanup(fs_cleanup_pending);
         if fs_cleanup_pending {
             reasons.push("fs_viewport_cleanup");
         }
@@ -111693,7 +111951,7 @@ impl App {
                     ),
                     (
                         "fs_viewport_shown",
-                        serde_json::Value::from(self.fs_viewport_shown),
+                        serde_json::Value::from(self.fs_viewport_output.is_some()),
                     ),
                     ("n", serde_json::Value::from(self.frame_counter as i64)),
                     ("prev_frame_causes", causes_json),
@@ -111892,7 +112150,7 @@ impl App {
                     ),
                     (
                         "fs_viewport_shown",
-                        serde_json::Value::from(self.fs_viewport_shown),
+                        serde_json::Value::from(self.fs_viewport_output.is_some()),
                     ),
                 ],
             );
@@ -120015,6 +120273,17 @@ mod archive_modal_1078_tests;
 #[cfg(all(test, windows))]
 mod playback_overflow_handoff_tests {
     use eframe::egui;
+
+    fn prepare_audio_owner(app: &mut super::App, window_id: u64) -> egui::ViewportId {
+        app.viewer_presentation = super::ViewerPresentation::DetachedWindow;
+        app.begin_mounted_detached_session_for_test(window_id, super::DetachedSource::Audio);
+        app.claim_shown_viewport_output(super::ShownViewportOutput::Detached { window_id });
+        assert!(
+            matches!(app.fs_viewport_output, Some(super::ShownViewportOutput::Detached { window_id: actual }) if actual == window_id)
+        );
+        super::App::detached_image_window_viewport_id(window_id)
+    }
+
     #[test]
     fn playback_overflow_more_press_handoff_release_does_not_reopen_panel() {
         use crate::ui_music_panels::MusicHudPresentation::Interactive;
@@ -120025,7 +120294,8 @@ mod playback_overflow_handoff_tests {
             let ctx = egui::Context::default();
             ctx.set_embed_viewports(false);
             crate::ui_fonts::configure_fonts(&ctx);
-            let owner = egui::ViewportId::from_hash_of("music_more_owner");
+            let window_id = 1165_201;
+            let owner = prepare_audio_owner(&mut app, window_id);
             let raw = |viewport_id, events, time| {
                 let mut raw = egui::RawInput {
                     viewport_id,
@@ -120045,7 +120315,10 @@ mod playback_overflow_handoff_tests {
                     ui.ctx()
                         .show_viewport_deferred(owner, Default::default(), |_, _| {});
                     if handoff {
-                        app.handoff_active_detached_viewport_to_passive("music_more_test");
+                        app.handoff_active_detached_viewport_to_passive(
+                            window_id,
+                            "music_more_test",
+                        );
                     }
                 })
                 .drop_without_applying_deltas();
@@ -120110,7 +120383,8 @@ mod playback_overflow_handoff_tests {
             app.fullscreen_idx = Some(0);
             let ctx = egui::Context::default();
             crate::ui_fonts::configure_fonts(&ctx);
-            let owner = egui::ViewportId::from_hash_of("music_owner");
+            let window_id = 1165_202;
+            let owner = prepare_audio_owner(&mut app, window_id);
             ctx.set_embed_viewports(false);
             let raw = |viewport_id, events| {
                 let mut raw = egui::RawInput {
@@ -120218,7 +120492,10 @@ mod playback_overflow_handoff_tests {
                     if handoff {
                         assert_eq!(ctx.dragged_id(), Some(root_id));
                         let saves = crate::settings::save_generation();
-                        app.handoff_active_detached_viewport_to_passive("nonroot_music_test");
+                        app.handoff_active_detached_viewport_to_passive(
+                            window_id,
+                            "nonroot_music_test",
+                        );
                         assert_eq!(crate::settings::save_generation(), saves + 1);
                         assert_eq!(ctx.dragged_id(), Some(root_id));
                     }
@@ -120304,7 +120581,23 @@ mod playback_overflow_handoff_tests {
         app.fullscreen_idx = Some(0);
         let ctx = egui::Context::default();
         crate::ui_fonts::configure_fonts(&ctx);
-        let output = ctx.run_ui(Default::default(), |ui| {
+        ctx.set_embed_viewports(false);
+        let window_id = 1165_203;
+        let owner = prepare_audio_owner(&mut app, window_id);
+        ctx.run_ui(Default::default(), |_| {
+            ctx.show_viewport_deferred(owner, Default::default(), |_, _| {});
+        })
+        .drop_without_applying_deltas();
+        let registration = ctx.viewport_registration(owner).unwrap();
+        let raw = || {
+            let mut input = egui::RawInput {
+                viewport_id: owner,
+                ..Default::default()
+            };
+            input.viewports.entry(owner).or_default().parent = Some(egui::ViewportId::ROOT);
+            input
+        };
+        let output = ctx.run_ui(raw(), |ui| {
             let hud = egui::Rect::from_min_size(
                 egui::pos2(0.0, 200.0),
                 egui::vec2(360.0, crate::ui_music_panels::MUSIC_HUD_HEIGHT),
@@ -120325,8 +120618,10 @@ mod playback_overflow_handoff_tests {
         app.music_hud_last_volume_target = Some(0.5);
         app.settings.video_volume = 0.5; // drag has already applied its live value
         let saved = crate::settings::save_generation();
-        app.handoff_active_detached_viewport_to_passive("playback_overflow_test");
+        app.handoff_active_detached_viewport_to_passive(window_id, "playback_overflow_test");
         assert_eq!(crate::settings::save_generation(), saved + 1);
+        assert_eq!(ctx.viewport_registration(owner), Some(registration));
+        assert!(app.fs_viewport_output.is_none());
         assert_eq!(
             app.music_playback_popup,
             crate::video::playback_controls::PlaybackPopup::Closed
@@ -120335,7 +120630,7 @@ mod playback_overflow_handoff_tests {
         assert!(app.music_hud_last_volume_target.is_none());
         assert!(app.music_hud_runtime.is_reset_for_test());
         for _ in 0..3 {
-            let output = ctx.run_ui(Default::default(), |ui| {
+            let output = ctx.run_ui(raw(), |ui| {
                 let hud = egui::Rect::from_min_size(
                     egui::pos2(0.0, 200.0),
                     egui::vec2(360.0, crate::ui_music_panels::MUSIC_HUD_HEIGHT),

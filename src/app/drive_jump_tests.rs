@@ -515,8 +515,8 @@ fn drive_jump_fullscreen_ring_and_linked_gamepad_close_before_admission() {
             image_viewer(&mut app);
             if linked {
                 app.viewer_presentation = ViewerPresentation::DetachedWindow;
-                app.fs_viewport_shown = true;
-                app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+                app.fs_viewport_output =
+                    Some(crate::app::ShownViewportOutput::Detached { window_id: 179301 });
                 app.begin_mounted_detached_session_for_test(179301, DetachedSource::Image);
                 assert_eq!(app.projected_viewer_context_id(), app.viewer_context_main());
             }

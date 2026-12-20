@@ -364,8 +364,12 @@ fn link(app: &mut App, ctx: &egui::Context) {
         ..Default::default()
     });
     app.mark_active_detached_viewport_rendered(ctx);
-    app.fs_viewport_shown = true;
-    app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+    app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+        window_id: app
+            .detached_viewer_window_id()
+            .or_else(|| app.active_detached_window_id())
+            .expect("fixture owns detached output"),
+    });
     ctx.end_pass().drop_without_applying_deltas();
 }
 

@@ -1868,7 +1868,8 @@ fn section1463_native_script_action_preserves_close_owner_and_rejects_without_te
     for rejected in [false, true] {
         let mut app = video_app("[]", false);
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output =
+            Some(crate::app::ShownViewportOutput::Detached { window_id: WINDOW });
         app.detached_window_manager
             .create_with_purpose(
                 WINDOW,
@@ -1917,7 +1918,7 @@ fn section1463_native_deferred_script_close_rejects_followup_and_emits_owner_onc
     let mut app = video_app("[]", false);
     const WINDOW: u64 = 1_463_971;
     app.viewer_presentation = ViewerPresentation::DetachedWindow;
-    app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+    app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached { window_id: WINDOW });
     app.detached_window_manager
         .create_with_purpose(
             WINDOW,

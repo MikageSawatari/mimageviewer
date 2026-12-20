@@ -1256,6 +1256,31 @@ impl App {
         })
     }
 
+    /// Read the existing continuation, never a second latch for activation ownership.
+    #[cfg(windows)]
+    pub(super) fn sidecar_detached_still_resume_pending(
+        &self,
+        window_id: u64,
+        command_activation: u64,
+    ) -> bool {
+        self.sidecar_restore.as_ref().is_some_and(|state| {
+            self.sidecar_restore_context_current(&state.common)
+                && !state.common.continuation.cancel().load(Ordering::Relaxed)
+                && state
+                    .common
+                    .deferred_fullscreen
+                    .as_ref()
+                    .is_some_and(|deferred| {
+                        deferred.viewer_adoption.resume_detached_still_window() == Some(window_id)
+                            && deferred
+                                .viewer_adoption
+                                .resume_detached_still_command_activation()
+                                == Some(command_activation)
+                            && deferred.matches_item(&self.items)
+                    })
+        })
+    }
+
     /// Unlike an arbitrary deferred page open, this accepted navigation continuation owns
     /// fullscreen intent itself. It needs no old-texture/navigation-holdover sentinel.
     pub(crate) fn sidecar_restore_navigation_fullscreen_wait_active(&self) -> bool {
@@ -1294,6 +1319,15 @@ impl App {
             return;
         }
         let common = &mut self.sidecar_restore.as_mut().unwrap().common;
+        #[cfg(windows)]
+        let cancelled_resume = common.deferred_fullscreen.as_ref().and_then(|deferred| {
+            Some((
+                deferred.viewer_adoption.resume_detached_still_window()?,
+                deferred
+                    .viewer_adoption
+                    .resume_detached_still_command_activation()?,
+            ))
+        });
         common.deferred_fullscreen = None;
         if let ContinuationOwner::IndexOnly { after_prepare, .. } = &mut common.continuation {
             *after_prepare = IndexOnlyAfterPrepare::None;
@@ -1309,6 +1343,11 @@ impl App {
             ) {
                 continuation.first_display_action = FirstDisplayAction::None;
             }
+        }
+        #[cfg(windows)]
+        if let Some((window_id, command_activation)) = cancelled_resume {
+            self.detached_window_manager
+                .discard_activating_detached_command(window_id, command_activation);
         }
     }
 

@@ -292,7 +292,11 @@ mod tests {
         app.items = vec![GridItem::Image(PathBuf::from("dialog-page.png"))];
         app.fullscreen_idx = Some(0);
         app.viewer_presentation = ViewerPresentation::Fullscreen;
-        app.fs_viewport_shown = true;
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+            owner: app.projected_viewer_context_id(),
+            generation: app.fs_viewport_generation,
+            recreate_after_hide: false,
+        });
     }
 
     fn focus_count(output: &egui::FullOutput, viewport: egui::ViewportId) -> usize {

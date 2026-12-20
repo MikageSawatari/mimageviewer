@@ -2128,6 +2128,8 @@ impl GamepadFrameBatch {
 #[cfg(windows)]
 pub(crate) struct ActiveContextUpdate {
     pub(crate) updated: bool,
+    /// Cleanup evaluated at the end of the owner's mount interval for this output.
+    pub(crate) cleanup_output: Option<(super::ShownViewportOutput, bool)>,
     /// mount できなかったので配らなかった batch。呼び出し側が root へ配る。
     pub(crate) gamepad_batch: Option<GamepadFrameBatch>,
     /// この context が配った結果。frame 全体の後始末と、root が受け取るナビに使う。
@@ -17395,7 +17397,8 @@ mod section1463_input_close_tests {
         app.settings.detached_viewer_enabled = true;
         app.settings.audio_normalize_enabled = false;
         app.viewer_presentation = super::super::ViewerPresentation::DetachedWindow;
-        app.fs_viewport_presentation = Some(super::super::ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output =
+            Some(crate::app::ShownViewportOutput::Detached { window_id: WINDOW });
         app.detached_window_manager
             .create_with_purpose(
                 WINDOW,
