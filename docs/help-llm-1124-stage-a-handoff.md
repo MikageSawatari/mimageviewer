@@ -1,5 +1,23 @@
 # §1.1124 段 A の実装引き渡し (2026-12-20)
 
+## 共有実行枠の失敗への修正 (開始 HEAD 0ce585dec)
+
+設計担当の報告では、関連コンパイル・help-index 9件・MCP 157件・test-test-tools は成功し、
+本体の関連700件中5件と snapshot 1件が失敗した。今回の修正担当は再実行していない。
+
+1. help_root_close_releases_window_before_tray_policy の end_pass 出力を、既存の headless テストと同じく
+   drop_without_applying_deltas で処理する。描画先のないテストが TexturesDelta を未処理で落としていた。
+2. menu_layout_resolution_reorders_hides_and_appends_missing の期待値に HelpAskManual を追加。
+   保存順・重複排除・不明/別親の項目の除外・hidden・未登録項目の定義順補完の処理は変更しない。
+3. help_handler_enter_input_link_close_and_ime、help_handler_escape_closes_without_submitting、
+   help_reopen_undo_cannot_restore_previous_question の context setup で configure_fonts を呼ぶ。
+   IME policy だけでは日本語フォントは入らないため、name_part/fav_add の既存テストに合わせた。
+4. 既存の表示ラベル「知りたいことを書いてください」を入力欄へ labelled_by で関連付ける。
+   help_ask_results_small_screen に TextInput の role と名前の検査を追加。accessibility 検査は維持する。
+
+静的な差分確認のみ。cargo・commit・他モデルへの依頼・PNG 生成は行っていない。
+段 B の worktree は参照・変更していない。
+
 ## 指摘への修正 (開始 HEAD 225a78af8)
 
 1. help_accepted_open_pending を book_structural_open_pending、saved_group_other_main_nav_pending、
