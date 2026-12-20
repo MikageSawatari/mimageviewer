@@ -189,3 +189,122 @@ Astra が合意の条件にした 4 点:
 
 「既存フィールドのまま、末尾判定だけを本当の前面の context の状態で問う小さい修正」は、idle の描き直しは止められるが、
 F12 前の旧出力・切り替え失敗後の出力の所有を保証できないとして非推奨。
+
+## 9. 確定する設計: 案 A' (利用者決定 2026-12-20「案 A' を §1.1124・§1.1080 と同じ並行開発の扱いで進める」)
+
+§1〜§7 の案 A は採らない。小さい案 (§8 末尾) も採らない。ここから下が実装の正本。
+
+### 9.1 何を直すか (一文)
+
+App に 1 組ある「いま描いている出力の表示状態」(Phase A2) が、**どの出力の値か**を持っていないため、
+main の末尾判定と cleanup が、前面の窓の出力の値を main の `fullscreen_idx` と組み合わせていた。
+出力の名前と所有者を状態に持たせ、後始末の判定を出力の所有者で問う。
+
+### 9.2 型 (App のフィールドを 2 → 1 に置き換える)
+
+```rust
+/// App の active renderer が表示を開始し、まだ hide・passive への引き渡し・retirement を
+/// 完了していない専用 viewport 出力 (Phase A2 の active output runtime)。
+/// OS の可視性とは別 (tray の一時非表示・loading shell・folder-nav の holdover でも Some)。
+pub(crate) enum ShownViewportOutput {
+    /// 通常フルスクリーン。ViewportId は `generation` から作る。
+    /// main 以外の context も作れる (独立 context の F12 → 非 detached) ので、生成時の所有者を持つ。
+    Standalone { owner: ViewerContextId, generation: u64, recreate_after_hide: bool },
+    /// 窓。所有者は公開済みの束縛 `locate_window_context(window_id)` から引く (写しは持たない)。
+    Detached { window_id: u64 },
+}
+pub(crate) fs_viewport_output: Option<ShownViewportOutput>,
+```
+
+- `fs_viewport_shown` / `fs_viewport_presentation` / `fs_viewport_recreate_after_hide` のフィールドは削除する
+  (互換用に残さない)。`fs_viewport_generation` は App のカウンタとして残す (次に作る Standalone の世代の出どころ)。
+- 読み取りの helper を 1 か所に置く: `presentation()` (種類から導く)、`viewport_id()` (出力から直接作る。
+  `fullscreen_viewport_id()` に頼らない)、`owner_context(&self) -> Option<ViewerContextId>`
+  (Standalone は `owner`、Detached は `locate_window_context`)。
+- 新しい bool / Option / generation guard / 時間窓は足さない (rework §2 第 3 項・第 5 項)。
+
+### 9.3 Astra の合意条件 4 点 (すべて実装の必須条件)
+
+**条件 1 — 通常フルスクリーンの出力に生成時の所有者と世代を持たせる。**
+Standalone を立てるのは、投影中の context が非 detached の専用 viewport を描いた時。`owner` はそのときの
+`projected_viewer_context_id()`、`generation` は使った `fs_viewport_generation`。
+`fullscreen_viewport_binding` は登録の解放権限のまま (close で先に `take()` されるので所有者の正本にしない)。
+`viewport_retirement.rs` 188〜210 の standalone close callback は、出力が Standalone で、その所有者が閉じる対象の
+ときだけ `None` に戻す (今は投影先を無条件に閉じて消している)。
+
+**条件 2 — 描画先の決定と、既存出力の終了処理を分ける。**
+- render (`render_fullscreen_viewport_with_outcome`) は開始時に「今回描く出力」を確定する
+  (今の `fs_id` と `desired_viewport_presentation` を決める所)。
+- 末尾の公開 (今の `self.fs_viewport_shown = true` / `presentation = Some(desired)`、ui_fullscreen 33227〜33234) は、
+  **同じ描画の中で terminal close・handoff・F12 の切り替えによる退役が起きていたら書き戻さない**。判定は時間や新しい印ではなく、
+  末尾の時点の事実で行う: 「投影中の context が、開始時と同じ出力を今も描く状態か」(同じ導出をもう一度行って一致するか、
+  Detached なら session / 束縛がその `window_id` で生きているか)。
+- hide / recreate (`hide_current_fullscreen_viewport_for_recreate` ui_fullscreen 35681〜35725、embedded 後の hide、
+  native backdrop の hide 35602〜35669) は、**状態に入っている既存の出力**の ID・builder・`Visible(false)`・HWND 解放を
+  同じ対象にそろえる。新しい session が始まった後に `fullscreen_viewport_id()` を再評価して新しい窓へ送る、を無くす。
+- 切り替え失敗後の旧 host の cleanup の保証 (src/app/tests.rs 91146〜91172) は維持する。
+
+**条件 3 — 公開と解放の境界に合わせる。**
+- passive からの再開 (`adopt_active_detached_viewport_runtime_from_passive`) は Building 中に呼ばれる
+  (app.rs 75064〜75067、collection の 74634〜74674、74110、76068 も同じ形か確かめる)。Building 中は transient の reset だけを行い、
+  `fs_viewport_output = Some(Detached { window_id })` の公開は **builder の commit 成功の後** (`begin_active_detached_session` と同じ所)
+  に行う。`window_id` は予約した値を明示で渡す。Abort した場合は何も公開されていないので、rollback の仕組みは要らない。
+- 窓を閉じる経路 (`app.rs` 4326〜4355 の `owns_active_output`、Retiring の `retire_terminal_detached_viewport_identity_inner`) は、
+  推測の OR をやめ、`fs_viewport_output == Some(Detached { window_id: 閉じる窓 })` で照合して `None` に戻す。
+  Retiring 中は mount できないので、この照合は App の値だけで完結させる。
+
+**条件 4 — 末尾判定と recreate を実際の所有出力にそろえる。**
+- 末尾判定 (app.rs 111592): 「出力が Some で、その**所有者**に未完了の cleanup がある」。所有者が投影中なら App の値、
+  AtRest なら `with_viewer_context_ref` で `fullscreen_idx` を読む。cleanup の未完了は `keep_fullscreen_viewport_alive` が
+  holdover を続ける条件 (deferred reopen・detached transition・loading・PDF/ZIP 列挙・password 待ち) と**同じ述語**で決める
+  (2 か所に書かない。helper 1 つ)。
+- `keep_fullscreen_viewport_alive` の cleanup 分岐と `update_active_viewer_context` の `should_drop` / `close_viewport_id` は、
+  出力の所有者が投影中の context のときだけ自分のものとして扱う。main を投影している root では、前面の窓の出力は
+  main のものではないので cleanup しない (生きている窓を隠す危険も消える)。
+- `recreate_after_hide` は Standalone の中に入れ、content teardown (app.rs 91406〜91418・91526) は、その閲覧が所有する
+  Standalone のときだけ立てる。folder-nav の保存と復元 (90875〜90915)・holdover の builder 選択 (35861〜35886)・
+  reset / adopt も同じ出力から読む。音声モードと動画の folder-nav の差 (native_video.rs 25077〜25097)・明示 recreate の
+  generation 更新 (ui_fullscreen 35725) は維持する。
+
+### 9.4 そのほかの読み手 (Astra 2 回目 P2-3)
+
+`fs_viewport_output` から直接 ID と種類を取る。`fullscreen_viewport_id()` の推測に頼らない:
+tray (tray_integration.rs 41〜87。passive の一覧・重複排除・動画 transition 中の除外は維持)、
+`active_detached_session_owns_visible_fullscreen_viewport` (app.rs 71887〜71893: session の window_id と出力の window_id の一致)、
+embedded 描画後に隠すか (ui_fullscreen 30111〜30113・32992: 兄弟の出力を隠さない)、gamepad 前に確保する close 対象
+(app.rs 76156〜76161・76316〜76328)、focus 復帰先 (78945〜78948)、main chrome 復元の保留 (native_video.rs 5341〜5349)、
+test_script_support.rs 182〜187・460〜474、ログ (72391・72576・72646・111688・111887・update_phases 2434)。
+全部閉じる・remote (72359〜72375・91048〜91066) は、既存の binding・retirement・manager・transition の判定を残す。
+
+Astra 1 回目の分類表 (§8 の記録の元になったレビューの §2) の 1 / 1* / 3 / 4 の判断を、各行の実装の根拠に使う。
+handoff の 4 つの呼び出し元 (72043・76991・77164・77314) は「出力の解放」(`None`) であって窓の消滅ではない。今のまま。
+
+### 9.5 変えないもの
+
+- bundle / swap / fork / split (registry) のデータ構造。
+- `if !active_detached_context_updated { keep_fullscreen_viewport_alive }` (main の出力でなければ即 return するので不要になるが、
+  外すのは範囲外)。
+- 窓の生成・破棄・placement・HWND の捕捉・入力の配送。
+- 通常の使い方 (描き直しが止まるだけ)。永続データ・設定。
+
+### 9.6 テスト (状態遷移テスト。旧フィールドへの代入は機械的に置き換えず、各 fixture が何をモデル化しているかを見て直す)
+
+| | 検証 |
+| --- | --- |
+| T1 | 複数ウィンドウで静止画の窓 1 枚。本物の root update を通し (`multiwindow_scenario_tests.rs` 802〜822 の形)、main 投影・main の `fullscreen_idx == None`・子の `Some`・子の出力が表示開始済み、を assert した上で、末尾判定が `fs_viewport_cleanup` を要求しない。数フレーム続けても要求しない。**旧コードで落ちる**こと (旧式 111592 は必ず true) |
+| T2 | 同じ状態で出力は 1 つ・`Detached(w)`・所有者は子。main の cleanup 対象外 |
+| T3 | close / retirement で対象の出力だけが 1 回解放され、兄弟の出力・main を変えない。finalize 済みの窓は通常の hidden cleanup を走らせない (tests.rs 91492〜91517 を維持) |
+| T4 | 同じ context の F12 の双方向 (通常フルスクリーン ⇄ 窓)。旧 ID への hide、新 ID の生存、退役した旧出力が描画の末尾で書き戻されない |
+| T5 | 窓 A → B → A の handoff / adopt。passive に `Visible(false)` が送られない |
+| T6 | 子 context から Standalone を作り、main へ戻った後も所有者が子 |
+| T7 | Building 中の再開が Abort し、passive に戻った窓が active output に残らない |
+| T8 | Retiring・LiveMediaPark・promote の各境界で、所有者と出力が整合する |
+| T9 | 動画の切り替え失敗の後に旧 detached ID を cleanup できる |
+| T10 | main の embedded 描画と前面の窓の共存 (main を閉じても窓を隠さない)、tray の格納と復帰 (ID ごとの可視化要求)、folder-nav の generation 維持 |
+| T11 | 通常フルスクリーンを閉じた後だけ cleanup の repaint が 1 回起き、その後止まる |
+
+T1 は判定を製品側の helper に抽出する場合も、先に旧式のまま抽出して RED を確かめる (テストに同じ式を複製しない)。
+
+### 9.7 まれな失敗
+
+書き込み失敗・強制終了などのまれな失敗は、既定の割り切り方針による (仕組みで塞がない)。
