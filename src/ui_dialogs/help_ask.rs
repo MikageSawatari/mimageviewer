@@ -386,7 +386,7 @@ mod tests {
             physical_key: None,
             pressed: true,
             repeat: false,
-            modifiers: egui::Modifiers::CTRL,
+            modifiers: egui::Modifiers::CTRL | egui::Modifiers::COMMAND,
         });
         h.run_steps(2);
         assert_eq!(h.state().help_ask.as_ref().unwrap().input, "");
