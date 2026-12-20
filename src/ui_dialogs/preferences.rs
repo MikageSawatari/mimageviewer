@@ -13734,7 +13734,7 @@ mod tests {
     #[test]
     fn music_bass_threads_1162_preferences_edit_ok_and_search() {
         use crate::settings::MusicBassAnalysis;
-        use egui_kittest::kittest::Queryable;
+        use egui_kittest::kittest::{NodeT, Queryable};
         let mut harness = preferences_view_harness(PreferencesPage::Parallelism);
         assert_eq!(
             harness.state().settings.music_bass_analysis,
@@ -13742,7 +13742,7 @@ mod tests {
         );
         harness
             .get_by_label(MusicBassAnalysis::Fast.label())
-            .click();
+            .click_accesskit();
         harness.run_steps(3);
         assert_eq!(
             harness.state().settings.music_bass_analysis,
@@ -13773,12 +13773,16 @@ mod tests {
             .state_mut()
             .open_preferences_page(PreferencesPage::Parallelism);
         harness.run_steps(3);
-        harness.get_by_label(MusicBassAnalysis::Off.label()).click();
+        harness
+            .get_by_label(MusicBassAnalysis::Off.label())
+            .click_accesskit();
         harness.run_steps(3);
         harness.get_by_label("キャンセル").click();
         harness.run_steps(3);
+        assert!(harness.state().show_preferences_discard_confirm);
         harness.get_by_label("破棄して閉じる").click();
         harness.run_steps(3);
+        assert!(harness.state().pref_state.is_none());
         assert_eq!(
             harness.state().settings.music_bass_analysis,
             MusicBassAnalysis::Fast
@@ -13793,10 +13797,37 @@ mod tests {
             .state_mut()
             .open_preferences_page(PreferencesPage::Parallelism);
         harness.run_steps(3);
-        harness.get_by_label(MusicBassAnalysis::Off.label()).click();
+        harness
+            .get_by_label(MusicBassAnalysis::Off.label())
+            .click_accesskit();
         harness.run_steps(3);
-        harness.get_by_label("  OK  ").click();
+        assert_eq!(
+            harness
+                .state()
+                .pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .music_bass_analysis,
+            MusicBassAnalysis::Off
+        );
+        assert!(
+            !harness
+                .get_by_label("  OK  ")
+                .accesskit_node()
+                .is_disabled(),
+            "OK disabled after reopen"
+        );
+        harness.get_by_label("  OK  ").click_accesskit();
         harness.run_steps(3);
+        assert!(
+            harness.state().pref_state.is_none(),
+            "OK did not close the dialog"
+        );
+        assert_eq!(
+            harness.state().settings.music_bass_analysis,
+            MusicBassAnalysis::Off
+        );
         assert_eq!(
             db.load_into_settings().unwrap().music_bass_analysis,
             MusicBassAnalysis::Off
