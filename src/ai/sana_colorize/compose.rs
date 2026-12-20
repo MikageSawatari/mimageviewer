@@ -26,9 +26,10 @@ pub fn compose_ai(
     }
 }
 
-/// Keep model color and shading, restoring finer luminance detail from the base.
+/// Use model color and shading, transferring finer base detail when available.
 /// Detail comes from the composition-time base, including its adjustments.
 /// Alpha is retained; moved or thickened lines can leave light/dark rims.
+/// Small bases and model-dropped lines need not retain every original stroke.
 pub fn compose_rgb(base: &ColorImage, result: &AiColorizeResult, mix: u8) -> ColorImage {
     compose_rgb_with_s_min(base, result, mix, S_MIN)
 }
@@ -400,10 +401,19 @@ mod light_v6_compose_tests {
         // A one-pixel stroke occupies <=1/4 of a model cell; allow twice that
         // contrast for Lanczos ringing, still far below the restored stroke.
         assert!(contrast(&old) < 0.5 * 255.0);
+        // Horizontal one-pixel stroke at (12,31), with background at (12,40).
+        // The same 1/4-cell occupancy and 90% restoration bounds apply.
+        let horizontal_contrast = |image: &ColorImage| {
+            pixel_y(image.pixels()[40 * 2048 + 12]) - pixel_y(image.pixels()[31 * 2048 + 12])
+        };
+        assert!(horizontal_contrast(&new) >= 0.9 * 255.0);
+        assert!(horizontal_contrast(&old) < 0.5 * 255.0);
         eprintln!(
-            "detail contrast_new={} contrast_old={}",
+            "detail contrast_new={} contrast_old={} horizontal_new={} horizontal_old={}",
             contrast(&new),
-            contrast(&old)
+            contrast(&old),
+            horizontal_contrast(&new),
+            horizontal_contrast(&old)
         );
     }
 
@@ -489,6 +499,61 @@ mod light_v6_compose_tests {
         for (i, p) in out.pixels().iter().enumerate() {
             let expected = bilinear(&model, i % 16, i / 16, 16, 8);
             assert_eq!(p.to_array(), [100, expected[1].round() as u8, 100, 255]);
+        }
+    }
+
+    #[test]
+    fn light_v6_rgb_detail_reduces_spatial_model_on_each_axis() {
+        let model = AiColorizeResult {
+            w: 6,
+            h: 4,
+            rgb: (0..4)
+                .flat_map(|y| {
+                    (0..6).flat_map(move |x| {
+                        [
+                            20 + 8 * x + 16 * y,
+                            40 + 12 * x + 8 * y,
+                            60 + 4 * x + 20 * y,
+                        ]
+                    })
+                })
+                .collect(),
+        };
+        // A 2:1 Pillow BOX averages adjacent pairs on each reduced axis.
+        // For these affine channels, evaluate the formula at x=.5,2.5,4.5
+        // and/or y=.5,2.5; e.g. the top-left 2x2 mean is [32,50,72].
+        // A uniform base gives H=0; each RGB mean is in gamut, so the gamut
+        // step leaves it unchanged. No production helper computes the oracle.
+        for (size, expected) in [
+            (
+                [3, 2],
+                vec![
+                    32, 50, 72, 48, 74, 80, 64, 98, 88, 64, 66, 112, 80, 90, 120, 96, 114, 128,
+                ],
+            ),
+            (
+                [3, 4],
+                vec![
+                    24, 46, 62, 40, 70, 70, 56, 94, 78, 40, 54, 82, 56, 78, 90, 72, 102, 98, 56,
+                    62, 102, 72, 86, 110, 88, 110, 118, 72, 70, 122, 88, 94, 130, 104, 118, 138,
+                ],
+            ),
+            (
+                [6, 2],
+                vec![
+                    28, 44, 70, 36, 56, 74, 44, 68, 78, 52, 80, 82, 60, 92, 86, 68, 104, 90, 60,
+                    60, 110, 68, 72, 114, 76, 84, 118, 84, 96, 122, 92, 108, 126, 100, 120, 130,
+                ],
+            ),
+        ] {
+            let base = ColorImage::filled(size, Color32::from_gray(128));
+            let out = compose_rgb(&base, &model, 100);
+            let actual: Vec<u8> = out
+                .pixels()
+                .iter()
+                .flat_map(|p| [p.r(), p.g(), p.b()])
+                .collect();
+            assert_eq!(actual, expected, "base size={size:?}");
         }
     }
 
@@ -616,6 +681,29 @@ mod light_v6_compose_tests {
 
     #[test]
     fn light_v6_rgb_detail_alpha_normalizes_after_bilinear_and_zero_coverage() {
+        let boundary = ColorImage::new(
+            [4, 1],
+            vec![
+                Color32::from_rgba_unmultiplied(0, 0, 0, 128),
+                Color32::from_rgba_unmultiplied(0, 0, 0, 128),
+                Color32::WHITE,
+                Color32::WHITE,
+            ],
+        );
+        let gray = AiColorizeResult {
+            w: 2,
+            h: 1,
+            rgb: vec![128; 6],
+        };
+        // BOX: P=[0,255], A=[128/255,1]. At x=2, fx=0.75:
+        // p=191.25, q=893/1020, l=195075/893=218.449048... .
+        // H=255-l, y=128+H=164.550952... -> 165 (no chroma).
+        // Normalizing cells first gives l=0*0.25+255*0.75=191.25,
+        // hence y=191.75 -> 192, which must fail this pinned expectation.
+        let boundary_out = compose_rgb(&boundary, &gray, 100);
+        assert_eq!(boundary_out.pixels()[2], Color32::from_gray(165));
+        assert_ne!(boundary_out.pixels()[2], Color32::from_gray(192));
+
         let base = ColorImage::new(
             [16, 1],
             (0..16)
@@ -696,29 +784,48 @@ mod light_v6_compose_tests {
             h: 1,
             rgb: vec![255, 128, 0],
         };
-        let c = [255.0, 128.0, 0.0].map(|v| v - luminance([255.0, 128.0, 0.0]));
         // At Ym+10, no luminance movement requires
         // s_min <= (255-(Ym+10))/(255-Ym), approximately 0.9085.
         // Both candidates below retain the full 20-level contrast.
+        // Independently: Ym=145.7586, c=[109.2414,-17.7586,-145.7586].
+        // At y=135.7586, s=y/145.7586=0.9313934135 (blue bound),
+        // RGB=[237.5053204,119.2183569,0] -> [238,119,0].
+        // At y=155.7586, s=(255-y)/109.2414=0.9084596133 (red bound),
+        // RGB=[255,139.6256291,23.3427986] -> [255,140,23].
         for s_min in [0.25, 0.5] {
             let out = compose_rgb_with_s_min(&base, &model, 100, s_min);
-            for p in out.pixels() {
-                let y = pixel_y(*p);
-                let rgb = p.to_array();
-                let scale = (f64::from(rgb[0]) - f64::from(rgb[2])) / 255.0;
-                // Per-channel rounding plus luma rounding is bounded by one level.
-                for channel in 0..3 {
-                    assert!(
-                        (f64::from(rgb[channel]) - y - scale * c[channel]).abs() <= 1.0,
-                        "s_min={s_min}, channel={channel}"
-                    );
-                }
-            }
+            assert_eq!(
+                out.pixels(),
+                &[
+                    Color32::from_rgb(238, 119, 0),
+                    Color32::from_rgb(255, 140, 23),
+                ],
+                "s_min={s_min}"
+            );
             assert!(
                 (pixel_y(out.pixels()[1]) - pixel_y(out.pixels()[0]) - 20.0).abs() <= 1.0,
                 "s_min={s_min}"
             );
         }
+        let binary = ColorImage::new([2, 1], vec![Color32::BLACK, Color32::WHITE]);
+        let brown = AiColorizeResult {
+            w: 1,
+            h: 1,
+            rgb: vec![208, 112, 44],
+        };
+        // Ym=127.5 matches the binary mean; c=[80.5,-15.5,-83.5].
+        // Black: half-chroma needs y=41.75, limited to y=16;
+        // s=16/83.5, RGB=[31.4251497,13.0299401,0] -> [31,13,0].
+        // White: y=255-80.5/2=214.75 (40.25 darkening, within 64);
+        // s=0.5, RGB=[255,207,173]. Both obey the luminance budgets.
+        let out = compose_rgb_with_s_min(&binary, &brown, 100, 0.5);
+        assert_eq!(
+            out.pixels(),
+            &[
+                Color32::from_rgb(31, 13, 0),
+                Color32::from_rgb(255, 207, 173),
+            ]
+        );
     }
 
     #[test]
@@ -764,10 +871,19 @@ mod light_v6_compose_tests {
             let dw = w.min(model.w);
             let dh = h.min(model.h);
             let base_low = if w > dw || h > dh { dw * dh * 16 } else { 0 };
-            let base_horizontal = if w > dw { dw * h * 16 } else { 0 };
-            let model_horizontal = if model.w > dw { dw * model.h * 24 } else { 0 };
+            // Horizontal-only reduction returns its buffer as the low image.
+            // A distinct horizontal temporary exists only with two reductions.
+            let base_horizontal = if w > dw && h > dh { dw * h * 16 } else { 0 };
+            let model_horizontal = if model.w > dw && model.h > dh {
+                dw * model.h * 24
+            } else {
+                0
+            };
             let model_low = dw * dh * 24;
             let output = w * h * 4;
+            // reduce_box_float drops its horizontal temporary before returning:
+            // base temporary overlaps only base_low, model temporary overlaps
+            // base_low+model_low, and output overlaps only the two low images.
             let peak = (base_horizontal + base_low)
                 .max(base_low + model_horizontal + model_low)
                 .max(base_low + model_low + output);
@@ -870,34 +986,31 @@ mod light_v6_compose_tests {
     #[test]
     fn light_v6_rgb_blends_unmultiplied_channels_and_preserves_alpha() {
         let opaque = Color32::from_rgb(40, 100, 200);
-        let half = Color32::from_rgba_unmultiplied(40, 100, 200, 128);
+        // Half-transparent black has exact decoded RGB, avoiding an oracle
+        // dependent on Color32's quantized unpremultiplication of colored RGB.
+        let half = Color32::from_rgba_unmultiplied(0, 0, 0, 128);
         let base = ColorImage::new([3, 1], vec![opaque, half, Color32::TRANSPARENT]);
         let full = compose_rgb(&base, &result(), 100);
         let output = compose_rgb(&base, &result(), 50);
-        // The nonuniform alpha-weighted base now contributes detail. Verify the
-        // integer blend of that full result, including Color32's alpha encoding.
-        for (i, pixel) in base.pixels().iter().enumerate() {
-            let [r, g, b, a] = pixel.to_srgba_unmultiplied();
-
-            // Avoid decoding full's premultiplied half-alpha RGB as an oracle:
-            // compose independently at alpha=255 with the same decoded base/detail.
-            let alpha = [255.0, 128.0, 0.0];
-            let luma: Vec<f64> = base.pixels().iter().map(|p| pixel_y(*p)).collect();
-            let low = (luma[0] * alpha[0] + luma[1] * alpha[1]) / 383.0;
-            let m = [240.0, 80.0, 20.0];
-            let ym = luminance(m);
-            let c = m.map(|v| v - ym);
-            let y0 = (ym + luma[i] - low).clamp(0.0, 255.0);
-            let color = gamut_rgb(chroma_luminance(y0, c.map(|v| S_MIN * v)), c);
-            let blended: [u8; 3] = std::array::from_fn(|c| {
-                ((u32::from([r, g, b][c]) + u32::from(color[c]) + 1) / 2) as u8
-            });
-            assert_eq!(
-                output.pixels()[i],
-                Color32::from_rgba_unmultiplied(blended[0], blended[1], blended[2], a)
-            );
-            assert_eq!(full.pixels()[i].a(), a);
-        }
+        // Yb=[94.464,0,0], l=255*94.464/383=62.8937859.
+        // Ym=109.684, c=[130.316,-29.684,-89.684]; half-chroma fits
+        // y=[141.2542141,46.7902141], so neither target moves.
+        // Opaque: s=(255-y)/130.316=.8728458969 -> [255,115,63].
+        // Half: s=y/89.684=.5217230955 -> [115,31,0].
+        // Integer 50% blend: [(40+255+1)/2,(100+115+1)/2,(200+63+1)/2]
+        // -> [148,108,132], and [(0+115+1)/2,(0+31+1)/2,0] -> [58,16,0].
+        assert_eq!(full.pixels()[0], Color32::from_rgb(255, 115, 63));
+        assert_eq!(
+            full.pixels()[1],
+            Color32::from_rgba_unmultiplied(115, 31, 0, 128)
+        );
+        assert_eq!(output.pixels()[0], Color32::from_rgb(148, 108, 132));
+        assert_eq!(
+            output.pixels()[1],
+            Color32::from_rgba_unmultiplied(58, 16, 0, 128)
+        );
+        assert_eq!(full.pixels()[2], Color32::TRANSPARENT);
+        assert_eq!(output.pixels()[2], Color32::TRANSPARENT);
     }
 
     #[test]
