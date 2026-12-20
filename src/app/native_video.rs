@@ -16605,8 +16605,10 @@ impl App {
         base_delta: i32,
     ) -> bool {
         if base_delta != 0
-            && self.settings.fullscreen_manual_nav_end_action()
-                == crate::settings::FsManualNavEndAction::AdvanceFolder
+            && self
+                .settings
+                .fullscreen_manual_nav_end_action()
+                .moves_folder()
             && self.fullscreen_folder_navigation_in_progress()
         {
             self.note_fullscreen_nav_request_dropped();
@@ -17954,6 +17956,50 @@ mod manual_nav_wrap_native_media_tests {
     use crate::ui_fullscreen::page_turn_submission_tests::ready_app;
 
     #[test]
+    fn section1069_native_previous_file_and_wheel_route_last_once() {
+        for wheel in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = ready_app(&ctx, crate::settings::SpreadMode::Single);
+            app.items = (0..4)
+                .map(|idx| GridItem::Video(app.tmp.path().join(format!("video-{idx}.mp4"))))
+                .collect();
+            app.current_folder = Some(app.tmp.path().to_path_buf());
+            app.settings.fullscreen_manual_nav_advance_folder = true;
+            app.settings.fullscreen_manual_nav_advance_backward = true;
+            app.fullscreen_idx = Some(0);
+            if wheel {
+                assert!(app.try_navigate_native_video_fullscreen(&ctx, 0, -1));
+            } else {
+                assert!(matches!(
+                    app.execute_video_key_action(
+                        &ctx,
+                        0,
+                        KeyAction::VideoPrevFile,
+                        VideoKeyActionSurface::Native,
+                    ),
+                    VideoKeyActionResult::Accepted(_)
+                ));
+            }
+            let pending = app
+                .folder_nav_pending
+                .as_ref()
+                .expect("previous DFS request");
+            assert!(!pending.forward);
+            assert!(matches!(
+                pending.mode,
+                FolderNavMode::Fullscreen {
+                    landing: crate::app::FolderNavLanding::Last,
+                }
+            ));
+            assert!(app.fs_boundary_hint.is_none());
+            assert!(!app.try_navigate_native_video_fullscreen(&ctx, 0, -1));
+            assert_eq!(app.pending_folder_nav_steps, 0);
+            assert!(app.media_navigation_pending.is_none());
+            app.cancel_pending_folder_nav();
+        }
+    }
+
+    #[test]
     fn boundary_advance_1023_video_next_file_reports_boundary_advance_as_accepted() {
         for advance in [false, true] {
             let ctx = egui::Context::default();
@@ -17981,7 +18027,7 @@ mod manual_nav_wrap_native_media_tests {
                     .as_ref()
                     .expect("fullscreen DFS started");
                 assert!(pending.forward);
-                assert!(matches!(&pending.mode, FolderNavMode::Fullscreen));
+                assert!(matches!(&pending.mode, FolderNavMode::Fullscreen { .. }));
                 assert!(app.fs_boundary_hint.is_none());
                 assert!(matches!(
                     app.execute_video_key_action(
@@ -18113,7 +18159,9 @@ mod manual_nav_wrap_native_media_tests {
                 .capture_folder_nav_request_owner_with_cancel(Arc::new(AtomicBool::new(false))),
             rx: (receiver).into(),
             forward: true,
-            mode: FolderNavMode::Fullscreen,
+            mode: FolderNavMode::Fullscreen {
+                landing: crate::app::FolderNavLanding::Configured,
+            },
         });
         assert!(app.native_video_target_admission_allowed(NativeVideoTargetAdmission::NewInput));
         assert!(!app.try_navigate_native_video_fullscreen(&ctx, 0, 1));

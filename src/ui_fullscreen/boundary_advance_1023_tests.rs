@@ -166,7 +166,7 @@ impl App {
     }
 }
 
-fn fixture(ctx: &egui::Context) -> crate::app::AppTestEnvForTest {
+pub(super) fn fixture(ctx: &egui::Context) -> crate::app::AppTestEnvForTest {
     let mut app = super::page_turn_submission_tests::ready_app(ctx, SpreadMode::Single);
     app.settings.page_turn_animation_enabled = false;
     app.settings.fullscreen_manual_nav_advance_folder = true;
@@ -179,7 +179,7 @@ fn fixture(ctx: &egui::Context) -> crate::app::AppTestEnvForTest {
     app
 }
 
-fn step(app: &mut App, ctx: &egui::Context, idx: usize, delta: i32) {
+pub(super) fn step(app: &mut App, ctx: &egui::Context, idx: usize, delta: i32) {
     app.fullscreen_idx = Some(idx);
     let nav = app.spread_page_nav(delta);
     app.handle_fs_navigation(ctx, false, false, None, None, None, nav, None, idx);
@@ -274,7 +274,10 @@ fn boundary_advance_1023_spread_split_and_continuous_manual_end() {
     }
 }
 
-fn sequence(target: FsNavigationSequenceTarget, purpose: FsNavigationPurpose) -> Box<FsHoldover> {
+pub(super) fn sequence(
+    target: FsNavigationSequenceTarget,
+    purpose: FsNavigationPurpose,
+) -> Box<FsHoldover> {
     Box::new(FsHoldover::NavigationSequence(FsNavigationSequence {
         previous: None,
         chrome: FsNavigationChromeContinuation::None,

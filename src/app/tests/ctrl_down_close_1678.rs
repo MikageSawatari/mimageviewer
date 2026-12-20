@@ -101,7 +101,12 @@ fn navigate(app: &mut App, ctx: &egui::Context, expected: &Path, navigation: Nav
         "the whole ZIP qualifies as image-bearing"
     );
     assert!(match navigation {
-        Navigation::CtrlDown => matches!(result.mode, FolderNavMode::Fullscreen),
+        Navigation::CtrlDown => matches!(
+            result.mode,
+            FolderNavMode::Fullscreen {
+                landing: crate::app::FolderNavLanding::Configured
+            }
+        ),
         _ => matches!(result.mode, FolderNavMode::SiblingFullscreen { .. }),
     });
     app.apply_folder_nav_result(ctx, result);

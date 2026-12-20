@@ -6304,7 +6304,9 @@ mod tests {
                     continuation: super::super::PhysicalHistoryDfsContinuation {
                         target: None,
                         queued_steps: 0,
-                        mode: super::super::FolderNavMode::Fullscreen,
+                        mode: super::super::FolderNavMode::Fullscreen {
+                            landing: crate::app::FolderNavLanding::Configured,
+                        },
                         history_trigger: HistoryTrigger::UserChosen,
                         restore_video_tile: false,
                         resume_slideshow: false,

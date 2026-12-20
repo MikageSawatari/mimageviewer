@@ -12621,6 +12621,7 @@ pub(crate) enum FsNavNoOpReason {
     LocalFilterActive,
     SearchResultList,
     SearchSiblingUnsupported,
+    PreviousBookLastUnavailable,
     SubfolderExpansion,
     SmartFolder,
     DetachedIndependent,
@@ -48211,7 +48212,12 @@ impl App {
                 forward,
             } => {
                 self.handle_fullscreen_ctrl_nav_context_with_admission(
-                    ctx, idx, forward, false, &admission,
+                    ctx,
+                    idx,
+                    forward,
+                    false,
+                    &admission,
+                    crate::app::FolderNavLanding::Configured,
                 );
             }
             crate::app::book_composition_permission::BookDfsContinuation::Slideshow => {
@@ -48280,7 +48286,13 @@ impl App {
         // 抜け、次の実フォルダへ進む。holdover / 端での lock 残留対策は
         // zip_nav_dfs_fullscreen 側に集約されている。
         if self.zip_nav.is_some() {
-            if self.zip_nav_dfs_fullscreen_with_admission(None, fs_idx, true, admission) {
+            if self.zip_nav_dfs_fullscreen_with_admission(
+                None,
+                fs_idx,
+                true,
+                admission,
+                crate::app::FolderNavLanding::Configured,
+            ) {
                 // Qualification may still be pending. Its completion owns the timer.
                 return true;
             }
@@ -49100,7 +49112,9 @@ impl App {
                             position: self.settings.book_nav_resume.resumes().into(),
                         }
                     } else {
-                        crate::app::FolderNavMode::Fullscreen
+                        crate::app::FolderNavMode::Fullscreen {
+                            landing: crate::app::FolderNavLanding::Configured,
+                        }
                     },
                 )
             });
@@ -49174,8 +49188,14 @@ impl App {
                 },
             ));
         }
-        self.effective_folder()
-            .map(|current| (current, crate::app::FolderNavMode::Fullscreen))
+        self.effective_folder().map(|current| {
+            (
+                current,
+                crate::app::FolderNavMode::Fullscreen {
+                    landing: crate::app::FolderNavLanding::Configured,
+                },
+            )
+        })
     }
 
     pub(crate) fn handle_fullscreen_list_order_nav_context(
@@ -49334,7 +49354,7 @@ impl App {
     }
 
     /// The sole outcome router for a manual page step reaching an edge.
-    /// Returns true only when dispatched to the existing Ctrl+Down entry point.
+    /// Returns true only when dispatched to the existing Ctrl navigation entry point.
     pub(crate) fn finish_manual_page_navigation_at_edge(
         &mut self,
         ctx: &egui::Context,
@@ -49342,16 +49362,27 @@ impl App {
         at_end: bool,
         native_toast: bool,
     ) -> bool {
-        if at_end
-            && self.settings.fullscreen_manual_nav_end_action()
-                == crate::settings::FsManualNavEndAction::AdvanceFolder
+        if self
+            .settings
+            .fullscreen_manual_nav_end_action()
+            .moves_folder_at(at_end)
         {
             if self.fullscreen_context_navigation_in_progress() {
                 self.note_fullscreen_nav_request_dropped();
                 crate::logger::log("[NAV] boundary advance dropped during context navigation");
                 return false;
             }
-            self.handle_fullscreen_ctrl_nav_context(ctx, fs_idx, true, native_toast);
+            if at_end {
+                self.handle_fullscreen_ctrl_nav_context(ctx, fs_idx, true, native_toast);
+            } else {
+                self.handle_fullscreen_ctrl_nav_context_at(
+                    ctx,
+                    fs_idx,
+                    false,
+                    native_toast,
+                    crate::app::FolderNavLanding::Last,
+                );
+            }
             return true;
         }
         #[cfg(windows)]
@@ -49375,12 +49406,30 @@ impl App {
         forward: bool,
         native_toast: bool,
     ) {
+        self.handle_fullscreen_ctrl_nav_context_at(
+            ctx,
+            fs_idx,
+            forward,
+            native_toast,
+            crate::app::FolderNavLanding::Configured,
+        );
+    }
+
+    pub(crate) fn handle_fullscreen_ctrl_nav_context_at(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        forward: bool,
+        native_toast: bool,
+        landing: crate::app::FolderNavLanding,
+    ) {
         self.handle_fullscreen_ctrl_nav_context_with_admission(
             ctx,
             fs_idx,
             forward,
             native_toast,
             &crate::app::book_composition_permission::BookDfsAdmission::NewRequest,
+            landing,
         );
     }
 
@@ -49391,6 +49440,7 @@ impl App {
         forward: bool,
         native_toast: bool,
         admission: &crate::app::book_composition_permission::BookDfsAdmission,
+        landing: crate::app::FolderNavLanding,
     ) {
         if !admission.allows(self)
             || (self.is_snapshot_active() && self.document_open_modal_admission_blocked())
@@ -49409,11 +49459,17 @@ impl App {
         if self.fs_list_order_navigation_blocks_new_target() {
             return;
         }
+        let last = landing == crate::app::FolderNavLanding::Last;
+        if last && self.fullscreen_context_navigation_in_progress() {
+            self.note_fullscreen_nav_request_dropped();
+            return;
+        }
         // Compatible list-origin presses belong to the existing request, even before adoption.
         if matches!(
             admission,
             crate::app::book_composition_permission::BookDfsAdmission::NewRequest
-        ) && self.accumulate_list_origin_fullscreen_navigation(forward, false)
+        ) && !last
+            && self.accumulate_list_origin_fullscreen_navigation(forward, false)
         {
             return;
         }
@@ -49451,8 +49507,26 @@ impl App {
         let detached_collection_origin = self.has_detached_collection_navigation_origin();
         if detached_collection_origin
             && self.zip_nav.is_some()
-            && self.zip_nav_dfs_fullscreen_with_admission(Some(ctx), fs_idx, forward, admission)
+            && self.zip_nav_dfs_fullscreen_with_admission(
+                Some(ctx),
+                fs_idx,
+                forward,
+                admission,
+                landing,
+            )
         {
+            return;
+        }
+        if last
+            && detached_collection_origin
+            && (self.collection_outer_fullscreen_navigation_available(fs_idx)
+                || self.top_level_grid_view.smart_folder().is_some())
+        {
+            self.show_fullscreen_nav_noop(
+                ctx,
+                FsNavNoOpReason::PreviousBookLastUnavailable,
+                native_toast,
+            );
             return;
         }
         if detached_collection_origin
@@ -49477,10 +49551,27 @@ impl App {
                 self.start_folder_nav_with_admission(
                     cur,
                     forward,
-                    crate::app::FolderNavMode::Fullscreen,
+                    crate::app::FolderNavMode::Fullscreen { landing },
                     admission,
                 );
             }
+            return;
+        }
+
+        #[cfg(windows)]
+        if last
+            && matches!(
+                self.navigation_scope,
+                crate::app::ViewerNavigationScope::CollectionRoot
+            )
+            && (self.collection_outer_fullscreen_navigation_available(fs_idx)
+                || self.top_level_grid_view.smart_folder().is_some())
+        {
+            self.show_fullscreen_nav_noop(
+                ctx,
+                FsNavNoOpReason::PreviousBookLastUnavailable,
+                native_toast,
+            );
             return;
         }
 
@@ -49514,6 +49605,14 @@ impl App {
         // ★固定 中は snapshot 内 entry を巡回する (= §4.6)。
         // Folder/Image/Video 混合 entry 全部対象。
         if self.is_snapshot_active() {
+            if last {
+                self.show_fullscreen_nav_noop(
+                    ctx,
+                    FsNavNoOpReason::PreviousBookLastUnavailable,
+                    native_toast,
+                );
+                return;
+            }
             let _ = self.snapshot_navigate(
                 ctx,
                 forward,
@@ -49526,6 +49625,14 @@ impl App {
 
         if self.global_search.active {
             if self.global_search.drill.is_some() {
+                if last {
+                    self.show_fullscreen_nav_noop(
+                        ctx,
+                        FsNavNoOpReason::PreviousBookLastUnavailable,
+                        native_toast,
+                    );
+                    return;
+                }
                 self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
                 if self.global_search_ctrl_nav_fullscreen(ctx, forward) {
                     self.bind_fs_navigation_sequence_to_current_target();
@@ -49545,6 +49652,14 @@ impl App {
                 self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::SearchResultList, native_toast);
                 return;
             };
+            if last {
+                self.show_fullscreen_nav_noop(
+                    ctx,
+                    FsNavNoOpReason::PreviousBookLastUnavailable,
+                    native_toast,
+                );
+                return;
+            }
             let Some(current) = self.favsearch.nav_stack.last().cloned() else {
                 return;
             };
@@ -49565,7 +49680,23 @@ impl App {
             if self.tag_view.nav_stack.is_empty() {
                 self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::SearchResultList, native_toast);
             } else {
-                self.handle_fullscreen_list_order_nav_context(ctx, fs_idx, forward, native_toast);
+                if last {
+                    self.handle_fullscreen_list_order_nav_context_with_position(
+                        ctx,
+                        fs_idx,
+                        forward,
+                        native_toast,
+                        None,
+                        crate::app::BookOpenPosition::Last,
+                    );
+                } else {
+                    self.handle_fullscreen_list_order_nav_context(
+                        ctx,
+                        fs_idx,
+                        forward,
+                        native_toast,
+                    );
+                }
             }
             return;
         }
@@ -49587,11 +49718,28 @@ impl App {
         // DFS へ続く (グリッド側 zip_nav_handle_ctrl_updown と対称)。
         // holdover は移動確定後に zip_nav_dfs_fullscreen 内で取る (端で lock が残るのを防ぐ)。
         if self.zip_nav.is_some()
-            && self.zip_nav_dfs_fullscreen_with_admission(Some(ctx), fs_idx, forward, admission)
+            && self.zip_nav_dfs_fullscreen_with_admission(
+                Some(ctx),
+                fs_idx,
+                forward,
+                admission,
+                landing,
+            )
         {
             return;
         }
 
+        if last
+            && (self.collection_outer_fullscreen_navigation_available(fs_idx)
+                || self.top_level_grid_view.smart_folder().is_some())
+        {
+            self.show_fullscreen_nav_noop(
+                ctx,
+                FsNavNoOpReason::PreviousBookLastUnavailable,
+                native_toast,
+            );
+            return;
+        }
         if self.start_list_origin_fullscreen_navigation_with_admission(
             ctx,
             fs_idx,
@@ -49611,7 +49759,7 @@ impl App {
             self.start_folder_nav_with_admission(
                 cur,
                 forward,
-                crate::app::FolderNavMode::Fullscreen,
+                crate::app::FolderNavMode::Fullscreen { landing },
                 admission,
             );
         }
@@ -49934,6 +50082,7 @@ impl App {
             FsNavNoOpReason::PlaneEntry(reason) => reason.message(),
             FsNavNoOpReason::LocalFilterActive => unreachable!(),
             FsNavNoOpReason::SearchResultList => unreachable!(),
+            FsNavNoOpReason::PreviousBookLastUnavailable => "この場所では前の本の末尾へ戻れません",
             FsNavNoOpReason::SearchSiblingUnsupported => "検索中は兄弟フォルダ移動しません",
             FsNavNoOpReason::SubfolderExpansion => "サブ展開中はフォルダ移動しません",
             FsNavNoOpReason::SmartFolder => "スマートフォルダではフォルダ移動しません",
@@ -50121,8 +50270,10 @@ impl App {
             && mouse_nav.is_none()
             && jump_to.is_none()
             && !page_nav.is_none()
-            && self.settings.fullscreen_manual_nav_end_action()
-                == crate::settings::FsManualNavEndAction::AdvanceFolder
+            && self
+                .settings
+                .fullscreen_manual_nav_end_action()
+                .moves_folder()
             && self.fullscreen_folder_navigation_in_progress()
         {
             self.note_fullscreen_nav_request_dropped();
@@ -62968,6 +63119,17 @@ impl App {
                 vec![Some("結果を開くと検索スコープ内で移動できます".to_owned())]
                     .into_iter()
                     .flatten()
+                    .collect(),
+            ),
+            FsBoundaryHint::NavNoOp {
+                reason: FsNavNoOpReason::PreviousBookLastUnavailable,
+                ..
+            } => (
+                nav_title.as_str(),
+                self.keymap
+                    .ui_chord_label(KeyAction::FsCtrlNavPrev)
+                    .map(|key| format!("{key} 前のフォルダ・本へ"))
+                    .into_iter()
                     .collect(),
             ),
             FsBoundaryHint::NavNoOp {
@@ -115268,6 +115430,8 @@ mod ai_colorize_priority_tests;
 
 #[cfg(test)]
 mod boundary_advance_1023_tests;
+#[cfg(test)]
+mod boundary_backward_1069_tests;
 
 #[cfg(test)]
 mod book_navigation_1040_tests;

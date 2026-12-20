@@ -280,7 +280,13 @@ fn direct_navigation_worker_admission_after_real_dfs_poll_retires_sequence() {
     app.load_folder_and_finish_for_test(a.clone());
     app.finish_page_identity_preparation_for_test();
     app.capture_fs_nav_holdover(0);
-    app.start_folder_nav(a.clone(), true, FolderNavMode::Fullscreen);
+    app.start_folder_nav(
+        a.clone(),
+        true,
+        FolderNavMode::Fullscreen {
+            landing: crate::app::FolderNavLanding::Configured,
+        },
+    );
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let result = loop {
         if let Some(result) = app.poll_folder_nav() {
@@ -616,7 +622,13 @@ fn direct_navigation_worker_dfs_admission_cancels_only_replaceable_scan() {
                 },
             },
         )));
-        app.start_folder_nav(target, true, FolderNavMode::Fullscreen);
+        app.start_folder_nav(
+            target,
+            true,
+            FolderNavMode::Fullscreen {
+                landing: crate::app::FolderNavLanding::Configured,
+            },
+        );
         assert_eq!(cancel.load(Ordering::Relaxed), replaceable);
         assert!(app.folder_nav_pending.is_some());
         assert!(
@@ -643,7 +655,9 @@ fn direct_navigation_worker_admission_retires_dfs_and_taken_result_sequence() {
                 owner: app.capture_folder_nav_request_owner_with_cancel(cancel.clone()),
                 rx: rx.into(),
                 forward: true,
-                mode: FolderNavMode::Fullscreen,
+                mode: FolderNavMode::Fullscreen {
+                    landing: crate::app::FolderNavLanding::Configured,
+                },
             });
         }
         app.pending_folder_nav_steps = 3;

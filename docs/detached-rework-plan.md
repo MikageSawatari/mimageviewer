@@ -10208,3 +10208,7 @@ placement、focus、入力の所有、park / 復帰の所有・遷移は変更�
 **ClaudeCode (設計担当) と Codex (独立レビュー Astra、実装レビュー 2 回目) の双方が「症状パッチではなく
 構造的修正である」ことに合意した。** 連続再生の設定を変えたときに全 context の player の A-B を消す案と、
 毎 tick 掃除する案は、context をまたぐ一括 reset になるため採らなかった。
+
+### §1.1069 先頭から前の本の末尾へ戻る (実装記録、検証・レビュー待ち)
+
+既存の Ctrl 移動入口と FolderNavMode / DeferredFsReopen の要求 payload に Last を載せる。独立静止画窓は既存の物理 DFS 述語と still-only を共用し、操作した mounted context の要求だけを扱う。ui_fullscreen のルーティング、app の受理分類・結果処理・着地、archive modal の共通 match を変更。detached 述語、viewport の生成・配送・寿命、context の mount / swap は変更しない。受理済み要求の位置を既存 owner で運ぶ構造であり、症状への遅延・再試行・状態追加ではない。この判断について設計レビューと実装レビューの双方で合意を取る (本記録は合意済みを意味しない)。

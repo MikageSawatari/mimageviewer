@@ -1,7 +1,8 @@
 # 先頭でさらに前へ送ると前の本の末尾へ戻る設定 (§1.1069) 設計
 
-作成: 2026-12-20 (設計 = ClaudeCode Opus 5.5)。状態: **設計確定 第 3 版 (独立レビュー 2 回、第 2 回 ACCEPT_WITH_CHANGES の指摘を反映。§11)**。実装前。
+作成: 2026-12-20 (設計 = ClaudeCode Opus 5.5)。状態: **設計確定 第 3 版 (独立レビュー 2 回、第 2 回 ACCEPT_WITH_CHANGES の指摘を反映。§11)**。実装差分作成済み、自動検証・独立実装レビュー待ち (§12)。
 バックログ: [next-release-backlog.md §1.1069](next-release-backlog.md)。5ch 新スレ >>135。
+実装差分と追加テストは §12。コンパイル・自動検証・独立実装レビューは未実施。
 
 関連: [末尾から次へ §1.1023](boundary-advance-1023-plan.md) (本設計はその router と受付をそのまま使い、§7 の
 「先頭では止まる」を選択肢つきで改める)、[前の本を末尾から開く §1.1040](operation-script-plan.md) §22
@@ -329,3 +330,187 @@ if end_action.moves_folder_at(at_end):
 - P3 ZIP を抜ける条件の書き方、案内の補足を操作名の表示に → §5.6・§5.3。
 - scope を作れない巻は既存の `IndexOnlyAfterPrepare::OpenArchiveBook` に位置つき要求を渡せ、新しい待機状態は不要との読み (`sidecar_restore.rs` 1273, 2247)。
 - 設計担当の判断: 第 2 回の指摘は書き方と検証条件の明確化だけなので、第 3 回の設計レビューは行わず実装へ進み、実装レビューで確かめる。
+
+## 12. 実装の記録
+
+2026-12-20、`claude/prev-book-1069-1c817f`、基点 `4ba176f64`。
+利用者の指示により cargo の build/check/test/fmt/clippy、コミット、確認用バイナリの作成は行っていない。
+自動検証・mutation・独立実装レビュー・実機確認は設計担当へ引き継ぐ。PNG は更新せず、両方向選択の snapshot テストを1件追加した。
+
+### 12.1 変更ファイルと要点
+
+- `src/settings.rs`、`settings_transfer.rs`: 既定 false の backward、4択の読み口、方向別/入口用の述語、転送の共通項目表。MCP は `app/agent_settings.rs` の `stage1_validate` を共有することを確認し、個別対応表は追加していない。
+- `src/keymap.rs`、`keymap/shortcut_literal_tests.rs`、`ui_dialogs/preferences/pages.rs`、`search_index.rs`: 実効キーの説明、4ラジオの3 bool書き込み、検索語と設定/転送/画面テスト。
+- `src/ui_fullscreen.rs`: 唯一の router から後ろ向きだけ Last を渡す。Ctrl入口の通常要求は Configured のまま。未対応の由来では要求を作らず専用の no-op 題/実効キー補足を表示する。
+- `src/app.rs`: `Fullscreen { landing }`、Last の単発受付、ZIP内DFSの位置と受付分類、scope不成立時の既存 index owner への位置つき要求。最終着地後の既存動画タイル処理を通常/Lastで共用。
+- `src/app/book_composition_permission.rs`: 6b を Next/Previous に限定し、方向別に router へ。FirstInBook は除外したまま。
+- `src/app/native_video.rs`、`src/ui_music_panels.rs`: 入口の捨てを moves_folder へ拡張し、handler テスト追加。
+- `src/app/archive_modal.rs`、`page_overview.rs`、`snapshot_ops.rs`: 共通 match / 通常要求の型変更。設定を読む時点は移動しない。
+- `src/ui_fullscreen/boundary_backward_1069_tests.rs`、`src/app/tests/boundary_backward_1069.rs`、`manual_nav_wrap_book.rs`: router、受付、着地、非表示、独立窓の回帰。既存 fixture を再利用し、必要な helper の可視性だけを広げた。
+- `src/app/list_order_virtual_tests.rs`、`tests/manual_nav_wrap.rs`、`src/ui_fullscreen/boundary_advance_1023_tests.rs`、`book_navigation_1040_tests.rs`: fixture/helper を再利用可能にした。既存テストの期待値は維持。
+- 既存の Fullscreen 構築を Configured に機械的変更したテストファイル: `src/app.rs` 内、`app/tests.rs`、`archive_modal_1078_tests.rs`、`depth_setup_entry_tests.rs`、`list_order_worker_tests.rs`、`multiwindow_scenario_tests.rs`、`page_edit_admission_tests.rs`、`page_edit_item_change/tests.rs`、`sidecar_restore.rs`、`tests/ctrl_down_close_1678.rs`、`tests/direct_navigation_worker_scan.rs`、`tests/snapshot_zip_fullscreen_repro.rs` (上記の native/manual_nav_wrap も含む)。テスト名/期待値は変えていない。
+- 文書: `htdocs/mimageviewer/manual/fullscreen.html`、`settings.html`、`docs/spec.md`、`keymap-spec.md`、`boundary-advance-1023-plan.md` §7、本書、`detached-rework-plan.md` §11、`next-release-backlog.md`。changelog は変更していない。製品ページにはこの選択肢の列挙がないため変更していない。
+
+### 12.2 match の3分類
+
+`rg 'FolderNavMode::(Sibling)?Fullscreen' src` で全利用者を列挙した。以下は関数単位の分類 (テストの構築は下段)。
+
+| 分類 | 利用者と扱い |
+| --- | --- |
+| (a) 兄弟だけ | `sibling_only`、`perf_tag` の兄弟名、`apply_folder_nav_result` の NoSiblingFolder と独立物理窓の兄弟判定、兄弟 handler の producer。兄弟限定の意味を維持。`inflight_fullscreen_folder_nav_mode(sibling=true)` は従来通り非Lastの兄弟だけ |
+| (b) 全画面共通 | `perf_tag` の fullscreen名、`folder_nav_mode_same_kind` の通常同種、`spawn_folder_nav` の表示待ち、`apply_folder_nav_result` の通常DFS終端/skip-limit/履歴採用/全画面再開、`close_fullscreen` の取消、`archive_modal`。Fullscreen の共通 pattern は `{ .. }` で両方を含む。`locked_fullscreen_folder_nav_request`、`page_overview`、snapshot の通常継続は Configured を生成。既存テストの unit variant 構築はすべて Configured に置換 |
+| (c) Lastの着地 | `book_position` が Fullscreen Last も返し、`single_book_admission`、同種判定の非合流、結果/変換/hydration後の位置を共有。`inflight_fullscreen_folder_nav_mode(false)` は Configured だけを返す。`reopen_fullscreen_after_folder_nav_load_at` は Last を Fullscreen Last として保持。変換復帰 (`snapshot_ops::resume_archive_convert_viewer_after_load`) は位置だけでも同じ終端を使え、兄弟由来の推測を不要にした |
+
+### 12.3 設計との照合と検証の限界
+
+- §5.2 の述語は `start_list_origin_fullscreen_navigation_with_admission(sibling=false)` の分岐と一致。通常の累積/進行中受理を先に処理した後、Last の3つの一覧由来分岐では同じ副作用のない述語で拒否する。
+- §5.5 の行番号は基点でずれるが、結果/hydration/変換の既存読み口は既に `mode.book_position()` を優先する形になっていたため、その共通読み口を拡張した。通常要求の設定参照は既存のまま。
+- §5.5 で挙がる `ui_fullscreen.rs` の49100/49136は基点では Last 判定ではなく通常要求の producer。兄弟はそのまま、通常DFSは Configured を生成する (分類b)。
+- §5.6 の scope 不成立巻は `IndexOnlyAfterPrepare::OpenArchiveBook` へ `First(Activation) + Last` を渡せる。§5.7 は同期解決の `Opened` 後の最終 index で既存後段を呼べる。どちらも新しい待機状態は不要だった。
+- handler テストは UI側、App内部の着地/非表示テストは既存の private fixture と所有境界を使える App側に集約した。設定テストは既存項目の近くへ置いた。
+- §8 の2/4/6/7は要求の Last、最後のopen、pending/steps、専用no-opを検査するので、本番差分を戻すと失敗する構成。実際の mutation 実行は未実施。
+- nativeテストは headless のhandler/着地/タイル状態を検査する。実HWNDのキー配送、native toast、F12配送そのものは実機検証待ち。既存の§1.1023/§1.1040の入力除外・取消・hydrationテストも併せて流す。
+
+### 12.4 追加テストの全名
+
+以下はテスト関数名の全名 (モジュールはファイル単位で記載)。すべて `section1069_` を含む。
+
+`src/settings.rs`:
+
+- `settings::tests::section1069_manual_nav_end_action_all_boolean_combinations`
+- `settings::tests::section1069_manual_nav_backward_defaults_off_for_legacy_settings`
+
+`src/settings_transfer.rs`:
+
+- `settings_transfer::tests::section1069_backward_transfer_roundtrip_missing_invalid_and_stage1`
+- `settings_transfer::tests::section1069_partial_import_preserves_backward_and_enables_both_ways`
+
+`src/keymap/shortcut_literal_tests.rs`:
+
+- `keymap::shortcut_literal_tests::section1069_backward_hint_uses_effective_or_unassigned_shortcut`
+
+`src/ui_dialogs/preferences/pages.rs`:
+
+- `ui_dialogs::preferences::pages::fullscreen_manual_nav_wrap_setting_tests::section1069_manual_nav_wrap_setting_snapshot_dark_both_ways`
+
+`src/ui_dialogs/preferences/search_index.rs`:
+
+- `ui_dialogs::preferences::search_index::tests::section1069_manual_nav_backward_setting_is_searchable`
+
+`src/ui_fullscreen/boundary_backward_1069_tests.rs`:
+
+- `ui_fullscreen::boundary_backward_1069_tests::section1069_router_previous_carries_last_and_next_keeps_configured`
+- `ui_fullscreen::boundary_backward_1069_tests::section1069_wheel_and_click_previous_reach_router`
+- `ui_fullscreen::boundary_backward_1069_tests::section1069_last_drops_pending_sequence_and_display_lock_without_accumulating`
+- `ui_fullscreen::boundary_backward_1069_tests::section1069_unsupported_origins_show_noop_without_requests`
+- `ui_fullscreen::boundary_backward_1069_tests::section1069_page_key_and_continuous_item_step_route_previous`
+- `ui_fullscreen::boundary_backward_1069_tests::section1069_tag_previous_passes_last_to_list_order`
+- `ui_fullscreen::boundary_backward_1069_tests::section1069_home_and_end_still_use_boundary_hints`
+
+`src/app/tests/boundary_backward_1069.rs`:
+
+- `app::tests::boundary_backward_1069::section1069_physical_previous_folder_zip_pdf_cached_archive_land_once_at_end`
+- `app::tests::boundary_backward_1069::section1069_last_mode_never_coalesces_or_reenters_locked_ctrl_request`
+- `app::tests::boundary_backward_1069::section1069_hydration_completion_keeps_last_and_reads_configured_setting_at_completion`
+- `app::tests::boundary_backward_1069::section1069_no_previous_book_retains_viewer_and_releases_lock_steps_and_request`
+- `app::tests::boundary_backward_1069::section1069_close_retires_completed_previous_last_before_late_adoption`
+- `app::tests::boundary_backward_1069::section1069_last_landing_spread_and_split_use_end_without_provisional_open`
+- `app::tests::boundary_backward_1069::section1069_last_mixed_video_tile_policy_uses_final_endpoint_including_continuous`
+- `app::tests::boundary_backward_1069::archives::section1069_previous_direct_and_converted_rar_and_zip_ignore_saved_first_page`
+- `app::tests::boundary_backward_1069::archives::section1069_zip_previous_volume_scope_rejected_and_first_volume_exit`
+- `app::tests::boundary_backward_1069::section1069_detached_previous_last_keeps_main_context_unchanged`
+
+`src/app/tests/manual_nav_wrap_book.rs`:
+
+- `app::tests::manual_nav_wrap_book::section1069_hidden_previous_exhaustion_routes_only_both_ways`
+- `app::tests::manual_nav_wrap_book::section1069_hidden_previous_origin_uses_router_after_setting_change`
+- `app::tests::manual_nav_wrap_book::section1069_hidden_first_in_book_never_routes_for_all_settings`
+
+`src/app/native_video.rs`:
+
+- `app::native_video::manual_nav_wrap_native_media_tests::section1069_native_previous_file_and_wheel_route_last_once`
+
+`src/ui_music_panels.rs`:
+
+- `ui_music_panels::tests::section1069_music_previous_during_folder_move_is_dropped`
+
+既存の内容を拡張したテスト:
+
+- `boundary_advance_1023_setting_radios_preserve_other_policies_and_show_priority`: backward の書き戻しと両方向ラジオを追加。
+- snapshot helper の4択化により既存 `fullscreen_manual_nav_wrap_setting_snapshot_light_off`、`fullscreen_manual_nav_wrap_setting_snapshot_dark_on`、`boundary_advance_1023_setting_snapshot_dark_advance` も4択を描画する。期待PNGの更新は設計担当が行う。
+- その他の既存テストの変更は Configured の構築/同じ意味のpatternとhelper公開範囲のみ。既存の名前・期待値は維持。
+
+### 12.5 設計担当への検証引き継ぎ
+
+新規: nextest `-E 'test(/section1069_/)'`。
+既存関連の候補: `-E 'test(/boundary_advance_1023_|manual_nav_wrap|manual_nav_split|book_1040_|book_1053_|list_order_|fullscreen_manual_nav_|shortcut_literal_tests|settings_transfer::tests/)'`。
+新規snapshot1枚の作成と既存snapshot更新、UI glyph検査、コンパイル/fmt/関連テスト、§8 2/4/6/7のmutationを実施する。
+
+hydrationの専用回帰は実completion分岐に保持済みactionを渡し、その間の設定変更で Last と Configured の違いを検査する。実非同期hydration全体の設定変更は既存経路も含めて確認する。
+追加していない専用入力テスト: 実nativeキー配送、音楽の初回prevからresolver完了まで、collection actor完了、fixed/nudge/連結スクロール除外、F12配送。これらは既存の関連回帰と承認済み実機セッションで補完する。範囲外の不具合の修正は行っていない。
+
+### 12.6 型変更・helper共用を含む既存テスト名の一覧
+
+`src/app.rs`:
+
+- `depth_slideshow_next_folder_result_notifies_once_and_keeps_two_dimensional_playback`
+
+`src/app/archive_modal_1078_tests.rs`:
+
+- `section1078_hidden_scan_repeated_dfs_input_accumulates_without_replacing_archive`
+
+`src/app/depth_setup_entry_tests.rs`:
+
+- `depth_setup_running_operations_remain_modeless_during_accepted_independent_transition`
+
+`src/app/list_order_worker_tests.rs`:
+
+- `list_order_gate_rejects_both_directions_and_ctrl_through_sequence_and_display_wait`
+- `list_order_video_display_wait_rejects_list_order_and_common_admission_without_worker`
+- `list_order_terminal_rendition_failure_admits_ctrl_sibling_and_common_targets`
+
+`src/app/native_video.rs`:
+
+- `boundary_advance_1023_video_next_file_reports_boundary_advance_as_accepted`
+- `boundary_advance_1023_native_input_during_folder_move_starts_no_media_request`
+
+`src/app/page_edit_admission_tests.rs`:
+
+- `page_edit_admission_all_six_tools_wait_for_lock_and_folder_navigation`
+
+`src/app/page_edit_item_change/tests.rs`:
+
+- `page_edit_920_foreground_exit_does_not_touch_parked_items_cache_generation_or_cancel`
+
+`src/app/page_overview.rs`:
+
+- `overview_counted_navigation_keeps_locked_dfs_accumulation_and_existing_cap`
+
+`src/app/sidecar_restore.rs`:
+
+- `navigation_fullscreen_hydration_wait_requires_live_exact_continuation`
+
+`src/app/tests.rs`:
+
+- `fullscreen_folder_nav_chain_retargets_holdover_generation_before_next_dfs`
+- `pending_ctrl_nav_steps_use_source_path_after_converted_zip_landing`
+- `snapshot_swap_releases_folder_navigation_remaps_anchors_and_clears_derived_targets`
+
+`src/app/tests/direct_navigation_worker_scan.rs`:
+
+- `direct_navigation_worker_admission_after_real_dfs_poll_retires_sequence`
+- `direct_navigation_worker_dfs_admission_cancels_only_replaceable_scan`
+- `direct_navigation_worker_admission_retires_dfs_and_taken_result_sequence`
+
+`src/app/tests/manual_nav_wrap.rs`:
+
+- `boundary_advance_1023_section1066_physical_staged_f12_confirmation_uses_root`
+- `boundary_advance_1023_dfs_drops_five_page_events_but_ctrl_down_accumulates`
+- `boundary_advance_1023_no_next_folder_matches_ctrl_down_hint`
+
+`src/ui_dialogs/preferences/pages.rs`:
+
+- `fullscreen_manual_nav_wrap_setting_snapshot_light_off`
+- `fullscreen_manual_nav_wrap_setting_snapshot_dark_on`
+- `boundary_advance_1023_setting_snapshot_dark_advance`
+- `boundary_advance_1023_setting_radios_preserve_other_policies_and_show_priority`

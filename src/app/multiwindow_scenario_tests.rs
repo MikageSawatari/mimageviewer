@@ -5599,7 +5599,7 @@ fn depth_accepted_transition_case(kind: &str, export: bool) {
         }
         let enumeration_export_capture =
             export.then(|| mounted.capture_depth_export(&ctx, true).unwrap());
-        mounted.start_folder_nav(current.clone(), true, FolderNavMode::Fullscreen);
+        mounted.start_folder_nav(current.clone(), true, FolderNavMode::Fullscreen { landing: crate::app::FolderNavLanding::Configured });
         assert!(mounted.active_detached_transition_outstanding());
         if export {
             mounted.open_depth_export(&ctx, 0);

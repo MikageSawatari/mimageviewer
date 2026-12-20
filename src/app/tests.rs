@@ -25561,7 +25561,9 @@ mod phase_c_folder_nav_history_tests {
                     }),
                     hit_image_folder: true,
                     forward: true,
-                    mode: super::FolderNavMode::Fullscreen,
+                    mode: super::FolderNavMode::Fullscreen {
+                        landing: crate::app::FolderNavLanding::Configured,
+                    },
                     queued_steps: 0,
                 },
             );
@@ -56478,8 +56480,20 @@ mod favorite_adjustment_defaults_tests {
         let (_temp, folders) = create_folder_nav_burst_fixture(4);
         configure_locked_fullscreen_nav_test(&mut app, &folders[0], 21);
 
-        app.start_folder_nav(folders[0].clone(), true, FolderNavMode::Fullscreen);
-        app.start_folder_nav(folders[0].clone(), true, FolderNavMode::Fullscreen);
+        app.start_folder_nav(
+            folders[0].clone(),
+            true,
+            FolderNavMode::Fullscreen {
+                landing: crate::app::FolderNavLanding::Configured,
+            },
+        );
+        app.start_folder_nav(
+            folders[0].clone(),
+            true,
+            FolderNavMode::Fullscreen {
+                landing: crate::app::FolderNavLanding::Configured,
+            },
+        );
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let first = loop {
@@ -76979,7 +76993,9 @@ mod still_window_mode_key_tests {
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
         app.slideshow_playing = true;
         app.pending_folder_nav_steps = 3;
-        app.pending_folder_nav_mode = FolderNavMode::Fullscreen;
+        app.pending_folder_nav_mode = FolderNavMode::Fullscreen {
+            landing: crate::app::FolderNavLanding::Configured,
+        };
         app.native_video_deferred_nav_delta = Some(1);
 
         app.handle_fullscreen_ctrl_nav_context(&ctx, image, true, false);
@@ -80777,7 +80793,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 owner: app.capture_folder_nav_request_owner_with_cancel(cancel),
                 rx: rx.into(),
                 forward: true,
-                mode: FolderNavMode::Fullscreen,
+                mode: FolderNavMode::Fullscreen {
+                    landing: crate::app::FolderNavLanding::Configured,
+                },
             }
         }
         fn scan_pending(cancel: Arc<AtomicBool>) -> FolderPaneOpenPending {
@@ -80803,7 +80821,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         paused.folder_pane_open_pending =
             Some(Box::new(scan_pending(Arc::clone(&pause_scan_cancel))));
         paused.pending_folder_nav_steps = 3;
-        paused.pending_folder_nav_mode = FolderNavMode::Fullscreen;
+        paused.pending_folder_nav_mode = FolderNavMode::Fullscreen {
+            landing: crate::app::FolderNavLanding::Configured,
+        };
 
         paused.pause_mounted_background_work_keep_current_frame();
 
@@ -80867,7 +80887,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                     .capture_folder_nav_request_owner_with_cancel(Arc::clone(&detached_cancel)),
                 rx: (detached_rx).into(),
                 forward: true,
-                mode: FolderNavMode::Fullscreen,
+                mode: FolderNavMode::Fullscreen {
+                    landing: crate::app::FolderNavLanding::Configured,
+                },
             });
             context.viewer_presentation = ViewerPresentation::DetachedWindow;
             context.detached_viewer_independent_active = true;
@@ -81642,7 +81664,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 owner: context.capture_folder_nav_request_owner_with_cancel(cancel),
                 rx: (result_rx).into(),
                 forward: true,
-                mode: FolderNavMode::Fullscreen,
+                mode: FolderNavMode::Fullscreen {
+                    landing: crate::app::FolderNavLanding::Configured,
+                },
             });
             context.viewer_presentation = ViewerPresentation::DetachedWindow;
             context.detached_viewer_independent_active = true;
@@ -93219,7 +93243,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let tmp = app.tmp.path().to_path_buf();
         let fixture = setup_converted_archive_nav_fixture(&mut app, &tmp);
 
-        app.chain_folder_nav_if_pending(1, FolderNavMode::Fullscreen);
+        app.chain_folder_nav_if_pending(
+            1,
+            FolderNavMode::Fullscreen {
+                landing: crate::app::FolderNavLanding::Configured,
+            },
+        );
         let result = wait_folder_nav_result(&mut app);
 
         assert_eq!(
@@ -95634,10 +95663,14 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 .capture_folder_nav_request_owner_with_cancel(std::sync::Arc::clone(&nav_cancel)),
             rx: (nav_rx).into(),
             forward: true,
-            mode: FolderNavMode::Fullscreen,
+            mode: FolderNavMode::Fullscreen {
+                landing: crate::app::FolderNavLanding::Configured,
+            },
         });
         app.pending_folder_nav_steps = 3;
-        app.pending_folder_nav_mode = FolderNavMode::Fullscreen;
+        app.pending_folder_nav_mode = FolderNavMode::Fullscreen {
+            landing: crate::app::FolderNavLanding::Configured,
+        };
         app.fs_nav_locked_gen = Some(app.items_generation);
         app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
             FsNavigationSequence {
@@ -119816,6 +119849,7 @@ mod merge_adoption_tests;
 #[path = "tests/bookmark_build_adoption.rs"]
 mod bookmark_build_adoption_tests;
 
+mod boundary_backward_1069;
 #[path = "tests/manual_nav_wrap.rs"]
 mod manual_nav_wrap;
 

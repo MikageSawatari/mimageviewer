@@ -545,6 +545,7 @@ preferences_policy! {
         fullscreen_chrome_suppression: FullscreenChromeSuppression => ("全画面中の固定表示の一時抑制", |_, _| true, plain, plain);
         fullscreen_manual_nav_wrap: bool => ("閲覧表示の手動前後移動ループ", |_, _| true, plain, plain);
         fullscreen_manual_nav_advance_folder: bool => ("閲覧表示の末尾から次のフォルダ・本へ進む", |_, _| true, plain, plain);
+        fullscreen_manual_nav_advance_backward: bool => ("閲覧表示の先頭から前のフォルダ・本へ移る", |_, _| true, plain, plain);
         fullscreen_boundary_notice_visible: bool => ("閲覧表示の境界通知", |_, _| true, plain, plain);
         fullscreen_processing_status_visible: bool => ("閲覧表示の処理状況", |_, _| true, plain, plain);
         fullscreen_prefetch_status_visible: bool => ("閲覧表示の先読み状況", |_, _| true, plain, plain);
@@ -2264,6 +2265,8 @@ mod tests {
         settings.fullscreen_manual_nav_wrap = !settings.fullscreen_manual_nav_wrap;
         settings.fullscreen_manual_nav_advance_folder =
             !settings.fullscreen_manual_nav_advance_folder;
+        settings.fullscreen_manual_nav_advance_backward =
+            !settings.fullscreen_manual_nav_advance_backward;
         settings.fullscreen_processing_status_visible =
             !settings.fullscreen_processing_status_visible;
         settings.fullscreen_prefetch_status_visible = !settings.fullscreen_prefetch_status_visible;
@@ -4386,6 +4389,66 @@ mod tests {
         assert_eq!(
             destination.fullscreen_manual_nav_end_action(),
             crate::settings::FsManualNavEndAction::AdvanceFolder
+        );
+    }
+
+    #[test]
+    fn section1069_backward_transfer_roundtrip_missing_invalid_and_stage1() {
+        for enabled in [false, true] {
+            let source = Settings {
+                fullscreen_manual_nav_advance_backward: enabled,
+                ..Settings::default()
+            };
+            let exported = export_preferences(&source).unwrap();
+            assert!(exported.issues.is_empty());
+            let mut destination = Settings {
+                fullscreen_manual_nav_advance_backward: !enabled,
+                ..Settings::default()
+            };
+            let report = parse_preferences(&exported.json)
+                .unwrap()
+                .apply_to(&mut destination);
+            assert!(report.issues.is_empty());
+            assert_eq!(destination.fullscreen_manual_nav_advance_backward, enabled);
+            parse_preferences(INITIAL_V1)
+                .unwrap()
+                .apply_to(&mut destination);
+            assert_eq!(destination.fullscreen_manual_nav_advance_backward, enabled);
+            let changes = json!({"fullscreen_manual_nav_advance_backward": !enabled});
+            let candidate = stage1_validate(&destination, changes.as_object().unwrap()).unwrap();
+            assert_eq!(candidate.fullscreen_manual_nav_advance_backward, !enabled);
+            let row = capture_stage1(&source, false, false)
+                .into_iter()
+                .find(|row| row.key == "fullscreen_manual_nav_advance_backward")
+                .unwrap();
+            assert_eq!(row.value, json!(enabled));
+            for invalid in [json!("true"), json!(1), Value::Null] {
+                let changes = json!({"fullscreen_manual_nav_advance_backward": invalid});
+                let parsed = parse_preferences(&document(changes.clone())).unwrap();
+                assert_eq!(parsed.issues.len(), 1);
+                parsed.apply_to(&mut destination);
+                assert_eq!(destination.fullscreen_manual_nav_advance_backward, enabled);
+                assert!(stage1_validate(&destination, changes.as_object().unwrap()).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn section1069_partial_import_preserves_backward_and_enables_both_ways() {
+        let mut destination = Settings {
+            fullscreen_manual_nav_advance_backward: true,
+            ..Settings::default()
+        };
+        let report = parse_preferences(&document(
+            json!({"fullscreen_manual_nav_advance_folder": true}),
+        ))
+        .unwrap()
+        .apply_to(&mut destination);
+        assert!(report.issues.is_empty());
+        assert!(destination.fullscreen_manual_nav_advance_backward);
+        assert_eq!(
+            destination.fullscreen_manual_nav_end_action(),
+            crate::settings::FsManualNavEndAction::AdvanceBothWays
         );
     }
 

@@ -186,7 +186,9 @@ fn list_order_gate_rejects_both_directions_and_ctrl_through_sequence_and_display
     let order = app.list_order.clone().unwrap();
     for sequence in [false, true] {
         for mode in [
-            FolderNavMode::Fullscreen,
+            FolderNavMode::Fullscreen {
+                landing: crate::app::FolderNavLanding::Configured,
+            },
             FolderNavMode::ListOrder {
                 position: false.into(),
                 snapshot: order.clone(),
@@ -215,7 +217,9 @@ fn list_order_gate_rejects_both_directions_and_ctrl_through_sequence_and_display
             // Common admission cannot cancel/restart ListOrder or replace another traversal
             // with ListOrder, even if a caller bypasses the fullscreen handler.
             let incoming = if matches!(mode, FolderNavMode::ListOrder { .. }) {
-                FolderNavMode::Fullscreen
+                FolderNavMode::Fullscreen {
+                    landing: crate::app::FolderNavLanding::Configured,
+                }
             } else {
                 FolderNavMode::ListOrder {
                     position: false.into(),
@@ -256,7 +260,13 @@ fn video_display_wait(
         app.handle_fullscreen_list_order_nav_context(ctx, 0, true, false);
     } else {
         app.begin_fs_folder_navigation_sequence(ctx, 0);
-        app.start_folder_nav(a, false, FolderNavMode::Fullscreen);
+        app.start_folder_nav(
+            a,
+            false,
+            FolderNavMode::Fullscreen {
+                landing: crate::app::FolderNavLanding::Configured,
+            },
+        );
     }
     let result = receive(app);
     assert_eq!(result.target.as_ref().unwrap().logical_source(), b);
@@ -313,7 +323,13 @@ fn list_order_video_display_wait_rejects_list_order_and_common_admission_without
         app.handle_fullscreen_list_order_nav_context(&ctx, 0, forward, false);
         assert!(app.folder_nav_pending.is_none());
         let current = app.effective_folder().unwrap();
-        app.start_folder_nav(current, forward, FolderNavMode::Fullscreen);
+        app.start_folder_nav(
+            current,
+            forward,
+            FolderNavMode::Fullscreen {
+                landing: crate::app::FolderNavLanding::Configured,
+            },
+        );
         assert!(
             app.folder_nav_pending.is_none(),
             "common gate retains ownership"
@@ -464,7 +480,13 @@ fn list_order_terminal_rendition_failure_admits_ctrl_sibling_and_common_targets(
                 1 => app.handle_fullscreen_sibling_nav_context(&ctx, 0, forward, false),
                 2 => {
                     let current = app.effective_folder().unwrap();
-                    app.start_folder_nav(current, forward, FolderNavMode::Fullscreen);
+                    app.start_folder_nav(
+                        current,
+                        forward,
+                        FolderNavMode::Fullscreen {
+                            landing: crate::app::FolderNavLanding::Configured,
+                        },
+                    );
                 }
                 3 => app.handle_fullscreen_list_order_nav_context(&ctx, 0, forward, false),
                 _ => {

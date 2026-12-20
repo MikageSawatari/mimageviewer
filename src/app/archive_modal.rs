@@ -358,7 +358,7 @@ impl App {
         let intent = StartupListIntent::folder_navigation(&result.mode);
         let fullscreen = matches!(
             result.mode,
-            FolderNavMode::Fullscreen
+            FolderNavMode::Fullscreen { .. }
                 | FolderNavMode::ListOrder {
                     fullscreen: true,
                     ..

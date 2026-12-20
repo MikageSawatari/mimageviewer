@@ -304,6 +304,8 @@ fn fullscreen_folder_navigation_in_progress(&self) -> bool
 案内する (ループもしない)。理由は §2 (前の本の末尾への着地は新しい着地モードが要る。Ctrl+↑ と End
 で代わりになる)。案内の文言 (Home / End / Ctrl+↑↓ の案内) は変えない。
 
+4 つ目の選択肢では前の本の末尾へ移る。追加仕様は [§1.1069 設計](prev-book-edge-1069-plan.md) を参照。
+
 ## 8. 複数窓 (F12 / detached)
 
 - 設定は全窓共通。router と述語は**操作した窓の mount 中 context の状態だけ**を読む。router は

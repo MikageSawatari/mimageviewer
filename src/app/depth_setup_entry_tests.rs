@@ -559,7 +559,13 @@ fn depth_setup_running_operations_remain_modeless_during_accepted_independent_tr
             });
         app.with_viewer_context(owner, |owner| {
             owner.mark_active_detached_viewport_rendered(&ctx);
-            owner.start_folder_nav(current.clone(), true, FolderNavMode::Fullscreen);
+            owner.start_folder_nav(
+                current.clone(),
+                true,
+                FolderNavMode::Fullscreen {
+                    landing: crate::app::FolderNavLanding::Configured,
+                },
+            );
             assert!(owner.active_detached_transition_outstanding());
             owner.toggle_depth_parallax(&ctx, 0);
             assert!(owner.depth_setup.dialog_open_for_test(), "{operation:?}");

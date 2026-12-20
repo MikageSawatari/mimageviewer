@@ -125,7 +125,9 @@ fn page_edit_admission_all_six_tools_wait_for_lock_and_folder_navigation() {
                     rx: rx.into(),
                     forward: true,
                     mode: if navigation == "manual_folder" {
-                        FolderNavMode::Fullscreen
+                        FolderNavMode::Fullscreen {
+                            landing: crate::app::FolderNavLanding::Configured,
+                        }
                     } else {
                         FolderNavMode::SlideshowNext
                     },
