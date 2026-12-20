@@ -479,14 +479,8 @@ impl<T: WinitApp> WinitAppWrapper<T> {
         }
     }
 
-    fn window_is_invisible_or_minimized(&self, window_id: WindowId) -> bool {
-        self.winit_app
-            .window(window_id)
-            .is_some_and(|window| is_invisible_or_minimized(&window))
-    }
-
     fn schedule_repaint(&mut self, window_id: WindowId, when: Instant) {
-        let hidden = self.window_is_invisible_or_minimized(window_id);
+        let hidden = !self.winit_app.pass_draws_visible_window(window_id);
         self.render_scheduler
             .schedule_repaint(window_id, when, hidden, Instant::now());
     }
@@ -536,7 +530,7 @@ impl<T: WinitApp> WinitAppWrapper<T> {
                     if paint_origin.is_some_and(|origin| origin != window_id)
                         && let Some(parent) = self.winit_app.render_target(window_id)
                     {
-                        let hidden = self.window_is_invisible_or_minimized(window_id);
+                        let hidden = !self.winit_app.pass_draws_visible_window(window_id);
                         self.render_scheduler
                             .promote_immediate_child(parent.into(), hidden, now);
                     } else {
@@ -1098,6 +1092,53 @@ mod tests {
         assert!(scheduler.claim_next_outer(epoch).is_none());
         let next_epoch = scheduler.begin_outer_phase();
         assert!(scheduler.claim_next_outer(next_epoch).is_some());
+    }
+
+    #[test]
+    fn section1119_missing_pass_window_preserves_unthrottled_policy() {
+        let now = Instant::now();
+        let tree = egui::OrderedViewportIdMap::<()>::default();
+        let eligible = super::super::winit_integration::pass_draws_visible_window(
+            &tree, egui::ViewportId::ROOT, |_: &()| {
+                (egui::ViewportIdPair::from_self_and_parent(egui::ViewportId::ROOT, egui::ViewportId::ROOT), egui::ViewportClass::Root, None)
+            },
+        );
+        for promoted in [false, true] {
+            let mut scheduler = TestScheduler::default();
+            if promoted {
+                scheduler.promote_immediate_child(target(1, 11, 1), !eligible, now);
+            } else {
+                scheduler.schedule_repaint(1, now, !eligible, now);
+            }
+            assert_eq!(scheduler.next_repaint_time(), Some(now));
+        }
+    }
+
+    #[test]
+    fn section1119_direct_and_promoted_requests_share_throttle_policy() {
+        let now = Instant::now();
+        for visible in [false, true] {
+            for promoted in [false, true] {
+                let mut scheduler = TestScheduler::default();
+                if promoted {
+                    scheduler.promote_immediate_child(target(1, 11, 1), !visible, now);
+                } else {
+                    scheduler.schedule_repaint(1, now, !visible, now);
+                }
+                assert_eq!(scheduler.next_repaint_time(), Some(if visible {
+                    now
+                } else {
+                    now + INVISIBLE_WINDOW_REPAINT_INTERVAL
+                }));
+            }
+        }
+        let mut scheduler = TestScheduler::default();
+        let later = now + Duration::from_secs(5);
+        scheduler.schedule_repaint(1, later, true, now);
+        assert_eq!(scheduler.next_repaint_time(), Some(later));
+        scheduler.schedule_repaint(1, now, false, now);
+        scheduler.schedule_repaint(1, later, true, now);
+        assert_eq!(scheduler.next_repaint_time(), Some(now));
     }
 
     #[test]

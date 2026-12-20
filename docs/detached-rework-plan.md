@@ -10208,3 +10208,16 @@ placement、focus、入力の所有、park / 復帰の所有・遷移は変更�
 **ClaudeCode (設計担当) と Codex (独立レビュー Astra、実装レビュー 2 回目) の双方が「症状パッチではなく
 構造的修正である」ことに合意した。** 連続再生の設定を変えたときに全 context の player の A-B を消す案と、
 毎 tick 掃除する案は、context をまたぐ一括 reset になるため採らなかった。
+
+### 2026-12-20: §1.1119 最小化の維持 (実装、検証前)
+
+設計は [keep-minimized-browser-view-1119-plan.md](keep-minimized-browser-view-1119-plan.md)。
+設計上の構造的修正の合意は同文書§11.2・§11.3の既存記録を参照する。
+今回の実装の独立レビュー結果は未取得。cargo・ビルド・実機は指示により未実施。
+
+変更は native復帰のPreserveForeground＋Minimizedの腕、既定placementの基準rect、
+vendor eframeの予約／Full終端sleepに使うpass単位のnative可視性、
+メイン専用ダイアログを受け付けた後のnative前面化。
+既存の所有境界で入力・判断を正し、Appの状態・時間窓・retry・追加repaint・一括resetは足さない。
+背景rect・閉じる方針・トレイ復帰・UI／surface paintの資格は不変。
+ファイル・入口・テストは [実装引き継ぎ](keep-minimized-browser-view-1119-implementation.md)。

@@ -107,7 +107,19 @@ fn close_grid_driver(app: &mut App, ctx: &egui::Context) -> eframe::HeadlessEpiI
                     egui::vec2(960.0, 640.0),
                 )),
                 viewports: [
-                    (egui::ViewportId::ROOT, egui::ViewportInfo::default()),
+                    // Native child input carries the current ROOT metadata too.
+                    // Do not erase minimization while entering the child pass.
+                    (
+                        egui::ViewportId::ROOT,
+                        ctx.input(|input| {
+                            input
+                                .raw
+                                .viewports
+                                .get(&egui::ViewportId::ROOT)
+                                .cloned()
+                                .unwrap_or_default()
+                        }),
+                    ),
                     (
                         child.ids.this,
                         egui::ViewportInfo {

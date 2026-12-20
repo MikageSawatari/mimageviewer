@@ -191,6 +191,24 @@ Close／退役・再作成防止の証拠とはしない。実native HWND／GL�
 native/run.rs・scheduler・root製品graph・双方のlockは不変。追加repaint・強制UI・App flag・
 新pending bool・retryは追加せず、Closeの受付・消費・退役とroot Close回帰は2c-4へ残す。
 
+## §1.1119: immediate 子孫を描く pass の間引きと sleep
+
+段2c-3a・3b の UI／surface の資格・occlusion は変えず、予約時の100 ms下限と
+通常Full pass終端の10 ms sleepを、同じnative可視性の問いに接続する。
+各backendの実WindowId対応表からpassを解決し、そのpass自身とimmediate子孫の
+is_visible／is_minimizedを読む。deferredの枝は別pass、子孫のWindow無しは可視の根拠にしない。
+metadataのvisibleは使わない。
+pass自身のWindow無し・WindowId対応無し・running無しは旧動作どおり間引かず眠らない。
+窓の有るpass自身がhidden／minimizedの場合だけimmediate子孫を調べる。
+予約とFull終端のsleepは実WindowId対応表から同じ定義を使う。
+
+hidden repaint方針（45–46行付近）と段2c-3aで残したsleep（161–165行付近）は、
+描く窓が一つも見えないときに維持する。親が最小化でも見えているimmediate子を描くなら、
+その入力・再描画を親の状態だけで間引いたり眠ったりしない。
+schedule_redraw_requestsは親自身にOSのRedrawRequestedが届くかを問うので不変。
+予約期限の計算・統合、非UI／LogicOnlyのsleepは不変。タイマー・待ちは追加しない。
+headless回帰を追加。cargo実行・実機検証・実装の独立レビューはこの作業では未実施。
+
 ## 段2c-4a: 子Closeの非描画受付・消費・退役（2026-10-17）
 
 0.38.0 判定: 移植。既存 mIV 差分の所有境界・挙動と回帰を残す（本更新の実行検証は未実施）。

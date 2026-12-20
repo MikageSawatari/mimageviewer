@@ -2670,9 +2670,13 @@ impl crate::app::App {
                 None
             }
             MenuCommand::OpenExternalToolSettings => {
-                self.open_preferences_page(
-                    crate::ui_dialogs::preferences::PreferencesPage::ExternalTools,
-                );
+                if self.open_preferences_request(
+                    crate::ui_dialogs::preferences::PreferencesOpenRequest::page(
+                        crate::ui_dialogs::preferences::PreferencesPage::ExternalTools,
+                    ),
+                ) {
+                    self.reveal_minimized_main_for_root_dialog(ctx);
+                }
                 None
             }
             MenuCommand::MoveToRecycleBin => {
@@ -5870,6 +5874,55 @@ mod delete_confirm_tests {
                 crate::app::collection_grid::CollectionRootDeleteResolution::NotCollectionRoot,
             collection_missing_removal:
                 crate::app::collection_grid::CollectionMissingRemovalAvailability::NotOffered,
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn section1119_external_tools_native_and_egui_admission() {
+        for source in [
+            DisplayMirrorSource::NativeContextMenu,
+            DisplayMirrorSource::EguiContextMenu,
+        ] {
+            for refused in [false, true] {
+                let mut app = crate::app::setup_app_for_test();
+                app.main_hwnd = None;
+                app.window_visible = true;
+                app.show_favorites_editor = refused;
+                let target = target(
+                    &app,
+                    GridItem::Image(PathBuf::from("image.png")),
+                    ContextMenuSurface::Fullscreen,
+                );
+                let effects = crate::app::root_dialog_test_effects::Scope::new();
+                let ctx = egui::Context::default();
+                let mut raw = egui::RawInput::default();
+                raw.viewports
+                    .entry(egui::ViewportId::ROOT)
+                    .or_default()
+                    .minimized = Some(true);
+                let mut output = ctx.run_pass(raw, |ctx| {
+                    app.dispatch_grid_context_command(
+                        ctx,
+                        MenuCommand::OpenExternalToolSettings,
+                        &target,
+                        source,
+                    );
+                });
+                output.textures_delta.clear();
+                assert!(native_menu_command_closes_fullscreen(
+                    &MenuCommand::OpenExternalToolSettings,
+                    target.surface
+                ));
+                assert_eq!(app.show_preferences, !refused);
+                assert_eq!(effects.take().len(), usize::from(!refused));
+                assert!(output.viewport_output.values().all(|vp| {
+                    !vp.commands
+                        .iter()
+                        .any(|cmd| matches!(cmd, egui::ViewportCommand::Focus))
+                }));
+                output.drop_without_applying_deltas();
+            }
         }
     }
 

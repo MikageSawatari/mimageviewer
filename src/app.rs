@@ -591,6 +591,8 @@ mod browser818_close_tests;
 mod browser_presentation;
 mod external_view_dialog;
 pub(crate) use external_view_dialog::MainContextDialog;
+#[cfg(all(test, windows))]
+pub(crate) use external_view_dialog::test_effects as root_dialog_test_effects;
 mod cache_ops;
 mod color_filter;
 mod content_identity_detection;

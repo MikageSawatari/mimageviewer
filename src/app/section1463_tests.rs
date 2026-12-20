@@ -1515,3 +1515,46 @@ fn section1463_received_request_panics_at_presentation_and_direct_media_boundari
         );
     }
 }
+
+#[test]
+fn section1119_placement_priority_requested_saved_default() {
+    use crate::detached_window_geometry::{PhysicalRect, PhysicalWindowPlacement};
+    let mut app = fixture();
+    app.settings.detached_viewer_window_placement = None;
+    let default = app.default_detached_viewer_window_placement();
+    let saved = PhysicalWindowPlacement {
+        outer: PhysicalRect {
+            left: default.outer.left + 20,
+            top: default.outer.top + 20,
+            ..default.outer
+        },
+        maximized: false,
+    };
+    let requested = PhysicalWindowPlacement {
+        outer: PhysicalRect {
+            left: default.outer.left + 40,
+            top: default.outer.top + 40,
+            ..default.outer
+        },
+        maximized: false,
+    };
+    let invalid = PhysicalWindowPlacement {
+        outer: PhysicalRect::default(),
+        maximized: false,
+    };
+    for (id, explicit, stored, expected) in [
+        (111901, Some(requested), Some(saved), requested),
+        (111902, None, Some(saved), saved),
+        (111903, None, None, default),
+        (111904, Some(invalid), Some(invalid), default),
+    ] {
+        app.settings.detached_viewer_window_physical_placement = stored;
+        let effective = explicit.unwrap_or_else(|| app.detached_viewer_window_placement());
+        app.install_detached_window_seed(id, false, DetachedWindowSeed::normal(Some(effective)))
+            .unwrap();
+        assert_eq!(
+            app.detached_window_manager.runtime(id).unwrap().placement,
+            Some(expected)
+        );
+    }
+}

@@ -265,6 +265,8 @@ impl App {
         }
     }
 
+    // Reveal a tray-hidden main without taking foreground; preserve minimization.
+    // Retiring prior show focus and synchronizing tray state retain their owners.
     pub(super) fn restore_for_browser_overlay(&mut self, ctx: &egui::Context) {
         use crate::window_activation::MainRestorePolicy;
         for id in self.detached_window_manager.ids() {

@@ -30,6 +30,27 @@ fn activation_state(hidden: bool, iconic: bool) -> ActivationState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MainRestoreAction {
+    RestoreTray,
+    RestoreMinimized,
+    KeepMinimized,
+    KeepVisible,
+}
+
+fn main_restore_action(state: ActivationState, policy: MainRestorePolicy) -> MainRestoreAction {
+    match (state, policy) {
+        (ActivationState::TrayHidden, _) => MainRestoreAction::RestoreTray,
+        (ActivationState::Minimized, MainRestorePolicy::Activate) => {
+            MainRestoreAction::RestoreMinimized
+        }
+        (ActivationState::Minimized, MainRestorePolicy::PreserveForeground) => {
+            MainRestoreAction::KeepMinimized
+        }
+        (ActivationState::Visible, _) => MainRestoreAction::KeepVisible,
+    }
+}
+
 pub(crate) fn main_window_is_minimized(hwnd_raw: isize) -> bool {
     #[cfg(windows)]
     unsafe {
@@ -107,8 +128,8 @@ pub(crate) fn restore_main_window_with_policy(
         let saved = placement_slot.lock().unwrap().take();
         let was_hidden = unsafe { !IsWindowVisible(hwnd).as_bool() };
         let state = activation_state(was_hidden, unsafe { IsIconic(hwnd).as_bool() });
-        match state {
-            ActivationState::TrayHidden => {
+        match main_restore_action(state, policy) {
+            MainRestoreAction::RestoreTray => {
                 if let Some(saved) = saved {
                     // Saved placement already includes the correct showCmd.
                     // Avoid SW_RESTORE here to preserve the tray flash/DPI fix.
@@ -135,19 +156,18 @@ pub(crate) fn restore_main_window_with_policy(
                     }
                 }
             }
-            ActivationState::Minimized => unsafe {
+            MainRestoreAction::RestoreMinimized => unsafe {
                 let _ = crate::presentation_observer::show_window(
                     hwnd,
-                    if policy.requests_focus() {
-                        SW_RESTORE
-                    } else {
-                        SW_SHOWNOACTIVATE
-                    },
+                    SW_RESTORE,
                     crate::presentation_observer::WindowRole::Main,
                     reason,
                 );
             },
-            ActivationState::Visible => {}
+            MainRestoreAction::KeepMinimized => {
+                crate::logger::log(format!("{reason}: preserving minimized main window"));
+            }
+            MainRestoreAction::KeepVisible => {}
         }
         let foregrounded = !policy.requests_focus()
             || unsafe {
@@ -179,6 +199,19 @@ pub(crate) fn restore_main_window_with_policy(
 #[cfg(test)]
 mod tests {
     use super::{ActivationState, activation_state};
+
+    #[test]
+    fn section1119_restore_policy_table() {
+        use super::{MainRestoreAction::*, MainRestorePolicy::*, main_restore_action};
+        for (state, active, preserve) in [
+            (ActivationState::TrayHidden, RestoreTray, RestoreTray),
+            (ActivationState::Minimized, RestoreMinimized, KeepMinimized),
+            (ActivationState::Visible, KeepVisible, KeepVisible),
+        ] {
+            assert_eq!(main_restore_action(state, Activate), active);
+            assert_eq!(main_restore_action(state, PreserveForeground), preserve);
+        }
+    }
 
     #[test]
     fn main_activation_distinguishes_tray_minimized_and_visible() {

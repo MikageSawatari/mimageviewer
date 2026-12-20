@@ -12,6 +12,14 @@ enum HostObservation {
     Normal(PhysicalRect),
 }
 
+fn detached_seed_main_rect(
+    iconic: bool,
+    outer: Option<PhysicalRect>,
+    normal: Option<PhysicalRect>,
+) -> Option<PhysicalRect> {
+    if iconic { normal } else { outer }
+}
+
 impl App {
     /// Track the last app-issued mode until its output has been delivered, or
     /// the HWND already agrees. ROOT and other surfaces keep their own owners.
@@ -49,7 +57,23 @@ impl App {
     pub(super) fn default_detached_viewer_window_placement(&self) -> PhysicalWindowPlacement {
         let main_outer = self
             .main_hwnd
-            .and_then(|hwnd| geometry::read_outer_rect(hwnd as isize))
+            .and_then(|hwnd| {
+                let hwnd = hwnd as isize;
+                let iconic = crate::window_activation::main_window_is_minimized(hwnd);
+                detached_seed_main_rect(
+                    iconic,
+                    if iconic {
+                        None
+                    } else {
+                        geometry::read_outer_rect(hwnd)
+                    },
+                    if iconic {
+                        geometry::read_normal_outer_rect(hwnd)
+                    } else {
+                        None
+                    },
+                )
+            })
             .unwrap_or(PhysicalRect {
                 left: 32,
                 top: 32,
@@ -2017,6 +2041,62 @@ mod tests {
                 );
                 output.drop_without_applying_deltas();
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod section1119_tests {
+    use super::*;
+
+    #[test]
+    fn section1119_seed_rect_and_dpi_table() {
+        let iconic_outer = PhysicalRect {
+            left: -32000,
+            top: -32000,
+            right: -31000,
+            bottom: -31200,
+        };
+        let maximized_outer = PhysicalRect {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1080,
+        };
+        // Includes negative monitor coordinates and a displaced work area.
+        for dpi in [96, 144] {
+            let normal = PhysicalRect {
+                left: -1800,
+                top: 120,
+                right: -800,
+                bottom: 920,
+            };
+            let monitor = geometry::MonitorFacts {
+                id: 1,
+                rc_monitor: maximized_outer,
+                rc_work: PhysicalRect {
+                    top: 40,
+                    ..maximized_outer
+                },
+                dpi,
+            };
+            for outer in [iconic_outer, maximized_outer] {
+                assert_eq!(
+                    detached_seed_main_rect(true, Some(outer), Some(normal)),
+                    Some(normal)
+                );
+                assert_eq!(
+                    detached_seed_main_rect(false, Some(outer), Some(normal)),
+                    Some(outer)
+                );
+                assert_eq!(detached_seed_main_rect(true, Some(outer), None), None);
+            }
+            assert_eq!(detached_seed_main_rect(false, None, Some(normal)), None);
+            let seed = detached_seed_main_rect(true, Some(iconic_outer), Some(normal)).unwrap();
+            let placement = geometry::default_placement(seed, monitor, Default::default());
+            let offset = if dpi == 144 { 72 } else { 48 };
+            assert_eq!(placement.outer.left, normal.left + offset);
+            assert_eq!(placement.outer.top, normal.top + offset);
         }
     }
 }
