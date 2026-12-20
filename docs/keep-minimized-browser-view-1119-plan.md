@@ -113,9 +113,11 @@ OS の状態 (`ActivationState::Minimized`) で行う。
 - 最大化から最小化したメインでは、`rcNormalPosition` は最大化を解いたときの通常サイズの位置で、最大化に戻るときの rect ではない。
   定義は「最小化中は通常サイズの復元位置を基準にする」とし、`WPF_RESTORETOMAXIMIZED` の分岐は作らない (§11.1 P3-1)。
   +48 の結果が画面内に収まる保証が無いのは今の既定の位置と同じで、clamp は足さない。メインの `read_outer_rect` を読むほかの場所は
-  ROOT のフルスクリーンの背景の rect (`fullscreen_backdrop_physical_rect`、[ui_fullscreen.rs:35906](../src/ui_fullscreen.rs)) で、
-  ROOT のフルスクリーンはメインが表示中の状態から入るので、最小化中には届かない見込み。変えない (実装者が呼び出し元を確かめ、
-  最小化中に届く経路があれば実装せずに報告する)。
+  ROOT のフルスクリーンの背景の rect (`fullscreen_backdrop_physical_rect`、[ui_fullscreen.rs:36011](../src/ui_fullscreen.rs)) で、
+  メインの全画面の背景の窓の rect と比べる値で、§1.1119 の変更はこの経路を通らない。実装担当の調べ (2026-12-20) で、
+  「表示中に動画の全画面を始める → presenter の起動待ちの間にメインを最小化 → 次の Full の pass」で最小化中にも読まれうると分かった
+  (app.rs:110995 → ui_fullscreen.rs:30043・35741・36011、コードの参照。実機での発生・表示への影響は未確認)。今の挙動で、§1.1119 は
+  変えないので、範囲外として残す (同じ基準の直しが要るかは、症状の報告があったら別の項目で見る)。
 
 ### 3.3 描画の間引きを、子孫の窓まで含めた見え方で決める (vendor eframe)
 
