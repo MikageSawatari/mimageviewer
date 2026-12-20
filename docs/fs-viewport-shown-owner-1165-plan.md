@@ -308,3 +308,76 @@ T1 は判定を製品側の helper に抽出する場合も、先に旧式のま
 ### 9.7 まれな失敗
 
 書き込み失敗・強制終了などのまれな失敗は、既定の割り切り方針による (仕組みで塞がない)。
+
+### 9.8 設計レビュー 3 回目 (Astra、2026-12-20) の反映 — 9.3〜9.6 より優先する
+
+3 回目の判定: 構造的修正であることに合意、型 (§9.2) にも合意、要修正 5 点。以下で 9.3〜9.6 を上書きする。
+
+**R1 (9.3 条件 2 の置き換え) — 出力の所有の「成立」と「解放」を正本にする。末尾で描画希望先を再導出して決めない。**
+
+- 成立: 描画開始時に確定した出力 O を実際に表示した producer (通常の render、loading shell ui_fullscreen 29166〜29230、
+  native video backdrop 35729〜35830) が、**まだ O を所有していないときだけ** `Some(O)` を書く。すでに同じ O を所有していれば
+  何も書かない (毎フレーム公開し直さない。`recreate_after_hide` を消さないため)。
+- 成立の条件は既存の事実で決める: Detached は、その窓の runtime が terminal (Closing) でなく
+  (`reusable_session_lease()` と同じ区別、detached_window_manager.rs 925〜933 / app.rs 3574〜3587)、かつ active renderer から
+  passive へ引き渡されていない。Standalone は、所有 context が今も投影中で非 detached の閲覧を描いている。
+  egui の registration があることは条件にしない (immediate 描画中の retirement は外側の出力まで遅延されるため、
+  vendor/egui/src/context.rs 3726〜3730・6559〜6587)。
+- 解放: hide・handoff・retirement が `None` に戻す。描画の完了処理はこれを上書きしない (上の「まだ所有していないとき」かつ
+  「terminal でない」で自然に満たす)。
+- 出力の同一性の比較 (`same_output`) は 種類 + `owner` + `generation` / `window_id` だけで行い、`recreate_after_hide` は含めない。
+- F12 の方向ごと: Standalone → Detached は、render 開始時の不一致の hide が、状態に入っている旧 Standalone の ID へ送って `None`
+  にし、その描画で D を成立させる。Detached → Standalone は、描画中の F12 で旧窓が退役して `None` になり、旧 D は terminal なので
+  成立しない。次の描画で S を成立させる。初回描画中の切り替え (旧値がまだ無い) も同じ規則で扱う。
+
+**R2 (9.3 条件 3 への追加) — context の退役の完了時に、その context が所有していた未解放の出力を残さない。session の有無に依存しない。**
+
+- registry の退役 (viewer_context_registry.rs 7261〜7289) の境界で: 出力が `Detached { window_id == 退役する窓 }` なら解放
+  (OS 窓は viewport retirement の移譲で閉じる)。出力が `Standalone { owner == 退役する context }` なら、keep-alive の cleanup と
+  同じ hide を**出力自身の ID (generation から作る) へ**送ってから解放する (所有者を mount しなくてよい)。
+- session 確定前の Detached (動画の切り替え: native_video.rs 2855〜2881 で window_id を確保、5659〜5664 で session 開始) を
+  持つ context の退役と、F12 で非 detached に移った子が Standalone を持ったまま退役する経路 (app.rs 72242〜72285) を必ず含める。
+- always-new の静止画の再束縛 (app.rs 77573〜77637、`finish_active_detached_session_handoff` を直接呼んで旧窓を unbind) は、
+  旧窓の束縛が無くなる前の handoff の境界で旧出力を解放する。
+
+**R3 (9.3 条件 4 の補足) — AtRest の所有者の継続条件は、その context の情報で評価する。**
+
+holdover の継続条件 (app.rs 71836〜71885、ui_fullscreen 15612〜15633、archive 変換 26166〜26183、book permission、sidecar restore) は
+投影中の App を前提にしているので、main を投影した root から AtRest の子について呼ばない。代わりに:
+
+- 前面の窓の出力の cleanup の要否は、`update_active_viewer_context` の mount 区間の**最後**で、共通の述語をその context について
+  評価し、`ActiveContextUpdate` の戻り値 (そのフレームだけの値。App のフィールドにしない) に「出力 O について cleanup が未完了」として返す。
+- root の末尾判定は、(a) main が所有する出力について main の共通述語、(b) その戻り値、の 2 つだけを見る。(b) は、末尾の時点の
+  `fs_viewport_output` が戻り値の O と同じ出力 (`same_output`) のときだけ使う (途中で出力が替わったら古い結果を使わない)。
+- 所有者が投影中でも前面の窓でもない出力が残る状態は、R2 の不変条件の違反なので、`debug_assert!` とログで知らせる
+  (黙って見逃さない、黙って消さない)。
+
+**R4 (9.3 条件 1 の補足) — standalone の OS close callback 全体を実際の所有者へ向ける。**
+
+viewport_retirement.rs 188〜210 は、modal による可否判定・`transfer_terminal_close_return`・`close_fullscreen_to_completion`・
+解放を**投影先**に対して行っている。callback の viewport ID が出力の ID (generation から作る) と一致し、出力が
+`Standalone { owner }` のときだけ、`owner` の context を対象にこれらを行う (detached の close が
+`with_window_viewer_context_state` で所有者を確かめる 110〜144 と同じ形)。owner が同じでも ID が違う (旧 generation の callback) なら
+新しい出力を消さない。
+
+**R5 (9.4 の補足) — active の保護は Closing の既存仕様を保つ。**
+
+`active_detached_session_owns_visible_fullscreen_viewport` (app.rs 71887〜71893) は「session の window_id と表示済み Detached 出力の
+window_id が一致」**かつ**「`detached_active_window_alive_wanted()`」。Closing に入ったら保護を外す仕様 (tests.rs 88815〜88845) を保つ。
+
+**テストの変更 (9.6 を上書き)**
+
+- T3 に、session 確定前の Detached を持つ context の退役と、子の Standalone の直接退役を足す。
+- T4 は、初回描画中の切り替えと、すでに表示済みからの切り替えの両方。退役済みの旧窓に追加の hide を要求しない。
+- T5 に、always-new の直接の再束縛を足す。
+- T6 に、子の Standalone の OS close callback で main が閉じないことを足す。
+- T8 は session なしの組み合わせも含める。T9 は切り替え確定前の host 作成から失敗後の cleanup まで通す。
+- T10 は embedded・tray・folder-nav を別のテストに分ける。
+- T11 の期待値は close の時点で分ける: keep-alive の後の close は cleanup の reason が 1 回、keep-alive の前に閉じて同じフレームで
+  cleanup が済む場合は 0 回、退役が済んでいる場合は 0 回。全部に 1 回を要求しない。
+- T12 (追加): AtRest の子だけが PDF/ZIP 列挙または password 待ちを持ち、子も main も `fullscreen_idx == None`。継続中は cleanup の
+  reason が立たず、cancel 後に正しい出力が解放され、main の pending だけを変えても子の判定が変わらない。
+- 既存の tests.rs 88634〜88669・91492〜91517 は Detached と `recreate_after_hide = true` の組み合わせを作っていて、新しい型では
+  表せない。消さずに「generation が変わらない」「兄弟の作り直し要求が汚れない」を確かめる形へ直す。
+- T1 は `ScenarioFrame` が repaint の reason を返さない (multiwindow_scenario_tests.rs 859〜866) ので、製品側の末尾判定を helper に
+  抽出し、**旧式のまま抽出した段階で RED** を確かめてから新式にする。
