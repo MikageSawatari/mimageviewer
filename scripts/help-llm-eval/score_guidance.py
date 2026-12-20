@@ -41,7 +41,8 @@ def main():
     args = ap.parse_args()
     recs = [json.loads(l) for l in open(args.results, encoding="utf-8") if l.strip()]
     detail = set(filter(None, args.ids.split(",")))
-    variants = [v for v in ("base", "strong") if v in recs[0]["answers"]]
+    variants = [v for v in ("base", "strong", "base_g", "line", "json") if v in recs[0]["answers"]]
+    by = {v: {} for v in variants}
     for v in variants:
         n = first = cited_ok = shown_ok = 0
         na = na_ok = 0
@@ -49,7 +50,10 @@ def main():
         for r in recs:
             gold = set(r["gold"])
             content = r["answers"][v]["content"]
-            declined = DECLINE.search(content) is not None
+            st = r["answers"][v].get("structured")
+            declined = st["declined"] if st else DECLINE.search(content) is not None
+            if st and st["declined"]:
+                by[v][st["by"]] = by[v].get(st["by"], 0) + 1
             cited, shown = links(r, v)
             if not gold:
                 na += 1
@@ -63,7 +67,8 @@ def main():
                 dec += 1
                 dec_led += bool(gold & set(shown))
         print(f"{v}: answerable {n}: first {first}, cited {cited_ok}, shown {shown_ok}; "
-              f"declined {dec} (gold in links {dec_led}); no-answer {na}: declined {na_ok}")
+              f"declined {dec} (gold in links {dec_led}); no-answer {na}: declined {na_ok}"
+              + (f"; declined by {by[v]}" if by[v] else ""))
     for r in recs:
         if r["id"] not in detail:
             continue

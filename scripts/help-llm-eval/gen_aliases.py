@@ -25,6 +25,10 @@ ALIAS_SYSTEM = (
 )
 
 
+# Output constrained by llama-server's json_schema (product version of the aliases, 1.1124 A0).
+ALIAS_SCHEMA = {"type": "array", "items": {"type": "string", "minLength": 2, "maxLength": 40}, "minItems": 5, "maxItems": 5}
+
+
 def section_hash(page, s):
     h = hashlib.sha256()
     h.update((page["id"] + "\n" + s["heading"] + "\n" + s["text"]).encode("utf-8"))
@@ -37,6 +41,7 @@ def main():
     ap.add_argument("--index", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--body-chars", type=int, default=700)
+    ap.add_argument("--free", action="store_true", help="no json_schema (the research rounds 2-4 behaviour)")
     args = ap.parse_args()
     index = json.load(open(args.index, encoding="utf-8"))
     out = {}
@@ -49,8 +54,15 @@ def main():
         if s["id"] in out and out[s["id"]]["hash"] == hsh:
             continue
         user = f"ページ: {page['title']}\n見出し: {s['heading']}\n本文:\n{s['text'][: args.body_chars]}"
-        r = chat(args.server, ALIAS_SYSTEM, user, 200, temperature=0.0)
-        aliases, ok = parse_terms(r["content"])
+        r = chat(args.server, ALIAS_SYSTEM, user, 400, temperature=0.0, json_schema=None if args.free else ALIAS_SCHEMA)
+        if args.free:
+            aliases, ok = parse_terms(r["content"])
+        else:
+            try:
+                aliases = [str(a).strip() for a in json.loads(r["content"]) if str(a).strip()]
+                ok = len(aliases) == 5
+            except (json.JSONDecodeError, TypeError):
+                aliases, ok = parse_terms(r["content"])
         out[s["id"]] = {"hash": hsh, "aliases": aliases, "json_ok": ok}
         n += 1
         if n % 50 == 0:
