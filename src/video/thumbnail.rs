@@ -1138,4 +1138,431 @@ mod tests {
         assert!(!is_within_tolerance(10.0, 9.2, 0.5));
         assert!(is_within_tolerance(10.0, 9.2, 1.0));
     }
+
+    /// §1.1079 prototype: hover-to-frame latency. One backend per process:
+    /// `MIV_HOVER_PROBE_DIR=<videos>` `MIV_HOVER_PROBE_HW=0|1`, `--ignored --nocapture`.
+    /// Direct decoder calls (`direct`) and through `ThumbnailWorker` (`worker`, includes
+    /// thread hand-off and the eager open). Only successful frames enter percentiles.
+    #[test]
+    #[ignore]
+    fn grid_hover_latency_probe() {
+        let Ok(dir) = std::env::var("MIV_HOVER_PROBE_DIR") else {
+            eprintln!("MIV_HOVER_PROBE_DIR not set");
+            return;
+        };
+        let hw = std::env::var("MIV_HOVER_PROBE_HW").is_ok_and(|v| v == "1");
+        let mut paths: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_file())
+            .collect();
+        paths.sort();
+        const BUCKETS: usize = 16;
+        let order: Vec<usize> = (0..BUCKETS).chain([12, 3, 9, 0, 15, 6]).collect();
+        let pct = |v: &mut Vec<f64>, q: f64| -> f64 {
+            if v.is_empty() {
+                return f64::NAN;
+            }
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            v[((v.len() - 1) as f64 * q).round() as usize]
+        };
+        for path in paths {
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            // keyframe-only on a fresh Input (cold index), before anything else
+            // touches this file in this process.
+            {
+                let cancel = AtomicBool::new(false);
+                let requests = Mutex::new(ThumbnailRequestState::default());
+                let t0 = std::time::Instant::now();
+                let mut decoder = match SeekThumbnailDecoder::open(&path, hw) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        eprintln!("PROBE cold {name} hw={hw} open failed: {e}");
+                        continue;
+                    }
+                };
+                let open_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                let duration = decoder.input.duration() as f64 / 1_000_000.0;
+                let mut ok_ms = Vec::new();
+                let mut fails = 0;
+                let mut first_ms = f64::NAN;
+                for (n, b) in order.iter().enumerate() {
+                    let target = (*b as f64 + 0.5) * duration / BUCKETS as f64;
+                    let req = ThumbnailRequest::new(target, target, target + 1.0).unwrap();
+                    let t = std::time::Instant::now();
+                    let out = decoder.decode_thumbnail(req, &requests, &cancel);
+                    let ms = t.elapsed().as_secs_f64() * 1000.0;
+                    if matches!(out, Ok(DecodeOutcome::Ready(_))) {
+                        if n == 0 {
+                            first_ms = ms;
+                        } else {
+                            ok_ms.push(ms);
+                        }
+                    } else {
+                        fails += 1;
+                    }
+                }
+                eprintln!(
+                    "PROBE cold-keyframe {name} hw={hw} open_ms={open_ms:.1} first_ms={first_ms:.1} rest_ok={} fail={fails} p50={:.1} p95={:.1} max={:.1}",
+                    ok_ms.len(),
+                    pct(&mut ok_ms.clone(), 0.5),
+                    pct(&mut ok_ms.clone(), 0.95),
+                    pct(&mut ok_ms, 1.0),
+                );
+            }
+            // direct
+            let cancel = AtomicBool::new(false);
+            let requests = Mutex::new(ThumbnailRequestState::default());
+            let t0 = std::time::Instant::now();
+            let mut decoder = match SeekThumbnailDecoder::open(&path, hw) {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("PROBE {name} hw={hw} open failed: {e}");
+                    continue;
+                }
+            };
+            let open_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let duration = decoder.input.duration() as f64 / 1_000_000.0;
+            let tol = duration / BUCKETS as f64 / 2.0;
+            let mut ok_ms = Vec::new();
+            let mut fails = 0;
+            let mut first_ms = f64::NAN;
+            for (n, b) in order.iter().enumerate() {
+                let target = (*b as f64 + 0.5) * duration / BUCKETS as f64;
+                let req = ThumbnailRequest::new(target, tol, tol).unwrap();
+                let t = std::time::Instant::now();
+                let out = decoder.decode_thumbnail(req, &requests, &cancel);
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                if matches!(out, Ok(DecodeOutcome::Ready(_))) {
+                    if n == 0 {
+                        first_ms = ms;
+                    }
+                    ok_ms.push(ms);
+                } else {
+                    fails += 1;
+                }
+            }
+            let n_ok = ok_ms.len();
+            eprintln!(
+                "PROBE direct {name} hw={hw} path={} dur={duration:.1}s open_ms={open_ms:.1} first_ms={first_ms:.1} ok={n_ok} fail={fails} p50={:.1} p95={:.1} max={:.1}",
+                decoder.decode_path(),
+                pct(&mut ok_ms.clone(), 0.5),
+                pct(&mut ok_ms.clone(), 0.95),
+                pct(&mut ok_ms, 1.0),
+            );
+            // keyframe-only: adopt whatever keyframe the backward seek lands on
+            // (tolerance = target), i.e. seek + one decoded frame per bucket.
+            let mut ok_ms = Vec::new();
+            let mut fails = 0;
+            let mut distinct = std::collections::BTreeSet::new();
+            for b in order.iter() {
+                let target = (*b as f64 + 0.5) * duration / BUCKETS as f64;
+                let req = ThumbnailRequest::new(target, target, target + 1.0).unwrap();
+                let t = std::time::Instant::now();
+                let out = decoder.decode_thumbnail(req, &requests, &cancel);
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                if let Ok(DecodeOutcome::Ready(img)) = out {
+                    distinct.insert(pts_key(img.target_secs));
+                    ok_ms.push(ms);
+                } else {
+                    fails += 1;
+                }
+            }
+            eprintln!(
+                "PROBE keyframe {name} hw={hw} ok={} fail={fails} distinct_frames={} p50={:.1} p95={:.1} max={:.1}",
+                ok_ms.len(),
+                distinct.len(),
+                pct(&mut ok_ms.clone(), 0.5),
+                pct(&mut ok_ms.clone(), 0.95),
+                pct(&mut ok_ms, 1.0),
+            );
+            drop(decoder);
+            // through the worker: spawn -> first request -> nearest() Some
+            let wake = Arc::new(crate::video::VideoUiWake::default());
+            let t0 = std::time::Instant::now();
+            let worker = ThumbnailWorker::spawn(path.clone(), hw, wake);
+            let mut ok_ms = Vec::new();
+            let mut fails = 0;
+            let mut first_ms = f64::NAN;
+            for (n, b) in order.iter().enumerate() {
+                let target = (*b as f64 + 0.5) * duration / BUCKETS as f64;
+                let t = if n == 0 {
+                    t0
+                } else {
+                    std::time::Instant::now()
+                };
+                worker.request(target, tol, tol);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                let mut got = false;
+                while std::time::Instant::now() < deadline {
+                    if worker.nearest(target, tol, tol).is_some() {
+                        got = true;
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                if got {
+                    if n == 0 {
+                        first_ms = ms;
+                    } else {
+                        ok_ms.push(ms);
+                    }
+                } else {
+                    fails += 1;
+                }
+            }
+            eprintln!(
+                "PROBE worker {name} hw={hw} first_incl_open_ms={first_ms:.1} next_ok={} fail={fails} p50={:.1} p95={:.1} max={:.1}",
+                ok_ms.len(),
+                pct(&mut ok_ms.clone(), 0.5),
+                pct(&mut ok_ms.clone(), 0.95),
+                pct(&mut ok_ms, 1.0),
+            );
+        }
+    }
+
+    /// §1.1079 prototype: does opening and dropping an auxiliary decoder per hover
+    /// grow the per-process dedicated GPU counter (PDH) or DXGI local usage?
+    /// One backend per process (`MIV_HOVER_PROBE_HW=0|1`). Mirrors hovering 20 cells.
+    #[test]
+    #[ignore]
+    fn grid_hover_open_drop_pdh_probe() {
+        let Ok(dir) = std::env::var("MIV_HOVER_PROBE_DIR") else {
+            eprintln!("MIV_HOVER_PROBE_DIR not set");
+            return;
+        };
+        let hw = std::env::var("MIV_HOVER_PROBE_HW").is_ok_and(|v| v == "1");
+        let mut paths: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_file())
+            .collect();
+        paths.sort();
+        let cancel = AtomicBool::new(false);
+        let requests = Mutex::new(ThumbnailRequestState::default());
+        let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
+        let pdh = || {
+            crate::gpu_info::query_current_process_gpu_process_memory_bytes()
+                .map(|s| mib(s.dedicated_usage_bytes))
+                .unwrap_or(f64::NAN)
+        };
+        let dxgi = || {
+            crate::gpu_info::query_dxgi_video_memory_snapshot()
+                .map(|s| mib(s.local_current_usage_bytes))
+                .unwrap_or(f64::NAN)
+        };
+        let (pdh0, dxgi0) = (pdh(), dxgi());
+        let mut peak = pdh0;
+        let mut ready = 0;
+        let mut hw_rounds = 0;
+        for round in 0..20 {
+            let path = &paths[round % paths.len()];
+            let Ok(mut decoder) = SeekThumbnailDecoder::open(path, hw) else {
+                eprintln!("PDH_PROBE hw={hw} round={round} open failed");
+                continue;
+            };
+            if decoder.hw_decode_active() {
+                hw_rounds += 1;
+            }
+            let duration = decoder.input.duration() as f64 / 1_000_000.0;
+            for b in [2usize, 8, 13] {
+                let target = (b as f64 + 0.5) * duration / 16.0;
+                let tol = duration / 32.0;
+                let req = ThumbnailRequest::new(target, tol, tol).unwrap();
+                if matches!(
+                    decoder.decode_thumbnail(req, &requests, &cancel),
+                    Ok(DecodeOutcome::Ready(_))
+                ) {
+                    ready += 1;
+                }
+            }
+            peak = peak.max(pdh());
+            drop(decoder);
+            eprintln!(
+                "PDH_PROBE hw={hw} round={round} after_drop pdh_mib={:.1} dxgi_local_mib={:.1}",
+                pdh(),
+                dxgi()
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        eprintln!(
+            "PDH_PROBE hw={hw} hw_rounds={hw_rounds} ready={ready}/60 pdh_start={pdh0:.1} pdh_peak={peak:.1} pdh_end={:.1} dxgi_start={dxgi0:.1} dxgi_end={:.1}",
+            pdh(),
+            dxgi()
+        );
+    }
+
+    /// §1.1079 v5 probe: sequential (playback-like) decode cost for an
+    /// in-cell muted preview. Decodes the first `MIV_HOVER_PLAY_SECS` media
+    /// seconds as fast as possible, scaling frames to 320x180 RGBA at most
+    /// 30 per media second, and reports the real-time factor and CPU seconds
+    /// per media second. `MIV_HOVER_PLAY_MODES` = comma list of sw1,sw2,sw4,hw.
+    #[test]
+    #[ignore]
+    fn grid_hover_playback_probe() {
+        use ffmpeg::format::Pixel;
+        use ffmpeg::software::scaling::{Context as ScaleContext, Flags as ScaleFlags};
+        use ffmpeg::util::frame::video::Video;
+        use ffmpeg_the_third as ffmpeg;
+
+        fn cpu_secs() -> f64 {
+            use windows::Win32::Foundation::FILETIME;
+            use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+            let (mut c, mut e, mut k, mut u) = (
+                FILETIME::default(),
+                FILETIME::default(),
+                FILETIME::default(),
+                FILETIME::default(),
+            );
+            unsafe {
+                GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u).unwrap();
+            }
+            let t =
+                |f: FILETIME| ((u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime));
+            (t(k) + t(u)) as f64 / 10_000_000.0
+        }
+
+        let Ok(dir) = std::env::var("MIV_HOVER_PROBE_DIR") else {
+            eprintln!("MIV_HOVER_PROBE_DIR not set");
+            return;
+        };
+        let play_secs: f64 = std::env::var("MIV_HOVER_PLAY_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(8.0);
+        let modes = std::env::var("MIV_HOVER_PLAY_MODES").unwrap_or_else(|_| "sw1,sw2,sw4".into());
+        let mut paths: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_file())
+            .collect();
+        paths.sort();
+        ffmpeg::init().unwrap();
+        for mode in modes.split(',') {
+            for path in &paths {
+                let name = path.file_name().unwrap().to_string_lossy().to_string();
+                let cpu0 = cpu_secs();
+                let t0 = std::time::Instant::now();
+                let mut input = ffmpeg::format::input(path).unwrap();
+                let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+                let stream_idx = stream.index();
+                let tb = stream.time_base();
+                let tb = tb.numerator() as f64 / tb.denominator() as f64;
+                let params =
+                    crate::video::decoder::clone_codec_parameters(&stream.parameters()).unwrap();
+                let codec_id = params.id();
+                let mut aux = None;
+                let mut sw = None;
+                if mode == "hw" {
+                    aux = Some(
+                        crate::video::decoder::open_aux_video_decoder_with_fallback(
+                            &params,
+                            codec_id,
+                            true,
+                            "hover-play-probe",
+                        )
+                        .unwrap(),
+                    );
+                } else {
+                    let n: usize = mode.trim_start_matches("sw").parse().unwrap();
+                    let mut ctx = ffmpeg::codec::context::Context::from_parameters(params).unwrap();
+                    ctx.set_threading(ffmpeg::codec::threading::Config {
+                        kind: ffmpeg::codec::threading::Type::Frame,
+                        count: n,
+                        ..Default::default()
+                    });
+                    sw = Some(ctx.decoder().video().unwrap());
+                }
+                let path_label = match &aux {
+                    Some(a) if a.hw_decode_active() => "hw_d3d11va",
+                    Some(_) => "sw_fallback",
+                    None => "sw",
+                };
+                let mut scaler: Option<(Pixel, ScaleContext)> = None;
+                let mut first_ms = f64::NAN;
+                let mut decoded = 0usize;
+                let mut scaled = 0usize;
+                let mut last_scaled_pts = f64::NEG_INFINITY;
+                let mut last_pts = 0.0f64;
+                let mut done = false;
+                let mut eof_sent = false;
+                let mut packets = input.packets();
+                while !done {
+                    let dec = match (&mut aux, &mut sw) {
+                        (Some(a), _) => a.decoder_mut(),
+                        (None, Some(d)) => d,
+                        _ => unreachable!(),
+                    };
+                    match packets.next() {
+                        Some(Ok((st, packet))) => {
+                            if st.index() != stream_idx {
+                                continue;
+                            }
+                            let _ = dec.send_packet(&packet);
+                        }
+                        _ => {
+                            if eof_sent {
+                                break;
+                            }
+                            let _ = dec.send_eof();
+                            eof_sent = true;
+                        }
+                    }
+                    let mut frame = Video::empty();
+                    while dec.receive_frame(&mut frame).is_ok() {
+                        decoded += 1;
+                        let pts = crate::video::decoder::video_frame_timestamp(&frame)
+                            .map(|p| p as f64 * tb)
+                            .unwrap_or(last_pts);
+                        last_pts = pts;
+                        if pts - last_scaled_pts >= 1.0 / 30.0 - 1e-6 {
+                            last_scaled_pts = pts;
+                            let mut holder = None;
+                            let f = crate::video::swscale_helpers::prepare_frame_for_swscale(
+                                &frame,
+                                &mut holder,
+                            )
+                            .unwrap();
+                            let fmt = f.format();
+                            if scaler.as_ref().map(|s| s.0) != Some(fmt) {
+                                scaler = Some((
+                                    fmt,
+                                    ScaleContext::get(
+                                        fmt,
+                                        f.width(),
+                                        f.height(),
+                                        Pixel::RGBA,
+                                        THUMB_W,
+                                        THUMB_H,
+                                        ScaleFlags::BILINEAR,
+                                    )
+                                    .unwrap(),
+                                ));
+                            }
+                            let mut rgba = Video::empty();
+                            scaler.as_mut().unwrap().1.run(f, &mut rgba).unwrap();
+                            scaled += 1;
+                            if scaled == 1 {
+                                first_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                            }
+                        }
+                        if pts >= play_secs {
+                            done = true;
+                            break;
+                        }
+                    }
+                }
+                drop(packets);
+                let wall = t0.elapsed().as_secs_f64();
+                let cpu = cpu_secs() - cpu0;
+                let media = last_pts.max(1e-3);
+                eprintln!(
+                    "PLAYPROBE mode={mode} {name} path={path_label} first_ms={first_ms:.1} media_s={media:.2} decoded={decoded} scaled={scaled} wall_s={wall:.3} realtime_x={:.2} cpu_s={cpu:.3} cpu_per_media_s={:.3}",
+                    media / wall,
+                    cpu / media,
+                );
+            }
+        }
+    }
 }

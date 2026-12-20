@@ -13,6 +13,8 @@ pub(crate) struct MainDropShared {
     pub(crate) geometries: VecDeque<(u64, DropGeometry)>,
     pub(crate) admission: Result<(), String>,
     pub(crate) internal: Option<InternalDrag>,
+    /// Mirrors the current OLE session, including rejected external sources.
+    pub(crate) external_drag_active: bool,
     pub(crate) hover: Option<DropHover>,
     pub(crate) drops: Vec<DropRequest>,
 }
@@ -23,6 +25,7 @@ impl Default for MainDropShared {
             geometries: VecDeque::new(),
             admission: Err("ドロップの準備ができていません".into()),
             internal: None,
+            external_drag_active: false,
             hover: None,
             drops: Vec::new(),
         }
@@ -356,6 +359,7 @@ struct DragSession {
     data: Rc<dyn DragData>,
     has_paths: bool,
     allows_copy: bool,
+    external: bool,
     description: RefCell<Option<Description>>,
 }
 
@@ -366,6 +370,7 @@ impl DragSession {
             data,
             has_paths,
             allows_copy,
+            external: !internal,
             description: RefCell::new(None),
         }
     }

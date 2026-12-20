@@ -706,6 +706,9 @@ mod folder_background_fixture;
 pub use folder_background_fixture::draw_folder_cell_background_snapshot_fixture;
 pub(crate) use folder_background_fixture::draw_samples as draw_folder_background_samples;
 mod grid_paint;
+pub(crate) mod list_video_preview;
+#[cfg(test)]
+mod list_video_preview_handler_tests;
 pub(crate) mod thumbnail_standin;
 #[doc(hidden)]
 pub use container_type_icon_fixture::draw_container_type_icon_snapshot_fixture;
@@ -1014,6 +1017,8 @@ pub(crate) use folder_scan::{ScannedDir, scan_directory_with_settings, signature
 pub use grid_paint::draw_audio_thumbnail_indicator_snapshot_fixture;
 #[doc(hidden)]
 pub use grid_paint::draw_collection_placeholder_snapshot_fixture;
+#[doc(hidden)]
+pub use grid_paint::draw_list_video_preview_snapshot_fixture;
 pub use grid_paint::draw_thumbnail_filename_width_snapshot_fixture;
 #[doc(hidden)]
 pub use grid_paint::draw_thumbnail_image_names_snapshot_fixture;
@@ -1022,10 +1027,10 @@ pub use grid_paint::draw_thumbnail_name_style_snapshot_fixture;
 #[doc(hidden)]
 pub use grid_paint::draw_video_thumbnail_indicator_snapshot_fixture;
 pub(crate) use grid_paint::{
-    ThumbnailHitAreas, draw_cell, draw_cell_with_display_image, draw_cell_with_hit_areas,
-    draw_cell_with_hit_areas_and_display_image, draw_cut_badge, draw_drop_hover_snapshot_cells,
-    draw_grid_drop_target, draw_spread_pair_cursor, grid_tag_badge_hit_rect, layout_cell_overlays,
-    primary_grid_tag_for_badge, tq_draw_preview,
+    ThumbnailHitAreas, draw_cell, draw_cell_with_display_image_and_video_preview,
+    draw_cell_with_hit_areas, draw_cell_with_hit_areas_and_display_image_and_video_preview,
+    draw_cut_badge, draw_drop_hover_snapshot_cells, draw_grid_drop_target, draw_spread_pair_cursor,
+    grid_tag_badge_hit_rect, layout_cell_overlays, primary_grid_tag_for_badge, tq_draw_preview,
 };
 pub(crate) use grid_paint::{audio_thumbnail_indicator_parts, paint_audio_thumbnail_indicator};
 use metadata_ops::{
@@ -21234,6 +21239,7 @@ pub struct App {
     pub(crate) tray_controller: Option<crate::tray::TrayController>,
     /// ウィンドウが現在可視か。[×] による hide で false、トレイ「開く」で true。
     /// 遷移検出で throttle/pause の on/off を切り替える。
+    pub(crate) list_video_preview: list_video_preview::ListVideoPreviewOwner,
     pub(crate) window_visible: bool,
     /// タスクトレイ常駐設定を ON にしたときに 1 回だけ表示する案内ダイアログ。
     /// ユーザーが OK を押すと閉じる。
@@ -23774,6 +23780,7 @@ impl App {
             sidecars: std::collections::HashMap::new(),
             page_edit_tool_had_canvas: false,
             tray_controller: None,
+            list_video_preview: Default::default(),
             window_visible: true,
             show_tray_enabled_notice: false,
             update_check_pending: None,
@@ -112635,6 +112642,9 @@ impl eframe::App for App {
         self.poll_folder_order_completions();
         self.publish_diagnostic_display();
         self.service_app_logic(ctx, frame);
+        if !self.root_hover_eligible(ctx) {
+            self.list_video_preview.cancel("ineligible");
+        }
         self.sync_cvd_sim_display(ctx);
     }
 
@@ -112746,6 +112756,7 @@ impl eframe::App for App {
         self.poll_image_folder_zip(ctx);
         self.poll_depth_export();
         let main_chrome_drawn = self.update_frame(ui, frame);
+        self.list_video_preview.finish_pass(ctx);
         crate::ui_main::address_breadcrumb::cleanup(
             &mut self.breadcrumb_listings,
             ctx.cumulative_pass_nr(),

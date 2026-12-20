@@ -21790,7 +21790,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     self.thumb_adjust_tex.get(&idx)
                 };
                 let display_image = self.grid_thumbnail_display_image(idx);
-                crate::app::draw_cell_with_display_image(
+                crate::app::draw_cell_with_display_image_and_video_preview(
                     &ui,
                     rect,
                     self.selected == Some(idx),
@@ -21812,6 +21812,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     resume,
                     &self.settings.folder_cell_background,
                     display_image.as_ref(),
+                    self.list_video_preview_shown(idx),
                 );
                 if self.grid_drop_hover(idx) {
                     crate::app::draw_grid_drop_target(ui.painter(), rect, ui.visuals());
@@ -25095,6 +25096,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 );
                 let viewport_h = geometry.viewport_h;
                 self.last_viewport_h = viewport_h;
+                let preview_columns_changed = self.last_grid_cols != cols;
                 self.last_grid_cols = cols;
                 self.record_grid_thumbnail_geometry(geometry, cell_w);
                 let selected_position = scroll_to.then(|| self.selected.map(|selected|
@@ -25543,6 +25545,15 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         self.visible_end_shared
                             .store(vis_end_idx, Ordering::Relaxed);
 
+                        self.service_list_video_preview(
+                            ui, content_rect.min, cols, egui::vec2(cell_w, cell_h),
+                            preview_columns_changed || touch_input_changed || touch_scroll_active || snap_glide_active
+                                || glide_advanced || touch_owns_native_y
+                                || grid_touch_fraction_is_visible(fractional_drag_y)
+                                || touch_frame.is_active(),
+                            touch_derived_pointer_activity, now,
+                        );
+
                         'visible_rows: for row in first_row..last_row {
                             for col in 0..cols {
                                 let vis_pos = row * cols + col;
@@ -25652,7 +25663,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                         .drag_source_path()
                                         .is_some_and(|path| self.cut_clipboard.contains(path));
                                     let display_image = self.grid_thumbnail_display_image(idx);
-                                    let mut areas = crate::app::draw_cell_with_hit_areas_and_display_image(
+                                    let mut areas = crate::app::draw_cell_with_hit_areas_and_display_image_and_video_preview(
                                         ui,
                                         cell_rect,
                                         selected_before,
@@ -25674,6 +25685,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                         resume,
                                         &self.settings.folder_cell_background,
                                         display_image.as_ref(),
+                                        self.list_video_preview_shown(idx),
                                     );
                                     if let Some(title) = self.draw_bookmark_view_overlay(
                                         ui,
@@ -25802,7 +25814,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                     // ネスト ZIP では本ごとピン (Model B): book キー + ZipEntry source
                                     // (ルート = zip_path / 本の中 = 実効 prefix)。
                                     let display_image = self.grid_thumbnail_display_image(idx);
-                                    crate::app::draw_cell_with_display_image(
+                                    crate::app::draw_cell_with_display_image_and_video_preview(
                                         ui,
                                         cell_rect,
                                         self.selected == Some(idx),
@@ -25824,6 +25836,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                         book_resume_meter,
                                         &self.settings.folder_cell_background,
                                         display_image.as_ref(),
+                                        self.list_video_preview_shown(idx),
                                     );
                                 }
                                 // 小さい右下バッジに限らずセル全体をホバー領域にして

@@ -608,6 +608,7 @@ preferences_policy! {
         ref_board_border_enabled: bool => ("付箋に枠を表示する", |_, _| true, plain, plain);
     }
     prefs_export {
+        thumb_video_hover_preview: bool => @prefs("動画サムネイルの音声なし再生", "thumbnail/video-hover-preview", |_, _| true, plain, plain);
         video_speed_cycle: Vec<f64> => @prefs("速度の順送り", "video/speed-cycle", |v: &Vec<f64>, _| *v == crate::settings::sanitized_video_speed_cycle(v), plain, plain);
         video_click_toggles_playback: bool => @prefs("動画の画面のクリックで再生 / 一時停止する", "video/click-play-pause", |_, _| true, plain, plain);
         auto_tag_threshold_general: f32 => @prefs("一般のしきい値", "ai-tagging/threshold-general", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
@@ -1986,6 +1987,7 @@ mod tests {
                 VideoThumbnailIndicator::Hidden,
             ],
         );
+        settings.thumb_video_hover_preview = !settings.thumb_video_hover_preview;
         settings.audio_thumbnail_indicator = different_enum(
             &settings.audio_thumbnail_indicator,
             &[
@@ -3509,13 +3511,13 @@ mod tests {
             );
             assert!(!wire_keys().contains(&key));
         }
-        assert_eq!(entries.len(), 568); // Includes video_speed_cycle (§1.1141).
+        assert_eq!(entries.len(), 569); // Includes video_speed_cycle (§1.1141) and thumb_video_hover_preview (§1.1079).
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            199 // Includes video_speed_cycle (§1.1141), fullscreen_progress_style and the §1.1147 preference.
+            200 // Includes video_speed_cycle (§1.1141), fullscreen_progress_style, the §1.1147 preference and thumb_video_hover_preview (§1.1079).
         );
         assert_eq!(
             entries
@@ -3601,8 +3603,8 @@ mod tests {
                 "AI permissions must not become writable: {key}"
             );
         }
-        // 199 transferable fields include three still-chrome fields grouped into one wire key.
-        assert_eq!(wire.len(), 197); // 199 - 3 + 1, including video_speed_cycle (§1.1141).
+        // 200 transferable fields include thumb_video_hover_preview (§1.1079) and three still-chrome fields grouped into one wire key.
+        assert_eq!(wire.len(), 198); // 200 - 3 + 1, including video_speed_cycle (§1.1141) and thumb_video_hover_preview (§1.1079).
         assert!(wire.contains(&"video_speed_cycle"));
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
@@ -4770,6 +4772,26 @@ mod tests {
             .unwrap()
             .apply_to(&mut destination);
         assert_excluded_unchanged(&settings, &destination);
+    }
+
+    #[test]
+    fn thumb_video_hover_preview_transfer_preserves_enabled_and_disabled() {
+        for enabled in [false, true] {
+            let mut source = Settings::default();
+            source.thumb_video_hover_preview = enabled;
+            let exported = export_preferences(&source).unwrap();
+            let document: Value = serde_json::from_str(&exported.json).unwrap();
+            assert_eq!(
+                document["preferences"]["thumb_video_hover_preview"],
+                enabled
+            );
+            let mut destination = Settings::default();
+            destination.thumb_video_hover_preview = !enabled;
+            parse_preferences(&exported.json)
+                .unwrap()
+                .apply_to(&mut destination);
+            assert_eq!(destination.thumb_video_hover_preview, enabled);
+        }
     }
 
     #[test]
