@@ -45,7 +45,7 @@ fn draw_window(
             if reason.is_some() {
                 ui.weak("AI の準備に失敗しました。場所の検索は使えます");
             }
-            ui.label("知りたいことを書いてください");
+            let question_label = ui.label("知りたいことを書いてください");
             ui.add_enabled_ui(phase.accepts_question(), |ui| {
                 ui.horizontal(|ui| {
                     // The operation row stays outside the scrolling results.
@@ -62,11 +62,13 @@ fn draw_window(
                     let edit_width =
                         (ui.available_width() - button_width - ui.spacing().item_spacing.x)
                             .max(60.0);
-                    crate::ime_focus::show_singleline(ui, input, None, |edit| {
+                    let mut output = crate::ime_focus::show_singleline(ui, input, None, |edit| {
                         edit.id(input_id())
                             .char_limit(200)
                             .desired_width(edit_width)
                     });
+                    output.response.response =
+                        output.response.response.labelled_by(question_label.id);
                     let clicked = ui
                         .add_enabled(!input.trim().is_empty(), egui::Button::new("質問する"))
                         .clicked();
@@ -245,7 +247,10 @@ mod tests {
             app.help_ask = Some(window);
             // Keep the sender alive and replace Shell with a no-op for link Enter.
             let mut h = crate::test_ui::builder()
-                .with_context_setup(|ctx| crate::ime_focus::install_ime_input_policy(ctx))
+                .with_context_setup(|ctx| {
+                    crate::ui_fonts::configure_fonts(ctx);
+                    crate::ime_focus::install_ime_input_policy(ctx);
+                })
                 .with_size(egui::vec2(1093.0, 614.0))
                 .build_ui_state(
                     |ui, app: &mut crate::app::AppTestEnvForTest| {
@@ -295,7 +300,10 @@ mod tests {
         let (window, commands, events, lifetime) = crate::help_ask::test_window(None);
         app.help_ask = Some(window);
         let mut h = crate::test_ui::builder()
-            .with_context_setup(|ctx| crate::ime_focus::install_ime_input_policy(ctx))
+            .with_context_setup(|ctx| {
+                crate::ui_fonts::configure_fonts(ctx);
+                crate::ime_focus::install_ime_input_policy(ctx);
+            })
             .build_ui_state(
                 |ui, app: &mut crate::app::AppTestEnvForTest| {
                     app.update_ime_state(ui.ctx());
@@ -353,7 +361,10 @@ mod tests {
         window.phase = HelpAskPhase::Idle;
         app.help_ask = Some(window);
         let mut h = crate::test_ui::builder()
-            .with_context_setup(|ctx| crate::ime_focus::install_ime_input_policy(ctx))
+            .with_context_setup(|ctx| {
+                crate::ui_fonts::configure_fonts(ctx);
+                crate::ime_focus::install_ime_input_policy(ctx);
+            })
             .build_ui_state(
                 |ui, app: &mut crate::app::AppTestEnvForTest| {
                     app.update_ime_state(ui.ctx());
