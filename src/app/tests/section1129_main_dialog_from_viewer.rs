@@ -553,6 +553,8 @@ fn section1119_dialog_close_order_preserves_captured_minimize_return() {
         }
         let effects = MainReturnEffectsGuard::install();
         let owner = DetachedCloseOwner {
+            placement_origin:
+                crate::app::detached_window_manager::DetachedPlacementOrigin::Requested,
             lease: App::detached_session_lease(1119001),
             purpose: DetachedWindowPurpose::BrowserView,
             cause: ViewerCloseCause::User,

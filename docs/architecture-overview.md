@@ -1793,7 +1793,7 @@ UI は利用不可／準備中／利用可能／処理中の snapshot と、解�
 `app/browser_presentation.rs` は生成値 `DetachedWindowSeed` を既存の linked/loading/materialized 経路へ渡す。
 用途 `Normal` / `BrowserView` は `DetachedWindowRuntime` の生成時に固定し、placement の新しい保存先は作らない。
 終了開始前に `DetachedCloseOwner` が lease・用途・理由を捕捉するため、runtime 削除後も保存と focus を同じ値から決める。
-BrowserView は位置を保存せず、利用者終了ではメインへ focus しない。F12 は対象 lease の用途で共通入口が拒否する。
+BrowserView のうち位置の指定があるブラウザ連携の窓は位置を保存しない。指定の無い `--view` は Normal と同じ保存先へ大きさ・位置・最大化の状態を保存する (§1.1168)。生成時の `DetachedPlacementOrigin` を seed → runtime → close owner へ運び、host の再生成・park・F11・媒体交換でも保持する。BrowserView は利用者終了ではメインへ focus しない。F12 は対象 lease の用途で共通入口が拒否する。
 
 `crates/browser-view-ipc` は GUI・設定・デコードに依存しない CLI / framing / Windows transport の共有部品。
 launcher と core の二重起動競合の両方で専用経路を使い、`single_instance/browser_view.rs` が

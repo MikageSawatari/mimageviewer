@@ -3260,6 +3260,8 @@ mod section1463_terminal_tests {
             PresentationTransitionOwner::stable(ViewerPresentation::DetachedWindow);
         transition.dispatch(PresentationTransitionEvent::TerminalClose);
         let owner = super::super::DetachedCloseOwner {
+            placement_origin:
+                crate::app::detached_window_manager::DetachedPlacementOrigin::Requested,
             lease: DetachedSessionLease { window_id: 1463 },
             purpose: super::super::detached_window_manager::DetachedWindowPurpose::BrowserView,
             cause: super::super::ViewerCloseCause::User,

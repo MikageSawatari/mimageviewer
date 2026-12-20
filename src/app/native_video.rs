@@ -24359,7 +24359,13 @@ mod section1463_close_route_tests {
         app.fs_viewport_output =
             Some(crate::app::ShownViewportOutput::Detached { window_id: WINDOW });
         app.detached_window_manager
-            .create_with_purpose(WINDOW, true, purpose, main_return)
+            .create_with_purpose(
+                WINDOW,
+                true,
+                purpose,
+                main_return,
+                crate::app::detached_window_manager::DetachedPlacementOrigin::Requested,
+            )
             .unwrap();
         app.begin_mounted_detached_session_for_test(WINDOW, DetachedSource::Video);
         let path = app.items[0].file_operation_path().unwrap().to_path_buf();
@@ -24478,6 +24484,7 @@ mod section1463_close_route_tests {
                     true,
                     DetachedWindowPurpose::Normal,
                     MainReturn::Keep,
+                    crate::app::detached_window_manager::DetachedPlacementOrigin::Saved,
                 )
                 .unwrap();
             app.bind_mounted_context_for_test(WINDOW);
@@ -24657,7 +24664,13 @@ mod section1463_close_route_tests {
             let ctx = egui::Context::default();
             app.main_hwnd = Some(RECLAIM_MAIN as isize);
             app.detached_window_manager
-                .create_with_purpose(WINDOW, false, purpose, MainReturn::Keep)
+                .create_with_purpose(
+                    WINDOW,
+                    false,
+                    purpose,
+                    MainReturn::Keep,
+                    crate::app::detached_window_manager::DetachedPlacementOrigin::Requested,
+                )
                 .unwrap();
             let path = app.tmp.path().join("at-rest.mp4");
             let context =
@@ -24804,6 +24817,7 @@ mod section1463_close_route_tests {
                                 true,
                                 DetachedWindowPurpose::Normal,
                                 MainReturn::Keep,
+                                crate::app::detached_window_manager::DetachedPlacementOrigin::Saved,
                             )
                             .unwrap();
                         app.bind_mounted_context_for_test(WINDOW);
@@ -25729,6 +25743,7 @@ mod section1463_close_route_tests {
                 true,
                 DetachedWindowPurpose::BrowserView,
                 MainReturn::Minimize,
+                crate::app::detached_window_manager::DetachedPlacementOrigin::Requested,
             )
             .unwrap();
         app.begin_mounted_detached_session_for_test(WINDOW, DetachedSource::Image);

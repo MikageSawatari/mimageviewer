@@ -260,6 +260,7 @@ mod section1463_retirement_tests {
                 true,
                 DetachedWindowPurpose::BrowserView,
                 MainReturn::Minimize,
+                crate::app::detached_window_manager::DetachedPlacementOrigin::Requested,
             )
             .unwrap();
         app.build_active_context_for_test(Some(ACTIVE), DetachedSource::Image, |viewer| {
@@ -275,7 +276,13 @@ mod section1463_retirement_tests {
         for id in [ACTIVE, PASSIVE] {
             if id == PASSIVE {
                 app.detached_window_manager
-                    .create_with_purpose(id, false, DetachedWindowPurpose::Normal, MainReturn::Keep)
+                    .create_with_purpose(
+                        id,
+                        false,
+                        DetachedWindowPurpose::Normal,
+                        MainReturn::Keep,
+                        crate::app::detached_window_manager::DetachedPlacementOrigin::Saved,
+                    )
                     .unwrap();
                 app.build_window_context_for_test(id, |viewer| {
                     viewer.fs_cache.insert(92, FsCacheEntry::Failed);
@@ -315,6 +322,7 @@ mod section1463_retirement_tests {
                 false,
                 DetachedWindowPurpose::Normal,
                 MainReturn::Keep,
+                crate::app::detached_window_manager::DetachedPlacementOrigin::Saved,
             )
             .unwrap();
         let sibling = app.build_window_context_for_test(SIBLING, |viewer| {

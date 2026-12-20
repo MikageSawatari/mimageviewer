@@ -1,5 +1,5 @@
 //! Request-owned creation values; existing runtimes remain the sole placement store.
-use super::detached_window_manager::DetachedWindowPurpose;
+use super::detached_window_manager::{DetachedPlacementOrigin, DetachedWindowPurpose};
 use super::external_open::MainReturn;
 use super::*;
 
@@ -7,10 +7,21 @@ use super::*;
 pub(crate) struct DetachedWindowSeed {
     pub(crate) purpose: DetachedWindowPurpose,
     pub(crate) main_return: MainReturn,
+    pub(crate) placement_origin: DetachedPlacementOrigin,
     pub(crate) placement: Option<crate::detached_window_geometry::PhysicalWindowPlacement>,
 }
 
 impl DetachedWindowSeed {
+    fn placement_origin(
+        placement: Option<crate::detached_window_geometry::PhysicalWindowPlacement>,
+    ) -> DetachedPlacementOrigin {
+        if placement.is_some() {
+            DetachedPlacementOrigin::Requested
+        } else {
+            DetachedPlacementOrigin::Saved
+        }
+    }
+
     pub(crate) fn normal(
         placement: Option<crate::detached_window_geometry::PhysicalWindowPlacement>,
     ) -> Self {
@@ -18,6 +29,7 @@ impl DetachedWindowSeed {
             purpose: DetachedWindowPurpose::Normal,
             main_return: MainReturn::Keep,
             placement,
+            placement_origin: Self::placement_origin(placement),
         }
     }
 
@@ -30,6 +42,7 @@ impl DetachedWindowSeed {
                 purpose: DetachedWindowPurpose::BrowserView,
                 placement,
                 main_return,
+                placement_origin: Self::placement_origin(placement),
             },
             Some(ViewerOpenIntent::ExternalViewReceived { .. }) => {
                 panic!("external view reached window creation before adoption")
@@ -99,6 +112,7 @@ impl App {
             linked,
             seed.purpose,
             seed.main_return,
+            seed.placement_origin,
         )?;
         if let Some(placement) = seed.placement {
             let placement = if Self::detached_window_runtime_placement_is_usable(placement) {

@@ -69,4 +69,4 @@
 
 ## 6. 記録
 
-(実装・レビュー・検証の結果をここに追記する)
+2026-12-21: 実装済み、コンパイル・テスト・独立レビューは未実施。`DetachedPlacementOrigin` を seed → runtime → close owner に保持し、媒体→静止画の窓交換にも引き継ぐ。設計 §1 の前提はコードと一致した。調査・テストと共有 runner への引き継ぎは [実装報告](view-placement-1168-implementation.md) を参照。
