@@ -1312,9 +1312,9 @@ mod tests {
         assert_eq!(rows.len(), keys.len());
         let (export, issues) = project(capture_export(&settings));
         assert!(issues.is_empty(), "{issues:?}");
-        assert_eq!(export.len(), 197); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one transferable video preference; §1.1141 adds video_speed_cycle.
-        assert_eq!(STAGE1_MARKED_ANCHORS.len(), 69); // §1.1141 adds video_speed_cycle.
-        assert_eq!(rows.len(), 257); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one writable MCP row; §1.1141 adds video_speed_cycle.
+        assert_eq!(export.len(), 198); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one transferable video preference; §1.1141 adds video_speed_cycle; §1.1079 adds thumb_video_hover_preview.
+        assert_eq!(STAGE1_MARKED_ANCHORS.len(), 70); // §1.1141 adds video_speed_cycle; §1.1079 marks thumb_video_hover_preview.
+        assert_eq!(rows.len(), 258); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one writable MCP row; §1.1141 adds video_speed_cycle; §1.1079 adds thumb_video_hover_preview.
         for key in export.keys() {
             assert!(keys.contains(key.as_str()), "{key}");
         }
@@ -1355,6 +1355,37 @@ mod tests {
         assert!(
             include_str!("../../htdocs/mimageviewer/manual/grid.html").contains("id=\"flipbook\"")
         );
+    }
+    #[test]
+    fn stage1_video_hover_preview_reads_writes_and_has_real_anchor() {
+        const KEY: &str = "thumb_video_hover_preview";
+        let settings = default_settings();
+        assert!(settings.thumb_video_hover_preview);
+        assert!(STAGE1_MARKED_ANCHORS.contains(&(KEY, "thumbnail/video-hover-preview")));
+        assert!(
+            include_str!("../ui_dialogs/preferences/pages.rs")
+                .contains("anchored(ui, state, \"thumbnail/video-hover-preview\"")
+        );
+        for enabled in [false, true] {
+            let candidate = stage1_validate(&settings, &change(KEY, json!(enabled))).unwrap();
+            assert_eq!(candidate.thumb_video_hover_preview, enabled);
+            assert_eq!(
+                candidate.video_thumbnail_indicator,
+                settings.video_thumbnail_indicator
+            );
+            assert_eq!(
+                candidate.thumb_show_media_duration,
+                settings.thumb_show_media_duration
+            );
+            let rows = capture_stage1(&candidate, false, false);
+            let matching: Vec<_> = rows.iter().filter(|row| row.key == KEY).collect();
+            assert_eq!(matching.len(), 1);
+            assert_eq!(matching[0].value, json!(enabled));
+            assert_eq!(matching[0].label, "動画サムネイルの音声なし再生");
+        }
+        for invalid in [Value::Null, json!("true"), json!(1), json!([])] {
+            assert!(stage1_validate(&settings, &change(KEY, invalid)).is_err());
+        }
     }
     #[test]
     fn stage1_margin_color_edits_keep_the_other_color_independent() {

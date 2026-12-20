@@ -443,7 +443,6 @@ preferences_policy! {
         folder_cell_background: crate::folder_cell_background::FolderCellBackground => ("サムネイルのフォルダ背景", |_v, _raw| true, plain, plain);
         grid_display_order: GridDisplayOrder => ("カテゴリの表示順", |v, _raw| v == &v.normalized(), plain, plain);
         video_thumbnail_indicator: VideoThumbnailIndicator => ("動画サムネイルの表示", |v, _raw| !matches!(v, VideoThumbnailIndicator::Unknown), plain, plain);
-        thumb_video_hover_preview: bool => ("動画サムネイルの音声なし再生", |_, _| true, plain, plain);
         audio_thumbnail_indicator: AudioThumbnailIndicator => ("音声サムネイルの表示", |v, _raw| !matches!(v, AudioThumbnailIndicator::Unknown), plain, plain);
         thumb_show_media_duration: bool => ("サムネイルの再生時間表示", |_, _| true, plain, plain);
         thumb_show_page_count: bool => ("サムネイルのページ数表示", |_, _| true, plain, plain);
@@ -609,6 +608,7 @@ preferences_policy! {
         ref_board_border_enabled: bool => ("付箋に枠を表示する", |_, _| true, plain, plain);
     }
     prefs_export {
+        thumb_video_hover_preview: bool => @prefs("動画サムネイルの音声なし再生", "thumbnail/video-hover-preview", |_, _| true, plain, plain);
         video_speed_cycle: Vec<f64> => @prefs("速度の順送り", "video/speed-cycle", |v: &Vec<f64>, _| *v == crate::settings::sanitized_video_speed_cycle(v), plain, plain);
         video_click_toggles_playback: bool => @prefs("動画の画面のクリックで再生 / 一時停止する", "video/click-play-pause", |_, _| true, plain, plain);
         auto_tag_threshold_general: f32 => @prefs("一般のしきい値", "ai-tagging/threshold-general", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
@@ -3511,13 +3511,13 @@ mod tests {
             );
             assert!(!wire_keys().contains(&key));
         }
-        assert_eq!(entries.len(), 568); // Includes video_speed_cycle (§1.1141).
+        assert_eq!(entries.len(), 569); // Includes video_speed_cycle (§1.1141) and thumb_video_hover_preview (§1.1079).
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            199 // Includes video_speed_cycle (§1.1141), fullscreen_progress_style and the §1.1147 preference.
+            200 // Includes video_speed_cycle (§1.1141), fullscreen_progress_style, the §1.1147 preference and thumb_video_hover_preview (§1.1079).
         );
         assert_eq!(
             entries
@@ -3603,8 +3603,8 @@ mod tests {
                 "AI permissions must not become writable: {key}"
             );
         }
-        // 199 transferable fields include three still-chrome fields grouped into one wire key.
-        assert_eq!(wire.len(), 197); // 199 - 3 + 1, including video_speed_cycle (§1.1141).
+        // 200 transferable fields include thumb_video_hover_preview (§1.1079) and three still-chrome fields grouped into one wire key.
+        assert_eq!(wire.len(), 198); // 200 - 3 + 1, including video_speed_cycle (§1.1141) and thumb_video_hover_preview (§1.1079).
         assert!(wire.contains(&"video_speed_cycle"));
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
