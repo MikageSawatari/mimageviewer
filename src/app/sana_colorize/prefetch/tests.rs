@@ -2,6 +2,8 @@ use super::*;
 use crate::ai::sana_colorize::service::{gated_service_for_test, test_ticket_for_test};
 use crate::colorize::{ColorizeMethod, ColorizeMode};
 
+mod light_v6_tests;
+
 fn fixture(ctx: &egui::Context) -> (crate::app::AppTestEnvForTest, Arc<SanaColorizeService>) {
     let mut app = crate::app::final_prepare::tests::app(ctx);
     app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
@@ -289,7 +291,13 @@ fn ai_colorize_prefetch_rejects_stale_entries_and_unfinished_color() {
 #[test]
 fn ai_colorize_processing_label_tracks_service_loading_edges() {
     let ctx = egui::Context::default();
-    let (app, service) = fixture(&ctx);
+    let (mut app, service) = fixture(&ctx);
+    app.fullscreen_idx = Some(0);
+    let ticket = crate::ai::sana_colorize::service::test_ticket_in_service_for_test(
+        &service,
+        TicketState::Waiting,
+    );
+    install(&mut app, &ctx, 0, pending(ticket), true);
     assert_eq!(app.ai_colorize_processing_label(), "AI 着色中");
     service.set_loading_sessions_for_test(true);
     assert_eq!(app.ai_colorize_processing_label(), "AI 着色の準備中");

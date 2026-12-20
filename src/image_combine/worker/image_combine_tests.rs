@@ -60,11 +60,14 @@ fn image_combine_shared_material_preparation_matches_original_decode_compose_cha
             crate::save_with_metadata::color_image_to_rgba(&expected)
         );
         // Re-materialization keeps the accepted snapshot, with no PDF analysis.
-        let reloaded = materializer.load(&item, &cancel).unwrap();
+        let reloaded = materializer.load(&mut item, &cancel).unwrap();
         assert_eq!(reloaded.pixels.pixels(), expected.pixels());
         cancel.store(true, Ordering::Relaxed);
         assert_eq!(
-            materializer.load(&item, &cancel).unwrap_err().to_string(),
+            materializer
+                .load(&mut item, &cancel)
+                .unwrap_err()
+                .to_string(),
             "キャンセルしました"
         );
         cancel.store(false, Ordering::Relaxed);
@@ -148,8 +151,8 @@ fn pixels() -> LoadedPixels {
 
 fn load_into(worker: &mut Worker, count: usize) {
     for id in 0..count {
-        let item = item(id);
-        let pixels = (worker.load)(&item, &worker.cancel).unwrap();
+        let mut item = item(id);
+        let pixels = (worker.load)(&mut item, &worker.cancel).unwrap();
         worker.items.insert(
             id,
             LoadedItem {
@@ -872,4 +875,67 @@ fn mangajanai_image_combine_write_keeps_actual_result_notes_for_each_source() {
         .unwrap();
     assert_eq!(results, vec![info, info]);
     assert!(results.iter().all(|result| result.note().is_some()));
+}
+
+#[test]
+fn ai_colorize_v6_image_combine_accepted_preview_decision_survives_save_reload() {
+    use crate::ai::sana_colorize::service::{Admission, SuspensionReason};
+    use crate::export_material::ai_colorize_v6_tests as fixture;
+    let (_, service) = fixture::services();
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("source.png");
+    fixture::write_source(&source);
+    let (accepted, _) = fixture::item(
+        &source,
+        crate::colorize::ColorizeMethod::LightV6Rgb,
+        &service,
+    );
+    service.set_admission(Admission::Suspended(SuspensionReason::Remote));
+    let mut materializer = crate::export_material::ExportMaterializer::new(None);
+    let mut worker = worker(Box::new(move |item, cancel| {
+        let loaded = materializer.load(item, cancel)?;
+        assert!(loaded.pixels.info.ai_colorize_skipped);
+        let image = RgbaImage::from_raw(
+            loaded.pixels.resolution()[0] as u32,
+            loaded.pixels.resolution()[1] as u32,
+            crate::save_with_metadata::color_image_to_rgba(&loaded.pixels),
+        )
+        .unwrap();
+        Ok(LoadedPixels {
+            info: loaded.pixels.info,
+            image,
+            decode_ms: loaded.decode_ms,
+            compose_ms: loaded.compose_ms,
+            guard: None,
+        })
+    }));
+    let (tx, commands) = mpsc::channel();
+    let (events, results) = mpsc::channel();
+    tx.send(Command::Prepare {
+        id: 0,
+        item: Box::new(accepted),
+    })
+    .unwrap();
+    drop(tx);
+    worker.run(commands, events, egui::Context::default());
+    assert!(matches!(
+        results.try_recv().unwrap(),
+        Event::Loaded { id: 0, .. }
+    ));
+    let preview = worker.items[&0].small.clone();
+    service.set_admission(Admission::Accepting("fixture-models".into()));
+    let (progress, _) = mpsc::channel();
+    let write = WriteSpec {
+        render: spec(1),
+        directory: directory.path().into(),
+        name: "joined".into(),
+        replace: None,
+        data_dir: directory.path().join("data"),
+        progress,
+    };
+    let (path, info) = worker.write(&write).unwrap().unwrap();
+    assert_eq!(info.len(), 1);
+    assert!(info[0].ai_colorize_skipped);
+    assert_eq!(image::open(path).unwrap().into_rgba8(), preview);
+    assert_eq!(service.export_lease_count_for_test(), 0);
 }

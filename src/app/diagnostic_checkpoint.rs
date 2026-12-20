@@ -28,7 +28,7 @@ impl App {
         if let Some(publisher) = &publisher {
             self.ai_runtime_init
                 .install_diagnostic_checkpoint(publisher.clone());
-            if let Some(service) = self.sana_colorize.service() {
+            for service in self.sana_colorize.services() {
                 service.install_diagnostic_checkpoint(publisher.clone());
             }
         }

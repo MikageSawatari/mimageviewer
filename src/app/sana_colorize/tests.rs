@@ -701,6 +701,7 @@ fn finish_plan(app: &App, result: Arc<AiColorizeResult>) -> FinalCompositePlan {
             p95_residual: None,
         }),
         ai_colorize: AiColorizeStage::Finish {
+            compose: crate::ai::sana_colorize::compose::AiCompose::Chroma,
             result,
             mix: app.effective_params(0).colorize.ai_mix,
         },

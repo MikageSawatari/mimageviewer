@@ -353,9 +353,11 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
             egui::RichText::new(
                 "画像を見るときの自動アップスケール・ノイズ除去と、白黒漫画モデル・AI 着色に効きます。\n\
              表示が重い、オンボード GPU、低スペック環境では「なし」を推奨します。\n\
-             軽量は高速汎用と漫画トーン保持モデルのみを使用し、ノイズ除去は実行しません。\n\
-             高画質では写真・イラスト・質感保持モデルとノイズ除去、白黒漫画モデルと AI 着色も使えます。\n\
-             追加モデルが無い場合は、確定後に取得の画面が開きます。\n\
+             軽量では高速汎用・漫画トーン保持モデルと AI 着色 (V6) を使えます。ノイズ除去は実行しません。\n\
+             高画質では写真・イラスト・質感保持モデルとノイズ除去、白黒漫画モデルと AI 着色 (Sana / V6) も使えます。\n\
+             AI 着色の Sana モデルには「高画質」が必要です。\n\
+             「高画質」を選び、その追加モデルが無い場合は、確定後に取得の画面が開きます。\n\
+             AI 着色のモデルは補正パネルか、拡張と診断の「AI 着色モデル」から別に追加します。\n\
              消しゴムや補正の被写体マスクなど編集ツールの AI、動画アップスケールは\n\
              この設定の影響を受けません。",
             )
@@ -9204,17 +9206,42 @@ pub(super) fn page_manga_addon(ui: &mut egui::Ui, state: &mut PreferencesState) 
 }
 
 pub(super) fn page_sana_colorize_addon(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    use crate::ai::sana_colorize::input::AiColorizeInputKind;
     (state.directml_display_starter)(ui.ctx());
     anchored(ui, state, "sana-colorize-addon/manage", |ui, state| {
-        let (download, remove, folder) = super::super::sana_colorize_addon::draw_preferences(
-            ui,
-            &state.sana_colorize_view,
-            state.settings.ai_feature_mode,
-        );
-        state.sana_colorize_download_requested |= download;
-        state.sana_colorize_remove_requested |= remove;
-        state.sana_colorize_folder_requested |= folder;
+        draw_ai_colorize_addon_preferences(ui, state, AiColorizeInputKind::Sana);
     });
+    ui.separator();
+    anchored(ui, state, "light-v6-colorize-addon/manage", |ui, state| {
+        draw_ai_colorize_addon_preferences(ui, state, AiColorizeInputKind::LightV6);
+    });
+}
+
+fn draw_ai_colorize_addon_preferences(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    model: crate::ai::sana_colorize::input::AiColorizeInputKind,
+) {
+    use crate::ai::sana_colorize::input::AiColorizeInputKind;
+    let view = match model {
+        AiColorizeInputKind::Sana => &state.sana_colorize_view,
+        AiColorizeInputKind::LightV6 => &state.light_v6_colorize_view,
+    };
+    let (download, remove, folder) = super::super::sana_colorize_addon::draw_preferences_for(
+        ui,
+        view,
+        state.settings.ai_feature_mode,
+        model,
+    );
+    if download {
+        state.sana_colorize_download_requested = Some(model);
+    }
+    if remove {
+        state.sana_colorize_remove_requested = Some(model);
+    }
+    if folder {
+        state.sana_colorize_folder_requested = Some(model);
+    }
 }
 
 /// 編集用追加パック (オノマトペ向けフォント + 被写体分離モデル) の管理ページ。
@@ -14794,6 +14821,168 @@ mod ai_model_info_tests {
         assert!(STARTS.with(|starts| starts.get()) > 0);
     }
 
+    fn ai_colorize_v6_preferences_fixture(installed: bool) -> PreferencesState {
+        let mut state = PreferencesState::for_commit(
+            &Settings::default(),
+            #[cfg(windows)]
+            &[],
+        );
+        let mut app = crate::app::setup_app_for_test();
+        app.sana_colorize_addon = crate::sana_colorize_addon::SanaColorizeAddon::new(
+            r"C:\mIV\addons\sana-colorize".into(),
+        );
+        app.light_v6_colorize_addon = crate::light_v6_colorize_addon::LightV6ColorizeAddon::new(
+            r"C:\mIV\addons\light-v6-colorize".into(),
+        );
+        let mut sana = crate::sana_colorize_addon::Snapshot::installed_for_test(1).state;
+        let mut v6 = crate::light_v6_colorize_addon::Snapshot::installed_for_test(1).state;
+        if let crate::sana_colorize_addon::InstallationState::Installed(models) = &mut sana {
+            models.bytes = 2_700_000_000;
+        }
+        if let crate::light_v6_colorize_addon::InstallationState::Installed(models) = &mut v6 {
+            models.bytes = 191_335_312;
+        }
+        app.sana_colorize_addon
+            .queue_completion_for_test(if installed {
+                sana
+            } else {
+                crate::sana_colorize_addon::InstallationState::Missing
+            });
+        app.light_v6_colorize_addon
+            .queue_completion_for_test(if installed {
+                v6
+            } else {
+                crate::light_v6_colorize_addon::InstallationState::Missing
+            });
+        app.sana_colorize_addon.poll();
+        app.light_v6_colorize_addon.poll();
+        use crate::ai::sana_colorize::input::AiColorizeInputKind;
+        state.sana_colorize_view = app.ai_colorize_preferences_view(AiColorizeInputKind::Sana);
+        state.light_v6_colorize_view =
+            app.ai_colorize_preferences_view(AiColorizeInputKind::LightV6);
+        assert_eq!(state.sana_colorize_view.size.is_some(), installed);
+        assert_eq!(state.light_v6_colorize_view.size.is_some(), installed);
+        state
+    }
+
+    #[test]
+    fn ai_colorize_v6_preferences_rows_route_download_remove_and_folder_to_model() {
+        use crate::ai::sana_colorize::input::AiColorizeInputKind;
+        for (label, installed) in [
+            ("ダウンロード", false),
+            ("削除", true),
+            ("フォルダを開く", true),
+        ] {
+            for (index, model) in [AiColorizeInputKind::Sana, AiColorizeInputKind::LightV6]
+                .into_iter()
+                .enumerate()
+            {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(1093.0, 1400.0))
+                    .build_ui_state(
+                        |ui, state| page_sana_colorize_addon(ui, state),
+                        ai_colorize_v6_preferences_fixture(installed),
+                    );
+                harness.run();
+                harness.get_by_label(super::super::super::sana_colorize_addon::DIALOG_TITLE);
+                harness.get_by_label("AI 着色モデル (V6)");
+                assert_eq!(
+                    harness
+                        .get_all_by_label(if installed {
+                            "導入済みです"
+                        } else {
+                            "未導入です"
+                        })
+                        .count(),
+                    2
+                );
+                harness
+                    .get_all_by_label(label)
+                    .nth(index)
+                    .expect("both model rows")
+                    .click();
+                harness.run();
+                let state = harness.state();
+                assert_eq!(
+                    state.sana_colorize_download_requested,
+                    (label == "ダウンロード").then_some(model)
+                );
+                assert_eq!(
+                    state.sana_colorize_remove_requested,
+                    (label == "削除").then_some(model)
+                );
+                assert_eq!(
+                    state.sana_colorize_folder_requested,
+                    (label == "フォルダを開く").then_some(model)
+                );
+            }
+        }
+    }
+
+    mod gpu_tests {
+        #[test]
+        fn ai_colorize_v6_preferences_rows_snapshots() {
+            use super::*;
+            let mut results = egui_kittest::SnapshotResults::default();
+            for (name, theme, installed) in [
+                (
+                    "preferences_ai_colorize_v6_missing_light",
+                    crate::os_theme::ResolvedTheme::Light,
+                    false,
+                ),
+                (
+                    "preferences_ai_colorize_v6_installed_dark",
+                    crate::os_theme::ResolvedTheme::Dark,
+                    true,
+                ),
+            ] {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(1093.0, 1400.0))
+                    .build_ui_state(
+                        move |ui, state| {
+                            crate::os_theme::apply_resolved(ui.ctx(), theme);
+                            page_sana_colorize_addon(ui, state);
+                        },
+                        ai_colorize_v6_preferences_fixture(installed),
+                    );
+                harness.run();
+                harness.snapshot(name);
+                results.extend(harness.take_snapshot_results());
+            }
+            results.unwrap();
+        }
+
+        #[test]
+        fn hq_preferences_mode_choices_available_snapshot_dark() {
+            use super::*;
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(620.0, 110.0))
+                .build_ui_state(
+                    |root_ui, selected| {
+                        crate::os_theme::apply_resolved(
+                            root_ui.ctx(),
+                            crate::os_theme::ResolvedTheme::Dark,
+                        );
+                        crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
+                            egui::CentralPanel::default().show(root_ui, |ui| {
+                                draw_ai_feature_modes(
+                                    ui,
+                                    selected,
+                                    crate::hq_model_addon::Admission::Downloaded,
+                                );
+                            });
+                        });
+                    },
+                    AiFeatureMode::HighQuality,
+                );
+            harness.run();
+            harness.snapshot("hq_preferences_mode_choices_available_dark");
+        }
+    }
+
     #[test]
     fn backend_gpu_information_shows_pending_failure_memory_kind_and_creation_route() {
         for theme in [
@@ -14931,37 +15120,6 @@ mod ai_model_info_tests {
                     page_editing_addon(ui, &mut state);
                 });
             }
-        }
-    }
-
-    mod gpu_tests {
-        use super::*;
-
-        #[test]
-        fn hq_preferences_mode_choices_available_snapshot_dark() {
-            let mut harness = crate::test_ui::builder()
-                .with_context_setup(crate::ui_fonts::configure_fonts)
-                .with_size(egui::vec2(620.0, 110.0))
-                .build_ui_state(
-                    |root_ui, selected| {
-                        crate::os_theme::apply_resolved(
-                            root_ui.ctx(),
-                            crate::os_theme::ResolvedTheme::Dark,
-                        );
-                        crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
-                            egui::CentralPanel::default().show(root_ui, |ui| {
-                                draw_ai_feature_modes(
-                                    ui,
-                                    selected,
-                                    crate::hq_model_addon::Admission::Downloaded,
-                                );
-                            });
-                        });
-                    },
-                    AiFeatureMode::HighQuality,
-                );
-            harness.run();
-            harness.snapshot("hq_preferences_mode_choices_available_dark");
         }
     }
 

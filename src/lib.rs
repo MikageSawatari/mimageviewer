@@ -123,6 +123,7 @@ pub mod derived_text;
 pub mod detached_window_geometry;
 pub(crate) mod feedback;
 pub mod hq_model_addon;
+pub mod light_v6_colorize_addon;
 pub(crate) mod main_drop_target;
 pub mod mangajanai_addon;
 pub mod mangajanai_trt_addon;

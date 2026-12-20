@@ -8794,10 +8794,13 @@ fn hash_adjust_color_ai_params(
         params.auto_mode.map(|mode| format!("{mode:?}")).hash(h);
         params.upscale_model.hash(h);
         params.denoise_model.hash(h);
-        // The Sana-input bit is fed only for AI colorize, so LUT/no-colorize keys keep
+        // The model input tag is fed only for AI colorize; Sana keeps its true byte,
+        // V6 uses a distinct byte, and LUT/no-colorize keys keep
         // the established stream (`mangajanai_hash_compatibility_and_availability_invalidation`).
-        if params.colorize.method == crate::colorize::ColorizeMethod::Ai {
-            true.hash(h);
+        match params.colorize.method.ai_model() {
+            Some(crate::ai::sana_colorize::input::AiColorizeInputKind::Sana) => true.hash(h),
+            Some(crate::ai::sana_colorize::input::AiColorizeInputKind::LightV6) => 2u8.hash(h),
+            None => {}
         }
         ai_feature_mode.hash(h);
         size_limits.hash(h);
@@ -12054,7 +12057,10 @@ pub(crate) enum AiJobPriority {
 /// 「UI THREAD HANG (推論ロック飢餓)」の止血になる (旧 per-job spawn 設計では
 /// UI スレッドが `is_loaded` / `load_model` を呼んでロックを待っていた)。
 pub(crate) struct AiJob {
-    pub(crate) sana_source: Option<Arc<egui::ColorImage>>,
+    pub(crate) sana_source: Option<(
+        crate::ai::sana_colorize::input::AiColorizeInputKind,
+        Arc<egui::ColorImage>,
+    )>,
     pub(crate) diagnostic: Option<JobLease>,
     pub(crate) canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
     pub(crate) job_id: u64,
@@ -14049,11 +14055,10 @@ fn build_passthrough_rendition_pixels(
         colorize_applicable_override,
         colorize_source,
     );
-    if colorize_applicability.applies
-        && params.colorize.method == crate::colorize::ColorizeMethod::Ai
-    {
+    if colorize_applicability.applies && params.colorize.method.is_ai() {
         if let Some(result) = ai_colorize_result {
-            pixels = Some(crate::ai::sana_colorize::compose::compose(
+            pixels = Some(crate::ai::sana_colorize::compose::compose_ai(
+                params.colorize.method.ai_compose().expect("AI composition"),
                 colorize_source,
                 result,
                 params.colorize.ai_mix,
@@ -20603,6 +20608,7 @@ pub struct App {
     pub(crate) depth_setup: crate::ui_dialogs::depth_addon::DepthSetup,
     pub(crate) hq_setup: crate::ui_dialogs::hq_model_addon::HqSetup,
     pub(crate) sana_colorize_addon: crate::sana_colorize_addon::SanaColorizeAddon,
+    pub(crate) light_v6_colorize_addon: crate::light_v6_colorize_addon::LightV6ColorizeAddon,
     pub(crate) sana_colorize_setup: Box<crate::ui_dialogs::sana_colorize_addon::SanaSetup>,
     sana_colorize: SanaColorizeApp,
     pub(crate) mangajanai_setup: Box<crate::ui_dialogs::mangajanai_addon::MangaSetup>,
@@ -21488,9 +21494,7 @@ impl Drop for App {
 
         self.ref_board_service.retire();
         // Export workers may retain an Arc; application shutdown still closes admission now.
-        if let Some(service) = self.sana_colorize.service() {
-            service.shutdown();
-        }
+        self.sana_colorize.shutdown();
         if let Some(pending) = self.tag_view_pending.take() {
             pending.cancel();
         }
@@ -23535,6 +23539,7 @@ impl App {
             depth_setup: Default::default(),
             hq_setup: Default::default(),
             sana_colorize_addon: Default::default(),
+            light_v6_colorize_addon: Default::default(),
             sana_colorize_setup: Default::default(),
             sana_colorize: Default::default(),
             mangajanai_setup: Default::default(),
@@ -92059,6 +92064,11 @@ impl App {
     pub(crate) fn book_ai_materials(&self) -> crate::books::BookAiMaterials {
         crate::books::BookAiMaterials {
             sana: self.sana_colorize.service().cloned(),
+            light_v6: Some(
+                self.sana_colorize.service_source_for(
+                    crate::ai::sana_colorize::input::AiColorizeInputKind::LightV6,
+                ),
+            ),
             selection: self.upscale_selection.capture(),
             canonical_dims: None,
             manager: Arc::clone(&self.ai_model_manager),
@@ -92112,8 +92122,9 @@ impl App {
             book_op_pending: self.book_op_pending.is_some() || self.book_structural_op.is_some(),
             sana_colorize_pending: self
                 .sana_colorize
-                .service()
-                .map_or(0, |service| service.pending_count()),
+                .services()
+                .map(|service| service.pending_count())
+                .sum(),
             local_ai_activity: self.local_ai_activity.load(Ordering::Acquire),
             trt_worker_starting: self
                 .ai_runtime_init
@@ -99270,11 +99281,14 @@ impl App {
             &self.mangajanai_addon.snapshot(),
             self.ai_size_limit_key(params),
         );
-        if params.colorize.method == crate::colorize::ColorizeMethod::Ai {
+        if params.colorize.method.is_ai() {
             runtime_hash_with(|h| {
                 use std::hash::Hash;
                 base.hash(h);
-                self.ai_colorize_availability().hash(h);
+                self.ai_colorize_availability_for(
+                    params.colorize.method.ai_model().expect("AI model"),
+                )
+                .hash(h);
             })
         } else {
             base
@@ -99578,12 +99592,18 @@ impl App {
             )
         });
         if let Some(queue) = self.ai_job_queue.as_ref() {
-            let sana_source = if params.colorize.method == crate::colorize::ColorizeMethod::Ai {
+            let sana_source = if params.colorize.method.is_ai() {
                 sana_source
                     .or_else(|| (!source_is_color_adjusted).then(|| Arc::clone(&source_image)))
             } else {
                 None
             };
+            let sana_source = sana_source.map(|pixels| {
+                (
+                    params.colorize.method.ai_model().expect("AI input kind"),
+                    pixels,
+                )
+            });
             let adjust_before_ai =
                 (!source_is_color_adjusted && !params.is_color_identity()).then_some(params);
             queue.enqueue(AiJob {
@@ -103052,6 +103072,12 @@ impl App {
     ///
     /// 所有権が必要な呼び出し側は `.clone()` する。毎フレーム呼ばれるので無用なクローンを避ける。
     pub(crate) fn effective_params(&self, idx: usize) -> &crate::adjustment::AdjustParams {
+        #[cfg(test)]
+        EFFECTIVE_PARAMS_CALLS_FOR_TEST.with(|count| {
+            if let Some(value) = count.get() {
+                count.set(Some(value + 1));
+            }
+        });
         resolve_effective_params(
             self.adjustment_page_params.get(&idx),
             || self.location_default_adjust_params(idx),
@@ -115764,8 +115790,10 @@ mod ai_1126_denoise_tests {
 fn run_final_ai_job(job: &AiJob) -> FinalAiResult {
     let _diagnostic_scope = crate::ai::diagnostic_observation::enter(job.diagnostic.clone());
     diagnostic_stage(&job.diagnostic, JobStage::ModelLoad);
-    let sana_input = job.sana_source.as_ref().map(|pixels| {
-        Arc::new(crate::ai::sana_colorize::input::SanaInput::from_edit_result(pixels))
+    let sana_input = job.sana_source.as_ref().map(|(kind, pixels)| {
+        Arc::new(
+            crate::ai::sana_colorize::input::SanaInput::from_edit_result_with_kind(pixels, *kind),
+        )
     });
     let job_id = job.job_id;
     let key = job.key;
@@ -120321,4 +120349,26 @@ mod playback_overflow_handoff_tests {
             assert_eq!(crate::settings::save_generation(), saved + 1);
         }
     }
+}
+
+#[cfg(test)]
+mod light_v6_b1_tests;
+
+#[cfg(test)]
+thread_local! {
+    static EFFECTIVE_PARAMS_CALLS_FOR_TEST: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_effective_params_count_for_test<T>(run: impl FnOnce() -> T) -> (T, usize) {
+    struct Restore(Option<usize>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            EFFECTIVE_PARAMS_CALLS_FOR_TEST.with(|count| count.set(self.0));
+        }
+    }
+    let _restore = Restore(EFFECTIVE_PARAMS_CALLS_FOR_TEST.with(|count| count.replace(Some(0))));
+    let result = run();
+    let calls = EFFECTIVE_PARAMS_CALLS_FOR_TEST.with(|count| count.get().unwrap());
+    (result, calls)
 }

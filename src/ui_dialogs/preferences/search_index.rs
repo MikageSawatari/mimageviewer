@@ -968,6 +968,20 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ["Sana", "カラー化", "漫画", "モデル", "ダウンロード", "削除"]
     ),
     entry!(
+        "light-v6-colorize-addon/manage",
+        SanaColorizeAddon,
+        "AI 着色モデル (V6)",
+        [
+            "LightV6",
+            "manga-light-colorizer",
+            "カラー化",
+            "漫画",
+            "モデル",
+            "ダウンロード",
+            "削除"
+        ]
+    ),
+    entry!(
         "editing-addon/manage",
         EditingAddon,
         "編集用追加ファイル",
@@ -2484,11 +2498,29 @@ mod tests {
                         "super::super::mangajanai_addon::draw_preferences(ui, &state.manga_view)"
                     ));
                     include_str!("../mangajanai_addon.rs")
-                } else if entry.anchor == "sana-colorize-addon/manage" {
+                } else if matches!(
+                    entry.anchor,
+                    "sana-colorize-addon/manage" | "light-v6-colorize-addon/manage"
+                ) {
+                    let (model, view) = if entry.anchor == "sana-colorize-addon/manage" {
+                        ("Sana", "sana_colorize_view")
+                    } else {
+                        ("LightV6", "light_v6_colorize_view")
+                    };
+                    let row_source = PAGES_SOURCE.split_once(entry.anchor).unwrap().1;
+                    assert_call_contains_argument(
+                        row_source,
+                        "draw_ai_colorize_addon_preferences",
+                        &format!("AiColorizeInputKind::{model}"),
+                    );
+                    assert!(
+                        PAGES_SOURCE
+                            .contains(&format!("AiColorizeInputKind::{model} => &state.{view}"))
+                    );
                     assert_call_contains_argument(
                         PAGES_SOURCE,
-                        "super::super::sana_colorize_addon::draw_preferences",
-                        "&state.sana_colorize_view",
+                        "super::super::sana_colorize_addon::draw_preferences_for",
+                        "ui,view,state.settings.ai_feature_mode,model",
                     );
                     include_str!("../sana_colorize_addon.rs")
                 } else if entry.anchor == "depth-addon/manage" {
@@ -3167,6 +3199,26 @@ mod tests {
         assert!(
             anchors_in_pages_source(PAGES_SOURCE).contains(&"folder/restore-cursor-on-revisit")
         );
+    }
+
+    #[test]
+    fn ai_colorize_v6_search_finds_each_models_management_row() {
+        for (query, anchor) in [
+            ("Sana", "sana-colorize-addon/manage"),
+            ("V6", "light-v6-colorize-addon/manage"),
+            ("LightV6", "light-v6-colorize-addon/manage"),
+            ("manga-light-colorizer", "light-v6-colorize-addon/manage"),
+        ] {
+            let results = search_preferences(query, test_tree_position);
+            assert!(
+                results
+                    .iter()
+                    .any(|entry| entry.page == PreferencesPage::SanaColorizeAddon
+                        && entry.anchor == anchor),
+                "{query}: {anchor}"
+            );
+            assert!(anchors_in_pages_source(PAGES_SOURCE).contains(&anchor));
+        }
     }
 
     #[test]

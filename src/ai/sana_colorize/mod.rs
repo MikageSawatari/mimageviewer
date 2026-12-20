@@ -6,6 +6,7 @@ pub(crate) mod compose;
 pub(crate) mod disk;
 pub(crate) mod input;
 pub(crate) mod key;
+pub(crate) mod light_v6;
 pub(crate) mod sampler;
 pub(crate) mod service;
 pub(crate) mod session;

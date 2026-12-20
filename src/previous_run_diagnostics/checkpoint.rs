@@ -38,6 +38,7 @@ pub enum DiagnosticModel {
     SubjectMatte,
     DepthDa3MonoLarge,
     SanaColorize,
+    LightV6Colorize,
     UserUpscale,
     UpscaleMangaJaNai2x1200p,
     UpscaleMangaJaNai2x1300p,
@@ -305,6 +306,18 @@ impl CheckpointPublisher {
             checkpoint.result_waiting_jobs,
         )
     }
+    #[cfg(test)]
+    pub(crate) fn jobs_for_test(&self) -> Vec<(JobMetadata, JobUpdate)> {
+        let checkpoint = super::capture_checkpoint(&self.0, &mut |_| {
+            let stamp = self.0.checkpoint.stamp();
+            (MemorySample::default(), stamp, stamp)
+        });
+        checkpoint
+            .jobs
+            .into_iter()
+            .map(|job| (job.metadata, job.update))
+            .collect()
+    }
     fn publish(&self, update: impl FnOnce(&mut Mailbox, Stamp)) {
         if self.0.state.load(Ordering::Acquire) != RUNNING {
             return;
@@ -371,16 +384,27 @@ impl CheckpointPublisher {
 
     /// Sana owns a separate inference request; it is never an upscale job.
     /// The source is the small one-byte luminance input held by the worker.
+    #[cfg(test)]
     pub(crate) fn begin_ai_colorize_job(
         &self,
         job_id: u64,
         source: [usize; 2],
         cancel: Arc<AtomicBool>,
     ) -> JobLease {
+        self.begin_ai_colorize_job_for_model(job_id, source, cancel, DiagnosticModel::SanaColorize)
+    }
+
+    pub(crate) fn begin_ai_colorize_job_for_model(
+        &self,
+        job_id: u64,
+        source: [usize; 2],
+        cancel: Arc<AtomicBool>,
+        model: DiagnosticModel,
+    ) -> JobLease {
         self.begin_job(
             JobMetadata {
                 job_id,
-                inference_model: Some(DiagnosticModel::SanaColorize),
+                inference_model: Some(model),
                 source: u32::try_from(source[0])
                     .ok()
                     .zip(u32::try_from(source[1]).ok())

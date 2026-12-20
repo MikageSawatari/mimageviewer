@@ -119,8 +119,32 @@ pub enum ColorizeMethod {
     #[default]
     Lut,
     Ai,
+    LightV6Chroma,
+    LightV6Rgb,
     #[serde(other)]
     Unknown,
+}
+
+impl ColorizeMethod {
+    pub(crate) fn ai_model(self) -> Option<crate::ai::sana_colorize::input::AiColorizeInputKind> {
+        use crate::ai::sana_colorize::input::AiColorizeInputKind;
+        match self {
+            Self::Ai => Some(AiColorizeInputKind::Sana),
+            Self::LightV6Chroma | Self::LightV6Rgb => Some(AiColorizeInputKind::LightV6),
+            Self::Lut | Self::Unknown => None,
+        }
+    }
+    pub fn is_ai(self) -> bool {
+        self.ai_model().is_some()
+    }
+    pub(crate) fn ai_compose(self) -> Option<crate::ai::sana_colorize::compose::AiCompose> {
+        use crate::ai::sana_colorize::compose::AiCompose;
+        match self {
+            Self::Ai | Self::LightV6Chroma => Some(AiCompose::Chroma),
+            Self::LightV6Rgb => Some(AiCompose::Rgb),
+            Self::Lut | Self::Unknown => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

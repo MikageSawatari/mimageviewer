@@ -333,7 +333,10 @@ mod tests {
         .unwrap()
     }
     #[test]
-    fn source_worker_materializes_saved_edit_snapshot_and_rejects_file_and_zip_animation() {
+    fn ai_colorize_v6_source_worker_materializes_saved_edit_snapshot_and_rejects_file_and_zip_animation()
+     {
+        use crate::ai::sana_colorize::service::{Admission, ClosedReason};
+        use crate::colorize::{ColorizeMethod, ColorizeMode};
         use std::io::Write;
         let mut app = crate::app::setup_app_for_test();
         let path = app.tmp.path().join("source.png");
@@ -408,54 +411,190 @@ mod tests {
             .unwrap();
         zip.write_all(&std::fs::read(&gif).unwrap()).unwrap();
         zip.finish().unwrap();
-        for source in [
-            crate::image_combine::CombineSourceRef::File { path: gif.clone() },
-            crate::image_combine::CombineSourceRef::ZipEntry {
-                zip_path: zip_path.clone(),
-                entry_name: "animation.gif".into(),
-            },
-        ] {
-            let mut captured = item(&mut app, &gif);
-            captured.source = match &source {
-                crate::image_combine::CombineSourceRef::File { path } => {
-                    crate::books::CompositeSource::File { path: path.clone() }
-                }
+        for method in [ColorizeMethod::Ai, ColorizeMethod::LightV6Rgb] {
+            for source in [
+                crate::image_combine::CombineSourceRef::File { path: gif.clone() },
                 crate::image_combine::CombineSourceRef::ZipEntry {
-                    zip_path,
-                    entry_name,
-                } => crate::books::CompositeSource::ZipEntry {
                     zip_path: zip_path.clone(),
-                    entry_name: entry_name.clone(),
+                    entry_name: "animation.gif".into(),
                 },
-                _ => unreachable!(),
-            };
-            let source = LoopAnimSource {
-                source,
-                composition_identity: None,
-                annotation_space: None,
-            };
-            let job = spawn(
-                source,
-                Arc::new(MaterialSnapshot::new(captured, Default::default())),
-                1280,
-                None,
-                crate::raw::RawDecodeContext::new(
+            ] {
+                let (sana, v6) = crate::export_material::ai_colorize_v6_tests::services();
+                let service = if method == ColorizeMethod::Ai {
+                    &sana
+                } else {
+                    &v6
+                };
+                service.set_admission(Admission::Closed(ClosedReason::Checking));
+                let (waited, wait_rx) = mpsc::channel();
+                service.observe_admission_wait_for_test(waited);
+                let mut captured = item(&mut app, &gif);
+                captured.edits.stage = crate::bake_stage::BakeStage::DisplayAdjust;
+                captured.edits.params.colorize.method = method;
+                captured.edits.params.colorize.mode = ColorizeMode::AllImages;
+                captured.edits.ai_colorize = Some(crate::books::BookAiColorizeSnapshot::preparing(
+                    Some(Arc::clone(service)),
+                ));
+                captured.source = match &source {
+                    crate::image_combine::CombineSourceRef::File { path } => {
+                        crate::books::CompositeSource::File { path: path.clone() }
+                    }
+                    crate::image_combine::CombineSourceRef::ZipEntry {
+                        zip_path,
+                        entry_name,
+                    } => crate::books::CompositeSource::ZipEntry {
+                        zip_path: zip_path.clone(),
+                        entry_name: entry_name.clone(),
+                    },
+                    _ => unreachable!(),
+                };
+                let source = LoopAnimSource {
+                    source,
+                    composition_identity: None,
+                    annotation_space: None,
+                };
+                let job = spawn(
+                    source,
+                    Arc::new(MaterialSnapshot::new(captured, Default::default())),
+                    1280,
+                    None,
+                    crate::raw::RawDecodeContext::new(
+                        app.raw_develop_executor.clone(),
+                        app.settings.raw_brightness,
+                    ),
+                    egui::Context::default(),
+                    0,
+                    Arc::new(app.local_ai_activity_lease()),
+                )
+                .unwrap();
+                let result = job.rx.recv_timeout(std::time::Duration::from_secs(5));
+                // A regression can block on Checking; cancel and drain its worker
+                // before failing so that the fixture cannot leave a waiting task.
+                job.cancel();
+                if result.is_err() {
+                    let _ = job.rx.recv_timeout(std::time::Duration::from_secs(5));
+                }
+                drop(job);
+                let error = result
+                    .expect("animation rejection must not wait for AI admission")
+                    .err()
+                    .expect("animation must be rejected");
+                assert_eq!(error, "アニメーション画像は素材にできません");
+                assert!(
+                    matches!(wait_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+                    "animation rejection must precede Checking admission for {method:?}"
+                );
+                assert_eq!(sana.export_lease_count_for_test(), 0);
+                assert_eq!(v6.export_lease_count_for_test(), 0);
+            }
+        }
+    }
+    #[test]
+    fn ai_colorize_v6_still_source_worker_holds_selected_lease_before_file_and_zip_decode() {
+        use crate::colorize::ColorizeMethod;
+        use std::io::Write;
+        use std::sync::atomic::AtomicUsize;
+        use std::time::Duration;
+
+        let app = crate::app::setup_app_for_test();
+        let path = app.tmp.path().join("still.png");
+        crate::export_material::ai_colorize_v6_tests::write_source(&path);
+        let zip_path = app.tmp.path().join("still.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        zip.start_file("still.png", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&std::fs::read(&path).unwrap()).unwrap();
+        zip.finish().unwrap();
+
+        for method in [ColorizeMethod::Ai, ColorizeMethod::LightV6Rgb] {
+            for zipped in [false, true] {
+                let (sana, v6) = crate::export_material::ai_colorize_v6_tests::services();
+                let service = if method == ColorizeMethod::Ai {
+                    &sana
+                } else {
+                    &v6
+                };
+                let (mut captured, _) =
+                    crate::export_material::ai_colorize_v6_tests::item(&path, method, service);
+                let source = if zipped {
+                    captured.source = crate::books::CompositeSource::ZipEntry {
+                        zip_path: zip_path.clone(),
+                        entry_name: "still.png".into(),
+                    };
+                    crate::image_combine::CombineSourceRef::ZipEntry {
+                        zip_path: zip_path.clone(),
+                        entry_name: "still.png".into(),
+                    }
+                } else {
+                    crate::image_combine::CombineSourceRef::File { path: path.clone() }
+                };
+                let source = LoopAnimSource {
+                    source,
+                    composition_identity: None,
+                    annotation_space: None,
+                };
+                let raw = crate::raw::RawDecodeContext::new(
                     app.raw_develop_executor.clone(),
                     app.settings.raw_brightness,
-                ),
-                egui::Context::default(),
-                0,
-                Arc::new(app.local_ai_activity_lease()),
-            )
-            .unwrap();
-            let error = job
-                .rx
-                .recv_timeout(std::time::Duration::from_secs(30))
-                .unwrap()
-                .err()
-                .unwrap();
-            assert_eq!(error, "アニメーション画像は素材にできません");
-            drop(job);
+                );
+                let cancel = Arc::new(AtomicBool::new(false));
+                let worker_cancel = cancel.clone();
+                let observed_leases = Arc::new(AtomicUsize::new(usize::MAX));
+                let worker_observed = observed_leases.clone();
+                let worker_service = service.clone();
+                let worker_other_service = if method == ColorizeMethod::Ai {
+                    v6.clone()
+                } else {
+                    sana.clone()
+                };
+                let worker_zip = zip_path.clone();
+                let moved_zip = zip_path.with_extension("moved");
+                let worker_moved_zip = moved_zip.clone();
+                let (done, rx) = mpsc::channel();
+                let worker = std::thread::spawn(move || {
+                    let result = crate::books::with_still_material_decode_observer_for_test(
+                        move || {
+                            assert_eq!(worker_other_service.export_lease_count_for_test(), 0);
+                            worker_observed.store(
+                                worker_service.export_lease_count_for_test(),
+                                Ordering::Release,
+                            );
+                            if zipped {
+                                // The checked descriptor owns its extracted bytes:
+                                // decoding must not reopen the original archive.
+                                std::fs::rename(&worker_zip, &worker_moved_zip).unwrap();
+                            }
+                        },
+                        || {
+                            prepare(
+                                source,
+                                &MaterialSnapshot::new(captured, Default::default()),
+                                1280,
+                                None,
+                                raw,
+                                &worker_cancel,
+                            )
+                        },
+                    );
+                    let _ = done.send(result);
+                });
+                let result = rx.recv_timeout(Duration::from_secs(5));
+                cancel.store(true, Ordering::Release);
+                let joined = worker.join();
+                if moved_zip.exists() {
+                    std::fs::rename(&moved_zip, &zip_path).unwrap();
+                }
+                joined.unwrap();
+                let (prepared, _) = result.unwrap().unwrap();
+                assert_eq!(prepared.image.resolution(), [32, 32]);
+                assert_eq!(
+                    observed_leases.load(Ordering::Acquire),
+                    1,
+                    "selected model lease must precede pixel decode: {method:?}, zip={zipped}"
+                );
+                assert_eq!(sana.export_lease_count_for_test(), 0);
+                assert_eq!(v6.export_lease_count_for_test(), 0);
+            }
         }
     }
     #[test]

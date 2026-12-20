@@ -9,6 +9,7 @@ use eframe::egui;
 pub enum AddonKind {
     MangaJaNai,
     SanaColorize,
+    LightV6Colorize,
     Tagger,
     Depth,
     Editing,
@@ -22,6 +23,7 @@ pub enum FootprintKey {
     /// User registrations have no reference measurement and expose no ID here.
     UserUpscale,
     SanaColorize,
+    LightV6Colorize,
     Tagger,
     Vlm,
     Asr,
@@ -253,6 +255,12 @@ fn table(key: FootprintKey) -> ModelFootprint {
             conditions: "持ち込みの拡大モデルは未計測です。",
         },
         FootprintKey::Tagger => image(1162.0, 82.0, SQUARE),
+        // Research V6 zero SAM / WD14, RTX 4090, DirectML, 512x512.
+        FootprintKey::LightV6Colorize => measured(
+            983.0,
+            PerImageMs(EstimateRange::single(30.0)),
+            "512×512、DirectML での推論の目安です。読み込みと前後の処理、初回の準備の時間は含みません。",
+        ),
         // Research ort-trial, RTX 4090, DirectML INT8, 512x736, 20 steps.
         // Resident increase is independent of the step-cache speed measurement.
         FootprintKey::SanaColorize => measured(
@@ -308,14 +316,28 @@ pub fn lookup_key(key: FootprintKey) -> ModelFootprint {
 }
 
 /// Display-only estimate; never probes the GPU or changes inference policy.
+#[cfg(test)]
 pub fn ai_colorize_gpu_memory_note(state: &AdapterDisplayState) -> Option<String> {
+    ai_colorize_gpu_memory_note_for(
+        super::sana_colorize::input::AiColorizeInputKind::Sana,
+        state,
+    )
+}
+
+pub(crate) fn ai_colorize_gpu_memory_note_for(
+    model: super::sana_colorize::input::AiColorizeInputKind,
+    state: &AdapterDisplayState,
+) -> Option<String> {
     let AdapterDisplayState::Ready(info) = state else {
         return None;
     };
-    // Sana's measured increase in this table (RTX 4090), plus 2 GB for display
-    // and other uses. Sub-PC2 (16 GB) recorded a colorize-only peak of 9,079 MiB.
-    // This estimate does not show a note for 12 GB-class GPUs.
-    let memory = lookup_key(FootprintKey::SanaColorize).gpu_memory_mib?;
+    // The selected model's measured increase, plus 2 GB for display and other
+    // uses. An unmeasured model does not get a guessed memory warning.
+    let key = match model {
+        super::sana_colorize::input::AiColorizeInputKind::Sana => FootprintKey::SanaColorize,
+        super::sana_colorize::input::AiColorizeInputKind::LightV6 => FootprintKey::LightV6Colorize,
+    };
+    let memory = lookup_key(key).gpu_memory_mib?;
     let threshold_bytes = ((memory.max + 2048.0) * 1024.0 * 1024.0) as u64;
     if info.dedicated_bytes == 0 || info.dedicated_bytes >= threshold_bytes {
         return None;
@@ -346,6 +368,7 @@ pub fn addon_entries(kind: AddonKind) -> &'static [(FootprintKey, &'static str)]
         ],
         AddonKind::Tagger => &[(Tagger, "AI タグ付け")],
         AddonKind::SanaColorize => &[(SanaColorize, "AI 着色")],
+        AddonKind::LightV6Colorize => &[(LightV6Colorize, "AI 着色 (V6)")],
         AddonKind::Depth => &[(Model(ModelKind::DepthDa3MonoLarge), "3D 写真")],
         AddonKind::Editing => &[
             (Model(ModelKind::InpaintMiGan), "消しゴム (MI-GAN)"),
@@ -585,6 +608,56 @@ mod tests {
             assert!(note.contains("目安（約 9 GB）"), "{note}");
         });
         assert!(ai_colorize_gpu_memory_note(&colorize_adapter(8192 * 1024 * 1024)).is_some());
+    }
+
+    #[test]
+    fn light_v6_gpu_memory_note_uses_own_footprint_and_omits_unmeasured_value() {
+        use super::super::sana_colorize::input::AiColorizeInputKind;
+        let state = colorize_adapter(8192 * 1024 * 1024);
+        assert!(ai_colorize_gpu_memory_note_for(AiColorizeInputKind::Sana, &state).is_some());
+        assert_eq!(
+            ai_colorize_gpu_memory_note_for(AiColorizeInputKind::LightV6, &state),
+            None
+        );
+        let replacement = ModelFootprint {
+            gpu_memory_mib: Some(EstimateRange::single(7.0 * 1024.0)),
+            ..lookup_key(FootprintKey::LightV6Colorize)
+        };
+        with_test_footprint(FootprintKey::LightV6Colorize, replacement, || {
+            let note = ai_colorize_gpu_memory_note_for(AiColorizeInputKind::LightV6, &state)
+                .expect("selected V6 estimate must be used");
+            assert!(note.contains("目安（約 9 GB）"), "{note}");
+        });
+        with_test_footprint(
+            FootprintKey::LightV6Colorize,
+            ModelFootprint {
+                gpu_memory_mib: None,
+                ..replacement
+            },
+            || {
+                assert_eq!(
+                    ai_colorize_gpu_memory_note_for(AiColorizeInputKind::LightV6, &state),
+                    None
+                )
+            },
+        );
+    }
+
+    #[test]
+    fn light_v6_footprint_preserves_measured_conditions() {
+        let entry = lookup_key(FootprintKey::LightV6Colorize);
+        assert_eq!(entry.gpu_memory_mib, Some(EstimateRange::single(983.0)));
+        assert_eq!(entry.machine_label, "RTX 4090");
+        let Some(ProcessingTime::PerImageMs(time)) = entry.processing else {
+            panic!("per-image estimate required");
+        };
+        assert_eq!(time, EstimateRange::single(30.0));
+        assert!(entry.conditions.contains("512×512"));
+        assert!(entry.conditions.contains("DirectML"));
+        assert_eq!(
+            addon_entries(AddonKind::LightV6Colorize),
+            &[(FootprintKey::LightV6Colorize, "AI 着色 (V6)")]
+        );
     }
 
     #[test]
