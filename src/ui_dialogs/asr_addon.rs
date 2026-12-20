@@ -524,3 +524,61 @@ mod help_admission_tests {
         assert!(!app.asr_setup.addon.is_scanning());
     }
 }
+
+#[cfg(test)]
+mod help_reserved_completion_tests {
+    use super::*;
+    #[test]
+    fn help_transcript_reserved_install_starts_original_target_once() {
+        use crate::ai::transcript_job_worker::{
+            TranscriptWorker, TranscriptWorkerCommand, with_spawn_for_test,
+        };
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let original = std::path::PathBuf::from("original.wav");
+        app.asr_setup.gpu = Probe::Ready(Ok(GpuDetection::Device(
+            crate::ai::asr_worker::GpuDecision {
+                device: Some(crate::ai::vlm_worker::Adapter {
+                    name: "fake".into(),
+                    luid: "00000000:00000001".into(),
+                    dedicated_bytes: 8589934592,
+                    software: false,
+                }),
+                vulkan_available: true,
+            },
+        )));
+        app.asr_setup.dialog = Some(Dialog::Downloading(TranscriptTargets {
+            paths: vec![original.clone().into()],
+            unsupported: 0,
+        }));
+        let finish = app
+            .asr_setup
+            .addon
+            .pending_install_for_test(AddonStatus::Valid {
+                model_id: "fake".into(),
+                bytes: 1,
+                model_path: "fake.gguf".into(),
+                mmproj_path: None,
+            });
+        app.open_help_ask(&ctx);
+        assert_eq!(
+            app.help_ask.as_ref().unwrap().mode,
+            crate::help_ask::Mode::SearchOnly(Some(crate::help_ask::SearchOnlyReason::JobRunning))
+        );
+        let (worker, commands, _events) = TranscriptWorker::test_channels(std::sync::Arc::new(
+            std::sync::atomic::AtomicBool::new(false),
+        ));
+        with_spawn_for_test(worker, || {
+            finish();
+            app.poll_asr_setup(&ctx);
+            app.poll_asr_setup(&ctx);
+            assert!(app.help_ask.is_some());
+            assert!(app.transcript_job.is_some());
+            let TranscriptWorkerCommand::Item(target) = commands.try_recv().unwrap() else {
+                panic!("expected item")
+            };
+            assert_eq!(target.path, original);
+            assert!(commands.try_recv().is_err());
+        });
+    }
+}

@@ -1,5 +1,52 @@
 # §1.1124 段 B の実装引き渡し (2026-12-20)
 
+## 初回指摘への修正 (開始 HEAD 1f156b801)
+
+以下は修正とテストの記述だけ。ビルド・テスト・整形・モデル・アプリの実行、コミット、他 agent への依頼は行っていない。
+
+| 番号 | 変更ファイルと内容 | 追加・更新したテスト |
+| --- | --- | --- |
+| P1-1 | `ui_dialogs/caption_job.rs`・`transcript_job.rs` の start からヘルプ中の拒否を除去し、新規受付に明示。`vlm_addon.rs`・`asr_addon.rs` から実際の start/advance まで通す回帰を追加。`addon.rs` と `ai/caption_job_worker.rs`・`transcript_job_worker.rs` の test 専用差替えで、取得完了と worker を偽装する。 | `help_caption_reserved_install_starts_original_target_once`、`help_transcript_reserved_install_starts_original_target_once`、`help_rejects_new_caption_requests_at_admission`、`help_rejects_new_transcript_requests_at_admission` |
+| P1-2 | `crates/vlm-worker/tools/chat-reference.cpp` に nlohmann の直接 include。直接利用する `src/chat.cpp` にも追加。他の新規 C++ は JSON 型を公開する framing.h 経由または JSON の利用なし。 | CTest の既存 reference target が対象。今回はビルドしていない。 |
+| P2-3 | `tests/ui_snapshot.rs` の2ラベルの化けを修正し、TextInput の矩形も画面内か調べる。 | `help_ask_chat_small_screen` を更新 |
+| P2-4 | `src/help_ask_chat.rs` の準備の直列手順を `prepare_client` にまとめ、実処理と fake が同じ終了確認を通る。 | `help_prepare_close_stops_at_each_boundary`、`help_prepare_hello_load_failure_answers_queued_question_once`、`help_close_after_terms_never_starts_answer`、`help_answer_phase_question_failures_preserve_client_fatal_retires` |
+| P2-5 | `tests/support/vlm_fake_worker.rs` の chat fatal 応答に秘密の目印を含む error 詳細を追加。`ai/worker_transport.rs` の stderr 読取処理を共用関数にし、読取 thread 内で capture する検査を追加。 | `help_fatal_detail_is_not_copied_by_product_failure_path`、`chat_stderr_capture_observes_reader_thread_output`。実 worker の `chat-error-privacy` は継続利用 |
+| P2-6 | `help_chat_product_eval` を `gpu_tests` 子モジュールへ移動。`ai/chat_worker.rs::load` に既存 fixture の fake 判別と GPU 所属 assert を追加。 | nextest の既存 `gpu_tests` filter に所属。通常の cargo test の評価コマンドは変更なし |
+| P3-7 | `ui_dialogs/help_ask.rs` で QuestionFailed の注意と高さ予約を同じ条件で省略する。 | `help_question_failed_omits_caution_and_reserved_height` |
+| P3-8 | `help_ask_chat.rs` で answer を trim し、空なら NoCitation。 | `help_blank_answer_is_no_citation_and_nonblank_is_trimmed` |
+| P3-9 | `ui_dialogs/help_ask.rs` で根拠なしの文、場所、トラブルシューティング・FAQ の順にする。 | `help_declined_places_precede_troubleshooting_and_faq` |
+| P3-10 | `ai/chat_worker.rs` の first_complete を ok/truncated だけで更新。 | `chat_input_too_long_keeps_first_inference_budget` |
+| P3-11 | `help_ask.rs` で準備失敗ログ・Ready より先に exit を確認する。 | `help_closed_preparation_does_not_log_failure_or_emit_ready` |
+| P3-12 | `chat-reference.cpp` で制御トークン表記を含む system/user の両方を製品 tokenize に渡し、固定境界以外に制御 ID が増えないことを比較する。 | 既存 `chat-fixed-template-byte-token-reference` の検査を強化 (未実行) |
+
+### P1-1 の受付一覧
+
+- 説明文の `request_create_ai_captions` → `caption_creation_disabled_reason` → `caption_creation_admission_reason`。
+- 対象指定・フォルダ対象の合流 `request_create_ai_captions_for_targets` → 同 admission。
+- モデル準備の直接入口 `request_vlm_caption_setup` → `request_vlm_caption_setup_targets`。
+- 文字起こしの `request_create_transcripts` → `transcript_creation_disabled_reason`。
+- モデル準備の直接入口 `request_asr_setup`。
+- 既存の共通モーダル受付と文書オープン受付は引き続き使用する。
+
+setup 入口の既存テスト `help_window_rejects_new_caption_setup_before_probe` と
+`help_window_rejects_new_transcript_setup_before_probe` も対象。
+予約の回帰は「取得中の対象保持 → 段 A でヘルプ成立 → 同じ窓を残して Installed を poll →
+元の対象の Item が1件だけ送信」を調べる。worker は実プロセスを使わない test_channels に差し替え、
+重複 start は test 専用差替えが失敗させる。
+
+### P2-3 の文字化けの修正一覧
+
+`tests/ui_snapshot.rs::help_ask_chat_small_screen` のボタンラベル2個。
+4個の疑問符だったものを「質問する」、3個の疑問符だったものを「閉じる」に戻した。
+HEAD の段 B で追加された10ファイルと、変更されたファイルを含む35パスを読み、Rust・C++・header・
+Markdown・HTML の連続した疑問符と Unicode 置換文字を検索した。上記修正後に他の候補はなかった。
+
+stderr の thread 内 capture のテストは、合成行が実際に観測されることを確かめる正の対照である。
+caller thread の capture で stderr が検証できるとは扱わない。実 worker の秘密の漏れは
+既存の PowerShell 検査で確認し、fake の error 詳細は製品 answer_question の失敗処理を通して確認する。
+
+静的確認はエンコーディングの検索と `git diff --check` のみ。追加・更新したテストはすべて未実行。
+
 開始 HEAD は `0ce585dec`。この worktree だけを編集した。設計書は変更していない。
 ビルド・テスト・整形・CTest・worker・モデル・製品アプリの実行はしていない。
 コミット・branch 切替・stash・reset・他 agent / モデルへの依頼もしていない。
@@ -34,7 +81,8 @@ vendor と snapshot PNG、製品ページ、privacy.html、backlog は変更し�
   安い理由を先に調べ、該当しなければ既存 ensure_checked を使い、poll_vlm_setup から結果を渡す。
   Windows 以外は段 A。DirectML の所有者には触れていない。
 - `src/ui_dialogs/caption_job.rs`、`transcript_job.rs`:
-  作成開始の所有境界でヘルプ中を拒否する。setup の要求入口にも同じ拒否を置く。
+  新規作成の受付と setup の要求入口でヘルプ中を拒否する。
+  受け付け済みの予約が取得完了で start_*_job に届く経路は、ヘルプ中もそのまま進める。
 - `src/ui_dialogs/help_ask.rs`、`mod.rs`、`src/lib.rs`、`tests/ui_snapshot.rs`:
   答え、注意、理由、モデル設定への導線、作業中の表示と snapshot fixture。
   設定はヘルプを drop してから AiCaption を開く。段 A の renderer と既存文言は維持する。

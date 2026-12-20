@@ -254,11 +254,17 @@ fn run_session_with_factory<'a>(
                 Mode::Chat
             }
             Err(()) => {
+                if lifetime.exit.load(Ordering::Acquire) {
+                    return;
+                }
                 crate::logger::log("help: chat preparation failed");
                 Mode::SearchOnly(Some(SearchOnlyReason::LlmFailed))
             }
         },
     };
+    if lifetime.exit.load(Ordering::Acquire) {
+        return;
+    }
     if events.send(Event::Ready(mode)).is_err() {
         return;
     }

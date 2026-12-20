@@ -62,6 +62,8 @@ enum State {
 
 /// One process per help window; all waits run on its session thread.
 pub struct ChatWorkerClient {
+    #[cfg(test)]
+    test_fake_worker: bool,
     _child: JobChild,
     kill: KillHandle,
     writer: Option<mpsc::SyncSender<Vec<u8>>>,
@@ -120,6 +122,8 @@ impl ChatWorkerClient {
                 }
             })?;
         Ok(Self {
+            #[cfg(test)]
+            test_fake_worker: super::vlm_worker::tests::is_fake_worker(executable),
             _child: child,
             kill,
             writer: Some(writer_tx),
@@ -201,6 +205,10 @@ impl ChatWorkerClient {
         if !matches!(self.state, State::Unloaded) {
             return Err(WorkerError::Unavailable);
         }
+        #[cfg(test)]
+        if !self.test_fake_worker {
+            crate::test_gpu_group::assert_gpu_test_group();
+        }
         let mut header = match serde_json::to_value(request) {
             Ok(header) => header,
             Err(_) => return self.fail(WorkerError::Protocol("invalid chat response".into())),
@@ -262,9 +270,11 @@ impl ChatWorkerClient {
         if response["seq"].as_u64() != Some(seq) || response["kind"].as_str() != Some(kind) {
             return self.fail(WorkerError::Protocol("chat correlation mismatch".into()));
         }
-        self.state = State::Loaded {
-            first_complete: false,
-        };
+        if matches!(response["status"].as_str(), Some("ok" | "truncated")) {
+            self.state = State::Loaded {
+                first_complete: false,
+            };
+        }
         match response["status"].as_str() {
             Some("truncated" | "input_too_long") => Ok(None),
             Some("ok") => {
@@ -317,7 +327,7 @@ mod tests {
         )
         .unwrap()
     }
-    fn loaded(mode: &str) -> ChatWorkerClient {
+    pub(super) fn loaded(mode: &str) -> ChatWorkerClient {
         let mut c = client(mode, Timeouts::default());
         c.hello().unwrap();
         c.load(&LoadRequest {
@@ -439,6 +449,39 @@ mod timeout_phase_tests {
             };
             assert_eq!(result, Err(WorkerError::Timeout));
             assert!(!c.is_usable());
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn fake_loaded_for_test(mode: &str) -> ChatWorkerClient {
+    tests::loaded(mode)
+}
+
+#[cfg(test)]
+mod first_inference_tests {
+    use super::*;
+    #[test]
+    fn chat_input_too_long_keeps_first_inference_budget() {
+        let mut c = tests::loaded("input_too_long");
+        for _ in 0..2 {
+            assert!(c.complete("terms", "S", "U").unwrap().is_none());
+            assert!(matches!(
+                c.state,
+                State::Loaded {
+                    first_complete: true
+                }
+            ));
+        }
+        for mode in ["ok", "truncated"] {
+            let mut c = tests::loaded(mode);
+            c.complete("terms", "S", "U").unwrap();
+            assert!(matches!(
+                c.state,
+                State::Loaded {
+                    first_complete: false
+                }
+            ));
         }
     }
 }

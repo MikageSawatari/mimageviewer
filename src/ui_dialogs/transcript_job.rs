@@ -278,6 +278,9 @@ impl App {
         &self,
         background: bool,
     ) -> Option<&'static str> {
+        if self.help_ask.is_some() {
+            return Some("マニュアルに質問の窓を閉じてから作成してください");
+        }
         if self.remote_session_blocks_local_control() {
             return Some("リモート閲覧中は文字起こしを作れません");
         }
@@ -329,9 +332,6 @@ impl App {
         targets: TranscriptTargets,
         config: TranscriptWorkerConfig,
     ) {
-        if self.help_ask.is_some() {
-            return;
-        }
         if self.transcript_delete.is_some()
             || self.transcript_job.is_some()
             || targets.paths.is_empty()
@@ -961,5 +961,26 @@ mod tests {
             });
         harness.run_steps(4);
         harness.snapshot("transcript_job_progress");
+    }
+}
+
+#[cfg(test)]
+mod help_new_request_tests {
+    use super::*;
+    #[test]
+    fn help_rejects_new_transcript_requests_at_admission() {
+        let mut app = crate::app::setup_app_for_test();
+        let (window, _commands, _events, _) = crate::help_ask::test_window(None);
+        app.help_ask = Some(window);
+
+        for background in [false, true] {
+            assert!(
+                app.transcript_creation_disabled_reason(background)
+                    .is_some()
+            );
+            app.request_create_transcripts(&egui::Context::default(), background);
+        }
+
+        assert!(app.transcript_job.is_none());
     }
 }

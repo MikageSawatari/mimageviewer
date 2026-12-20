@@ -180,7 +180,7 @@ fn main() {
             let response_type = if mode == "wrong-type" { "caption" } else { "complete" };
             let status = match mode.as_str() { "fatal" => "fatal", "truncated" => "truncated", "input_too_long" => "input_too_long", _ => "ok" };
             let text = if mode == "bad-json" { "bad" } else if requested == "terms" { "[\"help\"]" } else { r#"{"found":true,"answer":"answer","cited":[1]}"# };
-            send(&mut output, &format!(r#"{{"type":"{response_type}","seq":{seq},"kind":"{kind}","status":"{status}","text":{},"prompt_tokens":12,"generated_tokens":8,"wall_s":0.1}}"#, quote_json(text)), &[]);
+            send(&mut output, &format!(r#"{{"type":"{response_type}","seq":{seq},"kind":"{kind}","status":"{status}","error":"WORKER_DETAIL_PRIVATE_MARKER","text":{},"prompt_tokens":12,"generated_tokens":8,"wall_s":0.1}}"#, quote_json(text)), &[]);
         } else if kind.starts_with("\"caption\"") {
             let id = integer(&json, "request_id");
             let width = integer(&json, "width");

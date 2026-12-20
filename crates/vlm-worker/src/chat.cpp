@@ -3,6 +3,7 @@
 #include "devices.h"
 #include "greedy.h"
 #include "build_identity.h"
+#include <nlohmann/json.hpp>
 #include <chrono>
 #include <algorithm>
 #include <memory>

@@ -340,6 +340,9 @@ impl App {
     }
 
     fn caption_creation_admission_reason(&self) -> Option<&'static str> {
+        if self.help_ask.is_some() {
+            return Some("マニュアルに質問の窓を閉じてから作成してください");
+        }
         if self.remote_session_blocks_local_control() {
             return Some("リモート閲覧中は AI 説明文を作れません");
         }
@@ -424,9 +427,6 @@ impl App {
         targets: CaptionTargets,
         config: CaptionWorkerConfig,
     ) {
-        if self.help_ask.is_some() {
-            return;
-        }
         if self.remote_session_blocks_local_control() {
             self.show_feedback_result(
                 "リモート閲覧中は AI 説明文を作れません".into(),
@@ -1867,5 +1867,26 @@ mod gpu_tests {
             snapshots.extend(harness.take_snapshot_results());
         }
         snapshots.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod help_new_request_tests {
+    use super::*;
+    #[test]
+    fn help_rejects_new_caption_requests_at_admission() {
+        let mut app = crate::app::setup_app_for_test();
+        let (window, _commands, _events, _) = crate::help_ask::test_window(None);
+        app.help_ask = Some(window);
+        assert!(app.caption_creation_admission_reason().is_some());
+        for background in [false, true] {
+            assert!(app.caption_creation_disabled_reason(background).is_some());
+            app.request_create_ai_captions(&egui::Context::default(), background);
+        }
+        app.request_create_ai_captions_for_targets(
+            &egui::Context::default(),
+            vec![PathBuf::from("fake.png")].into(),
+        );
+        assert!(app.caption_job.is_none());
     }
 }

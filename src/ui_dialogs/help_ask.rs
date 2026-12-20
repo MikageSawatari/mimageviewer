@@ -96,7 +96,8 @@ fn draw_window(
                 .interact_size
                 .y
                 .max(ui.text_style_height(&egui::TextStyle::Body));
-            let caution = matches!(mode, crate::help_ask::Mode::Chat);
+            let caution = matches!(mode, crate::help_ask::Mode::Chat)
+                && !result.is_some_and(|r| r.status == crate::help_ask::AnswerStatus::QuestionFailed);
             let caution_text = "答えはマニュアルの抜粋から AI が作ったもので、誤りがあり得ます。";
             let caution_height = if caution { ui.fonts_mut(|f| f.layout(caution_text.into(), egui::TextStyle::Body.resolve(ui.style()), ui.visuals().weak_text_color(), ui.available_width())).size().y + ui.spacing().item_spacing.y } else { 0.0 };
             let reserved = row * 2.0 + ui.spacing().item_spacing.y * 3.0 + caution_height;
@@ -124,8 +125,6 @@ fn draw_window(
                         if let Some(answer) = &result.answer { ui.label(answer); }
                         if declined {
                             ui.label("マニュアルに、はっきりした答えが見つかりませんでした。近い場所:");
-                            manual_link(ui, "トラブルシューティング", "troubleshooting.html", None, open_url);
-                            manual_link(ui, "よくある質問", "faq.html", None, open_url);
                         }
                         if result.places.is_empty() && !declined {
                             ui.label("マニュアルに、近い場所が見つかりませんでした");
@@ -150,6 +149,10 @@ fn draw_window(
                                     open_url(&crate::help_ask::place_url(place));
                                 }
                             }
+                        }
+                        if declined {
+                            manual_link(ui, "トラブルシューティング", "troubleshooting.html", None, open_url);
+                            manual_link(ui, "よくある質問", "faq.html", None, open_url);
                         }
                     }
                 });
@@ -502,4 +505,95 @@ pub fn draw_help_ask_chat_snapshot_fixture(ctx: &egui::Context) {
         false,
         &mut |_| {},
     );
+}
+
+#[cfg(test)]
+mod revision_render_tests {
+    use super::*;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    static PAGES: &[help_index::HelpPage] = &[help_index::HelpPage {
+        id: "p",
+        title: "help",
+        sections: &[help_index::HelpSection {
+            id: "p#a",
+            heading: "basis",
+            parts: &["help"],
+            aliases: &[],
+        }],
+    }];
+    fn result(status: crate::help_ask::AnswerStatus) -> HelpAskResult {
+        HelpAskResult {
+            status,
+            places: vec![help_index::SectionRef {
+                page: &PAGES[0],
+                section: &PAGES[0].sections[0],
+                score: 1.0,
+            }],
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn help_question_failed_omits_caution_and_reserved_height() {
+        let mut close_rows = Vec::new();
+        for mode in [
+            crate::help_ask::Mode::Chat,
+            crate::help_ask::Mode::SearchOnly(None),
+        ] {
+            let result = result(crate::help_ask::AnswerStatus::QuestionFailed);
+            let mut h = crate::test_ui::builder()
+                .with_size(egui::vec2(1093.0, 614.0))
+                .build_ui(|ui| {
+                    draw_window(
+                        ui.ctx(),
+                        &mut "help".into(),
+                        &HelpAskPhase::Idle,
+                        Some(&result),
+                        mode,
+                        false,
+                        false,
+                        &mut |_| {},
+                    );
+                });
+            h.run_steps(6);
+            assert!(
+                h.query_by_label(
+                    "答えはマニュアルの抜粋から AI が作ったもので、誤りがあり得ます。"
+                )
+                .is_none()
+            );
+            close_rows.push(h.get_by_label("閉じる").rect());
+        }
+        assert_eq!(close_rows[0], close_rows[1]);
+    }
+    #[test]
+    fn help_declined_places_precede_troubleshooting_and_faq() {
+        for status in [
+            crate::help_ask::AnswerStatus::ModelDeclined,
+            crate::help_ask::AnswerStatus::NoCitation,
+        ] {
+            let result = result(status);
+            let mut h = crate::test_ui::builder().build_ui(|ui| {
+                draw_window(
+                    ui.ctx(),
+                    &mut "help".into(),
+                    &HelpAskPhase::Idle,
+                    Some(&result),
+                    crate::help_ask::Mode::Chat,
+                    false,
+                    false,
+                    &mut |_| {},
+                );
+            });
+            h.run_steps(6);
+            let decline = h
+                .get_by_label("マニュアルに、はっきりした答えが見つかりませんでした。近い場所:")
+                .rect();
+            let heading = h.get_by_label("マニュアルの場所").rect();
+            let place = h.get_by_label("help > basis").rect();
+            let trouble = h.get_by_label("トラブルシューティング").rect();
+            let faq = h.get_by_label("よくある質問").rect();
+            assert!(decline.max.y <= heading.min.y && heading.max.y <= place.min.y);
+            assert!(place.max.y <= trouble.min.y && trouble.max.y <= faq.min.y);
+        }
+    }
 }

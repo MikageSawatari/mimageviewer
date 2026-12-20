@@ -7402,8 +7402,10 @@ fn help_ask_chat_small_screen() {
         .with_context_setup(|ctx| { install_app_fonts(ctx); mimageviewer::os_theme::apply_resolved(ctx, mimageviewer::os_theme::ResolvedTheme::Light); })
         .build_ui(|ui| mimageviewer::draw_help_ask_chat_snapshot_fixture(ui.ctx()));
     h.run_steps(6);
-    for label in ["????", "???"] {
+    for label in ["質問する", "閉じる"] {
         assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0,614.0)).contains_rect(h.get_by_label(label).rect()));
     }
+    let input = h.get_by_role(egui::accesskit::Role::TextInput).rect();
+    assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0,614.0)).contains_rect(input));
     h.snapshot("help_ask_chat_small_screen");
 }

@@ -127,6 +127,14 @@ pub fn spawn_caption_worker(
     cancel: Arc<AtomicBool>,
     repaint: egui::Context,
 ) -> io::Result<CaptionWorker> {
+    #[cfg(test)]
+    if let Some(worker) = TEST_SPAWN.with_borrow_mut(|slot| {
+        slot.as_mut()
+            .map(|q| q.pop_front().expect("duplicate job start"))
+    }) {
+        return Ok(worker);
+    }
+
     let (commands, command_rx) = mpsc::channel();
     let (event_tx, events) = mpsc::channel();
     let lifetime = Arc::new(WorkerLifetime::default());
@@ -1604,4 +1612,24 @@ mod tests {
             CaptionWorkerEvent::Finished(Ok(()))
         ));
     }
+}
+
+#[cfg(test)]
+std::thread_local! { static TEST_SPAWN: std::cell::RefCell<Option<std::collections::VecDeque<CaptionWorker>>> = const { std::cell::RefCell::new(None) }; }
+#[cfg(test)]
+pub(crate) fn with_spawn_for_test<T>(worker: CaptionWorker, run: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_SPAWN.with_borrow_mut(|s| *s = None);
+        }
+    }
+    TEST_SPAWN.with_borrow_mut(|s| {
+        assert!(s.is_none());
+        *s = Some([worker].into());
+    });
+    let _reset = Reset;
+    let result = run();
+    TEST_SPAWN.with_borrow(|s| assert!(s.as_ref().unwrap().is_empty(), "job never started"));
+    result
 }

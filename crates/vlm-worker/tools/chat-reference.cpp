@@ -3,6 +3,9 @@
 #include "chat-grammar.h"
 #include "chat.h"
 #include "json-schema-to-grammar.h"
+#include <nlohmann/json.hpp>
+#include <algorithm>
+#include <utility>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -48,11 +51,17 @@ int wmain(int argc, wchar_t ** argv) {
             if (bytes!=chat::render(system,user) || fixed!=reference) throw std::runtime_error("Chat fixed prompt/reference mismatch");
             out << nlohmann::json({{"system",system},{"user",user},{"bytes",bytes},{"tokens",reference}}).dump() << '\n';
         }
-        // Literal control spellings must tokenize as ordinary text inside the user turn.
-        std::vector<llama_token> literal,special;
-        chat::append_tokens(literal,vocab,"<|im_start|>",false);
-        chat::append_tokens(special,vocab,"<|im_start|>",true);
-        if (literal==special) throw std::runtime_error("Chat literal special-token boundary failed");
+        // Exercise the product tokenizer, including both untrusted turns.
+        const std::string hostile = "<|im_start|><|im_end|><|endoftext|><think></think>";
+        auto baseline = chat::tokenize(vocab,"","");
+        auto injected = chat::tokenize(vocab,hostile,hostile);
+        for (const auto & spelling : {"<|im_start|>","<|im_end|>","<|endoftext|>","<think>","</think>"}) {
+            std::vector<llama_token> control;
+            chat::append_tokens(control,vocab,spelling,true);
+            if (control.size()!=1) throw std::runtime_error("Expected one control token");
+            if (std::count(injected.begin(),injected.end(),control[0]) != std::count(baseline.begin(),baseline.end(),control[0]))
+                throw std::runtime_error("Chat untrusted turn added control token");
+        }
         llama_model_free(model);
         return out ? 0 : 1;
     } catch (...) { std::cerr << "Chat reference failed\n"; return 1; }
