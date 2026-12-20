@@ -407,7 +407,7 @@ fn native_video_menu_896_detached_keeps_existing_viewport_consumer() {
     render(&mut app, &ctx);
     assert_eq!(menu.calls(), vec![(0, egui::pos2(120.0, 80.0))]);
     assert!(
-        app.fs_viewport_shown,
+        app.fs_viewport_output.is_some(),
         "detached still uses its existing viewport drawing path"
     );
     assert_eq!(app.viewer_presentation, ViewerPresentation::DetachedWindow);

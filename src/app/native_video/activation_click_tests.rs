@@ -835,7 +835,12 @@ fn activation_1149_video_consumed_release_survives_sibling_park_without_snapshot
                 image.visible_indices = vec![0];
                 image.fullscreen_idx = Some(0);
                 image.viewer_presentation = ViewerPresentation::DetachedWindow;
-                image.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+                image.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+                    window_id: image
+                        .detached_viewer_window_id()
+                        .or_else(|| image.active_detached_window_id())
+                        .expect("fixture owns detached output"),
+                });
             });
         app.with_active_viewer_context(|image| {
             assert!(!image.current_context_owns_native_video_output());

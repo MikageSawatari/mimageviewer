@@ -417,3 +417,24 @@ T4 に「初回の S→D の F12 で、旧 S を可視化した場合はその�
 borderless・pointer を新窓へ持ち越さない」。T12 に「mount 終了後の `ListInMain` の消費で、同じ `Detached(w)` が Preparing →
 Closing になる」(archive_root_list_fallback_tests.rs 593〜620 のシナリオ。`frame()` は active update までなので、root 末尾の
 製品側判定も通す)。
+
+### 9.10 実装メモ (2026-12-20)
+
+状態: **実装済み・コンパイル/テスト未実行・Astra の実装レビュー前**。利用者指示により cargo は引数なしの `cargo fmt` 以外を実行しない。共有 runner でのビルド・テスト・T1 RED 確認は設計担当が行う。実機起動・検証バイナリ作成・コミットは行わない。
+
+- `src/app/shown_viewport_output.rs` が型と `presentation` / `viewport_id` / `owner_context` / `same_output` の唯一の定義。`recreate_after_hide` は identity 比較から外す。`proposed_shown_viewport_output` は描画の detached 述語に従い、Standalone は投影 context と現在 generation を捕捉する。
+- `claim_shown_viewport_output` が成立の境界。通常 render は `render_fs_body` closure を作る直前 (この後の最初の immediate show の前)、loading shell と native backdrop は最初の `show_viewport_immediate` の直前に呼ぶ。描画末尾には公開処理を置かない。既存の同一出力の claim は no-op。
+- `hide_owned_viewport_output` は保存した出力の ID / 種類だけから hidden builder と Visible 命令を作り、Detached はその window_id の HWND だけを解放する。次の描画先の `fullscreen_viewport_id()` で hide の対象を選ばない。Standalone の context retirement は `release_retiring_context_output` から一致する binding の retirement を移譲し、hidden show を行わない。
+- `adopt_active_detached_viewport_runtime_from_passive` は transient の初期化だけ。復帰経路の commit 後、`begin_active_detached_session` と並ぶ位置で予約 ID の出力を claim する。always-new は `finish_active_detached_session_handoff` で旧 ID を解放し、再束縛成功を条件に新 runtime を reset する。
+- `shown_viewport_holdover_wanted` を keep-alive と cleanup の共通条件とした。`shown_viewport_cleanup_pending` は投影 owner 専用。`ActiveContextUpdate.cleanup_output: Option<(ShownViewportOutput, bool)>` は mount 最後の出力と判定を返し、root の `fs_viewport_cleanup_pending` は同一出力だけを採用する。false の結果にも出力を付けることで、unmount 後の同じ窓の Closing を反映できる。App の保存フィールドは追加しない。
+- standalone OS close は出力 ID を照合後、その owner を mount して modal 判定と close を行う。close return も同じ owner へ移譲する。旧 generation の callback は新出力を変更しない。
+- 簡素化: 既存の registration retirement・runtime Closing・commit 境界を正本にして、rollback や新しい pending 状態は作らない。窓の操作を新しく modal にする案は、既存の切替操作を削るため採らない。Phase A2 の content/runtime 分離を保つ。
+
+**T1 の RED を確認する順序**:
+
+1. 共有 runner の使い捨ての checkout を基点 `29759d83d` に用意する (この作業ツリーを巻き戻さない)。
+2. [旧式抽出だけの patch](verification/section1165-t1-legacy-red.patch) を適用する。この patch は製品の旧式を `section1165_legacy_cleanup_pending` に移すだけで、判定を変更せず、本物の root を通る T1 を追加する。基点 index への `git apply --check --cached` は確認済み。
+3. `section1165_t1_t2_root_idle_detached_output_is_not_main_cleanup` を実行し、前提 assert が成立した後の cleanup 不要 assert で RED になることを確認する。前提やコンパイルで落ちた場合は RED 証明に数えない。
+4. その後に今回の全実装を runner へ渡して同じテストと関連 suite を実行する。旧式の patch と新式への変更の境目はこの 2 と 4。ここでは RED / GREEN を観測済みとは記録しない。
+
+追加・変更テストの詳しい対応と確認箇所は [実装引き継ぎ](verification/section1165-handoff.md) を参照。

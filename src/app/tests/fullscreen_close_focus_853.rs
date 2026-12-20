@@ -71,7 +71,11 @@ fn reader() -> (AppTestEnv, egui::Context, PathBuf, PathBuf) {
     std::fs::write(&book, b"%PDF-1.4\n").unwrap();
     mount_pdf_reader(&mut app, &book);
     app.fs_focus_grace_elapsed = true;
-    app.fs_viewport_shown = true;
+    app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+        owner: app.projected_viewer_context_id(),
+        generation: app.fs_viewport_generation,
+        recreate_after_hide: false,
+    });
     app.settings.fullscreen_keep_on_app_switch = false;
     (app, egui::Context::default(), parent, book)
 }
@@ -207,7 +211,7 @@ fn section1853_close_focus_slow_parent_guard_restores_then_adopts_once() {
         let generation = app.items_generation;
         let targets = frame(&ctx, egui::ViewportId::ROOT, surface, None, || {
             assert!(app.fs_close_return_navigation_wait_active());
-            assert!(app.fs_viewport_shown);
+            assert!(app.fs_viewport_output.is_some());
             assert!(!app.fullscreen_embedded_still_active());
             assert!(
                 app.video_presentation_transition
@@ -665,7 +669,7 @@ fn section1853_close_focus_guard_ctrl_folder_wait_and_existing_gates_are_unchang
         app.begin_fs_folder_navigation_sequence(&ctx, 0);
         assert!(!app.fs_close_return_navigation_wait_active());
         let targets = frame(&ctx, egui::ViewportId::ROOT, surface, None, || {
-            assert!(app.fs_viewport_shown);
+            assert!(app.fs_viewport_output.is_some());
             assert!(!app.fullscreen_embedded_still_active());
             assert!(
                 app.video_presentation_transition

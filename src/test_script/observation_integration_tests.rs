@@ -25,8 +25,11 @@ fn ready_viewer(ctx: &egui::Context, mode: SpreadMode, in_window: bool) -> AppTe
         ViewerPresentation::Fullscreen
     };
     // The fake backend already owns its windows. Do not exercise native creation/focus.
-    app.fs_viewport_shown = !in_window;
-    app.fs_viewport_presentation = (!in_window).then_some(ViewerPresentation::Fullscreen);
+    app.fs_viewport_output = if in_window {
+        None
+    } else {
+        app.shown_viewport_fixture_output(ViewerPresentation::Fullscreen)
+    };
     app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending; app.items.len()];
     app.image_metas = vec![None; app.items.len()];
     app.selected = Some(1);

@@ -650,8 +650,11 @@ impl ForwardedScrollClockViewer {
         app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
         // The headless integration already owns this viewport. Avoid the
         // production first-show path; no native window is created or activated.
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(crate::app::ViewerPresentation::Fullscreen);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+            owner: app.projected_viewer_context_id(),
+            generation: app.fs_viewport_generation,
+            recreate_after_hide: false,
+        });
         app.fs_zoom = 2.0;
         app.settings.fullscreen_smooth_page_scroll = true;
         app.settings.fullscreen_side_panel_mode = crate::settings::FsSidePanelMode::ClickToShow;

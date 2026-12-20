@@ -766,8 +766,7 @@ fn folder_pane_reclick_linked_reader_is_preserved_without_refresh() {
         .iter()
         .position(|item| matches!(item, GridItem::Image(_)));
     app.viewer_presentation = ViewerPresentation::DetachedWindow;
-    app.fs_viewport_shown = true;
-    app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+    app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached { window_id: window });
     let window = 828_201;
     app.begin_mounted_detached_session_for_test(window, DetachedSource::Image);
     app.update_detached_window_runtime_flags(window, true, "reclick_linked_fixture");

@@ -1464,6 +1464,14 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-20: §1.1165 閲覧の出力に identity と所有者を持たせる・案 A' (実装済み・コンパイル/テスト未実行・Astra の実装レビュー前)
+
+- 対象: `claude/fs-shown-1165`、基点 `29759d83d`。正本: [設計 §9](fs-viewport-shown-owner-1165-plan.md#9-確定する設計-案-a-利用者決定-2026-12-20案-a-を-11124-11080-と同じ並行開発の扱いで進める)。具体と検証の引き継ぎは同書 §9.10。
+- 触れた範囲: App の shown / presentation / recreate の 3 フィールドを `Option<ShownViewportOutput>` に集約。通常描画・loading shell・native backdrop の表示管理開始、hide、handoff、resume commit、window/context retirement、standalone OS close、root 末尾判定、tray・focus・chrome・script の読み手とテスト fixture を変更。bundle / swap / fork の構造・placement・入力配送は変更しない。
+- 判断理由: BA-7 の所有不一致 (子の出力の表示状態と main の fullscreen_idx を合成) を、出力の identity・生成時 owner・generation と、owner の mount 最後の判定にそろえる。Phase A2 の content / active output runtime の分離を保ち、bundle に表示状態を戻さない。継続判定は共通 helper、退役は既存 registration の移譲とし、時間窓・retry・追加 repaint・一括 reset は追加しない。
+- 合意の経緯: Astra 設計レビュー 1 回目は案 A の bundle 回帰を指摘し合意なし。2 回目は案 A' を構造的修正と合意し、所有者・終了順序・commit 公開・recreate の 4 条件を提示。3 回目は R1〜R5、4 回目は S1〜S5 で成立時点・正確な retirement・unmount 後の terminal・always-new 再束縛を具体化した。ClaudeCode の設計とこの実装はその条件を採用する。実装レビューの結果はまだない。
+- 検証: 利用者の明示指示により cargo の build/check/test/nextest/clippy は一切実行しない。T1 の旧式抽出だけの RED 確認用 patch を保存し、共有 runner での確認を設計担当へ引き継ぐ。実機確認・検証バイナリの作成も未実施。
+
 ### 2026-12-18: §1.1118 連動の窓でも一覧のサムネイル保持帯を毎フレームの bookkeeping と同じ判定で保つ (実装済み・Astra の実装レビュー 3 回目で ACCEPT・関連テスト成功・実機未確認)
 
 - 対象: ブランチ `claude/thumb-keep-1118-91ec1f` (`45a54b210`・`05fc93397`・`0b1122448`)。設計: [サムネイル保持帯の所有者](thumbnail-keep-owner-1118-plan.md)。

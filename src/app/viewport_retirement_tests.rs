@@ -455,8 +455,11 @@ fn viewport_retirement_remote_standalone_fullscreen_keeps_exact_authority_after_
             },
         )
         .drop_without_applying_deltas();
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::Fullscreen);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+            owner: app.projected_viewer_context_id(),
+            generation: app.fs_viewport_generation,
+            recreate_after_hide: false,
+        });
         if gc_before_close {
             ctx.run_ui(Default::default(), |_| {})
                 .drop_without_applying_deltas();
@@ -495,7 +498,7 @@ fn viewport_retirement_remote_standalone_fullscreen_keeps_exact_authority_after_
             session.snapshot().phase,
             RemoteControlPhase::AcquiringRemote
         );
-        assert!(!app.fs_viewport_shown);
+        assert!(!app.fs_viewport_output.is_some());
         let mut exact = Vec::new();
         for command in output.viewport_commands.values().flatten() {
             if let egui::ViewportCommand::RetireApproved(approval) = command {
@@ -592,4 +595,102 @@ fn viewport_retirement_remote_full_and_discard_wait_for_outer_delivery() {
         let (_output, _) = backend.update_logic_only(probe.app, Default::default());
         assert_eq!(session.snapshot().phase, RemoteControlPhase::RemoteActive);
     }
+}
+
+// T3: retirement owns the exact registration even after Context GC.
+#[test]
+fn section1165_t3_child_standalone_retirement_never_reacquires_binding() {
+    for gc in [false, true] {
+        let mut app = setup_app_for_test();
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let child = app.build_active_context_for_test(Some(116503), DetachedSource::Image, |_| {});
+        let output = ShownViewportOutput::Standalone {
+            owner: child,
+            generation: app.fs_viewport_generation,
+            recreate_after_hide: true,
+        };
+        let id = output.viewport_id();
+        ctx.run_ui(Default::default(), |_| {
+            ctx.show_viewport_deferred(id, egui::ViewportBuilder::default(), |_, _| {});
+        })
+        .drop_without_applying_deltas();
+        let registration = ctx.viewport_registration(id).unwrap();
+        app.fullscreen_viewport_binding =
+            viewport_retirement::ViewportCommandBinding::capture(&ctx, id);
+        app.fs_viewport_output = Some(output);
+        if gc {
+            ctx.run_ui(Default::default(), |_| {})
+                .drop_without_applying_deltas();
+            assert!(ctx.viewport_registration(id).is_none());
+        }
+        let generation = app.fs_viewport_generation;
+        app.retire_context(child, "section1165_retire", |_| ())
+            .unwrap();
+        assert!(app.fs_viewport_output.is_none());
+        assert!(app.fullscreen_viewport_binding.is_none());
+        assert_eq!(app.fs_viewport_generation, generation.wrapping_add(1));
+        let frame = ctx.run_ui(Default::default(), |_| {});
+        assert_eq!(
+            approvals(&frame)
+                .iter()
+                .filter(|&&r| r == registration)
+                .count(),
+            1
+        );
+        frame.drop_without_applying_deltas();
+        let frame = ctx.run_ui(Default::default(), |_| {});
+        assert!(!approvals(&frame).contains(&registration));
+        frame.drop_without_applying_deltas();
+        assert!(app.fullscreen_viewport_binding.is_none());
+    }
+}
+
+// T6: the backend callback closes the captured owner, never the projected main.
+#[test]
+fn section1165_t6_child_standalone_callback_uses_owner_and_generation() {
+    let mut app = setup_app_for_test();
+    let ctx = egui::Context::default();
+    let child = app.build_active_context_for_test(Some(116506), DetachedSource::Image, |app| {
+        app.fullscreen_idx = Some(0);
+        app.items = vec![crate::grid_item::GridItem::Image(std::path::PathBuf::from(
+            "child.png",
+        ))];
+    });
+    app.fullscreen_idx = Some(7);
+    let output = ShownViewportOutput::Standalone {
+        owner: child,
+        generation: app.fs_viewport_generation,
+        recreate_after_hide: false,
+    };
+    app.fs_viewport_output = Some(output);
+    let stale = ShownViewportOutput::Standalone {
+        owner: child,
+        generation: app.fs_viewport_generation.wrapping_add(1),
+        recreate_after_hide: false,
+    };
+    assert!(matches!(
+        app.accept_viewport_close_request(&ctx, stale.viewport_id()),
+        eframe::ViewportCloseResponse::DelegateToUi
+    ));
+    assert!(app.fs_viewport_output.unwrap().same_output(&output));
+    assert!(matches!(
+        app.accept_viewport_close_request(&ctx, output.viewport_id()),
+        eframe::ViewportCloseResponse::RetirementTransferred
+    ));
+    assert_eq!(app.fullscreen_idx, Some(7));
+    assert!(app.fs_viewport_output.is_none());
+}
+
+// T3: a pre-session detached producer is released at its binding owner's retirement.
+#[test]
+fn section1165_t3_pre_session_detached_retirement_releases_only_its_output() {
+    let mut app = setup_app_for_test();
+    let child = app.build_active_context_for_test(Some(116513), DetachedSource::Video, |_| {});
+    app.active_detached_session = None;
+    app.fs_viewport_output = Some(ShownViewportOutput::Detached { window_id: 116513 });
+    app.retire_context(child, "section1165_pre_session", |_| ())
+        .unwrap();
+    assert!(app.fs_viewport_output.is_none());
+    assert_eq!(app.projected_viewer_context_id(), app.viewer_context_main());
 }

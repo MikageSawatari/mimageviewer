@@ -1578,7 +1578,11 @@ mod tests {
         app.epub_convert = Some(state);
         app.show_whats_new = true;
         app.show_mouse_nav_migration_prompt = false;
-        app.fs_viewport_shown = true;
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+            owner: app.projected_viewer_context_id(),
+            generation: app.fs_viewport_generation,
+            recreate_after_hide: false,
+        });
         let viewport_id = app.fullscreen_viewport_id();
         ctx.set_embed_viewports(false);
         ctx.run_ui(Default::default(), |_| {
@@ -1648,8 +1652,7 @@ mod tests {
             } else {
                 crate::app::ViewerPresentation::Fullscreen
             };
-            app.fs_viewport_shown = !embedded;
-            app.fs_viewport_presentation = (!embedded).then_some(app.viewer_presentation);
+            app.fs_viewport_output = app.shown_viewport_fixture_output(app.viewer_presentation);
             assert!(!app.whats_new_visible());
             let scale = app.settings.ui_scale_factor + 0.25;
             app.set_ui_scale_factor(&ctx, scale);

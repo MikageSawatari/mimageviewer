@@ -374,7 +374,7 @@ impl Frames {
             ("bookmark_open_pending", app.bookmark_open_pending.is_some()),
             (
                 "fs_viewport_cleanup",
-                app.fs_viewport_shown && app.fullscreen_idx.is_none(),
+                app.fs_viewport_output.is_some() && app.fullscreen_idx.is_none(),
             ),
         ]
     }
@@ -405,7 +405,7 @@ impl Frames {
         // Escape runs in the immediate child after this root's keep-alive phase.
         // App's fs_viewport_cleanup reason requests the next root, which delivers
         // Visible(false). This is lifecycle work, not a toolbar warm-up pass.
-        if self.env.fs_viewport_shown && self.last().repaint == Duration::ZERO {
+        if self.env.fs_viewport_output.is_some() && self.last().repaint == Duration::ZERO {
             self.root(Vec::new());
         }
         // egui request_repaint_after(ZERO) retains one outstanding repaint at

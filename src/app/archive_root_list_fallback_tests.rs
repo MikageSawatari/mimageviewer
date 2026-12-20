@@ -59,12 +59,18 @@ fn decision(app: &mut App, ctx: &egui::Context) -> DetachedSessionLease {
 }
 
 fn frame(app: &mut App, ctx: &egui::Context) {
+    let _ = frame_with_cleanup(app, ctx);
+}
+
+fn frame_with_cleanup(app: &mut App, ctx: &egui::Context) -> Option<(ShownViewportOutput, bool)> {
+    let mut cleanup = None;
     ctx.run_pass(Default::default(), |ctx| {
         ctx.root_ui(|ui| {
-            app.update_active_viewer_context(ui, None);
+            cleanup = app.update_active_viewer_context(ui, None).cleanup_output;
         });
     })
     .drop_without_applying_deltas();
+    cleanup
 }
 
 fn hold_root_enumeration(
@@ -591,10 +597,14 @@ fn section1936_settings_dialog_at_take_preserves_main_and_history() {
     assert!(!app.grid_open_from_click_allowed());
     tx.send(Ok(prepared(&app, &book))).unwrap();
     // The real update polls the ZIP, delivers its terminal, then takes it in main.
-    frame(&mut app, &ctx);
+    let sampled_cleanup = frame_with_cleanup(&mut app, &ctx);
     assert_eq!(
         app.detached_window_state(lease.window_id),
         Some(DetachedWindowState::Closing)
+    );
+    assert!(
+        app.fs_viewport_cleanup_pending(sampled_cleanup),
+        "T12: root must observe Closing established after the mount's sample"
     );
     assert!(
         app.detached_window_manager

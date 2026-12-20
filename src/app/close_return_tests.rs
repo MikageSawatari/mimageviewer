@@ -214,8 +214,11 @@ fn register_standalone(env: &mut App, ctx: &egui::Context) -> egui::ViewportId {
         |ui| env.capture_current_detached_viewport_registration(ui.ctx()),
     )
     .drop_without_applying_deltas();
-    env.fs_viewport_shown = true;
-    env.fs_viewport_presentation = Some(ViewerPresentation::Fullscreen);
+    env.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+        owner: env.projected_viewer_context_id(),
+        generation: env.fs_viewport_generation,
+        recreate_after_hide: false,
+    });
     id
 }
 
@@ -247,7 +250,7 @@ fn close_return_standalone_bookmark_navigation_survives_viewer_teardown() {
         eframe::ViewportCloseResponse::RetirementTransferred
     );
     assert!(env.fullscreen_idx.is_none());
-    assert!(!env.fs_viewport_shown);
+    assert!(!env.fs_viewport_output.is_some());
     assert!(env.fullscreen_viewport_binding.is_none());
     assert!(env.bookmark_view_state.is_none());
     assert!(matches!(
@@ -852,9 +855,8 @@ fn close_return_independent_loading_and_holdover_shell_close_preserve_main() {
                 let (owner, _) = active(&mut env, 94_010, target, None);
                 env.with_viewer_context_state(owner, |viewer| {
                     viewer.fullscreen_idx = None;
-                    viewer.fs_viewport_shown = shown;
-                    viewer.fs_viewport_presentation =
-                        shown.then_some(ViewerPresentation::DetachedWindow);
+                    viewer.fs_viewport_output =
+                        shown.then_some(ShownViewportOutput::Detached { window_id: 94_010 });
                     viewer.window_visible = false;
                 })
                 .unwrap();

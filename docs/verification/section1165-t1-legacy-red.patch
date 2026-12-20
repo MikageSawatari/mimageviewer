@@ -1,0 +1,67 @@
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -111589,7 +111589,7 @@
+         // keep_alive はゼロコスト早期 return するため、偶発的な input/focus repaint に
+         // 依存させない。fs_viewport_shown は次フレーム keep_alive で false になるので、
+         // この経路が連続発火することはない (= 1 フレームの cleanup repaint だけ)。
+-        let fs_cleanup_pending = self.fs_viewport_shown && self.fullscreen_idx.is_none();
++        let fs_cleanup_pending = self.section1165_legacy_cleanup_pending();
+         if fs_cleanup_pending {
+             reasons.push("fs_viewport_cleanup");
+         }
+@@ -120372,3 +120372,10 @@
+     let calls = EFFECTIVE_PARAMS_CALLS_FOR_TEST.with(|count| count.get().unwrap());
+     (result, calls)
+ }
++
++#[cfg(windows)]
++impl App {
++    pub(crate) fn section1165_legacy_cleanup_pending(&self) -> bool {
++        self.fs_viewport_shown && self.fullscreen_idx.is_none()
++    }
++}
+--- a/src/app/multiwindow_scenario_tests.rs
++++ b/src/app/multiwindow_scenario_tests.rs
+@@ -5731,3 +5731,42 @@
+         depth_accepted_transition_case("pdf", export);
+     }
+ }
++
++// T1/T2: exercise the real root update and then the production tail predicate.
++#[test]
++fn section1165_t1_t2_root_idle_detached_output_is_not_main_cleanup() {
++    std::thread::spawn(|| {
++        let _input = crate::key_input::lock_test_input();
++        let mut app = setup_app_for_test();
++        app.initialized = true;
++        app.indexer_init.mark_unavailable_if_not_ready();
++        app.settings.detached_viewer_enabled = true;
++        app.settings.detached_viewer_open_images_in_window = true;
++        app.settings.fullscreen_keep_on_app_switch = true;
++        app.settings.page_turn_animation_enabled = false;
++        let mut driver = ScenarioDriver::new();
++        let path = app.tmp.path().join("section1165.png");
++        save_portrait(&path, [60, 90, 120]);
++        app.current_folder = Some(app.tmp.path().to_path_buf());
++        app.items = vec![GridItem::Image(path)];
++        app.image_metas = vec![None];
++        app.thumbnails = vec![ThumbnailState::Pending];
++        app.rebuild_visible_indices();
++        super::source_texture_test_support::seed(&mut app, &driver.ctx, 0);
++        assert!(app.prepare_detached_context_for_grid_open(&driver.ctx, 0));
++        app.fs_open_intent_from_grid = true.into();
++        app.open_fullscreen(0, HistoryTrigger::UserChosen);
++        let window_id = app.active_detached_window_id().unwrap();
++        let owner = app.locate_window_context(window_id).unwrap().0;
++        driver.focus(App::detached_image_window_viewport_id(window_id));
++        for _ in 0..4 {
++            driver.root(&mut app);
++            assert_eq!(app.projected_viewer_context_id(), app.viewer_context_main());
++            assert!(app.fullscreen_idx.is_none());
++            app.with_viewer_context_ref(owner, |child| assert!(child.fullscreen_idx().is_some())).unwrap();
++            assert!(app.fs_viewport_shown);
++            assert_eq!(app.fs_viewport_presentation, Some(ViewerPresentation::DetachedWindow));
++            assert!(!app.section1165_legacy_cleanup_pending(), "idle child output must not demand main cleanup");
++        }
++    }).join().unwrap();
++}

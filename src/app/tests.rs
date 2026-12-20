@@ -6,6 +6,52 @@ use super::presentation_transition::{DetachedHostLease, DetachedTargetLease, Pre
 use super::*;
 use crate::ui_dialogs::context_menu::DeleteTarget;
 
+#[test]
+fn section1165_output_identity_preserves_its_standalone_recreate_request() {
+    let mut app = phase_c_support::setup_app();
+    app.viewer_presentation = ViewerPresentation::Fullscreen;
+    let owner = app.projected_viewer_context_id();
+    let output = ShownViewportOutput::Standalone {
+        owner,
+        generation: 42,
+        recreate_after_hide: true,
+    };
+    let repeated = ShownViewportOutput::Standalone {
+        owner,
+        generation: 42,
+        recreate_after_hide: false,
+    };
+    assert!(output.same_output(&repeated));
+    let next = ShownViewportOutput::Standalone {
+        owner,
+        generation: 43,
+        recreate_after_hide: false,
+    };
+    assert!(!output.same_output(&next));
+    assert!(!output.same_output(&ShownViewportOutput::Detached { window_id: 42 }));
+    app.fs_viewport_output = Some(output);
+    app.claim_shown_viewport_output(repeated);
+    assert!(matches!(
+        app.fs_viewport_output,
+        Some(ShownViewportOutput::Standalone {
+            recreate_after_hide: true,
+            generation: 42,
+            ..
+        })
+    ));
+    // T3: an unrelated terminal detached lease must not consume this output's
+    // recreate request, even when there is no longer a session to mount.
+    app.retire_terminal_detached_viewport_identity(1942, "section1165_sibling");
+    assert!(app.fs_viewport_output.unwrap().same_output(&output));
+    assert!(matches!(
+        app.fs_viewport_output,
+        Some(ShownViewportOutput::Standalone {
+            recreate_after_hide: true,
+            ..
+        })
+    ));
+}
+
 /// Establish startup book-I/O readiness before tests require a single acquire poll.
 /// Observe the same conditions as the acquire barrier without driving UI polls or
 /// admitting extra writer commands. Only the test thread waits here.
@@ -34,6 +80,28 @@ pub(crate) fn wait_startup_book_io_settled_for_test(app: &App) {
 }
 
 impl App {
+    /// Dynamic presentation fixtures name an existing lease explicitly; they do
+    /// not allocate, bind, or restore runtime state as a side effect.
+    pub(crate) fn shown_viewport_fixture_output(
+        &self,
+        presentation: ViewerPresentation,
+    ) -> Option<ShownViewportOutput> {
+        match presentation {
+            ViewerPresentation::MainWindow => None,
+            ViewerPresentation::Fullscreen => Some(ShownViewportOutput::Standalone {
+                owner: self.projected_viewer_context_id(),
+                generation: self.fs_viewport_generation,
+                recreate_after_hide: false,
+            }),
+            ViewerPresentation::DetachedWindow => Some(ShownViewportOutput::Detached {
+                window_id: self
+                    .detached_viewer_window_id()
+                    .or_else(|| self.active_detached_window_id())
+                    .expect("fixture must establish its detached lease before publication"),
+            }),
+        }
+    }
+
     pub(crate) fn refresh_keyboard_owner_for_flipbook_test(
         &self,
         ctx: &egui::Context,
@@ -7088,7 +7156,7 @@ fn hidden_detached_host_builder_does_not_request_maximize() {
         .push(GridItem::Image(PathBuf::from(r"C:\pics\maximized.jpg")));
     app.fullscreen_idx = Some(0);
     app.viewer_presentation = ViewerPresentation::DetachedWindow;
-    app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+    app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached { window_id: 12 });
     app.set_detached_window_binding_for_test(Some(12));
     app.begin_active_detached_session(12, DetachedSource::Image);
     app.set_detached_window_runtime_placement(
@@ -7120,7 +7188,7 @@ fn hidden_detached_host_builder_does_not_request_maximize() {
 fn recreated_detached_host_preserves_maximized_placement_until_visible_commit() {
     let mut app = phase_c_support::setup_app();
     app.viewer_presentation = ViewerPresentation::DetachedWindow;
-    app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+    app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached { window_id: 12 });
     app.set_detached_window_binding_for_test(Some(12));
     app.begin_active_detached_session(12, DetachedSource::Video);
     app.set_detached_window_runtime_placement(
@@ -7239,7 +7307,11 @@ fn synthetic_f12_reaches_the_fullscreen_detached_handler() {
         .push(GridItem::Image(PathBuf::from(r"C:\pics\synthetic-f12.jpg")));
     app.fullscreen_idx = Some(0);
     app.viewer_presentation = ViewerPresentation::Fullscreen;
-    app.fs_viewport_presentation = Some(ViewerPresentation::Fullscreen);
+    app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+        owner: app.projected_viewer_context_id(),
+        generation: app.fs_viewport_generation,
+        recreate_after_hide: false,
+    });
 
     let ctx = egui::Context::default();
     crate::key_input::install_synthetic_input_plugin(&ctx);
@@ -7302,7 +7374,9 @@ fn f12_round_trip_recreates_detached_host_with_borderless_mode_and_restore_place
     };
     app.fullscreen_idx = Some(idx);
     app.viewer_presentation = ViewerPresentation::DetachedWindow;
-    app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+    app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+        window_id: OLD_WINDOW,
+    });
     app.settings.detached_viewer_enabled = true;
     app.set_detached_window_binding_for_test(Some(OLD_WINDOW));
     app.begin_active_detached_session(OLD_WINDOW, DetachedSource::Image);
@@ -7350,7 +7424,12 @@ fn f12_round_trip_recreates_detached_host_with_borderless_mode_and_restore_place
     );
 
     // The recreated host consumes the preserved presentation intent through the existing builder.
-    app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+    app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+        window_id: app
+            .detached_viewer_window_id()
+            .or_else(|| app.active_detached_window_id())
+            .expect("fixture owns detached output"),
+    });
     app.detached_window_hwnd_clear(recreated_window);
     let builder = app.build_inactive_fullscreen_viewport_builder(idx);
     assert_eq!(
@@ -7402,8 +7481,9 @@ fn stale_terminal_h_cleanup_cannot_close_current_j_and_current_j_close_remains_e
     app.fullscreen_idx = Some(0);
     app.settings.detached_viewer_enabled = true;
     app.viewer_presentation = ViewerPresentation::DetachedWindow;
-    app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
-    app.fs_viewport_shown = true;
+    app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+        window_id: OLD_WINDOW_H,
+    });
     app.set_detached_window_binding_for_test(Some(OLD_WINDOW_H));
     app.begin_active_detached_session(OLD_WINDOW_H, DetachedSource::Image);
 
@@ -7422,8 +7502,12 @@ fn stale_terminal_h_cleanup_cannot_close_current_j_and_current_j_close_remains_e
         App::detached_image_window_viewport_id(current_window_j),
         App::detached_image_window_viewport_id(OLD_WINDOW_H)
     );
-    app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
-    app.fs_viewport_shown = true;
+    app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+        window_id: app
+            .detached_viewer_window_id()
+            .or_else(|| app.active_detached_window_id())
+            .expect("fixture owns detached output"),
+    });
     app.mark_active_detached_viewport_rendered(&egui::Context::default());
 
     // A late terminal effect for retired H must be exact-by-lease and leave J untouched.
@@ -7437,9 +7521,9 @@ fn stale_terminal_h_cleanup_cannot_close_current_j_and_current_j_close_remains_e
         app.detached_window_state(current_window_j),
         Some(DetachedWindowState::Active)
     );
-    assert!(app.fs_viewport_shown);
+    assert!(app.fs_viewport_output.is_some());
     assert_eq!(
-        app.fs_viewport_presentation,
+        app.fs_viewport_output.map(|output| output.presentation()),
         Some(ViewerPresentation::DetachedWindow)
     );
 
@@ -7453,7 +7537,7 @@ fn stale_terminal_h_cleanup_cannot_close_current_j_and_current_j_close_remains_e
             .runtime(current_window_j)
             .is_none()
     );
-    assert!(!app.fs_viewport_shown);
+    assert!(!app.fs_viewport_output.is_some());
 }
 
 #[test]
@@ -7588,7 +7672,7 @@ fn always_new_media_f12_round_trip_preserves_borderless_presentation_intent() {
     )));
     media.fullscreen_idx = Some(0);
     media.viewer_presentation = ViewerPresentation::DetachedWindow;
-    media.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+    media.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached { window_id: 21 });
     media.settings.detached_viewer_open_images_in_window = true;
     media.settings.detached_viewer_enabled = false;
     media.settings.video_in_window_mode = true;
@@ -17136,7 +17220,7 @@ mod startup_open_path_resolve_tests {
         })
         .drop_without_applying_deltas();
         assert!(
-            app.with_active_viewer_context(|detached| detached.fs_viewport_shown)
+            app.with_active_viewer_context(|detached| detached.fs_viewport_output.is_some())
                 .unwrap_or(false)
         );
         assert_eq!(
@@ -17261,7 +17345,7 @@ mod startup_open_path_resolve_tests {
         assert!(app.active_viewer_context_id().is_some());
         assert!(app.with_viewer_context_ref(parked_id, |_| true).unwrap());
         assert!(
-            app.with_active_viewer_context(|detached| detached.fs_viewport_shown)
+            app.with_active_viewer_context(|detached| detached.fs_viewport_output.is_some())
                 .unwrap_or(false),
             "active detached viewport must draw (viewport outputs={})",
             output.viewport_output.len()
@@ -25516,7 +25600,11 @@ mod phase_c_folder_nav_history_tests {
             None,
         );
         app.fullscreen_idx = Some(0);
-        app.fs_viewport_shown = true;
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+            owner: app.projected_viewer_context_id(),
+            generation: app.fs_viewport_generation,
+            recreate_after_hide: false,
+        });
         let path = app
             .tmp
             .path()
@@ -25644,7 +25732,7 @@ mod phase_c_folder_nav_history_tests {
                 }, |ctx| {
                     app.keep_fullscreen_viewport_alive(ctx)
                 }));
-            assert!(app.fs_viewport_shown);
+            assert!(app.fs_viewport_output.is_some());
             assert!(!output.viewport_output.values().any(|output| {
                 output
                     .commands
@@ -73033,8 +73121,9 @@ mod still_window_mode_key_tests {
         let window_id = 31u64;
 
         app.settings.detached_viewer_open_images_in_window = true;
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: window_id,
+        });
         set_detached_host_for_test(&mut app, window_id, 0x4321, true);
         app.build_active_context_for_test(Some(window_id), DetachedSource::Image, |context| {
             context.navigation_scope = ViewerNavigationScope::DetachedPhysical;
@@ -73071,8 +73160,9 @@ mod still_window_mode_key_tests {
         configure: impl FnOnce(&mut App),
     ) -> egui::ViewportId {
         app.settings.detached_viewer_open_images_in_window = true;
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: window_id,
+        });
         set_detached_host_for_test(app, window_id, 0x4321, true);
         app.build_active_context_for_test(Some(window_id), DetachedSource::Image, |app| {
             app.navigation_scope = ViewerNavigationScope::DetachedPhysical;
@@ -73152,8 +73242,9 @@ mod still_window_mode_key_tests {
         let window_id = 32u64;
 
         app.settings.detached_viewer_open_images_in_window = true;
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: window_id,
+        });
         set_detached_host_for_test(&mut app, window_id, 0x4321, true);
         app.build_active_context_for_test(Some(window_id), DetachedSource::Image, |context| {
             context.navigation_scope = ViewerNavigationScope::DetachedPhysical;
@@ -74417,8 +74508,12 @@ mod still_window_mode_key_tests {
         app.set_detached_window_live_hwnds_for_test([0x4200, 0x7700]);
         app.begin_active_detached_session(42, DetachedSource::Image);
         app.transition_detached_window_state(42, DetachedWindowState::Active, "test_handoff");
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: app
+                .detached_viewer_window_id()
+                .or_else(|| app.active_detached_window_id())
+                .expect("fixture owns detached output"),
+        });
         app.cursor_last_activity = Some(std::time::Instant::now());
         app.cursor_hide_reason = Some(crate::ui_fullscreen::FsCursorHide::Idle);
 
@@ -74722,7 +74817,11 @@ mod still_window_mode_key_tests {
         app.settings.video_in_window_mode = false;
         app.native_video_in_window_active = false;
         app.viewer_presentation = ViewerPresentation::Fullscreen;
-        app.fs_viewport_shown = true;
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+            owner: app.projected_viewer_context_id(),
+            generation: app.fs_viewport_generation,
+            recreate_after_hide: false,
+        });
 
         app.toggle_still_window_mode();
 
@@ -74741,16 +74840,24 @@ mod still_window_mode_key_tests {
         let idx = push_image(&mut app, r"C:\pics\a.jpg");
         app.fullscreen_idx = Some(idx);
         app.viewer_presentation = ViewerPresentation::MainWindow;
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.set_detached_window_binding_for_test(Some(42));
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: app
+                .detached_viewer_window_id()
+                .or_else(|| app.active_detached_window_id())
+                .expect("fixture owns detached output"),
+        });
 
         app.hide_embedded_still_viewport_if_shown(&ctx);
 
         assert!(
-            !app.fs_viewport_shown,
+            !app.fs_viewport_output.is_some(),
             "embedded still cleanup should hide the stale fullscreen viewport"
         );
-        assert_eq!(app.fs_viewport_presentation, None);
+        assert_eq!(
+            app.fs_viewport_output.map(|output| output.presentation()),
+            None
+        );
         assert!(
             !app.main_font_update_pending,
             "static/PDF cleanup must not schedule a main font update"
@@ -75477,15 +75584,22 @@ mod still_window_mode_key_tests {
             app.build_active_context_for_test(Some(window_id), DetachedSource::Book, |context| {
                 context.viewer_presentation = ViewerPresentation::DetachedWindow;
             });
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: app
+                .detached_viewer_window_id()
+                .or_else(|| app.active_detached_window_id())
+                .expect("fixture owns detached output"),
+        });
 
         app.begin_active_detached_session_close("test_session_first");
         app.finish_active_detached_session_close("test_session_first");
 
         assert!(app.active_detached_session.is_none());
-        assert!(!app.fs_viewport_shown);
-        assert_eq!(app.fs_viewport_presentation, None);
+        assert!(!app.fs_viewport_output.is_some());
+        assert_eq!(
+            app.fs_viewport_output.map(|output| output.presentation()),
+            None
+        );
         assert_eq!(app.detached_window_state(window_id), None);
         assert_eq!(app.detached_viewer_window_id(), Some(main_window));
         assert_eq!(
@@ -76249,8 +76363,11 @@ mod still_window_mode_key_tests {
         app.viewer_presentation = ViewerPresentation::Fullscreen;
         app.settings.video_in_window_mode = false;
         app.native_video_in_window_active = false;
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::Fullscreen);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+            owner: app.projected_viewer_context_id(),
+            generation: app.fs_viewport_generation,
+            recreate_after_hide: false,
+        });
         install_video_audio_player_with_native_output(&mut app, video);
         (app, video, ctx)
     }
@@ -76309,7 +76426,7 @@ mod still_window_mode_key_tests {
             "enter must keep the old presenter visible until the new viewport owns focus"
         );
         assert!(
-            !app.fs_viewport_shown,
+            !app.fs_viewport_output.is_some(),
             "the old native backdrop must retire so the music viewport uses the one-shot show path"
         );
         assert!(app.native_video_input_owner_blocks_main_focus());
@@ -76420,7 +76537,7 @@ mod still_window_mode_key_tests {
         ));
         assert!(!video_audio_presenter_visibility_requested(&app, video));
         assert!(
-            app.fs_viewport_shown,
+            app.fs_viewport_output.is_some(),
             "an already-focused existing viewport does not need a new one-shot Focus request"
         );
     }
@@ -76536,7 +76653,7 @@ mod still_window_mode_key_tests {
             }
         ));
         assert!(video_audio_presenter_visibility_requested(&app, video));
-        assert!(!app.fs_viewport_shown);
+        assert!(!app.fs_viewport_output.is_some());
 
         let viewport_id = app.fullscreen_viewport_id();
         app.mark_video_audio_music_viewport_focus_requested(viewport_id);
@@ -77920,7 +78037,7 @@ mod still_window_mode_key_tests {
                 .map(|session| session.content_phase),
             Some(DetachedSessionContentPhase::Preparing)
         );
-        assert!(app.fs_viewport_shown);
+        assert!(app.fs_viewport_output.is_some());
 
         run_active_detached_frame_for_test(&mut app, &ctx);
         assert_eq!(
@@ -77934,7 +78051,7 @@ mod still_window_mode_key_tests {
             Some(DetachedSessionContentPhase::Preparing)
         );
         assert!(app.active_viewer_context_id().is_some());
-        assert!(app.fs_viewport_shown);
+        assert!(app.fs_viewport_output.is_some());
 
         app.poll_sidecar_restore(&ctx);
         assert!(app.sidecar_restore.is_none());
@@ -77956,7 +78073,7 @@ mod still_window_mode_key_tests {
             Some(DetachedSessionContentPhase::Ready),
             "normal fullscreen content replaces the loading surface in the same session"
         );
-        assert!(app.fs_viewport_shown);
+        assert!(app.fs_viewport_output.is_some());
     }
 
     #[test]
@@ -78069,7 +78186,7 @@ mod still_window_mode_key_tests {
                 .map(|session| session.content_phase),
             Some(DetachedSessionContentPhase::Preparing)
         );
-        assert!(app.fs_viewport_shown);
+        assert!(app.fs_viewport_output.is_some());
 
         app.with_active_viewer_context(|context| {
             assert!(context.cancel_detached_initial_open_for_lease(
@@ -79632,9 +79749,11 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             "only the actual loading viewport callback may activate the runtime"
         );
         app.with_active_viewer_context(|mounted| {
-            assert!(mounted.fs_viewport_shown);
+            assert!(mounted.fs_viewport_output.is_some());
             assert_eq!(
-                mounted.fs_viewport_presentation,
+                mounted
+                    .fs_viewport_output
+                    .map(|output| output.presentation()),
                 Some(ViewerPresentation::DetachedWindow)
             );
             assert!(mounted.folder_pane_open_pending.is_none());
@@ -80930,7 +81049,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             "PDF enumerate gap must not remove the detached window runtime"
         );
         assert!(
-            app.fs_viewport_shown,
+            app.fs_viewport_output.is_some(),
             "PDF enumerate gap must keep the detached viewport shown"
         );
         assert!(
@@ -80991,7 +81110,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 );
             })
             .expect("the transition bundle must remain mounted");
-            assert!(app.fs_viewport_shown);
+            assert!(app.fs_viewport_output.is_some());
         }
     }
 
@@ -81003,8 +81122,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let window_id = 23u64;
 
         app.settings.detached_viewer_open_images_in_window = true;
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: window_id,
+        });
         set_detached_host_for_test(&mut app, window_id, 0x4321, true);
 
         app.build_active_context_for_test(Some(window_id), DetachedSource::Image, |context| {
@@ -81030,8 +81150,11 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         run_active_detached_frame_for_test(&mut app, &ctx);
 
-        assert!(!app.fs_viewport_shown);
-        assert_eq!(app.fs_viewport_presentation, None);
+        assert!(!app.fs_viewport_output.is_some());
+        assert_eq!(
+            app.fs_viewport_output.map(|output| output.presentation()),
+            None
+        );
         assert!(app.active_detached_session.is_none());
         assert!(app.detached_window_runtime_placement(window_id).is_none());
         assert!(
@@ -81469,7 +81592,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             Some(window_id)
         );
         assert!(app.detached_window_runtime_placement(window_id).is_some());
-        assert!(app.fs_viewport_shown);
+        assert!(app.fs_viewport_output.is_some());
         assert_eq!(
             app.detached_window_state(window_id),
             Some(DetachedWindowState::Active)
@@ -81511,7 +81634,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             Some(window_id)
         );
         assert!(app.detached_window_runtime_placement(window_id).is_some());
-        assert!(app.fs_viewport_shown);
+        assert!(app.fs_viewport_output.is_some());
         assert_eq!(
             app.detached_window_state(window_id),
             Some(DetachedWindowState::Active)
@@ -81543,7 +81666,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             Some(window_id)
         );
         assert!(app.detached_window_runtime_placement(window_id).is_some());
-        assert!(app.fs_viewport_shown);
+        assert!(app.fs_viewport_output.is_some());
         assert_eq!(
             app.detached_window_state(window_id),
             Some(DetachedWindowState::Active)
@@ -81590,8 +81713,11 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         .drop_without_applying_deltas();
         assert!(updated);
 
-        assert!(!app.fs_viewport_shown);
-        assert_eq!(app.fs_viewport_presentation, None);
+        assert!(!app.fs_viewport_output.is_some());
+        assert_eq!(
+            app.fs_viewport_output.map(|output| output.presentation()),
+            None
+        );
         assert!(app.active_detached_session.is_none());
         assert!(app.detached_window_runtime_placement(window_id).is_none());
         assert!(
@@ -81609,8 +81735,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let window_id = 28u64;
 
         app.settings.detached_viewer_open_images_in_window = true;
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: window_id,
+        });
         set_detached_host_for_test(&mut app, window_id, 0x4321, true);
         app.begin_active_detached_session(window_id, DetachedSource::Image);
         let viewport_id = app
@@ -81656,7 +81783,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
         assert_eq!(app.active_detached_session_viewport_id(), Some(viewport_id));
         assert!(app.detached_window_runtime_placement(window_id).is_some());
-        assert!(app.fs_viewport_shown);
+        assert!(app.fs_viewport_output.is_some());
         app.with_active_viewer_context(|active| {
             assert_eq!(active.fullscreen_idx, Some(0));
             assert!(matches!(
@@ -81695,8 +81822,11 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             !app.active_detached_viewport_rendered_this_frame(),
             "a Closing window must not render an internal-transition holdover before finalization"
         );
-        assert!(!app.fs_viewport_shown);
-        assert_eq!(app.fs_viewport_presentation, None);
+        assert!(!app.fs_viewport_output.is_some());
+        assert_eq!(
+            app.fs_viewport_output.map(|output| output.presentation()),
+            None
+        );
         assert!(
             app.active_detached_session.is_none(),
             "finalization must finish the Closing session even while a transition is outstanding"
@@ -81746,8 +81876,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.fullscreen_idx = Some(first);
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
         app.detached_viewer_independent_active = true;
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: first_window_id,
+        });
         app.fs_open_intent_from_grid = true.into();
         let first_window_id = app.ensure_detached_viewer_window_id();
         assert_eq!(first_window_id, 1);
@@ -81848,8 +81979,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.set_detached_window_binding_for_test(Some(window_id));
         app.selected = Some(first);
         app.begin_mounted_detached_session_for_test(window_id, DetachedSource::Video);
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: app
+                .detached_viewer_window_id()
+                .or_else(|| app.active_detached_window_id())
+                .expect("fixture owns detached output"),
+        });
 
         let next_folder = app.tmp.path().join("favorite_video_survive");
         let next_image = next_folder.join("next.jpg");
@@ -81884,6 +82019,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             ));
         })
         .expect("detached video should be preserved in an active detached context");
+        let output = app.fs_viewport_output.expect("preserved video owns output");
+        assert!(matches!(
+            output,
+            ShownViewportOutput::Detached { window_id: 77 }
+        ));
+        assert_eq!(output.owner_context(&app), app.active_viewer_context_id());
         let session = app
             .active_detached_session
             .expect("the detached video viewport should remain alive");
@@ -81912,8 +82053,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.set_detached_window_binding_for_test(Some(window_id));
         app.selected = Some(first);
         app.begin_mounted_detached_session_for_test(window_id, DetachedSource::Video);
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: app
+                .detached_viewer_window_id()
+                .or_else(|| app.active_detached_window_id())
+                .expect("fixture owns detached output"),
+        });
 
         let next_folder = app.tmp.path().join("linked_video_survive");
         let next_image = next_folder.join("next.jpg");
@@ -82913,7 +83058,11 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
     #[test]
     fn local_viewer_close_state_distinguishes_pending_hide_and_helper_failure() {
         let mut app = setup_app();
-        app.fs_viewport_shown = true;
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+            owner: app.projected_viewer_context_id(),
+            generation: app.fs_viewport_generation,
+            recreate_after_hide: false,
+        });
         assert_eq!(
             app.local_viewer_close_state(&egui::Context::default(), None),
             crate::app::LocalViewerCloseState::InProgress
@@ -82927,7 +83076,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 crate::app::LocalViewerCloseFailure::ActiveContextRetire
             )
         );
-        app.fs_viewport_shown = false;
+        app.fs_viewport_output = None;
         assert_eq!(
             app.local_viewer_close_state(&egui::Context::default(), None),
             crate::app::LocalViewerCloseState::Closed
@@ -82957,9 +83106,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
     fn remote_close_hides_a_visible_detached_viewport_without_an_item() {
         let mut app = setup_app();
         let ctx = egui::Context::default();
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
-        let viewport_id = app.fullscreen_viewport_id();
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached { window_id: 42 });
+        let viewport_id = app.fs_viewport_output.unwrap().viewport_id();
         ctx.set_embed_viewports(false);
         ctx.run_ui(Default::default(), |ui| {
             ctx.show_viewport_deferred(
@@ -82981,7 +83129,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             Ok(true)
         );
         let output = crate::test_ui::headless_paint_output(ctx.run_ui(Default::default(), |_| {}));
-        assert!(!app.fs_viewport_shown);
+        assert!(!app.fs_viewport_output.is_some());
         assert_eq!(
             app.local_viewer_close_state(&ctx, None),
             crate::app::LocalViewerCloseState::Closed
@@ -83929,7 +84077,11 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             app.selected = Some(media);
             app.viewer_presentation = ViewerPresentation::Fullscreen;
             app.video_audio_mode = audio_mode.then_some(media);
-            app.fs_viewport_shown = true;
+            app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+                owner: app.projected_viewer_context_id(),
+                generation: app.fs_viewport_generation,
+                recreate_after_hide: false,
+            });
             app.fs_focus_grace_elapsed = true;
             install_playing_test_media(&mut app, media, path, 75.0);
 
@@ -84038,8 +84190,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 load_seq: 0,
             },
         );
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: app
+                .detached_viewer_window_id()
+                .or_else(|| app.active_detached_window_id())
+                .expect("fixture owns detached output"),
+        });
         app.begin_active_detached_session(121, DetachedSource::Video);
         app.mark_active_detached_viewport_rendered(&ctx);
         app.fs_focus_grace_elapsed = true;
@@ -84084,8 +84240,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 load_seq: 0,
             },
         );
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: app
+                .detached_viewer_window_id()
+                .or_else(|| app.active_detached_window_id())
+                .expect("fixture owns detached output"),
+        });
         app.begin_active_detached_session(122, DetachedSource::Video);
         app.mark_active_detached_viewport_rendered(&ctx);
         app.fs_focus_grace_elapsed = true;
@@ -87141,8 +87301,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.settings.detached_viewer_open_images_in_window = true;
         app.fullscreen_idx = Some(first);
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: first_window_id,
+        });
         app.fs_open_intent_from_grid = true.into();
         let first_window_id = app.ensure_detached_viewer_window_id();
         assert_eq!(first_window_id, 1);
@@ -87163,7 +87324,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
         assert_eq!(app.detached_viewer_window_id(), Some(2));
         assert!(!app.detached_viewer_recreate_on_next_render);
-        assert!(!app.fs_viewport_shown);
+        assert!(!app.fs_viewport_output.is_some());
         assert_eq!(app.locate_window_context(first_window_id), None);
         assert_eq!(
             app.active_detached_session.map(|session| session.window_id),
@@ -87189,8 +87350,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.detached_viewer_independent_active = true;
         app.set_detached_window_binding_for_test(Some(41));
         app.begin_mounted_detached_session_for_test(41, DetachedSource::Image);
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: app
+                .detached_viewer_window_id()
+                .or_else(|| app.active_detached_window_id())
+                .expect("fixture owns detached output"),
+        });
 
         let folder = app.tmp.path().join("auto_folder_always_new");
         std::fs::create_dir(&folder).unwrap();
@@ -87277,8 +87442,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.analysis_mode = true;
         app.analysis_zoom = 2.0;
         app.analysis_pan = egui::vec2(8.0, -3.0);
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: first_window_id,
+        });
         app.fs_open_intent_from_grid = true.into();
         let first_window_id = app.ensure_detached_viewer_window_id();
         app.begin_mounted_detached_session_for_test(first_window_id, DetachedSource::Image);
@@ -87314,8 +87480,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.settings.detached_viewer_open_images_in_window = true;
         app.fullscreen_idx = Some(first);
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: first_window_id,
+        });
         app.fs_open_intent_from_grid = true.into();
         app.toggle_panorama_mode(first);
         assert!(app.panorama_intent.on, "V で 360 に入ったので意図が立つ");
@@ -87356,8 +87523,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             ),
             "panorama_on",
         );
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: initial_window_id,
+        });
         app.fs_open_intent_from_grid = true.into();
         let initial_window_id = app.ensure_detached_viewer_window_id();
         app.begin_mounted_detached_session_for_test(initial_window_id, DetachedSource::Image);
@@ -87470,8 +87638,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.fullscreen_idx = Some(idx);
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
         app.set_detached_window_binding_for_test(Some(7));
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: app
+                .detached_viewer_window_id()
+                .or_else(|| app.active_detached_window_id())
+                .expect("fixture owns detached output"),
+        });
         app.begin_mounted_detached_session_for_test(7, DetachedSource::Image);
         app.cursor_last_activity = Some(std::time::Instant::now());
         app.cursor_hide_reason = Some(crate::ui_fullscreen::FsCursorHide::Idle);
@@ -87495,10 +87667,13 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             "the active session must be closed once the same window is represented as passive"
         );
         assert!(
-            !app.fs_viewport_shown,
+            !app.fs_viewport_output.is_some(),
             "cleanup must not send Visible(false) to a viewport handed off to a passive window"
         );
-        assert_eq!(app.fs_viewport_presentation, None);
+        assert_eq!(
+            app.fs_viewport_output.map(|output| output.presentation()),
+            None
+        );
         let viewport_output = output
             .viewport_output
             .get(&viewport_id)
@@ -88595,8 +88770,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             app.detached_viewer_independent_active = true;
             app.set_detached_window_binding_for_test(Some(10));
             app.fs_viewport_generation = 101;
-            app.fs_viewport_shown = true;
-            app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+            app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+                window_id: app
+                    .detached_viewer_window_id()
+                    .or_else(|| app.active_detached_window_id())
+                    .expect("fixture owns detached output"),
+            });
             app.fs_zoom = 2.25;
             app.fs_pan = egui::vec2(30.0, -12.0);
             insert_static_fs_entry(app, &ctx, 0, "paused_book_a_page");
@@ -88632,10 +88811,15 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             app.detached_viewer_independent_active = true;
             app.set_detached_window_binding_for_test(Some(20));
             app.fs_viewport_generation = 202;
-            app.fs_viewport_shown = true;
-            app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+            app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+                window_id: app
+                    .detached_viewer_window_id()
+                    .or_else(|| app.active_detached_window_id())
+                    .expect("fixture owns detached output"),
+            });
             set_detached_host_for_test(app, 20, 0x1234, false);
-            app.fs_viewport_recreate_after_hide = true;
+            // Detached outputs cannot carry a standalone recreate request.
+            // Keep the generation sentinel to detect cross-window consumption.
             app.detached_viewer_recreate_on_next_render = true;
             insert_static_fs_entry(app, &ctx, 0, "paused_book_b_page");
         });
@@ -88651,9 +88835,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             assert_eq!(active.detached_viewer_window_id(), Some(10));
         })
         .unwrap();
-        assert!(app.fs_viewport_shown);
+        assert!(app.fs_viewport_output.is_some());
         assert_eq!(
-            app.fs_viewport_presentation,
+            app.fs_viewport_output.map(|output| output.presentation()),
             Some(ViewerPresentation::DetachedWindow)
         );
         assert_eq!(
@@ -88665,7 +88849,14 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             !app.detached_viewer_host_lost(),
             "host_lost_before_render should not trigger before the active viewport recaptures its live HWND"
         );
-        assert!(!app.fs_viewport_recreate_after_hide);
+        assert_eq!(
+            app.fs_viewport_generation, 202,
+            "adopting another detached window must not consume a standalone generation"
+        );
+        assert!(matches!(
+            app.fs_viewport_output,
+            Some(ShownViewportOutput::Detached { window_id: 10 })
+        ));
         assert!(!app.detached_viewer_recreate_on_next_render);
         assert!(app.detached_viewer_focus_requested);
         app.with_active_viewer_context(|active| {
@@ -88822,8 +89013,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             "a session with no shown viewport does not own anything hideable yet"
         );
 
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: app
+                .detached_viewer_window_id()
+                .or_else(|| app.active_detached_window_id())
+                .expect("fixture owns detached output"),
+        });
         assert!(
             app.active_detached_session_owns_visible_fullscreen_viewport(),
             "main embedded paint must not hide an active detached session viewport"
@@ -88836,8 +89031,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
         app.finish_active_detached_session_close("test");
 
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: app
+                .detached_viewer_window_id()
+                .or_else(|| app.active_detached_window_id())
+                .expect("fixture owns detached output"),
+        });
         assert!(
             !app.active_detached_session_owns_visible_fullscreen_viewport(),
             "a stale detached viewport without an active session may still be hidden"
@@ -90692,8 +90891,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             app.set_detached_window_binding_for_test(Some(10));
             insert_static_fs_entry(app, &ctx, idx, "pause_handoff_to_passive");
         });
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: app
+                .detached_viewer_window_id()
+                .or_else(|| app.active_detached_window_id())
+                .expect("fixture owns detached output"),
+        });
         set_detached_host_for_test(&mut app, 10, 0x1234, true);
 
         assert!(app.pause_current_active_viewer_context(&ctx));
@@ -90711,10 +90914,13 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             "active->passive handoff must end the active keep-alive session so cleanup does not hide the passive viewport"
         );
         assert!(
-            !app.fs_viewport_shown,
+            !app.fs_viewport_output.is_some(),
             "active viewport runtime must be released without sending Visible(false)"
         );
-        assert_eq!(app.fs_viewport_presentation, None);
+        assert_eq!(
+            app.fs_viewport_output.map(|output| output.presentation()),
+            None
+        );
         assert_eq!(
             app.detached_window_hwnd_raw_for_window_id(10),
             0x1234,
@@ -91143,7 +91349,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
     #[test]
     #[cfg(windows)]
-    fn fullscreen_viewport_id_stays_detached_for_failed_switch_cleanup() {
+    fn output_identity_stays_detached_for_failed_switch_cleanup() {
         // switch が失敗/timeout して presentation が非 detached へ戻っても、detached host を
         // 表示済み (fs_viewport_presentation==DetachedWindow) の間は detached ID を返す。これで
         // cleanup の Visible(false) が実際に出した detached host 窓を隠せる (fallback ID を返すと
@@ -91156,8 +91362,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         clear_test_video_presentation_transition(&mut app);
         app.set_detached_window_binding_for_test(Some(88));
         // だが detached host は実際に表示済み。
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: app
+                .detached_viewer_window_id()
+                .or_else(|| app.active_detached_window_id())
+                .expect("fixture owns detached output"),
+        });
 
         assert!(!app.viewer_session_is_detached());
         assert!(
@@ -91165,7 +91375,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             "the failed switch cleared the pending, so this is no longer a switching frame"
         );
         assert_eq!(
-            app.fullscreen_viewport_id(),
+            app.fs_viewport_output.unwrap().viewport_id(),
             App::detached_image_window_viewport_id(88),
             "cleanup must target the detached host that was actually shown, not the fullscreen fallback"
         );
@@ -91408,8 +91618,11 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
     fn native_video_backdrop_hide_does_not_schedule_font_update_or_discard() {
         let mut app = setup_app();
         let ctx = egui::Context::default();
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::Fullscreen);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+            owner: app.projected_viewer_context_id(),
+            generation: app.fs_viewport_generation,
+            recreate_after_hide: false,
+        });
 
         ctx.run_pass(egui::RawInput::default(), |ctx| {
             app.hide_native_video_black_backdrop_if_shown(ctx);
@@ -91420,8 +91633,11 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         })
         .drop_without_applying_deltas();
 
-        assert!(!app.fs_viewport_shown);
-        assert_eq!(app.fs_viewport_presentation, None);
+        assert!(!app.fs_viewport_output.is_some());
+        assert_eq!(
+            app.fs_viewport_output.map(|output| output.presentation()),
+            None
+        );
         assert!(
             !app.main_font_update_pending,
             "F12/backdrop cleanup must not be treated as a font-setting change"
@@ -91457,8 +91673,11 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let ctx = egui::Context::default();
         let idx = push_image(&mut app, r"C:\pics\recreate.jpg");
         app.fullscreen_idx = Some(idx);
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::Fullscreen);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+            owner: app.projected_viewer_context_id(),
+            generation: app.fs_viewport_generation,
+            recreate_after_hide: false,
+        });
         app.fs_viewport_generation = 4;
 
         ctx.run_pass(egui::RawInput::default(), |ctx| {
@@ -91492,9 +91711,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
     fn finalized_active_detached_close_skips_hidden_cleanup_frame() {
         let mut app = setup_app();
         let ctx = egui::Context::default();
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
-        app.fs_viewport_recreate_after_hide = true;
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached { window_id: 42 });
+        app.fs_viewport_generation = 202;
         set_detached_host_for_test(&mut app, 42, 0x1234, true);
         app.begin_active_detached_session(42, DetachedSource::Image);
         let close_lease = App::detached_session_lease(42);
@@ -91509,11 +91727,24 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
 
         assert!(
-            !app.fs_viewport_shown,
+            !app.fs_viewport_output.is_some(),
             "active detached close must not leave the normal hidden-viewport cleanup armed"
         );
-        assert_eq!(app.fs_viewport_presentation, None);
-        assert!(!app.fs_viewport_recreate_after_hide);
+        assert_eq!(
+            app.fs_viewport_output.map(|output| output.presentation()),
+            None
+        );
+        assert_eq!(
+            app.fs_viewport_generation, 202,
+            "finalizing a detached output must not recreate a standalone output"
+        );
+        assert!(!matches!(
+            app.fs_viewport_output,
+            Some(crate::app::ShownViewportOutput::Standalone {
+                recreate_after_hide: true,
+                ..
+            })
+        ));
         assert_eq!(app.detached_window_hwnd_raw_for_window_id(42), 0);
         assert!(
             !app.main_font_update_pending,
@@ -91558,8 +91789,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.settings.detached_viewer_open_images_in_window = true;
         app.fullscreen_idx = Some(idx);
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached { window_id: 12 });
         app.set_detached_window_binding_for_test(Some(12));
         set_detached_host_for_test(&mut app, 12, 0x1234, true);
         app.set_detached_window_runtime_placement(
@@ -91576,7 +91806,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             "test_folder_nav_reopen",
         );
         app.fs_viewport_generation = 77;
-        app.fs_viewport_recreate_after_hide = false;
+
         app.pending_main_foreground_reclaim = true;
         app.pending_main_foreground_reclaim_after_hwnd = 0x5678;
         app.fs_open_intent_from_grid = true.into();
@@ -91592,9 +91822,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             "internal detached folder nav must keep presentation so fullscreen_viewport_id keeps pointing at the same detached viewport"
         );
         assert_eq!(app.selected, Some(idx));
-        assert!(app.fs_viewport_shown);
+        assert!(app.fs_viewport_output.is_some());
         assert_eq!(
-            app.fs_viewport_presentation,
+            app.fs_viewport_output.map(|output| output.presentation()),
             Some(ViewerPresentation::DetachedWindow)
         );
         assert_eq!(app.detached_window_hwnd_raw_for_window_id(12), 0x1234);
@@ -91618,7 +91848,13 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             "the following open_fullscreen call should explicitly reuse the detached window"
         );
         assert!(
-            !app.fs_viewport_recreate_after_hide,
+            !matches!(
+                app.fs_viewport_output,
+                Some(crate::app::ShownViewportOutput::Standalone {
+                    recreate_after_hide: true,
+                    ..
+                })
+            ),
             "folder-nav reopen should reuse the detached viewport instead of recreating it"
         );
         assert!(
@@ -91638,8 +91874,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.fullscreen_idx = Some(first);
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
         app.detached_viewer_independent_active = true;
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached { window_id: 12 });
         app.set_detached_window_binding_for_test(Some(12));
         app.next_detached_image_window_id = 13;
         app.set_detached_window_runtime_placement(
@@ -91688,8 +91923,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let mut app = setup_app();
         app.fullscreen_idx = Some(push_image(&mut app, r"C:\pics\a.jpg"));
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached { window_id: 12 });
         app.set_detached_window_binding_for_test(Some(12));
         app.fs_viewport_generation = 7;
         // 解放済み等で IsWindow=false になる stale hwnd を模す。
@@ -91708,7 +91942,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             "host_lost must not bump the viewport generation (no recreate)"
         );
         assert!(
-            app.fs_viewport_shown,
+            app.fs_viewport_output.is_some(),
             "viewport stays shown; capture re-grabs the live window without recreate"
         );
         assert_eq!(
@@ -91732,7 +91966,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let idx = push_image(&mut app, r"C:\pics\a.jpg");
         app.fullscreen_idx = Some(idx);
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached { window_id: 12 });
 
         // host 未捕捉 (== 0) = 新規生成相当 → 保存済みサイズで生成 (既定 822x656 で出さない)。
         app.set_detached_window_binding_for_test(Some(12));
@@ -92696,8 +92930,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.fullscreen_idx = Some(image);
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
         app.set_detached_window_binding_for_test(Some(101));
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: app
+                .detached_viewer_window_id()
+                .or_else(|| app.active_detached_window_id())
+                .expect("fixture owns detached output"),
+        });
         app.begin_mounted_detached_session_for_test(101, DetachedSource::Image);
 
         let texture = ctx.load_texture(
@@ -96574,7 +96812,19 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
         let pending = app.take_parked_live_activation_requests_after_passive_render();
         assert_eq!(pending, vec![82]);
+        assert!(
+            app.fs_viewport_output.is_none(),
+            "T8: passive has no active output"
+        );
         assert!(app.activate_detached_image_window_snapshot(&ctx, 82));
+        let output = app
+            .fs_viewport_output
+            .expect("committed promotion owns output");
+        assert!(matches!(
+            output,
+            ShownViewportOutput::Detached { window_id: 82 }
+        ));
+        assert_eq!(output.owner_context(&app), app.active_viewer_context_id());
         assert!(app.other_active_viewer_context_contains_video());
         assert!(
             !app.detached_image_windows
@@ -96990,10 +97240,13 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let idx = push_image(&mut app, r"C:\pics\a.jpg");
         app.fullscreen_idx = Some(idx);
         app.viewer_presentation = ViewerPresentation::Fullscreen;
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::Fullscreen);
         app.fs_viewport_generation = 42;
-        app.fs_viewport_recreate_after_hide = false;
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+            owner: app.projected_viewer_context_id(),
+            generation: 42,
+            recreate_after_hide: false,
+        });
+
         app.capture_fs_nav_holdover(idx);
         assert!(matches!(
             app.fs_holdover_tex.as_deref(),
@@ -97003,14 +97256,20 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.close_fullscreen_for_folder_nav_reopen();
 
         assert_eq!(app.fullscreen_idx, None);
-        assert!(app.fs_viewport_shown);
+        assert!(app.fs_viewport_output.is_some());
         assert_eq!(
-            app.fs_viewport_presentation,
+            app.fs_viewport_output.map(|output| output.presentation()),
             Some(ViewerPresentation::Fullscreen)
         );
         assert_eq!(app.fs_viewport_generation, 42);
         assert!(
-            !app.fs_viewport_recreate_after_hide,
+            !matches!(
+                app.fs_viewport_output,
+                Some(crate::app::ShownViewportOutput::Standalone {
+                    recreate_after_hide: true,
+                    ..
+                })
+            ),
             "internal Ctrl+↑↓ still-image navigation should reuse the visible fullscreen viewport"
         );
         let builder = app.build_inactive_fullscreen_viewport_builder(idx);
@@ -97045,9 +97304,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let idx = push_image(&mut app, r"C:\pics\a.jpg");
         app.fullscreen_idx = Some(idx);
         app.viewer_presentation = ViewerPresentation::Fullscreen;
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::Fullscreen);
         app.fs_viewport_generation = 9;
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+            owner: app.projected_viewer_context_id(),
+            generation: 9,
+            recreate_after_hide: false,
+        });
         app.capture_fs_nav_holdover(idx);
         assert!(matches!(
             app.fs_holdover_tex.as_deref(),
@@ -97070,14 +97332,20 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         assert_eq!(app.fullscreen_idx, None);
         assert!(app.fs_nav_is_locked());
-        assert!(app.fs_viewport_shown);
+        assert!(app.fs_viewport_output.is_some());
         assert_eq!(
-            app.fs_viewport_presentation,
+            app.fs_viewport_output.map(|output| output.presentation()),
             Some(ViewerPresentation::Fullscreen)
         );
         assert_eq!(app.fs_viewport_generation, 9);
         assert!(
-            !app.fs_viewport_recreate_after_hide,
+            !matches!(
+                app.fs_viewport_output,
+                Some(crate::app::ShownViewportOutput::Standalone {
+                    recreate_after_hide: true,
+                    ..
+                })
+            ),
             "PDF placeholder install during deferred reopen must not turn the visible viewport into a recreate"
         );
         let builder = app.build_inactive_fullscreen_viewport_builder(0);
@@ -120646,8 +120914,8 @@ mod ring_saved_group_fullscreen_tests {
         let ctx = egui::Context::default();
         image_viewer(&mut app);
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output =
+            Some(crate::app::ShownViewportOutput::Detached { window_id: 173301 });
         app.begin_mounted_detached_session_for_test(173301, DetachedSource::Image);
         let close_owner = app
             .projected_detached_close_owner(ViewerCloseCause::User)
@@ -120678,7 +120946,7 @@ mod ring_saved_group_fullscreen_tests {
         assert!(app.active_detached_session.is_none());
         assert_eq!(app.detached_viewer_window_id(), None);
         assert!(app.locate_window_context(173301).is_none());
-        assert!(!app.fs_viewport_shown);
+        assert!(!app.fs_viewport_output.is_some());
         assert!(app.saved_group_open_modal_visible());
     }
 
@@ -120973,3 +121241,7 @@ mod address_breadcrumb_tests;
 #[cfg(windows)]
 #[path = "tests/detached_repaint_1060.rs"]
 mod detached_repaint_1060;
+
+#[cfg(windows)]
+#[path = "tests/shown_output_transition_1165.rs"]
+mod shown_output_transition_1165;

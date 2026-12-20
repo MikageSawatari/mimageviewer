@@ -70,8 +70,7 @@ fn agent_view_state_reads_logical_target_and_linked_f12_main_without_mutation() 
     // launched and no detached predicate or context mount is needed to read it.
     app.settings.detached_viewer_enabled = true;
     app.viewer_presentation = ViewerPresentation::DetachedWindow;
-    app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
-    app.fs_viewport_shown = true;
+    app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached { window_id: 42 });
     assert!(!app.detached_viewer_independent_active);
     let before_items = app.items.clone();
     let before_generation = app.items_generation;
