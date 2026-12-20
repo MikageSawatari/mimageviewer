@@ -23,6 +23,7 @@ fn feedback_toast_long_error_and_unbroken_text_wrap_inside_window() {
                 let (galley, padding) = feedback_toast_layout(ui.painter(), text, full);
                 let (wrap_width, _) = feedback_toast_text_bounds(full);
                 assert!(galley.rows.len() >= 2, "width={width}, {text}");
+                assert!(galley.job.wrap.break_anywhere);
                 assert!(galley.size().x <= wrap_width + 1.);
                 assert_eq!(&galley.job.text, text);
                 let rect = feedback_toast_rect(full, galley.size() + 2. * padding, None);
@@ -66,6 +67,12 @@ fn feedback_toast_short_text_preserves_legacy_size_and_center() {
             );
             let actual = feedback_toast_rect(full, galley.size() + 2. * padding, None);
             assert_eq!(actual, expected);
+            let (fitted, fitted_padding, fitted_rect) =
+                feedback_toast_fitted_layout(ui.painter(), "保存しました", full, None);
+            assert_eq!(fitted.job.text, "保存しました");
+            assert_eq!(fitted.size(), galley.size());
+            assert_eq!(fitted_padding, padding);
+            assert_eq!(fitted_rect, expected);
             assert_eq!(
                 egui::Align2::CENTER_CENTER.anchor_size(actual.center(), galley.size()),
                 egui::Align2::CENTER_CENTER.anchor_size(expected.center(), old.size())
@@ -85,6 +92,89 @@ fn feedback_toast_tiny_window_has_positive_wrap_width_and_bounded_rect() {
         let rect = feedback_toast_rect(full, egui::vec2(2000., 44.), None);
         assert!(full.contains_rect(rect));
     }
+}
+
+#[test]
+fn feedback_toast_narrow_list_elides_middle_and_preserves_error_reason() {
+    let ctx = egui::Context::default();
+    crate::ui_fonts::configure_fonts(&ctx);
+    ctx.run_ui(egui::RawInput::default(), |ui| {
+        let full = egui::Rect::from_min_size(egui::pos2(137., 29.), egui::vec2(220., 300.));
+        let overlay = egui::Rect::from_min_size(
+            egui::pos2(full.right() - 120., full.top() + 20.),
+            egui::vec2(100., 120.),
+        );
+        for avoid in [None, Some(overlay)] {
+            let (galley, padding, rect) =
+                feedback_toast_fitted_layout(ui.painter(), LONG_ERROR, full, avoid);
+            assert!(full.contains_rect(rect));
+            assert!(rect.bottom() <= full.bottom() - 20. + 0.01);
+            assert!(galley.size().y + 2. * padding.y <= rect.height() + 0.01);
+            let shown = &galley.job.text;
+            let (head, tail) = shown.split_once('…').expect("middle elision");
+            assert!(LONG_ERROR.starts_with(head));
+            assert!(head.starts_with("ファイルを"));
+            assert!(LONG_ERROR.ends_with(tail));
+            assert!(shown.ends_with("(os error 32)"));
+            let head_count = head.chars().count();
+            let tail_count = tail.chars().count();
+            assert!(tail_count == head_count || tail_count == head_count + 1);
+            if let Some(overlay) = avoid {
+                assert!(!rect.intersects(overlay));
+                assert_eq!(rect.top(), overlay.bottom() + 8.);
+            }
+            let boundaries: Vec<_> = LONG_ERROR
+                .char_indices()
+                .map(|(at, _)| at)
+                .chain(std::iter::once(LONG_ERROR.len()))
+                .collect();
+            let longer = feedback_toast_middle_ellipsis(
+                LONG_ERROR,
+                &boundaries,
+                head_count + tail_count + 1,
+            );
+            let (next, padding) = feedback_toast_layout(ui.painter(), &longer, full);
+            let next_rect = feedback_toast_rect(full, next.size() + padding * 2., avoid);
+            assert!(
+                next.size().y + padding.y * 2. > next_rect.height() + 0.01,
+                "next character must not fit"
+            );
+        }
+    })
+    .drop_without_applying_deltas();
+}
+
+#[test]
+fn feedback_toast_middle_elision_uses_char_boundaries_and_gives_extra_to_tail() {
+    let text = "A界B漢C終D";
+    let boundaries: Vec<_> = text
+        .char_indices()
+        .map(|(at, _)| at)
+        .chain(std::iter::once(text.len()))
+        .collect();
+    assert_eq!(
+        feedback_toast_middle_ellipsis(text, &boundaries, 5),
+        "A界…C終D"
+    );
+    assert_eq!(
+        feedback_toast_middle_ellipsis(text, &boundaries, 4),
+        "A界…終D"
+    );
+    assert_eq!(feedback_toast_middle_ellipsis(text, &boundaries, 0), "…");
+}
+
+#[test]
+fn feedback_toast_ellipsis_clips_safely_when_no_line_fits() {
+    let ctx = egui::Context::default();
+    crate::ui_fonts::configure_fonts(&ctx);
+    ctx.run_ui(egui::RawInput::default(), |ui| {
+        let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(30., 10.));
+        let (galley, _, rect) = feedback_toast_fitted_layout(ui.painter(), LONG_ERROR, full, None);
+        assert_eq!(galley.job.text, "…");
+        assert!(full.contains_rect(rect));
+        assert!(rect.height() >= 0.);
+    })
+    .drop_without_applying_deltas();
 }
 
 struct ToastFixture {
@@ -121,8 +211,9 @@ fn toast_harness(action: bool) -> egui_kittest::Harness<'static, ToastFixture> {
                 crate::os_theme::apply_resolved(ui.ctx(), crate::os_theme::ResolvedTheme::Dark);
                 let ctx = ui.ctx().clone();
                 let full = ctx.content_rect();
-                let (galley, padding) = feedback_toast_layout(ui.painter(), LONG_ERROR, full);
-                s.rect = feedback_toast_rect(full, galley.size() + 2. * padding, None);
+                let (_, _, rect) =
+                    feedback_toast_fitted_layout(ui.painter(), LONG_ERROR, full, None);
+                s.rect = rect;
                 // Freeze opacity in this fixture; real-time fade is product-owned.
                 if let Some((_, start, _)) = &mut s.app.fs_feedback_toast {
                     *start = std::time::Instant::now();

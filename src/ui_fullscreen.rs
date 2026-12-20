@@ -11994,10 +11994,68 @@ fn feedback_toast_layout(
     if single.size().x <= width {
         return (single, padding);
     }
+    // Feedback text is mostly Japanese plus long paths. Word-boundary wrapping
+    // leaves very short rows around path separators, so fill each row instead.
     let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, egui::Color32::WHITE, width);
-    // epaint's row-break candidates honor this even for an unbroken path.
     job.wrap.break_anywhere = true;
     (painter.layout_job(job), padding)
+}
+
+// Retain an equal number of Unicode scalar values at each end; an odd
+// retained count gives the extra character to the error reason at the tail.
+fn feedback_toast_middle_ellipsis(text: &str, boundaries: &[usize], retained: usize) -> String {
+    let head = retained / 2;
+    let tail = retained - head;
+    let count = boundaries.len() - 1;
+    format!(
+        "{}…{}",
+        &text[..boundaries[head]],
+        &text[boundaries[count - tail]..]
+    )
+}
+
+fn feedback_toast_fitted_layout(
+    painter: &egui::Painter,
+    text: &str,
+    full_rect: egui::Rect,
+    avoid_rect: Option<egui::Rect>,
+) -> (std::sync::Arc<egui::Galley>, egui::Vec2, egui::Rect) {
+    let measure = |text: &str| {
+        let (galley, padding) = feedback_toast_layout(painter, text, full_rect);
+        let size = galley.size() + padding * 2.0;
+        let rect = feedback_toast_rect(full_rect, size, avoid_rect);
+        let fits = size.y <= rect.height() + 0.01;
+        ((galley, padding, rect), fits)
+    };
+    let (original, fits) = measure(text);
+    if fits {
+        return original;
+    }
+    let boundaries: Vec<_> = text
+        .char_indices()
+        .map(|(at, _)| at)
+        .chain(std::iter::once(text.len()))
+        .collect();
+    let (mut best, fits) = measure("…");
+    // If even one line cannot fit, the bounded rectangle clips the remainder.
+    if !fits {
+        return best;
+    }
+    let mut low = 0;
+    let mut high = boundaries.len() - 1;
+    // At most ceil(log2(char_count)) candidates, plus original and ellipsis.
+    while low + 1 < high {
+        let mid = low + (high - low) / 2;
+        let candidate = feedback_toast_middle_ellipsis(text, &boundaries, mid);
+        let (layout, fits) = measure(&candidate);
+        if fits {
+            low = mid;
+            best = layout;
+        } else {
+            high = mid;
+        }
+    }
+    best
 }
 
 #[cfg(test)]
@@ -12031,6 +12089,11 @@ fn feedback_toast_rect(
             avoid_rect.bottom() + 8.0 - toast_rect.top(),
         ));
     }
+    let bottom = (full_rect.bottom() - margin).max(full_rect.top());
+    if toast_rect.top() > bottom {
+        toast_rect = toast_rect.translate(egui::vec2(0.0, bottom - toast_rect.top()));
+    }
+    toast_rect.max.y = toast_rect.bottom().min(bottom).max(toast_rect.top());
     toast_rect
 }
 /// 境界ヒント（最初/最後の項目に達した案内）の表示時間（秒）
@@ -62505,10 +62568,6 @@ impl App {
                 .layer_id(toast_layer_id)
                 .max_rect(full_rect),
         );
-        let (galley, padding) = feedback_toast_layout(toast_ui.painter(), text, full_rect);
-        let text_size = galley.size();
-        let toast_size = text_size + padding * 2.0;
-
         // 一覧では実測したチェック件数パネルの下へ逃がし、「選択解除」を覆わない。
         // フルスクリーン、ダイアログ中などパネルが出ない場面は従来位置を維持する。
         let checked_overlay_rect = (drawing_surface == crate::app::ActionSurface::MainWindow
@@ -62523,7 +62582,9 @@ impl App {
             })
         })
         .flatten();
-        let toast_rect = feedback_toast_rect(full_rect, toast_size, checked_overlay_rect);
+        let (galley, padding, toast_rect) =
+            feedback_toast_fitted_layout(toast_ui.painter(), text, full_rect, checked_overlay_rect);
+        let text_size = galley.size();
 
         toast_ui.painter().rect_filled(
             toast_rect,
