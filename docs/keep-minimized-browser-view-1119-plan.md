@@ -21,7 +21,7 @@
   最小化中のメインの仮の座標 (-32000,-32000) から決めてしまい、窓が画面外に出る (§3.2)。
 - 合わせて直すもの (§11.1 の設計レビューで分かった、案 1):
   - 閲覧の窓の描画の間引きを、メインの見え方ではなく閲覧の窓自身の見え方で決める (vendor eframe、§3.3)。
-  - 閲覧の窓からメイン専用のダイアログを開くとき、メインが最小化・トレイなら前に出す (§3.4)。
+  - 閲覧の窓からメイン専用のダイアログを開くとき、メインが最小化なら前に出す (§3.4。トレイは閲覧の窓も隠れるので扱わない)。
   - どちらも今の「F12 の窓を開いたままメインを手で最小化」の場合も直す。
 
 ## 2. 今の作り (コードの参照、master `9ee3edbbb`)
@@ -80,15 +80,17 @@ OS の状態 (`ActivationState::Minimized`) で行う。
   ([frame_output.rs](../vendor/eframe/src/native/frame_output.rs) の `PassDecision::for_viewport`、`windows && minimized`)。
   paint は viewport 自身の可視性で決める。immediate の子 (閲覧の窓) は親の UI の中で描かれ、子の paint は子自身の可視性で決まる
   (PATCHES.md の段 2c-3b)。
-- 最小化の窓には WM_PAINT が届かないので、eframe は ROOT の再描画の要求を「damage の記録 + logic の pass」で回す
-  ([run.rs](../vendor/eframe/src/native/run.rs) の `schedule_redraw_requests`)。子の窓の入力・子への再描画の要求は、子の可視性で
-  親の再描画に格上げされる (`promote_immediate_child`)。
-- **訂正 (§11.1 P2-1)**: 子の入力も間引かれる。子の窓の入力は子の再描画 (子は見えているので間引かれない) になるが、
-  immediate の子は自分では描けず `RepaintNext(親)` を返し ([wgpu_integration.rs:862](../vendor/eframe/src/native/wgpu_integration.rs))、
-  `run.rs` の格上げ (`promote_immediate_child`、536-541 行) は間引きを**親**の可視性で判定する。ROOT 宛ての要求
-  (worker の完了などの `ctx.request_repaint()`) も ROOT の可視性で間引かれる (`INVISIBLE_WINDOW_REPAINT_INTERVAL` = 100 ms)。
-  メインが最小化中は、閲覧の窓の入力・読み込み完了の描画が 100 ms 以上遅れる。今でも「F12 の窓 + メインを手で最小化」で同じ。
-  §3.3 で直す。
+- 最小化の窓には WM_PAINT が届かないので、eframe は期限の来た ROOT の再描画の要求を damage (`ScheduledRepaint`、Full の pass) として
+  記録して回す ([run.rs](../vendor/eframe/src/native/run.rs) の `schedule_redraw_requests`、631-638 行)。LogicOnly になるのは
+  `MissedRedrawDeadline` だけ (§11.2 P3-1)。
+- 子の入力も間引かれる (§11.1 P2-1): immediate の子は自分では描けず `RepaintNext(親)` を返し
+  ([wgpu_integration.rs:862](../vendor/eframe/src/native/wgpu_integration.rs))、`run.rs` の格上げ (`promote_immediate_child`、
+  536-541 行) は間引きを**親**の可視性で判定する。ROOT 宛ての要求 (worker の完了などの `ctx.request_repaint()`) も ROOT の可視性で
+  間引かれる。間引きは予約の時刻を「今 + 100 ms」(`INVISIBLE_WINDOW_REPAINT_INTERVAL`) より早くしない下限で、既に早い予約があれば
+  それに統合される (168-183 行)。さらに、pass の終わりに最小化・非表示の窓の pass は 10 ms 眠る
+  (`sleep_if_invisible_or_minimized`、[winit_integration.rs:26-30](../vendor/eframe/src/native/winit_integration.rs)、wgpu 1013-1019・1262 行、
+  glow 873-879・1163 行、§11.2 P2-1)。メインが最小化中は、閲覧の窓の連続の操作 (ページ送り・ホイール・ドラッグ) がこれらで遅れる。
+  今でも「F12 の窓 + メインを手で最小化」で同じ。§3.3 で直す。
 - 子の窓は owner を持たない top-level の窓で (egui-winit・eframe に owner の指定が無い)、メインの最小化で一緒に隠れない。
 - ROOT への `ViewportCommand::Focus` は、winit 0.30 の `focus_window` が最小化の窓では何もしない (`is_minimized` の検査)。
   開く経路に残る ROOT の Focus がメインの最小化を解くことは無い。
@@ -120,34 +122,70 @@ OS の状態 (`ActivationState::Minimized`) で行う。
 - 今: `run.rs` の `RenderScheduler::schedule_repaint` と `promote_immediate_child` は、要求を受けた窓 (immediate の子の格上げでは親)
   が `is_invisible_or_minimized` なら 100 ms に間引く。間引きの目的は「RedrawRequested が届かない窓の空回りを防ぐ」こと
   (egui #7776、`INVISIBLE_WINDOW_REPAINT_INTERVAL` のコメント)。
-- 変更の案: 間引きの判定を「その窓も、その窓の pass で描かれる immediate の子孫も、どれも見えていない」にする。
-  - 判定の書き方は、pass の資格で既に使っている `is_viewport_or_descendant_visible`
-    ([wgpu_integration.rs:1658](../vendor/eframe/src/native/wgpu_integration.rs)、glow にも同じ関数) と同じ意味にし、同じ問いを
-    2 通りに書かない。scheduler 側は window 単位なので、viewport の木を引ける側 (winit_app) に「この window の pass が見える窓を
-    描くか」を問う関数を 1 つ置き、`schedule_repaint` と `promote_immediate_child` の両方がそれを使う。
-  - 子の入力の格上げ (`RepaintNext(親)`) と ROOT 宛ての要求 (worker の完了) の両方が、閲覧の窓が見えている間は間引かれない。
-  - 見えている子が無い最小化・非表示の窓は今のまま 100 ms に間引く (空回りの防止は残る)。
-  - 見えている子を描く pass は、子の present (vsync) で今の「メインが表示中」と同じ頻度に抑えられる見込み。実装後に
-    サブ PC で CPU の使用率を見る (§7.1)。
-- deferred viewport (callback を持つ子) は自分で描くので、親の pass の判定に入れない (`viewport_ui_cb.is_none()` の immediate だけ)。
-- `vendor/eframe/PATCHES.md` に段を足して記録する。vendor は共有の土台なので、ブランチで lib 全件 (`test-lib-full.ps1`) と
-  vendor の eframe のテストを流す。`run.rs` の scheduler の既存テスト (1229 行付近の `promote_immediate_child` など) に、
-  「見えている子があれば間引かない」「どれも見えていなければ間引く」を足す。
+- 今の sleep: `sleep_if_invisible_or_minimized` は pass の窓 (immediate の子の格上げでは親) だけを見て 10 ms 眠る (§3.1)。
+- 変更: 「この window の pass が、見えている窓を描くか」という問いを 1 つ置き、間引き (100 ms の下限) と pass の終わりの 10 ms の sleep の
+  両方がそれで決める。どれも見えていなければ今のまま (空回りの防止を残す)。
+- **問いの定義** (§11.2 P2-2。既存の `is_viewport_or_descendant_visible` をそのまま共有しない):
+  - 見えているかは native の窓の状態で読む (`is_invisible_or_minimized` と同じ `is_visible()`・`is_minimized()`)。
+    `ViewportInfo::visible()` は minimized・occluded から作った値で、トレイで `set_visible(false)` した子 (tray_integration.rs:310-314) や
+    HWND 作成前の viewport を見えていると扱うので使わない。HWND (winit の Window) が無い viewport は見えている根拠にしない。
+  - 調べるのは、その pass で描かれる immediate の子孫 (孫を含む)。deferred の子 (自分の pass を持つ) の枝は親の判定に入れない。
+    deferred の pass では、その下の immediate の子孫を調べる。
+  - 木の探索 (親 ID で子孫をたどる) は既存の関数と共通にしてよいが、問いごとの「見えている」の条件は分けて名前を付ける。
+    既存の Full UI の資格・surface の paint の資格・occlusion の扱い (`is_viewport_or_descendant_visible` の利用、PATCHES.md の
+    136-138・172-177 行の契約) は変えない。
+- **持ち主** (§11.2 の表):
+  - `WinitApp` (winit_integration.rs:115-135) に「この WindowId の pass が見えている窓を描くか」を問う内部の関数を足す。
+  - wgpu (wgpu_integration.rs:571-608、`shared.viewport_from_window` と `viewports`) と glow (glow_integration.rs:532-550、
+    `glutin.viewport_from_window` と `viewports`。既定の `render_target` の WindowId からのハッシュでなく実際の対応表) が答える。
+  - `run.rs` の `schedule_repaint` (482-491) と `RepaintNext` の格上げ (533-548) がその答えを scheduler へ渡す。scheduler の
+    期限の計算と予約の統合 (168-183・372-379) は変えない。
+  - wgpu 1262 行・glow 1163 行 (通常の Full の pass の終わり) の sleep を同じ答えで決める。UI を走らせない pass (wgpu 1013-1019・
+    glow 873-879) と LogicOnly の sleep は今のまま。
+- **変えない**: `schedule_redraw_requests` (run.rs:631)。そこは ROOT 自身に OS の `RedrawRequested` が届くかを決める場所で、子が
+  見えていることを理由に最小化の ROOT へ `request_redraw()` を送ると、250 ms の期限待ちに入る (§11.2)。最小化の ROOT は今のまま
+  damage で Full の pass を回す。
+- 空回り: 見えている子があること自体では無限の再描画にならない (予約は期限で消費され、damage は統合され、作業が無ければ `Wait`)。
+  連続の再描画を求める処理の頻度は scheduler では抑えず、present (AutoVsync が既定。present しない経路もある) に任せる。
+  「必ず vsync で抑えられる」とは言えないので、§7.1 で CPU を見る。新しいタイマー・待ちは足さない。
+- `vendor/eframe/PATCHES.md` の段 2c-3a・3b の隣に段を足し、45-46 行の hidden repaint の方針と 161-165 行で残した sleep との関係
+  (なぜ見えている子があるときだけ外すか) を書く。vendor は共有の土台なので、ブランチで lib 全件 (`test-lib-full.ps1`) と vendor の
+  eframe のテスト (wgpu・glow の両方の構成、`scripts/test-full.ps1:180-192` と同じ) を流す。
 
-### 3.4 閲覧の窓からメイン専用のダイアログを開くとき、メインが見えなければ前に出す
+### 3.4 閲覧の窓からメイン専用のダイアログを開くとき、メインが最小化なら前に出す
 
 - 今: `request_main_window_dialog_from_viewer` ([main_window_dialog.rs:24](../src/app/main_window_dialog.rs)) は、環境設定・お気に入り編集の
-  表示の印を立てて `Opened` (または要求元を閉じる `OpenedCloseViewer`) を返すだけ。描画先は ROOT。メインが最小化・トレイだと
+  表示の印を立てて `Opened` (または要求元を閉じる `OpenedCloseViewer`) を返すだけ。描画先は ROOT。メインが最小化だと
   ダイアログは見えず、共通のモーダルの判定で閲覧の窓のキー操作も止まる。
-- 変更: 受け付けた (`Opened`・`OpenedCloseViewer`) 後、要求の時点のメインの状態 (`external_view_main_return_now` と同じ読み) が
-  `Minimize`・`Tray` なら、`activate_main_window` で前に出し、`Tray` なら `sync_after_restore` する。
-  これは `foreground_main_context_dialog` の ROOT の腕 ([external_view_dialog.rs:115](../src/app/external_view_dialog.rs)) と同じ扱いで、
-  「メインに出る確認・ダイアログはメインを前に出す」(§1.463 §5.5) に揃える。利用者がダイアログを求めた操作なので前面化してよい。
-  - `foreground_main_context_dialog` をそのまま呼ぶと、要求元が独立の context のとき 100-102 行で return する。
-    共通にできる部分 (状態の読みと ROOT の腕) を 1 つの関数に切り出し、両方から呼ぶ。同じ判断を 2 か所に書かない。
-  - 閉じた後の戻し先は変えない。外部の閲覧の窓の `MainReturn` は受付で決めた値のまま運ばれるので、閉じると最小化・トレイへ戻る
-    (§1.463 §6.3、「開いている間に mIV の一覧で操作していても戻ります」と同じ)。
-- `Refused` のときは何もしない (今のまま)。
+- もう 1 つの入口 (§11.2 P1-1): 閲覧の窓の右クリックの「アプリケーションで開く…」→「外部ツールの設定…」
+  (`MenuCommand::OpenExternalToolSettings`、[context_menu.rs:2672-2676](../src/ui_dialogs/context_menu.rs)) は `open_preferences_page` を直接
+  呼び、受付の結果を捨てる (preferences.rs:3447-3463)。このコマンドは閲覧を閉じる扱いで (context_menu.rs:434-442・1593-1607・2935-2948)、
+  環境設定が開いていると閉じるときの戻しは何もしない (detached_close.rs:81-86・108-114)。§1.1119 を入れると、最小化から開いた閲覧で
+  これを選ぶと、閲覧の窓が閉じて環境設定が最小化のメインに残る。
+- 変更: **受け付けた後、メインが最小化 (`external_view_main_return_now` が `Minimize`) なら、native でメインを前に出す**。
+  これを 1 つの関数 (例: `reveal_minimized_main_for_root_dialog(ctx)`) にし、次の 2 か所から受付の成功の後に呼ぶ。
+  - `request_main_window_dialog_from_viewer` の `Opened`・`OpenedCloseViewer`。
+  - `OpenExternalToolSettings`。`open_preferences_page` ではなく `open_preferences_request` の戻り値を見て、`true` のときだけ呼ぶ。
+    右クリックのメニューの閉じる規則は変えない。
+  - ほかに、閲覧の窓の入力から ROOT に描くメイン専用のダイアログを開く入口があれば同じ関数を通す。実装者が
+    `open_preferences_request`・`open_preferences_page`・`show_preferences = true`・`show_favorites_editor = true` の呼び元を列挙し、
+    閲覧の窓の入力から届くかを分類して報告する (一覧のキー・ゲームパッドの Grid の腕・テスト・Remote / MCP は届かないか範囲外、§13)。
+- 前に出す操作は native の `activate_main_window` だけで、ROOT への `ViewportCommand::Focus` は送らない (§11.2 P2-4)。
+  `OpenedCloseViewer` は要求元がメイン自身の全画面 (`viewer_session_blocks_main_window`) で、閉じる handoff が Focus を持つ
+  (ui_fullscreen.rs:33287-33306・close_return.rs)。そこへ別の Focus を足さない。メインが最小化中はメイン自身の全画面に
+  キー・マウスが届かないので、この組み合わせは実際にはほぼ起きないが、規則は「受け付けたら、最小化なら前に出す」の 1 つにする。
+- `foreground_main_context_dialog` の ROOT の腕 ([external_view_dialog.rs:115-130](../src/app/external_view_dialog.rs)) と共通にするのは、
+  native でメインを前に出す部分 (hwnd・placement slot・テストの差し替え `test_effects`) だけ。その腕のトレイの同期と ROOT の Focus は
+  今のまま変えない (§1.463 §5.5)。
+- **トレイは扱わない** (§11.2 P2-3 への対応、状態の組み合わせを減らす): トレイに入れると閲覧の窓も隠れる
+  (`sync_retained_viewport_visibility_for_tray`、[tray_integration.rs:310-314](../src/tray_integration.rs))。閲覧の窓に入力が届かないので、
+  閲覧の窓からトレイのメインへダイアログを開く経路は無い。`sync_after_restore` (保持した viewport の復帰・フォルダーの変更の確認・
+  media surface の復帰) を独立の context の中から呼ぶ問題 (§11.2 P2-3) もこれで起きない。最小化では `window_visible` が真のままで、
+  `sync_after_restore` は要らない (§2)。
+- 閉じた後の戻し先は変えない。外部の閲覧の窓の `MainReturn` は受付で決めた値のまま運ばれる。ダイアログを閉じてから閲覧の窓を閉じると
+  最小化へ戻る (§1.463 §6.3)。ダイアログが開いたまま閲覧の窓を閉じると、今のモーダルの no-op (detached_close.rs:97-125、
+  section1463_tests.rs:724) のまま、メインは表示のまま。
+- `Refused`・受付の失敗では何もしない (今のまま)。
 
 ## 4. 同じ形の入口と終わりの列挙
 
@@ -156,8 +194,10 @@ OS の状態 (`ActivationState::Minimized`) で行う。
 | `--view` / ブラウザ連携の受付 → `prepare_browser_overlay_open` (DirectMedia・一覧から開く受付の 2 か所) | 最小化を解いて後ろに表示 | 最小化のまま |
 | 閲覧の中から開くメインの文脈の確認 (ArchiveConversion・Document、`foreground_main_context_dialog`) の描画先が ROOT | `activate_main_window` で前に出す | 変えない (§1.463 §5.5)。判断を §3.4 と共有する関数に切り出す |
 | 同じく描画先が ROOT 以外 | トレイのときだけ `restore_for_browser_overlay` | 変えない (最小化の腕に届かない) |
-| 閲覧の窓から開くメイン専用のダイアログ (§1.1129 の環境設定・お気に入り編集、`request_main_window_dialog_from_viewer`) | 印を立てるだけ (最小化・トレイだと見えず、閲覧のキーも止まる) | 最小化・トレイなら前に出す (§3.4) |
-| 閲覧の窓の入力・ROOT 宛ての再描画 (メイン最小化中) | 100 ms に間引かれる | 閲覧の窓が見えていれば間引かない (§3.3) |
+| 閲覧の窓から開くメイン専用のダイアログ (§1.1129 の環境設定・お気に入り編集、`request_main_window_dialog_from_viewer`) | 印を立てるだけ (最小化だと見えず、閲覧のキーも止まる) | 最小化なら native で前に出す (§3.4) |
+| 閲覧の窓の右クリックの「外部ツールの設定…」(`OpenExternalToolSettings`) | 環境設定を開き閲覧を閉じる (最小化だと環境設定が見えないまま残る) | 受け付けたら、最小化なら native で前に出す (§3.4) |
+| 閲覧の窓からメイン専用のダイアログ (メインがトレイ) | 閲覧の窓も隠れていて入力が届かない | 変えない (§3.4) |
+| 閲覧の窓の入力・ROOT 宛ての再描画 (メイン最小化中) | 100 ms の下限で間引かれ、pass の終わりに 10 ms 眠る | 閲覧の窓が見えていれば間引かず眠らない (§3.3) |
 | 開けずに一覧で終わる (`foreground_browser_open_refusal`) | `activate_main_window` で前に出す | 変えない (結果を見せる) |
 | 閉じる (`apply_detached_close_batch`、`MainReturn::Minimize`) | `SW_SHOWMINNOACTIVE` | 変えない (既に最小化なら変化なし) |
 | 閉じた後の前面 | Windows が決める | Windows が決める (記録は §5) |
@@ -197,11 +237,19 @@ OS の状態 (`ActivationState::Minimized`) で行う。
   負の画面座標のモニタ・作業領域のずれ・150% DPI (+48 論理 = +72 物理)・最大化から最小化 (通常サイズの位置を採る)・
   最小化でない最大化 (今の outer を採る) を含める。
 - 足す: 位置の優先順位 (使える指定 > 使える保存 > 既定、使えない指定・保存から既定へ)。
-- 足す (vendor、§3.3): scheduler のテストに「最小化の親 + 見えている immediate の子 → 間引かない」「親も子も見えない → 100 ms」
-  「deferred の子は親の判定に入れない」。
-- 足す (§3.4): 閲覧の窓 (linked・independent の両方) からメイン専用のダイアログを受け付けたとき、メインが最小化・トレイなら
-  前に出す要求が 1 回出る、表示中なら出ない、`Refused` では出ない。native の効果は既存の `test_effects` の差し替えの形で数える。
-  `section1129_main_dialog_from_viewer` の「detached を閉じない」期待は保つ。
+- 足す (vendor、§3.3、§11.2 の表):
+  - 問いそのものの headless のテスト (scheduler に true/false を渡すだけでは木からの判定を検査できない): immediate の子・孫、
+    deferred の下の immediate (親の判定に入れず、deferred の pass では入れる)、metadata は visible でも native では hidden、
+    HWND の無い viewport、最後の見えている子の退役。native の状態を読む部分は差し替えられる形にする。
+  - scheduler: ROOT への直接の要求・子からの格上げの両方。どれも見えなければ 100 ms の下限が残る。既にある遅い予約を早めない・
+    早い予約は統合される (今の性質を保つ)。
+  - pass の終わりの sleep の判定を wgpu・glow の両方で。
+- 足す (§3.4): 閲覧の窓 (linked・実際に独立の context を投影した状態の両方) からメイン専用のダイアログを受け付けたとき、メインが
+  最小化なら前に出す要求が 1 回出る、表示中・トレイなら出ない、`Refused` では出ない。ROOT への Focus を新たに送らない。
+  右クリックの「外部ツールの設定…」の native・egui の両方の経路で、受け付けたとき・受け付けなかったとき (前に出さない)、閉じる規則が
+  今のままであること。`OpenedCloseViewer` (即時に閉じる・親の一覧への戻り待ち・閉じるのを断られた) で今の Focus の handoff が
+  変わらないこと。閉じる: ダイアログを先に閉じてから閲覧を閉じる (最小化へ戻る)、ダイアログが開いたまま閲覧を閉じる (今の no-op)。
+  native の効果は `test_effects` の差し替えの形で数える。`section1129_main_dialog_from_viewer` の「detached を閉じない」期待は保つ。
 - 期待を改める既存のテスト: headless の `browser818_presentation_*`・`section1463_*` は HWND を持たず native の腕を通らないので、
   期待が変わるものは無い見込み (実装者が grep で確かめ、あれば指示書の範囲で列挙して改める)。弱める・消すのは不可 (§2-8)。
 - 関連テストの範囲: `browser818_presentation`・`browser818_close_policy`・`section1463_`・`section1129_`・`window_activation`・
@@ -216,9 +264,11 @@ OS の状態 (`ActivationState::Minimized`) で行う。
   HUD・`Space` の一時停止と再開・`Esc` で閉じた後もメインが最小化のままであること、`[ui-frame-gap]` の有無。
   B を 1 回 (最小化のまま開けること) と A を 1 回。
 - 手触り (§3.3): メインが表示中とメインが最小化中で、連続のページ送り (キーの押しっぱなし)・ホイールの拡大・ドラッグの移動の
-  応答を比べる。間引きが残っていれば 10 fps 程度の差として見える。そのときの CPU の使用率も見る (空回りしないこと)。
-- ダイアログ (§3.4): メイン最小化中の閲覧の窓から環境設定を開き、メインが前に出てダイアログを操作できること。閉じた後に
-  閲覧の窓を `Esc` と × の両方で閉じたときのメインの戻り先。
+  応答を比べる。間引きが残っていれば 10 fps 程度の差として見える。CPU の使用率は、操作中・無操作の間・閲覧の窓も最小化した後・
+  トレイに入れた後で見る (空回りしないこと、§11.2)。
+- ダイアログ (§3.4): メイン最小化中の閲覧の窓から、補正パネルの「モデルを管理…」等で環境設定を開き、メインが前に出てダイアログを
+  操作できること。閉じた後に閲覧の窓を `Esc` と × の両方で閉じたときのメインの戻り先。右クリックの「外部ツールの設定…」で、
+  閲覧の窓が閉じてメインが前に出て環境設定が見えること。
 - frame gap は操作と対応付けて読む。無操作の間の gap は不合格にしない (§11.1)。
 
 ### 7.2 利用者の実機確認
@@ -257,10 +307,11 @@ detached の復帰の持ち主 (browser overlay の開く前の準備) に触れ
 - §2-5: 時間窓を使わない。判定は操作の直前の OS の状態で、今と同じ時点・同じ出どころ。
 - §2-6: 実機で新しい症状が出たら、ヒューリスティックを入れずに報告する。
 - §2-7: 範囲は `window_activation.rs`・`browser_presentation.rs` (コメント)・`detached_placement.rs` (既定の位置の基準)・
-  `main_window_dialog.rs`・`external_view_dialog.rs` (§3.4)・`vendor/eframe/src/native/run.rs` と viewport の木を引く側 (§3.3)・
-  テスト・マニュアル・設計書。
-- §3.3・§3.4 は設計レビュー 1 回目の後に足した。構造的修正かの合意は、実装前の設計レビュー 2 回目で改めて取る (§11.1 の
-  「P1-1 の対応で新たに触れる範囲は別途合意」)。
+  `main_window_dialog.rs`・`external_view_dialog.rs`・`ui_dialogs/context_menu.rs` (§3.4)、`main_window_dialog.rs` に `ctx` を渡すなら
+  その呼び元 (`ui_adjustment_panel.rs:17230-17238`・`ui_metadata_panel.rs:3083-3088`)、
+  `vendor/eframe/src/native/{run.rs,winit_integration.rs,wgpu_integration.rs,glow_integration.rs}` と `vendor/eframe/PATCHES.md` (§3.3)、
+  テスト (`src/app/tests/section1129_main_dialog_from_viewer.rs` を含む)・マニュアル・設計書。
+- §3.3・§3.4 は設計レビュー 1 回目の後に足し、2 回目 (§11.2) で (c)・(d) とも構造的修正として合意を得た。
 - §2-8: 既存のテストを消さず弱めない。
 
 ## 11. 独立レビューの記録
@@ -292,6 +343,27 @@ normal の rect にする、の両方に **AGREE** (憲法 §2 の構造的修�
 - テストの追加の推奨: メイン専用ダイアログの到達 (linked・independent)、位置の優先順位、複数モニタ・150% DPI、最大化から最小化。
   関連 filter に `browser818_close_policy`・`detached_window_geometry` を足す。
 
+### 11.2 設計レビュー 2 回目 (2026-12-20、GPT-6.3 Astra / high、同じ session)
+
+判定 **ACCEPT WITH CHANGES**。構造的修正かの問い: (a)・(b) は 1 回目の合意を維持、(c) §3.3 (描画を持つ pass と間引きの判断の単位を
+そろえる)・(d) §3.4 (ダイアログの受付と表示先の可視性を同じ遷移で確定する) とも **AGREE**。新しい時間窓・retry・追加の repaint・
+App の pending 状態は要らない、R4 まで延ばす必要も無い、との判断。指摘と設計担当の確認 (どれもコードで確かめた):
+
+- **P1-1 (正しい)**: 右クリックの「外部ツールの設定…」が §3.4 の受付を通らず、最小化から開いた閲覧で環境設定が見えないまま残る。
+  §3.4 に入口を足した。
+- **P2-1 (正しい)**: 100 ms の間引きとは別に、pass の終わりの `sleep_if_invisible_or_minimized` (10 ms) が親だけを見る。§3.3 の対象に足した。
+- **P2-2 (正しい)**: `is_viewport_or_descendant_visible` は deferred を除かず、`ViewportInfo::visible()` は native の表示の状態ではない
+  (トレイで隠した子・HWND 作成前を見えていると扱う)。§3.3 で問いを native の状態で定義し直した。
+- **P2-3 (正しい)**: 独立の context の中から `sync_after_restore` を呼ぶと、トレイの復帰の後処理を別の context で走らせうる。
+  Astra の案は「native の前面化と main の context の同期を分ける」。設計担当は、トレイでは閲覧の窓も隠れて入力が届かないので、
+  §3.4 をトレイに広げないことにした (状態の組み合わせを減らす、CLAUDE.md)。同期を呼ぶ経路が無くなる。
+- **P2-4 (正しい)**: `OpenedCloseViewer` では閉じる handoff が ROOT の Focus を持つ。§3.4 は native の前面化だけにし、Focus を足さない。
+- P3-1: §3.1 の訂正前の説明 (logic の pass、100 ms 以上必ず待つ) を直した。
+- P3-2: §10 の範囲に呼び元・vendor の各ファイル・テストを足した。
+- §3.3 の持ち主の表・`schedule_redraw_requests` を変えない理由・空回りの見方・PATCHES.md の置き場所、§6 のテストの表を取り込んだ。
+- 行番号の訂正: `9ee3edbbb` から `3cf933341` の間に `src/app.rs`・`src/ui_fullscreen.rs`・`src/ui_adjustment_panel.rs` などは変わっている
+  (設計が引く主なファイルは変わっていない)。§11.2 以降の行番号は HEAD `d6133e639` のもの。
+
 ## 12. 判断 (2026-12-18、統括へ相談 → 利用者が案 1・v6.5 に決定)
 
 P1-1・P2-1 は、§1.1119 を入れると「最小化から外部で開いた閲覧の窓」が毎回、今より遅い・ダイアログが見えない状態になる
@@ -322,13 +394,13 @@ Astra の実装レビュー + agy → 関連テストと lib 全件 → build-de
 
 - **重なる**: 閲覧の窓からメイン専用のダイアログを開く入口 (`request_main_window_dialog_from_viewer`、補正パネルの「モデルを管理…」
   などから環境設定を開く入口を含む)。§1.1111 は「受け付けるか」(グレーアウト・案内・共通の受け付けの helper) を、§1.1119 の §3.4 は
-  「受け付けた後にダイアログを見える所へ出すか」(メインが最小化・トレイなら前に出す) を決める。順は受け付け → 前に出す。
+  「受け付けた後にダイアログを見える所へ出すか」(メインが最小化なら前に出す) を決める。順は受け付け → 前に出す。
   §1.1111 が受け付けの helper を共通にするとき、§3.4 の前に出す処理は受け付けた結果 (`Opened`・`OpenedCloseViewer`) の後に
   1 か所で呼ぶ形を保つ。グレーアウトで受け付けなかった場合 (`Refused`) は前に出さない。
 - **§1.1119 では扱わない (§1.1111・detached リワークに残す)**: ダイアログ同士の排他・グレーアウト・ホバーの案内、
   親を閉じて子を開くかの決まり、AI / MCP / Remote からの要求、ダイアログの中から別のダイアログを開く入口。
   [fullscreen-main-dialog-1129-1130-plan.md](fullscreen-main-dialog-1129-1130-plan.md) §5 の後続候補のうち、メインが埋め込み全画面・
   本の構成の後の再表示待ちで見えない場合、全画面の右クリックの「名前の変更」、更新確認の結果が全画面の裏に出る件も扱わない。
-  §3.4 が扱うのは「メインが最小化・トレイで見えない」場合だけ。
+  §3.4 が扱うのは「メインが最小化で見えない」場合だけ (§11.2 でトレイを外した)。
 - 先に入った方に合わせる: §1.1111 が先に master に入ったら、§3.4 はその受け付けの helper の結果に乗せる。§1.1119 が先なら、
   §1.1111 の設計に「受け付けた後の前に出す処理は §1.1119 §3.4 が持つ」と書いてもらう。
