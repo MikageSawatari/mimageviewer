@@ -1180,6 +1180,62 @@ class EvidenceTests(unittest.TestCase):
 
 
 class IdleTests(unittest.TestCase):
+    def test_multiwindow_regression_and_exact_foreground(self):
+        for case in ("multiwindow-image-foreground", "multiwindow-list-foreground"):
+            for spinning in (False, True):
+                with self.subTest(case=case, spinning=spinning):
+                    events, sampler, evidence, thresholds = self.setup_case()
+                    evidence["case_id"] = sampler["case_id"] = case
+                    next(e for e in events if e.get("kind") == "on_exit")["case_id"] = case
+                    evidence["multiwindow"] = {}
+                    sampler["multiwindow"] = {}
+                    for role, hwnd in (("root", 123), ("image", 456)):
+                        viewport = "ROOT" if role == "root" else "detached-1"
+                        evidence["multiwindow"][role] = {"role": "root" if role == "root" else "detached",
+                            "hwnd": f"0x{hwnd:x}", "viewport": viewport, "host_ready": True}
+                        sampler["multiwindow"][role] = {"pid": PID, "hwnd": hwnd, "viewport": viewport}
+                    foreground = 456 if case == "multiwindow-image-foreground" else 123
+                    for sample in sampler["window_samples"]:
+                        sample.update(foreground_hwnd=foreground, total=2, visible=2,
+                            multiwindow={role: {"root_pid": PID, "root_hwnd": hwnd, "root_alive": True,
+                                "root_visible": True, "root_minimized": False, "root_hung": False}
+                                for role, hwnd in (("root", 123), ("image", 456))})
+                    if spinning:
+                        for i in range(480):
+                            # Process-wide frame counting must not filter viewport identities.
+                            t = 10.01 + i / 32
+                            events.extend([{"cat": "frame", "kind": "begin", "t": t, "n": i + 2,
+                                            "viewport": "ROOT" if i % 2 else "detached-1"},
+                                           {"cat": "ui", "kind": "tail_repaint", "t": t, "n": i + 2,
+                                            "action": "request_repaint", "reasons": ["fs_viewport_cleanup"]}])
+                    result = analyze_idle_case(seal(events), sampler, evidence, thresholds, PID)
+                    self.assertEqual(result["verdict"], "FAIL" if spinning else "PASS_WITH_WARNINGS", result)
+                    self.assertEqual(result["metrics"]["idle"]["frames"], 480 if spinning else 0)
+                    self.assertEqual(result["metrics"]["tail_repaint_reason_counts"],
+                                     {"fs_viewport_cleanup": 480} if spinning else {})
+                    self.assertEqual(result["evidence"]["multiwindow"], sampler["multiwindow"])
+                    sampler["window_samples"][0]["foreground_hwnd"] = 123 if foreground == 456 else 456
+                    wrong = analyze_idle_case(seal(events), sampler, evidence, thresholds, PID)
+                    self.assertEqual(wrong["verdict"], "FAIL" if spinning else "SKIPPED", wrong)
+                    sampler["window_samples"][0]["foreground_hwnd"] = foreground
+                    sampler["window_samples"][-1]["multiwindow"]["image"]["root_alive"] = False
+                    missing = analyze_idle_case(seal(events), sampler, evidence, thresholds, PID)
+                    self.assertEqual(missing["verdict"], "FAIL" if spinning else "SKIPPED", missing)
+
+    def test_runner_fixture_and_analyzer_case_inventory_match(self):
+        import re
+        root = Path(__file__).parent
+        runner = (root / "ui-smoke/release-checks/Run.ps1").read_text(encoding="utf-8")
+        ids = re.search(r"\$caseIds=@\(([^\n]+)\)", runner).group(1)
+        self.assertEqual(set(re.findall(r"'([^']+)'", ids)), set(REQUIRED_CASES))
+        sys.path.insert(0, str(root / "ui-smoke"))
+        from generate_release_checks_fixture import CASE_PATHS
+        self.assertEqual(set(CASE_PATHS), set(REQUIRED_CASES))
+        cases = [finish(report(case)) for case in REQUIRED_CASES]
+        md = release_record(summarize_suite(cases, metadata()))
+        for case in REQUIRED_CASES:
+            self.assertIn(f"**{case}**", md)
+
     def setup_case(self):
         case = "static-foreground"
         events = [session(), {"cat": "frame", "kind": "begin", "t": 8, "n": 1},

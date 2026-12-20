@@ -28,7 +28,7 @@ repository経路の入口は次のとおり。利用者がrepository rootのPowe
 # 同一ソースの診断ビルドが確認できる場合だけ -SkipBuild を追加
 ```
 
-診断portable build → 生成 → seed準備 → idle 5 ケース → perf の cached / uncached 2 ケース → 終了 → 解析 →
+診断portable build → 生成 → seed準備 → idle 7 ケース → perf の cached / uncached 2 ケース → 終了 → 解析 →
 貼り付け用 Markdown まで実行し、途中の Enter や利用者の操作は不要にする。
 FFmpeg CLIがPATHに必要。他アプリ窓を最小化し、build待ちを含め終了までPCに触れない。
 同一ソースの診断artifactが検証できる場合だけ `-SkipBuild` を追加する。
@@ -113,6 +113,38 @@ fixture の root と全親の絶対パス・reparse を確認してからコピ�
 | `video-pin-background` | 再起動後に親を開き、pin タイルを keep 内に置いて背面へ。TargetKey、当該キーの cached work、idle upgrade 評価を記録 |
 | `tray-close-while-loading` | 保存省略を固定した未キャッシュ many-folders を開き、当該世代の要求開始を確認して root へ close。実際の格納時に未完了 work があることと、下記 source / backlog 証拠を必須にする |
 | `tray-close-after-loading` | 別の保存省略を固定した未キャッシュ many-folders を開き、ロード完了後も対象キーの cache が無いことを確認して root へ close。格納後の source 再生成 / backlog 証拠を必須にし、cache 読込では代替しない |
+
+### §1.1165: 複数ウィンドウの静止画 idle (2026-12-21)
+
+サブ PC の Claude の観測と perf ログ (2026-12-20、master `cf91a20cd`、各30秒・入力なし) では、
+画像の窓が前面982 frame、一覧が前面982 frame、画像の窓2つ983 frame、tail reason はすべて
+`fs_viewport_cleanup` だった。master `86ebae706` の修正後は同じ手順ですべて0 frame。
+従来の単一ウィンドウのケースではこの退行を拾えないため、以下の2ケースを追加する。
+
+| case ID | 手順・前面の対象 |
+| --- | --- |
+| `multiwindow-image-foreground` | 停止済みseedを復元し、overlayで `detached_viewer_enabled=true` と `detached_viewer_open_images_in_window=true`。生成staticフォルダで通常のHome / Enterを送り、静止画を画像窓1つに開く。画像描画完了を待ち、その画像窓のHWNDを前面にする |
+| `multiwindow-list-foreground` | 同じ準備を別sessionで行い、画像窓を残してrootのHWNDを前面にする |
+
+両ケースは既存 `release_check_pause` の前に、既存snapshot / traceでrootと画像窓の識別を記録する。
+runnerはPID・公開rootとの一致と各HWNDの所有PIDを検査し、選んだ窓を一度前面化して実foregroundを照合する。
+5秒warmup / 15秒測定・`idle_health_thresholds.json` はstatic-foregroundと同じ。
+測定区間の全外部sample (開始・終了を含む) でexact PID / 対象HWNDの前面を要求し、両窓の生存・可視・非最小化・応答も確認する。
+前面が取れなければ既存どおり止めて記録し、自動retryを追加しない。
+測定中はWin32の読取だけで、入力・snapshot要求・repaint・ログmarkerを送らない。
+`window-targets.json`、samplerとcase結果にroot / imageのPID・HWND・viewportを残し、case結果とMarkdownに
+測定区間の `ui.tail_repaint` reason件数を出す。frame数は既存のプロセス全体の `frame/begin` 全件を使い、viewportで絞らない。
+Rust / test-script API の追加は不要で、製品コードも変更しない。
+
+非対話回帰は両ケース別々に32 frame/s・`fs_viewport_cleanup` の合成ログでFAIL、描画0で成功を要求する。
+完全sleepでperf eventも0の場合は既存仕様のPASS_WITH_WARNINGS / exit 0であり、この警告も保持する。
+対象と違う窓が前面ならSKIPPED (独立した性能FAILがあればFAILを維持)。
+実比較はサブPCで修正前 `29759d83d` の診断artifact + 新scriptsのキット (§11の別コミット指定) と、
+masterの修正版artifact + 同じscriptsのキットをそれぞれ使う。各ケースで前者FAIL・後者成功、reason内訳・framesを確認する。
+実機比較は今回の実装作業では未実施。
+
+簡素化: 2つの前面状態を1session内で切り替える案は採らず、既存のケースごとの終了・seed復元を使う。
+live設定変更やresume状態を増やさず、同じ画像窓1つの構成を独立に作る。
 
 ### `[×]` と同じ経路にする
 
@@ -315,6 +347,8 @@ run-id と case、対象 SHA / dirty fingerprint、exe hash / feature / profile�
   source <SHA / dirty fingerprint>、artifact <exe SHA256>、release + portable,test-script、fixture <version>。
   環境 <OS / CPU / GPU / DPI / 窓>、run <証跡へのパス>、了承範囲 <suite / AI有無>。
 - **idle health**: static-foreground <判定 CPU / update / streak / same-work / input / log増加>、
+  multiwindow-image-foreground <同上 + root / image PID・HWND・viewport / tail reason内訳>、
+  multiwindow-list-foreground <同上 + root / image PID・HWND・viewport / tail reason内訳>、
   static-background <同上>、video-pin-background <同上 + TargetKey / cached / upgrade証跡>、
   tray-close-while-loading <同上 + close受理時未完了 / 保存省略・cache不在・格納後source・Finalized-backlog / total-visible開始終了>、
   tray-close-after-loading <同上 + close受理時完了 / 保存省略・cache不在・格納後source・Finalized-backlog / total-visible開始終了>。
@@ -344,7 +378,7 @@ run-id と case、対象 SHA / dirty fingerprint、exe hash / feature / profile�
 diagnostic feature の overhead / portable 非同梱（VST / EffeTune）もあり、配布版の厳密性能・包装検証とは区別する。
 
 **隔離 data の起動はエージェント実行可**。ただし実 PC の前面・入力を使うため、既存の実行了承を維持する。
-suite が具体化した後、5 idle ケース・2 perf ケース、見込み **5〜8分 + Appを使うseed準備時間（初回buildは別）**、
+suite が具体化した後、7 idle ケース・2 perf ケース、見込み **7〜10分 + Appを使うseed準備時間（初回buildは別）**、
 窓切替・synthetic キー・root WM_CLOSE、使い捨て保存先、AI 追加の有無を示し、対象 run の明示了承後だけ
 `-InteractiveApproved` を付ける。今回の設計依頼は実行了承ではなく、アプリは起動しない。
 ビルド / 媒体fixture生成 / 解析テストは非対話で進められる。cache / pin / index の App seed 作成は
@@ -794,7 +828,7 @@ build (約 7.5 分) の直後に計測が急に始まり、その間 PC に触�
 - **suite は作り直さない**。キットの root を repository root と同じ形 (`scripts\`、`target\portable-smoke-package\`) にし、
   今の `ui-smoke.ps1 -Scenario ReleaseChecks` をそのまま `-FromKit` 付きで流す。変わるのは
   「期待するソース指紋をどこから得るか」と「FFmpeg の場所」と「build しない」の 3 点だけ。
-  閾値・7 ケース・タイムアウト・seed 復元・marker / exe hash / PID / HWND / foreground の照合は同じ。
+  閾値・9 ケース (7 idle + 2 perf)・タイムアウト・seed 復元・marker / exe hash / PID / HWND / foreground の照合は同じ。
 - **再試行・回復の仕組みは足さない**。コピーの途中の失敗・照合の不一致・前面が取れない、はどれも止めて報告する。
   キットは作り直せばよい (まれな失敗は割り切り、CLAUDE.md の既定)。
 

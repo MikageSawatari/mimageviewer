@@ -16,6 +16,7 @@ from analyze_perf import PerfEvents, analyze_idle_health, percentile, validate_d
 from release_check_geometry import case_geometry, static_geometry
 
 REQUIRED_CASES = (
+    "multiwindow-image-foreground", "multiwindow-list-foreground",
     "static-foreground", "static-background", "video-pin-background",
     "tray-close-while-loading", "tray-close-after-loading", "perf-cached", "perf-uncached",
 )
@@ -1027,8 +1028,36 @@ def analyze_idle_case(events: list[dict], sampler: dict, evidence: dict,
         if max_gap > 1100:
             result["environment_errors"].append(
                 f"lifetime sample gap {max_gap} ms exceeds 1100 ms coverage limit")
-        if result["case_id"] == "static-foreground":
+        if result["case_id"] == "static-foreground" or result["case_id"].startswith("multiwindow-"):
             root_hwnd = sampler.get("root_hwnd")
+            if result["case_id"].startswith("multiwindow-"):
+                targets = sampler.get("multiwindow", {})
+                result["evidence"]["multiwindow"] = targets
+                observed = evidence.get("multiwindow", {})
+                for role in ("root", "image"):
+                    target = targets.get(role, {})
+                    window = observed.get(role, {})
+                    if (target.get("pid") != expected_pid or not uint(target.get("hwnd"), positive=True)
+                            or not isinstance(target.get("viewport"), str) or not target.get("viewport")
+                            or target.get("viewport") != window.get("viewport")
+                            or not isinstance(window.get("hwnd"), str)
+                            or window.get("hwnd", "").lower() != (f"0x{target['hwnd']:x}" if uint(target.get("hwnd"), positive=True) else "invalid")
+                            or window.get("host_ready") is not True
+                            or window.get("role") != ("root" if role == "root" else "detached")):
+                        result["environment_errors"].append(f"multiwindow {role} identity missing/mismatched")
+                if (targets.get("root", {}).get("hwnd") != root_hwnd
+                        or targets.get("image", {}).get("hwnd") == root_hwnd):
+                    result["environment_errors"].append("multiwindow root/image HWND mismatch")
+                root_hwnd = targets.get("image" if result["case_id"] == "multiwindow-image-foreground" else "root", {}).get("hwnd")
+                for sample in samples:
+                    for role in ("root", "image"):
+                        state = sample.get("multiwindow", {}).get(role, {})
+                        if (state.get("root_pid") != expected_pid
+                                or state.get("root_hwnd") != targets.get(role, {}).get("hwnd")
+                                or state.get("root_alive") is not True or state.get("root_visible") is not True
+                                or state.get("root_minimized") is not False or state.get("root_hung") is not False):
+                            result["environment_errors"].append(f"multiwindow {role} lifetime not proven")
+                            break
             if (not isinstance(root_hwnd, int) or root_hwnd <= 0 or
                     any(s.get("foreground_pid") != expected_pid or s.get("foreground_hwnd") != root_hwnd for s in samples)):
                 result["environment_errors"].append("exact App PID was not foreground throughout measurement")
@@ -1052,6 +1081,7 @@ def analyze_idle_case(events: list[dict], sampler: dict, evidence: dict,
         max_same_work=thresholds["max_same_work"], max_input_events=thresholds["max_input_events"],
     )
     result["metrics"]["idle"] = idle["metrics"]
+    result["metrics"]["tail_repaint_reason_counts"] = idle["reason_counts"]
     result["evidence"]["idle_delivery"] = idle["delivery"]
     if idle["status"] == "CannotJudge":
         result["environment_errors"].extend(f"idle log delivery: {reason}" for reason in idle["delivery"]["reasons"])
@@ -1253,6 +1283,8 @@ def release_record(result: dict) -> str:
                                  f"(t={update['start_t']}→{update['end_t']})。段別証拠不足の環境不成立を維持。")
         if metrics and "drawn" not in metrics:
             lines.append("  metrics " + json.dumps(metrics, ensure_ascii=False) + "。")
+        if "multiwindow" in evidence:
+            lines.append("  root / image PID・HWND・viewport " + json.dumps(evidence["multiwindow"], ensure_ascii=False) + "。")
         clock = evidence.get("clock")
         if clock:
             lines.append("  sampler UTC / session anchor / perf window / sleep包含 "

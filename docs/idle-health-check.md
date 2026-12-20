@@ -41,10 +41,16 @@ command lineに`--perf-log`があるという事実だけではPASSにしない�
 ```
 
 診断portableのbuildと生成fixture／隔離dataのseedを行い、static-foreground、static-background、
-video-pin-background、tray-close-while-loading、tray-close-after-loadingの5 idleケースと、
+video-pin-background、tray-close-while-loading、tray-close-after-loading、
+multiwindow-image-foreground、multiwindow-list-foregroundの7 idleケースと、
 cached／uncached perfを逐次実行する。通常終了後に証跡を保存して解析し、途中のEnterや手動setupは不要。
 **CLAUDE Phase 2 9.6／9.7は同じ1回のrunで確認する**。FFmpeg CLIがPATHに必要。
-seed込み約5〜8分、初回buildは別（採用確認日のbuildは約7.5分）。
+seed込み約7〜10分、初回buildは別（採用確認日のbuildは約7.5分）。
+
+複数ウィンドウの2ケースは、生成静止画を画像窓1つに開き、画像窓／一覧をそれぞれ前面にする。
+両窓のPID・HWND・viewportと測定区間のtail repaint reason内訳を保存する。
+5秒warmup・15秒測定とstatic-foregroundの閾値を共有する。§1.1165の背景と旧版比較は
+[自動化計画 §4](release-check-automation-plan.md#4-idle-シナリオと窓操作) を参照。
 
 開始前に他アプリの窓を最小化し、build待ちを含め終了までPCに触れない。suiteがexact rootを
 前面にし、背面ケースではrunner所有の専用窓へ移行する。利用者がコンソール等へ切り替えない。

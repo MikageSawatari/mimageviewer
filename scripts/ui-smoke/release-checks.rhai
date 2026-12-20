@@ -21,6 +21,22 @@ fn root_selectable(s) {
     false
 }
 
+fn multiwindow_ready(s) {
+    let images = 0;
+    for w in s.windows {
+        if w.role == "detached" {
+            images += 1;
+            if !w.host_ready || w.media_kind != "image" || w.draw == ()
+                || w.pages.len() == 0 || w.blockers.len() != 0 { return false; }
+            if w.draw.unit != "current" || w.draw.pages.len() == 0 { return false; }
+            for page in w.draw.pages {
+                if page.kind != "content" { return false; }
+            }
+        }
+    }
+    images == 1
+}
+
 // Win32 canonical paths can carry a verbatim prefix and backslash separators.
 // Normalize only for comparing observed physical paths to generated literals.
 fn comparable_path(path) {
@@ -157,6 +173,21 @@ if CASE_ID == "seed-profile" || CASE_ID == "seed-perf-cached" {
         release_check_close("while-loading");
     } else {
         settled(path);
+        if CASE_ID.starts_with("multiwindow-") {
+            focused();
+            tap_key("Home");
+            tap_key("Enter");
+            wait_until(|s| multiwindow_ready(s), 30000);
+            let targets = #{};
+            for w in snapshot().windows {
+                if w.role == "root" { targets.root = w; }
+                if w.role == "detached" { targets.image = w; }
+            }
+            evidence.multiwindow = targets;
+            // Existing trace writes on the worker, before pause/ready. No UI command.
+            trace(#{ t: "release_check_multiwindow", pid: evidence.pid, windows: targets });
+            select_root();
+        }
         if CASE_ID == "tray-close-after-loading" { release_check_close("after-loading"); }
     }
     // One worker sleep includes warmup, actual sample, and completion margins.

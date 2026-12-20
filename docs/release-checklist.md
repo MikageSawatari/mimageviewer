@@ -499,9 +499,9 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
      この経路は診断 portable の build から始まる。**開始前に他アプリの窓を最小化し、build 待ちを含め終了まで PC に触れない**。
      同一ソースの診断 artifact が検証できる場合だけ `-SkipBuild` を追加できる (stale artifact の利用や設定保護の省略を認めるフラグではない)。
      FFmpeg CLI (`ffmpeg.exe`) が PATH に必要。
-   - どちらの経路も、生成fixture／隔離dataのseed、5 idle、cached／uncached perf、通常終了・
+   - どちらの経路も、生成fixture／隔離dataのseed、7 idle、cached／uncached perf、通常終了・
      証跡保存・解析まで逐次実行する。**9.7も同じ1回のsuiteで確認し、重複実行しない**。
-     suiteはseed込み約5〜8分を見込む。AI追加は別途準備・実行時間を見積もる。
+     suiteはseed込み約7〜10分を見込む。AI追加は別途準備・実行時間を見積もる。
      exact rootのforeground取得、runner所有窓への背面移行、測定中の状態を検証する。
      foreground不成立時は記録を残して停止し、環境を整えた別runでやり直す。自動retryはしない。
    - 結果は `target/ui-smoke/runs/<run-id>/summary.json` と `release-record.md` (サブ PC ではキットの root の下)。
@@ -562,7 +562,9 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
 
 9.7. **idle health smoke** (毎リリース必須。静止中の高速 repaint / 再投入ループを検出):
    **正規手順は9.6のReleaseChecks suiteの同一run** (2026-11-21 から公開前にサブ PC のキットで流す)。static-foreground／static-background／
-   video-pin-background／tray-close-while-loading／tray-close-after-loadingの5ケースをすべて確認する。
+   video-pin-background／tray-close-while-loading／tray-close-after-loading／
+   multiwindow-image-foreground／multiwindow-list-foregroundの7ケースをすべて確認する。
+   複数ウィンドウは画像窓1つを開いたまま画像窓／一覧の前面をそれぞれ照合し、PID・HWND・viewportとreason内訳を残す。
    生成fixture・停止済みseed復元・cached読取・tray格納時の要求寿命・source／Finalized-image-backlog、
    exact PID／foreground／UTC測定境界を証明する。5秒warmup／15秒測定と既存閾値を維持する。
    背面はrunner所有の専用窓へ移行するため利用者が他窓へ切り替える必要はない。

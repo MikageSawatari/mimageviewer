@@ -37,7 +37,7 @@ if($preflight.exit_code -ne 0){
 $lock=$preflight.value
 $cases=New-Object 'Collections.Generic.List[object]'
 $owned=$null; $ownedStart=$null; $background=$null; $activeDir=$null
-$metadata=[ordered]@{suite='ReleaseChecks'; include_first_ai=[bool]$IncludeFirstAi; run_directory=$run; approval_scope='5 idle + 2 perf + stopped-profile seed sessions'; started_utc=[DateTime]::UtcNow.ToString('o'); os=[Environment]::OSVersion.VersionString; window_size=@{}; dpi_by_case=@{}; window_geometry_by_case=@{}; static_geometry=$script:geometryPreflight.static_geometry; geometry_preflight=$script:geometryPreflight; cpu_names=@(); gpu_names=@()}
+$metadata=[ordered]@{suite='ReleaseChecks'; include_first_ai=[bool]$IncludeFirstAi; run_directory=$run; approval_scope='7 idle + 2 perf + stopped-profile seed sessions'; started_utc=[DateTime]::UtcNow.ToString('o'); os=[Environment]::OSVersion.VersionString; window_size=@{}; dpi_by_case=@{}; window_geometry_by_case=@{}; static_geometry=$script:geometryPreflight.static_geometry; geometry_preflight=$script:geometryPreflight; cpu_names=@(); gpu_names=@()}
 $metadata.execution_mode=if($FromKit){'kit'}else{'repo'}
 if($FromKit){
     $kit=Get-Content -LiteralPath (Join-Path $repo 'release-check-kit.json') -Encoding UTF8 -Raw | ConvertFrom-Json
@@ -226,7 +226,14 @@ function Invoke-ReleaseSession {
             } elseif($CaseId -eq 'static-foreground'){
                 $null=[MivReleaseCheckNative]::SetForegroundWindow([IntPtr]$publishedRoot)
             }
-            $scenario=if($CaseId.StartsWith('tray-')){'tray-residency'}else{$CaseId}
+            if($CaseId -like 'multiwindow-*'){
+                $targets=Read-ReleaseCheckMultiwindow $dir $script:owned.Id $publishedRoot
+                Write-ReleaseCheckJson (Join-Path $dir 'window-targets.json') $targets
+                $targetHwnd=if($CaseId -eq 'multiwindow-image-foreground'){$targets.image.hwnd}else{$publishedRoot}
+                $null=[MivReleaseCheckNative]::SetForegroundWindow([IntPtr]$targetHwnd)
+                Assert-ReleaseCheckWindowSamples @((Get-ReleaseCheckWindowSample $script:owned.Id)) 'static-foreground' $script:owned.Id $targetHwnd 0
+            }
+            $scenario=if($CaseId -like 'multiwindow-*'){'static-foreground'}elseif($CaseId.StartsWith('tray-')){'tray-residency'}else{$CaseId}
             $samplerArgs=@('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $scripts 'check-idle-health.ps1'),'-PortableSmoke','-InteractiveApproved','-SkipPrompt','-Scenario',$scenario,'-CaseId',$CaseId,'-ProcessId',[string]$script:owned.Id,'-ExpectedStartTimeUtc',$script:ownedStart.ToString('o'),'-SleepEvidencePath',(Join-Path $dir 'completion.json'),'-OutputDirectory',$dir,'-RootHwnd',[string]$publishedRoot,'-BackgroundHwnd',[string]$backgroundHwnd)
             if($FromKit){$samplerArgs+='-FromKit'}
             if($backgroundHwnd -ne 0){$samplerArgs+=@('-BackgroundProcessId',[string]$PID)}
@@ -315,7 +322,7 @@ try {
         if($seedExit -ne 0){throw 'Normal seed cache/pin/index persistence was not proven.'}
     }
     $seed=Join-Path $run 'seed-perf-cached-stopped'
-    $caseIds=@('static-foreground','static-background','video-pin-background','tray-close-while-loading','tray-close-after-loading','perf-cached','perf-uncached')
+    $caseIds=@('multiwindow-image-foreground','multiwindow-list-foreground','static-foreground','static-background','video-pin-background','tray-close-while-loading','tray-close-after-loading','perf-cached','perf-uncached')
     if($IncludeFirstAi){$caseIds+='first-ai';$metadata.approval_scope+=' + isolated first AI'}
     foreach($id in $caseIds){
         Restore-ReleaseSeed $seed

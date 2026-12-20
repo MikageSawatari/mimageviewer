@@ -1,4 +1,35 @@
 # Function-only support. Dot-sourcing this file has no filesystem/process/UI effects.
+function Read-ReleaseCheckMultiwindow {
+    param([string]$Directory,[int]$AppPid,[long]$RootHwnd)
+    $records=@(Get-Content -LiteralPath (Join-Path $Directory 'trace.jsonl') -Encoding UTF8 | ForEach-Object {ConvertFrom-Json $_} | Where-Object {$_.t -eq 'release_check_multiwindow'})
+    if($records.Count -ne 1 -or $records[0].pid -ne $AppPid){throw 'Missing/ambiguous multiwindow trace identity.'}
+    $targets=@{}
+    foreach($role in @('root','image')){
+        $w=$records[0].windows.$role
+        if($w.host_ready -ne $true -or $w.hwnd -notmatch '^0x[0-9a-f]+$' -or [string]::IsNullOrWhiteSpace($w.viewport)){
+            throw "Invalid multiwindow $role identity."
+        }
+        $hwnd=[Convert]::ToInt64($w.hwnd.Substring(2),16)
+        Assert-ReleaseCheckPublishedRootOwner $AppPid $hwnd
+        $targets[$role]=@{pid=$AppPid;hwnd=$hwnd;viewport=$w.viewport;window_id=$w.window_id;context_serial=$w.context_serial}
+    }
+    if($targets.root.hwnd -ne $RootHwnd -or $targets.image.hwnd -eq $RootHwnd -or
+        $records[0].windows.root.role -ne 'root' -or $records[0].windows.image.role -ne 'detached'){
+        throw 'Multiwindow root/image identity mismatch.'
+    }
+    return $targets
+}
+
+function Get-ReleaseCheckMultiwindowSample {
+    param([int]$AppPid,$Targets)
+    $states=@{}
+    foreach($role in @('root','image')){
+        # Read-only native queries, without messages, repaint or UI observations.
+        $states[$role]=[MivReleaseCheckNative]::CaptureWindowLifetime([uint32]$AppPid,[long]$Targets.$role.hwnd)
+    }
+    return $states
+}
+
 function Test-ReleaseCheckContinueAfterAnalysis {
     param([string]$CaseId,[int]$ExitCode)
     # Called only after normal process completion. Collect the independent
@@ -301,6 +332,13 @@ public static class MivReleaseCheckNative {
    public bool root_alive,root_visible,root_minimized,root_hung,ownership_resolved;
    public bool? foreground_descendant,ghost_original_descendant;
    public string foreground_process_name="",foreground_class="",ghost_original_process_name="";
+ }
+ public static ForegroundRecord CaptureWindowLifetime(uint app,long hwnd){
+   var r=new ForegroundRecord();r.unix_ms=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();r.app_pid=app;r.root_hwnd=hwnd;
+   var window=new IntPtr(hwnd);r.root_alive=hwnd!=0&&IsWindow(window);
+   GetWindowThreadProcessId(window,out r.root_pid);
+   if(r.root_alive){r.root_visible=IsWindowVisible(window);r.root_minimized=IsIconic(window);r.root_hung=IsHungAppWindow(window);}
+   return r;
  }
  public static ForegroundRecord CaptureForeground(uint app,long root){
    var r=new ForegroundRecord();r.unix_ms=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();r.app_pid=app;r.root_hwnd=root;
