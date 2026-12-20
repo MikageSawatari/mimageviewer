@@ -326,7 +326,7 @@ mIV は Windows 専用。非 Windows でのコンパイル検査は行わず、2
 
 **テストの段階分け (2026-11-20 利用者決定)**: ブランチでは、変えたモジュール・足したテスト・指示書が
 名指しした関連テストだけを流し、本体 lib 全件をブランチごとに流さない (`test-focused.ps1` が広域の
-exit 2 を返しても、それだけで全件へ広げない)。全件は統括が master への取り込みの後に 1 回、
+exit 2 を返しても、それだけで全件へ広げない)。全件は統括が master への取り込みの後に 1 回 (30 秒を超える重いテスト 43 件は除く。`test-lib-full.ps1 -ExcludeReleaseOnly`、一覧は `.config/nextest-release-only.txt`、2026-12-21 利用者決定)、
 リリース前は従来どおり test-full と test-script 版の lib 全件。共有の土台 (App の状態・非同期・
 複数ウィンドウ・vendor の egui 等・テストの共通基盤) を変えるブランチだけは例外で全件を流す。
 詳細は [開発ビルドとテスト](docs/development-build-and-test.md#テストの段階分け-2026-11-20-利用者決定)。
