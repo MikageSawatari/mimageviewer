@@ -59,6 +59,7 @@
         <a href="annotation.html">テキスト注釈</a>
         <a href="export.html">エクスポート</a>
         <a href="image-combine.html">画像の結合</a>
+        <a href="loop-animation.html">ループアニメーション</a>
         <a href="clipboard-capture.html">クリップボード取り込み</a>
         <a href="browser-integration.html">ブラウザ連携</a>
         <a href="ref-board.html">付箋ボード</a>
@@ -210,6 +211,11 @@
         <div class="toc-desc">選んだ画像を1枚へまとめ、配置・余白・角丸・番号や説明を整えて保存します。</div>
       </a>
 
+      <a class="toc-card" href="loop-animation.html">
+        <div class="toc-title">ループアニメーション</div>
+        <div class="toc-desc">1枚の画像に揺れ・色や光・粒子を加え、繰り返す動きをMP4やGIFに保存します。</div>
+      </a>
+
       <a class="toc-card" href="clipboard-capture.html">
         <div class="toc-icon">📋</div>
         <div class="toc-title">クリップボード取り込み</div>
@@ -338,7 +344,7 @@
 
 <script>
 (function() {
-  var MANUAL_VERSION = "6.3";
+  var MANUAL_VERSION = "6.4";
   var params = new URLSearchParams(window.location.search);
   var appVersion = params.get("version");
   if (!appVersion) return;

@@ -435,14 +435,17 @@ impl App {
 
         egui::Window::new("設定の復元")
             .drag_area(egui::WindowDrag::Anywhere)
+            .close_button_enabled(!preferences_transfer_open)
             .open(&mut open)
             .resizable(true)
             .collapsible(false)
-            .enabled(!preferences_transfer_open)
             .default_pos(dialog_pos)
             .default_width(860.0)
             .default_height((ctx.content_rect().height() - 80.0).max(1.0))
             .show(ctx, |ui| {
+                if preferences_transfer_open {
+                    super::modal_backdrop::disable_without_fade(ui);
+                }
                 draw_body(self, ui);
             });
 

@@ -165,7 +165,8 @@ operations! {
         FsPixelGrid, FsPageTurnAnimationToggle, FsDepthParallax, FsSlideshow,
     ];
     A, VIDEO => [
-        VideoPlayPause, VideoMute, VideoVolumeUp, VideoVolumeDown, VideoLoop,
+        VideoPlayPause, VideoMute, VideoAudioEffectsToggle, VideoVolumeUp, VideoVolumeDown, VideoLoop, VideoAbRepeat,
+        VideoSpeedUp, VideoSpeedDown, VideoSpeedReset, VideoSpeedCycle,
         VideoSeekStart, VideoSeekBackSmall, VideoSeekForwardSmall,
         VideoSeekBackMedium, VideoSeekForwardMedium, VideoSeekBackLarge,
         VideoSeekForwardLarge, VideoSeekStripToggle,
@@ -810,7 +811,13 @@ mod tests {
                 KeyAction::FsDepthParallax,
                 KeyAction::FsSlideshow,
                 KeyAction::VideoPlayPause,
+                KeyAction::VideoAudioEffectsToggle,
                 KeyAction::VideoLoop,
+                KeyAction::VideoAbRepeat,
+                KeyAction::VideoSpeedUp,
+                KeyAction::VideoSpeedDown,
+                KeyAction::VideoSpeedReset,
+                KeyAction::VideoSpeedCycle,
                 KeyAction::VideoSeekStart,
                 KeyAction::VideoSeekBackSmall,
                 KeyAction::VideoSeekForwardSmall,

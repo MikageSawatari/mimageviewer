@@ -7,6 +7,9 @@ mod ai_colorize_idle_tests;
 #[path = "priority_tests.rs"]
 mod ai_colorize_priority_tests;
 
+#[path = "ai_1126_tests.rs"]
+mod ai_1126_tests;
+
 const FIXTURE_MODEL_ROOT: &str = "ai-colorize-test-models";
 
 #[derive(Clone, Copy)]
@@ -47,7 +50,7 @@ impl SanaRunner for LoadBoundaryRunner {
         input: &SanaInput,
         _: AiColorizeTags,
         _: &mut dyn FnMut() -> bool,
-    ) -> Result<Option<AiColorizeResult>, String> {
+    ) -> Result<Option<AiColorizeResult>, SanaInferError> {
         self.entered.send(()).unwrap();
         self.resume.recv_timeout(Duration::from_secs(10)).unwrap();
         Ok(Some(AiColorizeResult {
@@ -189,6 +192,7 @@ fn loaded() -> Event {
 enum Command {
     Finish,
     Fail,
+    LoseDevice,
     Panic,
     Boundary(Sender<bool>),
 }
@@ -227,7 +231,7 @@ impl SanaRunner for FakeRunner {
         input: &SanaInput,
         _tags: AiColorizeTags,
         cancelled: &mut dyn FnMut() -> bool,
-    ) -> Result<Option<AiColorizeResult>, String> {
+    ) -> Result<Option<AiColorizeResult>, SanaInferError> {
         self.events.send(Event::Started(input.luma[0])).unwrap();
         loop {
             match self.commands.recv().unwrap() {
@@ -245,7 +249,21 @@ impl SanaRunner for FakeRunner {
                         rgb: vec![input.luma[0]; input.w * input.h * 3],
                     }));
                 }
-                Command::Fail => return Err("fake inference failure".into()),
+                Command::Fail => {
+                    return Err(SanaInferError {
+                        reason: "fake inference failure".into(),
+                        device_lost: false,
+                    });
+                }
+                Command::LoseDevice => {
+                    // Cancellation can be observed at a step boundary while
+                    // the in-flight graph still returns a device-loss error.
+                    let _ = cancelled();
+                    return Err(SanaInferError {
+                        reason: "fake device lost".into(),
+                        device_lost: true,
+                    });
+                }
                 Command::Panic => panic!("injected Sana runner panic"),
             }
         }
@@ -276,10 +294,24 @@ impl Harness {
     }
 
     fn with_config(fail_load: bool, admission: Admission, idle_release: Duration) -> Self {
+        Self::with_kind(
+            fail_load,
+            admission,
+            idle_release,
+            AiColorizeInputKind::Sana,
+        )
+    }
+
+    fn with_kind(
+        fail_load: bool,
+        admission: Admission,
+        idle_release: Duration,
+        kind: AiColorizeInputKind,
+    ) -> Self {
         let (commands, rx) = mpsc::channel();
         let (tx, events) = mpsc::channel();
         let activity = Arc::new(AtomicUsize::new(0));
-        let service = SanaColorizeService::with_runner(
+        let service = SanaColorizeService::with_runner_for_kind(
             Box::new(FakeRunner {
                 commands: rx,
                 events: tx,
@@ -288,6 +320,7 @@ impl Harness {
             None,
             Arc::clone(&activity),
             idle_release,
+            kind,
         )
         .unwrap();
         service.set_admission(admission);
@@ -300,14 +333,16 @@ impl Harness {
     }
 
     fn submit(&self, value: u8, priority: impl Into<SubscriptionPriority>) -> AiColorizeTicket {
-        let input = input(value);
-        self.service.submit(
-            key(&input),
-            input,
-            AiColorizeTags::default(),
-            priority,
-            None,
-        )
+        let mut source = (*input(value)).clone();
+        source.kind = self.service.shared.kind;
+        let input = Arc::new(source);
+        let key = if input.kind == AiColorizeInputKind::Sana {
+            key(&input)
+        } else {
+            self.service.key_for(&input, AiColorizeTags::default())
+        };
+        self.service
+            .submit(key, input, AiColorizeTags::default(), priority, None)
     }
 
     fn expect(&self, event: Event) {
@@ -335,6 +370,7 @@ impl Harness {
 
 fn input(value: u8) -> Arc<SanaInput> {
     Arc::new(SanaInput {
+        kind: crate::ai::sana_colorize::input::AiColorizeInputKind::Sana,
         w: 32,
         h: 32,
         luma: vec![value; 32 * 32],
@@ -387,6 +423,7 @@ fn ai_colorize_executor_plan(
     params.colorize.mode = crate::colorize::ColorizeMode::AllImages;
     let mut plan = crate::final_composite::build_final_composite_plan_without_ai(&params, None);
     plan.ai_colorize = AiColorizeStage::Run {
+        compose: crate::ai::sana_colorize::compose::AiCompose::Chroma,
         input: SanaInputSource::Ready(input),
         tags: AiColorizeTags::default(),
         mix: 100,
@@ -680,10 +717,30 @@ fn ai_colorize_missing_install_later_loads_the_verified_pack_root() {
 
 #[test]
 fn ai_colorize_pack_root_change_cancels_old_work_and_releases_before_loading_new_pack() {
+    ai_colorize_pack_root_change_cancels_old_work_and_releases_before_loading_new_pack_for_kind(
+        AiColorizeInputKind::Sana,
+    );
+}
+
+#[test]
+fn light_v6_pack_root_change_cancels_old_work_and_releases_before_loading_new_pack() {
+    ai_colorize_pack_root_change_cancels_old_work_and_releases_before_loading_new_pack_for_kind(
+        AiColorizeInputKind::LightV6,
+    );
+}
+
+fn ai_colorize_pack_root_change_cancels_old_work_and_releases_before_loading_new_pack_for_kind(
+    kind: AiColorizeInputKind,
+) {
     let first_pack = PathBuf::from("test-profile/addons/sana-colorize/packs/first");
     let second_pack = PathBuf::from("test-profile/addons/sana-colorize/packs/second");
     let third_pack = PathBuf::from("test-profile/addons/sana-colorize/packs/third");
-    let h = Harness::with_admission(false, Admission::Accepting(first_pack.clone()));
+    let h = Harness::with_kind(
+        false,
+        Admission::Accepting(first_pack.clone()),
+        SANA_SESSION_IDLE_RELEASE,
+        kind,
+    );
     let active = h.submit(151, Priority::Display);
     h.expect(Event::Loaded(first_pack));
     h.expect(Event::Started(151));
@@ -1037,7 +1094,22 @@ fn ai_colorize_wait_admission_cancel_is_local_and_precedes_ready_snapshot() {
 
 #[test]
 fn ai_colorize_shutdown_stops_with_service_arc_and_export_lease_still_owned() {
-    let h = Harness::new(false);
+    ai_colorize_shutdown_stops_with_service_arc_and_export_lease_still_owned_for_kind(
+        AiColorizeInputKind::Sana,
+    );
+}
+
+#[test]
+fn light_v6_shutdown_stops_with_service_arc_and_export_lease_still_owned() {
+    ai_colorize_shutdown_stops_with_service_arc_and_export_lease_still_owned_for_kind(
+        AiColorizeInputKind::LightV6,
+    );
+}
+
+fn ai_colorize_shutdown_stops_with_service_arc_and_export_lease_still_owned_for_kind(
+    kind: AiColorizeInputKind,
+) {
+    let h = Harness::with_kind(false, accepting(), SANA_SESSION_IDLE_RELEASE, kind);
     let lease = h.service.export_lease();
     let active = h.begin(139);
     let queued = h.submit(140, Priority::Background);
@@ -1070,11 +1142,14 @@ fn ai_colorize_shutdown_stops_with_service_arc_and_export_lease_still_owned() {
     );
     drop(state);
     assert_eq!(h.activity.load(Ordering::Acquire), 0);
+    let mut rejected_input = (*input(141)).clone();
+    rejected_input.kind = kind;
+    let rejected_input = Arc::new(rejected_input);
     assert!(matches!(
         export_service
             .submit(
-                key(&input(141)),
-                input(141),
+                export_service.key_for(&rejected_input, AiColorizeTags::default()),
+                rejected_input,
                 AiColorizeTags::default(),
                 Priority::Background,
                 None
@@ -1166,7 +1241,7 @@ fn sana_colorize_model_load_failure_fails_key_without_closing_admission() {
             _: &SanaInput,
             _: AiColorizeTags,
             _: &mut dyn FnMut() -> bool,
-        ) -> Result<Option<AiColorizeResult>, String> {
+        ) -> Result<Option<AiColorizeResult>, SanaInferError> {
             panic!("no inference after a failed load");
         }
     }
@@ -1263,7 +1338,29 @@ fn sana_colorize_lookup_memory_is_nonblocking_and_refreshes_lru() {
 
 #[test]
 fn sana_colorize_worker_panic_cancels_all_tickets_closes_admission_and_releases_activity() {
-    let h = Harness::new(false);
+    sana_colorize_worker_panic_cancels_all_tickets_closes_admission_and_releases_activity_for_kind(
+        AiColorizeInputKind::Sana,
+    );
+}
+
+#[test]
+fn light_v6_worker_panic_cancels_all_tickets_closes_only_its_admission_and_releases_activity() {
+    sana_colorize_worker_panic_cancels_all_tickets_closes_admission_and_releases_activity_for_kind(
+        AiColorizeInputKind::LightV6,
+    );
+}
+
+fn sana_colorize_worker_panic_cancels_all_tickets_closes_admission_and_releases_activity_for_kind(
+    kind: AiColorizeInputKind,
+) {
+    let h = Harness::with_kind(false, accepting(), SANA_SESSION_IDLE_RELEASE, kind);
+    let sibling_kind = if kind == AiColorizeInputKind::Sana {
+        AiColorizeInputKind::LightV6
+    } else {
+        AiColorizeInputKind::Sana
+    };
+    let sibling = Harness::with_kind(false, accepting(), SANA_SESSION_IDLE_RELEASE, sibling_kind);
+    let sibling_ticket = sibling.begin(119);
     let active = h.begin(120);
     let coalesced = h.submit(120, Priority::Display);
     let display = h.submit(121, Priority::Display);
@@ -1293,6 +1390,8 @@ fn sana_colorize_worker_panic_cancels_all_tickets_closes_admission_and_releases_
     drop(state);
     assert_eq!(h.activity.load(Ordering::Acquire), 0);
     assert_eq!(h.service.pending_count(), 0);
+    assert_eq!(sibling.service.admission(), accepting());
+    sibling.finish(&sibling_ticket);
     let revision = h.service.revision();
     h.service.set_admission(accepting());
     assert_eq!(h.service.revision(), revision);
@@ -1359,3 +1458,6 @@ fn sana_colorize_drop_releases_waiters_and_worker_without_ui_join() {
     assert!(state.active.is_none());
     assert_eq!(h.activity.load(Ordering::Acquire), 0);
 }
+
+#[path = "light_v6_service_tests.rs"]
+mod light_v6_service_tests;

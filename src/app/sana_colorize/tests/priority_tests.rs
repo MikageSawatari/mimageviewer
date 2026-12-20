@@ -54,6 +54,7 @@ fn ai_colorize_spread_reading_rank_survives_job_creation_and_prefetch_promotion(
 
             // Keep the real service occupied until both pages have subscribed.
             let input = Arc::new(SanaInput {
+                kind: crate::ai::sana_colorize::input::AiColorizeInputKind::Sana,
                 w: 32,
                 h: 32,
                 luma: vec![231; 32 * 32],
@@ -192,6 +193,7 @@ fn ai_colorize_pending_adoption_keeps_gated_pick_order_identical_with_perf_on_or
             app.adjustment_page_params.insert(1, params);
             let submit = |marker: u8, priority| {
                 let input = Arc::new(SanaInput {
+                    kind: crate::ai::sana_colorize::input::AiColorizeInputKind::Sana,
                     w: 32,
                     h: 32,
                     luma: vec![marker; 32 * 32],
@@ -662,6 +664,7 @@ fn ai_colorize_left_first_lookup_does_not_publish_a_single_display_page() {
         app.commit_ai_colorize_display_unit_for_pages(&[2, 3]);
         let submit = |marker: u8, owner: SubscriptionPriority| {
             let input = Arc::new(SanaInput {
+                kind: crate::ai::sana_colorize::input::AiColorizeInputKind::Sana,
                 w: 32,
                 h: 32,
                 luma: vec![marker; 32 * 32],
@@ -809,6 +812,7 @@ fn ai_colorize_mounted_reconcile_preserves_sibling_cache_and_subscription_owner(
     let inference_key = AiColorizeKey([156; 32]);
     service.seed_memory_for_test(inference_key, result());
     let input = Arc::new(SanaInput {
+        kind: crate::ai::sana_colorize::input::AiColorizeInputKind::Sana,
         w: 32,
         h: 32,
         luma: vec![120; 32 * 32],

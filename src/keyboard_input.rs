@@ -204,7 +204,9 @@ pub(crate) fn install_popup_escape_policy(ctx: &egui::Context) {
     ctx.add_plugin(PopupEscapeInputPolicy);
 }
 
-fn retained_escape_popup(ctx: &egui::Context) -> Option<egui::Id> {
+/// The viewport-local Memory popup before widgets process this pass's input.
+/// Shared by Escape and wheel ownership; never replace with a live query.
+pub(crate) fn popup_at_pass_start(ctx: &egui::Context) -> Option<egui::Id> {
     retained_escape_popup_for(ctx, ctx.viewport_id())
 }
 
@@ -223,11 +225,11 @@ fn retained_escape_popup_for(ctx: &egui::Context, viewport: egui::ViewportId) ->
 /// for the parent. Production installs the policy alongside IME before pass 0;
 /// an uninstalled context has no retained Escape owner.
 pub(crate) fn app_escape_allowed(ctx: &egui::Context) -> bool {
-    retained_escape_popup(ctx).is_none()
+    popup_at_pass_start(ctx).is_none()
 }
 
 pub(crate) fn popup_owned_escape_at_pass_start(ctx: &egui::Context, popup_id: egui::Id) -> bool {
-    retained_escape_popup(ctx) == Some(popup_id)
+    popup_at_pass_start(ctx) == Some(popup_id)
 }
 
 /// Read the display viewport's popup from the receiving pass's pre-input

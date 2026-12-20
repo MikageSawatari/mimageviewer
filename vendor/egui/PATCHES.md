@@ -10,6 +10,65 @@
 採否を変える箇所は明記する。旧版の設計・実行結果・レビュー・準備 graph の記述は履歴として残す。
 それらを0.38での成功・合意へ読み替えない。今回の cargo・製品起動・実機検証は未実施。
 
+## §1.1115: focus が続く1行欄の押下と入力を届いた順に処理する (2026-12-16)
+
+0.38.0 判定: 実装。上流の TextEdit は pass 全体の入力を押下より先に処理するため、
+クリック直後の文字が古い入力位置へ入り、hint の空の配置が入力位置を先頭へ戻していた。
+正本は [設計 r4 §4](../../docs/text-edit-press-order-1115-plan.md#4-直し方)。
+
+| ファイル / hunk | 変更と保持する規則 |
+| --- | --- |
+| `src/widgets/text_edit/builder.rs` / `press_order_plan` | handle_events 入口で共通条件1〜8を1回判定。押下先証跡、raw events、button_edges、drag snapshot と focus を使う。範囲外では部分1・2とも効かせない |
+| 同ファイル / `show_returning_text` | hint 描画用の空の配置を維持し、位置決めと後半の cursor 読み取りに適用済みの編集用配置を使う。条件9では raw 押下を境に個別にフィルタし、前半・押下・後半の順にする。後半前に focus filter を再設定。押下座標は layer 座標へ変換 |
+| 同ファイル / `events`・`EventsPhase`・`feed_event_state` | undo の feed は前後の2回だけ。prev_cursor_range は前半前、最終 cursor は押下・後半後、changed は OR、mark_changed は1か所。AccessKit の値設定は前半だけ。password の秘匿・pointer_interaction・IME 中断規則は維持 |
+
+回帰は `src/app/tests/typing/click_then_type.rs` と `src/ui_history_field.rs` の予約 focus テスト。
+既存11件 (ignore 1件と App のテストを含む) は保持。
+前後の文字と cursor、部分1の出力、範囲外のクリック・IME・欄切替・drag・capture、
+Undo/Redo・矢印・Tab/Enter・password・AccessKit と次 pass の自動幅を検査する。
+2026-12-16、レビュー修正前の run-heavy 経由の `click_then_type` 38 件 (`--run-ignored all`) で 37 件成功。失敗は §1.1116 へ回した
+`#[ignore]` の 1 件 (押下で focus を得る pass の文字、範囲外) だけ。上流の egui へは報告しない (利用者の判断)。実機確認は未実施。
+
+レビュー修正1: 分割する入力列は判定時の同じ `ui.input` 内で前後をフィルタして保存し、
+途中の layouter / atom が live events を消費しても境目がずれないようにした。
+後半の配置は `events` が更新したものをそのまま使い、重複配置を撤去。
+drag snapshot の取得は押下先証跡の適格性を確認した後だけにした。
+focus filter の次 pass、範囲外の旧結果、押下座標・フィルタ前の境目・入力列消費、
+タグ確定と予約 focus の回帰を追加・強化。2026-12-16、`click_then_type` 46 件で 45 件成功 (失敗は §1.1116 の ignore 1 件)。同じ 46 件を変更前の builder.rs (4e9771586) でも流し、変更前でも成功する 26 件 (範囲外の固定 24 件と対照 2 件) を確かめた。
+実装の 3 回目の独立レビューで ACCEPT。2026-12-17、ブランチの本体 lib 全件 26414 件成功 (run-heavy `-FullTest`)、UI スナップショット 317 件成功。
+
+## §1.1115 IME: 同じ pass のクリック後に始まる変換を押下の後に処理する (2026-12-17)
+
+正本は [IME 設計 r6 §9](../../docs/text-edit-press-order-1115-plan.md#9-ime-オンのとき-再開2026-12-17)。
+`src/widgets/text_edit/builder.rs` の既存 `press_order_plan` の条件8を8a〜8cへ狭め、
+押下後に IME がある場合は9a〜9e (入口の mutable な IME owner、最初の Enabled、同じ pass の単一クリックの離し、
+通常の編集・選択が混ざらない後半) を追加。離しの `PointerButtonTime` と
+`PointerInputProvenance` も許す。r5 では App が毎フレーム末尾へ追加する `ModifiersChanged` も値を問わず許す。
+Shift は従来どおり条件6 (押下時・pass 最終の修飾キー) で外す。IME の有無を条件9にも反映する。
+r6 は IME の9dをフィルタ前の列で検査し、9aに mutable buffer を追加。
+共通条件10は IME オン・オフとも focus_direction == None のみ (レビュー2後の統括決定)。
+IME オフの raw filtered-key 検査は撤去し、実際の移動要求がある場合に Whole に戻す。
+IME の raw 9d は維持し、フィルタで落ちる Tab/Escape を含む押されたキーを除外する (標準 singleline は矢印を通す)。
+plan が対象とした IME 経路だけ、押下自身の `interrupt_ime()` を省き、後半の変換を維持する。
+ほかの中断要求は消さず、IME オフの中断規則・範囲外の Whole 経路は従来どおり。
+
+回帰は `src/app/tests/typing/click_then_type.rs` に r5 まで21テスト、r6 修正で10テストを追加し、既存テストを強化。
+vendor の `press_order_tests.rs` は API を広げず、Tab policy と同じ callback 後の focus_direction == None と xabc を検査。
+文字列・caret・押下 pass の `platform_output.ime.should_interrupt_composition`、
+実時刻付き単一クリック、正規化後の取消イベント列、次 pass の候補窓位置、実 App のタグ下書きを検査する。
+範囲外の期待値は変更前のソースから導出し、実測値ではない (§9.8 に記録)。
+r4 の共有 runner 結果は Field-level IME テスト成功、App の中断要求の検査失敗と統括から受領。
+r5 で末尾 `ModifiersChanged(NONE)` の変換継続と `ModifiersChanged(SHIFT)` の従来結果・中断要求を検査する
+2テストを追加し、既存 App テストは維持。Shift の旧結果はソースから導出した期待値で、実測値ではない。
+実装担当は利用者の指示により cargo・ビルド・テストを実行しておらず、今回のコミットもしていない。
+r5 `2377edec2` の共有 runner click_then_type + ime は1217/1217成功、レビュー2全文には全 lib 26491件成功・151件スキップも記載。
+初回実装レビューは Astra REVISE (P2 1 / P3 2、製品コードは問題なし・r5 は安全と評価)、
+agy REVISE (P1 1 / P2 1 / P3 1)。r6 `ee3c7ba19` は絞り込み1225/1225成功、レビュー2は REVISE (P1なし / P2 2 / P3 3)。
+`75ded9841` (レビュー 2 の修正) は共有 runner で絞り込み1227/1227成功・vendor egui `press_order|text_edit` 5/5 成功。レビュー 3 は ACCEPT (P1・P2 なし、P3 2 件は文書の記録で、この記録で対応)。最終版の本体 lib 全件と実機確認は未実施。
+policy 無しの plain egui の第二欄 Tab テスト2件は旧 Whole を固定。旧欄の残存は既存 §1.1116 の範囲外の入力 owner 問題。
+実アプリは main eframe Context (ROOT・F12 detached・他 viewport) と native presenter Context の両方に Tab policy がある。
+実 policy 付きの追加テストでは IME オフは xabc / C(1,1)、IME オンは raw 9d により Whole の t / C(0,0)、いずれも第一欄 focus。
+
 ## §1.1031: live の数値入力を focus 喪失後に再解析して書かない (2026-12-16)
 
 `src/widgets/drag_value.rs` の focus 喪失後の再解析による書き込みを

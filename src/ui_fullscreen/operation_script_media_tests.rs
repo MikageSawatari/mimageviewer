@@ -635,6 +635,7 @@ fn operation_script_media_resolved_bodies_match_real_video_and_music_key_handler
         for action in [
             KeyAction::VideoPlayPause,
             KeyAction::VideoMute,
+            KeyAction::VideoAudioEffectsToggle,
             KeyAction::VideoVolumeUp,
             KeyAction::VideoVolumeDown,
             KeyAction::VideoLoop,
@@ -703,6 +704,7 @@ fn operation_script_media_resolved_bodies_match_real_video_and_music_key_handler
                                     player.user_seek_base_secs()
                                 ),
                                 (
+                                    app.audio_effects_bypassed(),
                                     app.settings.video_muted,
                                     app.settings.video_volume,
                                     app.settings.video_loop_mode,
@@ -782,6 +784,79 @@ fn operation_script_media_continuous_loop_refuses_script_without_changing_key_be
 }
 
 #[test]
+fn operation_script_media_ab_repeat_exclusion_matches_video_and_music() {
+    let _input = crate::key_input::lock_test_input();
+    for audio in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = ready(&ctx, Some(audio), "[]");
+        if !audio {
+            app.video_audio_mode = None;
+        }
+        let path = app.fs_video_player(0).unwrap().path().clone();
+        let mut player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(path);
+        player.set_has_video_for_test(!audio);
+        player.set_playing_with_origin(false, crate::video::PlaybackStartOrigin::UserPlay);
+        player.set_position_for_test(2.0);
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::Video {
+                player: Box::new(player),
+                load_seq: 0,
+            },
+        );
+        app.video_continuous_mode = crate::video::VideoContinuousMode::Off;
+        ctx.run_pass(raw(vec![]), |ctx| {
+            assert!(app.native_video_script_action_admitted(0, KeyAction::VideoAbRepeat));
+            let (_, rejected, _) =
+                app.execute_fullscreen_script_action(ctx, KeyAction::VideoAbRepeat);
+            assert!(!rejected);
+            assert_eq!(
+                app.player_ab_repeat(0),
+                crate::video::AbRepeatState::APending { a: 2.0 }
+            );
+            app.fs_video_player(0).unwrap().set_position_for_test(8.0);
+            assert!(
+                !app.execute_fullscreen_script_action(ctx, KeyAction::VideoAbRepeat)
+                    .1
+            );
+            assert_eq!(
+                app.player_ab_repeat(0),
+                crate::video::AbRepeatState::Active { a: 2.0, b: 8.0 }
+            );
+            assert!(
+                !app.execute_fullscreen_script_action(ctx, KeyAction::VideoAbRepeat)
+                    .1
+            );
+            assert_eq!(app.player_ab_repeat(0), crate::video::AbRepeatState::Off);
+            for ab in [
+                crate::video::AbRepeatState::APending { a: 2.0 },
+                crate::video::AbRepeatState::Active { a: 2.0, b: 8.0 },
+            ] {
+                app.fs_video_player(0).unwrap().set_ab_repeat(ab);
+                let before = app.settings.video_loop_mode;
+                assert!(
+                    app.execute_fullscreen_script_action(ctx, KeyAction::VideoLoop)
+                        .1
+                );
+                assert_eq!(app.settings.video_loop_mode, before);
+                assert_eq!(app.player_ab_repeat(0), ab);
+            }
+            let saved = crate::video::AbRepeatState::Active { a: 2.0, b: 8.0 };
+            app.fs_video_player(0).unwrap().set_ab_repeat(saved);
+            app.video_continuous_mode = crate::video::VideoContinuousMode::Continuous;
+            assert!(!app.native_video_script_action_admitted(0, KeyAction::VideoAbRepeat));
+            assert!(
+                app.execute_fullscreen_script_action(ctx, KeyAction::VideoAbRepeat)
+                    .1
+            );
+            assert_eq!(app.player_ab_repeat(0), saved);
+        })
+        .drop_without_applying_deltas();
+        crate::key_input::clear_test_frame();
+    }
+}
+
+#[test]
 fn operation_script_media_music_loop_key_keeps_setting_changes_before_player_is_cached() {
     let _input = crate::key_input::lock_test_input();
     let ctx = egui::Context::default();
@@ -827,6 +902,52 @@ fn operation_script_media_close_keeps_immediate_video_and_deferred_music_results
                     "already-closed video must not close a second time"
                 );
             }
+        })
+        .drop_without_applying_deltas();
+        crate::key_input::clear_test_frame();
+    }
+}
+
+#[test]
+fn audio_effects_real_egui_handlers_ignore_held_key_in_all_media_views() {
+    let _input = crate::key_input::lock_test_input();
+    for mode in 0..3 {
+        let ctx = egui::Context::default();
+        let mut app = ready(&ctx, Some(mode == 1), "[]");
+        app.video_audio_mode = if mode == 2 { Some(0) } else { None };
+        let path = match &app.items[0] {
+            GridItem::Video(p) | GridItem::Audio(p) => p.clone(),
+            _ => unreachable!(),
+        };
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::Video {
+                player: Box::new(
+                    crate::video::VideoPlayer::stream_ready_disconnected_for_test(path),
+                ),
+                load_seq: 0,
+            },
+        );
+        app.keymap =
+            crate::keymap::Keymap::from_ini_str("[FsVideo]\nVideoAudioEffectsToggle = F17\n");
+        for pressed in [true, true, false] {
+            ctx.run_pass(raw(vec![key(pressed)]), |ctx| {
+                app.handle_fs_key_input(ctx, 0, false);
+            })
+            .drop_without_applying_deltas();
+            assert!(
+                app.audio_effects_bypassed(),
+                "mode={mode}, pressed={pressed}"
+            );
+            crate::key_input::clear_test_frame();
+        }
+        ctx.run_pass(raw(vec![key(true)]), |ctx| {
+            app.handle_fs_key_input(ctx, 0, false);
+        })
+        .drop_without_applying_deltas();
+        assert!(!app.audio_effects_bypassed());
+        ctx.run_pass(raw(vec![key(false)]), |ctx| {
+            app.handle_fs_key_input(ctx, 0, false);
         })
         .drop_without_applying_deltas();
         crate::key_input::clear_test_frame();

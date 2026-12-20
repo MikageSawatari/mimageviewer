@@ -60,11 +60,11 @@ F3・F4 統合後のポータブル文言・Counter・説明書の照合記録�
   mIV Sound の保存先は `data/effetune`、旧 APPDATA の共有データは移行しない。
   任意のユーザー VST が独自に APPDATA 等を使うことはある。
   設計・保守方針 (CI guard 等) は [docs/portable-build-plan.md](portable-build-plan.md)。
-  `portable` feature の cfg 分岐は `.git/hooks/pre-push` の `cargo check --features portable` が番人。
-  pre-push は fmt → clippy → rustc warning の増加検査 (`test-script` 付きの本体とリポジトリ内 path 依存) → portable check の順。
+  `portable` feature の cfg 分岐は `scripts/test-full.ps1` の `cargo check --locked --bin mimageviewer-core --features portable` が番人。
+  test-full は既存テストの前に clippy → rustc warning の増加検査 (`test-script` 付きの本体とリポジトリ内 path 依存) → portable check の順で確認する。
   warning 検査には Python 3.10 以降が必要。`scripts/warning-baseline.txt` の初期生成・明示的に受け入れた警告の更新は
   `python scripts/check_rust_warnings.py --update` で行い、差分を確認して保持理由をコミットに残す
-  ([git-workflow.md](git-workflow.md#formatting))。警告を減らしただけなら push は止めない。
+  ([git-workflow.md](git-workflow.md#formatting))。警告を減らしただけなら全体テストは止めない。
 - **mIV Sound 配布境界**: 単体exe版／インストーラ版／ポータブル版は承認済み VERSION とbundle全体を
   `third_party/miv-sound/<ver>/manifest.sha256` に固定し、署名前とlauncher build時に欠落・追加・
   改変を拒否する。署名stageは固定target配下だけ許可し、PEのchecksum／証明書以外は原本と同一、
@@ -294,7 +294,9 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
    あわせて「重要な変更点」の起動時ダイアログのスナップショット (`tests/snapshots/startup_whats_new_1093x614.png`・`_1366x728.png`) も変わるので、`UPDATE_SNAPSHOTS=1` で `ui_snapshot::startup_dialogs_small_viewport` だけを流して更新し、目で確かめて同じコミットに入れる (v5.15.0 で漏れ、build-dist の全体テストで止まった)。
 6. `htdocs/` 以下 — 新機能がマニュアル・製品ページに反映されていることを確認
    - 製品ページのカードの長さを `python scripts/check_site_cards.py` で検査する (「製品ページのカードは短く保つ」)。
-   - マニュアル左サイドバーを持つ通常ページ 35 ページでリンク一覧が揃っているか
+   - マニュアルのページ内の目次が見出しと揃っているかを `python scripts/check_manual_toc.py` で検査する
+     (目次のあるページで、見出しを足したのに目次へ載せていない・id が無い、を見つける。§1.1121)。
+   - マニュアル左サイドバーを持つ通常ページ 39 ページでリンク一覧が揃っているか (2026-12-17 時点)
      `htdocs/mimageviewer/manual/` 配下で一括確認:
      ```bash
      cd htdocs/mimageviewer/manual && for f in *.html; do
@@ -304,7 +306,7 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
          | grep -E 'href="[a-z-]+\.html"' | wc -l
      done
      ```
-     各ページが 35 以外 (= いずれかのページ名リンクが抜けている) なら同期を合わせる。
+     各ページが 39 以外 (= いずれかのページ名リンクが抜けている) なら同期を合わせる。
      ページを増減したらこの数も更新する (数そのものより、**全ページが同じ数で揃っている**ことが要件)。
      `tut-*.html` など `sidebar-section` を持たないチュートリアルページは別レイアウトなので対象外。
      新規の通常ページを追加した際はサイドバーを持つ全ページを更新すること
@@ -370,7 +372,7 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
    - `cargo fmt --all --check` を、**配布ビルドの入力の作業場所で**流す (`.claude\worktrees\` の中でも通る。v5.10.1 は通らなかったため
      整形の崩れがビルドの後に見つかり、タグとビルドの入力が 1 ファイルずれた。§1.961)。
    - viewer context 監査 (`cargo test --locked -p viewer_context_audit` + `cargo run --locked -p viewer_context_audit`) は、
-     9.8 の `test-lib-full.ps1` と `test-full.ps1` が最初に同じ 2 つを同じ引数で流し、失敗ならテストへ進まずに止まる
+     9.8 の `test-lib-full.ps1` は最初に、`test-full.ps1` は nextest の事前確認と clippy・警告の増加・portable check の後に、同じ 2 つを同じ引数で流す。失敗なら後続のテストへ進まずに止まる
      (`scripts/test-tools-common.ps1` の `Invoke-MivViewerContextAudit`)。9.8 は毎リリース必須なので、ここで別に流さなくてよい。
      9.8 より前に確かめたいときだけ手で流す。
    v5.6.0 は公開後の CI で、v5.9.0 は公開前の手元の実行で、監査の許可リストに未登録の API が見つかった。
@@ -619,7 +621,7 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
    .\scripts\test-full.ps1
    ```
    - `cargo nextest run --workspace --features pack-build-tools` で、workspace全体のlib・bin・integrationと
-     単体テストを持つ補助bin 2本を同じlib buildとして実行する。workspace外のvendor 4 crateも
+     単体テストを持つ補助bin 2本を同じlib buildとして実行する。workspace外のvendor 5 crateも
      従来と同じgraph・featureで無filterのlib testを実行する。
    - nextest対象外のdoctestは `cargo test --workspace --features pack-build-tools --doc --no-fail-fast`
      を別段で必ず実行する。各段失敗で後段を止め、retryは0、既存ignored以外の全件を実行する。
@@ -757,9 +759,9 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
       push の前の検査 (`.git/hooks/pre-push`) は push 1 回につき 1 回走るので、分けると同じ中身を 2 回検査する。
     - push は、**push する commit を checkout した作業場所から**流す (配布ビルドの入力の作業場所など)。今の hook は `git push` を
       実行した作業場所を検査する。導入済みの hook ([git-workflow.md](git-workflow.md#formatting)) は、push する commit の木が作業場所の HEAD と
-      違えば検査せずに止める (別の作業場所を検査していた v5.10.1 の経路を防ぐ)。warning 増加で止まったら
-      警告を直すか、設計担当が受け入れた項目だけ基準を更新して理由をコミットする。Python 不在も停止する。
-      緊急時の検査回避は `PUSH_SKIP_CHECKS=1 git push` (git-lfs は省かない)。
+      違えば検査せずに止める (別の作業場所を検査していた v5.10.1 の経路を防ぐ)。
+      push 前の検査は fmt と git-lfs だけなので、配布ビルド後に検査を省略する必要はない。
+      clippy・警告の増加・portable の確認は、配布ビルドが先に呼ぶ `test-full.ps1` で行う。
 14. GitHub Releases UI で新リリースを作成。**body の出所は Phase 0 で確定した版に従う**:
     - **通常 (CHANGELOG.md のセクションが 8KB 以内)**: CHANGELOG.md の該当 `### vX.Y.Z` セクション
       本文をそのままコピペ。
@@ -940,6 +942,21 @@ GitHub Release 公開後、各配布チャネルへ反映・申請する。**Vec
    取得先の正本は `src/addon.rs::AddonKind::MangaJaNai` の `default_base_url()` / `index_name()`。
 5. 公開済みのタグ・資産は上書き・削除しない。変更が必要なら新しいタグで別Releaseを作り、
    本体の取得先・固定構成・クレジット・公開文書の変更を開発側へ戻す。
+
+#### 標準モデルの TensorRT パック更新 (§1.1122)
+
+- [ ] DLL の互換版は3のまま、`engine_set: 2` の標準7種・13ファイルを収録する。
+  公開済み5種、DLL17本、ORTライセンスのバイト列を変えない。
+- [ ] `NOTICE-models.txt` / `LICENSE-models.txt` を含む4文書、manifestと合わせて23資産。
+  新規取得 約2.36 GB、更新 最大約151 MBの表示と配布物の実測を照合する。
+  aboutと製品ページの帰属・変換の説明も照合する。
+- [ ] 隔離した新規取得・旧5種からの更新・ファイル不足の修復・キャンセル・ゼロ取得と、
+  環境設定の未保存編集を保つことを確認する。実機は承認済みの別セッションで行う。
+- [ ] r2の作成・公開の具体手順は [配布手順 §4〜7](tensorrt-pack-distribution.md) に段3で記入する。
+  公開担当が利用者の了承後に `trt-pack-v3-r2` をprerelease / latest=falseで公開する。
+  旧 `trt-pack-v3` は変更せず、公開後は別の空の場所へmanifestとzipを取り直して照合する。
+- [ ] `scripts/trim_dlls_v2.sh` のモデル一覧は旧6種のまま。今回はDLLを変えないので再trimしない。
+  次にDLLを更新するときは標準7種で改めて確認する。
 
 #### 白黒漫画モデルの TensorRT エンジンの公開（初回・エンジン更新時）
 

@@ -968,6 +968,20 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ["Sana", "カラー化", "漫画", "モデル", "ダウンロード", "削除"]
     ),
     entry!(
+        "light-v6-colorize-addon/manage",
+        SanaColorizeAddon,
+        "AI 着色モデル (V6)",
+        [
+            "LightV6",
+            "manga-light-colorizer",
+            "カラー化",
+            "漫画",
+            "モデル",
+            "ダウンロード",
+            "削除"
+        ]
+    ),
+    entry!(
         "editing-addon/manage",
         EditingAddon,
         "編集用追加ファイル",
@@ -1287,6 +1301,12 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         SpreadMode,
         "先読み状況を表示",
         ["AI 先読み", "進捗", "前後ページ", "ステータス"]
+    ),
+    entry!(
+        "spread/progress-style",
+        SpreadMode,
+        "進み具合の表示",
+        ["標準", "控えめ", "進捗", "細い線"]
     ),
     entry!(
         "spread/page-layout",
@@ -1839,6 +1859,21 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ["変更履歴", "release", "バージョン"]
     ),
     entry!(
+        "video/audio-output",
+        Video,
+        "音声の出力",
+        [
+            "出力機器",
+            "オーディオ",
+            "WASAPI",
+            "排他",
+            "サンプルレート",
+            "スピーカー",
+            "ヘッドホン",
+            "Windows の共有"
+        ]
+    ),
+    entry!(
         "video/hardware-decode",
         Video,
         "ハードウェアデコードを有効にする",
@@ -1865,6 +1900,12 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
             "マウスオーバーのサムネイル",
             "サムネイルストリップ表示中の通常シークバー"
         ]
+    ),
+    entry!(
+        "video/click-play-pause",
+        Video,
+        "動画の画面のクリックで再生 / 一時停止する",
+        ["クリック", "再生", "一時停止", "タップ"]
     ),
     entry!(
         "video/seek-steps",
@@ -1896,6 +1937,12 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
             "wheel",
             "volume"
         ]
+    ),
+    entry!(
+        "video/speed-cycle",
+        Video,
+        "速度の順送り",
+        ["再生速度", "倍速", "speed", "cycle"]
     ),
     entry!("video/loop", Video, "ループ再生:", ["繰り返し", "loop"]),
     entry!(
@@ -2085,6 +2132,29 @@ pub(super) fn search_preferences(
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn audio_output_terms_reach_the_video_audio_output_anchor() {
+        for query in [
+            "音声の出力",
+            "出力機器",
+            "オーディオ",
+            "WASAPI",
+            "排他",
+            "サンプルレート",
+            "スピーカー",
+            "ヘッドホン",
+        ] {
+            assert!(
+                search_preferences(query, test_tree_position)
+                    .iter()
+                    .any(|entry| entry.page == PreferencesPage::Video
+                        && entry.anchor == "video/audio-output"),
+                "{query}"
+            );
+        }
+        assert!(anchors_in_pages_source(PAGES_SOURCE).contains(&"video/audio-output"));
+    }
 
     #[test]
     fn folder_thumb_layout_search_uses_folder_layout_anchor() {
@@ -2428,11 +2498,29 @@ mod tests {
                         "super::super::mangajanai_addon::draw_preferences(ui, &state.manga_view)"
                     ));
                     include_str!("../mangajanai_addon.rs")
-                } else if entry.anchor == "sana-colorize-addon/manage" {
+                } else if matches!(
+                    entry.anchor,
+                    "sana-colorize-addon/manage" | "light-v6-colorize-addon/manage"
+                ) {
+                    let (model, view) = if entry.anchor == "sana-colorize-addon/manage" {
+                        ("Sana", "sana_colorize_view")
+                    } else {
+                        ("LightV6", "light_v6_colorize_view")
+                    };
+                    let row_source = PAGES_SOURCE.split_once(entry.anchor).unwrap().1;
+                    assert_call_contains_argument(
+                        row_source,
+                        "draw_ai_colorize_addon_preferences",
+                        &format!("AiColorizeInputKind::{model}"),
+                    );
+                    assert!(
+                        PAGES_SOURCE
+                            .contains(&format!("AiColorizeInputKind::{model} => &state.{view}"))
+                    );
                     assert_call_contains_argument(
                         PAGES_SOURCE,
-                        "super::super::sana_colorize_addon::draw_preferences",
-                        "&state.sana_colorize_view",
+                        "super::super::sana_colorize_addon::draw_preferences_for",
+                        "ui,view,state.settings.ai_feature_mode,model",
                     );
                     include_str!("../sana_colorize_addon.rs")
                 } else if entry.anchor == "depth-addon/manage" {
@@ -2449,6 +2537,11 @@ mod tests {
                     assert_eq!(entry.title, PreferencesPage::FileTypeVisibility.label());
                     assert!(PREFERENCES_SOURCE.contains("ui.heading(state.selected.label())"));
                     PREFERENCES_SOURCE
+                } else if entry.anchor == "video/audio-output" {
+                    assert!(PAGES_SOURCE.contains(
+                        "super::audio_output::draw(ui, &mut state.settings, &mut state.audio_output_devices)"
+                    ));
+                    include_str!("audio_output.rs")
                 } else if entry.anchor == "thumbnail/folder-background" {
                     assert!(PAGES_SOURCE.contains(
                         "super::folder_background::draw_settings(ui, &mut state.settings)"
@@ -2779,6 +2872,19 @@ mod tests {
     }
 
     #[test]
+    fn video_click_1147_search_opens_video_setting() {
+        for query in ["動画 クリック", "動画 再生", "動画 一時停止", "動画 タップ"]
+        {
+            let result = search_preferences(query, test_tree_position)
+                .into_iter()
+                .find(|entry| entry.anchor == "video/click-play-pause")
+                .expect("動画のクリック設定が検索できる");
+            assert_eq!(result.page, PreferencesPage::Video);
+        }
+        assert!(PAGES_SOURCE.contains("anchored(ui, state, \"video/click-play-pause\""));
+    }
+
+    #[test]
     fn new_seek_and_wheel_settings_are_searchable_at_their_real_pages() {
         let seek_steps = search_preferences("シーク 秒数", test_tree_position)
             .into_iter()
@@ -3093,6 +3199,26 @@ mod tests {
         assert!(
             anchors_in_pages_source(PAGES_SOURCE).contains(&"folder/restore-cursor-on-revisit")
         );
+    }
+
+    #[test]
+    fn ai_colorize_v6_search_finds_each_models_management_row() {
+        for (query, anchor) in [
+            ("Sana", "sana-colorize-addon/manage"),
+            ("V6", "light-v6-colorize-addon/manage"),
+            ("LightV6", "light-v6-colorize-addon/manage"),
+            ("manga-light-colorizer", "light-v6-colorize-addon/manage"),
+        ] {
+            let results = search_preferences(query, test_tree_position);
+            assert!(
+                results
+                    .iter()
+                    .any(|entry| entry.page == PreferencesPage::SanaColorizeAddon
+                        && entry.anchor == anchor),
+                "{query}: {anchor}"
+            );
+            assert!(anchors_in_pages_source(PAGES_SOURCE).contains(&anchor));
+        }
     }
 
     #[test]

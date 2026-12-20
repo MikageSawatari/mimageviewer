@@ -150,6 +150,8 @@ pub struct AudioDiagnostics {
     /// RT callback cadence and time spent around the one existing audio-buffer lock. These are
     /// updated only when perf diagnostics were enabled before the callback was installed.
     pub callback_count: AtomicU64,
+    /// Frames released to the exclusive device, including intentional silence.
+    pub exclusive_written_frames_total: AtomicU64,
     pub callback_latest_wall_ns: AtomicU64,
     pub callback_expected_period_ns: AtomicU64,
     pub callback_interval_latest_ns: AtomicU64,
@@ -242,6 +244,7 @@ impl AudioDiagnostics {
             started_at,
             audio_stream_id: AtomicU64::new(0),
             callback_count: AtomicU64::new(0),
+            exclusive_written_frames_total: AtomicU64::new(0),
             callback_latest_wall_ns: AtomicU64::new(0),
             callback_expected_period_ns: AtomicU64::new(0),
             callback_interval_latest_ns: AtomicU64::new(0),

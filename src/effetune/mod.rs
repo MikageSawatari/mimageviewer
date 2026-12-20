@@ -269,6 +269,11 @@ impl EffetuneAudioSlot {
             .filter(|(generation, _)| *generation > self.failed_generation.load(Ordering::Acquire))
     }
 
+    #[cfg(test)]
+    pub(crate) fn publish_audio_for_test(&self, generation: u64, bridge: Arc<DspBridge>) {
+        self.publish(generation, bridge);
+    }
+
     fn publish(&self, generation: u64, bridge: Arc<DspBridge>) {
         *self.current.lock().unwrap() = Some((generation, bridge));
     }
@@ -1951,26 +1956,27 @@ fn load_worker(
     let state = saved
         .as_ref()
         .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes));
-    let sample_rate = crate::video::audio::default_output_sample_rate().unwrap_or(48_000);
     let path_string = bundle.to_string_lossy();
-    bridge
-        .add_plugin(
-            &path_string,
-            sample_rate,
-            480,
-            false,
-            true,
-            state.as_deref(),
-            pos,
-            size,
-        )
-        .map_err(|error| {
-            if state.is_some() && error.contains("restore_state") {
-                EffetuneFailure::RestoreFailed(error)
-            } else {
-                EffetuneFailure::LoadFailed(error)
-            }
-        })?;
+    crate::video::audio_device::load_running_plugin(
+        crate::video::audio_device::PluginLoadEntry::Effetune,
+        &*bridge,
+        crate::video::audio_device::PluginLoad {
+            path: &path_string,
+            block_size: 480,
+            bypass: false,
+            hidden: true,
+            state: state.as_deref(),
+            position: pos,
+            size: size,
+        },
+    )
+    .map_err(|error| {
+        if state.is_some() && error.contains("restore_state") {
+            EffetuneFailure::RestoreFailed(error)
+        } else {
+            EffetuneFailure::LoadFailed(error)
+        }
+    })?;
     bridge
         .try_reset_plugins_sync()
         .map_err(EffetuneFailure::ProcessFailed)?;
@@ -2882,6 +2888,79 @@ mod tests {
                 .contains("音響調整は有効です")
         );
         assert_eq!(fs::read(&path).unwrap(), closed);
+    }
+
+    #[test]
+    fn audio_effects_hud_state_derives_unconfigured_configured_and_bypassed() {
+        let mut app = crate::app::setup_app_for_test();
+        let state = app.audio_effects_hud_state();
+        assert!(!state.configured && !state.bypassed);
+        app.effetune.runtime = EffetuneRuntime::Running { generation: 7 };
+        app.effetune.captures.latest.lock().unwrap().effective = Some(EffectiveState::Effective);
+        let state = app.audio_effects_hud_state();
+        assert!(state.configured && !state.bypassed);
+        app.toggle_audio_effects_bypass(
+            &egui::Context::default(),
+            crate::app::VideoKeyActionSurface::EguiMusic,
+        );
+        let state = app.audio_effects_hud_state();
+        assert!(state.configured && state.bypassed);
+        app.effetune.runtime = EffetuneRuntime::Idle;
+        let state = app.audio_effects_hud_state();
+        assert!(!state.configured && state.bypassed);
+    }
+
+    #[test]
+    fn audio_effects_toolbar_restore_bracket_key_avoids_nested_parentheses() {
+        let mut app = crate::app::setup_app_for_test();
+        app.toggle_audio_effects_bypass(
+            &egui::Context::default(),
+            crate::app::VideoKeyActionSurface::EguiMusic,
+        );
+        for (binding, expected) in [
+            ("]", "(キー ] または操作バーの FX で戻します)"),
+            ("[", "(キー [ または操作バーの FX で戻します)"),
+            ("Shift+M", "([Shift+M] または操作バーの FX で戻します)"),
+        ] {
+            app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                "[FsVideo]\nVideoAudioEffectsToggle = {binding}\n"
+            ));
+            let tooltip = app.effetune_toolbar_tooltip();
+            assert!(tooltip.contains(expected), "{tooltip}");
+            assert!(!tooltip.contains("((キー:"), "{tooltip}");
+        }
+    }
+
+    #[test]
+    fn audio_effects_toolbar_bypass_replaces_running_status_and_covers_idle() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        app.effetune.runtime = EffetuneRuntime::Running { generation: 7 };
+        app.effetune.captures.latest.lock().unwrap().effective = Some(EffectiveState::Effective);
+        assert!(app.effetune_toolbar_active());
+        app.toggle_audio_effects_bypass(&ctx, crate::app::VideoKeyActionSurface::EguiMusic);
+        assert!(!app.effetune_toolbar_active());
+        let tooltip = app.effetune_toolbar_tooltip();
+        assert!(tooltip.contains("一時的にオフ"));
+        assert!(!tooltip.contains("音響調整は有効です"));
+        app.effetune.runtime = EffetuneRuntime::Idle;
+        assert!(app.effetune_toolbar_tooltip().contains("一時的にオフ"));
+        app.toggle_audio_effects_bypass(&ctx, crate::app::VideoKeyActionSurface::EguiMusic);
+        assert!(!app.effetune_toolbar_tooltip().contains("一時的にオフ"));
+        // Key hints follow the current binding with the UI arrow notation (§1.1145).
+        app.toggle_audio_effects_bypass(&ctx, crate::app::VideoKeyActionSurface::EguiMusic);
+        app.keymap = crate::keymap::Keymap::from_ini_str(
+            "[FsVideo]\nVideoAudioEffectsToggle = Ctrl+Alt+Left\n",
+        );
+        let tooltip = app.effetune_toolbar_tooltip();
+        assert!(
+            tooltip.contains("[Ctrl+Alt+←] または操作バーの FX"),
+            "{tooltip}"
+        );
+        app.keymap =
+            crate::keymap::Keymap::from_ini_str("[FsVideo]\nVideoAudioEffectsToggle = none\n");
+        let tooltip = app.effetune_toolbar_tooltip();
+        assert!(tooltip.contains("(操作バーの FX で戻します)"), "{tooltip}");
     }
 
     #[test]

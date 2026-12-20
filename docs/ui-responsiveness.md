@@ -742,6 +742,9 @@ detached の述語・viewport routing・ジェスチャ・サムネイル要求�
 全 Settings writer の順序保証をまとめて扱う。「描画時の回転 read は非同期」と、
 「設定変更操作まで含めて一切同期 I/O がない」は区別する。
 
+動画の音量 wheel と速度 wheel は、限定的な例外として1イベントごとに同期保存する。
+連続入力の保存をまとめるのは、両方を合わせた後続の改善で扱う。
+
 ### 2.5a 入力欄の履歴を 1 件ずつ消す操作の保存 (§1.1074)
 
 履歴の各行の × による削除は、UI スレッドの同期 I/O を避ける原則に対する限定した例外とする。
@@ -869,6 +872,28 @@ sourceのFinalizedが先に届いても画像の採用/破棄まで再enqueueを
 ---
 
 ## 4. 新機能追加時のチェックリスト
+
+§1.1122 段2cのTensorRT更新案内はlifecycleの `builtin_engine_set()` だけを読む。
+空なら `request_builtin_engine_set()` を頼み、判定が届くまで案内を出さない。
+成功後のパック使用量は `trt-pack-sizes` が、UIで捕捉したパスを背景で数えて受信口へ返す。
+環境設定は非待機で結果を採用し、閉じる・削除で受信口を捨てる。終了threadの取得結果だけを回収し、
+UIで `INSTALL_OK`・エンジンの再確認や進捗待ちをしない。既存の環境設定初期化時の同期走査は本項の範囲外。
+
+音声出力の一覧は `audio-device` の Enumerate へ要求し、環境設定は結果を非同期で受け取る。
+現在の R の表示は公開済みの値だけを読み、UI で確定待ちをしない。service 内からの R 参照も待機しない。
+
+動作レート R の解決は設定確定後に FIFO へ送るだけとし、UI は待たない。
+R の公開を待つのは bridge の読み込み worker。demux は出力の初回結果だけを期限付きで待つ。機器への問い合わせは `audio-device` に閉じ込める。
+
+§1.1114 の共有・排他音声出力は `audio-device` の FIFO で機器の解決・形式取得・開閉を行う。
+UI は要求を作って送るだけで待たず、demux が初回の確定を待つ。終了は source の短い buffer lock で即時失効し、
+物理 stream の drop / join は service に任せる。warm-up の150msは受信期限として扱い、後続要求を止めない。
+`audio_out` の device_request / device_open / output_ready / output_revoke と、要求 ID に結び付けた
+実サンプル消費の最初・最後の時刻で、待ち行列・open・解放と曲間を区別する。
+排他は service が `audio-exclusive` を起動し、COM/client の取得から解放までその描画スレッドで行う。
+音声 event と停止 event の有界待ちを使い、UI は停止・join を行わない。形式・レートの問い合わせは Enumerate 内で行い、
+環境設定は受信済みの候補だけを表示する。`device_format` に backend・R・形式・endpoint・fallback の理由を残し、
+排他の `stream_open` / `stream_end` も要求 ID と結び付ける。機器操作中は AudioBuffer の lock を持たない。
 
 §1.1051 の HQ モデルの判定・旧原本の必要な hash は UI 前の起動段に置く。
 検証未完了は保存値を変えず、起動後1回の通知にする。独立した開発 CLI (bench/compare/TRT smoke) は明示 data_dir で開始時1回だけ同じ段を通す。
@@ -1299,6 +1324,18 @@ intent sequence で関連する操作を照合する。navigation の再試行�
 成功や滞留と断定しない。比較時は同じ操作・同程度の件数と cold/warm 条件で各 `ms` を見る。
 
 ---
+
+### ループアニメーション (§1.1094、正本§13)
+
+入口は選択走査を2件目で打ち切り、スタックを展開しない。UIは既存snapshot APIで開く時1件だけ保存済み編集を捕捉する。この同期読み込みは画像の結合と同じ§1.177の既知の制限で、snapshotの捕捉と読み出しを分ける共通化は持たない。PDF認証は保存済みの暗号文と、すでに開いているPDFのセッション認証情報をsnapshotへ捕捉し、workerでresolveする。UIでは保存済みパスワードを復号しない。
+
+新しいloop_animation.dbのopen/読み書き、素材のmetadata、デコード・注釈準備・編集合成・縮小・hash、maskの派生評価・場、エンコード/公開/recipe保存/索引読込みはworkerが行う。UIは非待機poll・編集・世代の採用・GPU upload・paint callbackを行い、join/sleep/再試行を入れない。本棚パスは書き出しWindowを開く時だけ解決してDialogへ保持し、毎フレーム解決しない。
+
+筆の画素コピーは開始時1回。円/線分の矩形だけ編集し、previewは同じdirtyのunionを1フレーム1回評価・部分uploadする。隙間補完は探索halo込みのscratchへ限定する。previewの初期内容はstroke.beforeの同じ層に一致させ、resident/appliedはドラッグ中に変更しない。層別pendingを保持し、GPUの参照を重複除外して会計する。バケツ/囲み/多角形/1px処理は補正レイヤーと同じ同期処理で、perf区間と2560×1440の比較計測テストを置く。拡張/ぼかし/場は派生worker、gradient/vectorドラッグは輪郭だけを更新する。
+
+状態/通知は固定1行帯、本文は固定領域内のScrollAreaとする。popupのwheel所有はパネル先頭で1回確定し、終了した所有者のpendingはloop専用Pluginのinput_hookで新RawInputの取込み前に破棄する。popup内の平滑スクロールは保持し、本文やcanvasへの流入を防ぐ。失敗時はログと通知で扱い、再試行や復帰状態を増やさない。
+
+計装はloop_anim/open・derive・upload・frame・export、stroke_rect、mask_editの面処理を使う。[正本](sns-animation-tool-plan.md)と[段B](sns-animation-tool-stage-b-implementation.md)・[段C](sns-animation-tool-stage-c-implementation.md)・[段D](sns-animation-tool-stage-d-implementation.md)の記録を参照。過去の「未検証」印は統括によるA〜Dの関連テスト/独立レビュー完了報告に伴い整理した。実機の見た目・既定値の利用者判断は確認用ビルド2で扱う。
 
 ## 5. 既知のパターン: Ctrl+↑↓ 引っかかり (2026-04 解決済み)
 

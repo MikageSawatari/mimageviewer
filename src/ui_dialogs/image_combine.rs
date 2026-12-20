@@ -16,7 +16,7 @@ mod image_combine_tests;
 mod options_ui;
 mod presets;
 mod reopen;
-mod resolver;
+pub(crate) mod resolver;
 
 enum PreparationTarget {
     Selection(ExportBatchTarget),

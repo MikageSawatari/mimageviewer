@@ -189,6 +189,9 @@ fn environment_contract(sources: &Sources) -> Result<(), &'static str> {
         ("src/ai/directml.rs", 2, 2),
         ("src/ai/ort_logging.rs", 1, 1),
         ("src/ai/upscale/model_lease_tests.rs", 1, 1),
+        // §1.1126 の CPU 隔離テスト。共通生成口を通す。
+        ("src/ai/device_loss_tests.rs", 1, 1),
+        ("src/ai/session_identity_tests.rs", 1, 1),
         ("src/ai/upscale/mangajanai_cpu_tests.rs", 1, 1),
         // 本体へ依存しない独立 crate は、自分の生成口で無効化する。
         (LAB_ENTRY, 1, 0),

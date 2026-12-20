@@ -3486,8 +3486,9 @@ fn build_settings_from_db(conn: &Connection) -> Result<Settings, SettingsDbError
     // 値破損を自動判別して正常な将来版設定と区別できない以上、バックアップ連鎖を quarantine
     // するより原本温存を優先する。`unknown field` は現在の Settings が未知 field を無視するため
     // 通常は到達せず、将来 `deny_unknown_fields` を導入した場合の防御として残す。
-    let settings: Settings = serde_json::from_value(Value::Object(map))
+    let mut settings: Settings = serde_json::from_value(Value::Object(map))
         .map_err(classify_settings_deserialization_error)?;
+    settings.fullscreen_progress_style = settings.fullscreen_progress_style.normalized();
     Ok(settings)
 }
 
@@ -8192,6 +8193,47 @@ mod tests {
     }
 
     #[test]
+    fn progress_style_db_roundtrip_and_unknown_normalization() {
+        use crate::settings::FullscreenProgressStyle as Style;
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        let mut settings = Settings::default();
+        for &style in Style::all() {
+            settings.fullscreen_progress_style = style;
+            db.save_full(&settings).unwrap();
+            assert_eq!(
+                db.load_into_settings().unwrap().fullscreen_progress_style,
+                style
+            );
+        }
+        db.inner
+            .lock()
+            .unwrap()
+            .conn
+            .execute(
+                "UPDATE settings_kv SET value = ?1 WHERE key = 'fullscreen_progress_style'",
+                [r#""FutureStyle""#],
+            )
+            .unwrap();
+        assert_eq!(
+            db.load_into_settings().unwrap().fullscreen_progress_style,
+            Style::Standard
+        );
+        db.inner
+            .lock()
+            .unwrap()
+            .conn
+            .execute(
+                "DELETE FROM settings_kv WHERE key = 'fullscreen_progress_style'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            db.load_into_settings().unwrap().fullscreen_progress_style,
+            Style::Standard
+        );
+    }
+
+    #[test]
     fn label_margin_settings_db_roundtrip_and_legacy_color_stays_independent() {
         use crate::settings::FullscreenSeekPageLabelPosition as Position;
         let db = SettingsDb::open_in_memory_for_test().unwrap();
@@ -11223,5 +11265,37 @@ mod tests {
         assert_eq!(loaded.vst3_plugins.len(), 1);
         assert_eq!(loaded.vst3_plugin_path, None);
         assert_eq!(loaded.vst3_plugin_state, None);
+    }
+}
+
+#[cfg(test)]
+mod playback_speed_cycle_tests {
+    use super::*;
+
+    #[test]
+    fn playback_speed_cycle_db_save_reload_and_missing_key() {
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        let settings = crate::settings::Settings {
+            video_speed_cycle: vec![0.5, 1.25, 3.0],
+            ..Default::default()
+        };
+        db.save_full(&settings).unwrap();
+        assert_eq!(
+            db.load_into_settings().unwrap().video_speed_cycle,
+            settings.video_speed_cycle
+        );
+        db.inner
+            .lock()
+            .unwrap()
+            .conn
+            .execute(
+                "DELETE FROM settings_kv WHERE key = 'video_speed_cycle'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            db.load_into_settings().unwrap().video_speed_cycle,
+            vec![1.0, 1.5, 2.0]
+        );
     }
 }

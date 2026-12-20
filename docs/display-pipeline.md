@@ -2248,11 +2248,11 @@ AI のページも色調補正・Creative LUT・post_filter を済ませた白�
 仕上げの照合情報は別の `ai_colorize_finish: Option<FinishTag>` に置く。採用は同じ key の Pending と `base` の `Arc::ptr_eq` を要求し、
 置き換わった entry を古い receiver で上書きしない。Failed は entry の終端へ移すだけで GPU 登録しない。
 
-仕上げは保持した base → 色差合成 → Creative LUT → post_filter で完結する。edit / final AI cache の残存は必要ない。
+仕上げは保持した base → `compose_ai` → Creative LUT → post_filter で完結する。計画から Run / Finish へ渡した `AiCompose` に従い、Sana・V6 色差は色差合成、V6 RGB は RGB 合成を使う。edit / final AI cache の残存は必要ない。
 表示 unit の仕上げは通常表示と同じ Legacy の producer・upload pacing、Next / Previous は既存の D3 の予約と admission、
 その他の先読みは LegacyPrefetch の規則を通す。優先順は表示 unit → 連結読みの準備帯 → その他で、開始は ROOT の出力 frame 当たり 1 件。
 投機の容量拒否は終端にせず、表示時の昇格で通常表示の規則へ移す。取消も既存の key / idx 単位の経路を共有する。
-サービスは App に一つ、ticket と base は entry に属する。parked context は自分が mount され producer 境界へ戻ったときに仕上げを観測する。
+サービス・待ち行列は process 共通 holder にモデルごとに一つ、ticket と base は entry に属する。finish の開始上限は両モデル共通のまま。V6 は導入済みかつ DisplayProbe 確定後に構築し、Ready なら DirectML、Unavailable なら CPU をプロセス中固定する。Checking 中は未構築で白黒を表示する。parked context は自分が mount され producer 境界へ戻ったときに仕上げを観測する。
 
 #### AI 着色済みの旧表示を保持する
 
@@ -2282,11 +2282,11 @@ transform・clip・Native の寸法/可視領域・post_filter・補間設定な
 白黒 → カラーは同じ `FinalCompositeKey` への insert なので、key だけを画素 identity としない。
 パノラマの upload は entry の画素 Arc の同一性も調べ、差し替え時に上げ直す。
 通過 rendition の `colorize_applied` は従来どおり MonochromeOnly の適用可否であり、AI 結果の有無では変えない。
-AI の色差を代役へ使うのは、現在の利用可否が Ready で、有効な `complete` entry が Applied の場合だけ。
+AI の結果を代役へ使うのは、選択モデルの現在の利用可否が Ready で、有効な `complete` entry が Applied の場合だけ。代役も `compose_ai` に選択方式の `AiCompose` を渡し、V6 RGB は RGB 合成、Sana・V6 色差は色差合成とする。既存 `PassthroughRenditionPerfSpan::BuildPixels` の計測内で行う。
 照合は entry 自身の `source_size` から現在の edit key / params / bg を検証する。サムネイル寸法の鍵や idx 単独では選ばず、
 Pending の ticket が Ready でも仕上げ前の結果は使わない。代役 cache の識別には使った結果の Arc (または無し) を含める。
 UI でディスクを読まない。仕上げに間に合わなかったページは白黒 → フェードで進み、カラーの代役から白黒の本体へ戻さない。
-実装・検証記録と計測の条件は [AI 着色計画 §6・§14](ai-colorize-1020-plan.md#6-表示-d7d8) を参照。
+実装・検証記録と計測の条件は [AI 着色計画 §6・§14](ai-colorize-1020-plan.md#6-表示-d7d8)・[V6 拡張計画 §4・§5](ai-colorize-v6-plan.md) を参照。
 
 #### ページ単位表示のキーリピート
 
@@ -4713,6 +4713,14 @@ edit/final の clone は生存するが、raw cache がある証明には使わ�
 
 ---
 
+## ループアニメーションの独立描画経路 (§1.1094)
+
+ループアニメーションはROOT内の専用モーダルで、通常viewerの表示変換・補正結果cache・detached viewport経路を使わない。保存済み編集のsnapshotを共通export_materialへ渡し、workerで素材を合成・縮小して専用GPU資源へ載せる。PDF認証のresolveと注釈準備もworkerが所有する。
+
+プレビューとoffscreen書き出しは同じrender.wgslを使う。符号化sRGBのpremultiplied素材に変位/流れを適用→下地を合成→色と光→粒子→編集中マスクoverlayの順に描く。色と光・粒子のmaskは出力位置pで評価し、freezeは変位/流れにだけ効く。freeze/cameraはOption<AnimMask>/Option<CameraMotion>で、設定を削除するとNoneになり、無効な保持値は持たない。内容がある設定の削除はConfirmClearFixedで確認し、確定前の描画は元のdocのまま保つ。Layer160 bytes/Frame1376 bytesのuniformと既存mask/fieldを共用し、点/粒はshader内で評価する。VRAMはVramSubsystem::LoopAnimationへ計上する。
+
+stroke_previewは採用済みresident/appliedと独立し、書き出しでは未確定strokeを受け付けない。frame renderer/readbackの資源も同じ会計に含め、Remote tailは全job終端までGPUのArcを保持する。[正本](sns-animation-tool-plan.md) §7/§8と[段D記録](sns-animation-tool-stage-d-implementation.md)を参照。
+
 ## 4. 分岐チェックリスト
 
 修正時、以下の観点で漏れが出やすい。どれかを触るなら全部を確認する:
@@ -4899,3 +4907,9 @@ clap → irot → imir を一度だけ適用し、不正 clap は無視する。
 後段 EXIF / WIC orientation を重ねない。サムネイルの source_dims はこの変換後の寸法。
 WIC / Susie 成功時は既存の orientation 規則を使う（bounded WIC は内部で適用済み）。
 背景処理・先読みは dav1d 1 thread、需要のフルサイズは 4 threads。
+
+
+### 全画面の進み具合の表示
+
+全画面の控えめな進捗線は、各 viewport の 1 回の描画内で FsProgressLine を集約し、上部バーより手前の最前面レイヤーで描く。
+ページ一覧も呼び出し内で完結し、ナビゲータの除外矩形は None。集約値を App や ctx.data に保持しない。

@@ -239,11 +239,11 @@ fn tag_list_order_root_absent_keeps_result_grid_and_shows_existing_fullscreen_gu
         assert!(app.folder_nav_pending.is_none(), "no physical navigation");
         let actual = match app.fs_boundary_hint {
             Some(crate::ui_fullscreen::FsBoundaryHint::NavNoOp { reason, .. }) => {
-                Some(App::nav_noop_title(reason))
+                Some(App::nav_noop_title(&app.keymap, reason))
             }
-            _ => app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
+            _ => app.fs_feedback_toast.as_ref().map(|toast| toast.0.clone()),
         };
-        assert_eq!(actual, expected);
+        assert_eq!(actual.as_deref(), expected);
     }
 }
 

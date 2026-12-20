@@ -1793,6 +1793,13 @@ impl TagPanelRow {
     }
 }
 
+#[must_use]
+#[derive(Default)]
+pub(crate) struct MetadataPanelOutput {
+    pub(crate) visible: bool,
+    pub(crate) close_viewer: bool,
+}
+
 impl App {
     fn dispatch_similar_panel_open_actions(
         &mut self,
@@ -2196,7 +2203,7 @@ impl App {
         lock_effective: bool,
         seek_height: f32,
         overflow_pointer_input: crate::ui_fullscreen::FsFrontPointerFrameInput,
-    ) -> bool {
+    ) -> MetadataPanelOutput {
         self.draw_metadata_panel_inner(
             ui,
             ctx,
@@ -2449,7 +2456,7 @@ impl App {
         lock_effective: bool,
         seek_height: f32,
         overflow_pointer_input: crate::ui_fullscreen::FsFrontPointerFrameInput,
-    ) -> bool {
+    ) -> MetadataPanelOutput {
         let navigator_exclusion = self.fullscreen_navigator_edge_exclusion(ctx, full_rect);
         let tag_picker_open = self.fullscreen_tag_picker_open;
         let Some(content_rect) = self.begin_metadata_panel_frame(
@@ -2462,7 +2469,7 @@ impl App {
             navigator_exclusion,
         ) else {
             reset_caption_panel_visits(ctx);
-            return false;
+            return MetadataPanelOutput::default();
         };
 
         let similar_feature_capability = self.similar_feature_capability();
@@ -2693,6 +2700,7 @@ impl App {
                         })
                         .collect();
                     draw_similar_panel(
+                        &self.keymap,
                         ui,
                         &views,
                         book.as_deref(),
@@ -3064,9 +3072,20 @@ impl App {
         {
             self.begin_similar_preview_from_panel(ctx, &hit, full_rect);
         }
-        if similar_actions.open_favorites {
-            self.show_favorites_editor = true;
+        #[cfg(test)]
+        {
+            similar_actions.open_favorites |= ctx
+                .data_mut(|data| {
+                    data.remove_temp::<bool>(egui::Id::unique("section1129_metadata_request"))
+                })
+                .unwrap_or(false);
         }
+        let close_viewer = similar_actions.open_favorites
+            && self
+                .request_main_window_dialog_from_viewer(
+                    crate::app::MainWindowDialogRequest::FavoritesEditor,
+                )
+                .closes_viewer();
         self.dispatch_similar_panel_open_actions(ctx, &mut similar_actions);
 
         // ★ レーティングの後処理 (draw_rating_stars が「同★再クリック=0」を解決済み)。
@@ -3125,7 +3144,10 @@ impl App {
             self.apply_image_color_filter_from_swatch(rgb, ctx);
         }
 
-        true
+        MetadataPanelOutput {
+            visible: true,
+            close_viewer,
+        }
     }
 
     /// 音楽ビュー右パネル (Inc 5) 用のタグセクションを描く。
@@ -4494,6 +4516,7 @@ fn draw_metadata_panel_tabs(
 
 #[allow(clippy::too_many_arguments)]
 fn draw_similar_panel(
+    keymap: &crate::keymap::Keymap,
     ui: &mut egui::Ui,
     views: &[SimilarPageView<'_>],
     book: Option<&crate::similar_index::BookQuery>,
@@ -4544,6 +4567,7 @@ fn draw_similar_panel(
             ui.add_space(4.0);
         }
         draw_similar_page_results(
+            keymap,
             ui,
             view,
             state,
@@ -4633,6 +4657,7 @@ fn draw_similar_book_history(
 
 #[allow(clippy::too_many_arguments)]
 fn draw_similar_page_results(
+    keymap: &crate::keymap::Keymap,
     ui: &mut egui::Ui,
     view: &SimilarPageView<'_>,
     state: &mut SimilarPanelState,
@@ -4803,7 +4828,15 @@ fn draw_similar_page_results(
                         },
                     );
                 }
-                draw_similar_hit_buttons(ui, hit, compare_state(hit), state, move_frame, actions);
+                draw_similar_hit_buttons(
+                    keymap,
+                    ui,
+                    hit,
+                    compare_state(hit),
+                    state,
+                    move_frame,
+                    actions,
+                );
                 ui.add_space(6.0);
             }
         }
@@ -5678,11 +5711,32 @@ fn draw_similar_state_message(ui: &mut egui::Ui, headline: &str, detail: Option<
     }
 }
 
-/// 1 件ぶんの操作ボタン。/// 1 件ぶんの操作ボタン。
+/// 比較画像を設定した後に使う操作の案内。
 ///
 /// 以前はホバー中に X を押す設計だったが、mIV に「ホバーしたまま打鍵する」操作は他に無く、
 /// どの候補が対象なのか画面から読み取れなかった。押した対象が曖昧にならないボタンにする。
+fn similar_compare_shortcut_hint(keymap: &crate::keymap::Keymap) -> String {
+    let hints = [
+        (crate::keymap::KeyAction::FsCompareCycle, "表示"),
+        (crate::keymap::KeyAction::FsCompareWipe, "ワイプ"),
+        (crate::keymap::KeyAction::FsCompareDiff, "差分"),
+    ]
+    .iter()
+    .filter_map(|(action, desc)| {
+        keymap
+            .ui_chord_label(*action)
+            .map(|key| format!("{key} で{desc}"))
+    })
+    .collect::<Vec<_>>();
+    if hints.is_empty() {
+        "比較画像に設定する。".to_owned()
+    } else {
+        format!("比較画像に設定する。設定後は {}", hints.join("、"))
+    }
+}
+
 fn draw_similar_hit_buttons(
+    keymap: &crate::keymap::Keymap,
     ui: &mut egui::Ui,
     hit: &crate::similar_index::QueryHit,
     compare_state: SimilarCompareState,
@@ -5719,10 +5773,9 @@ fn draw_similar_hit_buttons(
         let (label, hover) = match compare_state {
             SimilarCompareState::Pinned => ("比較解除", "比較画像の設定を解除する".to_owned()),
             SimilarCompareState::Preparing => ("準備中", "比較画像を準備しています".to_owned()),
-            SimilarCompareState::Idle => (
-                "比較に設定",
-                "比較画像に設定する。設定後は C で表示、Shift+C でワイプ、Alt+C で差分".to_owned(),
-            ),
+            SimilarCompareState::Idle => {
+                ("比較に設定", { similar_compare_shortcut_hint(keymap) })
+            }
         };
         let pin = ui.add_enabled(
             !matches!(compare_state, SimilarCompareState::Preparing),
@@ -5873,6 +5926,7 @@ pub fn draw_similar_states_snapshot_fixture(ui: &mut egui::Ui) {
                 SimilarPanelModel::Failed("similar.db: database is locked"),
             ] {
                 draw_similar_page_results(
+                    &crate::keymap::Keymap::default(),
                     ui,
                     &SimilarPageView {
                         heading: None,
@@ -6081,6 +6135,7 @@ fn draw_metadata_panel_snapshot_fixture_with_capability(
                         model: SimilarPanelModel::Results(&matches),
                     }];
                     draw_similar_panel(
+                        &crate::keymap::Keymap::default(),
                         ui,
                         &views,
                         Some(&book),
@@ -7273,14 +7328,17 @@ mod metadata_info_target_tests {
                         return;
                     }
                     egui::CentralPanel::default().show(root_ui, |ui| {
-                        assert!(app.draw_metadata_panel(
-                            ui,
-                            &ctx,
-                            ctx.content_rect(),
-                            true,
-                            0.0,
-                            Default::default()
-                        ));
+                        assert!(
+                            app.draw_metadata_panel(
+                                ui,
+                                &ctx,
+                                ctx.content_rect(),
+                                true,
+                                0.0,
+                                Default::default()
+                            )
+                            .visible
+                        );
                     });
                 },
                 app,
@@ -10022,6 +10080,7 @@ mod similar_panel_tests {
                             .show(ui, |ui| {
                                 let mut actions = super::SimilarPanelActions::default();
                                 super::draw_similar_panel(
+                                    &crate::keymap::Keymap::default(),
                                     ui,
                                     &[],
                                     Some(book),
@@ -10760,6 +10819,7 @@ mod similar_panel_tests {
                             let mut actions = super::SimilarPanelActions::default();
                             let move_frame = super::SimilarMoveFrameInput::capture(ctx, state);
                             super::draw_similar_page_results(
+                                &crate::keymap::Keymap::default(),
                                 ui,
                                 &view,
                                 state,
@@ -11211,5 +11271,18 @@ mod resident_texture_accounting_tests {
         );
         assert_eq!(panel.resident_thumbnail_textures().count(), 1);
         assert_eq!(panel.thumbnails.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod compare_shortcut_review_tests {
+    #[test]
+    fn comparison_display_hint_uses_cycle_not_pin_toggle() {
+        let keymap = crate::keymap::Keymap::from_ini_str(
+            "[FsImage]\nFsCompareToggle = F13\nFsCompareCycle = F14\n",
+        );
+        let hint = super::similar_compare_shortcut_hint(&keymap);
+        assert!(hint.contains("F14 で表示"));
+        assert!(!hint.contains("F13"));
     }
 }

@@ -106,6 +106,12 @@ const INPUT_TESTS: &[Entry] = &[
 
 const EXEMPTIONS: &[Entry] = &[
     exempt(
+        "src/ui_loop_anim.rs",
+        "show_singleline(ui, &mut layer.name,",
+        1,
+        "ループアニメーションの効果名。名前の変更だけで検索や候補更新は起こさず、セッション内の構成へ反映する",
+    ),
+    exempt(
         "src/ui_dialogs/preferences/upscale_select.rs",
         "add_singleline(ui, &mut slot.name,",
         1,
@@ -250,22 +256,22 @@ const EXEMPTIONS: &[Entry] = &[
         "書き出し名テンプレートの設定欄",
     ),
     exempt(
-        "src/ui_flipbook/export/destination_ui.rs",
-        "options.template_mut()",
+        "src/anim_export_ui.rs",
+        "&mut options.template",
         1,
-        "パラパラ再生の書き出し名。入力中は例と検査の表示だけ、処理は書き出す操作時",
+        "パラパラ再生とループアニメーションの書き出し名 (共通の欄)。入力中は例と検査の表示だけ、処理は書き出す操作時",
     ),
     exempt(
-        "src/ui_flipbook/export/destination_ui.rs",
+        "src/anim_export_ui.rs",
         "&mut path_text",
         1,
-        "パラパラ再生の保存先。フォルダの検査と使用は書き出す操作時",
+        "パラパラ再生とループアニメーションの保存先 (共通の欄)。フォルダの検査と使用は書き出す操作時",
     ),
     exempt(
-        "src/ui_flipbook/export/destination_ui.rs",
+        "src/anim_export_ui.rs",
         "subfolder",
         1,
-        "パラパラ再生のサブフォルダ。入力中は保存先の表示だけ、作成は書き出す操作時",
+        "パラパラ再生とループアニメーションのサブフォルダ (共通の欄)。入力中は保存先の表示だけ、作成は書き出す操作時",
     ),
     exempt(
         "src/ui_dialogs/export_batch.rs",

@@ -833,7 +833,10 @@ fn flipbook_export_failed_first_preparation_retains_new_first_naming_metadata() 
         PathBuf::from("survivors")
     );
     assert_eq!(
-        state.specs[0].export.preview_stem("<filename>_flipbook"),
+        state.specs[0]
+            .export
+            .source_naming()
+            .preview_stem("<filename>_flipbook"),
         "new_first_flipbook"
     );
     export::open(&mut state, now);

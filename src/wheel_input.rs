@@ -26,7 +26,7 @@ pub(crate) struct WheelSegment {
     pub(crate) last_raw_ordinal: Option<u32>,
 }
 
-fn remaining_wheel_ordinals(input: &egui::InputState) -> Vec<Option<u32>> {
+pub(crate) fn remaining_wheel_ordinals(input: &egui::InputState) -> Vec<Option<u32>> {
     let mut ordinals = vec![None; input.events.len()];
     let mut raw_end = input.raw.events.len();
     for (index, event) in input.events.iter().enumerate().rev() {
@@ -44,7 +44,7 @@ fn remaining_wheel_ordinals(input: &egui::InputState) -> Vec<Option<u32>> {
     ordinals
 }
 
-fn project_wheel_event(
+pub(crate) fn project_wheel_event(
     event: &egui::Event,
     options: egui::InputOptions,
     viewport_height: f32,

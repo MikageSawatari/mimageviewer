@@ -9,6 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+use super::FsCacheEntry;
 use super::book_composition_permission::BookDfsAdmission;
 use super::folder_scan::ScannedDir;
 use super::top_level_grid_view::{
@@ -4457,12 +4459,32 @@ impl App {
                 CollectionNavigationGridSource::Root => super::AutoAspectResetCause::Reload,
             },
         );
+        #[cfg(windows)]
+        if landing_origin_idx.is_none()
+            && matches!(preserved_player.as_ref(),
+                Some(FsCacheEntry::Video { player, .. }) if player.native_source_epoch().is_some()
+            )
+        {
+            self.reset_native_video_input_press_state();
+        }
         if let (Some(new_idx), Some(player)) = (landing_origin_idx, preserved_player) {
             if self.fullscreen_idx == old_fs_idx {
                 match self.try_own_fullscreen_epub_at(new_idx) {
                     super::OpenAdmission::Accepted => {}
-                    super::OpenAdmission::NotApplicable => return None,
+                    super::OpenAdmission::NotApplicable => {
+                        #[cfg(windows)]
+                        if matches!(&player, FsCacheEntry::Video { player, .. } if player.native_source_epoch().is_some())
+                        {
+                            self.reset_native_video_input_press_state();
+                        }
+                        return None;
+                    }
                     super::OpenAdmission::Refused(reason) => {
+                        #[cfg(windows)]
+                        if matches!(&player, FsCacheEntry::Video { player, .. } if player.native_source_epoch().is_some())
+                        {
+                            self.reset_native_video_input_press_state();
+                        }
                         self.show_open_admission_refusal(reason);
                         return None;
                     }
@@ -8077,6 +8099,86 @@ mod tests {
         );
         owner.retained_edit_snapshot = installed.page_edit_snapshot.clone();
         Arc::new(owner)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn activation_1149_manual_collection_missing_origin_discards_native_press() {
+        use crate::app::NativeVideoSecondaryPress;
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let temp = tempfile::tempdir().unwrap();
+        let paths = [temp.path().join("a.mp4"), temp.path().join("b.mp4")];
+        for path in &paths {
+            std::fs::write(path, b"video fixture").unwrap();
+        }
+        let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+        let created = recv(client.create_collection("native discard".into()).unwrap());
+        let added = recv(
+            client
+                .add_batch(
+                    created.collection_id(),
+                    created.revision(),
+                    paths
+                        .iter()
+                        .map(|path| {
+                            crate::collection_store::CollectionRegistration::from_trusted_path(
+                                path,
+                                CollectionResolvedKind::Video,
+                            )
+                            .unwrap()
+                        })
+                        .collect(),
+                )
+                .unwrap(),
+        );
+        let prepared = prepare_snapshot(&added.snapshot);
+        app.top_level_grid_view.begin(
+            TopLevelGridSurface::Collection(CollectionGridIdentity {
+                collection_id: prepared.collection_id,
+            }),
+            None,
+        );
+        app.apply_collection_grid_prepared(Arc::clone(&prepared), None);
+        app.fullscreen_idx = Some(0);
+        let mut player =
+            crate::video::VideoPlayer::stream_ready_disconnected_for_test(paths[0].clone());
+        let _probe = player.install_native_ui_probe_for_test();
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::Video {
+                player: Box::new(player),
+                load_seq: 0,
+            },
+        );
+        let mut request = manual_navigation_request(&mut app, 0);
+        let mut latest = (*prepared).clone();
+        latest.collection_revision += 1;
+        latest.entries = prepared
+            .entries
+            .iter()
+            .skip(1)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into();
+        let latest = Arc::new(latest);
+        let target = prepared_target(&latest.entries[0], CollectionResolvedKind::Video);
+        request.root_thumbnail_sources = Some(navigation_sources(
+            &app,
+            &latest,
+            prepared_thumbnail_sources(Default::default()),
+        ));
+        app.native_video_secondary_press_start = NativeVideoSecondaryPress::Consumed;
+        app.native_video_last_move_client = Some((12, 34));
+        let landing = app
+            .install_collection_navigation_root(&mut request, latest, &target, true, |_, _| {})
+            .unwrap();
+        assert!(landing.remapped_origin_idx.is_none());
+        assert_eq!(
+            app.native_video_secondary_press_start,
+            NativeVideoSecondaryPress::Idle
+        );
+        assert!(app.native_video_last_move_client.is_none());
+        app.shutdown_collection_runtime_for_exit();
     }
 
     fn manual_navigation_request(app: &mut App, origin_idx: usize) -> CollectionNavigationRequest {

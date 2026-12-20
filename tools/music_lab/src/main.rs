@@ -4040,6 +4040,11 @@ impl LabPlayer {
         let device = host
             .default_output_device()
             .ok_or_else(|| "no default output device".to_string())?;
+        // Keep this stream on the endpoint selected when playback opened.
+        let device_id = device.id().map_err(|e| e.to_string())?;
+        let device = host
+            .device_by_id(&device_id)
+            .ok_or_else(|| "output device is no longer available".to_owned())?;
         let config = device.default_output_config().map_err(|e| e.to_string())?;
         if config.sample_format() != cpal::SampleFormat::F32 {
             return Err(format!(
@@ -4047,7 +4052,7 @@ impl LabPlayer {
                 config.sample_format()
             ));
         }
-        let output_rate = config.sample_rate().0;
+        let output_rate = config.sample_rate();
         let shared = Arc::new(Mutex::new(PlayerShared {
             samples: Vec::new(),
             sample_rate: output_rate,
@@ -4062,7 +4067,7 @@ impl LabPlayer {
         let out_channels = stream_config.channels.max(1) as usize;
         let stream = device
             .build_output_stream(
-                &stream_config,
+                stream_config,
                 move |out: &mut [f32], _| fill_output(out, out_channels, &stream_shared),
                 move |err| eprintln!("music_lab audio stream error: {err}"),
                 None,

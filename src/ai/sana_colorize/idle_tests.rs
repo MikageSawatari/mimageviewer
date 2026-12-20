@@ -40,10 +40,13 @@ impl SanaRunner for IdleRunner {
         input: &SanaInput,
         _: AiColorizeTags,
         cancelled: &mut dyn FnMut() -> bool,
-    ) -> Result<Option<AiColorizeResult>, String> {
+    ) -> Result<Option<AiColorizeResult>, SanaInferError> {
         self.events.send(IdleEvent::Started(input.luma[0])).unwrap();
         match self.finish.recv_timeout(GUARD).unwrap() {
-            Finish::Failure => Err("idle fixture inference failure".into()),
+            Finish::Failure => Err(SanaInferError {
+                reason: "idle fixture inference failure".into(),
+                device_lost: false,
+            }),
             Finish::Success => Ok((!cancelled()).then(|| AiColorizeResult {
                 w: input.w,
                 h: input.h,
@@ -75,10 +78,18 @@ impl IdleHarness {
     }
 
     fn with_disk(idle: Duration, disk: Option<AiColorizeDiskCache>) -> Self {
+        Self::with_kind(idle, disk, AiColorizeInputKind::Sana)
+    }
+
+    fn with_kind(
+        idle: Duration,
+        disk: Option<AiColorizeDiskCache>,
+        kind: AiColorizeInputKind,
+    ) -> Self {
         let (events_tx, events) = mpsc::channel();
         let (finish, finish_rx) = mpsc::channel();
         let releases = Arc::new(AtomicUsize::new(0));
-        let service = SanaColorizeService::with_runner(
+        let service = SanaColorizeService::with_runner_for_kind(
             Box::new(IdleRunner {
                 events: events_tx,
                 finish: finish_rx,
@@ -87,6 +98,7 @@ impl IdleHarness {
             disk,
             Arc::new(AtomicUsize::new(0)),
             idle,
+            kind,
         )
         .unwrap();
         let waits = observe_waits(&service);
@@ -102,14 +114,16 @@ impl IdleHarness {
     }
 
     fn submit(&self, value: u8, waker: Option<Waker>) -> AiColorizeTicket {
-        let source = input(value);
-        self.service.submit(
-            key(&source),
-            source,
-            Default::default(),
-            Priority::Background,
-            waker,
-        )
+        let mut source = (*input(value)).clone();
+        source.kind = self.service.shared.kind;
+        let source = Arc::new(source);
+        let key = if source.kind == AiColorizeInputKind::Sana {
+            key(&source)
+        } else {
+            self.service.key_for(&source, AiColorizeTags::default())
+        };
+        self.service
+            .submit(key, source, Default::default(), Priority::Background, waker)
     }
 
     fn started(&self, value: u8) {
@@ -195,7 +209,22 @@ impl IdleHarness {
 
 #[test]
 fn ai_colorize_idle_deadline_releases_once_and_reload_reports_loading() {
-    let h = IdleHarness::new(IDLE);
+    ai_colorize_idle_deadline_releases_once_and_reload_reports_loading_for_kind(
+        AiColorizeInputKind::Sana,
+    );
+}
+
+#[test]
+fn light_v6_idle_deadline_releases_once_and_reload_reports_loading() {
+    ai_colorize_idle_deadline_releases_once_and_reload_reports_loading_for_kind(
+        AiColorizeInputKind::LightV6,
+    );
+}
+
+fn ai_colorize_idle_deadline_releases_once_and_reload_reports_loading_for_kind(
+    kind: AiColorizeInputKind,
+) {
+    let h = IdleHarness::with_kind(IDLE, None, kind);
     for value in [1, 2] {
         let (waker, wakes) = loading_observer(&h.service);
         let ticket = h.submit(value, Some(waker));
@@ -218,7 +247,22 @@ fn ai_colorize_idle_deadline_releases_once_and_reload_reports_loading() {
 
 #[test]
 fn ai_colorize_idle_new_request_keeps_sessions_and_restarts_completion_clock() {
-    let h = IdleHarness::new(IDLE);
+    ai_colorize_idle_new_request_keeps_sessions_and_restarts_completion_clock_for_kind(
+        AiColorizeInputKind::Sana,
+    );
+}
+
+#[test]
+fn light_v6_idle_new_request_keeps_sessions_and_restarts_completion_clock() {
+    ai_colorize_idle_new_request_keeps_sessions_and_restarts_completion_clock_for_kind(
+        AiColorizeInputKind::LightV6,
+    );
+}
+
+fn ai_colorize_idle_new_request_keeps_sessions_and_restarts_completion_clock_for_kind(
+    kind: AiColorizeInputKind,
+) {
+    let h = IdleHarness::with_kind(IDLE, None, kind);
     let first = h.begin(3);
     // Queue before the first completion; this request cannot arrive after its deadline.
     let second = h.submit(4, None);
@@ -240,7 +284,22 @@ fn ai_colorize_idle_new_request_keeps_sessions_and_restarts_completion_clock() {
 
 #[test]
 fn ai_colorize_idle_multiple_export_leases_hold_past_deadline_without_resetting_clock() {
-    let h = IdleHarness::new(IDLE);
+    ai_colorize_idle_multiple_export_leases_hold_past_deadline_without_resetting_clock_for_kind(
+        AiColorizeInputKind::Sana,
+    );
+}
+
+#[test]
+fn light_v6_idle_multiple_export_leases_hold_past_deadline_without_resetting_clock() {
+    ai_colorize_idle_multiple_export_leases_hold_past_deadline_without_resetting_clock_for_kind(
+        AiColorizeInputKind::LightV6,
+    );
+}
+
+fn ai_colorize_idle_multiple_export_leases_hold_past_deadline_without_resetting_clock_for_kind(
+    kind: AiColorizeInputKind,
+) {
+    let h = IdleHarness::with_kind(IDLE, None, kind);
     let first_lease = h.service.export_lease();
     let last_lease = h.service.export_lease();
     let ticket = h.begin(5);
@@ -307,7 +366,22 @@ fn ai_colorize_idle_early_lease_return_waits_only_for_remaining_deadline() {
 
 #[test]
 fn ai_colorize_idle_closed_and_pack_change_release_immediately_despite_lease() {
-    let h = IdleHarness::new(SANA_SESSION_IDLE_RELEASE);
+    ai_colorize_idle_closed_and_pack_change_release_immediately_despite_lease_for_kind(
+        AiColorizeInputKind::Sana,
+    );
+}
+
+#[test]
+fn light_v6_idle_closed_and_pack_change_release_immediately_despite_lease() {
+    ai_colorize_idle_closed_and_pack_change_release_immediately_despite_lease_for_kind(
+        AiColorizeInputKind::LightV6,
+    );
+}
+
+fn ai_colorize_idle_closed_and_pack_change_release_immediately_despite_lease_for_kind(
+    kind: AiColorizeInputKind,
+) {
+    let h = IdleHarness::with_kind(SANA_SESSION_IDLE_RELEASE, None, kind);
     let _lease = h.service.export_lease();
     let first = h.begin(7);
     h.complete(&first, Finish::Success);
@@ -406,7 +480,7 @@ fn ai_colorize_idle_cancelled_session_load_expires_without_first_inference() {
             _: &SanaInput,
             _: AiColorizeTags,
             _: &mut dyn FnMut() -> bool,
-        ) -> Result<Option<AiColorizeResult>, String> {
+        ) -> Result<Option<AiColorizeResult>, SanaInferError> {
             panic!("abandoned session load must not infer");
         }
     }

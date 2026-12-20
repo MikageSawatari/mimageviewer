@@ -1189,6 +1189,14 @@ BA-1 / BA-7 / BA-5の所有境界を直す設計とし、設計担当の検収�
 - 取り消し: 進行ダイアログのキャンセルと、窓を閉じる・アプリ終了 (`Drop` で cancel)。途中のファイルは残さない
   (MP4 は `PartialOutput`、GIF / APNG も一時ファイル → rename にそろえる)。
 
+### 7.4 型付きの書き出し入口の共用 (§1.1094 C1、2026-12-15)
+
+`DepthExportJob<T = DepthExportSummary>` / `DepthExportEvent<T = DepthExportSummary>` と
+`DepthExportWorkers::spawn_typed<T>` を追加する。進捗と終端は1本のchannelを使い、
+worker登録・retire・process終了時のcancel/joinは同じ所有者に置く。
+3D写真は従来の入口から既定のsummaryを受け取り、公開後のファイルサイズ取得もworker内で保つ。
+描画・エンコード・UIの状態遷移・終了経路は変えない。
+
 ## 8. パネルの UI
 
 - 右側の固定パネル (Area + Frame::popup + ScrollArea。coding-conventions の「固定パネル」と

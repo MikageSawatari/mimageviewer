@@ -28,20 +28,20 @@ use windows::Win32::UI::Input::{GetCurrentInputMessageSource, IMDT_TOUCH, INPUT_
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CREATESTRUCTW, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GWL_STYLE, GWLP_USERDATA, GetClientRect,
-    GetForegroundWindow, GetParent, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-    HTCLIENT, HWND_TOP, IDC_ARROW, InSendMessageEx, IsWindow, IsWindowVisible, IsZoomed,
-    LoadCursorW, MA_ACTIVATE, MA_ACTIVATEANDEAT, MSG, PM_REMOVE, POINTER_INPUT_TYPE, PT_TOUCH,
-    PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW, SC_MINIMIZE, SW_HIDE, SW_SHOW,
-    SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW, TranslateMessage, WINDOW_EX_STYLE,
-    WINDOWPOS, WM_APPCOMMAND, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
-    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION,
-    WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCCREATE, WM_NCDESTROY, WM_NULL, WM_POINTERCAPTURECHANGED, WM_POINTERDOWN, WM_POINTERENTER,
-    WM_POINTERLEAVE, WM_POINTERUP, WM_POINTERUPDATE, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GA_ROOT, GWL_STYLE, GWLP_USERDATA,
+    GetAncestor, GetClientRect, GetForegroundWindow, GetParent, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, HTCLIENT, HWND_TOP, IDC_ARROW, InSendMessageEx, IsWindow,
+    IsWindowVisible, IsZoomed, LoadCursorW, MA_ACTIVATE, MA_ACTIVATEANDEAT, MSG, PM_REMOVE,
+    POINTER_INPUT_TYPE, PT_TOUCH, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
+    SC_MINIMIZE, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW,
+    TranslateMessage, WINDOW_EX_STYLE, WINDOWPOS, WM_APPCOMMAND, WM_CANCELMODE, WM_CAPTURECHANGED,
+    WM_CHAR, WM_CLOSE, WM_DESTROY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT,
+    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NULL, WM_POINTERCAPTURECHANGED, WM_POINTERDOWN,
+    WM_POINTERENTER, WM_POINTERLEAVE, WM_POINTERUP, WM_POINTERUPDATE, WM_RBUTTONDBLCLK,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP,
     WM_WINDOWPOSCHANGED, WM_XBUTTONDBLCLK, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW, WS_CHILD,
     WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOREDIRECTIONBITMAP, WS_OVERLAPPEDWINDOW, WS_POPUP,
     WS_VISIBLE,
@@ -90,6 +90,7 @@ impl NativeVideoWindowSource {
 pub enum NativeCursorOwnershipEdge {
     Leave,
     CaptureLost,
+    Canceled,
     TrackingFailed,
 }
 
@@ -109,6 +110,8 @@ pub enum NativeVideoWindowEvent {
     Ime(NativeVideoImeEvent),
     MouseMove(NativeVideoMouseEvent),
     MouseButton(NativeVideoMouseButtonEvent),
+    /// The activation press was eaten by USER32; this is a press boundary, not a click.
+    MouseActivationEaten(NativeVideoMouseActivationEvent),
     MouseWheel(NativeVideoMouseWheelEvent),
     MouseLeave,
     Touch(NativeVideoTouchEvent),
@@ -189,6 +192,7 @@ fn native_window_event_latest_slot(event: &NativeVideoWindowEvent) -> Option<usi
         | NativeVideoWindowEvent::Text(_)
         | NativeVideoWindowEvent::Ime(_)
         | NativeVideoWindowEvent::MouseButton(_)
+        | NativeVideoWindowEvent::MouseActivationEaten(_)
         | NativeVideoWindowEvent::MouseWheel(_)
         | NativeVideoWindowEvent::MouseLeave
         | NativeVideoWindowEvent::Touch(_)
@@ -618,6 +622,7 @@ impl NativeVideoWindowEventSink {
                 | NativeVideoWindowEvent::Ime(_)
                 | NativeVideoWindowEvent::MouseMove(_)
                 | NativeVideoWindowEvent::MouseButton(_)
+                | NativeVideoWindowEvent::MouseActivationEaten(_)
                 | NativeVideoWindowEvent::MouseWheel(_)
                 | NativeVideoWindowEvent::MouseLeave
                 | NativeVideoWindowEvent::Touch(_)
@@ -627,6 +632,12 @@ impl NativeVideoWindowEventSink {
             self.render_route.send(envelope);
         }
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NativeVideoMouseActivationEvent {
+    pub(crate) receipt: crate::mouse_seek_debug::NativeVideoInputReceipt,
+    pub(crate) owner: NativeVideoMouseInputOwner,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2184,6 +2195,75 @@ fn is_native_touch_pointer_message(msg: u32) -> bool {
     )
 }
 
+fn presenter_root_is_foreground(hwnd: HWND, foreground: impl FnOnce() -> HWND) -> bool {
+    let foreground = foreground();
+    !foreground.0.is_null() && foreground == unsafe { GetAncestor(hwnd, GA_ROOT) }
+}
+
+fn presenter_mouse_activation_eats(
+    is_child: bool,
+    hit_test: u32,
+    trigger_msg: u32,
+    root_is_foreground: bool,
+) -> bool {
+    hit_test == HTCLIENT as u32
+        && matches!(trigger_msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK)
+        && (!is_child || !root_is_foreground)
+}
+
+fn handle_presenter_mouse_activation(
+    hwnd: HWND,
+    lparam: LPARAM,
+    sink: Option<&NativeVideoWindowEventSink>,
+    foreground: impl FnOnce() -> HWND,
+) -> LRESULT {
+    let trigger_msg = ((lparam.0 >> 16) & 0xffff) as u32;
+    let is_child = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_CHILD.0 != 0 };
+    if presenter_mouse_activation_eats(
+        is_child,
+        (lparam.0 & 0xffff) as u32,
+        trigger_msg,
+        presenter_root_is_foreground(hwnd, foreground),
+    ) {
+        if let Some(sink) = sink {
+            let owner = sink.mouse_input_owner(hwnd.0 as u64);
+            sink.send(NativeVideoWindowEvent::MouseActivationEaten(
+                NativeVideoMouseActivationEvent {
+                    receipt: crate::mouse_seek_debug::win32_mouse_button_receipt(
+                        owner.window_source,
+                        owner.receiver_hwnd,
+                        WM_MOUSEACTIVATE,
+                        0,
+                    ),
+                    owner,
+                },
+            ));
+        }
+        LRESULT(MA_ACTIVATEANDEAT as isize)
+    } else {
+        LRESULT(MA_ACTIVATE as isize)
+    }
+}
+
+fn presenter_touch_pointer_policy(
+    ownership: &NativeTouchOwnership,
+    hwnd: HWND,
+    foreground: impl FnOnce() -> HWND,
+    presenter_has_thread_focus: bool,
+) -> NativeTouchPointerPolicy {
+    let root_is_foreground = presenter_root_is_foreground(hwnd, foreground);
+    NativeTouchPointerPolicy {
+        source: NativeVideoWindowSource::Presenter,
+        suppress_widget_primary: ownership.has_suppressed_widget_stream()
+            || native_touch_is_activation_tap(root_is_foreground),
+        request_focus_claim: native_touch_should_request_focus_claim(
+            ownership.is_empty(),
+            root_is_foreground,
+            presenter_has_thread_focus,
+        ),
+    }
+}
+
 fn handle_presenter_pointer_message(hwnd: HWND, msg: u32, wparam: WPARAM) -> Option<LRESULT> {
     if !is_native_touch_pointer_message(msg) {
         return None;
@@ -2208,24 +2288,11 @@ fn handle_presenter_pointer_message(hwnd: HWND, msg: u32, wparam: WPARAM) -> Opt
             },
         );
     }
-    let first_owned_stream = state.touch_ownership.is_empty();
-    let is_child = unsafe { (GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_CHILD.0) != 0 };
-    let foreground = unsafe { GetForegroundWindow() };
-    let foreground_is_current_process = hwnd_belongs_to_current_process_strict(foreground);
-    let presenter_is_foreground = foreground == hwnd;
-    let presenter_has_thread_focus = unsafe { GetFocus() } == hwnd;
-    let suppress_widget_primary = state.touch_ownership.has_suppressed_widget_stream()
-        || native_touch_is_activation_tap(
-            is_child,
-            foreground_is_current_process,
-            presenter_is_foreground,
-        );
-    let request_focus_claim = native_touch_should_request_focus_claim(
-        first_owned_stream,
-        is_child,
-        foreground_is_current_process,
-        presenter_is_foreground,
-        presenter_has_thread_focus,
+    let policy = presenter_touch_pointer_policy(
+        &state.touch_ownership,
+        hwnd,
+        || unsafe { GetForegroundWindow() },
+        unsafe { GetFocus() } == hwnd,
     );
     let WindowState {
         event_sink,
@@ -2238,11 +2305,7 @@ fn handle_presenter_pointer_message(hwnd: HWND, msg: u32, wparam: WPARAM) -> Opt
         wparam,
         touch_ownership,
         event_sink.as_ref(),
-        NativeTouchPointerPolicy {
-            source: NativeVideoWindowSource::Presenter,
-            suppress_widget_primary,
-            request_focus_claim,
-        },
+        policy,
     )
 }
 
@@ -2294,11 +2357,27 @@ fn handle_native_touch_pointer_message(
     if !matches!(decision, NativeTouchOwnershipDecision::Owned) {
         return None;
     }
+    finish_owned_touch_pointer_down(
+        ownership,
+        sink,
+        policy,
+        pointer_id,
+        pointer_client_info(hwnd, pointer_id),
+    )
+}
+
+fn finish_owned_touch_pointer_down(
+    ownership: &mut NativeTouchOwnership,
+    sink: Option<&NativeVideoWindowEventSink>,
+    policy: NativeTouchPointerPolicy,
+    pointer_id: u32,
+    info: Option<PointerClientInfo>,
+) -> Option<LRESULT> {
     if policy.suppress_widget_primary {
         ownership.mark_suppress_widget_primary(pointer_id);
     }
 
-    if let Some(info) = pointer_client_info(hwnd, pointer_id) {
+    if let Some(info) = info {
         ownership.record_client_position(pointer_id, info.x, info.y);
         let phase = if info.cancelled {
             NativeVideoTouchPhase::Cancel
@@ -2496,60 +2575,26 @@ unsafe extern "system" fn wnd_proc(
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_MOUSEACTIVATE => {
-            // 他アプリから戻ってきたときの左クリックは「フォーカスを戻すためのクリック」
-            // とみなし、再生 toggle に作用させない。MA_ACTIVATEANDEAT はアクティブ化を
-            // 引き起こしたマウス down メッセージ (= WM_LBUTTONDOWN) を Windows が破棄
-            // する動作で、結果として App 経路 (handle_native_video_mouse_button) と
-            // egui overlay 経路 (overlay_draw.rs primary_clicked) のどちらの click
-            // 判定も成立しなくなる。WM_LBUTTONUP 単独は届く可能性があるが、App 側は
-            // 対応する down 記録が無ければ無視するし、egui も down 抜きの up を
-            // click 扱いしないので副作用は出ない。
-            //
-            // 画像フルスクリーン (ui_fullscreen.rs の fs_primary_suppression)
-            // と同じく左クリックのみ抑制し、右/中ボタンによるアクティブ化は通常通り
-            // 通す (右クリック = フルスクリーン終了がそのまま走るのは画像側挙動と
-            // 整合する)。LOWORD(lparam) == HTCLIENT で「クライアント領域上のクリック」
-            // だけを対象にし、test_windowed (debug 用ウィンドウモード) で title bar や
-            // resize 枠をクリックして戻るときの操作まで食べないようにする。
-            // WM_LBUTTONDBLCLK は通常 WM_LBUTTONDOWN の後に来るので trigger になる
-            // ことは稀だが、念のため同等扱い。
-            let hit_test = (lparam.0 & 0xFFFF) as u32;
-            let trigger_msg = ((lparam.0 >> 16) & 0xFFFF) as u32;
-            let is_left = trigger_msg == WM_LBUTTONDOWN || trigger_msg == WM_LBUTTONDBLCLK;
-            let is_child = unsafe { (GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_CHILD.0) != 0 };
-            let want_eat = hit_test == HTCLIENT as u32 && is_left;
-            // popup (フルスクリーン) はトップレベルウィンドウなので、WM_MOUSEACTIVATE は
-            // 「非アクティブ状態へのクリック」= フォーカス復帰クリックのときだけ届く。
-            // 従来どおり HTCLIENT 上の左クリックを無条件で ANDEAT する。
-            //
-            // in-window モードの child window は親 (main window) が別スレッドのため
-            // WM_MOUSEACTIVATE が毎クリック届く。無条件 ANDEAT だと通常の再生クリック
-            // まで全部食われるので、「この WM_MOUSEACTIVATE 時点の foreground が mIV
-            // プロセスのものだと確証できないとき」だけ ANDEAT する。実機ログ (2026-05)
-            // で確認した挙動:
-            //   - 真の復帰クリック: アクティブ化遷移中で GetForegroundWindow()==NULL
-            //   - mIV が既に前面での通常クリック: foreground は有効な mIV の HWND
-            // foreground_belongs_to_current_process_strict() は NULL / pid0 を「ours で
-            // ない」と判定するので、復帰クリックだけを正しく ANDEAT できる (NULL を
-            // 「ours」とみなす非 strict 版だと復帰クリックを取りこぼす)。
-            let foreground_is_ours = foreground_belongs_to_current_process_strict();
-            let eat = if is_child {
-                want_eat && !foreground_is_ours
-            } else {
-                want_eat
-            };
+            // Child presenters receive this on ordinary clicks too (cross-thread parent).
+            // Only the clicked root's foreground identity decides whether to eat.
+            let result = handle_presenter_mouse_activation(
+                hwnd,
+                lparam,
+                window_state(hwnd).and_then(|state| state.event_sink.as_ref()),
+                || unsafe { GetForegroundWindow() },
+            );
             #[cfg(feature = "test-script")]
             super::native_ui_smoke::record_message_disposition(
                 hwnd,
                 ui_smoke_message_entry,
                 lparam.0,
-                if eat { "activate_and_eat" } else { "activate" },
+                if result.0 == MA_ACTIVATEANDEAT as isize {
+                    "activate_and_eat"
+                } else {
+                    "activate"
+                },
             );
-            if eat {
-                LRESULT(MA_ACTIVATEANDEAT as isize)
-            } else {
-                LRESULT(MA_ACTIVATE as isize)
-            }
+            result
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             if wparam.0 == 0x1b
@@ -2914,7 +2959,11 @@ unsafe extern "system" fn wnd_proc(
                     });
                 if let Some(sink) = state.event_sink.as_ref() {
                     sink.send(NativeVideoWindowEvent::CursorOwnership(
-                        NativeCursorOwnershipEdge::CaptureLost,
+                        if msg == WM_CAPTURECHANGED && lparam.0 == 0 {
+                            NativeCursorOwnershipEdge::CaptureLost
+                        } else {
+                            NativeCursorOwnershipEdge::Canceled
+                        },
                     ));
                     let owner = sink.mouse_input_owner(hwnd.0 as usize as u64);
                     emit_synthetic_mouse_button_cleanup(
@@ -2923,6 +2972,10 @@ unsafe extern "system" fn wnd_proc(
                         owner,
                         msg,
                     );
+                    // §1.1164: let the OS resolve region/z-order after self release.
+                    if msg == WM_CAPTURECHANGED && lparam.0 == 0 {
+                        rearm_mouse_leave_after_capture_release(hwnd, sink);
+                    }
                 } else {
                     state.held_mouse_buttons = NativeHeldMouseButtons::default();
                 }
@@ -3256,6 +3309,15 @@ fn mouse_ctrl(wparam: WPARAM) -> bool {
     (wparam.0 & 0x0008) != 0
 }
 
+fn rearm_mouse_leave_after_capture_release(hwnd: HWND, sink: &NativeVideoWindowEventSink) {
+    if !track_mouse_leave(hwnd) {
+        crate::logger::log("[CURSOR] presenter release tracking failed".to_string());
+        sink.send(NativeVideoWindowEvent::CursorOwnership(
+            NativeCursorOwnershipEdge::TrackingFailed,
+        ));
+    }
+}
+
 fn track_mouse_leave(hwnd: HWND) -> bool {
     let mut track = TRACKMOUSEEVENT {
         cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -3336,6 +3398,185 @@ mod tests {
     static CURSOR_WINDOW_TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
     struct TestTopLevelWindow(HWND);
+
+    // Hidden USER32 windows: no foreground change, pump, desktop input or GPU.
+    fn activation_test_window(parent: Option<HWND>) -> TestTopLevelWindow {
+        TestTopLevelWindow(unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!("activation identity test"),
+                if parent.is_some() { WS_CHILD } else { WS_POPUP },
+                0,
+                0,
+                32,
+                32,
+                parent,
+                None,
+                Some(HINSTANCE(GetModuleHandleW(None).unwrap().0)),
+                None,
+            )
+            .unwrap()
+        })
+    }
+
+    #[test]
+    fn activation_1149_mouse_policy_uses_root_not_same_process() {
+        let root = activation_test_window(None);
+        let sibling = activation_test_window(None);
+        let child = activation_test_window(Some(root.0));
+        let mut root_pid = 0;
+        let mut sibling_pid = 0;
+        unsafe {
+            GetWindowThreadProcessId(root.0, Some(&mut root_pid));
+            GetWindowThreadProcessId(sibling.0, Some(&mut sibling_pid));
+        }
+        assert_ne!(root.0, sibling.0);
+        assert_eq!(root_pid, sibling_pid);
+        assert_eq!(root_pid, unsafe { GetCurrentProcessId() });
+        // Same PID, distinct HWND is passed through the production root query.
+        for (foreground, eats) in [(root.0, false), (sibling.0, true), (HWND::default(), true)] {
+            let is_foreground = presenter_root_is_foreground(child.0, || foreground);
+            assert_eq!(
+                presenter_mouse_activation_eats(true, HTCLIENT, WM_LBUTTONDOWN, is_foreground),
+                eats
+            );
+            assert_eq!(
+                presenter_mouse_activation_eats(true, HTCLIENT, WM_LBUTTONDBLCLK, is_foreground),
+                eats
+            );
+        }
+        // External foreground has the same relevant fact: a different root.
+        assert!(presenter_mouse_activation_eats(
+            true,
+            HTCLIENT,
+            WM_LBUTTONDOWN,
+            false
+        ));
+        assert!(presenter_mouse_activation_eats(
+            false,
+            HTCLIENT,
+            WM_LBUTTONDOWN,
+            true
+        ));
+        for is_child in [false, true] {
+            for trigger in [WM_RBUTTONDOWN, WM_MBUTTONDOWN, WM_XBUTTONDOWN] {
+                assert!(!presenter_mouse_activation_eats(
+                    is_child, HTCLIENT, trigger, false
+                ));
+            }
+            assert!(!presenter_mouse_activation_eats(
+                is_child,
+                2,
+                WM_LBUTTONDOWN,
+                false
+            ));
+        }
+    }
+
+    #[test]
+    fn activation_1149_wndproc_dispatches_one_ordered_fact_without_button() {
+        let root = activation_test_window(None);
+        let sibling = activation_test_window(None);
+        let child = activation_test_window(Some(root.0));
+        let fault = Arc::new(NativeChannelFaults::default());
+        let (pump, pump_rx) = native_window_event_route(8, Arc::clone(&fault));
+        let (render, render_rx) = native_window_event_route(8, Arc::clone(&fault));
+        let sink =
+            NativeVideoWindowEventSink::new(7, 7, NativeVideoWindowSource::Presenter, pump, render);
+        let param = LPARAM(((WM_LBUTTONDOWN as isize) << 16) | HTCLIENT as isize);
+        for hwnd in [child.0, root.0] {
+            assert_eq!(
+                handle_presenter_mouse_activation(hwnd, param, Some(&sink), || sibling.0),
+                LRESULT(MA_ACTIVATEANDEAT as isize)
+            );
+            sink.send(NativeVideoWindowEvent::MouseButton(
+                native_mouse_button_event(
+                    sink.mouse_input_owner(hwnd.0 as u64),
+                    WM_LBUTTONUP,
+                    WPARAM(0),
+                    LPARAM(0),
+                ),
+            ));
+            let pump_events = pump_rx.drain();
+            assert!(matches!(&pump_events[..], [NativeVideoWindowEventEnvelope {
+                event: NativeVideoWindowEvent::MouseButton(button), ..
+            }] if !button.down));
+            for events in [render_rx.drain()] {
+                assert_eq!(events.len(), 2);
+                assert!(events[0].sequence < events[1].sequence);
+                match &events[0].event {
+                    NativeVideoWindowEvent::MouseActivationEaten(event) => {
+                        assert_eq!(event.owner, sink.mouse_input_owner(hwnd.0 as u64));
+                        assert!(event.receipt.input_receipt_id > 0);
+                    }
+                    other => panic!("expected eaten fact, got {other:?}"),
+                }
+                assert!(
+                    matches!(&events[1].event, NativeVideoWindowEvent::MouseButton(event) if !event.down)
+                );
+            }
+        }
+        assert_eq!(
+            handle_presenter_mouse_activation(child.0, param, Some(&sink), || root.0),
+            LRESULT(MA_ACTIVATE as isize)
+        );
+        assert!(render_rx.drain().is_empty());
+        assert!(pump_rx.drain().is_empty());
+        assert!(fault.snapshot().is_empty());
+    }
+
+    #[test]
+    fn activation_1149_pointer_down_suppresses_widget_and_requests_focus_for_other_miv_root() {
+        let root = activation_test_window(None);
+        let sibling = activation_test_window(None);
+        let child = activation_test_window(Some(root.0));
+        let fault = Arc::new(NativeChannelFaults::default());
+        let (pump, pump_rx) = native_window_event_route(8, Arc::clone(&fault));
+        let (render, render_rx) = native_window_event_route(8, fault);
+        let sink =
+            NativeVideoWindowEventSink::new(7, 7, NativeVideoWindowSource::Presenter, pump, render);
+        let mut ownership = NativeTouchOwnership::default();
+        let active = presenter_touch_pointer_policy(&ownership, child.0, || root.0, true);
+        assert!(!active.suppress_widget_primary);
+        assert!(!active.request_focus_claim);
+        let policy = presenter_touch_pointer_policy(&ownership, child.0, || sibling.0, true);
+        assert!(policy.suppress_widget_primary);
+        assert!(policy.request_focus_claim);
+        assert_eq!(
+            ownership.begin(1, true, NativePointerTypeProbe::Touch),
+            NativeTouchOwnershipDecision::Owned
+        );
+        assert_eq!(
+            finish_owned_touch_pointer_down(
+                &mut ownership,
+                Some(&sink),
+                policy,
+                1,
+                Some(PointerClientInfo {
+                    x: 10,
+                    y: 20,
+                    cancelled: false
+                })
+            ),
+            Some(LRESULT(0))
+        );
+        let events = render_rx.drain();
+        assert!(matches!(&events[..], [NativeVideoWindowEventEnvelope {
+            event: NativeVideoWindowEvent::Touch(touch), ..
+        }] if touch.phase == NativeVideoTouchPhase::Start && touch.suppress_widget_primary));
+        assert_eq!(
+            pump_rx
+                .drain()
+                .iter()
+                .filter(|e| matches!(e.event, NativeVideoWindowEvent::RequestFocusClaim { .. }))
+                .count(),
+            1
+        );
+        let next = presenter_touch_pointer_policy(&ownership, child.0, || root.0, true);
+        assert!(next.suppress_widget_primary);
+        assert!(!next.request_focus_claim);
+    }
 
     impl Drop for TestTopLevelWindow {
         fn drop(&mut self) {

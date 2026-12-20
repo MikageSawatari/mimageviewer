@@ -1080,7 +1080,7 @@ impl App {
             return (close_requested, close_results);
         }
         let Some(view) = self.page_overview_view() else {
-            self.draw_viewer_shared_overlays(ui, surface, &ctx);
+            self.draw_page_overview_progress_overlays(ui, surface, &ctx);
             self.draw_viewer_shared_dialogs(&ctx);
             return (close_requested, close_results);
         };
@@ -1158,9 +1158,22 @@ impl App {
             );
         }
         close_requested |= Self::draw_page_overview_window_close(ui, surface) && enabled;
-        self.draw_viewer_shared_overlays(ui, surface, &ctx);
+        self.draw_page_overview_progress_overlays(ui, surface, &ctx);
         self.draw_viewer_shared_dialogs(&ctx);
         (close_requested, close_results)
+    }
+
+    pub(super) fn draw_page_overview_progress_overlays(
+        &mut self,
+        ui: &mut egui::Ui,
+        surface: egui::Rect,
+        ctx: &egui::Context,
+    ) {
+        let mut line = FsProgressLine::Empty;
+        // Overview has no navigator, including while an image layout is retained.
+        let presentation = self.fullscreen_progress_presentation(ctx, None);
+        self.draw_viewer_shared_overlays(ui, surface, ctx, presentation, &mut line, None);
+        line.paint(ctx, surface);
     }
 
     pub(crate) fn page_overview_thumbnail_projection(

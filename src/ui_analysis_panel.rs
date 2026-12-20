@@ -1027,11 +1027,21 @@ impl App {
         // ステータスインジケーター
         let hints = format!(
             "{}{}{}",
-            if self.analysis_grayscale { " [G]" } else { "" },
-            if self.analysis_mosaic_grid {
-                " [M]"
+            if self.analysis_grayscale {
+                self.keymap
+                    .ui_chord_label(crate::keymap::KeyAction::FsPixelGrid)
+                    .map(|key| crate::keymap::format_shortcut_label("", Some(&key)))
+                    .unwrap_or_default()
             } else {
-                ""
+                String::new()
+            },
+            if self.analysis_mosaic_grid {
+                self.keymap
+                    .ui_chord_label(crate::keymap::KeyAction::FsLoupeLockToggle)
+                    .map(|key| crate::keymap::format_shortcut_label("", Some(&key)))
+                    .unwrap_or_default()
+            } else {
+                String::new()
             },
             if self.analysis_filter_mag > 0 {
                 format!(" [{}x]", self.analysis_filter_mag)
@@ -1093,7 +1103,10 @@ impl App {
             ],
             egui::Stroke::new(1.0, egui::Color32::from_gray(45)),
         );
-        let close_resp = close_resp.on_hover_text("閉じる [Z]");
+        let close_resp = close_resp.on_hover_text(
+            self.keymap
+                .ui_action_label("閉じる", crate::keymap::KeyAction::FsImageAnalysis),
+        );
         if close_resp.clicked() {
             return true;
         }
@@ -1278,7 +1291,7 @@ impl App {
 
             thin_separator(ui.painter(), egui::pos2(x0, y), pw);
             y += 5.0;
-            draw_shortcut_help(ui.painter(), egui::pos2(x0, y), pw);
+            draw_shortcut_help(&self.keymap, ui.painter(), egui::pos2(x0, y), pw);
         }
 
         false
@@ -1332,15 +1345,30 @@ fn thin_separator(painter: &egui::Painter, pos: egui::Pos2, width: f32) {
     );
 }
 
-fn draw_shortcut_help(painter: &egui::Painter, origin: egui::Pos2, _pw: f32) {
+fn draw_shortcut_help(
+    keymap: &crate::keymap::Keymap,
+    painter: &egui::Painter,
+    origin: egui::Pos2,
+    _pw: f32,
+) {
     let key_col = egui::Color32::from_rgb(180, 210, 180);
     let desc_col = egui::Color32::from_gray(140);
     let font_key = egui::FontId::monospace(9.5);
     let font_desc = egui::FontId::proportional(9.5);
     let lh = 13.5_f32;
     let items: &[(&str, &str)] = &[
-        ("G", "グレースケール 切替"),
-        ("M", "モザイクグリッド 切替"),
+        (
+            &keymap
+                .ui_chord_label(crate::keymap::KeyAction::FsPixelGrid)
+                .unwrap_or_default(),
+            "グレースケール 切替",
+        ),
+        (
+            &keymap
+                .ui_chord_label(crate::keymap::KeyAction::FsLoupeLockToggle)
+                .unwrap_or_default(),
+            "モザイクグリッド 切替",
+        ),
         ("Shift + ドラッグ", "赤 ガイドライン"),
         ("Ctrl  + ドラッグ", "黒 ガイドライン"),
         ("Alt   + ドラッグ", "白 ガイドライン"),
@@ -1349,10 +1377,18 @@ fn draw_shortcut_help(painter: &egui::Painter, origin: egui::Pos2, _pw: f32) {
         ("Ctrl  + 右クリック", "色差強調 ×5"),
         ("Alt   + 右クリック", "色差強調 ×10"),
         ("Ctrl+Alt+ 右クリック", "色差強調 ×20"),
-        ("Z", "分析モード 切替"),
+        (
+            &keymap
+                .ui_chord_label(crate::keymap::KeyAction::FsImageAnalysis)
+                .unwrap_or_default(),
+            "分析モード 切替",
+        ),
     ];
     let key_w = 135.0_f32;
     for (i, (key, desc)) in items.iter().enumerate() {
+        if key.is_empty() {
+            continue;
+        }
         let y = origin.y + i as f32 * lh;
         painter.text(
             egui::pos2(origin.x, y),

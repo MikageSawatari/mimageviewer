@@ -123,6 +123,7 @@ pub mod derived_text;
 pub mod detached_window_geometry;
 pub(crate) mod feedback;
 pub mod hq_model_addon;
+pub mod light_v6_colorize_addon;
 pub(crate) mod main_drop_target;
 pub mod mangajanai_addon;
 pub mod mangajanai_trt_addon;
@@ -271,6 +272,8 @@ mod window_activation;
 pub mod dwm_transitions {
     pub fn disable_transitions_for_thread_windows() {}
 }
+pub(crate) mod anim_export;
+pub(crate) mod anim_export_ui;
 pub mod edit_bundle;
 mod edit_bundle_app;
 mod edit_bundle_bulk;
@@ -292,6 +295,7 @@ pub mod explorer_integration;
 pub mod export_batch;
 pub mod export_crop;
 pub mod export_dialog;
+pub(crate) mod export_material;
 pub mod external_links;
 pub mod external_metadata;
 pub mod external_tool;
@@ -305,7 +309,9 @@ mod final_composite;
 pub(crate) mod flipbook;
 pub mod folder_cell_background;
 pub mod image_combine;
+pub(crate) mod loop_anim;
 mod ui_flipbook;
+mod ui_loop_anim;
 #[doc(hidden)]
 pub use ui_flipbook::{
     draw_flipbook_ai_snapshot_fixture, draw_flipbook_export_snapshot_fixture,
@@ -394,6 +400,7 @@ mod gpu_color_copy;
 mod manual_mask_tools;
 pub mod margin_fit;
 pub mod mask_db;
+mod mask_edit;
 pub mod materializer;
 pub mod metadata_cleanup;
 pub mod metadata_ownership;
@@ -580,6 +587,8 @@ pub use ui_dialogs::preferences::draw_favorite_view_state_settings_snapshot_fixt
 #[doc(hidden)]
 pub use ui_dialogs::preferences::draw_video_bar_visibility_snapshot_fixture;
 #[doc(hidden)]
+pub use ui_dialogs::preferences::draw_video_click_play_pause_snapshot_fixture;
+#[doc(hidden)]
 pub use ui_dialogs::preferences::draw_video_thumbnail_indicator_settings_snapshot_fixture;
 #[doc(hidden)]
 pub use ui_dialogs::ref_board_settings::{
@@ -601,6 +610,10 @@ pub mod ui_fonts;
 mod ui_fullscreen;
 #[doc(hidden)]
 pub use ui_fullscreen::draw_composition_editor_hud_snapshot_fixture;
+#[doc(hidden)]
+pub use ui_fullscreen::{
+    draw_progress_details_snapshot_fixture, draw_progress_line_snapshot_fixture,
+};
 pub mod ui_startup;
 #[doc(hidden)]
 pub use ui_fullscreen::{
@@ -1801,11 +1814,6 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
         }
     }
 
-    // WASAPI can take over a second to create the first output stream on a cold
-    // boot. Warm it in the background so the first video open does not freeze
-    // the UI long enough for queued fullscreen-close inputs/focus checks to win.
-    video::audio::warm_up_default_output_device();
-
     if let Some(config) = &play_test_config {
         if !config.path.is_file() {
             eprintln!("--play-test path is not a file: {}", config.path.display());
@@ -1996,6 +2004,11 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     // 利用者が「重い」系の調査で必要とする nav / scroll / 再生のイベントは網羅できる)。
     if saved.perf_log_enabled && !perf::is_enabled() {
         perf::init_with_path(true, Some(prog_start), None);
+    }
+
+    video::audio_device::initialize_running_rate((&saved).into());
+    if saved.audio_output_mode == settings::AudioOutputMode::Shared {
+        video::audio::warm_up_default_output_device();
     }
 
     // Susie プラグインワーカープール: バックグラウンドで初期化する
@@ -2315,6 +2328,15 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     let diagnostic_checkpoint = session.diagnostics.publisher();
     let mut depth_export_owner = depth_export::DepthExportProcessOwner::default();
     let depth_export_workers = depth_export_owner.client();
+    let mut loop_anim_draft_owner =
+        match loop_anim::draft_writer::LoopAnimDraftProcessOwner::start(data_dir::get()) {
+            Ok(owner) => Some(owner),
+            Err(error) => {
+                logger::log(format!("loop_anim: draft writer unavailable: {error}"));
+                None
+            }
+        };
+    let loop_anim_draft_writer = loop_anim_draft_owner.as_ref().map(|owner| owner.client());
     let mut ref_board_owner = ref_board::service::RefBoardProcessOwner::start(
         saved.ref_board_hotkeys.resolved(),
         ref_board::preferences::RefBoardPreferences::from_settings(&saved).history(),
@@ -2406,6 +2428,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
             });
             app.install_hq_startup(&hq_models, hq_startup_notice);
             app.depth_export_workers = Some(depth_export_workers);
+            app.install_loop_anim_draft_writer(loop_anim_draft_writer, &cc.egui_ctx);
             ref_board_service.set_repaint_context(cc.egui_ctx.clone());
             app.ref_board_service = ref_board_service;
             #[cfg(windows)]
@@ -2594,6 +2617,9 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
             // Reap cancelled exports before any other potentially long shutdown drain.
             // The same outer cleanup covers normal close and run_native errors.
             depth_export_owner.shutdown_and_join();
+            if let Some(owner) = &mut loop_anim_draft_owner {
+                owner.shutdown_and_join();
+            }
             ref_board_owner.shutdown_and_join();
             // Stop public admission before named-pipe workers, then close the only Remote collection
             // producer before joining the actor. The App normally completed its drain in on_exit; this
@@ -3187,3 +3213,6 @@ pub use ui_dialogs::image_combine::draw_image_combine_reopen_snapshot_fixture;
 pub use ui_dialogs::image_combine::draw_image_combine_snapshot_fixture;
 #[doc(hidden)]
 pub use ui_dialogs::image_combine::draw_image_combine_transparent_snapshot_fixture;
+
+#[cfg(any(feature = "dev-tools", feature = "manual-e2e"))]
+pub mod dev_tool_paths;

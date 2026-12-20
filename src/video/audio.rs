@@ -1,4 +1,4 @@
-//! 動画再生用の音声出力 (cpal / WASAPI Shared)。
+//! 動画再生用の音声出力 (cpal 共有 / WASAPI 排他)。
 //!
 //! [`super::decoder`] が送ってくる [`super::decoder::AudioFrame`] (interleaved stereo f32)
 //! を受け、`cpal` の出力ストリームに流す。AV 同期のため、コールバックで「直近に
@@ -11,7 +11,7 @@
 //!   出力バッファに書き込む。バッファ枯渇時は無音で埋める。
 //!
 //! ## 注意
-//! `cpal::Stream` は !Send なので、cpal の RT スレッドに「閉じ込めて」管理する必要がある。
+//! cpal 0.18.2 の WASAPI stream は Send + Sync。機器を開いた時点の endpoint に固定する。
 //! [`AudioOutput`] が drop されたら自動で停止する。
 
 use std::sync::Arc;
@@ -137,11 +137,9 @@ impl Drop for FillTiming<'_> {
     }
 }
 
-/// 音声出力ストリーム。drop すると `pause` + Stream drop + pump スレッド join を
-/// 順序通りに行い、別動画への切替時に前動画の音声が残らないようにする。
+/// Player 側の音声 source。drop は即時失効と非同期の物理解放を要求する。
 pub struct AudioOutput {
-    /// cpal Stream は !Send。Option にして drop 時に明示的に落とす。
-    stream: Option<cpal::Stream>,
+    request: Option<Arc<super::audio_device::AudioOutputRequest>>,
     /// pump / cpal callback が共有する audio buffer。fast video switch では旧ソースの
     /// processed/raw 音声を先に捨て、ハードウェアへ流れる残りを最小化する。
     buffer: Arc<Mutex<AudioBuffer>>,
@@ -151,8 +149,6 @@ pub struct AudioOutput {
     shutdown_tx: Sender<()>,
     /// pump スレッドハンドル。drop で join する。
     pump: Option<std::thread::JoinHandle<()>>,
-    pub sample_rate: u32,
-    stream_id: u64,
     /// A/V sync drift 計装用 atomic bundle。`clear_buffer` で `audio_out.buffer_clear` を
     /// emit するために保持する (callback / pump へは spawn 時に Arc clone を渡す)。
     diagnostics: Arc<AudioDiagnostics>,
@@ -161,6 +157,17 @@ pub struct AudioOutput {
 }
 
 impl AudioOutput {
+    #[cfg(test)]
+    pub(crate) fn with_output_request_for_test(
+        mut self,
+        request: Arc<super::audio_device::AudioOutputRequest>,
+    ) -> Self {
+        self.request = Some(request);
+        self
+    }
+    pub(crate) fn output_ready(&self) -> bool {
+        self.request.as_ref().is_none_or(|request| request.ready())
+    }
     #[cfg(feature = "test-script")]
     pub(crate) fn test_script_processed_frequency_hz(&self) -> Option<f64> {
         // Snapshot sampling must not wait for the audio callback or pump on the UI thread.
@@ -170,6 +177,11 @@ impl AudioOutput {
     #[cfg(test)]
     pub(crate) fn connected_without_output_for_test(sample_rate: u32) -> Self {
         let buffer = Arc::new(Mutex::new(AudioBuffer {
+            revoked: false,
+            #[cfg(test)]
+            before_clock_write: None,
+            first_consumed_ns: None,
+            last_consumed_ns: None,
             processed: std::collections::VecDeque::new(),
             #[cfg(feature = "test-script")]
             last_processed_frequency_hz: None,
@@ -186,13 +198,11 @@ impl AudioOutput {
         let (shutdown_tx, shutdown_rx) = bounded(1);
         std::mem::forget(shutdown_rx);
         Self {
-            stream: None,
+            request: None,
             buffer,
             cancel: Arc::new(AtomicBool::new(false)),
             shutdown_tx,
             pump: None,
-            sample_rate,
-            stream_id: 0,
             diagnostics: Arc::new(AudioDiagnostics::new(std::time::Instant::now())),
             #[cfg(windows)]
             dsp_control: None,
@@ -255,6 +265,9 @@ impl AudioOutput {
 
     #[cfg(windows)]
     pub(crate) fn newly_applicable_dsp(&self) -> bool {
+        if !self.output_ready() {
+            return false;
+        }
         self.dsp_control.as_ref().is_some_and(|control| {
             let applicable = control.has_applicable_stage();
             if !applicable {
@@ -319,10 +332,19 @@ impl AudioOutput {
         control.dsp_armed.store(true, Ordering::Release);
         let epoch = control.epoch.fetch_add(1, Ordering::AcqRel) + 1;
         let coordinator = Arc::clone(&control.chain.coordinator);
-        let Some(request) = coordinator.reserve(DspOwner::Local {
-            pump_instance: control.pump_instance,
-            epoch,
-        }) else {
+        let mut reserved = None;
+        let mut reserve = || {
+            reserved = coordinator.reserve(DspOwner::Local {
+                pump_instance: control.pump_instance,
+                epoch,
+            });
+        };
+        if let Some(output) = &self.request {
+            output.if_ready(reserve);
+        } else {
+            reserve();
+        }
+        let Some(request) = reserved else {
             control.dsp_armed.store(false, Ordering::Release);
             return Err(LocalDspHandoffStartError::CoordinatorUnavailable);
         };
@@ -492,6 +514,28 @@ impl AudioOutput {
     }
 
     #[cfg(test)]
+    pub(crate) fn queue_processed_samples_for_test(
+        &self,
+        samples: Vec<f32>,
+        pts: f64,
+        clock: &AvClock,
+    ) {
+        let mut buf = self.buffer.lock().unwrap();
+        let duration_secs = samples.len() as f64 / buf.samples_per_sec;
+        let seek_serial = clock.current_seek_serial();
+        buf.processed.push_back(ProcessedChunk {
+            samples,
+            audible_pts_secs: pts,
+            duration_secs,
+            source_secs_per_output_sec: 1.0,
+            seek_serial,
+            pdc_latency_secs_at_process: 0.0,
+            effetune_generation: None,
+        });
+        publish_buffer_secs(&buf, clock);
+    }
+
+    #[cfg(test)]
     pub(crate) fn fill_samples_without_device_for_test(
         &self,
         samples: &mut [f32],
@@ -519,13 +563,16 @@ impl AudioOutput {
     }
 
     pub fn pause_stream(&self) {
-        if let Some(stream) = self.stream.as_ref() {
-            let _ = stream.pause();
+        if let Some(request) = &self.request {
+            request.pause();
         }
     }
 
     pub(crate) fn stream_id(&self) -> Option<u64> {
-        (self.stream_id != 0).then_some(self.stream_id)
+        {
+            let id = self.diagnostics.audio_stream_id.load(Ordering::Acquire);
+            (id != 0).then_some(id)
+        }
     }
 
     pub fn clear_buffer(&self, clock: &AvClock) {
@@ -539,6 +586,9 @@ impl AudioOutput {
         // drop 後に呼ぶ (= cpal callback ブロック防止)。
         let mut snapshot_for_log: Option<(f64, f64, f64, f64)> = None;
         if let Ok(mut buf) = self.buffer.lock() {
+            if buf.revoked {
+                return;
+            }
             if crate::perf::is_enabled() {
                 let processed_secs: f64 =
                     buf.processed.iter().map(|c| c.duration_secs).sum::<f64>()
@@ -592,69 +642,55 @@ impl AudioOutput {
     }
 }
 
+fn shared_stream_config(sample_rate: u32) -> cpal::StreamConfig {
+    cpal::StreamConfig {
+        channels: 2,
+        sample_rate,
+        buffer_size: cpal::BufferSize::Default,
+    }
+}
+
 pub fn warm_up_default_output_device() {
-    let _ = std::thread::Builder::new()
-        .name("cpal-warmup".into())
-        .spawn(|| {
-            let started = std::time::Instant::now();
-            let host = cpal::default_host();
-            let Some(device) = host.default_output_device() else {
-                crate::logger::log("[startup] cpal warm-up skipped: no output device".to_string());
-                return;
-            };
-            let Ok(supported) = device.default_output_config() else {
-                crate::logger::log(
-                    "[startup] cpal warm-up skipped: default output config unavailable".to_string(),
-                );
-                return;
-            };
-            let config = supported.config();
-            let error_count = Arc::new(AtomicU64::new(0));
-            let error_category = Arc::new(AtomicU64::new(0));
-            let error_count_callback = Arc::clone(&error_count);
-            let error_category_callback = Arc::clone(&error_category);
-            let Ok(stream) = device.build_output_stream(
-                &config,
-                |out: &mut [f32], _: &cpal::OutputCallbackInfo| out.fill(0.0),
-                move |err| {
-                    let category = match err {
-                        cpal::StreamError::DeviceNotAvailable => 1,
-                        cpal::StreamError::BackendSpecific { .. } => 2,
-                    };
-                    error_category_callback.store(category, Ordering::Relaxed);
-                    error_count_callback.fetch_add(1, Ordering::Relaxed);
-                },
+    super::audio_device::initialize_running_rate(Default::default());
+    super::audio_device::warm_up(Box::new(super::audio_device::SharedCpal(|| {
+        let host = cpal::default_host();
+        let output = super::audio_device::running_output();
+        let id = output
+            .endpoint
+            .ok_or("no resolved warm-up endpoint")?
+            .parse::<cpal::DeviceId>()
+            .map_err(|e| e.to_string())?;
+        let device = host
+            .device_by_id(&id)
+            .ok_or("warm-up endpoint disappeared")?;
+        super::audio_device::ledger::plan(&id.to_string(), false)
+            .map_err(|_| "warm-up endpoint is held exclusively")?;
+        let rate = output.sample_rate;
+        let stream = device
+            .build_output_stream(
+                shared_stream_config(rate),
+                |out: &mut [f32], _| out.fill(0.0),
+                |e| crate::logger::log(format!("audio warm-up: {e}")),
                 None,
-            ) else {
-                crate::logger::log(
-                    "[startup] cpal warm-up skipped: stream build failed".to_string(),
-                );
-                return;
-            };
-            if let Err(err) = stream.play() {
-                crate::logger::log(format!(
-                    "[startup] cpal warm-up skipped: stream.play: {err}"
-                ));
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(150));
-            let _ = stream.pause();
-            let errors = error_count.load(Ordering::Relaxed);
-            if errors > 0 {
-                crate::logger::log(format!(
-                    "cpal warm-up stream error: category={} count={errors}",
-                    device_error_category_label(error_category.load(Ordering::Relaxed))
-                ));
-            }
-            crate::logger::log(format!(
-                "[startup] cpal warm-up done ms={:.1}",
-                started.elapsed().as_secs_f64() * 1000.0
-            ));
-        });
+            )
+            .map_err(|e| e.to_string())?;
+        stream.play().map_err(|e| e.to_string())?;
+        Ok((
+            super::audio_device::ledger::lease(
+                Box::new(stream),
+                id.to_string(),
+                super::audio_device::BackendKind::SharedCpal,
+            ),
+            super::audio_device::OpenedFormat::shared(rate, id.to_string(), String::new()),
+        ))
+    })));
 }
 
 impl Drop for AudioOutput {
     fn drop(&mut self) {
+        if let Some(request) = &self.request {
+            request.close();
+        }
         // 1. pump 停止指示
         self.cancel.store(true, Ordering::Release);
         #[cfg(windows)]
@@ -665,12 +701,50 @@ impl Drop for AudioOutput {
                 .end_local_pump(control.pump_instance);
         }
         let _ = self.shutdown_tx.try_send(());
-        // 2. Stream を pause して直ちに新規 callback を停止 → drop で完全終了
-        if let Some(stream) = self.stream.take() {
-            use cpal::traits::StreamTrait;
-            let _ = stream.pause();
-            drop(stream);
+        // 2. 物理 stream の解放は要求の Closed 遷移から service へ送信済み。
+
+        // 3. pump を join。通常は cancel + shutdown signal で 100ms 以内に終了するが、
+        //    decoder/engine 側の back-pressure デッドロック等で pump が動けないと join が
+        //    無限ブロックして UI thread を固める (2026-05-15、Escape 後の "応答なし"
+        //    14秒の正体)。`NativeVideoOutput::drop` と同じく **専用 thread で join** に
+        //    付け替え、Drop は即時返す。万一 pump が exit しなくても thread は単に
+        //    残るだけで UI には影響しない。
+        if let Some(p) = self.pump.take() {
+            #[cfg(windows)]
+            let retirement = self.dsp_control.as_ref().map(|control| {
+                (
+                    Arc::clone(&control.chain.coordinator),
+                    control.pump_instance,
+                )
+            });
+            let _ = std::thread::Builder::new()
+                .name("audio-output-drop-join".to_string())
+                .spawn(move || {
+                    let _ = p.join();
+                    #[cfg(windows)]
+                    if let Some((coordinator, pump_instance)) = retirement {
+                        coordinator.retire_local(pump_instance);
+                    }
+                });
         }
+    }
+}
+
+struct SharedStream {
+    stream: Option<cpal::Stream>,
+    diagnostics: Arc<AudioDiagnostics>,
+    stream_id: u64,
+}
+impl super::audio_device::PhysicalOutput for SharedStream {
+    fn pause(&self) {
+        if let Some(stream) = &self.stream {
+            let _ = cpal::traits::StreamTrait::pause(stream);
+        }
+    }
+}
+impl Drop for SharedStream {
+    fn drop(&mut self) {
+        drop(self.stream.take());
         if self.stream_id != 0 && crate::perf::is_enabled() {
             crate::perf::event(
                 "audio_out",
@@ -701,30 +775,6 @@ impl Drop for AudioOutput {
                     ),
                 ],
             );
-        }
-        // 3. pump を join。通常は cancel + shutdown signal で 100ms 以内に終了するが、
-        //    decoder/engine 側の back-pressure デッドロック等で pump が動けないと join が
-        //    無限ブロックして UI thread を固める (2026-05-15、Escape 後の "応答なし"
-        //    14秒の正体)。`NativeVideoOutput::drop` と同じく **専用 thread で join** に
-        //    付け替え、Drop は即時返す。万一 pump が exit しなくても thread は単に
-        //    残るだけで UI には影響しない。
-        if let Some(p) = self.pump.take() {
-            #[cfg(windows)]
-            let retirement = self.dsp_control.as_ref().map(|control| {
-                (
-                    Arc::clone(&control.chain.coordinator),
-                    control.pump_instance,
-                )
-            });
-            let _ = std::thread::Builder::new()
-                .name("audio-output-drop-join".to_string())
-                .spawn(move || {
-                    let _ = p.join();
-                    #[cfg(windows)]
-                    if let Some((coordinator, pump_instance)) = retirement {
-                        coordinator.retire_local(pump_instance);
-                    }
-                });
         }
     }
 }
@@ -795,6 +845,12 @@ fn estimate_processed_frequency_hz(samples: &[f32], sample_rate: u32) -> Option<
     (span > 0.0).then_some((crossings - 1) as f64 * f64::from(sample_rate) / span)
 }
 
+#[cfg(test)]
+struct CallbackClockGate {
+    entered: Sender<()>,
+    proceed: Receiver<()>,
+}
+
 /// 共有 ring buffer (Mutex 保護)。**raw / processed 2 段構造** (Codex 助言 2026-05)。
 ///
 /// - `raw_pending`: pump が積む pre-VST AudioFrame queue。数秒を超えたら
@@ -805,7 +861,12 @@ fn estimate_processed_frequency_hz(samples: &[f32], sample_rate: u32) -> Option<
 /// pump は「processed が target 未満の間だけ」raw → VST process → processed を実行する。
 /// EQ 設定変更後の VST process_block には新しい係数が適用され、processed queue 末尾に
 /// 並んで 0.10 秒以内にスピーカーへ届く。
-struct AudioBuffer {
+pub(super) struct AudioBuffer {
+    #[cfg(test)]
+    before_clock_write: Option<CallbackClockGate>,
+    revoked: bool,
+    first_consumed_ns: Option<u64>,
+    last_consumed_ns: Option<u64>,
     /// post-VST 処理済 chunk queue。fill_output が `drain_offset_in_first` を進めて
     /// drain。chunk が空になったら pop_front + drain_offset_in_first=0 にリセット。
     processed: std::collections::VecDeque<ProcessedChunk>,
@@ -858,6 +919,57 @@ struct AudioBuffer {
     /// 動画凍結 / 長時間の wall-rate キャッチアップ無しで瞬時に映像位置が補正される
     /// (= ユーザー要望: 「映像ジャンプの方が好ましい」)。
     pdc_latency_secs_applied: f64,
+}
+
+impl AudioBuffer {
+    pub(super) fn empty(sample_rate: u32) -> Self {
+        Self {
+            revoked: false,
+            #[cfg(test)]
+            before_clock_write: None,
+            first_consumed_ns: None,
+            last_consumed_ns: None,
+            processed: std::collections::VecDeque::with_capacity(32),
+            #[cfg(feature = "test-script")]
+            last_processed_frequency_hz: None,
+            drain_offset_in_first: 0,
+            raw_pending: std::collections::VecDeque::with_capacity(64),
+            next_pts_secs: 0.0,
+            sample_rate,
+            samples_per_sec: sample_rate as f64 * 2.0,
+            pump_seek_serial: 0,
+            last_fill_stale_clear_logged_serial: 0,
+            pdc_latency_secs: 0.0,
+            pdc_latency_secs_applied: 0.0,
+        }
+    }
+}
+
+pub(super) fn revoke_candidate_buffer(
+    buffer: &Mutex<AudioBuffer>,
+) -> (Option<u64>, Option<u64>, bool) {
+    let mut buffer = buffer.lock().unwrap();
+    let first = !buffer.revoked;
+    buffer.revoked = true;
+    (buffer.first_consumed_ns, buffer.last_consumed_ns, first)
+}
+#[cfg(test)]
+impl AudioBuffer {
+    pub(super) fn candidate_marker(&mut self) -> (f64, bool) {
+        let before = (self.next_pts_secs, self.revoked);
+        self.next_pts_secs = 7.0;
+        before
+    }
+}
+
+// Candidates never overlap: the failed renderer is joined before replacing its source.
+// Keep the stable owner lock so a concurrent close still revokes the replacement.
+pub(super) fn fresh_candidate_buffer(buffer: &Mutex<AudioBuffer>, rate: u32) {
+    let mut buffer = buffer.lock().unwrap();
+    *buffer = AudioBuffer {
+        revoked: buffer.revoked,
+        ..AudioBuffer::empty(rate)
+    };
 }
 
 #[derive(Debug, Default)]
@@ -1228,6 +1340,13 @@ impl AudioDspTail {
         };
     }
 
+    fn start_local(&mut self, serial: u64, bypassed: bool) {
+        self.start(serial);
+        if bypassed && let Self::Draining(plan) = self {
+            plan.upstream_frames = 0;
+        }
+    }
+
     pub(crate) fn complete(&self) -> bool {
         match self {
             Self::Empty => true,
@@ -1437,22 +1556,33 @@ fn audible_pts_after_latency(
     (input_pts_secs - latency_source_secs, latency_source_secs)
 }
 
-/// 既定音声出力デバイスのサンプルレートを取得する (実際にはストリームは開かない)。
-///
-/// デコーダー (swresample) と音声出力 (cpal) で **同じサンプルレート** を使わないと、
-/// デバイス側で N Hz 期待のところに別の M Hz のサンプルが届くと
-/// 「ピッチが下がってスロー再生」 (M < N の場合) になる。
-/// 動画再生開始前に本関数で取得して decoder::spawn に渡し、両者を揃える。
-pub fn default_output_sample_rate() -> Option<u32> {
-    let host = cpal::default_host();
-    let device = host.default_output_device()?;
-    let cfg = device.default_output_config().ok()?;
-    Some(cfg.sample_rate().0)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AudioEffectsHudState {
+    pub bypassed: bool,
+    pub configured: bool,
+}
+
+impl AudioEffectsHudState {
+    pub(crate) fn tooltip(self, shortcut: Option<&str>) -> String {
+        let mut text = crate::keymap::format_shortcut_label(
+            "音響調整 (mIV Sound・VST3) を一時的にオン・オフします",
+            shortcut,
+        );
+        text.push_str(if self.bypassed {
+            "\n音響調整を一時的にオフにしています"
+        } else if self.configured {
+            "\n有効な効果の設定を確認済みです"
+        } else {
+            "\n有効な効果の設定は確認されていません"
+        });
+        text
+    }
 }
 
 #[cfg(windows)]
 #[derive(Clone)]
 pub struct AudioDspChain {
+    pub effects_bypass: Arc<AtomicBool>,
     pub user: Option<Arc<crate::video::dsp::DspBridge>>,
     pub effetune: Arc<crate::effetune::EffetuneAudioSlot>,
     pub coordinator: Arc<crate::video::dsp::coordinator::DspProcessingCoordinator>,
@@ -1471,10 +1601,10 @@ impl AudioDspChain {
     }
 }
 
-/// 音声出力ストリームを開く。デフォルトデバイスを使う。
+/// Player の source と pump を準備し、service で開く出力の factory を要求へ登録する。
 ///
-/// `audio_rx` がドロップされると pump スレッドは終了するが、cpal Stream は無音で
-/// 鳴り続ける (UI から AudioOutput を drop すれば停止)。
+/// 物理 stream は demux が要求を開始した後で service が開く。pump の DSP 初期化は Ready を待つ。
+/// AudioOutput の終了は source を失効させ、service へ物理解放を送る。
 ///
 /// `engine_event_tx` (Phase 3d / 8.K): 音声バッファが READY_THRESHOLD に到達して
 /// いる間、audio frame ごとに `AudioEvent::BufferReady` を level event として
@@ -1484,6 +1614,7 @@ impl AudioDspChain {
 /// 音声出力ストリームを起動する。`dsp_chain` はユーザー VST3 を先に、EffeTune を後に
 /// 適用する。EffeTune の共有スロットは各ブロックで 1 回だけ読む。
 pub(crate) fn start(
+    request: Arc<super::audio_device::AudioOutputRequest>,
     audio_rx: Receiver<AudioFrame>,
     clock: Arc<AvClock>,
     engine_event_tx: crate::video::EngineEventSender,
@@ -1491,55 +1622,10 @@ pub(crate) fn start(
     diagnostics: Arc<AudioDiagnostics>,
     #[cfg(windows)] dsp_chain: Option<AudioDspChain>,
 ) -> Result<AudioOutput, String> {
-    let host = cpal::default_host();
-    let device = host
-        .default_output_device()
-        .ok_or_else(|| "音声出力デバイスが見つかりません".to_string())?;
-    let supported = device
-        .default_output_config()
-        .map_err(|e| format!("default_output_config: {e}"))?;
-    let sample_rate = supported.sample_rate().0;
-    let device_default_channels = supported.channels();
-    let device_name = device.name().unwrap_or_else(|_| "unknown".to_owned());
-    let diagnostics_enabled = crate::perf::is_enabled();
-    #[cfg(windows)]
-    let (vst_enabled, vst_active_slots) = dsp_chain
-        .as_ref()
-        .and_then(|chain| chain.user.as_ref())
-        .as_ref()
-        .map(|bridge| (bridge.is_enabled(), bridge.active_slot_count()))
-        .unwrap_or((false, 0));
-    #[cfg(not(windows))]
-    let (vst_enabled, vst_active_slots) = (false, 0usize);
-
-    // Stereo packed f32 で固定 (decoder 側 swresample に合わせる)。
-    // WASAPI Shared モードの auto-mix で 5.1 / 7.1 デバイスでも 2 ch 出力できる
-    // ケースが多いが、デバイス / driver 設定によっては失敗する (T19, Claude R3-1
-    // 2026-05-16)。デフォルトが mono の特殊デバイスでも build に失敗しうる。
-    //
-    // 失敗時のエラー文言にデバイス既定 channel 数を含めて、ユーザーが Windows の
-    // 「サウンドの設定」から既定形式を 2ch ステレオに切り替えれば直ることを示す。
-    let channels: u16 = 2;
-    let config = cpal::StreamConfig {
-        channels,
-        sample_rate: cpal::SampleRate(sample_rate),
-        buffer_size: cpal::BufferSize::Default,
-    };
-
-    let buffer = Arc::new(Mutex::new(AudioBuffer {
-        processed: std::collections::VecDeque::with_capacity(32),
-        #[cfg(feature = "test-script")]
-        last_processed_frequency_hz: None,
-        drain_offset_in_first: 0,
-        raw_pending: std::collections::VecDeque::with_capacity(64),
-        next_pts_secs: 0.0,
-        sample_rate,
-        samples_per_sec: sample_rate as f64 * 2.0,
-        pump_seek_serial: 0,
-        last_fill_stale_clear_logged_serial: 0,
-        pdc_latency_secs: 0.0,
-        pdc_latency_secs_applied: 0.0,
-    }));
+    // Queue resolution before Open; the FIFO owner must never wait on its own queue.
+    super::audio_device::initialize_running_rate(Default::default());
+    let sample_rate = 48_000;
+    let buffer = Arc::new(Mutex::new(AudioBuffer::empty(sample_rate)));
 
     let cancel = Arc::new(AtomicBool::new(false));
     let (shutdown_tx, shutdown_rx) = bounded::<()>(1);
@@ -1572,10 +1658,19 @@ pub(crate) fn start(
     #[cfg(windows)]
     let pump_dsp_control = dsp_control.clone();
     #[cfg(windows)]
+    let job_dsp_chain = dsp_chain.clone();
+    #[cfg(windows)]
     let pump_dsp_chain = dsp_chain;
+    let pump_request = Arc::clone(&request);
     let pump_handle = std::thread::Builder::new()
         .name("audio-pump".into())
         .spawn(move || {
+            if !matches!(
+                pump_request.wait_for_begin(),
+                super::audio_device::OutputState::Ready { .. }
+            ) {
+                return;
+            }
             run_pump(
                 audio_rx,
                 shutdown_rx,
@@ -1594,17 +1689,149 @@ pub(crate) fn start(
         .map_err(|e| format!("spawn audio-pump: {e}"))?;
 
     // ── cpal output callback: buffer → device ──
-    let cb_buffer = buffer.clone();
-    let cb_clock = clock.clone();
-    let cb_engine_state = engine_state.clone();
-    let cb_diagnostics = Arc::clone(&diagnostics);
-    let error_diagnostics = Arc::clone(&diagnostics);
-    let mut previous_callback_entry: Option<std::time::Instant> = None;
-    let mut previous_expected_period_ns: u64 = 0;
-    let stream = device
+    let stream_id = request.id();
+    diagnostics.publish_stream_id(stream_id);
+    let weak_request = Arc::downgrade(&request);
+    let job_buffer = Arc::clone(&buffer);
+    let job_clock = Arc::clone(&clock);
+    let job_diagnostics = Arc::clone(&diagnostics);
+    let revoke_buffer = Arc::clone(&buffer);
+    let revoke_cancel = Arc::clone(&cancel);
+    let revoke_shutdown = shutdown_tx.clone();
+    #[cfg(windows)]
+    let revoke_dsp = dsp_control.clone();
+    let open: super::audio_device::OpenJob = Box::new(super::audio_device::SharedCpal(move || {
+        let buffer = job_buffer;
+        let clock = job_clock;
+        let diagnostics = job_diagnostics;
+        let host = cpal::default_host();
+        let selection = weak_request
+            .upgrade()
+            .map(|r| r.selection.clone())
+            .unwrap_or_default();
+        let (endpoint, device) = selection
+            .resolve_device(
+                || {
+                    host.default_output_device()
+                        .and_then(|device| device.id().ok())
+                        .map(|id| id.to_string())
+                },
+                |id| {
+                    id.parse::<cpal::DeviceId>()
+                        .ok()
+                        .and_then(|id| host.device_by_id(&id))
+                },
+            )
+            .map_err(|reason| {
+                if let Some(request) = weak_request.upgrade() {
+                    request.fail_initial(super::audio_device::OutputFailure::Unavailable(
+                        reason.clone(),
+                    ));
+                }
+                reason
+            })?;
+        // Bind to the endpoint resolved at open, rather than the default-device monitor.
+        let id = endpoint
+            .parse::<cpal::DeviceId>()
+            .map_err(|e| e.to_string())?;
+        if let Some(request) = weak_request.upgrade() {
+            let _ = request.endpoint.set(id.to_string());
+        }
+
+        let supported = device.default_output_config().ok();
+        let sample_rate = super::audio_device::running_sample_rate();
+        let device_default_channels = supported
+            .as_ref()
+            .map(|config| config.channels())
+            .unwrap_or(2);
+        let device_name = device
+            .description()
+            .map(|d| d.name().to_owned())
+            .unwrap_or_else(|_| "unknown".to_owned());
+        let diagnostics_enabled = crate::perf::is_enabled();
+        let channels: u16 = 2;
+        let config = shared_stream_config(sample_rate);
+
+        use super::audio_device::{BackendKind, connection};
+        connection::open(
+            weak_request.clone(),
+            &selection,
+            connection::Target {
+                endpoint: endpoint.clone(),
+                label: device_name.clone(),
+                rate: sample_rate,
+            },
+            &buffer,
+            |kind, target, lost| {
+                if kind == BackendKind::WasapiExclusive {
+                    #[cfg(windows)]
+                    {
+                        let render_buffer = buffer.clone();
+                        let render_clock = clock.clone();
+                        let render_state = engine_state.clone();
+                        let render_diag = diagnostics.clone();
+                        let written_diag = diagnostics.clone();
+                        let mut previous: Option<std::time::Instant> = None;
+                        return super::audio_device::exclusive::open(
+                            stream_id,
+                            target.endpoint.clone(),
+                            target.label.clone(),
+                            target.rate,
+                            move |out| {
+                                let entry = std::time::Instant::now();
+                                let guard = render_buffer.lock().unwrap();
+                                if guard.revoked {
+                                    out.fill(0.0);
+                                    return;
+                                }
+                                if diagnostics_enabled {
+                                    render_diag.record_callback_entry(
+                                        render_diag.wall_ns_now(),
+                                        previous.map(|last| {
+                                            duration_ns_u64(entry.saturating_duration_since(last))
+                                        }),
+                                        (out.len() as u64 / 2) * 1_000_000_000 / sample_rate as u64,
+                                        render_clock.current_seek_serial(),
+                                        render_state.load(Ordering::Relaxed),
+                                    );
+                                    previous = Some(entry);
+                                }
+                                drop(guard);
+                                fill_output(
+                                    out,
+                                    &render_buffer,
+                                    &render_clock,
+                                    &render_state,
+                                    &render_diag,
+                                    diagnostics_enabled.then_some(entry),
+                                );
+                            },
+                            move |frames| {
+                                written_diag
+                                    .exclusive_written_frames_total
+                                    .fetch_add(frames as u64, Ordering::Relaxed);
+                            },
+                            lost,
+                        );
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        return Err("WASAPI is unavailable on this platform".into());
+                    }
+                }
+                let cb_buffer = buffer.clone();
+                let cb_clock = clock.clone();
+                let cb_engine_state = engine_state.clone();
+                let cb_diagnostics = Arc::clone(&diagnostics);
+                let error_diagnostics = Arc::clone(&diagnostics);
+                let mut previous_callback_entry: Option<std::time::Instant> = None;
+                let mut previous_expected_period_ns: u64 = 0;
+                let stream = device
         .build_output_stream(
-            &config,
+            config.clone(),
             move |out: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                let guard = cb_buffer.lock().unwrap();
+                if guard.revoked { out.fill(0.0); return; }
                 let callback_entry = diagnostics_enabled.then(std::time::Instant::now);
                 if let Some(entry) = callback_entry {
                     let interval_ns = previous_callback_entry
@@ -1623,6 +1850,7 @@ pub(crate) fn start(
                         / sample_rate.max(1) as u128)
                         .min(u64::MAX as u128) as u64;
                 }
+                drop(guard);
                 let fill_started_at = diagnostics_enabled.then(std::time::Instant::now);
                 fill_output(
                     out,
@@ -1634,11 +1862,9 @@ pub(crate) fn start(
                 );
             },
             move |err| {
-                let category = match err {
-                    cpal::StreamError::DeviceNotAvailable => 1,
-                    cpal::StreamError::BackendSpecific { .. } => 2,
-                };
+                let category = if err.kind() == cpal::ErrorKind::DeviceNotAvailable { 1 } else { 2 };
                 error_diagnostics.record_device_error(category);
+                lost(err.to_string());
             },
             None,
         )
@@ -1651,43 +1877,97 @@ pub(crate) fn start(
             )
         })?;
 
-    let stream_id = AudioDiagnostics::allocate_stream_id();
-    stream.play().map_err(|e| format!("stream.play: {e}"))?;
-    diagnostics.publish_stream_id(stream_id);
+                stream.play().map_err(|e| format!("stream.play: {e}"))?;
+                if diagnostics_enabled {
+                    #[cfg(windows)]
+                    let (vst_enabled, vst_active_slots) = job_dsp_chain
+                        .as_ref()
+                        .and_then(|chain| chain.user.as_ref())
+                        .map(|bridge| (bridge.is_enabled(), bridge.active_slot_count()))
+                        .unwrap_or((false, 0));
+                    #[cfg(not(windows))]
+                    let (vst_enabled, vst_active_slots) = (false, 0usize);
+                    crate::perf::event(
+                        "audio_out",
+                        "stream_open",
+                        None,
+                        0,
+                        &[
+                            ("stream_id", stream_id.into()),
+                            ("request_id", stream_id.into()),
+                            ("device", device_name.clone().into()),
+                            ("sample_rate", sample_rate.into()),
+                            ("channels", 2.into()),
+                            ("buffer_size", "default".into()),
+                            ("normalize_gain_linear", clock.normalize_gain().into()),
+                            ("vst_enabled", vst_enabled.into()),
+                            ("vst_active_slots", (vst_active_slots as u64).into()),
+                        ],
+                    );
+                }
 
-    if diagnostics_enabled {
-        crate::perf::event(
-            "audio_out",
-            "stream_open",
-            None,
-            0,
-            &[
-                ("stream_id", serde_json::Value::from(stream_id)),
-                ("device", serde_json::Value::from(device_name)),
-                ("sample_rate", serde_json::Value::from(sample_rate)),
-                ("channels", serde_json::Value::from(channels)),
-                ("buffer_size", serde_json::Value::from("default")),
-                (
-                    "normalize_gain_linear",
-                    serde_json::Value::from(clock.normalize_gain()),
-                ),
-                ("vst_enabled", serde_json::Value::from(vst_enabled)),
-                (
-                    "vst_active_slots",
-                    serde_json::Value::from(vst_active_slots as u64),
-                ),
-            ],
-        );
-    }
+                Ok((
+                    Box::new(SharedStream {
+                        stream: Some(stream),
+                        diagnostics: Arc::clone(&diagnostics),
+                        stream_id,
+                    }) as super::audio_device::PhysicalStream,
+                    {
+                        let mut format = super::audio_device::OpenedFormat::shared(
+                            sample_rate,
+                            id.to_string(),
+                            device_name.clone(),
+                        );
+                        format.mix_sample_rate =
+                            supported.as_ref().map(|config| config.sample_rate());
+                        format
+                    },
+                ))
+            },
+        )
+    }));
+    let revoke = Box::new(move || {
+        let (first, last, first_revoke) = { revoke_candidate_buffer(&revoke_buffer) };
+        if first_revoke && crate::perf::is_enabled() {
+            crate::perf::event(
+                "audio_out",
+                "output_consumption",
+                None,
+                0,
+                &[
+                    ("request_id", stream_id.into()),
+                    (
+                        "first_ns",
+                        first
+                            .map(serde_json::Value::from)
+                            .unwrap_or(serde_json::Value::Null),
+                    ),
+                    (
+                        "last_ns",
+                        last.map(serde_json::Value::from)
+                            .unwrap_or(serde_json::Value::Null),
+                    ),
+                ],
+            );
+        }
+        revoke_cancel.store(true, Ordering::Release);
+        #[cfg(windows)]
+        if let Some(control) = &revoke_dsp {
+            control
+                .chain
+                .coordinator
+                .end_local_pump(control.pump_instance);
+        }
+        let _ = revoke_shutdown.try_send(());
+    });
+    request.arm(open, revoke);
 
     Ok(AudioOutput {
-        stream: Some(stream),
+        request: Some(request),
         buffer,
         cancel,
         shutdown_tx,
         pump: Some(pump_handle),
-        sample_rate,
-        stream_id,
         diagnostics,
         #[cfg(windows)]
         dsp_control,
@@ -1777,6 +2057,86 @@ fn boost_audio_pump_priority() {
     }
 }
 
+#[cfg(all(test, windows))]
+#[derive(Clone, Copy)]
+enum EffectsPumpTestPoint {
+    Raw,
+    TailStarted,
+}
+#[cfg(all(test, windows))]
+thread_local! {
+    static EFFECTS_PUMP_TEST_HOOK: std::cell::RefCell<Option<Box<dyn Fn(EffectsPumpTestPoint)>>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(all(test, windows))]
+fn effects_pump_test_point(point: EffectsPumpTestPoint) {
+    EFFECTS_PUMP_TEST_HOOK.with(|hook| {
+        if let Some(hook) = hook.borrow().as_ref() {
+            hook(point);
+        }
+    });
+}
+
+// A new seek serial already has the intake/handoff reset; only restore within one serial.
+fn effects_restore_needed(history: &mut Option<(u64, bool)>, serial: u64, bypassed: bool) -> bool {
+    let restoring = *history == Some((serial, true)) && !bypassed;
+    *history = Some((serial, bypassed));
+    restoring
+}
+
+#[cfg(windows)]
+// The caller holds this permit through reset, processing, and commit. Never reacquire it here.
+fn reset_local_audio_effects(
+    _permit: &crate::video::dsp::coordinator::DspPermit,
+    user: Option<&Arc<crate::video::dsp::DspBridge>>,
+    slot: Option<&crate::effetune::EffetuneAudioSlot>,
+    serial: u64,
+    cancel: &AtomicBool,
+) -> (Option<String>, Option<(u64, String)>) {
+    let mut user_error = None;
+    if let Some(bridge) =
+        user.filter(|bridge| bridge.is_enabled() && bridge.active_slot_count() > 0)
+    {
+        let result = bridge.try_reset_plugins_sync();
+        audio_epoch_event(
+            "plugin_reset",
+            serial,
+            &[
+                ("stage", serde_json::Value::from("user_vst")),
+                (
+                    "latency_frames",
+                    serde_json::Value::from(bridge.total_latency_samples()),
+                ),
+                ("acknowledged", serde_json::Value::from(result.is_ok())),
+            ],
+        );
+        if let Err(error) = result {
+            user_error = Some(error);
+        }
+    }
+    if !cancel.load(Ordering::Acquire)
+        && let Some((generation, bridge)) = slot.and_then(|slot| slot.snapshot())
+    {
+        let result = bridge.try_reset_plugins_sync();
+        audio_epoch_event(
+            "plugin_reset",
+            serial,
+            &[
+                ("stage", serde_json::Value::from("effetune")),
+                ("generation", serde_json::Value::from(generation)),
+                (
+                    "latency_frames",
+                    serde_json::Value::from(bridge.total_latency_samples()),
+                ),
+                ("acknowledged", serde_json::Value::from(result.is_ok())),
+            ],
+        );
+        if let Err(error) = result {
+            return (user_error, Some((generation, error)));
+        }
+    }
+    (user_error, None)
+}
+
 /// raw / processed 2 段構造の audio pump (Codex 助言、2026-05)。
 ///
 /// **動作**:
@@ -1811,9 +2171,9 @@ fn run_pump(
     #[cfg(windows)]
     boost_audio_pump_priority();
     #[cfg(windows)]
-    let (dsp_bridge, effetune_slot) = match dsp_chain {
-        Some(chain) => (chain.user, Some(chain.effetune)),
-        None => (None, None),
+    let (dsp_bridge, effetune_slot, effects_bypass) = match dsp_chain {
+        Some(chain) => (chain.user, Some(chain.effetune), chain.effects_bypass),
+        None => (None, None, Arc::new(AtomicBool::new(false))),
     };
 
     // VST3 process_block 用の出力バッファ。再利用して realloc を抑える。
@@ -1854,6 +2214,13 @@ fn run_pump(
     let mut safety_limiter = SafetyLimiter::new(sample_rate, 2);
     let mut effetune_input_limiter = EffetuneInputLimiter::new(sample_rate);
     let mut dsp_tail = AudioDspTail::default();
+    #[cfg(windows)]
+    let mut effects_history: Option<(u64, bool)> = None;
+    #[cfg(windows)]
+    // No real block means legacy flush; only an FX-dry real block suppresses it.
+    let mut last_real_block_effects_bypassed = false;
+    #[cfg(windows)]
+    let mut tail_effects_bypassed = false;
     let mut epoch_trace = AudioEpochTrace::default();
     let mut logged_first_output_serial = u64::MAX;
     let mut time_stretcher = TimeStretcher::new(sample_rate);
@@ -1933,6 +2300,7 @@ fn run_pump(
     let mut last_diag_log_at = std::time::Instant::now();
     let mut last_silence_total_logged: u64 = 0;
     let mut last_callback_count_logged: u64 = 0;
+    let mut last_exclusive_written_frames = 0;
     let mut last_callback_late_count_logged: u64 = 0;
     let mut last_underrun_begin_seq_logged: u64 = 0;
     let mut last_underrun_end_seq_logged: u64 = 0;
@@ -1943,14 +2311,12 @@ fn run_pump(
     let mut last_seen_stale_clear_seq: u64 = 0;
     let mut last_seen_pdc_change_seq: u64 = 0;
 
-    let mut input_disconnected = false;
     while !cancel.load(Ordering::Acquire) {
         // The receiver can still contain queued frames while raw back-pressure
         // prevents recv() from observing a disconnected sender. The decode
         // worker's exit publication covers that case without consuming audio
         // ahead of the normal back-pressure limit.
         if clock.audio_worker_exited() {
-            input_disconnected = true;
             break;
         }
         // ── frame 受信 (timeout 付き、Codex 助言): audio_rx 到着を待たず自律 refill ──
@@ -1967,18 +2333,15 @@ fn run_pump(
             Some(frame)
         } else if pause_audio_intake {
             crossbeam_channel::select! {
-                recv(shutdown_rx) -> _ => return,
+                recv(shutdown_rx) -> _ => { break; },
                 default(std::time::Duration::from_millis(REFILL_TICK_MS)) => None,
             }
         } else {
             crossbeam_channel::select! {
-                recv(shutdown_rx) -> _ => return,
+                recv(shutdown_rx) -> _ => { break; },
                 recv(rx) -> msg => match msg {
                     Ok(f) => Some(f),
-                    Err(_) => {
-                        input_disconnected = true;
-                        break;
-                    }
+                    Err(_) => break,
                 },
                 default(std::time::Duration::from_millis(REFILL_TICK_MS)) => None,
             }
@@ -2018,68 +2381,31 @@ fn run_pump(
                             .local_permit(control.pump_instance)
                     });
                 #[cfg(windows)]
-                if let Some(b) = &dsp_bridge {
-                    // T20 (Claude R3-3): cancel check を `reset_plugins_sync` 前に挟む。
-                    // `reset_plugins_sync` は bridge ごとに最大 2 秒の timeout を持ち、複数
-                    // bridge が active な状態で動画切替 → AudioOutput::drop が起きると、
-                    // pump が reset 待ちで 4-8 秒進めなくなる。Drop は side-thread join に
-                    // 切り替え済 (`audio-output-drop-join`) なので UI は freeze しないが、
-                    // pump exit が遅れて次の動画で audio 再起動が遅延する。cancel check で
-                    // shutdown 中は reset を skip して即 exit させる。
-                    if _reset_permit.is_some()
-                        && !cancel.load(Ordering::Acquire)
-                        && b.is_enabled()
-                        && b.active_slot_count() > 0
-                    {
-                        let result = b.try_reset_plugins_sync();
-                        audio_epoch_event(
-                            "plugin_reset",
-                            frame_seek_serial,
-                            &[
-                                ("stage", serde_json::Value::from("user_vst")),
-                                (
-                                    "latency_frames",
-                                    serde_json::Value::from(b.total_latency_samples()),
-                                ),
-                                ("acknowledged", serde_json::Value::from(result.is_ok())),
-                            ],
-                        );
-                        if let Err(error) = result {
-                            crate::logger::log(format!(
-                                "[VST3] CRITICAL: reset_plugins_sync failed: {error}; pre-seek audio may leak briefly"
-                            ));
-                        }
-                    }
-                }
-                #[cfg(windows)]
-                if _reset_permit.is_some()
-                    && seen_valid_audio_frame
-                    && !cancel.load(Ordering::Acquire)
-                    && let Some(slot) = effetune_slot.as_ref()
-                    && let Some((generation, bridge)) = slot.snapshot()
+                if !cancel.load(Ordering::Acquire)
+                    && let Some(permit) = _reset_permit.as_ref()
                 {
-                    let result = bridge.try_reset_plugins_sync();
-                    audio_epoch_event(
-                        "plugin_reset",
+                    let (user_error, sound_error) = reset_local_audio_effects(
+                        permit,
+                        dsp_bridge.as_ref(),
+                        effetune_slot.as_deref().filter(|_| seen_valid_audio_frame),
                         frame_seek_serial,
-                        &[
-                            ("stage", serde_json::Value::from("effetune")),
-                            ("generation", serde_json::Value::from(generation)),
-                            (
-                                "latency_frames",
-                                serde_json::Value::from(bridge.total_latency_samples()),
-                            ),
-                            ("acknowledged", serde_json::Value::from(result.is_ok())),
-                        ],
+                        &cancel,
                     );
-                    if let Err(error) = result {
+                    if let Some(error) = user_error {
+                        crate::logger::log(format!(
+                            "[VST3] CRITICAL: reset_plugins_sync failed: {error}; pre-seek audio may leak briefly"
+                        ));
+                    }
+                    if let Some((generation, error)) = sound_error {
                         effetune_reset_failed_serial = Some(frame_seek_serial);
-                        slot.report_failure_once(
-                            generation,
-                            crate::effetune::EffetuneFailure::ProcessFailed(format!(
-                                "seek reset: {error}"
-                            )),
-                        );
+                        if let Some(slot) = effetune_slot.as_ref() {
+                            slot.report_failure_once(
+                                generation,
+                                crate::effetune::EffetuneFailure::ProcessFailed(format!(
+                                    "seek reset: {error}"
+                                )),
+                            );
+                        }
                     }
                 }
                 last_seen_seek_serial = frame_seek_serial;
@@ -2158,6 +2484,9 @@ fn run_pump(
             // ── raw_pending に積む + seek serial 切替を 1 lock で処理 ──
             let raw_total_secs = {
                 let mut buf = buffer.lock().unwrap();
+                if buf.revoked {
+                    break 'intake;
+                }
 
                 // pump_seek_serial 切替 → processed + raw_pending 両方クリア
                 if frame_seek_serial > buf.pump_seek_serial {
@@ -2209,8 +2538,11 @@ fn run_pump(
 
             // audio master 化 (= stale 通過後の最初のフレーム)
             if !activated {
-                clock.notify_audio_active();
-                activated = true;
+                let guard = buffer.lock().unwrap();
+                if !guard.revoked {
+                    clock.notify_audio_active();
+                    activated = true;
+                }
             }
         } // 'intake
 
@@ -2387,6 +2719,49 @@ fn run_pump(
                     }
                     break;
                 };
+                #[cfg(windows)]
+                let block_effects_bypassed = effects_bypass.load(Ordering::Acquire);
+                #[cfg(all(test, windows))]
+                effects_pump_test_point(EffectsPumpTestPoint::Raw);
+                #[cfg(windows)]
+                {
+                    let restoring = effects_restore_needed(
+                        &mut effects_history,
+                        raw.seek_serial,
+                        block_effects_bypassed,
+                    );
+                    if restoring
+                        && !cancel.load(Ordering::Acquire)
+                        && let Some(crate::video::dsp::coordinator::LocalBlockMode::Dsp(permit)) =
+                            block_mode.as_ref()
+                    {
+                        let (user_error, sound_error) = reset_local_audio_effects(
+                            permit,
+                            dsp_bridge.as_ref(),
+                            effetune_slot.as_deref(),
+                            raw.seek_serial,
+                            &cancel,
+                        );
+                        if let Some(error) = user_error {
+                            crate::logger::log(format!(
+                                "[VST3] CRITICAL: reset_plugins_sync failed: {error}; effects restore reset failed; old effect history may remain briefly"
+                            ));
+                        }
+                        if let Some((generation, error)) = sound_error {
+                            effetune_reset_failed_serial = Some(raw.seek_serial);
+                            if let Some(slot) = effetune_slot.as_ref() {
+                                slot.report_failure_once(
+                                    generation,
+                                    crate::effetune::EffetuneFailure::ProcessFailed(format!(
+                                        "effects restore reset: {error}"
+                                    )),
+                                );
+                            }
+                        }
+                        effetune_input_limiter.reset();
+                    }
+                    last_real_block_effects_bypassed = block_effects_bypassed;
+                }
                 if snap_next_normalize_gain
                     || last_processed_normalize_stream != Some(raw.stream_index)
                     || pending_normalize_stream == Some(raw.stream_index)
@@ -2412,7 +2787,11 @@ fn run_pump(
                     Vec<f32>,
                     f64,
                 ) = if let Some(b) = &dsp_bridge {
-                    if dsp_allowed && b.is_enabled() && b.active_slot_count() > 0 {
+                    if dsp_allowed
+                        && !block_effects_bypassed
+                        && b.is_enabled()
+                        && b.active_slot_count() > 0
+                    {
                         fx_out.resize(stretched.samples.len(), 0.0);
                         let process_result = b.process_block(&stretched.samples, &mut fx_out);
                         let success = process_result.is_ok();
@@ -2519,7 +2898,10 @@ fn run_pump(
                 #[cfg(windows)]
                 let mut effetune_generation = None;
                 #[cfg(windows)]
-                if dsp_allowed && let Some(slot) = effetune_slot.as_ref() {
+                if dsp_allowed
+                    && !block_effects_bypassed
+                    && let Some(slot) = effetune_slot.as_ref()
+                {
                     if let Some((generation, bridge)) = slot.snapshot() {
                         if effetune_reset_failed_serial != Some(raw.seek_serial) {
                             let effetune_latency_secs =
@@ -2580,7 +2962,7 @@ fn run_pump(
                 }
 
                 #[cfg(windows)]
-                if !effetune_applied {
+                if !effetune_applied && !block_effects_bypassed {
                     effetune_input_limiter.reset();
                 }
 
@@ -2684,6 +3066,14 @@ fn run_pump(
                     && buffer.lock().unwrap().raw_pending.is_empty()
                 {
                     if clock.begin_audio_tail(eos_serial) {
+                        #[cfg(windows)]
+                        {
+                            tail_effects_bypassed = effects_bypass.load(Ordering::Acquire);
+                            dsp_tail.start_local(eos_serial, tail_effects_bypassed);
+                            #[cfg(test)]
+                            effects_pump_test_point(EffectsPumpTestPoint::TailStarted);
+                        }
+                        #[cfg(not(windows))]
                         dsp_tail.start(eos_serial);
                         audio_epoch_event(
                             "drain_begin",
@@ -2711,7 +3101,9 @@ fn run_pump(
                     |generation, latency_frames, input, output| {
                         #[cfg(windows)]
                         {
-                            if !local_tail_dsp_allowed(dsp_allowed, eos_serial, &clock, &cancel) {
+                            if tail_effects_bypassed
+                                || !local_tail_dsp_allowed(dsp_allowed, eos_serial, &clock, &cancel)
+                            {
                                 return false;
                             }
                             let Some(slot) = effetune_slot.as_ref() else {
@@ -2859,7 +3251,8 @@ fn run_pump(
             let mut latency_change = None;
             let commit = || {
                 let mut buf = buffer.lock().unwrap();
-                if cancel.load(Ordering::Acquire)
+                if buf.revoked
+                    || cancel.load(Ordering::Acquire)
                     || !processed_chunk_matches_live_seek(
                         chunk.seek_serial,
                         target_serial,
@@ -2936,8 +3329,13 @@ fn run_pump(
         //   - PDC 等で audible < target → max は target. anchor が target で固定
         //   - 失敗 / 初期 open: pump_anchor_target = None → audible 単独 (既存挙動)
         //   - BufferStarved (再 buffering): audible は再生位置 >> 旧 target → audible 採用
+        let mut wake_buffer_ready = false;
+        let publication_guard = buffer.lock().unwrap();
+        if publication_guard.revoked {
+            break;
+        }
         let (processed_secs, cur_audible_pts, cur_serial, pending_at_head) = {
-            let buf = buffer.lock().unwrap();
+            let buf = &*publication_guard;
             publish_buffer_secs(&buf, &clock);
             let secs: f64 = buf.processed.iter().map(|c| c.duration_secs).sum::<f64>()
                 + remaining_first_chunk_secs(&buf);
@@ -2999,13 +3397,15 @@ fn run_pump(
                     Some(target) => cur_audible_pts.max(target),
                     None => cur_audible_pts,
                 };
-                let _ = engine_event_tx.try_send(crate::video::engine::EngineEvent::Audio(
-                    crate::video::engine::state::AudioEvent::BufferReady {
-                        epoch: cur_serial,
-                        pts: report_pts,
-                        wall_now: std::time::Instant::now(),
-                    },
-                ));
+                wake_buffer_ready = engine_event_tx
+                    .try_send_without_wake(crate::video::engine::EngineEvent::Audio(
+                        crate::video::engine::state::AudioEvent::BufferReady {
+                            epoch: cur_serial,
+                            pts: report_pts,
+                            wall_now: std::time::Instant::now(),
+                        },
+                    ))
+                    .is_ok();
             }
         }
 
@@ -3014,6 +3414,10 @@ fn run_pump(
         // mutex) は pump スレッドのここでまとめる。callback への影響ゼロ。
         // The callback publishes this pair under the same existing buffer lock. Copy only;
         // formatting/logging after unlocking keeps the serial and PTS coherent and RT-safe.
+        drop(publication_guard);
+        if wake_buffer_ready {
+            engine_event_tx.wake_ui();
+        }
         let first_output = {
             let _buf = buffer.lock().unwrap();
             let serial = diagnostics.first_output_serial.load(Ordering::Acquire);
@@ -3074,115 +3478,126 @@ fn run_pump(
                 last_underrun_end_seq_logged = underrun_end_seq;
                 let (interval_max_ns, late_max_ns, lock_wait_max_ns, fill_max_ns) =
                     diagnostics.take_interval_maxima_ns();
-                crate::perf::event(
-                    "audio_out",
-                    "snapshot",
-                    None,
-                    0,
-                    &[
-                        ("underrun_active", serde_json::Value::from(cur_underrun)),
-                        (
-                            "silence_ms_last_sec",
-                            serde_json::Value::from(silence_delta_ms),
+                let mut fields = vec![
+                    ("underrun_active", serde_json::Value::from(cur_underrun)),
+                    (
+                        "silence_ms_last_sec",
+                        serde_json::Value::from(silence_delta_ms),
+                    ),
+                    ("processed_secs", serde_json::Value::from(processed_secs)),
+                    (
+                        "raw_pending_secs",
+                        serde_json::Value::from(clock.audio_raw_pending_secs()),
+                    ),
+                    (
+                        "audio_tx_queued_secs",
+                        serde_json::Value::from(clock.audio_tx_queued_secs()),
+                    ),
+                    ("callback_count", serde_json::Value::from(callback_count)),
+                    (
+                        "callback_count_delta",
+                        serde_json::Value::from(callback_count_delta),
+                    ),
+                    (
+                        "callback_late_count",
+                        serde_json::Value::from(callback_late_count),
+                    ),
+                    (
+                        "callback_late_count_delta",
+                        serde_json::Value::from(callback_late_count_delta),
+                    ),
+                    (
+                        "callback_expected_period_ms",
+                        serde_json::Value::from(
+                            diagnostics
+                                .callback_expected_period_ns
+                                .load(Ordering::Acquire) as f64
+                                / 1.0e6,
                         ),
-                        ("processed_secs", serde_json::Value::from(processed_secs)),
-                        (
-                            "raw_pending_secs",
-                            serde_json::Value::from(clock.audio_raw_pending_secs()),
+                    ),
+                    (
+                        "callback_interval_ms_latest",
+                        serde_json::Value::from(
+                            diagnostics
+                                .callback_interval_latest_ns
+                                .load(Ordering::Acquire) as f64
+                                / 1.0e6,
                         ),
-                        (
-                            "audio_tx_queued_secs",
-                            serde_json::Value::from(clock.audio_tx_queued_secs()),
+                    ),
+                    (
+                        "callback_latest_wall_ns",
+                        serde_json::Value::from(
+                            diagnostics.callback_latest_wall_ns.load(Ordering::Acquire),
                         ),
-                        ("callback_count", serde_json::Value::from(callback_count)),
-                        (
-                            "callback_count_delta",
-                            serde_json::Value::from(callback_count_delta),
+                    ),
+                    (
+                        "callback_interval_ms_max",
+                        serde_json::Value::from(interval_max_ns as f64 / 1.0e6),
+                    ),
+                    (
+                        "callback_late_ms_max",
+                        serde_json::Value::from(late_max_ns as f64 / 1.0e6),
+                    ),
+                    (
+                        "buffer_lock_wait_ms_max",
+                        serde_json::Value::from(lock_wait_max_ns as f64 / 1.0e6),
+                    ),
+                    (
+                        "fill_ms_max",
+                        serde_json::Value::from(fill_max_ns as f64 / 1.0e6),
+                    ),
+                    (
+                        "seek_serial",
+                        serde_json::Value::from(
+                            diagnostics.callback_seek_serial.load(Ordering::Acquire),
                         ),
-                        (
-                            "callback_late_count",
-                            serde_json::Value::from(callback_late_count),
+                    ),
+                    (
+                        "engine_state",
+                        serde_json::Value::from(
+                            diagnostics.callback_engine_state.load(Ordering::Acquire),
                         ),
-                        (
-                            "callback_late_count_delta",
-                            serde_json::Value::from(callback_late_count_delta),
+                    ),
+                    (
+                        "stream_id",
+                        serde_json::Value::from(
+                            diagnostics.audio_stream_id.load(Ordering::Acquire),
                         ),
-                        (
-                            "callback_expected_period_ms",
-                            serde_json::Value::from(
-                                diagnostics
-                                    .callback_expected_period_ns
-                                    .load(Ordering::Acquire) as f64
-                                    / 1.0e6,
-                            ),
+                    ),
+                    (
+                        "underrun_begin_seq",
+                        serde_json::Value::from(underrun_begin_seq),
+                    ),
+                    (
+                        "underrun_begin_delta",
+                        serde_json::Value::from(underrun_begin_delta),
+                    ),
+                    (
+                        "underrun_end_seq",
+                        serde_json::Value::from(underrun_end_seq),
+                    ),
+                    (
+                        "underrun_end_delta",
+                        serde_json::Value::from(underrun_end_delta),
+                    ),
+                ];
+                let written = diagnostics
+                    .exclusive_written_frames_total
+                    .load(Ordering::Relaxed);
+                if clock.audio_output_request.get().is_some_and(|request| {
+                    matches!(request.state(),
+                    super::audio_device::OutputState::Ready { format, .. }
+                        if format.backend == super::audio_device::BackendKind::WasapiExclusive)
+                }) {
+                    fields.push((
+                        "written_frames_delta",
+                        serde_json::Value::from(
+                            written.saturating_sub(last_exclusive_written_frames),
                         ),
-                        (
-                            "callback_interval_ms_latest",
-                            serde_json::Value::from(
-                                diagnostics
-                                    .callback_interval_latest_ns
-                                    .load(Ordering::Acquire) as f64
-                                    / 1.0e6,
-                            ),
-                        ),
-                        (
-                            "callback_latest_wall_ns",
-                            serde_json::Value::from(
-                                diagnostics.callback_latest_wall_ns.load(Ordering::Acquire),
-                            ),
-                        ),
-                        (
-                            "callback_interval_ms_max",
-                            serde_json::Value::from(interval_max_ns as f64 / 1.0e6),
-                        ),
-                        (
-                            "callback_late_ms_max",
-                            serde_json::Value::from(late_max_ns as f64 / 1.0e6),
-                        ),
-                        (
-                            "buffer_lock_wait_ms_max",
-                            serde_json::Value::from(lock_wait_max_ns as f64 / 1.0e6),
-                        ),
-                        (
-                            "fill_ms_max",
-                            serde_json::Value::from(fill_max_ns as f64 / 1.0e6),
-                        ),
-                        (
-                            "seek_serial",
-                            serde_json::Value::from(
-                                diagnostics.callback_seek_serial.load(Ordering::Acquire),
-                            ),
-                        ),
-                        (
-                            "engine_state",
-                            serde_json::Value::from(
-                                diagnostics.callback_engine_state.load(Ordering::Acquire),
-                            ),
-                        ),
-                        (
-                            "stream_id",
-                            serde_json::Value::from(
-                                diagnostics.audio_stream_id.load(Ordering::Acquire),
-                            ),
-                        ),
-                        (
-                            "underrun_begin_seq",
-                            serde_json::Value::from(underrun_begin_seq),
-                        ),
-                        (
-                            "underrun_begin_delta",
-                            serde_json::Value::from(underrun_begin_delta),
-                        ),
-                        (
-                            "underrun_end_seq",
-                            serde_json::Value::from(underrun_end_seq),
-                        ),
-                        (
-                            "underrun_end_delta",
-                            serde_json::Value::from(underrun_end_delta),
-                        ),
-                    ],
-                );
+                    ));
+                }
+                last_exclusive_written_frames = written;
+                crate::perf::event("audio_out", "snapshot", None, 0, &fields);
                 last_diag_log_at = log_now;
             }
 
@@ -3431,9 +3846,11 @@ fn run_pump(
             }
         }
     }
-    if input_disconnected {
-        // No producer can refill these queues. Publishing zero is required for
-        // the EOF/loop quiet gate, including when raw back-pressure was active.
+    if let Some(request) = clock.audio_output_request.get() {
+        request.lost(super::audio_device::OutputFailure::DecodeEnded);
+    }
+    {
+        // Every exit retires this source's queues, including shutdown under back-pressure.
         let mut buf = buffer.lock().unwrap();
         buf.processed.clear();
         #[cfg(feature = "test-script")]
@@ -3456,7 +3873,8 @@ fn run_pump(
     // 通常終了 (= 動画 EOF / 停止) では tail silence を吐き切る価値があるが、cancel 経由
     // (= 動画切替 / Drop) では即 exit したいので skip。
     #[cfg(windows)]
-    if !cancel.load(Ordering::Acquire)
+    if !last_real_block_effects_bypassed
+        && !cancel.load(Ordering::Acquire)
         && let Some(_flush_permit) = dsp_control
             .as_ref()
             .filter(|control| control.dsp_armed.load(Ordering::Acquire))
@@ -3477,6 +3895,13 @@ fn run_pump(
                 bridge.flush_silence(480, 10);
             }
         }
+    }
+    #[cfg(windows)]
+    if let Some(control) = &dsp_control {
+        control
+            .chain
+            .coordinator
+            .end_local_pump(control.pump_instance);
     }
     crate::logger::log("audio-pump terminated");
 }
@@ -3611,14 +4036,19 @@ fn fill_output(
     diagnostics: &Arc<AudioDiagnostics>,
     callback_started_at: Option<std::time::Instant>,
 ) {
-    let _timing = FillTiming {
-        diagnostics,
-        started_at: callback_started_at,
-    };
     // ── pre-seek discard (= state gate より先、Codex P1-4) ──
     let clock_serial = clock.current_seek_serial();
     let lock_started_at = callback_started_at.map(|_| std::time::Instant::now());
     let mut buf = buffer.lock().unwrap();
+    if buf.revoked {
+        out.fill(0.0);
+        return;
+    }
+    let _timing = FillTiming {
+        diagnostics,
+        started_at: callback_started_at,
+    };
+
     if let Some(started_at) = lock_started_at {
         diagnostics.record_buffer_lock_wait(duration_ns_u64(started_at.elapsed()));
     }
@@ -3640,7 +4070,6 @@ fn fill_output(
         buf.drain_offset_in_first = 0;
         buf.raw_pending.clear();
         publish_buffer_secs(&buf, clock);
-        drop(buf);
         if should_log {
             diagnostics.record_stale_clear(
                 pump_serial,
@@ -3758,6 +4187,11 @@ fn fill_output(
     }
 
     // ── bookkeeping ──
+    if real_consumed > 0 && callback_started_at.is_some() {
+        let now = diagnostics.wall_ns_now();
+        buf.first_consumed_ns.get_or_insert(now);
+        buf.last_consumed_ns = Some(now);
+    }
     if real_consumed == 0 {
         publish_buffer_secs(&buf, clock);
         // PLAYING drain path の full underrun 出口。silence_samples = want。
@@ -3794,8 +4228,12 @@ fn fill_output(
     }
 
     publish_buffer_secs(&buf, clock);
-    drop(buf);
 
+    #[cfg(test)]
+    if let Some(gate) = buf.before_clock_write.take() {
+        gate.entered.send(()).unwrap();
+        gate.proceed.recv().unwrap();
+    }
     if pump_serial >= clock.current_seek_serial() {
         // ── audio_pts_jump 計装 (Codex 5 巡目 P2 ① 反映、上書き対策) ──
         // requested vs applied を計測して、wall-rate cap や monotonic guard が
@@ -3886,6 +4324,189 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn fallback_candidate_has_fresh_source_without_reviving_closed_output() {
+        for revoked in [false, true] {
+            let buffer = Mutex::new(AudioBuffer::empty(96_000));
+            {
+                let mut source = buffer.lock().unwrap();
+                source.revoked = revoked;
+                source
+                    .processed
+                    .push_back(make_chunk(vec![0.5; 12], 5.0, 192_000.0));
+                source.first_consumed_ns = Some(10);
+                source.last_consumed_ns = Some(20);
+                source.next_pts_secs = 5.0;
+                source.pdc_latency_secs = 0.5;
+                source.drain_offset_in_first = 12;
+            }
+            fresh_candidate_buffer(&buffer, 96_000);
+            let source = buffer.lock().unwrap();
+            assert_eq!(source.revoked, revoked);
+            assert_eq!(source.sample_rate, 96_000);
+            assert!(source.processed.is_empty() && source.raw_pending.is_empty());
+            assert_eq!(source.first_consumed_ns, None);
+            assert_eq!(source.last_consumed_ns, None);
+            assert_eq!(source.next_pts_secs, 0.0);
+            assert_eq!(source.pdc_latency_secs, 0.0);
+            assert_eq!(source.drain_offset_in_first, 0);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn lost_output_cannot_reserve_or_revoke_sibling_dsp_grant() {
+        use crate::video::dsp::coordinator::{DspOwner, DspProcessingCoordinator};
+        let coordinator = Arc::new(DspProcessingCoordinator::default());
+        let owner = coordinator
+            .reserve(DspOwner::Local {
+                pump_instance: u64::MAX,
+                epoch: 1,
+            })
+            .unwrap();
+        let handoff = coordinator
+            .wait_handoff(
+                owner,
+                std::time::Instant::now() + std::time::Duration::from_secs(1),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        assert!(handoff.grant());
+        drop(handoff);
+        let (tx, _) = bounded(1);
+        let output = super::super::audio_device::AudioOutputRequest::new(
+            crate::video::EngineEventSender::new(
+                tx,
+                Arc::new(crate::video::VideoUiWake::default()),
+            ),
+            false,
+        );
+        struct Stream;
+        impl super::super::audio_device::PhysicalOutput for Stream {
+            fn pause(&self) {}
+        }
+        output.arm(
+            Box::new(super::super::audio_device::SharedCpal(|| {
+                Ok((
+                    Box::new(Stream) as super::super::audio_device::PhysicalStream,
+                    super::super::audio_device::OpenedFormat::shared(
+                        48_000,
+                        "fake".into(),
+                        "fake".into(),
+                    ),
+                ))
+            })),
+            Box::new(|| {}),
+        );
+        assert!(matches!(
+            output.begin(true),
+            super::super::audio_device::OutputState::Ready { .. }
+        ));
+        output.lost(super::super::audio_device::OutputFailure::DeviceLost(
+            "removed".into(),
+        ));
+        let audio = AudioOutput::connected_without_output_for_test(48_000)
+            .with_dsp_chain_for_test(
+                AudioDspChain {
+                    effects_bypass: Arc::new(AtomicBool::new(false)),
+                    user: None,
+                    effetune: Arc::new(crate::effetune::EffetuneAudioSlot::default()),
+                    coordinator: Arc::clone(&coordinator),
+                },
+                true,
+            )
+            .with_output_request_for_test(output);
+        assert!(
+            audio
+                .request_dsp_handoff(Arc::new(crate::video::VideoUiWake::default()))
+                .is_err()
+        );
+        assert!(coordinator.is_granted(owner));
+    }
+
+    #[test]
+    fn shared_open_and_warmup_config_use_running_rate_and_stereo() {
+        for rate in [44_100, 96_000] {
+            let config = super::shared_stream_config(rate);
+            assert_eq!(config.sample_rate, rate);
+            assert_eq!(config.channels, 2);
+            assert!(matches!(config.buffer_size, cpal::BufferSize::Default));
+        }
+        let source = include_str!("audio.rs");
+        let warmup = source
+            .split("pub fn warm_up_default_output_device()")
+            .nth(1)
+            .unwrap()
+            .split("impl Drop for AudioOutput")
+            .next()
+            .unwrap();
+        assert!(warmup.contains("running_output()"));
+        assert!(warmup.contains(".endpoint"));
+        assert!(warmup.contains("shared_stream_config(rate)"));
+        assert!(!warmup.contains("default_output_device()"));
+    }
+
+    #[test]
+    fn buffer_ready_wakes_ui_after_releasing_publication_buffer() {
+        let clock = make_clock();
+        let buffer = make_buffer(1_000);
+        let (frames, rx) = bounded(1);
+        let (shutdown, stopped) = bounded(1);
+        let (events, received) = bounded(8);
+        let (woke, wake_result) = bounded(1);
+        let wake = Arc::new(crate::video::VideoUiWake::default());
+        let wake_buffer = Arc::clone(&buffer);
+        assert!(
+            wake.wake
+                .set(Arc::new(move || {
+                    let _ = woke.try_send(wake_buffer.try_lock().is_ok());
+                }))
+                .is_ok()
+        );
+        let events = crate::video::EngineEventSender::new(events, wake);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        let worker = std::thread::spawn(move || {
+            run_pump(
+                rx,
+                stopped,
+                buffer,
+                worker_cancel,
+                clock,
+                events,
+                Arc::new(AtomicU8::new(state_code::BUFFERING)),
+                make_diag(),
+                #[cfg(windows)]
+                None,
+                #[cfg(windows)]
+                None,
+            )
+        });
+        frames
+            .send(AudioFrame {
+                samples: vec![0.25; 1_000],
+                pts_secs: 0.0,
+                duration_secs: 0.5,
+                seek_serial: 0,
+                stream_index: 0,
+                seek_target_secs: None,
+                queued_wall_secs: 0.5,
+                audio_tx_accounting_epoch: 0,
+            })
+            .unwrap();
+        let result = wake_result.recv_timeout(std::time::Duration::from_secs(3));
+        cancel.store(true, Ordering::Release);
+        let _ = shutdown.try_send(());
+        worker.join().unwrap();
+        assert_eq!(result, Ok(true));
+        assert!(received.try_iter().any(|e| matches!(
+            e,
+            crate::video::engine::EngineEvent::Audio(
+                crate::video::engine::state::AudioEvent::BufferReady { .. }
+            )
+        )));
+    }
+
     #[cfg(feature = "test-script")]
     #[test]
     fn processed_chunk_frequency_estimator_identifies_fixture_tones() {
@@ -3940,6 +4561,7 @@ mod tests {
 
         let coordinator = Arc::new(DspProcessingCoordinator::default());
         let chain = AudioDspChain {
+            effects_bypass: Arc::new(AtomicBool::new(false)),
             user: None,
             effetune: Arc::new(crate::effetune::EffetuneAudioSlot::default()),
             coordinator: Arc::clone(&coordinator),
@@ -4025,14 +4647,623 @@ mod tests {
         assert!(buffer.lock().unwrap().processed.is_empty());
     }
 
+    #[test]
+    fn effects_bypass_seek_first_block_does_not_double_reset() {
+        let mut history = None;
+        assert!(!effects_restore_needed(&mut history, 0, true));
+        assert!(!effects_restore_needed(&mut history, 1, false));
+        assert!(!effects_restore_needed(&mut history, 1, true));
+        assert!(effects_restore_needed(&mut history, 1, false));
+        assert!(!effects_restore_needed(&mut history, 1, false));
+    }
+
+    #[cfg(windows)]
+    struct EffectsTestProcessor {
+        resets: AtomicU64,
+        calls: AtomicU64,
+        delay: Mutex<std::collections::VecDeque<f32>>,
+        flip_during_process: Option<Arc<AtomicBool>>,
+        flushes: AtomicU64,
+        latency: u32,
+    }
+
+    #[cfg(windows)]
+    impl Default for EffectsTestProcessor {
+        fn default() -> Self {
+            Self {
+                resets: AtomicU64::new(0),
+                calls: AtomicU64::new(0),
+                delay: Mutex::new(std::collections::VecDeque::from(vec![0.0; 8])),
+                flip_during_process: None,
+                flushes: AtomicU64::new(0),
+                latency: 4,
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    impl crate::video::dsp::TestAudioProcessor for EffectsTestProcessor {
+        fn reset(&self) -> Result<(), String> {
+            self.resets.fetch_add(1, Ordering::AcqRel);
+            *self.delay.lock().unwrap() =
+                std::collections::VecDeque::from(vec![0.0; self.latency as usize * 2]);
+            Ok(())
+        }
+        fn latency(&self) -> u32 {
+            self.latency
+        }
+        fn flush(&self) {
+            self.flushes.fetch_add(1, Ordering::AcqRel);
+        }
+        fn process(&self, input: &[f32], output: &mut [f32]) -> Result<(), String> {
+            self.calls.fetch_add(1, Ordering::AcqRel);
+            if let Some(flag) = &self.flip_during_process {
+                flag.store(true, Ordering::Release);
+            }
+            let mut delay = self.delay.lock().unwrap();
+            for (src, dst) in input.iter().zip(output) {
+                delay.push_back(*src);
+                *dst = delay.pop_front().unwrap();
+            }
+            Ok(())
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn effects_bypass_pump_shares_block_value_and_restores_without_handoff() {
+        use crate::video::dsp::{
+            DspBridge,
+            coordinator::{DspOwner, DspProcessingCoordinator},
+        };
+        let coordinator = Arc::new(DspProcessingCoordinator::default());
+        let mut chain = test_chain(coordinator.clone());
+        chain.effetune.set_pre_limiter_enabled(false);
+        let user = Arc::new(EffectsTestProcessor::default());
+        let sound = Arc::new(EffectsTestProcessor::default());
+        let user_bridge = DspBridge::new();
+        user_bridge.install_audio_processor_for_test(user.clone());
+        let sound_bridge = DspBridge::new();
+        sound_bridge.install_audio_processor_for_test(sound.clone());
+        chain.user = Some(user_bridge);
+        chain.effetune.publish_audio_for_test(7, sound_bridge);
+        let bypass = chain.effects_bypass.clone();
+        bypass.store(true, Ordering::Release);
+        assert!(chain.has_applicable_stage());
+        let request = coordinator
+            .reserve(DspOwner::Local {
+                pump_instance: 1142,
+                epoch: 1,
+            })
+            .unwrap();
+        assert!(
+            coordinator
+                .wait_handoff(
+                    request,
+                    std::time::Instant::now() + std::time::Duration::from_secs(2),
+                    &AtomicBool::new(false)
+                )
+                .unwrap()
+                .grant()
+        );
+        let control = Arc::new(LocalDspControl {
+            pump_instance: 1142,
+            epoch: AtomicU64::new(1),
+            chain: chain.clone(),
+            dsp_armed: AtomicBool::new(true),
+            applicable_seen: AtomicBool::new(true),
+            test_applicable: AtomicBool::new(false),
+            test_handoff_spawn_failure: AtomicBool::new(false),
+            test_handoff_attempts: AtomicU64::new(0),
+            before_dry_commit: None,
+        });
+        let (tx, shutdown, cancel, buffer, pump) = start_test_pump(chain, control.clone());
+        send_test_frame(&tx, 0.0);
+        assert!(processed_reaches(&buffer, 1));
+        let dry = buffer.lock().unwrap().processed.pop_front().unwrap();
+        assert_eq!(dry.pdc_latency_secs_at_process, 0.005); // final limiter remains
+        assert!(
+            dry.samples[480..]
+                .iter()
+                .all(|sample| (*sample - 0.25).abs() < 0.0001)
+        );
+        assert_eq!(user.calls.load(Ordering::Acquire), 0);
+        assert_eq!(sound.calls.load(Ordering::Acquire), 0);
+        let initial_resets = user.resets.load(Ordering::Acquire);
+        bypass.store(false, Ordering::Release);
+        send_test_frame(&tx, 0.02);
+        assert!(processed_reaches(&buffer, 1));
+        let wet = buffer.lock().unwrap().processed.pop_front().unwrap();
+        assert!((wet.pdc_latency_secs_at_process - (0.010 + 8.0 / 48_000.0)).abs() < 1e-9);
+        assert!(
+            wet.samples[976..]
+                .iter()
+                .all(|sample| (*sample - 0.25).abs() < 0.0001)
+        );
+        assert_eq!(user.resets.load(Ordering::Acquire), initial_resets + 1);
+        assert_eq!(sound.resets.load(Ordering::Acquire), 1);
+        assert_eq!(user.calls.load(Ordering::Acquire), 1);
+        assert_eq!(sound.calls.load(Ordering::Acquire), 1);
+        bypass.store(true, Ordering::Release);
+        send_test_frame(&tx, 0.04);
+        assert!(processed_reaches(&buffer, 1));
+        let dry_again = buffer.lock().unwrap().processed.pop_front().unwrap();
+        assert_eq!(dry_again.pdc_latency_secs_at_process, 0.005);
+        assert!(
+            dry_again.samples[480..]
+                .iter()
+                .all(|sample| (*sample - 0.25).abs() < 0.0001)
+        );
+        assert_eq!(user.resets.load(Ordering::Acquire), initial_resets + 1);
+        assert_eq!(control.test_handoff_attempts.load(Ordering::Acquire), 0);
+        assert!(coordinator.is_granted(request));
+        cancel.store(true, Ordering::Release);
+        let _ = shutdown.send(());
+        pump.join().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn effects_bypass_mid_block_change_does_not_split_stages() {
+        use crate::video::dsp::{
+            DspBridge,
+            coordinator::{DspOwner, DspProcessingCoordinator},
+        };
+        let coordinator = Arc::new(DspProcessingCoordinator::default());
+        let mut chain = test_chain(coordinator.clone());
+        chain.effetune.set_pre_limiter_enabled(false);
+        let user = Arc::new(EffectsTestProcessor {
+            flip_during_process: Some(chain.effects_bypass.clone()),
+            ..Default::default()
+        });
+        let sound = Arc::new(EffectsTestProcessor::default());
+        let bridge = DspBridge::new();
+        bridge.install_audio_processor_for_test(user.clone());
+        chain.user = Some(bridge);
+        let bridge = DspBridge::new();
+        bridge.install_audio_processor_for_test(sound.clone());
+        chain.effetune.publish_audio_for_test(1, bridge);
+        let request = coordinator
+            .reserve(DspOwner::Local {
+                pump_instance: 1142,
+                epoch: 1,
+            })
+            .unwrap();
+        assert!(
+            coordinator
+                .wait_handoff(
+                    request,
+                    std::time::Instant::now() + std::time::Duration::from_secs(2),
+                    &AtomicBool::new(false)
+                )
+                .unwrap()
+                .grant()
+        );
+        let control = Arc::new(LocalDspControl {
+            pump_instance: 1142,
+            epoch: AtomicU64::new(1),
+            chain: chain.clone(),
+            dsp_armed: AtomicBool::new(true),
+            applicable_seen: AtomicBool::new(true),
+            test_applicable: AtomicBool::new(false),
+            test_handoff_spawn_failure: AtomicBool::new(false),
+            test_handoff_attempts: AtomicU64::new(0),
+            before_dry_commit: None,
+        });
+        let (tx, shutdown, cancel, buffer, pump) = start_test_pump(chain, control);
+        send_test_frame(&tx, 0.0);
+        assert!(processed_reaches(&buffer, 1));
+        assert_eq!(user.calls.load(Ordering::Acquire), 1);
+        assert_eq!(sound.calls.load(Ordering::Acquire), 1);
+        cancel.store(true, Ordering::Release);
+        let _ = shutdown.send(());
+        pump.join().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn effects_bypass_tokenless_pump_never_resets_or_processes() {
+        let coordinator =
+            Arc::new(crate::video::dsp::coordinator::DspProcessingCoordinator::default());
+        let mut chain = test_chain(coordinator);
+        let processor = Arc::new(EffectsTestProcessor::default());
+        let bridge = crate::video::dsp::DspBridge::new();
+        bridge.install_audio_processor_for_test(processor.clone());
+        chain.user = Some(bridge);
+        let bypass = chain.effects_bypass.clone();
+        bypass.store(true, Ordering::Release);
+        let control = Arc::new(LocalDspControl {
+            pump_instance: 1142,
+            epoch: AtomicU64::new(0),
+            chain: chain.clone(),
+            dsp_armed: AtomicBool::new(true),
+            applicable_seen: AtomicBool::new(true),
+            test_applicable: AtomicBool::new(false),
+            test_handoff_spawn_failure: AtomicBool::new(false),
+            test_handoff_attempts: AtomicU64::new(0),
+            before_dry_commit: None,
+        });
+        let (tx, shutdown, cancel, buffer, pump) = start_test_pump(chain, control);
+        send_test_frame(&tx, 0.0);
+        assert!(processed_reaches(&buffer, 1));
+        buffer.lock().unwrap().processed.clear();
+        bypass.store(false, Ordering::Release);
+        send_test_frame(&tx, 0.02);
+        assert!(processed_reaches(&buffer, 1));
+        assert_eq!(processor.resets.load(Ordering::Acquire), 0);
+        assert_eq!(processor.calls.load(Ordering::Acquire), 0);
+        cancel.store(true, Ordering::Release);
+        let _ = shutdown.send(());
+        pump.join().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn effects_reset_uses_held_permit_during_another_reservation() {
+        use crate::video::dsp::{
+            DspBridge,
+            coordinator::{DspOwner, DspProcessingCoordinator},
+        };
+        let coordinator = Arc::new(DspProcessingCoordinator::default());
+        let request = coordinator
+            .reserve(DspOwner::Local {
+                pump_instance: 1142,
+                epoch: 1,
+            })
+            .unwrap();
+        assert!(
+            coordinator
+                .wait_handoff(
+                    request,
+                    std::time::Instant::now() + std::time::Duration::from_secs(2),
+                    &AtomicBool::new(false)
+                )
+                .unwrap()
+                .grant()
+        );
+        let permit = coordinator.local_permit(1142).unwrap();
+        let _next = coordinator
+            .reserve(DspOwner::Local {
+                pump_instance: 1143,
+                epoch: 1,
+            })
+            .unwrap();
+        assert!(coordinator.local_permit(1142).is_none());
+        let processor = Arc::new(EffectsTestProcessor::default());
+        let bridge = DspBridge::new();
+        bridge.install_audio_processor_for_test(processor.clone());
+        let sound = Arc::new(EffectsTestProcessor::default());
+        let sound_bridge = DspBridge::new();
+        sound_bridge.install_audio_processor_for_test(sound.clone());
+        let slot = crate::effetune::EffetuneAudioSlot::default();
+        slot.publish_audio_for_test(7, sound_bridge);
+        assert_eq!(
+            reset_local_audio_effects(
+                &permit,
+                Some(&bridge),
+                Some(&slot),
+                0,
+                &AtomicBool::new(false)
+            ),
+            (None, None)
+        );
+        assert_eq!(processor.resets.load(Ordering::Acquire), 1);
+        assert_eq!(sound.resets.load(Ordering::Acquire), 1);
+    }
+
     #[cfg(windows)]
     fn test_chain(
         coordinator: Arc<crate::video::dsp::coordinator::DspProcessingCoordinator>,
     ) -> AudioDspChain {
         AudioDspChain {
+            effects_bypass: Arc::new(AtomicBool::new(false)),
             user: None,
             effetune: Arc::new(crate::effetune::EffetuneAudioSlot::default()),
             coordinator,
+        }
+    }
+
+    #[cfg(windows)]
+    struct EffectsPumpFixture {
+        tx: Sender<AudioFrame>,
+        shutdown: Sender<()>,
+        cancel: Arc<AtomicBool>,
+        buffer: Arc<Mutex<AudioBuffer>>,
+        clock: Arc<AvClock>,
+        chain: AudioDspChain,
+        user: Arc<EffectsTestProcessor>,
+        sound: Arc<EffectsTestProcessor>,
+        worker: Option<std::thread::JoinHandle<()>>,
+    }
+    #[cfg(windows)]
+    impl EffectsPumpFixture {
+        fn new(
+            bypassed: bool,
+            latency: u32,
+            hook: impl FnOnce(AudioDspChain, Arc<AvClock>) -> Box<dyn Fn(EffectsPumpTestPoint) + Send>,
+        ) -> Self {
+            use crate::video::dsp::{
+                DspBridge,
+                coordinator::{DspOwner, DspProcessingCoordinator},
+            };
+            let coordinator = Arc::new(DspProcessingCoordinator::default());
+            let mut chain = test_chain(coordinator.clone());
+            chain.effects_bypass.store(bypassed, Ordering::Release);
+            chain.effetune.set_pre_limiter_enabled(false);
+            let user = Arc::new(EffectsTestProcessor::default());
+            let sound = Arc::new(EffectsTestProcessor {
+                latency,
+                delay: Mutex::new(std::collections::VecDeque::from(vec![
+                    0.0;
+                    latency as usize * 2
+                ])),
+                ..Default::default()
+            });
+            let bridge = DspBridge::new();
+            bridge.install_audio_processor_for_test(user.clone());
+            chain.user = Some(bridge);
+            let bridge = DspBridge::new();
+            bridge.install_audio_processor_for_test(sound.clone());
+            chain.effetune.publish_audio_for_test(7, bridge);
+            let request = coordinator
+                .reserve(DspOwner::Local {
+                    pump_instance: 1142,
+                    epoch: 1,
+                })
+                .unwrap();
+            assert!(
+                coordinator
+                    .wait_handoff(
+                        request,
+                        std::time::Instant::now() + std::time::Duration::from_secs(2),
+                        &AtomicBool::new(false)
+                    )
+                    .unwrap()
+                    .grant()
+            );
+            let control = Arc::new(LocalDspControl {
+                pump_instance: 1142,
+                epoch: AtomicU64::new(1),
+                chain: chain.clone(),
+                dsp_armed: AtomicBool::new(true),
+                applicable_seen: AtomicBool::new(true),
+                test_applicable: AtomicBool::new(false),
+                test_handoff_spawn_failure: AtomicBool::new(false),
+                test_handoff_attempts: AtomicU64::new(0),
+                before_dry_commit: None,
+            });
+            let clock = make_clock();
+            let buffer = make_buffer(48_000);
+            let cancel = Arc::new(AtomicBool::new(false));
+            let (tx, rx) = bounded(2);
+            let (shutdown, shutdown_rx) = bounded(1);
+            let (events, _rx) = bounded(32);
+            let events = crate::video::EngineEventSender::new(
+                events,
+                Arc::new(crate::video::VideoUiWake::default()),
+            );
+            let callback = hook(chain.clone(), clock.clone());
+            let (c, b, k, ch) = (clock.clone(), buffer.clone(), cancel.clone(), chain.clone());
+            let worker = std::thread::spawn(move || {
+                EFFECTS_PUMP_TEST_HOOK.with(|slot| *slot.borrow_mut() = Some(callback));
+                run_pump(
+                    rx,
+                    shutdown_rx,
+                    b,
+                    k,
+                    c,
+                    events,
+                    playing_state(),
+                    make_diag(),
+                    Some(ch),
+                    Some(control),
+                );
+                EFFECTS_PUMP_TEST_HOOK.with(|slot| slot.borrow_mut().take());
+            });
+            Self {
+                tx,
+                shutdown,
+                cancel,
+                buffer,
+                clock,
+                chain,
+                user,
+                sound,
+                worker: Some(worker),
+            }
+        }
+        fn send(&self, pts: f64) {
+            self.tx
+                .send(AudioFrame {
+                    samples: vec![0.25; 1920],
+                    pts_secs: pts,
+                    stream_index: 0,
+                    seek_serial: self.clock.current_seek_serial(),
+                    duration_secs: 0.02,
+                    queued_wall_secs: 0.02,
+                    audio_tx_accounting_epoch: 0,
+                    seek_target_secs: None,
+                })
+                .unwrap();
+        }
+        fn finish(&mut self) {
+            self.shutdown.send(()).unwrap();
+            self.worker.take().unwrap().join().unwrap();
+        }
+    }
+    #[cfg(windows)]
+    impl Drop for EffectsPumpFixture {
+        fn drop(&mut self) {
+            self.cancel.store(true, Ordering::Release);
+            let _ = self.shutdown.try_send(());
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
+        }
+    }
+    #[cfg(windows)]
+    fn wait_effects_test(mut ready: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !ready() {
+            assert!(std::time::Instant::now() < deadline, "pump deadline");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn effects_flush_preserves_normal_and_empty_exit_but_skips_fx_dry_exit() {
+        for last_bypassed in [None, Some(false), Some(true)] {
+            let mut fixture =
+                EffectsPumpFixture::new(last_bypassed.unwrap_or(true), 4, |_, _| Box::new(|_| {}));
+            if last_bypassed.is_some() {
+                fixture.send(1.0);
+                assert!(processed_reaches(&fixture.buffer, 1));
+            }
+            // Current flag is intentionally different: flush follows the last real block, or the legacy default if none.
+            fixture
+                .chain
+                .effects_bypass
+                .store(!last_bypassed.unwrap_or(true), Ordering::Release);
+            fixture.finish();
+            let expected = u64::from(last_bypassed != Some(true));
+            assert_eq!(fixture.user.flushes.load(Ordering::Acquire), expected);
+            assert_eq!(fixture.sound.flushes.load(Ordering::Acquire), expected);
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn effects_real_pump_seek_restore_resets_each_stage_once() {
+        let mut fixture = EffectsPumpFixture::new(true, 4, |_, _| Box::new(|_| {}));
+        fixture.send(1.0);
+        assert!(processed_reaches(&fixture.buffer, 1));
+        let before = (
+            fixture.user.resets.load(Ordering::Acquire),
+            fixture.sound.resets.load(Ordering::Acquire),
+        );
+        fixture.buffer.lock().unwrap().processed.clear();
+        fixture.clock.request_seek(2.0);
+        fixture.clock.notify_seek_completed(2.0);
+        fixture.chain.effects_bypass.store(false, Ordering::Release);
+        fixture.send(2.0);
+        assert!(processed_reaches(&fixture.buffer, 1));
+        assert_eq!(fixture.user.resets.load(Ordering::Acquire), before.0 + 1);
+        assert_eq!(fixture.sound.resets.load(Ordering::Acquire), before.1 + 1);
+        fixture.finish();
+    }
+    #[cfg(windows)]
+    #[test]
+    fn effects_real_pump_restore_keeps_permit_when_another_owner_reserves() {
+        let mut fixture = EffectsPumpFixture::new(true, 4, |chain, _| {
+            let blocks = std::cell::Cell::new(0);
+            Box::new(move |point| {
+                if matches!(point, EffectsPumpTestPoint::Raw) {
+                    blocks.set(blocks.get() + 1);
+                    if blocks.get() == 2 {
+                        chain
+                            .coordinator
+                            .reserve(crate::video::dsp::coordinator::DspOwner::Local {
+                                pump_instance: 1143,
+                                epoch: 1,
+                            })
+                            .unwrap();
+                        assert!(chain.coordinator.local_permit(1142).is_none());
+                    }
+                }
+            })
+        });
+        fixture.send(1.0);
+        assert!(processed_reaches(&fixture.buffer, 1));
+        fixture.buffer.lock().unwrap().processed.clear();
+        let before = fixture.user.resets.load(Ordering::Acquire);
+        fixture.chain.effects_bypass.store(false, Ordering::Release);
+        fixture.send(1.02);
+        wait_effects_test(|| fixture.sound.resets.load(Ordering::Acquire) == 1);
+        assert_eq!(fixture.user.resets.load(Ordering::Acquire), before + 1);
+        fixture.finish();
+    }
+    #[cfg(windows)]
+    #[test]
+    fn effects_real_pump_tail_latches_switch_and_completes_clock_eos() {
+        for (last_bypassed, tail_bypassed) in [(false, true), (false, false), (true, false)] {
+            let mut fixture = EffectsPumpFixture::new(last_bypassed, 4800, |chain, _| {
+                Box::new(move |point| {
+                    if matches!(point, EffectsPumpTestPoint::TailStarted) {
+                        chain
+                            .effects_bypass
+                            .store(!tail_bypassed, Ordering::Release);
+                    }
+                })
+            });
+            // Initial/seek output is trimmed to the first input PTS. Feed strictly
+            // more than the whole pipeline delay before waiting for audible output.
+            // send() supplies 960 stereo frames per block at the fixture's rate.
+            const FRAMES_PER_BLOCK: usize = 960;
+            let sample_rate = fixture.buffer.lock().unwrap().sample_rate;
+            let limiter_frames = SafetyLimiter::new(sample_rate, 2).lookahead_frames;
+            let pipeline_delay_frames = limiter_frames
+                + if last_bypassed {
+                    0
+                } else {
+                    fixture.user.latency as usize + fixture.sound.latency as usize + limiter_frames
+                };
+            let priming_blocks = pipeline_delay_frames / FRAMES_PER_BLOCK + 1;
+            for block in 0..priming_blocks {
+                fixture.send(1.0 + (block * FRAMES_PER_BLOCK) as f64 / sample_rate as f64);
+            }
+            assert!(processed_reaches(&fixture.buffer, 1));
+            let before = fixture.sound.calls.load(Ordering::Acquire);
+            assert_eq!(
+                before,
+                if last_bypassed {
+                    0
+                } else {
+                    priming_blocks as u64
+                }
+            );
+            fixture.buffer.lock().unwrap().processed.clear();
+            fixture
+                .chain
+                .effects_bypass
+                .store(tail_bypassed, Ordering::Release);
+            fixture.clock.note_audio_decoded_eos(0);
+            let mut emitted = 0;
+            let mut emitted_nonzero = false;
+            wait_effects_test(|| {
+                let mut buffer = fixture.buffer.lock().unwrap();
+                emitted += buffer
+                    .processed
+                    .drain(..)
+                    .map(|chunk| {
+                        emitted_nonzero |= chunk.samples.iter().any(|sample| sample.abs() > 1e-6);
+                        chunk.samples.len()
+                    })
+                    .sum::<usize>();
+                fixture.clock.audio_tail_complete()
+            });
+            let upstream_frames = if last_bypassed || tail_bypassed {
+                0
+            } else {
+                fixture.sound.latency as usize + limiter_frames
+            };
+            assert_eq!(emitted, (upstream_frames + limiter_frames) * 2);
+            assert!(emitted_nonzero, "the final limiter must release held audio");
+            assert!(fixture.clock.audio_tail_complete());
+            assert_eq!(
+                fixture.chain.effects_bypass.load(Ordering::Acquire),
+                !tail_bypassed
+            );
+            assert!(!fixture.clock.begin_audio_tail(0));
+            let tail_calls = fixture.sound.calls.load(Ordering::Acquire) - before;
+            if last_bypassed || tail_bypassed {
+                assert_eq!(tail_calls, 0);
+            } else {
+                let tail_block_frames = (sample_rate as usize / 100).max(1);
+                assert_eq!(
+                    tail_calls,
+                    upstream_frames.div_ceil(tail_block_frames) as u64
+                );
+            }
+            fixture.finish();
         }
     }
 
@@ -4298,6 +5529,11 @@ mod tests {
 
     fn make_buffer(sample_rate: u32) -> Arc<Mutex<AudioBuffer>> {
         Arc::new(Mutex::new(AudioBuffer {
+            revoked: false,
+            #[cfg(test)]
+            before_clock_write: None,
+            first_consumed_ns: None,
+            last_consumed_ns: None,
             processed: std::collections::VecDeque::new(),
             #[cfg(feature = "test-script")]
             last_processed_frequency_hz: None,
@@ -4334,6 +5570,155 @@ mod tests {
             seek_serial: 0,
             pdc_latency_secs_at_process: 0.0,
             effetune_generation: None,
+        }
+    }
+
+    #[test]
+    fn polled_variable_writes_fill_output_clock_tracks_real_device_rate_and_transport() {
+        use super::super::audio_device::exclusive::{Wake, render_loop};
+        use std::cell::Cell;
+        for quantum in [512u32, 441] {
+            for scenario in [
+                "continuous",
+                "initial_silence",
+                "pause_resume",
+                "queue_exhausted",
+            ] {
+                let clock = make_clock();
+                let buffer = make_buffer(44_100);
+                let diagnostics = make_diag();
+                let state = playing_state();
+                let start = std::time::Instant::now();
+                let elapsed = Cell::new(0u64);
+                let queued = Cell::new(0u32);
+                let device_consumed = Cell::new(0u64);
+                let writes = Cell::new(0u64);
+                let supplied = Cell::new(0usize);
+                let split_chunk = Cell::new(false);
+                let wakes = Cell::new(0usize);
+                let write_lengths = std::cell::RefCell::new(std::collections::BTreeSet::new());
+                render_loop(
+                    1764,
+                    std::time::Duration::from_millis(220),
+                    || Ok::<_, &str>(queued.get()),
+                    |frames| {
+                        let secs = elapsed.get() as f64 / 1e9;
+                        let silent = scenario == "initial_silence" && secs < 1.0;
+                        let paused = scenario == "pause_resume" && (30.0..32.0).contains(&secs);
+                        state.store(
+                            if paused {
+                                state_code::PAUSED
+                            } else {
+                                state_code::PLAYING
+                            },
+                            Ordering::Release,
+                        );
+                        if !silent && !paused {
+                            // Source packet boundaries are independent of every device write.
+                            // A finite 50.04s source also exercises a partial final callback.
+                            let source_frames = if scenario == "queue_exhausted" {
+                                44_100 * 50 + 1764
+                            } else {
+                                44_100 * 110
+                            };
+                            let mut buf = buffer.lock().unwrap();
+                            let mut queued_frames = (buf
+                                .processed
+                                .iter()
+                                .map(|chunk| chunk.samples.len())
+                                .sum::<usize>()
+                                - buf.drain_offset_in_first)
+                                / 2;
+                            // Keep a fixed producer lead, without sizing packets to the output slice.
+                            while queued_frames < 1764 && supplied.get() < source_frames {
+                                let offset = supplied.get();
+                                let packet_frames = (source_frames - offset).min(257);
+                                buf.processed.push_back(make_chunk(
+                                    vec![0.25; packet_frames * 2],
+                                    offset as f64 / 44_100.0,
+                                    88_200.0,
+                                ));
+                                supplied.set(offset + packet_frames);
+                                queued_frames += packet_frames;
+                            }
+                        }
+                        let consumed_before =
+                            diagnostics.output_frames_total.load(Ordering::Acquire);
+                        if writes.get() > 0 {
+                            write_lengths.borrow_mut().insert(frames);
+                        }
+                        let mut out = vec![0.0; frames as usize * 2];
+                        super::super::clock::with_audio_output_wall_for_test(
+                            start + std::time::Duration::from_nanos(elapsed.get()),
+                            || fill_output(&mut out, &buffer, &clock, &state, &diagnostics, None),
+                        );
+                        split_chunk.set(
+                            split_chunk.get() || buffer.lock().unwrap().drain_offset_in_first > 0,
+                        );
+                        if (scenario == "initial_silence" && secs < 1.0)
+                            || paused
+                            || (scenario == "queue_exhausted"
+                                && consumed_before == 44_100 * 50 + 1764)
+                        {
+                            assert!(out.iter().all(|sample| *sample == 0.0));
+                        }
+                        writes.set(writes.get() + frames as u64);
+                        queued.set(queued.get() + frames);
+                        Ok(())
+                    },
+                    || Ok(()),
+                    || Ok(()),
+                    || {
+                        let n = wakes.get();
+                        if n == 10_000 {
+                            return Ok(Wake::Stop);
+                        }
+                        let ns =
+                            elapsed.get() + [3, 7, 20, 5, 25, 4, 6, 15, 5, 10][n % 10] * 1_000_000;
+                        elapsed.set(ns);
+                        let target = ns * 44_100 / 1_000_000_000 / quantum as u64 * quantum as u64;
+                        let take = (target - device_consumed.get()) as u32;
+                        assert!(queued.get() > take);
+                        queued.set(queued.get() - take);
+                        device_consumed.set(target);
+                        wakes.set(n + 1);
+                        Ok(Wake::Audio)
+                    },
+                    || start + std::time::Duration::from_nanos(elapsed.get()),
+                    || "full timeout",
+                )
+                .unwrap();
+                assert!(split_chunk.get(), "output must split a source packet");
+                assert_eq!(writes.get() - 1764, device_consumed.get());
+                assert!(write_lengths.borrow().contains(&quantum));
+                assert!(
+                    write_lengths.borrow().contains(&(quantum * 2)),
+                    "lengths={:?}",
+                    write_lengths.borrow()
+                );
+                assert_eq!(elapsed.get(), 100_000_000_000);
+                let consumed_secs =
+                    diagnostics.output_frames_total.load(Ordering::Acquire) as f64 / 44_100.0;
+                // The clock reports written PCM, including the initial prefill. Its 1.02 cap
+                // can trail by one device quantum after a short wake, never cumulatively.
+                assert!(
+                    (clock.now_secs() - consumed_secs).abs() < 0.020,
+                    "{quantum} {scenario}: clock={} consumed={consumed_secs}",
+                    clock.now_secs()
+                );
+                let expected = match scenario {
+                    "initial_silence" => 99.04,
+                    "pause_resume" => 98.04,
+                    "queue_exhausted" => 50.04,
+                    _ => 100.04,
+                };
+                // 40ms prefill; at each transport boundary the 25ms maximum wake plus
+                // one device quantum stays within the 40ms tolerance.
+                assert!(
+                    (consumed_secs - expected).abs() < 0.040,
+                    "{scenario}: {consumed_secs}"
+                );
+            }
         }
     }
 
@@ -4467,6 +5852,42 @@ mod tests {
     }
 
     #[test]
+    fn effects_tail_plan_preserves_final_limiter_drain() {
+        for bypassed in [true, false] {
+            let mut pre = EffetuneInputLimiter::new(1_000);
+            let mut limiter = SafetyLimiter::new(1_000, 2);
+            let mut samples = vec![0.25; 20];
+            limiter.process_block(&mut samples);
+            let mut chunk = make_chunk(samples, 0.0, 2_000.0);
+            chunk.effetune_generation = Some(7);
+            let mut tail = AudioDspTail::default();
+            tail.capture(&chunk, 20, 0, limiter.lookahead_frames, 1.0);
+            tail.start_local(0, bypassed);
+            let mut calls = 0;
+            let mut output = Vec::new();
+            // Pure plan coverage complements the real-pump latch regression below.
+            while let Some(chunk) = tail.next(
+                1_000,
+                &mut pre,
+                &mut limiter,
+                false,
+                |_, _, input, output| {
+                    calls += 1;
+                    output.copy_from_slice(input);
+                    true
+                },
+                || {},
+            ) {
+                output.extend(chunk.samples);
+            }
+            assert!(tail.complete());
+            assert!(!output.is_empty());
+            assert!(output.iter().any(|sample| *sample > 0.0));
+            assert_eq!(calls == 0, bypassed);
+        }
+    }
+
+    #[test]
     fn eos_tail_stale_generation_or_failed_stage_discards_upstream_audio() {
         let rate = 1_000;
         let mut pre = EffetuneInputLimiter::new(rate);
@@ -4573,13 +5994,15 @@ mod tests {
                 }
                 assert!(clock.audio_tail_complete());
                 clock.note_audio_decoded_eos(0);
+                assert!(clock.audio_tail_complete());
+                assert!(
+                    !clock.begin_audio_tail(0),
+                    "duplicate EOS must not restart the tail"
+                );
             }
-            cancel.store(true, Ordering::Release);
-            let _ = shutdown_tx.send(());
-            worker.join().unwrap();
-            let samples: Vec<_> = buffer
-                .lock()
-                .unwrap()
+            // Inspect committed audio while the source is live; shutdown retires its queue.
+            let buf = buffer.lock().unwrap();
+            let samples: Vec<_> = buf
                 .processed
                 .iter()
                 .flat_map(|chunk| chunk.samples.clone())
@@ -4593,13 +6016,18 @@ mod tests {
                 }
             );
             assert_eq!(samples, vec![expected; samples.len()]);
-            let buf = buffer.lock().unwrap();
             assert!(
                 buf.processed
                     .iter()
                     .all(|chunk| chunk.pdc_latency_secs_at_process == 0.005)
             );
             assert_eq!(clock.limiter_ceiling_hit_seq() > 0, input > 1.0);
+            // Freeze publication before letting the pump clear its queues.
+            cancel.store(true, Ordering::Release);
+            let _ = shutdown_tx.try_send(());
+            drop(buf);
+            worker.join().unwrap();
+            assert!(buffer.lock().unwrap().processed.is_empty());
         }
     }
 
@@ -4818,9 +6246,7 @@ mod tests {
         while buffer.lock().unwrap().processed.len() < 2 && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        cancel.store(true, Ordering::Release);
-        let _ = shutdown_tx.send(());
-        worker.join().unwrap();
+        // The live queue contains the limiter delay; shutdown deliberately discards it.
         let buf = buffer.lock().unwrap();
         assert_eq!(buf.processed.len(), 2);
         let first = &buf.processed[0];
@@ -4842,6 +6268,11 @@ mod tests {
             (ramp.audible_pts_secs - first.audible_pts_secs - first.duration_secs).abs() < 1e-9
         );
         assert_eq!(clock.limiter_ceiling_hit_seq(), 0);
+        cancel.store(true, Ordering::Release);
+        let _ = shutdown_tx.try_send(());
+        drop(buf);
+        worker.join().unwrap();
+        assert!(buffer.lock().unwrap().processed.is_empty());
     }
 
     #[test]
@@ -5977,6 +7408,310 @@ mod tests {
             out.iter().all(|&s| s == 0.0),
             "output should be all silence on full underrun"
         );
+    }
+
+    #[test]
+    fn revoked_callback_waiting_for_buffer_cannot_consume_or_reanchor_clock() {
+        let buffer = make_buffer(48_000);
+        let clock = make_clock();
+        let diagnostics = make_diag();
+        let mut guard = buffer.lock().unwrap();
+        let samples_per_sec = guard.samples_per_sec;
+        guard
+            .processed
+            .push_back(make_chunk(vec![0.5; 480], 0.0, samples_per_sec));
+        let (entered, waiting) = bounded(1);
+        let callback = {
+            let buffer = Arc::clone(&buffer);
+            let clock = Arc::clone(&clock);
+            let diagnostics = Arc::clone(&diagnostics);
+            std::thread::spawn(move || {
+                entered.send(()).unwrap();
+                let mut output = [1.0; 480];
+                fill_output(
+                    &mut output,
+                    &buffer,
+                    &clock,
+                    &playing_state(),
+                    &diagnostics,
+                    None,
+                );
+                output
+            })
+        };
+        waiting.recv().unwrap();
+        guard.revoked = true;
+        clock.mark_audio_lane_lost();
+        clock.set_fallback_anchor(77.0);
+        drop(guard);
+        assert!(callback.join().unwrap().iter().all(|sample| *sample == 0.0));
+        assert_eq!(
+            buffer
+                .lock()
+                .unwrap()
+                .processed
+                .front()
+                .unwrap()
+                .samples
+                .len(),
+            480
+        );
+        assert_eq!(diagnostics.output_frames_total.load(Ordering::Acquire), 0);
+        assert!(clock.now_secs() >= 77.0);
+    }
+
+    #[test]
+    fn shutdown_and_input_disconnect_share_queue_and_accounting_cleanup() {
+        for shutdown in [false, true] {
+            let buffer = make_buffer(48_000);
+            let clock = make_clock();
+            {
+                let mut buffer = buffer.lock().unwrap();
+                let rate = buffer.samples_per_sec;
+                buffer
+                    .processed
+                    .push_back(make_chunk(vec![0.2; 480], 0.0, rate));
+                buffer.raw_pending.push_back(AudioFrame {
+                    samples: vec![0.1; 960],
+                    pts_secs: 0.0,
+                    stream_index: 0,
+                    seek_serial: 0,
+                    duration_secs: 0.01,
+                    queued_wall_secs: 0.01,
+                    audio_tx_accounting_epoch: 0,
+                    seek_target_secs: Some(0.0),
+                });
+                publish_buffer_secs(&buffer, &clock);
+            }
+            clock.add_audio_tx_queued_secs(0.5);
+            let (input, rx) = bounded(1);
+            let _producer = if shutdown {
+                Some(input)
+            } else {
+                drop(input);
+                None
+            };
+            let (stop, stopped) = bounded(1);
+            if shutdown {
+                stop.send(()).unwrap();
+            }
+            let (events, _received) = bounded(8);
+            let events = crate::video::EngineEventSender::new(
+                events,
+                Arc::new(crate::video::VideoUiWake::default()),
+            );
+            run_pump(
+                rx,
+                stopped,
+                Arc::clone(&buffer),
+                Arc::new(AtomicBool::new(false)),
+                Arc::clone(&clock),
+                events,
+                playing_state(),
+                make_diag(),
+                #[cfg(windows)]
+                None,
+                #[cfg(windows)]
+                None,
+            );
+            let buffer = buffer.lock().unwrap();
+            assert!(buffer.raw_pending.is_empty() && buffer.processed.is_empty());
+            assert_eq!(clock.audio_tx_queued_secs(), 0.0);
+            assert_eq!(clock.audio_processed_secs(), 0.0);
+        }
+    }
+
+    #[test]
+    fn loss_after_sample_removal_waits_for_old_clock_write_before_wall_anchor() {
+        use crate::video::audio_device::*;
+        struct FakeStream;
+        impl PhysicalOutput for FakeStream {
+            fn pause(&self) {}
+        }
+        let buffer = make_buffer(48_000);
+        let clock = make_clock();
+        let (entered, at_clock) = bounded(0);
+        let (proceed, release_clock) = bounded(0);
+        {
+            let mut buffer = buffer.lock().unwrap();
+            let rate = buffer.samples_per_sec;
+            buffer
+                .processed
+                .push_back(make_chunk(vec![0.2; 480], 0.0, rate));
+            buffer.before_clock_write = Some(CallbackClockGate {
+                entered,
+                proceed: release_clock,
+            });
+        }
+        let (events, _) = bounded(1);
+        let request = AudioOutputRequest::new(
+            crate::video::EngineEventSender::new(
+                events,
+                Arc::new(crate::video::VideoUiWake::default()),
+            ),
+            false,
+        );
+        let (revoke_entered, revoking) = bounded(1);
+        let revoke_buffer = Arc::clone(&buffer);
+        request.arm(
+            Box::new(SharedCpal(|| {
+                Ok((
+                    Box::new(FakeStream) as PhysicalStream,
+                    OpenedFormat::shared(48_000, "fake".into(), "fake".into()),
+                ))
+            })),
+            Box::new(move || {
+                let _ = revoke_entered.try_send(());
+                revoke_buffer.lock().unwrap().revoked = true;
+            }),
+        );
+        assert!(matches!(request.begin(true), OutputState::Ready { .. }));
+        let callback = {
+            let buffer = Arc::clone(&buffer);
+            let clock = Arc::clone(&clock);
+            std::thread::spawn(move || {
+                let mut out = [0.0; 240];
+                fill_output(
+                    &mut out,
+                    &buffer,
+                    &clock,
+                    &playing_state(),
+                    &make_diag(),
+                    None,
+                );
+            })
+        };
+        at_clock.recv().unwrap();
+        let (finished, done) = bounded(1);
+        let loss = {
+            let request = Arc::clone(&request);
+            std::thread::spawn(move || {
+                request.lost(OutputFailure::DeviceLost("removed".into()));
+                finished.send(()).unwrap();
+            })
+        };
+        revoking.recv().unwrap();
+        assert!(matches!(
+            done.recv_timeout(std::time::Duration::from_millis(20)),
+            Err(crossbeam_channel::RecvTimeoutError::Timeout)
+        ));
+        proceed.send(()).unwrap();
+        done.recv().unwrap();
+        clock.mark_audio_lane_lost();
+        clock.set_fallback_anchor(77.0);
+        callback.join().unwrap();
+        loss.join().unwrap();
+        assert!(clock.now_secs() >= 77.0);
+        request.close();
+    }
+
+    #[test]
+    fn source_loss_revokes_only_own_callback_while_sibling_continues() {
+        use crate::video::audio_device::*;
+        struct FakeStream;
+        impl PhysicalOutput for FakeStream {
+            fn pause(&self) {}
+        }
+        fn source() -> (
+            AudioOutput,
+            Arc<AvClock>,
+            Sender<AudioFrame>,
+            Arc<AudioOutputRequest>,
+        ) {
+            let clock = make_clock();
+            let (events, _) = bounded(64);
+            let events = crate::video::EngineEventSender::new(
+                events,
+                Arc::new(crate::video::VideoUiWake::default()),
+            );
+            let request = AudioOutputRequest::new(events.clone(), false);
+            let (tx, rx) = bounded(4);
+            let output = start(
+                Arc::clone(&request),
+                rx,
+                Arc::clone(&clock),
+                events,
+                playing_state(),
+                make_diag(),
+                #[cfg(windows)]
+                None,
+            )
+            .unwrap();
+            request.replace_backend_for_test(Box::new(SharedCpal(|| {
+                Ok((
+                    Box::new(FakeStream) as PhysicalStream,
+                    OpenedFormat::shared(48_000, "fake".into(), "fake".into()),
+                ))
+            })));
+            assert!(matches!(request.begin(true), OutputState::Ready { .. }));
+            {
+                let mut buffer = output.buffer.lock().unwrap();
+                let rate = buffer.samples_per_sec;
+                buffer
+                    .processed
+                    .push_back(make_chunk(vec![0.25; 480], 0.0, rate));
+            }
+            (output, clock, tx, request)
+        }
+        let (first, first_clock, _first_tx, first_request) = source();
+        let (second, second_clock, _second_tx, second_request) = source();
+        let (events, _) = bounded(1);
+        let blocker = AudioOutputRequest::new(
+            crate::video::EngineEventSender::new(
+                events,
+                Arc::new(crate::video::VideoUiWake::default()),
+            ),
+            false,
+        );
+        let (entered, busy) = bounded(0);
+        let (unblock, blocked) = bounded(0);
+        blocker.arm(
+            Box::new(SharedCpal(move || {
+                entered.send(()).unwrap();
+                blocked.recv().unwrap();
+                Ok((
+                    Box::new(FakeStream) as PhysicalStream,
+                    OpenedFormat::shared(48_000, "blocked".into(), "blocked".into()),
+                ))
+            })),
+            Box::new(|| {}),
+        );
+        let worker = {
+            let blocker = Arc::clone(&blocker);
+            std::thread::spawn(move || blocker.begin(true))
+        };
+        busy.recv().unwrap();
+        first_request.lost(OutputFailure::DeviceLost("removed".into()));
+        first_clock.mark_audio_lane_lost();
+        first_clock.set_fallback_anchor(77.0);
+        let mut silent = [1.0; 240];
+        let mut audible = [0.0; 240];
+        fill_output(
+            &mut silent,
+            &first.buffer,
+            &first_clock,
+            &playing_state(),
+            &first.diagnostics,
+            None,
+        );
+        fill_output(
+            &mut audible,
+            &second.buffer,
+            &second_clock,
+            &playing_state(),
+            &second.diagnostics,
+            None,
+        );
+        assert!(silent.iter().all(|sample| *sample == 0.0));
+        assert!(audible.iter().any(|sample| *sample != 0.0));
+        assert!(second_request.ready());
+        assert!(!second_clock.audio_lane_lost());
+        assert!(first_clock.now_secs() >= 77.0);
+        unblock.send(()).unwrap();
+        assert!(matches!(worker.join().unwrap(), OutputState::Ready { .. }));
+        blocker.close();
+        first_request.close();
+        second_request.close();
     }
 
     /// 部分 drain: chunk に 100 samples だけ入れる → 100 sample drain → 残り silence。

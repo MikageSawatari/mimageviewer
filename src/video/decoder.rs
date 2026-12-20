@@ -346,6 +346,9 @@ fn send_demux_msg_cancel_aware<T>(
         queue_cap,
     );
     loop {
+        if observe_output_lane_end(clock, cancel) && stream == "audio" {
+            return false;
+        }
         if cancel.load(Ordering::Acquire) {
             return false;
         }
@@ -425,6 +428,9 @@ fn send_demux_packet_seek_aware<T>(
         queue_cap,
     );
     loop {
+        if observe_output_lane_end(clock, cancel) && stream == "audio" {
+            return DemuxPacketSend::AudioDisconnected;
+        }
         if cancel.load(Ordering::Acquire) {
             return DemuxPacketSend::Cancelled;
         }
@@ -507,6 +513,9 @@ fn send_audio_packet_with_video_drain(
         AUDIO_PACKET_QUEUE_CAP,
     );
     loop {
+        if observe_output_lane_end(clock, cancel) {
+            return DemuxPacketSend::AudioDisconnected;
+        }
         if cancel.load(Ordering::Acquire) {
             return DemuxPacketSend::Cancelled;
         }
@@ -737,25 +746,149 @@ enum FrameStepSelection {
     Skip,
 }
 
-fn abort_frame_step_output(clock: &AvClock, serial: u64, pts_secs: f64, reason: &str) {
-    crate::logger::log(format!(
-        "[video-decode] frame-step output failed: serial={serial} pts={pts_secs:.6} reason={reason}; clearing seek override"
-    ));
-    clock.set_paused_position(pts_secs);
-    clock.mark_seek_interrupted(serial);
-    clock.clear_seek_target_override(serial);
-    if crate::perf::is_enabled() {
-        crate::perf::event(
-            "video",
-            "frame_step_output_failed",
-            None,
-            0,
-            &[
-                ("serial", serde_json::Value::from(serial as i64)),
-                ("pts", serde_json::Value::from(pts_secs)),
-                ("reason", serde_json::Value::from(reason)),
-            ],
+#[derive(Clone, Copy)]
+enum FrameStepUnresolvedReason<'a> {
+    NoCandidateEos,
+    OutputFailed(&'a str),
+}
+
+impl FrameStepUnresolvedReason<'_> {
+    fn label(&self) -> &str {
+        match self {
+            Self::NoCandidateEos => "no_candidate_eos",
+            Self::OutputFailed(reason) => reason,
+        }
+    }
+}
+
+// Both pre-filter and post-filter selection use this handoff. Capture base
+// before retiring the decode state; selected PTS is never the failure position.
+fn select_frame_step_output(
+    state: &mut Option<FrameStepDecodeState>,
+    frame: &mut ffmpeg_the_third::util::frame::video::Video,
+    pts: f64,
+    base_for_output: &mut f64,
+) -> FrameStepSelection {
+    let step = state.as_mut().expect("frame-step selection owner");
+    let base = step.base_secs;
+    let selection = step.select(frame, pts);
+    if matches!(selection, FrameStepSelection::Selected(_)) {
+        *base_for_output = base;
+        *state = None;
+    }
+    selection
+}
+
+// The operation and terminal failure handling stay together, so CPU-only tests
+// can exercise the GPU pressure policy without allocating a D3D11 device.
+fn run_frame_step_gpu_output<T, E>(
+    output: impl FnOnce() -> Result<T, E>,
+    resource_pressure: impl FnOnce(&E) -> bool,
+    selected: bool,
+    base: f64,
+    clock: &AvClock,
+    serial: u64,
+    discard: &mut Option<u64>,
+    pending_clear: &mut bool,
+    post_seek_sent: &mut bool,
+    cancel: &AtomicBool,
+    events: &crate::video::EngineEventSender,
+) -> Result<T, E> {
+    let result = output();
+    if let Err(error) = &result
+        && resource_pressure(error)
+        && selected
+    {
+        finish_unresolved_frame_step(
+            clock,
+            serial,
+            base,
+            FrameStepUnresolvedReason::OutputFailed("gpu_resource_pressure"),
+            discard,
+            cancel,
+            events,
         );
+        *pending_clear = false;
+        *post_seek_sent = true;
+    }
+    result
+}
+
+fn run_frame_step_copy_props(
+    copy_props: impl FnOnce() -> i32,
+    selected: bool,
+    base: f64,
+    clock: &AvClock,
+    serial: u64,
+    discard: &mut Option<u64>,
+    pending_clear: &mut bool,
+    post_seek_sent: &mut bool,
+    cancel: &AtomicBool,
+    events: &crate::video::EngineEventSender,
+) -> i32 {
+    let result = copy_props();
+    if result < 0 && selected {
+        finish_unresolved_frame_step(
+            clock,
+            serial,
+            base,
+            FrameStepUnresolvedReason::OutputFailed("av_frame_copy_props"),
+            discard,
+            cancel,
+            events,
+        );
+        *pending_clear = false;
+        *post_seek_sent = true;
+    }
+    result
+}
+
+fn finish_unresolved_frame_step(
+    clock: &AvClock,
+    serial: u64,
+    base: f64,
+    reason: FrameStepUnresolvedReason<'_>,
+    abort_discard_serial: &mut Option<u64>,
+    cancel: &AtomicBool,
+    engine_event_tx: &crate::video::EngineEventSender,
+) {
+    let label = reason.label();
+    crate::logger::log(format!(
+        "[video-decode] frame-step unresolved: serial={serial} base={base:.6} reason={label}; clearing seek override"
+    ));
+    if let FrameStepUnresolvedReason::OutputFailed(_) = reason {
+        clock.mark_seek_interrupted(serial);
+        *abort_discard_serial = Some(serial);
+        if crate::perf::is_enabled() {
+            crate::perf::event(
+                "video",
+                "frame_step_output_failed",
+                None,
+                0,
+                &[
+                    ("serial", serde_json::Value::from(serial as i64)),
+                    ("base", serde_json::Value::from(base)),
+                    ("reason", serde_json::Value::from(label)),
+                ],
+            );
+        }
+    }
+    clock.clear_seek_target_override(serial);
+    let mut event = crate::video::engine::EngineEvent::Decoder(
+        crate::video::engine::state::DecoderEvent::FrameStepUnresolved {
+            epoch: serial,
+            base,
+        },
+    );
+    engine_event_tx.wake_ui();
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return;
+        }
+        match engine_event_tx.send_timeout(event, std::time::Duration::from_millis(10)) {
+            Ok(()) | Err(crossbeam_channel::SendTimeoutError::Disconnected(_)) => return,
+            Err(crossbeam_channel::SendTimeoutError::Timeout(pending)) => event = pending,
+        }
     }
 }
 
@@ -1656,13 +1789,12 @@ pub(super) const AUDIO_ONLY_LANE_LOST_REASON: &str =
 /// Audio-only has no remaining decode lane. The demux exits immediately, so
 /// unlike AudioInactive this terminal event cannot be retried by its loop.
 fn send_audio_only_lane_failed(
+    kind: crate::video::engine::state::AudioLaneFailure,
     cancel: &AtomicBool,
     engine_event_tx: &crate::video::EngineEventSender,
 ) {
     let mut event = crate::video::engine::EngineEvent::Decoder(
-        crate::video::engine::state::DecoderEvent::Failed {
-            reason: AUDIO_ONLY_LANE_LOST_REASON.to_string(),
-        },
+        crate::video::engine::state::DecoderEvent::AudioLaneFailed { kind },
     );
     engine_event_tx.wake_ui();
     loop {
@@ -1686,17 +1818,23 @@ fn detach_audio_lane(
     has_video: bool,
     cancel: &AtomicBool,
 ) {
+    if let Some(request) = clock.audio_output_request.get() {
+        request.lost(super::audio_device::OutputFailure::DecodeEnded);
+    }
     if let Some(selection) = selection {
         selection.close_lane();
     }
     *audio_stream_idx = None;
     *audio_time_base = None;
+    if clock.audio_lane_lost() {
+        return;
+    }
     let current_pts = clock.now_secs();
     clock.mark_audio_lane_lost();
     clock.set_fallback_anchor(current_pts);
     clock.reset_audio_bookkeeping_only();
     if !has_video {
-        send_audio_only_lane_failed(cancel, engine_event_tx);
+        send_audio_only_lane_failed(output_failure_kind(clock), cancel, engine_event_tx);
         return;
     }
     *pending_audio_inactive = Some(crate::video::engine::EngineEvent::Audio(
@@ -1705,10 +1843,123 @@ fn detach_audio_lane(
     retry_audio_inactive(pending_audio_inactive, engine_event_tx);
 }
 
+pub(super) fn output_failure_kind(
+    clock: &AvClock,
+) -> crate::video::engine::state::AudioLaneFailure {
+    use super::audio_device::{OutputFailure, OutputState};
+    if clock.audio_output_request.get().is_some_and(|r| {
+        matches!(
+            r.state(),
+            OutputState::Lost(OutputFailure::DeviceLost(_) | OutputFailure::ServiceStopped)
+                | OutputState::NoAudio(
+                    OutputFailure::Open(_)
+                        | OutputFailure::Unavailable(_)
+                        | OutputFailure::Timeout
+                        | OutputFailure::ServiceStopped
+                        | OutputFailure::DeviceLost(_)
+                )
+        )
+    }) {
+        crate::video::engine::state::AudioLaneFailure::Output
+    } else {
+        crate::video::engine::state::AudioLaneFailure::Decode
+    }
+}
+
+fn publish_audio_lane_end(
+    clock: &AvClock,
+    events: &crate::video::EngineEventSender,
+    has_video: bool,
+    cancel: &AtomicBool,
+) {
+    // Only the demux calls this, including while retaining a back-pressured video message.
+    if cancel.load(Ordering::Acquire) {
+        return;
+    }
+    if clock.audio_output_request.get().is_some_and(|r| {
+        matches!(
+            r.state(),
+            super::audio_device::OutputState::Closed
+                | super::audio_device::OutputState::NoAudio(
+                    super::audio_device::OutputFailure::NoTrack
+                )
+        )
+    }) {
+        return;
+    }
+    if let Some(selection) = clock.audio_track_selection.get() {
+        selection.close_lane();
+    }
+    if clock.audio_lane_lost() {
+        return;
+    }
+    let current_pts = clock.now_secs();
+    clock.mark_audio_lane_lost();
+    clock.set_fallback_anchor(current_pts);
+    clock.reset_audio_bookkeeping_only();
+    if !has_video {
+        send_audio_only_lane_failed(output_failure_kind(clock), cancel, events);
+        return;
+    }
+    if let Some(request) = clock.audio_output_request.get() {
+        let mut pending = request.audio_inactive.lock().unwrap();
+        *pending = Some(crate::video::engine::EngineEvent::Audio(
+            crate::video::engine::state::AudioEvent::AudioInactive,
+        ));
+        retry_audio_inactive(&mut pending, events);
+    }
+}
+
+fn initial_lane_rate(
+    state: super::audio_device::OutputState,
+    fallback: u32,
+    published: impl FnOnce() -> Option<u32>,
+    cancelled: bool,
+) -> Option<u32> {
+    use super::audio_device::OutputState;
+    if cancelled || matches!(state, OutputState::Closed) {
+        return None;
+    }
+    Some(match state {
+        OutputState::Ready { sample_rate, .. } => sample_rate,
+        _ => published().unwrap_or(fallback),
+    })
+}
+
+fn observe_output_lane_end(clock: &AvClock, cancel: &AtomicBool) -> bool {
+    if cancel.load(Ordering::Acquire) {
+        return false;
+    }
+    let Some(request) = clock.audio_output_request.get() else {
+        return false;
+    };
+    let lost = match request.state() {
+        super::audio_device::OutputState::Lost(_) => true,
+        super::audio_device::OutputState::NoAudio(reason) => {
+            reason != super::audio_device::OutputFailure::NoTrack
+        }
+        _ => false,
+    };
+    if !lost {
+        return false;
+    }
+    retry_audio_inactive(
+        &mut request.audio_inactive.lock().unwrap(),
+        request.event_sender(),
+    );
+    if let Some(has_video) = request.has_video.get() {
+        publish_audio_lane_end(clock, request.event_sender(), *has_video, cancel);
+    }
+    true
+}
+
 struct AudioWorkerExitGuard(Arc<AvClock>);
 
 impl Drop for AudioWorkerExitGuard {
     fn drop(&mut self) {
+        if let Some(request) = self.0.audio_output_request.get() {
+            request.lost(super::audio_device::OutputFailure::DecodeEnded);
+        }
         self.0.note_audio_worker_exit();
     }
 }
@@ -1802,6 +2053,24 @@ enum AudioDecodeInput {
     Packet(AudioPacketMsg),
 }
 
+fn recv_audio_decode_input_with_output(
+    audio_ctl_rx: &Receiver<AudioControlMsg>,
+    audio_pkt_rx: &Receiver<AudioPacketMsg>,
+    clock: &AvClock,
+) -> Option<AudioDecodeInput> {
+    let end = clock
+        .audio_output_request
+        .get()
+        .map(|r| r.lane_end())
+        .unwrap_or_else(crossbeam_channel::never);
+    crossbeam_channel::select_biased! {
+        recv(end) -> _ => None,
+        recv(audio_ctl_rx) -> msg => msg.ok().map(AudioDecodeInput::Control),
+        recv(audio_pkt_rx) -> msg => msg.ok().map(AudioDecodeInput::Packet),
+    }
+}
+
+#[cfg(test)]
 fn recv_audio_decode_input(
     audio_ctl_rx: &Receiver<AudioControlMsg>,
     audio_pkt_rx: &Receiver<AudioPacketMsg>,
@@ -2292,6 +2561,11 @@ pub(crate) fn spawn_with_initial_audio_track(
                     initial_audio_track,
                 );
             }));
+            // Early input errors and panic can return before begin(). Do not leave
+            // the pump waiting for a request that this demux will never start.
+            if let Some(request) = clock_for_panic.audio_output_request.get() {
+                request.fail_initial(super::audio_device::OutputFailure::DecodeEnded);
+            }
             if outcome.is_err() {
                 // info 未送信 (= 再生開始前の panic) なら Err を流して open path を
                 // エラー表示に倒す (info_rx の Err 経路 = VideoPlayer.error)。
@@ -2873,6 +3147,23 @@ fn run_decoder(
             Some(choice),
         ) == Some(choice.stream_index)
     });
+    let output_request = clock.audio_output_request.get().cloned();
+    if let Some(request) = &output_request {
+        let _ = request.has_video.set(has_video);
+    }
+    let target_audio_sample_rate = if let Some(request) = &output_request {
+        let Some(rate) = initial_lane_rate(
+            request.begin(initial_stream_index.is_some()),
+            target_audio_sample_rate,
+            || super::audio_device::published_output().map(|o| o.sample_rate),
+            cancel.load(Ordering::Acquire),
+        ) else {
+            return;
+        };
+        rate
+    } else {
+        target_audio_sample_rate
+    };
     let selected_audio_stream = initial_stream_index.and_then(|index| input.stream(index));
     #[cfg(test)]
     let injected_open_setup_failure = clock.take_audio_setup_failure_for_test();
@@ -2897,10 +3188,16 @@ fn run_decoder(
                 .ok()
         });
     }
+    if audio_setup.is_none() {
+        if let Some(request) = &output_request {
+            request.lost(super::audio_device::OutputFailure::SetupFailed);
+        }
+    }
     let audio_track_selection = audio_setup.as_ref().map(|setup| {
         Arc::new(crate::video::audio_track_selection::AudioTrackSelection::new(setup.stream_idx))
     });
     if let Some(selection) = audio_track_selection.as_ref() {
+        let _ = clock.audio_track_selection.set(Arc::clone(selection));
         let _ = audio_track_selection_tx.try_send(Arc::clone(selection));
     }
 
@@ -3420,7 +3717,11 @@ fn run_decoder(
     let mut pending_seek_completed: Option<(u64, f64)> = None;
     // AudioInactive is a one-shot readiness change; a full engine event lane
     // must not lose it, including while demux is idle at EOF.
-    let mut pending_audio_inactive: Option<crate::video::engine::EngineEvent> = None;
+    let pending_audio_inactive = clock
+        .audio_output_request
+        .get()
+        .map(|request| Arc::clone(&request.audio_inactive))
+        .unwrap_or_else(|| Arc::new(std::sync::Mutex::new(None)));
     // Both decode workers start at open serial 0. Requests made while opening
     // are still pending and must be handled before any packet gets their serial.
     let mut demux_serial = DemuxSerial(0);
@@ -3430,13 +3731,15 @@ fn run_decoder(
         if cancel.load(Ordering::Acquire) {
             break;
         }
-        if audio_stream_idx_for_demux.is_some() && clock.audio_worker_exited() {
+        if audio_stream_idx_for_demux.is_some()
+            && (observe_output_lane_end(&clock, &cancel) || clock.audio_worker_exited())
+        {
             detach_audio_lane(
                 &mut audio_stream_idx_for_demux,
                 &mut audio_time_base_for_demux,
                 &clock,
                 audio_track_selection.as_deref(),
-                &mut pending_audio_inactive,
+                &mut pending_audio_inactive.lock().unwrap(),
                 &engine_event_tx,
                 video_stream_idx.is_some(),
                 &cancel,
@@ -3445,11 +3748,14 @@ fn run_decoder(
                 break 'outer;
             }
         }
-        retry_audio_inactive(&mut pending_audio_inactive, &engine_event_tx);
+        retry_audio_inactive(
+            &mut pending_audio_inactive.lock().unwrap(),
+            &engine_event_tx,
+        );
         // 前回失敗した SeekCompleted を再送。新しい seek が始まっていたら (serial が進んで
         // いたら) demux はこの後その seek を処理して新しい SeekCompleted を送るので、stale な
         // pending は捨てる。
-        if pending_audio_inactive.is_none()
+        if pending_audio_inactive.lock().unwrap().is_none()
             && let Some((pending_serial, pending_pts)) = pending_seek_completed
         {
             if pending_serial != clock.current_seek_serial() {
@@ -3835,7 +4141,7 @@ fn run_decoder(
                         &mut audio_time_base_for_demux,
                         &clock,
                         audio_track_selection.as_deref(),
-                        &mut pending_audio_inactive,
+                        &mut pending_audio_inactive.lock().unwrap(),
                         &engine_event_tx,
                         video_stream_idx.is_some(),
                         &cancel,
@@ -3886,7 +4192,7 @@ fn run_decoder(
                     actual_pts: audio_adoption_start_secs,
                 },
             );
-            if pending_audio_inactive.is_some() {
+            if pending_audio_inactive.lock().unwrap().is_some() {
                 pending_seek_completed = Some((serial, audio_adoption_start_secs));
             } else {
                 match engine_event_tx.try_send(completed) {
@@ -4109,7 +4415,7 @@ fn run_decoder(
                                 &mut audio_time_base_for_demux,
                                 &clock,
                                 audio_track_selection.as_deref(),
-                                &mut pending_audio_inactive,
+                                &mut pending_audio_inactive.lock().unwrap(),
                                 &engine_event_tx,
                                 video_stream_idx.is_some(),
                                 &cancel,
@@ -4192,13 +4498,15 @@ fn run_decoder(
                     crate::logger::log(format!("video decoder finished: {}", path.display()));
                     break 'outer;
                 }
-                if audio_stream_idx_for_demux.is_some() && clock.audio_worker_exited() {
+                if audio_stream_idx_for_demux.is_some()
+                    && (observe_output_lane_end(&clock, &cancel) || clock.audio_worker_exited())
+                {
                     detach_audio_lane(
                         &mut audio_stream_idx_for_demux,
                         &mut audio_time_base_for_demux,
                         &clock,
                         audio_track_selection.as_deref(),
-                        &mut pending_audio_inactive,
+                        &mut pending_audio_inactive.lock().unwrap(),
                         &engine_event_tx,
                         video_stream_idx.is_some(),
                         &cancel,
@@ -4207,8 +4515,11 @@ fn run_decoder(
                         break 'outer;
                     }
                 }
-                retry_audio_inactive(&mut pending_audio_inactive, &engine_event_tx);
-                if pending_audio_inactive.is_none() {
+                retry_audio_inactive(
+                    &mut pending_audio_inactive.lock().unwrap(),
+                    &engine_event_tx,
+                );
+                if pending_audio_inactive.lock().unwrap().is_none() {
                     if let Some((pending_serial, pending_pts)) = pending_seek_completed {
                         if pending_serial != clock.current_seek_serial() {
                             pending_seek_completed = None;
@@ -5074,11 +5385,17 @@ fn run_video_decode(
                 frame_step_selected_pending_clear = false;
             }
             let mut frame_step_selected_this_frame = false;
-            if !select_after_filter && let Some(step) = frame_step_decode.as_mut() {
-                match step.select(&mut frame, pts_secs) {
+            let mut frame_step_base_this_frame = 0.0;
+            if !select_after_filter && frame_step_decode.is_some() {
+                let selection = select_frame_step_output(
+                    &mut frame_step_decode,
+                    &mut frame,
+                    pts_secs,
+                    &mut frame_step_base_this_frame,
+                );
+                match selection {
                     FrameStepSelection::Selected(selected_pts) => {
                         pts_secs = selected_pts;
-                        frame_step_decode = None;
                         frame_step_selected_pending_clear = true;
                         frame_step_selected_this_frame = true;
                         crate::logger::log(format!(
@@ -5262,20 +5579,34 @@ fn run_video_decode(
                         VideoOutputReadiness::NewSeekPending => continue 'outer,
                         VideoOutputReadiness::Cancelled => break 'outer,
                     }
-                    match try_gpu_blit_path(
-                        gpu_dev,
-                        &frame,
-                        dst_w,
-                        dst_h,
-                        video_sar_num,
-                        video_sar_den,
-                        video_orientation,
-                        pts_secs,
+                    match run_frame_step_gpu_output(
+                        || {
+                            try_gpu_blit_path(
+                                gpu_dev,
+                                &frame,
+                                dst_w,
+                                dst_h,
+                                video_sar_num,
+                                video_sar_den,
+                                video_orientation,
+                                pts_secs,
+                                current_seek_serial,
+                                &mut first_frame_event_logged,
+                                hw_active_initially,
+                                video_fps_num,
+                                video_fps_den,
+                            )
+                        },
+                        |e| e.is_resource_pressure(),
+                        frame_step_selected_this_frame,
+                        frame_step_base_this_frame,
+                        &clock,
                         current_seek_serial,
-                        &mut first_frame_event_logged,
-                        hw_active_initially,
-                        video_fps_num,
-                        video_fps_den,
+                        &mut frame_step_abort_discard_serial,
+                        &mut frame_step_selected_pending_clear,
+                        &mut post_seek_frame_sent,
+                        &cancel,
+                        &engine_event_tx,
                     ) {
                         Ok(gpu_frame_out) => {
                             // GPU blit 自体は成功したので、ResourcePressure の連続カウントは
@@ -5636,13 +5967,15 @@ fn run_video_decode(
                                 );
                             }
                             if dropped_full && frame_step_selected_this_frame {
-                                abort_frame_step_output(
+                                finish_unresolved_frame_step(
                                     &clock,
                                     current_seek_serial,
-                                    pts_secs,
-                                    "video_tx_full_gpu",
+                                    frame_step_base_this_frame,
+                                    FrameStepUnresolvedReason::OutputFailed("video_tx_full_gpu"),
+                                    &mut frame_step_abort_discard_serial,
+                                    &cancel,
+                                    &engine_event_tx,
                                 );
-                                frame_step_abort_discard_serial = Some(current_seek_serial);
                                 frame_step_selected_pending_clear = false;
                                 post_seek_frame_sent = true;
                             }
@@ -5745,13 +6078,15 @@ fn run_video_decode(
                             crate::logger::log(format!("av_hwframe_transfer_data failed: {ret}"));
                             if frame_step_selected_this_frame {
                                 let reason = format!("av_hwframe_transfer_data:{ret}");
-                                abort_frame_step_output(
+                                finish_unresolved_frame_step(
                                     &clock,
                                     current_seek_serial,
-                                    pts_secs,
-                                    &reason,
+                                    frame_step_base_this_frame,
+                                    FrameStepUnresolvedReason::OutputFailed(&reason),
+                                    &mut frame_step_abort_discard_serial,
+                                    &cancel,
+                                    &engine_event_tx,
                                 );
-                                frame_step_abort_discard_serial = Some(current_seek_serial);
                                 frame_step_selected_pending_clear = false;
                                 post_seek_frame_sent = true;
                             }
@@ -5759,7 +6094,18 @@ fn run_video_decode(
                         }
                         // Transfer copies pixels only. bwdif also needs the source
                         // timestamp and interlace/field flags for temporal selection.
-                        let ret = ffmpeg::ffi::av_frame_copy_props(sw.as_mut_ptr(), frame.as_ptr());
+                        let ret = run_frame_step_copy_props(
+                            || ffmpeg::ffi::av_frame_copy_props(sw.as_mut_ptr(), frame.as_ptr()),
+                            frame_step_selected_this_frame,
+                            frame_step_base_this_frame,
+                            &clock,
+                            current_seek_serial,
+                            &mut frame_step_abort_discard_serial,
+                            &mut frame_step_selected_pending_clear,
+                            &mut post_seek_frame_sent,
+                            &cancel,
+                            &engine_event_tx,
+                        );
                         if ret < 0 {
                             crate::logger::log(format!(
                                 "av_frame_copy_props after HW transfer failed: {ret}"
@@ -5862,16 +6208,21 @@ fn run_video_decode(
                 }
             }
             if select_after_filter {
-                if let Some(step) = frame_step_decode.as_mut() {
+                if frame_step_decode.is_some() {
                     let selected_frame = filtered_owned.as_mut().unwrap_or_else(|| {
                         // Only reached if graph initialization failed: preserve the
                         // existing unfiltered fallback and its selected frame owner.
                         sw_owned.as_mut().unwrap_or(&mut frame)
                     });
-                    match step.select(selected_frame, pts_secs_for_output) {
+                    let selection = select_frame_step_output(
+                        &mut frame_step_decode,
+                        selected_frame,
+                        pts_secs_for_output,
+                        &mut frame_step_base_this_frame,
+                    );
+                    match selection {
                         FrameStepSelection::Selected(selected_pts) => {
                             pts_secs_for_output = selected_pts;
-                            frame_step_decode = None;
                             frame_step_selected_pending_clear = true;
                             frame_step_selected_this_frame = true;
                             crate::logger::log(format!(
@@ -5956,13 +6307,15 @@ fn run_video_decode(
                         "sws_scale init: SKIP — unsupported input pix_fmt {cur_fmt:?} (would crash swscale av_assert0)"
                     ));
                     if frame_step_selected_this_frame {
-                        abort_frame_step_output(
+                        finish_unresolved_frame_step(
                             &clock,
                             current_seek_serial,
-                            pts_secs,
-                            "unsupported_swscale_input",
+                            frame_step_base_this_frame,
+                            FrameStepUnresolvedReason::OutputFailed("unsupported_swscale_input"),
+                            &mut frame_step_abort_discard_serial,
+                            &cancel,
+                            &engine_event_tx,
                         );
-                        frame_step_abort_discard_serial = Some(current_seek_serial);
                         frame_step_selected_pending_clear = false;
                         post_seek_frame_sent = true;
                     }
@@ -5985,13 +6338,15 @@ fn run_video_decode(
                     Err(e) => {
                         crate::logger::log(format!("sws_scale init: {e}"));
                         if frame_step_selected_this_frame {
-                            abort_frame_step_output(
+                            finish_unresolved_frame_step(
                                 &clock,
                                 current_seek_serial,
-                                pts_secs,
-                                "swscale_init_failed",
+                                frame_step_base_this_frame,
+                                FrameStepUnresolvedReason::OutputFailed("swscale_init_failed"),
+                                &mut frame_step_abort_discard_serial,
+                                &cancel,
+                                &engine_event_tx,
                             );
-                            frame_step_abort_discard_serial = Some(current_seek_serial);
                             frame_step_selected_pending_clear = false;
                             post_seek_frame_sent = true;
                         }
@@ -6004,13 +6359,15 @@ fn run_video_decode(
             if let Err(e) = scaler_ref.run(frame_for_scaler, &mut rgba) {
                 crate::logger::log(format!("sws_scale: {e}"));
                 if frame_step_selected_this_frame {
-                    abort_frame_step_output(
+                    finish_unresolved_frame_step(
                         &clock,
                         current_seek_serial,
-                        pts_secs,
-                        "swscale_run_failed",
+                        frame_step_base_this_frame,
+                        FrameStepUnresolvedReason::OutputFailed("swscale_run_failed"),
+                        &mut frame_step_abort_discard_serial,
+                        &cancel,
+                        &engine_event_tx,
                     );
-                    frame_step_abort_discard_serial = Some(current_seek_serial);
                     frame_step_selected_pending_clear = false;
                     post_seek_frame_sent = true;
                 }
@@ -6247,8 +6604,15 @@ fn run_video_decode(
                 }
             }
             if dropped_full && frame_step_selected_this_frame {
-                abort_frame_step_output(&clock, current_seek_serial, pts_secs, "video_tx_full_cpu");
-                frame_step_abort_discard_serial = Some(current_seek_serial);
+                finish_unresolved_frame_step(
+                    &clock,
+                    current_seek_serial,
+                    frame_step_base_this_frame,
+                    FrameStepUnresolvedReason::OutputFailed("video_tx_full_cpu"),
+                    &mut frame_step_abort_discard_serial,
+                    &cancel,
+                    &engine_event_tx,
+                );
                 frame_step_selected_pending_clear = false;
                 post_seek_frame_sent = true;
             }
@@ -6302,6 +6666,17 @@ fn run_video_decode(
             }
         }
         if draining_eof && !cancel.load(Ordering::Acquire) {
+            if let Some(step) = frame_step_decode.take() {
+                finish_unresolved_frame_step(
+                    &clock,
+                    current_seek_serial,
+                    step.base_secs,
+                    FrameStepUnresolvedReason::NoCandidateEos,
+                    &mut frame_step_abort_discard_serial,
+                    &cancel,
+                    &engine_event_tx,
+                );
+            }
             clock.note_video_decoded_eos(current_seek_serial);
             engine_event_tx.wake_ui();
         }
@@ -6484,11 +6859,15 @@ fn run_audio_decode(
     let mut pause_park_last_log: Option<std::time::Instant> = None;
 
     'outer: loop {
-        if cancel.load(Ordering::Acquire) {
+        if cancel.load(Ordering::Acquire)
+            || clock.audio_output_request.get().is_some_and(|r| r.ended())
+        {
             break;
         }
         loop {
-            if cancel.load(Ordering::Acquire) {
+            if cancel.load(Ordering::Acquire)
+                || clock.audio_output_request.get().is_some_and(|r| r.ended())
+            {
                 break 'outer;
             }
             let live_seek_serial = clock.current_seek_serial();
@@ -6564,7 +6943,7 @@ fn run_audio_decode(
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        let msg = match recv_audio_decode_input(&audio_ctl_rx, &audio_pkt_rx) {
+        let msg = match recv_audio_decode_input_with_output(&audio_ctl_rx, &audio_pkt_rx, &clock) {
             Some(m) => m,
             // demux 側が exit (= run_decoder 終了 / cancel) → channel sender drop →
             // 自スレッドも exit。
@@ -6621,7 +7000,9 @@ fn run_audio_decode(
                 }
                 let mut frame = Audio::empty();
                 while setup.decoder.receive_frame(&mut frame).is_ok() {
-                    if cancel.load(Ordering::Acquire) {
+                    if cancel.load(Ordering::Acquire)
+                        || clock.audio_output_request.get().is_some_and(|r| r.ended())
+                    {
                         break 'outer;
                     }
                     if !emit_audio_frame(
@@ -6721,7 +7102,9 @@ fn run_audio_decode(
                 }
                 let mut frame = Audio::empty();
                 while setup.decoder.receive_frame(&mut frame).is_ok() {
-                    if cancel.load(Ordering::Acquire) {
+                    if cancel.load(Ordering::Acquire)
+                        || clock.audio_output_request.get().is_some_and(|r| r.ended())
+                    {
                         break 'outer;
                     }
                     if clock.current_seek_serial() != current_seek_serial {
@@ -6962,14 +7345,17 @@ fn drain_audio_resampler(
 ) -> bool {
     use ffmpeg_the_third::format::sample::{Sample, Type as SampleType};
     use ffmpeg_the_third::util::frame::audio::Audio;
-    if cancel.load(Ordering::Acquire) {
+    if cancel.load(Ordering::Acquire) || clock.audio_output_request.get().is_some_and(|r| r.ended())
+    {
         return false;
     }
     let mut flushed_frames = 0;
     // The same-rate multichannel fast path never sends input to swr.
     if setup.fast_downmix.is_none() && timeline.output_pts().is_some() {
         loop {
-            if cancel.load(Ordering::Acquire) {
+            if cancel.load(Ordering::Acquire)
+                || clock.audio_output_request.get().is_some_and(|r| r.ended())
+            {
                 return false;
             }
             if clock.current_seek_serial() != serial {
@@ -7050,7 +7436,8 @@ fn emit_audio_frame(
     use ffmpeg::util::frame::audio::Audio;
     use ffmpeg_the_third as ffmpeg;
 
-    if cancel.load(Ordering::Acquire) {
+    if cancel.load(Ordering::Acquire) || clock.audio_output_request.get().is_some_and(|r| r.ended())
+    {
         return false;
     }
     let emit_t0 = std::time::Instant::now();
@@ -7241,7 +7628,8 @@ fn emit_audio_samples(
     engine_state: &std::sync::atomic::AtomicU8,
     cancel: &AtomicBool,
 ) -> bool {
-    if cancel.load(Ordering::Acquire) {
+    if cancel.load(Ordering::Acquire) || clock.audio_output_request.get().is_some_and(|r| r.ended())
+    {
         return false;
     }
     let ConvertedAudio {
@@ -7286,7 +7674,8 @@ fn emit_audio_samples(
     // 1 stereo pair = 2 float (samples_per_sec stereo = setup.out_rate * 2)
     let frame_sample_pairs = samples.len() / CHANNELS;
     let duration_secs = frame_sample_pairs as f64 / setup.out_rate as f64;
-    if cancel.load(Ordering::Acquire) {
+    if cancel.load(Ordering::Acquire) || clock.audio_output_request.get().is_some_and(|r| r.ended())
+    {
         return false;
     }
     if clock.current_seek_serial() != current_seek_serial {
@@ -7343,7 +7732,9 @@ fn emit_audio_samples(
     );
     let mut pending_frame = Some(frame_out);
     loop {
-        if cancel.load(Ordering::Acquire) {
+        if cancel.load(Ordering::Acquire)
+            || clock.audio_output_request.get().is_some_and(|r| r.ended())
+        {
             clock.add_audio_tx_queued_secs_for_epoch(-queued_wall_secs, audio_tx_accounting_epoch);
             return false;
         }
@@ -10155,6 +10546,468 @@ pub(in crate::video) mod audio_track_fixture_tests {
     use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
     use std::time::Duration;
 
+    fn fake_output(
+        clock: &Arc<AvClock>,
+        events: EngineEventSender,
+    ) -> Arc<crate::video::audio_device::AudioOutputRequest> {
+        use crate::video::audio_device::*;
+        struct Stream;
+        impl PhysicalOutput for Stream {
+            fn pause(&self) {}
+        }
+        let request = AudioOutputRequest::new(events, false);
+        request.arm(
+            Box::new(SharedCpal(|| {
+                Ok((
+                    Box::new(Stream) as PhysicalStream,
+                    OpenedFormat::shared(48_000, "fake".into(), "fake".into()),
+                ))
+            })),
+            Box::new(|| {}),
+        );
+        assert!(matches!(request.begin(true), OutputState::Ready { .. }));
+        assert!(clock.audio_output_request.set(Arc::clone(&request)).is_ok());
+        request
+    }
+
+    #[test]
+    fn output_loss_wakes_packet_receiver_without_dropping_producer() {
+        let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+        let (events, _) = bounded(4);
+        let output = fake_output(
+            &clock,
+            EngineEventSender::new(events, Arc::new(VideoUiWake::default())),
+        );
+        let (_control, controls) = bounded(1);
+        let (_packet, packets) = bounded(1);
+        let worker = std::thread::spawn(move || {
+            super::recv_audio_decode_input_with_output(&controls, &packets, &clock).is_none()
+        });
+        output.lost(crate::video::audio_device::OutputFailure::DeviceLost(
+            "removed".into(),
+        ));
+        assert!(worker.join().unwrap());
+        output.close();
+    }
+
+    #[test]
+    fn unavailable_selected_output_is_output_failure_instead_of_decode_failure() {
+        use crate::video::audio_device::*;
+        let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+        let (events, _) = bounded(1);
+        let request = AudioOutputRequest::new(
+            EngineEventSender::new(events, Arc::new(VideoUiWake::default())),
+            false,
+        );
+        request.fail_initial(OutputFailure::Unavailable("missing device".into()));
+        assert!(clock.audio_output_request.set(request).is_ok());
+        assert_eq!(
+            super::output_failure_kind(&clock),
+            crate::video::engine::state::AudioLaneFailure::Output
+        );
+    }
+    #[test]
+    fn timeout_closed_and_no_track_never_wait_for_running_rate() {
+        use crate::video::audio_device::*;
+        for reason in [OutputFailure::Timeout, OutputFailure::NoTrack] {
+            assert_eq!(
+                super::initial_lane_rate(OutputState::NoAudio(reason), 48_000, || None, false),
+                Some(48_000)
+            );
+        }
+        assert_eq!(
+            super::initial_lane_rate(
+                OutputState::Closed,
+                48_000,
+                || panic!("closed must not read R"),
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            super::initial_lane_rate(
+                OutputState::NoAudio(OutputFailure::Timeout),
+                48_000,
+                || Some(96_000),
+                false
+            ),
+            Some(96_000)
+        );
+    }
+    #[test]
+    fn no_track_closed_and_cancelled_video_do_not_publish_audio_loss() {
+        use crate::video::audio_device::*;
+        for closed in [false, true] {
+            let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+            let (tx, rx) = bounded(8);
+            let request = AudioOutputRequest::new(
+                EngineEventSender::new(tx, Arc::new(VideoUiWake::default())),
+                false,
+            );
+            request.has_video.set(true).unwrap();
+            if closed {
+                request.close();
+            } else {
+                request.begin(false);
+            }
+            assert!(clock.audio_output_request.set(request).is_ok());
+            for _ in 0..3 {
+                assert!(!super::observe_output_lane_end(
+                    &clock,
+                    &AtomicBool::new(false)
+                ));
+            }
+            assert!(!super::observe_output_lane_end(
+                &clock,
+                &AtomicBool::new(true)
+            ));
+            assert!(!clock.audio_lane_lost());
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn input_error_before_begin_releases_output_waiter_without_ui_tick() {
+        use crate::video::audio_device::*;
+        let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (events, _received) = bounded(64);
+        let output = AudioOutputRequest::new(
+            EngineEventSender::new(events.clone(), Arc::new(VideoUiWake::default())),
+            false,
+        );
+        output.arm(
+            Box::new(SharedCpal(
+                || -> Result<(PhysicalStream, OpenedFormat), String> {
+                    panic!("input probing failed before requesting a device")
+                },
+            )),
+            Box::new(|| {}),
+        );
+        assert!(clock.audio_output_request.set(Arc::clone(&output)).is_ok());
+        let (entered, started) = bounded(0);
+        let (finished, result) = bounded(1);
+        let waiter = {
+            let output = Arc::clone(&output);
+            std::thread::spawn(move || {
+                entered.send(()).unwrap();
+                finished.send(output.wait_for_begin()).unwrap();
+            })
+        };
+        started.recv_timeout(Duration::from_secs(3)).unwrap();
+        // A fresh directory guarantees a missing input without using fixture media.
+        let directory = tempfile::tempdir().unwrap();
+        let handles = spawn(
+            directory.path().join("missing.mkv"),
+            clock,
+            cancel,
+            48_000,
+            false,
+            crate::settings::VideoDeinterlaceMode::Off,
+            #[cfg(windows)]
+            None,
+            Arc::new(AtomicU8::new(state_code::LOADING)),
+            EngineEventSender::new(events, Arc::new(VideoUiWake::default())),
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(super::VideoDynamicState::default()),
+        );
+        assert!(
+            handles
+                .info_rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .is_err()
+        );
+        assert_eq!(
+            result.recv_timeout(Duration::from_secs(3)).unwrap(),
+            OutputState::NoAudio(OutputFailure::DecodeEnded)
+        );
+        assert_eq!(
+            output.lane_end().recv_timeout(Duration::from_secs(3)),
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected)
+        );
+        waiter.join().unwrap();
+        output.close();
+    }
+
+    #[test]
+    fn initial_output_failure_keeps_audio_metadata_for_video_and_audio_only() {
+        use crate::video::audio_device::*;
+        for name in ["multi.mkv", "multi-audio.m4a"] {
+            let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+            let cancel = Arc::new(AtomicBool::new(false));
+            let (events, _received) = bounded(64);
+            let output = AudioOutputRequest::new(
+                EngineEventSender::new(events.clone(), Arc::new(VideoUiWake::default())),
+                false,
+            );
+            output.arm(
+                Box::new(SharedCpal(
+                    || -> Result<(PhysicalStream, OpenedFormat), String> {
+                        Err("unavailable".into())
+                    },
+                )),
+                Box::new(|| {}),
+            );
+            assert!(matches!(output.begin(true), OutputState::NoAudio(_)));
+            assert!(clock.audio_output_request.set(Arc::clone(&output)).is_ok());
+            let handles = spawn_headless(
+                name,
+                Arc::clone(&clock),
+                Arc::clone(&cancel),
+                Arc::new(AtomicU8::new(state_code::BUFFERING)),
+                events,
+            );
+            let info = handles
+                .info_rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .unwrap();
+            assert!(info.has_audio);
+            assert!(info.opened_audio_stream_index.is_some());
+            assert!(!info.audio_tracks.is_empty());
+            cancel.store(true, Ordering::Release);
+            output.close();
+        }
+    }
+
+    #[test]
+    fn setup_failure_after_ready_retires_output_and_keeps_video() {
+        let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+        clock.fail_next_audio_setup_for_test();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (events, _received) = bounded(64);
+        let output = fake_output(
+            &clock,
+            EngineEventSender::new(events.clone(), Arc::new(VideoUiWake::default())),
+        );
+        let handles = spawn_headless(
+            "multi.mkv",
+            Arc::clone(&clock),
+            Arc::clone(&cancel),
+            Arc::new(AtomicU8::new(state_code::BUFFERING)),
+            events,
+        );
+        let info = handles
+            .info_rx
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        assert!(info.has_video);
+        assert!(!info.has_audio);
+        assert_eq!(
+            output.state(),
+            crate::video::audio_device::OutputState::Lost(
+                crate::video::audio_device::OutputFailure::SetupFailed
+            )
+        );
+        assert!(
+            output
+                .lane_end()
+                .recv_timeout(Duration::from_secs(1))
+                .is_err()
+        );
+        cancel.store(true, Ordering::Release);
+        output.close();
+    }
+
+    #[test]
+    fn output_loss_with_full_engine_and_video_queues_preserves_video_message() {
+        let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+        let (events, received) = bounded(1);
+        let output = fake_output(
+            &clock,
+            EngineEventSender::new(events.clone(), Arc::new(VideoUiWake::default())),
+        );
+        let _ = output.has_video.set(true);
+        events
+            .send(EngineEvent::Decoder(DecoderEvent::FirstFrameReady {
+                epoch: 0,
+                pts: 0.0,
+            }))
+            .unwrap();
+        let (video, queued) = bounded(1);
+        video.send(8_u8).unwrap();
+        let (entered, started) = bounded(0);
+        let (finished, done) = bounded(1);
+        let worker_clock = Arc::clone(&clock);
+        let worker = std::thread::spawn(move || {
+            entered.send(()).unwrap();
+            let result = super::send_demux_packet_seek_aware(
+                &video,
+                17,
+                &worker_clock,
+                &AtomicU8::new(state_code::BUFFERING),
+                &AtomicBool::new(false),
+                "video",
+                1,
+            );
+            finished.send(result).unwrap();
+        });
+        started.recv().unwrap();
+        output.lost(crate::video::audio_device::OutputFailure::DeviceLost(
+            "removed".into(),
+        ));
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !clock.audio_lane_lost() && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(clock.audio_lane_lost());
+        assert_eq!(queued.recv().unwrap(), 8);
+        assert!(matches!(
+            done.recv_timeout(Duration::from_secs(2)).unwrap(),
+            super::DemuxPacketSend::Sent
+        ));
+        assert_eq!(queued.recv().unwrap(), 17);
+        received.recv().unwrap();
+        super::observe_output_lane_end(&clock, &AtomicBool::new(false));
+        assert!(matches!(
+            received.recv_timeout(Duration::from_secs(2)).unwrap(),
+            EngineEvent::Audio(AudioEvent::AudioInactive)
+        ));
+        worker.join().unwrap();
+        output.close();
+    }
+
+    #[test]
+    fn output_loss_in_play_pause_seek_buffering_eos_and_track_switch_detaches_lane() {
+        for state in [
+            state_code::PLAYING,
+            state_code::PAUSED,
+            state_code::SEEKING,
+            state_code::BUFFERING,
+            state_code::EOF,
+        ] {
+            let serial = Arc::new(AtomicU64::new(0));
+            let clock = Arc::new(AvClock::new(1.0, serial.clone()));
+            let cancel = Arc::new(AtomicBool::new(false));
+            let (events, received) = bounded(1);
+            let output = fake_output(
+                &clock,
+                EngineEventSender::new(events.clone(), Arc::new(VideoUiWake::default())),
+            );
+            let handles = spawn_headless(
+                "multi.mkv",
+                Arc::clone(&clock),
+                Arc::clone(&cancel),
+                Arc::new(AtomicU8::new(state)),
+                events,
+            );
+            let info = handles
+                .info_rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .unwrap();
+            assert!(info.has_audio && info.has_video);
+            let mut actor = EngineActor::new(
+                OpenOptions {
+                    autoplay: state != state_code::PAUSED,
+                    ..Default::default()
+                },
+                serial,
+                Arc::clone(&clock),
+            );
+            actor.begin_loading();
+            actor.handle_decoder_event(DecoderEvent::InfoReceived {
+                epoch: 0,
+                duration_secs: info.duration_secs,
+                has_video: info.has_video,
+                has_audio: info.has_audio,
+            });
+            actor.handle_decoder_event(DecoderEvent::FirstFrameReady { epoch: 0, pts: 0.0 });
+            if state == state_code::PLAYING || state == state_code::PAUSED {
+                actor.handle_audio_event(AudioEvent::BufferReady {
+                    epoch: 0,
+                    pts: 0.0,
+                    wall_now: std::time::Instant::now(),
+                });
+                assert_eq!(
+                    actor.published_state_handle().load(Ordering::Acquire),
+                    state
+                );
+            }
+
+            let selection = handles
+                .audio_track_selection_rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+            if state == state_code::PLAYING {
+                clock.set_fallback_anchor(100.0);
+                clock.set_playing(true);
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                while !handles.audio_rx.is_full() && std::time::Instant::now() < deadline {
+                    while handles.video_rx.try_recv().is_ok() {}
+                    while received.try_recv().is_ok() {}
+                    std::thread::yield_now();
+                }
+                assert!(handles.audio_rx.is_full());
+            }
+            if state == state_code::SEEKING {
+                actor.handle_seek_request(1.0);
+                actor.handle_decoder_event(DecoderEvent::FirstFrameReady {
+                    epoch: clock.current_seek_serial(),
+                    pts: 1.0,
+                });
+            }
+            if state == state_code::EOF {
+                clock.note_audio_decoded_eos(0);
+                assert!(clock.begin_audio_tail(0));
+            }
+            selection.request(1);
+            output.lost(crate::video::audio_device::OutputFailure::DeviceLost(
+                "removed".into(),
+            ));
+
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let expected = if state == state_code::PAUSED {
+                state_code::PAUSED
+            } else {
+                state_code::PLAYING
+            };
+            let mut inactive_received = false;
+            while std::time::Instant::now() < deadline {
+                for event in received.try_iter() {
+                    match event {
+                        EngineEvent::Audio(event) => {
+                            inactive_received |= matches!(event, AudioEvent::AudioInactive);
+                            actor.handle_audio_event(event);
+                        }
+                        EngineEvent::Decoder(event) => actor.handle_decoder_event(event),
+                    }
+                }
+                while handles.video_rx.try_recv().is_ok() {}
+                if inactive_received
+                    && clock.audio_lane_lost()
+                    && actor.published_state_handle().load(Ordering::Acquire) == expected
+                {
+                    break;
+                }
+                std::thread::yield_now();
+            }
+            assert!(
+                inactive_received,
+                "demux must deliver AudioInactive, state={state}"
+            );
+            assert!(clock.audio_lane_lost(), "state={state}");
+            assert_eq!(
+                actor.published_state_handle().load(Ordering::Acquire),
+                expected,
+                "state={state}"
+            );
+            assert!(matches!(
+                output.state(),
+                crate::video::audio_device::OutputState::Lost(_)
+            ));
+            assert!(selection.active_snapshot().is_none());
+            assert_eq!(
+                selection.request(selection.snapshot().applied.stream_index),
+                AudioTrackRequestOutcome::Rejected
+            );
+            cancel.store(true, Ordering::Release);
+            output.close();
+        }
+    }
+
     fn fixture_path(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("testdata/audio-tracks")
@@ -11479,7 +12332,7 @@ pub(in crate::video) mod audio_track_fixture_tests {
                 }
             };
             match event {
-                EngineEvent::Decoder(event @ DecoderEvent::Failed { .. }) => {
+                EngineEvent::Decoder(event @ DecoderEvent::AudioLaneFailed { .. }) => {
                     actor.handle_decoder_event(event);
                     failed = true;
                     break;
@@ -11543,7 +12396,11 @@ pub(in crate::video) mod audio_track_fixture_tests {
         let (done_tx, done_rx) = bounded(1);
         let worker = std::thread::spawn(move || {
             started_tx.send(()).unwrap();
-            super::send_audio_only_lane_failed(&worker_cancel, &sender);
+            super::send_audio_only_lane_failed(
+                crate::video::engine::state::AudioLaneFailure::Decode,
+                &worker_cancel,
+                &sender,
+            );
             done_tx.send(()).unwrap();
         });
         started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
@@ -12961,5 +13818,241 @@ mod decoder_candidate_tests {
              iterations (expected {EXPECTED_TOTAL_LO}..{EXPECTED_TOTAL_HI}). \
              buggy formula 過小見積もりで delay 残留が発生していないか確認すること"
         );
+    }
+}
+
+#[cfg(test)]
+mod frame_step_unresolved_tests {
+    use super::*;
+    use crate::video::engine::{EngineEvent, state::DecoderEvent};
+    use crate::video::{EngineEventSender, VideoUiWake};
+    use std::sync::atomic::AtomicU64;
+    use std::time::Duration;
+
+    #[test]
+    fn frame_step_output_failure_preserves_clock_and_delivers_base_when_lane_full() {
+        for reason in [
+            "video_tx_full_cpu",
+            "gpu_resource_pressure",
+            "av_frame_copy_props",
+        ] {
+            let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+            clock.set_paused_position(7.0);
+            clock.request_frame_step_seek(0.0, 10.0, -1);
+            let serial = clock.current_seek_serial();
+            // The selected picture's PTS differs from base. The decode state may
+            // be dropped before output fails; only its copied base is delivered.
+            let mut step = FrameStepDecodeState {
+                base_secs: 10.0,
+                direction: -1,
+                previous: None,
+            };
+            let mut frame = ffmpeg_the_third::util::frame::video::Video::empty();
+            assert!(matches!(
+                step.select(&mut frame, 8.0),
+                FrameStepSelection::Skip
+            ));
+            assert!(matches!(
+                step.select(&mut frame, 10.0),
+                FrameStepSelection::Selected(8.0)
+            ));
+            let base = step.base_secs;
+            drop(step);
+            let (tx, rx) = bounded(1);
+            tx.send(EngineEvent::Decoder(DecoderEvent::FirstFrameReady {
+                epoch: 0,
+                pts: 0.0,
+            }))
+            .unwrap();
+            let sender = EngineEventSender::new(tx, Arc::new(VideoUiWake::default()));
+            let worker_clock = Arc::clone(&clock);
+            let (done_tx, done_rx) = bounded(1);
+            let worker = std::thread::spawn(move || {
+                let mut discard = None;
+                finish_unresolved_frame_step(
+                    &worker_clock,
+                    serial,
+                    base,
+                    FrameStepUnresolvedReason::OutputFailed(reason),
+                    &mut discard,
+                    &AtomicBool::new(false),
+                    &sender,
+                );
+                done_tx.send(discard).unwrap();
+            });
+            // Remains pending while full, rather than dropping the terminal event.
+            assert!(done_rx.recv_timeout(Duration::from_millis(50)).is_err());
+            rx.recv().unwrap();
+            assert!(
+                matches!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), EngineEvent::Decoder(DecoderEvent::FrameStepUnresolved { epoch, base: 10.0 }) if epoch == serial)
+            );
+            assert_eq!(
+                done_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+                Some(serial)
+            );
+            worker.join().unwrap();
+            assert!(!clock.is_seeking());
+            assert_eq!(clock.now_secs(), 7.0);
+            assert!(clock.seek_was_interrupted(serial));
+        }
+    }
+
+    #[test]
+    fn frame_step_no_candidate_terminal_preserves_clock_without_interrupting() {
+        let clock = AvClock::new(1.0, Arc::new(AtomicU64::new(0)));
+        clock.set_paused_position(7.0);
+        clock.request_frame_step_seek(0.0, 10.0, 1);
+        let serial = clock.current_seek_serial();
+        let (tx, rx) = bounded(1);
+        let sender = EngineEventSender::new(tx, Arc::new(VideoUiWake::default()));
+        let mut discard = None;
+        finish_unresolved_frame_step(
+            &clock,
+            serial,
+            10.0,
+            FrameStepUnresolvedReason::NoCandidateEos,
+            &mut discard,
+            &AtomicBool::new(false),
+            &sender,
+        );
+        assert!(!clock.is_seeking());
+        assert_eq!(clock.now_secs(), 7.0);
+        assert!(!clock.seek_was_interrupted(serial));
+        assert_eq!(discard, None);
+        assert!(
+            matches!(rx.try_recv().unwrap(), EngineEvent::Decoder(DecoderEvent::FrameStepUnresolved { epoch, base: 10.0 }) if epoch == serial)
+        );
+    }
+
+    #[test]
+    fn selected_frame_step_gpu_pressure_and_copy_props_failures_deliver_original_base() {
+        for gpu in [true, false] {
+            let clock = AvClock::new(1.0, Arc::new(AtomicU64::new(0)));
+            clock.set_paused_position(7.0);
+            clock.request_frame_step_seek(0.0, 10.0, -1);
+            let serial = clock.current_seek_serial();
+            let mut state = Some(FrameStepDecodeState::new(FrameStepDecodeSpec {
+                base_secs: 10.0,
+                direction: -1,
+            }));
+            let mut frame = ffmpeg_the_third::util::frame::video::Video::empty();
+            let mut base = 0.0;
+            let selection = select_frame_step_output(&mut state, &mut frame, 8.0, &mut base);
+            assert!(matches!(selection, FrameStepSelection::Skip));
+            // The same handoff is used before GPU output and after filtering.
+            // 10.2 keeps base (10.0), the selected PTS (8.0) and the input PTS apart.
+            let selection = select_frame_step_output(&mut state, &mut frame, 10.2, &mut base);
+            assert!(matches!(selection, FrameStepSelection::Selected(8.0)));
+            assert!(state.is_none());
+            let selected = matches!(selection, FrameStepSelection::Selected(_));
+            let (tx, rx) = bounded(1);
+            let events = EngineEventSender::new(tx, Arc::new(VideoUiWake::default()));
+            let mut discard = None;
+            let mut pending_clear = true;
+            let mut post_seek_sent = false;
+            // Inject operation results through the production operation wrappers;
+            // no D3D11 resource exhaustion or FFmpeg allocation failure is needed.
+            if gpu {
+                assert!(
+                    run_frame_step_gpu_output(
+                        || Err::<(), _>(()),
+                        |_| true,
+                        selected,
+                        base,
+                        &clock,
+                        serial,
+                        &mut discard,
+                        &mut pending_clear,
+                        &mut post_seek_sent,
+                        &AtomicBool::new(false),
+                        &events
+                    )
+                    .is_err()
+                );
+            } else {
+                assert_eq!(
+                    run_frame_step_copy_props(
+                        || -1,
+                        selected,
+                        base,
+                        &clock,
+                        serial,
+                        &mut discard,
+                        &mut pending_clear,
+                        &mut post_seek_sent,
+                        &AtomicBool::new(false),
+                        &events
+                    ),
+                    -1
+                );
+            }
+            assert!(
+                matches!(rx.try_recv().unwrap(), EngineEvent::Decoder(DecoderEvent::FrameStepUnresolved { epoch, base: 10.0 }) if epoch == serial)
+            );
+            assert!(!clock.is_seeking());
+            assert_eq!(clock.now_secs(), 7.0);
+            assert_eq!(discard, Some(serial));
+            assert!(!pending_clear);
+            assert!(post_seek_sent);
+            assert!(clock.seek_was_interrupted(serial));
+        }
+    }
+
+    #[test]
+    fn frame_step_no_candidate_eos_resolves_forward_and_held_reverse() {
+        ffmpeg_the_third::init().unwrap();
+        for direction in [1, -1] {
+            let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+            clock.set_paused_position(7.0);
+            clock.request_frame_step_seek(0.0, 10.0, direction);
+            let serial = clock.current_seek_serial();
+            let cancel = Arc::new(AtomicBool::new(false));
+            struct Cancel(Arc<AtomicBool>);
+            impl Drop for Cancel {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::Release);
+                }
+            }
+            let _cancel = Cancel(Arc::clone(&cancel));
+            let (tx, rx) = bounded(64);
+            let handles = spawn(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("testdata/video-deinterlace/interlaced-six.mkv"),
+                Arc::clone(&clock),
+                Arc::clone(&cancel),
+                48_000,
+                false,
+                crate::settings::VideoDeinterlaceMode::Off,
+                #[cfg(windows)]
+                None,
+                Arc::new(AtomicU8::new(
+                    crate::video::engine::actor::state_code::SEEKING,
+                )),
+                EngineEventSender::new(tx, Arc::new(VideoUiWake::default())),
+                Arc::new(AtomicU64::new(0)),
+                Arc::new(VideoDynamicState::default()),
+            );
+            handles
+                .info_rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let event = rx
+                    .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                    .unwrap();
+                if let EngineEvent::Decoder(DecoderEvent::FrameStepUnresolved { epoch, base }) =
+                    event
+                {
+                    assert_eq!((epoch, base), (serial, 10.0));
+                    break;
+                }
+            }
+            assert!(!clock.is_seeking());
+            assert_eq!(clock.now_secs(), 10.0);
+            assert!(!clock.seek_was_interrupted(serial));
+            assert!(handles.video_rx.is_empty());
+        }
     }
 }

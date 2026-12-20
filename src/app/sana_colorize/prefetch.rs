@@ -4,11 +4,18 @@ use super::*;
 impl App {
     pub(crate) fn ai_colorize_processing_label(&self) -> &'static str {
         if self
-            .sana_colorize
-            .service
-            .get()
-            .and_then(|service| service.as_ref().ok())
-            .is_some_and(|service| service.is_loading_sessions())
+            .ai_colorize_display_unit_pages()
+            .into_iter()
+            .any(|idx| {
+                self.ai_colorize_display_pending(idx)
+                    && self
+                        .effective_params(idx)
+                        .colorize
+                        .method
+                        .ai_model()
+                        .and_then(|model| self.sana_colorize.service_for(model))
+                        .is_some_and(|service| service.is_loading_sessions())
+            })
         {
             "AI 着色の準備中"
         } else {
@@ -19,6 +26,11 @@ impl App {
     fn ai_colorize_prefetch_page_state(&self, idx: usize) -> Option<FsPrefetchPageState> {
         if !self.ai_colorize_applies_to_page(idx) {
             return Some(FsPrefetchPageState::Ready);
+        }
+        let model = self.effective_params(idx).colorize.method.ai_model()?;
+        if self.ai_colorize_availability_for(model).kind != AiColorizeAvailabilityKind::Ready {
+            // A page that cannot run this model is not outstanding work.
+            return None;
         }
         let candidates = self.ai_colorize_entry_candidates(idx);
         let Some((_, entry)) = candidates
@@ -46,7 +58,15 @@ impl App {
         plan: &AiPrefetchPlan,
     ) -> Option<FsPrefetchIndicator> {
         if !self.ai_colorize_applies_to_page(fs_idx)
-            || self.ai_colorize_availability().kind != AiColorizeAvailabilityKind::Ready
+            || self
+                .effective_params(fs_idx)
+                .colorize
+                .method
+                .ai_model()
+                .is_none_or(|model| {
+                    self.ai_colorize_availability_for(model).kind
+                        != AiColorizeAvailabilityKind::Ready
+                })
             || self.ai_colorize_prefetch_page_state(fs_idx) == Some(FsPrefetchPageState::Active)
         {
             return None;

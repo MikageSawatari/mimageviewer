@@ -1136,7 +1136,7 @@ fn run_late_manual_case(
     // Real ParkedLive polling mounts A and drains its regular or Collection result.
     // New media opens use the established disconnected-output seam, never a native HWND.
     detached_placement::with_host_geometry_for_test(a, placement(false).outer, false, || {
-        crate::video::VideoPlayer::with_disconnected_opens_for_test(|| {
+        let _ = crate::video::VideoPlayer::with_disconnected_opens_for_test(|| {
             wait_for_late_case(&case, || {
                 app.poll_parked_live_detached_windows(&ctx);
                 app.with_viewer_context(c, |owner| {
@@ -1556,4 +1556,102 @@ pub(crate) fn prepare_f11_exchange(
             }
         });
     });
+}
+
+#[test]
+fn activation_1149_media_exchange_ends_old_native_press_before_next_video() {
+    use crate::ring_shortcut::{RightDragContext, RightDragMode, ViewerShortRightClickAction};
+    use crate::video::native_window::{
+        NativeVideoMouseButton, NativeVideoMouseButtonEvent, test_mouse_input_owner,
+    };
+    let mut app = setup_app_for_test();
+    let ctx = egui::Context::default();
+    let root = app.tmp.path().to_path_buf();
+    install_items(&mut app, &ctx, &root, false);
+    let (_window, reader) = activate_independent_media(&mut app, &ctx);
+    app.with_viewer_context(reader, |owner| {
+        let FsCacheEntry::Video { player, .. } = owner.fs_cache.get_mut(&0).unwrap() else {
+            unreachable!()
+        };
+        let _old_probe = player.install_native_ui_probe_for_test();
+        owner
+            .settings
+            .ring_shortcuts
+            .set_right_drag_mode(RightDragContext::VideoFullscreen, RightDragMode::Disabled);
+        owner
+            .settings
+            .ring_shortcuts
+            .set_viewer_short_right_click_action(
+                RightDragContext::VideoFullscreen,
+                ViewerShortRightClickAction::CloseFullscreen,
+            );
+        let down = NativeVideoMouseButtonEvent {
+            receipt: crate::mouse_seek_debug::test_receipt(1149),
+            owner: test_mouse_input_owner(),
+            button: NativeVideoMouseButton::Right,
+            down: true,
+            double_click: false,
+            x: 320,
+            y: 180,
+            shift: false,
+            ctrl: false,
+            #[cfg(feature = "test-script")]
+            smoke_metadata: None,
+        };
+        owner.handle_native_video_mouse_button(&ctx, 0, down);
+        assert!(matches!(
+            owner.native_video_secondary_press_start,
+            NativeVideoSecondaryPress::Pending { .. }
+        ));
+        // Deterministic old press age: no desktop input or wait.
+        if let NativeVideoSecondaryPress::Pending { at, .. } =
+            &mut owner.native_video_secondary_press_start
+        {
+            *at -= std::time::Duration::from_secs(1);
+        }
+        install_still(owner, &ctx, 2);
+        resolve_navigation(owner, &ctx, Some(2), true);
+        assert_eq!(owner.fullscreen_idx, Some(2));
+        assert_eq!(
+            owner.native_video_secondary_press_start,
+            NativeVideoSecondaryPress::Idle
+        );
+        assert!(owner.native_video_last_move_client.is_none());
+        owner.close_fullscreen_now_for_destination(
+            FsMetadataBoundary::Manual,
+            FullscreenCloseDestination::CurrentList,
+        );
+        let _ = crate::video::VideoPlayer::with_disconnected_opens_for_test(|| {
+            owner.open_fullscreen(1, HistoryTrigger::UserChosen);
+        });
+        install_media(owner, 1);
+        let FsCacheEntry::Video { player, .. } = owner.fs_cache.get_mut(&1).unwrap() else {
+            unreachable!()
+        };
+        let _next_probe = player.install_native_ui_probe_for_test();
+        assert_eq!(owner.fullscreen_idx, Some(1));
+        owner.maybe_open_native_video_secondary_long_press_menu(&ctx, 1);
+        assert!(owner.fs_context_menu_idx.is_none());
+        // An old output's late release cannot operate the next video's Root fallback.
+        assert!(
+            owner
+                .handle_native_video_output_event(
+                    &ctx,
+                    0,
+                    0,
+                    crate::video::NativeVideoOutputEvent::Window(
+                        crate::video::native_window::NativeVideoWindowEvent::MouseButton(
+                            NativeVideoMouseButtonEvent {
+                                down: false,
+                                ..down
+                            }
+                        )
+                    )
+                )
+                .is_none()
+        );
+        assert_eq!(owner.fullscreen_idx, Some(1));
+        assert!(owner.fs_context_menu_idx.is_none());
+    })
+    .unwrap();
 }

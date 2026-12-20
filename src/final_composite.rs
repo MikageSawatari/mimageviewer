@@ -19,8 +19,8 @@ pub(crate) use colorize_statistics::{
 
 use crate::ai::sana_colorize::{
     AiColorizeResult,
+    compose::{AiCompose, compose_ai},
     input::SanaInput,
-    key::AiColorizeKey,
     service::{
         Admission, AiColorizeTicket, ClosedReason, Priority, SanaColorizeService,
         SubscriptionPriority, TicketState, Waker,
@@ -96,6 +96,7 @@ pub(crate) enum AiColorizeStage {
         input: SanaInputSource,
         tags: AiColorizeTags,
         mix: u8,
+        compose: AiCompose,
         service: Arc<SanaColorizeService>,
         wait: AiColorizeWait,
     },
@@ -104,6 +105,7 @@ pub(crate) enum AiColorizeStage {
     Finish {
         result: Arc<AiColorizeResult>,
         mix: u8,
+        compose: AiCompose,
     },
 }
 
@@ -191,7 +193,13 @@ impl FinalCompositePlan {
         if let AiColorizeStage::Run { input, .. } = &mut self.ai_colorize
             && matches!(input, SanaInputSource::FromEditInWorker)
         {
-            *input = SanaInputSource::Ready(Arc::new(SanaInput::from_edit_result(edit)));
+            *input = SanaInputSource::Ready(Arc::new(SanaInput::from_edit_result_with_kind(
+                edit,
+                self.colorize
+                    .method
+                    .ai_model()
+                    .expect("AI input requires an AI method"),
+            )));
         }
     }
 }
@@ -353,8 +361,7 @@ pub(crate) fn execute_final_composite(
     let stage_started = std::time::Instant::now();
     let mut lut_applied = false;
     let (colorized, ai_colorize) = if matches!(&plan.ai_colorize, AiColorizeStage::Finish { .. })
-        || (timing.colorize_applicability.applies
-            && plan.colorize.method == crate::colorize::ColorizeMethod::Ai)
+        || (timing.colorize_applicability.applies && plan.colorize.method.is_ai())
     {
         match execute_ai_colorize_stage(Arc::clone(&sharpened), plan.ai_colorize, cancel) {
             Some(result) => result,
@@ -399,28 +406,49 @@ fn execute_ai_colorize_stage(
     stage: AiColorizeStage,
     cancel: &AtomicBool,
 ) -> Option<(Arc<egui::ColorImage>, AiColorizeOutcome)> {
-    let (input, tags, mix, service, wait) = match stage {
+    let (input, tags, mix, compose, service, wait) = match stage {
         AiColorizeStage::NotApplicable => return Some((base, AiColorizeOutcome::NotApplicable)),
         AiColorizeStage::Skipped(availability) => {
             return Some((base, AiColorizeOutcome::Skipped(availability)));
         }
-        AiColorizeStage::Finish { result, mix } => {
-            let pixels = Arc::new(crate::ai::sana_colorize::compose::compose(
-                &base, &result, mix,
-            ));
+        AiColorizeStage::Finish {
+            result,
+            mix,
+            compose,
+        } => {
+            let pixels = Arc::new(compose_ai(compose, &base, &result, mix));
             return Some((pixels, AiColorizeOutcome::Applied(result)));
         }
         AiColorizeStage::Run {
             input,
             tags,
             mix,
+            compose,
             service,
             wait,
-        } => (input, tags, mix, service, wait),
+        } => (input, tags, mix, compose, service, wait),
     };
     let input = match input {
-        SanaInputSource::Ready(input) => input,
-        SanaInputSource::FromEdit(edit) => Arc::new(SanaInput::from_edit_result(&edit)),
+        SanaInputSource::Ready(input) => {
+            if input.kind != service.input_kind() {
+                crate::logger::log(format!(
+                    "[AI colorize] page input kind mismatch: input={:?}, plan={:?}",
+                    input.kind,
+                    service.input_kind()
+                ));
+                debug_assert_eq!(
+                    input.kind,
+                    service.input_kind(),
+                    "AI input kind must match its plan"
+                );
+                return Some((base, AiColorizeOutcome::NotApplicable));
+            }
+            input
+        }
+        SanaInputSource::FromEdit(edit) => Arc::new(SanaInput::from_edit_result_with_kind(
+            &edit,
+            service.input_kind(),
+        )),
         SanaInputSource::FromEditInWorker => {
             return Some((
                 base,
@@ -435,7 +463,7 @@ fn execute_ai_colorize_stage(
     {
         return None;
     }
-    let key = AiColorizeKey::new(&input, tags, crate::sana_colorize_addon::MODEL_ID);
+    let key = service.key_for(&input, tags);
     let (admission, revision) = service.admission_snapshot();
     if !matches!(admission, Admission::Accepting(_)) {
         return Some((
@@ -482,9 +510,7 @@ fn execute_ai_colorize_stage(
         }
     };
     let pixels = if let AiColorizeOutcome::Applied(result) = &outcome {
-        Arc::new(crate::ai::sana_colorize::compose::compose(
-            &base, result, mix,
-        ))
+        Arc::new(compose_ai(compose, &base, result, mix))
     } else {
         base
     };
@@ -584,6 +610,245 @@ mod tests {
     }
 
     #[test]
+    fn ai_colorize_v6_immediate_finish_and_blocking_share_pixels_and_key() {
+        use crate::ai::sana_colorize::input::AiColorizeInputKind;
+        use crate::colorize::ColorizeMethod;
+        let base = Arc::new(egui::ColorImage::new(
+            [3, 2],
+            vec![
+                egui::Color32::BLACK,
+                egui::Color32::WHITE,
+                egui::Color32::from_gray(120),
+                egui::Color32::from_rgba_unmultiplied(90, 90, 90, 128),
+                egui::Color32::TRANSPARENT,
+                egui::Color32::from_gray(200),
+            ],
+        ));
+        let result = Arc::new(AiColorizeResult {
+            w: 2,
+            h: 1,
+            rgb: vec![210, 40, 75, 60, 180, 95],
+        });
+        for method in [
+            ColorizeMethod::Ai,
+            ColorizeMethod::LightV6Chroma,
+            ColorizeMethod::LightV6Rgb,
+        ] {
+            let kind = method.ai_model().unwrap();
+            let compose = method.ai_compose().unwrap();
+            let (service, _) = crate::ai::sana_colorize::service::test_ticket_for_kind_for_test(
+                TicketState::Waiting,
+                kind,
+            );
+            let input = Arc::new(SanaInput::from_edit_result_with_kind(&base, kind));
+            let tags = AiColorizeTags::default();
+            let key = service.key_for(&input, tags);
+            service.seed_memory_for_test(key, Arc::clone(&result));
+            let other_tags = AiColorizeTags { mood: 1, ..tags };
+            if kind == AiColorizeInputKind::LightV6 {
+                assert_eq!(key, service.key_for(&input, other_tags));
+            } else {
+                assert_ne!(key, service.key_for(&input, other_tags));
+            }
+            let expected = compose_ai(compose, &base, &result, 63);
+            for route in 0..3 {
+                let mut plan = ai_colorize_plan();
+                plan.colorize.method = method;
+                plan.post_filter = crate::adjustment::PostFilter::WarmTone;
+                plan.ai_colorize = if route == 2 {
+                    AiColorizeStage::Finish {
+                        result: Arc::clone(&result),
+                        mix: 63,
+                        compose,
+                    }
+                } else {
+                    AiColorizeStage::Run {
+                        input: if route == 0 {
+                            SanaInputSource::Ready(Arc::clone(&input))
+                        } else {
+                            SanaInputSource::FromEdit(Arc::clone(&base))
+                        },
+                        tags,
+                        mix: 63,
+                        compose,
+                        service: Arc::clone(&service),
+                        wait: if route == 0 {
+                            AiColorizeWait::NonBlocking {
+                                priority: service.priority_owner(Priority::Background),
+                                waker: None,
+                            }
+                        } else {
+                            AiColorizeWait::Blocking {
+                                cancel: Arc::new(AtomicBool::new(false)),
+                            }
+                        },
+                    }
+                };
+                let FinalCompositeResult::Ready {
+                    pixels,
+                    ai_colorize,
+                    ..
+                } = execute_final_composite(Arc::clone(&base), plan, &AtomicBool::new(false))
+                else {
+                    panic!("uncancelled route must complete");
+                };
+                let AiColorizeOutcome::Applied(applied) = ai_colorize else {
+                    panic!("cached result must apply");
+                };
+                assert!(Arc::ptr_eq(&result, &applied));
+                assert_eq!(
+                    *pixels,
+                    crate::post_filter::apply(&expected, crate::adjustment::PostFilter::WarmTone),
+                    "{method:?}, route={route}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn light_v6_blocking_executor_waits_for_inference_and_uses_rgb() {
+        use crate::ai::sana_colorize::input::AiColorizeInputKind;
+        let (service, entered, resume) =
+            crate::ai::sana_colorize::service::gated_service_for_kind_for_test(
+                AiColorizeInputKind::LightV6,
+            );
+        service.set_admission(Admission::Accepting("light-v6-blocking-test".into()));
+        let edit = Arc::new(egui::ColorImage::filled(
+            [8, 6],
+            egui::Color32::from_gray(80),
+        ));
+        let base = Arc::new(egui::ColorImage::filled(
+            [8, 6],
+            egui::Color32::from_gray(120),
+        ));
+        let mut plan = ai_colorize_plan();
+        plan.colorize.method = crate::colorize::ColorizeMethod::LightV6Rgb;
+        plan.ai_colorize = AiColorizeStage::Run {
+            input: SanaInputSource::FromEdit(edit),
+            tags: Default::default(),
+            mix: 100,
+            compose: AiCompose::Rgb,
+            service,
+            wait: AiColorizeWait::Blocking {
+                cancel: Arc::new(AtomicBool::new(false)),
+            },
+        };
+        let worker_base = Arc::clone(&base);
+        let worker = std::thread::spawn(move || {
+            execute_final_composite(worker_base, plan, &AtomicBool::new(false))
+        });
+        entered
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        resume.send(()).unwrap();
+        let FinalCompositeResult::Ready {
+            pixels,
+            ai_colorize: AiColorizeOutcome::Applied(result),
+            ..
+        } = worker.join().unwrap()
+        else {
+            panic!("blocking executor completes with the inferred result");
+        };
+        assert_eq!(*pixels, compose_ai(AiCompose::Rgb, &base, &result, 100));
+        assert_ne!(*pixels, compose_ai(AiCompose::Chroma, &base, &result, 100));
+    }
+
+    #[test]
+    fn light_v6_edit_worker_uses_plan_input_kind() {
+        use crate::ai::sana_colorize::input::AiColorizeInputKind;
+        let (service, _) = crate::ai::sana_colorize::service::test_ticket_for_kind_for_test(
+            TicketState::Waiting,
+            AiColorizeInputKind::LightV6,
+        );
+        let edit = Arc::new(egui::ColorImage::filled(
+            [8, 6],
+            egui::Color32::from_rgb(80, 120, 200),
+        ));
+        let mut plan = ai_colorize_plan();
+        plan.colorize.method = crate::colorize::ColorizeMethod::LightV6Rgb;
+        plan.ai_colorize = AiColorizeStage::Run {
+            input: SanaInputSource::FromEditInWorker,
+            tags: Default::default(),
+            mix: 100,
+            compose: AiCompose::Rgb,
+            service,
+            wait: AiColorizeWait::Blocking {
+                cancel: Arc::new(AtomicBool::new(false)),
+            },
+        };
+        plan.resolve_sana_input_from_edit(&edit);
+        let AiColorizeStage::Run {
+            input: SanaInputSource::Ready(input),
+            ..
+        } = plan.ai_colorize
+        else {
+            panic!("worker must resolve input");
+        };
+        assert_eq!(
+            *input,
+            SanaInput::from_edit_result_with_kind(&edit, AiColorizeInputKind::LightV6)
+        );
+    }
+
+    #[test]
+    fn light_v6_ready_input_kind_mismatch_is_terminal() {
+        use crate::ai::sana_colorize::input::AiColorizeInputKind;
+        for kind in [AiColorizeInputKind::Sana, AiColorizeInputKind::LightV6] {
+            let (service, _) = crate::ai::sana_colorize::service::test_ticket_for_kind_for_test(
+                TicketState::Waiting,
+                kind,
+            );
+            let base = Arc::new(egui::ColorImage::filled(
+                [4, 4],
+                egui::Color32::from_gray(120),
+            ));
+            let wrong_kind = match kind {
+                AiColorizeInputKind::Sana => AiColorizeInputKind::LightV6,
+                AiColorizeInputKind::LightV6 => AiColorizeInputKind::Sana,
+            };
+            let stage = AiColorizeStage::Run {
+                input: SanaInputSource::Ready(Arc::new(SanaInput::from_edit_result_with_kind(
+                    &base, wrong_kind,
+                ))),
+                tags: Default::default(),
+                mix: 100,
+                compose: AiCompose::Rgb,
+                service: Arc::clone(&service),
+                wait: AiColorizeWait::Blocking {
+                    cancel: Arc::new(AtomicBool::new(false)),
+                },
+            };
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                execute_ai_colorize_stage(Arc::clone(&base), stage, &AtomicBool::new(false))
+            }));
+            if cfg!(debug_assertions) {
+                let panic = outcome
+                    .err()
+                    .expect("debug builds assert the broken invariant");
+                let message = panic
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| panic.downcast_ref::<&str>().copied())
+                    .expect("assertion panic contains text");
+                assert!(
+                    message.starts_with(
+                        "assertion `left == right` failed: AI input kind must match its plan"
+                    ),
+                    "unexpected panic: {message}"
+                );
+            } else {
+                let (pixels, outcome) = outcome.unwrap().unwrap();
+                assert!(Arc::ptr_eq(&pixels, &base));
+                assert!(matches!(outcome, AiColorizeOutcome::NotApplicable));
+            }
+            assert!(
+                service.active_key_for_test().is_none(),
+                "mismatch must never submit or rebuild input"
+            );
+        }
+    }
+
+    #[test]
     fn ai_colorize_worker_input_is_resolved_only_from_edit_boundary() {
         let (service, _) =
             crate::ai::sana_colorize::service::test_ticket_for_test(TicketState::Waiting);
@@ -600,6 +865,7 @@ mod tests {
             input: SanaInputSource::FromEditInWorker,
             tags: AiColorizeTags::default(),
             mix: 100,
+            compose: AiCompose::Chroma,
             service,
             wait: AiColorizeWait::NonBlocking {
                 priority: Priority::Background.into(),
@@ -651,6 +917,7 @@ mod tests {
         plan.ai_colorize = AiColorizeStage::Finish {
             result: Arc::clone(&result),
             mix: 63,
+            compose: AiCompose::Chroma,
         };
         // Independent oracle keeps composition and both tail stages covered
         // after removing the unused second finishing executor.
@@ -711,6 +978,7 @@ mod tests {
                         plan.ai_colorize = AiColorizeStage::Finish {
                             result: Arc::clone(&result),
                             mix: 63,
+                            compose: AiCompose::Chroma,
                         };
                     }
                     let FinalCompositeResult::Ready { pixels, timing, .. } =
@@ -742,6 +1010,7 @@ mod tests {
             input: SanaInputSource::FromEdit(Arc::clone(&base)),
             tags: AiColorizeTags::default(),
             mix: 100,
+            compose: AiCompose::Chroma,
             service,
             wait: AiColorizeWait::Blocking {
                 cancel: Arc::new(AtomicBool::new(true)),
@@ -791,6 +1060,7 @@ mod tests {
                 rgb: vec![255, 0, 0],
             }),
             mix: 100,
+            compose: AiCompose::Chroma,
         };
         let FinalCompositeResult::Ready {
             pixels,
@@ -835,6 +1105,7 @@ mod tests {
             input: SanaInputSource::FromEditInWorker,
             tags: Default::default(),
             mix: 100,
+            compose: AiCompose::Chroma,
             service: Arc::clone(&gated),
             wait: AiColorizeWait::NonBlocking {
                 priority: Priority::Background.into(),
@@ -881,6 +1152,7 @@ mod tests {
             input: SanaInputSource::FromEditInWorker,
             tags: Default::default(),
             mix: 100,
+            compose: AiCompose::Chroma,
             service: failing,
             // Wait for the fixture runner's failure; a racing nonblocking peek
             // could legitimately still return Pending instead of Failed.

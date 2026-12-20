@@ -3517,6 +3517,7 @@ impl ContainerEngine {
         Ok((payload, admission))
     }
 
+    #[cfg(test)]
     pub(super) fn qualified_write_payload(
         &self,
         request: RemoteWriteRequest,
@@ -3646,6 +3647,7 @@ impl ContainerEngine {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn composition_write_admission(
         &self,
         request: &RemoteWriteRequest,
@@ -3837,6 +3839,7 @@ impl ContainerEngine {
         }
     }
 
+    #[cfg(test)]
     fn validate_write_request_admitted(
         &self,
         request: &mut RemoteWriteRequest,
@@ -4671,6 +4674,7 @@ impl ContainerEngine {
         })
     }
 
+    #[cfg(test)]
     fn recompute_folder_listing(
         &self,
         folder: &Path,
@@ -4688,6 +4692,7 @@ impl ContainerEngine {
         crate::folder_order::FolderOrderListingInput::read_worker(handle.as_ref(), folder)
     }
 
+    #[cfg(test)]
     fn recompute_folder_listing_with_rating_read(
         &self,
         folder: &Path,
@@ -6895,6 +6900,7 @@ impl ContainerEngine {
         }
     }
 
+    #[cfg(test)]
     fn container_open_mode(&self, auto_open: bool) -> ContainerOpenMode {
         self.container_open_mode_with_listing(auto_open, &self.settings)
     }

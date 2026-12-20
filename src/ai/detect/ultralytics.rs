@@ -229,7 +229,7 @@ fn detect_with_radius(
     check_detector_file(detector)?;
     let result = runtime
         .with_external_session_traced(&detector.key.path, trace_label, |session| {
-            Ok((|| {
+            let result = (|| {
                 check_cancel(cancel)?;
                 // The runtime may have waited for another detector while the file was replaced.
                 check_detector_file(detector)?;
@@ -296,7 +296,8 @@ fn detect_with_radius(
                 post.count = output.detections.len();
                 check_cancel(cancel)?;
                 Ok(output)
-            })())
+            })();
+            Ok(super::observe_inference_result(runtime, result))
         })
         .map_err(DetectError::LoadFailed)??;
     check_cancel(cancel)?;

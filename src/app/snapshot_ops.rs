@@ -387,6 +387,7 @@ impl App {
                 });
             if discard {
                 if let Some(pending) = self.native_video_source_swap_pending.take() {
+                    self.reset_native_video_input_press_state();
                     pending.native_output.set_navigation_preview(None);
                     if pending.reason == "tile" {
                         self.video_tile_state = None;
@@ -1016,39 +1017,60 @@ impl App {
     /// - Ctrl+G aggregated view 表示中 (= drill-down 前で SearchContainer 一覧)
     /// - Ctrl+F の pending 入力中 (= dirty で確定前)
     /// - Ctrl+S の pending 入力中
-    pub(crate) fn snapshot_button_disabled_reason(&self) -> Option<&'static str> {
+    pub(crate) fn snapshot_button_disabled_reason(&self) -> Option<String> {
         // snapshot 解除中は判定をしない (= 解除ボタン側として常に enabled)
         if self.is_snapshot_active() {
             return None;
         }
         // Ctrl+G ストリーミング中 (= worker が active)
         if self.global_search.pending.is_some() && !self.global_search.done {
-            return Some("Ctrl+G の結果取得中は使用不可 (取得完了後にお試しください)");
+            return Some(format!(
+                "{}結果取得中は使用不可 (取得完了後にお試しください)",
+                self.keymap.ui_hint_prefix(
+                    crate::keymap::KeyAction::GlobalMetadataSearch,
+                    "",
+                    " の"
+                )
+            ));
         }
         // Ctrl+G aggregated view (= drill-down 前のコンテナ一覧)
         if self.global_search.active
             && self.global_search.drill.is_none()
             && self.global_search.aggregate
         {
-            return Some("集約表示中はスナップショットできません (コンテナを開いてください)");
+            return Some(
+                "集約表示中はスナップショットできません (コンテナを開いてください)".to_owned(),
+            );
         }
         // Ctrl+G dirty (= query が last_executed と異なる、入力中で結果未確定)
         if self.global_search.active
             && !self.global_search.draft().is_empty()
             && self.global_search.draft() != self.global_search.last_executed
         {
-            return Some("検索結果の確定後にお試しください (Ctrl+G)");
+            return Some(self.keymap.ui_action_parenthesis_label(
+                "検索結果の確定後にお試しください",
+                crate::keymap::KeyAction::GlobalMetadataSearch,
+            ));
         }
         // Ctrl+F (= text search) の pending: search_pending が None になるまで待つ
         if self.search_pending.is_some() {
-            return Some("検索結果の確定後にお試しください (Ctrl+F)");
+            return Some(self.keymap.ui_action_parenthesis_label(
+                "検索結果の確定後にお試しください",
+                crate::keymap::KeyAction::GlobalLocalSearch,
+            ));
         }
         // Ctrl+S (= favsearch) の dirty / pending
         if self.favsearch_pending.is_some() || self.favsearch.input_quiet.is_some() {
-            return Some("検索結果の確定後にお試しください (Ctrl+S)");
+            return Some(self.keymap.ui_action_parenthesis_label(
+                "検索結果の確定後にお試しください",
+                crate::keymap::KeyAction::GlobalFavSearch,
+            ));
         }
         if self.favsearch.active && self.favsearch.query != self.favsearch.last_executed {
-            return Some("検索結果の確定後にお試しください (Ctrl+S)");
+            return Some(self.keymap.ui_action_parenthesis_label(
+                "検索結果の確定後にお試しください",
+                crate::keymap::KeyAction::GlobalFavSearch,
+            ));
         }
         None
     }

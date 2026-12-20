@@ -2,44 +2,47 @@
 
 ## AI 着色サービス (§1.1020)
 
-App 共通の `SanaColorizeService` は `Mutex + Condvar` の投入順の 1 列と常駐 `ai-colorize-worker` 1 本を持つ。
+App の process 共通 holder は Sana / LightV6 ごとに独立した `SanaColorizeService` を持つ。
+各サービスが `Mutex + Condvar` の投入順の 1 列と常駐 worker 1 本を所有し、受付・revision・実行中・待ち件数・セッション寿命をモデル間で共有しない。
 優先度は購読ごとの `SubscriptionPriority` が所有する。worker は次の取り出し境界で待ち依頼と生きた Weak ticket 購読を一度走査し、
 Display の購読は「表示単位の世代 + 単位内の読む順の順位」を持つ。context 所有の `FinalCompositeCache` 内の持ち主だけが、
 items 世代と完成した表示ページの並びを照合し、変わったときにプロセス共通の連番から世代を取得する。
 新世代は残る Display ページを含む単位全体へ配り直し、同世代の値は保つ。表示セッション終了では持ち主を終了し、park / mount では保持する。
 依頼ごとの生きた Display 購読のうち最優先の値を比較し、新世代を先、同世代では小さい順位を先、同値は投入順に選ぶ。
 Display が無ければ Background を FIFO で選ぶ。サービスはページ番号や画面の左右を判断しない。
-値の変更は列の移動や実行中の中断をせず、単位全体を一度の queue mutex 境界で更新して worker を一度だけ起こす。
+値の変更は列の移動や実行中の中断をせず、表示単位の購読 owner を所有サービス別に分け、それぞれ一度の queue mutex 境界で更新して worker を一度だけ起こす。購読 owner は 1 つのサービスだけに属するが、診断専用 owner はどのサービスにも属さず、サービスのキュー更新に混ぜない。
 最終合成の pending・計画・ticket・未採用の結果・entry は同じ持ち主を引き継ぐ。mounted context は完成した表示計画からフレームごと 1 回、
 自身の pending / cache だけを表示単位へ同期する。ページ送りは既存の見開き構成、連結読みは配置計画の `unit_id` (段) と構成由来の `reading_rank` を使い、
 各ページの描画用 lookup 前に公開する。個別 lookup は優先度を変更しない。新規 job は未bindの持ち主を確定済みの世代・順位で初期化し、未確定ページは Background とする。
 画面順の `presentation` と並行する `ContinuousReadingUnitSpec::reading_ranks` が構成の読む順を保持し、許可投影・index remap 後も各配置ページへ引き継ぐ。idx の大小は読む順として使わない。
 優先度の Arc だけでは購読の生存を延ばさず、別 context の同じ鍵の購読を降格しない。
-共通のセッション読み込みは 512×768 のゼロ入力で 5 グラフを各 1 回慣らしてから成功し、慣らしも `session_load` の計測に含む。
+Sana のセッション読み込みは 512×768 のゼロ入力で 5 グラフを各 1 回慣らしてから成功し、慣らしも `session_load` の計測に含む。
 同じ内容アドレスの要求を相乗りさせ、各購読者の ticket slot を `Weak` で持つ。slot の `OnceLock` に終端結果を公開し、
-UI の `state()` は待たない。ticket を全て落とした要求は step 境界で放棄し、後の同鍵要求は新しい要求になる。
+UI の `state()` は待たない。ticket を全て落とした要求は Sana の step 境界 / V6 の推論境界で放棄し、後の同鍵要求は新しい要求になる。
 購読の優先度を更新しても列は動かさず、worker が次の取り出しで生きた購読の値を評価する。
 終端は受付時に固定した Context/ViewportId へ repaint する。
 サービスは context を書き換えず、停止中の context も entry の ticket から再開時に終端を読める。
 
-受付は `Accepting(pack_root) / Suspended(Remote) / Closed(reason)`。App の `derive_admission` が AI 機能モード・
-導入 snapshot・削除予約・DirectML 利用不可・Remote の状態から一か所で導出する。起動時は `Closed(Checking)`。
+受付は `Accepting(pack_root) / Suspended(Remote) / Closed(reason)`。App が AI 機能モード・
+導入 snapshot・削除予約・DirectML 利用不可・Remote の状態からモデル別に導出する。Sana は高画質のみ、V6 は軽量・高画質で受け付ける。起動時は `Closed(Checking)`。
+V6 は導入済みかつ必要なときだけ DisplayProbe を要求し、Checking 中はサービスを構築せず holder が Closed(Checking) を返す。
+Ready なら DirectML、Unavailable なら CPU を runner 構築時に決め、プロセス中は変更しない。実行先は runner だけが持ち、Accepting には追加しない。
 `set_admission` は同じキューロックで受付を止め、revision を進め、待ち行列を Cancelled にする。
-実行中の ticket は step 境界まで Waiting を保ち、その境界で Cancelled になる。停止後の遅い submit は Rejected になり、
+実行中の ticket は Sana の step 境界 / V6 の推論境界まで Waiting を保ち、その境界で Cancelled になる。停止後の遅い submit は Rejected になり、
 入力作成中の worker から新しい要求が入り込まない。表示の利用可否 `(kind, revision)` を final composite の鍵へ入れるため、
 モードが元に戻っても旧 Cancelled entry は再利用されない。推論結果の内容アドレスには revision を入れない。
-DirectML provider の作成失敗は起動中固定の Closed、モデル・推論の失敗は鍵ごとの Failed として記録し、同じ起動中に再試行しない。
+Sana の DirectML provider の作成失敗は起動中固定の Closed、モデル・推論の失敗は鍵ごとの Failed として記録し、同じ起動中に再試行しない。
 
-セッションの作成・解放・推論とディスク I/O 中はキューロックを持たない。5 グラフの動的寸法 DirectML セッションは worker 専有で、
-CPU だけのセッションへの fallback はしない。セッションの保持期限は worker だけが所有し、全画面の開閉や context の mount / park には依存しない。
-`DisplayAdjust` の 6 系統 (単体・一括書き出し、外部ツール、画像結合、編集コピー、本への追加) は、操作全体で RAII の `ExportLease` を持つ。
-最初の submit より前に同じ mutex の下で取得し、最後の guard の返却で worker を起こす。各ページでは取り直さない。
+セッションの作成・解放・推論とディスク I/O 中はキューロックを持たない。Sana の 5 グラフの動的寸法 DirectML セッションは専用 worker が所有し、CPU だけのセッションへの fallback はしない。V6 は別 worker が構築時に決めた実行先を使い、DirectML 作成失敗を CPU で再試行しない。
+セッションの保持期限は各 worker だけが所有し、全画面の開閉や context の mount / park には依存しない。
+`DisplayAdjust` の 6 系統 (単体・一括書き出し、外部ツール、画像結合、編集コピー、本への追加) は、操作全体で共通の `AiColorizeExportLeases` を持つ。
+使用するモデルごとに最大 1 個の RAII `ExportLease` を最初の submit より前に取得し、最後の guard の返却で該当 worker を起こす。各ページでは取り直さず、未使用モデルには取得しない。
 最後の推論終了または着色有効・Ready の表示単位の変化から固定 60 秒、新しい依頼が無く `export_leases==0` なら全セッションを解放する。
 成功・失敗・取消のどの場合も推論の戻りで時計を更新する。App は完成した表示単位の世代が進んだときだけ `note_display_activity` を送り、
 キャッシュ済みページを含めて延長する。同じ単位の repaint・lookup 自体・書き出し等の非表示経路では延長しない。
 worker だけが保持時計を書き、キューと同じ mutex 内のセッション情報を見て通知を受け付ける。未ロード・受付停止中は無視する。
 通知は時刻付きで合流させ、lease 0・実行中の要求なしの期限待ちだけを Condvar で起こす。worker は待ち・解放判定の前に同じ mutex の下で消費し、
-後で届いた古い時刻で推論終了の時計を巻き戻さない。lease 中に処理を延期しても通知の時刻を用いる。全 context が同じセッションを共有するため、どの表示変化でも延長する。
+後で届いた古い時刻で推論終了の時計を巻き戻さない。lease 中に処理を延期しても通知の時刻を用いる。同じモデルを使う全 context がそのセッションを共有するため、いずれの context の表示変化でも該当モデルの期限を延長する。
 保存済みページだけを読み進めた後の再ロード (利用者の試用ログで約 5.4〜5.7 秒) を避けるための 2026-12-10 利用者決定 (§15.5)。
 ロード成功後に推論前で取り消された場合はロード完了を起点にする。lease 返却では数え直さず、期限を過ぎていればその時点で解放する。
 worker は依頼が無いとき、解放可能なセッションがあれば Condvar の期限待ち、なければ通常の通知待ちを使う。ポーリングはしない。
@@ -47,16 +50,18 @@ Closed または pack の変更では既存の取消境界後に旧セッショ�
 lease は受付停止やアプリ終了を妨げず、UI で解放・join を待たない。
 
 書き出し worker は `BookAiColorizeSnapshot::resolve` から `wait_admission_blocking` を呼び、受付自身の Condvar で Checking の終わりを待つ。
-アドオン snapshot の確定を別に待たず、同じ確定値を実行と実体化指紋へ使う。着色は Background の Blocking ticket で待ち、
+V6 のサービス未構築時は holder の provider 確定を待ち、その後受付を待つ。同じ確定値を実行と実体化指紋へ使う。着色は選択モデルのサービスの Background / Blocking ticket で待ち、
 取消・拒否・失敗の終端ならそのページを AI 着色なしとして既存の件数通知へ載せる (操作自体の取消は既存の全体取消)。
 再試行・受付の回復待ち・ページの書き直しはしない。編集コピーと本への追加も既存の非モーダル動作を保つ。
 
 導入完了の poll と `reconcile_sana_colorize_service` は `service_app_logic` で `service_remote_session` より前に進める。
 描画や取得画面の寿命に依存しないため、全窓をトレイへ隠しても Checking の確定と受付・解放が進む。
-Remote barrier の開始境界も同じ reconcile を呼び、受付を Suspended にしてから `pending_count` (表示列・背景列・実行中) を読む。
+Remote barrier の開始境界も同じ reconcile を呼び、両モデルの受付を再導出する。利用可能なモデルは Suspended になり、モード制限・DirectML 利用不可・未導入・削除予約中などで利用できないモデルは、該当する Closed のままとする。構築済みサービスの `pending_count` (表示列・背景列・実行中) を合計する。
 `LocalAiRemoteBarrierSnapshot` はこの件数と共通 `LocalAiActivityLease` を静止条件と診断へ含める。解除後も中央の導出に従う。
 
 表示の仕上げは context の producer 境界で観測し、実行中の所有は既存 `final_effect_pending` だけに置く。
+計画の `AiCompose` を Run / Finish まで保持し、`compose_ai` が Sana・V6 色差には色差合成、V6 RGB には RGB 合成を使う。App の finish 開始上限はモデル別に増やさず共通のまま。
+代役 rendition の BuildPixels も同じ `compose_ai` を使い、V6 RGB は RGB 合成とする。
 同じ key の Pending と base の Arc 同一性を採用条件にし、表示への昇格と既存の取消・upload admission を共有する。
 詳細は [表示の完成度と仕上げ](display-pipeline.md#23-表示テクスチャの優先順位-決定版) を参照。
 App の `on_exit_inner` と `Drop` は、書き出し worker がサービスの Arc や lease を保持していても `service.shutdown()` を明示的に呼び、操作全体の終了待ちを追加せずに受付を閉じる。
@@ -207,7 +212,7 @@ ASR の child inventory の待ちで TensorRT の表示・選択が遅れない�
 ページ移動・ダイアログの閉鎖では取り消さず、再表示も同じ結果／起動中の印を使う。
 UI は結果取得・終了の待機や join をせず、未取得は「確認中」、失敗は確認不能と表示する。
 再試行や定期照会はなく、`ai/gpu_display_probe` で取得時間と結果を記録する。
-選択・セッション・既存 worker のジョブ寿命は変えない。[計画 §3・§6](ai-model-info-951-plan.md) を参照。
+V6 着色はこの DirectML probe の結果も読み、導入済みで必要なときに logic service から要求する。Checking 中はサービス未構築、Ready / Unavailable により DirectML / CPU を構築時に固定する。他モデルの選択・セッション・既存 worker のジョブ寿命は変えない。[GPU 表示計画 §3・§6](ai-model-info-951-plan.md)・[V6 計画 §4.4](ai-colorize-v6-plan.md) を参照。
 
 ## tags.db の世代バックアップ（§1.935）
 
@@ -505,6 +510,16 @@ musicは同じbuilderとrendererを使い、panelの一時状態をnativeと共�
 [区切り1](local-asr-t1-chunk1-report.md)・[区切り2](local-asr-t1-chunk2-report.md)・[区切り3](local-asr-t1-chunk3-report.md) を参照。
 
 ## 3D 写真の書き出し worker（2026-11-07、段 C）
+
+`DepthExportWorkers::spawn_typed<T>` は進捗と `Finished(Result<T, String>)` / `Cancelled` を
+同一の要求channelへ順に送る。型にかかわらず同じprocess ownerのworker一覧へ登録し、
+受付・retire・終了時joinの所有関係を共有する。従来の `spawn` / `spawn_publishing` は
+worker上で公開後のサイズを取得して `DepthExportSummary` を返すadapterで、UIの結果型は変えない。
+パラパラ再生は `anim_export::encode_with_workers` へステップ→RGBAと並行数を渡す。
+8ステップの受付上限、順序付き消費、子workerの取消とscope joinは切り出し前と同じ。
+画像結合のworkerは `export_material` にPDF注釈準備・出力許可確認・decode/合成を委ね、
+同じ編集snapshotとAI着色export leaseを下見から保存まで保持する。resolverのPDF認証取得の
+差し替えはUIでsnapshotを捕捉する既存位置のままで、同期I/Oの呼び出しは増やさない。
 
 `depth_export.rs` はモーダル操作ごとに `depth-export` thread を1本作る。App の単一
 `depth_export::Operation` が設定画面→実行中→終端表示を所有し、表示素材・設定・回転・UV・
@@ -1519,7 +1534,8 @@ session 取消で通知・未開始仕事を失効させ、最後の fetch / sav
 | サイドカー復元確認 / parse 再利用 | `std::thread` (`sidecar-restore-recheck`) + mpsc + `Arc<AtomicBool>` | App-global restore request ごとに最大 1 | `Quiescing` 後の strict flush / writer idle、全 bytes SHA-256、edit/tag marker、source revalidation を worker が所有する。同一 raw folder path・data directory・family・disk token の clean parse だけを `SidecarProbeReuseCache`（4 folder、単体 192 MiB、合計 256 MiB）から再利用する。正規化 folder key は marker 用で、`App.sidecars` の writable owner identity は raw `PathBuf` 完全一致。worker は pending/failed writer を最優先し、その後の長さまたは mtime 不一致だけを hash 前の miss にする。一致時は全 bytes hash と strict fallback を省略しない。warm hit が遅着・取消で未採用なら既存 proof を LRU 昇格なしで維持し、cold 未採用候補は publish しない。dirty/warning/failed は proof を失効し、大きな候補・退役 Arc は既存 payload drop worker へ渡す |
 | 明示メタ情報転送 | `std::thread` (`metadata-export` / `metadata-import-preview` / `metadata-import` / `metadata-import-refresh`) + mpsc + `AtomicBool` | 完全モーダル中にimport本体と終端refreshを直列で最大 1 | `mimageviewer.meta.miv` の再帰列挙、JSON / media-kind / file-size検証・原子的exportと、評価 / タグ / ブックマーク / 見開き / 表示トリム / 回転 / ページ編集 / サムネピンDBのimportをUI thread外で行う。変換archiveはsource containerとcache ZIP pageのaliasをportable identityへ変換する。列挙は`read_dir`を逐次消費し、メタ情報DBは一時scope表とpath indexで列挙済み項目だけを読む。開始前にpending view-trimをメモリsnapshotとしてworkerへ渡す。main / active detached / paused detachedのXMP rating readerは取消し、既存metadata writer / rename migrationとともにdrainする。転送完了・開始失敗・待機cancel後はrating readerを全contextへ再生成する。dirtyな`mimageviewer.dat`群とAppのTagsDb connectionも所有権ごとimport workerへ移してflush / journal-mode handoff / 再openを行い、いずれかのflush失敗時はDB更新を開始しない。importは15ストアをattached connectionへまとめ、256項目 / 実record 64 MiB / 500 msの外側transactionと項目SAVEPOINTを使う。target照合はファイル本体を読まず相対path / kind / sizeを使う。family削除はindex range seek、sidecar syncはfolder / section単位、file種別外storeはskipする。異常終了では現在batch、項目エラーでは当該SAVEPOINTだけをrollbackし、明示cancelでは現在batchもcommitする。動画ピン変更はitem成功後もbatch内に留め、外側COMMIT成功分だけを`ImportSummary`の確定件数へ加える。UIが最初のImport結果を受理した時だけApp-globalなCollection thumbnail-source epochを進め、終端refreshの再試行では進めない。epochはprepare再利用keyに含め、全viewer contextのReady / Empty presentationと旧epochのPreparingだけを失効する。RequestNeeded / Snapshotのleaseとreceiver、Failed / Deleted、項目binding、物理child、player、navigation ownerは保持する。DB更新中は既存UI cacheを変更しない。終端時だけ影響viewer contextの現在キーとfolder-pin identityを3 ms / 2048項目ずつcompact snapshot化し、refresh workerがDBを一括再取得し、folder pin の FS／cascade／catalog／動画 seed の準備も共通 pin materialization 境界で行う。UI は準備済み private cache と scalar owner identity のみ受け取り、live cache を worker に変更させない。タグcacheは未タグキーも空Vecの読込済みsentinelとして含める。page-state importは永続edit-preview cacheのclear ACKを待ち、main / active detached / paused detachedへ失効を伝播し、旧/新編集状態の和に当たるmaterialized thumbnailを再要求する。UIは要求構築時に焼き込んだViewerContextIdのresidenceがMounted / AtRestで、かつitems generation一致後、各contextをmount中にcache swapとvisible/facet/details/selection再計算、およびXMP rating hydrationの再生成を行う。旧XMPタグ自動seedのworker・context owner・待機は2026-09-12に撤去した。mainも適用時のbindingではなく要求時のregistry.main()をidentityとして保持する。Retiredへの遅延結果はdebug記録だけで破棄し、Unknown / Building / Retiringは不変条件違反として診断して破棄する。外部snapshotによる表示再計算はApp-globalなfacet scope / suppressionを同期せず、不一致ならモーダル中に再取得する。video pin削除も全対象動画の再生成として表現する。終端refreshはimport本体と別cancel tokenを持ち、終了・破棄時はcontext/DB chunk境界で中断して巨大な途中結果をworker側でdropする。本体と終端refreshの段階時間は常時logと任意の構造化perf logへ記録する |
 | テキスト注釈ベイク | `std::thread` (`comic-bake`) + mpsc | 閲覧時最大 2 | Ctrl+T 注釈を final composite 上へ焼き込む。閲覧時は stamp 画像の cache miss デコードも worker 側で行い、完了時に `comic_stamp_cache` へ merge する。編集中はライブ追従を優先し、プレビュー解像度で同期ベイクする |
-| 音声出力 warm-up | `std::thread` (`cpal-warmup`) | 起動時 1 本 | WASAPI の初回 audio session 確立をバックグラウンドで済ませる。小さな無音 cpal stream を短時間だけ開いて閉じ、初回動画 open の UI スレッド停止を避ける |
+| 音声出力 service / warm-up | `std::thread` (`audio-device`) + FIFO | プロセスに 1 本 | endpoint の解決・形式取得・物理 stream の作成と破棄・環境設定の Enumerate を所有する。共有・排他は設定の機器 ID または開く時点の既定 endpoint ID に固定する。Enumerate の排他形式問い合わせは機器を占有しない。R は一度だけ公開し、service 内からの参照は待機せず未公開ならその場で解決する。UI は公開済み R と一覧の受信結果だけを読む。warm-up も同じ所有者で開き、150ms の保持中も後続 Open を処理する。demux が初回の出力を待ち、UI は待たない。player の失効は FIFO を待たず source lock 内で行う |
+| WASAPI 排他の描画 | `std::thread` (`audio-exclusive`) + 音声 event / 停止 event | 排他 stream ごとに 1 本 | COM・endpoint/client の取得・alignment 再初期化・初回書き込み・開始・解放は描画スレッドで完結する。MMCSS Pro Audio。音声 event の待ちは最大 2 周期 + 200 ms、途絶・HRESULT の失敗は既存の出力喪失へ合流。service が停止 event と join を所有し、UI は待たない。service の endpoint 台帳は共有本数と排他の有無を数え、先行 player を止めずに新要求の方式を決める。物理 stream を解放してから台帳の所有を外す |
 | 動画サムネイル | `std::thread` | 1 | Windows Shell API を逐次呼び出し |
 | シークサムネイル | `std::thread` (`video-thumb`) | 動画 1 つにつき 1 本 | desktop / mIV Remote の seek hover preview と左 jump panel warmup のサムネイル抽出。要求ごとの許容値で実 PTS cache を range 検索し、backward seek の着地点が範囲内なら採用、範囲外なら target まで進める。pending / in-flight は typed latest-wins state が所有する。初回 cache miss で同じ動画ファイルを別 `Input` と長寿命の補助 video decoder で開く。HW decode 有効時は FFmpeg-owned D3D11VA を優先し、RGBA 生成は CPU readback + swscale。失敗時は worker 内で SW decode にフォールバックし、本編 fast-swap の `LIVE_VIDEO_DECODE_THREADS` には入れない |
 | 動画シークストリップ画像 | `std::thread` (`video-seek-strip-thumbs`) | 開いている strip session につき最大 1 本 | サムネイルモードの索引解決、窓の SQLite/WebP 読み込み、未取得画像の抽出を latest-wins で行う。動画ごとに補助 decoder を長寿命化し、閉じる・動画切替・fullscreen 終了で session owner が cancel する。窓は 30 秒で未決着セルを typed timeout failure に確定し、UI / batch が同じ理由を表示する |
@@ -2077,6 +2093,20 @@ TensorRT worker も同じ表と上限を使い、本体とは別に数える。�
 実在確認と再取得を行い、各 Infer の終了まで保持する。動画の本体側 lease は従来どおり 1 フレームの全タイル・仕上げまで。
 TRT の `LoadModel` は上限も送り、worker はモデルの準備前に自身の atomic へ適用する。親の source cache は最後に送った上限も保持し、
 上限が変わった後は source が同じでも次の要求で `LoadModel` を送る。通常のタイルごとの冗長な LoadModel は増やさない。
+worker のコマンドは Mutex で直列化し、`WorkerRequest { seq, command }` の連番と応答の `seq` を照合する。
+起動の連番は 0、通常の要求は 1 から増やす。stdout はバイト列の行で読み、`@miv-trt-resp ` の枠付き行だけを
+応答へ渡し、枠のない行 (空行・非 UTF-8 を含む) は長さを制限してログへ流す。
+書込・flush・受信・時間切れ・解析・連番・応答形式の失敗は型付きの exchange 境界から同じ破棄入口を通す。
+Infer の成功は checked 演算による容量と実入力寸法に合わせた `TileTensorContract` の形・要素数を検証してから共有メモリを読む。
+`DeviceLost` も worker を破棄する。一致した `CommandRejected` は保持する。
+退役 pool の共有メモリは新しい pool と別名なので、古い worker の遅延書込は次の要求へ届かない。
+既存のタイル単位の DirectML 切り替え・再作成の上限と通知は維持する。
+
+`AiRuntime` の device 喪失は共通述語で判定し、観測したセッション置き場のロック内で `device_epoch` を進める。
+本体・外部モデルの各入口は自身のロック内で世代を同期し、pin と LRU を含む古いセッションを解放する。
+観測元のロックを離した後にも両置き場を順に同期する。lease は使用時に世代を照合し、古い lease の返却は新しい pin を減らさない。
+Sana は単一 worker が推論失敗直後に自身のセッションを解放する。所有者間の解放や再試行は追加しない。
+詳細と回復の限界は [応答ずれ・device 喪失設計](ai-worker-desync-and-device-loss-1125-1126-plan.md) を参照。
 外した際のログは `[AI] session evicted <kind> group=<group> (kept: ...)` に統一する。
 CPU の倍率検証は直接作った CPU セッションを使うテスト専用入口に限る。
 lease はセッションの callback の中で drop せず、drop 時のロックが poison でも中身を回収して返す。
@@ -2094,6 +2124,9 @@ request 内の最大 4 本の受け取りバッファで渡し、変換と blend
 ORT 出力から推論スレッドで変換する従来の形を維持する。送信は `sync_channel(2)`、返却は容量 4 の
 待たない送信で、blender の失敗時には返却側も閉じて producer の空き待ちを解除する。
 fallback では raw pool を退役し、DirectML のキューと不要な raw の保持を重ねない。
+blender は blend の直前に診断だけの出力検査を行う (推論スレッドの時間には加えない)。崩れの疑いがあった要求だけ、
+タイルの処理の後にセッションのロックの外で `GetDeviceRemovedReason` を 1 回照会してログへ残す。挙動は変えない。
+詳細は [出力の崩れの計装](ai-output-suspect-1128-plan.md)。
 blend / finalize の行の帯はプロセス共通の遅延作成する AI 用 Rayon pool で処理する。本数は
 `max(1, min(4, 論理コア数 / 2))`、タイル間の加算順は直列のまま。UI・サムネイルの pool は使わない。
 作成できないまれな失敗は一度だけログと既存の AI 通知 poll から Warning feedback を出し、直列で続ける。
@@ -2524,8 +2557,9 @@ PDF／変換済みEPUBは、master取込み後に§1.377の既存 `PdfRenderEpoc
 別のcancel identity API、Unscopedへの迂回、新しいretry ownerは作らない。
 一覧のcloseはこの前面需要の撤回であり、PDF render owner全体のadvance／retireではない。
 需要置換／取消は既存のkeep投影を再計算し、相関付き局所queued pruneとRAW ticket取消へ渡す。
-通常surfaceではGridの保持帯・VRAM cap・ROOTのtouch余白を既存bookkeepingと同じ計算で保ち、
-detachedではGrid保持を足さない。parkはbounded描画投影を採取後、Open metadataを保持して
+main context（一覧の毎フレームのbookkeepingを受けるcontext）では表示形態によらずGridの保持帯・
+VRAM cap・ROOTのtouch余白を既存bookkeepingと同じ計算で保ち、独立窓のcontextにはGrid保持を足さない。
+parkはbounded描画投影を採取後、Open metadataを保持して
 当該contextのexact需要を撤回する。worker取得後の要求は保存終端まで既存ownerに残る。
 PDF接続・最終修正の独立レビューはACCEPT、自動検証はfull 1回後のaffected範囲・vendor gateを補完済み。所有契約は
 [一覧計画§18](detached-book-page-overview-plan.md#18-t2-pdf昇格は1377の既存owner-scoped-apiへ接続する2026-10-12決定)、検証実数・残工程は同書§20を参照する。
@@ -3218,6 +3252,28 @@ installer shutdown はこの遮断を迂回して通常終了する。
 - キャンセル遅延: 最大 1 枚デコード分 (数百 ms)
 
 ---
+
+## ループアニメーションのworker・lease・終了所有 (§1.1094)
+
+UIは一つのセッションphaseを進め、workerの終端を非待機pollする。Loading・派生・MaskJobPending・Exportingの各jobには取消と終端があり、UIはjoin/sleepで待たない。ReadingはAI leaseを持たず、Loading/被写体/書き出しはUIで受付を確定した時点で活動leaseを取り、workerの終端まで保持する。領域分割は非AIなのでleaseを取らない。
+
+- 素材: UIで開く時1件の編集snapshotを捕捉し、共通export_materialのworkerでPDF認証のresolve・注釈準備・出力許可・RAW/decode・合成・縮小・hashを行う。snapshotの既存同期読み込みは§1.177の制限で、追加のDB/I/OをUIへ持ち込まない。
+- 派生: immutableなdoc全体のsnapshotをworkerで評価し、freezeはdoc.freezeがある場合だけ評価要求に含める。revision/世代の一致した結果を採用する。source/派生textureのupload枠は出力frame番号で共有し、再passで複数枚を載せない。viewerのfs_upload_backlogとは独立する。
+- 筆/面: strokeはbefore/workと独立previewを持ち、UIでは円/線分のdirty矩形だけ編集・評価・uploadする。各層のpending previewはその層の新revision適用まで保持する。確定後の拡張/ぼかし/場は派生worker、バケツ/囲み/多角形/1px処理は補正レイヤーと同じ同期処理。gradient/vectorのドラッグは輪郭のみ更新する。
+- 被写体/領域: MaskJobPendingがkind/job/対象/編集状態/leaseを所有する。キャンセルは取消を立てて終端を待ち、同時到着の成功も捨ててEditingへ戻る。正常採用は1 Undo、呼吸プリセットのsubject完了はExtendPresetにより追加時の1手へ含める。
+- 色と光/粒子: 既存uniformと評価済みmaskだけを使う。きらめきはGPUで素材を読み、粒子はタイル/寿命/世代をWGSLで評価するため、新しい場・textureを派生workerへ足さない。
+
+ConfirmClearFixedはConfirmResetと同じ採用後の編集状態を所有し、確認中も既存の派生poll・状態/通知帯・自動保存・close経路へ乗る。確認を開く/やめる操作は文書を変えず、削除確定の1回だけadoptし、自動保存対象とする。
+
+AppのLoopAnimDraftWriterはセッションより長く生き、Save/Delete/Readを1本の列で処理する。同じ鍵の待ち命令は最新だけ、Readは待ち内容を優先して検査付きJSON境界を通す。ROOTのrepaint contextは起動時の引渡しで設定する。採用前は保存せず、採用後の確定変更から1.5秒かcloseでenqueueする。process ownerがrun_native後に書き切ってjoinし、UI側close/on_exit/DropはDB I/Oやjoinをしない。保存失敗はログと1回の通知で扱う。
+
+ExportingはEditingと型付きOperationを所有する。UI側のexporting::Operationがallocation_bytes（描画先・readback bufferの予約量）を所有し、Session::vram_bytesが会計に含める。workerへ渡すLoopAnimExportRequestはfrozen doc/gpu・設定・device/queue等を持つが、予約量は持たない。受付で取得したAI活動leaseはArcでOperationとworker closureが共有し、workerはGPU/DB処理終了まで、UI側は終端回収まで保持する。offscreen描画→並行数1の共通anim_export→公開→recipe保存を1jobで行う。進捗と終端はDepthExportEvent<LoopAnimExportOutcome>の1channel、公開後の取消でPublishedをCancelledへ戻さない。通常/Remote tailともpoll_loop_anim_export→apply_loop_anim_export_outcomeを通り、索引失効を適用してから解放する。session/tailの未回収Exportingも書き手busyに含める。
+
+Remote取得時はstroke確定・job取消・最終保存enqueueの後、未完了jobとGPU資源を1つのloop_anim_tailへ移す。全終端までleaseとVramSubsystem::LoopAnimationの会計を維持し、その間は再受付しない。App-global logicがRemote barrier前にpollする。通常終了では取消後に受信口を手放し、workerが独立に持つleaseとprocess ownerが終端/joinを担当する。
+
+LoopAnimIndexは世代付きworkerで出力鍵を読み、通常/tailの書き出し終端を回収した後に失効を読み直す。失敗は以前の鍵集合を保ちログ/通知で扱う。新規/Reopenとも改名移行の待ち/実行中はRead前に受付を断る。Reopenはrecipeだけを読み、work_sizeを維持し、素材採用後にだけ元画像のdraftを置き換える。
+
+[正本](sns-animation-tool-plan.md) §5/§6/§8/§10/§11/§13、[段B記録](sns-animation-tool-stage-b-implementation.md)、[段C記録](sns-animation-tool-stage-c-implementation.md)、[段D記録](sns-animation-tool-stage-d-implementation.md)を参照。A〜Dの関連検証と独立レビューの完了は統括報告に基づく。見た目の利用者確認は別に扱う。
 
 ## 7. パフォーマンス計装 (perf.rs)
 

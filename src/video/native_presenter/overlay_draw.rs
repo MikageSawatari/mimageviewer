@@ -15,15 +15,14 @@ use super::{
     NativeOverlayVst3SlotState,
 };
 
+const NATIVE_VST3_EFFECTS_NOTE_HEIGHT: f32 = 22.0;
+
 const NATIVE_PERF_GRAPH_SECS: f32 = 6.0;
 const NATIVE_PERF_AV_OFFSET_NORMAL_MS: f32 = 100.0;
 const NATIVE_PERF_AV_OFFSET_SEVERE_MS: f32 = 500.0;
 
 pub(super) fn native_label_with_shortcut(label: &str, shortcut: Option<&str>) -> String {
-    match shortcut {
-        Some(shortcut) if !shortcut.trim().is_empty() => format!("{label} [{shortcut}]"),
-        _ => label.to_owned(),
-    }
+    crate::keymap::format_shortcut_label(label, shortcut)
 }
 
 pub(super) fn native_joined_shortcuts(shortcuts: &[Option<&str>]) -> Option<String> {
@@ -627,6 +626,7 @@ pub(super) fn draw_native_video_left_panel(
                     commands,
                 ),
                 NativeVideoLeftPanelTab::Adjustment => draw_native_video_adjustment_body(
+                    shortcut_labels,
                     ui,
                     content_rect,
                     adjustment_tab,
@@ -674,6 +674,7 @@ fn register_native_combo_indicator_obstacle(combo: &egui::InnerResponse<Option<(
 }
 
 fn draw_native_video_adjustment_body(
+    shortcut_labels: Option<&NativeOverlayShortcutLabels>,
     ui: &mut egui::Ui,
     rect: egui::Rect,
     tab: &mut NativeVideoAdjustmentTab,
@@ -1056,7 +1057,7 @@ fn draw_native_video_adjustment_body(
                     let response = ui
                         .add_enabled(name.is_some(), egui::Button::new(key.clone()).small())
                         .on_hover_text(match name {
-                            Some(name) => format!("{name}\nCtrl+{key} で読み込む"),
+                            Some(name) => shortcut_labels.and_then(|labels| labels.adjust_slots.get(slot_idx)).and_then(|key| key.as_deref()).map(|key| format!("{name}\n{key} で読み込む")).unwrap_or_else(|| name.to_owned()),
                             None => format!("スロット{key} は空です"),
                         });
                     if response.clicked() {
@@ -1225,8 +1226,8 @@ pub(crate) fn draw_native_jump_panel_body(
             shortcut_labels.and_then(|s| s.pin.as_deref()),
         ));
         if pin_resp.clicked() {
-            commands.push(NativeOverlayCommand::SetPinAt {
-                target_secs: position_secs,
+            commands.push(NativeOverlayCommand::SetPinCurrent {
+                clicked_secs: position_secs,
             });
         }
     }
@@ -1938,7 +1939,7 @@ pub(super) fn draw_native_shortcut_help_dialog(
                     );
                     ui.add_space(6.0);
 
-                    egui::ScrollArea::vertical()
+                    let scroll = egui::ScrollArea::vertical()
                         .scroll_source(egui::scroll_area::ScrollSource {
                             drag: egui::scroll_area::DragScroll::Always,
                             ..Default::default()
@@ -2037,6 +2038,16 @@ pub(super) fn draw_native_shortcut_help_dialog(
                                     });
                             }
                         });
+
+                    #[cfg(test)]
+                    ctx.data_mut(|data| {
+                        data.insert_temp(
+                            egui::Id::unique("native_help_scroll_probe"),
+                            (scroll.inner_rect, scroll.state.clamped_offset()),
+                        )
+                    });
+                    #[cfg(not(test))]
+                    let _ = scroll;
 
                     ui.add_space(8.0);
                     ui.separator();
@@ -3042,13 +3053,13 @@ pub(super) fn draw_native_frame_step_button(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
     rect: egui::Rect,
-    id: &'static str,
+    id: egui::Id,
     direction: i32,
     tooltip: &str,
     hold: &mut Option<NativeFrameStepHold>,
     commands: &mut Vec<NativeOverlayCommand>,
 ) -> bool {
-    let resp = ui.interact(rect, egui::Id::unique(id), egui::Sense::click());
+    let resp = ui.interact(rect, id, egui::Sense::click());
     draw_overlay_button_bg(painter, rect, resp.hovered(), false);
     draw_overlay_frame_step_icon(painter, rect, direction);
     let resp = resp.hover_tip_dark(tooltip);
@@ -5830,8 +5841,17 @@ pub(super) fn draw_native_vst3_panel(
     let saved_pos = panel.panel_pos.and_then(finite_panel_pos);
     let requested_pos = saved_pos.unwrap_or(rect.min);
     let default_pos = clamp_panel_pos_to_bounds(requested_pos, rect.size(), overlay_bounds);
+    let persistent_size = native_vst3_panel_rect_with_note(
+        overlay_width_points,
+        overlay_height_points,
+        bottom_bar_height,
+        panel,
+        false,
+    )
+    .size();
+    let persistent_pos = clamp_panel_pos_to_bounds(requested_pos, persistent_size, overlay_bounds);
     let saved_pos_was_clamped = saved_pos
-        .map(|pos| (pos - default_pos).length_sq() > 0.25)
+        .map(|pos| (pos - persistent_pos).length_sq() > 0.25)
         .unwrap_or(false);
     let inner = egui::Area::new(egui::Id::unique("native_video_vst3_panel"))
         .order(egui::Order::Foreground)
@@ -5868,6 +5888,25 @@ pub(super) fn draw_native_vst3_panel(
                     );
                 });
 
+                if panel.effects_bypassed {
+                    // This slot includes all added spacing: label font metrics must not
+                    // change the increment shared with native_vst3_panel_rect_with_note.
+                    let item_spacing = ui.spacing().item_spacing;
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let (note_rect, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), NATIVE_VST3_EFFECTS_NOTE_HEIGHT),
+                        egui::Sense::hover(),
+                    );
+                    ui.spacing_mut().item_spacing = item_spacing;
+                    ui.painter_at(note_rect).text(
+                        note_rect.left_center(),
+                        egui::Align2::LEFT_CENTER,
+                        "音響調整を一時的にオフにしています",
+                        egui::TextStyle::Body.resolve(ui.style()),
+                        ui.visuals().text_color(),
+                    );
+                }
+
                 if let Some(reason) = panel.disabled_reason.as_ref() {
                     ui.add_space(6.0);
                     ui.colored_label(
@@ -5902,7 +5941,7 @@ pub(super) fn draw_native_vst3_panel(
                 });
 
                 ui.separator();
-                egui::ScrollArea::vertical()
+                let scroll = egui::ScrollArea::vertical()
                     .scroll_source(egui::scroll_area::ScrollSource {
                         drag: egui::scroll_area::DragScroll::Always,
                         ..Default::default()
@@ -5929,6 +5968,15 @@ pub(super) fn draw_native_vst3_panel(
                         }
                     });
 
+                #[cfg(test)]
+                ctx.data_mut(|data| {
+                    data.insert_temp(
+                        egui::Id::unique("native_vst_scroll_probe"),
+                        (scroll.inner_rect, scroll.state.clamped_offset()),
+                    )
+                });
+                #[cfg(not(test))]
+                let _ = scroll;
                 ui.separator();
                 ui.label(
                     egui::RichText::new("チェーンスロット")
@@ -5967,7 +6015,11 @@ pub(super) fn draw_native_vst3_panel(
                 });
             });
         });
-    let actual_pos = inner.response.rect.min;
+    let actual_pos = if inner.response.drag_stopped() {
+        inner.response.rect.min
+    } else {
+        persistent_pos
+    };
     if (inner.response.drag_stopped() || saved_pos_was_clamped)
         && panel_pos_changed(panel.panel_pos, actual_pos)
         && panel_pos_changed(*last_emitted_panel_pos, actual_pos)
@@ -6742,6 +6794,14 @@ pub(super) fn draw_native_metadata_panel(
                 );
             let mut rows = vec![
                 (
+                    "出力",
+                    metadata
+                        .audio_output_status
+                        .strip_prefix("出力: ")
+                        .unwrap_or(&metadata.audio_output_status)
+                        .to_owned(),
+                ),
+                (
                     "文字起こし",
                     crate::transcript_panel::summary_value(transcript),
                 ),
@@ -7322,9 +7382,31 @@ pub(super) fn native_vst3_panel_rect(
     bottom_bar_height: f32,
     panel: &NativeOverlayVst3Panel,
 ) -> egui::Rect {
+    native_vst3_panel_rect_with_note(
+        overlay_width_points,
+        overlay_height_points,
+        bottom_bar_height,
+        panel,
+        panel.effects_bypassed,
+    )
+}
+
+fn native_vst3_panel_rect_with_note(
+    overlay_width_points: f32,
+    overlay_height_points: f32,
+    bottom_bar_height: f32,
+    panel: &NativeOverlayVst3Panel,
+    effects_bypassed: bool,
+) -> egui::Rect {
     let width = 380.0_f32.min((overlay_width_points - 32.0).max(260.0));
     let row_count = panel.slots.len().max(1).min(10) as f32;
-    let desired_height = 154.0 + row_count * 28.0;
+    let desired_height = 154.0
+        + row_count * 28.0
+        + if effects_bypassed {
+            NATIVE_VST3_EFFECTS_NOTE_HEIGHT
+        } else {
+            0.0
+        };
     // パネル下端 = 解決済みの通常バー上端 - 10pt の隙間。
     // 通常バーを隠す場合も、同じ bottom_bar_height から最大高を解く。
     let max_height =
@@ -8048,6 +8130,8 @@ pub(crate) fn draw_overlay_speed_control(
     container_left: f32,
     container_width: f32,
     hud_top: f32,
+    popup_top: f32,
+    tooltip: Option<String>,
     popup_open: &mut bool,
     popup_rect_out: &mut Option<egui::Rect>,
 ) -> Option<f64> {
@@ -8078,20 +8162,57 @@ pub(crate) fn draw_overlay_speed_control(
         *popup_open = !*popup_open;
     }
     if !*popup_open {
-        speed_resp = speed_resp.hover_tip_dark("再生速度 (ダブルクリックで x1)");
+        speed_resp = speed_resp.hover_tip_dark(
+            tooltip.unwrap_or_else(|| "再生速度 (ホイールで変更、ダブルクリックで x1)".into()),
+        );
     }
     if *popup_open {
-        let popup_w = 356.0_f32.min((container_width - 16.0).max(180.0));
-        let speed_choice_size = egui::vec2(46.0, 24.0);
+        let frame = egui::Frame::new()
+            .fill(egui::Color32::from_rgba_unmultiplied(0, 0, 0, 225))
+            .stroke(egui::Stroke::new(1.0, egui::Color32::from_gray(110)))
+            .corner_radius(egui::CornerRadius::same(4))
+            .inner_margin(egui::Margin::same(6));
+        let margin = frame.total_margin().sum();
+        let popup_w = 356.0_f32.min((container_width - 16.0).max(0.0));
+        let inner_w = (popup_w - margin.x).max(0.0);
+        let gap = ui.spacing().item_spacing;
+        let columns_for = |width: f32| (((width + gap.x) / (46.0 + gap.x)).floor() as usize).max(1);
+        let height_for = |cols: usize| {
+            let rows = PLAYBACK_SPEED_CHOICES.len().div_ceil(cols);
+            rows as f32 * 24.0 + rows.saturating_sub(1) as f32 * gap.y + margin.y
+        };
+        let mut columns = columns_for(inner_w);
+        let mut natural_h = height_for(columns);
+        let screen_top = ctx.content_rect().top();
+        let above = popup_top - 6.0 - natural_h >= screen_top + 8.0;
+        let max_h = if above {
+            (popup_top - screen_top - 8.0).max(0.0)
+        } else {
+            (hud_top - screen_top - 14.0).max(0.0)
+        };
+        let scroll = native_metadata_panel_scroll_style();
+        let needs_scroll = natural_h > max_h;
+        let content_w = if needs_scroll {
+            (inner_w - scroll.bar_width - scroll.bar_inner_margin - scroll.bar_outer_margin)
+                .max(0.0)
+        } else {
+            inner_w
+        };
+        if needs_scroll {
+            columns = columns_for(content_w);
+            natural_h = height_for(columns);
+        }
+        let popup_h = natural_h.min(max_h);
+        let speed_choice_size = egui::vec2(46.0_f32.min(content_w), 24.0);
         let speed_choice_text_y = 4.0;
-        let popup_h = speed_choice_size.y + 12.0;
-        // clamp 範囲を正規化する: 極端に狭いコンテナ (`container_width < popup_w + 16`) では
-        // `max_x < min_x` になり `f32::clamp` が panic するため、`max_x` を `min_x` 以上に
-        // 押し上げる。正常幅では `max_x` は元の式と一致し挙動不変 (Codex 5c-B2 P2)。
         let popup_min_x = container_left + 8.0;
         let popup_max_x = (container_left + container_width - popup_w - 8.0).max(popup_min_x);
         let popup_x = (speed_rect.center().x - popup_w * 0.5).clamp(popup_min_x, popup_max_x);
-        let popup_y = (hud_top - popup_h - 6.0).max(8.0);
+        let popup_y = if above {
+            popup_top - popup_h - 6.0
+        } else {
+            screen_top + 8.0
+        };
         let mut selected_speed = None;
         let popup_inner = egui::Area::new(popup_area_id)
             .order(egui::Order::Foreground)
@@ -8102,45 +8223,81 @@ pub(crate) fn draw_overlay_speed_control(
                 // 選択ボタンの `interact_selectable` 色が崩れる (実機 FB 2026-07-02)。dark 固定に
                 // することで動画 (既定 dark) と音楽で見た目を揃える。
                 crate::os_theme::apply_dark_ui(ui);
-                egui::Frame::new()
-                    .fill(egui::Color32::from_rgba_unmultiplied(0, 0, 0, 225))
-                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_gray(110)))
-                    .corner_radius(egui::CornerRadius::same(4))
-                    .inner_margin(egui::Margin::same(6))
-                    .show(ui, |ui| {
-                        ui.set_min_width(popup_w - 12.0);
-                        ui.horizontal_wrapped(|ui| {
-                            for speed in PLAYBACK_SPEED_CHOICES {
-                                let selected = (playback_speed - speed).abs() < 1.0e-6;
-                                let label = format_playback_speed(speed);
-                                let (button_rect, button_resp) =
-                                    ui.allocate_exact_size(speed_choice_size, egui::Sense::click());
-                                if button_resp.hovered() {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                }
-                                let visuals =
-                                    ui.style().interact_selectable(&button_resp, selected);
-                                let painter = ui.painter();
-                                painter.rect_filled(button_rect, 3.0, visuals.weak_bg_fill);
-                                painter.rect_stroke(
-                                    button_rect,
-                                    3.0,
-                                    visuals.bg_stroke,
-                                    egui::StrokeKind::Inside,
-                                );
-                                painter.text(
-                                    button_rect.center() + egui::vec2(0.0, speed_choice_text_y),
-                                    egui::Align2::CENTER_CENTER,
-                                    label,
-                                    crate::ui_fonts::hud_text_font(12.0),
-                                    visuals.fg_stroke.color,
-                                );
-                                if button_resp.clicked() {
-                                    selected_speed = Some(speed);
-                                }
-                            }
-                        });
-                    });
+                ui.spacing_mut().item_spacing = gap;
+                ui.style_mut().spacing.scroll = scroll;
+                frame.show(ui, |ui| {
+                    let size = egui::vec2(inner_w, (popup_h - margin.y).max(0.0));
+                    ui.allocate_ui_with_layout(
+                        size,
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            let scroll = egui::ScrollArea::vertical()
+                                .id_salt(popup_area_id.with("choices_scroll"))
+                                .max_height(size.y)
+                                .min_scrolled_height(0.0)
+                                .min_scrolled_width(0.0)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    for row in PLAYBACK_SPEED_CHOICES.chunks(columns) {
+                                        ui.horizontal(|ui| {
+                                            for speed in row {
+                                                let selected =
+                                                    (playback_speed - *speed).abs() < 1.0e-6;
+                                                let label = format_playback_speed(*speed);
+                                                let (button_rect, button_resp) = ui
+                                                    .allocate_exact_size(
+                                                        speed_choice_size,
+                                                        egui::Sense::click(),
+                                                    );
+                                                if button_resp.hovered() {
+                                                    ui.ctx().set_cursor_icon(
+                                                        egui::CursorIcon::PointingHand,
+                                                    );
+                                                }
+                                                let visuals = ui
+                                                    .style()
+                                                    .interact_selectable(&button_resp, selected);
+                                                let painter = &ui.painter().with_clip_rect(
+                                                    button_rect.intersect(ui.clip_rect()),
+                                                );
+                                                painter.rect_filled(
+                                                    button_rect,
+                                                    3.0,
+                                                    visuals.weak_bg_fill,
+                                                );
+                                                painter.rect_stroke(
+                                                    button_rect,
+                                                    3.0,
+                                                    visuals.bg_stroke,
+                                                    egui::StrokeKind::Inside,
+                                                );
+                                                painter.text(
+                                                    button_rect.center()
+                                                        + egui::vec2(0.0, speed_choice_text_y),
+                                                    egui::Align2::CENTER_CENTER,
+                                                    label,
+                                                    crate::ui_fonts::hud_text_font(12.0),
+                                                    visuals.fg_stroke.color,
+                                                );
+                                                if button_resp.clicked() {
+                                                    selected_speed = Some(*speed);
+                                                }
+                                            }
+                                        });
+                                    }
+                                });
+                            #[cfg(test)]
+                            ctx.data_mut(|data| {
+                                data.insert_temp(
+                                    egui::Id::unique("speed_popup_scroll_probe"),
+                                    (scroll.inner_rect, scroll.state.clamped_offset()),
+                                )
+                            });
+                            #[cfg(not(test))]
+                            let _ = scroll;
+                        },
+                    );
+                });
             });
         let popup_rect = popup_inner.response.rect;
         *popup_rect_out = Some(popup_rect);
@@ -8158,6 +8315,180 @@ pub(crate) fn draw_overlay_speed_control(
         }
     }
     result
+}
+
+pub(crate) fn ab_repeat_tooltip(state: crate::video::AbRepeatState) -> String {
+    use crate::video::AbRepeatState;
+    match state {
+        AbRepeatState::Off => "A-B リピート: A を決める".into(),
+        AbRepeatState::APending { a } => format!(
+            "A-B リピート: A {} / B を決める",
+            crate::video_jump::format_jump_entry_time(a, [a])
+        ),
+        AbRepeatState::Active { a, b } => format!(
+            "A-B リピート: {} - {} / 解除する",
+            crate::video_jump::format_jump_entry_time(a, [a, b]),
+            crate::video_jump::format_jump_entry_time(b, [a, b])
+        ),
+    }
+}
+
+pub(crate) fn draw_ab_repeat_button(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    state: crate::video::AbRepeatState,
+    disabled: bool,
+    hovered: bool,
+) {
+    let painter = painter.with_clip_rect(rect);
+    draw_overlay_button_bg(
+        &painter,
+        rect,
+        hovered && !disabled,
+        !disabled && matches!(state, crate::video::AbRepeatState::Active { .. }),
+    );
+    let color = if disabled {
+        egui::Color32::from_gray(120)
+    } else if !state.is_off() {
+        egui::Color32::from_rgb(170, 230, 255)
+    } else {
+        egui::Color32::from_rgb(238, 238, 238)
+    };
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        if matches!(state, crate::video::AbRepeatState::APending { .. }) {
+            "A"
+        } else {
+            "A-B"
+        },
+        crate::ui_fonts::hud_text_font(11.0),
+        color,
+    );
+}
+
+pub(crate) fn draw_ab_repeat_range(
+    painter: &egui::Painter,
+    bar: egui::Rect,
+    duration: f64,
+    state: crate::video::AbRepeatState,
+    disabled: bool,
+) {
+    if !duration.is_finite() || duration <= 0.0 {
+        return;
+    }
+    let (a, b) = match state {
+        crate::video::AbRepeatState::Off => return,
+        crate::video::AbRepeatState::APending { a } => (a, None),
+        crate::video::AbRepeatState::Active { a, b } => (a, Some(b)),
+    };
+    let (line_color, band_color) = if disabled {
+        (
+            egui::Color32::from_gray(120),
+            egui::Color32::from_rgba_unmultiplied(120, 120, 120, 96),
+        )
+    } else {
+        (
+            egui::Color32::from_rgb(255, 158, 64),
+            egui::Color32::from_rgba_unmultiplied(255, 158, 64, 96),
+        )
+    };
+    let x = |secs: f64| bar.left() + bar.width() * (secs / duration).clamp(0.0, 1.0) as f32;
+    if let Some(b) = b {
+        painter.rect_filled(
+            egui::Rect::from_min_max(egui::pos2(x(a), bar.top()), egui::pos2(x(b), bar.bottom())),
+            0.0,
+            band_color,
+        );
+    }
+    for secs in std::iter::once(a).chain(b) {
+        painter.line_segment(
+            [
+                egui::pos2(x(secs), bar.top() - 7.0),
+                egui::pos2(x(secs), bar.bottom() + 7.0),
+            ],
+            egui::Stroke::new(2.0, line_color),
+        );
+    }
+}
+
+#[cfg(test)]
+mod ab_repeat_overlap_tests {
+    use super::*;
+
+    #[test]
+    fn continuous_ab_range_keeps_endpoints_and_uses_gray_for_pending_and_active() {
+        let ctx = egui::Context::default();
+        let bar = egui::Rect::from_min_max(egui::pos2(10.0, 30.0), egui::pos2(110.0, 38.0));
+        for state in [
+            crate::video::AbRepeatState::APending { a: 2.0 },
+            crate::video::AbRepeatState::Active { a: 2.0, b: 8.0 },
+        ] {
+            let output = ctx.run_ui(Default::default(), |ui| {
+                draw_ab_repeat_range(ui.painter(), bar, 10.0, state, true);
+            });
+            let lines = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::LineSegment { points, stroke }
+                        if stroke.color == egui::Color32::from_gray(120) =>
+                    {
+                        Some(points[0].x)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                lines,
+                if matches!(state, crate::video::AbRepeatState::Active { .. }) {
+                    vec![30.0, 90.0]
+                } else {
+                    vec![30.0]
+                }
+            );
+            if matches!(state, crate::video::AbRepeatState::Active { .. }) {
+                assert!(
+                    output
+                        .shapes
+                        .iter()
+                        .any(|s| matches!(&s.shape, egui::Shape::Rect(r)
+                    if r.fill == egui::Color32::from_rgba_unmultiplied(120, 120, 120, 96)))
+                );
+            }
+            crate::egui_output::discard_headless_output(output);
+        }
+    }
+
+    #[test]
+    fn ab_pending_line_extends_beyond_coincident_bookmark_drawn_after_it() {
+        let ctx = egui::Context::default();
+        let bar = egui::Rect::from_min_max(egui::pos2(10.0, 30.0), egui::pos2(110.0, 38.0));
+        let output = ctx.run_ui(Default::default(), |ui| {
+            draw_ab_repeat_range(
+                ui.painter(),
+                bar,
+                10.0,
+                crate::video::AbRepeatState::APending { a: 5.0 },
+                false,
+            );
+            // Same order and geometry as the music seek row: bookmark on top.
+            ui.painter().line_segment(
+                [
+                    egui::pos2(60.0, bar.top() - 4.0),
+                    egui::pos2(60.0, bar.bottom() + 4.0),
+                ],
+                egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 220, 82)),
+            );
+        });
+        let orange = egui::Color32::from_rgb(255, 158, 64);
+        assert!(output.shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::LineSegment { points, stroke }
+                if stroke.color == orange && points[0] == egui::pos2(60.0, 23.0)
+                    && points[1] == egui::pos2(60.0, 45.0))
+        }));
+        crate::egui_output::discard_headless_output(output);
+    }
 }
 
 pub(super) fn format_overlay_time(secs: f64) -> String {
@@ -8814,6 +9145,8 @@ pub(crate) mod tests {
         >,
     ) -> NativeOverlayMetadata {
         NativeOverlayMetadata {
+            audio_effects: Default::default(),
+            audio_output_status: "出力: 共有 / テスト機器 / 48 kHz 32 bit float".into(),
             item_key: "test-video".to_owned(),
             file_name: "test-video.mp4".to_owned(),
             title: Some(title),
@@ -10515,6 +10848,7 @@ mod panel_slider_g_tests {
                         adjustments.brightness = if row { 1.0 } else { 0.0 };
                     }
                     draw_native_video_adjustment_body(
+                        None,
                         ui,
                         egui::Rect::from_min_size(
                             ui.next_widget_position(),
@@ -10559,6 +10893,7 @@ mod panel_slider_g_tests {
                         error: None,
                     }];
                     draw_native_video_adjustment_body(
+                        None,
                         ui,
                         egui::Rect::from_min_size(
                             ui.next_widget_position(),
@@ -10577,6 +10912,249 @@ mod panel_slider_g_tests {
                     );
                 },
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod playback_speed_popup_tests {
+    #[test]
+    fn native_speed_tooltip_bracket_keys_are_readable() {
+        assert_eq!(
+            native_label_with_shortcut("speed", Some("M / N")),
+            "speed [M / N]"
+        );
+        let map = crate::keymap::Keymap::empty();
+        let keys = [
+            map.ui_chord_label(crate::keymap::KeyAction::VideoSpeedUp)
+                .unwrap(),
+            map.ui_chord_label(crate::keymap::KeyAction::VideoSpeedDown)
+                .unwrap(),
+        ]
+        .join(" / ");
+        assert_eq!(
+            native_label_with_shortcut(
+                "再生速度 (ホイールで変更、ダブルクリックで x1)",
+                Some(&keys)
+            ),
+            "再生速度 (ホイールで変更、ダブルクリックで x1) (キー: ] / [)"
+        );
+        assert_eq!(native_label_with_shortcut("speed", None), "speed");
+    }
+
+    use super::*;
+
+    #[test]
+    fn playback_speed_popup_measured_rows_stay_above_bar_or_use_scroll_fallback() {
+        for (width, height) in [(120.0, 140.0), (200.0, 180.0), (800.0, 400.0)] {
+            for from_panel in [false, true] {
+                let ctx = egui::Context::default();
+                crate::ui_fonts::configure_fonts(&ctx);
+                let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+                let hud_top = height - 40.0;
+                let popup_top = if from_panel { hud_top - 60.0 } else { hud_top };
+                let button =
+                    egui::Rect::from_min_size(egui::pos2(10.0, popup_top), egui::vec2(43.4, 28.0));
+                let mut open = true;
+                let mut drawn = None;
+                for _ in 0..4 {
+                    let output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(full),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            assert_eq!(
+                                draw_overlay_speed_control(
+                                    &ctx,
+                                    ui,
+                                    ui.painter(),
+                                    button,
+                                    button.center().y + 4.0,
+                                    1.0,
+                                    None,
+                                    egui::Id::unique("popup_test_button"),
+                                    egui::Id::unique("popup_test_area"),
+                                    0.0,
+                                    width,
+                                    hud_top,
+                                    popup_top,
+                                    None,
+                                    &mut open,
+                                    &mut drawn
+                                ),
+                                None
+                            );
+                        },
+                    );
+                    crate::egui_output::discard_headless_output(output);
+                }
+                let drawn = drawn.unwrap();
+                assert!(open);
+                assert!(drawn.width() <= 356.0_f32.min(width - 16.0) + 0.01);
+                assert!(drawn.top() >= 7.99);
+                assert!(drawn.bottom() <= hud_top - 5.99);
+                if width == 800.0 {
+                    assert!(drawn.bottom() <= popup_top - 5.99);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod effects_panel_tests {
+    use super::*;
+    fn panel() -> NativeOverlayVst3Panel {
+        NativeOverlayVst3Panel {
+            effects_bypassed: false,
+            visible: true,
+            video_compact: false,
+            panel_pos: None,
+            state_text: String::new(),
+            disabled_reason: None,
+            chain_slots: vec![],
+            slots: (0..4)
+                .map(|idx| NativeOverlayVst3Slot {
+                    idx,
+                    path: String::new(),
+                    name: "test".into(),
+                    state: super::super::NativeOverlayVst3SlotState::Loaded,
+                    bypass: false,
+                    gui_visible: false,
+                    latency_ms: None,
+                    auto_bypassed_for_latency: false,
+                    placeholder: false,
+                })
+                .collect(),
+        }
+    }
+    #[test]
+    fn effects_vst_panel_note_height_is_22_points_when_unconstrained() {
+        let mut panel = panel();
+        let normal = native_vst3_panel_rect(1280.0, 900.0, 64.0, &panel);
+        panel.effects_bypassed = true;
+        assert_eq!(
+            native_vst3_panel_rect(1280.0, 900.0, 64.0, &panel).height(),
+            normal.height() + 22.0
+        );
+    }
+    #[test]
+    fn effects_vst_panel_note_is_drawn_when_disabled_and_matches_height() {
+        fn label_count(shape: &egui::Shape, label: &str) -> usize {
+            match shape {
+                egui::Shape::Text(text) => usize::from(text.galley.text() == label),
+                egui::Shape::Vec(children) => {
+                    children.iter().map(|shape| label_count(shape, label)).sum()
+                }
+                _ => 0,
+            }
+        }
+        for disabled in [false, true] {
+            let mut actual_heights = [0.0; 2];
+            let mut calculated_heights = [0.0; 2];
+            for (index, bypassed) in [false, true].into_iter().enumerate() {
+                let ctx = egui::Context::default();
+                crate::ui_fonts::configure_fonts(&ctx);
+                let mut panel = panel();
+                panel.effects_bypassed = bypassed;
+                panel.disabled_reason = disabled.then(|| "Test stop reason".to_string());
+                let expected = native_vst3_panel_rect(1280.0, 900.0, 64.0, &panel);
+                calculated_heights[index] = expected.height();
+                let mut last = None;
+                // Let the Area sizing pass finish before inspecting painted text.
+                for pass in 0..3 {
+                    let mut commands = vec![];
+                    let mut actual_rect = None;
+                    let output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(1280.0, 900.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |_ui| {
+                            actual_rect = draw_native_vst3_panel(
+                                &ctx,
+                                1280.0,
+                                900.0,
+                                64.0,
+                                &panel,
+                                &mut commands,
+                                &mut last,
+                            );
+                        },
+                    );
+                    if pass == 2 {
+                        let count = |label| {
+                            output
+                                .shapes
+                                .iter()
+                                .map(|shape| label_count(&shape.shape, label))
+                                .sum::<usize>()
+                        };
+                        assert_eq!(
+                            count("音響調整を一時的にオフにしています"),
+                            usize::from(bypassed)
+                        );
+                        assert_eq!(count("Test stop reason"), usize::from(disabled));
+                        actual_heights[index] = actual_rect.unwrap().height();
+                    }
+                    crate::egui_output::discard_headless_output(output);
+                }
+            }
+            // Existing Frame/content layout can exceed the nominal panel height.
+            // Compare only the note's increment under the same disabled state.
+            let calculated_increment = calculated_heights[1] - calculated_heights[0];
+            assert_eq!(calculated_increment, 22.0);
+            assert_eq!(
+                actual_heights[1] - actual_heights[0],
+                calculated_increment,
+                "disabled={disabled}"
+            );
+        }
+    }
+
+    #[test]
+    fn effects_vst_panel_bottom_toggle_does_not_emit_saved_position() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let mut panel = panel();
+        let height = native_vst3_panel_rect(1280.0, 900.0, 64.0, &panel).height();
+        panel.panel_pos = Some([18.0, 900.0 - height]);
+        let mut last = None;
+        for bypassed in [false, true, false] {
+            panel.effects_bypassed = bypassed;
+            for _ in 0..3 {
+                let mut commands = vec![];
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1280.0, 900.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |_ui| {
+                        draw_native_vst3_panel(
+                            &ctx,
+                            1280.0,
+                            900.0,
+                            64.0,
+                            &panel,
+                            &mut commands,
+                            &mut last,
+                        );
+                    },
+                );
+                crate::egui_output::discard_headless_output(output);
+                assert!(
+                    !commands
+                        .iter()
+                        .any(|cmd| matches!(cmd, NativeOverlayCommand::SetVst3PanelPos { .. }))
+                );
+            }
         }
     }
 }

@@ -552,6 +552,7 @@ preferences_policy! {
         fullscreen_top_bar_locked: bool => ("静止画の上部バー固定", |_, _| true, plain, plain);
         fullscreen_fixed_bar_gap_px: u32 => ("固定バーと画像の間隔", |v, _raw| (0..=FULLSCREEN_FIXED_BAR_GAP_MAX_PX).contains(v), plain, plain);
         fullscreen_seek_direction: FullscreenSeekDirection => ("静止画のシーク方向", |v, _raw| !matches!(v, FullscreenSeekDirection::Unknown), plain, plain);
+        fullscreen_progress_style: FullscreenProgressStyle => ("進み具合の表示", |v, _raw| FullscreenProgressStyle::all().contains(v), plain, plain);
         fullscreen_seek_page_label_position: FullscreenSeekPageLabelPosition => ("シークバー横のページ数の位置", |v, _raw| FullscreenSeekPageLabelPosition::all().contains(v), plain, plain);
         fullscreen_horizontal_cursor_direction: FullscreenHorizontalCursorDirection => ("閲覧表示の横カーソル方向", |v, _raw| !matches!(v, FullscreenHorizontalCursorDirection::Unknown), plain, plain);
         fullscreen_up_down_key_action: FullscreenUpDownKeyAction => ("閲覧表示の上下キー操作", |v, _raw| FullscreenUpDownKeyAction::all().contains(v), plain, plain);
@@ -607,6 +608,8 @@ preferences_policy! {
         ref_board_border_enabled: bool => ("付箋に枠を表示する", |_, _| true, plain, plain);
     }
     prefs_export {
+        video_speed_cycle: Vec<f64> => @prefs("速度の順送り", "video/speed-cycle", |v: &Vec<f64>, _| *v == crate::settings::sanitized_video_speed_cycle(v), plain, plain);
+        video_click_toggles_playback: bool => @prefs("動画の画面のクリックで再生 / 一時停止する", "video/click-play-pause", |_, _| true, plain, plain);
         auto_tag_threshold_general: f32 => @prefs("一般のしきい値", "ai-tagging/threshold-general", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
         auto_tag_threshold_character: f32 => @prefs("キャラクターのしきい値", "ai-tagging/threshold-character", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
         auto_tag_threshold_copyright: f32 => @prefs("作品名のしきい値", "ai-tagging/threshold-copyright", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
@@ -945,6 +948,10 @@ preferences_policy! {
         video_seek_strip_span => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         video_seek_bar_locked => @prefs("動画の下部バーとシークストリップの固定", "video/bar-visibility", |_, _| true, video_lock, video_lock) "保持数の prune、EXIF 任意文字列、動画下部固定の scope 外状態変更、デインターレースの性能 tuning";
         video_seek_strip_locked => "保持数の prune、EXIF 任意文字列、動画下部固定の scope 外状態変更、デインターレースの性能 tuning";
+        audio_output_mode => "PC 固有の音声出力方式";
+        audio_output_device_id => "PC 固有の音声出力機器";
+        audio_output_device_label => "PC 固有の音声出力機器の表示名";
+        audio_output_sample_rate => "PC 固有の音声出力レート";
         video_autoplay => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         video_autoplay_mode => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         video_loop => "現行 enum の互換 mirror";
@@ -1381,6 +1388,35 @@ mod tests {
     }
 
     #[test]
+    fn progress_style_transfer_roundtrip_missing_and_unknown_preserve_destination() {
+        for &style in FullscreenProgressStyle::all() {
+            let source = Settings {
+                fullscreen_progress_style: style,
+                ..Settings::default()
+            };
+            let exported = export_preferences(&source).unwrap();
+            let mut destination = Settings::default();
+            assert!(
+                parse_preferences(&exported.json)
+                    .unwrap()
+                    .apply_to(&mut destination)
+                    .issues
+                    .is_empty()
+            );
+            assert_eq!(destination.fullscreen_progress_style, style);
+            for items in [
+                json!({}),
+                json!({"fullscreen_progress_style":"FutureStyle"}),
+            ] {
+                parse_preferences(&document(items))
+                    .unwrap()
+                    .apply_to(&mut destination);
+                assert_eq!(destination.fullscreen_progress_style, style);
+            }
+        }
+    }
+
+    #[test]
     fn seek_page_label_position_transfer_roundtrip_missing_and_invalid() {
         for &position in FullscreenSeekPageLabelPosition::all() {
             let source = Settings {
@@ -1522,6 +1558,39 @@ mod tests {
 
     fn document(items: Value) -> String {
         json!({"format": FORMAT, "format_version": 1, "preferences": items}).to_string()
+    }
+
+    #[test]
+    fn video_click_1147_transfer_roundtrip_missing_and_stage1() {
+        let source = Settings {
+            video_click_toggles_playback: false,
+            ..Settings::default()
+        };
+        let exported = export_preferences(&source).unwrap();
+        let raw: Value = serde_json::from_str(&exported.json).unwrap();
+        assert_eq!(raw["preferences"]["video_click_toggles_playback"], false);
+        let mut destination = Settings::default();
+        let report = parse_preferences(&exported.json)
+            .unwrap()
+            .apply_to(&mut destination);
+        assert!(report.issues.is_empty());
+        assert!(!destination.video_click_toggles_playback);
+
+        for enabled in [false, true] {
+            destination.video_click_toggles_playback = enabled;
+            parse_preferences(INITIAL_V1)
+                .unwrap()
+                .apply_to(&mut destination);
+            assert_eq!(destination.video_click_toggles_playback, enabled);
+            let values = json!({"video_click_toggles_playback": !enabled});
+            let candidate = stage1_validate(&destination, values.as_object().unwrap()).unwrap();
+            assert_eq!(candidate.video_click_toggles_playback, !enabled);
+            let row = capture_stage1(&candidate, false, false)
+                .into_iter()
+                .find(|row| row.key == "video_click_toggles_playback")
+                .unwrap();
+            assert_eq!(row.value, json!(!enabled));
+        }
     }
 
     #[test]
@@ -1820,6 +1889,7 @@ mod tests {
     }
     fn nondefault_source() -> Settings {
         let mut settings = Settings::default();
+        settings.fullscreen_progress_style = FullscreenProgressStyle::Subtle;
         settings
             .ref_board_hotkeys
             .menu
@@ -2426,6 +2496,7 @@ mod tests {
             &settings.still_seek_bar_with_strip,
             &[StillSeekBarWithStrip::Show, StillSeekBarWithStrip::Hide],
         );
+        settings.video_click_toggles_playback = false;
         settings.video_volume = if settings.video_volume == VIDEO_VOLUME_MAX {
             0.0
         } else {
@@ -3425,20 +3496,33 @@ mod tests {
     #[test]
     fn all_settings_fields_are_classified() {
         let entries = classifications();
-        assert_eq!(entries.len(), 561); // §1.1073 adds upscale selection rules.
+        for key in [
+            "audio_output_mode",
+            "audio_output_device_id",
+            "audio_output_device_label",
+            "audio_output_sample_rate",
+        ] {
+            assert!(
+                entries
+                    .iter()
+                    .any(|(name, reason)| *name == key && reason.is_some())
+            );
+            assert!(!wire_keys().contains(&key));
+        }
+        assert_eq!(entries.len(), 568); // Includes video_speed_cycle (§1.1141).
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            196 // §1.1073 adds one transferable settings row.
+            199 // Includes video_speed_cycle (§1.1141), fullscreen_progress_style and the §1.1147 preference.
         );
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_some())
                 .count(),
-            365 // Includes the local history directory, the non-editable hint mark, the facet tag popup's display order, §1.995 flipbook export options and the §1.1036 page-count facet marker.
+            369 // Includes the four PC-local audio output fields (§1.1114).
         );
         let unique: HashSet<_> = entries.iter().map(|(key, _)| key).collect();
         assert_eq!(unique.len(), entries.len());
@@ -3517,7 +3601,9 @@ mod tests {
                 "AI permissions must not become writable: {key}"
             );
         }
-        assert_eq!(wire.len(), 194); // §1.1073 adds one transferable settings row.
+        // 199 transferable fields include three still-chrome fields grouped into one wire key.
+        assert_eq!(wire.len(), 197); // 199 - 3 + 1, including video_speed_cycle (§1.1141).
+        assert!(wire.contains(&"video_speed_cycle"));
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
         assert!(exported.issues.is_empty(), "{:?}", exported.issues);
@@ -5561,5 +5647,26 @@ mod tests {
         std::fs::write(&path, format!("\u{feff}{INITIAL_V1}")).unwrap();
         assert!(read_preferences(&path).is_ok());
         assert!(read_preferences(&dir.path().join("absent.json")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod playback_speed_cycle_tests {
+    use super::*;
+
+    #[test]
+    fn playback_speed_cycle_preferences_roundtrip() {
+        let source = Settings {
+            video_speed_cycle: vec![0.5, 1.25, 3.0],
+            ..Default::default()
+        };
+        let exported = export_preferences(&source).unwrap();
+        assert!(exported.issues.is_empty());
+        let mut destination = Settings::default();
+        let report = parse_preferences(&exported.json)
+            .unwrap()
+            .apply_to(&mut destination);
+        assert!(report.issues.is_empty());
+        assert_eq!(destination.video_speed_cycle, source.video_speed_cycle);
     }
 }

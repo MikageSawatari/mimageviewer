@@ -3716,6 +3716,26 @@ mod tests {
     }
 
     #[test]
+    fn remote_without_applicable_stages_keeps_48000_instead_of_process_rate() {
+        assert_eq!(
+            ClocklessAudioProcessing::default().processing_sample_rate(),
+            48_000
+        );
+        let unavailable = Arc::new(FakeVstProcessor::unavailable(96_000));
+        let config = ClocklessAudioProcessing::with_vst3(1.0, unavailable, 0, None);
+        assert_eq!(config.processing_sample_rate(), AUDIO_OUTPUT_RATE);
+    }
+
+    #[test]
+    fn remote_applicable_stage_uses_bridge_process_rate() {
+        for rate in [44_100, 96_000] {
+            let bridge = Arc::new(FakeVstProcessor::new(rate, false));
+            let config = ClocklessAudioProcessing::with_vst3(1.0, bridge, 1, None);
+            assert_eq!(config.processing_sample_rate(), rate);
+        }
+    }
+
+    #[test]
     fn remote_normalize_runs_before_the_shared_vst_chain() {
         let host = Arc::new(FakeVstProcessor::new(44_100, false));
         let processor_handle: Arc<dyn ClocklessVstProcessor> = host.clone();

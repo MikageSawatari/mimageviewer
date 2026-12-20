@@ -1,5 +1,8 @@
 # 補正プリセット・AI キャッシュ設計
 
+AI 推論で device の喪失を観測した場合は、その所有者の古いセッションを解放し、次の要求で作り直す。
+失敗した要求の再試行は追加せず、デノイズの device 喪失後は拡大へ進まない (TensorRT のタイル単位の DirectML 切り替えは維持する)。
+
 ## 持ち込みアップスケールの参照と寿命 (§1.1073 段3、実装済み・検証待ち)
 
 段3の契約は [モデル登録設計 §6.5.1](upscale-model-registry-plan.md) を優先する。
@@ -384,6 +387,18 @@ disabled だった頃は顕在化していなかった 2 点を併せて修正�
 
 ---
 
+## ループアニメーションと補正レイヤーの境界 (§1.1094)
+
+アニメーションの文書・mask・履歴・保存DBは専用セッションが所有し、補正文書や補正DBへ書かない。素材は共通export_materialにより保存済み編集を反映する。local-adjust-core::MaskSpecと評価関数を共有し、元mask→手動追加/削除→反転→拡張→ぼかしの順を保つ。補正側の不透明度は既存wrapperに残る。
+
+App非依存のf32 alpha編集・対象選択・図形変換をmask_edit/vector_editから呼び、押下優先順、対象/道具切替時の後始末、捕捉・継続・終端、polygon頂点Undoの判断はmask_edit::inputを両側が使う。App/Sessionが状態の読み書き・文書履歴・保存を持つ。未完の囲み/図形作成は正常releaseだけで採用し、中断時は適用済み筆/vector/gradientを確定する。編集OFFは点列/選択を外す。消しゴム・隠蔽のキャンバス入力は変更しない。
+
+全体・手動・線形・円形・輝度・カラーに加えて、被写体は既存subject推論、領域は既存非AI分割を使う。バケツ/囲み/多角形/1px処理は補正レイヤーと同じ同期処理。strokeと層別GPU previewは専用編集状態が所有し、resident/appliedとは分離する。編集対象の元の範囲はmanualならBase、それ以外はNoneで表す。固定のfreeze/cameraは有無だけを持ち、チェックOFFで削除する。初期値から変更があればConfirmClearFixedで確認し、確定だけを1 Undoにする。通常の効果層のenabledとは意味が異なり、無効中の設定やマスクの保持状態を持たない。
+
+loop_anim::presetsの8種は既存層を残して上へ追加する。最大8層を超える組全体は拒否し、カメラは1つを置き換える。新しい層に合うmask対象を選び、呼吸のsubject結果はプリセット追加と同じ1 Undoに含める。アドオンなしの呼吸は全体maskのまま案内し、水面は独立した2つの空manual maskを作り、編集表示/Brushへ戻す。利用者によるプリセット保存は持たず、補正のプリセットDBとは共有しない。名称・つまみ・見た目の利用者確認は確認用ビルド2で扱う。
+
+[正本](sns-animation-tool-plan.md)、[段Bの分岐対応表](sns-animation-tool-stage-b-implementation.md#第2段の分岐対応表-b)、[段D記録](sns-animation-tool-stage-d-implementation.md)を参照。
+
 ## 2. AdjustParams の中身
 
 `manga_upscale: Option<String>` は白黒漫画モデルの重ね方。`None` は使わないで倍率も持たず、
@@ -462,25 +477,32 @@ Levels (黒点/白点/中間調) → Gamma → Brightness/Contrast → Saturatio
 `AdjustParams` の一部として含まれる。カラー化自体の初期値は OFF。有効化したときは
 `MonochromeOnly` が初期選択となる。
 
-方式は `ColorizeMethod::Lut / Ai` (既定 Lut)。AI 着色は Sana Manga Coloring v1 の DirectML INT8 を使い、
-混ぜ具合 `ai_mix` は 0〜200% (既定 100%)、`ai_tags` は雰囲気・時間帯・光・彩度・配色の 5 項目 (既定はすべて「おまかせ」)。
+方式は `ColorizeMethod::Lut / Ai / LightV6Chroma / LightV6Rgb` (既定 Lut) の 4 つ。
+LUT は階調へ色を割り当て、Sana は推定色差を合成、V6 色差は原画の線・濃淡を保って色差を合成、V6 RGB はモデルの RGB を下地へ混合する。
+混ぜ具合 `ai_mix` は Sana・V6 色差が 0〜200%、V6 RGB が 0〜100% (既定 100%)。
+RGB の表示・方式切替では保存済みの 100% 超を変更せず、利用者の編集時だけ更新する。
+`ai_tags` は Sana 専用の雰囲気・時間帯・光・彩度・配色の 5 項目 (既定はすべて「おまかせ」)。
 同じ `ColorizeParams` として個別・標準・補正スロット・カラー化専用スロットへ保存する。方式を切り替えても他方の値を保持する。
-近モノクロの適用判定は両方式で共通。LUT のパレット・濃さ・トーン変換の設定は AI の推論には使わない。
+近モノクロの適用判定は 4 方式で共通。LUT のパレット・濃さ・トーン変換の設定は AI の推論には使わない。
 実判定の `ColorizeApplicability` (適用可否と p95) は summary override または final composite の判定から timing → entry へ渡す。
 パネルは現在の key に一致する entry の p95 だけを読み、画素を再走査しない。AllImages / Disabled の p95 は None とする。
 
 AI の入力 `SanaInput` は worker が raw → 消しゴム → 補正レイヤー → 隠蔽加工の edit 結果から一度だけ作る。
-BT.709 輝度を上下 0.5% のレベル補正で正規化し、短辺 512 / 長辺 1536 以内を基準に 32 の倍数へ面積縮小する。
+入力 kind `LightV6` は BT.601・濃淡補正なし・正方形 512・専用 digest。独立 runner / サービスと専用アドオンを App / UI / 出力経路へ接続済み。
+共通入口 `compose_ai` は従来の色差合成と、新しい `compose_rgb` (Lanczos3 拡大後に非乗算 RGB を混合、alpha 維持、mix は 100% が上限) を選ぶ。
+Sana は BT.709 輝度を上下 0.5% のレベル補正で正規化し、短辺 512 / 長辺 1536 以内を基準に 32 の倍数へ面積縮小する。
 色調補正や final AI の後から作り直さず、final AI・保持 cache・PDF 復元にも同じ入力を持ち回る。
-最終段ではスマートシャープ後の下地の輝度と alpha を保ち、AI 結果の色差を混ぜ具合に応じて合成してから Creative LUT → post_filter を通す。
-混ぜ具合 0% は下地の輝度を使った白黒になる。色は AI の推定であり、作品の正しい配色の復元を保証しない。
+最終段ではスマートシャープ後の下地に `compose_ai` で色差または RGB を合成し、alpha を保って Creative LUT → post_filter を通す。
+Sana・V6 色差の混ぜ具合 0% は下地の輝度を使った白黒、V6 RGB の 0% は下地と同一になる。色は AI の推定であり、作品の正しい配色の復元を保証しない。
 
-高画質モード・導入済み追加モデル・DirectML が必要。CPU だけのセッションは作らず、TensorRT 選択中も DirectML を使う。
+Sana は高画質モード・導入済み追加モデル・DirectML が必要。CPU だけのセッションは作らず、TensorRT 選択中も DirectML を使う。
+V6 は軽量・高画質モードで動く。導入済みになってから DisplayProbe の結果を待ち、Ready なら DirectML、Unavailable なら CPU を runner 構築時に固定する。
+書き出し lease は操作ごと・モデルごとに最大 1 個。共通 setup が取得・削除の対象モデルを持ち、Running 中の別モデル要求を通知して拒否する。
 利用不可・推論失敗は AI 着色なしで終端し、LUT で代用しない。Remote は着色せず、方式・混ぜ具合・タグの保存値を維持する。
 表示は NonBlocking、`BakeStage::DisplayAdjust` の書き出し・編集コピー・実体化は worker で Blocking とし、
 使えなかったページは既存の完了通知へ「AI 着色なし N 件」を足す。`Edits / Ai` の出力にはカラー化を含めない。
 モデルの導入・受付・セッション寿命は [非同期設計](async-architecture.md)、表示の待ち・仕上げ・フェードは
-[表示パイプライン §2.3](display-pipeline.md#23-表示テクスチャの優先順位-決定版)、正本と検証状況は [AI 着色計画](ai-colorize-1020-plan.md)。
+[表示パイプライン §2.3](display-pipeline.md#23-表示テクスチャの優先順位-決定版)、正本と検証状況は [Sana 計画](ai-colorize-1020-plan.md)・[4 方式の拡張計画](ai-colorize-v6-plan.md)。
 
 以下のパレット・濃さ・スクリーントーン濃淡変換は LUT 方式の処理である。
 
@@ -1091,6 +1113,9 @@ AI のタイル合成は request 内の blender が順に行う。TensorRT は�
 推論スレッドで行う。blend と最後の Color32 化だけは専用の共通 Rayon pool で行の帯を並列化する。
 本数は `max(1, min(4, 論理コア数 / 2))`、タイルの加算順・透過の再結合・後段の適用順は維持する。
 専用 pool の作成失敗はログと一度の通知で知らせ、同じ式を直列で続ける。UI に同期処理・待ちを追加しない。
+blender は blend の直前に、タイルの出力を入力と比べる診断だけの検査 (8×8 セルの平均輝度の差・隣接画素差・NaN) を行い、
+完了の行に結果とセッションの作成番号・実行回数を足す。崩れの疑いがあった要求だけ `ai_output_suspect` の行を出し、
+ローカル DirectML 経路では `GetDeviceRemovedReason` を記録する。結果・セッション・通知は変えない。詳細は [出力の崩れの計装](ai-output-suspect-1128-plan.md)。
 
 `App::ensure_final_composite_texture(ctx, idx)` が `edit_result_cache` を入力にして:
 

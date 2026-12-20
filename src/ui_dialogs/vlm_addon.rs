@@ -35,6 +35,15 @@ enum Dialog {
     RemoveConfirm,
 }
 
+impl Dialog {
+    fn is_modal(&self) -> bool {
+        matches!(
+            self,
+            Self::Checking(_) | Self::Confirm(_) | Self::Unsupported(_) | Self::RemoveConfirm
+        )
+    }
+}
+
 /// App owns this for its whole lifetime, independently of the visible window.
 /// Closing the download window cancels but retains the operation completion barrier.
 #[derive(Default)]
@@ -56,6 +65,15 @@ pub(crate) struct VlmPreferencesView {
 }
 
 impl VlmSetup {
+    #[cfg(test)]
+    pub(super) fn set_confirmation_for_test(&mut self, remove: bool) {
+        self.dialog = Some(if remove {
+            Dialog::RemoveConfirm
+        } else {
+            Dialog::Confirm(Vec::new().into())
+        });
+    }
+
     #[cfg(test)]
     pub(super) fn for_caption_menu_test(root: PathBuf) -> Self {
         Self {
@@ -95,15 +113,7 @@ impl VlmSetup {
     }
 
     pub(crate) fn modal_open(&self) -> bool {
-        matches!(
-            self.dialog,
-            Some(
-                Dialog::Checking(_)
-                    | Dialog::Confirm(_)
-                    | Dialog::Unsupported(_)
-                    | Dialog::RemoveConfirm
-            )
-        )
+        self.dialog.as_ref().is_some_and(Dialog::is_modal)
     }
 
     /// Even a modeless/terminal model window can cover the deletion modal.
@@ -545,9 +555,9 @@ fn draw_dialog(
     let mut action = Action::None;
     let mut open = true;
     let content = ctx.content_rect();
-    egui::Window::new("AI 説明文のモデル")
-        .id(egui::Id::unique("vlm_model_dialog"))
-        .order(egui::Order::Foreground)
+    let modal = super::modal_backdrop::ModalWindow::new(egui::Id::unique("vlm_model_dialog"));
+
+    modal.window("AI 説明文のモデル")
         .default_pos(content.min + egui::vec2(40.0, 30.0))
         .default_width(560.0_f32.min(content.width() - 100.0))
         .default_height(360.0_f32.min(content.height() - 100.0))
@@ -1111,5 +1121,132 @@ mod footprint_tests {
         assert_test_table_rendered(FootprintKey::Vlm, |ui| {
             let _ = draw_preferences(ui, &VlmPreferencesView::default());
         });
+    }
+}
+
+#[cfg(test)]
+mod backdrop_tests {
+    use super::*;
+    use crate::ui_dialogs::modal_backdrop::test_support::check_modeless_child as check_child;
+
+    #[test]
+    fn vlm_retry_checking_blocks_held_parent_history_clear_release() {
+        crate::ui_dialogs::modal_backdrop::test_support::check_held_history_clear_release_after_child_request(
+            Some(egui::Id::unique("vlm_model_dialog")),
+            |app| app.vlm_setup.dialog = Some(Dialog::Error("injected".into())),
+            |app| {
+                assert!(matches!(app.vlm_setup.dialog, Some(Dialog::Error(_))));
+                app.vlm_setup.dialog = Some(Dialog::Checking(CaptionTargets::default()));
+            },
+            |app, ctx| app.show_vlm_addon_dialog(ctx),
+            |app| app.vlm_setup.dialog = None,
+        );
+    }
+
+    #[test]
+    fn vlm_child_request_discards_held_parent_ok_release() {
+        crate::ui_dialogs::modal_backdrop::test_support::check_held_parent_ok_release_after_child_request(
+            |app| app.vlm_setup.dialog = Some(Dialog::RemoveConfirm),
+            |app, ctx| app.show_vlm_addon_dialog(ctx),
+            |app| app.vlm_setup.modal_open(),
+        );
+    }
+
+    #[test]
+    fn vlm_confirmation_without_preferences_keeps_progress_peer_clickable() {
+        crate::ui_dialogs::modal_backdrop::test_support::check_model_confirmation_without_preferences(
+            |app| app.vlm_setup.dialog = Some(Dialog::Confirm(Vec::new().into())),
+            |app, ctx| app.show_vlm_addon_dialog(ctx),
+            "取得するもの: Qwen3.5-4B のモデル (約 3.4 GB)",
+        );
+    }
+
+    #[test]
+    fn vlm_setup_modeless_keeps_preferences_opaque_and_blocks_pointer_until_cancel() {
+        check_child(
+            |app| app.vlm_setup.dialog = Some(Dialog::Confirm(Vec::new().into())),
+            |app, ctx| app.show_vlm_addon_dialog(ctx),
+            |app| app.vlm_setup.modal_open(),
+            egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("vlm_model_dialog_backdrop"),
+            ),
+            egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("vlm_model_dialog"),
+            ),
+            "今はしない",
+            false,
+        );
+    }
+
+    #[test]
+    fn vlm_setup_stays_modeless_through_confirmation_transitions() {
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        let modal = egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("vlm_model_dialog_backdrop"),
+        );
+        let child = egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("vlm_model_dialog"),
+        );
+        let other = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("modeless-peer"));
+        let progress = InstallProgress::default();
+        for dialog in [
+            Dialog::Checking(Vec::new().into()),
+            Dialog::Confirm(Vec::new().into()),
+            Dialog::Unsupported("injected".into()),
+            Dialog::RemoveConfirm,
+            Dialog::Running(Vec::new().into()),
+            Dialog::Done,
+            Dialog::Cancelled,
+            Dialog::Error("injected".into()),
+            Dialog::GpuError("injected".into()),
+            Dialog::Confirm(Vec::new().into()),
+        ] {
+            // Two frames account for egui's documented previous-frame modal memory.
+            for _ in 0..2 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1600.0, 1200.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let ctx = ui.ctx();
+                        let _ = draw_dialog(ctx, &dialog, false, &progress, AddonOperation::None);
+                        egui::Window::new("peer")
+                            .id(other.id)
+                            .order(other.order)
+                            .show(ctx, |ui| {
+                                ui.label("peer");
+                            });
+                        ctx.move_to_top(other);
+                        assert!(ctx.memory(|m| m.areas().parent_layer(child)).is_none());
+                    },
+                );
+                // This CPU-only test has no renderer to apply texture deltas.
+                output.textures_delta.clear();
+                let color = egui::Modal::new(modal.id).backdrop_color;
+                assert_eq!(
+                    crate::ui_dialogs::modal_backdrop::test_support::painted_rects(&output)
+                        .iter()
+                        .any(|r| r.rect == ctx.content_rect() && r.fill == color),
+                    false
+                );
+            }
+            assert!(ctx.memory(|m| m.top_modal_layer()).is_none());
+            assert!(ctx.memory(|m| m.allows_interaction(
+                crate::ui_dialogs::modal_backdrop::test_support::window_layer("parent")
+            )));
+            assert_eq!(
+                ctx.memory(|m| m.areas().top_layer_id(egui::Order::Foreground)),
+                Some(other)
+            );
+        }
     }
 }

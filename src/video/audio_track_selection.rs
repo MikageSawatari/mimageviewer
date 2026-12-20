@@ -186,6 +186,11 @@ impl AudioTrackSelection {
         }
     }
 
+    pub(crate) fn active_snapshot(&self) -> Option<AudioTrackSelectionSnapshot> {
+        let state = self.state.lock().unwrap();
+        matches!(state.lane, AudioLaneState::Active).then_some(state.snapshot)
+    }
+
     pub(crate) fn snapshot(&self) -> AudioTrackSelectionSnapshot {
         self.state.lock().unwrap().snapshot
     }

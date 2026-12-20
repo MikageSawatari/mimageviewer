@@ -54,6 +54,9 @@ impl App {
         effects: crate::rename_key_migration::StoreMutationEffects,
     ) {
         self.apply_auto_tag_store_effects(&effects);
+        if effects.loop_anim_index_stale() {
+            self.loop_anim_index_stale = true;
+        }
         if effects.combine_index_stale() {
             self.image_combine.index.mark_stale();
         }

@@ -463,7 +463,15 @@ fn depth_collapsed_wait_indicator_can_use_the_old_panel_body() {
             },
             |ui| {
                 let _ = app.draw_depth_panel(ui.ctx(), 0);
-                app.draw_depth_wait_indicator(ui, full, ui.ctx(), ActionSurface::Viewer);
+                app.draw_depth_wait_indicator_progress(
+                    ui,
+                    full,
+                    ui.ctx(),
+                    ActionSurface::Viewer,
+                    crate::ui_fullscreen::progress_style::FsProgressStyle::Standard,
+                    &mut crate::ui_fullscreen::progress_style::FsProgressLine::Empty,
+                    None,
+                );
             },
         );
         viewer.shapes = output.shapes.clone();

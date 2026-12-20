@@ -27,7 +27,7 @@
 
 use super::trt_model_source::{LoadedTrtSources, TrtModelSource};
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -51,7 +51,8 @@ static LOG_ALL_TRT_INFER_BREAKDOWN: LazyLock<bool> =
     LazyLock::new(|| std::env::var_os("MIV_TRT_INFER_BREAKDOWN_LOG").is_some());
 
 use super::trt_worker_proto::{
-    TRT_INFER_WORKER_ARG, WorkerCmd, WorkerFailureKind, WorkerInferBreakdown, WorkerResp,
+    RESPONSE_PREFIX, TRT_INFER_WORKER_ARG, WorkerCmd, WorkerFailureKind, WorkerInferBreakdown,
+    WorkerRequest, WorkerResp,
 };
 
 /// Parent wall-clock intervals; worker intervals are nested inside `ipc_roundtrip_ms`.
@@ -118,13 +119,14 @@ impl std::fmt::Display for WorkerStartError {
 
 impl std::error::Error for WorkerStartError {}
 
-enum WorkerReceiveError {
+#[derive(Debug)]
+enum WorkerExchangeError {
     Transport(String),
     Timeout(String),
     Protocol(String),
 }
 
-impl std::fmt::Display for WorkerReceiveError {
+impl std::fmt::Display for WorkerExchangeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Transport(detail) | Self::Timeout(detail) | Self::Protocol(detail) => {
@@ -134,13 +136,89 @@ impl std::fmt::Display for WorkerReceiveError {
     }
 }
 
+/// Only framed responses enter the queue; non-UTF8 library output is noise.
+fn read_worker_stdout(
+    mut reader: impl BufRead,
+    tx: std::sync::mpsc::Sender<Result<Vec<u8>, String>>,
+) {
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) => {
+                let _ = tx.send(Ok(Vec::new()));
+                break;
+            }
+            Ok(_) => {
+                if let Some(body) = line.strip_prefix(RESPONSE_PREFIX.as_bytes()) {
+                    let body = if body.is_empty() {
+                        b" ".to_vec()
+                    } else {
+                        body.to_vec()
+                    };
+                    if tx.send(Ok(body)).is_err() {
+                        break;
+                    }
+                } else {
+                    let noise: String = String::from_utf8_lossy(&line)
+                        .trim_end()
+                        .chars()
+                        .take(200)
+                        .collect();
+                    crate::logger::log(format!("[TRT-worker stdout] {noise}"));
+                }
+            }
+            Err(e) => {
+                let _ = tx.send(Err(format!("stdout read: {e}")));
+                break;
+            }
+        }
+    }
+}
+
+fn validate_worker_output(
+    kind: super::ModelKind,
+    input: &[usize],
+    dims: &[i64],
+) -> Result<usize, String> {
+    if input.len() != 4 || input[0] != 1 || input[1] != 3 || input[2] == 0 || input[2] != input[3] {
+        return Err("invalid input tile shape".into());
+    }
+    let mut contract =
+        super::upscale::TileTensorContract::for_builtin(kind, super::AiBackend::TensorRt)
+            .map_err(|e| e.to_string())?;
+    contract.tile_size = u32::try_from(input[2]).map_err(|_| "input tile size out of range")?;
+    if dims.is_empty() {
+        return Err("empty output shape".into());
+    }
+    let count = dims
+        .iter()
+        .try_fold(1usize, |count, &dim| {
+            usize::try_from(dim)
+                .ok()
+                .filter(|&dim| dim > 0)
+                .and_then(|dim| count.checked_mul(dim))
+        })
+        .ok_or_else(|| "invalid/overflowed output shape".to_owned())?;
+    let bytes = count
+        .checked_mul(std::mem::size_of::<f32>())
+        .ok_or("output byte size overflow")?;
+    if bytes > PERSIST_OUT_SHM_SIZE {
+        return Err("output exceeds shared memory capacity".into());
+    }
+    super::upscale::validate_tile_output_shape(contract, dims, count).map_err(|e| e.to_string())?;
+    Ok(count)
+}
+
 /// 1 個のワーカー子プロセスのハンドル。
 struct WorkerHandle {
-    child: Child,
-    stdin: ChildStdin,
+    child: Option<Child>,
+    stdin: Box<dyn Write + Send>,
+    next_seq: u64,
+    response_timeout: std::time::Duration,
     /// stdout 読み取りを行うスレッドからの response 行受信チャネル。
     /// EOF 時は `Ok(None)`、I/O エラーは `Err(string)` を 1 回だけ送って閉じる。
-    stdout_rx: std::sync::mpsc::Receiver<Result<String, String>>,
+    stdout_rx: std::sync::mpsc::Receiver<Result<Vec<u8>, String>>,
     /// stderr ドレインスレッドの join handle。Drop 時に join される。
     /// stderr を読み捨てない場合、子側がパイプ満杯で block する病理的ケースが
     /// あるので必ず thread に逃がす (Codex P1 指摘)。
@@ -252,28 +330,7 @@ impl WorkerHandle {
         let stdout_join = match std::thread::Builder::new()
             .name("trt-worker-stdout-reader".to_string())
             .spawn(move || {
-                let mut reader = BufReader::new(stdout);
-                let mut line = String::new();
-                loop {
-                    line.clear();
-                    match reader.read_line(&mut line) {
-                        Ok(0) => {
-                            // EOF: 子が exit。
-                            let _ = tx.send(Ok(String::new()));
-                            break;
-                        }
-                        Ok(_) => {
-                            if tx.send(Ok(line.clone())).is_err() {
-                                // 親が drop された
-                                break;
-                            }
-                        }
-                        Err(e) => {
-                            let _ = tx.send(Err(format!("stdout read: {e}")));
-                            break;
-                        }
-                    }
-                }
+                read_worker_stdout(BufReader::new(stdout), tx);
             }) {
             Ok(join) => join,
             Err(error) => {
@@ -288,8 +345,10 @@ impl WorkerHandle {
         };
 
         let mut handle = WorkerHandle {
-            child,
-            stdin,
+            child: Some(child),
+            stdin: Box::new(stdin),
+            next_seq: 1,
+            response_timeout: WORKER_RESP_TIMEOUT,
             stdout_rx,
             stderr_join: Some(stderr_join),
             stdout_join: Some(stdout_join),
@@ -298,19 +357,18 @@ impl WorkerHandle {
 
         // ハンドシェイク: 子の起動成功 / 失敗のレスポンスを 1 行読む。
         // pack 不在 + DirectML フォールバック等の場合は失敗で来る。
-        let resp = match handle.recv_resp_with_timeout(WORKER_HANDSHAKE_TIMEOUT) {
+        let resp = match handle.recv_resp_with_timeout(WORKER_HANDSHAKE_TIMEOUT, 0) {
             Ok(resp) => resp,
             Err(error) => {
-                let _ = handle.child.kill();
-                let _ = handle.child.wait();
+                handle.kill_and_wait();
                 let (kind, detail) = match error {
-                    WorkerReceiveError::Transport(detail) => {
+                    WorkerExchangeError::Transport(detail) => {
                         (WorkerStartFailureKind::Transport, detail)
                     }
-                    WorkerReceiveError::Timeout(detail) => {
+                    WorkerExchangeError::Timeout(detail) => {
                         (WorkerStartFailureKind::Timeout, detail)
                     }
-                    WorkerReceiveError::Protocol(detail) => {
+                    WorkerExchangeError::Protocol(detail) => {
                         (WorkerStartFailureKind::Protocol, detail)
                     }
                 };
@@ -318,8 +376,7 @@ impl WorkerHandle {
             }
         };
         if !resp.ok {
-            let _ = handle.child.kill();
-            let _ = handle.child.wait();
+            handle.kill_and_wait();
             let Some(failure_kind) = resp.failure_kind else {
                 return Err(WorkerStartError::new(
                     WorkerStartFailureKind::Protocol,
@@ -329,6 +386,7 @@ impl WorkerHandle {
             let kind = match failure_kind {
                 WorkerFailureKind::RuntimeInit => WorkerStartFailureKind::RuntimeInit,
                 WorkerFailureKind::CommandRejected => WorkerStartFailureKind::CommandRejected,
+                WorkerFailureKind::DeviceLost => WorkerStartFailureKind::Protocol,
             };
             return Err(WorkerStartError::new(
                 kind,
@@ -356,14 +414,23 @@ impl WorkerHandle {
         Ok(handle)
     }
 
-    fn send_cmd(&mut self, cmd: &WorkerCmd) -> Result<WorkerResp, String> {
-        let s = serde_json::to_string(cmd).map_err(|e| format!("cmd serialize: {e}"))?;
-        writeln!(self.stdin, "{s}").map_err(|e| format!("stdin write: {e}"))?;
+    fn send_cmd(&mut self, cmd: &WorkerCmd) -> Result<WorkerResp, WorkerExchangeError> {
+        let seq = self.next_seq;
+        self.next_seq = seq
+            .checked_add(1)
+            .ok_or_else(|| WorkerExchangeError::Protocol("request sequence exhausted".into()))?;
+        let request = WorkerRequest {
+            seq,
+            command: cmd.clone(),
+        };
+        let s = serde_json::to_string(&request)
+            .map_err(|e| WorkerExchangeError::Protocol(format!("cmd serialize: {e}")))?;
+        writeln!(self.stdin, "{s}")
+            .map_err(|e| WorkerExchangeError::Transport(format!("stdin write: {e}")))?;
         self.stdin
             .flush()
-            .map_err(|e| format!("stdin flush: {e}"))?;
-        self.recv_resp_with_timeout(WORKER_RESP_TIMEOUT)
-            .map_err(|error| error.to_string())
+            .map_err(|e| WorkerExchangeError::Transport(format!("stdin flush: {e}")))?;
+        self.recv_resp_with_timeout(self.response_timeout, seq)
     }
 
     /// stdout から 1 つの response 行を timeout 付きで受信して JSON parse する。
@@ -373,35 +440,46 @@ impl WorkerHandle {
     fn recv_resp_with_timeout(
         &mut self,
         timeout: std::time::Duration,
-    ) -> Result<WorkerResp, WorkerReceiveError> {
+        expected_seq: u64,
+    ) -> Result<WorkerResp, WorkerExchangeError> {
         let line = match self.stdout_rx.recv_timeout(timeout) {
             Ok(Ok(line)) if line.is_empty() => {
-                return Err(WorkerReceiveError::Transport(
+                return Err(WorkerExchangeError::Transport(
                     "worker stdout が EOF (子プロセスが予期せず終了した可能性)".to_string(),
                 ));
             }
             Ok(Ok(line)) => line,
-            Ok(Err(e)) => return Err(WorkerReceiveError::Transport(e)),
+            Ok(Err(e)) => return Err(WorkerExchangeError::Transport(e)),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                return Err(WorkerReceiveError::Timeout(format!(
+                return Err(WorkerExchangeError::Timeout(format!(
                     "worker 応答 timeout ({} 秒、子プロセスが hang した可能性)",
                     timeout.as_secs()
                 )));
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                return Err(WorkerReceiveError::Transport(
+                return Err(WorkerExchangeError::Transport(
                     "worker stdout reader thread が終了している".to_string(),
                 ));
             }
         };
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            return Err(WorkerReceiveError::Protocol(
-                "worker から空レスポンス".to_string(),
-            ));
+        let resp: WorkerResp = serde_json::from_slice(&line)
+            .map_err(|e| WorkerExchangeError::Protocol(format!("resp parse: {e}")))?;
+        if resp.seq != Some(expected_seq)
+            || resp.ok == resp.failure_kind.is_some()
+            || (expected_seq != 0 && resp.failure_kind == Some(WorkerFailureKind::RuntimeInit))
+        {
+            return Err(WorkerExchangeError::Protocol(format!(
+                "invalid response for seq {expected_seq}: {resp:?}"
+            )));
         }
-        serde_json::from_str::<WorkerResp>(trimmed)
-            .map_err(|e| WorkerReceiveError::Protocol(format!("resp parse: {e} (raw: {line:?})")))
+        Ok(resp)
+    }
+
+    fn kill_and_wait(&mut self) {
+        if let Some(child) = self.child.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 
     fn shutdown_and_wait(mut self) {
@@ -413,13 +491,7 @@ impl WorkerHandle {
         // 旧実装は `WorkerCmd::Shutdown` を送って response を待って `child.wait()`
         // していたが、ORT cleanup が遅いため UI 終了まで 1 秒近くもたついていた
         // (Apr 29 ユーザー報告)。
-        let _ = self.child.kill();
-        match self.child.wait() {
-            Ok(status) => crate::logger::log(format!(
-                "[TRT-worker-pool] worker killed and reaped: {status:?}"
-            )),
-            Err(e) => crate::logger::log(format!("[TRT-worker-pool] wait failed: {e}")),
-        }
+        self.kill_and_wait();
         // stderr / stdout drain thread は子の stdout/stderr が close した時点で
         // 自然に EOF を受け取って終了する。join で完全終了を確認。
         if let Some(h) = self.stderr_join.take() {
@@ -435,8 +507,7 @@ impl Drop for WorkerHandle {
     fn drop(&mut self) {
         // shutdown_and_wait を経由しない drop (= キャンセル / panic 経由) でも
         // 子と drain thread を回収する。
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.kill_and_wait();
         if let Some(h) = self.stderr_join.take() {
             let _ = h.join();
         }
@@ -628,35 +699,37 @@ impl TrtWorkerPool {
         self.is_dead.store(true, Ordering::Release);
     }
 
-    /// 内部 send_cmd 呼び出しのエラー文字列が「子プロセスが死んだ」ことを示すかを判定。
-    /// 該当パターン (`stdin write` / `stdout read` / EOF / 応答 timeout) なら mark_dead する。
-    /// 該当しない (子の `ok=false` レスポンス等) なら no-op。
-    ///
-    /// T48 (Codex R-AI-002 / 2026-05-16): 旧コードは `"stdin write"` / `"stdout read"` /
-    /// `"worker stdout が EOF"` のみマッチで、`"worker 応答 timeout"` および
-    /// `"worker stdout reader thread が終了している"` をマッチしなかった。
-    /// 結果: 10s timeout 後も worker が生存扱いで、次の infer() が SHM cross-process
-    /// data race + IPC レスポンスズレを起こした。これらも fatal として mark_dead する。
-    fn classify_io_error(&self, err: &str) {
-        // I/O が壊れているパターンは IPC 上の文字列 prefix で検出する
-        // (read_resp_line / send_cmd で使われるエラーメッセージと一致させる)
-        let killed = err.starts_with("stdin write")
-            || err.starts_with("stdin flush")
-            || err.starts_with("stdout read")
-            || err.contains("worker stdout が EOF")
-            // T48: timeout / reader disconnect は子の生死が不明な状態 (= prove unsafe)
-            // 以降の infer() で SHM や IPC を共有すると次の応答が 1 個ズレるので fatal 扱いにする。
-            || err.contains("worker 応答 timeout")
-            || err.contains("worker stdout reader thread が終了している");
-        if killed {
-            self.mark_dead();
-            crate::logger::log(format!(
-                "[TRT-worker-pool] worker 子プロセス死亡を検出: {err}"
-            ));
-        }
+    /// Every exchange failure permanently retires this pool.
+    fn discard_worker(&self, kind: impl std::fmt::Debug, detail: String) -> String {
+        self.mark_dead();
+        crate::logger::log(format!(
+            "[TRT-worker-pool] discard worker ({kind:?}): {detail}"
+        ));
+        detail
     }
 
-    /// 指定モデルをワーカー側でロードする (engine cache HIT で速い)。
+    fn exchange_locked(
+        &self,
+        worker: &mut WorkerHandle,
+        command: &WorkerCmd,
+    ) -> Result<WorkerResp, String> {
+        if self.is_dead() {
+            return Err("worker is dead".into());
+        }
+        let response = worker
+            .send_cmd(command)
+            .map_err(|e| self.discard_worker(&e, e.to_string()))?;
+        if response.failure_kind == Some(WorkerFailureKind::DeviceLost) {
+            return Err(self.discard_worker(
+                WorkerFailureKind::DeviceLost,
+                response
+                    .error
+                    .unwrap_or_else(|| "worker device lost".into()),
+            ));
+        }
+        Ok(response)
+    }
+
     pub fn load_model(&self, source: &TrtModelSource) -> Result<u64, String> {
         if self.is_dead() {
             return Err("worker is dead".to_owned());
@@ -678,6 +751,9 @@ impl TrtWorkerPool {
         worker: &mut WorkerHandle,
         source: &TrtModelSource,
     ) -> Result<u64, String> {
+        if self.is_dead() {
+            return Err("worker is dead".into());
+        }
         let kind = source.kind();
         let upscale_resident_limit = self
             .upscale_resident_limit
@@ -690,18 +766,15 @@ impl TrtWorkerPool {
         loaded
             .load_if_needed(source, upscale_resident_limit, || {
                 let (onnx_path, engine_dir) = source.worker_paths();
-                let resp = match worker.send_cmd(&WorkerCmd::LoadModel {
-                    upscale_resident_limit,
-                    kind: kind.as_str().to_owned(),
-                    onnx_path,
-                    engine_dir,
-                }) {
-                    Ok(response) => response,
-                    Err(error) => {
-                        self.classify_io_error(&error);
-                        return Err(error);
-                    }
-                };
+                let resp = self.exchange_locked(
+                    worker,
+                    &WorkerCmd::LoadModel {
+                        upscale_resident_limit,
+                        kind: kind.as_str().to_owned(),
+                        onnx_path,
+                        engine_dir,
+                    },
+                )?;
                 if !resp.ok {
                     return Err(resp
                         .error
@@ -828,25 +901,25 @@ impl TrtWorkerPool {
             output_capacity: PERSIST_OUT_SHM_SIZE,
         };
         let start = measure_timings.then(std::time::Instant::now);
-        let response = w.send_cmd(&cmd);
+        let response = self.exchange_locked(w, &cmd);
         timings.ipc_roundtrip_ms =
             start.map_or(0.0, |start| start.elapsed().as_secs_f64() * 1000.0);
-        let resp = match response {
-            Ok(r) => r,
-            Err(e) => {
-                self.classify_io_error(&e);
-                return Err(e);
-            }
-        };
+        let resp = response?;
         if measure_timings {
             timings.worker = resp.breakdown;
         }
         if !resp.ok {
             return Err(resp.error.unwrap_or_else(|| "(error 不明)".to_string()));
         }
-        let output_shape = resp
-            .output_shape
-            .ok_or_else(|| "Resp.output_shape が None".to_string())?;
+        let output_shape = resp.output_shape.ok_or_else(|| {
+            self.discard_worker(
+                WorkerExchangeError::Protocol("missing output shape".into()),
+                "missing output shape".into(),
+            )
+        })?;
+        let out_count = validate_worker_output(source.kind(), input.shape(), &output_shape)
+            .map_err(|e| self.discard_worker(WorkerExchangeError::Protocol(e.clone()), e))?;
+        let out_bytes_len = out_count * std::mem::size_of::<f32>();
 
         // 計装: ワーカー breakdown を logger に出す (bench でログから集計可能)
         if let Some(b) = resp.breakdown.as_ref() {
@@ -869,17 +942,6 @@ impl TrtWorkerPool {
         }
 
         // 永続出力 shm から bytes 読み取り → Vec<f32>
-        let out_count: usize = output_shape.iter().product::<i64>() as usize;
-        let out_bytes_len = out_count * std::mem::size_of::<f32>();
-        if out_bytes_len > PERSIST_OUT_SHM_SIZE {
-            return Err(format!(
-                "出力 shape {:?} → {out_bytes_len} bytes が永続 shm 容量 {PERSIST_OUT_SHM_SIZE} を超過",
-                output_shape
-            ));
-        }
-
-        // 出力 shm から直接 Vec<f32> にコピー (read_to_vec の Vec<u8> 中間生成を回避、
-        // 1 回の memcpy のみ)。
         let out_shm_guard = self
             .out_shm
             .lock()
@@ -916,7 +978,7 @@ impl TrtWorkerPool {
             // 詰まった」病理的ケースに備え、shutdown_and_wait の前に kill しておく
             // (kill は冪等で、既に exit したプロセスへ呼んでも無害)。
             if self.is_dead() {
-                let _ = w.child.kill();
+                w.kill_and_wait();
             }
             w.shutdown_and_wait();
         }
@@ -1173,5 +1235,471 @@ mod tests {
                 directory.into_os_string(),
             ]
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod ai_1125_tests {
+    use super::*;
+    use std::io::{self, Read};
+    use std::sync::mpsc::{self, Receiver, Sender};
+    use std::time::Duration;
+
+    struct RequestWriter {
+        tx: Sender<Vec<u8>>,
+        bytes: Vec<u8>,
+        write_fail: bool,
+        flush_fail: bool,
+    }
+    impl Write for RequestWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.write_fail {
+                return Err(io::Error::other("injected write failure"));
+            }
+            self.bytes.extend_from_slice(bytes);
+            while let Some(end) = self.bytes.iter().position(|&b| b == b'\n') {
+                let line: Vec<_> = self.bytes.drain(..=end).collect();
+                self.tx
+                    .send(line)
+                    .map_err(|_| io::Error::other("fake worker closed"))?;
+            }
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            if self.flush_fail {
+                Err(io::Error::other("injected flush failure"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    struct ResponseReader {
+        rx: Receiver<Vec<u8>>,
+        cursor: io::Cursor<Vec<u8>>,
+    }
+    impl Read for ResponseReader {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            loop {
+                let size = self.cursor.read(bytes)?;
+                if size != 0 {
+                    return Ok(size);
+                }
+                match self.rx.recv() {
+                    Ok(next) => self.cursor = io::Cursor::new(next),
+                    Err(_) => return Ok(0),
+                }
+            }
+        }
+    }
+
+    enum Action {
+        Valid,
+        Noise,
+        Malformed,
+        LoadMalformed,
+        Stale,
+        Timeout,
+        Eof,
+        Response(WorkerResp),
+    }
+    struct Fake {
+        pool: TrtWorkerPool,
+        seen: Arc<Mutex<Vec<WorkerRequest>>>,
+        old_mapping: Arc<Mutex<Option<super::super::trt_worker_shm::SharedMem>>>,
+    }
+    fn fake(actions: Vec<Action>, write_fail: bool, flush_fail: bool) -> Fake {
+        use super::super::trt_worker_proto::shm_name;
+        use super::super::trt_worker_shm::SharedMem;
+        let seq = SHM_SEQ.fetch_add(1, Ordering::Relaxed);
+        let input_name = shm_name("in", std::process::id(), seq);
+        let output_name = shm_name("out", std::process::id(), seq);
+        let input = SharedMem::create(&input_name, PERSIST_IN_SHM_SIZE).unwrap();
+        let output = SharedMem::create(&output_name, PERSIST_OUT_SHM_SIZE).unwrap();
+        let (request_tx, request_rx) = mpsc::channel::<Vec<u8>>();
+        let (response_tx, response_rx) = mpsc::channel();
+        let (stdout_tx, stdout_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            read_worker_stdout(
+                BufReader::new(ResponseReader {
+                    rx: response_rx,
+                    cursor: io::Cursor::new(Vec::new()),
+                }),
+                stdout_tx,
+            )
+        });
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_worker = seen.clone();
+        let old_mapping = Arc::new(Mutex::new(None));
+        let retained = old_mapping.clone();
+        std::thread::spawn(move || {
+            let mut actions = actions.into_iter().peekable();
+            for line in request_rx {
+                let request: WorkerRequest = serde_json::from_slice(&line).unwrap();
+                seen_worker.lock().unwrap().push(request.clone());
+                let mut response = WorkerResp::ok_simple(0);
+                if matches!(&request.command, WorkerCmd::LoadModel { .. })
+                    && matches!(actions.peek(), Some(Action::LoadMalformed))
+                {
+                    actions.next();
+                    response_tx
+                        .send(format!("{RESPONSE_PREFIX}broken\n").into_bytes())
+                        .unwrap();
+                }
+                if let WorkerCmd::Infer {
+                    output_shm,
+                    output_capacity,
+                    input_shape,
+                    ..
+                } = &request.command
+                {
+                    let side = input_shape[2] * 4;
+                    response.output_shape = Some(vec![1, 3, side, side]);
+                    let count = (3 * side * side) as usize;
+                    let data = vec![request.seq as f32; count];
+                    let raw = unsafe {
+                        std::slice::from_raw_parts(data.as_ptr() as *const u8, count * 4)
+                    };
+                    let mut mapping = SharedMem::open(output_shm, *output_capacity).unwrap();
+                    mapping.write(raw);
+                    *retained.lock().unwrap() = Some(mapping);
+                    match actions.next().unwrap_or(Action::Valid) {
+                        Action::Valid => {}
+                        Action::LoadMalformed => panic!("LoadMalformed belongs to LoadModel"),
+                        Action::Noise => {
+                            response_tx.send(b"library log\n\n\xff\n".to_vec()).unwrap();
+                        }
+                        Action::Malformed => {
+                            response_tx
+                                .send(format!("{RESPONSE_PREFIX}broken\n").into_bytes())
+                                .unwrap();
+                            // Queue the real response too: it must never be consumed.
+                        }
+                        Action::Stale => {
+                            response.seq = Some(request.seq - 1);
+                        }
+                        Action::Timeout => {
+                            continue;
+                        }
+                        Action::Eof => {
+                            break;
+                        }
+                        Action::Response(mut custom) => {
+                            custom.seq = Some(request.seq);
+                            response = custom;
+                        }
+                    }
+                }
+                if response.seq.is_none() {
+                    response.seq = Some(request.seq);
+                }
+                let json = serde_json::to_string(&response).unwrap();
+                if response_tx
+                    .send(format!("{RESPONSE_PREFIX}{json}\n").into_bytes())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Fake {
+            pool: TrtWorkerPool {
+                worker: Mutex::new(Some(WorkerHandle {
+                    child: None,
+                    stdin: Box::new(RequestWriter {
+                        tx: request_tx,
+                        bytes: Vec::new(),
+                        write_fail,
+                        flush_fail,
+                    }),
+                    next_seq: 1,
+                    response_timeout: Duration::from_secs(5),
+                    stdout_rx,
+                    stderr_join: None,
+                    stdout_join: None,
+                    data_dir: None,
+                })),
+                loaded_models: Mutex::new(LoadedWorkerModels::default()),
+                upscale_resident_limit: Arc::new(AtomicU32::new(3)),
+                in_shm: Mutex::new(Some(input)),
+                out_shm: Mutex::new(Some(output)),
+                in_shm_name: input_name,
+                out_shm_name: output_name,
+                is_dead: AtomicBool::new(false),
+            },
+            seen,
+            old_mapping,
+        }
+    }
+    fn source() -> TrtModelSource {
+        TrtModelSource::Builtin(super::super::ModelKind::UpscaleRealEsrganX4Plus)
+    }
+    fn infer(pool: &TrtWorkerPool) -> Result<Vec<f32>, String> {
+        let mut output = Vec::new();
+        pool.infer(
+            &source(),
+            &ndarray::Array4::zeros((1, 3, 8, 8)),
+            &mut output,
+            false,
+        )
+        .map_err(|e| e.0)?;
+        Ok(output)
+    }
+    fn assert_dead(fake: &Fake) {
+        assert!(fake.pool.is_dead());
+        let sent = fake.pool.worker.lock().unwrap().as_ref().unwrap().next_seq;
+        assert!(infer(&fake.pool).is_err());
+        assert!(fake.pool.load_model(&source()).is_err());
+        assert_eq!(
+            fake.pool.worker.lock().unwrap().as_ref().unwrap().next_seq,
+            sent
+        );
+    }
+
+    #[test]
+    fn ai_1125_noise_and_benchmark_tile_override_preserve_worker_and_sequence() {
+        let fake = fake(vec![Action::Noise, Action::Valid], false, false);
+        assert!(infer(&fake.pool).unwrap().iter().all(|&v| v == 2.0));
+        assert!(infer(&fake.pool).unwrap().iter().all(|&v| v == 3.0));
+        assert!(!fake.pool.is_dead());
+    }
+    #[test]
+    fn ai_1125_malformed_stale_timeout_eof_discard_and_never_send_again() {
+        for action in [
+            Action::Malformed,
+            Action::Stale,
+            Action::Timeout,
+            Action::Eof,
+        ] {
+            let short_timeout = matches!(action, Action::Timeout);
+            let fake = fake(vec![action], false, false);
+            if short_timeout {
+                fake.pool
+                    .worker
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .unwrap()
+                    .response_timeout = Duration::from_millis(20);
+            }
+            assert!(infer(&fake.pool).is_err());
+            assert_dead(&fake);
+            // Even a correctly framed real response behind the malformed line is not drained.
+        }
+    }
+    #[test]
+    fn ai_1125_malformed_load_model_discards_and_retains_real_response() {
+        let fake = fake(vec![Action::LoadMalformed], false, false);
+        assert!(fake.pool.load_model(&source()).is_err());
+        assert_dead(&fake);
+        let mut guard = fake.pool.worker.lock().unwrap();
+        let queued = guard
+            .as_mut()
+            .unwrap()
+            .stdout_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<WorkerResp>(&queued).unwrap().seq,
+            Some(1)
+        );
+    }
+    #[test]
+    fn ai_1125_malformed_infer_leaves_real_response_unconsumed() {
+        let fake = fake(vec![Action::Malformed], false, false);
+        assert!(infer(&fake.pool).is_err());
+        assert_dead(&fake);
+        let mut guard = fake.pool.worker.lock().unwrap();
+        let queued = guard
+            .as_mut()
+            .unwrap()
+            .stdout_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<WorkerResp>(&queued).unwrap().seq,
+            Some(2)
+        );
+        assert_eq!(fake.seen.lock().unwrap().len(), 2);
+    }
+    #[test]
+    fn ai_1125_write_and_flush_failure_discard_worker() {
+        for (write, flush) in [(true, false), (false, true)] {
+            let fake = fake(vec![], write, flush);
+            assert!(fake.pool.load_model(&source()).is_err());
+            assert_dead(&fake);
+        }
+    }
+    #[test]
+    fn ai_1125_invalid_infer_responses_discard_before_shared_memory_read() {
+        let mut cases = Vec::new();
+        for dims in [
+            None,
+            Some(vec![]),
+            Some(vec![1, 3, 0, 32]),
+            Some(vec![1, 3, -1, 32]),
+            Some(vec![i64::MAX, i64::MAX, 4, 4]),
+            Some(vec![1, 1, 1, i64::MAX]),
+            Some(vec![1, 3, 100000, 100000]),
+            Some(vec![1, 3, 16, 16]),
+        ] {
+            let mut response = WorkerResp::ok_simple(0);
+            response.output_shape = dims;
+            cases.push(response);
+        }
+        let mut invalid_success = WorkerResp::ok_simple(0);
+        invalid_success.failure_kind = Some(WorkerFailureKind::CommandRejected);
+        cases.push(invalid_success);
+        let mut missing_kind = WorkerResp::err("missing kind");
+        missing_kind.failure_kind = None;
+        cases.push(missing_kind);
+        cases.push(WorkerResp::runtime_init_err("unexpected runtime init"));
+        let mut device_lost = WorkerResp::err("device lost");
+        device_lost.failure_kind = Some(WorkerFailureKind::DeviceLost);
+        cases.push(device_lost);
+        for response in cases {
+            let fake = fake(vec![Action::Response(response)], false, false);
+            assert!(infer(&fake.pool).is_err());
+            assert_dead(&fake);
+        }
+    }
+    #[test]
+    fn ai_1125_command_rejected_keeps_correlated_worker_alive() {
+        let fake = fake(
+            vec![
+                Action::Response(WorkerResp::err("input rejected")),
+                Action::Valid,
+            ],
+            false,
+            false,
+        );
+        assert!(infer(&fake.pool).is_err());
+        assert!(!fake.pool.is_dead());
+        assert!(infer(&fake.pool).unwrap().iter().all(|&v| v == 3.0));
+    }
+    #[test]
+    fn ai_1125_old_shared_memory_writes_do_not_change_new_pool_output() {
+        let old = fake(vec![Action::Malformed], false, false);
+        assert!(infer(&old.pool).is_err());
+        let new = fake(vec![Action::Valid], false, false);
+        assert_ne!(new.pool.out_shm_name, old.pool.out_shm_name);
+        let output = infer(&new.pool).unwrap();
+        old.old_mapping
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .write(&[0xff; 128]);
+        let mapping = new.pool.out_shm.lock().unwrap();
+        let bytes = unsafe { mapping.as_ref().unwrap().as_slice(output.len() * 4) };
+        assert_eq!(&bytes[..4], &2f32.to_ne_bytes());
+    }
+}
+
+#[cfg(test)]
+mod ai_1125_reader_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    fn handle(bytes: &[u8]) -> WorkerHandle {
+        let (tx, stdout_rx) = mpsc::channel();
+        read_worker_stdout(std::io::Cursor::new(bytes.to_vec()), tx);
+        WorkerHandle {
+            child: None,
+            stdin: Box::new(std::io::sink()),
+            next_seq: 1,
+            response_timeout: Duration::from_millis(20),
+            stdout_rx,
+            stdout_join: None,
+            stderr_join: None,
+            data_dir: None,
+        }
+    }
+    #[test]
+    fn ai_1125_stdout_only_framed_lines_survive_noise_non_utf8_and_blank() {
+        let mut bytes = b"noise\n\n\xff\n".to_vec();
+        bytes.extend_from_slice(format!("{RESPONSE_PREFIX}{{\"seq\":7,\"ok\":true}}\n").as_bytes());
+        let mut worker = handle(&bytes);
+        assert_eq!(
+            worker
+                .recv_resp_with_timeout(Duration::from_secs(1), 7)
+                .unwrap()
+                .seq,
+            Some(7)
+        );
+        assert!(matches!(
+            worker.recv_resp_with_timeout(Duration::from_secs(1), 8),
+            Err(WorkerExchangeError::Transport(_))
+        ));
+    }
+    #[test]
+    fn ai_1125_prefix_only_and_invalid_utf8_framed_are_protocol_errors() {
+        for suffix in [b"".as_slice(), b"\n", b"\xff\n"] {
+            let mut bytes = RESPONSE_PREFIX.as_bytes().to_vec();
+            bytes.extend_from_slice(suffix);
+            assert!(matches!(
+                handle(&bytes).recv_resp_with_timeout(Duration::from_secs(1), 1),
+                Err(WorkerExchangeError::Protocol(_))
+            ));
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn ai_1125_noise_logging_is_lossy_and_limited_to_200_characters() {
+        let mut bytes = vec![b'x'; 250];
+        bytes.extend_from_slice(b"\n\n\xff\n");
+        let (_, lines) = crate::logger::capture_for_test(|| handle(&bytes));
+        let lines: Vec<_> = lines
+            .iter()
+            .filter_map(|line| line.strip_prefix("[TRT-worker stdout] "))
+            .collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].chars().count(), 200);
+        assert!(lines[1].is_empty());
+        assert_eq!(lines[2], "\u{fffd}");
+    }
+    #[test]
+    fn ai_1125_handshake_requires_zero_sequence_and_consistent_failure_kind() {
+        for json in [
+            r#"{"seq":1,"ok":true}"#,
+            r#"{"ok":true}"#,
+            r#"{"seq":0,"ok":true,"failure_kind":"runtime_init"}"#,
+            r#"{"seq":0,"ok":false}"#,
+        ] {
+            let bytes = format!("{RESPONSE_PREFIX}{json}\n");
+            assert!(matches!(
+                handle(bytes.as_bytes()).recv_resp_with_timeout(Duration::from_secs(1), 0),
+                Err(WorkerExchangeError::Protocol(_))
+            ));
+        }
+        let bytes = format!(
+            "{RESPONSE_PREFIX}{{\"seq\":0,\"ok\":false,\"failure_kind\":\"runtime_init\"}}\n"
+        );
+        assert!(
+            !handle(bytes.as_bytes())
+                .recv_resp_with_timeout(Duration::from_secs(1), 0)
+                .unwrap()
+                .ok
+        );
+    }
+    #[test]
+    fn ai_1125_stdout_read_io_failure_is_transport() {
+        struct Failed;
+        impl std::io::Read for Failed {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("injected stdout failure"))
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        read_worker_stdout(BufReader::new(Failed), tx);
+        let mut worker = handle(&[]);
+        worker.stdout_rx = rx;
+        assert!(matches!(
+            worker.recv_resp_with_timeout(Duration::from_secs(1), 1),
+            Err(WorkerExchangeError::Transport(_))
+        ));
     }
 }

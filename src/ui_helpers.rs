@@ -571,37 +571,37 @@ pub(crate) fn draw_panel_tab_button(
     response
 }
 
+/// Raw event conversion shared by aggregate and sequential brush input owners.
+pub(crate) fn shift_wheel_event_notches(event: &egui::Event) -> Option<f32> {
+    let egui::Event::MouseWheel {
+        unit,
+        delta,
+        modifiers,
+        phase,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    if *modifiers != egui::Modifiers::SHIFT || *phase != egui::TouchPhase::Move {
+        return None;
+    }
+    // Shift による egui の水平スクロール化は raw_scroll_delta へ反映される。
+    // 元イベントは通常 y のままだが、OS が既に水平化する場合もあるため大きい軸を使う。
+    let delta = if delta.y.abs() >= delta.x.abs() {
+        delta.y
+    } else {
+        delta.x
+    };
+    Some(match unit {
+        egui::MouseWheelUnit::Line => delta,
+        egui::MouseWheelUnit::Point => delta / BRUSH_WHEEL_POINT_PER_NOTCH,
+        egui::MouseWheelUnit::Page => delta.signum(),
+    })
+}
+
 fn shift_wheel_notches(events: &[egui::Event]) -> f32 {
-    events
-        .iter()
-        .filter_map(|event| {
-            let egui::Event::MouseWheel {
-                unit,
-                delta,
-                modifiers,
-                phase,
-                ..
-            } = event
-            else {
-                return None;
-            };
-            if *modifiers != egui::Modifiers::SHIFT || *phase != egui::TouchPhase::Move {
-                return None;
-            }
-            // Shift による egui の水平スクロール化は raw_scroll_delta へ反映される。
-            // 元イベントは通常 y のままだが、OS が既に水平化する場合もあるため大きい軸を使う。
-            let delta = if delta.y.abs() >= delta.x.abs() {
-                delta.y
-            } else {
-                delta.x
-            };
-            Some(match unit {
-                egui::MouseWheelUnit::Line => delta,
-                egui::MouseWheelUnit::Point => delta / BRUSH_WHEEL_POINT_PER_NOTCH,
-                egui::MouseWheelUnit::Page => delta.signum(),
-            })
-        })
-        .sum()
+    events.iter().filter_map(shift_wheel_event_notches).sum()
 }
 
 /// 編集キャンバス上の Shift+ホイールを筆半径へ適用し、適用したときだけ wheel を消費する。

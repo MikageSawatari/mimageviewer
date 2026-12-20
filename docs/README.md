@@ -8,6 +8,7 @@
 
 | ドキュメント | 読むべきタイミング |
 | --- | --- |
+| [audio-effects-bypass-1142-plan.md](audio-effects-bypass-1142-plan.md) | 音響調整の保存しない一時オフ、ローカル pump の reset と FX 操作 |
 | [ai-tag-search-scaling-1022-plan.md](ai-tag-search-scaling-1022-plan.md) | §1.1022 大量の AI タグ検索。見えるタグの索引・単一常駐 worker・snapshot と data_version の更新条件・同値試験・合成 DB の計測 |
 | [reference-board-975-plan.md](reference-board-975-plan.md) | §1.975 資料ボード。画像をフレームレスの窓でデスクトップに置き、ワークスペースとして保存・切り替える。他アプリ (PureRef・Snipaste・PixPin ほか) の調査、専用スレッドのネイティブ窓 (egui viewport・detached とは別)、取り込み時の複製の保存 (`ref_board.db`)、非破壊の切り抜き、配置 / 固定モード、利用者への質問。設計段階・未実装 |
 | [cvd-simulation-plan.md](cvd-simulation-plan.md) | §1.931 色覚の多様性の見え方シミュレーション。他ソフトの実装の調査 (変換モデル・線形 RGB・程度・表示だけか補正か)、LUT プリセット案との比較、推奨の表示だけの校正 (描く surface ごとの最後の pass)、利用者の判断事項。設計段階・未実装 |
@@ -56,11 +57,13 @@
 | [image-folder-to-zip-plan.md](image-folder-to-zip-plan.md) | §1.242 の独立した画像folder→Stored ZIP変換の設計R3（対象7346683c6、独立レビューACCEPTは利用者報告）、実装中。画像タグのZIP本体集約、XMP評価補充、favorite表示状態FIFO、取消/完了選択、既存再帰範囲。2026-10-12利用者決定でCollectionは元参照を保持し、型拡張・容量検査・複製を除外。同名3択と旧ON→本表示/旧OFF→両方表示は決定済み |
 | [search-thumb-parent-catalog-plan.md](search-thumb-parent-catalog-plan.md) | §1.741 検索・★一覧・履歴など複数の親を並べる一覧で作ったピンなしの画像・ZIP・PDF の表紙を、親フォルダの通常 catalog に通常キー・通常署名で置く。検索は他の一覧の pool を借りず自分の pool を持つ。設計確定 (r5 ACCEPT)・実装未着手 |
 | [thumbnail-request-lifecycle-plan.md](thumbnail-request-lifecycle-plan.md) | §1.360 サムネイル要求とCPU画像の単一owner、保存/画像両終端、request ID相関、動画のidle/repaint/進捗投影、tray両測定、回帰・検証証拠 |
+| [thumbnail-keep-owner-1118-plan.md](thumbnail-keep-owner-1118-plan.md) | §1.1118 サムネイル保持帯 (grid band) の所有者を投影中の context が main かの 1 判定にそろえる (連動の窓で一覧を捨てない)、fork 前のページ一覧の close、fork した子の複製は既存の動き |
 | [section327-startup-window-flicker-investigation.md](section327-startup-window-flicker-investigation.md) | §1.327 起動時の白窓、native診断の採取・観測限界、利用者ログで確認した最大化起動の原因、採用したnormal表示後の一度だけの最大化 (§8)。大規模backend案 (§7) は将来候補 |
 | [notification-duration-policy.md](notification-duration-policy.md) | §1.402 成功通知の簡潔化と時間の全体設定。単一時間ポリシー、typedな種類、固定秒数/nativeの適用・例外と呼出元棚卸し |
 | [display-mirror-1039-plan.md](display-mirror-1039-plan.md) | 画像・動画の表示専用の左右反転。段1の状態・幾何・動画合成・操作・凍結画像の境界と実装台帳 |
 | [display-pipeline.md](display-pipeline.md) | サムネイル表示・フルスクリーン描画を触るとき。**補正/AI/回転の適用順の決定版** |
 | [section403-front-popup-input-investigation.md](section403-front-popup-input-investigation.md) | §1.403 予定の調査。静止画の前面 UI / layer / input gate と raw consumer の到達表、3件の実描画再現テスト、所有単位の所見。未修正 |
+| [audio-output-1114-plan.md](audio-output-1114-plan.md) | §1.1114 音声の出力先 (機器の選択・WASAPI 排他・ASIO)。出力機器の単一所有者 `audio-device` スレッド、開いた stream のレートを運ぶ ticket、起動時に決めるレート (出力も mIV Sound も終了まで同じ、設定の変更は再起動で反映)、失敗の戻り方、ASIO SDK の規約調査と契約の手順。設計 ACCEPT (独立設計レビュー r5、2026-12-16)。実装は統括の指示待ち |
 | [audio-album-art-plan.md](audio-album-art-plan.md) | **§1.347 利用者実機確認の成功記録、共有設定を「表示 → サムネイル」へ移設・動画と音声の画像省略一致を確認 (§22)、Remote受付証明/ZIP RAW継続の修正・検証と取消保証の文書訂正 (§21)、bounded Rust gateの受入証拠 (§20)、前実装検証 (§19)、FFmpeg gate失敗履歴 (§15)**。動画と共通の同名 sidecar と MP3 埋め込み画像を本体・Remote の一覧に表示する仕様・実装と検証記録。既存設定・画像行省略・出所と更新、3 択の音声表示マーク、Rust APIC 読取の依存比較・割当前上限と新 gate、再生時割当の別観測、終端状態、catalog、IPC 版、2026-10-08 利用者訂正 (手動 pin は範囲外) |
 | [final-cover-spread-plan.md](final-cover-spread-plan.md) | 末尾に表紙を添える見開きの実装・検証記録。本体・連結読み・Remoteで共有する描画構成、読書位置と表示役割の分離、全体/本別設定 |
 | [one-page-step-plan.md](one-page-step-plan.md) | §1.796 見開きのまま1ページ送り。保存しないcontextごとの起点、構成ありの本の受付、表示単位への反映、受理済み切替での退役、演出中の保留と検証記録 |
@@ -134,6 +137,7 @@
 | [archive-page-load-scheduler-plan.md](archive-page-load-scheduler-plan.md) | **設計合意済み・未実装**。書庫の高速ページ送りが詰まる問題 (§1.174) の正本。ページ読み込みの受付・待機・実行・取消中・終了を上限つきで所有する `FsPageLoadScheduler`、ZIP 中央目次の再利用、アニメーション通知の分離 |
 | [pdf-page-count-cache-plan.md](pdf-page-count-cache-plan.md) | PDF ページ数キャッシュ、worker 境界、失敗時の扱いを触るとき |
 | [preset-and-adjustment.md](preset-and-adjustment.md) | 補正・プリセット・AI キャッシュを触るとき。**無効化ルールの早見表** |
+| [ai-colorize-1020-plan.md](ai-colorize-1020-plan.md) / [ai-colorize-v6-plan.md](ai-colorize-v6-plan.md) | AI 着色の正本。Sana の基礎設計と、LUT・Sana・V6 色差・V6 RGB の 4 方式、モデル別サービス・受付・出力 lease・共有取得画面。A・B は独立レビュー受入済み、C は文言・文書の実装完了（コンパイル・snapshot 検証は統括待ち） |
 | [spread-adjust-shortcut-959-plan.md](spread-adjust-shortcut-959-plan.md) | §1.959。見開きで補正のショートカット (U・N・T・スロット・Q など) を表示中の 2 ページに同じ変更で適用する規則。対象のページと書き先の層の決め方、トースト、Undo 1 件、パネル・リングピッカー・本のページの例外 |
 | [adjustment-scope-selector-plan.md](adjustment-scope-selector-plan.md) | **設計合意済み・未実装**。補正スコープを「このページの個別設定 > その場所の標準」の 2 段へ再設計する計画。お気に入りごとの `□ お気に入り用標準設定を使う` (既定 OFF、ON/OFF の実体は `favorite_params` 行の有無)、標準（共通）/ 標準（お気に入り「xxx」）の名称、`Ctrl+Alt+数字` の書き込み先統一と `Ctrl+Alt+-` 追加、表示トリムとの語彙・見た目統一。永続データ変更なし・移行不要 |
 | [ai-processing-size-threshold-plan.md](ai-processing-size-threshold-plan.md) | AI 処理の入力サイズ閾値、縮小規則、テスト要件を触るとき |
@@ -172,6 +176,9 @@
 | ドキュメント | 内容 |
 | --- | --- |
 | [spec.md](spec.md) | アプリ全体の仕様書 (設定項目・機能一覧) |
+| [sns-animation-tool-plan.md](sns-animation-tool-plan.md) / [段 A](sns-animation-tool-stage-a-implementation.md) / [段 B](sns-animation-tool-stage-b-implementation.md) / [段 C](sns-animation-tool-stage-c-implementation.md) / [段 D](sns-animation-tool-stage-d-implementation.md) / [段 E（正本§28）](sns-animation-tool-plan.md#28-段-e-の差分2026-12-17) | §1.1094 ループアニメーションの設計と実装記録。A〜Dは統括による関連テスト/独立レビュー完了（HEAD 182a63ae7）。Eは利用者向け文書と設計文書の統合。色と光4種・粒子・8プリセットの名称/値/見た目は確認用ビルド2の利用者確認で扱い、深度は別段 |
+| [loop-animation-ui-redesign-plan.md](loop-animation-ui-redesign-plan.md) | §1.1094 ループアニメーションの画面の作り直しの設計 (2 枚並び・窓・プリセットの置き換え・効果ごとの範囲)。v6.4 は正式版として公開 (2026-12-19 利用者決定、§5 の案 B の直しは維持)、作り直しは v6.4 の後 |
+| [loop-animation-two-view-plan.md](loop-animation-two-view-plan.md) | §1.1094 v6.4 向けの編集の画面とプレビューの 2 枚並び、「マスクを編集」「マスクを表示」の削除と入力の持ち主の一本化 (作り直しの設計の §2.2 の切り出し) |
 | [music-video-export-plan.md](music-video-export-plan.md) | **実装中**。音楽ビデオの共有シーンモデル、CPU ラスタライザ、MP4 書き出し、共有編集 UI、プロジェクト JSON と音付きプレビューの正本 |
 | [music-video-handoff-20260907.md](music-video-handoff-20260907.md) | **2026-09-07 引き継ぎ監査**。コードと過去報告の照合、保存・Undo の未解決事項、検証範囲、P4 前の設計課題、Astra / Sol への担当移行 |
 | [brief-musicvideo-edit-integrity.md](brief-musicvideo-edit-integrity.md) | **実装・独立レビュー完了、実機未確認**。保存要求・素材と Undo・歌詞の行編集・選択状態の所有境界、受入条件、設計判断と検証記録 |
@@ -272,6 +279,7 @@
 | [development-build-and-test.md](development-build-and-test.md) | 開発中の `cargo check` / 絞り込みテスト / 軽量 core ビルドと、リリース前の全体テストゲートの使い分け |
 | [test-video-generation.md](test-video-generation.md) | `testimage/movie/test_*fps_*p_sync.mp4` (FFmpeg testsrc2 + sine ビープ) の再生成手順 |
 | [ui-snapshot-policy.md](ui-snapshot-policy.md) | egui_kittest によるスナップショットテストの運用方針 |
+| [ui-review-checklist.md](ui-review-checklist.md) | UI を変えたブランチのレビューで、画像を初見で読ませる手順と、切り替え・効く範囲・重ね表示のチェックリスト |
 | [ui-snapshot-gpu-investigation.md](ui-snapshot-gpu-investigation.md) | §1.175 の GPU test executable AV / 停滞調査。WGL 初期化で捕捉した AV、CDB 採取ハーネス、共有 GPU fixture の未確定な修正候補 |
 | [startup-dialog-small-screen.md](startup-dialog-small-screen.md) | §1.241の小画面初回設定対策。起動時通知/復元経路の監査と1093×614 / 1366×728の描画回帰 |
 | [downscale-moire-lod-plan.md](downscale-moire-lod-plan.md) | 静止画縮小時のモアレ原因と、vendored `egui-wgpu` による opt-in GPU mipmap、旧手動縮小フィルタの互換撤去方針 |
@@ -286,6 +294,8 @@
 | [auto-tag-wait-979-plan.md](auto-tag-wait-979-plan.md) | §1.979 実装済み。AI タグ付け・AI 説明文で、App がキューの持ち主のまま最大 32 件を先に worker へ送る窓 (1 件ごとに UI のフレームを待たない)。worker の 1 件ごとの処理と待ちの計測 (通常ログの timing の行)。設計・実装とも独立レビュー ACCEPT、サブ PC の計測は直す前 §2.4・直した後 §2.5 (作る件の待ち ほぼ 0、流し直し 約 25〜40 倍速) |
 | [sidecar-metadata-ingest.md](sidecar-metadata-ingest.md) | サイドカー経由のメタデータ取り込み。**`tags.db` 移行前の記述が残っており内容更新待ち**。現行のタグ正本は上の tag-catalog-redesign-plan.md |
 | [video-architecture.md](video-architecture.md) | 動画サブシステムの恒久正本。D3D11VA + native presenter、channel/pacing、current module responsibility、ownership 負債を記載。行数 snapshot は監査記録へ分離 |
+| [video-click-play-pause-1147-plan.md](video-click-play-pause-1147-plan.md) | 動画の画面のクリックで再生 / 一時停止する設定 (§1.1147)。窓の中の動画で前面に出すクリックが再生・停止になる件 (前面の判定がプロセス単位) の検討と、別の項目に分けた理由 |
+| [activate-click-1149-plan.md](activate-click-1149-plan.md) | 窓の中の動画を前面に出すクリックで再生・停止まで切り替わる件 (§1.1149)。前面の判定を窓単位にし、捨てた前面化クリックを事実として App へ渡して ParkedLive の復帰を App が答える |
 | [video-secondary-monitor-flicker-investigation.md](video-secondary-monitor-flicker-investigation.md) | 5ch >>557〜567のサブモニター点滅調査。回答済み条件、表示面サイズと配置、非表示Win32 probeで確認したHUD前面化の自己通知、次版向け限定修正・診断の対策案と受け入れ条件 |
 | [video-zoom-pan-plan.md](video-zoom-pan-plan.md) | **実装済み・Windows 実機確認待ち**。通常動画を V で拡大・パンするモード。純粋な source 矩形、入力所有、native presenter の表示領域 surface と各 resample shader の契約 |
 | [brief-seek-thumbnail-measurement.md](brief-seek-thumbnail-measurement.md) | シークバーのプレビュー待ち時間の実測。4K AV1 での seek / decode / scale 内訳と、「シーク時のズレ許容 (秒)」の既定値・効果を決めた根拠 |

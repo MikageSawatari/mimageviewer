@@ -8,7 +8,7 @@ name: CI
 # 2026-09-29: ubuntu での非 Windows cfg の cargo check ジョブを廃止した。mIV は
 # Windows 専用で他 OS へ移す予定がなく、このジョブのための修正が繰り返し発生し、
 # どこでも実行・テストされない cfg(not(windows)) 側のコードを増やしていたため
-# (利用者判断)。portable feature のコンパイルは pre-push の cargo check が見る。
+# (利用者判断)。portable feature のコンパイルは test-full.ps1 の cargo check が見る。
 #
 # clippy / test の本格ゲートは Windows ランナー + vendor bootstrap (PDFium/ONNX/
 # FFmpeg/Susie) + Git LFS (models) + VST3 host exe が必要で、build.rs が
@@ -88,5 +88,5 @@ jobs:
   #     - name: portable build guard
   #       # ポータブルビルド (feature = "portable") の cfg 分岐が腐っていないか確認。
   #       # 通常ビルドではコンパイルされない分岐なので、専用にチェックする。
-  #       # 有効化までは .git/hooks/pre-push の同コマンドがローカルの番人。
-  #       run: cargo check --bin mimageviewer-core --features portable
+  #       # 有効化までは scripts/test-full.ps1 の同コマンドがローカルの番人。
+  #       run: cargo check --locked --bin mimageviewer-core --features portable

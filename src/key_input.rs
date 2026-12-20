@@ -105,7 +105,9 @@ impl PhysicalKeySlot {
 ///
 /// G supports the diagnostic Ctrl+G chord and V the fixed clipboard paste chord;
 /// neither injects text or clipboard contents. Other printable keys, JIS symbols,
-/// numpad-specific keys, text events, and IME events are not representable here.
+/// numpad-specific keys, text events, and IME events are not representable in
+/// production. Tests additionally expose physical digit/Return twins to verify
+/// that callers do not substitute egui's folded key for a native hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SyntheticNavigationKey {
     Right,
@@ -130,6 +132,13 @@ pub enum SyntheticNavigationKey {
     Space,
     #[cfg(test)]
     K,
+    // Test-only physical twins. They never expand the production script API.
+    #[cfg(test)]
+    Num2,
+    #[cfg(test)]
+    Numpad2,
+    #[cfg(test)]
+    NumpadEnter,
 }
 
 impl SyntheticNavigationKey {
@@ -158,6 +167,12 @@ impl SyntheticNavigationKey {
             Self::Space => "Space",
             #[cfg(test)]
             Self::K => "K",
+            #[cfg(test)]
+            Self::Num2 => "2",
+            #[cfg(test)]
+            Self::Numpad2 => "Numpad2",
+            #[cfg(test)]
+            Self::NumpadEnter => "NumpadEnter",
         }
     }
 
@@ -185,6 +200,12 @@ impl SyntheticNavigationKey {
             Self::Space => PhysicalKeySlot::new(0x20, false),
             #[cfg(test)]
             Self::K => PhysicalKeySlot::new(0x4B, false),
+            #[cfg(test)]
+            Self::Num2 => PhysicalKeySlot::new(0x32, false),
+            #[cfg(test)]
+            Self::Numpad2 => PhysicalKeySlot::new(0x62, false),
+            #[cfg(test)]
+            Self::NumpadEnter => PhysicalKeySlot::new(0x0D, true),
         }
     }
 
@@ -212,6 +233,12 @@ impl SyntheticNavigationKey {
             Self::Space => 0x39,
             #[cfg(test)]
             Self::K => 0x25,
+            #[cfg(test)]
+            Self::Num2 => 0x03,
+            #[cfg(test)]
+            Self::Numpad2 => 0x50,
+            #[cfg(test)]
+            Self::NumpadEnter => 0x1C,
         }
     }
 
@@ -239,6 +266,10 @@ impl SyntheticNavigationKey {
             Self::Space => egui::Key::Space,
             #[cfg(test)]
             Self::K => egui::Key::K,
+            #[cfg(test)]
+            Self::Num2 | Self::Numpad2 => egui::Key::Num2,
+            #[cfg(test)]
+            Self::NumpadEnter => egui::Key::Enter,
         }
     }
 }

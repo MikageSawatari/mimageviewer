@@ -1,18 +1,20 @@
 //! TensorRT 配布パックの GitHub Releases 用アセット作成ツール (Apr 28 改訂)。
 //!
-//! ## 入力
+//! ## Inputs
 //!
-//! - `%APPDATA%/mimageviewer/tensorrt/`: `setup-tensorrt-pack.ps1` で展開した DLL 群
-//! - `%APPDATA%/mimageviewer/tensorrt-engines/<model>/`: `mimageviewer.exe --tensorrt-build`
-//!   で生成した AMPERE_PLUS engine 群 (6 モデル分)
+//! `--pack-dir` selects runtime DLLs (default: data-dir/tensorrt).
+//! `--engines-dir` selects the seven standard model directories (default: data-dir/tensorrt-engines).
+//! `--build-summary` is repeatable and required for the two unpublished engines.
+//! `--same-runtime-as` verifies unchanged v3 DLLs and the ORT license against a manifest.
 //!
 //! ## 出力 (`dist/trt-pack-v<N>/`)
 //!
 //! - `manifest.json` - 全アセットの SHA-256 + サイズ + 各種バージョン情報
 //! - `<dll>.dll` × ~17 - GitHub Releases にそのままアップロードする runtime DLL 群
-//! - `engines-ampere_plus.zip` - 6 モデル分の事前ビルド済み engine をまとめた zip
+//! - `engines-ampere_plus.zip` - 7 モデル分の事前ビルド済み engine をまとめた zip
 //! - `NOTICE-NVIDIA.txt` - NVIDIA SDK SLA / 各 Supplement の attribution と利用条件抜粋
 //! - `LICENSE-onnxruntime.txt` - ONNX Runtime (Microsoft) の MIT ライセンス全文
+//! - `NOTICE-models.txt` / `LICENSE-models.txt` - 変換元7モデルの帰属・変更とライセンス
 //!
 //! ## 設計判断 (Apr 28 ライセンス調査結果反映)
 //!
@@ -25,17 +27,18 @@
 //!   低下は wall time 平均 +5.4%、最大 +8.8%。Turing (sm75) は将来別 engine pack で対応。
 //! - **per-DLL 配信** (vs 1 個の zip): GitHub Releases の 2 GiB / file 上限に収まる、
 //!   resume が file 単位で素直、必要なら部分更新できる。
-//! - **engine だけ zip**: 6 モデル分の engine + profile (~12 ファイル) を 1 zip に
-//!   まとめる。ファイル単位で SHA-256 を取るより manifest シンプル + DL も 1 トランザクション。
+//! - Engine zip: 標準7種 (高速汎用・写真2倍を含む) と6 profiles (13 files)。
+//!   MangaJaNaiは別アドオンのため含めない。旧5種のバイト列は公開済みv3と照合する。
 //!
 //! ## 使い方
 //! ```sh
-//! cargo run --release --bin build_trt_pack
+//! cargo run --release --features pack-build-tools --bin build_trt_pack -- --same-runtime-as dist/trt-pack-v3/manifest.json --build-summary engines/build-summary.json --out dist/trt-pack-v3-r2
 //! ```
 
-use std::collections::BTreeMap;
+use mimageviewer::ai::trt_engine_table::{ENGINE_SET_ALL_STANDARD, ENGINES, EngineEntry};
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -65,7 +68,7 @@ This product includes software components from NVIDIA Corporation, redistributed
 the NVIDIA Software License Agreement for NVIDIA Software Development Kits and its
 supplements. Use of these components is subject to those agreements.
 
-Components included (mImageViewer TensorRT acceleration pack v2):
+Components included (mImageViewer TensorRT acceleration pack v3):
 
   CUDA Runtime / Math / NVRTC / nvJitLink (CUDA Toolkit 12.9)
     cudart64_12.dll
@@ -88,10 +91,10 @@ Components included (mImageViewer TensorRT acceleration pack v2):
 
   Pre-built TensorRT engines (kAMPERE_PLUS hardware-compatible mode, sm80+)
     engines-ampere_plus.zip
-      Built with TensorRT 10.16 from publicly distributed ONNX models
-      (Real-ESRGAN, Real-CUGAN, NMKD-Siax, RealPLKSR). The .engine binaries
-      are derivative artifacts of the TensorRT builder; their distribution is
-      governed by the TensorRT supplement's runtime distribution clause.
+      The engines were generated with NVIDIA TensorRT 10.16.1.11 from the ONNX
+      models listed in NOTICE-models.txt. Running them requires the NVIDIA
+      runtime libraries in this pack, which are distributed under NVIDIA's
+      license terms above.
 
 Copyright (c) NVIDIA Corporation. All rights reserved.
 
@@ -238,7 +241,7 @@ const PROVIDER_DLL_IMPORTS: &[(&str, &[&str])] = &[
 ];
 
 /// 既存 INSTALL_OK の中身 (setup-tensorrt-pack.ps1 が書いた版情報)。
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct InstallOk {
     version: u32,
     ort_gpu_version: String,
@@ -251,7 +254,7 @@ struct InstallOk {
 }
 
 /// アセット 1 個のメタデータ。
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct AssetEntry {
     /// ファイル名 (DLL 名そのまま、または engine zip ファイル名)。
     name: String,
@@ -262,10 +265,12 @@ struct AssetEntry {
 }
 
 /// engine pack 1 セットのメタデータ。将来 sm75 (Turing) 用 pack を追加するので Vec で持つ。
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct EnginePack {
     /// pack 内部識別子 (URL 安全、英小文字+数字+underscore)。
     id: String,
+    #[serde(default)]
+    engine_set: Option<u32>,
     /// 対応する最小 CUDA Compute Capability (× 10)。例: 80 = sm80+。
     /// downloader が GPU SM を検出して、該当する最大値の pack を選ぶ。
     compute_capability_min: u32,
@@ -276,7 +281,7 @@ struct EnginePack {
 }
 
 /// マニフェスト全体。
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Manifest {
     /// マニフェスト構造のバージョン。`Manifest` のフィールド構造を変えたら bump。
     /// - v2 (Apr 28): per_sm/optional/PTX を撤廃、engines bucket を導入
@@ -301,463 +306,755 @@ struct Manifest {
     created_at: String,
 }
 
-fn main() {
-    let src_pack = data_dir().join("tensorrt");
-    let src_engines = data_dir().join("tensorrt-engines");
-    if !src_pack.is_dir() {
-        eprintln!(
-            "ERROR: source pack directory not found: {}\n\
-             先に scripts/setup-tensorrt-pack.ps1 を走らせて DLL を展開してください。",
-            src_pack.display()
-        );
-        std::process::exit(1);
-    }
-    if !src_engines.is_dir() {
-        eprintln!(
-            "ERROR: engines directory not found: {}\n\
-             先に各モデルを `mimageviewer.exe --tensorrt-build <kind>` で build してください。",
-            src_engines.display()
-        );
-        std::process::exit(1);
-    }
+#[derive(Debug)]
+struct Args {
+    pack_dir: PathBuf,
+    engines_dir: PathBuf,
+    out: PathBuf,
+    same_runtime_as: Option<PathBuf>,
+    build_summaries: Vec<PathBuf>,
+}
 
-    // INSTALL_OK 読み取り
-    let install_ok_path = src_pack.join("INSTALL_OK");
-    let install_ok_text = fs::read_to_string(&install_ok_path).unwrap_or_else(|e| {
-        eprintln!("ERROR: read {}: {}", install_ok_path.display(), e);
-        std::process::exit(1);
-    });
-    let install_ok_text = install_ok_text.trim_start_matches('\u{feff}'); // BOM 除去
-    let install_ok: InstallOk = serde_json::from_str(install_ok_text).unwrap_or_else(|e| {
-        eprintln!(
-            "ERROR: parse {}: {} (中身: {})",
-            install_ok_path.display(),
-            e,
-            install_ok_text
-        );
-        std::process::exit(1);
-    });
-    if install_ok.version != PACK_VERSION {
-        eprintln!(
-            "WARNING: INSTALL_OK.version ({}) != PACK_VERSION ({})。\
-             続行するが本コードと DLL のバージョン整合に注意。",
-            install_ok.version, PACK_VERSION
-        );
-    }
-
-    // 出力ディレクトリ準備
-    let dist_dir = PathBuf::from(format!("dist/trt-pack-v{}", PACK_VERSION));
-    if dist_dir.exists() {
-        println!(
-            "[build_trt_pack] 既存 {} を削除して作り直す",
-            dist_dir.display()
-        );
-        if let Err(e) = fs::remove_dir_all(&dist_dir) {
-            eprintln!("ERROR: remove_dir_all {}: {}", dist_dir.display(), e);
-            std::process::exit(1);
-        }
-    }
-    fs::create_dir_all(&dist_dir).unwrap();
-
-    // ── common DLLs ──
-    let mut common: Vec<AssetEntry> = Vec::new();
-    let mut common_total_bytes: u64 = 0;
-    let mut excluded_builder_resource: usize = 0;
-    let mut excluded_multi_trim: usize = 0;
-
-    let dll_entries: Vec<_> = fs::read_dir(&src_pack)
-        .unwrap()
-        .filter_map(Result::ok)
-        .filter(|e| {
-            let p = e.path();
-            p.is_file() && p.extension().map(|x| x == "dll").unwrap_or(false)
-        })
-        .collect();
-    println!(
-        "[build_trt_pack] DLL 走査: {} 個を {} から",
-        dll_entries.len(),
-        src_pack.display()
-    );
-
-    for entry in dll_entries {
-        let path = entry.path();
-        let name = path.file_name().unwrap().to_string_lossy().to_string();
-
-        // ライセンス調査結果 (docs/licensing-tensorrt.md): builder_resource は再配布
-        // 許諾が明確でないため除外。AMPERE_PLUS engine を事前ビルドして同梱する方針。
-        if name.starts_with("nvinfer_builder_resource_") {
-            excluded_builder_resource += 1;
-            println!("  excluded (builder_resource): {}", name);
-            continue;
-        }
-
-        // Apr 28 multi-model trim test (docs/licensing-tensorrt.md §最終 DLL セット):
-        // 全 6 モデル (Real-ESRGAN/CUGAN/NMKD-Siax/RealPLKSR) で TRT 推論が成功する
-        // 最小 DLL セットを実機検証して以下の DLL を除外。
-        // ORT/TRT EP が startup probe で実際にロードしないものを実機テストで確定。
-        if REMOVABLE_DLLS.contains(&name.as_str()) {
-            excluded_multi_trim += 1;
-            println!("  excluded (multi-model trim): {}", name);
-            continue;
-        }
-
-        let asset = compute_asset(&path).unwrap_or_else(|e| {
-            eprintln!("ERROR: hash {}: {}", path.display(), e);
-            std::process::exit(1);
-        });
-        copy_to_dist(&path, &dist_dir);
-        common_total_bytes += asset.bytes;
-        println!(
-            "  common: {} ({:.1} MiB, sha256={}…)",
-            name,
-            asset.bytes as f64 / 1024.0 / 1024.0,
-            &asset.sha256[..12]
-        );
-        common.push(asset);
-    }
-    common.sort_by(|a, b| a.name.cmp(&b.name));
-
-    // ── 静的依存チェック: provider DLL の hard import が全て REQUIRED に含まれているか ──
-    // v1 でこれを怠ったため CPU fallback バグが起きた。再発防止のガード。
-    if let Err(missing) = check_provider_imports(&common) {
-        eprintln!(
-            "ERROR: 静的依存チェック失敗\n\n  以下の DLL は provider DLL の hard \
-             import に列挙されているが REQUIRED に含まれていない:"
-        );
-        for m in &missing {
-            eprintln!("    - {} (required by {})", m.dll, m.required_by);
-        }
-        eprintln!(
-            "\nREMOVABLE_DLLS から該当 DLL を除外するか、setup-tensorrt-pack.ps1 で\n\
-             該当 DLL が tensorrt/ に展開されているか確認してください。"
-        );
-        std::process::exit(1);
-    }
-    println!(
-        "[build_trt_pack] 静的依存チェック OK ({} provider DLL)",
-        PROVIDER_DLL_IMPORTS.len()
-    );
-
-    // ── engine pack (AMPERE_PLUS) ──
-    // 6 モデルの engine cache (`<model>/<file>.engine` + `<file>.profile`) を 1 zip に。
-    // ファイル名は ORT TRT EP がモデルハッシュから導出するので変えてはいけない。
-    let engine_zip_name = "engines-ampere_plus.zip";
-    let engine_zip_path = dist_dir.join(engine_zip_name);
-    let zip_bytes = build_engine_zip(&src_engines, &engine_zip_path).unwrap_or_else(|e| {
-        eprintln!("ERROR: build engine zip: {e}");
-        std::process::exit(1);
-    });
-    let engine_zip_asset = compute_asset(&engine_zip_path).unwrap_or_else(|e| {
-        eprintln!("ERROR: hash engine zip: {e}");
-        std::process::exit(1);
-    });
-    println!(
-        "  engine pack [ampere_plus]: {} ({:.1} MiB, sha256={}…)",
-        engine_zip_asset.name,
-        engine_zip_asset.bytes as f64 / 1024.0 / 1024.0,
-        &engine_zip_asset.sha256[..12]
-    );
-
-    let engines = vec![EnginePack {
-        id: "ampere_plus".to_string(),
-        compute_capability_min: 80,
-        human_label: "RTX 30/40/50 series (compute capability 8.0+)".to_string(),
-        files: vec![engine_zip_asset],
-    }];
-    let engine_total_bytes: u64 = zip_bytes;
-
-    // ── notices (NOTICE-NVIDIA.txt, LICENSE-onnxruntime.txt) ──
-    // ライセンス文書は const 文字列を直接ファイルに書き出し、SHA-256 を取って
-    // manifest に登録する。downloader 側はこれを common DLL と同じ要領で
-    // %APPDATA%/mimageviewer/tensorrt/ に DL & 検証して配置する。
-    // 改行コードは LF で固定 (= const 文字列のまま) にして OS をまたいでもハッシュが
-    // 安定するようにする。
-    let notices = write_and_hash_notices(&dist_dir).unwrap_or_else(|e| {
-        eprintln!("ERROR: write notices: {e}");
-        std::process::exit(1);
-    });
-    for asset in &notices {
-        println!(
-            "  notice: {} ({} bytes, sha256={}…)",
-            asset.name,
-            asset.bytes,
-            &asset.sha256[..12]
-        );
-    }
-
-    // ── manifest ──
-    let mut versions = BTreeMap::new();
-    versions.insert("ort_gpu".to_string(), install_ok.ort_gpu_version.clone());
-    versions.insert(
-        "cuda_cudart".to_string(),
-        install_ok.cuda_cudart_version.clone(),
-    );
-    versions.insert(
-        "cuda_cublas".to_string(),
-        install_ok.cuda_cublas_version.clone(),
-    );
-    versions.insert("cudnn".to_string(), install_ok.cudnn_version.clone());
-    versions.insert("trt".to_string(), install_ok.trt_version.clone());
-
-    let manifest = Manifest {
-        manifest_format: 3,
-        pack_version: PACK_VERSION,
-        versions,
-        common,
-        notices,
-        engines,
-        common_total_bytes,
-        created_at: utc_now_iso8601(),
+fn parse_args(raw: impl IntoIterator<Item = String>) -> Result<Args, String> {
+    let mut args = Args {
+        pack_dir: data_dir().join("tensorrt"),
+        engines_dir: data_dir().join("tensorrt-engines"),
+        out: PathBuf::from("dist/trt-pack-v3-r2"),
+        same_runtime_as: None,
+        build_summaries: Vec::new(),
     };
-    let manifest_path = dist_dir.join("manifest.json");
-    let manifest_json = serde_json::to_string_pretty(&manifest).unwrap();
-    fs::write(&manifest_path, &manifest_json).unwrap();
-
-    let total_user_dl = common_total_bytes + engine_total_bytes;
-
-    #[cfg(windows)]
-    {
-        let report = format!("target/vcrt-pe-reports/trt-pack-v{PACK_VERSION}.json");
-        let status = std::process::Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                "scripts/check-vcrt-pe-dependencies.ps1",
-                "-InputPaths",
-            ])
-            .arg(&dist_dir)
-            .args(["-ReportPath", &report])
-            .status()
-            .expect("failed to start VC runtime / PE dependency gate");
-        assert!(status.success(), "VC runtime / PE dependency gate failed");
+    let mut seen = HashSet::new();
+    let mut raw = raw.into_iter();
+    while let Some(flag) = raw.next() {
+        if flag != "--build-summary" && !seen.insert(flag.clone()) {
+            return Err(format!("Repeated argument: {flag}"));
+        }
+        let value = raw
+            .next()
+            .filter(|v| !v.is_empty() && !v.starts_with("--"))
+            .ok_or_else(|| format!("{flag} requires a value"))?;
+        match flag.as_str() {
+            "--pack-dir" => args.pack_dir = value.into(),
+            "--engines-dir" => args.engines_dir = value.into(),
+            "--out" => args.out = value.into(),
+            "--same-runtime-as" => args.same_runtime_as = Some(value.into()),
+            "--build-summary" => args.build_summaries.push(value.into()),
+            _ => return Err(format!("Unknown argument: {flag}")),
+        }
     }
-
-    println!();
-    println!("==================== 完了 ====================");
-    println!("出力ディレクトリ: {}", dist_dir.display());
-    println!("manifest:        {}", manifest_path.display());
-    println!(
-        "common DLL: {} 個、合計 {:.2} GB \
-         (builder_resource を {} 個 + multi-model trim で {} 個 = 計 {} 個を除外)",
-        manifest.common.len(),
-        common_total_bytes as f64 / 1_073_741_824.0,
-        excluded_builder_resource,
-        excluded_multi_trim,
-        excluded_builder_resource + excluded_multi_trim
-    );
-    println!(
-        "engine pack [ampere_plus]: {:.1} MiB",
-        engine_total_bytes as f64 / 1024.0 / 1024.0
-    );
-    let notices_total_bytes: u64 = manifest.notices.iter().map(|a| a.bytes).sum();
-    println!(
-        "notices: {} ファイル、{} bytes (NOTICE-NVIDIA.txt + LICENSE-onnxruntime.txt)",
-        manifest.notices.len(),
-        notices_total_bytes
-    );
-    println!(
-        "ユーザー DL 量 (sm80+ ユーザー): 約 {:.2} GB",
-        total_user_dl as f64 / 1_073_741_824.0
-    );
-    println!();
-    println!("次のステップ:");
-    println!(
-        "  1. dist/trt-pack-v{}/ 内のすべてのファイルを GitHub Releases にアップロード",
-        PACK_VERSION
-    );
-    println!("     (タグ名: trt-pack-v{} 推奨)", PACK_VERSION);
-    println!("  2. mIV の `tensorrt_pack` モジュールに manifest URL を埋め込む");
-    println!("  3. cargo build --release でビルド & 配布");
+    if args.same_runtime_as.is_none() {
+        return Err("--same-runtime-as is required for r2".into());
+    }
+    Ok(args)
 }
 
-/// `NOTICE-NVIDIA.txt` と `LICENSE-onnxruntime.txt` を `dist_dir` に書き出して
-/// SHA-256 を計算する。改行コードは LF 固定 (= const 文字列そのまま) にして、
-/// OS や VCS の autocrlf 設定の影響でハッシュが揺れないようにする。
-///
-/// pack DL 経路でこの 2 つは common DLL と同じ位置 (`tensorrt/<name>`) に配置される
-/// 想定なので、ファイル名は manifest 通りそのまま使う。
-fn write_and_hash_notices(dist_dir: &Path) -> std::io::Result<Vec<AssetEntry>> {
-    let entries: &[(&str, &str)] = &[
-        ("NOTICE-NVIDIA.txt", NOTICE_NVIDIA),
-        ("LICENSE-onnxruntime.txt", LICENSE_ONNXRUNTIME),
-    ];
-    let mut out = Vec::with_capacity(entries.len());
-    for (name, body) in entries {
-        let path = dist_dir.join(name);
-        // バイナリモードで書き出して、Windows でも CRLF 変換が掛からないようにする。
-        let bytes = body.as_bytes();
-        fs::write(&path, bytes)?;
-        // ハッシュは const 文字列そのものから計算 (= ファイル内容と一致するはず)。
-        let mut hasher = Sha256::new();
-        hasher.update(bytes);
-        let hash = hasher.finalize();
-        out.push(AssetEntry {
-            name: (*name).to_string(),
-            sha256: hex_encode(&hash),
-            bytes: bytes.len() as u64,
-        });
+/// Check without creating anything, so invalid output cannot reach the PE gate.
+fn check_empty_output(path: &Path) -> Result<(), String> {
+    match fs::read_dir(path) {
+        Ok(mut entries) => match entries.next() {
+            None => Ok(()),
+            Some(Ok(_)) => Err("--out must be nonexistent or empty".into()),
+            Some(Err(e)) => Err(e.to_string()),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
     }
-    Ok(out)
 }
 
-/// pack に同梱必須なモデル一覧 (= worker 経由で TRT 動作させたい全モデル)。
-/// runtime route と同じ canonical `ModelKind` list から directory 名を導出する。
-/// build_engine_zip がこれら全モデルの engine を見つけられなかったら build を失敗
-/// させて出荷ミスを未然に防ぐ (Codex P2.4 指摘)。
-///
-/// **`realesr_general_v3` は意図的に除外** (pack v3、2026-05): RTX 4090 bench で
-/// 全サイズで TRT/DirectML がほぼ互角だったため、worker IPC overhead を払うより
-/// in-process DirectML へ流す方針 (`model_uses_trt_worker` 参照)。
-fn required_engine_models() -> Vec<&'static str> {
-    mimageviewer::ai::trt_worker_lifecycle::TRT_WORKER_MODEL_KINDS
+/// Resolve existing ancestors (including directory aliases) for nonexistent outputs.
+fn resolved_candidate(path: &Path) -> Result<PathBuf, String> {
+    fn resolve(path: &Path) -> Result<PathBuf, String> {
+        match fs::canonicalize(path) {
+            Ok(path) => Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let parent = path.parent().ok_or_else(|| e.to_string())?;
+                let name = path.file_name().ok_or_else(|| e.to_string())?;
+                Ok(resolve(parent)?.join(name))
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    }
+    let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            _ => normalized.push(component.as_os_str()),
+        }
+    }
+    resolve(&normalized)
+}
+
+fn validate_output(path: &Path, report: &Path) -> Result<(), String> {
+    let key = |path: &Path| -> Result<String, String> {
+        let path = resolved_candidate(path)?;
+        let key = path
+            .to_str()
+            .ok_or("Non-UTF8 output/report path")?
+            .replace('\\', "/");
+        #[cfg(windows)]
+        let key = key.to_lowercase();
+        Ok(key.trim_end_matches('/').to_owned())
+    };
+    let output = key(path)?;
+    let report = key(report)?;
+    if report == output || report.starts_with(&format!("{output}/")) {
+        return Err("--out must not contain the PE report path".into());
+    }
+    check_empty_output(path)
+}
+
+fn prepare_empty_output(path: &Path) -> Result<(), String> {
+    // Recheck after preflight, before any asset writes.
+    check_empty_output(path)?;
+    fs::create_dir_all(path).map_err(|e| e.to_string())
+}
+
+const PE_REPORT_PATH: &str = "target/vcrt-pe-reports/trt-pack-v3.json";
+#[cfg(any(windows, test))]
+const PE_INPUT_PATHS_ENV: &str = "MIV_TRT_PE_INPUT_PATHS_JSON";
+#[cfg(any(windows, test))]
+const PE_REPORT_PATH_ENV: &str = "MIV_TRT_PE_REPORT_PATH";
+#[cfg(any(windows, test))]
+const PE_SCRIPT_PATH_ENV: &str = "MIV_TRT_PE_SCRIPT_PATH";
+
+#[cfg(any(windows, test))]
+fn pe_gate_code() -> &'static str {
+    // PS5.1 ConvertFrom-Json emits an array as one pipeline object. Assign it
+    // directly, without @(), as in check-dependency-updates.ps1::Get-GitHubJson.
+    r#"$ErrorActionPreference = 'Stop';
+$inputPaths = ConvertFrom-Json -InputObject $env:MIV_TRT_PE_INPUT_PATHS_JSON;
+if ($inputPaths.Count -ne 17) { throw 'Expected exactly 17 PE input paths' };
+& $env:MIV_TRT_PE_SCRIPT_PATH -InputPaths $inputPaths -ReportPath $env:MIV_TRT_PE_REPORT_PATH;
+if (-not $?) { exit 1 }"#
+}
+
+/// Paths are data in child-only environment variables, never PowerShell source.
+#[cfg(any(windows, test))]
+fn pe_gate_command(paths: &[PathBuf]) -> Result<std::process::Command, String> {
+    pe_gate_command_for_script(paths, Path::new("scripts/check-vcrt-pe-dependencies.ps1"))
+}
+
+#[cfg(any(windows, test))]
+fn pe_gate_command_for_script(
+    paths: &[PathBuf],
+    script: &Path,
+) -> Result<std::process::Command, String> {
+    let json = serde_json::to_string(paths).map_err(|e| e.to_string())?;
+    let mut command = std::process::Command::new("powershell");
+    command
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            pe_gate_code(),
+        ])
+        .env(PE_INPUT_PATHS_ENV, json)
+        .env(PE_REPORT_PATH_ENV, PE_REPORT_PATH)
+        .env(PE_SCRIPT_PATH_ENV, script);
+    Ok(command)
+}
+
+const NOTICE_MODELS: &str = r#"mImageViewer TensorRT acceleration pack - model attributions
+
+engines-ampere_plus.zip contains NVIDIA TensorRT engines that the mImageViewer
+developer generated from the ONNX models listed below. Each engine was produced
+by ONNX Runtime 1.24.2 (TensorRT execution provider) with NVIDIA TensorRT
+10.16.1.11: FP16 precision, hardware-compatibility level AMPERE_PLUS (sm80 and
+newer), builder optimization level 3, and one fixed input shape per model
+(shown below). This is a technical conversion of each model's format. No weights
+were retrained, fine-tuned or otherwise changed by training.
+
+Real-ESRGAN x4plus - Xintao Wang / Real-ESRGAN - BSD-3-Clause
+  Copyright (c) 2021, Xintao Wang. All rights reserved.
+  Project: https://github.com/xinntao/Real-ESRGAN
+  ONNX: realesrgan_x4plus.onnx as used by mImageViewer (also distributed in
+  its high-quality additional model pack; see that pack's NOTICE for its
+  history).
+  Engine input shape: 1x3x256x256.
+
+Real-ESRGAN x4plus Anime 6B - Xintao Wang / Real-ESRGAN - BSD-3-Clause
+  Copyright (c) 2021, Xintao Wang. All rights reserved.
+  Project: https://github.com/xinntao/Real-ESRGAN
+  ONNX: realesrgan_x4plus_anime_6b.onnx as used by mImageViewer (also
+  distributed in its high-quality additional model pack; see that pack's NOTICE
+  for its history).
+  Engine input shape: 1x3x256x256.
+
+realesr-general-x4v3 - Xintao Wang / Real-ESRGAN - BSD-3-Clause
+  Copyright (c) 2021, Xintao Wang. All rights reserved.
+  Project: https://github.com/xinntao/Real-ESRGAN
+  ONNX: realesr_general_x4v3.onnx, embedded in mImageViewer. mImageViewer's
+  records name a third-party mirror as its earliest download location; the
+  original download date, upstream revision and any conversion by mImageViewer
+  are not recorded.
+  Engine input shape: 1x3x512x512.
+
+Real-CUGAN 4x conservative - bilibili / Real-CUGAN - MIT
+  Copyright (c) 2022 bilibili
+  Project: https://github.com/bilibili/ailab/tree/main/Real-CUGAN
+  ONNX: realcugan_4x_conservative.onnx, embedded in mImageViewer. The original
+  download location, upstream revision and PyTorch-to-ONNX conversion history
+  are not recorded.
+  Engine input shape: 1x3x256x256.
+
+4x-NMKD-Siax-200k - Nmkd - WTFPL
+  ONNX: 4x_NMKD-Siax_200k.onnx as used by mImageViewer (also distributed in its
+  high-quality additional model pack; see that pack's NOTICE for its history).
+  Engine input shape: 1x3x256x256.
+
+1xDeJPG_realplksr_otf - Phhofm - CC BY 4.0
+  Source: https://github.com/Phhofm/models/releases/download/1xDeJPG_realplksr_otf/1xDeJPG_realplksr_otf_fp32_fullyoptimized.onnx
+  License: https://creativecommons.org/licenses/by/4.0/
+  ONNX: dejpg_realplksr_otf.onnx as used by mImageViewer (also distributed in
+  its high-quality additional model pack; see that pack's NOTICE for its
+  history).
+  Changes: converted to a TensorRT engine as described above.
+  Engine input shape: 1x3x256x256 (the model's own fixed shape).
+
+2xNomosUni_esrgan_multijpg - Philip Hofmann (Phhofm) - CC BY 4.0
+  Author release: https://github.com/Phhofm/models/releases/tag/2xNomosUni_esrgan_multijpg
+  License: https://creativecommons.org/licenses/by/4.0/
+  ONNX: the author's distributed 2xNomosUni_esrgan_multijpg_fp32_opset17.onnx,
+  unchanged before conversion.
+  Changes: converted to a TensorRT engine as described above.
+  Engine input shape: 1x3x256x256.
+
+The engines run only through mImageViewer and the NVIDIA runtime libraries in
+this pack (see NOTICE-NVIDIA.txt). The license texts for the models above are
+in LICENSE-models.txt. mImageViewer itself is MIT licensed; that does not
+replace the licenses of these models.
+"#;
+
+const LICENSE_MODELS: &str = r#"Real-ESRGAN (x4plus, x4plus Anime 6B, realesr-general-x4v3) - BSD-3-Clause
+Source: https://github.com/xinntao/Real-ESRGAN
+
+BSD 3-Clause License
+
+Copyright (c) 2021, Xintao Wang
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+
+Real-CUGAN - MIT
+Source: https://github.com/bilibili/ailab/tree/main/Real-CUGAN
+
+MIT License
+
+Copyright (c) 2022 bilibili
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+4x-NMKD-Siax-200k - WTFPL (Nmkd)
+License: http://www.wtfpl.net/txt/copying/
+
+            DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE
+                    Version 2, December 2004
+
+ Copyright (C) 2004 Sam Hocevar <sam@hocevar.net>
+
+ Everyone is permitted to copy and distribute verbatim or modified
+ copies of this license document, and changing it is allowed as long
+ as the name is changed.
+
+            DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE
+   TERMS AND CONDITIONS FOR COPYING, DISTRIBUTION AND MODIFICATION
+
+  0. You just DO WHAT THE FUCK YOU WANT TO.
+
+
+1xDeJPG_realplksr_otf - CC BY 4.0 (Phhofm)
+2xNomosUni_esrgan_multijpg - CC BY 4.0 (Philip Hofmann / Phhofm)
+License: https://creativecommons.org/licenses/by/4.0/
+Legal code: https://creativecommons.org/licenses/by/4.0/legalcode
+"#;
+
+const NOTICES: &[(&str, &str)] = &[
+    ("NOTICE-NVIDIA.txt", NOTICE_NVIDIA),
+    ("LICENSE-onnxruntime.txt", LICENSE_ONNXRUNTIME),
+    ("NOTICE-models.txt", NOTICE_MODELS),
+    ("LICENSE-models.txt", LICENSE_MODELS),
+];
+
+fn notice_assets() -> Vec<AssetEntry> {
+    NOTICES
         .iter()
-        .map(mimageviewer::ai::ModelKind::as_str)
+        .map(|(name, body)| AssetEntry {
+            name: (*name).into(),
+            bytes: body.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(body.as_bytes())),
+        })
         .collect()
 }
 
-/// 入力 shape が動的 = `.profile` ファイルが必須なモデル。ORT TRT EP は dynamic
-/// shape model に対してのみ `.profile` を書き出す。これらが `.profile` を欠く場合
-/// engine cache が壊れている疑いが強い (= ユーザー機で deserialize エラー)。
-const DYNAMIC_SHAPE_MODELS: &[&str] = &[
-    "realesrgan_x4plus",
-    "realesrgan_anime6b",
-    "realcugan_4x",
-    "nmkd_siax_4x",
-];
+fn runtime_versions(marker: &InstallOk) -> BTreeMap<String, String> {
+    [
+        ("ort_gpu", &marker.ort_gpu_version),
+        ("cuda_cudart", &marker.cuda_cudart_version),
+        ("cuda_cublas", &marker.cuda_cublas_version),
+        ("cudnn", &marker.cudnn_version),
+        ("trt", &marker.trt_version),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.into(), v.clone()))
+    .collect()
+}
 
-/// 入力 shape が固定 = `.profile` が生成されない既知モデル (= `.engine` 単独で OK)。
-const FIXED_SHAPE_MODELS: &[&str] = &["denoise_realplksr"];
+fn assemble_manifest(
+    marker: &InstallOk,
+    common: Vec<AssetEntry>,
+    notices: Vec<AssetEntry>,
+    engine_zip: AssetEntry,
+) -> Manifest {
+    Manifest {
+        manifest_format: 3,
+        pack_version: PACK_VERSION,
+        versions: runtime_versions(marker),
+        common_total_bytes: common.iter().map(|a| a.bytes).sum(),
+        common,
+        notices,
+        engines: vec![EnginePack {
+            id: "ampere_plus".into(),
+            engine_set: Some(ENGINE_SET_ALL_STANDARD),
+            compute_capability_min: 80,
+            human_label: "RTX 30/40/50 series (compute capability 8.0+)".into(),
+            files: vec![engine_zip],
+        }],
+        created_at: utc_now_iso8601(),
+    }
+}
 
-/// 5 モデル分の engine cache を 1 つの zip にまとめる。
-/// 戻り値: 生成された zip ファイルのバイト数。
-///
-/// `required_engine_models()` が返す canonical list の全モデルが揃っていることを検証し、欠けているモデルが
-/// あれば build を失敗させる (= 中途半端な pack を distribute しないためのガード)。
-///
-/// **走査ポリシー (Codex P1 指摘)**: runtime と共有する canonical list のみを走査する。
-/// `read_dir(src_engines)` で全 directory を回ると、過去 build (例: pack v2 時代の
-/// `realesr_general_v3`) が残っていると stale engine が zip に混入してしまうため。
-/// 余分な directory が `tensorrt-engines/` に居る場合は warning を出して気付かせる
-/// (= silent inclusion を防ぐ)。
-fn build_engine_zip(src_engines: &Path, dst_zip: &Path) -> Result<u64, String> {
-    let required_engine_models = required_engine_models();
-    // 不要 directory の検出 (warning のみ、build は続行)。
-    if let Ok(entries) = fs::read_dir(src_engines) {
-        let allowed: std::collections::HashSet<&str> =
-            required_engine_models.iter().copied().collect();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_dir() {
-                continue;
+struct ValidatedPack {
+    marker: InstallOk,
+    common: Vec<AssetEntry>,
+    dll_paths: Vec<PathBuf>,
+    notices: Vec<AssetEntry>,
+    engine_files: Vec<(String, PathBuf)>,
+}
+
+/// Read-only preflight: no output directory or asset is created on validation failure.
+fn validate_inputs(
+    args: &Args,
+    table: &[EngineEntry],
+    pe_gate: impl FnOnce(&[PathBuf]) -> Result<(), String>,
+) -> Result<ValidatedPack, String> {
+    validate_output(&args.out, Path::new(PE_REPORT_PATH))?;
+    let reference_path = args
+        .same_runtime_as
+        .as_ref()
+        .ok_or("--same-runtime-as is required for r2")?;
+    let raw = fs::read_to_string(reference_path).map_err(|e| e.to_string())?;
+    let reference: Manifest =
+        serde_json::from_str(raw.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
+    let raw = fs::read_to_string(args.pack_dir.join("INSTALL_OK")).map_err(|e| e.to_string())?;
+    let marker: InstallOk =
+        serde_json::from_str(raw.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
+    if marker.version != PACK_VERSION {
+        return Err("INSTALL_OK.version must be 3".into());
+    }
+    if runtime_versions(&marker) != reference.versions {
+        return Err("Runtime versions differ from reference manifest".into());
+    }
+    let summaries = read_build_summaries(&args.build_summaries)?;
+    let mut dll_paths = Vec::new();
+    for entry in fs::read_dir(&args.pack_dir).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if path
+            .extension()
+            .is_some_and(|ext| ext.to_str().is_some_and(|v| v.eq_ignore_ascii_case("dll")))
+            && !name.starts_with("nvinfer_builder_resource_")
+            && !REMOVABLE_DLLS.contains(&name.as_str())
+        {
+            if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
+                return Err("Expected regular DLL".into());
             }
-            let name = path.file_name().unwrap().to_string_lossy().to_string();
-            if !allowed.contains(name.as_str()) {
-                println!(
-                    "  warning: stale model dir found, NOT included in pack: {} \
-                     (削除推奨: rm -rf {})",
-                    name,
-                    path.display()
-                );
-            }
+            dll_paths.push(path);
         }
     }
+    dll_paths.sort();
+    let common = dll_paths
+        .iter()
+        .map(|path| compute_asset(path).map_err(|e| e.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    check_provider_imports(&common).map_err(|e| format!("Missing provider imports: {e:?}"))?;
+    let notices = notice_assets();
+    check_same_runtime(&common, &notices, &reference)?;
+    let engine_files = validate_engine_files(&args.engines_dir, table, &summaries)?;
+    pe_gate(&dll_paths)?;
+    Ok(ValidatedPack {
+        marker,
+        common,
+        dll_paths,
+        notices,
+        engine_files,
+    })
+}
 
-    let file = fs::File::create(dst_zip).map_err(|e| format!("create zip: {e}"))?;
-    let mut zip = zip::ZipWriter::new(file);
-    let opts: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated)
-        .compression_level(Some(3)) // 軽い圧縮 (engine は乱数に近いので Deflate でも 5% 程度)
-        .large_file(true); // zip64 対応 (4 GB 超ケースの保険、実際は数百 MB)
-
-    let mut total_files: usize = 0;
-    let mut total_bytes_in: u64 = 0;
-    let mut missing_engine: Vec<&str> = Vec::new();
-    let mut missing_profile: Vec<&str> = Vec::new();
-
-    // 必須モデルだけを順に走査 (= stale dir は無視)。
-    for &model_name in &required_engine_models {
-        let model_dir = src_engines.join(model_name);
-        if !model_dir.is_dir() {
-            missing_engine.push(model_name);
-            continue;
+fn check_pe_inputs(paths: &[PathBuf]) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let status = pe_gate_command(paths)?
+            .status()
+            .map_err(|e| e.to_string())?;
+        if !status.success() {
+            return Err("VC runtime / PE dependency gate failed".into());
         }
-
-        let mut has_engine_file = false;
-        let mut has_profile_file = false;
-        for f in fs::read_dir(&model_dir).map_err(|e| format!("read_dir model: {e}"))? {
-            let f = f.map_err(|e| format!("file entry: {e}"))?;
-            let p = f.path();
-            if !p.is_file() {
-                continue;
-            }
-            let fname = p.file_name().unwrap().to_string_lossy().to_string();
-            if fname.ends_with(".engine") {
-                has_engine_file = true;
-            } else if fname.ends_with(".profile") {
-                has_profile_file = true;
-            }
-            // zip 内パスは `<model_name>/<file>` で、runtime 展開時に
-            // `tensorrt-engines/<model_name>/<file>` になる
-            let zip_path = format!("{}/{}", model_name, fname);
-            zip.start_file(&zip_path, opts.clone())
-                .map_err(|e| format!("start_file {zip_path}: {e}"))?;
-            let mut src = fs::File::open(&p).map_err(|e| format!("open {}: {e}", p.display()))?;
-            let mut buf = [0u8; 64 * 1024];
-            loop {
-                let n = src.read(&mut buf).map_err(|e| format!("read: {e}"))?;
-                if n == 0 {
-                    break;
-                }
-                zip.write_all(&buf[..n])
-                    .map_err(|e| format!("zip write: {e}"))?;
-                total_bytes_in += n as u64;
-            }
-            total_files += 1;
-        }
-
-        if !has_engine_file {
-            missing_engine.push(model_name);
-        }
-        // dynamic shape モデルは `.profile` 必須。`.profile` が無ければ engine cache が
-        // 壊れている疑い (= 別バージョンの ORT で生成された) なのでエラーにする。
-        // 固定 shape モデル (denoise_realplksr) は `.profile` が無いのが正常。
-        if !has_profile_file && DYNAMIC_SHAPE_MODELS.contains(&model_name) {
-            missing_profile.push(model_name);
-        }
-        // FIXED_SHAPE_MODELS の `.profile` 不在は OK
-        let _ = FIXED_SHAPE_MODELS;
     }
-    zip.finish().map_err(|e| format!("zip finish: {e}"))?;
+    #[cfg(not(windows))]
+    let _ = paths;
+    Ok(())
+}
 
-    if !missing_engine.is_empty() || !missing_profile.is_empty() {
-        // zip は既に書き終わっているので削除して error.
-        let _ = fs::remove_file(dst_zip);
-        let mut msg = String::from("engine pack の検証に失敗:\n");
-        if !missing_engine.is_empty() {
-            msg.push_str(&format!(
-                "  .engine が無い:\n    - {}\n",
-                missing_engine.join("\n    - ")
-            ));
-        }
-        if !missing_profile.is_empty() {
-            msg.push_str(&format!(
-                "  dynamic shape モデルなのに .profile が無い (engine cache 不整合の疑い):\n    - {}\n",
-                missing_profile.join("\n    - ")
-            ));
-        }
-        msg.push_str(
-            "先に `mimageviewer.exe --tensorrt-build <model_kind>` でこれらの engine を\n\
-             build (または再 build) してください。",
+fn build_pack(
+    args: &Args,
+    table: &[EngineEntry],
+    pe_gate: impl FnOnce(&[PathBuf]) -> Result<(), String>,
+) -> Result<Manifest, String> {
+    let valid = validate_inputs(args, table, pe_gate)?;
+    prepare_empty_output(&args.out)?;
+    for path in &valid.dll_paths {
+        copy_to_dist(path, &args.out);
+    }
+    for (name, body) in NOTICES {
+        fs::write(args.out.join(name), body).map_err(|e| e.to_string())?;
+    }
+    let zip = args.out.join("engines-ampere_plus.zip");
+    write_engine_zip(&zip, &valid.engine_files)?;
+    let manifest = assemble_manifest(
+        &valid.marker,
+        valid.common,
+        valid.notices,
+        compute_asset(&zip).map_err(|e| e.to_string())?,
+    );
+    fs::write(
+        args.out.join("manifest.json"),
+        serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(manifest)
+}
+
+fn main() {
+    let result = parse_args(std::env::args().skip(1)).and_then(|args| {
+        let manifest = build_pack(&args, ENGINES, check_pe_inputs)?;
+        println!("Output: {}", args.out.display());
+        println!(
+            "common DLL: {} files, {} bytes",
+            manifest.common.len(),
+            manifest.common_total_bytes
         );
-        return Err(msg);
+        println!("notices: {} files", manifest.notices.len());
+        println!(
+            "Upload all assets in {} to GitHub Releases (tag: trt-pack-v3-r2).",
+            args.out.display()
+        );
+        Ok(())
+    });
+    if let Err(e) = result {
+        eprintln!("ERROR: {e}");
+        std::process::exit(1);
     }
+}
 
-    let zip_size = fs::metadata(dst_zip)
-        .map(|m| m.len())
-        .map_err(|e| format!("metadata: {e}"))?;
+/// Seven standard models in r2; runtime routing stays at five until stage 2.
+#[cfg(test)]
+fn required_engine_models() -> Vec<&'static str> {
+    ENGINES.iter().map(|entry| entry.kind.as_str()).collect()
+}
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SummaryFile {
+    filename: String,
+    bytes: u64,
+    sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SummaryModel {
+    kind: String,
+    tile: u32,
+    onnx: SummaryFile,
+    elapsed_ms: u64,
+    engine: SummaryFile,
+    profile: Option<SummaryFile>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BuildSummary {
+    fp16: bool,
+    hardware_compatible: bool,
+    builder_optimization_level: u8,
+    #[allow(dead_code)] // Build provenance, not an artifact identity.
+    install_ok: Option<String>,
+    #[allow(dead_code)]
+    created_at: String,
+    models: Vec<SummaryModel>,
+}
+
+type Summaries = BTreeMap<String, SummaryModel>;
+
+fn read_build_summaries(paths: &[PathBuf]) -> Result<Summaries, String> {
+    let mut result = Summaries::new();
+    for path in paths {
+        let raw = fs::read(path).map_err(|e| format!("Read summary {}: {e}", path.display()))?;
+        let summary: BuildSummary = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+        if summary.fp16 != mimageviewer::ai::runtime::TRT_FP16
+            || summary.hardware_compatible != mimageviewer::ai::runtime::TRT_HW_COMPAT
+            || summary.builder_optimization_level
+                != mimageviewer::ai::runtime::TRT_BUILDER_OPT_LEVEL
+        {
+            return Err("Summary does not use FP16 / AMPERE_PLUS / opt level 3".into());
+        }
+        for model in summary.models {
+            if let Some(entry) = ENGINES.iter().find(|e| e.kind.as_str() == model.kind) {
+                check_summary_model(entry, &model)?;
+            }
+            if result.insert(model.kind.clone(), model).is_some() {
+                return Err("Duplicate kind in build summaries".into());
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn catalog_onnx(kind: mimageviewer::ai::ModelKind) -> Result<SummaryFile, String> {
+    use mimageviewer::ai::model_catalog::{self, ModelLocation};
+    let model = model_catalog::builtin(kind).ok_or("Missing catalog model")?;
+    let filename = match model.location {
+        ModelLocation::Embedded(name)
+        | ModelLocation::HqPack(name)
+        | ModelLocation::HqPackExtra(name) => name,
+        ModelLocation::User(_) => return Err("Expected builtin".into()),
+    };
+    let (bytes, sha256) = if let Some(identity) = model.download {
+        (identity.bytes, identity.sha256.into())
+    } else {
+        #[cfg(not(feature = "portable"))]
+        {
+            (
+                model.embedded_bytes.len() as u64,
+                format!("{:x}", Sha256::digest(model.embedded_bytes)),
+            )
+        }
+        #[cfg(feature = "portable")]
+        return Err("Embedded ONNX identity requires non-portable builder".into());
+    };
+    Ok(SummaryFile {
+        filename: filename.into(),
+        bytes,
+        sha256,
+    })
+}
+
+fn check_summary_model(entry: &EngineEntry, model: &SummaryModel) -> Result<(), String> {
+    use mimageviewer::ai::{AiBackend, upscale};
+    let expected = catalog_onnx(entry.kind)?;
+    if model.tile != upscale::model_tile_size(entry.kind, AiBackend::TensorRt)
+        || model.onnx.filename != expected.filename
+        || model.onnx.bytes != expected.bytes
+        || model.onnx.sha256 != expected.sha256
+    {
+        return Err(format!("Summary tile/ONNX mismatch: {}", model.kind));
+    }
+    Ok(())
+}
+
+fn check_identity(actual: &AssetEntry, bytes: u64, sha256: &str) -> Result<(), String> {
+    if actual.bytes != bytes || actual.sha256 != sha256 {
+        return Err(format!("Identity mismatch: {}", actual.name));
+    }
+    Ok(())
+}
+
+/// Validate every input before creating the zip. Stale artifacts are errors.
+fn validate_engine_files(
+    src: &Path,
+    table: &[EngineEntry],
+    summaries: &Summaries,
+) -> Result<Vec<(String, PathBuf)>, String> {
+    let expected: HashSet<String> = table
+        .iter()
+        .flat_map(|entry| {
+            std::iter::once(entry.engine_filename)
+                .chain(entry.profile_filename)
+                .map(move |name| format!("{}/{name}", entry.kind.as_str()))
+        })
+        .collect();
+    let allowed: HashSet<&str> = expected.iter().map(String::as_str).collect();
+    reject_unlisted_artifacts(src, src, &allowed)?;
+    let mut files = Vec::new();
+    for entry in table {
+        let kind = entry.kind.as_str();
+        let summary = if entry.published.is_none() {
+            Some(
+                summaries
+                    .get(kind)
+                    .ok_or_else(|| format!("Missing build summary: {kind}"))?,
+            )
+        } else {
+            None
+        };
+        if let Some(summary) = summary {
+            check_summary_model(entry, summary)?;
+            if summary.engine.filename != entry.engine_filename
+                || summary.profile.as_ref().map(|p| p.filename.as_str()) != entry.profile_filename
+            {
+                return Err(format!("Summary names/profile mismatch: {kind}"));
+            }
+        }
+        for (is_profile, name) in std::iter::once((false, entry.engine_filename))
+            .chain(entry.profile_filename.map(|name| (true, name)))
+        {
+            let path = src.join(kind).join(name);
+            if !fs::symlink_metadata(&path)
+                .map_err(|e| format!("Missing {kind}/{name}: {e}"))?
+                .file_type()
+                .is_file()
+            {
+                return Err(format!("Expected regular file: {}", path.display()));
+            }
+            let actual = compute_asset(&path).map_err(|e| e.to_string())?;
+            if let Some(identity) = entry.published {
+                if is_profile {
+                    check_identity(
+                        &actual,
+                        identity
+                            .profile_bytes
+                            .ok_or("Missing published profile bytes")?,
+                        identity
+                            .profile_sha256
+                            .ok_or("Missing published profile hash")?,
+                    )?;
+                } else {
+                    check_identity(&actual, identity.engine_bytes, identity.engine_sha256)?;
+                }
+            } else if let Some(summary) = summary {
+                let expected = if is_profile {
+                    summary.profile.as_ref().ok_or("Missing summary profile")?
+                } else {
+                    &summary.engine
+                };
+                check_identity(&actual, expected.bytes, &expected.sha256)?;
+            }
+            files.push((format!("{kind}/{name}"), path));
+        }
+    }
+    Ok(files)
+}
+
+fn reject_unlisted_artifacts(
+    root: &Path,
+    dir: &Path,
+    allowed: &HashSet<&str>,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if fs::symlink_metadata(dir)
+            .map_err(|e| e.to_string())?
+            .file_attributes()
+            & 0x400
+            != 0
+        {
+            return Err(format!("Reparse point in engine input: {}", dir.display()));
+        }
+    }
+    for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let ty = entry.file_type().map_err(|e| e.to_string())?;
+        if ty.is_symlink() {
+            return Err(format!("Linked engine input: {}", path.display()));
+        }
+        if ty.is_dir() {
+            reject_unlisted_artifacts(root, &path, allowed)?;
+        } else if path.extension().is_some_and(|ext| {
+            ext.to_str().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("engine") || ext.eq_ignore_ascii_case("profile")
+            })
+        }) {
+            let relative = path
+                .strip_prefix(root)
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .replace('\\', "/");
+            if !allowed.contains(relative.as_str()) {
+                return Err(format!("Unlisted engine/profile: {relative}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_engine_zip(dst: &Path, files: &[(String, PathBuf)]) -> Result<u64, String> {
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dst)
+        .map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .compression_level(Some(3))
+        .large_file(true);
+    let mut total_bytes_in = 0;
+    for (name, path) in files {
+        zip.start_file(name.as_str(), opts)
+            .map_err(|e| e.to_string())?;
+        let mut src = fs::File::open(path).map_err(|e| e.to_string())?;
+        total_bytes_in += std::io::copy(&mut src, &mut zip).map_err(|e| e.to_string())?;
+    }
+    zip.finish().map_err(|e| e.to_string())?;
+    let zip_size = fs::metadata(dst).map_err(|e| e.to_string())?.len();
+    let total_files = files.len();
     println!(
         "[engine zip] {} ファイル、{:.1} MiB → {:.1} MiB ({:.0}% 圧縮)",
         total_files,
@@ -772,8 +1069,46 @@ fn build_engine_zip(src_engines: &Path, dst_zip: &Path) -> Result<u64, String> {
     Ok(zip_size)
 }
 
-/// `PROVIDER_DLL_IMPORTS` に列挙された hard import が全て `common` に含まれている
-/// ことを検証する。一つでも欠けていたら `Err(Vec<MissingImport>)` を返す。
+fn check_same_runtime(
+    common: &[AssetEntry],
+    notices: &[AssetEntry],
+    reference: &Manifest,
+) -> Result<(), String> {
+    if reference.pack_version != 3 {
+        return Err("Reference pack_version must be 3".into());
+    }
+    if common.len() != 17 || reference.common.len() != 17 {
+        return Err("Expected exactly 17 DLLs".into());
+    }
+    let mut names = HashSet::new();
+    for actual in common {
+        if !names.insert(&actual.name) {
+            return Err("Duplicate runtime DLL".into());
+        }
+        let matching: Vec<_> = reference
+            .common
+            .iter()
+            .filter(|a| a.name == actual.name)
+            .collect();
+        if matching.len() != 1 {
+            return Err(format!("Reference DLL missing/duplicated: {}", actual.name));
+        }
+        check_identity(actual, matching[0].bytes, &matching[0].sha256)?;
+    }
+    let name = "LICENSE-onnxruntime.txt";
+    let actual: Vec<_> = notices.iter().filter(|a| a.name == name).collect();
+    let expected: Vec<_> = reference
+        .notices
+        .iter()
+        .filter(|a| a.name == name)
+        .collect();
+    if actual.len() != 1 || expected.len() != 1 {
+        return Err(format!("Missing/duplicated notice: {name}"));
+    }
+    check_identity(actual[0], expected[0].bytes, &expected[0].sha256)?;
+    Ok(())
+}
+
 fn check_provider_imports(common: &[AssetEntry]) -> Result<(), Vec<MissingImport>> {
     let names: std::collections::HashSet<&str> = common.iter().map(|a| a.name.as_str()).collect();
     let mut missing = Vec::new();
@@ -917,6 +1252,241 @@ fn is_leap(y: u32) -> bool {
 mod tests {
     use super::*;
 
+    fn pe_test_paths() -> Vec<PathBuf> {
+        (0..17)
+            .map(|index| {
+                PathBuf::from(format!(
+                    r"C:\日本語 folder\O'Brien‘左’右\runtime {index}.dll"
+                ))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pack_pe_command_preserves_seventeen_paths_as_json_data() {
+        let paths = pe_test_paths();
+        let parent_env = std::env::var_os(PE_INPUT_PATHS_ENV);
+        let command = pe_gate_command(&paths).unwrap();
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_str().unwrap())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                pe_gate_code()
+            ]
+        );
+        let env: BTreeMap<_, _> = command
+            .get_envs()
+            .map(|(key, value)| (key.to_str().unwrap(), value.unwrap().to_str().unwrap()))
+            .collect();
+        assert_eq!(env.len(), 3);
+        let decoded: Vec<PathBuf> = serde_json::from_str(env[PE_INPUT_PATHS_ENV]).unwrap();
+        assert_eq!(decoded.len(), 17);
+        assert_eq!(decoded, paths);
+        assert_eq!(env[PE_REPORT_PATH_ENV], PE_REPORT_PATH);
+        assert_eq!(
+            env[PE_SCRIPT_PATH_ENV],
+            "scripts/check-vcrt-pe-dependencies.ps1"
+        );
+        assert_eq!(std::env::var_os(PE_INPUT_PATHS_ENV), parent_env);
+        for path in &paths {
+            assert!(!pe_gate_code().contains(path.to_str().unwrap()));
+        }
+        let other = pe_gate_command(&[PathBuf::from("other.dll")]).unwrap();
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            other.get_args().collect::<Vec<_>>()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pack_pe_gate_powershell_51_preserves_paths_and_rejects_wrong_counts() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("日本語 space O'Brien ‘左’右");
+        fs::create_dir(&dir).unwrap();
+        let script = dir.join("capture.ps1");
+        // ASCII script: PS5.1 needs no BOM here. Write JSON explicitly as UTF-8
+        // without BOM, independently of the console code page.
+        fs::write(
+            &script,
+            br#"param([string[]] $InputPaths, [string] $ReportPath)
+$ErrorActionPreference = 'Stop'
+if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) {
+    throw 'This regression test requires Windows PowerShell 5.1'
+}
+$json = ConvertTo-Json -InputObject $InputPaths -Compress
+[System.IO.File]::WriteAllText($ReportPath, $json, [System.Text.UTF8Encoding]::new($false))
+"#,
+        )
+        .unwrap();
+        for count in [17, 0, 16, 18] {
+            let mut paths = pe_test_paths();
+            if count > paths.len() {
+                paths.push(dir.join("extra.dll"));
+            } else {
+                paths.truncate(count);
+            }
+            let received = dir.join(format!("received-{count}.json"));
+            // The same command builder and code function used by the real PE
+            // gate; only the called script and report destination are replaced.
+            let mut command = pe_gate_command_for_script(&paths, &script).unwrap();
+            command.env(PE_REPORT_PATH_ENV, &received);
+            let output = command.output().expect("start Windows PowerShell 5.1");
+            if count == 17 {
+                assert!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let decoded: Vec<PathBuf> =
+                    serde_json::from_slice(&fs::read(&received).unwrap()).unwrap();
+                assert_eq!(decoded.len(), 17);
+                assert_eq!(decoded, paths);
+            } else {
+                assert!(
+                    !output.status.success(),
+                    "unexpected success for {count} paths"
+                );
+                assert!(
+                    !received.exists(),
+                    "wrong count must fail before calling the script"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pack_output_validation_is_read_only_and_rejects_report_overlap() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("output");
+        let outside_report = temp.path().join("reports/pe.json");
+        validate_output(&output, &outside_report).unwrap();
+        assert!(!output.exists());
+        assert!(!outside_report.parent().unwrap().exists());
+        for existing in [false, true] {
+            if existing {
+                fs::create_dir(&output).unwrap();
+            }
+            for candidate in [output.clone(), output.join("nested/..")] {
+                let error =
+                    validate_output(&candidate, &output.join("reports/pe.json")).unwrap_err();
+                assert!(error.contains("PE report"));
+            }
+            assert!(validate_output(&output, &output).is_err());
+            if existing {
+                assert!(fs::read_dir(&output).unwrap().next().is_none());
+            } else {
+                assert!(!output.exists());
+            }
+        }
+        // Component boundaries matter: output-other is outside output.
+        validate_output(&output, &temp.path().join("output-other/pe.json")).unwrap();
+        #[cfg(windows)]
+        assert!(
+            validate_output(
+                &PathBuf::from(output.to_string_lossy().to_uppercase()),
+                &output.join("reports/pe.json")
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn pack_invalid_output_is_rejected_before_inputs_and_pe_gate() {
+        let temp = tempfile::tempdir().unwrap();
+        let out = temp.path().join("out");
+        fs::create_dir(&out).unwrap();
+        fs::write(out.join("keep.txt"), b"keep").unwrap();
+        let mut args = Args {
+            pack_dir: temp.path().join("missing-pack"),
+            engines_dir: temp.path().join("missing-engines"),
+            out: out.clone(),
+            same_runtime_as: Some(temp.path().join("missing-reference.json")),
+            build_summaries: Vec::new(),
+        };
+        let error = build_pack(&args, ENGINES, |_| panic!("PE gate must not run")).unwrap_err();
+        assert!(error.contains("nonexistent or empty"), "{error}");
+        assert_eq!(fs::read(out.join("keep.txt")).unwrap(), b"keep");
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
+        // These checks use the actual fixed report location without writing it.
+        for output in ["target", "target/vcrt-pe-reports", PE_REPORT_PATH] {
+            args.out = PathBuf::from(output);
+            let error = build_pack(&args, ENGINES, |_| panic!("PE gate must not run")).unwrap_err();
+            assert!(error.contains("PE report"), "{error}");
+        }
+    }
+
+    #[cfg(feature = "portable")]
+    #[test]
+    fn pack_portable_rejects_embedded_onnx_identity_without_panicking() {
+        use mimageviewer::ai::{AiBackend, ModelKind, upscale};
+        let temp = tempfile::tempdir().unwrap();
+        for kind in [
+            ModelKind::UpscaleRealCugan4x,
+            ModelKind::UpscaleRealEsrGeneralV3,
+        ] {
+            assert!(catalog_onnx(kind).unwrap_err().contains("non-portable"));
+            let entry = ENGINES.iter().find(|entry| entry.kind == kind).unwrap();
+            let model = SummaryModel {
+                kind: kind.as_str().into(),
+                tile: upscale::model_tile_size(kind, AiBackend::TensorRt),
+                onnx: SummaryFile {
+                    filename: "unverifiable.onnx".into(),
+                    bytes: 0,
+                    sha256: "0".repeat(64),
+                },
+                elapsed_ms: 0,
+                engine: SummaryFile {
+                    filename: entry.engine_filename.into(),
+                    bytes: 1,
+                    sha256: "0".repeat(64),
+                },
+                profile: None,
+            };
+            assert!(
+                check_summary_model(entry, &model)
+                    .unwrap_err()
+                    .contains("non-portable")
+            );
+            let summary = temp.path().join("summary.json");
+            fs::write(
+                &summary,
+                serde_json::to_vec(&full_summary(vec![model])).unwrap(),
+            )
+            .unwrap();
+            assert!(
+                read_build_summaries(&[summary])
+                    .unwrap_err()
+                    .contains("non-portable")
+            );
+        }
+        assert!(catalog_onnx(ModelKind::UpscaleNomosUni2x).is_ok());
+    }
+
+    #[test]
+    fn pack_table_matches_all_worker_capabilities() {
+        let expected: std::collections::HashSet<_> =
+            mimageviewer::ai::trt_worker_lifecycle::TRT_WORKER_MODEL_KINDS
+                .into_iter()
+                .collect();
+        assert_eq!(
+            ENGINES
+                .iter()
+                .map(|entry| entry.kind)
+                .collect::<std::collections::HashSet<_>>(),
+            expected
+        );
+        assert_eq!(expected.len(), 7);
+    }
+
     #[test]
     fn hex_encode_basic() {
         assert_eq!(hex_encode(&[0x00, 0xff, 0xab]), "00ffab");
@@ -931,7 +1501,7 @@ mod tests {
     }
 
     #[test]
-    fn required_engine_models_are_the_runtime_route_canonical_list() {
+    fn required_engine_models_are_the_fixed_table() {
         let required = required_engine_models();
         assert_eq!(
             required,
@@ -941,13 +1511,650 @@ mod tests {
                 "realcugan_4x",
                 "nmkd_siax_4x",
                 "denoise_realplksr",
+                "realesr_general_v3",
+                "nomosuni_2x",
             ]
         );
-        assert!(
-            mimageviewer::ai::trt_worker_lifecycle::TRT_WORKER_MODEL_KINDS
-                .iter()
-                .copied()
-                .all(mimageviewer::ai::trt_worker_lifecycle::model_uses_trt_worker)
+        assert_eq!(
+            required,
+            ENGINES.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>()
         );
+    }
+
+    #[cfg(not(feature = "portable"))]
+    fn fake_inputs(root: &Path) -> (Vec<EngineEntry>, Summaries) {
+        let mut table = ENGINES.to_vec();
+        let mut summaries = Summaries::new();
+        for entry in &mut table {
+            let dir = root.join(entry.kind.as_str());
+            fs::create_dir_all(&dir).unwrap();
+            let file = |name: &str| {
+                let path = dir.join(name);
+                fs::write(&path, name.as_bytes()).unwrap();
+                let asset = compute_asset(&path).unwrap();
+                SummaryFile {
+                    filename: name.into(),
+                    bytes: asset.bytes,
+                    sha256: asset.sha256,
+                }
+            };
+            let model = SummaryModel {
+                kind: entry.kind.as_str().into(),
+                tile: mimageviewer::ai::upscale::model_tile_size(
+                    entry.kind,
+                    mimageviewer::ai::AiBackend::TensorRt,
+                ),
+                onnx: catalog_onnx(entry.kind).unwrap(),
+                elapsed_ms: 1,
+                engine: file(entry.engine_filename),
+                profile: entry.profile_filename.map(file),
+            };
+            if entry.published.is_some() {
+                entry.published = Some(mimageviewer::ai::trt_engine_table::PublishedIdentity {
+                    engine_bytes: model.engine.bytes,
+                    engine_sha256: Box::leak(model.engine.sha256.clone().into_boxed_str()),
+                    profile_bytes: model.profile.as_ref().map(|p| p.bytes),
+                    profile_sha256: model
+                        .profile
+                        .as_ref()
+                        .map(|p| &*Box::leak(p.sha256.clone().into_boxed_str())),
+                });
+            } else {
+                summaries.insert(model.kind.clone(), model);
+            }
+        }
+        (table, summaries)
+    }
+
+    #[test]
+    fn pack_args_defaults_overrides_and_multiple_summaries() {
+        let defaults = parse_args(["--same-runtime-as", "old.json"].map(str::to_owned)).unwrap();
+        assert_eq!(defaults.out, PathBuf::from("dist/trt-pack-v3-r2"));
+        let args = parse_args(
+            [
+                "--pack-dir",
+                "dlls",
+                "--engines-dir",
+                "engines",
+                "--out",
+                "out",
+                "--same-runtime-as",
+                "old.json",
+                "--build-summary",
+                "a.json",
+                "--build-summary",
+                "b.json",
+            ]
+            .map(str::to_owned),
+        )
+        .unwrap();
+        assert_eq!(args.pack_dir, PathBuf::from("dlls"));
+        assert_eq!(args.engines_dir, PathBuf::from("engines"));
+        assert_eq!(args.out, PathBuf::from("out"));
+        assert_eq!(args.same_runtime_as, Some(PathBuf::from("old.json")));
+        assert_eq!(args.build_summaries.len(), 2);
+        for raw in [
+            vec!["--out"],
+            vec!["--unknown", "a"],
+            vec!["--out", "a", "--out", "b"],
+        ] {
+            assert!(parse_args(raw.into_iter().map(str::to_owned)).is_err());
+        }
+    }
+
+    #[test]
+    fn pack_output_refuses_nonempty_without_deleting_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let out = temp.path().join("out");
+        prepare_empty_output(&out).unwrap();
+        prepare_empty_output(&out).unwrap();
+        let keep = out.join(".keep");
+        fs::write(&keep, b"preserve").unwrap();
+        assert!(prepare_empty_output(&out).is_err());
+        assert_eq!(fs::read(&keep).unwrap(), b"preserve");
+    }
+
+    #[test]
+    #[cfg(not(feature = "portable"))]
+    fn pack_zip_contains_exact_thirteen_table_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("engines");
+        let (table, summaries) = fake_inputs(&src);
+        // Non-artifact files must not leak into the zip.
+        fs::write(
+            src.join(table[0].kind.as_str()).join("notes.txt"),
+            b"ignore",
+        )
+        .unwrap();
+        let files = validate_engine_files(&src, &table, &summaries).unwrap();
+        assert_eq!(files.len(), 13);
+        let dst = temp.path().join("engines.zip");
+        write_engine_zip(&dst, &files).unwrap();
+        let mut zip = zip::ZipArchive::new(fs::File::open(&dst).unwrap()).unwrap();
+        assert_eq!(zip.len(), 13);
+        assert!(zip.comment().is_empty());
+        // large_file(true) adds per-file ZIP64 fields, not a ZIP64 footer for small packs.
+        assert!(zip.zip64_comment().is_none());
+        let bytes = fs::read(&dst).unwrap();
+        let end = &bytes[bytes.len() - 22..];
+        assert_eq!(&end[..4], b"PK\x05\x06");
+        assert_eq!(&end[4..8], &[0; 4]);
+        assert_eq!(u16::from_le_bytes(end[8..10].try_into().unwrap()), 13);
+        assert_eq!(&end[8..10], &end[10..12]);
+        assert_eq!(&end[20..22], &[0; 2]);
+        let directory_start = u32::from_le_bytes(end[16..20].try_into().unwrap()) as u64;
+        let directory_size = u32::from_le_bytes(end[12..16].try_into().unwrap()) as u64;
+        assert_eq!(directory_start, zip.central_directory_start());
+        assert_eq!(directory_start + directory_size, bytes.len() as u64 - 22);
+        let mut names = HashSet::new();
+        for i in 0..zip.len() {
+            let mut file = zip.by_index(i).unwrap();
+            names.insert(file.name().to_owned());
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes, file.name().rsplit('/').next().unwrap().as_bytes());
+        }
+        assert_eq!(names, files.iter().map(|(name, _)| name.clone()).collect());
+    }
+
+    #[test]
+    #[cfg(not(feature = "portable"))]
+    fn pack_rejects_missing_engine_profile_and_unlisted_artifacts() {
+        for index in 0..ENGINES.len() {
+            for profile in [false, true] {
+                if profile && ENGINES[index].profile_filename.is_none() {
+                    continue;
+                }
+                let temp = tempfile::tempdir().unwrap();
+                let (table, summaries) = fake_inputs(temp.path());
+                let entry = table[index];
+                let name = if profile {
+                    entry.profile_filename.unwrap()
+                } else {
+                    entry.engine_filename
+                };
+                fs::remove_file(temp.path().join(entry.kind.as_str()).join(name)).unwrap();
+                assert!(validate_engine_files(temp.path(), &table, &summaries).is_err());
+            }
+        }
+        for relative in [
+            "realesrgan_x4plus/wrong.engine",
+            "denoise_realplksr/wrong.profile",
+            "stale/old.engine",
+            "root.profile",
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let (table, summaries) = fake_inputs(temp.path());
+            let path = temp.path().join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"abc").unwrap();
+            assert!(validate_engine_files(temp.path(), &table, &summaries).is_err());
+        }
+    }
+
+    #[test]
+    #[cfg(not(feature = "portable"))]
+    fn pack_published_identity_checks_bytes_and_sha256() {
+        for index in 0..5 {
+            for profile in [false, true] {
+                if profile && ENGINES[index].profile_filename.is_none() {
+                    continue;
+                }
+                for extra in [0, 1] {
+                    let temp = tempfile::tempdir().unwrap();
+                    let (table, summaries) = fake_inputs(temp.path());
+                    let entry = table[index];
+                    let name = if profile {
+                        entry.profile_filename.unwrap()
+                    } else {
+                        entry.engine_filename
+                    };
+                    let path = temp.path().join(entry.kind.as_str()).join(name);
+                    let size = fs::metadata(&path).unwrap().len() as usize;
+                    fs::write(path, vec![b'X'; size + extra]).unwrap();
+                    assert!(validate_engine_files(temp.path(), &table, &summaries).is_err());
+                }
+            }
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let (_, summaries) = fake_inputs(temp.path());
+        assert!(validate_engine_files(temp.path(), ENGINES, &summaries).is_err());
+    }
+
+    #[test]
+    #[cfg(not(feature = "portable"))]
+    fn pack_new_models_require_matching_summary_names_bytes_hashes_profiles() {
+        for index in [5, 6] {
+            for mutation in 0..7 {
+                let temp = tempfile::tempdir().unwrap();
+                let (table, mut summaries) = fake_inputs(temp.path());
+                let key = table[index].kind.as_str();
+                let model = summaries.get_mut(key).unwrap();
+                match mutation {
+                    0 => model.engine.filename = "wrong.engine".into(),
+                    1 => model.engine.bytes += 1,
+                    2 => model.engine.sha256 = "0".repeat(64),
+                    3 => model.profile = None,
+                    4 => model.profile.as_mut().unwrap().filename = "wrong.profile".into(),
+                    5 => model.profile.as_mut().unwrap().bytes += 1,
+                    _ => model.profile.as_mut().unwrap().sha256 = "0".repeat(64),
+                }
+                assert!(validate_engine_files(temp.path(), &table, &summaries).is_err());
+            }
+            let temp = tempfile::tempdir().unwrap();
+            let (table, mut summaries) = fake_inputs(temp.path());
+            summaries.remove(table[index].kind.as_str());
+            assert!(validate_engine_files(temp.path(), &table, &summaries).is_err());
+            assert!(validate_engine_files(temp.path(), &table, &Summaries::new()).is_err());
+        }
+    }
+
+    #[test]
+    #[cfg(not(feature = "portable"))]
+    fn pack_reads_multiple_builder_summaries_and_rejects_duplicates_bad_options() {
+        let temp = tempfile::tempdir().unwrap();
+        let (_, summaries) = fake_inputs(&temp.path().join("engines"));
+        let mut paths = Vec::new();
+        for (index, model) in summaries.values().enumerate() {
+            let path = temp.path().join(format!("{index}.json"));
+            let value = serde_json::json!({ "fp16": true, "hardware_compatible": true, "builder_optimization_level": 3, "install_ok": null, "created_at": "date", "models": [model] });
+            fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+            paths.push(path);
+        }
+        assert_eq!(read_build_summaries(&paths).unwrap().len(), 2);
+        assert!(read_build_summaries(&[paths[0].clone(), paths[0].clone()]).is_err());
+        for options in [(false, true, 3), (true, false, 3), (true, true, 5)] {
+            fs::write(&paths[0], serde_json::to_vec(&serde_json::json!({ "fp16": options.0, "hardware_compatible": options.1, "builder_optimization_level": options.2, "install_ok": null, "created_at": "date", "models": [] })).unwrap()).unwrap();
+            assert!(read_build_summaries(&paths[..1]).is_err());
+        }
+    }
+
+    fn fake_manifest() -> Manifest {
+        assemble_manifest(
+            &fake_marker(),
+            (0..17)
+                .map(|i| AssetEntry {
+                    name: format!("runtime{i}.dll"),
+                    bytes: 3,
+                    sha256: "abc".into(),
+                })
+                .collect(),
+            notice_assets(),
+            AssetEntry {
+                name: "engines-ampere_plus.zip".into(),
+                bytes: 3,
+                sha256: "abc".into(),
+            },
+        )
+    }
+
+    fn fake_marker() -> InstallOk {
+        InstallOk {
+            version: 3,
+            ort_gpu_version: "ort".into(),
+            cuda_cudart_version: "cuda".into(),
+            cuda_cublas_version: "cublas".into(),
+            cudnn_version: "cudnn".into(),
+            trt_version: "trt".into(),
+            installed_at: "date".into(),
+        }
+    }
+
+    #[test]
+    fn pack_notices_match_approved_draft_code_blocks() {
+        let draft =
+            include_str!("../../docs/trt-all-standard-1122-notice-draft.md").replace("\r\n", "\n");
+        let block = |heading: &str| {
+            draft
+                .split_once(heading)
+                .unwrap()
+                .1
+                .split_once("```text\n")
+                .unwrap()
+                .1
+                .split_once("```")
+                .unwrap()
+                .0
+        };
+        assert_eq!(NOTICE_MODELS, block("## NOTICE-models.txt"));
+        assert_eq!(LICENSE_MODELS, block("## LICENSE-models.txt"));
+        let nvidia = draft
+            .split_once("案:\n")
+            .unwrap()
+            .1
+            .split_once("```text\n")
+            .unwrap()
+            .1
+            .split_once("```")
+            .unwrap()
+            .0;
+        for fragment in nvidia.split("...\n") {
+            assert!(
+                NOTICE_NVIDIA.contains(fragment),
+                "approved NVIDIA fragment missing"
+            );
+        }
+        assert_eq!(NOTICES.len(), 4);
+        assert!(NOTICES.iter().all(|(_, body)| !body.contains('\r')));
+    }
+
+    #[test]
+    fn pack_same_runtime_accepts_four_notices_against_legacy_two() {
+        let mut reference = fake_manifest();
+        reference
+            .notices
+            .retain(|a| a.name == "NOTICE-NVIDIA.txt" || a.name == "LICENSE-onnxruntime.txt");
+        assert_eq!(reference.notices.len(), 2);
+        let current = notice_assets();
+        assert_eq!(current.len(), 4);
+        assert!(check_same_runtime(&reference.common, &current, &reference).is_ok());
+    }
+
+    #[test]
+    fn pack_same_runtime_checks_version_dll_set_and_notice_identity() {
+        let reference = fake_manifest();
+        assert!(check_same_runtime(&reference.common, &reference.notices, &reference).is_ok());
+        for mutation in 0..8 {
+            let mut actual = reference.clone();
+            match mutation {
+                0 => actual.common[0].bytes += 1,
+                1 => actual.common[0].sha256 = "different".into(),
+                2 => actual.common[0].name = "other.dll".into(),
+                3 => {
+                    actual.common.pop();
+                }
+                4 => actual.notices[1].bytes += 1,
+                5 => actual.notices[1].sha256 = "different".into(),
+                6 => actual.notices.clear(),
+                _ => actual.common[0] = actual.common[1].clone(),
+            }
+            assert!(check_same_runtime(&actual.common, &actual.notices, &reference).is_err());
+        }
+        let mut old = reference.clone();
+        old.pack_version = 4;
+        assert!(check_same_runtime(&reference.common, &reference.notices, &old).is_err());
+    }
+
+    #[test]
+    fn pack_manifest_v3_engine_set_two_and_legacy_default() {
+        let mut value = serde_json::to_value(fake_manifest()).unwrap();
+        assert_eq!(value["pack_version"], 3);
+        assert_eq!(value["manifest_format"], 3);
+        assert_eq!(value["engines"][0]["engine_set"], 2);
+        assert_eq!(value["engines"].as_array().unwrap().len(), 1);
+        let installer: mimageviewer::ai::tensorrt_installer::Manifest =
+            serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(installer.pack_version, 3);
+        value["engines"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("engine_set");
+        let legacy: Manifest = serde_json::from_value(value).unwrap();
+        assert_eq!(legacy.engines[0].engine_set, None);
+    }
+
+    fn full_summary(models: Vec<SummaryModel>) -> serde_json::Value {
+        serde_json::json!({
+            "fp16": true, "hardware_compatible": true, "builder_optimization_level": 3,
+            "install_ok": "{\"version\":3}", "created_at": "2026-12-17T00:00:00Z", "models": models
+        })
+    }
+
+    #[cfg(not(feature = "portable"))]
+    fn pack_fixture(root: &Path) -> (Args, Vec<EngineEntry>) {
+        let pack = root.join("dlls");
+        fs::create_dir_all(&pack).unwrap();
+        let mut names: HashSet<&str> = PROVIDER_DLL_IMPORTS
+            .iter()
+            .flat_map(|(provider, imports)| {
+                std::iter::once(*provider).chain(imports.iter().copied())
+            })
+            .collect();
+        names.insert("onnxruntime.dll");
+        let mut names: Vec<String> = names.into_iter().map(str::to_owned).collect();
+        while names.len() < 17 {
+            names.push(format!("extra{}.dll", names.len()));
+        }
+        for name in names {
+            fs::write(pack.join(&name), name.as_bytes()).unwrap();
+        }
+        let marker = fake_marker();
+        fs::write(
+            pack.join("INSTALL_OK"),
+            serde_json::to_vec(&marker).unwrap(),
+        )
+        .unwrap();
+        let engines = root.join("engines");
+        let (table, summaries) = fake_inputs(&engines);
+        let summary = root.join("build-summary.json");
+        fs::write(
+            &summary,
+            serde_json::to_vec(&full_summary(summaries.into_values().collect())).unwrap(),
+        )
+        .unwrap();
+        let common = fs::read_dir(&pack)
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|e| e.path().extension().is_some_and(|e| e == "dll"))
+            .map(|e| compute_asset(&e.path()).unwrap())
+            .collect();
+        let reference = assemble_manifest(
+            &marker,
+            common,
+            notice_assets(),
+            AssetEntry {
+                name: "engines-ampere_plus.zip".into(),
+                bytes: 0,
+                sha256: "0".repeat(64),
+            },
+        );
+        let reference_path = root.join("reference.json");
+        fs::write(&reference_path, serde_json::to_vec(&reference).unwrap()).unwrap();
+        (
+            Args {
+                pack_dir: pack,
+                engines_dir: engines,
+                out: root.join("out"),
+                same_runtime_as: Some(reference_path),
+                build_summaries: vec![summary],
+            },
+            table,
+        )
+    }
+
+    #[test]
+    #[cfg(not(feature = "portable"))]
+    fn pack_requires_reference_even_with_valid_summary_before_output() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut args, table) = pack_fixture(temp.path());
+        assert!(read_build_summaries(&args.build_summaries).is_ok());
+        let raw = vec![
+            "--build-summary".to_owned(),
+            args.build_summaries[0].to_string_lossy().into_owned(),
+            "--out".into(),
+            args.out.to_string_lossy().into_owned(),
+        ];
+        assert!(parse_args(raw).is_err());
+        args.same_runtime_as = None;
+        assert!(build_pack(&args, &table, |_| panic!("PE must not run")).is_err());
+        assert!(!args.out.exists());
+    }
+
+    #[test]
+    #[cfg(not(feature = "portable"))]
+    fn pack_preflight_failures_leave_output_absent_or_empty() {
+        for existing in [false, true] {
+            for mutation in 0..9 {
+                let temp = tempfile::tempdir().unwrap();
+                let (args, table) = pack_fixture(temp.path());
+                if existing {
+                    fs::create_dir(&args.out).unwrap();
+                }
+                match mutation {
+                    0 => {
+                        let mut marker = fake_marker();
+                        marker.version = 2;
+                        fs::write(
+                            args.pack_dir.join("INSTALL_OK"),
+                            serde_json::to_vec(&marker).unwrap(),
+                        )
+                        .unwrap();
+                    }
+                    1 => {
+                        let mut marker = fake_marker();
+                        marker.trt_version = "changed".into();
+                        fs::write(
+                            args.pack_dir.join("INSTALL_OK"),
+                            serde_json::to_vec(&marker).unwrap(),
+                        )
+                        .unwrap();
+                    }
+                    2 => {
+                        fs::write(args.pack_dir.join("onnxruntime.dll"), b"wrong").unwrap();
+                    }
+                    3 => {
+                        fs::remove_file(
+                            args.engines_dir
+                                .join(table[0].kind.as_str())
+                                .join(table[0].engine_filename),
+                        )
+                        .unwrap();
+                    }
+                    4 | 5 => {
+                        let path = &args.build_summaries[0];
+                        let mut json: serde_json::Value =
+                            serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+                        if mutation == 4 {
+                            json["models"][0]["tile"] = 1.into();
+                        } else {
+                            json["models"][0]["onnx"]["sha256"] = "0".repeat(64).into();
+                        }
+                        fs::write(path, serde_json::to_vec(&json).unwrap()).unwrap();
+                    }
+                    6 => {
+                        fs::remove_file(args.pack_dir.join("onnxruntime_providers_cuda.dll"))
+                            .unwrap();
+                    }
+                    7 => {
+                        let path = args.same_runtime_as.as_ref().unwrap();
+                        let mut json: serde_json::Value =
+                            serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+                        json["notices"][1]["sha256"] = "0".repeat(64).into();
+                        fs::write(path, serde_json::to_vec(&json).unwrap()).unwrap();
+                    }
+                    _ => {}
+                }
+                let result = build_pack(&args, &table, |_| {
+                    assert_eq!(mutation, 8, "invalid input must fail before PE gate");
+                    assert!(
+                        !args.out.exists() || fs::read_dir(&args.out).unwrap().next().is_none()
+                    );
+                    Err("injected PE validation failure".into())
+                });
+                assert!(result.is_err());
+                if existing {
+                    assert!(fs::read_dir(&args.out).unwrap().next().is_none());
+                } else {
+                    assert!(!args.out.exists());
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(not(feature = "portable"))]
+    fn pack_validated_output_uses_production_manifest_assembly() {
+        let temp = tempfile::tempdir().unwrap();
+        let (args, table) = pack_fixture(temp.path());
+        let manifest = build_pack(&args, &table, |paths| {
+            assert_eq!(paths.len(), 17);
+            assert!(!args.out.exists());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(manifest.pack_version, 3);
+        assert_eq!(manifest.engines[0].engine_set, Some(2));
+        let json: serde_json::Value =
+            serde_json::from_slice(&fs::read(args.out.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(json["pack_version"], 3);
+        assert_eq!(json["engines"][0]["engine_set"], 2);
+    }
+
+    #[test]
+    #[cfg(not(feature = "portable"))]
+    fn pack_summary_full_schema_and_tile_onnx_identity() {
+        let temp = tempfile::tempdir().unwrap();
+        let (_, summaries) = fake_inputs(&temp.path().join("engines"));
+        let value = full_summary(summaries.into_values().collect());
+        let parsed: BuildSummary = serde_json::from_value(value.clone()).unwrap();
+        assert!(parsed.install_ok.is_some());
+        assert_eq!(parsed.created_at, "2026-12-17T00:00:00Z");
+        assert_eq!(parsed.models[0].elapsed_ms, 1);
+        for model in parsed.models {
+            let entry = ENGINES
+                .iter()
+                .find(|e| e.kind.as_str() == model.kind)
+                .unwrap();
+            assert!(check_summary_model(entry, &model).is_ok());
+            for mutation in 0..4 {
+                let mut wrong = model.clone();
+                match mutation {
+                    0 => wrong.tile += 1,
+                    1 => wrong.onnx.bytes += 1,
+                    2 => wrong.onnx.sha256 = "0".repeat(64),
+                    _ => wrong.onnx.filename = "other.onnx".into(),
+                }
+                assert!(check_summary_model(entry, &wrong).is_err());
+            }
+        }
+        for key in ["tile", "onnx", "elapsed_ms"] {
+            let mut wrong = value.clone();
+            wrong["models"][0].as_object_mut().unwrap().remove(key);
+            assert!(serde_json::from_value::<BuildSummary>(wrong).is_err());
+        }
+        #[cfg(not(feature = "portable"))]
+        for kind in [
+            mimageviewer::ai::ModelKind::UpscaleRealCugan4x,
+            mimageviewer::ai::ModelKind::UpscaleRealEsrGeneralV3,
+        ] {
+            let entry = ENGINES.iter().find(|e| e.kind == kind).unwrap();
+            let mut model: SummaryModel =
+                serde_json::from_value(value["models"][0].clone()).unwrap();
+            model.kind = kind.as_str().into();
+            model.tile = mimageviewer::ai::upscale::model_tile_size(
+                kind,
+                mimageviewer::ai::AiBackend::TensorRt,
+            );
+            model.onnx = catalog_onnx(kind).unwrap();
+            assert!(check_summary_model(entry, &model).is_ok());
+            model.onnx.sha256 = "0".repeat(64);
+            assert!(check_summary_model(entry, &model).is_err());
+        }
+    }
+
+    #[test]
+    #[cfg(not(feature = "portable"))]
+    fn pack_distinct_artifacts_reject_swapped_engine_and_profile_payloads() {
+        let temp = tempfile::tempdir().unwrap();
+        let (table, summaries) = fake_inputs(temp.path());
+        let files = validate_engine_files(temp.path(), &table, &summaries).unwrap();
+        let hashes: HashSet<_> = files
+            .iter()
+            .map(|(_, p)| compute_asset(p).unwrap().sha256)
+            .collect();
+        assert_eq!(hashes.len(), 13);
+        let engine = temp
+            .path()
+            .join(table[0].kind.as_str())
+            .join(table[0].engine_filename);
+        let profile = temp
+            .path()
+            .join(table[0].kind.as_str())
+            .join(table[0].profile_filename.unwrap());
+        let a = fs::read(&engine).unwrap();
+        let b = fs::read(&profile).unwrap();
+        fs::write(engine, b).unwrap();
+        fs::write(profile, a).unwrap();
+        assert!(validate_engine_files(temp.path(), &table, &summaries).is_err());
     }
 }

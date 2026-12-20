@@ -278,10 +278,11 @@ fn spread_shortcut_06_single_cover_landscape_and_final_supplement_keep_single_to
         let pages = app.shortcut_adjust_pages(idx);
         assert_eq!(pages, vec![ShortcutAdjustPage::single(idx)], "case={case}");
         send_action(&mut app, &ctx, KeyAction::FsAiModelNext);
+        // §1.1145: the toast shows the current binding; send_action binds the action to F16.
         assert_eq!(
             toast(&app),
             format!(
-                "[U:個別アップスケール {}]",
+                "[F16:個別アップスケール {}]",
                 crate::adjustment::upscale_model_label(Some(first_model()))
             )
         );

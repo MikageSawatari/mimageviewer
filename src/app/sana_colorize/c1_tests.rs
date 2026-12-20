@@ -32,6 +32,7 @@ fn hidden_app(ctx: &egui::Context) -> crate::app::AppTestEnvForTest {
 
 fn request_input(value: u8) -> Arc<SanaInput> {
     Arc::new(SanaInput {
+        kind: crate::ai::sana_colorize::input::AiColorizeInputKind::Sana,
         w: 32,
         h: 32,
         luma: vec![value; 32 * 32],

@@ -376,6 +376,11 @@ fn open_stream(
     let device = host
         .default_output_device()
         .ok_or_else(|| "既定の音声出力デバイスがありません".to_owned())?;
+    // Keep this stream on the endpoint selected when playback opened.
+    let device_id = device.id().map_err(|e| e.to_string())?;
+    let device = host
+        .device_by_id(&device_id)
+        .ok_or_else(|| "音声出力デバイスが見つかりません".to_owned())?;
     let supported = device
         .default_output_config()
         .map_err(|error| format!("音声出力形式を取得できません: {error}"))?;
@@ -383,7 +388,7 @@ fn open_stream(
     let config: cpal::StreamConfig = supported.into();
     {
         let mut state = shared.lock().unwrap();
-        state.output_sample_rate = config.sample_rate.0;
+        state.output_sample_rate = config.sample_rate;
         update_step(&mut state);
     }
     macro_rules! build {
@@ -418,19 +423,18 @@ fn build_stream<T: cpal::SizedSample + cpal::FromSample<f32>>(
     shared: &Arc<Mutex<PlayerState>>,
     tx: &mpsc::Sender<Message>,
     stream_id: u64,
-) -> Result<cpal::Stream, cpal::BuildStreamError> {
+) -> Result<cpal::Stream, cpal::Error> {
     let shared = Arc::clone(shared);
     let tx = tx.clone();
     let channels = usize::from(config.channels.max(1));
     device.build_output_stream(
-        config,
+        *config,
         move |output: &mut [T], info| {
             let timestamp = info.timestamp();
             let now = Instant::now();
             let delay = timestamp
                 .playback
-                .duration_since(&timestamp.callback)
-                .unwrap_or_default();
+                .saturating_duration_since(timestamp.callback);
             fill_output_at(
                 output,
                 channels,

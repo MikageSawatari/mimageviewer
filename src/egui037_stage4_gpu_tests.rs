@@ -44,6 +44,16 @@ impl OffscreenGpu {
         size: [u32; 2],
         clear: [u8; 4],
     ) -> Vec<[u8; 4]> {
+        self.render_scaled(jobs, size, clear, 1.)
+    }
+
+    pub(crate) fn render_scaled(
+        &mut self,
+        jobs: &[egui::ClippedPrimitive],
+        size: [u32; 2],
+        clear: [u8; 4],
+        pixels_per_point: f32,
+    ) -> Vec<[u8; 4]> {
         let target = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("stage4 product callback output"),
             size: wgpu::Extent3d {
@@ -60,7 +70,7 @@ impl OffscreenGpu {
         });
         let screen = egui_wgpu::ScreenDescriptor {
             size_in_pixels: size,
-            pixels_per_point: 1.0,
+            pixels_per_point,
         };
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut submissions =

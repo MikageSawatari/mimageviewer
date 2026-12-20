@@ -1,6 +1,79 @@
 use super::*;
 use std::sync::{Mutex, atomic::AtomicUsize};
 
+#[test]
+fn image_combine_shared_material_preparation_matches_original_decode_compose_chain() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("source.png");
+    let original = RgbaImage::from_fn(7, 5, |x, y| {
+        image::Rgba([(x * 29) as u8, (y * 43) as u8, 90, (x * 31 + 50) as u8])
+    });
+    original.save(&path).unwrap();
+    let zip_path = directory.path().join("source.zip");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+    zip.start_file("page.png", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(&std::fs::read(&path).unwrap()).unwrap();
+    zip.finish().unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    for source in [
+        crate::books::CompositeSource::File { path },
+        crate::books::CompositeSource::ZipEntry {
+            zip_path,
+            entry_name: "page.png".into(),
+        },
+    ] {
+        let mut item = item(0);
+        item.source = source;
+        item.edits.rotation = crate::rotation_db::Rotation::Cw90;
+        item.edits.params.brightness = 13.0;
+        item.edits.params.contrast = 7.0;
+        // This is the pre-extraction chain, including its PDF edge and RGBA
+        // conversion. Do not compare only the dimensions or the unedited input.
+        let decoded = crate::books::decode_composite_source_for_materialization(
+            &item.source,
+            4096,
+            cancel.clone(),
+            None,
+        )
+        .unwrap();
+        let expected = crate::books::compose_book_page_for_materialization(
+            decoded,
+            &item.edits,
+            cancel.clone(),
+        )
+        .unwrap();
+        let mut materializer = crate::export_material::ExportMaterializer::new(None);
+        let actual = crate::export_material::prepare_export_material(
+            &mut item,
+            &cancel,
+            &mut crate::export_material::pdf_analyzer(),
+            &mut |item, cancel| materializer.load(item, cancel),
+        )
+        .unwrap();
+        assert_eq!(actual.pixels.resolution(), [5, 7]);
+        assert_eq!(actual.pixels.resolution(), expected.resolution());
+        assert_eq!(actual.pixels.pixels(), expected.pixels());
+        assert_eq!(actual.pixels.info, expected.info);
+        assert_eq!(
+            crate::save_with_metadata::color_image_to_rgba(&actual.pixels),
+            crate::save_with_metadata::color_image_to_rgba(&expected)
+        );
+        // Re-materialization keeps the accepted snapshot, with no PDF analysis.
+        let reloaded = materializer.load(&mut item, &cancel).unwrap();
+        assert_eq!(reloaded.pixels.pixels(), expected.pixels());
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(
+            materializer
+                .load(&mut item, &cancel)
+                .unwrap_err()
+                .to_string(),
+            "キャンセルしました"
+        );
+        cancel.store(false, Ordering::Relaxed);
+    }
+}
+
 fn item(id: usize) -> Box<BatchExportItem> {
     Box::new(BatchExportItem::new(
         format!("source{id}"),
@@ -78,8 +151,8 @@ fn pixels() -> LoadedPixels {
 
 fn load_into(worker: &mut Worker, count: usize) {
     for id in 0..count {
-        let item = item(id);
-        let pixels = (worker.load)(&item, &worker.cancel).unwrap();
+        let mut item = item(id);
+        let pixels = (worker.load)(&mut item, &worker.cancel).unwrap();
         worker.items.insert(
             id,
             LoadedItem {
@@ -573,13 +646,23 @@ fn image_combine_worker_vector_without_recorded_annotation_space_fails_target() 
     worker.analyze_pdf = Box::new(|_, _, _, _| Ok(crate::pdf_loader::PdfPageContentType::Vector));
     let mut absent = pdf_comic_item(None);
     assert_eq!(
-        worker.prepare_pdf_comic_snapshot(&mut absent).unwrap_err(),
+        crate::export_material::prepare_pdf_annotation_space(
+            &mut absent,
+            &worker.cancel,
+            &mut worker.analyze_pdf
+        )
+        .unwrap_err(),
         "注釈の位置を再現できません。一覧から結合し直してください"
     );
     // Recorded spaces are already exact; vector analysis must not replace them.
     for dimensions in [[1600, 2400], [3200, 4800]] {
         let mut mounted = pdf_comic_item(Some(dimensions));
-        worker.prepare_pdf_comic_snapshot(&mut mounted).unwrap();
+        crate::export_material::prepare_pdf_annotation_space(
+            &mut mounted,
+            &worker.cancel,
+            &mut worker.analyze_pdf,
+        )
+        .unwrap();
         assert_eq!(mounted.edits.comic_source_dims, Some(dimensions));
     }
     let (commands, rx) = mpsc::channel();
@@ -792,4 +875,67 @@ fn mangajanai_image_combine_write_keeps_actual_result_notes_for_each_source() {
         .unwrap();
     assert_eq!(results, vec![info, info]);
     assert!(results.iter().all(|result| result.note().is_some()));
+}
+
+#[test]
+fn ai_colorize_v6_image_combine_accepted_preview_decision_survives_save_reload() {
+    use crate::ai::sana_colorize::service::{Admission, SuspensionReason};
+    use crate::export_material::ai_colorize_v6_tests as fixture;
+    let (_, service) = fixture::services();
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("source.png");
+    fixture::write_source(&source);
+    let (accepted, _) = fixture::item(
+        &source,
+        crate::colorize::ColorizeMethod::LightV6Rgb,
+        &service,
+    );
+    service.set_admission(Admission::Suspended(SuspensionReason::Remote));
+    let mut materializer = crate::export_material::ExportMaterializer::new(None);
+    let mut worker = worker(Box::new(move |item, cancel| {
+        let loaded = materializer.load(item, cancel)?;
+        assert!(loaded.pixels.info.ai_colorize_skipped);
+        let image = RgbaImage::from_raw(
+            loaded.pixels.resolution()[0] as u32,
+            loaded.pixels.resolution()[1] as u32,
+            crate::save_with_metadata::color_image_to_rgba(&loaded.pixels),
+        )
+        .unwrap();
+        Ok(LoadedPixels {
+            info: loaded.pixels.info,
+            image,
+            decode_ms: loaded.decode_ms,
+            compose_ms: loaded.compose_ms,
+            guard: None,
+        })
+    }));
+    let (tx, commands) = mpsc::channel();
+    let (events, results) = mpsc::channel();
+    tx.send(Command::Prepare {
+        id: 0,
+        item: Box::new(accepted),
+    })
+    .unwrap();
+    drop(tx);
+    worker.run(commands, events, egui::Context::default());
+    assert!(matches!(
+        results.try_recv().unwrap(),
+        Event::Loaded { id: 0, .. }
+    ));
+    let preview = worker.items[&0].small.clone();
+    service.set_admission(Admission::Accepting("fixture-models".into()));
+    let (progress, _) = mpsc::channel();
+    let write = WriteSpec {
+        render: spec(1),
+        directory: directory.path().into(),
+        name: "joined".into(),
+        replace: None,
+        data_dir: directory.path().join("data"),
+        progress,
+    };
+    let (path, info) = worker.write(&write).unwrap().unwrap();
+    assert_eq!(info.len(), 1);
+    assert!(info[0].ai_colorize_skipped);
+    assert_eq!(image::open(path).unwrap().into_rgba8(), preview);
+    assert_eq!(service.export_lease_count_for_test(), 0);
 }

@@ -57,7 +57,7 @@ tantivy = { path = "vendor/tantivy" }
 # 旧バージョンの runtime dir に新しい実行ファイルを上書きしてしまう。susie-worker / vst3-host-tester
 # / png2mag は独立した内部ヘルパーなので workspace inherit せず個別管理。
 [workspace.package]
-version = "6.3.0"
+version = "6.4.0"
 edition = "2024"
 # egui / eframe 0.37 の MSRV。開発 toolchain は 1.100 固定。
 rust-version = "1.95"
@@ -313,11 +313,16 @@ test = false
 bench = false
 required-features = ["dev-tools"]
 
-# Manual TensorRT-pack E2E smoke helper.  It is intentionally runnable via
-# `cargo run --features manual-e2e --bin test_trt_install`, while the feature
-# gate keeps `cargo test --all-targets` from trying to execute an
-# installer-named binary on Windows, where UAC installer detection can require
-# elevation.
+# Isolated local-only TensorRT pack verification; the old name uses the same tool.
+[[bin]]
+name = "probe_trt_pack"
+path = "src/bin/probe_trt_pack.rs"
+bench = false
+required-features = ["dev-tools"]
+
+# Keep the installer-named legacy binary behind manual-e2e: Windows UAC
+# installer detection can require elevation. test=false alone does not exclude
+# explicit --all-targets selection. Prefer probe_trt_pack for dev-tools runs.
 [[bin]]
 name = "test_trt_install"
 path = "src/bin/test_trt_install.rs"
@@ -349,6 +354,7 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 windows-core = "0.61"
 windows = { version = "0.61", features = [
+    "Win32_Media_Audio",
     "Win32_Globalization",
     "Win32_UI_Accessibility",
     "Win32_UI_Controls",
@@ -409,6 +415,7 @@ windows-numerics = "0.2"
 winreg = "0.52"
 
 [dependencies]
+bytemuck = "1"
 mimageviewer-capture-file = { path = "crates/capture-file" }
 mimageviewer-browser-host = { path = "crates/browser-host" }
 mimageviewer-browser-view-ipc = { path = "crates/browser-view-ipc" }
@@ -530,7 +537,7 @@ fs4 = "0.13"
 # 「FFmpeg LGPL DLL 管理」節を参照。
 ffmpeg-the-third = { version = "3", default-features = false, features = ["codec", "filter", "format", "software-resampling", "software-scaling"] }
 # 動画の音声出力 (Windows では WASAPI Shared モード)。
-cpal = "0.16"
+cpal = "0.18.2"
 # 動画倍速再生用のピッチ維持タイムストレッチ。MIT ライセンス。
 signalsmith-stretch = "0.1.3"
 # ファイル名スタックのユーザー定義分割ルール (docs/filename-stack-scripting-plan.md)。

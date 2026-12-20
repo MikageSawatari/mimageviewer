@@ -322,12 +322,22 @@ mod bridge_environment_tests {
     }
 }
 
+#[cfg(test)]
+pub(crate) trait TestAudioProcessor: Send + Sync {
+    fn reset(&self) -> Result<(), String>;
+    fn process(&self, input: &[f32], output: &mut [f32]) -> Result<(), String>;
+    fn latency(&self) -> u32;
+    fn flush(&self) {}
+}
+
 /// DspBridge — 1 本の VST3 チェーンホスト bridge との対話を管理する。
 ///
 /// アプリ起動時に読み込んだユーザー VST と音響調整の各 bridge をローカル再生と
 /// 時計なしリモート配信で共有する。audio-pump と配信 worker の process/reset/flush は
 /// `DspProcessingCoordinator` の世代付き許可で排他する。
 pub struct DspBridge {
+    #[cfg(test)]
+    test_audio_processor: std::sync::OnceLock<Arc<dyn TestAudioProcessor>>,
     startup_gate: Arc<crate::effetune::startup::HostStartupGate>,
     inner: Mutex<DspBridgeInner>,
     environment: BridgeEnvironment,
@@ -612,6 +622,8 @@ impl DspBridge {
             gui_command_dispatch: Mutex::new(None),
             enabled: AtomicBool::new(false),
             active_slot_count: AtomicUsize::new(0),
+            #[cfg(test)]
+            test_audio_processor: std::sync::OnceLock::new(),
             session_disabled_reason: Mutex::new(None),
             gui_topmost_desired: AtomicBool::new(false),
             gui_app_active_effective: AtomicBool::new(true),
@@ -1071,6 +1083,10 @@ impl DspBridge {
     ///
     /// settings には永続化しない (= ランタイム保護、再起動後は再評価される)。
     pub fn total_latency_samples(&self) -> u32 {
+        #[cfg(test)]
+        if let Some(processor) = self.test_audio_processor.get() {
+            return processor.latency();
+        }
         let sr = self.sample_rate.load(Ordering::Acquire);
         let max_samples: u32 = if sr > 0 {
             (MAX_PDC_LATENCY_SECS * sr as f64) as u32
@@ -1236,6 +1252,13 @@ impl DspBridge {
     }
 
     #[cfg(test)]
+    pub(crate) fn install_audio_processor_for_test(&self, processor: Arc<dyn TestAudioProcessor>) {
+        assert!(self.test_audio_processor.set(processor).is_ok());
+        self.mark_enabled_without_bridge_for_test();
+        self.active_slot_count.store(1, Ordering::Release);
+    }
+
+    #[cfg(test)]
     pub(crate) fn mark_enabled_without_bridge_for_test(&self) {
         self.inner.lock().unwrap().state = DspState::Enabled;
         self.enabled.store(true, Ordering::Release);
@@ -1323,6 +1346,12 @@ impl DspBridge {
         initial_window_pos: Option<(i32, i32)>,
         initial_window_size: Option<(u32, u32)>,
     ) -> Result<usize, String> {
+        #[cfg(test)]
+        if let Some(result) =
+            crate::video::audio_device::intercept_plugin_addition_for_test(sample_rate)
+        {
+            return result;
+        }
         self.add_plugin_with_load_timeout(
             plugin_path,
             sample_rate,
@@ -1843,6 +1872,10 @@ impl DspBridge {
     }
 
     pub fn try_reset_plugins_sync(&self) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(processor) = self.test_audio_processor.get() {
+            return processor.reset();
+        }
         self.try_reset_plugins_before(Instant::now() + std::time::Duration::from_secs(2))
     }
 
@@ -1887,6 +1920,11 @@ impl DspBridge {
     /// fail した時点で打ち切り (= 既にシャットダウン中の bridge をキックして
     /// 待機しないようにする)。
     pub fn flush_silence(&self, block_size: u32, blocks: u32) {
+        #[cfg(test)]
+        if let Some(processor) = self.test_audio_processor.get() {
+            processor.flush();
+            return;
+        }
         if !self.is_enabled() {
             return;
         }
@@ -3304,6 +3342,10 @@ impl DspBridge {
     /// 跨ぐ ping-pong は per-plugin bridge 時代の遺物で、現状の chain bridge 構造
     /// では発生しない。
     pub fn process_block(&self, src: &[f32], dst: &mut [f32]) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(processor) = self.test_audio_processor.get() {
+            return processor.process(src, dst);
+        }
         debug_assert_eq!(src.len(), dst.len());
 
         // ── ホットパス: chain bridge を Mutex 短時間保持で取る ──

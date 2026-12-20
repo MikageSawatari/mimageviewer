@@ -178,8 +178,12 @@ fn detached_binding_identity_build_close_abort_and_mount_do_not_copy_window_owne
                 .last_committed_presentation();
             let native_video_was_active =
                 building.native_video_close_active_for_main_backdrop(closing_presentation);
-            building
-                .prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
+            let closing_owns_native_output = building.current_context_owns_native_video_output();
+            building.prepare_viewer_presentation_close(
+                native_video_was_active,
+                closing_presentation,
+                closing_owns_native_output,
+            );
             assert_eq!(building.ensure_detached_viewer_window_id(), 81);
             assert!(building.locate_window_context(81).is_none());
             BuildOutcome::Commit
@@ -192,7 +196,12 @@ fn detached_binding_identity_build_close_abort_and_mount_do_not_copy_window_owne
             .last_committed_presentation();
         let native_video_was_active =
             mounted.native_video_close_active_for_main_backdrop(closing_presentation);
-        mounted.prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
+        let closing_owns_native_output = mounted.current_context_owns_native_video_output();
+        mounted.prepare_viewer_presentation_close(
+            native_video_was_active,
+            closing_presentation,
+            closing_owns_native_output,
+        );
         assert_mounted_window(mounted, 81);
     })
     .unwrap();
@@ -205,8 +214,12 @@ fn detached_binding_identity_build_close_abort_and_mount_do_not_copy_window_owne
                 .last_committed_presentation();
             let native_video_was_active =
                 building.native_video_close_active_for_main_backdrop(closing_presentation);
-            building
-                .prepare_viewer_presentation_close(native_video_was_active, closing_presentation);
+            let closing_owns_native_output = building.current_context_owns_native_video_output();
+            building.prepare_viewer_presentation_close(
+                native_video_was_active,
+                closing_presentation,
+                closing_owns_native_output,
+            );
             assert_eq!(building.ensure_detached_viewer_window_id(), 82);
             BuildOutcome::Abort("test cancellation")
         })

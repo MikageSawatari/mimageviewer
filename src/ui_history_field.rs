@@ -3375,6 +3375,57 @@ mod tests {
     }
 
     #[test]
+    fn click_then_type_history_reserved_focus_same_pass_unchanged() {
+        // out of scope: pinned to the pre-change result
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let mut h = harness(false);
+        h.state_mut().text.clear();
+        h.run_steps(3);
+        assert!(!h.ctx.memory(|m| m.has_focus(field_id())));
+        let p = h.state().rect.center();
+        h.event(egui::Event::PointerMoved(p));
+        h.step();
+        assert!(!h.ctx.memory(|m| m.had_focus_last_frame(field_id())));
+        h.state_mut().options.focus_pending = true;
+        h.input_mut().events.extend([
+            egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Text("t".into()),
+        ]);
+        h.step();
+        assert!(h.state().focused);
+        assert_eq!(h.state().text, "t");
+        let range = egui::TextEdit::load_state(&h.ctx, field_id())
+            .unwrap()
+            .cursor
+            .char_range()
+            .unwrap();
+        // Old events inserts t first; the same-pass press then maps to 0 in the empty hint galley.
+        assert_eq!((range.primary.index.0, range.secondary.index.0), (0, 0));
+        h.state_mut().options.focus_pending = false;
+        h.event(egui::Event::Text("ag".into()));
+        h.step();
+        assert_eq!(h.state().text, "agt");
+        let range = egui::TextEdit::load_state(&h.ctx, field_id())
+            .unwrap()
+            .cursor
+            .char_range()
+            .unwrap();
+        assert_eq!((range.primary.index.0, range.secondary.index.0), (2, 2));
+    }
+
+    #[test]
     fn history_field_pending_focus_is_not_granted_after_retirement() {
         for cause in ["disabled", "hidden", "unavailable"] {
             let ctx = Context::default();

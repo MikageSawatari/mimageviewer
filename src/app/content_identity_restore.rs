@@ -418,6 +418,9 @@ impl App {
         // do not require an authoritative ledger reload. Captions are shared
         // across viewer contexts and must still reflect the committed copies.
         self.apply_auto_tag_store_effects(&report.store_mutations);
+        if report.store_mutations.loop_anim_index_stale() {
+            self.loop_anim_index_stale = true;
+        }
         if report.store_mutations.combine_index_stale() {
             self.image_combine.index.mark_stale();
         }
@@ -897,6 +900,39 @@ mod tests {
             entry.tags.as_deref(),
             Some(["#current".to_string()].as_slice())
         );
+    }
+
+    #[test]
+    fn loop_anim_restore_completion_marks_index_stale_without_starting_ledger_reload() {
+        let mut app = crate::app::setup_app_for_test();
+        if let Some(pending) = app.content_identity_index_load_pending.take() {
+            pending.cancel();
+        }
+        app.settings.edit_restore_prompt_enabled = true;
+        app.content_identity_ledger_state =
+            crate::content_identity::ContentIdentityLedgerState::Ready;
+        app.loop_anim_index_stale = false;
+        let mut effects = crate::rename_key_migration::StoreMutationEffects::default();
+        effects.record_rows_changed(
+            crate::rename_key_migration::STORES
+                .iter()
+                .find(|s| s.table == "loop_anim_recipes")
+                .unwrap(),
+            1,
+        );
+        let (tx, rx) = mpsc::channel();
+        tx.send(crate::content_identity::ContentRestoreReport {
+            store_mutations: effects.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+        app.content_identity_restore_pending = Some(ContentIdentityRestorePending { rx });
+        app.poll_content_identity_restore(&egui::Context::default());
+        assert!(app.loop_anim_index_stale);
+        assert!(app.content_identity_index_load_pending.is_none());
+        app.loop_anim_index_stale = false;
+        app.apply_content_identity_store_mutations(effects);
+        assert!(app.loop_anim_index_stale);
     }
 
     #[test]

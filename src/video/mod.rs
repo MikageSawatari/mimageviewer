@@ -25,8 +25,12 @@
 //! (mikage.to に tarball 配置) で MIT ライセンスの mIV と共存可能。詳細は
 //! CLAUDE.md の「FFmpeg ライセンス対応」節を参照。
 
+pub mod ab_repeat;
+pub use ab_repeat::{AbRepeatAdvance, AbRepeatState};
+
 pub mod anime4k_policy;
 pub mod audio;
+pub mod audio_device;
 pub mod audio_diagnostics;
 pub mod audio_stretch;
 pub mod audio_track_selection;
@@ -188,11 +192,18 @@ impl EngineEventSender {
         &self,
         event: EngineEvent,
     ) -> Result<(), crossbeam_channel::TrySendError<EngineEvent>> {
-        let result = self.tx.try_send(event);
+        let result = self.try_send_without_wake(event);
         if result.is_ok() {
             self.ui_wake.wake();
         }
         result
+    }
+
+    pub(crate) fn try_send_without_wake(
+        &self,
+        event: EngineEvent,
+    ) -> Result<(), crossbeam_channel::TrySendError<EngineEvent>> {
+        self.tx.try_send(event)
     }
 
     pub(crate) fn send_timeout(
@@ -501,6 +512,7 @@ pub struct VideoPlayer {
     /// の seek 先 (秒、`f64::to_bits`)。Full ループでは `0.0` 固定だが、CH/BM ループでは
     /// app 側で「現区間の開始秒」を書き戻す。
     loop_target_bits: AtomicU64,
+    ab_repeat: Mutex<AbRepeatState>,
     /// EOF ループ発火前に drain 条件が連続して成立し始めた時刻。
     ///
     /// 旧実装の「3 UI tick」は 16ms pump があることを前提に約48msを表していた。UI cadence
@@ -647,6 +659,7 @@ impl NativeBarLockState {
 /// Raw policy owned by the source's viewer context. Resolve at the render destination.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NativeChromePolicy {
+    pub progress_style: crate::settings::FullscreenProgressStyle,
     pub bars: NativeBarLockState,
     pub side_panel_mode: crate::settings::FsSidePanelMode,
     pub(crate) info_open: crate::ui_helpers::MetadataPanelOpenState,
@@ -743,6 +756,7 @@ mod chrome_suppression_transport_tests {
 
     fn policy() -> NativeChromePolicy {
         NativeChromePolicy {
+            progress_style: crate::settings::FullscreenProgressStyle::Subtle,
             bars: NativeBarLockState {
                 top_locked: true,
                 bottom_lock: BottomBarLock::BarAndStrip,
@@ -1073,7 +1087,15 @@ enum VideoScaleFeedbackTransition {
 }
 
 #[cfg(windows)]
+fn format_video_scale_feedback_label(shortcut: Option<&str>, label: &str) -> String {
+    shortcut
+        .map(|key| crate::keymap::format_shortcut_key_token_with(key, &format!("{key}: {label}")))
+        .unwrap_or_else(|| label.to_owned())
+}
+
+#[cfg(windows)]
 fn video_scale_feedback_toast(
+    shortcut: Option<&str>,
     origin: VideoScaleChangeOrigin,
     transition: VideoScaleFeedbackTransition,
 ) -> Option<String> {
@@ -1083,7 +1105,7 @@ fn video_scale_feedback_toast(
     match transition {
         VideoScaleFeedbackTransition::Requested => None,
         VideoScaleFeedbackTransition::Committed { filter, fallback } => {
-            let mut toast = format!("[T: {}]", filter.label());
+            let mut toast = format_video_scale_feedback_label(shortcut, filter.label());
             match fallback {
                 Some(VideoScaleFallbackNotice::DisplaySizeLimitExceeded {
                     requested_width,
@@ -1134,9 +1156,10 @@ fn video_scale_feedback_toast(
             }
             Some(toast)
         }
-        VideoScaleFeedbackTransition::Rejected => {
-            Some("[T: 切り替えを適用できませんでした]".to_string())
-        }
+        VideoScaleFeedbackTransition::Rejected => Some(format_video_scale_feedback_label(
+            shortcut,
+            "切り替えを適用できませんでした",
+        )),
     }
 }
 
@@ -1331,7 +1354,11 @@ pub enum NativeVideoOutputEvent {
     TogglePlay,
     ToggleMute,
     ToggleLoop,
+    AdvanceAbRepeat,
     ToggleContinuous,
+    FinishVolumeDrag {
+        volume: f64,
+    },
     SetVolume {
         volume: f64,
         persist: bool,
@@ -1357,6 +1384,9 @@ pub enum NativeVideoOutputEvent {
     SetPlaybackSpeed {
         speed: f64,
     },
+    StepPlaybackSpeed {
+        delta: i32,
+    },
     CopyFrameToClipboard,
     FrameStep {
         direction: i32,
@@ -1364,6 +1394,9 @@ pub enum NativeVideoOutputEvent {
     AddBookmarkCurrent,
     AddBookmarkAt {
         target_secs: f64,
+    },
+    SetPinCurrent {
+        clicked_secs: f64,
     },
     SetPinAt {
         target_secs: f64,
@@ -1418,6 +1451,7 @@ pub enum NativeVideoOutputEvent {
     /// 音量ノーマライズボタン左クリック (3 状態モデル: Off → ON 化 / OnApplied → OFF 化 /
     /// OnUnmeasured → スキャン起動)。詳細は `App::handle_toggle_normalize`。
     ToggleNormalize,
+    ToggleAudioEffects,
     /// 音量ノーマライズボタン右クリック (どの状態からでもグローバル OFF 化、救済経路)。
     DisableNormalize,
     /// スキャン中の進捗パネル × ボタン or ESC でキャンセル。
@@ -1753,6 +1787,10 @@ enum NativeVideoOutputCommand {
     ResetSidePanelSession,
     SetLoopEnabled {
         enabled: bool,
+    },
+    /// 一時的な A-B の表示状態。render core が同値更新を抑制する。
+    SetAbRepeat {
+        state: AbRepeatState,
     },
     /// HUD ボタン表示用のループモード (= ユーザー設定の video_loop_mode、display mode)。
     /// 再生挙動には `SetLoopEnabled` の bool を使う (= effective mode から導出)。
@@ -2205,7 +2243,7 @@ impl<F> FramePresentationState<F> {
 }
 
 #[cfg(windows)]
-const NATIVE_COMMAND_LATEST_SLOTS: usize = 38;
+const NATIVE_COMMAND_LATEST_SLOTS: usize = 39;
 
 #[cfg(all(windows, test))]
 mod cvd_transport_tests {
@@ -2236,7 +2274,7 @@ mod cvd_transport_tests {
             snapshot: Some(selected.clone()),
         };
         assert_eq!(native_command_latest_slot(&command), Some(35));
-        assert_eq!(NATIVE_COMMAND_LATEST_SLOTS, 38);
+        assert_eq!(NATIVE_COMMAND_LATEST_SLOTS, 39);
         output.set_display_color_transform(Some(selected.clone()));
         let first = rx.drain();
         assert!(
@@ -2637,6 +2675,7 @@ fn native_command_latest_slot(command: &NativeVideoOutputCommand) -> Option<usiz
         NativeVideoOutputCommand::SetChromeSnapshot { .. } => Some(6),
         NativeVideoOutputCommand::SetLoopEnabled { .. } => Some(7),
         NativeVideoOutputCommand::SetLoopMode { .. } => Some(8),
+        NativeVideoOutputCommand::SetAbRepeat { .. } => Some(38),
         NativeVideoOutputCommand::SetContinuousMode { .. } => Some(9),
         NativeVideoOutputCommand::SetVst3Available { .. } => Some(10),
         NativeVideoOutputCommand::SetHudDimmed { .. } => Some(11),
@@ -4050,7 +4089,7 @@ impl NativeVideoOutput {
         origin: VideoScaleChangeOrigin,
     ) {
         if let Some(toast) =
-            video_scale_feedback_toast(origin, VideoScaleFeedbackTransition::Requested)
+            video_scale_feedback_toast(None, origin, VideoScaleFeedbackTransition::Requested)
         {
             let _ = self.show_toast(toast, false, crate::feedback::FeedbackKind::Info, None);
         }
@@ -4098,6 +4137,12 @@ impl NativeVideoOutput {
         let _ = self
             .command_tx
             .send(NativeVideoOutputCommand::SetLoopEnabled { enabled });
+    }
+
+    fn set_ab_repeat(&self, state: AbRepeatState) {
+        let _ = self
+            .command_tx
+            .send(NativeVideoOutputCommand::SetAbRepeat { state });
     }
 
     fn set_loop_mode(&self, mode: crate::settings::VideoLoopMode) {
@@ -4197,7 +4242,7 @@ impl NativeVideoOutput {
             });
     }
 
-    fn set_ring_picker_overlay(
+    pub(crate) fn set_ring_picker_overlay(
         &self,
         overlay: Option<native_presenter::NativeOverlayRingPicker>,
     ) -> bool {
@@ -4218,7 +4263,7 @@ impl NativeVideoOutput {
         true
     }
 
-    fn set_ring_guide_overlay(
+    pub(crate) fn set_ring_guide_overlay(
         &self,
         overlay: Option<native_presenter::NativeOverlayRingGuide>,
     ) -> bool {
@@ -5431,8 +5476,11 @@ fn show_rejected_video_scale_toast(
     presenter: &mut impl NativeFrameRefreshPresenter,
     origin: VideoScaleChangeOrigin,
 ) {
-    if let Some(toast) = video_scale_feedback_toast(origin, VideoScaleFeedbackTransition::Rejected)
-    {
+    if let Some(toast) = video_scale_feedback_toast(
+        presenter.video_scale_shortcut_label().as_deref(),
+        origin,
+        VideoScaleFeedbackTransition::Rejected,
+    ) {
         presenter.show_overlay_toast(toast, false, crate::feedback::FeedbackKind::Warning, None);
     }
 }
@@ -5562,6 +5610,7 @@ fn publish_video_scale_settings_committed(
     request: VideoScaleSettingsRequest,
 ) {
     let toast = video_scale_feedback_toast(
+        presenter.video_scale_shortcut_label().as_deref(),
         request.origin,
         VideoScaleFeedbackTransition::Committed {
             filter: request.filter,
@@ -5737,7 +5786,12 @@ fn native_window_event_should_forward_to_app(
     event: &native_window::NativeVideoWindowEvent,
     overlay_forwards: bool,
 ) -> bool {
-    overlay_forwards || native_window::native_video_mouse_seek_hold_terminal(event)
+    overlay_forwards
+        || matches!(
+            event,
+            native_window::NativeVideoWindowEvent::MouseActivationEaten(_)
+        )
+        || native_window::native_video_mouse_seek_hold_terminal(event)
 }
 
 #[cfg(windows)]
@@ -5890,6 +5944,17 @@ fn send_native_overlay_command(
         Command::SeekToStartAndPlay => NativeVideoOutputEvent::SeekToStartAndPlay,
         Command::TogglePlay => NativeVideoOutputEvent::TogglePlay,
         Command::ToggleMute => NativeVideoOutputEvent::ToggleMute,
+        Command::FinishVolumeDrag {
+            volume,
+            source_epoch: origin,
+        } => {
+            send_native_output_event(
+                tx,
+                origin,
+                NativeVideoOutputEvent::FinishVolumeDrag { volume },
+            );
+            return;
+        }
         Command::SetVolume { volume, persist } => {
             NativeVideoOutputEvent::SetVolume { volume, persist }
         }
@@ -5912,13 +5977,18 @@ fn send_native_overlay_command(
         }
         Command::RemeasureVideoAnime4k => NativeVideoOutputEvent::RemeasureVideoAnime4k,
         Command::SetPlaybackSpeed { speed } => NativeVideoOutputEvent::SetPlaybackSpeed { speed },
+        Command::StepPlaybackSpeed { delta } => NativeVideoOutputEvent::StepPlaybackSpeed { delta },
         Command::CopyFrameToClipboard => NativeVideoOutputEvent::CopyFrameToClipboard,
         Command::FrameStep { direction } => NativeVideoOutputEvent::FrameStep { direction },
         Command::ToggleLoop => NativeVideoOutputEvent::ToggleLoop,
+        Command::AdvanceAbRepeat => NativeVideoOutputEvent::AdvanceAbRepeat,
         Command::ToggleContinuous => NativeVideoOutputEvent::ToggleContinuous,
         Command::AddBookmarkCurrent => NativeVideoOutputEvent::AddBookmarkCurrent,
         Command::AddBookmarkAt { target_secs } => {
             NativeVideoOutputEvent::AddBookmarkAt { target_secs }
+        }
+        Command::SetPinCurrent { clicked_secs } => {
+            NativeVideoOutputEvent::SetPinCurrent { clicked_secs }
         }
         Command::SetPinAt { target_secs } => NativeVideoOutputEvent::SetPinAt { target_secs },
         Command::JumpMarker { next } => NativeVideoOutputEvent::JumpMarker { next },
@@ -5942,6 +6012,7 @@ fn send_native_overlay_command(
         Command::RemoveTag { name } => NativeVideoOutputEvent::RemoveTag { name },
         Command::OpenTagViewForTag { name } => NativeVideoOutputEvent::OpenTagViewForTag { name },
         Command::ToggleNormalize => NativeVideoOutputEvent::ToggleNormalize,
+        Command::ToggleAudioEffects => NativeVideoOutputEvent::ToggleAudioEffects,
         Command::DisableNormalize => NativeVideoOutputEvent::DisableNormalize,
         Command::CancelNormalizeScan => NativeVideoOutputEvent::CancelNormalizeScan,
     };
@@ -6414,6 +6485,120 @@ mod native_initial_startup_tests {
         (source, video_tx, event_rx)
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn native_frame_step_long_reverse_clears_only_own_override_without_clock_write() {
+        for newer_seek in [false, true] {
+            let (mut source, _video, _events) = source_fixture();
+            source.clock.set_paused_position(10.0);
+            source.clock.request_frame_step_seek(0.0, 10.0, -1);
+            source.frame_step_active.store(true, Ordering::Release);
+            let serial = source.clock.current_seek_serial();
+            if newer_seek {
+                source.clock.request_seek(20.0);
+            }
+            publish_native_frame_readiness(&mut source, serial, 8.0, &AtomicBool::new(false));
+            assert_eq!(source.clock.is_seeking(), newer_seek);
+            assert_eq!(
+                source.clock.now_secs(),
+                if newer_seek { 20.0 } else { 10.0 }
+            );
+            if newer_seek {
+                source
+                    .clock
+                    .clear_seek_target_override(source.clock.current_seek_serial());
+                assert_eq!(source.clock.now_secs(), 10.0);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_frame_step_retired_serial_allows_silent_fallback() {
+        let (mut source, _video, _events) = source_fixture();
+        source.clock.request_frame_step_seek(0.0, 10.0, -1);
+        let serial = source.clock.current_seek_serial();
+        source.clock.clear_seek_target_override(serial);
+        source.clock.set_playing(true);
+        source.clock.set_fallback_anchor(10.0);
+        source.first_frame_event_last_epoch = Some(serial);
+        publish_native_frame_readiness(&mut source, serial, 9.8, &AtomicBool::new(true));
+        assert_eq!(source.clock.anchor_pts_for_test(), 9.8);
+        source.clock.request_seek(20.0);
+        let serial = source.clock.current_seek_serial();
+        publish_native_frame_readiness(&mut source, serial, 8.0, &AtomicBool::new(true));
+        assert!(source.clock.is_seeking());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hidden_readiness_does_not_advance_silent_or_lost_audio_clock() {
+        for lost in [false, true] {
+            let (mut source, _video, events) = source_fixture();
+            if lost {
+                source.clock.notify_audio_active();
+                source.clock.mark_audio_lane_lost();
+            }
+            source.clock.set_playing(true);
+            let first = AtomicBool::new(false);
+            publish_native_frame_readiness(&mut source, 0, 2.0, &first);
+            assert!((source.clock.now_secs() - 2.0).abs() < 0.05);
+            assert!(matches!(
+                events.try_recv(),
+                Ok(EngineEvent::Decoder(
+                    engine::state::DecoderEvent::FirstFrameReady { epoch: 0, .. }
+                ))
+            ));
+            let start = Instant::now();
+            let before = source.clock.now_secs();
+            for _ in 0..500 {
+                let pts = source.clock.now_secs() + 0.3;
+                publish_native_frame_readiness(&mut source, 0, pts, &first);
+            }
+            assert!(
+                (source.clock.now_secs() - before - start.elapsed().as_secs_f64()).abs() < 0.01
+            );
+            // Late frames still reset the wall anchor, as in released playback.
+            let late = source.clock.now_secs() - 0.2;
+            publish_native_frame_readiness(&mut source, 0, late, &first);
+            assert!((source.clock.now_secs() - late).abs() < 0.05);
+            source.clock.notify_audio_active();
+            let before = source.clock.now_secs();
+            // A late frame would reset a silent clock, so this distinguishes the audio gate.
+            publish_native_frame_readiness(&mut source, 0, before - 0.2, &first);
+            assert!((source.clock.now_secs() - before).abs() < 0.05);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hidden_readiness_pending_notification_does_not_repeat_first_anchor_exception() {
+        let (mut source, _video, _) = source_fixture();
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let event = EngineEvent::Decoder(engine::state::DecoderEvent::FirstFrameReady {
+            epoch: 99,
+            pts: 0.0,
+        });
+        tx.send(event).unwrap();
+        source.engine_event_tx = EngineEventSender::new(tx, Arc::new(VideoUiWake::default()));
+        source.clock.set_playing(true);
+        let first = AtomicBool::new(false);
+        publish_native_frame_readiness(&mut source, 0, 2.0, &first);
+        assert!(source.pending_first_frame_event.is_some());
+        for _ in 0..100 {
+            publish_native_frame_readiness(&mut source, 0, 2.5, &first);
+        }
+        assert!(source.clock.now_secs() < 2.1);
+        rx.try_recv().unwrap();
+        publish_native_frame_readiness(&mut source, 0, 2.5, &first);
+        assert!(rx.try_recv().is_ok());
+        assert!(source.clock.now_secs() < 2.1);
+        source.clock.request_seek(10.0);
+        let serial = source.clock.current_seek_serial();
+        publish_native_frame_readiness(&mut source, serial, 10.5, &first);
+        assert!(!source.clock.is_seeking());
+        assert!((source.clock.now_secs() - 10.5).abs() < 0.05);
+    }
     #[cfg(windows)]
     fn frame(serial: u64, pts: f64) -> VideoFrame {
         VideoFrame {
@@ -7103,6 +7288,8 @@ fn publish_native_frame_readiness(
         .store(pts.to_bits(), Ordering::Release);
     source.displayed_frame_seq.fetch_add(1, Ordering::Release);
     let first_present_for_source = !first_presented_out.swap(true, Ordering::AcqRel);
+    let first_of_serial = source.first_frame_event_last_epoch != Some(serial)
+        && !matches!(source.pending_first_frame_event, Some((epoch, _)) if epoch == serial);
     let should_emit_first_frame_ready = source.first_frame_event_last_epoch != Some(serial);
     if should_emit_first_frame_ready {
         if try_send_native_first_frame_ready(&source.engine_event_tx, serial, pts) {
@@ -7120,8 +7307,14 @@ fn publish_native_frame_readiness(
     {
         source.clock.set_paused_position(pts);
         source.clock.clear_seek_target_override(serial);
-    } else if clock::pts_clears_seek_override(pts, now_for_clear)
-        && !frame_step_active
+    } else if source.clock.is_pending_frame_step(serial) {
+        source.clock.clear_seek_target_override(serial);
+    } else if clock::fallback_anchor_allowed(
+        pts,
+        now_for_clear,
+        source.clock.is_seeking(),
+        first_of_serial,
+    ) && !frame_step_active
         && !source.clock.is_audio_active()
     {
         source.clock.set_fallback_anchor(pts);
@@ -8134,6 +8327,40 @@ fn recreated_native_render_config(
     }
 }
 
+// A reused output must discard transient display state before the new player is installed.
+fn reset_ab_repeat_on_source_switch(current: &mut Option<AbRepeatState>) -> AbRepeatState {
+    *current = Some(AbRepeatState::Off);
+    AbRepeatState::Off
+}
+
+#[cfg(test)]
+mod ab_repeat_source_switch_tests {
+    use super::*;
+    #[test]
+    fn source_switch_discards_pending_and_active_ab_display() {
+        for old in [
+            AbRepeatState::APending { a: 2.0 },
+            AbRepeatState::Active { a: 2.0, b: 8.0 },
+        ] {
+            let mut current = Some(old);
+            assert_ne!(current, Some(AbRepeatState::Off));
+            let display = reset_ab_repeat_on_source_switch(&mut current);
+            assert_eq!(display, AbRepeatState::Off);
+            assert_eq!(current, Some(AbRepeatState::Off));
+        }
+        let source = include_str!("mod.rs");
+        let arm = source
+            .split("NativeVideoOutputCommand::SwitchSource { payload } => {")
+            .last()
+            .unwrap()
+            .split_once("NativeVideoOutputCommand::SetZOrderRecoveryPermit")
+            .expect("the next command must bound the SwitchSource arm")
+            .0;
+        assert!(arm.contains("reset_ab_repeat_on_source_switch(&mut cur_ab_repeat)"));
+        assert!(arm.contains("presenter.set_overlay_ab_repeat(ab_repeat)"));
+    }
+}
+
 #[cfg(windows)]
 fn run_native_video_output(
     video_rx: crossbeam_channel::Receiver<VideoFrame>,
@@ -8280,6 +8507,7 @@ fn run_native_video_output(
     // push」するため、これらを presenter 側で覚えておかないと SwitchPlacement 後の
     // 新 presenter が default に戻る。
     let mut cur_loop_enabled: Option<bool> = None;
+    let mut cur_ab_repeat: Option<AbRepeatState> = None;
     let mut cur_loop_mode: Option<crate::settings::VideoLoopMode> = None;
     let mut cur_continuous_mode: Option<VideoContinuousMode> = None;
     let mut cur_video_compact: Option<bool> = None;
@@ -8954,6 +9182,10 @@ fn run_native_video_output(
                         cur_loop_enabled = Some(enabled);
                         presenter.set_overlay_loop_enabled(enabled);
                     }
+                    NativeVideoOutputCommand::SetAbRepeat { state } => {
+                        cur_ab_repeat = Some(state);
+                        presenter.set_overlay_ab_repeat(state);
+                    }
                     NativeVideoOutputCommand::SetLoopMode { mode } => {
                         cur_loop_mode = Some(mode);
                         presenter.set_overlay_loop_mode(mode);
@@ -8968,7 +9200,7 @@ fn run_native_video_output(
                     }
                     NativeVideoOutputCommand::SetHudDimmed { dimmed } => {
                         cur_hud_dimmed = dimmed;
-                        presenter.set_overlay_hud_dimmed(dimmed);
+                        presenter.set_overlay_hud_dimmed(dimmed, source.source_epoch);
                     }
                     NativeVideoOutputCommand::SetTextContrast { contrast } => {
                         cur_text_contrast = contrast;
@@ -9191,6 +9423,8 @@ fn run_native_video_output(
                         );
                         presenter.set_overlay_fallback_file_name(cur_fallback_file_name.clone());
                         presenter.set_overlay_metadata(None);
+                        let ab_repeat = reset_ab_repeat_on_source_switch(&mut cur_ab_repeat);
+                        presenter.set_overlay_ab_repeat(ab_repeat);
                         presenter.set_overlay_timeline_markers(Vec::new());
                         presenter.set_overlay_jump_entries(Vec::new());
                         cur_transcript_snapshot = Default::default();
@@ -9537,7 +9771,8 @@ fn run_native_video_output(
                             new_presenter
                                 .set_video_display_mirror(cur_video_display_mirror, None)?;
                             new_presenter.set_overlay_audio_only(config.audio_only);
-                            new_presenter.set_overlay_hud_dimmed(cur_hud_dimmed);
+                            new_presenter
+                                .set_overlay_hud_dimmed(cur_hud_dimmed, source.source_epoch);
                             new_presenter.set_overlay_checked(cur_checked);
                             new_presenter
                                 .set_overlay_fallback_file_name(cur_fallback_file_name.clone());
@@ -9546,6 +9781,9 @@ fn run_native_video_output(
                             }
                             if let Some(enabled) = cur_loop_enabled {
                                 new_presenter.set_overlay_loop_enabled(enabled);
+                            }
+                            if let Some(state) = cur_ab_repeat {
+                                new_presenter.set_overlay_ab_repeat(state);
                             }
                             if let Some(mode) = cur_loop_mode {
                                 new_presenter.set_overlay_loop_mode(mode);
@@ -10548,6 +10786,9 @@ fn run_native_video_output(
                                         NativeVideoOutputEvent::ToggleMute,
                                     );
                                 }
+                                crate::video::native_presenter::NativeOverlayCommand::AdvanceAbRepeat => {
+                                    send_native_output_event(&ui_event_tx, event_epoch, NativeVideoOutputEvent::AdvanceAbRepeat);
+                                }
                                 crate::video::native_presenter::NativeOverlayCommand::ToggleLoop => {
                                     send_native_output_event(
                                         &ui_event_tx,
@@ -10561,6 +10802,9 @@ fn run_native_video_output(
                                         event_epoch,
                                         NativeVideoOutputEvent::ToggleContinuous,
                                     );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::FinishVolumeDrag { volume, source_epoch: origin } => {
+                                    send_native_output_event(&ui_event_tx, origin, NativeVideoOutputEvent::FinishVolumeDrag { volume });
                                 }
                                 crate::video::native_presenter::NativeOverlayCommand::SetVolume {
                                     volume,
@@ -10621,6 +10865,10 @@ fn run_native_video_output(
                                         NativeVideoOutputEvent::SetPlaybackSpeed { speed },
                                     );
                                 }
+                                crate::video::native_presenter::NativeOverlayCommand::StepPlaybackSpeed { delta } => {
+                                    send_native_output_event(&ui_event_tx, event_epoch,
+                                        NativeVideoOutputEvent::StepPlaybackSpeed { delta });
+                                }
                                 crate::video::native_presenter::NativeOverlayCommand::CopyFrameToClipboard => {
                                     send_native_output_event(
                                         &ui_event_tx,
@@ -10651,6 +10899,13 @@ fn run_native_video_output(
                                         &ui_event_tx,
                                         event_epoch,
                                         NativeVideoOutputEvent::AddBookmarkAt { target_secs },
+                                    );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::SetPinCurrent { clicked_secs } => {
+                                    send_native_output_event(
+                                        &ui_event_tx,
+                                        event_epoch,
+                                        NativeVideoOutputEvent::SetPinCurrent { clicked_secs },
                                     );
                                 }
                                 crate::video::native_presenter::NativeOverlayCommand::SetPinAt {
@@ -10782,6 +11037,9 @@ fn run_native_video_output(
                                         event_epoch,
                                         NativeVideoOutputEvent::OpenTagViewForTag { name },
                                     );
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::ToggleAudioEffects => {
+                                    send_native_output_event(&ui_event_tx, event_epoch, NativeVideoOutputEvent::ToggleAudioEffects);
                                 }
                                 crate::video::native_presenter::NativeOverlayCommand::ToggleNormalize => {
                                     send_native_output_event(
@@ -11374,9 +11632,19 @@ pub(crate) const MAX_RENDER_QUEUE: usize = 24;
 const MAX_NATIVE_SOURCE_QUEUE: usize = 8;
 const FRAME_STEP_NO_PENDING_SEQ: u64 = u64::MAX;
 const USER_SEEK_REISSUE_AFTER: std::time::Duration = std::time::Duration::from_millis(250);
-/// The former EOF drain rule was three 16 ms UI ticks. Preserve its wall-clock meaning
-/// without making EOF correctness depend on how often egui happens to paint.
+/// Add only the actual Ready device buffer; fallback and lost outputs carry no extra delay.
+fn eof_drain_quiet_duration(clock: &AvClock) -> std::time::Duration {
+    let device_duration = clock
+        .audio_output_request
+        .get()
+        .map(|request| request.ready_device_buffer_duration())
+        .unwrap_or_default();
+    EOF_DRAIN_QUIET_DURATION + device_duration
+}
+
+/// The former EOF drain rule was three 16 ms UI ticks.
 const EOF_DRAIN_QUIET_DURATION: std::time::Duration = std::time::Duration::from_millis(48);
+const EOF_DRAIN_AUDIO_QUIET_TOL: f64 = 0.020;
 
 fn merge_next_wake(next: &mut Option<std::time::Duration>, candidate: Option<std::time::Duration>) {
     if let Some(candidate) = candidate {
@@ -11620,6 +11888,7 @@ impl VideoPlayer {
             last_seen_seek_serial: 0,
             loop_enabled: AtomicBool::new(false),
             loop_target_bits: AtomicU64::new(0),
+            ab_repeat: Mutex::new(AbRepeatState::Off),
             eof_loop_quiet_since: None,
             seek_inflight_since: None,
             seek_eof_stuck_since: None,
@@ -11865,6 +12134,27 @@ impl VideoPlayer {
     }
 
     #[cfg(test)]
+    pub(crate) fn install_marker_thumbnail_worker_for_test(&mut self) {
+        self.thumb_worker = Some(thumbnail::ThumbnailWorker::idle_for_marker_test());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_marker_thumbnail_target_for_test(&self) -> Option<f64> {
+        self.thumb_worker
+            .as_ref()
+            .unwrap()
+            .pending_target_for_test()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn settle_marker_thumbnail_for_test(&self, target: f64, actual: Option<f64>) {
+        self.thumb_worker
+            .as_ref()
+            .unwrap()
+            .settle_for_marker_test(target, 0.0, actual);
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_last_displayed_pts_for_test(&self, position_secs: f64) {
         self.last_displayed_pts_bits
             .store(position_secs.to_bits(), Ordering::Release);
@@ -11915,6 +12205,57 @@ impl VideoPlayer {
         });
     }
 
+    #[cfg(test)]
+    pub(crate) fn complete_frame_step_for_test(&self, base_secs: f64, picture_secs: f64) {
+        let info = self
+            .info
+            .as_ref()
+            .expect("frame-step fixture needs metadata");
+        let mut actor = self.engine.lock().unwrap();
+        let request = self
+            .clock
+            .take_seek_request()
+            .expect("frame-step request must be pending");
+        let clock::SeekRequestKind::FrameStep {
+            base_secs: requested_base,
+            ..
+        } = request.kind
+        else {
+            panic!("expected frame-step request, got {:?}", request.kind);
+        };
+        assert_eq!(requested_base, base_secs);
+        assert_eq!(request.serial, actor.current_seek_epoch());
+        let epoch = request.serial;
+        actor.handle_decoder_event(engine::state::DecoderEvent::InfoReceived {
+            epoch,
+            duration_secs: info.duration_secs,
+            has_audio: info.has_audio,
+            has_video: info.has_video,
+        });
+        self.set_last_displayed_pts_for_test(picture_secs);
+        self.displayed_frame_seq.fetch_add(1, Ordering::Release);
+        self.clock.set_paused_position(picture_secs);
+        // Simulate presenter publication with the override manually retired.
+        // §1.1150's settled-position invariant assumes this; §1.1151 owns
+        // reverse steps whose override does not clear.
+        self.clock.clear_seek_target_override(epoch);
+        actor.handle_decoder_event(engine::state::DecoderEvent::SeekCompleted {
+            epoch,
+            actual_pts: base_secs,
+        });
+        actor.handle_decoder_event(engine::state::DecoderEvent::FirstFrameReady {
+            epoch,
+            pts: picture_secs,
+        });
+        if info.has_audio {
+            actor.handle_audio_event(engine::state::AudioEvent::BufferReady {
+                epoch,
+                pts: base_secs,
+                wall_now: std::time::Instant::now(),
+            });
+        }
+    }
+
     #[cfg(all(test, windows))]
     pub(crate) fn configure_native_timing_for_test(
         &mut self,
@@ -11953,6 +12294,11 @@ impl VideoPlayer {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_error_for_test(&mut self, error: String) {
+        self.error = Some(error);
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_position_for_test(&self, position_secs: f64) {
         let was_playing = self.clock.is_playing();
         self.clock.set_playing(false);
@@ -11965,10 +12311,22 @@ impl VideoPlayer {
         self.user_seek_base_secs()
     }
 
+    #[cfg(test)]
+    pub(crate) fn freeze_playback_position_for_test(&self) {
+        self.clock.freeze_anchor_for_test();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_frozen_position_for_test(&self, position_secs: f64) {
+        // set_paused_position replaces the anchor without changing is_playing.
+        self.clock.set_paused_position(position_secs);
+    }
+
     #[cfg(all(test, windows))]
     pub(crate) fn enable_dsp_acquisition_for_test(&mut self) {
         self.audio = Some(self.audio.take().unwrap().with_dsp_chain_for_test(
             audio::AudioDspChain {
+                effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 user: None,
                 effetune: Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                 coordinator: Arc::new(dsp::coordinator::DspProcessingCoordinator::default()),
@@ -12086,9 +12444,33 @@ impl VideoPlayer {
             #[cfg(windows)]
             dsp_chain,
             VideoOutputConsumer::Presentation,
+            audio_device::OutputSelection::default(),
             #[cfg(windows)]
             native_output_config,
         )
+    }
+
+    fn audio_lane_error_detail(&self, kind: engine::state::AudioLaneFailure) -> String {
+        if kind == engine::state::AudioLaneFailure::Output {
+            if let Some(request) = self.clock.audio_output_request.get() {
+                let state = request.state();
+                if matches!(
+                    state,
+                    audio_device::OutputState::NoAudio(_) | audio_device::OutputState::Lost(_)
+                ) {
+                    return audio_device::output_status(&state);
+                }
+            }
+        }
+        kind.message().to_owned()
+    }
+
+    pub fn audio_output_status(&self) -> String {
+        self.clock
+            .audio_output_request
+            .get()
+            .map(|request| audio_device::output_status(&request.state()))
+            .unwrap_or_default()
     }
 
     pub(crate) fn open_with_output_consumer(
@@ -12107,6 +12489,7 @@ impl VideoPlayer {
         >,
         #[cfg(windows)] dsp_chain: Option<audio::AudioDspChain>,
         output_consumer: VideoOutputConsumer,
+        output_selection: audio_device::OutputSelection,
         #[cfg(windows)] native_output_config: Option<NativeVideoOutputConfig>,
     ) -> Self {
         #[cfg(windows)]
@@ -12210,6 +12593,7 @@ impl VideoPlayer {
                 last_seen_seek_serial: 0,
                 loop_enabled: AtomicBool::new(false),
                 loop_target_bits: AtomicU64::new(0u64), // = (0.0_f64).to_bits()
+                ab_repeat: Mutex::new(AbRepeatState::Off),
                 eof_loop_quiet_since: None,
                 seek_inflight_since: None,
                 seek_eof_stuck_since: None,
@@ -12290,12 +12674,18 @@ impl VideoPlayer {
             g.published_state_handle()
         };
 
-        // 音声出力デバイスのサンプルレートを先に取得し、デコーダーの swresample
-        // 出力レートと cpal ストリームレートを **同じ値** に揃える。
-        // 揃えないとデバイスが期待するレートと違うレートのサンプルが届き、
-        // 「ピッチが下がってスロー再生」になる (ユーザー報告のバグ)。
-        // デバイスが取れなければ 48kHz をフォールバック。
-        let target_rate = audio::default_output_sample_rate().unwrap_or(48_000);
+        // 実際の出力レートは demux が service の確定値から取得する。
+        // ここでは機器へ問い合わせず、出力を取得できない場合の metadata 用の値だけ渡す。
+        let target_rate = 48_000;
+        let output_request = audio_device::AudioOutputRequest::new_selected(
+            engine_event_tx.clone(),
+            matches!(output_consumer, VideoOutputConsumer::Presentation),
+            output_selection.for_consumer(matches!(
+                output_consumer,
+                VideoOutputConsumer::RemoteHeadless
+            )),
+        );
+        let _ = clock.audio_output_request.set(Arc::clone(&output_request));
 
         // perf overlay 用 skip counter を decoder スレッドと共有 (= dropped_full 時に
         // decoder 側から +1)。UI 側 dropped_past は VideoPlayer::tick 内の別 counter。
@@ -12335,6 +12725,7 @@ impl VideoPlayer {
         #[cfg(windows)]
         let native_video_rx = video_rx.clone();
         let audio = match audio::start(
+            Arc::clone(&output_request),
             audio_rx,
             clock.clone(),
             engine_event_tx.clone(),
@@ -12345,6 +12736,7 @@ impl VideoPlayer {
         ) {
             Ok(a) => Some(a),
             Err(e) => {
+                output_request.fail_initial(audio_device::OutputFailure::Open(e.clone()));
                 crate::logger::log(format!("audio output failed: {e} (映像のみ再生)"));
                 // audio 出力失敗 → fallback wall clock で進行させる
                 clock.mark_audio_inactive();
@@ -12486,6 +12878,7 @@ impl VideoPlayer {
             last_seen_seek_serial: 0,
             loop_enabled: AtomicBool::new(false),
             loop_target_bits: AtomicU64::new(0u64),
+            ab_repeat: Mutex::new(AbRepeatState::Off),
             eof_loop_quiet_since: None,
             seek_inflight_since: None,
             seek_eof_stuck_since: None,
@@ -12537,10 +12930,16 @@ impl VideoPlayer {
     /// のみ。demux の終端 Failed は cancel まで空きを待って送る。
     fn drain_engine_events(&mut self) {
         let mut engine = self.engine.lock().unwrap();
-        let mut audio_only_failed = false;
+        let mut audio_only_failed = None;
         while let Ok(ev) = self.engine_event_rx.try_recv() {
-            if let EngineEvent::Decoder(engine::state::DecoderEvent::Failed { reason }) = &ev {
-                audio_only_failed |= reason == decoder::AUDIO_ONLY_LANE_LOST_REASON;
+            if let EngineEvent::Decoder(engine::state::DecoderEvent::AudioLaneFailed { kind }) = &ev
+            {
+                if *kind == engine::state::AudioLaneFailure::Output
+                    && matches!(self.video_output, VideoOutputState::RemoteHeadless(_))
+                {
+                    continue;
+                }
+                audio_only_failed = Some(*kind);
             }
             let readiness_event = match &ev {
                 EngineEvent::Decoder(engine::state::DecoderEvent::SeekCompleted {
@@ -12551,6 +12950,10 @@ impl VideoPlayer {
                     epoch,
                     pts,
                 }) => Some(("FirstFrameReady", *epoch, *pts)),
+                EngineEvent::Decoder(engine::state::DecoderEvent::FrameStepUnresolved {
+                    epoch,
+                    base,
+                }) => Some(("FrameStepUnresolved", *epoch, *base)),
                 EngineEvent::Audio(engine::state::AudioEvent::BufferReady {
                     epoch, pts, ..
                 }) => Some(("BufferReady", *epoch, *pts)),
@@ -12577,27 +12980,92 @@ impl VideoPlayer {
             }
         }
         drop(engine);
-        if audio_only_failed && self.error.is_none() {
-            self.error = Some(decoder::AUDIO_ONLY_LANE_LOST_REASON.to_owned());
+        if let Some(kind) = audio_only_failed.filter(|_| self.error.is_none()) {
+            self.error = Some(self.audio_lane_error_detail(kind));
             self.shutdown_workers_for_error();
         }
     }
 
-    /// Phase 3c: 表示済み frame の `FirstFrameReady` を engine に流す。
-    /// 同 epoch 内では 1 度だけ発火する。新世代 (= seek 後) では再発火する。
-    /// engine.current_seek_epoch を読み取って自分の last 値と比較。
+    /// CPU and GPU presentation use the same clock/override policy.
+    fn update_egui_frame_clock(
+        &self,
+        serial: u64,
+        pts: f64,
+        first_of_serial: bool,
+        wait_audio_event: &str,
+        skip_clear_event: &str,
+    ) {
+        let now_for_clear = self.clock.now_secs();
+        let frame_step_active = self.is_frame_step_active();
+        if clock::pts_clears_seek_override(pts, now_for_clear) {
+            if self.clock.is_seeking() && frame_step_active {
+                self.clock.set_paused_position(pts);
+                self.clock.clear_seek_target_override(serial);
+            } else if self.clock.is_pending_frame_step(serial) {
+                self.clock.clear_seek_target_override(serial);
+            } else if frame_step_active {
+                // Exact frame-step is paused while the decoder resolves or after
+                // its selected frame has already frozen the clock.
+                // Keep the frame-step pause anchored even if queued frames arrive
+                // while the decoder-side adjacent-frame seek is still pending.
+            } else if self.clock.is_audio_active() {
+                // Audio-active playback must let fill_output clear the override only
+                // when the first audible post-seek samples actually reach the output.
+                // Clearing from video here starts the visual clock before audio is ready
+                // and produces AV drift on high-rate files with deep audio queues.
+                if self.clock.is_seeking() && crate::perf::is_enabled() {
+                    crate::perf::event(
+                        "video",
+                        wait_audio_event,
+                        None,
+                        0,
+                        &[
+                            ("frame_pts", serde_json::Value::from(pts)),
+                            ("now", serde_json::Value::from(now_for_clear)),
+                            ("frame_serial", serde_json::Value::from(serial as i64)),
+                        ],
+                    );
+                }
+            } else if clock::fallback_anchor_allowed(
+                pts,
+                now_for_clear,
+                self.clock.is_seeking(),
+                first_of_serial,
+            ) {
+                self.clock.set_fallback_anchor(pts);
+                self.clock.clear_seek_target_override(serial);
+            }
+        } else if self.clock.is_pending_frame_step(serial) {
+            self.clock.clear_seek_target_override(serial);
+        } else if self.clock.is_seeking() && crate::perf::is_enabled() {
+            // override 中で frame pts < target - 0.75 (= preroll 不足で
+            // 解除条件を満たさない経路) を perflog から特定するための診断。
+            crate::perf::event(
+                "video",
+                skip_clear_event,
+                None,
+                0,
+                &[
+                    ("frame_pts", serde_json::Value::from(pts)),
+                    ("now", serde_json::Value::from(now_for_clear)),
+                    ("frame_serial", serde_json::Value::from(serial as i64)),
+                ],
+            );
+        }
+    }
+
+    /// Deliver presentation readiness directly, once per epoch, without a lane drop.
     fn emit_first_frame_event(&mut self, pts: f64) {
-        let cur_epoch = self.engine.lock().unwrap().current_seek_epoch();
+        let mut engine = self.engine.lock().unwrap();
+        let cur_epoch = engine.current_seek_epoch();
         if self.first_frame_event_last_epoch == Some(cur_epoch) {
             return;
         }
         self.first_frame_event_last_epoch = Some(cur_epoch);
-        let _ = self.engine_event_tx.try_send(EngineEvent::Decoder(
-            engine::state::DecoderEvent::FirstFrameReady {
-                epoch: cur_epoch,
-                pts,
-            },
-        ));
+        engine.handle_decoder_event(engine::state::DecoderEvent::FirstFrameReady {
+            epoch: cur_epoch,
+            pts,
+        });
     }
 
     /// 指定位置のサムネイルを要求する。許容秒数は利用者ごとに必ず渡す。
@@ -12617,13 +13085,19 @@ impl VideoPlayer {
         }
     }
 
-    /// Native jump panel の marker サムネ warmup 枠を 1 件消費する。
-    /// hover preview と worker を共有しているため、hover が **まだ満たされていない間** は
-    /// marker 側から割り込まない (= 現在見ようとしているプレビューを最優先)。hover thumb
-    /// がすでに worker キャッシュに入っていれば worker は idle なので、marker warmup を
-    /// 進めてよい。worker 自身が同一要求を一度だけ処理する。
-    /// 戻り値 true は「この marker を処理対象にしたので、このフレームでは後続 marker を
-    /// 要求しない」という意味。hover 未満足の場合も true を返す。
+    fn seek_thumbnail_is_settled(&self, target_secs: f64, tolerance_secs: f64) -> bool {
+        self.thumb_worker.as_ref().is_some_and(|worker| {
+            let fps = self.info.as_ref().map(|info| info.avg_fps).unwrap_or(0.0);
+            worker.is_settled(
+                target_secs,
+                tolerance_secs,
+                thumbnail::cache_lookup_tolerance(tolerance_secs, fps),
+            )
+        })
+    }
+
+    /// Only unfinished marker, hover or Remote work consumes the warmup slot.
+    /// Ready and NoFrame are settled; Superseded remains unfinished.
     pub fn request_marker_thumbnail_warmup(&self, target_secs: f64) -> bool {
         if !target_secs.is_finite() || target_secs < 0.0 {
             return false;
@@ -12644,8 +13118,8 @@ impl VideoPlayer {
             .ok()
             .and_then(|request| *request)
             && self
-                .nearest_seek_thumbnail(hover_request.target_secs, hover_request.tolerance_secs)
-                .is_none()
+                .seek_thumbnail_is_settled(hover_request.target_secs, hover_request.tolerance_secs)
+                == false
         {
             return true;
         }
@@ -12654,11 +13128,15 @@ impl VideoPlayer {
             .lock()
             .ok()
             .and_then(|request| *request)
-            && self
-                .nearest_seek_thumbnail(remote_request.target_secs, remote_request.tolerance_secs)
-                .is_none()
+            && self.seek_thumbnail_is_settled(
+                remote_request.target_secs,
+                remote_request.tolerance_secs,
+            ) == false
         {
             return true;
+        }
+        if self.seek_thumbnail_is_settled(target_secs, 0.0) {
+            return false;
         }
         self.request_seek_thumbnail(target_secs, 0.0);
         true
@@ -12796,9 +13274,19 @@ impl VideoPlayer {
     }
 
     pub fn audio_track_selection(&self) -> Option<AudioTrackSelectionSnapshot> {
-        self.audio_track_selection
-            .as_ref()
-            .map(|selection| selection.snapshot())
+        let mut snapshot = None;
+        let mut read = || {
+            snapshot = self
+                .audio_track_selection
+                .as_ref()
+                .and_then(|s| s.active_snapshot());
+        };
+        if let Some(request) = self.clock.audio_output_request.get() {
+            request.if_ready(read);
+        } else if !self.clock.audio_lane_lost() {
+            read();
+        }
+        snapshot
     }
 
     #[cfg(feature = "test-script")]
@@ -12819,7 +13307,7 @@ impl VideoPlayer {
 
     /// UI-thread writer harvests a completed explicit request, including during retirement.
     pub(crate) fn take_confirmed_audio_track_choice(&self) -> Option<SavedAudioTrackChoice> {
-        let snapshot = self.audio_track_selection()?;
+        let snapshot = self.audio_track_selection.as_ref()?.snapshot();
         if snapshot.applied.generation == 0
             || snapshot.desired.generation != snapshot.applied.generation
             || self
@@ -12836,7 +13324,7 @@ impl VideoPlayer {
     }
 
     pub(crate) fn explicit_unchanged_audio_track_choice(&self) -> Option<SavedAudioTrackChoice> {
-        let snapshot = self.audio_track_selection()?;
+        let snapshot = self.audio_track_selection.as_ref()?.snapshot();
         if snapshot.desired != snapshot.applied {
             return None;
         }
@@ -12844,6 +13332,16 @@ impl VideoPlayer {
         self.last_saved_audio_track_generation
             .fetch_max(snapshot.applied.generation, Ordering::Release);
         Some(choice)
+    }
+
+    pub(crate) fn take_audio_output_notice(&self) -> Option<String> {
+        if matches!(self.video_output, VideoOutputState::RemoteHeadless(_)) {
+            return None;
+        }
+        self.clock
+            .audio_output_request
+            .get()
+            .and_then(|request| request.take_notice())
     }
 
     pub fn take_audio_track_open_notice(
@@ -12860,6 +13358,9 @@ impl VideoPlayer {
 
     /// UI thread polls this on the owning player. A failure is announced once per generation.
     pub fn take_audio_track_failure_notification(&self) -> bool {
+        if self.audio_track_selection().is_none() {
+            return false;
+        }
         let deferred = self.engine_state_code() == engine::actor::state_code::EOF;
         self.audio_track_selection
             .as_ref()
@@ -12883,7 +13384,18 @@ impl VideoPlayer {
         }) {
             return rejected;
         }
-        let (request, choice) = selection.request_with_choice(stream_index);
+        let mut admission = None;
+        let mut admit = || {
+            admission = Some(selection.request_with_choice(stream_index));
+        };
+        if let Some(output) = self.clock.audio_output_request.get() {
+            output.if_ready(admit);
+        } else if !self.clock.audio_lane_lost() {
+            admit();
+        }
+        let Some((request, choice)) = admission else {
+            return rejected;
+        };
         match request {
             AudioTrackRequestOutcome::Rejected => return rejected,
             AudioTrackRequestOutcome::Unchanged => {
@@ -13033,6 +13545,16 @@ impl VideoPlayer {
         let Some(audio) = self.audio.as_ref() else {
             return false;
         };
+        if self.info.is_some()
+            && !audio.output_ready()
+            && self
+                .clock
+                .audio_output_request
+                .get()
+                .is_none_or(|request| request.ended())
+        {
+            return false;
+        }
         if !audio.has_applicable_dsp() {
             audio.note_dsp_acquisition_not_started();
             return false;
@@ -13044,7 +13566,9 @@ impl VideoPlayer {
             let mut acquisition = self.dsp_handoff.lock().unwrap();
             match &mut *acquisition {
                 LocalDspAcquisition::Waiting(_) => return true,
-                LocalDspAcquisition::AwaitingMetadata(existing) if self.info.is_none() => {
+                LocalDspAcquisition::AwaitingMetadata(existing)
+                    if self.info.is_none() || !audio.output_ready() =>
+                {
                     if matches!(requested_position, LocalDspPosition::Exact(_)) {
                         *existing = requested_position;
                     }
@@ -13083,7 +13607,7 @@ impl VideoPlayer {
             .unwrap()
             .apply_internal_continuation(false, InternalContinuation::Dsp);
         self.clock.set_paused_position(position_secs);
-        if self.info.is_none() {
+        if self.info.is_none() || !audio.output_ready() {
             *self.dsp_handoff.lock().unwrap() =
                 LocalDspAcquisition::AwaitingMetadata(requested_position);
             return true;
@@ -13161,6 +13685,21 @@ impl VideoPlayer {
         if self.info.is_none() {
             return;
         }
+        if self
+            .audio
+            .as_ref()
+            .is_some_and(|audio| !audio.output_ready())
+        {
+            return;
+        }
+        if self
+            .clock
+            .audio_output_request
+            .get()
+            .is_some_and(|request| request.ended())
+        {
+            return;
+        }
         let requested_position = {
             let mut acquisition = self.dsp_handoff.lock().unwrap();
             match &*acquisition {
@@ -13197,6 +13736,43 @@ impl VideoPlayer {
 
     #[cfg(windows)]
     fn poll_dsp_acquisition(&self) {
+        if self
+            .clock
+            .audio_output_request
+            .get()
+            .is_some_and(|request| matches!(request.state(), audio_device::OutputState::Closed))
+        {
+            self.cancel_dsp_acquisition();
+            return;
+        }
+        if self
+            .clock
+            .audio_output_request
+            .get()
+            .is_some_and(|request| request.ended())
+        {
+            if self.info.is_none() {
+                return;
+            }
+            let position = self.dsp_requested_position();
+            if self.cancel_dsp_acquisition()
+                && self.info.as_ref().is_some_and(|info| info.has_video)
+            {
+                if let Some(position) = position {
+                    self.seek_with_play_state(
+                        position.resolve(self.position()),
+                        false,
+                        SeekOrigin::Internal(InternalContinuation::Dsp),
+                    );
+                    self.engine
+                        .lock()
+                        .unwrap()
+                        .apply_internal_continuation(true, InternalContinuation::Dsp);
+                }
+            }
+            return;
+        }
+
         let completion = {
             let mut pending = self.dsp_handoff.lock().unwrap();
             let LocalDspAcquisition::Waiting(current) = &*pending else {
@@ -13299,12 +13875,12 @@ impl VideoPlayer {
         // engine の published Eof を使う。drain 後に tick が Eof を確定する。
         // user の Space 入力は明示的な seek 経路で epoch を一度だけ進める。
         if self.is_at_eof() {
+            self.clear_frame_step_target();
             #[cfg(windows)]
             if self.begin_dsp_acquisition(LocalDspPosition::Exact(0.0)) {
                 return;
             }
             self.clear_pending_user_seek();
-            self.clear_frame_step_target();
             self.clock.request_seek(0.0);
             self.record_issued_seek(0.0);
             self.clear_audio_output_buffer();
@@ -13539,6 +14115,21 @@ impl VideoPlayer {
             return issued.target_secs;
         }
         self.position()
+    }
+
+    /// Position of the frame the user is marking. Keep click-time fallbacks for
+    /// snapshot commands, but frame stepping always follows the published picture.
+    pub(crate) fn current_marker_secs(&self) -> f64 {
+        self.current_marker_secs_or(self.user_seek_base_secs())
+    }
+
+    pub(crate) fn current_marker_secs_or(&self, fallback: f64) -> f64 {
+        if self.is_frame_step_active() {
+            self.last_displayed_pts_secs()
+                .unwrap_or_else(|| self.position())
+        } else {
+            fallback
+        }
     }
 
     #[cfg(windows)]
@@ -13974,7 +14565,6 @@ impl VideoPlayer {
         playback: SeekPlayback,
         origin: SeekOrigin,
     ) -> RelativeSeekOutcome {
-        self.clear_frame_step_target();
         let cur = self.user_seek_base_secs();
         let raw = (cur + delta_secs).max(0.0);
         let target = self.clamp_seek_target(raw);
@@ -13999,6 +14589,7 @@ impl VideoPlayer {
         } else if delta_secs < 0.0 && cur <= SEEK_START_BOUNDARY_TOLERANCE_SECS {
             RelativeSeekOutcome::AtStart
         } else {
+            self.clear_frame_step_target();
             let should_play = self.seek_play_intent(playback);
             if should_play {
                 self.register_seek_playback_start(origin);
@@ -14081,22 +14672,28 @@ impl VideoPlayer {
         base_secs: f64,
         direction: i32,
     ) {
+        self.seek_paused_frame_step_before_publish(seek_start_secs, base_secs, direction, || {});
+    }
+
+    fn seek_paused_frame_step_before_publish(
+        &self,
+        seek_start_secs: f64,
+        base_secs: f64,
+        direction: i32,
+        before_publish: impl FnOnce(),
+    ) {
         self.clear_pending_user_seek();
         let seek_start = self.clamp_exact_frame_target(seek_start_secs);
         let base = self.clamp_exact_frame_target(base_secs);
         self.clock
-            .request_frame_step_seek(seek_start, base, direction);
-        self.clear_audio_output_buffer();
-        // 2026-05 root fix: `clock.set_playing(false)` の直書きは撤去 (上記
-        // seek_paused_internal と同じ理由)。
-        // `clock.set_paused_position(base)` は frame-step 固有の表示位置上書きで、
-        // engine の transition_to_seeking が `engine_freeze_at(base)` を呼ぶのと
-        // 同じ pts に揃うので冗長だが、frame-step 経路の即時応答性 (= engine 経路の
-        // mpsc/Mutex 飛び越し) を保つために残す。
-        self.clock.set_paused_position(base);
-        let mut g = self.engine.lock().unwrap();
-        g.handle_seek_request(base);
-        g.apply_internal_continuation(false, InternalContinuation::Seek);
+            .request_frame_step_seek_with_before_publish(seek_start, base, direction, || {
+                self.clear_audio_output_buffer();
+                let mut g = self.engine.lock().unwrap();
+                g.handle_frame_step_seek_request(base);
+                g.apply_internal_continuation(false, InternalContinuation::Seek);
+                drop(g);
+                before_publish();
+            });
     }
 
     /// 前後 1 フレームへ移動し、一時停止する。
@@ -14104,8 +14701,6 @@ impl VideoPlayer {
         if direction == 0 {
             return;
         }
-        self.engine.lock().unwrap().discard_playback_start();
-        self.clear_pending_user_seek();
         let pending_step_base = self.frame_step_base();
         let displayed_seq = self.displayed_frame_seq.load(Ordering::Acquire);
         let issued_display_seq = self.frame_step_issued_display_seq.load(Ordering::Acquire);
@@ -14141,6 +14736,10 @@ impl VideoPlayer {
             return;
         }
         let seek_start = frame_step_seek_start_secs(base, avg_fps, direction);
+        self.engine.lock().unwrap().discard_playback_start();
+        self.clear_pending_user_seek();
+        #[cfg(windows)]
+        self.cancel_dsp_acquisition();
         self.frame_step_base_bits
             .store(base.to_bits(), Ordering::Release);
         self.frame_step_active.store(true, Ordering::Release);
@@ -14173,7 +14772,7 @@ impl VideoPlayer {
     /// 0.0 に強制フォールバックする。これによりループは「全長を最初から」になり、stutter が
     /// 解消する (= ユーザー意図とは違う挙動だが、stutter loop よりは害が少ない無難な選択)。
     fn clamp_loop_seek_target(&self, target_secs: f64) -> f64 {
-        const SAFE_LOOP_MIN_REMAINING_SECS: f64 = 1.0;
+        use ab_repeat::SAFE_LOOP_MIN_REMAINING_SECS;
         let clamped = self.clamp_seek_target(target_secs);
         if let Some(info) = &self.info {
             if info.duration_secs > 0.0
@@ -14335,8 +14934,9 @@ impl VideoPlayer {
     }
 
     pub(crate) fn applied_audio_stream_index(&self) -> Option<usize> {
-        self.audio_track_selection()
-            .map(|selection| selection.applied.stream_index)
+        self.audio_track_selection
+            .as_ref()
+            .map(|selection| selection.snapshot().applied.stream_index)
             .or_else(|| {
                 self.info
                     .as_ref()
@@ -14410,7 +15010,33 @@ impl VideoPlayer {
         }
     }
 
-    /// ループ再生 ON/OFF を更新。App は毎 poll_video で settings 値を反映する。
+    /// この再生だけの A-B 状態。設定や Remote の IPC には保存しない。
+    pub fn ab_repeat(&self) -> AbRepeatState {
+        *self.ab_repeat.lock().unwrap()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn loop_enabled_for_test(&self) -> bool {
+        self.loop_enabled.load(Ordering::Acquire)
+    }
+
+    pub fn set_ab_repeat(&self, state: AbRepeatState) {
+        if state.is_off() {
+            self.clear_ab_repeat();
+        } else {
+            *self.ab_repeat.lock().unwrap() = state;
+        }
+    }
+
+    pub fn clear_ab_repeat(&self) {
+        let mut state = self.ab_repeat.lock().unwrap();
+        if matches!(*state, AbRepeatState::Active { .. }) {
+            self.set_loop_target_secs(0.0);
+        }
+        *state = AbRepeatState::Off;
+    }
+
+    /// ループ再生 ON/OFF を更新。App は毎 poll_video で実効値を反映する。
     pub fn set_loop_enabled(&self, enabled: bool) {
         self.loop_enabled
             .store(enabled, std::sync::atomic::Ordering::Release);
@@ -14994,9 +15620,16 @@ impl VideoPlayer {
         }
     }
 
+    /// A-B の表示状態は毎 tick 送り、同値の判定は render core に任せる。
+    #[cfg(windows)]
+    pub fn set_native_ab_repeat(&self, state: AbRepeatState) {
+        if let Some(output) = &self.native_output {
+            output.set_ab_repeat(state);
+        }
+    }
+
     /// HUD ボタン表示用のループモード (= ユーザー設定の display_mode) を presenter に伝える。
     /// 再生挙動 (= EOF で seek するか) には `set_native_loop_enabled` の bool を別途使う。
-    /// 両者は app 側で `effective_loop_mode` を経由して算出される。
     #[cfg(windows)]
     pub fn set_native_loop_mode(&self, mode: crate::settings::VideoLoopMode) {
         if let Some(output) = self.native_output.as_ref() {
@@ -15201,6 +15834,7 @@ impl VideoPlayer {
     pub fn tick(&mut self, ctx: &egui::Context) -> Option<std::time::Duration> {
         self.ui_wake.bind_egui_context(ctx);
         let tick_started = std::time::Instant::now();
+        let eof_quiet_duration = eof_drain_quiet_duration(&self.clock);
         // Phase 3c: engine_event channel の drain を **tick の冒頭** で行う。
         // decoder/audio thread から push された events を engine.handle_*_event に
         // dispatch する。EngineActor は state machine のみ更新し、AvClock の挙動には
@@ -15232,7 +15866,10 @@ impl VideoPlayer {
                 match result {
                     Ok(mut info) => {
                         *self.audio_track_open_notice.lock().unwrap() = info.open_notice.take();
-                        if self.audio.is_some()
+                        if self
+                            .audio
+                            .as_ref()
+                            .is_some_and(|audio| audio.output_ready())
                             && info.opened_audio_stream_index.is_some()
                             && !self.clock.audio_lane_lost()
                         {
@@ -15267,11 +15904,15 @@ impl VideoPlayer {
                         );
                         // Validate outputs before restoring or publishing adopted metadata.
                         let info_event = if !self.info_event_emitted {
-                            // audio output 起動に失敗した場合 (`self.audio.is_none()`)
+                            // 出力の初回確定が NoAudio の場合も、トラックの metadata は保持する。
                             // は has_audio=false で engine に通知する。さもなくば engine が
                             // BufferReady を永久に待ち Buffering で固まる (= audio が決して
                             // 再生されないため audio.rs から BufferReady が出ない)。
-                            let has_audio_effective = info.has_audio && self.audio.is_some();
+                            let has_audio_effective = info.has_audio
+                                && self
+                                    .audio
+                                    .as_ref()
+                                    .is_some_and(|audio| audio.output_ready());
                             // audio-only ファイル (映像トラック無し) は `has_video=false`。
                             // engine は has_video で `FirstFrameReady` 待ちを gate する
                             // (映像 thread が無く FirstFrameReady が来ないため)。
@@ -15280,8 +15921,21 @@ impl VideoPlayer {
                             // 再生できる出力がゼロ。engine は is_ready(false,false) で永久
                             // Buffering になるので、open エラーとして表面化し worker を畳む
                             // (無音のまま preparing で回り続けるのを防ぐ)。
-                            if !has_video_effective && !has_audio_effective {
-                                self.error = Some("音声出力を初期化できませんでした".to_string());
+                            if !has_video_effective
+                                && !has_audio_effective
+                                && !matches!(self.video_output, VideoOutputState::RemoteHeadless(_))
+                            {
+                                self.error = Some(
+                                    self.clock
+                                        .audio_output_request
+                                        .get()
+                                        .map(|r| audio_device::output_status(&r.state()))
+                                        .unwrap_or_else(|| {
+                                            decoder::output_failure_kind(&self.clock)
+                                                .message()
+                                                .to_owned()
+                                        }),
+                                );
                                 self.shutdown_workers_for_error();
                                 return None;
                             }
@@ -15509,9 +16163,11 @@ impl VideoPlayer {
             // AudioEos の Complete は decoder drain → raw 処理 → DSP 末尾の queue commit
             // までを保証する。48ms quiet はその後の出力/presenter drain にだけ使い、
             // IPC 中に counter が全て 0 でも EOF/loop を先行させない。
-            const EOF_DRAIN_AUDIO_QUIET_TOL: f64 = 0.020;
-            let audio_active_for_eof =
-                self.audio.is_some() && self.info.as_ref().is_some_and(|i| i.has_audio);
+            let audio_active_for_eof = self
+                .audio
+                .as_ref()
+                .is_some_and(|audio| audio.output_ready())
+                && self.info.as_ref().is_some_and(|i| i.has_audio);
             let audio_drained = (!audio_active_for_eof
                 || self.clock.audio_lane_lost()
                 || self.clock.audio_worker_exited()
@@ -15537,7 +16193,7 @@ impl VideoPlayer {
                 self.eof_loop_quiet_since = None;
                 None
             };
-            if quiet_elapsed.is_some_and(|elapsed| elapsed >= EOF_DRAIN_QUIET_DURATION) {
+            if quiet_elapsed.is_some_and(|elapsed| elapsed >= eof_quiet_duration) {
                 self.eof_loop_quiet_since = None;
                 if loop_enabled {
                     // ループ ON: `loop_target_bits` (Full ループは 0.0、CH/BM ループは
@@ -15592,7 +16248,7 @@ impl VideoPlayer {
             } else if let Some(elapsed) = quiet_elapsed {
                 merge_next_wake(
                     &mut next_semantic_wake,
-                    Some(EOF_DRAIN_QUIET_DURATION.saturating_sub(elapsed)),
+                    Some(eof_quiet_duration.saturating_sub(elapsed)),
                 );
             } else if self.clock.is_demux_exhausted()
                 && !self.clock.is_seeking()
@@ -15748,9 +16404,11 @@ impl VideoPlayer {
         // audio 有効時は audio buffer が quiet になり48ms経過してから EOF を確定する。
         // audio 無し (video のみ / 非 native transient) は
         // 即 quiet 扱い。閾値の意味は native 側 doc コメント参照。
-        const EOF_DRAIN_AUDIO_QUIET_TOL: f64 = 0.020;
-        let audio_active_for_eof =
-            self.audio.is_some() && self.info.as_ref().map(|i| i.has_audio).unwrap_or(false);
+        let audio_active_for_eof = self
+            .audio
+            .as_ref()
+            .is_some_and(|audio| audio.output_ready())
+            && self.info.as_ref().map(|i| i.has_audio).unwrap_or(false);
         let audio_drained = !audio_active_for_eof
             || ((self.clock.audio_lane_lost()
                 || self.clock.audio_worker_exited()
@@ -15775,7 +16433,7 @@ impl VideoPlayer {
             self.eof_loop_quiet_since = None;
             None
         };
-        if eof_quiet_elapsed.is_some_and(|elapsed| elapsed >= EOF_DRAIN_QUIET_DURATION) {
+        if eof_quiet_elapsed.is_some_and(|elapsed| elapsed >= eof_quiet_duration) {
             self.eof_loop_quiet_since = None;
             if self.loop_enabled.load(std::sync::atomic::Ordering::Acquire) {
                 // ループ再生 ON: `loop_target_bits` (= app が書き戻している
@@ -15816,7 +16474,7 @@ impl VideoPlayer {
         } else if let Some(elapsed) = eof_quiet_elapsed {
             merge_next_wake(
                 &mut next_due,
-                Some(EOF_DRAIN_QUIET_DURATION.saturating_sub(elapsed)),
+                Some(eof_quiet_duration.saturating_sub(elapsed)),
             );
         }
 
@@ -15824,6 +16482,7 @@ impl VideoPlayer {
         let mut displayed_pts: Option<f64> = None;
         let upload_ms: f64 = 0.0;
         if let Some(frame) = latest_renderable {
+            let first_of_serial = self.first_frame_event_last_epoch != Some(frame.seek_serial);
             let pts_for_log = frame.pts_secs;
             // GPU フレームは `gpu_latest` に **所有権ごと** 引き取り、UI は handle を
             // view で参照する。これで前フレームの HANDLE が次フレーム到着まで保持され、
@@ -15844,48 +16503,13 @@ impl VideoPlayer {
                          (pts={pts:.3}, serial={serial})"
                         ));
                     }
-                    let now_for_clear = self.clock.now_secs();
-                    let frame_step_active = self.is_frame_step_active();
-                    if clock::pts_clears_seek_override(pts, now_for_clear) {
-                        if self.clock.is_seeking() && frame_step_active {
-                            self.clock.set_paused_position(pts);
-                            self.clock.clear_seek_target_override(serial);
-                        } else if frame_step_active {
-                            // Exact frame-step is paused while the decoder resolves or after
-                            // its selected frame has already frozen the clock.
-                        } else if self.clock.is_audio_active() {
-                            if self.clock.is_seeking() && crate::perf::is_enabled() {
-                                crate::perf::event(
-                                    "video",
-                                    "seek_override_wait_audio_gpu",
-                                    None,
-                                    0,
-                                    &[
-                                        ("frame_pts", serde_json::Value::from(pts)),
-                                        ("now", serde_json::Value::from(now_for_clear)),
-                                        ("frame_serial", serde_json::Value::from(serial as i64)),
-                                    ],
-                                );
-                            }
-                        } else {
-                            self.clock.set_fallback_anchor(pts);
-                            self.clock.clear_seek_target_override(serial);
-                        }
-                    } else if self.clock.is_seeking() && crate::perf::is_enabled() {
-                        // override 中で frame pts < target - 0.75 (= preroll 不足で
-                        // 解除条件を満たさない経路) を perflog から特定するための診断。
-                        crate::perf::event(
-                            "video",
-                            "seek_override_skip_clear_gpu",
-                            None,
-                            0,
-                            &[
-                                ("frame_pts", serde_json::Value::from(pts)),
-                                ("now", serde_json::Value::from(now_for_clear)),
-                                ("frame_serial", serde_json::Value::from(serial as i64)),
-                            ],
-                        );
-                    }
+                    self.update_egui_frame_clock(
+                        serial,
+                        pts,
+                        first_of_serial,
+                        "seek_override_wait_audio_gpu",
+                        "seek_override_skip_clear_gpu",
+                    );
                     self.emit_first_frame_event(pts);
                     self.last_displayed_pts_bits
                         .store(pts.to_bits(), Ordering::Release);
@@ -15897,66 +16521,20 @@ impl VideoPlayer {
                     // batching from perf logs on the D3D11VA path.
                 }
                 decoder::VideoFrameData::Cpu(_b) => {
+                    // CPU pixel upload is performed by the native presenter on Windows.
+                    // This limited path (including non-Windows) only accounts for PTS.
                     // override は frame.pts が override target 近傍のときだけ解除する。
                     // backward seek が外れて pts ≈ 元位置のフレームが新世代 serial で来た
                     // 場合に override を消すと、シークバーが target → 元位置にスナップバック
                     // する (= 「← シークが効かない」現象の本質)。target 近傍チェックを
                     // 入れて「シークが物理的に成功した」ときだけ通常クロックに戻す。
-                    let now_after = self.clock.now_secs();
-                    let frame_step_active = self.is_frame_step_active();
-                    if clock::pts_clears_seek_override(frame.pts_secs, now_after) {
-                        // Audio-active playback must let fill_output clear the override only
-                        // when the first audible post-seek samples actually reach the output.
-                        // Clearing from video here starts the visual clock before audio is ready
-                        // and produces AV drift on high-rate files with deep audio queues.
-                        if self.clock.is_seeking() && frame_step_active {
-                            self.clock.set_paused_position(frame.pts_secs);
-                            self.clock.clear_seek_target_override(frame.seek_serial);
-                        } else if frame_step_active {
-                            // Keep the frame-step pause anchored even if queued frames arrive
-                            // while the decoder-side adjacent-frame seek is still pending.
-                        } else if self.clock.is_audio_active() {
-                            if self.clock.is_seeking() && crate::perf::is_enabled() {
-                                crate::perf::event(
-                                    "video",
-                                    "seek_override_wait_audio_cpu",
-                                    None,
-                                    0,
-                                    &[
-                                        ("frame_pts", serde_json::Value::from(frame.pts_secs)),
-                                        ("now", serde_json::Value::from(now_after)),
-                                        (
-                                            "frame_serial",
-                                            serde_json::Value::from(frame.seek_serial as i64),
-                                        ),
-                                    ],
-                                );
-                            }
-                        } else {
-                            self.clock.set_fallback_anchor(frame.pts_secs);
-                            self.clock.clear_seek_target_override(frame.seek_serial);
-                        }
-                    } else if self.clock.is_seeking() && crate::perf::is_enabled() {
-                        // CPU 経路の同診断 (GPU 経路と分けて経路別の発火頻度を追える)。
-                        crate::perf::event(
-                            "video",
-                            "seek_override_skip_clear_cpu",
-                            None,
-                            0,
-                            &[
-                                ("frame_pts", serde_json::Value::from(frame.pts_secs)),
-                                ("now", serde_json::Value::from(now_after)),
-                                (
-                                    "frame_serial",
-                                    serde_json::Value::from(frame.seek_serial as i64),
-                                ),
-                            ],
-                        );
-                    }
-                    // CPU フレームの実際の pixel upload は native presenter
-                    // (`native_presenter/mod.rs`) が `UpdateSubresource` 経由で行う。
-                    // ここに到達する経路は native_output を持たない非 Windows ビルド等
-                    // 限定的なケースで、実際の表示は行われない (PTS bookkeeping のみ)。
+                    self.update_egui_frame_clock(
+                        frame.seek_serial,
+                        frame.pts_secs,
+                        first_of_serial,
+                        "seek_override_wait_audio_cpu",
+                        "seek_override_skip_clear_cpu",
+                    );
                     self.emit_first_frame_event(pts_for_log);
                     self.last_displayed_pts_bits
                         .store(pts_for_log.to_bits(), Ordering::Release);
@@ -16234,6 +16812,9 @@ impl VideoPlayer {
         self.stop_video_output();
         self.pause_audio_output();
         self.clear_audio_output_buffer();
+        if let Some(request) = self.clock.audio_output_request.get() {
+            request.close();
+        }
         self.audio.take();
         self.thumb_worker.take();
         #[cfg(windows)]
@@ -16269,6 +16850,9 @@ impl VideoPlayer {
         // Drop で pump も join される。
         self.pause_audio_output();
         self.clear_audio_output_buffer();
+        if let Some(request) = self.clock.audio_output_request.get() {
+            request.close();
+        }
         self.audio.take();
     }
 }
@@ -16289,6 +16873,9 @@ impl Drop for VideoPlayer {
         }
         self.pause_audio_output();
         self.clear_audio_output_buffer();
+        if let Some(request) = self.clock.audio_output_request.get() {
+            request.close();
+        }
         self.audio.take();
         // decoder thread は cancel フラグを見て終了
     }
@@ -16338,6 +16925,199 @@ mod tests {
         info.duration_secs = 30.0;
         info.timeline_origin_secs = 36000.0;
         (player, tx, info)
+    }
+
+    #[test]
+    fn egui_frame_step_long_reverse_and_play_clear_without_writing_clock() {
+        // GPU texture import/presentation needs hardware; this tests only the
+        // shared CPU/GPU clock policy. CPU tick routing is covered separately.
+        let (wait, skip) = ("wait_audio", "skip_clear");
+        for (active, pts) in [(true, 8.0), (false, 8.0), (false, 9.96)] {
+            let player = super::VideoPlayer::stream_ready_disconnected_for_test("step.mp4".into());
+            player.set_position_for_test(10.0);
+            player.clock.request_frame_step_seek(0.0, 10.0, -1);
+            let serial = player.current_seek_serial();
+            player
+                .frame_step_active
+                .store(active, super::Ordering::Release);
+            player.update_egui_frame_clock(serial, pts, true, wait, skip);
+            assert!(!player.clock.is_seeking());
+            assert_eq!(player.position(), 10.0);
+            assert!(!player.clock.is_pending_frame_step(serial));
+        }
+    }
+
+    #[test]
+    fn egui_cpu_tick_long_reverse_through_play_pause_entry_points() {
+        for route in ["paused", "play", "play_pause"] {
+            let mut player =
+                super::VideoPlayer::video_only_disconnected_for_test("step-tick.mp4".into());
+            #[cfg(windows)]
+            {
+                player.native_output = None;
+            }
+            let (tx, rx) = crossbeam_channel::bounded(4);
+            player.decode.video_rx = rx;
+            player.set_position_for_test(10.0);
+            player.set_last_displayed_pts_for_test(10.0);
+            player.step_frame(-1);
+            let epoch = player.current_seek_serial();
+            player.engine.lock().unwrap().handle_decoder_event(
+                super::engine::state::DecoderEvent::SeekCompleted {
+                    epoch,
+                    actual_pts: 10.0,
+                },
+            );
+            if route != "paused" {
+                player.toggle_play();
+                assert!(!player.is_frame_step_active());
+                if route == "play_pause" {
+                    player.toggle_play();
+                }
+            }
+            tx.send(test_video_frame(epoch, 8.0)).unwrap();
+            player.tick(&egui::Context::default());
+            assert_eq!(player.last_displayed_pts_secs(), Some(8.0), "{route}");
+            assert!(!player.clock.is_seeking(), "{route}");
+            assert_eq!(player.clock.anchor_pts_for_test(), 8.0, "{route}");
+            assert_eq!(
+                player.engine_state_name(),
+                if route == "play" { "Playing" } else { "Paused" },
+                "{route}"
+            );
+        }
+    }
+
+    #[test]
+    fn egui_frame_step_old_serial_and_normal_seek_keep_distance_rule() {
+        let player = super::VideoPlayer::stream_ready_disconnected_for_test("step.mp4".into());
+        player.set_position_for_test(10.0);
+        player.clock.request_frame_step_seek(0.0, 10.0, -1);
+        let old = player.current_seek_serial();
+        player.clock.request_seek(20.0);
+        player.update_egui_frame_clock(old, 8.0, true, "wait", "skip");
+        assert!(player.clock.is_seeking());
+        assert_eq!(player.position(), 20.0);
+        player.update_egui_frame_clock(player.current_seek_serial(), 8.0, true, "wait", "skip");
+        assert!(player.clock.is_seeking());
+        player
+            .clock
+            .clear_seek_target_override(player.current_seek_serial());
+        assert_eq!(player.position(), 10.0);
+    }
+
+    #[test]
+    fn egui_frame_step_retired_serial_allows_silent_fallback() {
+        let mut player = super::VideoPlayer::stream_ready_disconnected_for_test("step.mp4".into());
+        player.clock.request_frame_step_seek(0.0, 10.0, -1);
+        let serial = player.current_seek_serial();
+        player.clock.clear_seek_target_override(serial);
+        player.audio = None;
+        player.clock.mark_audio_lane_lost();
+        player.clock.set_playing(true);
+        player.clock.set_fallback_anchor(10.0);
+        player.update_egui_frame_clock(serial, 9.8, false, "wait", "skip");
+        assert_eq!(player.clock.anchor_pts_for_test(), 9.8);
+    }
+
+    #[test]
+    fn egui_first_frame_readiness_bypasses_full_lane() {
+        let mut player = super::VideoPlayer::stream_ready_disconnected_for_test("step.mp4".into());
+        player.seek_paused_frame_step_internal(0.0, 10.0, 1);
+        let epoch = player.current_seek_serial();
+        player.engine.lock().unwrap().handle_decoder_event(
+            super::engine::state::DecoderEvent::SeekCompleted {
+                epoch,
+                actual_pts: 10.0,
+            },
+        );
+        player.engine.lock().unwrap().handle_audio_event(
+            super::engine::state::AudioEvent::BufferReady {
+                epoch,
+                pts: 10.0,
+                wall_now: std::time::Instant::now(),
+            },
+        );
+        while player
+            .engine_event_tx
+            .try_send(super::EngineEvent::Decoder(
+                super::engine::state::DecoderEvent::FirstFrameReady { epoch: 0, pts: 0.0 },
+            ))
+            .is_ok()
+        {}
+        player.emit_first_frame_event(10.04);
+        assert_eq!(player.engine_state_name(), "Paused");
+        player.clock.clear_seek_target_override(epoch);
+        assert_eq!(player.position(), 10.04);
+        player.emit_first_frame_event(11.0);
+        assert_eq!(player.position(), 10.04);
+    }
+
+    #[test]
+    fn frame_step_initializes_engine_and_clears_audio_before_publish() {
+        let player = super::VideoPlayer::stream_ready_disconnected_for_test("step.mp4".into());
+        player.clock.add_audio_tx_queued_secs(1.0);
+        player.seek_paused_frame_step_before_publish(0.0, 10.0, -1, || {
+            assert!(player.clock.take_seek_request().is_none());
+            assert!(
+                player
+                    .clock
+                    .is_pending_frame_step(player.current_seek_serial())
+            );
+            assert_eq!(player.engine_state_name(), "Seeking");
+            assert_eq!(player.clock.audio_tx_queued_secs(), 0.0);
+        });
+        assert!(player.clock.take_seek_request().is_some());
+    }
+
+    #[test]
+    fn frame_step_rejection_keeps_playback_start_and_pending_user_seek() {
+        for route in ["accepted", "start", "end", "waiting"] {
+            let player = super::VideoPlayer::stream_ready_disconnected_for_test("step.mp4".into());
+            let base = match route {
+                "start" => 0.0,
+                "end" => 29.99,
+                _ => 10.0,
+            };
+            player.set_position_for_test(base);
+            player.set_last_displayed_pts_for_test(base);
+            if route == "waiting" {
+                player.step_frame(1);
+            }
+            player
+                .engine
+                .lock()
+                .unwrap()
+                .register_playback_start(super::PlaybackStartOrigin::UserPlay);
+            player
+                .user_seek_coalesce
+                .lock()
+                .unwrap()
+                .pending_target_secs = Some(15.0);
+            player.step_frame(if route == "start" { -1 } else { 1 });
+            assert_eq!(
+                player
+                    .engine
+                    .lock()
+                    .unwrap()
+                    .has_awaiting_playback_start_for_test(),
+                route != "accepted",
+                "{route}"
+            );
+            assert_eq!(
+                player
+                    .user_seek_coalesce
+                    .lock()
+                    .unwrap()
+                    .pending_target_secs,
+                if route == "accepted" {
+                    None
+                } else {
+                    Some(15.0)
+                },
+                "{route}"
+            );
+        }
     }
 
     #[test]
@@ -16650,6 +17430,7 @@ mod tests {
             }
             player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
                 super::audio::AudioDspChain {
+                    effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     user: None,
                     effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                     coordinator: std::sync::Arc::new(
@@ -16698,6 +17479,7 @@ mod tests {
         player.mark_eof_for_test(30.0);
         player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
             super::audio::AudioDspChain {
+                effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 user: None,
                 effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                 coordinator: std::sync::Arc::new(
@@ -17039,6 +17821,244 @@ mod tests {
     }
 
     #[test]
+    fn marker_warmup_only_unsettled_hover_remote_and_markers_consume_slot() {
+        let mut player = playback_start_test_player();
+        player.thumb_worker = Some(super::thumbnail::ThumbnailWorker::idle_for_marker_test());
+        *player.remote_seek_thumbnail_request.lock().unwrap() = Some(super::SeekThumbnailRequest {
+            target_secs: 8.0,
+            tolerance_secs: 0.5,
+        });
+        assert!(player.request_marker_thumbnail_warmup(10.0));
+        let worker = player.thumb_worker.as_ref().unwrap();
+        worker.settle_for_marker_test(8.0, 0.5, None);
+        worker.settle_for_marker_test(10.0, 0.0, None);
+        assert!(!player.request_marker_thumbnail_warmup(10.0));
+        assert!(player.request_marker_thumbnail_warmup(11.0));
+        assert_eq!(worker.pending_target_for_test(), Some(11.0));
+        #[cfg(windows)]
+        {
+            *player.native_hover_thumbnail_request.lock().unwrap() =
+                Some(super::SeekThumbnailRequest {
+                    target_secs: 9.0,
+                    tolerance_secs: 0.5,
+                });
+            worker.settle_for_marker_test(9.0, 0.5, None);
+            assert!(!player.request_marker_thumbnail_warmup(10.0));
+            assert!(player.request_marker_thumbnail_warmup(11.0));
+            assert_eq!(worker.pending_target_for_test(), Some(11.0));
+        }
+        worker.settle_for_marker_test(11.0, 0.0, Some(11.04));
+        assert!(!player.request_marker_thumbnail_warmup(11.0));
+        assert_eq!(
+            player
+                .nearest_seek_thumbnail(11.0, 0.0)
+                .unwrap()
+                .target_secs,
+            11.04
+        );
+    }
+
+    #[test]
+    fn current_marker_frame_step_published_picture_wins_before_clock_update() {
+        let player = playback_start_test_player();
+        player.set_last_displayed_pts_for_test(10.0);
+        player.set_position_for_test(10.0);
+        player.step_frame(1);
+        player.set_last_displayed_pts_for_test(10.04);
+        assert_eq!(player.user_seek_base_secs(), 10.0);
+        assert_eq!(player.current_marker_secs(), 10.04);
+        assert_eq!(player.current_marker_secs_or(9.0), 10.04);
+    }
+
+    #[test]
+    fn current_marker_after_frame_step_readiness_with_and_without_audio() {
+        for has_audio in [true, false] {
+            let mut player =
+                super::VideoPlayer::stream_ready_disconnected_for_test("marker.mp4".into());
+            player.info.as_mut().unwrap().has_audio = has_audio;
+            if !has_audio {
+                player.audio = None;
+            }
+            player.set_playing_with_origin(false, super::PlaybackStartOrigin::UserPlay);
+            player.set_position_for_test(10.0);
+            player.set_last_displayed_pts_for_test(10.0);
+            player.step_frame(1);
+            // The helper manually clears the override, modelling settled presentation.
+            player.complete_frame_step_for_test(10.0, 10.04);
+            assert_eq!(player.engine_state_name(), "Paused");
+            assert_eq!(player.current_marker_secs(), 10.04);
+            assert_eq!(player.position(), 10.04);
+            assert_eq!(player.user_seek_base_secs(), player.position());
+            assert_eq!(
+                player
+                    .ab_repeat()
+                    .advance(player.user_seek_base_secs(), 30.0),
+                super::AbRepeatAdvance::SetA { a: 10.04 }
+            );
+            player.seek_relative(5.0, SeekPlayback::PreserveIntent, super::SeekOrigin::User);
+            assert_eq!(player.clock.take_seek_request().unwrap().target_secs, 15.04);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn frame_step_cancels_dsp_acquisition_only_when_accepted() {
+        for route in ["accepted", "start", "end", "waiting_for_display", "zero"] {
+            let mut player =
+                super::VideoPlayer::stream_ready_disconnected_for_test("frame-step-dsp.mp4".into());
+            let base = match route {
+                "start" => 0.0,
+                "end" => 29.99,
+                _ => 10.0,
+            };
+            player.set_position_for_test(base);
+            player.set_last_displayed_pts_for_test(base);
+            if route == "waiting_for_display" {
+                player.step_frame(1);
+                assert!(player.is_frame_step_active());
+            }
+            player.enable_dsp_acquisition_for_test();
+            // A real handoff request, retaining an Exact target distinct from the picture.
+            assert!(player.begin_dsp_acquisition(super::LocalDspPosition::Exact(20.0)));
+            assert!(matches!(
+                &*player.dsp_handoff.lock().unwrap(),
+                super::LocalDspAcquisition::Waiting(_)
+            ));
+            let serial = player.current_seek_serial();
+            player.step_frame(match route {
+                "start" => -1,
+                "zero" => 0,
+                _ => 1,
+            });
+            assert_eq!(
+                matches!(
+                    &*player.dsp_handoff.lock().unwrap(),
+                    super::LocalDspAcquisition::Idle
+                ),
+                route == "accepted",
+                "{route}"
+            );
+            assert_eq!(
+                player.current_seek_serial() > serial,
+                route == "accepted",
+                "{route}"
+            );
+            if route == "accepted" {
+                assert_eq!(player.user_seek_base_secs(), base);
+                player.poll_dsp_acquisition();
+                assert!(!player.intent_playing());
+            } else {
+                assert_eq!(player.user_seek_base_secs(), 20.0);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn eof_toggle_clears_frame_step_before_dsp_acquisition() {
+        let mut player =
+            super::VideoPlayer::stream_ready_disconnected_for_test("marker-dsp.mp4".into());
+        player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
+            super::audio::AudioDspChain {
+                user: None,
+                effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
+                coordinator: std::sync::Arc::new(
+                    super::dsp::coordinator::DspProcessingCoordinator::default(),
+                ),
+                effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            },
+            true,
+        ));
+        player.set_last_displayed_pts_for_test(10.0);
+        player.set_position_for_test(10.0);
+        player.step_frame(1);
+        assert!(player.is_frame_step_active());
+        player.mark_eof_for_test(30.0);
+        player.toggle_play();
+        assert!(!player.is_frame_step_active());
+        assert_eq!(player.current_marker_secs(), player.user_seek_base_secs());
+    }
+
+    #[test]
+    fn relative_seek_boundaries_preserve_frame_step_marker_position() {
+        for (clock, displayed, delta, expected) in [
+            (0.5, 0.54, -3.0, super::RelativeSeekOutcome::AtStart),
+            (29.95, 29.96, 3.0, super::RelativeSeekOutcome::AtEnd),
+        ] {
+            let player = super::VideoPlayer::stream_ready_disconnected_for_test(
+                "marker-boundary.mp4".into(),
+            );
+            player.set_position_for_test(clock);
+            player.set_last_displayed_pts_for_test(clock);
+            player.step_frame(1);
+            player.set_last_displayed_pts_for_test(displayed);
+            assert!(player.is_frame_step_active());
+            assert_eq!(
+                player.seek_relative(delta, SeekPlayback::PreserveIntent, super::SeekOrigin::User),
+                expected
+            );
+            assert!(player.is_frame_step_active());
+            assert_eq!(player.current_marker_secs(), displayed);
+            assert_eq!(player.current_marker_secs_or(12.0), displayed);
+        }
+    }
+
+    #[test]
+    fn frame_step_marker_returns_to_transport_after_play_seek_eof_or_new_source() {
+        for route in ["play", "seek", "eof", "source"] {
+            let mut player = super::VideoPlayer::stream_ready_disconnected_for_test(
+                "marker-transition.mp4".into(),
+            );
+            player.set_position_for_test(10.0);
+            player.set_last_displayed_pts_for_test(10.0);
+            player.step_frame(1);
+            player.set_last_displayed_pts_for_test(10.04);
+            assert!(player.is_frame_step_active());
+            match route {
+                "play" => {
+                    player.set_playing_with_origin(true, super::PlaybackStartOrigin::UserPlay)
+                }
+                "seek" => player.seek(15.0, SeekPlayback::PreserveIntent, super::SeekOrigin::User),
+                "eof" => {
+                    player.set_playing_with_origin(true, super::PlaybackStartOrigin::UserPlay);
+                    player.mark_eof_for_test(30.0);
+                }
+                "source" => {
+                    player = super::VideoPlayer::stream_ready_disconnected_for_test(
+                        "next-marker.mp4".into(),
+                    );
+                }
+                _ => unreachable!(),
+            }
+            assert!(!player.is_frame_step_active(), "{route}");
+            assert_eq!(
+                player.current_marker_secs(),
+                player.user_seek_base_secs(),
+                "{route}"
+            );
+            assert_eq!(player.current_marker_secs_or(4.0), 4.0, "{route}");
+        }
+    }
+
+    #[test]
+    fn current_marker_outside_frame_step_preserves_seek_clock_and_click() {
+        let player = playback_start_test_player();
+        for position in [0.0, 7.0, 30.0] {
+            player.set_position_for_test(position);
+            assert_eq!(player.current_marker_secs(), player.user_seek_base_secs());
+            assert_eq!(player.current_marker_secs_or(4.0), 4.0);
+        }
+        player.seek(8.0, SeekPlayback::PreserveIntent, super::SeekOrigin::User);
+        assert_eq!(player.current_marker_secs(), player.user_seek_base_secs());
+        assert_eq!(player.current_marker_secs_or(4.0), 4.0);
+        let player = playback_start_test_player();
+        player.set_playing_with_origin(true, super::PlaybackStartOrigin::UserPlay);
+        assert_eq!(player.current_marker_secs(), player.user_seek_base_secs());
+        player.mark_eof_for_test(30.0);
+        assert_eq!(player.current_marker_secs(), player.user_seek_base_secs());
+    }
+
+    #[test]
     fn paused_seek_repeated_relative_uses_pending_and_unshown_issued_target() {
         use super::{PlaybackStartOrigin, RelativeSeekOutcome, SeekOrigin};
         let player = playback_start_test_player();
@@ -17086,6 +18106,7 @@ mod tests {
         player.set_playing_with_origin(false, PlaybackStartOrigin::UserPlay);
         player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
             super::audio::AudioDspChain {
+                effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 user: None,
                 effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                 coordinator: std::sync::Arc::new(
@@ -17143,6 +18164,7 @@ mod tests {
         player.clock.set_paused_position(5.0);
         player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
             super::audio::AudioDspChain {
+                effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 user: None,
                 effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                 coordinator: std::sync::Arc::clone(&coordinator),
@@ -17182,6 +18204,7 @@ mod tests {
             player.set_last_displayed_pts_for_test(1.0);
             player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
                 super::audio::AudioDspChain {
+                    effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     user: None,
                     effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                     coordinator: std::sync::Arc::new(
@@ -17281,6 +18304,9 @@ mod tests {
                 player.audio =
                     Some(player.audio.take().unwrap().with_dsp_chain_for_test(
                         super::audio::AudioDspChain {
+                            effects_bypass: std::sync::Arc::new(
+                                std::sync::atomic::AtomicBool::new(false),
+                            ),
                             user: None,
                             effetune: std::sync::Arc::new(
                                 crate::effetune::EffetuneAudioSlot::default(),
@@ -17342,6 +18368,7 @@ mod tests {
             let (mut player, tx, info) = loading_resume_player(Media(12.0), false);
             player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
                 super::audio::AudioDspChain {
+                    effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     user: None,
                     effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                     coordinator: std::sync::Arc::new(
@@ -18094,6 +19121,7 @@ mod tests {
         let paused = player.position();
         player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
             AudioDspChain {
+                effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 user: None,
                 effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                 coordinator: std::sync::Arc::new(DspProcessingCoordinator::default()),
@@ -18425,6 +19453,7 @@ mod tests {
         let mut player = selection_player(true);
         player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
             AudioDspChain {
+                effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 user: None,
                 effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                 coordinator: std::sync::Arc::clone(&coordinator),
@@ -18487,6 +19516,7 @@ mod tests {
         let mut player = selection_player(true);
         player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
             AudioDspChain {
+                effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 user: None,
                 effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                 coordinator: std::sync::Arc::clone(&coordinator),
@@ -19131,8 +20161,8 @@ mod tests {
         player
             .engine_event_tx
             .try_send(super::EngineEvent::Decoder(
-                super::engine::state::DecoderEvent::Failed {
-                    reason: super::decoder::AUDIO_ONLY_LANE_LOST_REASON.to_owned(),
+                super::engine::state::DecoderEvent::AudioLaneFailed {
+                    kind: super::engine::state::AudioLaneFailure::Decode,
                 },
             ))
             .unwrap();
@@ -19151,36 +20181,269 @@ mod tests {
     #[test]
     fn first_tick_keeps_audio_only_terminal_reason_when_info_is_also_ready() {
         use std::sync::atomic::Ordering;
+        for kind in [
+            super::engine::state::AudioLaneFailure::Decode,
+            super::engine::state::AudioLaneFailure::Output,
+        ] {
+            let mut player = super::VideoPlayer::stream_ready_disconnected_for_test(
+                std::path::PathBuf::from("audio-only.flac"),
+            );
+            player.engine.lock().unwrap().begin_loading();
+            player.cancel.store(false, Ordering::Release);
+            let mut info = player.info.take().unwrap();
+            info.has_video = false;
+            let (info_tx, info_rx) = crossbeam_channel::bounded(1);
+            info_tx.send(Ok(info)).unwrap();
+            player.decode.info_rx = info_rx;
+            player
+                .engine_event_tx
+                .try_send(super::EngineEvent::Decoder(
+                    super::engine::state::DecoderEvent::AudioLaneFailed { kind },
+                ))
+                .unwrap();
 
-        let mut player = super::VideoPlayer::stream_ready_disconnected_for_test(
-            std::path::PathBuf::from("audio-only.flac"),
-        );
-        player.engine.lock().unwrap().begin_loading();
-        player.cancel.store(false, Ordering::Release);
-        let mut info = player.info.take().unwrap();
-        info.has_video = false;
-        let (info_tx, info_rx) = crossbeam_channel::bounded(1);
-        info_tx.send(Ok(info)).unwrap();
-        player.decode.info_rx = info_rx;
-        player
-            .engine_event_tx
-            .try_send(super::EngineEvent::Decoder(
-                super::engine::state::DecoderEvent::Failed {
-                    reason: super::decoder::AUDIO_ONLY_LANE_LOST_REASON.to_owned(),
-                },
-            ))
-            .unwrap();
+            assert_eq!(player.tick(&egui::Context::default()), None);
+            assert_eq!(player.error(), Some(kind.message()));
+            assert_eq!(
+                player.engine_state_code(),
+                super::engine::actor::state_code::IDLE
+            );
+            assert!(player.cancel.load(Ordering::Acquire));
+        }
+    }
 
-        assert_eq!(player.tick(&egui::Context::default()), None);
-        assert_eq!(
-            player.error(),
-            Some(super::decoder::AUDIO_ONLY_LANE_LOST_REASON)
-        );
-        assert_eq!(
-            player.engine_state_code(),
-            super::engine::actor::state_code::IDLE
-        );
-        assert!(player.cancel.load(Ordering::Acquire));
+    #[test]
+    fn headless_output_failure_before_metadata_preserves_remote_start_inputs() {
+        use crate::video::audio_device::*;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct FakeStream;
+        impl PhysicalOutput for FakeStream {
+            fn pause(&self) {}
+        }
+        for has_video in [false, true] {
+            for lost_before_info in [false, true] {
+                let mut player =
+                    super::VideoPlayer::stream_ready_disconnected_for_test("remote.flac".into());
+                player.cancel.store(false, Ordering::Release);
+                player.engine.lock().unwrap().begin_loading();
+                player.video_output =
+                    super::VideoOutputState::RemoteHeadless(super::HeadlessVideoOutput {
+                        stop: std::sync::Arc::new(AtomicBool::new(false)),
+                        worker: None,
+                    });
+                #[cfg(windows)]
+                {
+                    player.native_output = None;
+                }
+                let request = AudioOutputRequest::isolated_for_test(player.engine_event_tx.clone());
+                if lost_before_info {
+                    request.arm(
+                        Box::new(SharedCpal(|| {
+                            Ok((
+                                Box::new(FakeStream) as PhysicalStream,
+                                OpenedFormat::shared(48_000, "fake".into(), "fake".into()),
+                            ))
+                        })),
+                        Box::new(|| {}),
+                    );
+                    assert!(matches!(request.begin(true), OutputState::Ready { .. }));
+                    request.lost(OutputFailure::DeviceLost("removed".into()));
+                } else {
+                    request.fail_initial(OutputFailure::Open("unavailable".into()));
+                }
+                let _ = player
+                    .clock
+                    .audio_output_request
+                    .set(std::sync::Arc::clone(&request));
+                player.audio = Some(
+                    player
+                        .audio
+                        .take()
+                        .unwrap()
+                        .with_output_request_for_test(request),
+                );
+                let mut info = player.info.take().unwrap();
+                info.has_video = has_video;
+                info.has_audio = true;
+                info.opened_audio_stream_index = Some(2);
+                let (tx, rx) = crossbeam_channel::bounded(1);
+                tx.send(Ok(info)).unwrap();
+                player.decode.info_rx = rx;
+                if lost_before_info {
+                    player
+                        .engine_event_tx
+                        .try_send(super::EngineEvent::Decoder(
+                            super::engine::state::DecoderEvent::AudioLaneFailed {
+                                kind: super::engine::state::AudioLaneFailure::Output,
+                            },
+                        ))
+                        .unwrap();
+                }
+                player.tick(&egui::Context::default());
+                assert!(player.error().is_none());
+                let inputs = player.remote_stream_start_inputs().unwrap();
+                assert_eq!(inputs.audio_stream_index, 2);
+                assert!(inputs.has_audio);
+                assert_eq!(inputs.has_video, has_video);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dsp_without_applicable_stage_does_not_reserve_and_closed_wait_does_not_resume() {
+        use super::{LocalDspAcquisition, LocalDspPosition};
+        use crate::video::audio::AudioDspChain;
+        use crate::video::audio_device::AudioOutputRequest;
+        for applicable in [false, true] {
+            let mut player =
+                super::VideoPlayer::stream_ready_disconnected_for_test("rate.mp4".into());
+            let request = AudioOutputRequest::isolated_for_test(player.engine_event_tx.clone());
+            let _ = player
+                .clock
+                .audio_output_request
+                .set(std::sync::Arc::clone(&request));
+            player.audio = Some(
+                player
+                    .audio
+                    .take()
+                    .unwrap()
+                    .with_dsp_chain_for_test(
+                        AudioDspChain {
+                            effects_bypass: std::sync::Arc::new(
+                                std::sync::atomic::AtomicBool::new(false),
+                            ),
+                            user: None,
+                            effetune: std::sync::Arc::new(
+                                crate::effetune::EffetuneAudioSlot::default(),
+                            ),
+                            coordinator: std::sync::Arc::new(
+                                crate::video::dsp::coordinator::DspProcessingCoordinator::default(),
+                            ),
+                        },
+                        applicable,
+                    )
+                    .with_output_request_for_test(std::sync::Arc::clone(&request)),
+            );
+            assert_eq!(
+                player.begin_dsp_acquisition(LocalDspPosition::Exact(3.0)),
+                applicable
+            );
+            if applicable {
+                assert!(matches!(
+                    &*player.dsp_handoff.lock().unwrap(),
+                    LocalDspAcquisition::AwaitingMetadata(_)
+                ));
+            } else {
+                assert!(matches!(
+                    &*player.dsp_handoff.lock().unwrap(),
+                    LocalDspAcquisition::Idle
+                ));
+            }
+            request.close();
+            player.poll_dsp_acquisition();
+            assert!(matches!(
+                &*player.dsp_handoff.lock().unwrap(),
+                LocalDspAcquisition::Idle
+            ));
+            if applicable {
+                assert!(!player.intent_playing());
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pending_output_dsp_intent_survives_until_metadata_and_respects_user_pause() {
+        use super::{LocalDspAcquisition, LocalDspPosition};
+        use crate::video::audio::AudioDspChain;
+        use crate::video::audio_device::*;
+        for (pause, metadata_available) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let mut player =
+                super::VideoPlayer::stream_ready_disconnected_for_test("pending.mp4".into());
+            let request = AudioOutputRequest::isolated_for_test(player.engine_event_tx.clone());
+            let (entered, opened) = crossbeam_channel::bounded(0);
+            let (unblock, blocked) = crossbeam_channel::bounded(0);
+            request.arm(
+                Box::new(SharedCpal(
+                    move || -> Result<(PhysicalStream, OpenedFormat), String> {
+                        entered.send(()).unwrap();
+                        blocked.recv().unwrap();
+                        Err("unavailable".into())
+                    },
+                )),
+                Box::new(|| {}),
+            );
+            let worker = {
+                let request = std::sync::Arc::clone(&request);
+                std::thread::spawn(move || request.begin(true))
+            };
+            opened.recv().unwrap();
+            let _ = player
+                .clock
+                .audio_output_request
+                .set(std::sync::Arc::clone(&request));
+            let coordinator = std::sync::Arc::new(
+                crate::video::dsp::coordinator::DspProcessingCoordinator::default(),
+            );
+            player.audio = Some(
+                player
+                    .audio
+                    .take()
+                    .unwrap()
+                    .with_dsp_chain_for_test(
+                        AudioDspChain {
+                            effects_bypass: std::sync::Arc::new(
+                                std::sync::atomic::AtomicBool::new(false),
+                            ),
+                            user: None,
+                            effetune: std::sync::Arc::new(
+                                crate::effetune::EffetuneAudioSlot::default(),
+                            ),
+                            coordinator,
+                        },
+                        true,
+                    )
+                    .with_output_request_for_test(std::sync::Arc::clone(&request)),
+            );
+            let deferred_info = if metadata_available {
+                None
+            } else {
+                player.info.take()
+            };
+            assert!(player.begin_dsp_acquisition(LocalDspPosition::Exact(3.0)));
+            player.poll_dsp_acquisition();
+            assert!(matches!(
+                &*player.dsp_handoff.lock().unwrap(),
+                LocalDspAcquisition::AwaitingMetadata(_)
+            ));
+            player.seek(
+                4.0,
+                super::SeekPlayback::PreserveIntent,
+                super::SeekOrigin::User,
+            );
+            assert!(
+                matches!(player.dsp_requested_position(), Some(LocalDspPosition::Exact(position)) if position == 4.0)
+            );
+            if pause {
+                assert!(player.pause_dsp_acquisition_for_user());
+            }
+            request.fail_initial(OutputFailure::Open("unavailable".into()));
+            if let Some(info) = deferred_info {
+                player.info = Some(info);
+            }
+            player.start_dsp_acquisition_after_metadata();
+            player.poll_dsp_acquisition();
+            assert!(matches!(
+                &*player.dsp_handoff.lock().unwrap(),
+                LocalDspAcquisition::Idle
+            ));
+            assert_eq!(player.intent_playing(), !pause);
+            unblock.send(()).unwrap();
+            assert!(matches!(worker.join().unwrap(), OutputState::NoAudio(_)));
+        }
     }
 
     #[test]
@@ -19202,6 +20465,73 @@ mod tests {
         assert_eq!(player.take_audio_track_open_notice(), None);
     }
 
+    #[test]
+    fn initial_audio_only_output_reason_survives_repeated_terminal_shutdown() {
+        use super::audio_device::*;
+        for _ in 0..2 {
+            let mut player =
+                super::VideoPlayer::stream_ready_disconnected_for_test("missing.flac".into());
+            let request = AudioOutputRequest::new(player.engine_event_tx.clone(), false);
+            request.fail_initial(OutputFailure::Unavailable("saved DAC missing".into()));
+            player.audio = Some(
+                player
+                    .audio
+                    .take()
+                    .unwrap()
+                    .with_output_request_for_test(std::sync::Arc::clone(&request)),
+            );
+            assert!(player.clock.audio_output_request.set(request).is_ok());
+            let mut info = player.info.take().unwrap();
+            info.has_video = false;
+            info.has_audio = true;
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            tx.send(Ok(info)).unwrap();
+            player.decode.info_rx = rx;
+            player.tick(&egui::Context::default());
+            assert!(player.error().unwrap().contains("saved DAC missing"));
+            assert!(matches!(
+                player.clock.audio_output_request.get().unwrap().state(),
+                OutputState::Closed
+            ));
+        }
+    }
+    #[test]
+    fn ended_audio_lane_hides_and_rejects_selection_but_keeps_confirmed_choice() {
+        let mut player =
+            super::VideoPlayer::stream_ready_disconnected_for_test("tracks.mkv".into());
+        player.set_opened_audio_stream_for_test(1, 1);
+        player.set_opened_audio_stream_for_test(2, 1);
+        let selection = player.audio_track_selection.as_ref().unwrap();
+        let (outcome, _) = selection.request_with_choice(1);
+        assert!(!matches!(
+            outcome,
+            super::AudioTrackRequestOutcome::Rejected
+        ));
+        selection.apply(selection.snapshot().desired);
+        let info_tracks = player.info().unwrap().audio_tracks.len();
+        let request =
+            super::audio_device::AudioOutputRequest::new(player.engine_event_tx.clone(), false);
+        request.fail_initial(super::audio_device::OutputFailure::Unavailable(
+            "lost".into(),
+        ));
+        assert!(player.clock.audio_output_request.set(request).is_ok());
+        assert!(player.audio_track_selection().is_none());
+        assert!(matches!(
+            player.select_audio_track(2).outcome,
+            super::AudioTrackSelectOutcome::Rejected
+        ));
+        assert_eq!(
+            player
+                .take_confirmed_audio_track_choice()
+                .unwrap()
+                .stream_index,
+            1
+        );
+        assert_eq!(player.info().unwrap().audio_tracks.len(), info_tracks);
+        assert_eq!(player.applied_audio_stream_index(), Some(1));
+        assert_eq!(player.info().unwrap().opened_audio_stream_index, Some(2));
+    }
+
     #[cfg(windows)]
     #[test]
     fn inactive_dsp_does_not_handoff_on_play_but_activation_acquires_while_playing() {
@@ -19215,6 +20545,7 @@ mod tests {
         player.clock.set_paused_position(7.0);
         player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
             AudioDspChain {
+                effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 user: None,
                 effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                 coordinator,
@@ -19273,6 +20604,7 @@ mod tests {
             player.pending_resume_secs = Some(crate::settings::VideoResumePosition::Media(12.0));
             player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
                 AudioDspChain {
+                    effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     user: None,
                     effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                     coordinator: std::sync::Arc::clone(&coordinator),
@@ -19324,6 +20656,7 @@ mod tests {
         player.pending_resume_secs = Some(crate::settings::VideoResumePosition::Media(12.0));
         player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
             AudioDspChain {
+                effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 user: None,
                 effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                 coordinator: std::sync::Arc::new(DspProcessingCoordinator::default()),
@@ -19368,6 +20701,7 @@ mod tests {
         );
         player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
             AudioDspChain {
+                effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 user: None,
                 effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                 coordinator: std::sync::Arc::new(DspProcessingCoordinator::default()),
@@ -19390,6 +20724,68 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn effects_bypass_player_tick_does_not_request_handoff_or_seek() {
+        use crate::video::{audio, dsp};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        struct Processor;
+        impl dsp::TestAudioProcessor for Processor {
+            fn reset(&self) -> Result<(), String> {
+                Ok(())
+            }
+            fn latency(&self) -> u32 {
+                0
+            }
+            fn process(&self, input: &[f32], output: &mut [f32]) -> Result<(), String> {
+                output.copy_from_slice(input);
+                Ok(())
+            }
+        }
+        let bypass = Arc::new(AtomicBool::new(false));
+        let bridge = dsp::DspBridge::new();
+        let mut player = super::VideoPlayer::stream_ready_disconnected_for_test(
+            std::path::PathBuf::from("fx-tick.mp4"),
+        );
+        player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
+            audio::AudioDspChain {
+                effects_bypass: bypass.clone(),
+                user: Some(bridge.clone()),
+                effetune: Arc::new(crate::effetune::EffetuneAudioSlot::default()),
+                coordinator: Arc::new(dsp::coordinator::DspProcessingCoordinator::default()),
+            },
+            false,
+        ));
+        player.set_playing(true);
+        player
+            .audio
+            .as_ref()
+            .unwrap()
+            .set_handoff_spawn_failure_for_test(true);
+        bridge.install_audio_processor_for_test(Arc::new(Processor));
+        let ctx = egui::Context::default();
+        player.tick(&ctx);
+        let before = (
+            player.audio.as_ref().unwrap().handoff_attempts_for_test(),
+            player.current_seek_serial(),
+        );
+        assert_eq!(before.0, 1);
+        for value in [true, false, true, false] {
+            bypass.store(value, Ordering::Release);
+            player.tick(&ctx);
+            assert_eq!(
+                (
+                    player.audio.as_ref().unwrap().handoff_attempts_for_test(),
+                    player.current_seek_serial()
+                ),
+                before
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn handoff_worker_spawn_failure_is_terminal_for_one_activation() {
         use crate::video::audio::AudioDspChain;
         use crate::video::dsp::coordinator::DspProcessingCoordinator;
@@ -19399,6 +20795,7 @@ mod tests {
         );
         player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
             AudioDspChain {
+                effects_bypass: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 user: None,
                 effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
                 coordinator: std::sync::Arc::new(DspProcessingCoordinator::default()),
@@ -19519,6 +20916,44 @@ mod tests {
                 super::window_event_belongs_to_generation(&envelope(epoch, generation), CURRENT),
                 accepted,
                 "{label}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn activation_1149_eaten_fact_is_ordered_and_forwarded_only_after_generation_gate() {
+        use crate::video::native_window::{
+            NativeVideoMouseActivationEvent, NativeVideoWindowEvent,
+            NativeVideoWindowEventEnvelope, NativeVideoWindowSource,
+        };
+        let event = NativeVideoWindowEvent::MouseActivationEaten(NativeVideoMouseActivationEvent {
+            receipt: crate::mouse_seek_debug::test_receipt(1149),
+            owner: crate::video::native_window::test_mouse_input_owner(),
+        });
+        assert!(super::native_window_event_should_forward_to_app(
+            &event, false
+        ));
+        assert!(
+            super::native_output_event_latest_slot(&super::NativeVideoOutputEvent::Window(
+                event.clone()
+            ))
+            .is_none()
+        );
+        for (epoch, generation, expected) in [(7, 7, true), (6, 7, false), (7, 6, false)] {
+            let envelope = NativeVideoWindowEventEnvelope {
+                sequence: 1,
+                epoch,
+                generation,
+                source: NativeVideoWindowSource::Presenter,
+                event: event.clone(),
+                raise_diagnostic: None,
+                #[cfg(feature = "test-script")]
+                smoke_metadata: None,
+            };
+            assert_eq!(
+                super::window_event_belongs_to_generation(&envelope, 7),
+                expected
             );
         }
     }
@@ -19674,6 +21109,40 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn video_scale_feedback_uses_custom_or_unassigned_shortcuts() {
+        use super::{
+            VideoScaleChangeOrigin as O, VideoScaleFeedbackTransition as T,
+            video_scale_feedback_toast,
+        };
+        for (ini, expected) in [("F13", Some("F13")), ("none", None)] {
+            let keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                "[FsVideo]\nVideoScaleFilterNext = {ini}\n"
+            ));
+            let key = keymap.ui_chord_label(crate::keymap::KeyAction::VideoScaleFilterNext);
+            assert_eq!(key.as_deref(), expected);
+            for (transition, label) in [
+                (T::Rejected, "切り替えを適用できませんでした"),
+                (
+                    T::Committed {
+                        filter: crate::settings::VideoScaleFilter::Standard,
+                        fallback: None,
+                    },
+                    "標準（補間あり）",
+                ),
+            ] {
+                let text = video_scale_feedback_toast(key.as_deref(), O::Key, transition).unwrap();
+                assert_eq!(
+                    text,
+                    expected
+                        .map(|key| format!("[{key}: {label}]"))
+                        .unwrap_or_else(|| label.to_owned())
+                );
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn video_scale_key_feedback_waits_for_commit_and_panel_stays_silent() {
         use super::{
             VideoScaleChangeOrigin, VideoScaleFeedbackTransition, video_scale_feedback_toast,
@@ -19681,6 +21150,7 @@ mod tests {
 
         assert_eq!(
             video_scale_feedback_toast(
+                Some("T"),
                 VideoScaleChangeOrigin::Key,
                 VideoScaleFeedbackTransition::Requested,
             ),
@@ -19688,6 +21158,7 @@ mod tests {
         );
         assert_eq!(
             video_scale_feedback_toast(
+                Some("T"),
                 VideoScaleChangeOrigin::Panel,
                 VideoScaleFeedbackTransition::Committed {
                     filter: crate::settings::VideoScaleFilter::Standard,
@@ -19698,6 +21169,7 @@ mod tests {
         );
         assert_eq!(
             video_scale_feedback_toast(
+                Some("T"),
                 VideoScaleChangeOrigin::Key,
                 VideoScaleFeedbackTransition::Committed {
                     filter: crate::settings::VideoScaleFilter::Standard,
@@ -19717,6 +21189,7 @@ mod tests {
         };
 
         let fallback = video_scale_feedback_toast(
+            Some("T"),
             VideoScaleChangeOrigin::Key,
             VideoScaleFeedbackTransition::Committed {
                 filter: crate::settings::VideoScaleFilter::Sharp,
@@ -19735,6 +21208,7 @@ mod tests {
         );
         assert_eq!(
             video_scale_feedback_toast(
+                Some("T"),
                 VideoScaleChangeOrigin::Key,
                 VideoScaleFeedbackTransition::Rejected,
             ),
@@ -19752,6 +21226,7 @@ mod tests {
 
         assert_eq!(
             video_scale_feedback_toast(
+                Some("T"),
                 VideoScaleChangeOrigin::Key,
                 VideoScaleFeedbackTransition::Requested,
             ),
@@ -19759,6 +21234,7 @@ mod tests {
         );
         assert_eq!(
             video_scale_feedback_toast(
+                Some("T"),
                 VideoScaleChangeOrigin::Key,
                 VideoScaleFeedbackTransition::Committed {
                     filter: crate::settings::VideoScaleFilter::Anime,
@@ -21357,20 +22833,227 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn native_tick_schedules_eof_quiet_deadline_and_completes_after_it() {
-        let mut player =
-            super::VideoPlayer::disconnected_for_test(std::path::PathBuf::from("eof.mp4"), 30.0);
-        player.configure_native_timing_for_test(30.0, 30.0, true, false);
-        player.set_loop_enabled(true);
-        player.notify_demux_exhausted_for_test();
+        for native in [true, false] {
+            for exclusive in [false, true] {
+                let mut player = super::VideoPlayer::disconnected_for_test("eof.mp4".into(), 30.0);
+                player.configure_native_timing_for_test(30.0, 30.0, true, false);
+                if !native {
+                    player.native_output = None;
+                }
+                player.set_loop_enabled(true);
+                player.notify_demux_exhausted_for_test();
+                let request = super::audio_device::AudioOutputRequest::isolated_for_test(
+                    player.engine_event_tx.clone(),
+                );
+                let mut format =
+                    super::audio_device::OpenedFormat::shared(44_100, "fake".into(), "fake".into());
+                if exclusive {
+                    format.backend = super::audio_device::BackendKind::WasapiExclusive;
+                    format.device_buffer_duration = std::time::Duration::from_millis(40);
+                }
+                request.set_ready_format_for_test(format.clone());
+                assert!(
+                    player
+                        .clock
+                        .audio_output_request
+                        .set(request.clone())
+                        .is_ok()
+                );
+                let duration = super::eof_drain_quiet_duration(&player.clock);
+                assert_eq!(duration.as_millis(), if exclusive { 88 } else { 48 });
+                let first_due = player.tick(&egui::Context::default()).unwrap();
+                assert!(first_due <= duration);
+                let serial = player.current_seek_serial();
+                player.backdate_eof_quiet_for_test(std::time::Duration::from_millis(49));
+                let due = player.tick(&egui::Context::default());
+                if exclusive {
+                    assert_eq!(player.current_seek_serial(), serial);
+                    let due = due.unwrap();
+                    assert!(
+                        due > std::time::Duration::from_millis(35)
+                            && due <= std::time::Duration::from_millis(39),
+                        "{due:?}"
+                    );
+                    player.backdate_eof_quiet_for_test(std::time::Duration::from_millis(89));
+                    player.tick(&egui::Context::default());
+                }
+                assert_eq!(player.current_seek_serial(), serial + 1);
+                player.tick(&egui::Context::default());
+                assert_eq!(player.current_seek_serial(), serial + 1);
+                // A fallback carries the actually opened shared format, with zero latency.
+                request.set_ready_format_for_test(super::audio_device::OpenedFormat::shared(
+                    44_100,
+                    "fake".into(),
+                    "fake".into(),
+                ));
+                assert_eq!(
+                    super::eof_drain_quiet_duration(&player.clock),
+                    super::EOF_DRAIN_QUIET_DURATION
+                );
+                request.lost(super::audio_device::OutputFailure::DeviceLost(
+                    "removed".into(),
+                ));
+                assert_eq!(
+                    super::eof_drain_quiet_duration(&player.clock),
+                    super::EOF_DRAIN_QUIET_DURATION
+                );
+                request.close();
+            }
+        }
+    }
 
-        let first_due = player.tick(&egui::Context::default()).unwrap();
-        assert!(first_due > std::time::Duration::from_millis(47));
-        assert!(first_due <= super::EOF_DRAIN_QUIET_DURATION);
+    #[cfg(windows)]
+    #[test]
+    fn exclusive_eof_waits_until_fake_device_consumes_marked_tail_for_video_music_and_loop() {
+        use super::audio_device::exclusive::{Wake, render_loop};
+        use std::cell::{Cell, RefCell};
+        for native in [false, true] {
+            for (video, looping) in [(false, false), (true, false), (false, true), (true, true)] {
+                let mut player = super::VideoPlayer::stream_ready_disconnected_for_test(
+                    if video { "tail.mp4" } else { "tail.flac" }.into(),
+                );
+                player.configure_native_timing_for_test(30.0, 30.0, true, false);
+                if !native {
+                    player.native_output = None;
+                }
+                player.info.as_mut().unwrap().has_video = video;
+                player.info.as_mut().unwrap().has_audio = true;
+                player.audio =
+                    Some(super::audio::AudioOutput::connected_without_output_for_test(44_100));
+                player.clock.set_volume(1.0);
+                player.set_loop_enabled(looping);
+                let request = super::audio_device::AudioOutputRequest::isolated_for_test(
+                    player.engine_event_tx.clone(),
+                );
+                let mut format =
+                    super::audio_device::OpenedFormat::shared(44_100, "fake".into(), "fake".into());
+                format.backend = super::audio_device::BackendKind::WasapiExclusive;
+                format.device_buffer_duration = std::time::Duration::from_millis(40);
+                request.set_ready_format_for_test(format);
+                assert!(
+                    player
+                        .clock
+                        .audio_output_request
+                        .set(request.clone())
+                        .is_ok()
+                );
+                let serial = player.current_seek_serial();
+                let player = RefCell::new(player);
+                let queue = RefCell::new(std::collections::VecDeque::new());
+                let marked_tail_consumed = Cell::new(false);
+                let checked_48ms = Cell::new(false);
+                let pcm_frames_written = Cell::new(0);
+                let elapsed = Cell::new(0u64);
+                let consumed = Cell::new(0u64);
+                let start = std::time::Instant::now();
+                render_loop(
+                    1764,
+                    std::time::Duration::from_millis(220),
+                    || Ok::<_, &str>(queue.borrow().len() as u32),
+                    |frames| {
+                        let player = player.borrow();
+                        let mut samples = vec![0.0; frames as usize * 2];
+                        let (pcm, _) = player.audio.as_ref().unwrap().fill_samples_without_device_for_test(
+                            &mut samples, &player.clock, &player.engine_state_atomic,
+                        );
+                        pcm_frames_written.set(pcm_frames_written.get() + pcm);
+                        queue.borrow_mut().extend(samples.chunks_exact(2).map(|frame| frame[0]));
+                        Ok(())
+                    },
+                    || {
+                        // Start with 40ms already in the device, THEN leave 800 PCM frames
+                        // (18.14ms, below the 20ms quiet threshold) in the player's queue.
+                        assert_eq!(queue.borrow().len(), 1764);
+                        assert!(queue.borrow().iter().all(|sample| *sample == 0.0));
+                        let mut tail = vec![0.25; 800 * 2];
+                        tail[799 * 2..].copy_from_slice(&[0.75, -0.75]);
+                        let mut player = player.borrow_mut();
+                        player.audio.as_ref().unwrap().queue_processed_samples_for_test(tail, 29.98, &player.clock);
+                        assert!(player.clock.audio_processed_secs() > 0.018);
+                        assert!(player.clock.audio_processed_secs() < super::EOF_DRAIN_AUDIO_QUIET_TOL);
+                        player.notify_demux_exhausted_for_test();
+                        player.tick(&egui::Context::default());
+                        assert!(player.eof_loop_quiet_since.is_some());
+                        Ok(())
+                    },
+                    || Ok(()),
+                    || {
+                        // Sample the old deadline exactly, in addition to 5ms timer wakes.
+                        let ms = match elapsed.get() {
+                            45 => 48,
+                            48 => 50,
+                            previous => previous + 5,
+                        };
+                        elapsed.set(ms);
+                        let total = ms * 44_100 / 1000 / 512 * 512;
+                        for _ in consumed.get()..total {
+                            if queue.borrow_mut().pop_front().unwrap() == 0.75 {
+                                marked_tail_consumed.set(true);
+                            }
+                        }
+                        consumed.set(total);
+                        let mut player = player.borrow_mut();
+                        player.backdate_eof_quiet_for_test(std::time::Duration::from_millis(ms));
+                        player.tick(&egui::Context::default());
+                        let ended = if looping {
+                            player.current_seek_serial() != serial
+                        } else {
+                            !player.is_playing()
+                        };
+                        if ms == 48 {
+                            checked_48ms.set(true);
+                            assert_eq!(pcm_frames_written.get(), 800);
+                            // At 48ms the device has consumed only 2048 frames, but the
+                            // marked tail ends at frame 1764+800=2564 (consumed at ~70ms).
+                            assert!(!marked_tail_consumed.get());
+                            assert!(!ended, "48ms cuts queued PCM: native={native}, video={video}, looping={looping}");
+                        }
+                        if ms < 88 {
+                            assert!(
+                                !ended,
+                                "EOF before 88ms: native={native}, video={video}, looping={looping}, ms={ms}"
+                            );
+                        }
+                        if ended {
+                            assert!(checked_48ms.get());
+                            assert!(marked_tail_consumed.get(), "EOF must follow physical tail consumption");
+                            assert_eq!(pcm_frames_written.get(), 800);
+                            return Ok(Wake::Stop);
+                        }
+                        assert!(ms < 100, "EOF did not complete");
+                        Ok(Wake::Audio)
+                    },
+                    || start + std::time::Duration::from_millis(elapsed.get()),
+                    || "full timeout",
+                )
+                .unwrap();
+                request.close();
+            }
+        }
+    }
 
-        let serial_before = player.current_seek_serial();
-        player.backdate_eof_quiet_for_test(std::time::Duration::from_millis(49));
-        let _ = player.tick(&egui::Context::default());
-        assert!(player.current_seek_serial() > serial_before);
+    #[test]
+    fn tick_cpu_late_frame_keeps_released_fallback_and_audio_clock_behavior() {
+        for audio_active in [false, true] {
+            let mut player =
+                super::VideoPlayer::stream_ready_disconnected_for_test("late.mp4".into());
+            #[cfg(windows)]
+            {
+                player.native_output = None;
+            }
+            player.clock.set_playing(true);
+            player.clock.set_fallback_anchor(5.0);
+            if audio_active {
+                player.clock.notify_audio_active();
+            } else {
+                player.clock.mark_audio_inactive();
+            }
+            player.first_frame_event_last_epoch = Some(0);
+            player.future_frames.push_back(test_video_frame(0, 4.8));
+            player.tick(&egui::Context::default());
+            let expected = if audio_active { 5.0 } else { 4.8 };
+            assert!((player.clock.now_secs() - expected).abs() < 0.05);
+        }
     }
 
     #[cfg(windows)]
@@ -21546,3 +23229,5 @@ mod tests {
         }));
     }
 }
+
+pub(crate) mod playback_controls;

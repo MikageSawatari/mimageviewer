@@ -62,6 +62,34 @@ pub(crate) fn clamp_playback_speed(speed: f64) -> f64 {
     }
 }
 
+/// Adjacent preset strictly beyond the current value; endpoints do not wrap.
+pub(crate) fn step_playback_speed(current: f64, direction: i32) -> Option<f64> {
+    if !current.is_finite() {
+        return None;
+    }
+    if direction > 0 {
+        PLAYBACK_SPEED_CHOICES
+            .into_iter()
+            .find(|speed| *speed > current + 1.0e-6)
+    } else if direction < 0 {
+        PLAYBACK_SPEED_CHOICES
+            .into_iter()
+            .rev()
+            .find(|speed| *speed < current - 1.0e-6)
+    } else {
+        None
+    }
+}
+
+/// Ascending configured cycle: advance strictly above current, wrapping to the first.
+pub(crate) fn cycle_playback_speed(current: f64, cycle: &[f64]) -> Option<f64> {
+    cycle
+        .iter()
+        .copied()
+        .find(|speed| *speed > current + 1.0e-6)
+        .or_else(|| cycle.first().copied())
+}
+
 pub(crate) fn format_playback_speed(speed: f64) -> String {
     let speed = clamp_playback_speed(speed);
     if (speed.fract()).abs() < 1.0e-6 {
@@ -212,6 +240,8 @@ pub struct AvClock {
     /// 「古い fill_output コールバックが、新たに発生した override を誤クリアする」
     /// race を排除する。
     seek_override_serial: AtomicU64,
+    /// Frame-step request serial; MAX distinguishes unset from initial epoch 0.
+    frame_step_serial: AtomicU64,
     /// Latest serial abandoned before its video frame was displayed.
     interrupted_seek_serial: AtomicU64,
     /// 音声バッファ会計 (pump 残量 + tx queued)。
@@ -233,6 +263,10 @@ pub struct AvClock {
     /// Demux が audio routing を永久に外したことを worker / engine に公開する。
     /// `audio_active` は通常の preroll 中も false なので、lane 喪失とは別の状態。
     audio_lane_lost: AtomicBool,
+    pub(super) audio_output_request:
+        std::sync::OnceLock<Arc<super::audio_device::AudioOutputRequest>>,
+    pub(super) audio_track_selection:
+        std::sync::OnceLock<Arc<super::audio_track_selection::AudioTrackSelection>>,
     /// 測定前の音量ノーマライズなど、再生開始前に audio-pump の処理済み先読みを一時停止する。
     /// true の間は audio-pump が raw→processed 変換を止め、解除後に現行 gain で preroll する。
     audio_preroll_suspended: AtomicBool,
@@ -299,6 +333,41 @@ pub(crate) fn pts_clears_seek_override(frame_pts: f64, now: f64) -> bool {
 /// UI tick から実際の present までのごく小さい遅延と起床誤差を吸収するための
 /// 固定マージン。60fps/120fps で未来フレームを過剰に拾わないよう 1ms に抑える。
 pub(crate) const DISPLAY_LEAD_TOLERANCE_SECS: f64 = 0.001;
+
+#[cfg(test)]
+thread_local! {
+    static AUDIO_OUTPUT_WALL_FOR_TEST: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+fn audio_output_wall_now() -> Instant {
+    #[cfg(test)]
+    if let Some(wall) = AUDIO_OUTPUT_WALL_FOR_TEST.with(|cell| cell.get()) {
+        return wall;
+    }
+    Instant::now()
+}
+
+#[cfg(test)]
+pub(super) fn with_audio_output_wall_for_test<T>(wall: Instant, body: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Instant>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            AUDIO_OUTPUT_WALL_FOR_TEST.with(|cell| cell.set(self.0));
+        }
+    }
+    let _restore = Restore(AUDIO_OUTPUT_WALL_FOR_TEST.with(|cell| cell.replace(Some(wall))));
+    body()
+}
+
+pub(crate) fn fallback_anchor_allowed(
+    pts: f64,
+    now: f64,
+    seeking: bool,
+    first_of_serial: bool,
+) -> bool {
+    pts_clears_seek_override(pts, now)
+        && (seeking || first_of_serial || pts <= now + DISPLAY_LEAD_TOLERANCE_SECS)
+}
 
 /// `clear_seek_target_override` の 4 通りの結果を 1 つの perf event で記録するヘルパ。
 /// `crate::perf::is_enabled()` が false なら何もせず即 return (= 引数の評価コスト
@@ -376,6 +445,7 @@ impl AvClock {
             seek_serial,
             seek_target_override_bits: AtomicU64::new(SEEK_NONE),
             seek_override_serial: AtomicU64::new(0),
+            frame_step_serial: AtomicU64::new(u64::MAX),
             interrupted_seek_serial: AtomicU64::new(0),
             audio_bookkeeping: AudioBookkeeping::new(),
             playback_speed_bits: AtomicU64::new(1.0_f64.to_bits()),
@@ -383,6 +453,8 @@ impl AvClock {
             audio_tx_accounting_epoch: AtomicU64::new(0),
             audio_active: AtomicBool::new(false),
             audio_lane_lost: AtomicBool::new(false),
+            audio_output_request: std::sync::OnceLock::new(),
+            audio_track_selection: std::sync::OnceLock::new(),
             audio_preroll_suspended: AtomicBool::new(false),
             demux_exhausted: AtomicBool::new(false),
             decode_failed: AtomicBool::new(false),
@@ -461,8 +533,17 @@ impl AvClock {
     }
 
     pub fn add_audio_tx_queued_secs_for_epoch(&self, delta_secs: f64, epoch: u64) {
-        if self.audio_tx_accounting_epoch() == epoch {
-            self.add_audio_tx_queued_secs(delta_secs);
+        // This accounting entry alone takes request.inner; callers hold no AudioBuffer.
+        // Render/pump clock publication methods below never reenter the request.
+        let update = || {
+            if self.audio_tx_accounting_epoch() == epoch {
+                self.add_audio_tx_queued_secs(delta_secs);
+            }
+        };
+        if let Some(request) = self.audio_output_request.get() {
+            request.if_ready(update);
+        } else {
+            update();
         }
     }
 
@@ -505,7 +586,7 @@ impl AvClock {
     /// 次のリファクタ機会に cap 撤去を再検討する。
     pub fn set_audio_pts(&self, pts_secs: f64) {
         let prev = self.master_clock.anchor();
-        let wall = Instant::now();
+        let wall = audio_output_wall_now();
         let prev_audio_pts = if matches!(prev.source, ClockSource::Audio) {
             prev.pts_secs
         } else {
@@ -574,7 +655,7 @@ impl AvClock {
     ///   その間は新 latency 基準で映像位置が表示される (= 厳密には 300ms 以内
     ///   ずれる可能性あり、許容)
     pub fn set_audio_pts_jump(&self, pts_secs: f64) {
-        let wall = Instant::now();
+        let wall = audio_output_wall_now();
         let pts = pts_secs.max(0.0);
         self.write_audio_anchor_at(pts, wall);
     }
@@ -597,6 +678,19 @@ impl AvClock {
         self.master_clock.set_anchor(
             ClockAnchor::frozen_at(pts_secs.max(0.0)).with_speed(self.playback_speed()),
         );
+    }
+
+    #[cfg(test)]
+    pub(super) fn anchor_pts_for_test(&self) -> f64 {
+        self.master_clock.anchor().pts_secs
+    }
+
+    #[cfg(test)]
+    pub(super) fn freeze_anchor_for_test(&self) {
+        // Preserve the actual AvClock anchor PTS and playing flag; suppress only
+        // wall extrapolation so headless boundary ticks read an exact position.
+        let pts = self.master_clock.anchor().pts_secs;
+        self.set_paused_position(pts);
     }
 
     /// **EngineActor 専用**: `Buffering` / `Seeking` / `Loading` / `Paused` / `Eof` の
@@ -1088,10 +1182,27 @@ impl AvClock {
     /// 現在表示中の基準 PTS。UI の seek override は base に固定し、decoder が
     /// 実際に表示した 1 枚の PTS で後から張り直す。
     pub fn request_frame_step_seek(&self, seek_start_secs: f64, base_secs: f64, direction: i32) {
+        self.request_frame_step_seek_with_before_publish(
+            seek_start_secs,
+            base_secs,
+            direction,
+            || {},
+        );
+    }
+
+    pub(super) fn request_frame_step_seek_with_before_publish(
+        &self,
+        seek_start_secs: f64,
+        base_secs: f64,
+        direction: i32,
+        before_publish: impl FnOnce(),
+    ) {
         let seek_start = seek_start_secs.max(0.0);
         let base = base_secs.max(0.0);
         let direction = direction.signum();
         let new_serial = self.begin_seek_audio_eos(base);
+        self.frame_step_serial.store(new_serial, Ordering::Release);
+        before_publish();
         let mut guard = self.seek_request.lock().unwrap();
         *guard = Some(SeekRequest {
             target_secs: seek_start,
@@ -1116,6 +1227,13 @@ impl AvClock {
                 ],
             );
         }
+    }
+
+    /// Only a still-pending override owned by this frame-step frame qualifies.
+    pub fn is_pending_frame_step(&self, serial: u64) -> bool {
+        self.is_seeking()
+            && self.seek_override_serial.load(Ordering::Acquire) == serial
+            && self.frame_step_serial.load(Ordering::Acquire) == serial
     }
 
     /// 現在 seek の override が立っているか (= seek 完了待ち)。tick が EOF 検出を
@@ -1510,6 +1628,82 @@ mod tests {
     use std::sync::atomic::AtomicU64;
 
     #[test]
+    fn pending_frame_step_requires_live_override_and_matching_serial() {
+        let clock = AvClock::new(1.0, Arc::new(AtomicU64::new(0)));
+        clock
+            .seek_target_override_bits
+            .store(0.0_f64.to_bits(), Ordering::Release);
+        assert!(!clock.is_pending_frame_step(0));
+        clock.clear_seek_target_override(0);
+        clock.request_seek(10.0);
+        assert!(!clock.is_pending_frame_step(clock.current_seek_serial()));
+        clock.request_frame_step_seek_with_before_publish(0.0, 10.0, -1, || {
+            assert!(clock.is_pending_frame_step(clock.current_seek_serial()));
+        });
+        let serial = clock.current_seek_serial();
+        assert!(clock.is_pending_frame_step(serial));
+        clock.clear_seek_target_override(serial);
+        assert!(!clock.is_pending_frame_step(serial));
+        clock.request_seek(10.0);
+        assert!(!clock.is_pending_frame_step(serial));
+    }
+
+    #[test]
+    fn frame_step_resume_audio_callbacks_hold_forward_picture_and_track_reverse_audio() {
+        use crate::video::{PlaybackStartOrigin, VideoPlayer};
+        for (direction, picture_pts) in [(1, 10.04_f64), (-1, 9.96)] {
+            let player = VideoPlayer::stream_ready_disconnected_for_test("step-clock.mp4".into());
+            player.set_position_for_test(10.0);
+            player.set_last_displayed_pts_for_test(10.0);
+            player.step_frame(direction);
+            // Models presentation with the seek override manually cleared.
+            player.complete_frame_step_for_test(10.0, picture_pts);
+            assert_eq!(player.position(), picture_pts);
+            player.set_playing_with_origin(true, PlaybackStartOrigin::UserPlay);
+            let clock = &player.clock;
+            let initial = clock.master_clock.anchor();
+            assert_eq!(initial.pts_secs, picture_pts.max(10.0));
+            assert_eq!(initial.source, ClockSource::Audio);
+            for millis in [0, 10, 20, 30, 40, 50, 80] {
+                let elapsed = std::time::Duration::from_millis(millis);
+                let audio_pts = 10.0 + elapsed.as_secs_f64();
+                with_audio_output_wall_for_test(initial.wall_at_anchor + elapsed, || {
+                    clock.set_audio_pts(audio_pts);
+                });
+                let anchor = clock.master_clock.anchor();
+                // Check anchor PTS, not now_secs(): the latter extrapolates
+                // between callbacks and is not the monotonic guarantee.
+                assert!(
+                    (anchor.pts_secs - picture_pts.max(audio_pts)).abs() < 1e-9,
+                    "direction={direction}, audio={audio_pts}, anchor={anchor:?}"
+                );
+                assert_eq!(anchor.source, ClockSource::Audio);
+            }
+        }
+    }
+
+    #[test]
+    fn fallback_anchor_allowed_table_preserves_seek_first_and_late_frames() {
+        for seeking in [false, true] {
+            for first in [false, true] {
+                for (pts, near, eligible) in [
+                    (11.0, false, true),
+                    (10.001, true, true),
+                    (10.0, true, true),
+                    (9.5, true, true),
+                    (9.25, true, true),
+                    (9.249, true, false),
+                ] {
+                    assert_eq!(
+                        fallback_anchor_allowed(pts, 10.0, seeking, first),
+                        eligible && (seeking || first || near),
+                        "pts={pts}, seeking={seeking}, first={first}"
+                    );
+                }
+            }
+        }
+    }
+    #[test]
     fn seek_request_test_ownership_blocks_only_demux_consumption() {
         let clock = AvClock::new(1.0, Arc::new(AtomicU64::new(0)));
         clock.request_seek(5.0);
@@ -1753,5 +1947,52 @@ mod tests {
         assert!((clock.now_secs() - 0.0).abs() < 1.0e-9);
         std::thread::sleep(std::time::Duration::from_millis(20));
         assert!((clock.now_secs() - 0.0).abs() < 1.0e-9);
+    }
+}
+
+#[cfg(test)]
+mod playback_speed_step_tests {
+    use super::*;
+
+    #[test]
+    fn playback_speed_cycle_off_grid_wrap_and_tolerance() {
+        let cycle = [1.0, 1.5, 2.0];
+        for (current, expected) in [
+            (0.5, 1.0),
+            (1.0, 1.5),
+            (1.25, 1.5),
+            (1.5, 2.0),
+            (2.0, 1.0),
+            (3.0, 1.0),
+            (1.5 - 0.5e-6, 2.0),
+            (1.5000000001, 2.0),
+            (2.0 - 0.5e-6, 1.0),
+        ] {
+            assert_eq!(cycle_playback_speed(current, &cycle), Some(expected));
+        }
+        assert_eq!(cycle_playback_speed(1.0, &[]), None);
+    }
+
+    #[test]
+    fn adjacent_presets_stop_at_endpoints() {
+        for pair in PLAYBACK_SPEED_CHOICES.windows(2) {
+            assert_eq!(step_playback_speed(pair[0], 1), Some(pair[1]));
+            assert_eq!(step_playback_speed(pair[1], -1), Some(pair[0]));
+        }
+        assert_eq!(step_playback_speed(3.0, 1), None);
+        assert_eq!(step_playback_speed(0.5, -1), None);
+        assert_eq!(step_playback_speed(1.0, 0), None);
+    }
+
+    #[test]
+    fn off_grid_values_and_epsilon_use_strict_adjacent_preset() {
+        assert_eq!(step_playback_speed(0.25, 1), Some(0.5));
+        assert_eq!(step_playback_speed(4.0, -1), Some(3.0));
+        assert_eq!(step_playback_speed(1.1, 1), Some(1.25));
+        assert_eq!(step_playback_speed(1.1, -1), Some(1.0));
+        assert_eq!(step_playback_speed(1.0 - 0.5e-6, 1), Some(1.25));
+        assert_eq!(step_playback_speed(1.0 + 0.5e-6, -1), Some(0.75));
+        assert_eq!(step_playback_speed(f64::NAN, 1), None);
+        assert_eq!(step_playback_speed(f64::INFINITY, -1), None);
     }
 }

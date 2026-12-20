@@ -25,6 +25,7 @@
 Sol だけの指摘が 0 件・Astra は Sol の指摘を全部含めてさらに多く (§1.1113 では Sol が見落とした P1 も) 見つけたため、
 利用者の了承「はい。頼んでOKです」で独立レビューを Astra / high に替えた。時間とトークンはほぼ同じ。)
 Opusは指摘と検証結果を確認して検収する。Opus自身の確認だけで独立レビューを代替しない。
+Claude の枠の節約 (2026-12-19 利用者決定): 指摘の真偽の下調べは agy、手順どおりの作業は Sonnet の下請けに回す。詳細は [docs/agy-cli-usage.md](docs/agy-cli-usage.md) §21。
 重要な所有境界・非同期・複数ウィンドウの設計は、実装前にもAstraの独立レビューを受ける。
 実装者は指示の主要な前提をコードで確認し、矛盾があれば設計担当へ返す。
 難しい構造設計、原因未解明の不具合、設計担当とレビュー担当の重要な見解相違に限り、
@@ -64,7 +65,7 @@ Codexへの実装委任とレビュー依頼は別の担当・会話で扱い、
 | 補正 / プリセット / AI アップスケール / 消しゴム | [docs/preset-and-adjustment.md](docs/preset-and-adjustment.md) |
 | 補正レイヤー / ローカル調整 / レイヤー合成 | [docs/local-adjustment-layer-v1.1.0-plan.md](docs/local-adjustment-layer-v1.1.0-plan.md) と [docs/local-adjust-filter-candidates.md](docs/local-adjust-filter-candidates.md) |
 | キーボード操作 / ショートカット / `consume_key` / `key_pressed` / native VK 判定 | [docs/keymap-spec.md](docs/keymap-spec.md) と [docs/key-customization-impl-plan.md](docs/key-customization-impl-plan.md)。新しいキー操作は原則 `KeyAction` + keymap helper 経由にする |
-| UI の見た目・配色を変える修正 | [docs/ui-snapshot-policy.md](docs/ui-snapshot-policy.md) (egui_kittest スナップショットの更新手順) |
+| UI の見た目・配色を変える修正 | [docs/ui-snapshot-policy.md](docs/ui-snapshot-policy.md) (egui_kittest スナップショットの更新手順)。レビューは [docs/ui-review-checklist.md](docs/ui-review-checklist.md) (画像を先に見せる手順とチェックリスト) |
 | **detached viewer / F12 別ウィンドウ / 複数ウィンドウ** | [docs/detached-rework-plan.md](docs/detached-rework-plan.md) ⚠️ **リワーク中につき凍結ルールあり** (下の「Detached viewer リワーク中のルール」参照) |
 
 **設計を変えたら該当ドキュメントも同時に更新する** (下の「公開文書の必須規則」と [docs/public-wording-policies.md](docs/public-wording-policies.md) の「コード修正時のドキュメント同時更新」参照)。

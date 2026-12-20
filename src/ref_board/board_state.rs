@@ -188,6 +188,7 @@ pub(crate) enum Gesture {
         item: ItemId,
         tool: super::marks::Tool,
         drag: Option<super::marks::MarkDrag>,
+        style_open: bool,
     },
     Moving(Drag),
     Resizing(Drag, ResizeKind),
@@ -400,6 +401,7 @@ pub(crate) enum Command {
         origin: Origin,
         position: PlacePosition,
     },
+    SetMarkStyle(super::marks::MarkStyleChoice),
     MarkTool {
         item: ItemId,
         tool: super::marks::Tool,
@@ -863,6 +865,7 @@ pub(crate) struct BoardState {
     grips: std::collections::HashMap<u32, geometry::GripMetrics>,
     capture_serial: u64,
     memo_serial: u64,
+    mark_style: super::marks::MarkStyle,
     right_menu_press: RightMenuPress,
     pointer: PointerObservation,
     paste: PasteState,
@@ -915,6 +918,7 @@ impl BoardState {
             grips: std::collections::HashMap::new(),
             capture_serial: 0,
             memo_serial: 0,
+            mark_style: super::marks::MarkStyle::default(),
             right_menu_press: RightMenuPress::Idle,
             pointer: PointerObservation {
                 item: None,
@@ -1129,11 +1133,16 @@ impl BoardState {
         };
         effects.push(Effect::EndMemoEdit(session));
         if let Some(text) = text {
-            if let super::memo::Target::TextMark { at, size } = edit.target {
+            if let super::memo::Target::TextMark { at, size, color } = edit.target {
                 if !text.is_empty() {
                     self.append_mark(
                         edit.item,
-                        super::marks::Mark::Text { at, size, text },
+                        super::marks::Mark::Text {
+                            at,
+                            size,
+                            text,
+                            color,
+                        },
                         effects,
                     );
                 }
@@ -1974,6 +1983,11 @@ impl BoardState {
 
     fn command(&mut self, command: Command, effects: &mut Vec<Effect>) {
         match command {
+            Command::SetMarkStyle(choice) => {
+                if self.can_edit() && self.modal == ModalState::None {
+                    self.apply_mark_style(choice);
+                }
+            }
             Command::MarkTool { item, tool } => self.select_mark_tool(item, tool, effects),
             Command::RemoveLastMark(item) => {
                 if self.can_edit()
@@ -2702,10 +2716,16 @@ impl BoardState {
     fn release_pointer(&mut self, effects: &mut Vec<Effect>) {
         match std::mem::take(&mut self.gesture) {
             Gesture::Idle => {}
-            Gesture::Marking { item, tool, drag } => {
+            Gesture::Marking {
+                item,
+                tool,
+                drag,
+                style_open,
+            } => {
                 self.gesture = Gesture::Marking {
                     item,
                     tool,
+                    style_open,
                     drag: None,
                 };
                 effects.push(Effect::PreviewMark { item, mark: None });
@@ -2741,10 +2761,16 @@ impl BoardState {
 
     fn capture_lost(&mut self, effects: &mut Vec<Effect>) {
         match std::mem::take(&mut self.gesture) {
-            Gesture::Marking { item, tool, .. } => {
+            Gesture::Marking {
+                item,
+                tool,
+                style_open,
+                ..
+            } => {
                 self.gesture = Gesture::Marking {
                     item,
                     tool,
+                    style_open,
                     drag: None,
                 };
                 effects.push(Effect::PreviewMark { item, mark: None });

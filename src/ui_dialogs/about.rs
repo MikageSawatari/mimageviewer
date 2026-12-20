@@ -69,6 +69,15 @@ fn draw_ai_colorize_credits(ui: &mut egui::Ui) {
     ui.label(
         r"モデルの LICENSE と NOTICE は、データフォルダ内の addons\sana-colorize\ に保存されます。",
     );
+    ui.label("追加モデル: Manga Light Colorizer V6 (CC BY-NC-SA 4.0、作者: sharky172)。");
+    ui.label("本体には同梱せず、利用者の操作で mImageViewer の GitHub Releases から取得します。");
+    ui.hyperlink_to(
+        "入手元: Hugging Face sharky172/manga-light-colorizer",
+        "https://huggingface.co/sharky172/manga-light-colorizer",
+    );
+    ui.label(
+        r"モデルの LICENSE と NOTICE は、データフォルダ内の addons\light-v6-colorize\ に保存されます。",
+    );
 }
 
 fn draw_license_text(ui: &mut egui::Ui, title: &str, id: &str, text: &str) {
@@ -333,7 +342,7 @@ impl App {
                 {
                     ui.label("Real-ESRGAN x4plus・Anime 6B は高画質モードの追加モデルです。取得するモデルのライセンスと来歴は、モデルに付属する LICENSE・NOTICE に記載しています。");
                     ui.hyperlink_to("2xNomosUni の配布元 (Philip Hofmann / Phhofm)", "https://github.com/Phhofm/models/releases/tag/2xNomosUni_esrgan_multijpg");
-                    ui.label("2xNomosUni は作者が配布した ONNX を変換・変更せずに使用しています。");
+                    ui.label("2xNomosUni は DirectML では作者が配布した ONNX を変換・変更せずに使い、TensorRT では mImageViewer が変換したエンジンを使います。追加の学習は行っていません。");
                     ui.add_space(8.0);
                     draw_miv_sound_credits(ui);
                 }
@@ -401,6 +410,10 @@ impl App {
                 ui.label(egui::RichText::new("任意で追加できる白黒漫画モデル").strong());
                 crate::ui_mangajanai::draw_credits(ui);
                 ui.label("モデルの LICENSE・LICENSE-1.0.0・NOTICE は、環境設定の「白黒漫画モデル」から保存先フォルダを開いて確認できます。");
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("標準モデル用の TensorRT パック").strong());
+                ui.label("mImageViewer が標準モデルを TensorRT 用に変換したエンジンを含みます。追加の学習は行っていません。変換元の著作権とライセンスは各モデルの作者に帰属します。");
+                ui.label("パックの保存先の NOTICE-models.txt に各モデルの帰属と変更内容、LICENSE-models.txt にライセンスの本文または参照先を記載しています。");
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("白黒漫画モデル用の TensorRT エンジン").strong());
                 crate::ui_mangajanai::draw_trt_credits(ui);
@@ -517,13 +530,21 @@ mod tests {
     fn ai_colorize_about_credits_show_license_and_notice_location() {
         use egui_kittest::kittest::Queryable;
         let mut harness = crate::test_ui::builder()
-            .with_size(eframe::egui::vec2(600.0, 160.0))
+            .with_size(eframe::egui::vec2(600.0, 340.0))
             .with_context_setup(crate::ui_fonts::configure_fonts)
             .build_ui(super::draw_ai_colorize_credits);
         harness.run();
         harness.get_by_label("AI 着色");
         harness.get_by_label("追加モデル: Sana Manga Coloring v1 (Apache License 2.0)。");
         harness.get_by_label(r"モデルの LICENSE と NOTICE は、データフォルダ内の addons\sana-colorize\ に保存されます。");
+        harness.get_by_label(
+            "追加モデル: Manga Light Colorizer V6 (CC BY-NC-SA 4.0、作者: sharky172)。",
+        );
+        harness.get_by_label(
+            "本体には同梱せず、利用者の操作で mImageViewer の GitHub Releases から取得します。",
+        );
+        harness.get_by_label("入手元: Hugging Face sharky172/manga-light-colorizer");
+        harness.get_by_label(r"モデルの LICENSE と NOTICE は、データフォルダ内の addons\light-v6-colorize\ に保存されます。");
     }
 
     #[test]

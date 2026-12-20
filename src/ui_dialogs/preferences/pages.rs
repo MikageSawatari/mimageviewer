@@ -260,6 +260,8 @@ fn draw_image_folder_book_setting(
 }
 
 pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    let shortcut_cache = state.command_keymap();
+    let shortcut_keymap = &shortcut_cache.keymap;
     if state.transfer_feedback.is_some() {
         super::transfer::render_transfer_feedback(ui, state.transfer_feedback.as_ref());
         ui.separator();
@@ -328,10 +330,15 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
     });
     ui.add_space(12.0);
     ui.label(
-        egui::RichText::new(
-            "画像の余白色と動画の余白色は「表示 › 閲覧表示」で変更できます。\n\
-             Shift+B キーは透過画像内の背景だけを循環します (黒 → 白 → 市松)。",
-        )
+        egui::RichText::new(format!(
+            "画像の余白色と動画の余白色は「表示 › 閲覧表示」で変更できます。{}",
+            shortcut_keymap
+                .ui_chord_label(crate::keymap::KeyAction::FsBgCycle)
+                .map(|key| format!(
+                    "\n{key} キーは透過画像内の背景だけを循環します (黒 → 白 → 市松)。"
+                ))
+                .unwrap_or_default()
+        ))
         .weak(),
     );
 
@@ -346,9 +353,11 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
             egui::RichText::new(
                 "画像を見るときの自動アップスケール・ノイズ除去と、白黒漫画モデル・AI 着色に効きます。\n\
              表示が重い、オンボード GPU、低スペック環境では「なし」を推奨します。\n\
-             軽量は高速汎用と漫画トーン保持モデルのみを使用し、ノイズ除去は実行しません。\n\
-             高画質では写真・イラスト・質感保持モデルとノイズ除去、白黒漫画モデルと AI 着色も使えます。\n\
-             追加モデルが無い場合は、確定後に取得の画面が開きます。\n\
+             軽量では高速汎用・漫画トーン保持モデルと AI 着色 (V6) を使えます。ノイズ除去は実行しません。\n\
+             高画質では写真・イラスト・質感保持モデルとノイズ除去、白黒漫画モデルと AI 着色 (Sana / V6) も使えます。\n\
+             AI 着色の Sana モデルには「高画質」が必要です。\n\
+             「高画質」を選び、その追加モデルが無い場合は、確定後に取得の画面が開きます。\n\
+             AI 着色のモデルは補正パネルか、拡張と診断の「AI 着色モデル」から別に追加します。\n\
              消しゴムや補正の被写体マスクなど編集ツールの AI、動画アップスケールは\n\
              この設定の影響を受けません。",
             )
@@ -379,7 +388,7 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
         ui.indent("viewer_mode_full_feature", |ui| {
         ui.label(
             egui::RichText::new(
-                "フル機能を使えますが、画像/動画はメインウィンドウまたは 1 つの別ウィンドウ表示（F12 で切り替え）します。フルスクリーンへの切り替え（F11）も可能です。",
+                format!("フル機能を使えますが、画像/動画はメインウィンドウまたは 1 つの別ウィンドウ表示{window_key}します。フルスクリーンへの切り替え{fullscreen_key}も可能です。", window_key = shortcut_keymap.ui_hint_prefix(KeyAction::ToggleDetachedViewerMode, "（", " で切り替え）"), fullscreen_key = shortcut_keymap.ui_hint_prefix(KeyAction::FsToggleWindowMode, "（", "）")),
             )
             .weak(),
         );
@@ -410,7 +419,7 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
             );
             ui.label(
                 egui::RichText::new(
-                    "動画/音声を独立したメディアウィンドウで再生し、再生を続けたままメインウィンドウで画像を閲覧できます。F12 でメインウィンドウ表示との切り替えができます。",
+                    format!("動画/音声を独立したメディアウィンドウで再生し、再生を続けたままメインウィンドウで画像を閲覧できます。{window_hint}", window_hint = shortcut_keymap.ui_hint_prefix(KeyAction::ToggleDetachedViewerMode, "", " でメインウィンドウ表示との切り替えができます。")),
                 )
                 .weak(),
             );
@@ -425,15 +434,10 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
             "複数ウィンドウ（編集機能なし）",
         );
         ui.indent("viewer_mode_multi_window", |ui| {
-        ui.label(
-            egui::RichText::new(
-                "画像を開くたびに、新しいウィンドウで開きます。閲覧中心の方のためのモードです。動画/音声は 1 つのメディアウィンドウで再生します。フルスクリーンへの切り替え（F11）も可能です。",
-            )
-            .weak(),
-        );
-        ui.add_space(4.0);
-        draw_image_folder_book_setting(ui, state, true);
-    });
+            ui.label(egui::RichText::new(shortcut_keymap.multi_window_viewer_description()).weak());
+            ui.add_space(4.0);
+            draw_image_folder_book_setting(ui, state, true);
+        });
 
         ui.label(
         egui::RichText::new(
@@ -2189,6 +2193,9 @@ pub(super) fn draw_page_count_settings(ui: &mut egui::Ui, settings: &mut setting
 }
 
 pub(super) fn page_slideshow(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    let shortcut_cache = state.command_keymap();
+    let shortcut_keymap = &shortcut_cache.keymap;
+
     anchored(ui, state, "slideshow/interval", |ui, state| {
         ui.horizontal(|ui| {
             let label = ui.label("ページ送り間隔:");
@@ -2283,7 +2290,7 @@ pub(super) fn page_slideshow(ui: &mut egui::Ui, state: &mut PreferencesState) {
 
         ui.add_space(6.0);
         ui.label(
-            egui::RichText::new("フルスクリーンで S キーまたは ▶ ボタンで開始 / 停止。上部の「…」からも設定を変更できます")
+            egui::RichText::new(format!("フルスクリーンで {slideshow_key} ▶ ボタンで開始 / 停止。上部の「…」からも設定を変更できます", slideshow_key = shortcut_keymap.ui_chord_label(KeyAction::FsSlideshow).map(|key| format!("{key} キーまたは")).unwrap_or_default()))
                 .size(11.0)
                 .color(hint),
         );
@@ -2309,12 +2316,12 @@ fn bake_stage_rows() -> [(&'static str, BakeStageField, &'static str); 5] {
         (
             "エクスポート (1 枚)",
             |s| &mut s.bake_stage_export,
-            "フルスクリーンの Ctrl+E",
+            "フルスクリーン",
         ),
         (
             "エクスポート (まとめて)",
             |s| &mut s.bake_stage_export_batch,
-            "一覧で選んでの Ctrl+E",
+            "一覧で選んで",
         ),
         (
             "外部ツール",
@@ -2330,6 +2337,8 @@ fn bake_stage_rows() -> [(&'static str, BakeStageField, &'static str); 5] {
 }
 
 fn page_bake_stage_body(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    let shortcut_cache = state.command_keymap();
+    let shortcut_keymap = &shortcut_cache.keymap;
     use crate::bake_stage::BakeStage;
 
     ui.heading("書き出しの焼き込み");
@@ -2356,6 +2365,17 @@ fn page_bake_stage_body(ui: &mut egui::Ui, state: &mut PreferencesState) {
             ui.end_row();
 
             for (name, field, hint) in rows {
+                let action = match name {
+                    "エクスポート (1 枚)" => Some(crate::keymap::KeyAction::FsExport),
+                    "エクスポート (まとめて)" => {
+                        Some(crate::keymap::KeyAction::GridExportSelection)
+                    }
+                    _ => None,
+                };
+                let hint = action
+                    .and_then(|action| shortcut_keymap.ui_chord_label(action))
+                    .map(|key| format!("{hint}の {key}"))
+                    .unwrap_or_else(|| hint.to_owned());
                 ui.label(name).on_hover_text(hint);
                 let current = *field(&mut state.settings);
                 for stage in BakeStage::ALL {
@@ -2556,7 +2576,14 @@ fn page_clipboard_capture_controls(
 }
 
 pub(super) fn page_capture(ui: &mut egui::Ui, state: &mut PreferencesState) {
-    ui.label("Ctrl+S で保存するキャプチャの形式と保存先を設定します。");
+    let shortcut_cache = state.command_keymap();
+    let shortcut_keymap = &shortcut_cache.keymap;
+    ui.label(
+        shortcut_keymap
+            .ui_chord_label(crate::keymap::KeyAction::FsCapture)
+            .map(|key| format!("{key} で保存するキャプチャの形式と保存先を設定します。"))
+            .unwrap_or_default(),
+    );
     ui.add_space(8.0);
 
     anchored(ui, state, "capture/format", |ui, state| {
@@ -2816,7 +2843,7 @@ pub(super) fn page_mouse_buttons(ui: &mut egui::Ui, state: &mut PreferencesState
         crate::settings::FullscreenPrimaryClickMode::DoubleClickClose,
         "クリックでは送らず、ダブルクリックで閉じる",
     );
-    ui.small("画像の閲覧中のマウスの左クリックに適用します。動画・編集中・360 度表示のクリックと、タッチのタップは変わりません。拡大・移動・回転した表示では、ダブルクリックでまず表示を戻します。");
+    ui.small("画像の閲覧中のマウスの左クリックに適用します。動画・編集中・360 度表示のクリックと、タッチのタップは変わりません。拡大・移動・回転した表示では、ダブルクリックでまず表示を戻します。動画のクリックは 環境設定 → 動画 で変えられます。");
     ui.add_space(8.0);
     ui.separator();
     ui.add_space(8.0);
@@ -3391,7 +3418,7 @@ fn chord_assignment_candidate_label(
 fn key_action_detail_label(action: KeyAction) -> &'static str {
     match action {
         KeyAction::FsPageOverviewToggle => {
-            "ページ一覧の表示切替。O キーと同じ操作。もう一度実行すると一覧を閉じ、元のページ表示に戻ります。"
+            "ページ一覧の表示切替。もう一度実行すると一覧を閉じ、元のページ表示に戻ります。"
         }
         _ => action.description(),
     }
@@ -8362,6 +8389,434 @@ fn draw_ai_gpu_info(
 /// The page owns the displayed title; the shared editor and fixtures reuse it.
 pub(super) const UPSCALE_SELECT_HEADING: &str = "条件でモデルを選ぶ";
 
+#[derive(Debug, PartialEq, Eq)]
+enum CurrentBackendNote {
+    PackUnavailable,
+    ChangePending,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct CurrentBackendLine {
+    label: &'static str,
+    note: Option<CurrentBackendNote>,
+}
+
+/// 保存済みの owner の段階を表示する。下書きで未導入の TensorRT を選ぶ場合は
+/// 従来どおり未導入の注記を優先し、変更待ちの注記は出さない。I/O・状態取得はしない。
+fn trt_current_backend_label(
+    state: &PreferencesState,
+    selected: crate::ai::AiBackend,
+) -> CurrentBackendLine {
+    use crate::ai::trt_worker_lifecycle::TrtWorkerPhase;
+
+    if selected == crate::ai::AiBackend::TensorRt && !state.trt_pack_installed {
+        return CurrentBackendLine {
+            label: "現在動作中: DirectML",
+            note: Some(CurrentBackendNote::PackUnavailable),
+        };
+    }
+    let label = match state.trt_worker_phase {
+        TrtWorkerPhase::Attached => "現在動作中: TensorRT (ワーカー稼働中)",
+        TrtWorkerPhase::Starting => "現在動作中: TensorRT (起動中)",
+        TrtWorkerPhase::Eligible if state.trt_pack_installed => {
+            "現在動作中: TensorRT (対応する AI 処理のときに起動します)"
+        }
+        TrtWorkerPhase::Disabled | TrtWorkerPhase::Eligible | TrtWorkerPhase::Failed => {
+            "現在動作中: DirectML"
+        }
+    };
+    CurrentBackendLine {
+        label,
+        note: state
+            .ai_backend_change_pending(selected)
+            .then_some(CurrentBackendNote::ChangePending),
+    }
+}
+
+fn draw_trt_current_backend(
+    ui: &mut egui::Ui,
+    state: &PreferencesState,
+    selected: crate::ai::AiBackend,
+) {
+    let line = trt_current_backend_label(state, selected);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(line.label);
+        match line.note {
+            Some(CurrentBackendNote::PackUnavailable) => {
+                ui.colored_label(
+                    egui::Color32::from_rgb(220, 160, 50),
+                    "(パックが未インストールのため TensorRT は使用されません)",
+                );
+            }
+            Some(CurrentBackendNote::ChangePending) => {
+                ui.colored_label(
+                    egui::Color32::from_rgb(120, 180, 220),
+                    "(OK を押すと反映、再起動不要)",
+                );
+            }
+            None => {}
+        }
+    });
+}
+
+fn trt_pack_update_message(state: &PreferencesState) -> Option<&'static str> {
+    if !state.trt_pack_installed {
+        return None;
+    }
+    let engines = state.trt_builtin_engines.as_deref()?;
+    if crate::ai::model_catalog::TRT_WORKER_MODELS
+        .iter()
+        .all(|kind| engines.contains(*kind))
+    {
+        return None;
+    }
+    if engines.engine_set == Some(crate::ai::trt_engine_table::ENGINE_SET_ALL_STANDARD) {
+        Some(
+            "TensorRT のエンジンのファイルが足りません。パックを更新すると直ります。\n(最大 約 151 MB)",
+        )
+    } else {
+        Some(
+            "パックの更新があります。更新すると「高速汎用」と「写真 (2 倍)」も TensorRT で動きます (約 151 MB)",
+        )
+    }
+}
+
+fn draw_trt_pack_update(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    if let Some(message) = trt_pack_update_message(state) {
+        ui.label(message);
+        if ui.button("パックを更新").clicked() {
+            state.trt_install_requested =
+                Some(crate::ai::tensorrt_installer::InstallOperation::Update);
+        }
+    }
+}
+
+#[cfg(test)]
+mod trt_stage2c_preferences_tests {
+    use super::*;
+
+    fn state(engine_set: Option<u32>, missing: bool) -> PreferencesState {
+        let mut state = PreferencesState::for_trt_ui_test(&crate::settings::Settings::default());
+        state.trt_pack_installed = true;
+        let mut engines = crate::ai::tensorrt_pack::BuiltinEngineSet::for_test(engine_set);
+        if missing {
+            engines.usable_kinds.pop();
+        }
+        state.trt_builtin_engines = Some(std::sync::Arc::new(engines));
+        state
+    }
+
+    #[test]
+    fn trt_update_guidance_distinguishes_legacy_missing_files_complete_and_pending() {
+        for engine_set in [None, Some(99)] {
+            assert_eq!(
+                trt_pack_update_message(&state(engine_set, false)),
+                Some(
+                    "パックの更新があります。更新すると「高速汎用」と「写真 (2 倍)」も TensorRT で動きます (約 151 MB)"
+                )
+            );
+        }
+        assert_eq!(
+            trt_pack_update_message(&state(Some(2), true)),
+            Some(
+                "TensorRT のエンジンのファイルが足りません。パックを更新すると直ります。\n(最大 約 151 MB)"
+            )
+        );
+        assert_eq!(trt_pack_update_message(&state(Some(2), false)), None);
+        let mut pending = state(None, false);
+        pending.trt_builtin_engines = None;
+        assert_eq!(trt_pack_update_message(&pending), None);
+        pending = state(None, false);
+        pending.trt_pack_installed = false;
+        assert_eq!(trt_pack_update_message(&pending), None);
+    }
+
+    #[test]
+    fn trt_update_button_requests_update_without_changing_draft() {
+        use egui_kittest::kittest::Queryable;
+        let mut draft = state(None, false);
+        draft.settings.ai_backend = Some("tensorrt".into());
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(560., 180.))
+            .build_ui_state(
+                |root, state| {
+                    egui::CentralPanel::default().show(root, |ui| draw_trt_pack_update(ui, state));
+                },
+                draft,
+            );
+        harness.run();
+        harness.get_by_label("パックを更新").click();
+        harness.run();
+        assert_eq!(
+            harness.state().trt_install_requested,
+            Some(crate::ai::tensorrt_installer::InstallOperation::Update)
+        );
+        assert_eq!(
+            harness.state().settings.ai_backend.as_deref(),
+            Some("tensorrt")
+        );
+    }
+
+    mod gpu_tests {
+        fn snapshot(name: &str, missing: bool, theme: crate::os_theme::ResolvedTheme) {
+            let mut state = super::state(if missing { Some(2) } else { None }, missing);
+            let mut ready = false;
+            let mut harness = crate::test_ui::builder()
+                .with_size(egui::vec2(560., 180.))
+                .build_ui(move |root| {
+                    crate::test_ui::full_viewport_ui(root, |root| {
+                        crate::os_theme::apply_resolved(root.ctx(), theme);
+                        if !ready {
+                            crate::ui_fonts::configure_fonts(root.ctx());
+                            ready = true;
+                            root.ctx().request_repaint();
+                            return;
+                        }
+                        egui::CentralPanel::default()
+                            .show(root, |ui| super::draw_trt_pack_update(ui, &mut state));
+                    });
+                });
+            harness.run();
+            harness.snapshot(name);
+        }
+        #[test]
+        fn trt_stage2c_legacy_update_light() {
+            snapshot(
+                "trt_stage2c_legacy_update_light",
+                false,
+                crate::os_theme::ResolvedTheme::Light,
+            );
+        }
+        #[test]
+        fn trt_stage2c_missing_files_dark() {
+            snapshot(
+                "trt_stage2c_missing_files_dark",
+                true,
+                crate::os_theme::ResolvedTheme::Dark,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod trt_1159_current_backend_tests {
+    use super::*;
+    use crate::ai::AiBackend;
+    use crate::ai::tensorrt_pack::BuiltinEngineSet;
+    use crate::ai::trt_worker_lifecycle::TrtWorkerPhase;
+
+    fn state(phase: TrtWorkerPhase) -> PreferencesState {
+        let mut settings = crate::settings::Settings::default();
+        settings.ai_backend = Some("tensorrt".into());
+        let mut state = PreferencesState::for_trt_ui_test(&settings);
+        state.trt_pack_installed = true;
+        state.trt_worker_phase = phase;
+        state
+    }
+
+    #[test]
+    fn trt_1159_current_backend_label_table() {
+        use TrtWorkerPhase::{Attached, Disabled, Eligible, Failed, Starting};
+
+        let directml = "現在動作中: DirectML";
+        let eligible = "現在動作中: TensorRT (対応する AI 処理のときに起動します)";
+        let starting = "現在動作中: TensorRT (起動中)";
+        let attached = "現在動作中: TensorRT (ワーカー稼働中)";
+        let legacy = BuiltinEngineSet::for_test(None);
+        let complete = BuiltinEngineSet::for_test(Some(2));
+        let mut partial = complete.clone();
+        partial.usable_kinds.truncate(1);
+        let empty = BuiltinEngineSet::default();
+        // 最後の列は [パック未導入, 導入済み]。更新案内の有無は行の判定と独立。
+        let cases = [
+            (Disabled, None, [directml, directml]),
+            (Disabled, Some(complete.clone()), [directml, directml]),
+            (Failed, None, [directml, directml]),
+            (Failed, Some(complete.clone()), [directml, directml]),
+            (Attached, None, [attached, attached]),
+            (Attached, Some(empty.clone()), [attached, attached]),
+            (Starting, None, [starting, starting]),
+            (Starting, Some(empty.clone()), [starting, starting]),
+            (Eligible, None, [directml, eligible]),
+            (Eligible, Some(legacy), [directml, eligible]),
+            (Eligible, Some(partial), [directml, eligible]),
+            (Eligible, Some(complete), [directml, eligible]),
+            (Eligible, Some(empty), [directml, eligible]),
+        ];
+        for (phase, engines, labels) in cases {
+            for installed in [false, true] {
+                for saved in [AiBackend::DirectMl, AiBackend::TensorRt] {
+                    for selected in [AiBackend::DirectMl, AiBackend::TensorRt] {
+                        let mut state = state(phase);
+                        state.trt_pack_installed = installed;
+                        state.trt_builtin_engines = engines.clone().map(std::sync::Arc::new);
+                        state.saved_ai_backend = saved;
+                        state.settings.ai_backend = Some(selected.as_str().into());
+                        let expected = if !installed && selected == AiBackend::TensorRt {
+                            CurrentBackendLine {
+                                label: directml,
+                                note: Some(CurrentBackendNote::PackUnavailable),
+                            }
+                        } else {
+                            CurrentBackendLine {
+                                label: labels[usize::from(installed)],
+                                note: (selected != saved)
+                                    .then_some(CurrentBackendNote::ChangePending),
+                            }
+                        };
+                        assert_eq!(
+                            trt_current_backend_label(&state, selected),
+                            expected,
+                            "phase={phase:?}, engines={engines:?}, installed={installed}, saved={saved:?}, selected={selected:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn assert_current_backend_drawn(phase: TrtWorkerPhase, label: &str) {
+        use egui_kittest::kittest::Queryable;
+
+        let mut draft = state(phase);
+        // 下書きだけ DirectML に変えても、保存済みの owner の段階を表示する。
+        draft.settings.ai_backend = Some("directml".into());
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(560., 180.))
+            .build_ui_state(
+                |root, state| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        draw_trt_current_backend(ui, state, AiBackend::DirectMl);
+                    });
+                },
+                draft,
+            );
+        harness.run();
+        harness.get_by_label(label);
+        harness.get_by_label("(OK を押すと反映、再起動不要)");
+    }
+
+    #[test]
+    fn trt_1159_eligible_label_is_drawn() {
+        assert_current_backend_drawn(
+            TrtWorkerPhase::Eligible,
+            "現在動作中: TensorRT (対応する AI 処理のときに起動します)",
+        );
+    }
+
+    #[test]
+    fn trt_1159_starting_label_is_drawn() {
+        assert_current_backend_drawn(TrtWorkerPhase::Starting, "現在動作中: TensorRT (起動中)");
+    }
+
+    #[test]
+    fn trt_1159_saved_tensorrt_has_no_pending_note() {
+        use egui_kittest::kittest::Queryable;
+
+        for (phase, label) in [
+            (
+                TrtWorkerPhase::Eligible,
+                "現在動作中: TensorRT (対応する AI 処理のときに起動します)",
+            ),
+            (TrtWorkerPhase::Starting, "現在動作中: TensorRT (起動中)"),
+        ] {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(560., 180.))
+                .build_ui_state(
+                    |root, state| {
+                        egui::CentralPanel::default().show(root, |ui| {
+                            draw_trt_current_backend(ui, state, AiBackend::TensorRt);
+                        });
+                    },
+                    state(phase),
+                );
+            harness.run();
+            harness.get_by_label(label);
+            assert!(
+                harness
+                    .query_by_label("(OK を押すと反映、再起動不要)")
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn trt_1159_unavailable_pack_shows_warning_without_pending_note() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut draft = state(TrtWorkerPhase::Eligible);
+        draft.trt_pack_installed = false;
+        draft.saved_ai_backend = AiBackend::DirectMl;
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(560., 180.))
+            .build_ui_state(
+                |root, state| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        draw_trt_current_backend(ui, state, AiBackend::TensorRt);
+                    });
+                },
+                draft,
+            );
+        harness.run();
+        harness.get_by_label("現在動作中: DirectML");
+        harness.get_by_label("(パックが未インストールのため TensorRT は使用されません)");
+        assert!(
+            harness
+                .query_by_label("(OK を押すと反映、再起動不要)")
+                .is_none()
+        );
+    }
+
+    mod gpu_tests {
+        use super::*;
+
+        fn snapshot(name: &str, phase: TrtWorkerPhase, theme: crate::os_theme::ResolvedTheme) {
+            let state = state(phase);
+            let mut ready = false;
+            let mut harness = crate::test_ui::builder()
+                .with_size(egui::vec2(560., 180.))
+                .build_ui(move |root| {
+                    crate::test_ui::full_viewport_ui(root, |root| {
+                        crate::os_theme::apply_resolved(root.ctx(), theme);
+                        if !ready {
+                            crate::ui_fonts::configure_fonts(root.ctx());
+                            ready = true;
+                            root.ctx().request_repaint();
+                            return;
+                        }
+                        egui::CentralPanel::default().show(root, |ui| {
+                            draw_trt_current_backend(ui, &state, AiBackend::TensorRt);
+                        });
+                    });
+                });
+            harness.run();
+            harness.snapshot(name);
+        }
+
+        #[test]
+        fn trt_1159_eligible_light() {
+            snapshot(
+                "trt_1159_eligible_light",
+                TrtWorkerPhase::Eligible,
+                crate::os_theme::ResolvedTheme::Light,
+            );
+        }
+
+        #[test]
+        fn trt_1159_starting_dark() {
+            snapshot(
+                "trt_1159_starting_dark",
+                TrtWorkerPhase::Starting,
+                crate::os_theme::ResolvedTheme::Dark,
+            );
+        }
+    }
+}
+
 /// AI 推論バックエンド (DirectML / TensorRT) の選択ページ。
 ///
 /// Phase 3 アーキテクチャ:
@@ -8407,13 +8862,6 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
          (アップスケール 1.5-2.7x、ノイズ除去 2.6-2.8x)。",
     );
     ui.add_space(4.0);
-    ui.label(
-        egui::RichText::new(
-            "※「高速汎用」と 2 倍の写真モデルは TensorRT を選択しても DirectML で動作します。",
-        )
-        .size(12.0)
-        .color(ui.visuals().weak_text_color()),
-    );
     ui.add_space(8.0);
 
     ui.separator();
@@ -8476,40 +8924,7 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.add_space(8.0);
 
     // 現在の動作状態 (ホットリロード対応 = 再起動不要)
-    let current_label = if state.trt_worker_active {
-        "TensorRT (ワーカー稼働中)"
-    } else {
-        "DirectML"
-    };
-    // TensorRT を選択しているが pack が未インストールの場合、UI 上で「実際には
-    // DirectML で動作する」ことを明示する。lifecycle owner も pack status を
-    // `Disabled(PackUnavailable)` として保持し、AI demand ごとの再検査はしない。
-    let trt_unavailable = new_choice == AiBackend::TensorRt && !state.trt_pack_installed;
-    let pending_change = if trt_unavailable {
-        false
-    } else {
-        match new_choice {
-            AiBackend::TensorRt => !state.trt_worker_active,
-            AiBackend::DirectMl | AiBackend::Cpu => state.trt_worker_active,
-        }
-    };
-    ui.horizontal_wrapped(|ui| {
-        if trt_unavailable {
-            ui.label("現在動作中: DirectML");
-            ui.colored_label(
-                egui::Color32::from_rgb(220, 160, 50),
-                "(パックが未インストールのため TensorRT は使用されません)",
-            );
-        } else {
-            ui.label(format!("現在動作中: {current_label}"));
-            if pending_change {
-                ui.colored_label(
-                    egui::Color32::from_rgb(120, 180, 220),
-                    "(OK を押すと反映、再起動不要)",
-                );
-            }
-        }
-    });
+    draw_trt_current_backend(ui, state, new_choice);
     ui.add_space(8.0);
 
     // TensorRT 詳細
@@ -8522,34 +8937,36 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
         if !state.trt_pack_installed {
             // pack 未インストール
             ui.colored_label(
-                egui::Color32::from_rgb(220, 100, 100),
+                ui.visuals().error_fg_color,
                 "❌ TensorRT パックが未インストールです",
             );
             ui.add_space(4.0);
             ui.label(
-                "TensorRT 高速化パック (約 1.97 GB) を GitHub からダウンロードします。\n\
-                 完了後、次回起動時に TensorRT が自動で有効になります。",
+                "TensorRT 高速化パック (約 2.36 GB) を GitHub からダウンロードします。\n\
+                 完了後、TensorRT がその場で自動的に有効になります。",
             );
             ui.add_space(8.0);
             if ui
                 .button("TensorRT パックをダウンロード (即時実行)")
                 .on_hover_text(
-                    "押すとすぐダウンロードを開始します。\n\
+                    "確認画面で「開始」を押すとダウンロードします。\n\
                      OK / キャンセルとは無関係です。\n\n\
                      GitHub Releases から CUDA / cuDNN / TensorRT runtime と \
-                     事前ビルド済み AI エンジンをダウンロードします (約 1.97 GB)。\n\
+                     事前ビルド済み AI エンジンをダウンロードします (約 2.36 GB)。\n\
                      対応 GPU: RTX 30 / 40 / 50 シリーズ。",
                 )
                 .clicked()
             {
-                state.start_trt_install_requested = true;
+                state.trt_install_requested =
+                    Some(crate::ai::tensorrt_installer::InstallOperation::Install);
             }
         } else {
             // pack インストール済み
             ui.colored_label(
-                egui::Color32::from_rgb(100, 200, 100),
+                ui.visuals().text_color(),
                 format!("✓ パック展開済み ({} MiB)", state.trt_pack_size_mib),
             );
+            draw_trt_pack_update(ui, state);
             ui.add_space(8.0);
 
             // パック削除 / 再 DL 管理
@@ -8789,17 +9206,42 @@ pub(super) fn page_manga_addon(ui: &mut egui::Ui, state: &mut PreferencesState) 
 }
 
 pub(super) fn page_sana_colorize_addon(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    use crate::ai::sana_colorize::input::AiColorizeInputKind;
     (state.directml_display_starter)(ui.ctx());
     anchored(ui, state, "sana-colorize-addon/manage", |ui, state| {
-        let (download, remove, folder) = super::super::sana_colorize_addon::draw_preferences(
-            ui,
-            &state.sana_colorize_view,
-            state.settings.ai_feature_mode,
-        );
-        state.sana_colorize_download_requested |= download;
-        state.sana_colorize_remove_requested |= remove;
-        state.sana_colorize_folder_requested |= folder;
+        draw_ai_colorize_addon_preferences(ui, state, AiColorizeInputKind::Sana);
     });
+    ui.separator();
+    anchored(ui, state, "light-v6-colorize-addon/manage", |ui, state| {
+        draw_ai_colorize_addon_preferences(ui, state, AiColorizeInputKind::LightV6);
+    });
+}
+
+fn draw_ai_colorize_addon_preferences(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    model: crate::ai::sana_colorize::input::AiColorizeInputKind,
+) {
+    use crate::ai::sana_colorize::input::AiColorizeInputKind;
+    let view = match model {
+        AiColorizeInputKind::Sana => &state.sana_colorize_view,
+        AiColorizeInputKind::LightV6 => &state.light_v6_colorize_view,
+    };
+    let (download, remove, folder) = super::super::sana_colorize_addon::draw_preferences_for(
+        ui,
+        view,
+        state.settings.ai_feature_mode,
+        model,
+    );
+    if download {
+        state.sana_colorize_download_requested = Some(model);
+    }
+    if remove {
+        state.sana_colorize_remove_requested = Some(model);
+    }
+    if folder {
+        state.sana_colorize_folder_requested = Some(model);
+    }
 }
 
 /// 編集用追加パック (オノマトペ向けフォント + 被写体分離モデル) の管理ページ。
@@ -9259,6 +9701,8 @@ pub(super) fn page_cache(ui: &mut egui::Ui, state: &mut PreferencesState) {
 /// 値の変更は **次回起動時に反映** される (ランタイム差し替えは `sync_with_favorites`
 /// でも反映されないので現状は再起動が必要)。
 pub(super) fn page_indexer_speed(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    let shortcut_cache = state.command_keymap();
+    let shortcut_keymap = &shortcut_cache.keymap;
     use crate::settings::IndexerSpeedProfile;
     anchored(ui, state, "indexer/offline-change-scan", |ui, state| {
         crate::ui_helpers::draw_offline_change_scan_setting(
@@ -9276,16 +9720,15 @@ pub(super) fn page_indexer_speed(ui: &mut egui::Ui, state: &mut PreferencesState
     ui.add_space(6.0);
 
     anchored(ui, state, "indexer/speed", |ui, state| {
-        let s = &mut state.settings;
-
         ui.label(
-        "Ctrl+G グローバルメタ検索用のバックグラウンドインデクサの速度を設定します。\n\
-         I/O 同時実行数 (permit 数) を切り替えて、UI 応答性とインデックス速度のバランスを調整します。",
+        shortcut_keymap.ui_chord_label(crate::keymap::KeyAction::GlobalMetadataSearch).map(|key| format!("{key} グローバルメタ検索用のバックグラウンドインデクサの速度を設定します。\n\
+         I/O 同時実行数 (permit 数) を切り替えて、UI 応答性とインデックス速度のバランスを調整します。")).unwrap_or_default(),
     );
         ui.add_space(8.0);
         ui.label(egui::RichText::new("速度プロファイル").strong());
         ui.add_space(4.0);
 
+        let s = &mut state.settings;
         for profile in IndexerSpeedProfile::all() {
             let selected = s.indexer_speed_profile == *profile;
             if ui.radio(selected, profile.label()).clicked() {
@@ -9375,12 +9818,19 @@ pub(super) fn page_tray_residency(ui: &mut egui::Ui, state: &mut PreferencesStat
 /// レーティング ★ の XMP 書き込み設定ページ。opt-in。
 /// ファイル書き換えを伴う機能なので、タグ設定と同じく UI で明示的に ON にしないと動かない。
 pub(super) fn page_rating(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    let shortcut_cache = state.command_keymap();
+    let shortcut_keymap = &shortcut_cache.keymap;
     anchored(ui, state, "rating/xmp", |ui, state| {
         let s = &mut state.settings;
 
         ui.label(
-            "F1〜F5 で付与する★をファイル内の XMP `xmp:Rating` にも書き込むか設定します。\n\
-         ファイル移動後もレーティングを保持したい場合に有効にしてください。",
+            format!("{}★をファイル内の XMP `xmp:Rating` にも書き込むか設定します。\nファイル移動後もレーティングを保持したい場合に有効にしてください。", {
+                let keys = (1..=5).filter_map(|stars| shortcut_keymap.first_rating_chord_label(false, stars)).collect::<Vec<_>>();
+                if keys.is_empty() { String::new() } else {
+                    let text = if keys == ["F1", "F2", "F3", "F4", "F5"] { format!("{}〜{}", keys[0], keys[4]) } else { keys.join("/") };
+                    format!("{text} で付与する")
+                }
+            }),
         );
         ui.add_space(10.0);
 
@@ -9401,14 +9851,15 @@ pub(super) fn page_rating(ui: &mut egui::Ui, state: &mut PreferencesState) {
 
         ui.label(egui::RichText::new("有効化した場合の注意").strong());
         ui.add_space(4.0);
-        ui.label(
+        ui.label(format!(
             "・対応形式は JPEG / PNG / WebP のみです。\n  \
          それ以外 (RAW / HEIC / AVIF / TIFF / ZIP 内画像 / PDF ページ等) は従来通り\n  \
          アプリ内データベースだけに保存されるため、別フォルダへ移動すると★は失われます。\n\
          ・★ を付け外しするたびにファイル本体が書き換わり、更新日時が新しくなります。\n\
-         ・フォルダやコンテナ (ZIP / PDF) 本体の Shift+F1〜F6 による★は、\n  \
+         ・フォルダやコンテナ (ZIP / PDF) 本体{rating_keys}★は、\n  \
          書き込み先が無いため常にアプリ内データベースのみです (この設定と無関係)。",
-        );
+            rating_keys = shortcut_keymap.container_rating_phrase()
+        ));
 
         ui.add_space(10.0);
         ui.label(
@@ -9541,7 +9992,18 @@ pub(super) fn draw_video_bar_visibility_settings(
     });
 }
 
+pub(super) fn draw_video_click_play_pause_setting(ui: &mut egui::Ui, settings: &mut Settings) {
+    ui.checkbox(
+        &mut settings.video_click_toggles_playback,
+        "動画の画面のクリックで再生 / 一時停止する",
+    );
+    ui.small("OFF にすると、画面のクリック・タップでは再生 / 一時停止しません。操作バーの再生ボタン、キー、リング、ゲームパッドはそのまま使えます。");
+}
+
 pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    anchored(ui, state, "video/audio-output", |ui, state| {
+        super::audio_output::draw(ui, &mut state.settings, &mut state.audio_output_devices);
+    });
     {
         anchored(ui, state, "video/hardware-decode", |ui, state| {
             let s = &mut state.settings;
@@ -9594,6 +10056,10 @@ pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
 
         ui.label(egui::RichText::new("再生").strong());
         ui.add_space(4.0);
+        anchored(ui, state, "video/click-play-pause", |ui, state| {
+            draw_video_click_play_pause_setting(ui, &mut state.settings);
+        });
+        ui.add_space(8.0);
         anchored(ui, state, "video/seek-steps", |ui, state| {
             let s = &mut state.settings;
             ui.label("相対シークの秒数");
@@ -9642,6 +10108,37 @@ pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
                     s.video_loop = !matches!(current, crate::settings::VideoLoopMode::Off);
                 }
             });
+        });
+        anchored(ui, state, "video/speed-cycle", |ui, state| {
+            let s = &mut state.settings;
+            s.video_speed_cycle =
+                crate::settings::sanitized_video_speed_cycle(&s.video_speed_cycle);
+            ui.label("速度の順送り");
+            ui.horizontal_wrapped(|ui| {
+                for speed in crate::video::clock::PLAYBACK_SPEED_CHOICES {
+                    let mut selected = s.video_speed_cycle.contains(&speed);
+                    let enabled = !selected || s.video_speed_cycle.len() > 2;
+                    if ui
+                        .add_enabled(
+                            enabled,
+                            egui::Checkbox::new(
+                                &mut selected,
+                                crate::video::clock::format_playback_speed(speed),
+                            ),
+                        )
+                        .changed()
+                    {
+                        if selected {
+                            s.video_speed_cycle.push(speed);
+                        } else {
+                            s.video_speed_cycle.retain(|value| *value != speed);
+                        }
+                        s.video_speed_cycle =
+                            crate::settings::sanitized_video_speed_cycle(&s.video_speed_cycle);
+                    }
+                }
+            });
+            ui.small("順送りのキーで、選んだ速度を小さい順に切り替えます。");
         });
         anchored(ui, state, "video/start-muted", |ui, state| {
             let s = &mut state.settings;
@@ -10629,6 +11126,9 @@ pub(super) fn draw_folder_thumb_layout_settings(ui: &mut egui::Ui, settings: &mu
 }
 
 pub(super) fn page_folder(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    let shortcut_cache = state.command_keymap();
+    let shortcut_keymap = &shortcut_cache.keymap;
+
     anchored(ui, state, "folder/organize-destinations", |ui, state| {
         draw_file_organize_destinations_settings(ui, &mut state.settings);
     });
@@ -10680,7 +11180,16 @@ pub(super) fn page_folder(ui: &mut egui::Ui, state: &mut PreferencesState) {
         let s = &mut state.settings;
         ui.label(egui::RichText::new("フォルダ移動").strong());
         ui.add_space(4.0);
-        ui.label("Ctrl+↑↓ で移動先フォルダに画像がない場合、自動でスキップする最大回数。");
+        ui.label(format!(
+            "{tree_keys} で移動先フォルダに画像がない場合、自動でスキップする最大回数。",
+            tree_keys = shortcut_keymap
+                .ui_action_group_label(
+                    &[KeyAction::FsCtrlNavPrev, KeyAction::FsCtrlNavNext],
+                    "",
+                    false
+                )
+                .unwrap_or_else(|| "前後移動".to_owned())
+        ));
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let label = ui.label("空フォルダのスキップ上限:");
@@ -11849,7 +12358,11 @@ fn draw_fullscreen_wheel_action_setting(ui: &mut egui::Ui, value: &mut Fullscree
     });
 }
 
-fn draw_fullscreen_wheel_zoom_step_setting(ui: &mut egui::Ui, value: &mut FullscreenWheelZoomStep) {
+fn draw_fullscreen_wheel_zoom_step_setting(
+    shortcut_keymap: &crate::keymap::Keymap,
+    ui: &mut egui::Ui,
+    value: &mut FullscreenWheelZoomStep,
+) {
     ui.horizontal_wrapped(|ui| {
         let combo = egui::ComboBox::from_id_salt("ホイールでの拡大・縮小の刻み")
             .selected_text(value.label())
@@ -11862,7 +12375,7 @@ fn draw_fullscreen_wheel_zoom_step_setting(ui: &mut egui::Ui, value: &mut Fullsc
             .response
             .labelled_by(ui.label("ホイールでの拡大・縮小の刻み").id);
     });
-    ui.small("静止画のホイールズーム（通常のホイールがズーム・Ctrl+ホイール・編集中）で、1 段ごとに拡大する倍率です。縮小はその逆の倍率です。Z ズーム・動画・キー・中ボタンドラッグ・タッチ・ゲームパッド・360 度には適用しません。");
+    ui.small(format!("静止画のホイールズーム（通常のホイールがズーム・Ctrl+ホイール・編集中）で、1 段ごとに拡大する倍率です。縮小はその逆の倍率です。{zoom_key}ズーム・動画・キー・中ボタンドラッグ・タッチ・ゲームパッド・360 度には適用しません。", zoom_key = shortcut_keymap.ui_chord_label(KeyAction::FsZoomMode).map(|key| format!("{key} ")).unwrap_or_default()));
 }
 
 fn draw_fullscreen_n_scroll_order_setting(ui: &mut egui::Ui, value: &mut FullscreenNScrollOrder) {
@@ -11954,6 +12467,9 @@ pub(super) fn draw_top_bar_name_display_setting(
 }
 
 pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    let shortcut_cache = state.command_keymap();
+    let shortcut_keymap = &shortcut_cache.keymap;
+
     anchored(ui, state, "spread/top-bar-name-display", |ui, state| {
         draw_top_bar_name_display_setting(ui, &mut state.settings.top_bar_name_display);
     });
@@ -12021,6 +12537,7 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
     ui.label(egui::RichText::new("前後移動").strong());
     anchored(ui, state, "spread/manual-nav-wrap", |ui, state| {
         draw_fullscreen_manual_nav_wrap_setting(
+            shortcut_keymap,
             ui,
             &mut state.settings.fullscreen_manual_nav_wrap,
             &mut state.settings.fullscreen_manual_nav_advance_folder,
@@ -12046,8 +12563,27 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
             "先読み状況を表示",
         );
     });
+    anchored(ui, state, "spread/progress-style", |ui, state| {
+        ui.horizontal(|ui| {
+            let label = ui.label("進み具合の表示:");
+            egui::ComboBox::from_id_salt("fullscreen_progress_style")
+                .selected_text(state.settings.fullscreen_progress_style.label())
+                .show_ui(ui, |ui| {
+                    for &value in crate::settings::FullscreenProgressStyle::all() {
+                        ui.selectable_value(
+                            &mut state.settings.fullscreen_progress_style,
+                            value,
+                            value.label(),
+                        );
+                    }
+                })
+                .response
+                .labelled_by(label.id);
+        });
+        ui.small("控えめでは、画面の上端の細い線で進み具合を示します。カーソルを画面の上のほうへ動かすと詳しい表示が出ます。");
+    });
     ui.small("「処理状況」は現在のページ、「先読み状況」は前後ページの準備を示します。OFF にしても処理自体は変わりません。");
-    ui.small("まだ表示できる画像がない間の「読込中...」は、どちらの設定でも表示されます。");
+    ui.small("まだ表示できる画像がない間の「読込中...」は、これらの設定にかかわらず表示されます。");
     ui.add_space(8.0);
     ui.label(
         "フルスクリーンで画像を開いたときの初期表示。\n数字キー 1-5 でページ構成、6 で連結方式、7 で横方向、0 でズーム/フィットを切り替えできます。",
@@ -12092,7 +12628,7 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
             &mut state.settings.remember_spread_shift_per_book,
             "見開きの調整を本ごとに記憶する",
         );
-        ui.small("Ctrl+左右で合わせ直した組み合わせを記憶します。OFFにしても今の表示と保存済み調整は残り、新しく開く本には適用しません。");
+        ui.small(format!("{spread_keys}で合わせ直した組み合わせを記憶します。OFFにしても今の表示と保存済み調整は残り、新しく開く本には適用しません。", spread_keys = shortcut_keymap.ui_action_group_label(&[KeyAction::FsSpreadShiftLeft,KeyAction::FsSpreadShiftRight], "", true).unwrap_or_else(|| "前後移動".to_owned())));
     });
     anchored(ui, state, "spread/final-cover", |ui, state| {
         draw_final_cover_spread_setting(ui, &mut state.settings.final_cover_spread_enabled);
@@ -12314,7 +12850,7 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
                 .response
                 .labelled_by(ui.label("カーソルキー左右の方向").id);
         });
-        ui.small("通常の左右キーによるページ移動だけに適用します。前／次コマンド、Shift+左右、Ctrl+左右、PageUp／PageDown、画面端クリック、ホイールの方向は変わりません。");
+        ui.small(format!("通常の左右キーによるページ移動だけに適用します。前／次コマンド、{video_keys}、{spread_keys}、{page_keys}画面端クリック、ホイールの方向は変わりません。", page_keys = shortcut_keymap.ui_action_group_label(&[KeyAction::FsFixedJumpPrevNoRtl,KeyAction::FsFixedJumpNextNoRtl], "／", false).map(|keys| format!("{keys}、")).unwrap_or_default(), spread_keys = shortcut_keymap.ui_action_group_label(&[KeyAction::FsSpreadShiftLeft,KeyAction::FsSpreadShiftRight], "", true).unwrap_or_else(|| "前後移動".to_owned()), video_keys = shortcut_keymap.ui_action_group_label(&[KeyAction::FsFixedJumpPrev,KeyAction::FsFixedJumpNext], "", true).unwrap_or_else(|| "前後移動".to_owned())));
     });
     anchored(ui, state, "spread/up-down-key-action", |ui, state| {
         draw_fullscreen_up_down_key_action_setting(
@@ -12326,7 +12862,11 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
         draw_fullscreen_wheel_action_setting(ui, &mut state.settings.fullscreen_wheel_action);
     });
     anchored(ui, state, "spread/wheel-zoom-step", |ui, state| {
-        draw_fullscreen_wheel_zoom_step_setting(ui, &mut state.settings.fullscreen_wheel_zoom_step);
+        draw_fullscreen_wheel_zoom_step_setting(
+            shortcut_keymap,
+            ui,
+            &mut state.settings.fullscreen_wheel_zoom_step,
+        );
     });
     anchored(ui, state, "spread/plane-view-lens", |ui, state| {
         draw_plane_view_lens_setting(ui, &mut state.settings.plane_view_lens);
@@ -12378,7 +12918,7 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
             &mut s.fullscreen_keep_on_app_switch,
             "メインに戻ったらフルスクリーンへ復帰",
         );
-        ui.small("ON のときは、Alt+Tab などで mIV のメインウィンドウへ戻っても表示を閉じず、フルスクリーン側へフォーカスを戻します。メインも操作する場合は F12 別ウィンドウを使ってください。");
+        ui.small(format!("ON のときは、Alt+Tab などで mIV のメインウィンドウへ戻っても表示を閉じず、フルスクリーン側へフォーカスを戻します。メインも操作する場合は {detached_key}を使ってください。", detached_key = shortcut_keymap.ui_chord_label(KeyAction::ToggleDetachedViewerMode).map(|key| format!("{key} 別ウィンドウ")).unwrap_or_else(|| "別ウィンドウ".to_owned())));
     });
     anchored(ui, state, "spread/cursor-hide", |ui, state| {
         let s = &mut state.settings;
@@ -12449,7 +12989,7 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
             crate::settings::FULLSCREEN_FIXED_JUMP_MIN,
             crate::settings::FULLSCREEN_FIXED_JUMP_MAX,
         );
-        ui.small("画像フルスクリーンの Shift+← / Shift+→ で前後へジャンプする量です。割合は画像・ZIP/PDF ページの総数から計算します。動画フルスクリーンでは Shift+左右は 1 秒シークのままです。");
+        ui.small(format!("{image_jump_hint}割合は画像・ZIP/PDF ページの総数から計算します。動画フルスクリーンでは {video_keys}は 1 秒シークのままです。", image_jump_hint = { let keys = shortcut_keymap.ui_chord_label(KeyAction::FsFixedJumpPrev).into_iter().chain(shortcut_keymap.ui_chord_label(KeyAction::FsFixedJumpNext)).collect::<Vec<_>>().join(" / "); if keys.is_empty() { String::new() } else { format!("画像フルスクリーンの {keys} で前後へジャンプする量です。") } }, video_keys = shortcut_keymap.ui_action_group_label(&[KeyAction::VideoSeekBackSmall,KeyAction::VideoSeekForwardSmall], "", true).unwrap_or_else(|| "前後移動".to_owned())));
     });
     ui.add_space(8.0);
     anchored(ui, state, "spread/spread-gap", |ui, state| {
@@ -12670,7 +13210,11 @@ mod fullscreen_in_page_scroll_setting_tests {
     fn draw(ui: &mut egui::Ui, settings: &mut Settings) {
         draw_fullscreen_up_down_key_action_setting(ui, &mut settings.fullscreen_up_down_key_action);
         draw_fullscreen_wheel_action_setting(ui, &mut settings.fullscreen_wheel_action);
-        draw_fullscreen_wheel_zoom_step_setting(ui, &mut settings.fullscreen_wheel_zoom_step);
+        draw_fullscreen_wheel_zoom_step_setting(
+            &crate::keymap::Keymap::from_settings(&settings.keymap),
+            ui,
+            &mut settings.fullscreen_wheel_zoom_step,
+        );
         draw_fullscreen_n_scroll_order_setting(ui, &mut settings.fullscreen_n_scroll_order);
         draw_fullscreen_smooth_page_scroll_setting(ui, &mut settings.fullscreen_smooth_page_scroll);
         draw_fullscreen_bound_drag_pan_setting(ui, &mut settings.fullscreen_bound_drag_pan);
@@ -12978,6 +13522,7 @@ mod fullscreen_in_page_scroll_setting_tests {
 }
 
 pub(super) fn draw_fullscreen_manual_nav_wrap_setting(
+    shortcut_keymap: &crate::keymap::Keymap,
     ui: &mut egui::Ui,
     wrap: &mut bool,
     advance: &mut bool,
@@ -13024,9 +13569,7 @@ pub(super) fn draw_fullscreen_manual_nav_wrap_setting(
             ui.small("一覧のカーソル移動、スライドショー、動画・音声の連続再生のループとは別の設定です。");
         }
         FsManualNavEndAction::AdvanceFolder => {
-            ui.small(
-                "Ctrl+↓ と同じ順で、次のフォルダや本を開きます。先頭で前へ送ったときは止まります。",
-            );
+            ui.small(shortcut_keymap.folder_advance_hint());
             ui.small(
                 "連結読みではスクロールで末尾に着いても進まず、縦連結の左右キーや横連結の上下キーなどでさらに次の画像へ送ると進みます。",
             );
@@ -13056,7 +13599,12 @@ mod fullscreen_manual_nav_wrap_setting_tests {
                     }
                     egui::CentralPanel::default().show(root_ui, |ui| {
                         ui.label(egui::RichText::new("前後移動").strong());
-                        draw_fullscreen_manual_nav_wrap_setting(ui, &mut wrap, &mut advance);
+                        draw_fullscreen_manual_nav_wrap_setting(
+                            &crate::keymap::Keymap::default(),
+                            ui,
+                            &mut wrap,
+                            &mut advance,
+                        );
                     });
                 });
             });
@@ -13116,6 +13664,7 @@ mod fullscreen_manual_nav_wrap_setting_tests {
                     }
                     egui::CentralPanel::default().show(root_ui, |ui| {
                         draw_fullscreen_manual_nav_wrap_setting(
+                            &crate::keymap::Keymap::from_settings(&settings.keymap),
                             ui,
                             &mut settings.fullscreen_manual_nav_wrap,
                             &mut settings.fullscreen_manual_nav_advance_folder,
@@ -13735,16 +14284,26 @@ pub(super) fn draw_singleton_spread_placement_setting(
 }
 
 pub(super) fn page_playback_resume(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    let shortcut_cache = state.command_keymap();
+    let shortcut_keymap = &shortcut_cache.keymap;
+
     use crate::settings::ResumeMode;
     anchored(ui, state, "resume/modes", |ui, state| {
         let s = &mut state.settings;
 
-        ui.label(
+        ui.label(format!(
             "動画・音声・ZIP/PDF (本) の位置復元と、閲覧履歴を管理します。\n\
-         一覧から開いたとき / 移動したとき (Ctrl+↑↓ や ↓↑・ホイールでの前後移動) に、前回の\n\
+         一覧から開いたとき / 移動したとき ({tree_keys} や ↓↑・ホイールでの前後移動) に、前回の\n\
          位置 (続きから) で開くか、最初/先頭から開くかを選べます。保存された位置が無いときは\n\
          自動的に先頭になります。",
-        );
+            tree_keys = shortcut_keymap
+                .ui_action_group_label(
+                    &[KeyAction::FsCtrlNavPrev, KeyAction::FsCtrlNavNext],
+                    "",
+                    false
+                )
+                .unwrap_or_else(|| "前後移動".to_owned())
+        ));
         ui.add_space(10.0);
 
         // 「動画 × 一覧から開く」は互換のため既存 bool (video_grid_open_starts_from_beginning) が
@@ -13792,7 +14351,16 @@ pub(super) fn page_playback_resume(ui: &mut egui::Ui, state: &mut PreferencesSta
             .show(ui, |ui| {
                 ui.label("");
                 let open_label = ui.strong("一覧から開く");
-                let nav_label = ui.strong("移動 (↓↑ / ホイール / Ctrl+↑↓)");
+                let nav_label = ui.strong(format!(
+                    "移動 (↓↑ / ホイール / {tree_keys})",
+                    tree_keys = shortcut_keymap
+                        .ui_action_group_label(
+                            &[KeyAction::FsCtrlNavPrev, KeyAction::FsCtrlNavNext],
+                            "",
+                            false
+                        )
+                        .unwrap_or_else(|| "前後移動".to_owned())
+                ));
                 ui.end_row();
 
                 let row_label = ui.strong("動画");
@@ -14253,6 +14821,168 @@ mod ai_model_info_tests {
         assert!(STARTS.with(|starts| starts.get()) > 0);
     }
 
+    fn ai_colorize_v6_preferences_fixture(installed: bool) -> PreferencesState {
+        let mut state = PreferencesState::for_commit(
+            &Settings::default(),
+            #[cfg(windows)]
+            &[],
+        );
+        let mut app = crate::app::setup_app_for_test();
+        app.sana_colorize_addon = crate::sana_colorize_addon::SanaColorizeAddon::new(
+            r"C:\mIV\addons\sana-colorize".into(),
+        );
+        app.light_v6_colorize_addon = crate::light_v6_colorize_addon::LightV6ColorizeAddon::new(
+            r"C:\mIV\addons\light-v6-colorize".into(),
+        );
+        let mut sana = crate::sana_colorize_addon::Snapshot::installed_for_test(1).state;
+        let mut v6 = crate::light_v6_colorize_addon::Snapshot::installed_for_test(1).state;
+        if let crate::sana_colorize_addon::InstallationState::Installed(models) = &mut sana {
+            models.bytes = 2_700_000_000;
+        }
+        if let crate::light_v6_colorize_addon::InstallationState::Installed(models) = &mut v6 {
+            models.bytes = 191_335_312;
+        }
+        app.sana_colorize_addon
+            .queue_completion_for_test(if installed {
+                sana
+            } else {
+                crate::sana_colorize_addon::InstallationState::Missing
+            });
+        app.light_v6_colorize_addon
+            .queue_completion_for_test(if installed {
+                v6
+            } else {
+                crate::light_v6_colorize_addon::InstallationState::Missing
+            });
+        app.sana_colorize_addon.poll();
+        app.light_v6_colorize_addon.poll();
+        use crate::ai::sana_colorize::input::AiColorizeInputKind;
+        state.sana_colorize_view = app.ai_colorize_preferences_view(AiColorizeInputKind::Sana);
+        state.light_v6_colorize_view =
+            app.ai_colorize_preferences_view(AiColorizeInputKind::LightV6);
+        assert_eq!(state.sana_colorize_view.size.is_some(), installed);
+        assert_eq!(state.light_v6_colorize_view.size.is_some(), installed);
+        state
+    }
+
+    #[test]
+    fn ai_colorize_v6_preferences_rows_route_download_remove_and_folder_to_model() {
+        use crate::ai::sana_colorize::input::AiColorizeInputKind;
+        for (label, installed) in [
+            ("ダウンロード", false),
+            ("削除", true),
+            ("フォルダを開く", true),
+        ] {
+            for (index, model) in [AiColorizeInputKind::Sana, AiColorizeInputKind::LightV6]
+                .into_iter()
+                .enumerate()
+            {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(1093.0, 1400.0))
+                    .build_ui_state(
+                        |ui, state| page_sana_colorize_addon(ui, state),
+                        ai_colorize_v6_preferences_fixture(installed),
+                    );
+                harness.run();
+                harness.get_by_label(super::super::super::sana_colorize_addon::DIALOG_TITLE);
+                harness.get_by_label("AI 着色モデル (V6)");
+                assert_eq!(
+                    harness
+                        .get_all_by_label(if installed {
+                            "導入済みです"
+                        } else {
+                            "未導入です"
+                        })
+                        .count(),
+                    2
+                );
+                harness
+                    .get_all_by_label(label)
+                    .nth(index)
+                    .expect("both model rows")
+                    .click();
+                harness.run();
+                let state = harness.state();
+                assert_eq!(
+                    state.sana_colorize_download_requested,
+                    (label == "ダウンロード").then_some(model)
+                );
+                assert_eq!(
+                    state.sana_colorize_remove_requested,
+                    (label == "削除").then_some(model)
+                );
+                assert_eq!(
+                    state.sana_colorize_folder_requested,
+                    (label == "フォルダを開く").then_some(model)
+                );
+            }
+        }
+    }
+
+    mod gpu_tests {
+        #[test]
+        fn ai_colorize_v6_preferences_rows_snapshots() {
+            use super::*;
+            let mut results = egui_kittest::SnapshotResults::default();
+            for (name, theme, installed) in [
+                (
+                    "preferences_ai_colorize_v6_missing_light",
+                    crate::os_theme::ResolvedTheme::Light,
+                    false,
+                ),
+                (
+                    "preferences_ai_colorize_v6_installed_dark",
+                    crate::os_theme::ResolvedTheme::Dark,
+                    true,
+                ),
+            ] {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(1093.0, 1400.0))
+                    .build_ui_state(
+                        move |ui, state| {
+                            crate::os_theme::apply_resolved(ui.ctx(), theme);
+                            page_sana_colorize_addon(ui, state);
+                        },
+                        ai_colorize_v6_preferences_fixture(installed),
+                    );
+                harness.run();
+                harness.snapshot(name);
+                results.extend(harness.take_snapshot_results());
+            }
+            results.unwrap();
+        }
+
+        #[test]
+        fn hq_preferences_mode_choices_available_snapshot_dark() {
+            use super::*;
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(620.0, 110.0))
+                .build_ui_state(
+                    |root_ui, selected| {
+                        crate::os_theme::apply_resolved(
+                            root_ui.ctx(),
+                            crate::os_theme::ResolvedTheme::Dark,
+                        );
+                        crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
+                            egui::CentralPanel::default().show(root_ui, |ui| {
+                                draw_ai_feature_modes(
+                                    ui,
+                                    selected,
+                                    crate::hq_model_addon::Admission::Downloaded,
+                                );
+                            });
+                        });
+                    },
+                    AiFeatureMode::HighQuality,
+                );
+            harness.run();
+            harness.snapshot("hq_preferences_mode_choices_available_dark");
+        }
+    }
+
     #[test]
     fn backend_gpu_information_shows_pending_failure_memory_kind_and_creation_route() {
         for theme in [
@@ -14390,37 +15120,6 @@ mod ai_model_info_tests {
                     page_editing_addon(ui, &mut state);
                 });
             }
-        }
-    }
-
-    mod gpu_tests {
-        use super::*;
-
-        #[test]
-        fn hq_preferences_mode_choices_available_snapshot_dark() {
-            let mut harness = crate::test_ui::builder()
-                .with_context_setup(crate::ui_fonts::configure_fonts)
-                .with_size(egui::vec2(620.0, 110.0))
-                .build_ui_state(
-                    |root_ui, selected| {
-                        crate::os_theme::apply_resolved(
-                            root_ui.ctx(),
-                            crate::os_theme::ResolvedTheme::Dark,
-                        );
-                        crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
-                            egui::CentralPanel::default().show(root_ui, |ui| {
-                                draw_ai_feature_modes(
-                                    ui,
-                                    selected,
-                                    crate::hq_model_addon::Admission::Downloaded,
-                                );
-                            });
-                        });
-                    },
-                    AiFeatureMode::HighQuality,
-                );
-            harness.run();
-            harness.snapshot("hq_preferences_mode_choices_available_dark");
         }
     }
 
@@ -15156,6 +15855,11 @@ mod tests {
                     "動画のループ方式".to_string(),
                 ),
                 (
+                    KeyAction::VideoSpeedCycle,
+                    "決めた再生速度を順".to_string(),
+                    "決めた再生速度".to_string(),
+                ),
+                (
                     KeyAction::VideoScaleFilterNext,
                     "動画の拡大方法を順".to_string(),
                     "動画の拡大方法".to_string(),
@@ -15476,12 +16180,12 @@ mod tests {
             super::key_action_detail_label(action),
             super::ring_action_detail_label(&ring, context)
         );
-        assert!(super::key_action_detail_label(action).contains("O キーと同じ操作"));
+        assert!(!super::key_action_detail_label(action).contains("O キーと同じ操作"));
         assert!(super::key_action_detail_label(action).contains("もう一度実行すると一覧を閉じ"));
 
         let mut state = zoom_key_editor_state();
         let keymap = crate::keymap::Keymap::default();
-        for filter in [label, "表示切替", "O キーと同じ操作"] {
+        for filter in [label, "表示切替", "元のページ表示"] {
             state.command_filter = filter.to_string();
             let rows = super::command_overview_rows(&state, &keymap, &Default::default());
             assert_eq!(rows.len(), 1, "{filter}");

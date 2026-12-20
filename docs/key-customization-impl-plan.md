@@ -1,5 +1,9 @@
 # キーカスタマイズ機能 実装プラン (簡易版 / テキスト ini)
 
+§1.1143: `VideoAbRepeat` は FsVideo / Press、既定 Shift+L。動画・音楽の共通操作へ配送し、
+egui は `consume_action_no_repeat`、native は repeat なしの dispatch を使う。
+通常ループとは別の一時操作で、リングには追加しない。詳細は [動画設計](video-architecture.md) の A-B リピート。
+
 §1.938: 既存の `GridOpenSelectedAsList` は複数ウィンドウでも main の一覧移動に使う。
 ZipDir も同じ操作を受け付ける。`GridOpenSelectedAsPage` だけを複数ウィンドウで無効にし、
 ショートカット一覧の絞り込みも開き方ごとの共通判定を使う。新しい Action・既定キー・ini 名は追加しない。
@@ -372,6 +376,10 @@ tooltip の幅・Label と文字列は従来の `on_hover_text` と同じにす�
 §1.925: `FsMangaScopeCycle` / `FsMangaScaleCycle` をFsImage / Press / 既定なしで追加。
 通常モデルの循環とリング候補は維持する。`FsAiModelReset` は実効キーから2項目をモード別に戻す。
 詳細とhandler-level回帰は [MangaJaNai設計](mangajanai-925-plan.md) §5.7・§11。
+
+## ループアニメーションの局所入力 (§1.1094)
+
+新しいKeyAction/設定項目は追加せず、補正レイヤーのLa*を実効割当で共有する。Spaceの短い押しとEscはモーダル内の固定入力として扱い、popup→文字/数値/IME→子画面→キャンバスの順に所有する。キャンバスではLa*が固定キーに優先し、repeatで操作を繰り返さない。書き出しWindowのEsc/×は編集へ戻り、書き出し中のEscは取消、完了のEsc/×は編集へ戻る。保持キーは補正側と同じフレーム単位のKeyHoldで、物理slotを独自変換しない。詳しい所有・条件・wheel境界は[keymap-spec](keymap-spec.md#ループアニメーション-11094)と[段D記録](sns-animation-tool-stage-d-implementation.md)を参照。
 
 ## 0. スコープ確定 (前提)
 
@@ -1020,6 +1028,7 @@ ini 出力のみ `;` / `#` を含む表記を KeySlot の別名に置換し、`S
   VideoSeekBackMedium/ForwardMedium (既定未割り当て) / VideoSeekBackLarge/ForwardLarge `Ctrl+←/→` (P)
 - VideoFrameStepBack/Fwd `Ctrl+Shift+←/→` (P)
 - VideoSeekStart `W` / VideoVolumeUp/Down `Shift+↑/↓` / VideoNextFile `↓` / VideoPrevFile `↑`
+- VideoAudioEffectsToggle `Shift+M` (FsVideo / Press、repeat 無視。動画・音楽ビュー・動画→音声モードで共用)
 - VideoMute `M` / VideoLoop `L` / VideoMarkerPrev `J` / VideoMarkerNext `K`
 - VideoRotateCw `R` / VideoRotateCcw `Shift+R` (FsVideo / Press、§1.1039)。動画の再生画面を
   右 / 左へ90度回転し、既存の画像回転と同じ保存経路を使う。native キー転送とヘルプは

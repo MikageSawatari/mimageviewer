@@ -15,6 +15,7 @@ use crate::ring_shortcut::{
     RingShortcutContext,
 };
 use crate::settings::{Parallelism, Settings};
+mod audio_output;
 
 // The design owner's 620 px measurement is the narrowest measured baseline;
 // allow another 4 px for the preferences pages.
@@ -288,6 +289,15 @@ pub fn draw_video_bar_visibility_snapshot_fixture(ui: &mut egui::Ui) {
 }
 
 #[doc(hidden)]
+pub fn draw_video_click_play_pause_snapshot_fixture(ui: &mut egui::Ui) {
+    let mut settings = Settings {
+        video_click_toggles_playback: true,
+        ..Settings::default()
+    };
+    pages::draw_video_click_play_pause_setting(ui, &mut settings);
+}
+
+#[doc(hidden)]
 pub fn draw_book_resume_meter_settings_snapshot_fixture(ui: &mut egui::Ui) {
     pages::draw_book_resume_meter_settings(ui, &mut Settings::default());
 }
@@ -501,6 +511,219 @@ fn draw_folder_background_confirm(
         Some(false)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod child_backdrop_tests {
+    use super::*;
+    use crate::ui_dialogs::modal_backdrop::test_support::{
+        assert_opaque, check_child, click_at, painted_rects, window_layer,
+    };
+    use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn transfer_child_request_discards_held_parent_ok_release() {
+        for action in [
+            transfer::PreferencesTransferAction::Export,
+            transfer::PreferencesTransferAction::Import,
+        ] {
+            crate::ui_dialogs::modal_backdrop::test_support::check_held_parent_ok_release_after_child_request(
+                move |app| {
+                    app.show_settings_restore = true;
+                    app.start_preferences_transfer(action);
+                },
+                |app, ctx| app.show_preferences_transfer_dialog(ctx),
+                |app| app.preferences_transfer_dialog_open(),
+            );
+        }
+    }
+
+    fn check_backdrop_cancels_only_child(
+        page: PreferencesPage,
+        modal_id: &str,
+        open_child: impl Fn(&mut PreferencesState),
+        child_open: impl Fn(&PreferencesState) -> bool,
+    ) {
+        for theme in [
+            crate::os_theme::ResolvedTheme::Light,
+            crate::os_theme::ResolvedTheme::Dark,
+        ] {
+            // A backdrop click dismisses these children. Use a fresh fixture
+            // for each target, so every click starts with the modal open.
+            for label in ["  OK  ", "キャンセル", "全体設定"] {
+                let mut app = crate::app::setup_app_for_test();
+                app.open_preferences_request(PreferencesOpenRequest { page, anchor: None });
+                // Opening only queues the page request. Build the same draft
+                // as the first draw before injecting a child into that draft.
+                app.ensure_preferences_state_for_test();
+                let live = app.settings.preferences_snapshot();
+                let draft = {
+                    let state = app.pref_state.as_mut().unwrap();
+                    // A leaked parent OK would publish this unrelated edit.
+                    state.settings.thumb_show_type_icon = !live.thumb_show_type_icon;
+                    open_child(state);
+                    state.settings.preferences_snapshot()
+                };
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(move |ctx| {
+                        crate::ui_fonts::configure_fonts(ctx);
+                        crate::ime_focus::install_ime_input_policy(ctx);
+                        crate::os_theme::apply_resolved(ctx, theme);
+                    })
+                    .with_size(egui::vec2(2400.0, 1600.0))
+                    .build_ui_state(
+                        |ui, app| {
+                            app.update_ime_state(ui.ctx());
+                            app.show_preferences_dialog(ui.ctx());
+                        },
+                        app,
+                    );
+                harness.run_steps(20);
+                let parent = window_layer("環境設定");
+                let modal = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(modal_id));
+                assert!(child_open(harness.state().pref_state.as_ref().unwrap()));
+                assert_eq!(harness.ctx.memory(|m| m.top_modal_layer()), Some(modal));
+                assert!(!harness.ctx.memory(|m| m.allows_interaction(parent)));
+                assert_opaque(&harness, parent);
+                let color = egui::Modal::new(modal.id).backdrop_color;
+                assert!(
+                    painted_rects(harness.output())
+                        .iter()
+                        .any(|r| r.rect == harness.ctx.content_rect() && r.fill == color)
+                );
+                let target = harness.get_by_label(label).rect().center();
+                let child_rect = harness.ctx.memory(|m| m.area_rect(modal.id)).unwrap();
+                assert!(
+                    !child_rect.contains(target),
+                    "parent target must be exposed: {label}"
+                );
+
+                click_at(&mut harness, target);
+                harness.run_steps(4);
+                assert!(
+                    harness.state().show_preferences,
+                    "parent close leaked: {label}"
+                );
+                assert!(
+                    !harness.state().show_preferences_discard_confirm,
+                    "parent cancel leaked: {label}"
+                );
+                assert!(
+                    settings_equal_for_close_prompt(&harness.state().settings, &live),
+                    "parent apply leaked: {label}"
+                );
+                let state = harness.state().pref_state.as_ref().unwrap();
+                assert!(
+                    !child_open(state),
+                    "backdrop must cancel the child: {label}"
+                );
+                // Folder-background cancellation returns to Thumbnail. Starting
+                // there distinguishes that existing transition from a leaked
+                // click on the General tree entry.
+                assert_eq!(state.selected, page, "parent tree click leaked: {label}");
+                assert!(
+                    settings_equal_for_close_prompt(&state.settings, &draft),
+                    "draft changed: {label}"
+                );
+                assert!(harness.ctx.memory(|m| m.top_modal_layer()).is_none());
+                assert!(harness.ctx.memory(|m| m.allows_interaction(parent)));
+                assert_opaque(&harness, parent);
+
+                // Positive control: the same parent tree target now works.
+                let tree = harness.get_by_label("全体設定").rect().center();
+                click_at(&mut harness, tree);
+                assert_eq!(
+                    harness.state().pref_state.as_ref().unwrap().selected,
+                    PreferencesPage::General
+                );
+                // The dirty draft must still cause the normal parent Cancel
+                // confirmation, rather than having been closed by the child click.
+                let cancel = harness.get_by_label("キャンセル").rect().center();
+                click_at(&mut harness, cancel);
+                harness.run_steps(4);
+                assert!(harness.state().show_preferences_discard_confirm);
+                assert!(settings_equal_for_close_prompt(
+                    &harness.state().settings,
+                    &live
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn script_backdrop_cancels_child_without_applying_closing_or_editing_preferences() {
+        for confirmation in [
+            operation_script::Confirmation::Enable,
+            operation_script::Confirmation::Reset,
+        ] {
+            check_backdrop_cancels_only_child(
+                PreferencesPage::Startup,
+                "operation_script_confirmation",
+                |state| state.operation_script_confirmation = Some(confirmation),
+                |state| state.operation_script_confirmation.is_some(),
+            );
+        }
+    }
+
+    #[test]
+    fn folder_background_backdrop_cancels_child_without_applying_closing_or_editing_preferences() {
+        check_backdrop_cancels_only_child(
+            PreferencesPage::Thumbnail,
+            "folder_background_confirm",
+            |state| {
+                state.settings.folder_cell_background.enabled = true;
+                state.settings.folder_cell_background.light = [255, 230, 140];
+                state.folder_background_confirmation = Some(vec![false]);
+            },
+            |state| state.folder_background_confirmation.is_some(),
+        );
+    }
+
+    #[test]
+    fn transfer_modal_keeps_both_parents_opaque_and_blocks_pointer_until_cancel() {
+        for action in [
+            transfer::PreferencesTransferAction::Export,
+            transfer::PreferencesTransferAction::Import,
+        ] {
+            check_child(
+                move |app| {
+                    app.show_settings_restore = true;
+                    app.start_preferences_transfer(action);
+                },
+                |app, ctx| app.show_settings_restore_dialog(ctx),
+                |app| app.preferences_transfer_dialog_open(),
+                egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::unique("preferences_transfer_dialog"),
+                ),
+                egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::unique("preferences_transfer_dialog"),
+                ),
+                "キャンセル",
+                true,
+            );
+        }
+    }
+
+    #[test]
+    fn modal_parents_must_not_disable_the_window_frame() {
+        // Restrict inspection to the two production Window builder chains.
+        for (source, title) in [
+            (include_str!("preferences.rs"), "環境設定"),
+            (include_str!("settings_restore.rs"), "設定の復元"),
+        ] {
+            let start = source
+                .find(&format!("egui::Window::new(\"{title}\")"))
+                .unwrap();
+            let builder = &source[start..];
+            let end = builder.find(".show(ctx,").unwrap();
+            assert!(
+                !builder[..end].contains(".enabled("),
+                "{title} must keep an opaque frame"
+            );
+        }
     }
 }
 
@@ -1379,6 +1602,10 @@ pub(crate) struct PreferencesState {
     initial_keymap: crate::keymap::KeymapSettings,
     initial_ring_shortcuts: crate::ring_shortcut::RingShortcutSettings,
     initial_gamepad_enabled: bool,
+    /// 開いた後の取得完了と、この画面での明示編集を区別する基点。
+    initial_ai_backend: Option<String>,
+    /// 保存値の表示用投影。未保存の選択とworkerの稼働状態を混同しない。
+    saved_ai_backend: crate::ai::AiBackend,
     /// 現在選択中のページ
     pub selected: PreferencesPage,
     /// 拡張子の追加欄。入力途中の値は永続設定へ混ぜない。
@@ -1517,6 +1744,7 @@ pub(crate) struct PreferencesState {
     // ── 動画ページ用の一時状態 ─────────────────────────────────
     /// `audio_normalize.db` を開けているか。開けていない場合は削除ボタンを出さない。
     pub audio_normalize_db_available: bool,
+    audio_output_devices: audio_output::DeviceState,
     /// 環境設定を開いた時点 / 削除後の音量ノーマライズ測定値件数。
     pub audio_normalize_entry_count: usize,
     /// 音量ノーマライズ測定値削除の確認ダイアログ表示中フラグ。
@@ -1565,9 +1793,8 @@ pub(crate) struct PreferencesState {
     pub directml_display_starter: fn(&egui::Context),
     /// 表示 worker が得た従来の primary vendor 判定 (NVIDIA なら TRT を選べる)。
     pub gpu_vendor: Option<crate::gpu_info::GpuVendor>,
-    /// TRT lifecycle owner が現在 `Attached` か (Phase 3、ホットリロード)。
-    /// `true` ならアップスケール/デノイズはワーカー経由 TRT で動いている。
-    pub trt_worker_active: bool,
+    /// TRT lifecycle owner の現在の段階 (環境設定を開くときと描画時に投影)。
+    pub trt_worker_phase: crate::ai::trt_worker_lifecycle::TrtWorkerPhase,
     /// 起動時にフォールバックが起きた場合の理由 (UI バナー表示用)
     pub current_runtime_fallback_reason: Option<String>,
     /// TRT pack インストール済みか
@@ -1576,9 +1803,11 @@ pub(crate) struct PreferencesState {
     pub trt_pack_size_mib: u64,
     /// TRT engine cache の総ディスク使用量 (MiB)
     pub trt_engine_cache_size_mib: u64,
-    /// 「TensorRT パックをダウンロード」ボタンが押されたか。
-    /// 環境設定の Apply/Cancel 後に App 側で読み取って TRT install dialog を開く。
-    pub start_trt_install_requested: bool,
+    /// 取得・更新の要求。Appが一度消費し、更新では環境設定を開いたままにする。
+    pub trt_install_requested: Option<crate::ai::tensorrt_installer::InstallOperation>,
+    /// 取得成功後のサイズだけを背景で取り直す。閉じる・削除時は受信口を捨てる。
+    trt_sizes_pending: Option<std::sync::mpsc::Receiver<(u64, u64)>>,
+    pub trt_builtin_engines: Option<std::sync::Arc<crate::ai::tensorrt_pack::BuiltinEngineSet>>,
     /// エンジンキャッシュ削除の確認ダイアログ表示中フラグ (Codex P3-2)。
     pub trt_cache_delete_confirm_open: bool,
     /// 「TensorRT パックを削除」ボタンで実行された pack 全体削除をリクエスト。
@@ -1603,9 +1832,13 @@ pub(crate) struct PreferencesState {
     pub manga_remove_requested: bool,
     pub manga_folder_requested: bool,
     pub sana_colorize_view: super::sana_colorize_addon::PreferencesView,
-    pub sana_colorize_download_requested: bool,
-    pub sana_colorize_remove_requested: bool,
-    pub sana_colorize_folder_requested: bool,
+    pub light_v6_colorize_view: super::sana_colorize_addon::PreferencesView,
+    pub sana_colorize_download_requested:
+        Option<crate::ai::sana_colorize::input::AiColorizeInputKind>,
+    pub sana_colorize_remove_requested:
+        Option<crate::ai::sana_colorize::input::AiColorizeInputKind>,
+    pub sana_colorize_folder_requested:
+        Option<crate::ai::sana_colorize::input::AiColorizeInputKind>,
     pub manga_engine_download_requested: bool,
     pub manga_engine_remove_requested: bool,
     pub manga_engine_folder_requested: bool,
@@ -2026,6 +2259,12 @@ impl PreferencesState {
             initial_keymap: s.keymap.clone(),
             initial_ring_shortcuts: s.ring_shortcuts.clone(),
             initial_gamepad_enabled: s.gamepad_enabled,
+            initial_ai_backend: s.ai_backend.clone(),
+            saved_ai_backend: s
+                .ai_backend
+                .as_deref()
+                .and_then(crate::ai::AiBackend::from_str)
+                .unwrap_or_default(),
             selected: PreferencesPage::General,
             file_type_extension_input: String::new(),
             file_type_extension_error: None,
@@ -2135,6 +2374,7 @@ impl PreferencesState {
             auto_thread_count: 1,
             vram_mib: None,
             audio_normalize_db_available: false,
+            audio_output_devices: Default::default(),
             audio_normalize_entry_count: 0,
             audio_normalize_clear_confirm_open: false,
             audio_normalize_clear_requested: false,
@@ -2158,12 +2398,14 @@ impl PreferencesState {
             gpu_display_starter: start_ai_gpu_display,
             directml_display_starter: start_directml_display,
             gpu_vendor: None,
-            trt_worker_active: false,
+            trt_worker_phase: crate::ai::trt_worker_lifecycle::TrtWorkerPhase::Disabled,
             current_runtime_fallback_reason: None,
             trt_pack_installed: false,
             trt_pack_size_mib: 0,
             trt_engine_cache_size_mib: 0,
-            start_trt_install_requested: false,
+            trt_install_requested: None,
+            trt_sizes_pending: None,
+            trt_builtin_engines: None,
             trt_cache_delete_confirm_open: false,
             uninstall_trt_pack_requested: false,
             editing_addon_status: crate::editing_addon::AddonStatus::Missing,
@@ -2180,9 +2422,10 @@ impl PreferencesState {
             manga_remove_requested: false,
             manga_folder_requested: false,
             sana_colorize_view: Default::default(),
-            sana_colorize_download_requested: false,
-            sana_colorize_remove_requested: false,
-            sana_colorize_folder_requested: false,
+            light_v6_colorize_view: Default::default(),
+            sana_colorize_download_requested: None,
+            sana_colorize_remove_requested: None,
+            sana_colorize_folder_requested: None,
             manga_engine_download_requested: false,
             manga_engine_remove_requested: false,
             manga_engine_folder_requested: false,
@@ -2263,17 +2506,24 @@ impl PreferencesState {
         };
 
         // AI バックエンドページ用の情報を 1 回だけ取得 (環境設定ダイアログを開いた時点)
-        let current_runtime_fallback_reason =
-            ai_runtime.and_then(|runtime| runtime.active_backend().fallback_reason.clone());
-        let trt_worker_active = trt_worker_snapshot.is_attached();
-        let trt_pack_installed = crate::ai::tensorrt_pack::is_pack_installed();
+        let current_runtime_fallback_reason = if trt_worker_snapshot.is_pack_uninstalling() {
+            None
+        } else {
+            ai_runtime.and_then(|runtime| runtime.active_backend().fallback_reason.clone())
+        };
+        let trt_worker_phase = trt_worker_snapshot.phase;
+        let trt_pack_installed = !trt_worker_snapshot.is_pack_uninstalling()
+            && crate::ai::tensorrt_pack::is_pack_installed();
         let trt_pack_size_mib = if trt_pack_installed {
             dir_size_bytes(&crate::ai::tensorrt_pack::pack_dir()) / (1024 * 1024)
         } else {
             0
         };
-        let trt_engine_cache_size_mib =
-            dir_size_bytes(&crate::ai::tensorrt_pack::engine_cache_dir()) / (1024 * 1024);
+        let trt_engine_cache_size_mib = if trt_worker_snapshot.is_pack_uninstalling() {
+            0
+        } else {
+            dir_size_bytes(&crate::ai::tensorrt_pack::engine_cache_dir()) / (1024 * 1024)
+        };
 
         // 編集用追加パックの状態を 1 回だけ取得。size / フォント数 / モデル名はすべて
         // manifest 1 回読みで賄い、ディレクトリ再帰走査 (dir_size_bytes) や read_dir
@@ -2307,7 +2557,7 @@ impl PreferencesState {
         self.audio_normalize_entry_count = audio_normalize_entry_count;
         self.book_resume_entry_count = book_resume_entry_count;
         self.reading_history_entry_count = reading_history_entry_count;
-        self.trt_worker_active = trt_worker_active;
+        self.trt_worker_phase = trt_worker_phase;
         self.current_runtime_fallback_reason = current_runtime_fallback_reason;
         self.trt_pack_installed = trt_pack_installed;
         self.trt_pack_size_mib = trt_pack_size_mib;
@@ -2316,6 +2566,78 @@ impl PreferencesState {
         self.editing_addon_size_mib = editing_addon_size_mib;
         self.editing_addon_font_count = editing_addon_font_count;
         self.editing_addon_subject_model = editing_addon_subject_model;
+    }
+
+    pub(super) fn trt_install_succeeded(&mut self, installed: bool, live_backend: Option<&str>) {
+        self.saved_ai_backend = live_backend
+            .and_then(crate::ai::AiBackend::from_str)
+            .unwrap_or_default();
+        if installed {
+            self.settings.ai_backend = resolve_dialog_edited_value(
+                self.initial_ai_backend.as_deref(),
+                self.settings.ai_backend.as_deref(),
+                live_backend,
+            )
+            .map(str::to_owned);
+        }
+        self.trt_pack_installed = true;
+        self.trt_cache_delete_confirm_open = false;
+    }
+
+    pub(super) fn ai_backend_change_pending(&self, selected: crate::ai::AiBackend) -> bool {
+        selected != self.saved_ai_backend
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_trt_ui_test(settings: &Settings) -> Self {
+        Self::for_commit(
+            settings,
+            #[cfg(windows)]
+            &[],
+        )
+    }
+
+    /// 成功の通知から既存の同期表示初期化へ戻らない。UI は結果を poll するだけ。
+    pub(super) fn refresh_trt_sizes(&mut self, ctx: &egui::Context) -> Result<(), String> {
+        self.trt_sizes_pending = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        let pack_dir = crate::ai::tensorrt_pack::pack_dir();
+        let engine_dir = crate::ai::tensorrt_pack::engine_cache_dir();
+        let _ = std::thread::Builder::new()
+            .name("trt-pack-sizes".into())
+            .spawn(move || {
+                let sizes = (
+                    dir_size_bytes(&pack_dir) / (1024 * 1024),
+                    dir_size_bytes(&engine_dir) / (1024 * 1024),
+                );
+                let _ = tx.send(sizes);
+                ctx.request_repaint();
+            })
+            .map_err(|error| format!("TensorRT パックの大きさを確認できませんでした: {error}"))?;
+        self.trt_sizes_pending = Some(rx);
+        Ok(())
+    }
+
+    fn poll_trt_sizes(&mut self, ctx: &egui::Context) -> Option<String> {
+        let rx = self.trt_sizes_pending.as_ref()?;
+        match rx.try_recv() {
+            Ok((pack, engines)) => {
+                self.trt_pack_size_mib = pack;
+                self.trt_engine_cache_size_mib = engines;
+                self.trt_sizes_pending = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.trt_sizes_pending = None;
+                let message = "TensorRT パックの大きさを確認できませんでした".to_owned();
+                crate::logger::log(format!("[AI] {message}"));
+                return Some(message);
+            }
+        }
+        None
     }
 
     pub(super) fn ensure_ui_font_tasks_started(&mut self, ctx: &egui::Context) {
@@ -2998,6 +3320,12 @@ impl App {
         }
     }
 
+    pub(crate) fn next_audio_output_selection(
+        &self,
+    ) -> crate::video::audio_device::OutputSelection {
+        crate::video::audio_device::OutputSelection::from(&*self.settings)
+    }
+
     pub(crate) fn install_preferences_settings(&mut self, mut settings: Settings) {
         settings.ref_board_hotkey_hint_shown = self.settings.ref_board_hotkey_hint_shown;
         // This is the accepted boundary, before executor reconfiguration,
@@ -3120,18 +3448,19 @@ impl App {
         self.open_preferences_request(PreferencesOpenRequest::page(page));
     }
 
-    pub(crate) fn open_preferences_request(&mut self, request: PreferencesOpenRequest) {
+    pub(crate) fn open_preferences_request(&mut self, request: PreferencesOpenRequest) -> bool {
         if self.agent_registration_dialog_open() {
-            return;
+            return false;
         }
         if self.composition_editor_modal_active() {
-            return;
+            return false;
         }
         if self.preferences_transfer_busy() || self.collection_reorder_open() {
-            return;
+            return false;
         }
         self.preferences_requested_page = Some(request);
         self.show_preferences = true;
+        true
     }
 
     fn preferences_dialog_has_unsaved_changes(&self) -> bool {
@@ -3813,6 +4142,13 @@ impl App {
 
         // 初回: 一時コピーを作成
         self.ensure_preferences_state();
+        let trt_size_error = self
+            .pref_state
+            .as_mut()
+            .and_then(|state| state.poll_trt_sizes(ctx));
+        if let Some(message) = trt_size_error {
+            self.show_feedback_warning(message);
+        }
         if let Some(state) = self.pref_state.as_mut() {
             state.search_input_history_entry_count = self.settings.search_input_history.len();
         }
@@ -3884,10 +4220,9 @@ impl App {
         }
 
         let registration_dialog_open = self.agent_registration_dialog_open();
-        let user_models_dialog_open = self.user_upscale_modal_open();
         let user_models_block_keys = self.user_upscale_blocks_preferences_keys(ctx);
         let vlm_dialog_open = self.vlm_setup.modal_open();
-        let tagger_dialog_open = self.tagger_setup.modal_open();
+        let tagger_dialog_open = self.tagger_modal_before_draw || self.tagger_setup.modal_open();
         let mut open = true;
         let mut apply = false;
         let mut cancel = false;
@@ -3903,16 +4238,16 @@ impl App {
             .pref_state
             .as_ref()
             .is_some_and(|state| state.operation_script_confirmation.is_some());
-        if user_models_dialog_open
+        let child_blocks_parent = user_models_block_keys
             || transfer_dialog_open
             || registration_dialog_open
             || vlm_dialog_open
             || tagger_dialog_open
             || folder_background_confirm_open
-            || operation_script_confirm_open
-        {
-            // Popups use independent UI layers and do not inherit a disabled
-            // parent. Remove that combination while the transfer modal is shown.
+            || operation_script_confirm_open;
+        if child_blocks_parent {
+            // Popups use independent UI layers. Close existing parent popups
+            // before the child modal establishes its input boundary.
             egui::Popup::close_all(ctx);
         }
 
@@ -3940,16 +4275,10 @@ impl App {
         let mut dialog_page = None;
         egui::Window::new("環境設定")
             .drag_area(egui::WindowDrag::Anywhere)
-            .enabled(
-                !transfer_dialog_open
-                    && !operation_script_confirm_open
-                    && !registration_dialog_open
-                    && !vlm_dialog_open
-                    && !tagger_dialog_open
-                    && !folder_background_confirm_open,
-            )
+            .close_button_enabled(!child_blocks_parent)
+            .movable(!child_blocks_parent)
+            .resizable(!child_blocks_parent)
             .open(&mut open)
-            .resizable(true)
             .collapsible(false)
             .default_pos(dialog_pos)
             .default_size([720.0, 520.0])
@@ -3957,12 +4286,35 @@ impl App {
             .max_size(safe_size)
             .constrain_to(safe_rect)
             .show(ctx, |ui| {
+                if child_blocks_parent {
+                    super::modal_backdrop::disable_without_fade(ui);
+                }
                 let state = self.pref_state.as_mut().unwrap();
                 #[cfg(windows)]
                 {
                     state.audio_plugin_startup = self.audio_plugin_migration.gate();
                 }
                 state.poll_external_tool_workers(ctx);
+                let lifecycle = self.ai_runtime_init.trt_worker_lifecycle();
+                state.saved_ai_backend = self
+                    .settings
+                    .ai_backend
+                    .as_deref()
+                    .and_then(crate::ai::AiBackend::from_str)
+                    .unwrap_or_default();
+                if state.selected == PreferencesPage::AiBackend && state.trt_pack_installed {
+                    state.trt_builtin_engines = lifecycle.builtin_engine_set();
+                    if state.trt_builtin_engines.is_none() {
+                        lifecycle.request_builtin_engine_set();
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(100));
+                    }
+                }
+                state.trt_worker_phase = lifecycle.snapshot().phase;
+                if trt_current_backend_needs_repaint(state.selected, state.trt_worker_phase) {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(100));
+                }
                 if state.ui_font_catalog_started {
                     state.poll_ui_font_tasks(ctx);
                 }
@@ -4185,6 +4537,15 @@ impl App {
                     }
                 });
             });
+
+        // A child can be requested after its renderer ran on the previous
+        // pass. Discard parent click/close results even before egui's retained
+        // modal layer can block an already-held pointer's release.
+        if child_blocks_parent {
+            apply = false;
+            cancel = false;
+            open = true;
+        }
 
         if let Some(started) = dialog_started {
             let dialog_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -4427,34 +4788,7 @@ impl App {
         // 履歴と復元ページ: 閲覧履歴クリア (one-shot)。
         self.apply_reading_history_clear_request();
 
-        // 「TensorRT パックをダウンロード」ボタンが押されていたら、環境設定ダイアログを
-        // 閉じて TRT install dialog を開く (= ユーザーは設定変更を保存しなくてもインストール
-        // フローへ進める。完了後の TensorRT 有効化は再起動 + AiBackend 設定で行う想定)。
-        let trt_pack_uninstalling = self
-            .ai_runtime_init
-            .trt_worker_lifecycle()
-            .snapshot()
-            .is_pack_uninstalling();
-        if let Some(ps) = self.pref_state.as_mut() {
-            if ps.start_trt_install_requested && !trt_pack_uninstalling {
-                ps.start_trt_install_requested = false;
-                self.pref_state = None;
-                self.show_preferences = false;
-                let target_sm = crate::gpu_info::query_primary_gpu_sm();
-                self.trt_install_state = Some(
-                    crate::ui_dialogs::trt_install::TrtInstallState::new(target_sm),
-                );
-            }
-        }
-
-        // 「TensorRT パックを削除」ボタンが確定されていたら、lifecycle retire →
-        // background file delete → live settings DirectML をまとめて開始する。
-        if let Some(ps) = self.pref_state.as_mut() {
-            if ps.uninstall_trt_pack_requested {
-                ps.uninstall_trt_pack_requested = false;
-                let _ = self.uninstall_trt_pack_now();
-            }
-        }
+        self.apply_trt_pack_requests(ctx);
 
         // 「編集用追加ファイルをダウンロード / 更新」ボタンが押されていたら、環境設定を
         // 閉じて editing addon install dialog を開く (TRT と同じ即時実行フロー)。
@@ -4802,16 +5136,75 @@ impl App {
         crate::ui_helpers::open_external_player(&dir);
     }
 
-    /// TRT パック削除フロー本体。
-    /// - lifecycle owner を先に `PackUninstalling` にし、走行中 request / start / pool の
-    ///   retirement barrier を取得する
-    /// - live `settings.ai_backend` を DirectML に切替して save (UI thread、瞬時)
-    /// - barrier 完了後だけ `tensorrt/` と `tensorrt-engines/` を背景 thread で削除する
-    ///   (= active child の DLL handle と競合させず、UI thread もブロックしない)
+    /// 取得・更新・削除の要求を一度消費し、画面の所有者との重複を防ぐ。
+    pub(crate) fn apply_trt_pack_requests(&mut self, ctx: &egui::Context) {
+        let Some(state) = self.pref_state.as_mut() else {
+            return;
+        };
+        // 要求は先に消費する。取得の画面が存在する間は終端の表示中も含め保留しない。
+        let operation = state.trt_install_requested.take();
+        let uninstall = std::mem::take(&mut state.uninstall_trt_pack_requested);
+        if operation.is_none() && !uninstall {
+            return;
+        }
+        if self.trt_install_state.is_some() {
+            crate::logger::log(
+                "[AI] TensorRT 取得の画面があるため削除・取得・更新の要求を破棄しました",
+            );
+            return;
+        }
+        if self
+            .ai_runtime_init
+            .trt_worker_lifecycle()
+            .snapshot()
+            .is_pack_uninstalling()
+        {
+            if operation == Some(crate::ai::tensorrt_installer::InstallOperation::Install) {
+                state.trt_install_requested = operation;
+                // 遅延予約は各passで初期化される。保持し直したpassで必ず予約し、
+                // 最終passの累積番号を持つcallbackをeframeへ渡す。
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            } else {
+                crate::logger::log("[AI] TensorRT 削除中のため削除・更新の要求を破棄しました");
+            }
+            return;
+        }
+        if uninstall {
+            let _ = self.uninstall_trt_pack_now();
+            return;
+        }
+        if let Some(operation) = operation {
+            // 新規取得は従来の入口。更新では環境設定を閉じず未保存の編集を保持する。
+            let target_sm = if operation == crate::ai::tensorrt_installer::InstallOperation::Install
+            {
+                self.pref_state = None;
+                self.show_preferences = false;
+                #[cfg(not(test))]
+                let sm = crate::gpu_info::query_primary_gpu_sm();
+                #[cfg(test)]
+                let sm = None; // headlessの要求受付テストではGPUを照会しない。
+                sm
+            } else {
+                None // 更新の既存パック確認は取得thread。UIでGPUやファイルを調べない。
+            };
+            self.trt_install_state = Some(match operation {
+                crate::ai::tensorrt_installer::InstallOperation::Install => {
+                    crate::ui_dialogs::trt_install::TrtInstallState::new(target_sm)
+                }
+                crate::ai::tensorrt_installer::InstallOperation::Update => {
+                    crate::ui_dialogs::trt_install::TrtInstallState::for_operation(
+                        target_sm, operation,
+                    )
+                }
+            });
+        }
+    }
+
+    /// TRT パック削除。lifecycleのretire barrierの後でだけ背景threadがファイルを消す。
     pub(crate) fn uninstall_trt_pack_now(&mut self) -> bool {
         // Install completion atomically publishes the new pack before notifying App. Do not let
         // a pre-existing install dialog race that publish with directory removal. New install
-        // requests are separately held while the owner reports PackUninstalling.
+        // install requests remain on the preferences draft until PackUninstalling ends.
         if self.trt_install_state.is_some() {
             crate::logger::log("[AI] TensorRT インストール処理中のためパック削除を開始しません");
             return false;
@@ -4837,15 +5230,18 @@ impl App {
         }
         if let Some(state) = self.pref_state.as_mut() {
             state.trt_pack_installed = false;
+            state.trt_sizes_pending = None;
+            state.trt_builtin_engines = None;
             state.trt_pack_size_mib = 0;
             state.trt_engine_cache_size_mib = 0;
-            state.trt_worker_active = false;
+            state.trt_worker_phase = crate::ai::trt_worker_lifecycle::TrtWorkerPhase::Disabled;
             state.current_runtime_fallback_reason = None;
             state.settings.ai_backend = Some(crate::ai::AiBackend::DirectMl.as_str().to_string());
         }
 
-        // 3. ファイル削除は背景 thread に逃がす。PackUninstalling 中の install request は
-        // App 側で保留され、backend/pack rearm も owner が削除完了まで start しない。
+        // 3. ファイル削除は背景 thread に逃がす。PackUninstalling 中の新規取得要求は
+        // 同じ環境設定で保持し、完了後に確認画面へ進む。更新要求は破棄する。
+        // backend/pack rearm も owner が削除完了まで start しない。
         let pack_dir = crate::ai::tensorrt_pack::pack_dir();
         let engine_cache_dir = crate::ai::tensorrt_pack::engine_cache_dir();
         let uninstall_work = std::sync::Arc::new(std::sync::Mutex::new(Some((
@@ -5335,9 +5731,77 @@ pub(crate) fn commit_in_page_scroll_preferences_ui_for_test(
     persisted
 }
 
+fn trt_current_backend_needs_repaint(
+    page: PreferencesPage,
+    phase: crate::ai::trt_worker_lifecycle::TrtWorkerPhase,
+) -> bool {
+    page == PreferencesPage::AiBackend
+        && phase == crate::ai::trt_worker_lifecycle::TrtWorkerPhase::Starting
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trt_1159_current_backend_repaint_only_while_visible_and_starting() {
+        use crate::ai::trt_worker_lifecycle::TrtWorkerPhase;
+
+        for page in [PreferencesPage::AiBackend, PreferencesPage::General] {
+            for (phase, starting) in [
+                (TrtWorkerPhase::Disabled, false),
+                (TrtWorkerPhase::Eligible, false),
+                (TrtWorkerPhase::Starting, true),
+                (TrtWorkerPhase::Attached, false),
+                (TrtWorkerPhase::Failed, false),
+            ] {
+                assert_eq!(
+                    trt_current_backend_needs_repaint(page, phase),
+                    page == PreferencesPage::AiBackend && starting,
+                    "page={page:?}, phase={phase:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn trt_stage2c_size_result_refreshes_only_pack_projection() {
+        let mut state = PreferencesState::for_trt_ui_test(&Settings::default());
+        state.settings.ai_backend = Some("cpu".into());
+        state.trt_install_succeeded(false, Some("directml"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        state.trt_sizes_pending = Some(rx);
+        tx.send((2247, 305)).unwrap();
+        assert_eq!(state.poll_trt_sizes(&egui::Context::default()), None);
+        assert_eq!(
+            (state.trt_pack_size_mib, state.trt_engine_cache_size_mib),
+            (2247, 305)
+        );
+        assert!(state.trt_sizes_pending.is_none());
+        assert!(state.trt_pack_installed);
+        assert_eq!(state.settings.ai_backend.as_deref(), Some("cpu"));
+    }
+
+    #[test]
+    fn trt_stage2c_pending_backend_change_is_independent_of_worker_activity() {
+        use crate::ai::AiBackend;
+        use crate::ai::trt_worker_lifecycle::TrtWorkerPhase;
+
+        let mut settings = Settings::default();
+        settings.ai_backend = Some("tensorrt".into());
+        let mut state = PreferencesState::for_trt_ui_test(&settings);
+        for phase in [
+            TrtWorkerPhase::Disabled,
+            TrtWorkerPhase::Eligible,
+            TrtWorkerPhase::Starting,
+            TrtWorkerPhase::Attached,
+            TrtWorkerPhase::Failed,
+        ] {
+            state.trt_worker_phase = phase;
+            assert!(!state.ai_backend_change_pending(AiBackend::TensorRt));
+            assert!(state.ai_backend_change_pending(AiBackend::DirectMl));
+        }
+    }
 
     fn assert_empty_preferences_lut_transaction(state: &PreferencesState) {
         match &state.creative_lut_transaction.state {
@@ -5352,7 +5816,10 @@ mod tests {
     fn assert_no_preferences_display_enrichment(state: &PreferencesState) {
         assert_eq!(state.gpu_vendor, None);
         assert_eq!(state.vram_mib, None);
-        assert!(!state.trt_worker_active);
+        assert_eq!(
+            state.trt_worker_phase,
+            crate::ai::trt_worker_lifecycle::TrtWorkerPhase::Disabled
+        );
         assert_eq!(state.current_runtime_fallback_reason, None);
         assert!(!state.trt_pack_installed);
         assert_eq!(state.trt_pack_size_mib, 0);
@@ -7340,7 +7807,7 @@ mod tests {
 
     #[test]
     fn folder_cell_background_preferences_reselect_escape_and_backdrop_keep_draft() {
-        use egui_kittest::kittest::{NodeT, Queryable};
+        use egui_kittest::kittest::Queryable;
         for dismiss in ["button", "escape", "backdrop"] {
             let mut harness = preferences_view_harness(PreferencesPage::General);
             let live = harness.state().settings.preferences_snapshot();
@@ -7361,12 +7828,9 @@ mod tests {
                 "Light の色は文字とのコントラスト比が {ratio} (4.5:1 未満) です。検索結果のフォルダの場所や件数が読みにくくなることがあります。"
             );
             assert!(harness.get_by_label(&message).rect().is_positive());
-            assert!(
-                harness
-                    .get_by_label("  OK  ")
-                    .accesskit_node()
-                    .is_disabled()
-            );
+            assert!(!harness.ctx.memory(|memory| memory.allows_interaction(
+                crate::ui_dialogs::modal_backdrop::test_support::window_layer("環境設定")
+            )));
             assert!(settings_equal_for_close_prompt(
                 &harness.state().settings,
                 &live
@@ -9905,7 +10369,10 @@ mod tests {
             0,
         );
 
-        assert!(state.trt_worker_active);
+        assert_eq!(
+            state.trt_worker_phase,
+            crate::ai::trt_worker_lifecycle::TrtWorkerPhase::Attached
+        );
         assert!(state.current_runtime_fallback_reason.is_none());
     }
 
@@ -10327,6 +10794,248 @@ mod tests {
                 .video_normal_wheel_action,
             VideoNormalWheelActionId::AdjustVolume,
             "Videoページで未変更なら、操作カスタマイズ側の新しい値を巻き戻さない"
+        );
+    }
+
+    #[test]
+    fn audio_device_selection_ok_save_reload_reaches_next_open() {
+        audio_output_selection_ok_save_reload(false);
+    }
+    #[test]
+    fn exclusive_selection_ok_save_reload_keeps_running_rate_for_next_open() {
+        audio_output_selection_ok_save_reload(true);
+    }
+    #[test]
+    fn exclusive_rate_auto_reset_ok_persists_and_cancel_preserves_saved_selection() {
+        use crate::video::audio_device::{OutputDeviceInfo, RunningOutput};
+        use egui_kittest::kittest::Queryable;
+        for save in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            app.settings.audio_output_mode = crate::settings::AudioOutputMode::WasapiExclusive;
+            app.settings.audio_output_device_id = Some("wide".into());
+            app.settings.audio_output_device_label = "wide".into();
+            app.settings.audio_output_sample_rate = Some(48_000);
+            let db = crate::settings_db::SettingsDb::open(app.tmp.path()).unwrap();
+            db.save_full(&app.settings).unwrap();
+            let devices = vec![
+                OutputDeviceInfo {
+                    id: "wide".into(),
+                    label: "wide".into(),
+                    mix_rate: Some(48_000),
+                    exclusive_default_rate: Some(48_000),
+                    exclusive_rates: vec![48_000],
+                    is_default: true,
+                },
+                OutputDeviceInfo {
+                    id: "narrow".into(),
+                    label: "narrow".into(),
+                    mix_rate: Some(44_100),
+                    exclusive_default_rate: Some(44_100),
+                    exclusive_rates: vec![44_100],
+                    is_default: false,
+                },
+            ];
+            let notice = "48 kHz を排他で使えない機器が選ばれたため、「機器の既定」に戻しました。";
+            let mut state = preferences_state_for_test(&app.settings);
+            state.audio_output_devices.list = audio_output::DeviceList::Ready(devices.clone());
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(700.0, 700.0))
+                .build_ui(|ui| {
+                    audio_output::draw_with_rate(
+                        ui,
+                        &mut state.settings,
+                        &mut state.audio_output_devices,
+                        Some(RunningOutput::default()),
+                    );
+                });
+            harness.run();
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::ComboBox, "出力機器:")
+                .click();
+            harness.run();
+            harness.get_by_label("narrow").click();
+            harness.run();
+            assert!(harness.query_by_label(notice).is_some());
+            drop(harness);
+            assert_eq!(state.settings.audio_output_sample_rate, None);
+            app.pref_state = Some(Box::new(state));
+            if save {
+                app.commit_preferences_dialog(&egui::Context::default());
+            } else {
+                app.discard_preferences_dialog();
+            }
+            let restored = db.load_into_settings().unwrap();
+            assert_eq!(
+                restored.audio_output_sample_rate,
+                if save { None } else { Some(48_000) }
+            );
+            assert_eq!(
+                restored.audio_output_device_id.as_deref(),
+                Some(if save { "narrow" } else { "wide" })
+            );
+            assert_eq!(
+                app.settings.audio_output_sample_rate,
+                restored.audio_output_sample_rate
+            );
+            assert_eq!(
+                app.settings.audio_output_device_id,
+                restored.audio_output_device_id
+            );
+            let mut reopened = preferences_state_for_test(&restored);
+            reopened.audio_output_devices.list = audio_output::DeviceList::Ready(devices);
+            let mut display = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(700.0, 700.0))
+                .build_ui(|ui| {
+                    audio_output::draw_with_rate(
+                        ui,
+                        &mut reopened.settings,
+                        &mut reopened.audio_output_devices,
+                        Some(RunningOutput::default()),
+                    );
+                });
+            display.run();
+            assert!(display.query_by_label(notice).is_none());
+        }
+    }
+
+    fn audio_output_selection_ok_save_reload(exclusive: bool) {
+        use crate::video::audio_device::*;
+        use egui_kittest::kittest::Queryable;
+        let mut app = crate::app::setup_app_for_test();
+        let db = crate::settings_db::SettingsDb::open(app.tmp.path()).unwrap();
+        let mut state = preferences_state_for_test(&app.settings);
+        state.settings.audio_output_sample_rate = Some(192_000);
+        state.audio_output_devices.list = audio_output::DeviceList::Ready(vec![OutputDeviceInfo {
+            exclusive_rates: vec![44_100, 48_000, 96_000],
+            exclusive_default_rate: Some(44_100),
+            id: "fake-device".into(),
+            label: "Fake output".into(),
+            mix_rate: Some(44_100),
+            is_default: false,
+        }]);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(620.0, 600.0))
+            .build_ui(|ui| {
+                audio_output::draw_with_rate(
+                    ui,
+                    &mut state.settings,
+                    &mut state.audio_output_devices,
+                    Some(RunningOutput {
+                        sample_rate: 96_000,
+                        endpoint: None,
+                    }),
+                );
+            });
+        harness.run();
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "出力機器:")
+            .click();
+        harness.run();
+        harness.get_by_label("Fake output").click();
+        harness.run();
+        if exclusive {
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::RadioButton, "WASAPI 排他")
+                .click();
+            harness.run();
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::ComboBox, "サンプルレート:")
+                .click();
+            harness.run();
+            harness.get_by_label("44.1 kHz").click();
+            harness.run();
+        }
+        drop(harness);
+        app.pref_state = Some(Box::new(state));
+        app.commit_preferences_dialog(&egui::Context::default());
+        let restored = db.load_into_settings().unwrap();
+        assert_eq!(
+            restored.audio_output_device_id.as_deref(),
+            Some("fake-device")
+        );
+        assert_eq!(restored.audio_output_device_label, "Fake output");
+        assert_eq!(
+            restored.audio_output_sample_rate,
+            Some(if exclusive { 44_100 } else { 192_000 })
+        );
+        assert_eq!(
+            restored.audio_output_mode,
+            if exclusive {
+                crate::settings::AudioOutputMode::WasapiExclusive
+            } else {
+                crate::settings::AudioOutputMode::Shared
+            }
+        );
+        let mut reopened = preferences_state_for_test(&restored);
+        reopened.audio_output_devices.list =
+            audio_output::DeviceList::Ready(vec![OutputDeviceInfo {
+                exclusive_rates: vec![44_100, 48_000, 96_000],
+                exclusive_default_rate: Some(44_100),
+                id: "fake-device".into(),
+                label: "Fake output".into(),
+                mix_rate: Some(44_100),
+                is_default: false,
+            }]);
+        let mut display = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(620.0, 600.0))
+            .build_ui(|ui| {
+                audio_output::draw_with_rate(
+                    ui,
+                    &mut reopened.settings,
+                    &mut reopened.audio_output_devices,
+                    Some(RunningOutput {
+                        sample_rate: 96_000,
+                        endpoint: None,
+                    }),
+                );
+            });
+        display.run();
+        assert_eq!(
+            display
+                .get_by_role_and_label(egui::accesskit::Role::ComboBox, "出力機器:")
+                .value()
+                .as_deref(),
+            Some("Fake output")
+        );
+        assert!(
+            display
+                .query_by_label("いま動いているレート: 96 kHz (mIV の起動のときに決まります)")
+                .is_some()
+        );
+        assert!(
+            display
+                .query_by_label("サンプルレートは、mIV を再起動すると反映されます")
+                .is_some()
+        );
+        assert!(
+            display
+                .query_by_label(if exclusive {
+                    "次のレート: 44.1 kHz"
+                } else {
+                    "次の起動時の機器の既定 (今は 44.1 kHz)"
+                })
+                .is_some()
+        );
+        drop(display);
+        app.install_preferences_settings(restored);
+        let opened = open_selected_fake_for_test(app.next_audio_output_selection(), 96_000);
+        let OutputState::Ready { format, .. } = opened else {
+            panic!("fake open failed")
+        };
+        assert_eq!(format.sample_rate, 96_000);
+        assert_eq!(format.endpoint_id, "fake-device");
+        assert_eq!(format.label, "Fake output");
+        assert_eq!(
+            format.backend,
+            if exclusive {
+                BackendKind::WasapiExclusive
+            } else {
+                BackendKind::SharedCpal
+            }
         );
     }
 

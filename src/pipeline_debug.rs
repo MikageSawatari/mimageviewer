@@ -295,12 +295,15 @@ impl App {
             page.push_missing("79_ai_colorize", "final composite entry is not available");
         }
         for (number, (key, entry)) in entries.into_iter().enumerate() {
+            let method = entry.colorize_stats.map(|stats| stats.method);
             let state = match &entry.ai_colorize {
                 EntryAiColorize::NotApplicable => "not applicable".to_string(),
                 EntryAiColorize::Applied(result) => {
                     page.stages.push(PipelineDebugStageWork::AiColorizeResult {
                         name: format!("79_ai_colorize_{number:02}"),
-                        note: "applied Sana result at model resolution; final luminance comes from the base".into(),
+                        note: format!(
+                            "applied AI result at model resolution; colorize_method={method:?}"
+                        ),
                         result: Arc::clone(result),
                     });
                     "applied".to_string()
@@ -314,7 +317,7 @@ impl App {
             page.push_image(
                 &format!("80_final_composite_{number:02}"),
                 &format!(
-                    "final composite key={key:?}; ai_colorize={state}; complete={}",
+                    "final composite key={key:?}; colorize_method={method:?}; ai_colorize={state}; complete={}",
                     entry.complete
                 ),
                 Arc::clone(&entry.pixels),
@@ -1084,7 +1087,7 @@ fn run_pipeline_debug_export(
 }
 
 fn debug_uses_lut_colorize(params: &crate::colorize::ColorizeParams) -> bool {
-    params.is_enabled() && params.method != crate::colorize::ColorizeMethod::Ai
+    params.is_enabled() && !params.method.is_ai()
 }
 
 fn save_color_image_png(img: &egui::ColorImage, path: &Path) -> Result<(), String> {
@@ -1130,8 +1133,14 @@ mod tests {
     fn ai_colorize_debug_recomposition_does_not_apply_lut_for_ai_method() {
         let mut params = crate::colorize::ColorizeParams::default();
         params.mode = crate::colorize::ColorizeMode::AllImages;
-        params.method = crate::colorize::ColorizeMethod::Ai;
-        assert!(!debug_uses_lut_colorize(&params));
+        for method in [
+            crate::colorize::ColorizeMethod::Ai,
+            crate::colorize::ColorizeMethod::LightV6Chroma,
+            crate::colorize::ColorizeMethod::LightV6Rgb,
+        ] {
+            params.method = method;
+            assert!(!debug_uses_lut_colorize(&params), "{method:?}");
+        }
         params.method = crate::colorize::ColorizeMethod::Lut;
         assert!(debug_uses_lut_colorize(&params));
         params.method = crate::colorize::ColorizeMethod::Unknown;

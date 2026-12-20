@@ -1,6 +1,108 @@
 use super::*;
 use image::AnimationDecoder;
 
+#[test]
+fn depth_export_typed_job_preserves_progress_result_and_failure_on_one_channel() {
+    #[derive(Debug, PartialEq, Eq)]
+    struct Published {
+        frames: u32,
+        recipe: String,
+    }
+    for outcome in 0..3 {
+        let mut process = DepthExportProcessOwner::default();
+        let job = process
+            .client()
+            .spawn_typed(
+                egui::Context::default(),
+                egui::ViewportId::ROOT,
+                move |_, progress| {
+                    progress(0, 2);
+                    progress(1, 2);
+                    progress(2, 2);
+                    match outcome {
+                        0 => Ok(Published {
+                            frames: 2,
+                            recipe: "typed-result".into(),
+                        }),
+                        1 => Err(ExportFailure::Cancelled),
+                        _ => Err(ExportFailure::Failed("typed-failure".into())),
+                    }
+                },
+            )
+            .unwrap();
+        for expected in 0..=2 {
+            assert!(
+                matches!(job.rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
+                DepthExportEvent::Progress { completed, total: 2 } if completed == expected)
+            );
+        }
+        let terminal = job
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        match (outcome, terminal) {
+            (0, DepthExportEvent::Finished(Ok(published))) => assert_eq!(
+                published,
+                Published {
+                    frames: 2,
+                    recipe: "typed-result".into()
+                }
+            ),
+            (1, DepthExportEvent::Cancelled) => {}
+            (2, DepthExportEvent::Finished(Err(error))) => assert_eq!(error, "typed-failure"),
+            _ => panic!("wrong terminal result for outcome {outcome}"),
+        }
+        process.shutdown_and_join();
+        assert!(matches!(
+            job.rx.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
+    }
+}
+
+#[test]
+fn depth_export_typed_job_uses_process_cancel_and_join_owner() {
+    let mut process = DepthExportProcessOwner::default();
+    let workers = process.client();
+    let held = Arc::new(());
+    let guard = held.clone();
+    let (started, ready) = mpsc::channel();
+    let job = workers
+        .spawn_typed::<Vec<u32>>(
+            egui::Context::default(),
+            egui::ViewportId::ROOT,
+            move |cancel, _| {
+                let _guard = guard;
+                started.send(()).unwrap();
+                while !cancel.load(Ordering::Relaxed) {
+                    std::thread::park_timeout(std::time::Duration::from_millis(1));
+                }
+                Err(ExportFailure::Cancelled)
+            },
+        )
+        .unwrap();
+    ready
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(Arc::strong_count(&held), 2);
+    workers.retire();
+    assert!(job.cancel.load(Ordering::Relaxed));
+    process.shutdown_and_join();
+    assert_eq!(
+        Arc::strong_count(&held),
+        1,
+        "outer owner joins the typed job too"
+    );
+    assert!(matches!(job.rx.try_recv(), Ok(DepthExportEvent::Cancelled)));
+    assert!(
+        workers
+            .spawn_typed::<Vec<u32>>(egui::Context::default(), egui::ViewportId::ROOT, |_, _| Ok(
+                vec![]
+            ),)
+            .is_err()
+    );
+}
+
 fn options(format: DepthExportFormat) -> DepthExportOptions {
     DepthExportOptions {
         format,

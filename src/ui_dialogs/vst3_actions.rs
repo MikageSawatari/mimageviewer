@@ -289,25 +289,16 @@ impl App {
                     crate::logger::log(format!("vst3 chain-rebuild enable: {e}"));
                     return;
                 }
-                let sample_rate =
-                    crate::video::audio::default_output_sample_rate().unwrap_or(48_000);
-                for entry in plugins {
+                            for entry in plugins {
                     if bridge.is_chain_rebuild_stale(my_gen) {
                         crate::logger::log(format!(
                             "[VST3 chain-rebuild] gen={my_gen} stale mid-chain, dropping remaining add_plugin"
                         ));
                         return;
                     }
-                    if let Err(e) = bridge.add_plugin(
-                        &entry.path,
-                        sample_rate,
-                        480,
-                        entry.bypass,
-                        entry.user_hidden,
-                        entry.state.as_deref(),
-                        entry.gui_pos,
-                        entry.gui_size,
-                    ) {
+                    if let Err(e) = crate::video::audio_device::load_running_plugin_if_current(crate::video::audio_device::PluginLoadEntry::Rebuild, &*bridge, crate::video::audio_device::PluginLoad { path: &entry.path, block_size: 480, bypass: entry.bypass, hidden: entry.user_hidden, state: entry.state.as_deref(), position: entry.gui_pos, size: entry.gui_size },
+                || !bridge.is_chain_rebuild_stale(my_gen),
+) {
                         crate::logger::log(format!(
                             "vst3 chain-rebuild add_plugin {} failed: {e}",
                             entry.path

@@ -61,6 +61,7 @@
         <a href="annotation.html">テキスト注釈</a>
         <a href="export.html">エクスポート</a>
         <a href="image-combine.html">画像の結合</a>
+        <a href="loop-animation.html">ループアニメーション</a>
         <a href="clipboard-capture.html">クリップボード取り込み</a>
         <a href="browser-integration.html">ブラウザ連携</a>
         <a href="ref-board.html">付箋ボード</a>
@@ -189,6 +190,9 @@
     <h2 id="scope">調整が適用される音</h2>
     <p>mImageViewer で再生する動画・音声に適用します。音響調整はステレオ（左右2チャンネル）で処理します。
     ほかのアプリの再生音を調整するものではありません。</p>
+
+    <p>操作バーの <strong>FX</strong> または <kbd>Shift</kbd>+<kbd>M</kbd> で、mIV Sound と VST3 の効果をまとめて一時的にオン・オフできます。画面内の「全体バイパス」や各プラグインの設定は変わりません。一時オフ中は FX に斜線が付き、mIV Sound の画面のメーターや Visualizer は止まります。</p>
+    <p>動画や曲を切り替えても一時オフは続き、再起動するとオンに戻ります。音量・ミュート・音量ノーマライズ・速度はそのままです。遅延の大きい効果では切り替えの瞬間に音が途切れることがあります。配信の音には効きません。</p>
 
     <h2 id="input-level">大きな音と OVERLOAD 表示</h2>
     <p>音響調整へ渡す前に、0dB を超える音のピークを抑えます。音量を全体的に下げるものではありません。

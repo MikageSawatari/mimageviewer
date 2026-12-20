@@ -186,7 +186,7 @@ pub fn detect_faces_with_trace(
             let stage = runtime
                 .with_external_session_traced(model_path, trace_label, |session| {
                     // Keep typed detection errors separate from session creation errors.
-                    Ok((|| -> Result<Vec<Detection>, DetectError> {
+                    let result = (|| -> Result<Vec<Detection>, DetectError> {
                         check_cancel(cancel)?;
                         let inference =
                             DetectPerf::new("detect_faces_inference", size, trace_label);
@@ -220,7 +220,8 @@ pub fn detect_faces_with_trace(
                             })
                         })?;
                         Ok(restore_face_coordinates(boxes, size, image.resolution()))
-                    })())
+                    })();
+                    Ok(observe_inference_result(runtime, result))
                 })
                 .map_err(|error| match error {
                     AiError::Io(ref io) if io.kind() == std::io::ErrorKind::NotFound => {
@@ -242,6 +243,17 @@ pub fn detect_faces_with_trace(
         Ok(result)
     })();
     drop(total);
+    result
+}
+
+/// Must run inside the external-session callback, before its lock is released.
+pub(crate) fn observe_inference_result<T>(
+    runtime: &AiRuntime,
+    result: Result<T, DetectError>,
+) -> Result<T, DetectError> {
+    if let Err(DetectError::InferenceFailed(error)) = &result {
+        runtime.note_inference_failure(error);
+    }
     result
 }
 

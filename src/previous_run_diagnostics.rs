@@ -543,6 +543,7 @@ fn diagnostic_model(value: Option<checkpoint::DiagnosticModel>) -> &'static str 
         Some(M::SubjectMatte) => K::SubjectMatte.display_label(),
         Some(M::DepthDa3MonoLarge) => K::DepthDa3MonoLarge.display_label(),
         Some(M::SanaColorize) => "Sana Manga Coloring v1",
+        Some(M::LightV6Colorize) => "Manga Light Colorizer V6",
         Some(M::UserUpscale) => "持ち込みの拡大モデル",
         Some(M::UpscaleMangaJaNai2x1200p) => K::UpscaleMangaJaNai2x1200p.display_label(),
         Some(M::UpscaleMangaJaNai2x1300p) => K::UpscaleMangaJaNai2x1300p.display_label(),

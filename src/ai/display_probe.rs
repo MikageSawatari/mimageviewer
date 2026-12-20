@@ -1,4 +1,6 @@
-//! Process-lifetime, display-only probes. Reading never starts or waits for work.
+//! Process-lifetime probes with read-only results. Reading never starts or waits
+//! for work. V6 also requests the target probe when an installed pack needs an
+//! execution target; callers must explicitly request that work.
 use std::sync::{
     OnceLock,
     atomic::{AtomicBool, Ordering},

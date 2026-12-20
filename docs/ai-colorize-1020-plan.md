@@ -1,5 +1,7 @@
 # §1.1020 AI 着色 (Sana Manga Coloring v1) — 設計
 
+V6 色差・RGB の追加と 4 方式への拡張は [§1.1156 の設計](ai-colorize-v6-plan.md) を参照。
+
 - 状態: **設計確定 (R8 で ACCEPT、2026-12-08)**。R4 で ACCEPT の後、範囲を減らす S1 を試したが R5・R6 の指摘で取り下げて R4 の形に戻し、R7 で足した代役の色の追加も外して D7 の読み方を明記した。v6.0.0 に入れる (利用者決定 2026-12-06・12-08)。
 - 担当: 設計・指示・検収 = ClaudeCode Opus 5.5 / high、実装 = Codex GPT-6.1 Sol / high、独立レビュー = 別の Sol / xhigh。
 - 調査と決定の正本: `C:\home\mimageviewer-research\colorize-2026-12\report-2-comicolormate.md` §7 (§7.3 ort での動作試験、

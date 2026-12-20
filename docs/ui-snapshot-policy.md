@@ -1,3 +1,14 @@
+§1.1122 段2c (2026-12-18、PNG生成・比較待ち)
+
+libの `ui_dialogs::trt_install::trt_stage2c_tests::gpu_tests::` に新規確認(明)、
+更新確認(暗)、ゼロ取得(明)、更新完了(暗)の4枚を追加。
+`ui_dialogs::preferences::pages::trt_stage2c_preferences_tests::gpu_tests::` は
+旧パック案内(明)・ファイル不足案内(暗)の2枚を追加する。製品と同じrendererを使い、
+App・取得thread・実ファイル・通信・推論は使わない。実装担当はGPU・cargo・PNG生成を実行していない。
+設計担当がrunnerで6枚を生成・目視し、更新指定なしで比較する。
+新規取得の容量・案内削除とaboutの本文変更について既存fixtureの直接の該当画像は見つからなかった。
+`ui_snapshot` の既存比較もrunnerで確認する。状態の回帰は別のheadlessテストに置く。
+
 §1.1078 段2の既定・告知（2026-12-15、PNG更新待ち）
 
 新規の書庫設定がConvertになるため、環境設定「キャッシュ」の既定選択が変わる。
@@ -437,6 +448,12 @@ ON・100%・1行のフォルダ代表画像あり／なし、ZIP、VIDEO表示�
 新規一覧52,855 bytesと更新設定ページ75,586 bytes（計128,441 bytes）を生成後に目視し、
 形式と名前・評価・長さの分離、設定の説明・既存操作が表示範囲に収まることを確認した。
 
+§1.1120 (2026-12-17): VLM の確認の状態に modal の backdrop を足したため、
+`ui_dialogs::vlm_addon::tests::vlm_setup_confirm_snapshot` の `vlm_setup_confirm_dark.png` を更新した。
+目視で、ダイアログの見た目は同じで、背面 (以前は白) が backdrop の灰色になっただけであることを確かめた。
+`preferences_transfer_*` と `agent_registration_confirmation_small_light.png` は変わらなかった。
+親の窓の不透明度・backdrop・入力の止め方は handler-level テスト (`modal_backdrop::test_support::check_child` ほか) で確かめる。
+
 ## 目的
 
 §1.925 段Cは `tests/ui_snapshot.rs` の `mangajanai_panel_dark`、
@@ -521,6 +538,12 @@ egui の描画結果を PNG スナップショットとして保存し、意図�
 - 機能テスト (値の正しさ、ロジックの挙動) → 通常のユニット/統合テストで行う
 - パフォーマンステスト → `bench_scroll` 等のベンチマークで行う
 - E2E シナリオテスト → `docs/e2e-smoke-test.md` の Computer Use 手動実行で行う
+
+## ループアニメーションのsnapshot範囲 (§1.1094)
+
+`ui_loop_anim::stage_d_tests::gpu_tests`は5効果（明滅/きらめき/光の走り/色の循環/粒子）のdark 1093×614、light 200%相当と、プリセットメニューdarkの11件を持つ。`ui_loop_anim::export_dialog::tests::gpu_tests`はMP4/GIF設定と置換の3件（`loop_anim_export_mp4_settings_small_screen` / `loop_anim_export_gif_settings_small_screen` / `loop_anim_export_replace_small_screen_200_percent`）を持つ。固定帯・本文・フッターやpickerの到達性は別のScrollLayout/入力回帰でも検査する。
+
+これらのPNG生成/更新と関連テストは統括が担当し、A〜Dの独立レビュー完了が報告されている。経緯とbaseline名は[段C](sns-animation-tool-stage-c-implementation.md)・[段D](sns-animation-tool-stage-d-implementation.md)を参照。既存パラパラ再生/3D写真のPNGは共通化で期待を緩めない。利用者による見た目の確認は確認用ビルド2で扱う。段Eの文書更新では製品起動・PNGの生成/流用を行わない。
 
 ## 実行
 
@@ -882,6 +905,10 @@ PNGは初回設定/書庫変換確認の1093×614・100%/200%の代表4枚と、
 3. `UPDATE_SNAPSHOTS=1 cargo test -p mimageviewer --test integration ui_snapshot::` で PNG を生成。
 4. 生成された PNG を目視で確認 (想定通りの描画か)。
 5. PNG と `.rs` の変更を一緒にコミット。
+
+UI を変えたブランチの独立レビューでは、該当の PNG (切り替えのある画面は各状態) をレビュー担当に画像で渡し、
+コードを読む前に画像だけで「各部品が何をするか・どこに効くか」を書かせる。手順とチェックリストは
+[ui-review-checklist.md](ui-review-checklist.md) (2026-12-19)。レビューで使う状態の画像が無ければ、ここの手順で撮る。
 
 ## リポジトリサイズ管理
 

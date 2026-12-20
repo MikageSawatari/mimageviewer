@@ -3837,9 +3837,9 @@ impl AiFeatureMode {
             Self::Disabled => {
                 "低スペック環境向け。AI アップスケールと AI ノイズ除去を実行しません。"
             }
-            Self::Light => "軽め。高速汎用と漫画トーン保持モデルだけを使います。",
+            Self::Light => "軽め。高速汎用・漫画トーン保持モデルと AI 着色 (V6) を使えます。",
             Self::HighQuality => {
-                "GPU負荷高め。全アップスケールモデルとノイズ除去、白黒漫画モデルと AI 着色を使えます。"
+                "GPU負荷高め。全アップスケールモデルとノイズ除去、白黒漫画モデルと AI 着色 (Sana / V6) を使えます。"
             }
         }
     }
@@ -4541,6 +4541,34 @@ impl FullscreenSeekDirection {
 
     pub fn is_rtl(self, reading_direction: ReadingDirection) -> bool {
         self.normalized() == Self::FollowReading && reading_direction == ReadingDirection::Rtl
+    }
+}
+
+/// 全画面の進み具合の表示。
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FullscreenProgressStyle {
+    #[default]
+    Standard,
+    Subtle,
+    #[serde(other)]
+    Unknown,
+}
+impl FullscreenProgressStyle {
+    pub fn all() -> &'static [Self] {
+        &[Self::Standard, Self::Subtle]
+    }
+    pub fn normalized(self) -> Self {
+        if self == Self::Unknown {
+            Self::Standard
+        } else {
+            self
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self.normalized() {
+            Self::Subtle => "控えめ",
+            _ => "標準",
+        }
     }
 }
 
@@ -5463,9 +5491,69 @@ pub(crate) struct FavoriteViewOverlay {
     pub(crate) common: FavoriteViewState,
 }
 
+/// Physical audio routing is local to this PC and is not transferred.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum AudioOutputMode {
+    #[default]
+    Shared,
+    WasapiExclusive,
+    Asio,
+}
+
+#[cfg(test)]
+mod audio_output_settings_tests {
+    use super::{AudioOutputMode, Settings};
+
+    #[test]
+    fn old_settings_default_to_shared_windows_default_output() {
+        let settings: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.audio_output_mode, AudioOutputMode::Shared);
+        assert!(settings.audio_output_device_id.is_none());
+        assert!(settings.audio_output_device_label.is_empty());
+        assert!(settings.audio_output_sample_rate.is_none());
+    }
+
+    #[test]
+    fn audio_output_settings_roundtrip_including_unavailable_asio() {
+        for mode in [
+            AudioOutputMode::Shared,
+            AudioOutputMode::WasapiExclusive,
+            AudioOutputMode::Asio,
+        ] {
+            let settings = Settings {
+                audio_output_mode: mode,
+                audio_output_device_id: Some("endpoint-or-driver".to_owned()),
+                audio_output_device_label: "output".to_owned(),
+                audio_output_sample_rate: Some(96_000),
+                ..Settings::default()
+            };
+            let loaded: Settings =
+                serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+            assert_eq!(loaded.audio_output_mode, mode);
+            assert_eq!(
+                loaded.audio_output_device_id,
+                settings.audio_output_device_id
+            );
+            assert_eq!(
+                loaded.audio_output_device_label,
+                settings.audio_output_device_label
+            );
+            assert_eq!(loaded.audio_output_sample_rate, Some(96_000));
+        }
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 #[serde(remote = "Settings")]
 pub struct Settings {
+    #[serde(default)]
+    pub audio_output_mode: AudioOutputMode,
+    #[serde(default)]
+    pub audio_output_device_id: Option<String>,
+    #[serde(default)]
+    pub audio_output_device_label: String,
+    #[serde(default)]
+    pub audio_output_sample_rate: Option<u32>,
     /// OS-global board shortcuts are preferences, separate from the application keymap.
     #[serde(default)]
     pub(crate) ref_board_hotkeys: crate::ref_board::hotkey_preferences::RefBoardHotkeys,
@@ -6581,6 +6669,9 @@ pub struct Settings {
     /// 静止画フルスクリーン下部のページシークバーの左右方向。
     #[serde(default)]
     pub fullscreen_seek_direction: FullscreenSeekDirection,
+    /// 全画面の進み具合の表示。
+    #[serde(default)]
+    pub fullscreen_progress_style: FullscreenProgressStyle,
     /// ページシークバー横のページ数の表示位置。
     #[serde(default)]
     pub fullscreen_seek_page_label_position: FullscreenSeekPageLabelPosition,
@@ -7165,6 +7256,10 @@ pub struct Settings {
     /// 動画再生速度。HUD の速度ボタンから変更され、動画切替 / アプリ再起動後も維持する。
     #[serde(default = "default_video_playback_speed")]
     pub video_playback_speed: f64,
+    /// 順送りのキーで使う再生速度。既定は [1.0, 1.5, 2.0]。
+    /// 読み込み時は選択肢以外を除き、重複のない昇順にする。2 個未満なら既定に戻す。
+    #[serde(default = "default_video_speed_cycle")]
+    pub video_speed_cycle: Vec<f64>,
     /// Relative seek distances selected by the Small / Medium / Large input
     /// actions. Stored values are retained verbatim for forward compatibility;
     /// every consumer resolves them through `video_seek_seconds`.
@@ -7331,6 +7426,9 @@ pub struct Settings {
     /// HW 経路だけ問題が出る場合は環境設定から OFF に切り替えて回避できる。
     #[serde(default = "default_true")]
     pub video_hw_decode: bool,
+    /// 動画の画面の左クリック (egui の動画ではタップも) で再生 / 一時停止するか。§1.1147
+    #[serde(default = "default_true")]
+    pub video_click_toggles_playback: bool,
     /// インターレース動画のデインターレース処理。
     /// Auto は FFmpeg frame の interlaced flag または stream field_order が
     /// interlaced を示す場合に bwdif を適用する。
@@ -7922,6 +8020,25 @@ impl VideoDeinterlaceMode {
 
 fn default_video_volume() -> f64 {
     VIDEO_VOLUME_DEFAULT
+}
+
+fn default_video_speed_cycle() -> Vec<f64> {
+    vec![1.0, 1.5, 2.0]
+}
+
+pub(crate) fn sanitized_video_speed_cycle(values: &[f64]) -> Vec<f64> {
+    let mut values: Vec<f64> = values
+        .iter()
+        .copied()
+        .filter(|v| crate::video::clock::PLAYBACK_SPEED_CHOICES.contains(v))
+        .collect();
+    values.sort_by(f64::total_cmp);
+    values.dedup();
+    if values.len() < 2 {
+        default_video_speed_cycle()
+    } else {
+        values
+    }
 }
 
 fn default_video_playback_speed() -> f64 {
@@ -9007,6 +9124,10 @@ fn sanitize_optional_details_column_width(width: &mut Option<f32>) {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            audio_output_mode: AudioOutputMode::Shared,
+            audio_output_device_id: None,
+            audio_output_device_label: String::new(),
+            audio_output_sample_rate: None,
             ref_board_hotkeys: Default::default(),
             ref_board_history_enabled: true,
             ref_board_border_enabled: true,
@@ -9276,6 +9397,7 @@ impl Default for Settings {
             touch_video_chrome_learned: false,
             fullscreen_fixed_bar_gap_px: 0,
             fullscreen_seek_direction: FullscreenSeekDirection::default(),
+            fullscreen_progress_style: FullscreenProgressStyle::default(),
             fullscreen_seek_page_label_position: FullscreenSeekPageLabelPosition::default(),
             fullscreen_horizontal_cursor_direction: FullscreenHorizontalCursorDirection::default(),
             fullscreen_up_down_key_action: FullscreenUpDownKeyAction::default(),
@@ -9475,6 +9597,7 @@ impl Default for Settings {
             remote_video_hide_local_output: true,
             video_volume: default_video_volume(),
             video_playback_speed: default_video_playback_speed(),
+            video_speed_cycle: default_video_speed_cycle(),
             video_seek_small_secs: default_video_seek_small_secs(),
             video_seek_medium_secs: default_video_seek_medium_secs(),
             video_seek_large_secs: default_video_seek_large_secs(),
@@ -9521,6 +9644,7 @@ impl Default for Settings {
             reading_history_enabled: true,
             reading_history_limit: default_reading_history_limit(),
             video_hw_decode: true,
+            video_click_toggles_playback: true,
             video_deinterlace: VideoDeinterlaceMode::default(),
             video_thumb_use_sidecar_image: true,
             video_tile_columns: default_video_tile_columns(),
@@ -11167,6 +11291,7 @@ impl Settings {
         let video_volume_before_sanitize = settings.video_volume;
         let image_ext_priority_len_before_sanitize = settings.image_ext_priority.len();
         let video_playback_speed_before_sanitize = settings.video_playback_speed;
+        let video_speed_cycle_before_sanitize = settings.video_speed_cycle.clone();
         let video_seek_thumbnail_tolerance_before_sanitize =
             settings.video_seek_thumbnail_tolerance_secs;
         let video_seek_strip_min_interval_before_sanitize =
@@ -11349,6 +11474,7 @@ impl Settings {
             || toolbar_cols_20_options_migrated
             || video_volume_sanitized
             || video_playback_speed_sanitized
+            || settings.video_speed_cycle != video_speed_cycle_before_sanitize
             || video_seek_thumbnail_tolerance_sanitized
             || video_seek_strip_min_interval_sanitized
             || video_seek_strip_waveform_span_sanitized
@@ -11939,6 +12065,7 @@ impl Settings {
         self.remote_video_segment_window = self.remote_video_segment_window.clamp(1, 300);
         self.video_playback_speed =
             crate::video::clock::clamp_playback_speed(self.video_playback_speed);
+        self.video_speed_cycle = sanitized_video_speed_cycle(&self.video_speed_cycle);
         self.video_adjustments.sanitize();
         self.video_preset_slots.sanitize();
         let builtin_entries = crate::creative_lut::builtin_creative_lut_entries();
@@ -23885,6 +24012,31 @@ mod tests {
         }
 
         #[test]
+        fn video_click_1147_defaults_and_settings_kv_roundtrip() {
+            assert!(Settings::default().video_click_toggles_playback);
+            let missing: Settings = serde_json::from_str("{}").unwrap();
+            assert!(missing.video_click_toggles_playback);
+
+            let env = setup_backup_env();
+            let _initial = Settings::load();
+            let mut settings = Settings::default();
+            settings.video_click_toggles_playback = false;
+            settings.save();
+            reset_backup_state_for_test();
+            assert!(!Settings::load().video_click_toggles_playback);
+
+            let conn = rusqlite::Connection::open(data_db_path(&env)).unwrap();
+            conn.execute(
+                "DELETE FROM settings_kv WHERE key='video_click_toggles_playback'",
+                [],
+            )
+            .unwrap();
+            drop(conn);
+            reset_backup_state_for_test();
+            assert!(Settings::load().video_click_toggles_playback);
+        }
+
+        #[test]
         fn fullscreen_notice_visibility_settings_db_roundtrip() {
             let missing: Settings = serde_json::from_str("{}").unwrap();
             assert!(missing.fullscreen_boundary_notice_visible);
@@ -25568,5 +25720,29 @@ mod numeric_1031_filter_range_tests {
             preset.matches_mtime(now, now),
             preset.sanitized().matches_mtime(now, now)
         );
+    }
+}
+
+#[cfg(test)]
+mod playback_speed_cycle_tests {
+    use super::*;
+
+    #[test]
+    fn playback_speed_cycle_sanitize_and_missing_legacy_field() {
+        for invalid in [vec![], vec![1.0], vec![1.0, 1.0], vec![f64::NAN, 0.6, 9.0]] {
+            assert_eq!(sanitized_video_speed_cycle(&invalid), vec![1.0, 1.5, 2.0]);
+        }
+        assert_eq!(
+            sanitized_video_speed_cycle(&[3.0, 1.5, f64::NAN, 0.6, 0.5, 1.5]),
+            vec![0.5, 1.5, 3.0]
+        );
+        let mut legacy = serde_json::to_value(Settings::default()).unwrap();
+        legacy.as_object_mut().unwrap().remove("video_speed_cycle");
+        let loaded: Settings = serde_json::from_value(legacy).unwrap();
+        assert_eq!(loaded.video_speed_cycle, vec![1.0, 1.5, 2.0]);
+        let mut loaded = loaded;
+        loaded.video_speed_cycle = vec![3.0, 0.5, 0.5, 0.6];
+        loaded.sanitize();
+        assert_eq!(loaded.video_speed_cycle, vec![0.5, 3.0]);
     }
 }

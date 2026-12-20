@@ -165,6 +165,7 @@ pub(super) enum Item {
     Replay,
     Play,
     Loop,
+    AbRepeat,
     Continuous,
     Prev,
     Next,
@@ -179,17 +180,20 @@ pub(super) enum Item {
     Track,
     Mute,
     Norm,
+    Fx,
     Volume,
     Db,
     Limiter,
+    More,
     Strip,
     Lock,
 }
 
-const ITEMS: [Item; 22] = [
+const ITEMS: [Item; 25] = [
     Item::Replay,
     Item::Play,
     Item::Loop,
+    Item::AbRepeat,
     Item::Continuous,
     Item::Prev,
     Item::Next,
@@ -204,16 +208,18 @@ const ITEMS: [Item; 22] = [
     Item::Track,
     Item::Mute,
     Item::Norm,
+    Item::Fx,
     Item::Volume,
     Item::Db,
     Item::Limiter,
+    Item::More,
     Item::Strip,
     Item::Lock,
 ];
 
 #[derive(Clone)]
 pub(super) struct Metrics {
-    widths: [Option<f32>; 22],
+    widths: [Option<f32>; 25],
     time: Arc<Galley>,
     short: Arc<Galley>,
     short_width: f32,
@@ -250,20 +256,21 @@ mod tests {
                     (Replay, 10.0),
                     (Play, 46.0),
                     (Loop, 90.0),
-                    (Prev, 162.0),
-                    (Next, 198.0),
-                    (PrevFrame, 322.0),
+                    (AbRepeat, 126.0),
+                    (Prev, 198.0),
+                    (Next, 234.0),
+                    (PrevFrame, 358.0),
                     (Lock, 1962.0),
                     (Strip, 1926.0),
                 ] {
                     assert_eq!(wide.get(item).unwrap().left(), x);
                 }
-                assert!((wide.get(Time).unwrap().left() - 1358.6).abs() < 0.001);
+                assert!((wide.get(Time).unwrap().left() - 1322.6).abs() < 0.001);
                 let order = [
-                    Limiter, Db, Speed, Norm, Continuous, Loop, Volume, PrevFrame, CopyFrame,
-                    SaveFrame, NextFrame, PrevMarker, NextMarker, Replay,
+                    Fx, Limiter, Db, Speed, Norm, Continuous, AbRepeat, Loop, Volume, PrevFrame,
+                    CopyFrame, SaveFrame, NextFrame, PrevMarker, NextMarker, Replay,
                 ];
-                let mut previous = [true; 22];
+                let mut previous = [true; 25];
                 let mut descending = Vec::new();
                 for width in (1..=2000).rev() {
                     let layout = Layout::resolve(
@@ -280,8 +287,10 @@ mod tests {
                             assert!(!retained, "drop order at {width}: {item:?}");
                         }
                     }
-                    for (&now, &before) in visible.iter().zip(&previous) {
-                        assert!(!now || before, "reappeared on shrink at {width}");
+                    for (item, (&now, &before)) in visible.iter().zip(&previous).enumerate() {
+                        if item != More as usize {
+                            assert!(!now || before, "reappeared on shrink at {width}");
+                        }
                     }
                     previous = visible;
                     descending.push(visible);
@@ -401,7 +410,7 @@ impl Metrics {
         strip: bool,
     ) -> Self {
         use Item::*;
-        let mut widths = [Some(button); 22];
+        let mut widths = [Some(button); 25];
         widths[Time as usize] = Some(time.size().x.max(132.0));
         widths[Speed as usize] = Some(labels.speed.size().x.max(button * 1.55));
         widths[Track as usize] = labels.track.as_ref().map(|label| label.size().x.max(62.0));
@@ -409,6 +418,7 @@ impl Metrics {
         widths[Volume as usize] = Some(144.0);
         widths[Db as usize] = Some(labels.db.size().x.max(60.0));
         widths[Limiter as usize] = Some(14.0);
+        widths[More as usize] = None;
         widths[Strip as usize] = strip.then_some(button);
         let short_width = short.size().x;
         Self {
@@ -422,9 +432,12 @@ impl Metrics {
 }
 
 pub(super) struct Layout {
-    pub(super) rects: [Option<Rect>; 22],
+    pub(super) rects: [Option<Rect>; 25],
     pub(super) time: Arc<Galley>,
     pub(super) labels: Labels,
+    pub(super) hidden: Vec<Item>,
+    pub(super) full_time: Arc<Galley>,
+    pub(super) nominal_widths: [Option<f32>; 25],
 }
 
 impl Layout {
@@ -436,6 +449,10 @@ impl Layout {
     }
 
     pub(super) fn resolve(row: Rect, button: f32, metrics: Metrics) -> Self {
+        Self::resolve_reserved(row, button, metrics, false)
+    }
+
+    fn resolve_reserved(row: Rect, button: f32, metrics: Metrics, reserve_more: bool) -> Self {
         use Item::*;
         let rect = |x, width| {
             Rect::from_center_size(
@@ -444,9 +461,9 @@ impl Layout {
             )
         };
         // Preserve released coordinates only when the complete row fits.
-        let mut rects = [None; 22];
+        let mut rects = [None; 25];
         let mut x = row.left() + 10.0;
-        for item in ITEMS.into_iter().take(12) {
+        for item in ITEMS.into_iter().take(13) {
             if matches!(item, Loop | PrevMarker | PrevFrame) {
                 x += 8.0;
             }
@@ -455,7 +472,7 @@ impl Layout {
             x += width + 8.0;
         }
         let mut right = row.right() - 10.0;
-        for item in ITEMS.into_iter().skip(12).rev() {
+        for item in ITEMS.into_iter().skip(13).rev() {
             if let Some(width) = metrics.widths[item as usize] {
                 rects[item as usize] = Some(rect(right - width, width));
                 right -= width;
@@ -467,6 +484,9 @@ impl Layout {
         if rects[Time as usize].unwrap().left() >= x {
             return Self {
                 rects,
+                hidden: Vec::new(),
+                full_time: metrics.time.clone(),
+                nominal_widths: metrics.widths,
                 time: metrics.time,
                 labels: metrics.labels,
             };
@@ -474,20 +494,24 @@ impl Layout {
         let padding = 10.0_f32.min(row.width().max(0.0) * 0.1);
         let available = (row.width() - padding * 2.0).max(0.0);
         let core_count = 5.0
+            + f32::from(u8::from(reserve_more))
             + usize::from(metrics.widths[Track as usize].is_some()) as f32
             + usize::from(metrics.widths[Strip as usize].is_some()) as f32;
         let gap = 8.0_f32.min(available / (core_count + 1.0));
         let mut widths = metrics.widths;
-        let total = |widths: &[Option<f32>; 22]| {
+        widths[More as usize] = reserve_more.then_some(button);
+        let total = |widths: &[Option<f32>; 25]| {
             widths.iter().flatten().sum::<f32>()
                 + gap * widths.iter().flatten().count().saturating_sub(1) as f32
         };
         let drop_order: &[&[Item]] = &[
+            &[Fx],
             &[Limiter],
             &[Db],
             &[Speed],
             &[Norm],
             &[Continuous],
+            &[AbRepeat],
             &[Loop],
             &[Volume],
             &[PrevFrame, CopyFrame, SaveFrame, NextFrame],
@@ -502,6 +526,15 @@ impl Layout {
                 widths[*item as usize] = None;
             }
         }
+        let hidden_controls = drop_order
+            .iter()
+            .flat_map(|group| group.iter())
+            .copied()
+            .any(|item| !matches!(item, Limiter | Db) && widths[item as usize].is_none());
+        if !reserve_more && hidden_controls {
+            return Self::resolve_reserved(row, button, metrics, true);
+        }
+        let full_time = metrics.time.clone();
         let mut time = metrics.time;
         if total(&widths) > available {
             widths[Time as usize] = Some(metrics.short_width);
@@ -516,25 +549,151 @@ impl Layout {
                 *slot = width;
             }
         }
-        rects = [None; 22];
+        rects = [None; 25];
         x = row.left() + padding;
-        for item in ITEMS.into_iter().take(12) {
+        for item in ITEMS.into_iter().take(13) {
             if let Some(width) = widths[item as usize] {
                 rects[item as usize] = Some(rect(x, width));
                 x += width + gap;
             }
         }
         right = row.right() - padding;
-        for item in ITEMS.into_iter().skip(12).rev() {
+        for item in ITEMS.into_iter().skip(13).rev() {
             if let Some(width) = widths[item as usize] {
                 rects[item as usize] = Some(rect(right - width, width));
                 right -= width + gap;
             }
         }
+        let hidden = ITEMS
+            .into_iter()
+            .filter(|item| {
+                metrics.widths[*item as usize].is_some()
+                    && (rects[*item as usize].is_none()
+                        || matches!(item, Time) && !Arc::ptr_eq(&time, &full_time))
+            })
+            .collect();
         Self {
+            hidden,
+            full_time,
+            nominal_widths: metrics.widths,
             rects,
             time,
             labels: metrics.labels,
         }
+    }
+}
+
+#[cfg(test)]
+mod overflow_tests {
+    use super::*;
+
+    #[test]
+    fn playback_overflow_more_and_reserved_width_sweep() {
+        use Item::*;
+        let groups: &[&[Item]] = &[
+            &[Fx],
+            &[Limiter],
+            &[Db],
+            &[Speed],
+            &[Norm],
+            &[Continuous],
+            &[AbRepeat],
+            &[Loop],
+            &[Volume],
+            &[PrevFrame, CopyFrame, SaveFrame, NextFrame],
+            &[PrevMarker, NextMarker],
+            &[Replay],
+        ];
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let output = ctx.run_ui(Default::default(), |root| {
+            let metrics = Metrics::measure(
+                root.painter(),
+                28.0,
+                "0:05 / 0:30".into(),
+                "0:05".into(),
+                "x1",
+                "0.0dB",
+                Some(1),
+                true,
+            );
+            // Independent layout without More, including short/omitted time.
+            let old_hidden = |width: f32| {
+                let available = (width - 2.0 * 10.0_f32.min(width * 0.1)).max(0.0);
+                let core = 5.0
+                    + usize::from(metrics.widths[Track as usize].is_some()) as f32
+                    + usize::from(metrics.widths[Strip as usize].is_some()) as f32;
+                let gap = 8.0_f32.min(available / (core + 1.0));
+                let mut slots = metrics.widths;
+                let total = |slots: &[Option<f32>; 25]| {
+                    slots.iter().flatten().sum::<f32>()
+                        + gap * slots.iter().flatten().count().saturating_sub(1) as f32
+                };
+                for group in groups {
+                    if total(&slots) <= available {
+                        break;
+                    }
+                    for item in *group {
+                        slots[*item as usize] = None;
+                    }
+                }
+                let short = total(&slots) > available;
+                if short {
+                    slots[Time as usize] = Some(metrics.short_width);
+                }
+                if total(&slots) > available {
+                    slots[Time as usize] = None;
+                }
+                std::array::from_fn::<_, 25, _>(|i| {
+                    metrics.widths[i].is_some()
+                        && (slots[i].is_none() || i == Time as usize && short)
+                })
+            };
+            for width in 1..=2000 {
+                let layout = Layout::resolve(
+                    Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, 40.0)),
+                    28.0,
+                    metrics.clone(),
+                );
+                let actionable = layout
+                    .hidden
+                    .iter()
+                    .any(|item| !matches!(item, Db | Limiter | Time));
+                assert_eq!(layout.full_time.text(), "0:05 / 0:30");
+                if !Arc::ptr_eq(&layout.time, &layout.full_time) {
+                    assert!(layout.hidden.iter().any(|item| matches!(item, Time)));
+                }
+                assert_eq!(layout.get(More).is_some(), actionable, "More at {width}");
+                if let Some(more) = layout.get(More) {
+                    for item in ITEMS.into_iter().filter(|i| *i as usize != More as usize) {
+                        if let Some(rect) = layout.get(item) {
+                            assert!(
+                                !more.intersect(rect).is_positive(),
+                                "More overlaps {item:?} at {width}"
+                            );
+                        }
+                    }
+                }
+                let actual = std::array::from_fn::<_, 25, _>(|i| {
+                    layout.hidden.iter().any(|item| *item as usize == i)
+                });
+                // A 36pt reservation can cross several small drop groups (FX,
+                // Limiter, Db). Bound the width displacement, not the group count.
+                let max_shift = if layout.get(More).is_some() { 36 } else { 0 };
+                assert!(
+                    (0..=max_shift)
+                        .any(|shift| old_hidden((width as f32 - shift as f32).max(0.0)) == actual),
+                    "More exceeded 36pt reservation at {width}: {actual:?}"
+                );
+                // The master drop order remains Continuous, A-B, Loop.
+                if layout.get(Loop).is_none() {
+                    assert!(layout.get(AbRepeat).is_none());
+                }
+                if layout.get(AbRepeat).is_none() {
+                    assert!(layout.get(Continuous).is_none());
+                }
+            }
+        });
+        crate::egui_output::discard_headless_output(output);
     }
 }

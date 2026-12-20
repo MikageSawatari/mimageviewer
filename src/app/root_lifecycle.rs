@@ -69,6 +69,7 @@ impl App {
             snapshot.book_order_deferred = self.accept_book_order_root_close(ctx, intent);
             snapshot.process_deferred = self.accept_settings_family_root_close(ctx, intent);
             snapshot.process_deferred |= self.accept_composition_editor_root_close(ctx);
+            snapshot.process_deferred |= self.accept_loop_anim_root_close(ctx, intent);
             // Restore rejects ordinary Close instead of queuing it for replay.
             // Decide that policy before handing this owner a close continuation.
             if !sidecar_rejected {
