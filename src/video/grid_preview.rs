@@ -13,6 +13,7 @@ use super::keyframe_seek::{PacketReader, SeekOutcome};
 use super::media_timeline::MediaTimeline;
 
 const FRAME_INTERVAL: f64 = 1.0 / 30.0;
+const MIN_PUBLICATION_INTERVAL: f64 = 1.0 / 60.0;
 const CLOUD_ATTRIBUTES: u32 = 0x0040_0000 | 0x0004_0000 | 0x0000_1000;
 static LIVE_WORKERS: AtomicUsize = AtomicUsize::new(0);
 
@@ -419,11 +420,20 @@ impl PreviewClock for WallClock {
 #[derive(Default)]
 struct Pacing {
     previous: Option<f64>,
-    last_media: Option<f64>,
-    last_wall: Option<f64>,
+    last_publication: Option<Publication>,
     anchor: Option<(f64, f64)>,
     last_decoded_duration: f64,
     published: u64,
+}
+struct Publication {
+    media_secs: f64,
+    due: f64,
+    wall: f64,
+}
+struct PublicationDeadline {
+    due: f64,
+    wait_until: f64,
+    reanchor: bool,
 }
 impl Pacing {
     fn timestamp(&mut self, timestamp: Option<f64>, step: f64) -> (f64, bool) {
@@ -435,10 +445,11 @@ impl Pacing {
         self.previous = Some(time);
         (time, timestamp.is_some() && valid.is_none())
     }
-    fn deadline(&mut self, time: f64, now: f64) -> Option<(f64, bool)> {
+    fn deadline(&mut self, time: f64, now: f64) -> Option<PublicationDeadline> {
         if self
-            .last_media
-            .is_some_and(|last| time - last + 1e-9 < FRAME_INTERVAL)
+            .last_publication
+            .as_ref()
+            .is_some_and(|last| time - last.media_secs + 1e-9 < FRAME_INTERVAL)
         {
             return None;
         }
@@ -450,15 +461,27 @@ impl Pacing {
         } else {
             planned.unwrap()
         };
-        Some((
-            self.last_wall
-                .map_or(due, |last| due.max(last + FRAME_INTERVAL)),
+        // Carry only the media schedule forward. Timer lateness and the
+        // real-wall safety floor must not permanently shift that schedule.
+        let due = self
+            .last_publication
+            .as_ref()
+            .map_or(due, |last| due.max(last.due + FRAME_INTERVAL));
+        Some(PublicationDeadline {
+            due,
+            wait_until: self
+                .last_publication
+                .as_ref()
+                .map_or(due, |last| due.max(last.wall + MIN_PUBLICATION_INTERVAL)),
             reanchor,
-        ))
+        })
     }
-    fn published(&mut self, time: f64, wall: f64) {
-        self.last_media = Some(time);
-        self.last_wall = Some(wall);
+    fn published(&mut self, time: f64, due: f64, wall: f64) {
+        self.last_publication = Some(Publication {
+            media_secs: time,
+            due,
+            wall,
+        });
         self.published += 1;
     }
 }
@@ -491,10 +514,13 @@ fn play<S: PreviewSource, C: PreviewClock>(
             // The retained public frame covers skipped tail frames as well.
             // The last decoded interval supplies the media end, independently
             // of publication thinning. Clamp only the complete retained duration.
+            let last = pacing.last_publication.as_ref().unwrap();
             let remaining = (pacing.previous.unwrap() + pacing.last_decoded_duration
-                - pacing.last_media.unwrap())
-            .max(FRAME_INTERVAL);
-            if !clock.wait_until(pacing.last_wall.unwrap() + remaining) {
+                - last.media_secs)
+                .max(FRAME_INTERVAL);
+            // Hold the displayed frame for its full remaining media duration,
+            // measured from actual replacement, even if that replacement was late.
+            if !clock.wait_until(last.wall + remaining) {
                 return Ok(());
             }
             match source.rewind(|| clock.cancelled()) {
@@ -516,13 +542,13 @@ fn play<S: PreviewSource, C: PreviewClock>(
             warned = true;
             crate::logger::log("grid preview: invalid/regressing timestamp replaced");
         }
-        let Some((deadline, reanchor)) = pacing.deadline(time, clock.now()) else {
+        let Some(deadline) = pacing.deadline(time, clock.now()) else {
             continue;
         };
-        if reanchor {
+        if deadline.reanchor {
             publish(Event::Reanchor);
         }
-        if !clock.wait_until(deadline) {
+        if !clock.wait_until(deadline.wait_until) {
             return Ok(());
         }
         let frame = source.render(frame, time)?;
@@ -531,7 +557,7 @@ fn play<S: PreviewSource, C: PreviewClock>(
         }
         // Actual publication time, including scale cost, caps the next frame.
         let published_at = publish(Event::Frame(frame));
-        pacing.published(time, published_at);
+        pacing.published(time, deadline.due, published_at);
     }
 }
 
@@ -748,6 +774,7 @@ mod tests {
         now: Rc<Cell<f64>>,
         stop_at: Option<f64>,
         stopped: bool,
+        wait_lateness: f64,
     }
     impl PreviewClock for FakeClock {
         fn now(&self) -> f64 {
@@ -757,11 +784,17 @@ mod tests {
             self.stopped
         }
         fn wait_until(&mut self, time: f64) -> bool {
-            if self.stop_at.is_some_and(|stop| time >= stop) {
+            let now = self.now.get();
+            let wake = if time > now {
+                time + self.wait_lateness
+            } else {
+                now
+            };
+            if self.stop_at.is_some_and(|stop| wake >= stop) {
                 self.stopped = true;
                 return false;
             }
-            self.now.set(time.max(self.now.get()));
+            self.now.set(wake);
             true
         }
     }
@@ -828,6 +861,7 @@ mod tests {
                 now,
                 stop_at: None,
                 stopped: false,
+                wait_lateness: 0.0,
             },
         )
     }
@@ -852,13 +886,14 @@ mod tests {
     }
     fn assert_capped(frames: &[(f64, f64)]) {
         for pair in frames.windows(2) {
-            assert!(pair[1].1 - pair[0].1 + 1e-9 >= FRAME_INTERVAL);
+            assert!(pair[1].1 - pair[0].1 + 1e-9 >= MIN_PUBLICATION_INTERVAL);
+            assert!(pair[1].0 - pair[0].0 + 1e-9 >= FRAME_INTERVAL);
         }
     }
 
     #[test]
     fn grid_preview_clock_caps_media_and_wall_after_stalls() {
-        for delay in [0.0, 0.2, 0.4, 0.6] {
+        for delay in [0.0, 0.2, 0.3, 0.4, 0.6] {
             let (mut source, mut clock) =
                 fixture((0..61).map(|i| Some(i as f64 / 60.0)).collect(), 1.0 / 60.0);
             source.stalls = vec![(4, delay)];
@@ -869,6 +904,84 @@ mod tests {
             assert_eq!(reanchors, u64::from(delay >= 0.5));
             close(frames[0].1, 0.0);
         }
+    }
+    #[test]
+    fn grid_preview_timer_lateness_does_not_accumulate_at_30_fps() {
+        for lateness in [0.008, 0.015] {
+            let (mut source, mut clock) = fixture(
+                (0..300).map(|i| Some(f64::from(i) / 30.0)).collect(),
+                FRAME_INTERVAL,
+            );
+            clock.wait_lateness = lateness;
+            clock.stop_at = Some(10.0);
+            let (frames, decoded, reanchors) = run(&mut source, &mut clock);
+            assert!(
+                frames.len() >= 295,
+                "lateness={lateness}: {} publications",
+                frames.len()
+            );
+            assert_eq!(decoded, 300);
+            assert_eq!(reanchors, 0, "lateness={lateness}");
+            assert_capped(&frames);
+            for &(media, wall) in frames.iter().skip(1) {
+                assert!(wall < 10.0);
+                close(wall - media, lateness);
+            }
+        }
+    }
+    #[test]
+    fn grid_preview_short_read_stall_catches_up_then_follows_schedule() {
+        let (mut source, mut clock) = fixture(
+            (0..120).map(|i| Some(f64::from(i) / 30.0)).collect(),
+            FRAME_INTERVAL,
+        );
+        source.stalls = vec![(30, 0.3)];
+        let (frames, decoded, reanchors) = run(&mut source, &mut clock);
+        assert_eq!(decoded, 120);
+        assert_eq!(frames.len(), 120);
+        assert_eq!(reanchors, 0);
+        assert_capped(&frames);
+        assert!(frames[30].1 - frames[30].0 > 0.25);
+        // Catch-up is bounded by the wall floor, but that floor is not carried
+        // into due: a permanently shifted 30fps schedule fails these checks.
+        close(frames[31].1 - frames[30].1, MIN_PUBLICATION_INTERVAL);
+        for &(media, wall) in &frames[60..] {
+            close(wall, media);
+        }
+    }
+    #[test]
+    fn grid_preview_25_and_60_fps_keep_media_thinning_and_cadence() {
+        for fps in [25, 60] {
+            let (mut source, mut clock) = fixture(
+                (0..fps * 10)
+                    .map(|i| Some(f64::from(i) / f64::from(fps)))
+                    .collect(),
+                1.0 / f64::from(fps),
+            );
+            let (frames, decoded, reanchors) = run(&mut source, &mut clock);
+            assert_eq!(decoded, (fps * 10) as u64);
+            assert_eq!(frames.len(), if fps == 25 { 250 } else { 300 });
+            assert_eq!(reanchors, 0);
+            assert_capped(&frames);
+            for &(media, wall) in &frames {
+                close(wall, media);
+            }
+        }
+    }
+    #[test]
+    fn grid_preview_eof_hold_uses_actual_wall_despite_timer_lateness() {
+        let (mut source, mut clock) = fixture(
+            (0..4).map(|i| Some(f64::from(i) / 30.0)).collect(),
+            FRAME_INTERVAL,
+        );
+        clock.wait_lateness = 0.008;
+        source.loops = 1;
+        let (frames, _, reanchors) = run(&mut source, &mut clock);
+        assert_eq!(frames.len(), 8);
+        assert_eq!(reanchors, 0);
+        close(frames[4].0, 0.0);
+        // Starting the EOF hold at due would shorten the final frame by 8ms.
+        close(frames[4].1, frames[3].1 + FRAME_INTERVAL + 0.008);
     }
     #[test]
     fn grid_preview_vfr_waits_full_gap_and_can_cancel_future_frame() {

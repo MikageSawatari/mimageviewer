@@ -42,6 +42,26 @@ PNG は設計担当が `UPDATE_SNAPSHOTS=1` で生成し、画像を確認した
 - `list_video_preview_connection_ui_without_thumbnail_grid_finishes_session`
 - `list_video_preview_connection_geometry_column_change_cancels_before_same_cell_service`
 
+### 実機計測で見つかった待ち遅れの累積への対応
+
+`due = max(予定, 前の due + 1/30)` と、実際の待ちの目標
+`max(due, 前の wall + 1/60)` を分けた。持ち越す due は wall の下限を適用する前の値。
+0.5 秒での置き直しとメディア時刻の間引きは維持する。
+EOF は **実際の公開時刻 wall** から待つ。due へ揃えると、最後に公開したコマが遅れた分だけ
+表示時間が短くなるため。末尾の長さ・繰り返し時のリセットの規則は変えない。
+
+追加した偽時計テスト（Rust 実行結果ではない）:
+
+- `grid_preview_timer_lateness_does_not_accumulate_at_30_fps`: 8 / 15 ms の待ち遅れ、10 秒で 295 枚以上、置き直し 0。
+- `grid_preview_short_read_stall_catches_up_then_follows_schedule`: 300 ms 停止後、1/60 秒下限を保って追いつき、予定へ戻る。
+- `grid_preview_25_and_60_fps_keep_media_thinning_and_cadence`: 25 / 60 fps の公開数、間引き、時刻を確認。
+- `grid_preview_eof_hold_uses_actual_wall_despite_timer_lateness`: 最後のコマの表示時間を actual wall から確保。
+
+旧式と新式の数式モデルでは、10 秒・待ち遅れ 8 ms で 242 枚 / 300 枚、15 ms で 207 枚 / 300 枚。
+新式の置き直しはいずれも 0 回。旧式では 295 枚の条件を満たせない。
+共有 runner では既存の EOF / VFR / 長待ち / 置き直しテストも含め、`test(/grid_preview/)` を実行する。
+その後の実機計測では同じ 30 fps 動画で公開数と置き直し回数を再確認する。
+
 ## OFF / ON の実機比較
 
 2 回目のレビュー対応では EOF の表示時間を「最後の decode 時刻 + その直前との decode 間隔 − 最後の公開時刻」

@@ -1368,10 +1368,13 @@ src/video/
 順で導入された。
 
 `grid_preview.rs` の `GridPreviewPlayer` は ROOT のサムネイル一覧専用。SW decode 2 threads、
-時刻に合わせた最大 30 fps の公開、縮小・向き・SAR、EOF での繰り返し、オンライン専用ファイルの
+メディア時刻で最大 30 fps に間引いた公開、縮小・向き・SAR、EOF での繰り返し、オンライン専用ファイルの
 拒否を所有する。latest は 1 枚だけ、drop で取消し、停止を待たずに戻る。同時に最大 2 本
 (停止中を含む) とし、本編の `VideoPlayer`・native presenter・音声・Remote は共有しない。
 一覧 owner がマウスの滞留・取消・ROOT のフレームあたり 1 枚の texture 差し替えを所有する。
+公開の予定 `due` と実際の公開時刻を分け、通常の 1/30 秒間隔は前の `due` から取る。
+実時間の 1/60 秒下限は待ちの目標だけに適用し、300 ms 程度の読み込み停止後は最大 60 枚/秒で追いつく。
+EOF の表示時間は実際の公開時刻から確保する。
 詳細は [一覧動画プレビューの設計](video-hover-preview-1079-plan.md)。
 
 `thumbnail.rs` の `ThumbnailWorker` は seek bar / seek strip の共有 hover preview、mIV Remote の seek preview、
