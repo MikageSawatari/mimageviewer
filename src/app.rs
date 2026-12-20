@@ -16229,6 +16229,36 @@ pub(crate) struct MusicAnalysisPending {
 /// 倍々成長で伸ばす (稀なので数回の realloc を許容)。
 const MUSIC_PCM_RESERVE_MAX_FRAMES: usize = 4 * 3600 * 48_000;
 
+// §1.1162: correlate stage timings without changing the analysis lifecycle.
+static MUSIC_ANALYSIS_RUN_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+struct MusicAnalysisPerf {
+    run_id: u64,
+    started: Option<std::time::Instant>,
+    stage: &'static str,
+}
+
+impl Drop for MusicAnalysisPerf {
+    fn drop(&mut self) {
+        if let Some(started) = self.started {
+            crate::perf::event(
+                "music_analysis",
+                "end",
+                None,
+                self.run_id,
+                &[
+                    ("run_id", self.run_id.into()),
+                    (
+                        "total_ms",
+                        (started.elapsed().as_secs_f64() * 1000.0).into(),
+                    ),
+                    ("stage", self.stage.into()),
+                ],
+            );
+        }
+    }
+}
+
 /// 音楽ビュー解析ワーカーの本体 (背景スレッドで実行、UI 非依存)。
 ///
 /// 全尺 PCM を **1 回だけ** progressive デコードし、デコード差分を共有 `MusicPcm` バッファへ
@@ -16251,8 +16281,15 @@ fn run_music_analysis(
     tx: &std::sync::mpsc::Sender<MusicAnalysisMsg>,
     want_analysis: bool,
     hit_meta: Option<(i64, i64)>,
+    run_id: u64,
 ) {
     use std::sync::atomic::Ordering;
+    let perf_enabled = crate::perf::is_enabled();
+    let mut perf = MusicAnalysisPerf {
+        run_id,
+        started: perf_enabled.then(std::time::Instant::now),
+        stage: "cancel_before_probe",
+    };
     if cancel.load(Ordering::Relaxed) {
         return;
     }
@@ -16261,10 +16298,31 @@ fn run_music_analysis(
     // しないので decode の完了を待たず情報を出せる。失敗しても解析は続ける。
     // duration は progressive partial の 50% 抑制ヒント (下記) にも使う。
     let mut total_dur = 0.0_f64;
-    if let Ok(probe) = crate::audio_decode::probe_audio_file(path, stream_index) {
+    perf.stage = "probe";
+    let probe_started = perf_enabled.then(std::time::Instant::now);
+    let probe_result = crate::audio_decode::probe_audio_file(path, stream_index);
+    if let Some(started) = probe_started {
+        crate::perf::event(
+            "music_analysis",
+            "probe",
+            None,
+            run_id,
+            &[
+                ("run_id", run_id.into()),
+                ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
+                (
+                    "duration_secs",
+                    probe_result.as_ref().ok().map(|p| p.duration_secs).into(),
+                ),
+                ("ok", probe_result.is_ok().into()),
+            ],
+        );
+    }
+    if let Ok(probe) = probe_result {
         total_dur = probe.duration_secs;
         let _ = tx.send(MusicAnalysisMsg::Probe(probe));
     }
+    perf.stage = "cancel_after_probe";
     if cancel.load(Ordering::Relaxed) {
         return;
     }
@@ -16304,6 +16362,10 @@ fn run_music_analysis(
     };
     let mut partial_sent = false;
     let mut schedule = crate::audio_decode::PartialEmitSchedule::new(total_dur);
+    perf.stage = "decode";
+    let mut partial_count = 0_u64;
+    let mut partial_ms = 0.0_f64;
+    let decode_started = perf_enabled.then(std::time::Instant::now);
     let decode_result = crate::audio_decode::decode_audio_file_progressive(
         path,
         stream_index,
@@ -16327,27 +16389,52 @@ fn run_music_analysis(
             // 長尺ファイル連続切替時に放棄ワーカーが数 GB の PCM Arc を解析 1 パス分
             // 保持し続けた)。lock 保持は partial のときだけ = 幾何級数で稀 (全長 50% で
             // 停止) なので spectrum worker の窓コピーへの影響は限定的。
+            let partial_started = perf_enabled.then(std::time::Instant::now);
             let ta = pcm.with_prefix(|prefix, rate| {
                 music_core::analyze_stereo_timeline_cancellable(prefix, rate, config, &|| {
                     cancel.load(Ordering::Relaxed)
                 })
             });
+            if let Some(started) = partial_started {
+                partial_ms += started.elapsed().as_secs_f64() * 1000.0;
+            }
             let Some(ta) = ta else {
                 return Ok(());
             };
             if tx.send(MusicAnalysisMsg::Timeline(Ok(ta))).is_ok() {
                 partial_sent = true;
+                if perf_enabled {
+                    partial_count += 1;
+                }
             }
             // on_partial 完了後に throttle 起点を進める (旧挙動を保つ)。
             schedule.record_emitted(frames);
             Ok(())
         },
     );
+    if let Some(started) = decode_started {
+        crate::perf::event(
+            "music_analysis",
+            "decode_done",
+            None,
+            run_id,
+            &[
+                ("run_id", run_id.into()),
+                ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
+                ("frames", pcm.decoded_frames().into()),
+                ("ok", decode_result.is_ok().into()),
+                ("cancelled", cancel.load(Ordering::Relaxed).into()),
+                ("partial_count", partial_count.into()),
+                ("partial_ms", partial_ms.into()),
+            ],
+        );
+    }
     // これ以上 append しないことを表明する (UI 下段の「解析中」表示を止める)。cancel / error 時も
     // 立てるが、その場合 UI は既にこの Arc を手放している (music_pcm=None) ので実害はない。
     pcm.mark_complete();
 
     if let Err(e) = decode_result {
+        perf.stage = "decode_error";
         // decode 失敗。有効な LRU ヒット (timeline 済み) や partial 送信済みなら既に有効な波形が
         // 出ているので、破壊的な Timeline(Err) は送らず spectrum を諦めるだけにする (Codex P3:
         // 途中まで出た波形を消さない)。解析中でどちらも無い純粋な失敗のみエラー通知する。
@@ -16356,6 +16443,7 @@ fn run_music_analysis(
         }
         return;
     }
+    perf.stage = "cancel_after_decode";
     if cancel.load(Ordering::Relaxed) {
         return;
     }
@@ -16365,23 +16453,51 @@ fn run_music_analysis(
     // 載せる)。有効な LRU ヒットは既に確定済みなので送らない (stale ヒットはここで補正済みの新解析を
     // 送る)。final 解析は共有バッファを lock 下で 1 回走査するだけ (spectrum を一時ブロックするが 1 回)。
     if should_analyze {
+        perf.stage = "timeline_final";
+        let timeline_started = perf_enabled.then(std::time::Instant::now);
         let ta = pcm.with_prefix(|prefix, rate| {
             music_core::analyze_stereo_timeline_cancellable(prefix, rate, config, &|| {
                 cancel.load(Ordering::Relaxed)
             })
         });
+        if let Some(started) = timeline_started {
+            crate::perf::event(
+                "music_analysis",
+                "timeline_final",
+                None,
+                run_id,
+                &[
+                    ("run_id", run_id.into()),
+                    ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
+                    ("bins", ta.as_ref().map_or(0, |ta| ta.bins.len()).into()),
+                ],
+            );
+        }
         if let Some(ta) = ta {
             let _ = tx.send(MusicAnalysisMsg::TimelineComplete {
                 analysis: ta,
                 meta: fresh_meta,
             });
         }
+    } else if perf_enabled {
+        crate::perf::event(
+            "music_analysis",
+            "skip_analyze",
+            None,
+            run_id,
+            &[
+                ("run_id", run_id.into()),
+                ("hit_meta_matched", (hit_meta == fresh_meta).into()),
+            ],
+        );
     }
     // Pcm は既にデコード開始前に送信済み (共有 Arc に append してきた)。ここでは再送しない。
     // Only a successful, uncancelled decode starts bass, also on LRU hits.
-    music_bass::run(&pcm, cancel, |bass| {
+    perf.stage = "bass";
+    music_bass::run(&pcm, cancel, run_id, |bass| {
         tx.send(MusicAnalysisMsg::Bass(bass)).is_ok()
     });
+    perf.stage = "bass_finished";
 }
 
 /// 削除 / リネームされた path 群に対する正規化キー一致判定 closure を作る
@@ -87982,6 +88098,7 @@ impl App {
         let worker_cancel = std::sync::Arc::clone(&cancel);
         let worker_path = path.to_path_buf();
         let worker_stream_index = source.stream_index;
+        let run_id = MUSIC_ANALYSIS_RUN_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let spawned = std::thread::Builder::new()
             .name("miv-music-analysis".into())
             .spawn(move || {
@@ -87994,8 +88111,23 @@ impl App {
                     &tx,
                     want_analysis,
                     hit_meta,
+                    run_id,
                 );
             });
+        if crate::perf::is_enabled() {
+            crate::perf::event(
+                "music_analysis",
+                "ensure",
+                None,
+                run_id,
+                &[
+                    ("run_id", run_id.into()),
+                    ("lru_hit", (!want_analysis).into()),
+                    ("stream_index", worker_stream_index.into()),
+                    ("spawned", spawned.is_ok().into()),
+                ],
+            );
+        }
         if spawned.is_ok() {
             self.music_analysis_pending = Some(MusicAnalysisPending { source, cancel, rx });
         } else {

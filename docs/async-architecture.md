@@ -772,6 +772,10 @@ F12は同ownerを移し、forkはpending／receiver／取消tokenを共有しな
 Windowsでは `THREAD_PRIORITY_BELOW_NORMAL`。atomicの次区間番号を取得し、20秒ごとの区間に
 58フレームの助走を付け、各推論フレームで既存の取消トークンを確認する。
 
+§1.1162 の perf 計装は `music_analysis` カテゴリで `ensure` / `probe` / `decode_done` /
+`timeline_final` または `skip_analyze` / `bass_start` / `bass_done` / `end` を記録する。
+全段をプロセス内連番 `run_id`（seqにも使用）で相関し、partial解析時間とBassの区間計算時間の合計も測る。ファイルパスは記録しない。
+
 区間workerは番号と区間の値だけをmpscで持ち主へ返す。持ち主が `TimelineBassTrack` へ結合して
 計算済みの印を立て、全体のimmutable snapshotを `MusicAnalysisMsg::Bass` で公開する唯一の
 公開者になる。送信間隔は最短250ms、最後の区間は必ず公開する。大きな配列のcloneは持ち主の
