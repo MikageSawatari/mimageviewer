@@ -158,7 +158,7 @@ fn resize_area(src: &[u8], w: usize, h: usize, dw: usize, dh: usize) -> Vec<u8> 
 
 /// Center-sampled BOX weights, upper end included, with 22-bit pixel precision.
 /// Independently implemented from the comparison preprocessing specification.
-fn pillow_box_coefficients(n: usize, dn: usize) -> Vec<(usize, Vec<i64>)> {
+pub(super) fn pillow_box_coefficients(n: usize, dn: usize) -> Vec<(usize, Vec<i64>)> {
     let scale = n as f64 / dn as f64;
     let filterscale = scale.max(1.0);
     let support = 0.5 * filterscale;

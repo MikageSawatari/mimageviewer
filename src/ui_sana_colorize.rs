@@ -197,7 +197,7 @@ pub(crate) fn draw_controls(
     } else if params.method == ColorizeMethod::LightV6Rgb {
         ui.label(
             egui::RichText::new(
-                "AI が塗った絵を原画に混ぜます。100% では線や陰影も AI の絵に置き換わります。",
+                "AI が塗った色と陰影を使い、原画の細い線や文字は残します。0% では原画のままです。",
             )
             .weak(),
         );
