@@ -990,7 +990,7 @@ mod help_new_request_tests {
                 app.transcript_job = Some(Box::new(TranscriptJob::new(worker, cancel)));
                 app.request_create_transcripts(&egui::Context::default(), false);
                 assert_eq!(
-                    app.transcript_job.as_ref().unwrap().queue.len(),
+                    app.transcript_job.as_ref().unwrap().queue.items.len(),
                     1,
                     "pre-help request must append"
                 );
@@ -1004,7 +1004,7 @@ mod help_new_request_tests {
                         .is_none()
                 );
             }
-            let before = app.transcript_job.as_ref().map(|j| j.queue.len());
+            let before = app.transcript_job.as_ref().map(|j| j.queue.items.len());
             let (window, _help_commands, _help_events, _) = crate::help_ask::test_window(None);
             app.help_ask = Some(window);
             for background in [false, true] {
@@ -1014,7 +1014,10 @@ mod help_new_request_tests {
                 );
                 app.request_create_transcripts(&egui::Context::default(), background);
             }
-            assert_eq!(app.transcript_job.as_ref().map(|j| j.queue.len()), before);
+            assert_eq!(
+                app.transcript_job.as_ref().map(|j| j.queue.items.len()),
+                before
+            );
             assert!(commands.try_recv().is_err());
         }
     }
