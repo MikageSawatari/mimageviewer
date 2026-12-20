@@ -552,6 +552,7 @@ mod revision_render_tests {
         ] {
             let result = result(crate::help_ask::AnswerStatus::QuestionFailed);
             let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
                 .with_size(egui::vec2(1093.0, 614.0))
                 .build_ui(|ui| {
                     draw_window(
@@ -583,18 +584,20 @@ mod revision_render_tests {
             crate::help_ask::AnswerStatus::NoCitation,
         ] {
             let result = result(status);
-            let mut h = crate::test_ui::builder().build_ui(|ui| {
-                draw_window(
-                    ui.ctx(),
-                    &mut "help".into(),
-                    &HelpAskPhase::Idle,
-                    Some(&result),
-                    crate::help_ask::Mode::Chat,
-                    false,
-                    false,
-                    &mut |_| {},
-                );
-            });
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .build_ui(|ui| {
+                    draw_window(
+                        ui.ctx(),
+                        &mut "help".into(),
+                        &HelpAskPhase::Idle,
+                        Some(&result),
+                        crate::help_ask::Mode::Chat,
+                        false,
+                        false,
+                        &mut |_| {},
+                    );
+                });
             h.run_steps(6);
             let decline = h
                 .get_by_label("マニュアルに、はっきりした答えが見つかりませんでした。近い場所:")
