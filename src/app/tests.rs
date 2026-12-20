@@ -74546,6 +74546,17 @@ mod still_window_mode_key_tests {
         for item in [
             Some(GridItem::Video(PathBuf::from("C:/clips/cursor-owner.mp4"))),
             Some(GridItem::Audio(PathBuf::from("C:/audio/cursor-owner.mp3"))),
+            Some(GridItem::Folder(PathBuf::from("C:/pics/folder"))),
+            Some(GridItem::Stack {
+                key: "cursor-stack".into(),
+                representative: PathBuf::from("C:/pics/stack.jpg"),
+                count: 2,
+            }),
+            Some(GridItem::CollectionPlaceholder {
+                path: PathBuf::from("C:/pics/missing.jpg"),
+                last_known_kind: crate::collection_store::CollectionResolvedKind::Image,
+                reason: crate::grid_item::CollectionPlaceholderReason::Missing,
+            }),
             None,
         ] {
             let mut app = setup_app();
@@ -74564,6 +74575,83 @@ mod still_window_mode_key_tests {
             assert!(app.detached_image_window_cursor_show_pending.is_empty());
             assert_eq!(app.cursor_last_activity, Some(activity));
             assert!(app.cursor_hide_reason.is_some());
+            assert!(app.fs_viewport_output.is_none());
+        }
+    }
+
+    #[test]
+    fn sessionless_handoff_uses_only_its_own_still_snapshot_evidence() {
+        for (descriptor_window, collection_root) in
+            [(Some(42), false), (None, true), (Some(77), false)]
+        {
+            let mut app = setup_app();
+            let ctx = egui::Context::default();
+            let path = PathBuf::from("C:/pics/snapshot-cursor.jpg");
+            let image = push_image(&mut app, path.to_str().unwrap());
+            insert_static_fs_entry(&mut app, &ctx, image, "snapshot_cursor");
+            app.fullscreen_idx = Some(image);
+            app.viewer_presentation = ViewerPresentation::DetachedWindow;
+            app.set_detached_window_binding_for_test(Some(42));
+            let mut snapshot = app
+                .build_active_detached_image_window_snapshot(Some(&ctx))
+                .expect("the fixture starts with an actual still snapshot");
+            snapshot.reopen_descriptor =
+                descriptor_window.map(|_| ViewerContextDescriptor::Image { path: path.clone() });
+            if let Some(id) = descriptor_window {
+                snapshot.id = id;
+            }
+            snapshot.reopen_collection_root = if collection_root {
+                let collection_id = crate::collection_store::CollectionId::new();
+                Some(DetachedCollectionRootImageOpenPlan {
+                    prepared: Arc::new(crate::collection_store::CollectionPreparedSnapshot {
+                        collection_id,
+                        collection_revision: 1,
+                        collection_name: "cursor collection".into(),
+                        order_mode: crate::collection_store::CollectionOrderMode::Manual,
+                        standard_sort: crate::settings::SortOrder::FileName,
+                        auto_aspect_eligible_total: 0,
+                        registered_total: 0,
+                        removable_missing: Arc::from([]),
+                        entries: Arc::from([]),
+                    }),
+                    page_identity_index: Arc::clone(&app.page_identity_index),
+                    presentation: None,
+                    identity: top_level_grid_view::CollectionGridIdentity { collection_id },
+                    anchor: top_level_grid_view::CollectionGridViewportAnchor {
+                        entry_id: crate::collection_store::CollectionEntryId::new(),
+                        source_key: crate::collection_store::CollectionSourcePath::from_trusted(
+                            path.clone(),
+                        )
+                        .unwrap()
+                        .key()
+                        .clone(),
+                    },
+                    source_path: path,
+                    wanted_revision: 1,
+                    observed_catalog_revision: 1,
+                })
+            } else {
+                None
+            };
+            app.detached_image_windows.push(snapshot);
+            app.fullscreen_idx = None;
+            app.items.clear();
+            assert!(app.active_detached_session.is_none());
+            app.fs_viewport_output = Some(ShownViewportOutput::Detached { window_id: 42 });
+            let activity = std::time::Instant::now();
+            app.cursor_last_activity = Some(activity);
+            app.cursor_hide_reason = Some(crate::ui_fullscreen::FsCursorHide::Idle);
+            app.handoff_active_detached_viewport_to_passive(42, "snapshot_cursor_handoff");
+            let own_snapshot = collection_root || descriptor_window == Some(42);
+            assert_eq!(
+                app.detached_image_window_cursor_show_pending,
+                if own_snapshot { vec![42] } else { vec![] }
+            );
+            assert_eq!(
+                app.cursor_last_activity,
+                if own_snapshot { None } else { Some(activity) }
+            );
+            assert_eq!(app.cursor_hidden(), !own_snapshot);
             assert!(app.fs_viewport_output.is_none());
         }
     }
@@ -87621,6 +87709,261 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             app.detached_viewer_host_generation, 17,
             "active switching must not close/recreate the previous active window"
         );
+    }
+
+    #[test]
+    fn plain_snapshot_resume_scan_refusal_preserves_both_outputs_until_retry() {
+        let mut app = setup_app();
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let folder = app.tmp.path().join("resume-scan-refusal");
+        std::fs::create_dir(&folder).unwrap();
+        for name in ["a.png", "b.png"] {
+            std::fs::write(folder.join(name), b"image fixture").unwrap();
+        }
+        app.load_folder_and_finish_for_test(folder.clone());
+        app.finish_page_identity_preparation_for_test();
+        let image = app
+            .items
+            .iter()
+            .position(|item| item.drag_source_path() == Some(folder.join("a.png").as_path()))
+            .unwrap();
+        insert_static_fs_entry(&mut app, &ctx, image, "resume_scan_snapshot");
+        app.settings.detached_viewer_open_images_in_window = true;
+        app.fullscreen_idx = Some(image);
+        app.viewer_presentation = ViewerPresentation::DetachedWindow;
+        app.detached_viewer_independent_active = true;
+        let window_id = app.ensure_detached_viewer_window_id();
+        app.begin_mounted_detached_session_for_test(window_id, DetachedSource::Image);
+        app.fs_viewport_output = Some(ShownViewportOutput::Detached { window_id });
+        assert!(app.preserve_active_detached_image_window_for_main_context_change());
+        app.close_fullscreen();
+        assert!(app.active_detached_session.is_none());
+        assert!(app.locate_window_context(window_id).is_none());
+        assert!(app.detached_viewer_window_id().is_none());
+        let stamp = app.detached_image_windows[0]
+            .reopen_sync_stamp
+            .clone()
+            .unwrap();
+        assert_eq!(app.resolve_viewer_sync_stamp_idx(&stamp), Some(image));
+        let title = app.detached_image_windows[0].title.clone();
+        let display = app.detached_image_windows[0].display.clone();
+
+        app.viewer_presentation = ViewerPresentation::Fullscreen;
+        app.fs_viewport_generation = 77;
+        let old = ShownViewportOutput::Standalone {
+            owner: app.viewer_context_main(),
+            generation: 77,
+            recreate_after_hide: true,
+        };
+        app.fs_viewport_output = Some(old);
+        ctx.run_ui(Default::default(), |_| {
+            ctx.show_viewport_deferred(old.viewport_id(), Default::default(), |_, _| {});
+        })
+        .drop_without_applying_deltas();
+        let registration = ctx.viewport_registration(old.viewport_id()).unwrap();
+        app.fullscreen_viewport_binding =
+            viewport_retirement::ViewportCommandBinding::capture(&ctx, old.viewport_id());
+        app.settings.sort_order = crate::settings::SortOrder::FileNameDesc;
+        app.apply_sort_change_reload();
+        assert!(app.view_order_refresh_scan_pending());
+        let (held_tx, held_result) = {
+            let pending = app.folder_pane_open_pending.as_mut().unwrap();
+            let result = pending
+                .rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            pending.rx = rx;
+            (tx, result)
+        };
+        assert_eq!(
+            app.grid_item_input_block(),
+            Some(crate::filename_stack_ui::GridItemInputBlock::ViewOrderRefreshScan)
+        );
+        let generation = app.items_generation;
+        let frame = ctx.run_ui(Default::default(), |_| {
+            ctx.show_viewport_deferred(old.viewport_id(), Default::default(), |_, _| {});
+            assert!(!app.activate_detached_image_window_snapshot(&ctx, window_id));
+        });
+        assert!(app.fs_viewport_output.unwrap().same_output(&old));
+        assert!(matches!(
+            app.fs_viewport_output,
+            Some(ShownViewportOutput::Standalone {
+                generation: 77,
+                recreate_after_hide: true,
+                ..
+            })
+        ));
+        assert_eq!(app.fs_viewport_generation, 77);
+        assert_eq!(app.items_generation, generation);
+        assert!(app.active_detached_session.is_none());
+        assert!(app.detached_viewer_window_id().is_none());
+        assert!(app.fullscreen_idx.is_none());
+        assert_eq!(
+            app.detached_window_state(window_id),
+            Some(DetachedWindowState::Parked)
+        );
+        assert_eq!(app.detached_image_windows.len(), 1);
+        assert_eq!(app.detached_image_windows[0].id, window_id);
+        assert_eq!(app.detached_image_windows[0].title, title);
+        assert_eq!(
+            app.detached_image_windows[0]
+                .display
+                .still()
+                .unwrap()
+                .source_texture_id(),
+            display.still().unwrap().source_texture_id()
+        );
+        assert_eq!(
+            ctx.viewport_registration(old.viewport_id()),
+            Some(registration)
+        );
+        assert_eq!(
+            app.fullscreen_viewport_binding
+                .as_ref()
+                .unwrap()
+                .registration(),
+            registration
+        );
+        assert!(
+            !frame
+                .viewport_output
+                .values()
+                .flat_map(|vp| &vp.commands)
+                .any(|cmd| matches!(
+                    cmd,
+                    egui::ViewportCommand::Visible(false)
+                        | egui::ViewportCommand::RetireApproved(_)
+                ))
+        );
+        frame.drop_without_applying_deltas();
+
+        assert!(held_tx.send(held_result).is_ok());
+        let ready = super::mutation_refresh_wait_for_order_scan(&mut app);
+        super::mutation_refresh_resolve_order_scan(&mut app, ready);
+        app.finish_page_identity_preparation_for_test();
+        assert!(!app.view_order_refresh_scan_pending());
+        let target = app.resolve_viewer_sync_stamp_idx(&stamp).unwrap();
+        insert_static_fs_entry(&mut app, &ctx, target, "resume_scan_retry");
+        let frame = ctx.run_ui(Default::default(), |_| {
+            assert!(app.activate_detached_image_window_snapshot(&ctx, window_id));
+        });
+        assert_eq!(app.fullscreen_idx, Some(target));
+        assert_eq!(app.detached_viewer_window_id(), Some(window_id));
+        assert_eq!(app.active_detached_window_id(), Some(window_id));
+        assert!(
+            matches!(app.fs_viewport_output, Some(ShownViewportOutput::Detached { window_id: id }) if id == window_id)
+        );
+        assert!(
+            app.detached_image_windows
+                .iter()
+                .all(|window| window.id != window_id)
+        );
+        frame.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn plain_snapshot_resume_sidecar_acceptance_waits_for_actual_open_commit() {
+        let mut app = setup_app();
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let folder = app.tmp.path().join("resume-sidecar-acceptance");
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("a.png");
+        std::fs::write(&path, b"image fixture").unwrap();
+        app.current_folder = Some(folder.clone());
+        let image = push_image(&mut app, path.to_str().unwrap());
+        app.finish_page_identity_preparation_for_test();
+        insert_static_fs_entry(&mut app, &ctx, image, "resume_sidecar_snapshot");
+        app.settings.detached_viewer_open_images_in_window = true;
+        app.fullscreen_idx = Some(image);
+        app.viewer_presentation = ViewerPresentation::DetachedWindow;
+        app.detached_viewer_independent_active = true;
+        let window_id = app.ensure_detached_viewer_window_id();
+        app.begin_mounted_detached_session_for_test(window_id, DetachedSource::Image);
+        app.fs_viewport_output = Some(ShownViewportOutput::Detached { window_id });
+        assert!(app.preserve_active_detached_image_window_for_main_context_change());
+        app.close_fullscreen();
+        app.viewer_presentation = ViewerPresentation::Fullscreen;
+        app.fs_viewport_generation = 91;
+        let old = ShownViewportOutput::Standalone {
+            owner: app.viewer_context_main(),
+            generation: 91,
+            recreate_after_hide: true,
+        };
+        app.fs_viewport_output = Some(old);
+        ctx.run_ui(Default::default(), |_| {
+            ctx.show_viewport_deferred(old.viewport_id(), Default::default(), |_, _| {});
+        })
+        .drop_without_applying_deltas();
+        let registration = ctx.viewport_registration(old.viewport_id()).unwrap();
+        app.fullscreen_viewport_binding =
+            viewport_retirement::ViewportCommandBinding::capture(&ctx, old.viewport_id());
+        let _thumb_rx = app.activate_live_main_sidecar_restore_for_test(folder);
+        assert!(
+            !app.document_open_modal_admission_blocked(),
+            "this must reach async admission, not a modal preflight refusal"
+        );
+        let frame = ctx.run_ui(Default::default(), |_| {
+            ctx.show_viewport_deferred(old.viewport_id(), Default::default(), |_, _| {});
+            assert!(
+                !app.activate_detached_image_window_snapshot(&ctx, window_id),
+                "accepted deferral is not a committed activation"
+            );
+        });
+        assert!(
+            app.sidecar_restore_deferred_fullscreen_wait_active(),
+            "the sidecar owner accepted the exact deferred page"
+        );
+        assert!(app.active_detached_session.is_none());
+        assert!(app.detached_viewer_window_id().is_none());
+        assert!(app.fullscreen_idx.is_none());
+        assert_eq!(
+            app.detached_window_state(window_id),
+            Some(DetachedWindowState::Parked)
+        );
+        assert_eq!(app.detached_image_windows.len(), 1);
+        assert_eq!(app.detached_image_windows[0].id, window_id);
+        assert!(app.fs_viewport_output.unwrap().same_output(&old));
+        assert_eq!(app.fs_viewport_generation, 91);
+        assert!(matches!(
+            app.fs_viewport_output,
+            Some(ShownViewportOutput::Standalone {
+                recreate_after_hide: true,
+                ..
+            })
+        ));
+        assert_eq!(
+            ctx.viewport_registration(old.viewport_id()),
+            Some(registration)
+        );
+        assert!(
+            !frame
+                .viewport_output
+                .values()
+                .flat_map(|vp| &vp.commands)
+                .any(|cmd| matches!(
+                    cmd,
+                    egui::ViewportCommand::Visible(false)
+                        | egui::ViewportCommand::RetireApproved(_)
+                ))
+        );
+        frame.drop_without_applying_deltas();
+        let frame = ctx.run_ui(Default::default(), |_| app.poll_sidecar_restore(&ctx));
+        assert!(!app.sidecar_restore_active());
+        assert_eq!(app.fullscreen_idx, Some(image));
+        assert_eq!(app.detached_viewer_window_id(), Some(window_id));
+        assert_eq!(app.active_detached_window_id(), Some(window_id));
+        assert!(
+            matches!(app.fs_viewport_output, Some(ShownViewportOutput::Detached { window_id: id }) if id == window_id)
+        );
+        assert!(
+            app.detached_image_windows
+                .iter()
+                .all(|window| window.id != window_id)
+        );
+        frame.drop_without_applying_deltas();
     }
 
     #[test]

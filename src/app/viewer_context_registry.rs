@@ -1068,8 +1068,8 @@ struct ContextTable<P> {
 
 impl<P> ContextTable<P> {
     fn new() -> Self {
-        // Detached context serials historically start at one. Keep the initial projection at
-        // serial zero so the first reserved detached identity preserves that generation encoding.
+        // Content context identities start at zero for main and one for reserved contexts.
+        // They are independent of the App's standalone viewport generation counter.
         let main = ViewerContextId(0);
         Self {
             projection: Projection::Mounted(main),

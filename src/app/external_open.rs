@@ -239,6 +239,9 @@ pub(crate) enum ViewerOpenAdoption {
     MainNew,
     #[default]
     ContextContinuation,
+    /// Retained by the existing composition/sidecar owners until actual open commits.
+    #[cfg(windows)]
+    ResumeDetachedStill { window_id: u64 },
     Requested {
         request: ViewerOpenRequest,
         origin: ViewerOpenOrigin,
@@ -300,6 +303,14 @@ impl ViewerOpenAdoption {
         }
     }
 
+    #[cfg(windows)]
+    pub(crate) fn resume_detached_still_window(self) -> Option<u64> {
+        match self {
+            Self::ResumeDetachedStill { window_id } => Some(window_id),
+            _ => None,
+        }
+    }
+
     pub(crate) fn explicit_file(self) -> Self {
         let (request, origin) = match self {
             Self::Requested {
@@ -307,6 +318,8 @@ impl ViewerOpenAdoption {
             } => (request, origin),
             #[cfg(test)]
             Self::MainNew => (ViewerOpenRequest::preferences(), ViewerOpenOrigin::MainNew),
+            #[cfg(windows)]
+            Self::ResumeDetachedStill { .. } => return self,
             Self::ContextContinuation => (
                 ViewerOpenRequest::preferences(),
                 ViewerOpenOrigin::ContextContinuation,
@@ -328,6 +341,8 @@ impl ViewerOpenAdoption {
                 selection,
                 origin: ViewerOpenOrigin::ContextContinuation,
             },
+            #[cfg(windows)]
+            Self::ResumeDetachedStill { .. } => self,
             _ => Self::ContextContinuation,
         }
     }
@@ -372,6 +387,31 @@ impl ViewerOpenAdoption {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn detached_still_resume_keeps_target_through_existing_open_continuations() {
+        let original = ViewerOpenAdoption::ResumeDetachedStill {
+            window_id: 1165_303,
+        };
+        for carried in [
+            original.context_continuation(),
+            original.explicit_file(),
+            original.after_main_preparation(),
+            original.with_preferences(),
+        ] {
+            assert_eq!(carried, original);
+            assert_eq!(carried.resume_detached_still_window(), Some(1165_303));
+            assert!(!carried.is_main_new());
+            assert!(!carried.needs_main_preparation());
+            assert!(!carried.owns_file_selection());
+            assert!(carried.request().is_none());
+        }
+        assert_eq!(
+            ViewerOpenAdoption::ContextContinuation.resume_detached_still_window(),
+            None
+        );
+    }
 
     #[test]
     fn section1463_resolved_display_policy_keeps_its_admission_settings() {

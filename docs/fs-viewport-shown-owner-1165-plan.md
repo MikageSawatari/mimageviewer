@@ -466,3 +466,13 @@ Astra and agy findings were checked against source; all reported defects were co
 - session のない handoff は、渡された window_id の束縛先 context の現在アイテムを参照する。Video/Audio は除外する。現在アイテム不明なら同じ窓の画像・本専用 reopen descriptor を参照し、どちらからも判別できなければカーソル状態を変えない。テストも実 Image の内容を持つ fixture にし、Video/Audio の除外を検査する。
 - 音楽 HUD 3件は実際の引き継ぎ対象 window ID・Audio session・束縛・claim 済出力を用意した。rotation popup と close-return は claim → registration 捕捉の順へ修正した。close-return 共通 helper は連動 Detached にも使われるため、Standalone を強制せず proposed output を使う。
 - 追加監査: registration 捕捉12箇所、fixture の ID 取得33箇所、残る session 依存 expect 5箇所を周辺コードまで確認した。close-return の連動窓対応を追加修正。それ以外の対象は事前 bind または commit/open 後の取得であり、変更不要と判断した。
+
+#### 実装レビュー3回目への対応 (基点 7935651a7)
+
+- P1-1 は真。`with_viewer_context_ref` の実型は `Option<R>`、この closure は `Option<bool>` を返すため `Option<Option<bool>>`。`.ok()` を除き `.flatten()` だけに修正した。今回の変更は戻り値・Option/Result・所有値と借用の範囲を静的に確認する。コンパイル・テストは共有 runner 待ち。
+- P1-2 は旧版 `29759d83d` にもあり、Resume::Still が adopt → 戻り値なし open → true と進んでいた。同期スタンプは items generation とキーの一致を示すだけで、composition/sidecar の非同期引き渡しを除外しない。`Accepted` だけを復帰成功に読み替えない。
+- `ViewerOpenAdoption::ResumeDetachedStill { window_id }` を既存の typed continuation に追加した。これは未成立の要求の宛先であり、表示済み出力や新しい App の pending フィールドではない。Still の初回要求では snapshot を取り出さず、通常の共通 admission を通す。Rejected または deferred Accepted の間は Parked snapshot・旧出力・束縛を維持する。
+- 実 open の全拒否・defer 通過後に対象窓の Parked 状態と現在の同期スタンプを再照合し、初めて handoff/bind/adopt を行う。末尾の実 open 完了で claim と view transform 復元を行う。「復帰成功」の bool は対象 session/binding/claim 済出力・fullscreen_idx・元 snapshot 除去という成立済みの事実で判定する。非同期 Accepted はその時点では false だが、既存 continuation が同じ窓 ID を保持し、再入後の実 open で成立する。別窓への materialized routing/media replacement はこの復帰には適用しない。
+- composition の同じページ向け要求を再利用する際も、この復帰先 ID を照合し、別窓の accepted intent を取り戻さない。既存 adoption の変換も復帰先 ID を保持する。
+- P2-1 は真。Standalone generation と context serial の関連付けを廃止した。共通成功境界から serial 引数と counter 上書きを除き、共有解放処理の recreate 更新を保つ。旧 generation と予約 serial がともに1の実 loading 成功で、counter=2 と次の Standalone の ID 非再利用を検査する。
+- P3-1 は真。session なしの現在アイテム判定を Image/ZipImage/PdfPage の肯定集合に限定した。同窓の descriptor または collection-root snapshot だけを補助の証拠とする。Folder/Stack/CollectionPlaceholder と Video/Audio は肯定せず、別窓の snapshot は使わない。各条件の回帰検査を追加した。

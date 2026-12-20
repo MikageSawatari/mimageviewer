@@ -1464,6 +1464,12 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-20: §1.1165 実装レビュー3回目への対応 (実装済み・修正後のコンパイル/テスト未実行・再レビュー前)
+
+- Astra の4指摘を確認し、Option/Result の取り違え、通常画像復帰の成立判定、recreate 世代更新の上書き、session なしカーソルの肯定範囲を修正した。
+- 通常画像復帰は既存 `ViewerOpenAdoption` に窓 ID を持つ typed continuation を追加し、snapshot を残したまま admission を通す。非同期 Accepted を成功とせず、実 open の確定時だけ handoff/adopt/claim する。既存 composition/sidecar の継続所有者を使い、新しい App 状態・時間窓・待機・retry・追加 repaint は導入しない。要求の宛先と表示済み runtime を分離し、BA-7/Phase A2 の境界を保つ。
+- Standalone counter は context serial から分離し、recreate 更新を一度だけ維持する。詳細、旧版でも存在した Still 復帰拒否の不備、追加検査は設計書 §9.10。今回も cargo fmt 以外の cargo とコミットは実行しない。
+
 ### 2026-12-20: §1.1165 実装レビュー2回目への対応 (実装済み・修正後のコンパイル/テスト未実行・再レビュー前)
 
 - Astra の6指摘をコードで確認して修正。失敗前の Standalone 解放と Building 中の generation 公開を廃止し、成功確定後・新 session/claim 前の共通境界へ集約した。連動画像窓の再利用も同じ境界を通す。旧出力は保存 ID と一致する既存 registration の retirement と共有解放で終え、main の閲覧内容は維持する。

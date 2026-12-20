@@ -358,6 +358,74 @@ fn section1165_new_loading_password_context_releases_main_standalone_before_shel
     assert!(!app.fs_viewport_cleanup_pending(Some((app.fs_viewport_output.unwrap(), false))));
 }
 
+#[test]
+fn section1165_loading_success_cannot_restore_retired_standalone_generation_from_context_serial() {
+    let mut app = setup_app_for_test();
+    let ctx = egui::Context::default();
+    let path = app.tmp.path().join("generation-collision.pdf");
+    app.items = vec![GridItem::Image(app.tmp.path().join("outgoing.png"))];
+    app.fullscreen_idx = Some(0);
+    app.viewer_presentation = ViewerPresentation::Fullscreen;
+    // The registry's first reserved child serial is 1. Deliberately collide it
+    // with the outgoing standalone generation, rather than using a distant seed.
+    app.fs_viewport_generation = 1;
+    let old = app.proposed_shown_viewport_output();
+    app.claim_shown_viewport_output(old);
+    let registration = register_standalone(&mut app, &ctx, old);
+    app.close_fullscreen();
+    assert!(matches!(
+        app.fs_viewport_output,
+        Some(ShownViewportOutput::Standalone {
+            generation: 1,
+            recreate_after_hide: true,
+            ..
+        })
+    ));
+
+    let mut window = None;
+    let frame = ctx.run_ui(Default::default(), |_| {
+        window = app.start_active_detached_loading_context(
+            &ctx,
+            None,
+            DetachedSource::Book,
+            path.clone(),
+            |viewer, _| {
+                viewer.pdf_password_request = Some(PdfPasswordRequest::legacy(path.clone()));
+                DetachedLoadingContextInit::Continue
+            },
+        );
+    });
+    let owner = app
+        .locate_window_context(window.expect("loading build committed"))
+        .unwrap()
+        .0;
+    assert_eq!(
+        owner.serial(),
+        1,
+        "fixture must exercise the serial/generation collision"
+    );
+    assert_eq!(
+        app.fs_viewport_generation, 2,
+        "retirement's recreate increment must survive commit"
+    );
+    assert!(frame.viewport_output.values().flat_map(|vp| &vp.commands).any(|command|
+        matches!(command, egui::ViewportCommand::RetireApproved(approval) if approval.registrations().contains(&registration))));
+    frame.drop_without_applying_deltas();
+
+    app.retire_context(owner, "generation_collision_test_finished", |_| ())
+        .unwrap();
+    let next = app.proposed_shown_viewport_output();
+    assert!(matches!(
+        next,
+        ShownViewportOutput::Standalone { generation: 2, .. }
+    ));
+    assert_ne!(
+        next.viewport_id(),
+        old.viewport_id(),
+        "next standalone cannot reuse the retired callback's ID"
+    );
+}
+
 fn assert_abort_output_unchanged(
     app: &App,
     old: Option<ShownViewportOutput>,
