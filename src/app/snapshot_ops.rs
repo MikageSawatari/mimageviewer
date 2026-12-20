@@ -2864,7 +2864,6 @@ impl App {
                 position: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
-                restore_video_tile: false,
             });
             return SnapshotEntryOpen::HandedOff;
         }
@@ -3075,7 +3074,6 @@ impl App {
                     position,
                     from_explicit_open: false,
                     preserve_after_password_prompt: false,
-                    restore_video_tile: false,
                 },
             },
         );
@@ -3130,7 +3128,6 @@ impl App {
                 position: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: true,
-                restore_video_tile: false,
             });
             return;
         }
@@ -3142,7 +3139,6 @@ impl App {
             position: (false).into(),
             from_explicit_open: false,
             preserve_after_password_prompt: true,
-            restore_video_tile: false,
         });
     }
 

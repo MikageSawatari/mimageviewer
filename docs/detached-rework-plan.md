@@ -10212,4 +10212,4 @@ placement、focus、入力の所有、park / 復帰の所有・遷移は変更�
 ### §1.1069 先頭から前の本の末尾へ戻る (実装記録、検証・レビュー待ち)
 
 既存の Ctrl 移動入口と FolderNavMode / DeferredFsReopen の要求 payload に Last を載せる。独立静止画窓は既存の物理 DFS 述語と still-only を共用し、操作した mounted context の要求だけを扱う。ui_fullscreen のルーティング、app の受理分類・結果処理・着地、archive modal の共通 match を変更。detached 述語、viewport の生成・配送・寿命、context の mount / swap は変更しない。受理済み要求の位置を既存 owner で運ぶ構造であり、症状への遅延・再試行・状態追加ではない。この判断について設計レビューと実装レビューの双方で合意を取る (本記録は合意済みを意味しない)。
-追加レビュー対応: Lastの動画タイル復帰意図を `DeferredFsReopen` のpayloadで保持し、構成/許可の最終indexで既存復帰処理へ渡す。Appの状態、detached述語、viewportの生成/配送/寿命、mount/swapは変更しない。この受理済み要求の所有に沿う修正について双方のレビューで合意を取る (合意済みという記録ではない)。
+修正4: タイル処理は即時着地で通常の移動と同じ後段を共用し、列挙・構成・許可待ちには運ばない。DeferredFsReopenの復帰指定を撤去し、本のページ (ZipImage/PdfPage) では即時でも後段を呼ばない。closeの既存所有判定は維持する。通常の同期移動にもある別窓のタイルの問題は今回直さず、待ち経路へ影響を広げない。App状態、detached述語、viewport生成/配送/寿命、mount/swapは変更しない。双方のレビューでこの範囲への合意を取る (修正後の合意済みを意味しない)。

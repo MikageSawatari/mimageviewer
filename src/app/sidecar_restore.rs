@@ -5216,7 +5216,6 @@ mod tests {
                         position: (true).into(),
                         from_explicit_open: true,
                         preserve_after_password_prompt: false,
-                        restore_video_tile: false,
                     });
                     owner.capture_fs_nav_holdover(0);
                     assert!(owner.fs_nav_is_locked());
@@ -6230,7 +6229,6 @@ mod tests {
             position: super::super::BookOpenPosition::Last,
             from_explicit_open: false,
             preserve_after_password_prompt: false,
-            restore_video_tile: false,
         };
         // Live replaces its prior action, matching the existing DFS contract.
         assert!(
@@ -6292,7 +6290,6 @@ mod tests {
                         position: true.into(),
                         from_explicit_open: false,
                         preserve_after_password_prompt: false,
-                        restore_video_tile: false,
                     },
                     ctx: egui::Context::default(),
                 }

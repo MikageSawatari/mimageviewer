@@ -804,7 +804,6 @@ fn request(target: ArchiveBookTarget, resume: bool) -> DeferredFsReopen {
         position: resume.into(),
         from_explicit_open: true,
         preserve_after_password_prompt: false,
-        restore_video_tile: false,
     }
 }
 

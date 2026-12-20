@@ -177,7 +177,6 @@ fn target(app: &App) -> DeferredFsReopen {
         position: true.into(),
         from_explicit_open: true,
         preserve_after_password_prompt: false,
-        restore_video_tile: false,
     }
 }
 

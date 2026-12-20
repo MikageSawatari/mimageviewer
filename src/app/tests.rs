@@ -4877,7 +4877,6 @@ fn epub_modal_rejects_second_direct_open_and_cancel_preserves_history() {
         position: (false).into(),
         from_explicit_open: false,
         preserve_after_password_prompt: false,
-        restore_video_tile: false,
     });
     app.fs_nav_locked_gen = Some(7);
     assert_eq!(
@@ -5116,7 +5115,6 @@ fn epub_modal_blocks_pane_scan_until_cancel() {
         position: (false).into(),
         from_explicit_open: false,
         preserve_after_password_prompt: false,
-        restore_video_tile: false,
     });
     app.fs_nav_locked_gen = Some(app.items_generation);
 
@@ -5186,7 +5184,6 @@ fn epub_modal_blocks_failed_pane_scan_and_cancel_restores_source() {
         position: (false).into(),
         from_explicit_open: false,
         preserve_after_password_prompt: false,
-        restore_video_tile: false,
     });
     assert_eq!(
         app.folder_nav_history_snapshot().back_stack,
@@ -5262,7 +5259,6 @@ fn epub_ready_pane_replacement_scenario(c_succeeds: bool) {
         position: (false).into(),
         from_explicit_open: false,
         preserve_after_password_prompt: false,
-        restore_video_tile: false,
     });
     assert_eq!(
         app.folder_nav_history_snapshot().back_stack,
@@ -5402,7 +5398,6 @@ fn epub_published_stale_collection_reopen_preserves_other_pending_attachments() 
         position: (false).into(),
         from_explicit_open: false,
         preserve_after_password_prompt: false,
-        restore_video_tile: false,
     });
     app.epub_convert = Some(state);
     let ctx = egui::Context::default();
@@ -45812,7 +45807,6 @@ mod favorite_adjustment_defaults_tests {
             position: (true).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
-            restore_video_tile: false,
         });
         app.prepare_deferred_reopen_for_pdf_password_prompt();
         assert!(
@@ -45828,7 +45822,6 @@ mod favorite_adjustment_defaults_tests {
             position: (false).into(),
             from_explicit_open: false,
             preserve_after_password_prompt: false,
-            restore_video_tile: false,
         });
         app.prepare_deferred_reopen_for_pdf_password_prompt();
         assert!(
@@ -55724,7 +55717,6 @@ mod favorite_adjustment_defaults_tests {
             position: (false).into(),
             from_explicit_open: false,
             preserve_after_password_prompt: false,
-            restore_video_tile: false,
         });
 
         assert!(
@@ -56737,7 +56729,6 @@ mod favorite_adjustment_defaults_tests {
             position: (false).into(),
             from_explicit_open: false,
             preserve_after_password_prompt: false,
-            restore_video_tile: false,
         });
 
         app.poll_fs_nav_lock(&ctx);
@@ -73156,7 +73147,6 @@ mod still_window_mode_key_tests {
             position: (false).into(),
             from_explicit_open: false,
             preserve_after_password_prompt: false,
-            restore_video_tile: false,
         });
     }
 
@@ -73259,7 +73249,6 @@ mod still_window_mode_key_tests {
                 position: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
-                restore_video_tile: false,
             });
             bundle.items_generation = 5;
             bundle.fs_nav_locked_gen = Some(4);
@@ -80947,7 +80936,6 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 position: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
-                restore_video_tile: false,
             });
         });
         assert!(app.active_detached_session.is_some());
@@ -80988,7 +80976,6 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 position: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
-                restore_video_tile: false,
             });
         });
         let runtime_placement = app
@@ -81606,7 +81593,6 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 position: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
-                restore_video_tile: false,
             });
         });
         let mut input = egui::RawInput::default();
@@ -87602,7 +87588,6 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             position: (false).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
-            restore_video_tile: false,
         })
         .0;
 
@@ -87655,7 +87640,6 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 position: (true).into(),
                 from_explicit_open: true,
                 preserve_after_password_prompt: true,
-                restore_video_tile: false,
             })
             .0;
 
@@ -88260,7 +88244,6 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 position: (false).into(),
                 from_explicit_open: true,
                 preserve_after_password_prompt: true,
-                restore_video_tile: false,
             });
         });
 
@@ -96214,6 +96197,81 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
     #[test]
     #[cfg(windows)]
+    fn section1069_sibling_zip_last_after_wait_preserves_parked_live_tile() {
+        use crate::app::list_order_virtual_tests::{
+            TargetKind, configure_previous_fixture, finish_reopen, wait_for_folder_result,
+        };
+
+        let ctx = egui::Context::default();
+        let mut app = setup_app();
+        let (source, target, _) = configure_previous_fixture(&mut app, TargetKind::Zip);
+        let current = source.with_file_name("z-source");
+        std::fs::rename(source, &current).unwrap();
+        let video = app.tmp.path().join("parked-tile.mp4");
+        let video_context = app.push_window_context_for_test(&ctx, 10691, move |bundle| {
+            bundle.items = vec![GridItem::Video(video)];
+            bundle.fullscreen_idx = Some(0);
+            bundle.viewer_presentation = ViewerPresentation::Fullscreen;
+            bundle.video_presentation_transition.request_transition(
+                ViewerPresentation::DetachedWindow,
+                true,
+                false,
+                0xA117,
+                None,
+                Some(test_detached_host_lease(10691, Some(0xD371), 1)),
+            );
+        });
+        app.transition_detached_window_state(10691, DetachedWindowState::ParkedLive, "test_setup");
+        let image_context = app.build_window_context_for_test(10692, |mounted| {
+            mounted.load_folder_and_finish_for_test(current);
+            mounted.finish_page_identity_preparation_for_test();
+            mounted.navigation_scope = ViewerNavigationScope::DetachedPhysical;
+            mounted.viewer_presentation = ViewerPresentation::DetachedWindow;
+            mounted.fullscreen_idx = Some(0);
+        });
+        app.video_tile_mode_active = true;
+        app.video_tile_reopen_pending = true;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        app.video_tile_reopen_deadline = Some(deadline);
+
+        app.with_window_context_for_test(image_context, |mounted| {
+            mounted.settings.fullscreen_manual_nav_advance_folder = true;
+            mounted.settings.fullscreen_manual_nav_advance_backward = true;
+            assert!(mounted.finish_manual_page_navigation_at_edge(&ctx, 0, false, false));
+            let result = wait_for_folder_result(mounted, &ctx);
+            assert_eq!(result.target.as_ref().unwrap().logical_source(), target);
+            mounted.apply_folder_nav_result(&ctx, result);
+            // This regression covers a cold ZIP's deferred landing only. The
+            // existing synchronous tile ownership behavior is outside its scope.
+            assert!(mounted.fullscreen_idx.is_none());
+            assert!(
+                mounted.sidecar_restore_active()
+                    || mounted.zip_enumerate_pending.is_some()
+                    || mounted
+                        .top_level_grid_view
+                        .history_navigation_transition()
+                        .is_some()
+                    || mounted.fs_nav_after_pdf_enumerate.is_some()
+            );
+            assert!(mounted.video_tile_mode_active);
+            assert!(mounted.video_tile_reopen_pending);
+            assert_eq!(mounted.video_tile_reopen_deadline, Some(deadline));
+            finish_reopen(mounted, &ctx);
+            assert_eq!(mounted.effective_folder(), Some(target.clone()));
+            assert_eq!(mounted.fullscreen_idx, Some(2));
+            assert!(mounted.video_tile_mode_active);
+            assert!(mounted.video_tile_reopen_pending);
+            assert_eq!(mounted.video_tile_reopen_deadline, Some(deadline));
+        });
+        app.with_window_context_for_test(video_context, |mounted| {
+            assert!(mounted.video_tile_mode_active);
+            assert!(mounted.video_tile_reopen_pending);
+            assert_eq!(mounted.video_tile_reopen_deadline, Some(deadline));
+        });
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn video_continuous_target_search_skips_audio_items() {
         let mut app = setup_app();
         let video_a = push_video(&mut app, r"C:\clips\a.mp4");
@@ -104151,7 +104209,6 @@ mod smart_folder_transition_tests {
                     position: (false).into(),
                     from_explicit_open: false,
                     preserve_after_password_prompt: false,
-                    restore_video_tile: false,
                 },
             }
         });
@@ -104477,7 +104534,6 @@ mod smart_folder_transition_tests {
             position: false.into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
-            restore_video_tile: false,
         });
         app.finish_installed_zip_first_display(true, StartupListIntent::PageContinuation);
         let Some(HistoryNavigationTransition::Physical(request)) =

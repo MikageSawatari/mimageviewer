@@ -553,7 +553,6 @@ fn section1463_archive_dfs_no_page_producer_retains_adoption_and_foregrounds_onc
         position: BookOpenPosition::First,
         from_explicit_open: true,
         preserve_after_password_prompt: true,
-        restore_video_tile: false,
     };
     if let DeferredFsTarget::CurrentArchiveBook(target) = &deferred.target {
         assert!(app.archive_book_target_is_current(target));
@@ -976,7 +975,6 @@ fn section1463_deferred_empty_list_returns_original_request_with_terminal_outcom
             position,
             from_explicit_open: true,
             preserve_after_password_prompt: true,
-            restore_video_tile: false,
         };
         let mut consumed_outcome = None;
         let output = ctx.run_pass(Default::default(), |_| {

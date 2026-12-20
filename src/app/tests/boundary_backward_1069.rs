@@ -522,6 +522,22 @@ mod archives {
         }
     }
 
+    fn bind_single_display(app: &mut App) {
+        assert!(matches!(
+            app.fs_holdover_tex.as_deref(),
+            Some(FsHoldover::NavigationSequence(sequence))
+                if matches!(sequence.target, FsNavigationSequenceTarget::FolderItems { .. })
+        ));
+        assert!(app.bind_fs_navigation_sequence_to_current_target());
+        assert!(matches!(
+            app.fs_holdover_tex.as_deref(),
+            Some(FsHoldover::NavigationSequence(sequence))
+                if matches!(&sequence.target, FsNavigationSequenceTarget::Display(target)
+                    if target.anchor_idx == 1 && target.items_generation == app.items_generation)
+        ));
+        assert_single_origin(app);
+    }
+
     #[test]
     fn section1069_zip_previous_volume_scope_rejected_and_first_volume_exit() {
         for unsupported in [false, true] {
@@ -553,7 +569,7 @@ mod archives {
                 if entry_name == &format!("{prefix}/page02.png"))
             );
             assert_single_last_open(&env.app, &book, 1);
-            assert_single_origin(&env.app);
+            bind_single_display(&mut env.app);
             rar_boundary_ready_page(&mut env.app, &ctx, 1);
             // Step into the first volume, then verify the original ZIP-exit case.
             first(&mut env.app, &ctx);
@@ -572,6 +588,47 @@ mod archives {
             assert_eq!(env.app.effective_folder().as_ref(), Some(&outer));
             assert_eq!(env.app.fullscreen_idx, Some(3));
             assert_single_last_open(&env.app, &outer, 3);
+        }
+    }
+
+    #[test]
+    fn section1069_zip_previous_volume_display_recapture_keeps_explicit_last() {
+        for unsupported in [false, true] {
+            let (mut env, outer, book) =
+                rar_boundary_subfolders_fixture(RarBoundaryBranchBook::Zip);
+            three_volumes(&book, &outer, unsupported);
+            let ctx = egui::Context::default();
+            section1041b_open_outer(&mut env.app, &ctx, &book);
+            env.app.zip_nav.as_mut().unwrap().enter("03巻/");
+            env.app
+                .zip_nav_show_current_level(StartupListIntent::ExplicitList);
+            env.app.finish_page_identity_preparation_for_test();
+            first(&mut env.app, &ctx);
+            enable(&mut env.app);
+            env.app
+                .boundary_advance_rar_input_for_test(&ctx, "wheel-back");
+            assert_single_origin(&env.app);
+            pump_zip_landing_before_display(&mut env.app, &ctx);
+            assert_eq!(env.app.fullscreen_idx, Some(1));
+            assert_eq!(
+                env.app.zip_nav.as_ref().unwrap().current().join("/"),
+                if unsupported { "02:巻" } else { "02巻" }
+            );
+            bind_single_display(&mut env.app);
+            // Recapture the actual ZIP's Display owner, rather than a manually
+            // constructed Single sentinel. Its admission survives in the legacy
+            // holdover owner too, even without a ready display texture.
+            env.app.capture_fs_nav_holdover(1);
+            assert!(matches!(
+                env.app.fs_holdover_tex.as_deref(),
+                Some(FsHoldover::FolderNavigation(
+                    _,
+                    FsFolderNavigationOrigin::Single(BookNavigationAdmission::ExplicitLast)
+                ))
+            ));
+            assert_single_origin(&env.app);
+            assert!(env.app.fs_list_order_navigation_blocks_new_target());
+            assert_eq!(env.app.fs_nav_locked_gen, Some(env.app.items_generation));
         }
     }
 

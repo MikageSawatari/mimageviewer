@@ -1489,7 +1489,6 @@ mod tests {
             position: (false).into(),
             from_explicit_open: false,
             preserve_after_password_prompt: false,
-            restore_video_tile: false,
         });
         app.fs_nav_locked_gen = Some(7);
         app.epub_convert = Some(state);
@@ -1532,7 +1531,6 @@ mod tests {
             position: (false).into(),
             from_explicit_open: false,
             preserve_after_password_prompt: false,
-            restore_video_tile: false,
         });
         app.fs_nav_locked_gen = Some(7);
         app.epub_convert = Some(state);
@@ -1576,7 +1574,6 @@ mod tests {
             position: (false).into(),
             from_explicit_open: false,
             preserve_after_password_prompt: false,
-            restore_video_tile: false,
         });
         app.epub_convert = Some(state);
         app.show_whats_new = true;
@@ -1641,7 +1638,6 @@ mod tests {
                 position: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
-                restore_video_tile: false,
             });
             app.epub_convert = Some(state);
             app.show_whats_new = true;

@@ -165,7 +165,6 @@ fn page_edit_admission_deferred_folder_reopen_waits_even_after_worker_is_drained
         position: false.into(),
         from_explicit_open: false,
         preserve_after_password_prompt: false,
-        restore_video_tile: false,
     });
     assert!(app.folder_nav_pending.is_none());
     assert!(!app.fs_nav_is_locked());

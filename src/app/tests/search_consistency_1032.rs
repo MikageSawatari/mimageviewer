@@ -646,7 +646,6 @@ fn section1032_viewing_edits_preserve_requests_rows_and_drop_previous_reservatio
                 position: false.into(),
                 from_explicit_open: true,
                 preserve_after_password_prompt: true,
-                restore_video_tile: false,
             });
         } else {
             app.fullscreen_idx = Some(0);

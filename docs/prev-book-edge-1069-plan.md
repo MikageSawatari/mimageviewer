@@ -220,13 +220,14 @@ if end_action.moves_folder_at(at_end):
 
 §1.1040 §22.4 の表をそのまま使う。新しい着地の計算は作らない。
 
-- native 動画のタイル表示中もホイールは前後移動に入る (`src/app/native_video.rs` 7683)。通常の動画の着地はタイルを戻す処理
-  (`src/app.rs` 68775) を通るが、Last は 68738 の共通着地へ進み、そこを通らない。今回 native のページ送りから初めて Last に届くので、
-  Last で動画に着いたときも通常の Ctrl+↑ と同じタイルの扱い (`restore_video_tile`) になるよう、着地の後段を共用する。
-  タイルへ戻すかの判定は**最終の着地の index** (Last の解決後、`src/app.rs` 47230 付近) で行い、通常の入場の先頭候補 (68666) では判定しない
-  (先頭が静止画で末尾が動画のフォルダ、またはその逆で結果が変わるため)。`restore_video_tile` は hydration の継続には残る (68638) が
-  `DeferredFsReopen` には無い。通常フォルダの動画は構成の許可の対象外なので、同期で確定した最終の着地から既存の復帰処理を共用する見込み。
-  共用に新しい状態が要る場合は、作らずに設計担当へ返す。
+- 動画タイルの扱いは機能追加前の通常の Ctrl+↑↓ と同じにする (修正4の設計担当指示)。
+  `DeferredFsReopen` には復帰指定を持たせず、列挙・構成・許可待ちを経た本の着地では復帰処理をしない。
+  `open_selected_deferred_book_page` もタイルに触れない。待ち経路からの変換引継ぎは既存どおりfalse。
+- 即時Lastは `open_deferred_fullscreen_after_enumerate` の結果が `Opened` かつ実際の `fullscreen_idx` が `Some(idx)` のときだけ、
+  **着地後のitemの種類**を確認する。ZipImage/PdfPageなら同期でも後段を呼ばない。それ以外は通常の同期フォルダ移動と
+  同じ `restore_folder_navigation_video_tile` を一度呼ぶ。最終Videoだけがタイルを復帰し、最終Imageでは通常同期移動と同じ解除になる。
+  先頭候補の種類では判断しない。未成立/再保留でindexが無いときも呼ばない。
+- 別窓のタイル状態に関する通常の同期移動の既存問題は今回は直さない。closeの所有判定、detached述語、viewport、mount/swapは変更しない。
 
 | 移動先 | 着地 |
 | --- | --- |
@@ -333,6 +334,33 @@ if end_action.moves_folder_at(at_end):
 
 ## 12. 実装の記録
 
+### 修正4: 通常の移動と同じ即時着地だけのタイル処理
+
+基点53944c502、開始時の変更は採用済みP3の `boundary_backward_1069.rs` だけ。その変更を保持した。
+修正3は不採用で、本番・テスト・文書に再導入しない。修正2 B5の要求payloadへの復帰指定も撤回する。
+
+- `DeferredFsReopen.restore_video_tile`、全producerの同field、factory引数、deferred共通open後の復帰処理を削除。`open_deferred_fullscreen_after_enumerate_inner` の変換引継ぎはfalseに戻した。
+- 即時LastはOpened/Some(idx)/非ZipImage・非PdfPageの場合だけ既存の同期後段へ。後段に渡すidxは最後に採用された値。最終Videoだけが復帰し、最終Imageでは従来同期の解除となる。先頭候補による判断や後からの予約は無い。
+- 既存の構成/許可待ちタイル3テストをFirst (ConfiguredのFromStart相当)/Lastの並列比較へ変更。待ちの前後でtile active/reopen/deadlineを維持し、未成立Noneでも復帰しない検査にする。即時の混在4条件の既存期待は維持する。
+- ParkedLive動画Aと静止画Bの実cold ZIP Lastの回帰を追加。待ちを経たBの末尾着地後にAの3状態が不変であることを検査する。
+- close、タイル所有述語、共通openの分岐、viewport生成/配送/寿命、mount/swapは変更しない。
+- 即時の別窓タイルに触れる問題は通常Ctrlの同期着地にもある既存問題として残す。`activate-click-1149-plan.md` にも関連記録がある。今回の機能でその範囲を待ちへ拡張しない。外から巻だけのZIPへLastで入るFirstPage/IndexOnlyの問題も変更しない。
+
+旧節の修正2 B5は経緯の記録であり、この修正4を現行方針とする。cargo・コミット・PNG更新・製品起動は未実施。
+追加/変更テスト名と確認内容は直下 `prevbook-1069-impl-report-fix4.md` に記載する。
+
+追加:
+- `section1069_last_immediate_attempt_with_pending_projection_keeps_tile_unchanged` (未成立None、待ち完了後の本、準備済み本の即時着地)
+- `section1069_sibling_zip_last_after_wait_preserves_parked_live_tile` (cold ZIPの待ちだけ、別窓Aの3状態保持)
+
+変更 (既存名維持、名前中のrestores/clearsは過去の検査名):
+- `section1069_last_tile_projection_wait_restores_only_final_video_or_still`
+- `section1069_last_tile_permission_wait_clears_tile_for_final_still`
+- `section1069_last_tile_projection_close_drops_restore_intent`
+
+既存 `section1069_last_mixed_video_tile_policy_uses_final_endpoint_including_continuous` の4条件の期待は変更していない。修正3から採用されたP3のbind/再captureのテストも保持した。
+
+
 2026-12-20、`claude/prev-book-1069-1c817f`、基点 `4ba176f64`。
 利用者の指示により cargo の build/check/test/fmt/clippy、コミット、確認用バイナリの作成は行っていない。
 自動検証・mutation・独立実装レビュー・実機確認は設計担当へ引き継ぐ。PNG は更新せず、両方向選択の snapshot テストを1件追加した。
@@ -355,7 +383,7 @@ if end_action.moves_folder_at(at_end):
 | A2 | `rar_boundary_settle` はindex/許可だけでなく表示完了lockもpollするため、texture完了の速さで正常終了済みのholdover=Noneを読んでいた。`boundary_backward_1069.rs` にindex/許可を明示pumpし表示lockはpollしないhelperを置き、移譲直後のSingle分類を検査。分類落ちの本番修正は無し |
 | B3 | 旧テストは通常フォルダと完了action直呼びで、保存位置と実hydrationを区別できなかった。同名テストを実ZIP要求・列挙・hydrationへ変更。保存位置page1、受付から完了までの設定反転両方向についてConfigured=0/1、Last=2を検査。テスト修正 |
 | B4 | 旧2巻fixtureでは選定巻と先頭巻が同じだった。3巻fixtureで03巻から02巻/02:巻の末尾へ戻る。新規の02巻全非表示では01巻へ継続しないことを各pump時点のread-only helperでも検査。テスト追加/修正 |
-| B5 | 同期Opened後だけのタイル復帰ではWaitingComposition時に指定が失われた。`DeferredFsReopen.restore_video_tile` を追加し、Lastの読み込み要求へ保持。`open_selected_deferred_book_page` の最終indexで既存helperを呼ぶため、同期/投影/許可の確定後に同じ後段を通る。列挙・index・変換へ同payloadを運び、他の既存producerはfalse。Appへの状態追加無し。本番修正と回帰追加 |
+| B5 (修正4で撤回) | 以下は修正2時点の記録。同期Opened後だけのタイル復帰ではWaitingComposition時に指定が失われた。`DeferredFsReopen.restore_video_tile` を追加し、Lastの読み込み要求へ保持。`open_selected_deferred_book_page` の最終indexで既存helperを呼ぶため、同期/投影/許可の確定後に同じ後段を通る。列挙・index・変換へ同payloadを運び、他の既存producerはfalse。Appへの状態追加無し。本番修正と回帰追加 |
 | B6 | 拒否述語が偽ならLastでも一覧startを呼べた。`ui_fullscreen.rs` の3呼び出しを `!last` に限定。本番修正 |
 | B7 | 旧タイル期待は実際の着地種類から作っていた。4条件の期待index/種類を入力側で固定。テスト修正 |
 | B8 | 4択目の説明に連結読みの補足が無かった。`Keymap::folder_advance_both_ways_hint` に追加し、既存の画面helper経由で表示。hintテストも更新。本番UI修正 |

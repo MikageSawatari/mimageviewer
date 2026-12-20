@@ -474,7 +474,6 @@ impl App {
                         .book_position()
                         .cloned()
                         .unwrap_or_else(|| self.settings.book_nav_resume.resumes().into()),
-                    false,
                 )
             });
             match payload {

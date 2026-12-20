@@ -287,7 +287,6 @@ impl App {
             position: self.settings.book_open_resume.resumes().into(),
             from_explicit_open: true,
             preserve_after_password_prompt: false,
-            restore_video_tile: false,
         };
         self.fs_suppress_enter_close_until_release = true;
         if self.attach_archive_book_index_continuation(deferred) {

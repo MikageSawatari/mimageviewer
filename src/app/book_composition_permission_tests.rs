@@ -392,7 +392,6 @@ fn deferred_projection_wait_is_retired_by_close_source_replacement_and_fork() {
             position: (false).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
-            restore_video_tile: false,
         };
         env.defer_book_projection_open(deferred.clone());
         assert!(env.book_deferred_open_wait_active());
@@ -445,7 +444,6 @@ fn deferred_projection_carry_requires_original_context_generation_and_scope() {
             position: (false).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
-            restore_video_tile: false,
         };
         env.book_composition_permission.open = OpenPermission::AwaitingProjection {
             context_id: if changed == "context" {
@@ -2462,7 +2460,6 @@ fn book_1040_last_deferred(env: &App) -> DeferredFsReopen {
         position: BookOpenPosition::Last,
         from_explicit_open: false,
         preserve_after_password_prompt: false,
-        restore_video_tile: false,
     }
 }
 
@@ -2470,6 +2467,11 @@ fn book_1040_begin_last_permission(env: &mut App, idx: usize, deferred: Deferred
     let context_id = env.spread_shift_context_id().serial();
     let generation = env.items_generation;
     env.book_composition_permission.bind(context_id, generation);
+    let purpose = if deferred.position.is_last() {
+        BookTargetPurpose::LastInBook
+    } else {
+        BookTargetPurpose::FirstInBook
+    };
     let intent = OpenIntent {
         context_id,
         items_generation: generation,
@@ -2478,7 +2480,7 @@ fn book_1040_begin_last_permission(env: &mut App, idx: usize, deferred: Deferred
         materialization: FsOpenMaterialization::Eager,
         contract: FsPageLoadContract::Sequential,
         landing: None,
-        purpose: BookTargetPurpose::LastInBook,
+        purpose,
         route: BookTargetRoute::DeferredBook(Box::new(deferred)),
         navigation_origin: Vec::new(),
     };
@@ -2781,122 +2783,235 @@ fn book_1040_last_projection_wait_opens_only_resolved_last_once() {
 
 #[cfg(windows)]
 #[test]
+fn section1069_last_immediate_attempt_with_pending_projection_keeps_tile_unchanged() {
+    let (mut env, service, process) =
+        book_1040_last_permission_fixture(&[], crate::settings::SpreadMode::Single);
+    let (deliver, reply) = book_1040_stage_last_projection(&mut env, &service);
+    let tile_deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    env.video_tile_mode_active = true;
+    env.video_tile_reopen_pending = true;
+    env.video_tile_reopen_deadline = Some(tile_deadline);
+    let ctx = egui::Context::default();
+    env.reopen_fullscreen_after_folder_nav_load_for_mode(
+        &ctx,
+        true,
+        false,
+        HistoryTrigger::UserChosen,
+        crate::app::ViewerOpenAdoption::ContextContinuation,
+        crate::app::BookOpenPosition::Last,
+        crate::app::FolderNavMode::Fullscreen {
+            landing: crate::app::FolderNavLanding::Last,
+        },
+    );
+    assert!(env.book_deferred_open_wait_active());
+    assert!(env.fullscreen_idx.is_none());
+    assert!(env.fullscreen_open_events_for_test.is_empty());
+    assert!(env.video_tile_mode_active);
+    assert!(env.video_tile_reopen_pending);
+    assert_eq!(env.video_tile_reopen_deadline, Some(tile_deadline));
+    deliver.send(Ok(reply)).unwrap();
+    book_1040_poll_last_permission(&mut env, Some("b-target/004.png"));
+    assert_eq!(env.fullscreen_idx, Some(3));
+    assert!(matches!(
+        env.items[3],
+        crate::grid_item::GridItem::ZipImage { .. }
+    ));
+    assert!(env.video_tile_mode_active);
+    assert!(env.video_tile_reopen_pending);
+    assert_eq!(env.video_tile_reopen_deadline, Some(tile_deadline));
+    book_1040_assert_only_resolved_last_open(&env, 3);
+    // The same fully prepared book now opens synchronously. Its ZipImage
+    // destination must still be excluded, independently of the waiting case.
+    env.fullscreen_idx = None;
+    env.fullscreen_open_events_for_test.clear();
+    let warm_deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    env.video_tile_reopen_deadline = Some(warm_deadline);
+    env.reopen_fullscreen_after_folder_nav_load_for_mode(
+        &ctx,
+        true,
+        false,
+        HistoryTrigger::UserChosen,
+        crate::app::ViewerOpenAdoption::ContextContinuation,
+        crate::app::BookOpenPosition::Last,
+        crate::app::FolderNavMode::Fullscreen {
+            landing: crate::app::FolderNavLanding::Last,
+        },
+    );
+    assert_eq!(
+        env.fullscreen_idx,
+        Some(3),
+        "the prepared ZIP must open synchronously"
+    );
+    assert!(!env.book_deferred_open_wait_active());
+    assert!(matches!(
+        env.items[3],
+        crate::grid_item::GridItem::ZipImage { .. }
+    ));
+    assert!(env.video_tile_mode_active);
+    assert!(env.video_tile_reopen_pending);
+    assert_eq!(env.video_tile_reopen_deadline, Some(warm_deadline));
+    book_1040_assert_only_resolved_last_open(&env, 3);
+    process.shutdown_and_join();
+}
+
+#[cfg(windows)]
+#[test]
 fn section1069_last_tile_projection_wait_restores_only_final_video_or_still() {
-    for video_endpoint in [false, true] {
-        let (mut env, service, process) =
-            book_1040_last_permission_fixture(&[], crate::settings::SpreadMode::Single);
-        let mut deferred = book_1040_last_deferred(&env);
-        deferred.target =
-            crate::app::DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation);
-        deferred.restore_video_tile = true;
-        let (deliver, mut reply) = book_1040_stage_last_projection(&mut env, &service);
-        if video_endpoint {
-            // The generic deferred owner must not assume that the prepared
-            // destination consists only of the source fixture's archive pages.
-            // Supply a mixed prepared result without starting a native renderer.
-            let video = env.tmp.path().join("last-tile.mp4");
-            std::fs::write(&video, b"headless tile fixture").unwrap();
-            reply.rows.items[3] = crate::grid_item::GridItem::Video(video);
-            reply.rows.metas[3] = None;
-            reply.rows.composition =
-                crate::book_composition::CompositionProjectionOutcome::Automatic;
-            reply.rows.page_identities = std::sync::Arc::new(
-                crate::app::file_type_resume::PreparedPageIdentityIndex::prepare(
-                    &reply.rows.items,
-                    env.effective_folder().as_deref(),
-                    env.settings.file_type_visibility.clone(),
+    // First represents the existing Configured/FromStart deferred landing.
+    // Neither it nor Last transports a tile restoration across projection wait.
+    for last in [false, true] {
+        for video_endpoint in [false, true] {
+            let (mut env, service, process) =
+                book_1040_last_permission_fixture(&[], crate::settings::SpreadMode::Single);
+            let mut deferred = book_1040_last_deferred(&env);
+            deferred.target =
+                crate::app::DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation);
+            deferred.position = if last {
+                crate::app::BookOpenPosition::Last
+            } else {
+                crate::app::BookOpenPosition::First
+            };
+            let (deliver, mut reply) = book_1040_stage_last_projection(&mut env, &service);
+            if video_endpoint {
+                // A generic deferred owner can adopt mixed prepared rows. This
+                // does not claim that the archive fixture itself contains video.
+                let video = env.tmp.path().join("last-tile.mp4");
+                std::fs::write(&video, b"headless tile fixture").unwrap();
+                reply.rows.items[3] = crate::grid_item::GridItem::Video(video);
+                reply.rows.metas[3] = None;
+                reply.rows.composition =
+                    crate::book_composition::CompositionProjectionOutcome::Automatic;
+                reply.rows.page_identities = std::sync::Arc::new(
+                    crate::app::file_type_resume::PreparedPageIdentityIndex::prepare(
+                        &reply.rows.items,
+                        env.effective_folder().as_deref(),
+                        env.settings.file_type_visibility.clone(),
+                    ),
+                );
+            }
+            let tile_deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let initial_active = !video_endpoint;
+            env.video_tile_mode_active = initial_active;
+            env.video_tile_reopen_pending = true;
+            env.video_tile_reopen_deadline = Some(tile_deadline);
+            env.complete_deferred_book_composition_open(deferred);
+            assert!(env.book_deferred_open_wait_active());
+            assert!(env.fullscreen_idx.is_none());
+            assert!(env.fullscreen_open_events_for_test.is_empty());
+            assert_eq!(env.video_tile_mode_active, initial_active);
+            assert!(env.video_tile_reopen_pending);
+            assert_eq!(env.video_tile_reopen_deadline, Some(tile_deadline));
+            deliver.send(Ok(reply)).unwrap();
+            let ctx = egui::Context::default();
+            let expected_idx = if last { 3 } else { 0 };
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                if env.book_composition.is_pending() {
+                    env.poll_book_composition_read(&ctx);
+                }
+                env.poll_book_presentation_permission(&ctx);
+                env.poll_sidecar_restore(&ctx);
+                if env.fullscreen_idx == Some(expected_idx)
+                    && !env.book_deferred_open_wait_active()
+                    && !env.sidecar_restore_active()
+                {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "deferred tile landing did not finish"
+                );
+                std::thread::yield_now();
+            }
+            assert_eq!(env.fullscreen_idx, Some(expected_idx));
+            assert_eq!(
+                matches!(
+                    env.items[expected_idx],
+                    crate::grid_item::GridItem::Video(_)
                 ),
+                last && video_endpoint
             );
+            assert_eq!(env.video_tile_mode_active, initial_active);
+            assert!(env.video_tile_reopen_pending);
+            assert_eq!(env.video_tile_reopen_deadline, Some(tile_deadline));
+            book_1040_assert_only_resolved_last_open(&env, expected_idx);
+            process.shutdown_and_join();
         }
-        env.video_tile_mode_active = !video_endpoint;
-        env.video_tile_reopen_pending = false;
-        env.video_tile_reopen_deadline = None;
-        env.complete_deferred_book_composition_open(deferred);
-        assert!(env.book_deferred_open_wait_active());
-        assert!(env.fullscreen_idx.is_none());
-        assert!(env.fullscreen_open_events_for_test.is_empty());
-        assert_eq!(env.video_tile_mode_active, !video_endpoint);
-        assert!(!env.video_tile_reopen_pending);
-        assert!(env.video_tile_reopen_deadline.is_none());
-        deliver.send(Ok(reply)).unwrap();
-        let ctx = egui::Context::default();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        loop {
-            if env.book_composition.is_pending() {
-                env.poll_book_composition_read(&ctx);
-            }
-            env.poll_book_presentation_permission(&ctx);
-            env.poll_sidecar_restore(&ctx);
-            if env.fullscreen_idx == Some(3)
-                && !env.book_deferred_open_wait_active()
-                && !env.sidecar_restore_active()
-            {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "deferred tile landing did not finish"
-            );
-            std::thread::yield_now();
-        }
-        assert_eq!(env.fullscreen_idx, Some(3));
-        assert_eq!(
-            matches!(env.items[3], crate::grid_item::GridItem::Video(_)),
-            video_endpoint
-        );
-        assert_eq!(env.video_tile_mode_active, video_endpoint);
-        assert_eq!(env.video_tile_reopen_pending, video_endpoint);
-        assert_eq!(env.video_tile_reopen_deadline.is_some(), video_endpoint);
-        book_1040_assert_only_resolved_last_open(&env, 3);
-        process.shutdown_and_join();
     }
 }
 
 #[cfg(windows)]
 #[test]
 fn section1069_last_tile_permission_wait_clears_tile_for_final_still() {
-    let (mut env, _service, process) =
-        book_1040_last_permission_fixture(&[3], crate::settings::SpreadMode::Single);
-    let mut deferred = book_1040_last_deferred(&env);
-    deferred.restore_video_tile = true;
-    env.video_tile_mode_active = true;
-    env.video_tile_reopen_pending = false;
-    env.video_tile_reopen_deadline = None;
-    book_1040_begin_last_permission(&mut env, 3, deferred);
-    assert!(env.fullscreen_idx.is_none());
-    assert!(env.video_tile_mode_active);
-    assert!(!env.video_tile_reopen_pending);
-    book_1040_poll_last_permission(&mut env, Some("b-target/003.png"));
-    assert_eq!(env.fullscreen_idx, Some(2));
-    assert!(!env.video_tile_mode_active);
-    assert!(!env.video_tile_reopen_pending);
-    assert!(env.video_tile_reopen_deadline.is_none());
-    book_1040_assert_only_resolved_last_open(&env, 2);
-    process.shutdown_and_join();
+    // Keep the existing test name so the focused filter remains stable. A
+    // permission-wait landing now preserves the tile, just like Configured.
+    for last in [false, true] {
+        let (mut env, _service, process) =
+            book_1040_last_permission_fixture(&[3], crate::settings::SpreadMode::Single);
+        let mut deferred = book_1040_last_deferred(&env);
+        if !last {
+            deferred.position = crate::app::BookOpenPosition::First;
+        }
+        let tile_deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        env.video_tile_mode_active = true;
+        env.video_tile_reopen_pending = true;
+        env.video_tile_reopen_deadline = Some(tile_deadline);
+        book_1040_begin_last_permission(&mut env, if last { 3 } else { 0 }, deferred);
+        assert!(env.fullscreen_idx.is_none());
+        assert!(env.video_tile_mode_active);
+        assert!(env.video_tile_reopen_pending);
+        assert_eq!(env.video_tile_reopen_deadline, Some(tile_deadline));
+        let (index, entry) = if last {
+            (2, "b-target/003.png")
+        } else {
+            (0, "b-target/001.png")
+        };
+        book_1040_poll_last_permission(&mut env, Some(entry));
+        assert_eq!(env.fullscreen_idx, Some(index));
+        assert!(env.video_tile_mode_active);
+        assert!(env.video_tile_reopen_pending);
+        assert_eq!(env.video_tile_reopen_deadline, Some(tile_deadline));
+        book_1040_assert_only_resolved_last_open(&env, index);
+        process.shutdown_and_join();
+    }
 }
 
 #[cfg(windows)]
 #[test]
 fn section1069_last_tile_projection_close_drops_restore_intent() {
-    let (mut env, service, process) =
-        book_1040_last_permission_fixture(&[], crate::settings::SpreadMode::Single);
-    let mut deferred = book_1040_last_deferred(&env);
-    deferred.restore_video_tile = true;
-    let (deliver, reply) = book_1040_stage_last_projection(&mut env, &service);
-    env.complete_deferred_book_composition_open(deferred);
-    assert!(env.book_deferred_open_wait_active());
-    env.finish_fullscreen_navigation_for_true_close();
-    assert!(!env.book_deferred_open_wait_active());
-    deliver.send(Ok(reply)).unwrap();
-    let ctx = egui::Context::default();
-    env.poll_book_composition_read(&ctx);
-    env.poll_book_presentation_permission(&ctx);
-    assert!(env.fullscreen_idx.is_none());
-    assert!(env.fullscreen_open_events_for_test.is_empty());
-    assert!(!env.video_tile_mode_active);
-    assert!(!env.video_tile_reopen_pending);
-    assert!(env.video_tile_reopen_deadline.is_none());
-    process.shutdown_and_join();
+    // There is no restoration intent in the deferred payload. Closing either
+    // kind of waiting request cannot change the existing tile companion state.
+    for last in [false, true] {
+        let (mut env, service, process) =
+            book_1040_last_permission_fixture(&[], crate::settings::SpreadMode::Single);
+        let mut deferred = book_1040_last_deferred(&env);
+        if !last {
+            deferred.position = crate::app::BookOpenPosition::First;
+        }
+        let tile_deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        env.video_tile_mode_active = true;
+        env.video_tile_reopen_pending = true;
+        env.video_tile_reopen_deadline = Some(tile_deadline);
+        let (deliver, reply) = book_1040_stage_last_projection(&mut env, &service);
+        env.complete_deferred_book_composition_open(deferred);
+        assert!(env.book_deferred_open_wait_active());
+        assert!(env.fullscreen_idx.is_none());
+        assert!(env.video_tile_mode_active);
+        assert!(env.video_tile_reopen_pending);
+        assert_eq!(env.video_tile_reopen_deadline, Some(tile_deadline));
+        env.finish_fullscreen_navigation_for_true_close();
+        assert!(!env.book_deferred_open_wait_active());
+        deliver.send(Ok(reply)).unwrap();
+        let ctx = egui::Context::default();
+        env.poll_book_composition_read(&ctx);
+        env.poll_book_presentation_permission(&ctx);
+        assert!(env.fullscreen_idx.is_none());
+        assert!(env.fullscreen_open_events_for_test.is_empty());
+        assert!(env.video_tile_mode_active);
+        assert!(env.video_tile_reopen_pending);
+        assert_eq!(env.video_tile_reopen_deadline, Some(tile_deadline));
+        process.shutdown_and_join();
+    }
 }
 
 #[test]
@@ -3021,7 +3136,6 @@ fn book_1040_last_permission_cancel_and_other_book_open_do_not_leak() {
                 position: resume.into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
-                restore_video_tile: false,
             });
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
             while env.fullscreen_idx.is_none()
@@ -3324,7 +3438,6 @@ fn section1675_inner_resume_hidden_saved_reprojection_defers_fallback_until_adop
                 }),
                 from_explicit_open: matches!(entry, ArchiveBookEntry::Activation),
                 preserve_after_password_prompt: false,
-                restore_video_tile: false,
             })),
             navigation_origin: Vec::new(),
         };

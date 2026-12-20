@@ -4441,7 +4441,6 @@ impl App {
                     position: (self.settings.book_open_resume.resumes()).into(),
                     from_explicit_open: true,
                     preserve_after_password_prompt: true,
-                    restore_video_tile: false,
                 });
             }
         }
@@ -12080,7 +12079,6 @@ mod tests {
             position: (false).into(),
             from_explicit_open: false,
             preserve_after_password_prompt: false,
-            restore_video_tile: false,
         });
         app.fs_nav_locked_gen = Some(7);
         let publish = app

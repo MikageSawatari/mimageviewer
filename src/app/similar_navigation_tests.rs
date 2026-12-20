@@ -1708,7 +1708,6 @@ fn password_wait_can_resume_and_true_cancel_releases_the_viewer_owner() {
         position: (false).into(),
         from_explicit_open: false,
         preserve_after_password_prompt: true,
-        restore_video_tile: false,
     });
     assert!(app.cancel_pdf_password_dialog_request());
     assert!(app.fs_holdover_tex.is_none());

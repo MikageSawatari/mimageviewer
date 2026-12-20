@@ -2784,7 +2784,6 @@ mod section1463_terminal_tests {
             position: BookOpenPosition::First,
             from_explicit_open: true,
             preserve_after_password_prompt: true,
-            restore_video_tile: false,
         }
     }
 

@@ -92,7 +92,6 @@ fn legacy_document_resume_deferred_opens_saved_raw_with_exclusions() {
             position: (true).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
-            restore_video_tile: false,
         })
         .0,
         super::DeferredFsOpenOutcome::Opened
@@ -119,7 +118,6 @@ fn book_1040_last_document_keeps_first_and_saved_position_behavior() {
                 position,
                 from_explicit_open: true,
                 preserve_after_password_prompt: true,
-                restore_video_tile: false,
             })
             .0,
             super::DeferredFsOpenOutcome::Opened
@@ -150,7 +148,6 @@ fn resume_refusal_deferred_opens_first_page_with_notice(hidden: bool) {
             position: (true).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
-            restore_video_tile: false,
         })
         .0,
         super::DeferredFsOpenOutcome::Opened
@@ -227,7 +224,6 @@ fn resume_refusal_deferred_warning_survives_first_page_adjustment_notice() {
                 position: (true).into(),
                 from_explicit_open: true,
                 preserve_after_password_prompt: true,
-                restore_video_tile: false,
             })
             .0,
             super::DeferredFsOpenOutcome::Opened
@@ -309,7 +305,6 @@ fn resume_refusal_open_warning_survives_cached_panorama_hint() {
                         position: (true).into(),
                         from_explicit_open: true,
                         preserve_after_password_prompt: true,
-                        restore_video_tile: false,
                     })
                     .0,
                     super::DeferredFsOpenOutcome::Opened

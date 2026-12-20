@@ -5015,8 +5015,6 @@ pub(crate) struct DeferredFsReopen {
     /// パスワード付き PDF で入力ダイアログを挟んでも、この reopen 意図を維持するか。
     /// grid / CLI / SendTo の明示オープンは true、Ctrl+↑↓ などのナビ由来は false。
     pub preserve_after_password_prompt: bool,
-    /// Restore the video tile only after this request resolves its final page.
-    pub restore_video_tile: bool,
 }
 
 /// A permission owner transfers its chosen page, never a second endpoint request.
@@ -42695,7 +42693,6 @@ impl App {
                     position: (app.settings.book_open_resume.resumes()).into(),
                     from_explicit_open: true,
                     preserve_after_password_prompt: true,
-                    restore_video_tile: false,
                 });
             }
             let authority = backing_path
@@ -44556,7 +44553,6 @@ impl App {
                 position: (self.settings.book_open_resume.resumes()).into(),
                 from_explicit_open: true,
                 preserve_after_password_prompt: true,
-                restore_video_tile: false,
             });
         }
 
@@ -46105,7 +46101,6 @@ impl App {
                     },
                     from_explicit_open: false,
                     preserve_after_password_prompt: false,
-                    restore_video_tile: false,
                 };
                 if !self.attach_archive_book_index_continuation(deferred) {
                     crate::logger::log("archive DFS: missing index continuation");
@@ -46123,7 +46118,6 @@ impl App {
                         position: BookOpenPosition::Last,
                         from_explicit_open: false,
                         preserve_after_password_prompt: false,
-                        restore_video_tile: false,
                     };
                     if !self.attach_archive_book_index_continuation(deferred) {
                         crate::logger::log("archive DFS: missing index continuation");
@@ -46910,7 +46904,6 @@ impl App {
                 position: (self.settings.book_open_resume.resumes()).into(),
                 from_explicit_open: true,
                 preserve_after_password_prompt: true,
-                restore_video_tile: false,
             });
         }
 
@@ -47180,7 +47173,7 @@ impl App {
                 }
                 Some(FullscreenNavTarget::ConversionDialogOpened) => {
                     return if self.attach_archive_convert_deferred_fullscreen_at(
-                        deferred.restore_video_tile,
+                        false,
                         deferred.resume_slideshow,
                         deferred.history_trigger,
                         deferred.position,
@@ -47337,10 +47330,6 @@ impl App {
             resume_notice,
             deferred.viewer_adoption,
         );
-        if deferred.restore_video_tile {
-            let ctx = self.edit_preview_repaint_ctx.clone().unwrap_or_default();
-            self.restore_folder_navigation_video_tile(&ctx, idx, true);
-        }
         if deferred.resume_slideshow {
             self.slideshow_playing = true;
             self.schedule_next_slideshow_from_now();
@@ -50936,7 +50925,6 @@ impl App {
                             position: false.into(),
                             from_explicit_open: false,
                             preserve_after_password_prompt: false,
-                            restore_video_tile: false,
                         });
                     } else {
                         let position = continuation
@@ -68554,12 +68542,10 @@ impl App {
         history_trigger: HistoryTrigger,
         viewer_adoption: ViewerOpenAdoption,
         position: BookOpenPosition,
-        restore_video_tile: bool,
     ) -> DeferredFsReopen {
         // No leaf or collapsed archive scope exists until enumeration completes.
         // Carry the existing entry intent, then resolve the exact level once its
         // tree is installed. Grid and automatic opens use Activation instead.
-        let restore_video_tile = position.is_last() && restore_video_tile;
         DeferredFsReopen {
             viewer_adoption,
             history_trigger,
@@ -68568,7 +68554,6 @@ impl App {
             position,
             from_explicit_open: false,
             preserve_after_password_prompt: false,
-            restore_video_tile,
         }
     }
 
@@ -68677,7 +68662,6 @@ impl App {
                 history_trigger,
                 viewer_adoption,
                 position.clone(),
-                restore_video_tile,
             ));
             return "enumerate_defer";
         }
@@ -68732,7 +68716,6 @@ impl App {
                         history_trigger,
                         viewer_adoption,
                         position.clone(),
-                        restore_video_tile,
                     );
                     deferred.target = DeferredFsTarget::CurrentArchiveBook(target);
                     deferred.position = deferred.position.entering_archive_book();
@@ -68781,7 +68764,6 @@ impl App {
                 history_trigger,
                 viewer_adoption,
                 position.clone(),
-                restore_video_tile,
             ));
             return "enumerate_defer";
         }
@@ -68800,15 +68782,26 @@ impl App {
             // The candidate above discovers the destination/level; the existing
             // book request owns First/Saved/Last resolution, composition and
             // permission just as it does after asynchronous enumeration.
+            let last_landing = position.is_last();
             let deferred = self.fullscreen_folder_nav_reopen_request(
                 entry,
                 resume_slideshow,
                 history_trigger,
                 viewer_adoption,
                 position,
-                restore_video_tile,
             );
             let outcome = self.open_deferred_fullscreen_after_enumerate(deferred);
+            if last_landing && outcome.0 == DeferredFsOpenOutcome::Opened {
+                if let Some(idx) = self.fullscreen_idx {
+                    // Match ordinary synchronous folder navigation. Book pages
+                    // and all deferred completions keep the existing tile policy.
+                    if self.items.get(idx).is_some_and(|item| {
+                        !matches!(item, GridItem::ZipImage { .. } | GridItem::PdfPage { .. })
+                    }) {
+                        self.restore_folder_navigation_video_tile(ctx, idx, restore_video_tile);
+                    }
+                }
+            }
             self.handle_deferred_fs_open_outcome(outcome);
             return "done";
         }
@@ -74930,7 +74923,6 @@ impl App {
                             position: self.settings.book_open_resume.resumes().into(),
                             from_explicit_open: true,
                             preserve_after_password_prompt: false,
-                            restore_video_tile: false,
                         })
                     }
                     _ => ZipEnumerationPresentation::Existing(StartupListIntent::ExplicitList),
@@ -75034,7 +75026,6 @@ impl App {
                 position: (false).into(),
                 from_explicit_open: true,
                 preserve_after_password_prompt: true,
-                restore_video_tile: false,
             });
         }
         !self.active_detached_window_is_closing()
@@ -75210,7 +75201,6 @@ impl App {
                         position: (false).into(),
                         from_explicit_open: true,
                         preserve_after_password_prompt: true,
-                        restore_video_tile: false,
                     });
                 }
 
