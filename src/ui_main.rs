@@ -12888,6 +12888,13 @@ impl App {
                                                 ui.close();
                                             }
                                         }
+                                        MenuCommandId::HelpAskManual => {
+                                            let label = self.keymap.menu_command_label(MenuCommandId::HelpAskManual);
+                                            if ui.button(label).clicked() {
+                                                ui.close();
+                                                self.open_help_ask(ctx);
+                                            }
+                                        }
                                         MenuCommandId::HelpAskAi => {
                                             let label = self.keymap.menu_command_label(MenuCommandId::HelpAskAi);
                                             ui.menu_button(label, |ui| self.draw_ask_ai_menu(ui));

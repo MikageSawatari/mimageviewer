@@ -538,7 +538,11 @@ foreach ($sharedIntegrationPath in @('tests/integration.rs', 'tests/common/mod.r
 $crate = Run-Script 'test-focused.ps1' @('-Path', 'helper/src/lib.rs')
 Assert-That ($crate.ExitCode -eq 0 -and $crate.StdOut.Contains('-p miv-test-helper') -and $crate.StdOut.Contains('PASS: 1 tests')) "workspace crate selection failed: $($crate.StdOut)"
 $manualPlan = Get-MivFocusedPlan $fixture @('htdocs/mimageviewer/manual/index.html', 'htdocs/mimageviewer/manual/sound/index.html')
-Assert-That ($manualPlan.BroadPaths.Count -eq 0 -and $manualPlan.Entries.Count -eq 1 -and ($manualPlan.Entries[0].Selection -join ' ') -eq '-p mimageviewer-mcp' -and $manualPlan.Entries[0].Filter -eq 'all()') 'bundled manual did not select MCP tests'
+Assert-That ($manualPlan.BroadPaths.Count -eq 0 -and $manualPlan.Entries.Count -eq 3 -and ($manualPlan.Entries[0].Selection -join ' ') -eq '-p mimageviewer-mcp' -and $manualPlan.Entries[0].Filter -eq 'all()') 'bundled manual did not select shared help consumers'
+Assert-That (($manualPlan.Entries[1].Selection -join ' ') -eq '-p help-index --features help-index/build') 'bundled manual omitted extractor feature tests'
+Assert-That (($manualPlan.Entries[2].Selection -join ' ') -eq '-p mimageviewer --lib' -and $manualPlan.Entries[2].Filter -match 'help_') 'bundled manual omitted core help tests'
+$aliasPlan = Get-MivFocusedPlan $fixture @('crates/help-index/data/aliases-ja.json')
+Assert-That ($aliasPlan.Entries.Count -eq 3) 'aliases omitted shared help consumers'
 $zero = Run-Script 'test-focused.ps1' @('-Path', 'src/missing_module.rs')
 Assert-That ($zero.ExitCode -eq 4) "zero-match did not return nextest exit 4: $($zero.StdOut) $($zero.StdErr)"
 $broad = Run-Script 'test-focused.ps1' @('-Path', 'src/app/tests.rs')

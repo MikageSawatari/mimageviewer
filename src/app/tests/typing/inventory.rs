@@ -106,6 +106,12 @@ const INPUT_TESTS: &[Entry] = &[
 
 const EXEMPTIONS: &[Entry] = &[
     exempt(
+        "src/ui_dialogs/help_ask.rs",
+        "show_singleline(ui, input,",
+        1,
+        "マニュアルへの質問。逐次検索せず、入力欄の Enter または質問するボタンだけで1回送る",
+    ),
+    exempt(
         "src/ui_loop_anim.rs",
         "show_singleline(ui, &mut layer.name,",
         1,

@@ -1,3 +1,11 @@
+§1.1124 段 A (2026-12-20、PNG生成・比較待ち)
+
+`tests/ui_snapshot.rs::help_ask_results_small_screen` を追加する。
+1093×614、明るいテーマで結果のある窓を製品と共通の renderer で描く。
+App・実ファイル・thread・モデル・通信は使わない。入力・質問する・閉じるを固定し、
+結果のリンクと操作行の矩形も検査する。PNG 名は `help_ask_results_small_screen`。
+実装担当は cargo・PNG 生成・比較を実行していない。設計担当の共有 runner で生成・目視・通常比較する。
+
 §1.1122 段2c (2026-12-18、PNG生成・比較待ち)
 
 libの `ui_dialogs::trt_install::trt_stage2c_tests::gpu_tests::` に新規確認(明)、

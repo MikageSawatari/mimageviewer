@@ -1,0 +1,150 @@
+# §1.1124 段 A の実装引き渡し (2026-12-20)
+
+対象は `claude/help-llm-1124-v65`、開始 HEAD `8d03231ae`。
+実装差分であり、ビルド・テスト・整形・PNG 生成・比較は未実施。他の担当へのレビュー依頼も行っていない。
+cargo、commit、branch 切替、stash、reset は実行していない。
+vendor、既存 PNG、vlm-worker の C++、別名 JSON、製品ページ、privacy、backlog は変更していない。
+
+## 実装
+
+- `crates/help-index/{Cargo.toml,README.md,src/lib.rs,src/build.rs,src/export.rs,src/tests.rs}`:
+  静的型・文字 2-gram・BM25・抜粋・切り出し・別名照合・直接 JSON 出力。
+  MCP の旧 `help_build.rs` は削除し、切り出しの本体は移動前との文字列比較で同一と確認した。
+  本体は別名あり、MCP は空の別名。マニュアルはディレクトリ単位で変更を監視する。
+- root `Cargo.toml`・`Cargo.lock`・`build.rs` と MCP の `Cargo.toml`・`build.rs`・
+  `src/help.rs`・`src/lib.rs`・`src/help_tests.rs`: 共有 API と生成物へ接続。
+  lockfile は新しい path crate と依存リストだけを手で更新した。Cargo による再確認は必要。
+- `src/help_ask.rs`: HelpPreparation、4状態の HelpAskPhase、HelpSession、窓の寿命。
+  初回だけ session thread で検索表を作り OnceLock へ保持。検索も同じ thread。
+  段 A の Configure は理由なしの SearchOnly。Chat の契約だけ用意し、client は作っていない。
+- `src/ai/worker_lifetime.rs`・`src/ai/{mod.rs,caption_job_worker.rs}`:
+  既存の WorkerLifetime を共有化。exit と kill handle 公開の既存規則を維持する。
+- `src/app/help_ask.rs`・`src/app.rs`・`src/app/root_lifecycle.rs`:
+  共通受付、モーダル2表への登録、描画、主窓の Close でトレイ判定より前に終了。
+- `src/ui_dialogs/{help_ask.rs,mod.rs}`・`src/lib.rs`:
+  入力・操作をスクロール外へ置く ModalWindow。IME helper、単一 submit、検索場所のリンク、fixture。
+- `src/keymap.rs`・`src/ui_main.rs`・`src/app/tests/typing/inventory.rs`:
+  HelpAskManual / GridHelpAskManual、Grid / Press / 既定なし、typing 除外理由。
+  表示名は `help_ask::MENU_LABEL`。既存の保存済み並びは補完規則を使う。
+- `src/remote_ipc/ui.rs`: 返却処理待ちの照会と、Remote 接続設定窓の受付停止。
+- `scripts/test-tools-common.ps1`・`scripts/test-test-tools.ps1`:
+  マニュアルと help-index の変更から MCP・共有 crate・本体ヘルプの検証を選ぶ。
+- `tests/ui_snapshot.rs`: 結果のある窓を1093×614で描くテストを1枚分追加。PNG は未生成。
+
+## 前提と判断
+
+設計書に記載された切り出し元、モーダル2表、root lifecycle、Remote lease、activation の保留経路は現在のコードに存在した。
+仕様を変更する食い違いは見つかっていない。detached の既存判定を読むだけで、述語と viewport の生成・破棄は変更していない。
+Chat の LUID は既存の VLM client と同じ String とした。
+段 A の準備判定はその場で SearchOnly に決まり、HelpPreparation が Configure の一度だけの転送を所有する。
+まれな session の切断はログ・通知の後に閉じ、開き直す入口だけを残す。待機・retry・復旧状態は足していない。
+
+## 受付済みの非同期処理として数えたもの
+
+`main_list_request_pending` を抽出し、既存の ListOrder とヘルプで同じ一覧を使う。
+ListOrder 側の既存の例外は変えていない。
+
+1. フォルダツリーのペインを閉じた後の移動、グリッドのフォルダ移動。
+2. startup の保留パスと未解決の open (activation、ブラウザ受け渡しを含む)。
+   ListOrder が除外する、detached のしおり先を予約済みでまだ窓の無い resolver もヘルプでは待つ。
+3. 親へ戻る受付済み要求、タグ検索、お気に入り検索。
+4. ドライブ移動、パス分類、物理フォルダの履歴移動、レーティング一覧。
+5. フォルダペインからの open、スマートフォルダの open / 準備 / 確認、コレクションの移動。
+6. サブフォルダ展開の準備 / 適用 / 確認、しおりからの open。
+7. PDF の列挙とパスワード、EPUB 変換、本を開く保留、sidecar 復元、ZIP 列挙。
+8. reload、main context の外部再走査、現在のフォルダに対する refresh。
+9. ListOrder では例外になる直接移動の走査、フォルダペインの待ち。
+10. 自動全画面への継続、レーティング一覧の ZIP 内ディレクトリへの継続、全画面の遅延再開。
+11. メディア移動の解決、メタデータ検索、global search の producer、スタックのスクリプト準備。
+
+既存の `startup_notice_viewer_open` も先に使い、native media open / VST の遅延 open / presentation の遷移中を含めて、
+閲覧セッションの途中は開かない。表示中のほかの modal と、変換・パスワードの modal は共通の受付で先に断る。
+
+## Remote と入口
+
+Remote の有効化入口は「リモート接続」窓 (`open_remote_connection_dialog`、`requested_enabled` → control.set_enabled)。
+設定等からこの入口を呼ぶ場合もヘルプ中は断る。トレイに独立した server 起動経路は見つからなかった。
+起動時には `lib.rs` が manager を作り、IPC の session handle を App に渡す。
+ヘルプ中に新しい handle を設置して server を起動する利用者操作の経路は見つからなかった。
+manager が既に受けた開始を後から実行しても、既存 handle の lease が操作権の取得を止める。
+
+lease は段 A の全寿命で保持する。取得後に control_return_sequence と処理済み値、pending_local_display を照らす。
+未処理なら lease を落として断る。閉じる順は終了要求 → command sender → lease。
+
+| 入口 | コードで確認した関門 | 追加テスト (未実行) |
+| --- | --- | --- |
+| 外部起動・2つ目の起動 | activation_open_precheck / document admission、channel を保留 | help_modal_blocks_external_and_second_instance_admission、help_modal_holds_second_instance_and_browser_handoff_in_channel |
+| ブラウザ連携 | 同じ activation channel と解決結果の document admission | help_modal_holds_second_instance_and_browser_handoff_in_channel |
+| スライドショー・メディアの次へ | advance_slideshow / media candidate resolution の document admission | help_modal_blocks_slideshow_and_media_next_before_mutation |
+| detached 再アクティブ化 | 既存 detached_activation_admission の common modal | help_modal_blocks_detached_activation_at_existing_admission |
+| Remote server 設定 | 接続窓の入口と有効化要求の owner | help_modal_blocks_remote_server_ui_entry |
+| root Close / トレイ | lifecycle の最初に help を drop | help_root_close_releases_window_before_tray_policy |
+
+テスト記述は入口での拒否・channel保持・代表的な保留要求の保存を対象にする。
+すべての非同期 producer の成功/パスワード完了を一つずつ流す網羅試験は追加していない。
+
+## 文書と検証担当への引き継ぎ
+
+architecture-overview、ui-responsiveness、keymap-spec、key-customization-impl-plan、keymap.ini.default、
+ui-snapshot-policy とマニュアル index のヘルプ使用節を更新した。答えの文の説明は足していない。
+
+静的確認は `git diff --check`、TOML の構文読取、切り出し関数の移動前後比較のみ。
+コンパイル・動作・テスト成功・整形済みであることの証拠は無い。
+設計担当は整形、ビルド、下記テスト、MCP の既存期待値、focused selection の PowerShell テスト、snapshot の生成・比較を行う。
+既存ヘルプメニューの snapshot も比較する。検証用 binary の作成も設計担当側。
+
+残っている作業は A0 の別名差替えと検索品質の評価、Python fixture の順位・点数の埋め込み、PNG 生成と全検証。
+`bm25_python_fixture_scores_and_ranks` は TODO を残して ignored とした。
+旧 `export_index.py` は新しい生成物を読めないため、評価は共有 crate の `export-help-index` を使う。
+
+## 追加テスト一覧 (すべて未実行)
+
+- `crates/help-index/src/tests.rs`:
+  - `tokens_match_python_ascii_words_and_cjk_runs`
+  - `bm25_empty_and_tie_order_are_stable`
+  - `bm25_python_fixture_scores_and_ranks`
+  - `best_window_preserves_short_text_and_first_tie`
+  - `alias_hash_input_matches_python_utf8_bytes`
+  - `aliases_match_stale_missing_and_malformed`
+  - `exported_body_excludes_aliases`
+
+- `src/help_ask.rs`:
+  - `help_preparation_transfers_configuration_once`
+  - `help_session_configures_and_readies_exactly_once`
+  - `help_fake_session_queued_submit_result_and_stale_result`
+  - `help_drop_requests_exit_disconnects_and_releases_remote_lease`
+  - `help_diagnostics_do_not_retain_question_marker`
+  - `help_locations_named_anchor_and_numbered_page_top`
+  - `help_phase_preparing_queues_once_and_ready_sends_once`
+  - `help_phase_ready_idle_rejects_stale_results`
+  - `help_session_close_before_configure_never_starts_index`
+
+- `src/app/help_ask.rs`:
+  - `help_modal_blocks_external_and_second_instance_admission`
+  - `help_modal_holds_second_instance_and_browser_handoff_in_channel`
+  - `help_modal_blocks_slideshow_and_media_next_before_mutation`
+  - `help_modal_blocks_detached_activation_at_existing_admission`
+  - `help_modal_blocks_remote_server_ui_entry`
+  - `help_root_close_releases_window_before_tray_policy`
+  - `help_admission_rejects_fullscreen_and_other_modal`
+  - `help_admission_preserves_accepted_open_before_completion`
+  - `help_admission_keeps_unresolved_explicit_open_request`
+  - `help_refused_during_resolve_keeps_receiver_and_adopts_completion_once`
+  - `help_remote_lease_refusal_does_not_create_window`
+  - `help_remote_owner_refuses_window_and_window_lease_refuses_acquire`
+
+- `src/ui_dialogs/help_ask.rs`:
+  - `help_handler_enter_input_link_close_and_ime`
+  - `help_handler_escape_closes_without_submitting`
+  - `help_session_failure_logs_no_question_marker_and_closes`
+  - `help_enter_only_submits_from_input_or_submit_button`
+
+- `src/keymap.rs`:
+  - `help_manual_action_and_menu_roundtrip_without_default_key`
+
+- `src/remote_ipc/ui.rs`:
+  - `help_admission_waits_for_remote_return_consumption_and_releases_lease`
+
+- `tests/ui_snapshot.rs`:
+  - `help_ask_results_small_screen`
+

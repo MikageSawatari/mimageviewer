@@ -1763,6 +1763,7 @@ pub enum KeyAction {
     GridSearchNameMetadata,
     GridSearchNameLocal,
     GridUseNamePart,
+    GridHelpAskManual,
     GridCopyImage,
     GridCopyEditedImage,
     GridRefBoardPlaceImage,
@@ -2500,6 +2501,7 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::GridSearchNameMetadata,
     KeyAction::GridSearchNameLocal,
     KeyAction::GridUseNamePart,
+    KeyAction::GridHelpAskManual,
     KeyAction::GridCopyImage,
     KeyAction::GridCopyEditedImage,
     KeyAction::GridRefBoardPlaceImage,
@@ -3104,6 +3106,7 @@ pub enum MenuCommandId {
     SettingsRemoteConnection,
     SettingsAgentIntegration,
     HelpOpenManual,
+    HelpAskManual,
     HelpAskAi,
     HelpOpenLogs,
     HelpShowWhatsNew,
@@ -3175,6 +3178,7 @@ impl MenuCommandId {
         Self::SettingsRemoteConnection,
         Self::SettingsAgentIntegration,
         Self::HelpOpenManual,
+        Self::HelpAskManual,
         Self::HelpAskAi,
         Self::HelpOpenLogs,
         Self::HelpShowWhatsNew,
@@ -3244,6 +3248,7 @@ impl MenuCommandId {
             MenuCommandId::SettingsPreferences => "SettingsPreferences",
             MenuCommandId::SettingsRefBoard => "SettingsRefBoard",
             MenuCommandId::HelpOpenManual => "HelpOpenManual",
+            MenuCommandId::HelpAskManual => "HelpAskManual",
             MenuCommandId::HelpAskAi => "HelpAskAi",
             MenuCommandId::SettingsRemoteConnection => "SettingsRemoteConnection",
             MenuCommandId::SettingsAgentIntegration => "SettingsAgentIntegration",
@@ -3655,6 +3660,12 @@ const MENU_COMMAND_SPECS: &[MenuCommandSpec] = &[
         parent: TopMenuId::Help,
         label: "ヘルプサイトを開く",
         action: None,
+    },
+    MenuCommandSpec {
+        id: MenuCommandId::HelpAskManual,
+        parent: TopMenuId::Help,
+        label: crate::help_ask::MENU_LABEL,
+        action: Some(KeyAction::GridHelpAskManual),
     },
     MenuCommandSpec {
         id: MenuCommandId::HelpAskAi,
@@ -4960,6 +4971,7 @@ impl KeyAction {
             GridSearchNameMetadata => "GridSearchNameMetadata",
             GridSearchNameLocal => "GridSearchNameLocal",
             GridUseNamePart => "GridUseNamePart",
+            GridHelpAskManual => "GridHelpAskManual",
             GridCopyImage => "GridCopyImage",
             GridCopyEditedImage => "GridCopyEditedImage",
             GridRefBoardPlaceImage => "GridRefBoardPlaceImage",
@@ -5854,6 +5866,7 @@ impl KeyAction {
             GridSearchNameMetadata => "名前で検索: アイテム検索で探す",
             GridSearchNameLocal => "名前で検索: この場所で絞り込む",
             GridUseNamePart => "名前の一部を使う",
+            GridHelpAskManual => crate::help_ask::MENU_LABEL,
             GridCopyImage => "画像をクリップボードにコピー",
             GridCopyEditedImage => "編集を反映した画像をコピー",
             GridRefBoardPlaceImage => "付箋にする",
@@ -6549,6 +6562,7 @@ impl KeyAction {
             | GridSearchNameMetadata
             | GridSearchNameLocal
             | GridUseNamePart
+            | GridHelpAskManual
             | GridCopyImage
             | GridCopyEditedImage
             | GridRefBoardPlaceImage
@@ -7236,6 +7250,7 @@ impl KeyAction {
             | GridSearchNameMetadata
             | GridSearchNameLocal
             | GridUseNamePart
+            | GridHelpAskManual
             | GridCopyImage
             | GridCopyEditedImage
             | GridRefBoardPlaceImage
@@ -7945,6 +7960,7 @@ impl KeyAction {
             GridSearchNameMetadata => ChordList::EMPTY,
             GridSearchNameLocal => ChordList::EMPTY,
             GridUseNamePart => ChordList::EMPTY,
+            GridHelpAskManual => ChordList::EMPTY,
             GridCopyImage => ChordList::EMPTY,
             GridCopyEditedImage => ChordList::EMPTY,
             GridRefBoardPlaceImage => ChordList::EMPTY,
@@ -15308,7 +15324,8 @@ mod tests {
             .iter()
             .position(|id| *id == MenuCommandId::HelpOpenManual)
             .unwrap();
-        assert_eq!(default[manual + 1], command);
+        assert_eq!(default[manual + 1], MenuCommandId::HelpAskManual);
+        assert_eq!(default[manual + 2], command);
         let mut saved = MenuLayoutSettings {
             command_order: vec![MenuCommandOrderSettings {
                 parent: "Help".into(),
@@ -21042,3 +21059,52 @@ mod playback_speed_tests {
 #[cfg(test)]
 #[path = "keymap/shortcut_literal_tests.rs"]
 mod shortcut_literal_tests;
+
+#[cfg(test)]
+mod help_manual_tests {
+    use super::*;
+
+    #[test]
+    fn help_manual_action_and_menu_roundtrip_without_default_key() {
+        let action = KeyAction::GridHelpAskManual;
+        assert_eq!(action.ini_name(), "GridHelpAskManual");
+        assert_eq!(action.context(), KeyContext::Grid);
+        assert_eq!(action.trigger(), KeyTrigger::Press);
+        assert_eq!(action.default_chords().iter().count(), 0);
+        assert!(ALL_ACTIONS.contains(&action));
+        let keymap = Keymap::from_ini_str("[Grid]\nGridHelpAskManual = F20\n");
+        assert!(keymap.warnings().is_empty());
+        let restored = Keymap::from_settings(&KeymapSettings::from_keymap(&keymap));
+        assert_eq!(
+            keymap.effective_chords(action),
+            restored.effective_chords(action)
+        );
+        assert_eq!(
+            menu_command_spec(MenuCommandId::HelpAskManual)
+                .unwrap()
+                .action,
+            Some(action)
+        );
+        assert_eq!(
+            MenuCommandId::parse_stable_name("HelpAskManual"),
+            Some(MenuCommandId::HelpAskManual)
+        );
+        let layout = resolve_menu_layout(&MenuLayoutSettings {
+            command_order: vec![MenuCommandOrderSettings {
+                parent: "Help".into(),
+                commands: vec!["HelpAbout".into(), "HelpOpenManual".into()],
+            }],
+            ..Default::default()
+        });
+        let help = layout
+            .menus
+            .iter()
+            .find(|m| m.id == TopMenuId::Help)
+            .unwrap();
+        assert_eq!(
+            help.commands[..2],
+            [MenuCommandId::HelpAbout, MenuCommandId::HelpOpenManual]
+        );
+        assert!(help.commands.contains(&MenuCommandId::HelpAskManual));
+    }
+}

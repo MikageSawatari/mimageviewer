@@ -52,6 +52,9 @@ impl App {
         ctx: &egui::Context,
         intent: Option<RootCloseIntent>,
     ) -> RootLifecycleSnapshot {
+        if intent.is_some() {
+            self.help_ask.take();
+        }
         let modal_owner = self.root_tray_hide_modal_owner();
         let sidecar_rejected = intent.is_some_and(|intent| {
             !matches!(intent, RootCloseIntent::ApplicationQuit) && self.sidecar_restore_active()

@@ -1,8 +1,7 @@
 //! Bounded stdio MCP adapter. Protocol metadata stays here, outside core IPC.
 mod help;
 #[cfg(test)]
-#[path = "../help_build.rs"]
-mod help_build;
+use help_index::build as help_build;
 mod input;
 #[cfg(test)]
 mod media_tests;

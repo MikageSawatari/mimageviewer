@@ -3099,6 +3099,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
+name = "help-index"
+version = "6.4.0"
+dependencies = [
+ "scraper",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "hermit-abi"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4115,6 +4125,7 @@ dependencies = [
  "fs4",
  "gilrs",
  "half",
+ "help-index",
  "image",
  "image-webp",
  "libavif-sys",
@@ -4252,8 +4263,8 @@ name = "mimageviewer-mcp"
 version = "6.4.0"
 dependencies = [
  "base64 0.22.1",
+ "help-index",
  "mimageviewer-agent-ipc",
- "scraper",
  "serde",
  "serde_json",
  "sha2",

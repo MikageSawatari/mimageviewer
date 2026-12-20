@@ -449,3 +449,5 @@ mod pipeline_scale_tests {
         }
     }
 }
+
+pub(crate) mod worker_lifetime;

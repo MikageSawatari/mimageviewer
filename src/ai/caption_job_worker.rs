@@ -3,15 +3,16 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use super::job_item_timing::JobItemTiming;
 use super::vlm_worker::{
     self, CaptionOutcome, KillHandle, LoadRequest, PROMPT_VERSION, VlmError, VlmWorkerClient,
 };
+use super::worker_lifetime::WorkerLifetime;
 use crate::ai_caption_db::{
     CaptionDb, CaptionResult, CaptionStatus, FileSignature, SaveOutcome, SaveRequest,
 };
@@ -82,34 +83,6 @@ pub struct CaptionWorker {
     pub events: Receiver<CaptionWorkerEvent>,
     lifetime: Arc<WorkerLifetime>,
     cancel: Arc<AtomicBool>,
-}
-
-#[derive(Default)]
-struct WorkerLifetime {
-    exit: AtomicBool,
-    kill: Mutex<Option<KillHandle>>,
-}
-
-impl WorkerLifetime {
-    fn publish(&self, kill: KillHandle) -> bool {
-        let mut slot = self.kill.lock().unwrap();
-        if self.exit.load(Ordering::Acquire) {
-            drop(slot);
-            let _ = kill.kill();
-            return false;
-        }
-        *slot = Some(kill);
-        true
-    }
-
-    fn terminate(&self) {
-        self.exit.store(true, Ordering::Release);
-        // Never keep this brief publication lock across a process API call.
-        let kill = self.kill.lock().unwrap().clone();
-        if let Some(kill) = kill {
-            let _ = kill.kill();
-        }
-    }
 }
 
 impl CaptionWorker {

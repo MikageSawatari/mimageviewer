@@ -30,6 +30,9 @@ mod debug_assert_audit;
 #[cfg(test)]
 mod diagnostic_entry_tests;
 mod diagnostic_time;
+mod help_ask;
+#[doc(hidden)]
+pub use ui_dialogs::draw_help_ask_snapshot_fixture;
 
 #[cfg(test)]
 mod allocator_tests {

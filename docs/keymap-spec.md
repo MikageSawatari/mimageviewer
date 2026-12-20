@@ -1,5 +1,14 @@
 # キー / マウス操作仕様 (静止画 vs 動画)
 
+## マニュアルに質問する (§1.1124 段 A、検証待ち)
+
+`GridHelpAskManual` は Grid / Press、既定キーなし。ヘルプメニューの `HelpAskManual` と同じ root 専用受付を使う。
+フルスクリーン・別窓での閲覧中、モーダル表示中、受付済みの開く処理の途中、Remote の操作権がある間は開かない。
+表示名は `help_ask::MENU_LABEL` に集約し、段 A の公開時の名称を一か所で変更できる。
+窓の入力欄の Enter と「質問する」は一つの送信受付へ進み、確定後は finish_text_input_submit を呼ぶ。
+リンク・閉じるにフォーカスがある Enter は質問にしない。Enter/Escape は IME helper と最上位 modal 判定に従う。
+これら窓内の確定・終了はダイアログ固有の入力で、別の KeyAction は作らない。
+
 ## 前の本を末尾から開く (§1.1040)
 
 `FsSiblingPrevLast` (前の兄弟フォルダを末尾から開く) と `FsListOrderPrevLast`

@@ -20,6 +20,7 @@ members = [
     "crates/browser-view-ipc",
     "crates/browser-host",
     "crates/mcp-server",
+    "crates/help-index",
     "crates/remote-web",
     "crates/vst3-host-tester",
     "tools/png2mag",
@@ -415,6 +416,7 @@ windows-numerics = "0.2"
 winreg = "0.52"
 
 [dependencies]
+help-index = { path = "crates/help-index" }
 bytemuck = "1"
 mimageviewer-capture-file = { path = "crates/capture-file" }
 mimageviewer-browser-host = { path = "crates/browser-host" }
@@ -567,6 +569,7 @@ lopdf = "0.36"
 egui_kittest = { version = "0.38.0", features = ["snapshot", "wgpu"] }
 
 [build-dependencies]
+help-index = { path = "crates/help-index", features = ["build"] }
 winresource = "0.1"
 naga = { version = "27", features = ["wgsl-in", "hlsl-out"] }
 # Static-image DX12 bytecode must use the same naga as wgpu-hal (video stays on 27).

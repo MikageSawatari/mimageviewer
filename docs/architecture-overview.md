@@ -1,5 +1,18 @@
 # アーキテクチャ概観
 
+## マニュアルの場所を探す窓 (§1.1124 段 A、検証待ち)
+
+`crates/help-index` が HTML の切り出し・別名照合・静的型・BM25 を共有する。
+HTML の依存は feature `build` だけ。本体と MCP の build.rs が同じ生成器を呼び、
+マニュアルのディレクトリを監視する。本体だけが別名 JSON を照合し、MCP は空の別名を渡す。
+MCP の AND 検索・取得の規則は維持する。評価用 JSON は `export-help-index` が切り出し結果から直接出す。
+
+App の `help_ask` が root のモーダルと session の寿命を所有する。検索表は初回の session thread で作り、
+OnceLock に保持する。Configure/Ready は一度、質問は一つずつ。閉じると共通 WorkerLifetime に終了を要求し、
+送信口、その後 Remote LocalModalLease を落とす。UI は join しない。
+受付済みの開く処理がある間は開かず、表示中は共通モーダルと文書オープンの両判定で新規受付を止める。
+履歴・設定・DB は追加しない。段 B の client と条件判定は未実装。
+
 ## 持ち込みアップスケールの登録表 (§1.1073 段3、実装済み・検証待ち)
 
 `ai::user_upscale_registry` が持ち込み ONNX の登録情報と管理ファイルの寿命を担う。

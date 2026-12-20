@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+help-index = { path = "../help-index" }
 base64 = "0.22"
 mimageviewer-agent-ipc = { path = "../agent-ipc" }
 serde = { version = "1", features = ["derive"] }
@@ -16,8 +17,8 @@ windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", 
 
 [dev-dependencies]
 sha2 = "0.10"
-scraper = "0.27"
+help-index = { path = "../help-index", features = ["build"] }
 tempfile = "3"
 
 [build-dependencies]
-scraper = "0.27"
+help-index = { path = "../help-index", features = ["build"] }

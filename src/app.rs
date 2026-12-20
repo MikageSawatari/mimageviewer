@@ -859,6 +859,7 @@ pub(crate) mod ask_ai;
 #[cfg(all(test, windows))]
 mod context_state_tests;
 pub(crate) mod external_open;
+mod help_ask;
 mod logic_service;
 pub(crate) mod main_drop;
 mod pinned_search;
@@ -20061,6 +20062,7 @@ pub struct App {
     pub(crate) ai_classify_cache: std::collections::HashMap<usize, crate::ai::ImageCategory>,
     /// バージョン情報ダイアログ
     pub(crate) show_about_dialog: bool,
+    pub(crate) help_ask: Option<crate::help_ask::HelpAskWindow>,
     /// AI アップスケールが失敗した (item_idx, bg_mode) の集合（リトライ防止）
     pub(crate) ai_upscale_failed: std::collections::HashSet<(usize, u8)>,
     /// AI ステータス表示の完了時刻（全処理完了後に記録、一定時間後に非表示）
@@ -23336,6 +23338,7 @@ impl App {
             ai_upscale_pending: std::collections::HashMap::new(),
             ai_classify_cache: std::collections::HashMap::new(),
             show_about_dialog: false,
+            help_ask: None,
             ai_upscale_failed: std::collections::HashSet::new(),
             ai_status_done_at: None,
             fs_loading_label_top: None,
@@ -25910,6 +25913,7 @@ impl App {
             return Some("auto_tag_model");
         }
         first![
+            self.help_ask.is_some() => "help_ask",
             self.book_order_saving() => "book_order",
             self.book_structural_op.is_some() => "book_structural_op",
             self.book_append_undo_in_progress() => "book_append_undo",
@@ -40269,72 +40273,75 @@ impl App {
     /// Read-only companion to native main retirement. Every request blocks tag ListOrder;
     /// its origin/history policy is irrelevant. DirectNavigation's scan is the sole exception.
     pub(crate) fn main_list_request_blocks_grid_list_order(&self) -> bool {
-        self.main_folder_history_available()
-            && MainListRequestKind::ALL.into_iter().any(|kind| match kind {
-                MainListRequestKind::PaneClose => self.folder_tree_pane_close_navigation_pending(),
-                MainListRequestKind::GridTraversal => self.folder_nav_pending.is_some(),
-                MainListRequestKind::UnresolvedOpen => self.main_unresolved_open_pending(),
-                MainListRequestKind::CloseReturn => {
-                    self.pending_return_to_parent.has_accepted_request()
+        self.main_folder_history_available() && self.main_list_request_pending()
+    }
+
+    /// Accepted main-list requests; shared by list-order and help-window admission.
+    fn main_list_request_pending(&self) -> bool {
+        MainListRequestKind::ALL.into_iter().any(|kind| match kind {
+            MainListRequestKind::PaneClose => self.folder_tree_pane_close_navigation_pending(),
+            MainListRequestKind::GridTraversal => self.folder_nav_pending.is_some(),
+            MainListRequestKind::UnresolvedOpen => self.main_unresolved_open_pending(),
+            MainListRequestKind::CloseReturn => {
+                self.pending_return_to_parent.has_accepted_request()
+            }
+            MainListRequestKind::Tag => self.tag_view_pending.is_some(),
+            MainListRequestKind::Favorite => self.favsearch_pending.is_some(),
+            MainListRequestKind::GlobalInput => false,
+            MainListRequestKind::Native(owner) => match owner {
+                MainListRequestOwner::Favorite => self.favsearch_pending.is_some(),
+                MainListRequestOwner::DriveJump => self.drive_jump_pending(),
+                MainListRequestOwner::Classification => self
+                    .top_level_grid_view
+                    .open_path_classification()
+                    .is_some(),
+                MainListRequestOwner::Physical => self
+                    .top_level_grid_view
+                    .history_navigation_transition()
+                    .is_some(),
+                MainListRequestOwner::Rating => self.rating_view_pending.is_some(),
+                MainListRequestOwner::Pane => {
+                    self.folder_pane_open_pending.is_some()
+                        && !self.direct_navigation_scan_pending()
                 }
-                MainListRequestKind::Tag => self.tag_view_pending.is_some(),
-                MainListRequestKind::Favorite => self.favsearch_pending.is_some(),
-                MainListRequestKind::GlobalInput => false,
-                MainListRequestKind::Native(owner) => match owner {
-                    MainListRequestOwner::Favorite => self.favsearch_pending.is_some(),
-                    MainListRequestOwner::DriveJump => self.drive_jump_pending(),
-                    MainListRequestOwner::Classification => self
-                        .top_level_grid_view
-                        .open_path_classification()
-                        .is_some(),
-                    MainListRequestOwner::Physical => self
-                        .top_level_grid_view
-                        .history_navigation_transition()
-                        .is_some(),
-                    MainListRequestOwner::Rating => self.rating_view_pending.is_some(),
-                    MainListRequestOwner::Pane => {
-                        self.folder_pane_open_pending.is_some()
-                            && !self.direct_navigation_scan_pending()
-                    }
-                    MainListRequestOwner::Smart => {
-                        self.smart_folder_opening_pending()
-                            || self.smart_folder_pending.is_some()
-                            || self.smart_folder_prepare_pending.is_some()
-                            || self.smart_folder_confirm_pending.is_some()
-                    }
-                    MainListRequestOwner::Collection => {
-                        self.top_level_grid_view.collection_navigation_pending()
-                    }
-                    MainListRequestOwner::Subfolder => {
-                        self.subfolder_expansion_pending.is_some()
-                            || self.subfolder_expansion_install_pending.is_some()
-                            || self.subfolder_expansion_confirm_pending.is_some()
-                    }
-                },
-                MainListRequestKind::Bookmark => self.bookmark_open_pending.is_some(),
-                MainListRequestKind::DirectDocument => {
-                    self.pdf_enumerate_pending.is_some()
-                        || self.pdf_password_request.is_some()
-                        || self.epub_convert.is_some()
-                        || self.book_deferred_open_wait_active()
+                MainListRequestOwner::Smart => {
+                    self.smart_folder_opening_pending()
+                        || self.smart_folder_pending.is_some()
+                        || self.smart_folder_prepare_pending.is_some()
+                        || self.smart_folder_confirm_pending.is_some()
                 }
-                MainListRequestKind::Hydration => {
-                    self.sidecar_restore_blocks_projected_context()
-                        || self.zip_enumerate_pending.is_some()
+                MainListRequestOwner::Collection => {
+                    self.top_level_grid_view.collection_navigation_pending()
                 }
-                MainListRequestKind::Reload => self.pending_reload,
-                MainListRequestKind::ExternalRescan => self
-                    .external_rescan_pending
-                    .as_ref()
-                    .is_some_and(|pending| pending.owner_context_id == self.viewer_context_main()),
-                MainListRequestKind::FolderRefresh => {
-                    self.folder_refresh_pending.as_ref().is_some_and(|request| {
-                        self.pending_folder_refresh_target().is_some_and(|target| {
-                            crate::folder_tree::path_eq(&target, &request.folder)
-                        })
-                    })
+                MainListRequestOwner::Subfolder => {
+                    self.subfolder_expansion_pending.is_some()
+                        || self.subfolder_expansion_install_pending.is_some()
+                        || self.subfolder_expansion_confirm_pending.is_some()
                 }
-            })
+            },
+            MainListRequestKind::Bookmark => self.bookmark_open_pending.is_some(),
+            MainListRequestKind::DirectDocument => {
+                self.pdf_enumerate_pending.is_some()
+                    || self.pdf_password_request.is_some()
+                    || self.epub_convert.is_some()
+                    || self.book_deferred_open_wait_active()
+            }
+            MainListRequestKind::Hydration => {
+                self.sidecar_restore_blocks_projected_context()
+                    || self.zip_enumerate_pending.is_some()
+            }
+            MainListRequestKind::Reload => self.pending_reload,
+            MainListRequestKind::ExternalRescan => self
+                .external_rescan_pending
+                .as_ref()
+                .is_some_and(|pending| pending.owner_context_id == self.viewer_context_main()),
+            MainListRequestKind::FolderRefresh => {
+                self.folder_refresh_pending.as_ref().is_some_and(|request| {
+                    self.pending_folder_refresh_target()
+                        .is_some_and(|target| crate::folder_tree::path_eq(&target, &request.folder))
+                })
+            }
+        })
     }
 
     /// Retire unadopted sibling requests after admission succeeds. A phase handoff retains its
@@ -48287,7 +48294,8 @@ impl App {
         if self.folder_target_request.is_some() {
             return true;
         }
-        self.combine_dialog_modal()
+        self.help_ask.is_some()
+            || self.combine_dialog_modal()
             || self.flipbook.is_some()
             || self.loop_anim.is_some()
             || self.book_structural_op.is_some()
@@ -65071,6 +65079,13 @@ impl App {
         }
         if self
             .keymap
+            .consume_action_no_repeat(ctx, KeyAction::GridHelpAskManual)
+        {
+            self.open_help_ask(ctx);
+            return None;
+        }
+        if self
+            .keymap
             .consume_action(ctx, KeyAction::GridOpenPreferences)
         {
             self.show_preferences = true;
@@ -65351,6 +65366,13 @@ impl App {
             return None;
         }
 
+        if self
+            .keymap
+            .consume_action_no_repeat(ctx, KeyAction::GridHelpAskManual)
+        {
+            self.open_help_ask(ctx);
+            return None;
+        }
         if self
             .keymap
             .consume_action(ctx, KeyAction::GridOpenPreferences)
@@ -111897,6 +111919,7 @@ impl App {
         crate::key_debug::render_overlay(ctx);
         self.show_remote_session_dialog(ctx);
         self.show_remote_connection_dialog(ctx);
+        self.show_help_ask(ctx);
         self.show_agent_integration_dialog(ctx);
         // progress UI の Cancel / Esc と、その後の late-frame items mutation の双方を
         // 確定してから spawn 境界を ACK する。progress より後に積まれた新要求は

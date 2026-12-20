@@ -1,5 +1,9 @@
 # キーカスタマイズ機能 実装プラン (簡易版 / テキスト ini)
 
+§1.1124 段 A: `GridHelpAskManual` を Grid / Press、既定なしで追加する。
+`HelpAskManual` のメニューと同じ root 受付へ配送する。表示名は `help_ask::MENU_LABEL` に集約する。
+既存の保存済みメニュー順は書き換えず、新規 ID の補完規則を使う。ビルド・検証は設計担当待ち。
+
 §1.1143: `VideoAbRepeat` は FsVideo / Press、既定 Shift+L。動画・音楽の共通操作へ配送し、
 egui は `consume_action_no_repeat`、native は repeat なしの dispatch を使う。
 通常ループとは別の一時操作で、リングには追加しない。詳細は [動画設計](video-architecture.md) の A-B リピート。

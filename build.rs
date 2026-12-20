@@ -11,6 +11,19 @@ mod miv_sound_config;
 mod still_image_shaders;
 
 fn main() {
+    let help_root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    let manual = help_root.join("htdocs/mimageviewer/manual");
+    let aliases = help_root.join("crates/help-index/data/aliases-ja.json");
+    println!("cargo:rerun-if-changed={}", manual.display());
+    println!("cargo:rerun-if-changed={}", aliases.display());
+    let pages = help_index::build::load_manual(&manual).expect("bundled help");
+    let aliases = help_index::build::load_aliases(&pages, &aliases).expect("help aliases");
+    let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    std::fs::write(
+        output.join("bundled_help.rs"),
+        help_index::build::generate(&pages, &aliases),
+    )
+    .expect("write bundled help");
     println!("cargo::rustc-check-cfg=cfg(miv_debug_delay_load)");
     println!("cargo:rerun-if-changed=src/app_icon_palette.rs");
     println!("cargo:rerun-if-changed=tools/make_icon.py");

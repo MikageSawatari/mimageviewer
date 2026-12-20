@@ -88,8 +88,11 @@ fn help_generation_is_deterministic_and_ids_are_unique() {
     let first = help_build::load_manual(&manual_root()).unwrap();
     let second = help_build::load_manual(&manual_root()).unwrap();
     assert_eq!(first, second);
-    let generated = help_build::generate(&first);
-    assert_eq!(generated, help_build::generate(&second));
+    let generated = help_build::generate(&first, &Default::default());
+    assert_eq!(
+        generated,
+        help_build::generate(&second, &Default::default())
+    );
     assert_eq!(
         generated,
         include_str!(concat!(env!("OUT_DIR"), "/bundled_help.rs"))
@@ -193,7 +196,7 @@ fn help_empty_overview_is_omitted_without_reusing_or_renumbering_ids() {
             .iter()
             .all(|s| s.parts.iter().any(|p| !p.is_empty()))
     );
-    let generated = help_build::generate(&[page]);
+    let generated = help_build::generate(&[page], &Default::default());
     assert!(!generated.contains("start.html#0"));
     // A numeric h2 id cannot take the reserved overview id, even if empty.
     let collision = source.replace("id='first'", "id='0'");
@@ -292,6 +295,7 @@ const SEARCH_PAGES: &[HelpPage] = &[
             id: "a.html#1",
             heading: "Alpha 日本語",
             parts: &["A body", "second body"],
+            aliases: &[],
         }],
     },
     HelpPage {
@@ -301,6 +305,7 @@ const SEARCH_PAGES: &[HelpPage] = &[
             id: "b.html#1",
             heading: "Other",
             parts: &["日本語 body"],
+            aliases: &[],
         }],
     },
     HelpPage {
@@ -311,16 +316,19 @@ const SEARCH_PAGES: &[HelpPage] = &[
                 id: "c.html#1",
                 heading: "Other",
                 parts: &["alpha alpha 日本語 body"],
+                aliases: &[],
             },
             HelpSection {
                 id: "c.html#2",
                 heading: "Other",
                 parts: &["alpha 日本語 body"],
+                aliases: &[],
             },
             HelpSection {
                 id: "c.html#3",
                 heading: "Other",
                 parts: &["alpha absent"],
+                aliases: &[],
             },
         ],
     },

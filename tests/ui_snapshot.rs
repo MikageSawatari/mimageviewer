@@ -29,6 +29,24 @@ use egui_kittest::kittest::NodeT;
 use egui_kittest::{Harness, kittest::Queryable};
 
 #[test]
+fn help_ask_results_small_screen() {
+    let mut h = test_ui::builder()
+        .with_size(egui::vec2(1093.0, 614.0))
+        .with_context_setup(|ctx| {
+            install_app_fonts(ctx);
+            mimageviewer::os_theme::apply_resolved(ctx, mimageviewer::os_theme::ResolvedTheme::Light);
+        })
+        .build_ui(|ui| mimageviewer::draw_help_ask_snapshot_fixture(ui.ctx()));
+    h.run_steps(6);
+    for label in ["質問する", "閉じる", "フルスクリーン表示 > 360 度パノラマビュー"] {
+        let node = h.get_by_label(label);
+        assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0, 614.0))
+            .contains_rect(node.rect()));
+    }
+    h.snapshot("help_ask_results_small_screen");
+}
+
+#[test]
 fn fullscreen_progress_line_fixed_phase() {
     snapshot_with_theme(
         "fullscreen_progress_line_fixed_phase",
