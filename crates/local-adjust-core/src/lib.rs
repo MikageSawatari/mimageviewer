@@ -19045,6 +19045,30 @@ mod tests {
     fn lens_blur_nonfinite_parameters_and_large_rotation_are_safe() {
         let src = lens_blur_test_pattern(7, 9);
         let params = lens_blur_test_params(LensBlurAperture::Hexagon, 2.3);
+        let mut highlight_src = vec![0; 7 * 9 * 4];
+        for px in highlight_src.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        let center = (4 * 7 + 3) * 4;
+        // 輝度250/255は0.96を超え0.999未満。孤立点なら強調の差が飽和で消えない。
+        highlight_src[center..center + 3].fill(250);
+        let mut threshold_params = params;
+        threshold_params.highlight_threshold = 0.96;
+        threshold_params.highlight_boost = 1.2;
+        let default_threshold =
+            apply_lens_blur(&highlight_src, 7, 9, threshold_params, None).unwrap();
+        threshold_params.highlight_threshold = 0.999;
+        let high_threshold = apply_lens_blur(&highlight_src, 7, 9, threshold_params, None).unwrap();
+        assert!(default_threshold[center] > high_threshold[center]);
+
+        let mut boost_params = params;
+        boost_params.highlight_threshold = 0.5;
+        boost_params.highlight_boost = 0.0;
+        let zero_boost = apply_lens_blur(&highlight_src, 7, 9, boost_params, None).unwrap();
+        boost_params.highlight_boost = 3.0;
+        let max_boost = apply_lens_blur(&highlight_src, 7, 9, boost_params, None).unwrap();
+        assert!(max_boost[center] > zero_boost[center]);
+
         for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             for strength in [false, true] {
                 let mut p = params;
@@ -19066,19 +19090,15 @@ mod tests {
             p = params;
             p.highlight_threshold = invalid;
             p.highlight_boost = 1.2;
-            expected = p;
-            expected.highlight_threshold = 0.96;
-            assert_eq!(
-                apply_lens_blur(&src, 7, 9, p, None).unwrap(),
-                apply_lens_blur(&src, 7, 9, expected, None).unwrap()
-            );
+            let actual = apply_lens_blur(&highlight_src, 7, 9, p, None).unwrap();
+            assert_eq!(actual, default_threshold);
+            assert_ne!(actual, high_threshold);
+            // thresholdを有限値に戻し、boostの既定値を独立に検査する。
+            p = boost_params;
             p.highlight_boost = invalid;
-            expected = p;
-            expected.highlight_boost = 0.0;
-            assert_eq!(
-                apply_lens_blur(&src, 7, 9, p, None).unwrap(),
-                apply_lens_blur(&src, 7, 9, expected, None).unwrap()
-            );
+            let actual = apply_lens_blur(&highlight_src, 7, 9, p, None).unwrap();
+            assert_eq!(actual, zero_boost);
+            assert_ne!(actual, max_boost);
         }
         for rotation in [1e20_f32, 1e20_f32 + 30.0, -1e20_f32, 390.0] {
             let mut p = params;
