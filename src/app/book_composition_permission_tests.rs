@@ -2857,86 +2857,132 @@ fn section1069_last_immediate_attempt_with_pending_projection_keeps_tile_unchang
 #[cfg(windows)]
 #[test]
 fn section1069_last_tile_projection_wait_restores_only_final_video_or_still() {
-    // First represents the existing Configured/FromStart deferred landing.
-    // Neither it nor Last transports a tile restoration across projection wait.
+    // First represents Configured/FromStart. Archive projection is tested with
+    // its actual ZIP rows, not synthetic Video rows in an Automatic reply:
+    // Fresh + Automatic preserves the currently installed rows by contract.
     for last in [false, true] {
-        for video_endpoint in [false, true] {
-            let (mut env, service, process) =
-                book_1040_last_permission_fixture(&[], crate::settings::SpreadMode::Single);
-            let mut deferred = book_1040_last_deferred(&env);
-            deferred.target =
-                crate::app::DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation);
-            deferred.position = if last {
-                crate::app::BookOpenPosition::Last
+        let (mut env, service, process) =
+            book_1040_last_permission_fixture(&[], crate::settings::SpreadMode::Single);
+        let mut deferred = book_1040_last_deferred(&env);
+        deferred.target =
+            crate::app::DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation);
+        deferred.position = if last {
+            crate::app::BookOpenPosition::Last
+        } else {
+            crate::app::BookOpenPosition::First
+        };
+        let (deliver, reply) = book_1040_stage_last_projection(&mut env, &service);
+        assert!(
+            reply
+                .rows
+                .items
+                .iter()
+                .all(|item| matches!(item, crate::grid_item::GridItem::ZipImage { .. }))
+        );
+        let tile_deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        env.video_tile_mode_active = true;
+        env.video_tile_reopen_pending = true;
+        env.video_tile_reopen_deadline = Some(tile_deadline);
+        env.complete_deferred_book_composition_open(deferred);
+        assert!(env.book_deferred_open_wait_active());
+        assert!(env.fullscreen_idx.is_none());
+        assert!(env.fullscreen_open_events_for_test.is_empty());
+        assert!(env.video_tile_mode_active);
+        assert!(env.video_tile_reopen_pending);
+        assert_eq!(env.video_tile_reopen_deadline, Some(tile_deadline));
+        deliver.send(Ok(reply)).unwrap();
+        let expected_idx = if last { 3 } else { 0 };
+        let expected_entry = if last {
+            "b-target/004.png"
+        } else {
+            "b-target/001.png"
+        };
+        book_1040_poll_last_permission(&mut env, Some(expected_entry));
+        assert_eq!(env.fullscreen_idx, Some(expected_idx));
+        assert!(matches!(&env.items[expected_idx],
+            crate::grid_item::GridItem::ZipImage { entry_name, .. } if entry_name == expected_entry));
+        assert!(env.video_tile_mode_active);
+        assert!(env.video_tile_reopen_pending);
+        assert_eq!(env.video_tile_reopen_deadline, Some(tile_deadline));
+        book_1040_assert_only_resolved_last_open(&env, expected_idx);
+        process.shutdown_and_join();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn section1069_last_tile_hydration_wait_lands_on_video_without_restore() {
+    use crate::app::list_order_virtual_tests::{
+        TargetKind, assert_single_last_open, configure_previous_fixture, finish_reopen,
+    };
+    use crate::app::{ArchiveBookEntry, BookOpenPosition, DeferredFsTarget};
+
+    for last in [false, true] {
+        let mut env = crate::app::tests::phase_c_support::setup_app();
+        let (_, target, _) = configure_previous_fixture(&mut env, TargetKind::Folder);
+        let video = target.join("004.mp4");
+        // Only row recognition/adoption is tested; no native window or playback
+        // verification is requested. The scanner sees a real disposable file.
+        std::fs::write(&video, b"headless media fixture").unwrap();
+        env.settings.file_type_visibility = Default::default();
+        env.spread_mode = crate::settings::SpreadMode::Single;
+        env.reading_flow = crate::settings::ReadingFlow::Paged;
+        // AppTestEnv's directory loader settles scanning but deliberately leaves
+        // the real identity/hydration completion queued until explicitly polled.
+        env.load_folder(target.clone());
+        assert!(env.sidecar_restore_active());
+        assert!(env.fullscreen_idx.is_none());
+        assert_eq!(env.items.len(), 4);
+        assert!(matches!(&env.items[3], crate::grid_item::GridItem::Video(path) if path == &video));
+        assert!(matches!(
+            env.projection_recipe,
+            crate::app::book_materialization::ProjectionRecipe::OrdinaryList
+        ));
+        assert!(env.composition_scope_domain().is_none());
+        env.fullscreen_open_events_for_test.clear();
+        let tile_deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let initial_active = !last;
+        env.video_tile_mode_active = initial_active;
+        env.video_tile_reopen_pending = true;
+        env.video_tile_reopen_deadline = Some(tile_deadline);
+        env.complete_deferred_book_composition_open(DeferredFsReopen {
+            viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
+            history_trigger: HistoryTrigger::UserChosen,
+            resume_slideshow: false,
+            target: DeferredFsTarget::First(ArchiveBookEntry::Activation),
+            position: if last {
+                BookOpenPosition::Last
             } else {
-                crate::app::BookOpenPosition::First
-            };
-            let (deliver, mut reply) = book_1040_stage_last_projection(&mut env, &service);
-            if video_endpoint {
-                // A generic deferred owner can adopt mixed prepared rows. This
-                // does not claim that the archive fixture itself contains video.
-                let video = env.tmp.path().join("last-tile.mp4");
-                std::fs::write(&video, b"headless tile fixture").unwrap();
-                reply.rows.items[3] = crate::grid_item::GridItem::Video(video);
-                reply.rows.metas[3] = None;
-                reply.rows.composition =
-                    crate::book_composition::CompositionProjectionOutcome::Automatic;
-                reply.rows.page_identities = std::sync::Arc::new(
-                    crate::app::file_type_resume::PreparedPageIdentityIndex::prepare(
-                        &reply.rows.items,
-                        env.effective_folder().as_deref(),
-                        env.settings.file_type_visibility.clone(),
-                    ),
-                );
-            }
-            let tile_deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-            let initial_active = !video_endpoint;
-            env.video_tile_mode_active = initial_active;
-            env.video_tile_reopen_pending = true;
-            env.video_tile_reopen_deadline = Some(tile_deadline);
-            env.complete_deferred_book_composition_open(deferred);
-            assert!(env.book_deferred_open_wait_active());
-            assert!(env.fullscreen_idx.is_none());
-            assert!(env.fullscreen_open_events_for_test.is_empty());
-            assert_eq!(env.video_tile_mode_active, initial_active);
-            assert!(env.video_tile_reopen_pending);
-            assert_eq!(env.video_tile_reopen_deadline, Some(tile_deadline));
-            deliver.send(Ok(reply)).unwrap();
-            let ctx = egui::Context::default();
-            let expected_idx = if last { 3 } else { 0 };
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-            loop {
-                if env.book_composition.is_pending() {
-                    env.poll_book_composition_read(&ctx);
-                }
-                env.poll_book_presentation_permission(&ctx);
-                env.poll_sidecar_restore(&ctx);
-                if env.fullscreen_idx == Some(expected_idx)
-                    && !env.book_deferred_open_wait_active()
-                    && !env.sidecar_restore_active()
-                {
-                    break;
-                }
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "deferred tile landing did not finish"
-                );
-                std::thread::yield_now();
-            }
-            assert_eq!(env.fullscreen_idx, Some(expected_idx));
-            assert_eq!(
-                matches!(
-                    env.items[expected_idx],
-                    crate::grid_item::GridItem::Video(_)
-                ),
-                last && video_endpoint
-            );
-            assert_eq!(env.video_tile_mode_active, initial_active);
-            assert!(env.video_tile_reopen_pending);
-            assert_eq!(env.video_tile_reopen_deadline, Some(tile_deadline));
-            book_1040_assert_only_resolved_last_open(&env, expected_idx);
-            process.shutdown_and_join();
-        }
+                BookOpenPosition::First
+            },
+            from_explicit_open: false,
+            preserve_after_password_prompt: false,
+        });
+        assert!(env.sidecar_restore_active());
+        assert!(
+            env.fullscreen_idx.is_none(),
+            "hydration must defer the actual open"
+        );
+        assert!(env.fullscreen_open_events_for_test.is_empty());
+        assert_eq!(env.video_tile_mode_active, initial_active);
+        assert!(env.video_tile_reopen_pending);
+        assert_eq!(env.video_tile_reopen_deadline, Some(tile_deadline));
+        let ctx = egui::Context::default();
+        finish_reopen(&mut env, &ctx);
+        let expected_idx = if last { 3 } else { 0 };
+        assert_eq!(env.fullscreen_idx, Some(expected_idx));
+        assert!(matches!(&env.items[3], crate::grid_item::GridItem::Video(path) if path == &video));
+        assert_eq!(
+            matches!(
+                env.items[expected_idx],
+                crate::grid_item::GridItem::Video(_)
+            ),
+            last
+        );
+        assert_eq!(env.video_tile_mode_active, initial_active);
+        assert!(env.video_tile_reopen_pending);
+        assert_eq!(env.video_tile_reopen_deadline, Some(tile_deadline));
+        assert_single_last_open(&env, &target, expected_idx);
     }
 }
 
