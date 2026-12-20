@@ -74302,7 +74302,7 @@ mod still_window_mode_key_tests {
             .expect("recognized dispatch");
         assert!(
             app.detached_window_manager
-                .mark_right_drag_pending_execution(51, dispatch.command.unwrap())
+                .complete_activating_detached_command(51, dispatch.command_activation.unwrap())
         );
         app.begin_active_detached_session(52, DetachedSource::Image);
         app.set_detached_window_binding_for_test(Some(52));
@@ -74337,7 +74337,7 @@ mod still_window_mode_key_tests {
             .expect("recognized descriptor dispatch");
         assert!(
             app.detached_window_manager
-                .mark_right_drag_pending_execution(61, dispatch.command.unwrap())
+                .complete_activating_detached_command(61, dispatch.command_activation.unwrap())
         );
 
         assert!(!app.execute_pending_right_drag_command_in_mounted_context(&ctx));
@@ -88036,20 +88036,26 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         assert_eq!(app.projected_viewer_context_id(), app.viewer_context_main());
         assert!(!app.active_detached_context_is_at_rest());
         assert_eq!(app.get_rotation(image), crate::rotation_db::Rotation::None);
-        let (_, logs) = crate::logger::capture_for_test(|| {
-            for _ in 0..2 {
-                ctx.run_ui(Default::default(), |ui| {
-                    app.update_active_viewer_context(ui, None);
-                })
-                .drop_without_applying_deltas();
-            }
-        });
-        assert_eq!(
-            logs.iter()
-                .filter(|line| line.contains("right_drag_command_execute"))
-                .count(),
-            1
+        assert!(matches!(
+            app.detached_window_manager.activation_intent(window_id),
+            Some(DetachedActivationIntent::RightDrag(
+                PendingRightDragCommand::PendingExecution { .. }
+            ))
+        ));
+        ctx.run_ui(Default::default(), |ui| {
+            app.update_active_viewer_context(ui, None);
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(app.get_rotation(image), crate::rotation_db::Rotation::Cw90);
+        assert!(
+            app.detached_window_manager
+                .activation_intent(window_id)
+                .is_none()
         );
+        ctx.run_ui(Default::default(), |ui| {
+            app.update_active_viewer_context(ui, None);
+        })
+        .drop_without_applying_deltas();
         assert_eq!(app.get_rotation(image), crate::rotation_db::Rotation::Cw90);
         assert!(
             app.detached_window_manager
@@ -88079,6 +88085,107 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             ))
         ));
         execute_main_resume_command_once(&mut app, &ctx, image, window_id);
+    }
+
+    #[test]
+    fn plain_snapshot_command_close_returns_main_focus_or_external_policy_once() {
+        use crate::app::detached_close::{MainReturnAction, MainReturnEffectsGuard};
+        use crate::app::detached_window_manager::DetachedWindowPurpose;
+        use crate::app::external_open::MainReturn;
+        use crate::ring_shortcut::{
+            RightDragCommand, RightDragContext, ViewerShortRightClickAction,
+        };
+
+        for short_click in [false, true] {
+            for external_return in [false, true] {
+                let (mut app, ctx, window_id, _, _) = passive_plain_command_fixture();
+                if external_return {
+                    // Recreate this fixture's passive runtime with external-open creation policy.
+                    // Content/snapshot identity and its existing parked window ID stay the same.
+                    let _ = app.detached_window_manager.remove(window_id);
+                    app.detached_window_manager
+                        .create_with_purpose(
+                            window_id,
+                            false,
+                            DetachedWindowPurpose::BrowserView,
+                            MainReturn::Minimize,
+                        )
+                        .unwrap();
+                    app.transition_detached_window_state(
+                        window_id,
+                        DetachedWindowState::Parked,
+                        "close_return_fixture",
+                    );
+                }
+                app.settings.ring_shortcuts.short_right_click_image =
+                    ViewerShortRightClickAction::CloseFullscreen;
+                assert!(!app.main_waits_for_user_response());
+                let command = if short_click {
+                    RightDragCommand::ViewerShortRightClick {
+                        context: RightDragContext::ImageFullscreen,
+                        pos: egui::pos2(120.0, 80.0),
+                    }
+                } else {
+                    RightDragCommand::RingShortcut {
+                        context: crate::ring_shortcut::RingShortcutContext::ImageFullscreen,
+                        action: crate::ring_shortcut::RingActionId::CloseFullscreen,
+                        direction: crate::ring_shortcut::RingDirection::Right,
+                        source: "passive-close-focus-test",
+                    }
+                };
+                assert!(app.queue_recognized_detached_right_drag_command(
+                    window_id,
+                    command,
+                    "close_resume"
+                ));
+                ctx.run_ui(Default::default(), |_| {
+                    assert!(app.commit_pending_deferred_detached_window_activation(&ctx));
+                })
+                .drop_without_applying_deltas();
+                assert_eq!(app.projected_viewer_context_id(), app.viewer_context_main());
+                assert!(!app.active_detached_context_is_at_rest());
+
+                let effects = MainReturnEffectsGuard::install();
+                let first = ctx.run_ui(Default::default(), |ui| {
+                    app.update_active_viewer_context(ui, None);
+                });
+                let root_focus_count = |output: &egui::FullOutput| {
+                    output
+                        .viewport_output
+                        .get(&egui::ViewportId::ROOT)
+                        .into_iter()
+                        .flat_map(|viewport| &viewport.commands)
+                        .filter(|command| matches!(command, egui::ViewportCommand::Focus))
+                        .count()
+                };
+                assert!(app.fullscreen_idx.is_none());
+                assert!(app.active_detached_session.is_none());
+                assert!(app.fs_viewport_output.is_none());
+                assert!(
+                    app.detached_window_manager
+                        .activation_intent(window_id)
+                        .is_none()
+                );
+                assert_eq!(
+                    root_focus_count(&first),
+                    if external_return { 0 } else { 1 }
+                );
+                let expected_actions = if external_return {
+                    vec![MainReturnAction::Minimize]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(effects.actions(), expected_actions);
+                first.drop_without_applying_deltas();
+
+                let second = ctx.run_ui(Default::default(), |ui| {
+                    app.update_active_viewer_context(ui, None);
+                });
+                assert_eq!(root_focus_count(&second), 0);
+                assert_eq!(effects.actions(), expected_actions);
+                second.drop_without_applying_deltas();
+            }
+        }
     }
 
     #[test]

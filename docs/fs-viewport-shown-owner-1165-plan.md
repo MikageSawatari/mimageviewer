@@ -485,3 +485,13 @@ Astra and agy findings were checked against source; all reported defects were co
 - 同期 Still 復帰が main の mounted context に再束縛されると、従来は `update_active_viewer_context` の early return で操作を実行できなかった。旧版 `29759d83d` でも early return は app.rs:76140、実行は mount closure 内の :76232 のみ。基点では :76214/:76317。同じ既存操作を復帰後に実行するため、所有 window が現在の投影先に一致する場合に、early return 前でも既存実行処理と close 結果処理を通す。PendingExecution の take により実行は一回だけ。
 - dispatch 元を通す同期、sidecar 非同期、拒否、取消、対象 close、同じ窓への新要求と古い完了の検査を追加した。更新を二回通した後も回転が一回だけであることを検査する。今回の変更後のコンパイル・テストは共有 runner 待ち。
 - P3-1 は真。runtime reset の混在する generation 引数を削除し、ログはその時点の実 counter を `standalone_generation` として記録する。context serial は既存の `context_serial` 診断を維持する。
+
+#### 実装レビュー5回目と T1 RED 実行結果への対応 (基点 a61a98c86)
+
+- P2-1 は真。Closing 時に操作コマンド (RightDrag/PageOverview) と Discrete を終える処理と、既存 ActivateOnly の調停所有を分けた。ActivateOnly は runtime removal まで保持する。既存 `activation_arbitration_observes_an_intent_owned_by_a_closing_runtime` は変更していない。操作の3段階の Closing 破棄検査を追加した。
+- P2-2 は真。main-mounted 復帰後の操作の close 結果は `finish_detached_user_close_batch` へ渡す。MainReturn::Keep の通常フォーカス復帰と外部起動窓の return policy を既存の共通処理で扱う。右ドラッグ Close／短い右クリック Close の各操作について、ROOT Focus または外部 return policy が一回だけである検査を追加した。
+- P2-3 は真。実行回数の証拠を debug 環境依存ログから状態へ変更した。1回目の更新直後の回転値と intent 消費、2回目の更新直後の不変を検査する。環境変数は変更しない。
+- P3-1 は真。旧 cfg(test) の mark API を削除し、全既存使用箇所を本番の dispatch token → `complete_activating_detached_command` へ移した。wrong-payload の検査目的は、別 payload の要求 token・別窓・同窓の古 token では進まず、正しい token で Manager が保持した元 payload だけを一回消費することで保つ。本番 API は payload を引数に取らない。
+- 設計担当が旧式 patch を実行した結果は、追跡未初期化の panic による FAIL であり、cleanup assertion の RED 証明ではなかった。現行 T1 にも同じ欠陥があるとコードで確認した。`ScenarioDriver::with_ctx` 自体は navigator tracking を install せず、他の実 root シナリオが fixture ごとに登録している。T1 だけ登録が抜けていた。
+- 現行 T1 と旧式 patch に `install_fs_navigator_input_tracking(&driver.ctx)` を追加した。hook は同じ Context の ROOT/子 viewport の begin-pass で走るため、子用の別 Context や追加描画は不要。実 root update と実 tail 判定の観測は維持する。更新 patch は一時 index の基点29759d83dへの適用確認に成功した。狙った assertion の旧式 RED と現行 GREEN は未実行で、設計担当の再実行待ち。
+- 今回も変更行の型・借用を静的確認し、cargo fmt 以外の cargo、コミットは実行しない。コンパイル・lib 全件・実装レビュー ACCEPT はまだ記録しない。

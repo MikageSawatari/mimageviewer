@@ -5791,6 +5791,7 @@ fn section1165_t1_t2_root_idle_detached_output_is_not_main_cleanup() {
         app.settings.fullscreen_keep_on_app_switch = true;
         app.settings.page_turn_animation_enabled = false;
         let mut driver = ScenarioDriver::new();
+        crate::ui_fullscreen::install_fs_navigator_input_tracking(&driver.ctx);
         let path = app.tmp.path().join("section1165.png");
         save_portrait(&path, [60, 90, 120]);
         app.current_folder = Some(app.tmp.path().to_path_buf());

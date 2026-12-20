@@ -76272,7 +76272,7 @@ impl App {
                 self.execute_pending_page_overview_command_in_mounted_context(ctx);
                 let (_, closes) =
                     self.execute_pending_right_drag_command_in_mounted_context_owned(ctx);
-                self.apply_detached_close_batch(
+                self.finish_detached_user_close_batch(
                     ctx,
                     &closes.detached,
                     "mounted_activation_command",

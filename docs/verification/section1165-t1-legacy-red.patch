@@ -59,7 +59,7 @@
 
  #[test]
  fn multiwindow_rating_folder_reload_keeps_sibling_order_and_generation() {
-@@ -5731,3 +5759,43 @@
+@@ -5731,3 +5759,44 @@
          depth_accepted_transition_case("pdf", export);
      }
  }
@@ -77,6 +77,7 @@
 +        app.settings.fullscreen_keep_on_app_switch = true;
 +        app.settings.page_turn_animation_enabled = false;
 +        let mut driver = ScenarioDriver::new();
++        crate::ui_fullscreen::install_fs_navigator_input_tracking(&driver.ctx);
 +        let path = app.tmp.path().join("section1165.png");
 +        save_portrait(&path, [60, 90, 120]);
 +        app.current_folder = Some(app.tmp.path().to_path_buf());

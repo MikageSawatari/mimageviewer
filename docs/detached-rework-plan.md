@@ -1464,6 +1464,12 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-20: §1.1165 実装レビュー5回目・T1 fixture 修正 (実装済み・修正後のコンパイル/テスト未実行・再レビュー前)
+
+- Astra の P2 3件と P3 1件をコードで確認して修正。Closing 中の ActivateOnly を保持する既存契約・既存テストは変更せず、操作コマンドの破棄を分離。main-mounted の close は既存 user-close batch を通して通常 Focus と外部 return policy を保つ。
+- テストは debug ログ依存を除き、状態変化と消費を各更新直後に検査する。旧 test-only mark API を廃止し、本番 token 照合で既存の誤 payload／誤所有の検査目的を維持した。弱体化による解決はしていない。
+- 旧式 T1 の報告 FAIL は begin-pass 追跡未初期化の panic で、RED 証拠ではない。現行にも同じ初期化漏れがあり、新旧 fixture を既存シナリオと同じ登録手順へ修正した。製品の guard・delay・repaint は追加しない。詳細は設計書 §9.10。狙った RED／GREEN と lib 全件は共有 runner 待ち。
+
 ### 2026-12-20: §1.1165 実装レビュー4回目への対応 (実装済み・修正後のコンパイル/テスト未実行・再レビュー前)
 
 - Astra の P2-1/P3-1 を確認して修正。復帰要求の拒否・非同期受付・成立を区別し、Manager の Activating と既存 continuation に同じ操作要求の識別子を通す。実際の成立で PendingExecution に進め、取消・対象消滅では同じ要求を破棄する。App の pending フィールド・時間窓・retry・追加 repaint は導入しない。
