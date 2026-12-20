@@ -287,7 +287,7 @@ if end_action.moves_folder_at(at_end):
 11. 割り込み: 通常の Ctrl+↑↓ と Last の相互の割り込み、取消・close の後に遅れて届く完了、設定変更を挟む hydration。
     初回の open と履歴の記録がそれぞれ 1 回であること。
 12. 着地の検査は最後の index だけでなく、分割の slice と、仮の先頭 open が起きないこと (`list_order_virtual_tests.rs` 406 の形) も見る。
-13. native 動画: タイル表示中の先頭からの後ろ向きで、前のフォルダの末尾の動画に通常の Ctrl+↑ と同じタイルの扱いで着く。
+13. native 動画: タイル表示中の先頭からの後ろ向きで前のフォルダの末尾の動画に着いても、タイル表示は復帰しない (出荷済みの §1.1040 の兄弟末尾と同じ。§5.7、修正 5 で方針を変更)。別窓のタイル状態にも触れない。
     混在フォルダの両方向 (先頭が静止画・末尾が動画 / その逆) と、連結読みで末尾が静止画になる場合。案内の題が native toast に出る。
 
 実装担当は、本番の変更を戻すと新しいテストが落ちることを、少なくとも 2・4・6・7 の代表で確かめる。
@@ -332,6 +332,14 @@ if end_action.moves_folder_at(at_end):
 - P3 ZIP を抜ける条件の書き方、案内の補足を操作名の表示に → §5.6・§5.3。
 - scope を作れない巻は既存の `IndexOnlyAfterPrepare::OpenArchiveBook` に位置つき要求を渡せ、新しい待機状態は不要との読み (`sidecar_restore.rs` 1273, 2247)。
 - 設計担当の判断: 第 2 回の指摘は書き方と検証条件の明確化だけなので、第 3 回の設計レビューは行わず実装へ進み、実装レビューで確かめる。
+
+### 実装レビュー (GPT-6.3 Astra / high、read-only、第 3 の意見は agy)
+
+- 第 1 回 (07a50bcfb): Astra・agy とも ACCEPT_WITH_CHANGES、P1 なし。スナップショット未更新、hydration・ZIP のテストの弱さ、Last で一覧由来の start を呼ぶ件、待ちの着地でタイル復帰が抜ける件 (agy P2)、説明と案内の表記。→ 修正 2。
+- 第 2 回 (54d963fca): REVISE。修正 2 で要求に載せたタイル復帰が、別窓の動画タイルを解除する (P1)、open の成立前に復帰する (P2)。→ 修正 3 (持ち主の述語の作り直し) は close の既存判定を変えるため不採用、修正 4 で取り消し。
+- 第 3 回 (aa1705e4f): REVISE。hydration を経た通常フォルダの Last が別窓のタイルを解除し、出荷済みの §1.1040 兄弟末尾の挙動も変わる (P1)。別窓テストが独立窓の入口を通っていない (P2)。→ 修正 5 で Last のタイル復帰を全撤回 (§5.7)。
+- 第 4 回 (a1578cf25): ACCEPT_WITH_CHANGES、P1・P2 なし。§8 の 13 と §12.1 の旧期待 (P3) を設計担当が修正。detached の「構造的な追加」の主張に合意。
+- 既存問題として切り分けたもの (統括へ起票の候補として報告): 通常の Ctrl+↑↓ の同期着地で、独立した静止画の窓が別窓の動画タイルを解除する件。巻だけの ZIP へ外から FirstPage/Last で入るとき IndexOnly の解決前に開く余地 (§1.1040 から)。
 
 ## 12. 実装の記録
 
@@ -436,7 +444,7 @@ B5の新payloadに伴い既存の `DeferredFsReopen` literalへfalseを明記し
 - `src/settings.rs`、`settings_transfer.rs`: 既定 false の backward、4択の読み口、方向別/入口用の述語、転送の共通項目表。MCP は `app/agent_settings.rs` の `stage1_validate` を共有することを確認し、個別対応表は追加していない。
 - `src/keymap.rs`、`keymap/shortcut_literal_tests.rs`、`ui_dialogs/preferences/pages.rs`、`search_index.rs`: 実効キーの説明、4ラジオの3 bool書き込み、検索語と設定/転送/画面テスト。
 - `src/ui_fullscreen.rs`: 唯一の router から後ろ向きだけ Last を渡す。Ctrl入口の通常要求は Configured のまま。未対応の由来では要求を作らず専用の no-op 題/実効キー補足を表示する。
-- `src/app.rs`: `Fullscreen { landing }`、Last の単発受付、ZIP内DFSの位置と受付分類、scope不成立時の既存 index owner への位置つき要求。最終着地後の既存動画タイル処理を通常/Lastで共用。
+- `src/app.rs`: `Fullscreen { landing }`、Last の単発受付、ZIP内DFSの位置と受付分類、scope不成立時の既存 index owner への位置つき要求。最終着地後の既存動画タイル処理を通常/Lastで共用 (この共用は修正 5 で撤回。Last はタイルを復帰しない。§5.7)。
 - `src/app/book_composition_permission.rs`: 6b を Next/Previous に限定し、方向別に router へ。FirstInBook は除外したまま。
 - `src/app/native_video.rs`、`src/ui_music_panels.rs`: 入口の捨てを moves_folder へ拡張し、handler テスト追加。
 - `src/app/archive_modal.rs`、`page_overview.rs`、`snapshot_ops.rs`: 共通 match / 通常要求の型変更。設定を読む時点は移動しない。
