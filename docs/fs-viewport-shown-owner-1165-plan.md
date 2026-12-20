@@ -381,3 +381,39 @@ window_id が一致」**かつ**「`detached_active_window_alive_wanted()`」。
   表せない。消さずに「generation が変わらない」「兄弟の作り直し要求が汚れない」を確かめる形へ直す。
 - T1 は `ScenarioFrame` が repaint の reason を返さない (multiwindow_scenario_tests.rs 859〜866) ので、製品側の末尾判定を helper に
   抽出し、**旧式のまま抽出した段階で RED** を確かめてから新式にする。
+
+### 9.9 設計レビュー 4 回目 (Astra、2026-12-20) の反映 — 9.8 より優先する
+
+4 回目の判定: 構造的修正であることに合意、型・R4・R5・R3 の戻り値方式は維持でよい、要修正 4 点 + 補足 1 点。
+
+**S1 (R1 の成立の時点を確定)** — 出力 O の所有は、その描画が **O の表示管理を始める境界** (O に対する最初の
+`show_viewport_immediate` / 可視化の要求を出す直前) で成立させる。描画の末尾ではない。成立は `same_output` で冪等
+(immediate viewport の複数の layout pass でも同じ)。成立した後は、解放 (hide・handoff・retirement) だけが所有を終わらせる。
+したがって、初回の Standalone の描画中に F12 で Detached に替わっても S は所有されたまま残り、次の描画の不一致の hide が
+S の ID へ送られて解放される。「旧出力を可視化したのに管理対象から漏れる」状態を作らない。loading shell と native video
+backdrop も同じ規則。
+
+**S2 (R2 の Standalone の退役)** — context の退役のときは、通常の keep-alive の hide (hidden の `show_viewport_immediate` と
+`Visible(false)`) を流用しない (移譲済みの binding を再取得し、存在しない viewport を作り得るため。vendor/egui/src/context.rs
+5303〜5312・5187〜5195)。代わりに既存の正確な registration の retirement を使う:
+出力と一致する `fullscreen_viewport_binding` が残っていればその registration を retirement に移譲する。移譲済みなら何も描かない・
+登録しない。出力の解放と、必要なら generation の更新を 1 回だけ行う。通常の閲覧終了後の keep-alive の hide は今のまま。
+
+**S3 (R3 の結果の有効性)** — root の末尾判定の (b) は、`same_output` に加えて、**末尾の時点の当該窓の runtime の terminal 状態**
+(Closing) を正本として扱う。mount 区間の後に unmount 側で成立した終了処理 (例: `consume_root_grid_list_terminal` による
+loading shell の取消 → Closing、archive_root_list_fallback.rs 147〜160) を反映するため。Closing は既存の runtime の事実で、
+新しい guard や世代は足さない。
+
+**S4 (always-new の再束縛)** — 旧出力の所有の確認と解放は handoff の時点で行う。新しい窓の runtime の初期化
+(`reset_active_detached_viewport_runtime_for_new_window`: borderless transition・focus 要求・pointer・foreground の履歴など) は、
+**再束縛の成立**を条件に実行する。解放後の `fs_viewport_output` を初期化の条件に使わない (app.rs 77589〜77637)。
+
+**S5 (R1 の範囲)** — R1 は所有の成立の判定を置き換えるだけ。元の条件 2 の「hide の ID・builder・`Visible` 命令・HWND 解放の
+対象を一致させる」「動画の切り替え失敗後の旧 detached host を cleanup する」は引き続き必須。
+
+**テストの追加**: T3 に「子の Standalone の直接退役で旧 registration が 1 回だけ退役し、binding が再取得されない」と
+「Context GC の済み・未済の両方で remote の acquire が完了する」(viewport_retirement_tests.rs 424〜510 を利用)。
+T4 に「初回の S→D の F12 で、旧 S を可視化した場合はその出力が確実に解放される」。T5 に「always-new の再束縛で旧窓の focus・
+borderless・pointer を新窓へ持ち越さない」。T12 に「mount 終了後の `ListInMain` の消費で、同じ `Detached(w)` が Preparing →
+Closing になる」(archive_root_list_fallback_tests.rs 593〜620 のシナリオ。`frame()` は active update までなので、root 末尾の
+製品側判定も通す)。
