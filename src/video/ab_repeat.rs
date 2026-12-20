@@ -24,6 +24,27 @@ pub enum AbRepeatAdvance {
     Cleared,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AbRepeatEdit {
+    Pending { a: f64 },
+    Active { a: f64, b: f64, seek_to_a: bool },
+    Rejected(AbRepeatReject),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AbRepeatReject {
+    NearEnd,
+    StartNotBeforeEnd,
+    EndNotAfterStart,
+    TooShort,
+}
+
+fn normalized_position(pos: f64, duration: f64) -> (f64, Option<f64>) {
+    let duration = (duration.is_finite() && duration > 0.0).then_some(duration);
+    let pos = if pos.is_finite() { pos.max(0.0) } else { 0.0 };
+    (duration.map_or(pos, |d| pos.min(d)), duration)
+}
+
 impl AbRepeatState {
     pub fn is_off(self) -> bool {
         matches!(self, Self::Off)
@@ -31,9 +52,7 @@ impl AbRepeatState {
 
     pub fn advance(self, pos: f64, duration: f64) -> AbRepeatAdvance {
         use AbRepeatAdvance::*;
-        let duration = (duration.is_finite() && duration > 0.0).then_some(duration);
-        let pos = if pos.is_finite() { pos.max(0.0) } else { 0.0 };
-        let pos = duration.map_or(pos, |d| pos.min(d));
+        let (pos, duration) = normalized_position(pos, duration);
         let near_end = |a| duration.is_some_and(|d| d - a < SAFE_LOOP_MIN_REMAINING_SECS);
         match self {
             Self::Off => {
@@ -57,6 +76,57 @@ impl AbRepeatState {
                 }
             }
             Self::Active { .. } => Cleared,
+        }
+    }
+
+    pub fn set_start(self, pos: f64, duration: f64) -> AbRepeatEdit {
+        use AbRepeatEdit::*;
+        use AbRepeatReject::*;
+        let (pos, duration) = normalized_position(pos, duration);
+        if let Self::Active { b, .. } = self {
+            if pos >= b {
+                return Rejected(StartNotBeforeEnd);
+            }
+            if b - pos < AB_REPEAT_MIN_SPAN_SECS {
+                return Rejected(TooShort);
+            }
+        }
+        if duration.is_some_and(|d| d - pos < SAFE_LOOP_MIN_REMAINING_SECS) {
+            return Rejected(NearEnd);
+        }
+        match self {
+            Self::Active { b, .. } => Active {
+                a: pos,
+                b,
+                seek_to_a: false,
+            },
+            _ => Pending { a: pos },
+        }
+    }
+
+    pub fn set_end(self, pos: f64, duration: f64) -> AbRepeatEdit {
+        use AbRepeatEdit::*;
+        use AbRepeatReject::*;
+        let (pos, duration) = normalized_position(pos, duration);
+        let a = match self {
+            Self::Off => 0.0,
+            Self::APending { a } | Self::Active { a, .. } => {
+                if pos <= a {
+                    return Rejected(EndNotAfterStart);
+                }
+                a
+            }
+        };
+        if pos - a < AB_REPEAT_MIN_SPAN_SECS {
+            return Rejected(TooShort);
+        }
+        if duration.is_some_and(|d| d - a < SAFE_LOOP_MIN_REMAINING_SECS) {
+            return Rejected(NearEnd);
+        }
+        Active {
+            a,
+            b: pos,
+            seek_to_a: true,
         }
     }
 }
@@ -220,5 +290,134 @@ mod tests {
             decide_boundary_action(7.99, 0, 7.99, 0, 2.0, Some(8.0), 0.020),
             Continue
         );
+    }
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::{AbRepeatEdit::*, AbRepeatReject::*, *};
+
+    #[test]
+    fn ab_repeat_edit_transitions_and_exact_boundaries() {
+        for state in [AbRepeatState::Off, AbRepeatState::APending { a: 2.0 }] {
+            assert_eq!(state.set_start(29.0, 30.0), Pending { a: 29.0 });
+            assert_eq!(state.set_start(29.01, 30.0), Rejected(NearEnd));
+            assert_eq!(state.set_start(4.0, 30.0), Pending { a: 4.0 });
+        }
+        let active = AbRepeatState::Active { a: 2.0, b: 8.0 };
+        assert_eq!(
+            AbRepeatState::Active { a: 2.0, b: 30.0 }.set_start(29.0, 30.0),
+            Active {
+                a: 29.0,
+                b: 30.0,
+                seek_to_a: false
+            }
+        );
+        assert_eq!(
+            AbRepeatState::APending { a: 29.0 }.set_end(30.0, 30.0),
+            Active {
+                a: 29.0,
+                b: 30.0,
+                seek_to_a: true
+            }
+        );
+        assert_eq!(
+            active.set_start(7.75, 30.0),
+            Active {
+                a: 7.75,
+                b: 8.0,
+                seek_to_a: false
+            }
+        );
+        assert_eq!(
+            AbRepeatState::Off.set_end(0.25, 1.0),
+            Active {
+                a: 0.0,
+                b: 0.25,
+                seek_to_a: true
+            }
+        );
+        for state in [AbRepeatState::APending { a: 2.0 }, active] {
+            assert_eq!(
+                state.set_end(2.25, 30.0),
+                Active {
+                    a: 2.0,
+                    b: 2.25,
+                    seek_to_a: true
+                }
+            );
+            assert_eq!(
+                state.set_end(90.0, 30.0),
+                Active {
+                    a: 2.0,
+                    b: 30.0,
+                    seek_to_a: true
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn ab_repeat_edit_rejections_preserve_endpoints_and_order() {
+        let active = AbRepeatState::Active { a: 2.0, b: 29.9 };
+        assert_eq!(active.set_start(30.0, 30.0), Rejected(StartNotBeforeEnd));
+        assert_eq!(active.set_start(29.8, 30.0), Rejected(TooShort));
+        assert_eq!(active.set_start(29.5, 30.0), Rejected(NearEnd));
+        for state in [
+            AbRepeatState::APending { a: 29.5 },
+            AbRepeatState::Active { a: 29.5, b: 30.0 },
+        ] {
+            assert_eq!(state.set_end(29.5, 30.0), Rejected(EndNotAfterStart));
+            assert_eq!(state.set_end(20.0, 30.0), Rejected(EndNotAfterStart));
+            assert_eq!(state.set_end(29.6, 30.0), Rejected(TooShort));
+            assert_eq!(state.set_end(30.0, 30.0), Rejected(NearEnd));
+        }
+        assert_eq!(AbRepeatState::Off.set_end(0.0, 0.5), Rejected(TooShort));
+        assert_eq!(AbRepeatState::Off.set_end(0.24, 0.5), Rejected(TooShort));
+        assert_eq!(AbRepeatState::Off.set_end(0.25, 0.5), Rejected(NearEnd));
+    }
+
+    #[test]
+    fn ab_repeat_edit_normalizes_nonfinite_negative_and_unknown_duration() {
+        for pos in [f64::NAN, f64::INFINITY, -1.0] {
+            for state in [AbRepeatState::Off, AbRepeatState::APending { a: 2.0 }] {
+                assert_eq!(state.set_start(pos, 30.0), Pending { a: 0.0 });
+            }
+            assert_eq!(
+                AbRepeatState::Active { a: 2.0, b: 8.0 }.set_start(pos, 30.0),
+                Active {
+                    a: 0.0,
+                    b: 8.0,
+                    seek_to_a: false
+                }
+            );
+            assert_eq!(AbRepeatState::Off.set_end(pos, 30.0), Rejected(TooShort));
+            for state in [
+                AbRepeatState::APending { a: 2.0 },
+                AbRepeatState::Active { a: 2.0, b: 8.0 },
+            ] {
+                assert_eq!(state.set_end(pos, 30.0), Rejected(EndNotAfterStart));
+            }
+        }
+        for duration in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                AbRepeatState::Off.set_start(30.0, duration),
+                Pending { a: 30.0 }
+            );
+            for state in [
+                AbRepeatState::Off,
+                AbRepeatState::APending { a: 0.0 },
+                AbRepeatState::Active { a: 0.0, b: 8.0 },
+            ] {
+                assert_eq!(
+                    state.set_end(30.0, duration),
+                    Active {
+                        a: 0.0,
+                        b: 30.0,
+                        seek_to_a: true
+                    }
+                );
+            }
+        }
     }
 }

@@ -2080,6 +2080,9 @@ pub enum KeyAction {
     VideoAudioEffectsToggle,
     VideoLoop,
     VideoAbRepeat,
+    VideoAbRepeatSetStart,
+    VideoAbRepeatSetEnd,
+    VideoAbRepeatClear,
     VideoSpeedUp,
     VideoSpeedDown,
     VideoSpeedReset,
@@ -2817,6 +2820,9 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::VideoAudioEffectsToggle,
     KeyAction::VideoLoop,
     KeyAction::VideoAbRepeat,
+    KeyAction::VideoAbRepeatSetStart,
+    KeyAction::VideoAbRepeatSetEnd,
+    KeyAction::VideoAbRepeatClear,
     KeyAction::VideoSpeedUp,
     KeyAction::VideoSpeedDown,
     KeyAction::VideoSpeedReset,
@@ -5277,6 +5283,9 @@ impl KeyAction {
             VideoAudioEffectsToggle => "VideoAudioEffectsToggle",
             VideoLoop => "VideoLoop",
             VideoAbRepeat => "VideoAbRepeat",
+            VideoAbRepeatSetStart => "VideoAbRepeatSetStart",
+            VideoAbRepeatSetEnd => "VideoAbRepeatSetEnd",
+            VideoAbRepeatClear => "VideoAbRepeatClear",
             VideoSpeedUp => "VideoSpeedUp",
             VideoSpeedDown => "VideoSpeedDown",
             VideoSpeedReset => "VideoSpeedReset",
@@ -6177,6 +6186,9 @@ impl KeyAction {
             VideoAudioEffectsToggle => "音響調整 (mIV Sound・VST3) の効果を一時的にオン・オフする",
             VideoLoop => "動画のループ方式を順に切り替える",
             VideoAbRepeat => "A-B リピートの A・B を決める / 解除する",
+            VideoAbRepeatSetStart => "A-B リピートの始点 (A) を今の位置にする",
+            VideoAbRepeatSetEnd => "A-B リピートの終点 (B) を今の位置にする",
+            VideoAbRepeatClear => "A-B リピートを解除する",
             VideoSpeedUp => "再生速度を上げる",
             VideoSpeedDown => "再生速度を下げる",
             VideoSpeedReset => "再生速度を x1 に戻す",
@@ -6865,6 +6877,9 @@ impl KeyAction {
             | VideoAudioEffectsToggle
             | VideoLoop
             | VideoAbRepeat
+            | VideoAbRepeatSetStart
+            | VideoAbRepeatSetEnd
+            | VideoAbRepeatClear
             | VideoSpeedUp
             | VideoSpeedDown
             | VideoSpeedReset
@@ -7548,6 +7563,9 @@ impl KeyAction {
             | VideoAudioEffectsToggle
             | VideoLoop
             | VideoAbRepeat
+            | VideoAbRepeatSetStart
+            | VideoAbRepeatSetEnd
+            | VideoAbRepeatClear
             | VideoSpeedUp
             | VideoSpeedDown
             | VideoSpeedReset
@@ -8246,6 +8264,7 @@ impl KeyAction {
             VideoAudioEffectsToggle => ChordList::one(Chord::shift(M)),
             VideoLoop => ChordList::one(Chord::key(L)),
             VideoAbRepeat => ChordList::one(Chord::shift(L)),
+            VideoAbRepeatSetStart | VideoAbRepeatSetEnd | VideoAbRepeatClear => ChordList::EMPTY,
             VideoSpeedUp => ChordList::one(Chord::key(CloseBracket)),
             VideoSpeedDown => ChordList::one(Chord::key(OpenBracket)),
             VideoSpeedReset | VideoSpeedCycle => ChordList::EMPTY,
@@ -13848,6 +13867,29 @@ mod tests {
                     chord.display_name()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn video_ab_repeat_individual_actions_ini_context_trigger_and_no_defaults() {
+        for (action, name) in [
+            (KeyAction::VideoAbRepeatSetStart, "VideoAbRepeatSetStart"),
+            (KeyAction::VideoAbRepeatSetEnd, "VideoAbRepeatSetEnd"),
+            (KeyAction::VideoAbRepeatClear, "VideoAbRepeatClear"),
+        ] {
+            assert!(KeyAction::all().contains(&action));
+            assert_eq!(action.ini_name(), name);
+            assert_eq!(KeyAction::parse_ini_name(name), Some(action));
+            assert_eq!(action.context(), KeyContext::FsVideo);
+            assert_eq!(action.trigger(), KeyTrigger::Press);
+            assert_eq!(action.default_chords().iter().count(), 0);
+            let keymap = Keymap::from_ini_str(&format!("[FsVideo]\n{name} = F16\n"));
+            assert!(keymap.warnings().is_empty());
+            let chords = vec![Chord::key(KeyName::F16)];
+            assert_eq!(keymap.effective_chords(action), chords);
+            let restored = Keymap::from_settings(&KeymapSettings::from_keymap(&keymap));
+            assert_eq!(restored.effective_chords(action), chords);
+            assert!(!ring_action_enum_names_from_source().contains(name));
         }
     }
 

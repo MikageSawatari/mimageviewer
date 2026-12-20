@@ -1732,7 +1732,7 @@ MainWorker 経路へ渡す。新しい設定・DB・viewer context の共有状�
 | [catalog-design.md](catalog-design.md) | サムネイルキャッシュ DB の詳細設計 |
 | [archive/performance-refactoring/thumbnail-memory-redesign.md](archive/performance-refactoring/thumbnail-memory-redesign.md) | サムネイルメモリ管理の背景経緯 |
 
-A-B リピート (§1.1143) の状態遷移と実効ループの優先順位は `video/ab_repeat.rs`、
+A-B リピート (§1.1143、§1.1169 の始点・終点・解除の個別操作を含む) の状態遷移と実効ループの優先順位は `video/ab_repeat.rs`、
 App の操作・連続再生との排他・共通境界 tick は `app/ab_repeat.rs` に置く。
 一時状態は `VideoPlayer` が所有し、保存・Remote IPC・viewer のウィンドウ制御には追加しない。
 

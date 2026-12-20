@@ -617,6 +617,9 @@ fn key_entry(action: KeyAction) -> Entry {
         | VideoAudioEffectsToggle
         | VideoLoop
         | VideoAbRepeat
+        | VideoAbRepeatSetStart
+        | VideoAbRepeatSetEnd
+        | VideoAbRepeatClear
         | VideoSpeedUp
         | VideoSpeedDown
         | VideoSpeedReset

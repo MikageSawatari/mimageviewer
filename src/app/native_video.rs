@@ -13313,7 +13313,13 @@ impl App {
             && !(action == KeyAction::VideoLoop
                 && (self.video_continuous_mode.is_enabled()
                     || !self.player_ab_repeat(fs_idx).is_off()))
-            && !(action == KeyAction::VideoAbRepeat && self.video_continuous_mode.is_enabled())
+            && !(matches!(
+                action,
+                KeyAction::VideoAbRepeat
+                    | KeyAction::VideoAbRepeatSetStart
+                    | KeyAction::VideoAbRepeatSetEnd
+                    | KeyAction::VideoAbRepeatClear
+            ) && self.video_continuous_mode.is_enabled())
     }
 
     pub(crate) fn execute_video_key_action(
@@ -13347,6 +13353,9 @@ impl App {
                     | KeyAction::VideoVolumeDown
                     | KeyAction::VideoLoop
                     | KeyAction::VideoAbRepeat
+                    | KeyAction::VideoAbRepeatSetStart
+                    | KeyAction::VideoAbRepeatSetEnd
+                    | KeyAction::VideoAbRepeatClear
                     | KeyAction::VideoSpeedUp
                     | KeyAction::VideoSpeedDown
                     | KeyAction::VideoSpeedReset
@@ -13653,6 +13662,21 @@ impl App {
             KeyAction::VideoMute => {
                 if self.toggle_video_session_mute_for_fs_idx(fs_idx) && surface == Native {
                     self.request_native_video_hud_repaint(ctx);
+                }
+            }
+            KeyAction::VideoAbRepeatSetStart => {
+                if !self.set_ab_repeat_start(ctx, fs_idx, surface) {
+                    return rejected();
+                }
+            }
+            KeyAction::VideoAbRepeatSetEnd => {
+                if !self.set_ab_repeat_end(ctx, fs_idx, surface) {
+                    return rejected();
+                }
+            }
+            KeyAction::VideoAbRepeatClear => {
+                if !self.clear_ab_repeat_by_user(fs_idx) {
+                    return rejected();
                 }
             }
             KeyAction::VideoAbRepeat => {
@@ -14536,6 +14560,48 @@ impl App {
                 );
                 hud_activity = false;
                 NativeVideoKeyOutcome::Action(KeyAction::VideoAbRepeat)
+            }
+            _ if !key.repeat
+                && self
+                    .keymap
+                    .matches_vk_action(KeyAction::VideoAbRepeatSetStart, &key) =>
+            {
+                self.execute_video_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoAbRepeatSetStart,
+                    VideoKeyActionSurface::Native,
+                );
+                hud_activity = false;
+                NativeVideoKeyOutcome::Action(KeyAction::VideoAbRepeatSetStart)
+            }
+            _ if !key.repeat
+                && self
+                    .keymap
+                    .matches_vk_action(KeyAction::VideoAbRepeatSetEnd, &key) =>
+            {
+                self.execute_video_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoAbRepeatSetEnd,
+                    VideoKeyActionSurface::Native,
+                );
+                hud_activity = false;
+                NativeVideoKeyOutcome::Action(KeyAction::VideoAbRepeatSetEnd)
+            }
+            _ if !key.repeat
+                && self
+                    .keymap
+                    .matches_vk_action(KeyAction::VideoAbRepeatClear, &key) =>
+            {
+                self.execute_video_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoAbRepeatClear,
+                    VideoKeyActionSurface::Native,
+                );
+                hud_activity = false;
+                NativeVideoKeyOutcome::Action(KeyAction::VideoAbRepeatClear)
             }
             // L: loop (4 段階サイクル: Off → Full → Chapter → Bookmark)
             _ if !key.repeat && self.keymap.matches_vk_action(KeyAction::VideoLoop, &key) => {
@@ -20616,6 +20682,46 @@ mod configurable_video_seek_dispatch_tests {
             app.player_ab_repeat(idx),
             AbRepeatState::Active { a: 2.0, b: 8.0 }
         );
+    }
+
+    #[test]
+    fn ab_repeat_individual_native_key_dispatch_rebound_and_no_repeat() {
+        use crate::video::AbRepeatState;
+        let (mut app, idx) = setup_seek_app();
+        app.settings.audio_normalize_enabled = false;
+        app.video_continuous_mode = crate::video::VideoContinuousMode::Off;
+        app.fs_video_player(idx)
+            .unwrap()
+            .set_playing_with_origin(false, crate::video::PlaybackStartOrigin::UserPlay);
+        app.keymap = crate::keymap::Keymap::from_ini_str(
+            "[FsVideo]\nVideoAbRepeatSetStart = F16\nVideoAbRepeatSetEnd = F17\nVideoAbRepeatClear = F18\n",
+        );
+        let ctx = egui::Context::default();
+        let mut key = crate::video::native_window::NativeVideoKeyEvent {
+            receipt: crate::mouse_seek_debug::test_receipt(1),
+            virtual_key: 0x7f,
+            scan_code: 0,
+            extended: false,
+            shift: false,
+            ctrl: false,
+            alt: false,
+            repeat: true,
+        };
+        for (vk, pos, expected) in [
+            (0x7f, 2.0, AbRepeatState::APending { a: 2.0 }),
+            (0x80, 8.0, AbRepeatState::Active { a: 2.0, b: 8.0 }),
+            (0x81, 3.0, AbRepeatState::Off),
+        ] {
+            app.fs_video_player(idx).unwrap().set_position_for_test(pos);
+            key.virtual_key = vk;
+            key.repeat = true;
+            let before = app.player_ab_repeat(idx);
+            app.dispatch_native_video_key_event(&ctx, idx, key);
+            assert_eq!(app.player_ab_repeat(idx), before);
+            key.repeat = false;
+            app.dispatch_native_video_key_event(&ctx, idx, key);
+            assert_eq!(app.player_ab_repeat(idx), expected);
+        }
     }
 
     #[test]
