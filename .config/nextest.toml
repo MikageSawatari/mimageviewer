@@ -61,7 +61,7 @@ slow-timeout = { period = "120s", terminate-after = 5 }
 # (section 1.908), including their CPU tests.
 # priority 90 starts this group right after the priority-100 tests above. In
 # name order its 2 slots sat idle mid-run and the backlog ran alone at the end
-# (2026-12-20 lib runs: last 195-263s with 10 of 12 slots idle); see
+# (2026-12-20 lib runs: only GPU tests ran for the last 157-218s); see
 # docs/test-speed-report.md, section 2026-12-20.
 [[profile.default.overrides]]
 filter = '''
