@@ -84,3 +84,75 @@ cargo test --manifest-path vendor/eframe/Cargo.toml --no-default-features --feat
   `section1119_missing_pass_window_preserves_unthrottled_policy`を追加した。
 
 今回もcargo・fmt・ビルド・テスト・コミット・他agent依頼は行っていない。
+
+## §3.5・実装レビュー1回目の対応 (81cc00e06 に対する実装、未検証)
+
+- §3.5の明示の一覧／移動の腕に、§3.4と同じ前面化関数を接続。
+  受付判定は閉じる側が返すboolを使う。close_fullscreen_for_destinationから
+  close_fullscreen_content_for_destinationの結果を伝え、入口では拒否条件を書き写さない。
+  表示遷移中のTerminalCloseも受付済みのtrueなので、現在のfullscreen_idxの有無を成功判定にしない。
+  ドライブ・保存したグループは既存のclose-to-completionの失敗／残存検査の後で呼ぶ。
+  Appの状態・待ち・追加repaintは足さない。閉じるだけ／自動終了／普通の画像BSは不変。
+- P2: 外部ツール設定のテストを本物のnative結果配送とeguiメニュークリックへ変更。
+  dialog_entry拒否とpreferences-transfer保持によるopen_preferences_request拒否を分け、
+  戻るclose値とnative前面化回数を検査する。
+- P2: RepaintNextの判断をprivate handle_repaint_nextへ切り出し、偽WinitAppで
+  schedule_repaintと両方を駆動する。親のWindowIdを問い合わせること、期限を検査。
+  予約の計算・統合・schedule_redraw_requestsは不変。
+- P3: 木の構造とnative読みを別closureへ分離。pass自身を1回だけ読み、
+  immediateの直接の子だけnativeを読みながら再帰する。deferred・関係の無い枝は読まない。
+- P3: 最小化中のnormal rect読み取り失敗に[detached-placement]のログ1行を追加。
+
+| §3.5 入口 | 関数・呼び出し位置 (整形前) |
+|---|---|
+| BS コンテナのページ一覧 | handle_fs_navigation_with_render_perf内close_to_page_list腕、ui_fullscreen.rs:50293 |
+| native動画 FsBackToList | native key dispatchの当該腕、native_video.rs:14101 |
+| お気に入りpicker (smart folder含む) | confirm_gamepad_favorite_picker、gamepad_input.rs:6304 |
+| お気に入りslot・前後 | apply_ring_favorite_slot、gamepad_input.rs:8790 (cycleもここへ) |
+| 場所picker・リング | location_jump_nav、location_jump.rs:62 |
+| ドライブ・今のドライブのルート | prepare_drive_jump_input、drive_jump.rs:249 |
+| 保存したグループ | apply_ring_action_in_phaseのsaved_group腕、gamepad_input.rs:9203 |
+
+表以外の同種の追加入口は見つからなかった。
+§3.4と関数名を共有したまま、用途をコメントで補った。設計からの仕様変更は無い。
+
+追加・変更テスト (未実行、filter section1119_、既存のsection1463_も再確認対象):
+
+- section1119_back_to_list_activation_and_refused_close (追加: egui BS／native FsBackToList)
+- section1119_plain_image_backspace_returns_user_owner_without_reveal (追加)
+- section1119_navigation_to_main_activation_table (追加: favorite／location／drive／saved-group)
+- section1463_back_to_list_and_backspace_emit_no_return_owner (既存の期待維持、前面化0回を追加)
+- section1119_external_tools_native_and_egui_admission (本物の配送／クリックへ変更)
+- section1119_wrapper_queries_parent_for_direct_and_promoted_repaint (vendor追加)
+- section1119_pass_tree_uses_native_immediate_descendants (vendor変更:問い合わせの記録)
+- section1119_missing_pass_window_preserves_unthrottled_policy (vendor API追従)
+
+vendorはeframe package、--manifest-path vendor/eframe/Cargo.toml、--no-default-features、
+--features default_fonts,wgpu または default_fonts,glow、--lib section1119_。
+今回もcargo・fmt・ビルド・テスト・コミット・他agent依頼は未実施。新しいレビュー結果は未取得。
+
+### 受付結果の所有元の修正 (検証前)
+
+try_close_fullscreen／try_close_fullscreen_to_page_listが閉じる側の受付結果を返す。
+既存のclose_fullscreen／close_fullscreen_to_page_listは返値を捨てるunitのwrapperとして保ち、
+ページ一覧の準備・キャンセル・閉じる順序は維持した。
+BS・native FsBackToList・お気に入りpicker／slot・場所の入口は返値だけで前面化を判断する。
+ドライブ・保存したグループの完了判定と、既存テストの期待値は変更していない。
+今回もcargo・fmt・テスト・ビルド・コミット・他agent依頼は未実施。
+
+### eguiメニューのクリックfixtureの補強 (未実行)
+
+設計担当の結果: 本体関連560件中559件成功。外部ツール設定のegui腕がclose=falseで失敗。
+当該テストは.pngの関連付け一覧をWindowsから実際に列挙し、全候補の末尾の設定ボタンを
+固定サイズのharnessで座標クリックしていた。kittestのNode::clickはAccessKit操作ではなく
+ノードのbounds中央へのPointerMoved／press／releaseであり、ラベル検索だけでは
+画面内・メニュー内にあることを保証できない。これはfixtureの環境依存の不備。
+ただし、今回の失敗時のrectや関連付け件数は記録されておらず、実際に領域外だったとは未確定。
+
+関連付けキャッシュへ既知の1件を入れ、Shell列挙に依存しないfixtureに変更した。
+クリック前はharness.runでlayout／repaintを完了させ、header展開後もメニュー所有が続くこと、
+設定ボタン全体がviewportとメニュー内にあること、受付状態が変わらないことを検査する。
+設定の選択後は所有の消費も検査し、返るclose／環境設定の表示／前面化回数の期待は維持する。
+Vecへの記録は各show_fs_context_menuの直後なので、返値を取り逃して最後のフレームだけを
+見ていたわけではない。製品の選択後の閉じる判定は変更していない。
+修正後のcargo／fmt／テスト／ビルドは未実施。解消確認は設計担当の再実行に残る。

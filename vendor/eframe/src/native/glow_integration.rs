@@ -2332,9 +2332,9 @@ fn pass_draws_visible_native_window(
     native_visible: impl Fn(&Viewport) -> Option<bool> + Copy,
 ) -> bool {
     id.is_none_or(|id| {
-        super::winit_integration::pass_draws_visible_window(viewports, id, |vp| {
-            (vp.ids, vp.class, native_visible(vp))
-        })
+        super::winit_integration::pass_draws_visible_window(
+            viewports, id, |vp| (vp.ids, vp.class), native_visible,
+        )
     })
 }
 

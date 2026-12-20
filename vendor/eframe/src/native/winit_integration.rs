@@ -36,33 +36,25 @@ pub fn sleep_if_invisible_or_minimized(window: Option<&Window>) {
 pub(super) fn pass_draws_visible_window<T>(
     viewports: &egui::OrderedViewportIdMap<T>,
     id: ViewportId,
-    describe: impl Fn(&T) -> (egui::ViewportIdPair, egui::ViewportClass, Option<bool>) + Copy,
+    structure: impl Fn(&T) -> (egui::ViewportIdPair, egui::ViewportClass) + Copy,
+    native_visible: impl Fn(&T) -> Option<bool> + Copy,
 ) -> bool {
-    let Some(viewport) = viewports.get(&id) else {
-        return true;
-    };
-    describe(viewport).2 != Some(false)
-        || native_subtree_has_visible_window(viewports, id, describe)
+    let Some(viewport) = viewports.get(&id) else { return true; };
+    native_visible(viewport) != Some(false)
+        || immediate_descendant_has_visible_window(viewports, id, structure, native_visible)
 }
 
-/// Unlike the pass itself, a missing descendant HWND is never visibility evidence.
-fn native_subtree_has_visible_window<T>(
+fn immediate_descendant_has_visible_window<T>(
     viewports: &egui::OrderedViewportIdMap<T>,
     id: ViewportId,
-    describe: impl Fn(&T) -> (egui::ViewportIdPair, egui::ViewportClass, Option<bool>) + Copy,
+    structure: impl Fn(&T) -> (egui::ViewportIdPair, egui::ViewportClass) + Copy,
+    native_visible: impl Fn(&T) -> Option<bool> + Copy,
 ) -> bool {
-    let Some(viewport) = viewports.get(&id) else {
-        return false;
-    };
-    if describe(viewport).2 == Some(true) {
-        return true;
-    }
     viewports.values().any(|child| {
-        let (ids, class, _) = describe(child);
-        ids.this != id
-            && ids.parent == id
-            && class == egui::ViewportClass::Immediate
-            && native_subtree_has_visible_window(viewports, ids.this, describe)
+        let (ids, class) = structure(child);
+        ids.this != id && ids.parent == id && class == egui::ViewportClass::Immediate
+            && (native_visible(child) == Some(true)
+                || immediate_descendant_has_visible_window(viewports, ids.this, structure, native_visible))
     })
 }
 
@@ -380,24 +372,32 @@ mod section1119_tests {
                 metadata: egui::ViewportInfo { minimized: Some(false), occluded: Some(false), ..Default::default() },
             });
         }
-        let describe = |vp: &NativeViewport| (vp.ids, vp.class,
-            vp.native.map(|(visible, minimized)| visible && !minimized));
-        assert!(pass_draws_visible_window(&tree, root, describe)); // immediate grandchild
+        let describe = |vp: &NativeViewport| (vp.ids, vp.class);
+        let reads = std::cell::RefCell::new(Vec::new());
+        let native = |vp: &NativeViewport| {
+            reads.borrow_mut().push(vp.ids.this);
+            vp.native.map(|(visible, minimized)| visible && !minimized)
+        };
+        assert!(pass_draws_visible_window(&tree, root, describe, native)); // immediate grandchild
+        assert_eq!(reads.borrow().iter().filter(|id| **id == root).count(), 1);
+        assert!(!reads.borrow().contains(&deferred));
+        assert!(!reads.borrow().contains(&deferred_child));
+        reads.borrow_mut().clear();
         tree.remove(&grandchild);
-        assert!(!pass_draws_visible_window(&tree, root, describe)); // deferred branch excluded
-        assert!(pass_draws_visible_window(&tree, deferred, describe));
+        assert!(!pass_draws_visible_window(&tree, root, describe, native)); // deferred branch excluded
+        assert!(pass_draws_visible_window(&tree, deferred, describe, native));
         assert_eq!(tree[&child].metadata.visible(), Some(true));
         tree.get_mut(&child).unwrap().native = None;
-        assert!(!pass_draws_visible_window(&tree, root, describe)); // no HWND
+        assert!(!pass_draws_visible_window(&tree, root, describe, native)); // no HWND
         tree.get_mut(&child).unwrap().native = Some((true, false));
-        assert!(pass_draws_visible_window(&tree, root, describe));
+        assert!(pass_draws_visible_window(&tree, root, describe, native));
         tree.remove(&child);
-        assert!(!pass_draws_visible_window(&tree, root, describe)); // last visible child retired
+        assert!(!pass_draws_visible_window(&tree, root, describe, native)); // last visible child retired
         tree.get_mut(&root).unwrap().native = None;
-        assert!(pass_draws_visible_window(&tree, root, describe)); // absent pass HWND is unthrottled
-        assert!(!full_pass_should_sleep(pass_draws_visible_window(&tree, root, describe)));
+        assert!(pass_draws_visible_window(&tree, root, describe, native)); // absent pass HWND is unthrottled
+        assert!(!full_pass_should_sleep(pass_draws_visible_window(&tree, root, describe, native)));
         tree.remove(&root);
-        assert!(pass_draws_visible_window(&tree, root, describe)); // absent pass mapping too
-        assert!(!full_pass_should_sleep(pass_draws_visible_window(&tree, root, describe)));
+        assert!(pass_draws_visible_window(&tree, root, describe, native)); // absent pass mapping too
+        assert!(!full_pass_should_sleep(pass_draws_visible_window(&tree, root, describe, native)));
     }
 }

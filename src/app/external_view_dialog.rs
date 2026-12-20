@@ -25,6 +25,7 @@ impl App {
         false
     }
 
+    // Shared by root dialogs and accepted navigation to the main list.
     pub(crate) fn reveal_minimized_main_for_root_dialog(&mut self, ctx: &egui::Context) {
         #[cfg(windows)]
         if self.external_view_main_return_now(ctx) == external_open::MainReturn::Minimize {
@@ -234,6 +235,29 @@ pub(crate) mod test_effects {
                 false
             }
         })
+    }
+
+    pub(crate) fn refuse_close(app: &mut App, root: &std::path::Path) {
+        let folder = root.join("section1119-close-refusal");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut builder =
+            crate::book_append_undo::AppendReceiptBuilder::begin(root, &folder, "test".into())
+                .unwrap();
+        let page = folder.join("page.png");
+        std::fs::write(&page, b"page").unwrap();
+        builder.record(&page).unwrap();
+        let receipt = crate::book_append_undo::BookAppendUndoReceipt {
+            files: builder.finish().unwrap(),
+            operation_id: 1119,
+            source_context: app.projected_viewer_context_id(),
+            accepted_revision: app.book_append_undo_revision,
+        };
+        let (_, rx) = std::sync::mpsc::channel();
+        app.book_op_pending = Some(crate::books::BookOpPending {
+            rx,
+            intent: crate::books::BookOpIntent::UndoAppend { receipt },
+            shelf_scope: None,
+        });
     }
 
     pub(crate) struct Scope;

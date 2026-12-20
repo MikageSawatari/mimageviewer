@@ -68,7 +68,11 @@ impl App {
                         geometry::read_outer_rect(hwnd)
                     },
                     if iconic {
-                        geometry::read_normal_outer_rect(hwnd)
+                        let normal = geometry::read_normal_outer_rect(hwnd);
+                        if normal.is_none() {
+                            crate::logger::log("[detached-placement] minimized main normal rect unavailable; using fixed default seed");
+                        }
+                        normal
                     } else {
                         None
                     },

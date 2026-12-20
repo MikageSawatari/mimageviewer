@@ -54,7 +54,9 @@ impl App {
             return None;
         }
         if self.projected_viewer_session_open() {
-            self.close_fullscreen();
+            if self.try_close_fullscreen() {
+                self.reveal_minimized_main_for_root_dialog(ctx);
+            }
         }
         self.bump_input_seq(source, Some(&format!("location_jump={target:?}")));
         ctx.request_repaint();

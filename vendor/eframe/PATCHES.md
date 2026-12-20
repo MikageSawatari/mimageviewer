@@ -198,6 +198,10 @@ native/run.rs・scheduler・root製品graph・双方のlockは不変。追加rep
 各backendの実WindowId対応表からpassを解決し、そのpass自身とimmediate子孫の
 is_visible／is_minimizedを読む。deferredの枝は別pass、子孫のWindow無しは可視の根拠にしない。
 metadataのvisibleは使わない。
+構造の親ID／classとnative状態の読みは分離し、pass自身を1回だけ読み、
+そのpassに属するimmediate子孫だけを問い合わせる。deferred／無関係の窓は読まない。
+RepaintNext格上げの判断はevent loop非依存のprivate関数から同じschedulerへ渡し、
+偽WinitAppで親WindowIdへの問い合わせと予約期限を検査する。
 pass自身のWindow無し・WindowId対応無し・running無しは旧動作どおり間引かず眠らない。
 窓の有るpass自身がhidden／minimizedの場合だけimmediate子孫を調べる。
 予約とFull終端のsleepは実WindowId対応表から同じ定義を使う。

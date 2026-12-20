@@ -459,9 +459,15 @@ impl App {
     }
 
     pub(crate) fn close_fullscreen_to_page_list(&mut self) {
+        let _ = self.try_close_fullscreen_to_page_list();
+    }
+
+    /// Preserve page-list preparation and report the close owner's acceptance.
+    #[must_use]
+    pub(crate) fn try_close_fullscreen_to_page_list(&mut self) -> bool {
         self.cancel_main_fullscreen_close_return_scan();
         self.accept_current_page_list_request();
-        self.close_fullscreen();
+        self.try_close_fullscreen()
     }
 
     /// Tray's existing media/session gate calls this only for main still fullscreen.

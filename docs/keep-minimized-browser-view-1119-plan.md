@@ -482,3 +482,9 @@ Astra の実装レビュー + agy → 関連テストと lib 全件 → build-de
 受付成功後のメイン専用ダイアログの前面化を実装。背景rectは§3.2の判断どおり不変。
 今回の指示によりcargo・fmt・ビルド・実機・他agent依頼・コミットは未実施。
 実装の独立レビュー結果は未取得。[入口とテストの一覧](keep-minimized-browser-view-1119-implementation.md)。
+
+### 実装レビュー1回目の指摘への対応 (検証前)
+
+§3.5の各入口と§11.4のP2・P3を実装した。
+[入口・テスト・実装判断](keep-minimized-browser-view-1119-implementation.md)を参照。
+今回のcargo／fmt／テスト／ビルドは指示により未実施。再レビュー結果は未取得。

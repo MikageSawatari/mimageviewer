@@ -10221,3 +10221,13 @@ vendor eframeの予約／Full終端sleepに使うpass単位のnative可視性、
 既存の所有境界で入力・判断を正し、Appの状態・時間窓・retry・追加repaint・一括resetは足さない。
 背景rect・閉じる方針・トレイ復帰・UI／surface paintの資格は不変。
 ファイル・入口・テストは [実装引き継ぎ](keep-minimized-browser-view-1119-implementation.md)。
+
+### 2026-12-20: §1.1119 §3.5 と実装レビュー1回目の指摘への対応 (検証前)
+
+[正本 §3.5・§11.4](keep-minimized-browser-view-1119-plan.md)の指示に従い、
+一覧・別の場所へ移る明示の判断で、既存の最小化中のメインへのnative前面化を共有する。
+閉じるだけ・普通の画像のBS・自動終了の分類は維持。表示遷移中のTerminalCloseは
+受付済みの閉じる要求として扱い、新しいpendingや待ちを作らない。
+vendorでは構造の探索とnative読みを分け、scheduler配線のheadless回帰を補強した。
+[変更箇所とテスト](keep-minimized-browser-view-1119-implementation.md)を参照。
+今回のcargo・fmt・テスト・ビルドは未実施。再レビュー結果は未取得。

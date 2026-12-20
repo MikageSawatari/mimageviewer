@@ -475,7 +475,7 @@ fn section1119_root_dialog_activation_linked_and_projected_context() {
             app.window_visible = visible;
             let scope = crate::app::root_dialog_test_effects::Scope::new();
             let ctx = egui::Context::default();
-            let mut check = |owner: &mut App| {
+            let check = |owner: &mut App| {
                 owner.fullscreen_idx = Some(0);
                 owner.viewer_presentation = ViewerPresentation::DetachedWindow;
                 owner.show_favorites_editor = refused;
