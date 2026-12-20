@@ -11972,14 +11972,53 @@ fn feedback_toast_layer_id(drawing_surface: crate::app::ActionSurface) -> egui::
     egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique(id))
 }
 
+fn feedback_toast_margin(full_rect: egui::Rect) -> f32 {
+    // Keep the usual 20pt whenever at least one point of content fits.
+    20.0_f32.min((full_rect.width() - 1.0).max(0.0) * 0.5)
+}
+
+fn feedback_toast_text_bounds(full_rect: egui::Rect) -> (f32, egui::Vec2) {
+    let available = (full_rect.width() - 2.0 * feedback_toast_margin(full_rect)).max(0.0);
+    let padding = egui::vec2(16.0_f32.min(available * 0.25), 10.0);
+    ((available - 2.0 * padding.x).clamp(1.0, 720.0), padding)
+}
+
+fn feedback_toast_layout(
+    painter: &egui::Painter,
+    text: &str,
+    full_rect: egui::Rect,
+) -> (std::sync::Arc<egui::Galley>, egui::Vec2) {
+    let (width, padding) = feedback_toast_text_bounds(full_rect);
+    let font = egui::FontId::proportional(18.0);
+    let single = painter.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE);
+    if single.size().x <= width {
+        return (single, padding);
+    }
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, egui::Color32::WHITE, width);
+    // epaint's row-break candidates honor this even for an unbroken path.
+    job.wrap.break_anywhere = true;
+    (painter.layout_job(job), padding)
+}
+
+#[cfg(test)]
+#[path = "ui_fullscreen/feedback_toast_tests.rs"]
+mod feedback_toast_tests;
+
 fn feedback_toast_rect(
     full_rect: egui::Rect,
     toast_size: egui::Vec2,
     avoid_rect: Option<egui::Rect>,
 ) -> egui::Rect {
+    let margin = feedback_toast_margin(full_rect);
+    let toast_size = egui::vec2(
+        toast_size
+            .x
+            .min((full_rect.width() - 2.0 * margin).max(0.0)),
+        toast_size.y,
+    );
     let mut toast_rect = egui::Rect::from_min_size(
         egui::pos2(
-            full_rect.max.x - toast_size.x - 20.0,
+            full_rect.max.x - toast_size.x - margin,
             full_rect.min.y + 60.0,
         ),
         toast_size,
@@ -62466,13 +62505,8 @@ impl App {
                 .layer_id(toast_layer_id)
                 .max_rect(full_rect),
         );
-        let font = egui::FontId::proportional(18.0);
-        let galley =
-            toast_ui
-                .painter()
-                .layout_no_wrap(text.clone(), font.clone(), egui::Color32::WHITE);
+        let (galley, padding) = feedback_toast_layout(toast_ui.painter(), text, full_rect);
         let text_size = galley.size();
-        let padding = egui::vec2(16.0, 10.0);
         let toast_size = text_size + padding * 2.0;
 
         // 一覧では実測したチェック件数パネルの下へ逃がし、「選択解除」を覆わない。
@@ -62496,13 +62530,21 @@ impl App {
             8.0,
             egui::Color32::from_rgba_unmultiplied(30, 30, 30, alpha_u8),
         );
-        toast_ui.painter().text(
-            toast_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            text,
-            font,
-            egui::Color32::from_rgba_unmultiplied(255, 255, 255, (alpha * 255.0) as u8),
-        );
+        let text_pos = if galley.rows.len() == 1 {
+            egui::Align2::CENTER_CENTER
+                .anchor_size(toast_rect.center(), text_size)
+                .min
+        } else {
+            toast_rect.min + padding
+        };
+        toast_ui
+            .painter()
+            .with_clip_rect(toast_rect.intersect(full_rect))
+            .galley_with_override_text_color(
+                text_pos,
+                galley,
+                egui::Color32::from_rgba_unmultiplied(255, 255, 255, (alpha * 255.0) as u8),
+            );
 
         if let Some(action) = self.fs_feedback_toast_action.clone() {
             let resp = action.response(&toast_ui, toast_rect);

@@ -661,7 +661,7 @@ impl EffectKind {
             Self::Flow => LoopAnimEffect::Flow(FlowParams {
                 paths: Vec::new(),
                 distance: FLOW_DISTANCE.default,
-                blend: FlowBlend::Patchy,
+                blend: FlowBlend::Smooth,
                 cycles,
                 seed: 0,
             }),
