@@ -165,7 +165,7 @@ filter = '''
     | test(/^ui_dialogs::depth_addon::tests::(depth_addon_confirm_snapshot|depth_addon_preferences_snapshot)$/)
     | test(/^ui_dialogs::mangajanai_addon::tests::(mangajanai_trt_download_snapshot_small_light|mangajanai_trt_preferences_snapshot_dark)$/)
     | test(/^ui_dialogs::favorites_editor::tests::(favorites_full_outcomes_and_maintenance_snapshot_dark|similar_index_progress_snapshot_dark)$/)
-    | test(/^ui_dialogs::preferences::pages::fullscreen_manual_nav_wrap_setting_tests::(boundary_advance_1023_setting_snapshot_dark_advance|fullscreen_manual_nav_wrap_setting_snapshot_dark_on|fullscreen_manual_nav_wrap_setting_snapshot_light_off)$/)
+    | test(/^ui_dialogs::preferences::pages::fullscreen_manual_nav_wrap_setting_tests::(boundary_advance_1023_setting_snapshot_dark_advance|fullscreen_manual_nav_wrap_setting_snapshot_dark_on|fullscreen_manual_nav_wrap_setting_snapshot_light_off|section1069_manual_nav_wrap_setting_snapshot_dark_both_ways)$/)
     | test(/^ui_dialogs::preferences::pages::page_turn_animation_settings_tests::(page_turn_animation_settings_snapshot_dark_off|page_turn_animation_settings_snapshot_light_on|page_turn_animation_settings_snapshot_light_slide)$/)
     | test(=ui_dialogs::preferences::pages::tests::command_chords_catalog_snapshot_dark)
     | test(=ui_dialogs::preferences::pages::tests::command_filter_assigned_snapshot_dark)

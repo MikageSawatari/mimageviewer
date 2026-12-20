@@ -17980,6 +17980,29 @@ mod manual_nav_wrap_native_media_tests {
                     VideoKeyActionResult::Accepted(_)
                 ));
             }
+            // Single-page navigation resolves candidates asynchronously. Only the
+            // no-candidate completion dispatches the boundary to the book router.
+            // The worker can also complete in the handler's same-frame poll.
+            if let Some(pending) = app.media_navigation_pending.as_ref() {
+                assert!(matches!(
+                    pending.action,
+                    MediaNavigationAction::Manual {
+                        fs_idx: 0,
+                        delta: -1,
+                        landing: ManualMediaNavigationLanding::NativeVideo,
+                    }
+                ));
+                assert!(app.folder_nav_pending.is_none());
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while app.media_navigation_pending.is_some() {
+                app.poll_media_navigation_pending(&ctx);
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "previous media boundary did not settle"
+                );
+                std::thread::yield_now();
+            }
             let pending = app
                 .folder_nav_pending
                 .as_ref()

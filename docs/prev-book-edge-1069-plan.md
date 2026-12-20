@@ -337,6 +337,14 @@ if end_action.moves_folder_at(at_end):
 利用者の指示により cargo の build/check/test/fmt/clippy、コミット、確認用バイナリの作成は行っていない。
 自動検証・mutation・独立実装レビュー・実機確認は設計担当へ引き継ぐ。PNG は更新せず、両方向選択の snapshot テストを1件追加した。
 
+### 差戻し3件への対応 (基点963510360)
+
+設計担当がコンパイルの戻り値タプル参照・未使用importを修正し、fmt後に29件を実行。26件成功・3件失敗との報告を受けた。以下はコード調査とテスト/分類設定の修正で、本番コードは変更していない。実装担当によるcargo・再実行・コミットは無し。
+
+1. native previous: Single の `spread_page_nav(-1)` は Delta を返す。native handler はmedia resolverを起動し、その no-target 完了で `finish_manual_page_navigation_at_edge` へ進む。元テストはhandler直後にDFS要求を期待しており、非同期完了前だった。`native_video.rs` の同名テストで実resolverをpollし、同フレーム完了も許したうえでLast要求と追加入力の捨てを検査する。本番経路は設計どおりとのソース判断。
+2. close後の完了: Last は `finish_fullscreen_navigation_for_true_close` → `cancel_inflight_order_dependent_folder_nav` と `close_fullscreen` の共通取消対象に含まれる。しかし元テストは先にpollし、unique owner/受信口を `FolderNavResult` としてAppからローカルへ取り出していた。closeはApp内の受信口を取消すため、このローカルownerのtokenを取消さない。`folder_nav_request_is_current` の条件もConfigured/Last共通であり、通常Ctrl+↑でも同じ手順では移動先を採用する。製品callerはpollからapplyへ同じ同期処理内で進む。`boundary_backward_1069.rs` の元名のテストをConfigured/Last × 受信口保持/結果取り出し済みの比較へ変更した。保持中はtoken取消・一覧維持・再表示無し、取り出し済みの人工的な割り込みでは両方とも採用し、Configuredは先頭、Lastは末尾に一度だけ開くことを検査する。これはコードから導いた期待で、変更後テストの実行は設計担当待ち。
+3. 新snapshot: `.config/nextest.toml` にある同設定snapshot 3件のgpu分類regexへ新規1件を追加。`docs/gpu-test-groups.md` に理由を記録。テスト名とPNGは変更しない。nextest所属の実確認・PNG作成は設計担当待ち。
+
 ### 12.1 変更ファイルと要点
 
 - `src/settings.rs`、`settings_transfer.rs`: 既定 false の backward、4択の読み口、方向別/入口用の述語、転送の共通項目表。MCP は `app/agent_settings.rs` の `stage1_validate` を共有することを確認し、個別対応表は追加していない。

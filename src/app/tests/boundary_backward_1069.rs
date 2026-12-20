@@ -191,46 +191,80 @@ fn section1069_no_previous_book_retains_viewer_and_releases_lock_steps_and_reque
 
 #[test]
 fn section1069_close_retires_completed_previous_last_before_late_adoption() {
-    let mut env = phase_c_support::setup_app();
-    let (source, target, _) = configure_previous_fixture(&mut env, TargetKind::Folder);
-    let current = source.with_file_name("z-source");
-    std::fs::rename(source, &current).unwrap();
-    env.load_folder_and_finish_for_test(current.clone());
-    env.finish_page_identity_preparation_for_test();
-    env.fullscreen_idx = Some(0);
-    enable(&mut env);
-    let ctx = egui::Context::default();
-    previous(&mut env, &ctx);
-    let cancel = env.folder_nav_pending.as_ref().unwrap().cancel.clone();
-    // Explicit ordinary Ctrl navigation cannot join this Last owner's burst.
-    env.handle_fullscreen_ctrl_nav_context(&ctx, 0, true, false);
-    assert!(Arc::ptr_eq(
-        &cancel,
-        &env.folder_nav_pending.as_ref().unwrap().cancel
-    ));
-    assert_eq!(env.pending_folder_nav_steps, 0);
-    let result = wait_for_folder_result(&mut env, &ctx);
-    assert_eq!(result.target.as_ref().unwrap().logical_source(), target);
-    assert!(
-        result
-            .mode
-            .book_position()
-            .is_some_and(BookOpenPosition::is_last)
-    );
-    // The worker completed, but its result has not yet adopted the destination.
-    env.handle_fullscreen_close_request_immediate();
-    let items = env.items.clone();
-    let folder = env.effective_folder();
-    env.fullscreen_open_events_for_test.clear();
-    env.apply_folder_nav_result(&ctx, result);
-    assert_eq!(env.items, items);
-    assert_eq!(env.effective_folder(), folder);
-    assert!(env.fullscreen_idx.is_none());
-    assert!(env.fullscreen_open_events_for_test.is_empty());
-    assert!(!env.fs_nav_is_locked());
-    assert!(!env.fs_navigation_sequence_blocks_new_target());
-    assert!(env.folder_nav_pending.is_none());
-    assert_eq!(env.pending_folder_nav_steps, 0);
+    for landing in [FolderNavLanding::Configured, FolderNavLanding::Last] {
+        for result_taken in [false, true] {
+            let mut env = phase_c_support::setup_app();
+            let (source, target, _) = configure_previous_fixture(&mut env, TargetKind::Folder);
+            let current = source.with_file_name("z-source");
+            std::fs::rename(source, &current).unwrap();
+            env.load_folder_and_finish_for_test(current.clone());
+            env.finish_page_identity_preparation_for_test();
+            env.fullscreen_idx = Some(0);
+            enable(&mut env);
+            env.settings.book_nav_resume = crate::settings::ResumeMode::FromStart;
+            let ctx = egui::Context::default();
+            if landing == FolderNavLanding::Last {
+                previous(&mut env, &ctx);
+            } else {
+                env.handle_fullscreen_ctrl_nav_context(&ctx, 0, false, false);
+            }
+            let cancel = env.folder_nav_pending.as_ref().unwrap().cancel.clone();
+            if landing == FolderNavLanding::Last {
+                // Ordinary Ctrl navigation cannot join this Last owner's burst.
+                env.handle_fullscreen_ctrl_nav_context(&ctx, 0, true, false);
+                assert!(Arc::ptr_eq(
+                    &cancel,
+                    &env.folder_nav_pending.as_ref().unwrap().cancel
+                ));
+            }
+            assert_eq!(env.pending_folder_nav_steps, 0);
+            let result = result_taken.then(|| wait_for_folder_result(&mut env, &ctx));
+            if let Some(result) = result.as_ref() {
+                assert_eq!(result.target.as_ref().unwrap().logical_source(), target);
+                assert_eq!(
+                    result
+                        .mode
+                        .book_position()
+                        .is_some_and(BookOpenPosition::is_last),
+                    landing == FolderNavLanding::Last
+                );
+                assert!(env.folder_nav_pending.is_none());
+            }
+            env.handle_fullscreen_close_request_immediate();
+            assert!(env.fullscreen_idx.is_none());
+            assert_eq!(env.effective_folder(), Some(current.clone()));
+            env.fullscreen_open_events_for_test.clear();
+            if let Some(result) = result {
+                // poll moved the unique receiver/owner into this local result.
+                // A close cannot cancel a receiver no longer held by App. This
+                // artificial poll/close/apply interleaving also adopts for normal
+                // Ctrl+Up; Last must preserve that existing ownership behavior.
+                assert!(!cancel.load(Ordering::Relaxed));
+                env.apply_folder_nav_result(&ctx, result);
+                finish_reopen(&mut env, &ctx);
+                let expected = if landing == FolderNavLanding::Last {
+                    2
+                } else {
+                    0
+                };
+                assert_eq!(env.effective_folder(), Some(target.clone()));
+                assert_eq!(env.fullscreen_idx, Some(expected));
+                assert_single_last_open(&env, &target, expected);
+            } else {
+                // A real close while App still owns the receiver retires both
+                // Configured and Last, including a later worker completion.
+                assert!(cancel.load(Ordering::Relaxed));
+                assert!(env.poll_folder_nav().is_none());
+                assert_eq!(env.effective_folder(), Some(current));
+                assert!(env.fullscreen_idx.is_none());
+                assert!(env.fullscreen_open_events_for_test.is_empty());
+                assert!(!env.fs_nav_is_locked());
+                assert!(!env.fs_navigation_sequence_blocks_new_target());
+            }
+            assert!(env.folder_nav_pending.is_none());
+            assert_eq!(env.pending_folder_nav_steps, 0);
+        }
+    }
 }
 
 #[test]
