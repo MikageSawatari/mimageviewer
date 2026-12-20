@@ -886,7 +886,7 @@ mod tests {
     }
     fn assert_capped(frames: &[(f64, f64)]) {
         for pair in frames.windows(2) {
-            assert!(pair[1].1 - pair[0].1 + 1e-9 >= MIN_PUBLICATION_INTERVAL);
+            assert!(pair[1].1 - pair[0].1 + 1e-9 >= 1.0 / 60.0);
             assert!(pair[1].0 - pair[0].0 + 1e-9 >= FRAME_INTERVAL);
         }
     }
@@ -944,7 +944,7 @@ mod tests {
         assert!(frames[30].1 - frames[30].0 > 0.25);
         // Catch-up is bounded by the wall floor, but that floor is not carried
         // into due: a permanently shifted 30fps schedule fails these checks.
-        close(frames[31].1 - frames[30].1, MIN_PUBLICATION_INTERVAL);
+        close(frames[31].1 - frames[30].1, 1.0 / 60.0);
         for &(media, wall) in &frames[60..] {
             close(wall, media);
         }
