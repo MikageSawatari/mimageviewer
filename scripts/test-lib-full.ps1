@@ -16,7 +16,7 @@ if (-not $RepoRoot) { $RepoRoot = Join-Path $PSScriptRoot '..' }
 $RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path.TrimEnd('\', '/')
 $releaseOnlyPath = '.config/nextest-release-only.txt'
 $releaseOnlyNames = @()
-$exclusionDisplay = '; release-only exclusion disabled'
+$exclusionDisplay = ''
 if ($ExcludeReleaseOnly) {
     try {
         $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
@@ -107,7 +107,8 @@ if ($checkExit -ne 0) {
 }
 if ($ExcludeReleaseOnly) {
     $listArgs = @('nextest', 'list', '-p', 'mimageviewer', '--lib') + $featureArgs + @(
-        '--cargo-profile', $CargoProfile, '--ignore-default-filter', '--run-ignored', 'default',
+        '--cargo-profile', $CargoProfile, '--profile', $NextestProfile, '--color', 'never',
+        '--ignore-default-filter', '--run-ignored', 'default',
         '-E', $releaseOnlyExpression, '--message-format', 'oneline')
     $listExit = 1
     $listedNames = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
@@ -117,8 +118,12 @@ if ($ExcludeReleaseOnly) {
         $ErrorActionPreference = 'Continue'
         $global:LASTEXITCODE = 1
         & cargo @listArgs | ForEach-Object {
-            $words = $_.ToString().Trim() -split '\s+'
-            if ($words.Count -ge 2) { [void] $listedNames.Add($words[-1]) }
+            # Verbose output may append metadata; match names anywhere in the line.
+            # This also permits NEXTEST_VERBOSE without changing the environment.
+            $plainLine = [regex]::Replace($_.ToString(), '\x1b\[[0-9;]*m', '')
+            foreach ($word in ($plainLine -split '\s+')) {
+                if ($seen.Contains($word)) { [void] $listedNames.Add($word) }
+            }
         }
         $listExit = $global:LASTEXITCODE
     } catch { Write-Host "[test-lib-full] Cannot list release-only tests: $_" }
@@ -138,7 +143,7 @@ catch {
         $ErrorActionPreference = 'Continue'
         & cargo nextest run @selection @featureArgs --cargo-profile $CargoProfile --profile $NextestProfile --no-tests fail --ignore-default-filter --run-ignored default --retries 0 --no-fail-fast
         $fallbackExit = $global:LASTEXITCODE
-        if ($fallbackExit -eq 0) { Write-Host "[test-lib-full] PASS: nextest completed without a ledger$exclusionDisplay" }
+        if ($fallbackExit -eq 0 -and $ExcludeReleaseOnly) { Write-Host "[test-lib-full] PASS: nextest completed without a ledger$exclusionDisplay" }
         exit $fallbackExit
     } finally { Pop-Location }
 }
@@ -156,7 +161,6 @@ if ($key) {
         } else {
             $receipt = [ordered]@{
                 schema = 1; key = $key; source = $sourceId; environment = $environmentId
-                excluded_release_only = $releaseOnlyNames.Count
                 native_runtime = $runtimeId
                 command = $result.Command; features = $featureArgs; cargo_profile = $CargoProfile; nextest_profile = $NextestProfile
                 executed = $summary.Executed; passed = $summary.Passed; failed = $summary.Failed; skipped = $summary.Skipped
@@ -164,6 +168,7 @@ if ($key) {
                 completed_utc = [DateTime]::UtcNow.ToString('o'); exit_code = 0
                 junit = $run.JUnit; run_directory = $run.Directory
             }
+            if ($ExcludeReleaseOnly) { $receipt['excluded_release_only'] = $releaseOnlyNames.Count }
             [IO.File]::WriteAllText($receiptPath, ($receipt | ConvertTo-Json -Depth 8), (New-Object Text.UTF8Encoding($false)))
             Write-Host "[test-lib-full] receipt: $receiptPath"
         }
