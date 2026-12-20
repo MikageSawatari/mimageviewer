@@ -43,6 +43,21 @@ impl App {
             || self.global_search.pending.is_some()
             || self.stack_script_pending.is_some()
             || self.fs_nav_deferred_reopen_wait_active()
+            || self.archive_convert.is_some()
+            || self.saved_group_open.is_some()
+            || self.sidecar_restore.is_some()
+            || self.location_navigation_pending()
+            || self.smart_folder_transition.is_some()
+            || self.staged_smart_child_preflight_from_visible_scope()
+            || self.book_composition_permission.open_pending()
+            || self.fs_nav_after_pdf_enumerate.is_some()
+            || matches!(self.bookmark_view_state, Some(super::BookmarkViewState::Opening { .. }))
+            || self.top_level_grid_view.collection_session().is_some_and(|session| {
+                matches!(&session.load,
+                    super::top_level_grid_view::CollectionGridLoadState::RequestNeeded { installed: None, .. }
+                    | super::top_level_grid_view::CollectionGridLoadState::Snapshot { installed: None, .. }
+                    | super::top_level_grid_view::CollectionGridLoadState::Preparing { installed: None, .. })
+            })
     }
 
     pub(crate) fn open_help_ask(&mut self, ctx: &egui::Context) {
@@ -183,11 +198,16 @@ mod tests {
         assert!(!app.remote_connection_dialog_open());
     }
 
+    #[cfg(windows)]
     #[test]
     fn help_root_close_releases_window_before_tray_policy() {
         let mut app = super::super::setup_app_for_test();
         let ctx = egui::Context::default();
-        let (window, _commands, _events, lifetime) = crate::help_ask::test_window(None);
+        app.settings.minimize_to_tray_on_close = true;
+        app.tray_controller = Some(crate::tray::TrayController::controller_for_test());
+        let handle = crate::remote_ipc::session::SessionHandle::new();
+        let (window, _commands, _events, lifetime) =
+            crate::help_ask::test_window(Some(handle.try_local_modal_lease().unwrap()));
         app.help_ask = Some(window);
         let mut raw = egui::RawInput::default();
         raw.viewports
@@ -196,10 +216,31 @@ mod tests {
             .events
             .push(egui::ViewportEvent::Close);
         ctx.begin_pass(raw);
-        let _ = app.accept_root_lifecycle_before_frame(&ctx);
+        let snapshot = app.accept_root_lifecycle_before_frame(&ctx);
+        app.service_root_lifecycle_tray_checkpoint(&ctx, snapshot);
         assert!(app.help_ask.is_none());
         assert!(lifetime.exit.load(std::sync::atomic::Ordering::Acquire));
+        assert!(handle.try_local_modal_lease().is_some());
+        assert!(!app.window_visible);
         let _ = ctx.end_pass();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn help_admission_refuses_existing_detached_viewer() {
+        let mut app = super::super::setup_app_for_test();
+        let ctx = egui::Context::default();
+        app.build_active_context_for_test(
+            Some(1124),
+            super::super::DetachedSource::Image,
+            |viewer| {
+                viewer.fullscreen_idx = Some(0);
+                viewer.viewer_presentation = super::super::ViewerPresentation::DetachedWindow;
+            },
+        );
+        assert_eq!(app.help_ask_block(&ctx), Some(HelpAskBlock::Viewer));
+        app.open_help_ask(&ctx);
+        assert!(app.help_ask.is_none());
     }
 
     #[test]

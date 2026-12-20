@@ -14,6 +14,6 @@ For evaluation and alias regeneration, use the `export-help-index` binary
 from extraction; do not use `scripts/help-llm-eval/export_index.py` to parse
 new generated Rust. That parser predates the aliases field.
 
-The Python-reference score test in `src/tests.rs` is explicitly ignored until
-ClaudeCode fills the documented fixture scores. No tests or builds were run
-by the implementation owner for this change.
+The Python-reference score test in `src/tests.rs` contains fixed ranks and scores
+(1d3c76560); the hash reference is fixed in 225a78af8. The score test is enabled.
+No tests or builds were run by the implementation owner for these corrections.

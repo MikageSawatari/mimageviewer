@@ -211,6 +211,42 @@ fn open_normal(app: &mut App, source: &Path) {
     );
 }
 
+#[test]
+fn help_refuses_hidden_rar_probe_then_direct_open_completes() {
+    let mut app = setup_app();
+    configure(&mut app);
+    let (first, _) = fixture(&app, false);
+    load_settled_folder(&mut app, first.parent().unwrap().to_path_buf());
+    open_normal(&mut app, &first);
+    let ctx = egui::Context::default();
+    let deadline = Instant::now() + WORKER_TIMEOUT;
+    while app.archive_convert.is_none() {
+        app.settle_open_path_classification_for_test();
+        app.poll_collection_history_transition(&ctx);
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert!(!app.archive_convert_dialog_visible());
+    assert_eq!(
+        app.help_ask_block(&ctx),
+        Some(super::help_ask::HelpAskBlock::Opening)
+    );
+    let state = app.archive_convert.as_mut().unwrap();
+    let cancel = state.cancel.clone();
+    let completion = state.rx.recv_timeout(WORKER_TIMEOUT).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(completion).unwrap();
+    state.rx = rx;
+    app.open_help_ask(&ctx);
+    assert!(app.help_ask.is_none());
+    assert!(!cancel.load(std::sync::atomic::Ordering::Acquire));
+    wait_for_book(&mut app, &first);
+    assert_eq!(
+        app.archive_source_override.as_deref(),
+        Some(first.as_path())
+    );
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Entry {
     Normal,

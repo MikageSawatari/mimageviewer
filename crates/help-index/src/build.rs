@@ -383,11 +383,15 @@ pub fn match_aliases(pages: &[Page], json: &str) -> Result<AliasMatch, String> {
 pub fn load_aliases(pages: &[Page], path: &Path) -> Result<Aliases, String> {
     let json = fs::read_to_string(path).map_err(|e| format!("help aliases: {e}"))?;
     let result = match_aliases(pages, &json)?;
-    println!(
-        "cargo:warning=help aliases: {} stale, {} missing",
-        result.stale, result.missing
-    );
+    if let Some(warning) = alias_warning(result.stale, result.missing) {
+        println!("{warning}");
+    }
     Ok(result.aliases)
+}
+
+pub(crate) fn alias_warning(stale: usize, missing: usize) -> Option<String> {
+    (stale != 0 || missing != 0)
+        .then(|| format!("cargo:warning=help aliases: {stale} stale, {missing} missing"))
 }
 
 pub fn export_json(pages: &[Page]) -> Result<String, String> {

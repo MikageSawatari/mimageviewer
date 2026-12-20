@@ -294,7 +294,7 @@
 # GridSearchNameMetadata = none ; 名前で検索: アイテム検索で探す
 # GridSearchNameLocal = none ; 名前で検索: この場所で絞り込む
 # GridUseNamePart = none ; 名前の一部を使う
-# GridHelpAskManual = none ; マニュアルに質問する
+# GridHelpAskManual = none ; マニュアルに質問する…
 # GridCopyImage = none ; 画像をクリップボードにコピー
 # GridCopyEditedImage = none ; 編集を反映した画像をコピー
 # GridRefBoardPlaceImage = none ; 付箋にする

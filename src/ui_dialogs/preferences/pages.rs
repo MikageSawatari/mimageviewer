@@ -6585,7 +6585,8 @@ fn ask_ai_preferences_menu_customization_lists_reorders_and_hides_command() {
     let command = MenuCommandId::HelpAskAi;
     let order = menu_layout_command_order(&layout, TopMenuId::Help);
     let index = order.iter().position(|id| *id == command).unwrap();
-    assert_eq!(order[index - 1], MenuCommandId::HelpOpenManual);
+    assert_eq!(order[index - 2], MenuCommandId::HelpOpenManual);
+    assert_eq!(order[index - 1], MenuCommandId::HelpAskManual);
     apply_menu_layout_edit(
         &mut layout,
         MenuLayoutEdit::MoveCommand(TopMenuId::Help, index, -1),

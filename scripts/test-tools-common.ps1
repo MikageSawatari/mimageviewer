@@ -532,7 +532,7 @@ function Get-MivFocusedPlan {
                 $selection = @('-p', $packageName)
                 if ($packageName -eq 'mimageviewer') { $selection += '--lib' }
                 if ($packageName -eq 'help-index') { $selection += @('--features', 'help-index/build') }
-                $filter = if ($packageName -eq 'mimageviewer') { 'test(/help_/) or test(/help_enter/)' } else { 'all()' }
+                $filter = if ($packageName -eq 'mimageviewer') { 'test(/help_/)' } else { 'all()' }
                 if ($seen.Add(($selection -join '|') + '|' + $filter)) {
                     $entries.Add([pscustomobject]@{ Path = $path; Selection = $selection; Filter = $filter })
                 }

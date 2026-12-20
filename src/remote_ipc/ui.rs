@@ -8878,5 +8878,15 @@ mod help_return_tests {
         app.remote_session_ui.last_control_return_sequence =
             handle.snapshot().control_return_sequence;
         assert!(!app.remote_help_return_pending());
+        let sequence = handle.snapshot().control_return_sequence;
+        app.remote_session_ui.pending_local_display = Some(PendingLocalDisplay {
+            acquisition_sequence: handle.snapshot().acquisition_sequence,
+            control_return_sequence: sequence,
+            view: ReloadedView::Other,
+        });
+        assert!(app.remote_help_return_pending());
+        app.open_help_ask(&egui::Context::default());
+        assert!(app.help_ask.is_none());
+        assert!(handle.try_local_modal_lease().is_some());
     }
 }

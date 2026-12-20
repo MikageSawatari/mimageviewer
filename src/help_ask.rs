@@ -176,13 +176,11 @@ fn run_session(
     lifetime: &WorkerLifetime,
     repaint: impl Fn(),
 ) {
-    let Some(Command::Configure(configure)) = commands.recv().ok() else {
-        return;
-    };
-    if lifetime.exit.load(Ordering::Acquire) {
-        return;
-    }
-    let index = INDEX.get_or_init(|| {
+    run_session_with_index(commands, events, lifetime, repaint, cached_index);
+}
+
+fn cached_index() -> &'static Bm25Index {
+    INDEX.get_or_init(|| {
         let start = std::time::Instant::now();
         crate::perf::event("help", "index_begin", None, 0, &[]);
         let index = Bm25Index::build(PAGES);
@@ -194,7 +192,23 @@ fn run_session(
             &[("ms", (start.elapsed().as_secs_f64() * 1000.0).into())],
         );
         index
-    });
+    })
+}
+
+fn run_session_with_index<'a>(
+    commands: Receiver<Command>,
+    events: Sender<Event>,
+    lifetime: &WorkerLifetime,
+    repaint: impl Fn(),
+    get_index: impl FnOnce() -> &'a Bm25Index,
+) {
+    let Some(Command::Configure(configure)) = commands.recv().ok() else {
+        return;
+    };
+    if lifetime.exit.load(Ordering::Acquire) {
+        return;
+    }
+    let index = get_index();
     if lifetime.exit.load(Ordering::Acquire) {
         return;
     }
@@ -219,6 +233,10 @@ fn run_session(
             continue;
         };
         let start = std::time::Instant::now();
+        crate::logger::log(format!(
+            "help: search request_id={request_id} chars={}",
+            question.chars().count()
+        ));
         let places = index
             .search(&question, &[], 1)
             .into_iter()
@@ -269,6 +287,9 @@ pub(crate) struct HelpAskWindow {
     lifetime: Arc<WorkerLifetime>,
     remote_lease: Option<crate::remote_ipc::session::LocalModalLease>,
     next_request: u64,
+    pub(crate) input_context: Option<egui::Context>,
+    #[cfg(test)]
+    drop_observer: Option<Arc<dyn Fn(&'static str) + Send + Sync>>,
 }
 
 impl HelpAskWindow {
@@ -288,6 +309,9 @@ impl HelpAskWindow {
             lifetime,
             remote_lease,
             next_request: 0,
+            input_context: Some(ctx.clone()),
+            #[cfg(test)]
+            drop_observer: None,
         };
         window.configure_if_decided();
         Ok(window)
@@ -321,6 +345,12 @@ impl HelpAskWindow {
             };
             match event {
                 Event::Ready(mode) => {
+                    if !matches!(
+                        self.phase,
+                        HelpAskPhase::Preparing | HelpAskPhase::PreparingWithQuestion { .. }
+                    ) {
+                        continue;
+                    }
                     if let Mode::SearchOnly(reason) = mode {
                         self.reason = reason;
                     }
@@ -348,8 +378,25 @@ impl HelpAskWindow {
 impl Drop for HelpAskWindow {
     fn drop(&mut self) {
         self.lifetime.terminate();
+        #[cfg(test)]
+        if let Some(observe) = &self.drop_observer {
+            observe("exit");
+        }
         self.session.close();
+        #[cfg(test)]
+        if let Some(observe) = &self.drop_observer {
+            observe("sender");
+        }
         self.remote_lease.take();
+        #[cfg(test)]
+        if let Some(observe) = &self.drop_observer {
+            observe("lease");
+        }
+        if let Some(ctx) = &self.input_context {
+            let id = input_id();
+            ctx.data_mut(|data| data.remove::<egui::text_edit::TextEditState>(id));
+            ctx.memory_mut(|memory| memory.surrender_focus(id));
+        }
     }
 }
 
@@ -379,11 +426,17 @@ pub(crate) fn test_window(
             lifetime: lifetime.clone(),
             remote_lease: lease,
             next_request: 0,
+            input_context: None,
+            drop_observer: None,
         },
         commands,
         events,
         lifetime,
     )
+}
+
+pub(crate) fn input_id() -> egui::Id {
+    egui::Id::unique("help_ask_input")
 }
 
 pub(crate) fn place_url(place: &SectionRef) -> String {
@@ -484,20 +537,74 @@ mod tests {
         let handle = crate::remote_ipc::session::SessionHandle::new();
         let lease = handle.try_local_modal_lease().unwrap();
         let (mut window, commands, _events, lifetime) = test_window(Some(lease));
+        let commands = Arc::new(std::sync::Mutex::new(commands));
+        let trace = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (observed, rx, owner, exit) = (
+            trace.clone(),
+            commands.clone(),
+            handle.clone(),
+            lifetime.clone(),
+        );
+        window.drop_observer = Some(Arc::new(move |stage| {
+            observed.lock().unwrap().push((
+                stage,
+                exit.exit.load(Ordering::Acquire),
+                matches!(
+                    rx.lock().unwrap().try_recv(),
+                    Err(mpsc::TryRecvError::Disconnected)
+                ),
+                owner.try_local_modal_lease().is_some(),
+            ));
+        }));
         window.phase = HelpAskPhase::Working { request_id: 1 };
         assert!(handle.try_local_modal_lease().is_none());
         drop(window);
         assert!(lifetime.exit.load(Ordering::Acquire));
         assert!(matches!(
-            commands.try_recv(),
+            commands.lock().unwrap().try_recv(),
             Err(mpsc::TryRecvError::Disconnected)
         ));
         assert!(handle.try_local_modal_lease().is_some());
+        assert_eq!(
+            *trace.lock().unwrap(),
+            [
+                ("exit", true, false, false),
+                ("sender", true, true, false),
+                ("lease", true, true, true),
+            ]
+        );
     }
 
+    #[cfg(windows)]
     #[test]
     fn help_diagnostics_do_not_retain_question_marker() {
         let marker = "HELP_PRIVATE_MARKER_1124";
+        let (tx, commands) = mpsc::channel();
+        let (events, _rx) = mpsc::channel();
+        tx.send(Command::Configure(Configure::SearchOnly(None)))
+            .unwrap();
+        tx.send(Command::Ask {
+            request_id: 1,
+            question: marker.into(),
+        })
+        .unwrap();
+        drop(tx);
+        let index = Bm25Index::build(&[]);
+        let (_, lines) = crate::logger::capture_for_test(|| {
+            run_session_with_index(
+                commands,
+                events,
+                &WorkerLifetime::default(),
+                || {},
+                || &index,
+            );
+        });
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("help: search request_id=1"))
+        );
+        assert!(lines.iter().all(|line| !line.contains(marker)));
         let metrics = serde_json::to_string(&search_metrics(
             marker.chars().count(),
             std::time::Duration::ZERO,
@@ -577,7 +684,39 @@ mod tests {
         let (events, results) = mpsc::channel();
         tx.send(Command::Configure(Configure::SearchOnly(None)))
             .unwrap();
-        run_session(rx, events, &lifetime, || panic!("closed session repaint"));
+        let builds = std::cell::Cell::new(0);
+        let index = Bm25Index::build(&[]);
+        run_session_with_index(
+            rx,
+            events,
+            &lifetime,
+            || panic!("closed session repaint"),
+            || {
+                builds.set(builds.get() + 1);
+                &index
+            },
+        );
+        assert_eq!(builds.get(), 0);
         assert!(results.try_recv().is_err());
+    }
+
+    #[test]
+    fn help_duplicate_ready_preserves_reason_in_idle_and_working() {
+        let (mut window, _commands, events, _) = test_window(None);
+        events.send(Event::Ready(Mode::SearchOnly(None))).unwrap();
+        window.poll();
+        for working in [false, true] {
+            if working {
+                window.input = "question".into();
+                assert!(window.submit());
+            }
+            events
+                .send(Event::Ready(Mode::SearchOnly(Some(
+                    SearchOnlyReason::LlmFailed,
+                ))))
+                .unwrap();
+            window.poll();
+            assert_eq!(window.reason, None);
+        }
     }
 }

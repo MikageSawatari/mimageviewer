@@ -41,6 +41,30 @@ fn tokens_match_python_ascii_words_and_cjk_runs() {
 
 #[test]
 fn bm25_empty_and_tie_order_are_stable() {
+    static TIES: &[HelpPage] = &[HelpPage {
+        id: "tie.html",
+        title: "same",
+        sections: &[
+            HelpSection {
+                id: "tie.html#z",
+                heading: "same",
+                parts: &["same"],
+                aliases: &[],
+            },
+            HelpSection {
+                id: "tie.html#a",
+                heading: "same",
+                parts: &["same"],
+                aliases: &[],
+            },
+        ],
+    }];
+    let hits = Bm25Index::build(TIES).search("same", &[], 1);
+    assert_eq!(hits[0].score, hits[1].score);
+    assert_eq!(
+        hits.iter().map(|h| h.section.id).collect::<Vec<_>>(),
+        ["tie.html#a", "tie.html#z"]
+    );
     let index = Bm25Index::build(FIXTURE);
     assert!(index.search("", &[], 1).is_empty());
     assert!(index.search("ZZZ", &[], 1).is_empty());
@@ -48,6 +72,46 @@ fn bm25_empty_and_tie_order_are_stable() {
     assert_eq!(
         index.search("読めない", &[], 1)[0].section.id,
         "a.html#size"
+    );
+}
+
+#[cfg(feature = "build")]
+#[test]
+fn manual_index_cards_remain_in_overview() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../htdocs/mimageviewer/manual/index.html");
+    let page =
+        crate::build::extract_page("index.html", &std::fs::read_to_string(path).unwrap()).unwrap();
+    let overview = page
+        .sections
+        .iter()
+        .find(|s| s.id == "index.html#0")
+        .unwrap()
+        .parts
+        .join("\n\n");
+    let ask = page
+        .sections
+        .iter()
+        .find(|s| s.id == "index.html#ask-manual")
+        .unwrap()
+        .parts
+        .join("\n\n");
+    assert!(overview.contains("現時点で把握している不具合と回避方法"));
+    assert!(!ask.contains("現時点で把握している不具合と回避方法"));
+    assert!(!ask.contains("バージョンごとの新機能"));
+}
+
+#[cfg(feature = "build")]
+#[test]
+fn alias_warning_only_reports_stale_or_missing() {
+    assert_eq!(crate::build::alias_warning(0, 0), None);
+    assert_eq!(
+        crate::build::alias_warning(1, 0).as_deref(),
+        Some("cargo:warning=help aliases: 1 stale, 0 missing")
+    );
+    assert_eq!(
+        crate::build::alias_warning(0, 2).as_deref(),
+        Some("cargo:warning=help aliases: 0 stale, 2 missing")
     );
 }
 

@@ -6,9 +6,7 @@ pub(crate) struct HelpUiAction {
     submit: bool,
 }
 
-fn input_id() -> egui::Id {
-    egui::Id::unique("help_ask_input")
-}
+use crate::help_ask::input_id;
 
 fn draw_window(
     ctx: &egui::Context,
@@ -169,6 +167,7 @@ impl crate::app::App {
         let Some(window) = self.help_ask.as_mut() else {
             return;
         };
+        window.input_context = Some(ctx.clone());
         if !window.poll() {
             self.help_ask.take();
             crate::logger::log("help: session disconnected");
@@ -246,6 +245,7 @@ mod tests {
             app.help_ask = Some(window);
             // Keep the sender alive and replace Shell with a no-op for link Enter.
             let mut h = crate::test_ui::builder()
+                .with_context_setup(|ctx| crate::ime_focus::install_ime_input_policy(ctx))
                 .with_size(egui::vec2(1093.0, 614.0))
                 .build_ui_state(
                     |ui, app: &mut crate::app::AppTestEnvForTest| {
@@ -294,14 +294,28 @@ mod tests {
         let mut app = crate::app::setup_app_for_test();
         let (window, commands, events, lifetime) = crate::help_ask::test_window(None);
         app.help_ask = Some(window);
-        let mut h = crate::test_ui::builder().build_ui_state(
-            |ui, app: &mut crate::app::AppTestEnvForTest| {
-                app.update_ime_state(ui.ctx());
-                app.show_help_ask_with(ui.ctx(), &mut |_| {});
-            },
-            app,
-        );
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(|ctx| crate::ime_focus::install_ime_input_policy(ctx))
+            .build_ui_state(
+                |ui, app: &mut crate::app::AppTestEnvForTest| {
+                    app.update_ime_state(ui.ctx());
+                    app.show_help_ask_with(ui.ctx(), &mut |_| {});
+                },
+                app,
+            );
         h.run_steps(6);
+        crate::ime_focus::request_singleline_focus_id(&h.ctx, input_id());
+        h.event(egui::Event::Ime(egui::ImeEvent::Enabled));
+        h.event(egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: "確定前".into(),
+            active_range_chars: None,
+        }));
+        h.run_steps(2);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        assert!(h.state().help_ask.is_some());
+        h.event(egui::Event::Ime(egui::ImeEvent::Disabled));
+        h.run_steps(2);
         h.key_press(egui::Key::Escape);
         h.run_steps(2);
         assert!(h.state().help_ask.is_none());
@@ -330,6 +344,84 @@ mod tests {
         assert!(lines.iter().all(|line| !line.contains(marker)));
         assert!(app.help_ask.is_none());
         assert!(lifetime.exit.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[test]
+    fn help_reopen_undo_cannot_restore_previous_question() {
+        let mut app = crate::app::setup_app_for_test();
+        let (mut window, _commands, events, _) = crate::help_ask::test_window(None);
+        window.phase = HelpAskPhase::Idle;
+        app.help_ask = Some(window);
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(|ctx| crate::ime_focus::install_ime_input_policy(ctx))
+            .build_ui_state(
+                |ui, app: &mut crate::app::AppTestEnvForTest| {
+                    app.update_ime_state(ui.ctx());
+                    app.show_help_ask_with(ui.ctx(), &mut |_| {});
+                },
+                app,
+            );
+        h.run_steps(6);
+        crate::ime_focus::request_singleline_focus_id(&h.ctx, input_id());
+        h.event(egui::Event::Text("PRIVATE_OLD_QUESTION".into()));
+        h.run_steps(10);
+        assert_eq!(
+            h.state().help_ask.as_ref().unwrap().input,
+            "PRIVATE_OLD_QUESTION"
+        );
+        assert!(egui::text_edit::TextEditState::load(&h.ctx, input_id()).is_some());
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        assert!(h.state().help_ask.is_none());
+        assert!(egui::text_edit::TextEditState::load(&h.ctx, input_id()).is_none());
+        assert_ne!(h.ctx.memory(|m| m.focused()), Some(input_id()));
+        let (mut window, _commands2, events2, _) = crate::help_ask::test_window(None);
+        window.phase = HelpAskPhase::Idle;
+        h.state_mut().help_ask = Some(window);
+        h.run_steps(6);
+        crate::ime_focus::request_singleline_focus_id(&h.ctx, input_id());
+        h.run_steps(2);
+        h.event(egui::Event::Key {
+            key: egui::Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::CTRL,
+        });
+        h.run_steps(2);
+        assert_eq!(h.state().help_ask.as_ref().unwrap().input, "");
+        drop((events, events2));
+    }
+
+    #[test]
+    fn help_disconnect_and_root_close_discard_text_state_and_focus() {
+        for root in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let ctx = egui::Context::default();
+            let (mut window, _commands, events, _) = crate::help_ask::test_window(None);
+            window.input_context = Some(ctx.clone());
+            egui::text_edit::TextEditState::default().store(&ctx, input_id());
+            ctx.memory_mut(|m| m.request_focus(input_id()));
+            app.help_ask = Some(window);
+            if root {
+                let mut raw = egui::RawInput::default();
+                raw.viewports
+                    .entry(egui::ViewportId::ROOT)
+                    .or_default()
+                    .events
+                    .push(egui::ViewportEvent::Close);
+                ctx.begin_pass(raw);
+                let _ = app.accept_root_lifecycle_before_frame(&ctx);
+                ctx.end_pass().drop_without_applying_deltas();
+                drop(events);
+            } else {
+                drop(events);
+                app.show_help_ask_with(&ctx, &mut |_| {});
+            }
+            assert!(app.help_ask.is_none());
+            assert!(egui::text_edit::TextEditState::load(&ctx, input_id()).is_none());
+            assert_ne!(ctx.memory(|m| m.focused()), Some(input_id()));
+        }
     }
     #[test]
     fn help_enter_only_submits_from_input_or_submit_button() {

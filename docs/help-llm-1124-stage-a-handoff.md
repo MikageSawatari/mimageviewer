@@ -1,5 +1,50 @@
 # §1.1124 段 A の実装引き渡し (2026-12-20)
 
+## 指摘への修正 (開始 HEAD 225a78af8)
+
+1. help_accepted_open_pending を book_structural_open_pending、saved_group_other_main_nav_pending、
+   folder_pane_reclick の受付一覧、MainListRequestKind、filename_stack_ui の location_navigation_pending と照合。
+   非表示 archive_convert 全体、コレクションの初回 RequestNeeded/Snapshot/Preparing (installed=None)、
+   staged smart child preflight、構成許可の open_pending、BookmarkViewState::Opening、saved_group_open、
+   sidecar_restore の所有、location navigation、smart_folder_transition、fs_nav_after_pdf_enumerate を追加した。
+   ListOrder と共通モーダル一覧は変更していない。
+   テストは rar_archive_cache_tests の help_refuses_hidden_rar_probe_then_direct_open_completes と
+   ui_dialogs/archive_convert の help_refuses_hidden_rar_probe_and_preserves_password_owner。
+2. search_nav_entry_inventory_tests の key_entry/menu_entry に明示で NoLocationChange を追加。
+   help_manual_key_and_menu_inventory_does_not_change_location を追加した。
+   KeyAction/MenuCommandId の利用箇所と網羅 match を rg で検索し、keymap の名前/context/trigger/default/全件表、
+   ui_main、context_menu、ui_tools_menu、operation_script、fullscreen の部分 match と設定保存の表も確認した。
+   新しい wildcard は追加していない。
+3. manual/index の ask-manual をカードと既存案内の後ろへ移動。
+   help-index の manual_index_cards_remain_in_overview で #0 と専用節の本文を検査する。
+4. keymap.ini.default の説明を MENU_LABEL と同じ末尾の省略記号付きにした。既存生成一致テストが対象。
+5. preferences/pages の ask_ai_preferences_menu_customization_lists_reorders_and_hides_command を
+   HelpOpenManual → HelpAskManual → HelpAskAi の順へ更新。
+6. HelpAskWindow が描画 Context を保持し、Drop で TextEditState と入力 focus を破棄。
+   helper の pending focus ではなく、その窓の入力 ID だけを対象にする。
+   help_reopen_undo_cannot_restore_previous_question と
+   help_disconnect_and_root_close_discard_text_state_and_focus を追加。
+7. Enter/Escape の handler harness に ImeInputPlugin の policy を登録。
+   help_handler_enter_input_link_close_and_ime、help_handler_escape_closes_without_submitting を更新し、
+   変換中 Escape では閉じず、変換終了後 Escape で閉じることを検査する。
+8. Ready は Preparing/PreparingWithQuestion からだけ採用し、重複通知は reason も変更しない。
+   help_duplicate_ready_preserves_reason_in_idle_and_working を追加。
+9. stale=missing=0 の warning を抑止。alias_warning_only_reports_stale_or_missing を追加。
+10. Drop の各区切りにテスト専用観測点を追加し、exit、sender、lease の実状態と順序を検査する。
+    help_drop_requests_exit_disconnects_and_releases_remote_lease を更新。
+    index factory を注入可能にし、help_session_close_before_configure_never_starts_index が呼出回数0を検査する。
+    help_diagnostics_do_not_retain_question_marker は実 session に目印を通し、logger capture と perf 用項目を検査する。
+    検索の通常ログは request_id と文字数のみ。
+    Remote の help_admission_waits_for_remote_return_consumption_and_releases_lease に pending_local_display の単独残留を追加。
+    help_admission_refuses_existing_detached_viewer を追加。
+    help_root_close_releases_window_before_tray_policy を tray ON/controller あり、lease あり、checkpoint 実行まで拡張。
+11. bm25_empty_and_tie_order_are_stable に同文・逆順 ID の専用 fixture を追加。
+12. Python 点数/順位・hash が固定済みで通常有効なことへ README と本書を更新。
+    focused filter を test(/help_/) に整理した。
+
+上記のテストは記述・更新だけで、実行していない。cargo、commit、他モデルへの依頼は行っていない。
+作業中に別名 JSON の差分が外部から現れたため、その差分を保持し、こちらでは編集していない。
+
 対象は `claude/help-llm-1124-v65`、開始 HEAD `8d03231ae`。
 実装差分であり、ビルド・テスト・整形・PNG 生成・比較は未実施。他の担当へのレビュー依頼も行っていない。
 cargo、commit、branch 切替、stash、reset は実行していない。
@@ -81,7 +126,8 @@ lease は段 A の全寿命で保持する。取得後に control_return_sequenc
 | root Close / トレイ | lifecycle の最初に help を drop | help_root_close_releases_window_before_tray_policy |
 
 テスト記述は入口での拒否・channel保持・代表的な保留要求の保存を対象にする。
-すべての非同期 producer の成功/パスワード完了を一つずつ流す網羅試験は追加していない。
+RAR の非表示走査を断った後の直接 open とパスワード要求の継続も追加した。
+すべての非同期 producer の成功/パスワード完了を一つずつ流す網羅試験ではない。
 
 ## 文書と検証担当への引き継ぎ
 
@@ -93,8 +139,9 @@ ui-snapshot-policy とマニュアル index のヘルプ使用節を更新した
 設計担当は整形、ビルド、下記テスト、MCP の既存期待値、focused selection の PowerShell テスト、snapshot の生成・比較を行う。
 既存ヘルプメニューの snapshot も比較する。検証用 binary の作成も設計担当側。
 
-残っている作業は A0 の別名差替えと検索品質の評価、Python fixture の順位・点数の埋め込み、PNG 生成と全検証。
-`bm25_python_fixture_scores_and_ranks` は TODO を残して ignored とした。
+残っている作業は A0 の別名差替えと検索品質の評価、PNG 生成と全検証。
+Python fixture の順位・点数は 1d3c76560、ハッシュの参照値は 225a78af8 で固定した。
+`bm25_python_fixture_scores_and_ranks` は有効になっている。
 旧 `export_index.py` は新しい生成物を読めないため、評価は共有 crate の `export-help-index` を使う。
 
 ## 追加テスト一覧 (すべて未実行)

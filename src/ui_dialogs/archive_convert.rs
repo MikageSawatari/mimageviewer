@@ -2712,6 +2712,51 @@ mod tests {
     }
 
     #[test]
+    fn help_refuses_hidden_rar_probe_and_preserves_password_owner() {
+        for (direct, suppressed) in [(true, false), (false, true)] {
+            let mut app = crate::app::setup_app_for_test();
+            let ctx = egui::Context::default();
+            let owner = app.archive_convert_context_id();
+            let mut state = state_for_password_resume(ArchivePasswordResume::Scan);
+            state.completion = ArchiveConvertCompletionPolicy::Navigation(owner);
+            state.allow_direct_read = direct;
+            state.suppress_confirm = suppressed;
+            state.phase = ArchiveConvertPhase::Scanning;
+            let cancel = state.cancel.clone();
+            let (tx, rx) = mpsc::channel();
+            state.rx = rx;
+            app.archive_convert = Some(Box::new(state));
+            assert!(!app.archive_convert_dialog_visible());
+            assert_eq!(format!("{:?}", app.help_ask_block(&ctx)), "Some(Opening)");
+            app.open_help_ask(&ctx);
+            assert!(app.help_ask.is_none());
+            assert!(!cancel.load(Ordering::Acquire));
+            assert!(
+                tx.send(ArchiveConvertMsg::ScanDone(Err(
+                    ConvertError::PasswordRequired
+                )))
+                .is_ok()
+            );
+            app.poll_archive_convert_messages(&ctx);
+            let state = app.archive_convert.as_ref().unwrap();
+            assert_eq!(state.completion.context(), owner);
+            assert!(matches!(
+                state.phase,
+                ArchiveConvertPhase::PasswordRequired {
+                    resume: ArchivePasswordResume::Scan,
+                    ..
+                }
+            ));
+            assert!(!cancel.load(Ordering::Acquire));
+            app.poll_archive_convert_messages(&ctx);
+            assert!(matches!(
+                app.archive_convert.as_ref().unwrap().phase,
+                ArchiveConvertPhase::PasswordRequired { .. }
+            ));
+        }
+    }
+
+    #[test]
     fn section1078_viewer_reopen_retirement_keeps_archive_worker_and_accepted_state() {
         for (phase, suppress_confirm) in [
             (ArchiveConvertPhase::Scanning, true),
