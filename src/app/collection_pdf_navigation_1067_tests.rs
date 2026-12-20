@@ -176,8 +176,7 @@ fn drive(
     let index = 0;
     app.selected = Some(index);
     app.fullscreen_idx = Some(index);
-    app.fs_viewport_shown = true;
-    app.fs_viewport_presentation = Some(app.viewer_presentation);
+    app.fs_viewport_output = app.shown_viewport_fixture_output(app.viewer_presentation);
     let texture = crate::app::source_texture_test_support::seed(app, ctx, index);
     app.record_page_dims_for_spread(index, (400, 600));
     if saved.is_some() {
@@ -1305,8 +1304,12 @@ fn legacy_archive_confirmation_cancel(action: ArchiveConfirmationAction) {
                     .unwrap();
                 owner.selected = Some(index);
                 owner.fullscreen_idx = Some(index);
-                owner.fs_viewport_shown = true;
-                owner.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+                owner.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+                    window_id: owner
+                        .detached_viewer_window_id()
+                        .or_else(|| owner.active_detached_window_id())
+                        .expect("fixture owns detached output"),
+                });
                 let texture = crate::app::source_texture_test_support::seed(owner, &ctx, index);
                 let source = viewer_snapshot(owner);
                 if action == ArchiveConfirmationAction::SlideshowOuter {
@@ -1593,8 +1596,15 @@ fn legacy_pdf_admission_refusal(action: PdfAdmissionRefusalAction) {
                 let grid = action == PdfAdmissionRefusalAction::OuterGrid;
                 owner.selected = Some(index);
                 owner.fullscreen_idx = (!grid).then_some(index);
-                owner.fs_viewport_shown = !grid;
-                owner.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+                owner.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+                    window_id: owner
+                        .detached_viewer_window_id()
+                        .or_else(|| owner.active_detached_window_id())
+                        .expect("fixture owns detached output"),
+                });
+                if grid {
+                    owner.fs_viewport_output = None;
+                }
                 let texture = (!grid)
                     .then(|| crate::app::source_texture_test_support::seed(owner, &ctx, index));
                 let source = viewer_snapshot(owner);

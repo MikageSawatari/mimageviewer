@@ -1,5 +1,5 @@
 //! CPU/egui state tests; no wgpu renderer, native application or input injection.
-use super::detached_window_manager::DetachedWindowPurpose;
+use super::detached_window_manager::{DetachedPlacementOrigin, DetachedWindowPurpose};
 use super::tests::phase_c_support::{AppTestEnv, setup_app};
 use super::*;
 use crate::detached_window_geometry::PhysicalWindowPlacement;
@@ -14,6 +14,27 @@ fn session_identity(app: &App) -> Option<(u64, DetachedSource, DetachedSessionCo
 fn fixture(
     purpose: DetachedWindowPurpose,
 ) -> (AppTestEnv, PhysicalWindowPlacement, PhysicalWindowPlacement) {
+    let seed = if purpose == DetachedWindowPurpose::Normal {
+        DetachedWindowSeed::normal(None)
+    } else {
+        let placement = setup_app().default_detached_viewer_window_placement();
+        external_seed(Some(placement))
+    };
+    fixture_with_seed(seed)
+}
+
+fn external_seed(placement: Option<PhysicalWindowPlacement>) -> DetachedWindowSeed {
+    DetachedWindowSeed::for_adoption(ViewerOpenAdoption::requested(ViewerOpenRequest::new(
+        ViewerOpenIntent::ExternalView {
+            placement,
+            main_return: crate::app::external_open::MainReturn::Keep,
+        },
+    )))
+}
+
+fn fixture_with_seed(
+    seed: DetachedWindowSeed,
+) -> (AppTestEnv, PhysicalWindowPlacement, PhysicalWindowPlacement) {
     let mut app = setup_app();
     app.settings.detached_viewer_enabled = true;
     app.settings.detached_viewer_open_images_in_window = false;
@@ -27,27 +48,23 @@ fn fixture(
     app.fullscreen_idx = Some(0);
     app.fs_cache.insert(0, FsCacheEntry::Failed);
     app.viewer_presentation = ViewerPresentation::DetachedWindow;
-    app.fs_viewport_shown = true;
-    app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
-    app.detached_window_manager
-        .create_with_purpose(
-            WINDOW,
-            true,
-            purpose,
-            crate::app::external_open::MainReturn::Keep,
-        )
+    app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached { window_id: WINDOW });
+    app.install_detached_window_seed(WINDOW, true, seed)
         .unwrap();
     app.begin_mounted_detached_session_for_test(WINDOW, DetachedSource::Image);
     let saved = app.default_detached_viewer_window_placement();
     let moved = PhysicalWindowPlacement {
         outer: crate::detached_window_geometry::PhysicalRect {
             left: saved.outer.left + 8,
-            right: saved.outer.right + 8,
+            right: saved.outer.right + 48,
+            bottom: saved.outer.bottom + 24,
             ..saved.outer
         },
         ..saved
     };
     assert!(App::detached_window_runtime_placement_is_usable(moved));
+    assert_ne!(moved.outer.width(), saved.outer.width());
+    assert_ne!(moved.outer.height(), saved.outer.height());
     app.settings.detached_viewer_window_physical_placement = Some(saved);
     app.set_detached_window_runtime_placement(WINDOW, moved, "browser818_fixture");
     (app, saved, moved)
@@ -66,47 +83,54 @@ fn has_main_focus(output: &egui::FullOutput) -> bool {
 
 #[test]
 fn browser818_close_policy_table_covers_every_purpose_and_typed_cause() {
-    for purpose in [
-        DetachedWindowPurpose::Normal,
-        DetachedWindowPurpose::BrowserView,
+    for placement_origin in [
+        DetachedPlacementOrigin::Saved,
+        DetachedPlacementOrigin::Requested,
     ] {
-        for cause in [
-            ViewerCloseCause::User,
-            ViewerCloseCause::DetachedToggle,
-            ViewerCloseCause::BrowserReplacement,
-            ViewerCloseCause::Replaced,
-            ViewerCloseCause::RemoteAcquire,
-            ViewerCloseCause::AppExit,
+        for purpose in [
+            DetachedWindowPurpose::Normal,
+            DetachedWindowPurpose::BrowserView,
         ] {
-            let owner = DetachedCloseOwner {
-                lease: App::detached_session_lease(WINDOW),
-                purpose,
-                main_return: crate::app::external_open::MainReturn::Keep,
-                cause,
-            };
-            assert_eq!(
-                owner.policy().save_placement,
-                purpose == DetachedWindowPurpose::Normal
-            );
-            let expected_focus = match (purpose, cause) {
-                (_, ViewerCloseCause::BrowserReplacement)
-                | (
-                    DetachedWindowPurpose::BrowserView,
-                    ViewerCloseCause::User | ViewerCloseCause::DetachedToggle,
-                ) => DetachedCloseFocus::Skip,
-                _ => DetachedCloseFocus::Existing,
-            };
-            assert_eq!(
-                owner.policy().main_focus,
-                expected_focus,
-                "{purpose:?}/{cause:?}"
-            );
+            for cause in [
+                ViewerCloseCause::User,
+                ViewerCloseCause::DetachedToggle,
+                ViewerCloseCause::BrowserReplacement,
+                ViewerCloseCause::Replaced,
+                ViewerCloseCause::RemoteAcquire,
+                ViewerCloseCause::AppExit,
+            ] {
+                let owner = DetachedCloseOwner {
+                    placement_origin,
+                    lease: App::detached_session_lease(WINDOW),
+                    purpose,
+                    main_return: crate::app::external_open::MainReturn::Keep,
+                    cause,
+                };
+                assert_eq!(
+                    owner.policy().save_placement,
+                    purpose == DetachedWindowPurpose::Normal
+                        || placement_origin == DetachedPlacementOrigin::Saved
+                );
+                let expected_focus = match (purpose, cause) {
+                    (_, ViewerCloseCause::BrowserReplacement)
+                    | (
+                        DetachedWindowPurpose::BrowserView,
+                        ViewerCloseCause::User | ViewerCloseCause::DetachedToggle,
+                    ) => DetachedCloseFocus::Skip,
+                    _ => DetachedCloseFocus::Existing,
+                };
+                assert_eq!(
+                    owner.policy().main_focus,
+                    expected_focus,
+                    "{purpose:?}/{cause:?}"
+                );
+            }
         }
     }
 }
 
 #[test]
-fn browser818_close_policy_esc_and_x_keep_owner_after_early_runtime_removal() {
+fn browser818_close_policy_browser_integration_esc_and_x_keep_owner_after_removal() {
     for purpose in [
         DetachedWindowPurpose::Normal,
         DetachedWindowPurpose::BrowserView,
@@ -163,7 +187,7 @@ fn browser818_close_policy_esc_and_x_keep_owner_after_early_runtime_removal() {
 }
 
 #[test]
-fn browser818_close_policy_browser_replacement_saves_only_normal_and_skips_focus() {
+fn browser818_close_policy_browser_integration_replacement_saves_only_normal_and_skips_focus() {
     for purpose in [
         DetachedWindowPurpose::Normal,
         DetachedWindowPurpose::BrowserView,
@@ -246,6 +270,7 @@ fn browser818_close_policy_passive_batch_captures_each_window_before_teardown() 
                 false,
                 DetachedWindowPurpose::BrowserView,
                 crate::app::external_open::MainReturn::Keep,
+                DetachedPlacementOrigin::Requested,
             )
             .unwrap();
         app.build_window_context_for_test(browser, |_| {});
@@ -259,6 +284,7 @@ fn browser818_close_policy_passive_batch_captures_each_window_before_teardown() 
                     false,
                     DetachedWindowPurpose::Normal,
                     crate::app::external_open::MainReturn::Keep,
+                    DetachedPlacementOrigin::Saved,
                 )
                 .unwrap();
             app.build_window_context_for_test(normal, |_| {});
@@ -292,6 +318,7 @@ fn browser818_close_policy_browser_close_preserves_sibling_binding_cache_and_pla
             false,
             DetachedWindowPurpose::Normal,
             crate::app::external_open::MainReturn::Keep,
+            DetachedPlacementOrigin::Saved,
         )
         .unwrap();
     let sibling = app.build_window_context_for_test(sibling_window, |owner| {
@@ -344,14 +371,42 @@ fn browser818_close_policy_browser_close_preserves_sibling_binding_cache_and_pla
 }
 
 #[test]
-fn browser818_close_policy_f11_round_trip_and_park_keep_purpose_and_saved_position() {
-    for purpose in [
-        DetachedWindowPurpose::Normal,
-        DetachedWindowPurpose::BrowserView,
+fn browser818_close_policy_f11_host_recreation_and_park_keep_creation_facts_and_saved_position() {
+    let placement = setup_app().default_detached_viewer_window_placement();
+    for seed in [
+        DetachedWindowSeed::normal(None),
+        external_seed(None),
+        external_seed(Some(placement)),
     ] {
-        let (mut app, saved, moved) = fixture(purpose);
+        let purpose = seed.purpose;
+        let (mut app, saved, moved) = fixture_with_seed(seed);
+        let placement_origin = app
+            .detached_window_manager
+            .runtime(WINDOW)
+            .unwrap()
+            .placement_origin();
         app.window_visible = true;
         app.set_detached_window_host_for_test(WINDOW, 0x8183);
+        let first = app
+            .detached_window_manager
+            .host_claim_alive(WINDOW)
+            .unwrap();
+        app.detached_window_manager.clear_hwnd(WINDOW);
+        app.set_detached_window_host_for_test(WINDOW, 0x8184);
+        assert_ne!(
+            app.detached_window_manager
+                .host_claim_alive(WINDOW)
+                .unwrap()
+                .incarnation,
+            first.incarnation
+        );
+        assert_eq!(
+            app.detached_window_manager
+                .runtime(WINDOW)
+                .unwrap()
+                .placement_origin(),
+            placement_origin
+        );
         let ctx = egui::Context::default();
         crate::app::detached_placement::with_host_geometry_for_test(
             WINDOW,
@@ -363,6 +418,13 @@ fn browser818_close_policy_f11_round_trip_and_park_keep_purpose_and_saved_positi
                 assert!(transition.target_borderless);
                 assert!(app.apply_detached_viewer_borderless_target(&ctx, transition, true));
                 assert!(app.detached_viewer_borderless_fullscreen);
+                assert_eq!(
+                    app.detached_window_manager
+                        .runtime(WINDOW)
+                        .unwrap()
+                        .placement_origin(),
+                    placement_origin
+                );
                 assert_eq!(
                     app.detached_window_manager
                         .runtime(WINDOW)
@@ -379,6 +441,13 @@ fn browser818_close_policy_f11_round_trip_and_park_keep_purpose_and_saved_positi
                 assert!(!transition.target_borderless);
                 assert!(app.apply_detached_viewer_borderless_target(&ctx, transition, true));
                 assert!(!app.detached_viewer_borderless_fullscreen);
+                assert_eq!(
+                    app.detached_window_manager
+                        .runtime(WINDOW)
+                        .unwrap()
+                        .placement_origin(),
+                    placement_origin
+                );
                 assert_eq!(app.detached_window_manager.placement(WINDOW), Some(moved));
             },
         );
@@ -388,6 +457,13 @@ fn browser818_close_policy_f11_round_trip_and_park_keep_purpose_and_saved_positi
             DetachedWindowState::Active,
         ] {
             app.transition_detached_window_state(WINDOW, state, "browser818_lifecycle");
+            assert_eq!(
+                app.detached_window_manager
+                    .runtime(WINDOW)
+                    .unwrap()
+                    .placement_origin(),
+                placement_origin
+            );
             assert_eq!(
                 app.detached_window_manager
                     .runtime(WINDOW)
@@ -402,6 +478,7 @@ fn browser818_close_policy_f11_round_trip_and_park_keep_purpose_and_saved_positi
             true,
             DetachedWindowPurpose::Normal,
             crate::app::external_open::MainReturn::Keep,
+            DetachedPlacementOrigin::Saved,
         );
         assert_eq!(creation.is_ok(), purpose == DetachedWindowPurpose::Normal);
         assert_eq!(
@@ -422,11 +499,15 @@ fn browser818_close_policy_f11_round_trip_and_park_keep_purpose_and_saved_positi
         app.finish_detached_close_owner(owner, "browser818_f11_close");
         assert_eq!(
             app.settings.detached_viewer_window_physical_placement,
-            Some(if purpose == DetachedWindowPurpose::Normal {
-                moved
-            } else {
-                saved
-            })
+            Some(
+                if purpose == DetachedWindowPurpose::Normal
+                    || placement_origin == DetachedPlacementOrigin::Saved
+                {
+                    moved
+                } else {
+                    saved
+                }
+            )
         );
     }
 }
@@ -557,6 +638,7 @@ fn browser818_toggle_root_targets_active_browser_but_mounted_normal_uses_its_own
             false,
             DetachedWindowPurpose::Normal,
             crate::app::external_open::MainReturn::Keep,
+            DetachedPlacementOrigin::Saved,
         )
         .unwrap();
     app.with_viewer_context(sibling, |owner| {
@@ -572,4 +654,80 @@ fn browser818_toggle_root_targets_active_browser_but_mounted_normal_uses_its_own
     app.toggle_detached_viewer_mode();
     assert!(app.settings.detached_viewer_enabled);
     assert_eq!(session_identity(&app), browser_session);
+}
+
+#[test]
+fn section1168_external_view_user_close_saves_only_unspecified_placement_including_maximized() {
+    for requested in [false, true] {
+        for maximized in [false, true] {
+            for os_close in [false, true] {
+                let placement = setup_app().default_detached_viewer_window_placement();
+                let seed = external_seed(requested.then_some(placement));
+                let (mut app, saved, mut moved) = fixture_with_seed(seed);
+                moved.maximized = maximized;
+                app.set_detached_window_runtime_placement(WINDOW, moved, "section1168_moved");
+                let owner = app
+                    .projected_detached_close_owner(ViewerCloseCause::User)
+                    .unwrap();
+                assert_eq!(owner.placement_origin, seed.placement_origin);
+                let ctx = egui::Context::default();
+                let output = ctx.run_pass(Default::default(), |ctx| {
+                    if os_close {
+                        assert!(matches!(
+                            app.accept_viewport_close_request(
+                                ctx,
+                                App::detached_image_window_viewport_id(WINDOW)
+                            ),
+                            eframe::ViewportCloseResponse::RetirementTransferred
+                        ));
+                    } else {
+                        app.handle_fullscreen_close_request();
+                    }
+                    assert!(app.detached_window_manager.runtime(WINDOW).is_none());
+                    app.finalize_closed_active_detached_viewport(
+                        ctx,
+                        App::detached_image_window_viewport_id(WINDOW),
+                        owner,
+                    );
+                    if !os_close {
+                        app.finish_detached_user_close_batch(ctx, &[owner], "section1168_close");
+                    }
+                });
+                assert_eq!(
+                    app.settings.detached_viewer_window_physical_placement,
+                    Some(if requested { saved } else { moved })
+                );
+                assert!(!has_main_focus(&output));
+                output.drop_without_applying_deltas();
+            }
+        }
+    }
+}
+
+#[test]
+fn section1168_creation_rejects_changed_placement_origin_without_mutation() {
+    for requested in [false, true] {
+        let mut app = setup_app();
+        let placement = app.default_detached_viewer_window_placement();
+        let seed = external_seed(requested.then_some(placement));
+        app.install_detached_window_seed(WINDOW, true, seed)
+            .unwrap();
+        app.install_detached_window_seed(WINDOW, true, seed)
+            .unwrap();
+        let before = app.detached_window_manager.placement(WINDOW);
+        let conflicting = external_seed((!requested).then_some(placement));
+        let error = app
+            .install_detached_window_seed(WINDOW, true, conflicting)
+            .unwrap_err();
+        assert_eq!(error.existing.2, seed.placement_origin);
+        assert_eq!(error.requested.2, conflicting.placement_origin);
+        assert_eq!(
+            app.detached_window_manager
+                .runtime(WINDOW)
+                .unwrap()
+                .placement_origin(),
+            seed.placement_origin
+        );
+        assert_eq!(app.detached_window_manager.placement(WINDOW), before);
+    }
 }

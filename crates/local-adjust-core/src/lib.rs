@@ -4977,7 +4977,7 @@ where
                 apply_tilt_shift(&image.pixels, image.width, image.height, *params)
             }
             LocalEffect::LensBlur(params) => {
-                apply_lens_blur(&image.pixels, image.width, image.height, *params)
+                apply_lens_blur(&image.pixels, image.width, image.height, *params, cancel)?
             }
             LocalEffect::BokehSprite(params) => {
                 apply_bokeh_sprite(&image.pixels, image.width, image.height, *params)
@@ -7347,82 +7347,312 @@ fn normalized_coord(value: usize, size: usize) -> f32 {
     }
 }
 
-fn apply_lens_blur(src: &[u8], width: usize, height: usize, params: LensBlurParams) -> Vec<u8> {
+const LENS_BLUR_BAND_HEIGHT: usize = 128;
+const LENS_BLUR_FIXED_SCALE: f32 = 4096.0;
+
+fn apply_lens_blur(
+    src: &[u8],
+    width: usize,
+    height: usize,
+    params: LensBlurParams,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<u8>> {
+    apply_lens_blur_banded(src, width, height, params, LENS_BLUR_BAND_HEIGHT, cancel)
+}
+
+fn apply_lens_blur_banded(
+    src: &[u8],
+    width: usize,
+    height: usize,
+    params: LensBlurParams,
+    band_height: usize,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<u8>> {
+    apply_lens_blur_banded_impl(src, width, height, params, band_height, cancel, |_| {})
+}
+
+// 帯完了の通知は、通常は空のクロージャ。試験では処理途中の取消を決定的に行う。
+fn apply_lens_blur_banded_impl(
+    src: &[u8],
+    width: usize,
+    height: usize,
+    params: LensBlurParams,
+    band_height: usize,
+    cancel: Option<&AtomicBool>,
+    mut band_completed: impl FnMut(usize),
+) -> Result<Vec<u8>> {
+    if !params.radius_px.is_finite() || !params.strength.is_finite() {
+        return Ok(src.to_vec());
+    }
     let radius = params.radius_px.clamp(0.0, 96.0);
     let strength = params.strength.clamp(0.0, 1.0);
     if width == 0 || height == 0 || radius <= 0.5 || strength <= f32::EPSILON {
-        return src.to_vec();
+        return Ok(src.to_vec());
     }
-
-    let offsets = lens_blur_offsets(radius, params.aperture, params.rotation_degrees);
-    if offsets.len() <= 1 {
-        return src.to_vec();
+    check_cancel(cancel)?;
+    let kernel = lens_blur_kernel(radius, params.aperture, params.rotation_degrees);
+    let area: f64 = kernel.iter().map(LensBlurKernelRow::area).sum();
+    if !area.is_finite() || area <= 0.0 {
+        return Ok(src.to_vec());
     }
-
-    let threshold = params.highlight_threshold.clamp(0.0, 0.999);
+    let inv_area_fixed = (1.0 / (area * LENS_BLUR_FIXED_SCALE as f64)) as f32;
+    let threshold = if params.highlight_threshold.is_finite() {
+        params.highlight_threshold.clamp(0.0, 0.999)
+    } else {
+        0.96
+    };
     let inv_highlight_range = 1.0 / (1.0 - threshold).max(0.001);
-    let highlight_boost = params.highlight_boost.clamp(0.0, 3.0);
+    let highlight_boost = if params.highlight_boost.is_finite() {
+        params.highlight_boost.clamp(0.0, 3.0)
+    } else {
+        0.0
+    };
     let mut out = src.to_vec();
-    for y in 0..height {
-        for x in 0..width {
-            let mut sum = [0.0_f32; 3];
-            for (dx, dy) in &offsets {
-                let si = nearest_pixel_index(width, height, x as f32 + *dx, y as f32 + *dy);
-                let r = src[si] as f32 / 255.0;
-                let g = src[si + 1] as f32 / 255.0;
-                let b = src[si + 2] as f32 / 255.0;
-                let luma = luma01(r, g, b);
-                let highlight = ((luma - threshold) * inv_highlight_range).clamp(0.0, 1.0);
-                let boost = 1.0 + highlight_boost * highlight.powf(1.5);
-                sum[0] += r * boost;
-                sum[1] += g * boost;
-                sum[2] += b * boost;
-            }
-
-            let inv_count = 1.0 / offsets.len() as f32;
-            let oi = (y * width + x) * 4;
-            for c in 0..3 {
-                let blurred = to_u8(sum[c] * inv_count);
-                out[oi + c] = lerp_u8(src[oi + c], blurred, strength);
-            }
-        }
+    let halo = radius.ceil() as usize;
+    for band_start in (0..height).step_by(band_height.max(1)) {
+        check_cancel(cancel)?;
+        let band_end = band_start.saturating_add(band_height.max(1)).min(height);
+        let input_start = band_start.saturating_sub(halo);
+        let input_end = band_end.saturating_add(halo).min(height);
+        // 全画像分を保持せず、最大 (128 + 2*ceil(radius)) 行だけを確保する。
+        let mut prefixes = vec![[0_u64; 3]; (width + 1) * (input_end - input_start)];
+        prefixes
+            .par_chunks_mut(width + 1)
+            .enumerate()
+            .try_for_each(|(row, prefix)| -> Result<()> {
+                check_cancel(cancel)?;
+                let start = (input_start + row) * width * 4;
+                for (x, px) in src[start..start + width * 4].chunks_exact(4).enumerate() {
+                    let rgb = [
+                        px[0] as f32 / 255.0,
+                        px[1] as f32 / 255.0,
+                        px[2] as f32 / 255.0,
+                    ];
+                    let highlight = ((luma01(rgb[0], rgb[1], rgb[2]) - threshold)
+                        * inv_highlight_range)
+                        .clamp(0.0, 1.0);
+                    let boost = 1.0 + highlight_boost * highlight.powf(1.5);
+                    for c in 0..3 {
+                        let fixed = (rgb[c] * boost * LENS_BLUR_FIXED_SCALE).round() as u64;
+                        // Q12 の丸め誤差は平均後も最大 255/(2*4096) < 0.032 階調。
+                        // 値は 0..=16384。累積は mod 2^64 で持ち、差も整数で取る。
+                        // 参照区間は最大193画素なので差は 193*16384 < 2^22、
+                        // 行の総和が一周しても差は正確で、整数演算の overflow で失敗しない。
+                        prefix[x + 1][c] = prefix[x][c].wrapping_add(fixed);
+                    }
+                }
+                Ok(())
+            })?;
+        out[band_start * width * 4..band_end * width * 4]
+            .par_chunks_mut(width * 4)
+            .enumerate()
+            .try_for_each(|(row, output)| -> Result<()> {
+                check_cancel(cancel)?;
+                let y = band_start + row;
+                for (x, px) in output.chunks_exact_mut(4).enumerate() {
+                    let mut sum = [0.0_f32; 3];
+                    for row in &kernel {
+                        let sy = (y as isize + row.dy).clamp(0, height as isize - 1) as usize;
+                        let start = (sy - input_start) * (width + 1);
+                        let prefix = &prefixes[start..start + width + 1];
+                        if let Some((a, b)) = row.full {
+                            let left = x as isize + a;
+                            let right = x as isize + b + 1;
+                            let li = left.clamp(0, width as isize) as usize;
+                            let ri = right.clamp(0, width as isize) as usize;
+                            let left_count = (right.min(0) - left.min(0)) as u64;
+                            let right_count =
+                                (right.max(width as isize) - left.max(width as isize)) as u64;
+                            for c in 0..3 {
+                                // 端画素の延長も整数のまま加算する。
+                                let total = prefix[ri][c].wrapping_sub(prefix[li][c])
+                                    + left_count * prefix[1][c].wrapping_sub(prefix[0][c])
+                                    + right_count
+                                        * prefix[width][c].wrapping_sub(prefix[width - 1][c]);
+                                sum[c] += total as f32;
+                            }
+                        }
+                        for &(dx, weight) in &row.edges {
+                            let k = (x as isize + dx).clamp(0, width as isize - 1) as usize;
+                            for c in 0..3 {
+                                sum[c] +=
+                                    weight * prefix[k + 1][c].wrapping_sub(prefix[k][c]) as f32;
+                            }
+                        }
+                    }
+                    for c in 0..3 {
+                        px[c] = lerp_u8(px[c], to_u8(sum[c] * inv_area_fixed), strength);
+                    }
+                }
+                Ok(())
+            })?;
+        band_completed(band_end);
     }
-    out
+    check_cancel(cancel)?;
+    Ok(out)
 }
 
-fn lens_blur_offsets(
+struct LensBlurKernelRow {
+    dy: isize,
+    full: Option<(isize, isize)>,
+    edges: Vec<(isize, f32)>,
+}
+
+impl LensBlurKernelRow {
+    fn area(&self) -> f64 {
+        self.full.map_or(0.0, |(a, b)| (b - a + 1) as f64)
+            + self.edges.iter().map(|&(_, w)| w as f64).sum::<f64>()
+    }
+}
+
+// 円弧の原始関数と画素正方形の半平面クリッピングで正確な被覆面積を求める。
+fn lens_blur_pixel_area(radius: f64, normals: &[(f64, f64)], dx: isize, dy: isize) -> f64 {
+    let (x, y) = (dx as f64, dy as f64);
+    if normals.is_empty() {
+        if (x.abs() - 0.5).max(0.0).powi(2) + (y.abs() - 0.5).max(0.0).powi(2) >= radius * radius {
+            return 0.0;
+        }
+        if (x.abs() + 0.5).powi(2) + (y.abs() + 0.5).powi(2) <= radius * radius {
+            return 1.0;
+        }
+        let integral = |t: f64| {
+            0.5 * (t * (radius * radius - t * t).max(0.0).sqrt()
+                + radius * radius * (t / radius).clamp(-1.0, 1.0).asin())
+        };
+        let quadrant = |xx: f64, yy: f64| {
+            let xx_abs = xx.abs().min(radius);
+            let yy_abs = yy.abs().min(radius);
+            let split = (radius * radius - yy_abs * yy_abs)
+                .max(0.0)
+                .sqrt()
+                .min(xx_abs);
+            xx.signum() * yy.signum() * (split * yy_abs + integral(xx_abs) - integral(split))
+        };
+        return (quadrant(x + 0.5, y + 0.5)
+            - quadrant(x - 0.5, y + 0.5)
+            - quadrant(x + 0.5, y - 0.5)
+            + quadrant(x - 0.5, y - 0.5))
+        .clamp(0.0, 1.0);
+    }
+    let apothem = radius * (std::f64::consts::PI / normals.len() as f64).cos();
+    let mut all_inside = true;
+    for &(nx, ny) in normals {
+        let distance = nx * x + ny * y - apothem;
+        let margin = 0.5 * (nx.abs() + ny.abs());
+        if distance - margin >= 0.0 {
+            return 0.0;
+        }
+        all_inside &= distance + margin <= 0.0;
+    }
+    if all_inside {
+        return 1.0;
+    }
+    let mut polygon = vec![
+        (x - 0.5, y - 0.5),
+        (x + 0.5, y - 0.5),
+        (x + 0.5, y + 0.5),
+        (x - 0.5, y + 0.5),
+    ];
+    for &(nx, ny) in normals {
+        let Some(&last) = polygon.last() else {
+            return 0.0;
+        };
+        let mut previous = last;
+        let mut previous_distance = nx * previous.0 + ny * previous.1 - apothem;
+        let mut clipped = Vec::new();
+        for &point in &polygon {
+            let distance = nx * point.0 + ny * point.1 - apothem;
+            if (distance <= 0.0) != (previous_distance <= 0.0) {
+                let t = previous_distance / (previous_distance - distance);
+                clipped.push((
+                    previous.0 + t * (point.0 - previous.0),
+                    previous.1 + t * (point.1 - previous.1),
+                ));
+            }
+            if distance <= 0.0 {
+                clipped.push(point);
+            }
+            previous = point;
+            previous_distance = distance;
+        }
+        polygon = clipped;
+    }
+    if polygon.is_empty() {
+        return 0.0;
+    }
+    let twice_area: f64 = polygon
+        .iter()
+        .zip(polygon.iter().cycle().skip(1))
+        .take(polygon.len())
+        .map(|(&(ax, ay), &(bx, by))| ax * by - bx * ay)
+        .sum();
+    (0.5 * twice_area.abs()).clamp(0.0, 1.0)
+}
+
+fn lens_blur_rotation(degrees: f32) -> f64 {
+    if degrees.is_finite() {
+        (degrees as f64).rem_euclid(360.0)
+    } else {
+        0.0
+    }
+}
+
+fn lens_blur_kernel(
     radius: f32,
     aperture: LensBlurAperture,
     rotation_degrees: f32,
-) -> Vec<(f32, f32)> {
-    let ring_count = ((radius / 10.0).ceil() as usize).clamp(1, 5);
-    let tau = std::f32::consts::PI * 2.0;
-    let rotation = rotation_degrees.to_radians();
-    let mut offsets = Vec::with_capacity(1 + ring_count * 24);
-    offsets.push((0.0, 0.0));
-    for ring in 1..=ring_count {
-        let ring_t = ring as f32 / ring_count as f32;
-        let samples = (ring * 8).clamp(8, 40);
-        let stagger = if ring % 2 == 0 { 0.5 } else { 0.0 };
-        for sample in 0..samples {
-            let angle = tau * ((sample as f32 + stagger) / samples as f32);
-            let aperture_radius = aperture_radius_at_angle(aperture, angle, rotation);
-            let sample_radius = radius * ring_t.sqrt() * aperture_radius;
-            offsets.push((sample_radius * angle.cos(), sample_radius * angle.sin()));
+) -> Vec<LensBlurKernelRow> {
+    let radius = radius as f64;
+    let sides = match aperture {
+        LensBlurAperture::Circular => 0,
+        LensBlurAperture::Hexagon => 6,
+        LensBlurAperture::Octagon => 8,
+    };
+    let rotation = lens_blur_rotation(rotation_degrees).to_radians();
+    let normals: Vec<_> = (0..sides)
+        .map(|k| {
+            let angle = rotation + k as f64 * std::f64::consts::TAU / sides as f64;
+            (angle.cos(), angle.sin())
+        })
+        .collect();
+    const EPSILON: f64 = 1e-6;
+    let extent = radius.ceil() as isize;
+    let dx_min = -extent - 1;
+    let count = (extent * 2 + 3) as usize;
+    let mut kernel = Vec::new();
+    for dy in -extent..=extent {
+        let weights: Vec<_> = (0..count)
+            .map(|i| lens_blur_pixel_area(radius, &normals, dx_min + i as isize, dy))
+            .collect();
+        let mut full: Option<(usize, usize)> = None;
+        let mut run_start = 0;
+        for i in 0..=count {
+            if i < count && weights[i] >= 1.0 - EPSILON {
+                continue;
+            }
+            if i > run_start && full.is_none_or(|(a, b)| i - run_start > b - a + 1) {
+                full = Some((run_start, i - 1));
+            }
+            run_start = i + 1;
+        }
+        let edges = weights
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, w)| {
+                (w > EPSILON && !full.is_some_and(|(a, b)| a <= i && i <= b))
+                    .then_some((dx_min + i as isize, w as f32))
+            })
+            .collect();
+        let row = LensBlurKernelRow {
+            dy,
+            full: full.map(|(a, b)| (dx_min + a as isize, dx_min + b as isize)),
+            edges,
+        };
+        if row.area() > 0.0 {
+            kernel.push(row);
         }
     }
-    offsets
-}
-
-fn aperture_radius_at_angle(aperture: LensBlurAperture, angle: f32, rotation: f32) -> f32 {
-    let sides = match aperture {
-        LensBlurAperture::Circular => return 1.0,
-        LensBlurAperture::Hexagon => 6.0,
-        LensBlurAperture::Octagon => 8.0,
-    };
-    let sector = std::f32::consts::PI * 2.0 / sides;
-    let local = (angle - rotation + sector * 0.5).rem_euclid(sector) - sector * 0.5;
-    (std::f32::consts::PI / sides).cos() / local.cos().max(0.001)
+    kernel
 }
 
 fn apply_bokeh_sprite(
@@ -18322,6 +18552,600 @@ mod tests {
         assert!(out.pixels[neighbor] > 0);
         assert!(out.pixels[center] < 255);
         assert_eq!(out.pixels[neighbor + 3], 123);
+    }
+
+    fn lens_blur_test_params(aperture: LensBlurAperture, radius_px: f32) -> LensBlurParams {
+        LensBlurParams {
+            radius_px,
+            aperture,
+            rotation_degrees: match aperture {
+                LensBlurAperture::Circular => 0.0,
+                LensBlurAperture::Hexagon => 30.0,
+                LensBlurAperture::Octagon => 15.0,
+            },
+            highlight_threshold: 0.5,
+            highlight_boost: 0.0,
+            strength: 1.0,
+        }
+    }
+
+    const LENS_BLUR_TEST_APERTURES: [LensBlurAperture; 3] = [
+        LensBlurAperture::Circular,
+        LensBlurAperture::Hexagon,
+        LensBlurAperture::Octagon,
+    ];
+
+    fn lens_blur_test_pattern(width: usize, height: usize) -> Vec<u8> {
+        let mut seed = 0x1166_2026_u32;
+        (0..width * height * 4)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed >> 24) as u8
+            })
+            .collect()
+    }
+
+    fn lens_blur_reference(
+        src: &[u8],
+        width: usize,
+        height: usize,
+        params: LensBlurParams,
+    ) -> Vec<u8> {
+        let extent = params.radius_px.ceil() as isize;
+        let sides = match params.aperture {
+            LensBlurAperture::Circular => 0,
+            LensBlurAperture::Hexagon => 6,
+            LensBlurAperture::Octagon => 8,
+        };
+        let normals: Vec<_> = (0..sides)
+            .map(|side| {
+                let a = (params.rotation_degrees as f64).to_radians()
+                    + side as f64 * std::f64::consts::TAU / sides as f64;
+                (a.cos(), a.sin())
+            })
+            .collect();
+        let radius = params.radius_px as f64;
+        // 製品の円弧積分・クリッピングと独立した、細かい副行による面積積分。
+        // 幅1では端の延長により横の全画素が同じ値なので区間長を直接足せる。
+        const SUBROWS: usize = 4096;
+        let mut coverage = Vec::new();
+        for dy in -extent..=extent {
+            let mut weights = vec![0.0; (2 * extent + 3) as usize];
+            for sample in 0..SUBROWS {
+                let y = dy as f64 - 0.5 + (sample as f64 + 0.5) / SUBROWS as f64;
+                let (mut l, mut r) = (f64::NEG_INFINITY, f64::INFINITY);
+                if sides == 0 {
+                    let square = radius * radius - y * y;
+                    if square <= 0.0 {
+                        continue;
+                    }
+                    l = -square.sqrt();
+                    r = square.sqrt();
+                } else {
+                    for &(nx, ny) in &normals {
+                        let remaining =
+                            radius * (std::f64::consts::PI / sides as f64).cos() - ny * y;
+                        if nx.abs() < 1e-12 {
+                            if remaining < 0.0 {
+                                l = 1.0;
+                                r = 0.0;
+                                break;
+                            }
+                        } else if nx > 0.0 {
+                            r = r.min(remaining / nx);
+                        } else {
+                            l = l.max(remaining / nx);
+                        }
+                    }
+                    if r <= l {
+                        continue;
+                    }
+                }
+                if width == 1 {
+                    weights[(extent + 1) as usize] += (r - l) / SUBROWS as f64;
+                } else {
+                    for dx in (l - 0.5).ceil() as isize..=(r + 0.5).floor() as isize {
+                        weights[(dx + extent + 1) as usize] +=
+                            (r.min(dx as f64 + 0.5) - l.max(dx as f64 - 0.5)).max(0.0)
+                                / SUBROWS as f64;
+                    }
+                }
+            }
+            for (i, weight) in weights.into_iter().enumerate() {
+                if weight > 0.0 {
+                    coverage.push((dy, i as isize - extent - 1, weight));
+                }
+            }
+        }
+        let area: f64 = coverage.iter().map(|&(_, _, w)| w).sum();
+        let mut out = src.to_vec();
+        let threshold = params.highlight_threshold.clamp(0.0, 0.999);
+        let inv_range = 1.0 / (1.0 - threshold).max(0.001);
+        for y in 0..height {
+            for x in 0..width {
+                let mut sum = [0.0_f64; 3];
+                for &(dy, dx, weight) in &coverage {
+                    let sy = (y as isize + dy).clamp(0, height as isize - 1) as usize;
+                    let sx = (x as isize + dx).clamp(0, width as isize - 1) as usize;
+                    let si = (sy * width + sx) * 4;
+                    let rgb = [
+                        src[si] as f32 / 255.0,
+                        src[si + 1] as f32 / 255.0,
+                        src[si + 2] as f32 / 255.0,
+                    ];
+                    let highlight =
+                        ((luma01(rgb[0], rgb[1], rgb[2]) - threshold) * inv_range).clamp(0.0, 1.0);
+                    let boost = 1.0 + params.highlight_boost * highlight.powf(1.5);
+                    for c in 0..3 {
+                        sum[c] += (rgb[c] * boost) as f64 * weight;
+                    }
+                }
+                let oi = (y * width + x) * 4;
+                for c in 0..3 {
+                    let blurred = ((sum[c] / area).clamp(0.0, 1.0) * 255.0).round() as u8;
+                    out[oi + c] = lerp_u8(src[oi + c], blurred, params.strength);
+                }
+            }
+        }
+        out
+    }
+
+    fn assert_lens_blur_pixels_close(actual: &[u8], expected: &[u8], params: LensBlurParams) {
+        assert_eq!(actual.len(), expected.len());
+        for (i, (&a, &e)) in actual.iter().zip(expected).enumerate() {
+            let tolerance = if i % 4 == 3 { 0 } else { 1 };
+            assert!(
+                a.abs_diff(e) <= tolerance,
+                "{params:?}, byte {i}: actual={a}, expected={e}"
+            );
+        }
+    }
+
+    #[test]
+    fn lens_blur_point_fills_aperture_interior() {
+        let width = 33;
+        let center = width / 2;
+        let mut src = vec![0; width * width * 4];
+        src[(center * width + center) * 4..(center * width + center) * 4 + 3].fill(255);
+        for aperture in LENS_BLUR_TEST_APERTURES {
+            let params = lens_blur_test_params(aperture, 6.0);
+            let out = apply_lens_blur(&src, width, width, params, None).unwrap();
+            let level = out[(center * width + center) * 4];
+            assert!(level >= 2, "point image must remain visible: {aperture:?}");
+            for y in 0..width {
+                for x in 0..width {
+                    let dx = x as f64 - center as f64;
+                    let dy = y as f64 - center as f64;
+                    let (inside, outside) = if aperture == LensBlurAperture::Circular {
+                        (dx.hypot(dy) <= 5.0, dx.hypot(dy) >= 7.0)
+                    } else {
+                        let sides = if aperture == LensBlurAperture::Hexagon {
+                            6
+                        } else {
+                            8
+                        };
+                        let apothem = 6.0 * (std::f64::consts::PI / sides as f64).cos();
+                        let distance = (0..sides)
+                            .map(|side| {
+                                let a = (params.rotation_degrees as f64).to_radians()
+                                    + side as f64 * std::f64::consts::TAU / sides as f64;
+                                apothem - dx * a.cos() - dy * a.sin()
+                            })
+                            .fold(f64::INFINITY, f64::min);
+                        (distance >= 1.5, distance <= -1.5)
+                    };
+                    let value = out[(y * width + x) * 4];
+                    if inside {
+                        assert!(
+                            value > 0 && value.abs_diff(level) <= 1,
+                            "{aperture:?} ({dx},{dy}): {value}"
+                        );
+                    }
+                    if outside {
+                        assert_eq!(value, 0, "{aperture:?} ({dx},{dy})");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lens_blur_vertical_line_has_monotone_profile() {
+        let (width, height) = (99, 11);
+        let center = width / 2;
+        let mut src = vec![0; width * height * 4];
+        for y in 0..height {
+            src[(y * width + center) * 4..(y * width + center) * 4 + 3].fill(255);
+        }
+        let params = lens_blur_test_params(LensBlurAperture::Circular, 24.0);
+        let out = apply_lens_blur(&src, width, height, params, None).unwrap();
+        let row = &out[height / 2 * width * 4..(height / 2 + 1) * width * 4];
+        assert!(row[center * 4] > 0);
+        for sign in [-1_isize, 1] {
+            let mut previous = row[center * 4];
+            for distance in 1..=center {
+                let x = (center as isize + sign * distance as isize) as usize;
+                let value = row[x * 4];
+                assert!(
+                    value <= previous.saturating_add(1),
+                    "distance {distance}, side {sign}: {previous} -> {value}"
+                );
+                previous = value;
+            }
+            assert_eq!(previous, 0);
+        }
+    }
+
+    #[test]
+    fn lens_blur_uniform_images_preserve_color_at_edges() {
+        let (width, height) = (19, 13);
+        let src = [37, 123, 231, 79].repeat(width * height);
+        for aperture in LENS_BLUR_TEST_APERTURES {
+            for radius in [0.0, 0.5, 0.5001, 1.0, 3.7, 9.0, 24.0, 96.0, 120.0] {
+                for rotation in [0.0, 15.0, 30.0, 91.0] {
+                    let mut params = lens_blur_test_params(aperture, radius);
+                    params.rotation_degrees = rotation;
+                    let out = apply_lens_blur(&src, width, height, params, None).unwrap();
+                    assert_lens_blur_pixels_close(&out, &src, params);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lens_blur_preserves_mean_brightness_without_boost() {
+        let (width, height) = (257, 193);
+        let src = lens_blur_test_pattern(width, height);
+        for aperture in LENS_BLUR_TEST_APERTURES {
+            let params = lens_blur_test_params(aperture, 9.0);
+            let out = apply_lens_blur(&src, width, height, params, None).unwrap();
+            for c in 0..3 {
+                let difference: i64 = out
+                    .chunks_exact(4)
+                    .zip(src.chunks_exact(4))
+                    .map(|(a, b)| a[c] as i64 - b[c] as i64)
+                    .sum();
+                let mean_difference = difference as f64 / (width * height) as f64;
+                assert!(
+                    mean_difference.abs() <= 0.5,
+                    "{aperture:?}, channel {c}: {mean_difference}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn lens_blur_matches_direct_coverage_reference_across_bands() {
+        let (width, height) = (37, 23);
+        let src = lens_blur_test_pattern(width, height);
+        for aperture in LENS_BLUR_TEST_APERTURES {
+            for radius in [1.0, 3.7, 9.0, 24.0] {
+                for boost in [0.0, 1.2] {
+                    let mut params = lens_blur_test_params(aperture, radius);
+                    params.highlight_boost = boost;
+                    let expected = lens_blur_reference(&src, width, height, params);
+                    let actual = apply_lens_blur(&src, width, height, params, None).unwrap();
+                    assert_lens_blur_pixels_close(&actual, &expected, params);
+                    let banded =
+                        apply_lens_blur_banded(&src, width, height, params, 7, None).unwrap();
+                    assert_eq!(actual, banded, "band boundaries: {params:?}");
+                }
+            }
+        }
+        // 通常の帯高128行も越え、strengthによる元画像との混合も確認する。
+        let height = LENS_BLUR_BAND_HEIGHT + 3;
+        let src = lens_blur_test_pattern(5, height);
+        let mut params = lens_blur_test_params(LensBlurAperture::Hexagon, 3.7);
+        params.strength = 0.63;
+        params.highlight_boost = 1.2;
+        let actual = apply_lens_blur(&src, 5, height, params, None).unwrap();
+        let expected = lens_blur_reference(&src, 5, height, params);
+        assert_lens_blur_pixels_close(&actual, &expected, params);
+    }
+
+    #[test]
+    fn lens_blur_hexagon_rotation_has_horizontal_vertices() {
+        let width = 33;
+        let center = width / 2;
+        let radius = 6;
+        let mut src = vec![0; width * width * 4];
+        src[(center * width + center) * 4..(center * width + center) * 4 + 3].fill(255);
+        let params = lens_blur_test_params(LensBlurAperture::Hexagon, radius as f32);
+        let out = apply_lens_blur(&src, width, width, params, None).unwrap();
+        let vertical_extent = (radius as f64 * (std::f64::consts::PI / 6.0).cos()).floor() as usize;
+        for sign in [-1_isize, 1] {
+            let horizontal = (center as isize + sign * radius as isize) as usize;
+            assert!(out[(center * width + horizontal) * 4] > 0);
+            let beyond = (center as isize + sign * (radius + 1) as isize) as usize;
+            assert_eq!(out[(center * width + beyond) * 4], 0);
+            let vertical = (center as isize + sign * vertical_extent as isize) as usize;
+            assert!(out[(vertical * width + center) * 4] > 0);
+            let beyond = (center as isize + sign * (vertical_extent + 1) as isize) as usize;
+            assert_eq!(out[(beyond * width + center) * 4], 0);
+        }
+    }
+
+    #[test]
+    fn lens_blur_wide_rows_match_local_reference() {
+        let tile_width = 37;
+        let tile = lens_blur_test_pattern(tile_width, 1);
+        let width = tile_width * 2048;
+        let src = tile.repeat(2048);
+        let mut params = lens_blur_test_params(LensBlurAperture::Circular, 3.7);
+        params.highlight_boost = 1.2;
+        let actual = apply_lens_blur(&src, width, 1, params, None).unwrap();
+        let expected = lens_blur_reference(&tile.repeat(3), tile_width * 3, 1, params);
+        for (output_x, reference_x) in [
+            (0, 0),
+            (tile_width * 1024, tile_width),
+            (width - tile_width, tile_width * 2),
+        ] {
+            assert_lens_blur_pixels_close(
+                &actual[output_x * 4..(output_x + tile_width) * 4],
+                &expected[reference_x * 4..(reference_x + tile_width) * 4],
+                params,
+            );
+        }
+    }
+
+    #[test]
+    fn lens_blur_matches_reference_for_single_pixel_axes() {
+        for (width, height) in [(1, 1), (1, 11), (13, 1)] {
+            let src = lens_blur_test_pattern(width, height);
+            for aperture in LENS_BLUR_TEST_APERTURES {
+                let mut params = lens_blur_test_params(aperture, 24.0);
+                params.highlight_boost = 3.0;
+                let actual = apply_lens_blur_banded(&src, width, height, params, 3, None).unwrap();
+                let expected = lens_blur_reference(&src, width, height, params);
+                assert_lens_blur_pixels_close(&actual, &expected, params);
+            }
+        }
+    }
+
+    #[test]
+    fn lens_blur_small_apertures_preserve_two_dimensional_shape() {
+        let width = 17;
+        let center = width / 2;
+        let mut src = vec![0; width * width * 4];
+        src[(center * width + center) * 4..(center * width + center) * 4 + 3].fill(255);
+        for radius in [1.0, 1.5, 2.3] {
+            for aperture in LENS_BLUR_TEST_APERTURES {
+                let mut params = lens_blur_test_params(aperture, radius);
+                params.rotation_degrees = 0.0;
+                let out = apply_lens_blur(&src, width, width, params, None).unwrap();
+                let reference = lens_blur_reference(&src, width, width, params);
+                assert_lens_blur_pixels_close(&out, &reference, params);
+                if aperture == LensBlurAperture::Circular {
+                    for distance in 1..=radius.ceil() as usize {
+                        let values = [
+                            out[(center * width + center + distance) * 4],
+                            out[(center * width + center - distance) * 4],
+                            out[((center + distance) * width + center) * 4],
+                            out[((center - distance) * width + center) * 4],
+                        ];
+                        assert!(
+                            values.iter().max().unwrap() - values.iter().min().unwrap() <= 1,
+                            "radius {radius}, distance {distance}: {values:?}"
+                        );
+                    }
+                    assert!(out[((center + 1) * width + center) * 4] > 0);
+                } else {
+                    params.rotation_degrees = 90.0;
+                    let rotated = apply_lens_blur(&src, width, width, params, None).unwrap();
+                    for y in 0..width {
+                        for x in 0..width {
+                            assert!(
+                                rotated[(y * width + x) * 4].abs_diff(out[(x * width + y) * 4])
+                                    <= 1,
+                                "{aperture:?}, radius {radius}, ({x},{y})"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lens_blur_kernel_area_and_partition_are_consistent() {
+        for aperture in LENS_BLUR_TEST_APERTURES {
+            for rotation in [0.0, 15.0, 30.0, 90.0] {
+                for radius in [1.0_f32, 2.3, 24.0] {
+                    let kernel = lens_blur_kernel(radius, aperture, rotation);
+                    let area: f64 = kernel.iter().map(LensBlurKernelRow::area).sum();
+                    let factor = match aperture {
+                        LensBlurAperture::Circular => std::f64::consts::PI,
+                        LensBlurAperture::Hexagon => 3.0 * (std::f64::consts::TAU / 6.0).sin(),
+                        LensBlurAperture::Octagon => 4.0 * (std::f64::consts::TAU / 8.0).sin(),
+                    };
+                    let expected = factor * (radius as f64).powi(2);
+                    assert!(
+                        (area - expected).abs() / expected <= 1e-6,
+                        "radius {radius}: {area} vs {expected}"
+                    );
+                    for row in &kernel {
+                        for &(dx, weight) in &row.edges {
+                            assert!(weight > 0.0 && weight < 1.0);
+                            assert!(!row.full.is_some_and(|(a, b)| a <= dx && dx <= b));
+                        }
+                        assert!(row.edges.windows(2).all(|pair| pair[0].0 < pair[1].0));
+                        if let Some((a, b)) = row.full {
+                            assert!(a <= b);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lens_blur_thin_horizontal_overlap_matches_fine_reference() {
+        let src = [255, 255, 255, 255, 0, 0, 0, 255, 255, 255, 255, 255];
+        for (aperture, rotation) in [
+            (LensBlurAperture::Hexagon, 30.0_f32),
+            (LensBlurAperture::Octagon, 0.0),
+            (LensBlurAperture::Octagon, 22.5),
+        ] {
+            let sides = if aperture == LensBlurAperture::Hexagon {
+                6
+            } else {
+                8
+            };
+            let max_y = (0..sides)
+                .map(|k| {
+                    ((rotation as f64).to_radians()
+                        + std::f64::consts::PI / sides as f64
+                        + k as f64 * std::f64::consts::TAU / sides as f64)
+                        .sin()
+                })
+                .fold(f64::NEG_INFINITY, f64::max);
+            let mut radii = vec![
+                ((0.5 + 0.0001) / max_y) as f32,
+                ((0.5 + 0.001862) / max_y) as f32,
+                ((0.5 + 0.003) / max_y) as f32,
+            ];
+            if aperture == LensBlurAperture::Hexagon {
+                radii.extend([0.5795, 0.58, 0.8]);
+            }
+            for radius in radii {
+                let mut params = lens_blur_test_params(aperture, radius);
+                params.rotation_degrees = rotation;
+                params.highlight_boost = 3.0;
+                let actual = apply_lens_blur(&src, 1, 3, params, None).unwrap();
+                let expected = lens_blur_reference(&src, 1, 3, params);
+                assert_lens_blur_pixels_close(&actual, &expected, params);
+            }
+        }
+    }
+
+    #[test]
+    fn lens_blur_radius_limits_and_max_radius_across_bands() {
+        let height = LENS_BLUR_BAND_HEIGHT + 3;
+        let mut src = lens_blur_test_pattern(1, height);
+        for (y, px) in src.chunks_exact_mut(4).enumerate() {
+            px[..3].fill(if y % 17 == 0 { 255 } else { (y % 16) as u8 });
+        }
+        for aperture in LENS_BLUR_TEST_APERTURES {
+            let mut params = lens_blur_test_params(aperture, 0.5);
+            assert_eq!(apply_lens_blur(&src, 1, height, params, None).unwrap(), src);
+            params.radius_px = 96.0;
+            params.highlight_boost = 3.0;
+            let actual = apply_lens_blur(&src, 1, height, params, None).unwrap();
+            let expected = lens_blur_reference(&src, 1, height, params);
+            assert_lens_blur_pixels_close(&actual, &expected, params);
+            params.radius_px = 120.0;
+            assert_eq!(
+                apply_lens_blur(&src, 1, height, params, None).unwrap(),
+                actual
+            );
+        }
+    }
+
+    #[test]
+    fn lens_blur_nonfinite_parameters_and_large_rotation_are_safe() {
+        let src = lens_blur_test_pattern(7, 9);
+        let params = lens_blur_test_params(LensBlurAperture::Hexagon, 2.3);
+        let mut highlight_src = vec![0; 7 * 9 * 4];
+        for px in highlight_src.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        let center = (4 * 7 + 3) * 4;
+        // 輝度250/255は0.96を超え0.999未満。孤立点なら強調の差が飽和で消えない。
+        highlight_src[center..center + 3].fill(250);
+        let mut threshold_params = params;
+        threshold_params.highlight_threshold = 0.96;
+        threshold_params.highlight_boost = 1.2;
+        let default_threshold =
+            apply_lens_blur(&highlight_src, 7, 9, threshold_params, None).unwrap();
+        threshold_params.highlight_threshold = 0.999;
+        let high_threshold = apply_lens_blur(&highlight_src, 7, 9, threshold_params, None).unwrap();
+        assert!(default_threshold[center] > high_threshold[center]);
+
+        let mut boost_params = params;
+        boost_params.highlight_threshold = 0.5;
+        boost_params.highlight_boost = 0.0;
+        let zero_boost = apply_lens_blur(&highlight_src, 7, 9, boost_params, None).unwrap();
+        boost_params.highlight_boost = 3.0;
+        let max_boost = apply_lens_blur(&highlight_src, 7, 9, boost_params, None).unwrap();
+        assert!(max_boost[center] > zero_boost[center]);
+
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for strength in [false, true] {
+                let mut p = params;
+                if strength {
+                    p.strength = invalid;
+                } else {
+                    p.radius_px = invalid;
+                }
+                assert_eq!(apply_lens_blur(&src, 7, 9, p, None).unwrap(), src);
+            }
+            let mut p = params;
+            p.rotation_degrees = invalid;
+            let mut expected = params;
+            expected.rotation_degrees = 0.0;
+            assert_eq!(
+                apply_lens_blur(&src, 7, 9, p, None).unwrap(),
+                apply_lens_blur(&src, 7, 9, expected, None).unwrap()
+            );
+            p = params;
+            p.highlight_threshold = invalid;
+            p.highlight_boost = 1.2;
+            let actual = apply_lens_blur(&highlight_src, 7, 9, p, None).unwrap();
+            assert_eq!(actual, default_threshold);
+            assert_ne!(actual, high_threshold);
+            // thresholdを有限値に戻し、boostの既定値を独立に検査する。
+            p = boost_params;
+            p.highlight_boost = invalid;
+            let actual = apply_lens_blur(&highlight_src, 7, 9, p, None).unwrap();
+            assert_eq!(actual, zero_boost);
+            assert_ne!(actual, max_boost);
+        }
+        for rotation in [1e20_f32, 1e20_f32 + 30.0, -1e20_f32, 390.0] {
+            let mut p = params;
+            p.rotation_degrees = rotation;
+            let mut expected = p;
+            expected.rotation_degrees = (rotation as f64).rem_euclid(360.0) as f32;
+            assert_eq!(
+                apply_lens_blur(&src, 7, 9, p, None).unwrap(),
+                apply_lens_blur(&src, 7, 9, expected, None).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn lens_blur_cancels_after_completed_band_but_no_op_ignores_cancel() {
+        let src = lens_blur_test_pattern(7, 9);
+        let mut params = lens_blur_test_params(LensBlurAperture::Circular, 2.3);
+        let cancel = AtomicBool::new(false);
+        let mut completed = 0;
+        let result = apply_lens_blur_banded_impl(&src, 7, 9, params, 2, Some(&cancel), |rows| {
+            completed = rows;
+            cancel.store(true, Ordering::Relaxed);
+        });
+        assert_eq!(result, Err(LocalAdjustError::Cancelled));
+        assert_eq!(completed, 2);
+        // キャンセル済みでも、何もしない条件は従来どおり元画像をOkで返す。
+        params.strength = 0.0;
+        assert_eq!(
+            apply_lens_blur(&src, 7, 9, params, Some(&cancel)).unwrap(),
+            src
+        );
+    }
+
+    #[test]
+    fn lens_blur_no_op_and_cancel_contracts() {
+        let src = lens_blur_test_pattern(3, 2);
+        let params = lens_blur_test_params(LensBlurAperture::Circular, 24.0);
+        let mut no_strength = params;
+        no_strength.strength = f32::EPSILON;
+        assert_eq!(apply_lens_blur(&src, 3, 2, no_strength, None).unwrap(), src);
+        assert!(apply_lens_blur(&[], 0, 2, params, None).unwrap().is_empty());
+        assert!(apply_lens_blur(&[], 3, 0, params, None).unwrap().is_empty());
+        let cancel = AtomicBool::new(true);
+        assert_eq!(
+            apply_lens_blur(&src, 3, 2, params, Some(&cancel)),
+            Err(LocalAdjustError::Cancelled)
+        );
     }
 
     #[test]

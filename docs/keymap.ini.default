@@ -723,6 +723,9 @@
 # VideoAudioEffectsToggle = Shift+M ; 音響調整 (mIV Sound・VST3) の効果を一時的にオン・オフする
 # VideoLoop = L ; 動画のループ方式を順に切り替える
 # VideoAbRepeat = Shift+L ; A-B リピートの A・B を決める / 解除する
+# VideoAbRepeatSetStart = none ; A-B リピートの始点 (A) を今の位置にする
+# VideoAbRepeatSetEnd = none ; A-B リピートの終点 (B) を今の位置にする
+# VideoAbRepeatClear = none ; A-B リピートを解除する
 # VideoSpeedUp = ] ; 再生速度を上げる
 # VideoSpeedDown = [ ; 再生速度を下げる
 # VideoSpeedReset = none ; 再生速度を x1 に戻す

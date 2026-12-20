@@ -12,7 +12,7 @@ fn section1129_detached_request_opens_without_closing_viewer() {
     app.fullscreen_idx = Some(0);
     app.viewer_presentation = ViewerPresentation::DetachedWindow;
     assert_eq!(
-        app.request_main_window_dialog_from_viewer(preferences()),
+        app.request_main_window_dialog_from_viewer(&egui::Context::default(), preferences()),
         MainWindowDialogOpen::Opened
     );
     assert!(app.show_preferences);
@@ -158,7 +158,7 @@ fn section1129_real_navigation_keys_and_panel_keep_parent_return_once() {
 fn section1129_entry_decision_table_and_refusal_preserves_flags() {
     let mut app = setup_app();
     assert_eq!(
-        app.request_main_window_dialog_from_viewer(preferences()),
+        app.request_main_window_dialog_from_viewer(&egui::Context::default(), preferences()),
         MainWindowDialogOpen::Opened
     );
     assert!(app.show_preferences);
@@ -166,7 +166,7 @@ fn section1129_entry_decision_table_and_refusal_preserves_flags() {
     app.fullscreen_idx = Some(0);
     app.viewer_presentation = ViewerPresentation::Fullscreen;
     assert_eq!(
-        app.request_main_window_dialog_from_viewer(preferences()),
+        app.request_main_window_dialog_from_viewer(&egui::Context::default(), preferences()),
         MainWindowDialogOpen::OpenedCloseViewer
     );
     assert_eq!(
@@ -177,7 +177,7 @@ fn section1129_entry_decision_table_and_refusal_preserves_flags() {
     app.show_preferences = false;
     app.show_favorites_editor = true;
     assert_eq!(
-        app.request_main_window_dialog_from_viewer(preferences()),
+        app.request_main_window_dialog_from_viewer(&egui::Context::default(), preferences()),
         MainWindowDialogOpen::Refused
     );
     assert!(!app.show_preferences);
@@ -188,7 +188,7 @@ fn section1129_entry_decision_table_and_refusal_preserves_flags() {
         !app.open_preferences_request(PreferencesOpenRequest::page(PreferencesPage::AiBackend))
     );
     assert_eq!(
-        app.request_main_window_dialog_from_viewer(preferences()),
+        app.request_main_window_dialog_from_viewer(&egui::Context::default(), preferences()),
         MainWindowDialogOpen::Refused
     );
     assert!(!app.show_preferences);
@@ -450,10 +450,234 @@ fn section1129_dialog_handoff_blocks_late_page_overview() {
     let parent = directory(&app, "late-overview");
     mount_pdf_reader(&mut app, &parent.join("book.pdf"));
     let ctx = egui::Context::default();
-    let accepted = app.request_main_window_dialog_from_viewer(preferences());
+    let accepted =
+        app.request_main_window_dialog_from_viewer(&egui::Context::default(), preferences());
     assert_eq!(accepted, MainWindowDialogOpen::OpenedCloseViewer);
     app.execute_page_overview_key_action(&ctx, &crate::keymap::KeyAction::FsPageOverviewToggle);
     assert!(app.page_overview.session().is_none());
     assert!(app.show_preferences);
     assert!(accepted.closes_viewer());
+}
+
+#[cfg(windows)]
+#[test]
+fn section1119_root_dialog_activation_linked_and_projected_context() {
+    use crate::app::external_open::MainReturn;
+    for independent in [false, true] {
+        for (visible, minimized, refused, expected) in [
+            (true, true, false, 1),
+            (true, false, false, 0),
+            (false, true, false, 0),
+            (true, true, true, 0),
+        ] {
+            let mut app = setup_app();
+            app.main_hwnd = None;
+            app.window_visible = visible;
+            let scope = crate::app::root_dialog_test_effects::Scope::new();
+            let ctx = egui::Context::default();
+            let check = |owner: &mut App| {
+                owner.fullscreen_idx = Some(0);
+                owner.viewer_presentation = ViewerPresentation::DetachedWindow;
+                owner.show_favorites_editor = refused;
+                let mut raw = egui::RawInput::default();
+                raw.viewports
+                    .entry(egui::ViewportId::ROOT)
+                    .or_default()
+                    .minimized = Some(minimized);
+                let mut output = ctx.run_pass(raw, |ctx| {
+                    let result = owner.request_main_window_dialog_from_viewer(ctx, preferences());
+                    assert_eq!(
+                        result,
+                        if refused {
+                            MainWindowDialogOpen::Refused
+                        } else {
+                            MainWindowDialogOpen::Opened
+                        }
+                    );
+                });
+                output.textures_delta.clear();
+                assert_eq!(
+                    scope.take(),
+                    vec![(MainReturn::Minimize, egui::ViewportId::ROOT); expected]
+                );
+                assert!(output.viewport_output.values().all(|vp| {
+                    !vp.commands
+                        .iter()
+                        .any(|cmd| matches!(cmd, egui::ViewportCommand::Focus))
+                }));
+                assert_eq!(owner.fullscreen_idx, Some(0));
+                output.drop_without_applying_deltas();
+            };
+            if independent {
+                let id =
+                    app.build_active_context_for_test(Some(1119001), DetachedSource::Book, |_| {});
+                app.with_viewer_context(id, |owner| check(owner)).unwrap();
+            } else {
+                check(&mut app);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn section1119_dialog_close_order_preserves_captured_minimize_return() {
+    use crate::app::detached_close::{
+        DetachedCloseOwner, MainReturnAction, MainReturnEffectsGuard,
+    };
+    use crate::app::detached_window_manager::DetachedWindowPurpose;
+    use crate::app::external_open::MainReturn;
+    for dialog_first in [false, true] {
+        let mut app = setup_app();
+        app.window_visible = true;
+        app.main_hwnd = None;
+        let ctx = egui::Context::default();
+        let activation = crate::app::root_dialog_test_effects::Scope::new();
+        let mut raw = egui::RawInput::default();
+        raw.viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .minimized = Some(true);
+        ctx.run_pass(raw, |ctx| {
+            app.fullscreen_idx = Some(0);
+            app.viewer_presentation = ViewerPresentation::DetachedWindow;
+            assert_eq!(
+                app.request_main_window_dialog_from_viewer(ctx, preferences()),
+                MainWindowDialogOpen::Opened
+            );
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(activation.take().len(), 1);
+        if dialog_first {
+            app.show_preferences = false;
+        }
+        let effects = MainReturnEffectsGuard::install();
+        let owner = DetachedCloseOwner {
+            placement_origin:
+                crate::app::detached_window_manager::DetachedPlacementOrigin::Requested,
+            lease: App::detached_session_lease(1119001),
+            purpose: DetachedWindowPurpose::BrowserView,
+            cause: ViewerCloseCause::User,
+            main_return: MainReturn::Minimize,
+        };
+        assert!(app.apply_detached_close_batch(&ctx, &[owner], "section1119_close_order"));
+        assert_eq!(
+            effects.actions(),
+            if dialog_first {
+                vec![MainReturnAction::Minimize]
+            } else {
+                vec![]
+            }
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn section1119_opened_close_viewer_keeps_focus_handoff() {
+    std::thread::spawn(|| {
+        for parent_scan in [false, true] {
+            let mut app = setup_app();
+            let parent = directory(&app, "section1119-handoff");
+            let book = parent.join("book.pdf");
+            std::fs::write(&book, b"%PDF-1.4\n").unwrap();
+            mount_pdf_reader(&mut app, &book);
+            app.main_hwnd = None;
+            app.window_visible = true;
+            app.settings.auto_fullscreen_zip_pdf = parent_scan;
+            let ctx = egui::Context::default();
+            let _driver = close_grid_driver(&mut app, &ctx);
+            let effects = crate::app::root_dialog_test_effects::Scope::new();
+            inject_panel(&mut app, &ctx, false);
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(960.0, 640.0),
+            ));
+            raw.viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .minimized = Some(true);
+            let mut output = ctx.run_ui(raw, |ui| app.render_fullscreen_viewport(ui));
+            output.textures_delta.clear();
+            assert_eq!(effects.take().len(), 1);
+            let focus = output
+                .viewport_output
+                .values()
+                .flat_map(|vp| &vp.commands)
+                .filter(|cmd| matches!(cmd, egui::ViewportCommand::Focus))
+                .count();
+            assert_eq!(focus, usize::from(!parent_scan));
+            assert!(app.show_preferences);
+            if parent_scan {
+                assert!(app.take_pending_return_to_parent_nav().is_some());
+            } else {
+                assert!(app.fullscreen_idx.is_none());
+            }
+            output.drop_without_applying_deltas();
+        }
+    })
+    .join()
+    .unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn section1119_failed_close_handoff_does_not_refocus_or_reactivate() {
+    fn minimized_frame(app: &mut App, ctx: &egui::Context) -> usize {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(960.0, 640.0),
+        ));
+        raw.viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .minimized = Some(true);
+        let mut output = ctx.run_ui(raw, |ui| app.render_fullscreen_viewport(ui));
+        output.textures_delta.clear();
+        let focus = output
+            .viewport_output
+            .values()
+            .flat_map(|vp| &vp.commands)
+            .filter(|cmd| matches!(cmd, egui::ViewportCommand::Focus))
+            .count();
+        output.drop_without_applying_deltas();
+        focus
+    }
+    std::thread::spawn(|| {
+        let mut app = setup_app();
+        let parent = directory(&app, "panel-error");
+        let book = parent.join("book.pdf");
+        std::fs::write(&book, b"%PDF-1.4\n").unwrap();
+        mount_pdf_reader(&mut app, &book);
+        app.main_hwnd = None;
+        app.window_visible = true;
+        let effects = crate::app::root_dialog_test_effects::Scope::new();
+        let ctx = egui::Context::default();
+        let _driver = close_grid_driver(&mut app, &ctx);
+        inject_panel(&mut app, &ctx, false);
+        assert_eq!(minimized_frame(&mut app, &ctx), 0);
+        assert_eq!(effects.take().len(), 1);
+        let nav = app.take_pending_return_to_parent_nav().unwrap();
+        assert!(app.apply_fullscreen_close_nav_immediate(nav));
+        let (tx, _, _) = hold_scan_reply(&mut app);
+        tx.send(FolderOpenScanResult {
+            scan: Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+            policy: app.folder_scan_policy(),
+            policy_mixed: false,
+        })
+        .unwrap();
+        app.poll_main_embedded_required_fullscreen_folder_open(&ctx);
+        for _ in 0..3 {
+            assert_eq!(minimized_frame(&mut app, &ctx), 0);
+            assert!(effects.take().is_empty());
+            assert_eq!(app.fullscreen_idx, Some(0));
+            assert!(app.folder_pane_open_pending.is_none());
+            assert!(app.take_pending_return_to_parent_nav().is_none());
+            assert!(app.show_preferences);
+        }
+    })
+    .join()
+    .unwrap();
 }

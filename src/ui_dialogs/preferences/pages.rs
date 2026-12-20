@@ -12624,6 +12624,7 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
             ui,
             &mut state.settings.fullscreen_manual_nav_wrap,
             &mut state.settings.fullscreen_manual_nav_advance_folder,
+            &mut state.settings.fullscreen_manual_nav_advance_backward,
         );
     });
     ui.add_space(8.0);
@@ -13609,10 +13610,13 @@ pub(super) fn draw_fullscreen_manual_nav_wrap_setting(
     ui: &mut egui::Ui,
     wrap: &mut bool,
     advance: &mut bool,
+    backward: &mut bool,
 ) {
     use crate::settings::FsManualNavEndAction;
 
-    let mut action = if *advance {
+    let mut action = if *advance && *backward {
+        FsManualNavEndAction::AdvanceBothWays
+    } else if *advance {
         FsManualNavEndAction::AdvanceFolder
     } else if *wrap {
         FsManualNavEndAction::Wrap
@@ -13637,9 +13641,17 @@ pub(super) fn draw_fullscreen_manual_nav_wrap_setting(
             "末尾から次のフォルダ・本へ進む",
         )
         .clicked();
+    selected |= ui
+        .radio_value(
+            &mut action,
+            FsManualNavEndAction::AdvanceBothWays,
+            "先頭から前、末尾から次のフォルダ・本へ移る",
+        )
+        .clicked();
     if selected {
         *wrap = action == FsManualNavEndAction::Wrap;
-        *advance = action == FsManualNavEndAction::AdvanceFolder;
+        *advance = action.moves_folder();
+        *backward = action == FsManualNavEndAction::AdvanceBothWays;
     }
     match action {
         FsManualNavEndAction::Stop => {
@@ -13650,6 +13662,9 @@ pub(super) fn draw_fullscreen_manual_nav_wrap_setting(
                 "手動の前後移動を、現在の閲覧順の中で折り返します。別フォルダや別の本へは移りません。",
             );
             ui.small("一覧のカーソル移動、スライドショー、動画・音声の連続再生のループとは別の設定です。");
+        }
+        FsManualNavEndAction::AdvanceBothWays => {
+            ui.small(shortcut_keymap.folder_advance_both_ways_hint());
         }
         FsManualNavEndAction::AdvanceFolder => {
             ui.small(shortcut_keymap.folder_advance_hint());
@@ -13664,10 +13679,17 @@ pub(super) fn draw_fullscreen_manual_nav_wrap_setting(
 mod fullscreen_manual_nav_wrap_setting_tests {
     use super::*;
 
-    fn snapshot(name: &str, theme: crate::os_theme::ResolvedTheme, wrap: bool, advance: bool) {
+    fn snapshot(
+        name: &str,
+        theme: crate::os_theme::ResolvedTheme,
+        wrap: bool,
+        advance: bool,
+        backward: bool,
+    ) {
         let mut fonts_ready = false;
         let mut wrap = wrap;
         let mut advance = advance;
+        let mut backward = backward;
         let mut harness = crate::test_ui::builder()
             .with_size(egui::vec2(400.0, 230.0))
             .build_ui(move |root_ui| {
@@ -13687,6 +13709,7 @@ mod fullscreen_manual_nav_wrap_setting_tests {
                             ui,
                             &mut wrap,
                             &mut advance,
+                            &mut backward,
                         );
                     });
                 });
@@ -13702,6 +13725,7 @@ mod fullscreen_manual_nav_wrap_setting_tests {
             crate::os_theme::ResolvedTheme::Light,
             false,
             false,
+            false,
         );
     }
 
@@ -13711,6 +13735,7 @@ mod fullscreen_manual_nav_wrap_setting_tests {
             "fullscreen_manual_nav_wrap_setting_dark_on",
             crate::os_theme::ResolvedTheme::Dark,
             true,
+            false,
             false,
         );
     }
@@ -13722,6 +13747,7 @@ mod fullscreen_manual_nav_wrap_setting_tests {
             crate::os_theme::ResolvedTheme::Dark,
             false,
             true,
+            false,
         );
     }
 
@@ -13751,6 +13777,7 @@ mod fullscreen_manual_nav_wrap_setting_tests {
                             ui,
                             &mut settings.fullscreen_manual_nav_wrap,
                             &mut settings.fullscreen_manual_nav_advance_folder,
+                            &mut settings.fullscreen_manual_nav_advance_backward,
                         );
                     });
                 },
@@ -13767,17 +13794,24 @@ mod fullscreen_manual_nav_wrap_setting_tests {
         );
         assert!(harness.state().0.fullscreen_manual_nav_wrap);
         assert!(harness.state().0.fullscreen_manual_nav_advance_folder);
-        for (label, wrap, advance) in [
-            ("末尾から次のフォルダ・本へ進む", false, true),
-            ("止まる", false, false),
-            ("反対側の端へ移る (ループ)", true, false),
-            ("末尾から次のフォルダ・本へ進む", false, true),
+        for (label, wrap, advance, backward) in [
+            ("末尾から次のフォルダ・本へ進む", false, true, false),
+            (
+                "先頭から前、末尾から次のフォルダ・本へ移る",
+                false,
+                true,
+                true,
+            ),
+            ("止まる", false, false, false),
+            ("反対側の端へ移る (ループ)", true, false, false),
+            ("末尾から次のフォルダ・本へ進む", false, true, false),
         ] {
             harness.get_by_label(label).click();
             harness.run();
             let current = &harness.state().0;
             assert_eq!(current.fullscreen_manual_nav_wrap, wrap);
             assert_eq!(current.fullscreen_manual_nav_advance_folder, advance);
+            assert_eq!(current.fullscreen_manual_nav_advance_backward, backward);
             assert_eq!(current.grid_cursor_wrap, original.grid_cursor_wrap);
             assert_eq!(current.slideshow_end_action, original.slideshow_end_action);
             assert_eq!(current.video_loop_mode, original.video_loop_mode);
@@ -13786,6 +13820,17 @@ mod fullscreen_manual_nav_wrap_setting_tests {
                 original.fullscreen_boundary_notice_visible
             );
         }
+    }
+
+    #[test]
+    fn section1069_manual_nav_wrap_setting_snapshot_dark_both_ways() {
+        snapshot(
+            "fullscreen_manual_nav_wrap_setting_dark_both_ways",
+            crate::os_theme::ResolvedTheme::Dark,
+            false,
+            true,
+            true,
+        );
     }
 }
 

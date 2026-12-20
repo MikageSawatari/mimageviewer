@@ -14,6 +14,36 @@ use std::sync::Arc;
 
 mod script_927;
 
+// Observe the actual root-tail decision without re-evaluating it with synthetic mount data.
+std::thread_local! {
+    static ROOT_FS_CLEANUP_DECISIONS: RefCell<Option<Vec<bool>>> = const { RefCell::new(None) };
+}
+
+pub(super) fn record_root_fs_cleanup(pending: bool) {
+    ROOT_FS_CLEANUP_DECISIONS.with_borrow_mut(|capture| {
+        if let Some(decisions) = capture {
+            decisions.push(pending);
+        }
+    });
+}
+
+fn capture_root_fs_cleanup<T>(run: impl FnOnce() -> T) -> (T, Vec<bool>) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            ROOT_FS_CLEANUP_DECISIONS.with_borrow_mut(|capture| *capture = None);
+        }
+    }
+    ROOT_FS_CLEANUP_DECISIONS.with_borrow_mut(|capture| {
+        assert!(capture.is_none(), "nested root cleanup capture");
+        *capture = Some(Vec::new());
+    });
+    let _reset = Reset;
+    let result = run();
+    let decisions = ROOT_FS_CLEANUP_DECISIONS.with_borrow_mut(|capture| capture.take().unwrap());
+    (result, decisions)
+}
+
 #[test]
 fn multiwindow_rating_folder_reload_keeps_sibling_order_and_generation() {
     let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
@@ -2253,8 +2283,12 @@ fn page_alone_white_companion_is_drawn_in_active_and_parked_window() {
             );
         });
         assert!(app.settings.page_after_cover_alone_enabled);
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: app
+                .detached_viewer_window_id()
+                .or_else(|| app.active_detached_window_id())
+                .expect("fixture owns detached output"),
+        });
         app.set_detached_window_live_hwnds_for_test([0x1000, 0x2000]);
         app.detached_window_hwnd_set(100, 0x1000);
         app.detached_window_hwnd_set(200, 0x2000);
@@ -2407,8 +2441,12 @@ fn page_alone_white_companion_does_not_paint_as_a_failed_real_texture() {
             );
             active.fs_cache.remove(&1);
         });
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: app
+                .detached_viewer_window_id()
+                .or_else(|| app.active_detached_window_id())
+                .expect("fixture owns detached output"),
+        });
         app.set_detached_window_live_hwnds_for_test([0x1000]);
         app.detached_window_hwnd_set(100, 0x1000);
         let viewport = App::detached_image_window_viewport_id(100);
@@ -2473,8 +2511,12 @@ fn multiwindow_scenario_b_activation_keeps_singleton_paint() {
                 egui::Color32::LIGHT_BLUE,
             );
         });
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: app
+                .detached_viewer_window_id()
+                .or_else(|| app.active_detached_window_id())
+                .expect("fixture owns detached output"),
+        });
         app.set_detached_window_live_hwnds_for_test([0x1000, 0x2000]);
         app.detached_window_hwnd_set(100, 0x1000);
         app.detached_window_hwnd_set(200, 0x2000);
@@ -2583,8 +2625,12 @@ fn scenario_b_endpoint_fixture(
             preference,
         );
     });
-    app.fs_viewport_shown = true;
-    app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+    app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+        window_id: app
+            .detached_viewer_window_id()
+            .or_else(|| app.active_detached_window_id())
+            .expect("fixture owns detached output"),
+    });
     app.set_detached_window_live_hwnds_for_test([0x1000, 0x2000]);
     app.detached_window_hwnd_set(100, 0x1000);
     app.detached_window_hwnd_set(200, 0x2000);
@@ -5599,7 +5645,7 @@ fn depth_accepted_transition_case(kind: &str, export: bool) {
         }
         let enumeration_export_capture =
             export.then(|| mounted.capture_depth_export(&ctx, true).unwrap());
-        mounted.start_folder_nav(current.clone(), true, FolderNavMode::Fullscreen);
+        mounted.start_folder_nav(current.clone(), true, FolderNavMode::Fullscreen { landing: crate::app::FolderNavLanding::Configured });
         assert!(mounted.active_detached_transition_outstanding());
         if export {
             mounted.open_depth_export(&ctx, 0);
@@ -5730,4 +5776,45 @@ fn multiwindow_depth_accepted_pdf_transition_rejects_entry_and_export_then_reope
     for export in [false, true] {
         depth_accepted_transition_case("pdf", export);
     }
+}
+
+// T1/T2: exercise the real root update and then the production tail predicate.
+#[test]
+fn section1165_t1_t2_root_idle_detached_output_is_not_main_cleanup() {
+    std::thread::spawn(|| {
+        let _input = crate::key_input::lock_test_input();
+        let mut app = setup_app_for_test();
+        app.initialized = true;
+        app.indexer_init.mark_unavailable_if_not_ready();
+        app.settings.detached_viewer_enabled = true;
+        app.settings.detached_viewer_open_images_in_window = true;
+        app.settings.fullscreen_keep_on_app_switch = true;
+        app.settings.page_turn_animation_enabled = false;
+        let mut driver = ScenarioDriver::new();
+        crate::ui_fullscreen::install_fs_navigator_input_tracking(&driver.ctx);
+        let path = app.tmp.path().join("section1165.png");
+        save_portrait(&path, [60, 90, 120]);
+        app.current_folder = Some(app.tmp.path().to_path_buf());
+        app.items = vec![GridItem::Image(path)];
+        app.image_metas = vec![None];
+        app.thumbnails = vec![ThumbnailState::Pending];
+        app.rebuild_visible_indices();
+        super::source_texture_test_support::seed(&mut app, &driver.ctx, 0);
+        assert!(app.prepare_detached_context_for_grid_open(&driver.ctx, 0));
+        app.fs_open_intent_from_grid = true.into();
+        app.open_fullscreen(0, HistoryTrigger::UserChosen);
+        let window_id = app.active_detached_window_id().unwrap();
+        let owner = app.locate_window_context(window_id).unwrap().0;
+        driver.focus(App::detached_image_window_viewport_id(window_id));
+        for _ in 0..4 {
+            let (_, cleanup_decisions) = capture_root_fs_cleanup(|| driver.root(&mut app));
+            assert_eq!(app.projected_viewer_context_id(), app.viewer_context_main());
+            assert!(app.fullscreen_idx.is_none());
+            app.with_viewer_context_ref(owner, |child| assert!(child.fullscreen_idx().is_some())).unwrap();
+            assert!(matches!(app.fs_viewport_output, Some(ShownViewportOutput::Detached { window_id: id }) if id == window_id));
+            assert_eq!(app.fs_viewport_output.unwrap().owner_context(&app), Some(owner));
+            assert!(!cleanup_decisions.is_empty(), "real root tail must have been observed");
+            assert!(cleanup_decisions.iter().all(|pending| !pending), "real root consumed an idle child cleanup request: {cleanup_decisions:?}");
+        }
+    }).join().unwrap();
 }

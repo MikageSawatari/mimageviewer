@@ -1065,6 +1065,17 @@ pub enum FsManualNavEndAction {
     Stop,
     Wrap,
     AdvanceFolder,
+    AdvanceBothWays,
+}
+
+impl FsManualNavEndAction {
+    pub fn moves_folder_at(self, at_end: bool) -> bool {
+        self == Self::AdvanceBothWays || (self == Self::AdvanceFolder && at_end)
+    }
+
+    pub fn moves_folder(self) -> bool {
+        matches!(self, Self::AdvanceFolder | Self::AdvanceBothWays)
+    }
 }
 
 /// 画像・本の上部バーに表示する名前。未知の値は既存のフルパス表示へ戻す。
@@ -6638,6 +6649,9 @@ pub struct Settings {
     /// 手動の「次」が末尾に達したら Ctrl+↓ と同じ次のフォルダ・本へ進む。
     #[serde(default)]
     pub fullscreen_manual_nav_advance_folder: bool,
+    /// 手動の「前」が先頭に達したら前のフォルダ・本の末尾へ戻る。
+    #[serde(default)]
+    pub fullscreen_manual_nav_advance_backward: bool,
     /// フルスクリーンで先頭 / 末尾に達したときの案内を表示する。
     #[serde(default = "default_true")]
     pub fullscreen_boundary_notice_visible: bool,
@@ -9424,6 +9438,7 @@ impl Default for Settings {
             fullscreen_chrome_suppression: FullscreenChromeSuppression::default(),
             fullscreen_manual_nav_wrap: false,
             fullscreen_manual_nav_advance_folder: false,
+            fullscreen_manual_nav_advance_backward: false,
             fullscreen_boundary_notice_visible: true,
             fullscreen_processing_status_visible: true,
             fullscreen_prefetch_status_visible: true,
@@ -10339,9 +10354,12 @@ pub(crate) fn legacy_json_family_presence(data_dir: &Path) -> crate::settings_db
 // を使うので、`data_dir::get()` 経由のパス計算は不要になった。
 
 impl Settings {
-    /// 取り込みで両方が true になった場合は、次のフォルダ・本への移動を優先する。
+    /// 取り込みでループと本の移動が有効になった場合は、本の移動を優先する。
     pub fn fullscreen_manual_nav_end_action(&self) -> FsManualNavEndAction {
-        if self.fullscreen_manual_nav_advance_folder {
+        if self.fullscreen_manual_nav_advance_folder && self.fullscreen_manual_nav_advance_backward
+        {
+            FsManualNavEndAction::AdvanceBothWays
+        } else if self.fullscreen_manual_nav_advance_folder {
             FsManualNavEndAction::AdvanceFolder
         } else if self.fullscreen_manual_nav_wrap {
             FsManualNavEndAction::Wrap
@@ -16277,6 +16295,52 @@ mod tests {
             serde_json::from_str(r#"{"fullscreen_manual_nav_wrap":true}"#).unwrap();
         enabled.sanitize();
         assert!(enabled.fullscreen_manual_nav_wrap);
+    }
+
+    #[test]
+    fn section1069_manual_nav_end_action_all_boolean_combinations() {
+        for wrap in [false, true] {
+            for advance in [false, true] {
+                for backward in [false, true] {
+                    let original = Settings {
+                        fullscreen_manual_nav_wrap: wrap,
+                        fullscreen_manual_nav_advance_folder: advance,
+                        fullscreen_manual_nav_advance_backward: backward,
+                        ..Settings::default()
+                    };
+                    let expected = if advance && backward {
+                        FsManualNavEndAction::AdvanceBothWays
+                    } else if advance {
+                        FsManualNavEndAction::AdvanceFolder
+                    } else if wrap {
+                        FsManualNavEndAction::Wrap
+                    } else {
+                        FsManualNavEndAction::Stop
+                    };
+                    assert_eq!(original.fullscreen_manual_nav_end_action(), expected);
+                    assert_eq!(expected.moves_folder(), advance);
+                    assert_eq!(expected.moves_folder_at(true), advance);
+                    assert_eq!(expected.moves_folder_at(false), advance && backward);
+                    let value = serde_json::to_value(&original).unwrap();
+                    assert_eq!(value["fullscreen_manual_nav_advance_backward"], backward);
+                    let mut loaded: Settings = serde_json::from_value(value).unwrap();
+                    loaded.sanitize();
+                    assert_eq!(loaded.fullscreen_manual_nav_end_action(), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn section1069_manual_nav_backward_defaults_off_for_legacy_settings() {
+        assert!(!Settings::default().fullscreen_manual_nav_advance_backward);
+        let legacy: Settings =
+            serde_json::from_str(r#"{"fullscreen_manual_nav_advance_folder":true}"#).unwrap();
+        assert!(!legacy.fullscreen_manual_nav_advance_backward);
+        assert_eq!(
+            legacy.fullscreen_manual_nav_end_action(),
+            FsManualNavEndAction::AdvanceFolder
+        );
     }
 
     #[test]

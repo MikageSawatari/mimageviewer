@@ -1,5 +1,5 @@
 //! Terminal decisions are values captured before teardown can remove a runtime.
-use super::detached_window_manager::DetachedWindowPurpose;
+use super::detached_window_manager::{DetachedPlacementOrigin, DetachedWindowPurpose};
 use super::external_open::MainReturn;
 use super::*;
 
@@ -19,6 +19,7 @@ pub(crate) struct DetachedClosePolicy {
 pub(crate) struct DetachedCloseOwner {
     pub(crate) lease: DetachedSessionLease,
     pub(crate) purpose: DetachedWindowPurpose,
+    pub(crate) placement_origin: DetachedPlacementOrigin,
     pub(crate) cause: ViewerCloseCause,
     pub(crate) main_return: MainReturn,
 }
@@ -60,7 +61,9 @@ impl Drop for MainReturnEffectsGuard {
 impl DetachedCloseOwner {
     pub(crate) fn policy(self) -> DetachedClosePolicy {
         DetachedClosePolicy {
-            save_placement: self.purpose == DetachedWindowPurpose::Normal,
+            save_placement: self.purpose == DetachedWindowPurpose::Normal
+                || (self.purpose == DetachedWindowPurpose::BrowserView
+                    && self.placement_origin == DetachedPlacementOrigin::Saved),
             // Existing means permission for the existing caller's focus path,
             // not a new focus request during Remote, settings changes or exit.
             main_focus: if self.cause == ViewerCloseCause::BrowserReplacement
@@ -155,6 +158,7 @@ impl App {
         Some(DetachedCloseOwner {
             lease,
             purpose: runtime.purpose(),
+            placement_origin: runtime.placement_origin(),
             main_return: runtime.main_return(),
             cause,
         })

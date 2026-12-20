@@ -2670,9 +2670,13 @@ impl crate::app::App {
                 None
             }
             MenuCommand::OpenExternalToolSettings => {
-                self.open_preferences_page(
-                    crate::ui_dialogs::preferences::PreferencesPage::ExternalTools,
-                );
+                if self.open_preferences_request(
+                    crate::ui_dialogs::preferences::PreferencesOpenRequest::page(
+                        crate::ui_dialogs::preferences::PreferencesPage::ExternalTools,
+                    ),
+                ) {
+                    self.reveal_minimized_main_for_root_dialog(ctx);
+                }
                 None
             }
             MenuCommand::MoveToRecycleBin => {
@@ -5870,6 +5874,169 @@ mod delete_confirm_tests {
                 crate::app::collection_grid::CollectionRootDeleteResolution::NotCollectionRoot,
             collection_missing_removal:
                 crate::app::collection_grid::CollectionMissingRemovalAvailability::NotOffered,
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn section1119_external_tools_native_and_egui_admission() {
+        use egui_kittest::kittest::Queryable;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        // Observe every output, including the click frame before Harness::run
+        // reaches its final idle frame. Do not clone or take texture deltas.
+        struct RootFocusProbe(Arc<AtomicUsize>);
+        impl egui::Plugin for RootFocusProbe {
+            fn debug_name(&self) -> &'static str {
+                "section1119 root focus probe"
+            }
+            fn output_hook(&mut self, _: &egui::Context, output: &mut egui::FullOutput) {
+                let count =
+                    output
+                        .viewport_output
+                        .get(&egui::ViewportId::ROOT)
+                        .map_or(0, |viewport| {
+                            viewport
+                                .commands
+                                .iter()
+                                .filter(|command| matches!(command, egui::ViewportCommand::Focus))
+                                .count()
+                        });
+                self.0.fetch_add(count, Ordering::Relaxed);
+            }
+        }
+
+        for native in [false, true] {
+            for refusal in [0, 1, 2] {
+                let mut app = crate::app::setup_app_for_test();
+                app.main_hwnd = None;
+                app.window_visible = true;
+                app.items = vec![GridItem::Image(app.tmp.path().join("image.png"))];
+                // This tests settings admission, not the machine's Shell registrations.
+                // The settings row follows every associated app in the expanded header.
+                app.settings.external_tools.clear();
+                app.cached_handlers.insert(
+                    ".png".into(),
+                    vec![crate::open_with::AppHandler {
+                        display_name: "section1119 associated app".into(),
+                        handler_id: "section1119-handler".into(),
+                        is_recommended: true,
+                    }],
+                );
+                app.show_favorites_editor = refusal == 1;
+                let _held = (refusal == 2).then(|| app.hold_preferences_transfer_for_test());
+                assert_eq!(
+                    app.dialog_entry_allowed(),
+                    refusal != 1,
+                    "refusal={refusal}"
+                );
+                let effects = crate::app::root_dialog_test_effects::Scope::new();
+                let root_focus_count = Arc::new(AtomicUsize::new(0));
+                if native {
+                    let ctx = egui::Context::default();
+                    ctx.add_plugin(RootFocusProbe(Arc::clone(&root_focus_count)));
+                    let target = target(&app, app.items[0].clone(), ContextMenuSurface::Fullscreen);
+                    let mut raw = egui::RawInput::default();
+                    raw.viewports
+                        .entry(egui::ViewportId::ROOT)
+                        .or_default()
+                        .minimized = Some(true);
+                    let mut close = None;
+                    let output = ctx.run_pass(raw, |ctx| {
+                        if let NativeGridContextMenuOutcome::Consumed {
+                            close_fullscreen, ..
+                        } = app.dispatch_native_context_menu_result(
+                            ctx,
+                            NativeContextMenuResult::MivCommand(
+                                MenuCommand::OpenExternalToolSettings,
+                            ),
+                            &target,
+                        ) {
+                            close = Some(close_fullscreen);
+                        }
+                    });
+                    output.drop_without_applying_deltas();
+                    assert_eq!(close, Some(refusal != 1));
+                    assert_eq!(app.show_preferences, refusal == 0);
+                } else {
+                    app.fs_context_menu_idx = Some(0);
+                    app.fs_context_menu_pos = egui::pos2(20.0, 20.0);
+                    let root_focus_probe = Arc::clone(&root_focus_count);
+                    let mut harness = crate::test_ui::builder()
+                        .with_context_setup(move |ctx| {
+                            crate::ui_fonts::configure_fonts(ctx);
+                            ctx.add_plugin(RootFocusProbe(root_focus_probe));
+                        })
+                        .with_size(egui::vec2(1000.0, 1000.0))
+                        .build_ui_state(
+                            |ui,
+                             state: &mut (
+                                crate::app::AppTestEnvForTest,
+                                Vec<bool>,
+                                Option<egui::Rect>,
+                            )| {
+                                // Simulate the backend's ROOT metadata in this headless menu pass.
+                                ui.ctx().input_mut(|input| {
+                                    input
+                                        .raw
+                                        .viewports
+                                        .entry(egui::ViewportId::ROOT)
+                                        .or_default()
+                                        .minimized = Some(true);
+                                });
+                                if state.0.fs_context_menu_idx.is_some() {
+                                    let result = state.0.show_fs_context_menu(ui.ctx());
+                                    state.1.push(result.close);
+                                    state.2 = ui.ctx().memory(|memory| {
+                                        memory.area_rect(egui::Id::unique("fs_ctx_menu"))
+                                    });
+                                }
+                            },
+                            (app, Vec::new(), None),
+                        );
+                    harness.run();
+                    assert_eq!(harness.state().0.fs_context_menu_idx, Some(0));
+                    harness.get_by_label("アプリケーションで開く…").click();
+                    harness.run();
+                    assert_eq!(
+                        harness.state().0.fs_context_menu_idx,
+                        Some(0),
+                        "opening the header must keep the menu owner"
+                    );
+                    assert!(harness.state().1.iter().all(|close| !*close));
+                    assert!(!harness.state().0.show_preferences);
+                    assert_eq!(harness.state().0.dialog_entry_allowed(), refusal != 1);
+                    let settings = harness.get_by_label("外部ツールの設定…");
+                    let rect = settings.rect();
+                    // Finding an AccessKit label alone does not prove a coordinate click
+                    // can reach it: Node::click uses the center of the un-clipped bounds.
+                    assert!(
+                        harness.ctx.viewport_rect().contains_rect(rect),
+                        "settings row outside viewport: {rect:?}"
+                    );
+                    assert!(
+                        harness.state().2.unwrap().contains_rect(rect),
+                        "settings row outside menu: {rect:?}"
+                    );
+                    settings.click();
+                    harness.run();
+                    assert!(
+                        harness.state().0.fs_context_menu_idx.is_none(),
+                        "selecting the settings row must consume the menu owner (refusal={refusal})"
+                    );
+                    assert_eq!(harness.state().1.iter().any(|close| *close), refusal != 1);
+                    assert_eq!(harness.state().0.show_preferences, refusal == 0);
+                }
+                assert_eq!(
+                    root_focus_count.load(Ordering::Relaxed),
+                    0,
+                    "no ROOT Focus on native={native}, refusal={refusal}"
+                );
+                assert_eq!(effects.take().len(), usize::from(refusal == 0));
+            }
         }
     }
 

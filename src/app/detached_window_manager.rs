@@ -39,6 +39,14 @@ pub(crate) enum DetachedWindowPurpose {
     BrowserView,
 }
 
+/// Whether creation supplied a position, independent of the position eventually used.
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DetachedPlacementOrigin {
+    Saved,
+    Requested,
+}
+
 /// Exact identity of one OS-host incarnation owned by a detached session lease.
 ///
 /// `HWND` values can be reused by Windows. The manager-issued incarnation prevents an
@@ -148,7 +156,7 @@ pub(crate) struct IdentifiedRightDragCommand {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum PendingDetachedCommand<T> {
     Recognized { command: T },
-    Activating { command: T },
+    Activating { command: T, command_activation: u64 },
     PendingExecution { command: T },
 }
 
@@ -186,6 +194,7 @@ pub(crate) enum DetachedActivationIntent {
 pub(crate) struct DetachedActivationDispatch {
     pub(crate) window_id: u64,
     pub(crate) command: Option<DetachedWindowCommand>,
+    pub(crate) command_activation: Option<u64>,
     pub(crate) activation: Option<super::detached_activation::DetachedActivationRequest>,
 }
 
@@ -246,6 +255,7 @@ pub(crate) struct DetachedWindowRuntime {
     pub(crate) window_id: u64,
     purpose: DetachedWindowPurpose,
     main_return: MainReturn,
+    placement_origin: DetachedPlacementOrigin,
     pub(crate) state: DetachedWindowState,
     native_host: DetachedNativeHost,
     pub(crate) host_incarnation: u64,
@@ -280,16 +290,22 @@ impl DetachedWindowRuntime {
         self.main_return
     }
 
+    pub(crate) fn placement_origin(&self) -> DetachedPlacementOrigin {
+        self.placement_origin
+    }
+
     fn new(
         window_id: u64,
         linked: bool,
         purpose: DetachedWindowPurpose,
         main_return: MainReturn,
+        placement_origin: DetachedPlacementOrigin,
     ) -> Self {
         Self {
             window_id,
             purpose,
             main_return,
+            placement_origin,
             state: DetachedWindowState::Opening,
             native_host: DetachedNativeHost::Absent,
             host_incarnation: 0,
@@ -341,8 +357,8 @@ pub(super) struct RuntimeTransition {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DetachedWindowCreationConflict {
     pub(crate) window_id: u64,
-    pub(crate) existing: (DetachedWindowPurpose, MainReturn),
-    pub(crate) requested: (DetachedWindowPurpose, MainReturn),
+    pub(crate) existing: (DetachedWindowPurpose, MainReturn, DetachedPlacementOrigin),
+    pub(crate) requested: (DetachedWindowPurpose, MainReturn, DetachedPlacementOrigin),
 }
 
 impl DetachedWindowManager {
@@ -390,6 +406,7 @@ impl DetachedWindowManager {
                 default_linked,
                 DetachedWindowPurpose::Normal,
                 MainReturn::Keep,
+                DetachedPlacementOrigin::Saved,
             )
         })
     }
@@ -401,16 +418,26 @@ impl DetachedWindowManager {
         linked: bool,
         purpose: DetachedWindowPurpose,
         main_return: MainReturn,
+        placement_origin: DetachedPlacementOrigin,
     ) -> Result<(), DetachedWindowCreationConflict> {
         use std::collections::hash_map::Entry;
         match self.runtimes.entry(window_id) {
             Entry::Occupied(entry) => {
                 let runtime = entry.get();
-                if (runtime.purpose, runtime.main_return) != (purpose, main_return) {
+                if (
+                    runtime.purpose,
+                    runtime.main_return,
+                    runtime.placement_origin,
+                ) != (purpose, main_return, placement_origin)
+                {
                     return Err(DetachedWindowCreationConflict {
                         window_id,
-                        existing: (runtime.purpose, runtime.main_return),
-                        requested: (purpose, main_return),
+                        existing: (
+                            runtime.purpose,
+                            runtime.main_return,
+                            runtime.placement_origin,
+                        ),
+                        requested: (purpose, main_return, placement_origin),
                     });
                 }
             }
@@ -420,6 +447,7 @@ impl DetachedWindowManager {
                     linked,
                     purpose,
                     main_return,
+                    placement_origin,
                 ));
             }
         }
@@ -904,15 +932,22 @@ impl DetachedWindowManager {
             hwnd: runtime.hwnd(),
             linked: runtime.linked,
         };
-        if new_state == DetachedWindowState::Closing
-            && matches!(
-                runtime.activation_intent,
-                Some(DetachedActivationIntent::Discrete(_))
-            )
-            && let Some(DetachedActivationIntent::Discrete(request)) =
-                runtime.activation_intent.take()
-        {
-            request.log("discard", super::DetachedActivationDecision::CloseOwned);
+        if new_state == DetachedWindowState::Closing {
+            // Commands end with this runtime, while an undrained ActivateOnly still
+            // participates in activation arbitration until its owner is removed.
+            match runtime.activation_intent.take() {
+                Some(DetachedActivationIntent::Discrete(request)) => {
+                    request.log("discard", super::DetachedActivationDecision::CloseOwned);
+                }
+                Some(
+                    DetachedActivationIntent::RightDrag(_)
+                    | DetachedActivationIntent::PageOverview(_),
+                ) => {}
+                Some(DetachedActivationIntent::ActivateOnly) => {
+                    runtime.activation_intent = Some(DetachedActivationIntent::ActivateOnly);
+                }
+                None => {}
+            }
         }
         runtime.state = new_state;
         transition
@@ -1061,15 +1096,22 @@ impl DetachedWindowManager {
         ids.sort_unstable();
         let id = ids.into_iter().next()?;
         let runtime = self.runtimes.get_mut(&id)?;
+        static NEXT_COMMAND_ACTIVATION: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(1);
+        let mut command_activation = None;
         let (command, activation) = match runtime.activation_intent.take()? {
             DetachedActivationIntent::ActivateOnly => (None, None),
             DetachedActivationIntent::Discrete(request) => (None, Some(request)),
             DetachedActivationIntent::RightDrag(PendingRightDragCommand::Recognized {
                 command,
             }) => {
+                let activation =
+                    NEXT_COMMAND_ACTIVATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                command_activation = Some(activation);
                 runtime.activation_intent = Some(DetachedActivationIntent::RightDrag(
                     PendingRightDragCommand::Activating {
                         command: command.clone(),
+                        command_activation: activation,
                     },
                 ));
                 (Some(DetachedWindowCommand::RightDrag(command)), None)
@@ -1077,9 +1119,13 @@ impl DetachedWindowManager {
             DetachedActivationIntent::PageOverview(PendingPageOverviewCommand::Recognized {
                 command,
             }) => {
+                let activation =
+                    NEXT_COMMAND_ACTIVATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                command_activation = Some(activation);
                 runtime.activation_intent = Some(DetachedActivationIntent::PageOverview(
                     PendingPageOverviewCommand::Activating {
                         command: command.clone(),
+                        command_activation: activation,
                     },
                 ));
                 (Some(DetachedWindowCommand::PageOverview(command)), None)
@@ -1092,6 +1138,7 @@ impl DetachedWindowManager {
         Some(DetachedActivationDispatch {
             window_id: id,
             command,
+            command_activation,
             activation,
         })
     }
@@ -1143,42 +1190,6 @@ impl DetachedWindowManager {
         }
     }
 
-    pub(super) fn mark_detached_command_pending_execution(
-        &mut self,
-        window_id: u64,
-        command: DetachedWindowCommand,
-    ) -> bool {
-        match command {
-            DetachedWindowCommand::RightDrag(command) => {
-                self.mark_right_drag_pending_execution(window_id, command)
-            }
-            DetachedWindowCommand::PageOverview(command) => {
-                let Some(runtime) = self.runtimes.get_mut(&window_id) else {
-                    return false;
-                };
-                let Some(pending) = runtime.activation_intent.take() else {
-                    return false;
-                };
-                match pending {
-                    DetachedActivationIntent::PageOverview(
-                        PendingPageOverviewCommand::Activating {
-                            command: activating,
-                        },
-                    ) if activating == command => {
-                        runtime.activation_intent = Some(DetachedActivationIntent::PageOverview(
-                            PendingPageOverviewCommand::PendingExecution { command },
-                        ));
-                        true
-                    }
-                    other => {
-                        runtime.activation_intent = Some(other);
-                        false
-                    }
-                }
-            }
-        }
-    }
-
     pub(super) fn pending_page_overview_execution_window_ids(&self) -> Vec<u64> {
         self.runtimes
             .iter()
@@ -1210,6 +1221,93 @@ impl DetachedWindowManager {
         }
     }
 
+    /// Only the continuation for this exact activation can advance its command.
+    pub(super) fn complete_activating_detached_command(
+        &mut self,
+        window_id: u64,
+        command_activation: u64,
+    ) -> bool {
+        let Some(runtime) = self.runtimes.get_mut(&window_id) else {
+            return false;
+        };
+        let Some(intent) = runtime.activation_intent.take() else {
+            return false;
+        };
+        let next = match intent {
+            DetachedActivationIntent::RightDrag(PendingRightDragCommand::Activating {
+                command,
+                command_activation: expected,
+            }) if expected == command_activation => {
+                DetachedActivationIntent::RightDrag(PendingRightDragCommand::PendingExecution {
+                    command,
+                })
+            }
+            DetachedActivationIntent::PageOverview(PendingPageOverviewCommand::Activating {
+                command,
+                command_activation: expected,
+            }) if expected == command_activation => DetachedActivationIntent::PageOverview(
+                PendingPageOverviewCommand::PendingExecution { command },
+            ),
+            other => {
+                runtime.activation_intent = Some(other);
+                return false;
+            }
+        };
+        runtime.activation_intent = Some(next);
+        true
+    }
+
+    pub(super) fn activating_detached_command_matches(
+        &self,
+        window_id: u64,
+        command_activation: u64,
+    ) -> bool {
+        self.runtimes.get(&window_id).is_some_and(|runtime| matches!(runtime.activation_intent.as_ref(),
+            Some(DetachedActivationIntent::RightDrag(PendingRightDragCommand::Activating { command_activation: expected, .. })) |
+            Some(DetachedActivationIntent::PageOverview(PendingPageOverviewCommand::Activating { command_activation: expected, .. })) if *expected == command_activation))
+    }
+
+    pub(super) fn activating_detached_commands(&self) -> Vec<(u64, u64)> {
+        self.runtimes
+            .iter()
+            .filter_map(
+                |(&window_id, runtime)| match runtime.activation_intent.as_ref() {
+                    Some(DetachedActivationIntent::RightDrag(
+                        PendingRightDragCommand::Activating {
+                            command_activation, ..
+                        },
+                    ))
+                    | Some(DetachedActivationIntent::PageOverview(
+                        PendingPageOverviewCommand::Activating {
+                            command_activation, ..
+                        },
+                    )) => Some((window_id, *command_activation)),
+                    _ => None,
+                },
+            )
+            .collect()
+    }
+
+    /// Cancellation must not discard a replacement or already executable operation.
+    pub(super) fn discard_activating_detached_command(
+        &mut self,
+        window_id: u64,
+        command_activation: u64,
+    ) -> bool {
+        let Some(runtime) = self.runtimes.get_mut(&window_id) else {
+            return false;
+        };
+        if matches!(runtime.activation_intent.as_ref(),
+            Some(DetachedActivationIntent::RightDrag(PendingRightDragCommand::Activating { command_activation: expected, .. })) |
+            Some(DetachedActivationIntent::PageOverview(PendingPageOverviewCommand::Activating { command_activation: expected, .. })) if *expected == command_activation)
+        {
+            runtime.activation_intent = None;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Activation failure/modal/terminal retirement drops the single command owner.
     pub(super) fn discard_detached_command(&mut self, window_id: u64) -> bool {
         self.runtimes
@@ -1229,36 +1327,6 @@ impl DetachedWindowManager {
             true
         } else {
             false
-        }
-    }
-
-    pub(super) fn mark_right_drag_pending_execution(
-        &mut self,
-        window_id: u64,
-        command: impl Into<DetachedWindowCommand>,
-    ) -> bool {
-        let DetachedWindowCommand::RightDrag(command) = command.into() else {
-            return false;
-        };
-        let Some(runtime) = self.runtimes.get_mut(&window_id) else {
-            return false;
-        };
-        let Some(pending) = runtime.activation_intent.take() else {
-            return false;
-        };
-        match pending {
-            DetachedActivationIntent::RightDrag(PendingRightDragCommand::Activating {
-                command: activating,
-            }) if activating == command => {
-                runtime.activation_intent = Some(DetachedActivationIntent::RightDrag(
-                    PendingRightDragCommand::PendingExecution { command },
-                ));
-                true
-            }
-            other => {
-                runtime.activation_intent = Some(other);
-                false
-            }
         }
     }
 
@@ -1597,6 +1665,13 @@ mod tests {
                 PendingRightDragCommand::Recognized { .. }
             ))
         ));
+        assert!(!manager.complete_activating_detached_command(9, u64::MAX));
+        assert!(matches!(
+            manager.activation_intent(9),
+            Some(DetachedActivationIntent::RightDrag(
+                PendingRightDragCommand::Recognized { .. }
+            ))
+        ));
 
         let dispatch = manager
             .take_pending_deferred_activation()
@@ -1611,7 +1686,11 @@ mod tests {
                 PendingRightDragCommand::Activating { .. }
             ))
         ));
-        assert!(manager.mark_right_drag_pending_execution(9, command.clone()));
+        let activation = dispatch.command_activation.unwrap();
+        assert!(!manager.complete_activating_detached_command(9, activation.wrapping_add(1)));
+        assert!(!manager.complete_activating_detached_command(10, activation));
+        assert!(manager.complete_activating_detached_command(9, activation));
+        assert!(!manager.complete_activating_detached_command(9, activation));
         assert!(manager.has_activation_intent());
         assert!(matches!(
             manager.activation_intent(9),
@@ -1657,7 +1736,9 @@ mod tests {
         );
         assert!(manager.take_pending_deferred_activation().is_none());
         assert!(manager.take_pending_page_overview_execution(30).is_none());
-        assert!(manager.mark_detached_command_pending_execution(30, command));
+        assert!(
+            manager.complete_activating_detached_command(30, dispatch.command_activation.unwrap())
+        );
         assert_eq!(
             manager.pending_page_overview_execution_window_ids(),
             vec![30]
@@ -1688,6 +1769,43 @@ mod tests {
             &[overview_scroll(3)]
         );
         assert!(manager.take_pending_deferred_activation().is_none());
+    }
+
+    #[test]
+    fn closing_discards_commands_in_each_phase_without_changing_activate_only_arbitration() {
+        for overview in [false, true] {
+            for phase in 0..3 {
+                let mut manager = DetachedWindowManager::new();
+                if overview {
+                    assert!(manager.queue_page_overview_command(
+                        36,
+                        overview_scroll(1),
+                        true,
+                        false
+                    ));
+                } else {
+                    assert!(
+                        manager
+                            .queue_right_drag_command(36, identified(short_click_command()), false)
+                            .0
+                    );
+                }
+                if phase > 0 {
+                    let dispatch = manager.take_pending_deferred_activation().unwrap();
+                    if phase == 2 {
+                        assert!(manager.complete_activating_detached_command(
+                            36,
+                            dispatch.command_activation.unwrap()
+                        ));
+                    }
+                }
+                manager.transition_state(36, DetachedWindowState::Closing, false);
+                assert!(manager.activation_intent(36).is_none());
+                assert!(manager.take_pending_deferred_activation().is_none());
+                assert!(manager.take_pending_page_overview_execution(36).is_none());
+                assert!(manager.take_pending_right_drag_execution(36).is_none());
+            }
+        }
     }
 
     #[test]
@@ -1730,20 +1848,43 @@ mod tests {
         let mut manager = DetachedWindowManager::new();
         assert!(manager.queue_page_overview_command(34, overview_scroll(1), true, false));
         let dispatch = manager.take_pending_deferred_activation().unwrap();
-        let wrong = DetachedWindowCommand::PageOverview(
-            super::super::detached_page_overview::IdentifiedPageOverviewCommand::new(
-                overview_scroll(2),
-            ),
-        );
-        assert!(!manager.mark_detached_command_pending_execution(34, wrong));
+        // Completion carries only the request identity: the payload cannot be
+        // substituted by a caller. A different payload has a different owner/token.
+        assert!(manager.queue_page_overview_command(35, overview_scroll(2), true, false));
+        let wrong = manager.take_pending_deferred_activation().unwrap();
+        assert_ne!(dispatch.command, wrong.command);
+        let expected = dispatch.command_activation.unwrap();
+        let wrong_token = wrong.command_activation.unwrap();
+        assert_ne!(expected, wrong_token);
+        assert!(!manager.complete_activating_detached_command(34, wrong_token));
+        assert!(!manager.complete_activating_detached_command(35, expected));
+        assert!(manager.take_pending_page_overview_execution(34).is_none());
+        assert!(manager.take_pending_page_overview_execution(35).is_none());
         assert!(!manager.queue_page_overview_command(34, overview_scroll(2), true, false));
-        assert!(manager.mark_detached_command_pending_execution(34, dispatch.command.unwrap()));
+        assert!(manager.complete_activating_detached_command(34, expected));
+        assert!(!manager.complete_activating_detached_command(34, expected));
         assert_eq!(
             manager
                 .take_pending_page_overview_execution(34)
                 .unwrap()
                 .commands(),
             &[overview_scroll(1)]
+        );
+        // Reusing the same window for another payload does not revive the old request.
+        assert!(manager.queue_page_overview_command(34, overview_scroll(3), true, false));
+        let replacement = manager.take_pending_deferred_activation().unwrap();
+        assert_eq!(replacement.window_id, 34);
+        let replacement_token = replacement.command_activation.unwrap();
+        assert_ne!(replacement_token, expected);
+        assert!(!manager.complete_activating_detached_command(34, expected));
+        assert!(manager.take_pending_page_overview_execution(34).is_none());
+        assert!(manager.complete_activating_detached_command(34, replacement_token));
+        assert_eq!(
+            manager
+                .take_pending_page_overview_execution(34)
+                .unwrap()
+                .commands(),
+            &[overview_scroll(3)]
         );
     }
 

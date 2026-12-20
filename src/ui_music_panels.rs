@@ -1191,8 +1191,10 @@ impl App {
     /// `delta`: -1 = 前, +1 = 次。
     pub(crate) fn music_navigate_file(&mut self, ctx: &egui::Context, fs_idx: usize, delta: i32) {
         if delta != 0
-            && self.settings.fullscreen_manual_nav_end_action()
-                == crate::settings::FsManualNavEndAction::AdvanceFolder
+            && self
+                .settings
+                .fullscreen_manual_nav_end_action()
+                .moves_folder()
             && self.fullscreen_folder_navigation_in_progress()
         {
             self.note_fullscreen_nav_request_dropped();
@@ -4289,6 +4291,24 @@ mod tests {
             }
             assert!(app.fs_nav_is_locked());
         }
+    }
+
+    #[test]
+    fn section1069_music_previous_during_folder_move_is_dropped() {
+        let mut app = crate::app::setup_app_for_test();
+        app.items = (0..2)
+            .map(|idx| crate::grid_item::GridItem::Audio(app.tmp.path().join(format!("{idx}.mp3"))))
+            .collect();
+        app.visible_indices = vec![0, 1];
+        app.fullscreen_idx = Some(0);
+        app.settings.fullscreen_manual_nav_advance_folder = true;
+        app.settings.fullscreen_manual_nav_advance_backward = true;
+        app.fs_nav_locked_gen = Some(app.items_generation);
+        app.music_navigate_file(&egui::Context::default(), 0, -1);
+        assert!(app.media_navigation_pending.is_none());
+        assert!(app.media_navigation_resolver.is_none());
+        assert!(app.fs_boundary_hint.is_none());
+        assert!(app.fs_nav_is_locked());
     }
 
     #[test]

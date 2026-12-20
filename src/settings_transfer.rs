@@ -543,8 +543,6 @@ preferences_policy! {
         fullscreen_side_panel_mode: FsSidePanelMode => ("閲覧表示の左右パネル", |v, _raw| FsSidePanelMode::all().contains(v), plain, plain);
         top_bar_name_display: TopBarNameDisplay => ("上部バーの名前表示", |v, _raw| TopBarNameDisplay::all().contains(v), plain, plain);
         fullscreen_chrome_suppression: FullscreenChromeSuppression => ("全画面中の固定表示の一時抑制", |_, _| true, plain, plain);
-        fullscreen_manual_nav_wrap: bool => ("閲覧表示の手動前後移動ループ", |_, _| true, plain, plain);
-        fullscreen_manual_nav_advance_folder: bool => ("閲覧表示の末尾から次のフォルダ・本へ進む", |_, _| true, plain, plain);
         fullscreen_boundary_notice_visible: bool => ("閲覧表示の境界通知", |_, _| true, plain, plain);
         fullscreen_processing_status_visible: bool => ("閲覧表示の処理状況", |_, _| true, plain, plain);
         fullscreen_prefetch_status_visible: bool => ("閲覧表示の先読み状況", |_, _| true, plain, plain);
@@ -608,6 +606,9 @@ preferences_policy! {
         ref_board_border_enabled: bool => ("付箋に枠を表示する", |_, _| true, plain, plain);
     }
     prefs_export {
+        fullscreen_manual_nav_wrap: bool => @prefs("閲覧表示の手動前後移動ループ", "spread/manual-nav-wrap", |_, _| true, plain, plain);
+        fullscreen_manual_nav_advance_folder: bool => @prefs("閲覧表示の末尾から次のフォルダ・本へ進む", "spread/manual-nav-wrap", |_, _| true, plain, plain);
+        fullscreen_manual_nav_advance_backward: bool => @prefs("閲覧表示の先頭から前のフォルダ・本へ移る", "spread/manual-nav-wrap", |_, _| true, plain, plain);
         thumb_video_hover_preview: bool => @prefs("動画サムネイルの音声なし再生", "thumbnail/video-hover-preview", |_, _| true, plain, plain);
         music_bass_analysis: MusicBassAnalysis => @prefs("音楽のベースと調の解析", "parallelism/music_bass", |_, _| true, plain, plain);
         video_speed_cycle: Vec<f64> => @prefs("速度の順送り", "video/speed-cycle", |v: &Vec<f64>, _| *v == crate::settings::sanitized_video_speed_cycle(v), plain, plain);
@@ -2316,6 +2317,8 @@ mod tests {
         settings.fullscreen_manual_nav_wrap = !settings.fullscreen_manual_nav_wrap;
         settings.fullscreen_manual_nav_advance_folder =
             !settings.fullscreen_manual_nav_advance_folder;
+        settings.fullscreen_manual_nav_advance_backward =
+            !settings.fullscreen_manual_nav_advance_backward;
         settings.fullscreen_processing_status_visible =
             !settings.fullscreen_processing_status_visible;
         settings.fullscreen_prefetch_status_visible = !settings.fullscreen_prefetch_status_visible;
@@ -3562,13 +3565,13 @@ mod tests {
             );
             assert!(!wire_keys().contains(&key));
         }
-        assert_eq!(entries.len(), 570); // Includes video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079) and music_bass_analysis (§1.1162).
+        assert_eq!(entries.len(), 571); // Includes video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162).
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            201 // Includes video_speed_cycle (§1.1141), fullscreen_progress_style, the §1.1147 preference, thumb_video_hover_preview (§1.1079) and music_bass_analysis (§1.1162).
+            202 // Includes video_speed_cycle (§1.1141), fullscreen_progress_style, the §1.1147 preference, thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162).
         );
         assert_eq!(
             entries
@@ -3654,8 +3657,8 @@ mod tests {
                 "AI permissions must not become writable: {key}"
             );
         }
-        // 201 transferable fields include thumb_video_hover_preview (§1.1079), music_bass_analysis (§1.1162) and three still-chrome fields grouped into one wire key.
-        assert_eq!(wire.len(), 199); // 201 - 3 + 1, including video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079) and music_bass_analysis (§1.1162).
+        // 202 transferable fields include thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069), music_bass_analysis (§1.1162) and three still-chrome fields grouped into one wire key.
+        assert_eq!(wire.len(), 200); // 202 - 3 + 1, including video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162).
         assert!(wire.contains(&"video_speed_cycle"));
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
@@ -4439,6 +4442,66 @@ mod tests {
         assert_eq!(
             destination.fullscreen_manual_nav_end_action(),
             crate::settings::FsManualNavEndAction::AdvanceFolder
+        );
+    }
+
+    #[test]
+    fn section1069_backward_transfer_roundtrip_missing_invalid_and_stage1() {
+        for enabled in [false, true] {
+            let source = Settings {
+                fullscreen_manual_nav_advance_backward: enabled,
+                ..Settings::default()
+            };
+            let exported = export_preferences(&source).unwrap();
+            assert!(exported.issues.is_empty());
+            let mut destination = Settings {
+                fullscreen_manual_nav_advance_backward: !enabled,
+                ..Settings::default()
+            };
+            let report = parse_preferences(&exported.json)
+                .unwrap()
+                .apply_to(&mut destination);
+            assert!(report.issues.is_empty());
+            assert_eq!(destination.fullscreen_manual_nav_advance_backward, enabled);
+            parse_preferences(INITIAL_V1)
+                .unwrap()
+                .apply_to(&mut destination);
+            assert_eq!(destination.fullscreen_manual_nav_advance_backward, enabled);
+            let changes = json!({"fullscreen_manual_nav_advance_backward": !enabled});
+            let candidate = stage1_validate(&destination, changes.as_object().unwrap()).unwrap();
+            assert_eq!(candidate.fullscreen_manual_nav_advance_backward, !enabled);
+            let row = capture_stage1(&source, false, false)
+                .into_iter()
+                .find(|row| row.key == "fullscreen_manual_nav_advance_backward")
+                .unwrap();
+            assert_eq!(row.value, json!(enabled));
+            for invalid in [json!("true"), json!(1), Value::Null] {
+                let changes = json!({"fullscreen_manual_nav_advance_backward": invalid});
+                let parsed = parse_preferences(&document(changes.clone())).unwrap();
+                assert_eq!(parsed.issues.len(), 1);
+                parsed.apply_to(&mut destination);
+                assert_eq!(destination.fullscreen_manual_nav_advance_backward, enabled);
+                assert!(stage1_validate(&destination, changes.as_object().unwrap()).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn section1069_partial_import_preserves_backward_and_enables_both_ways() {
+        let mut destination = Settings {
+            fullscreen_manual_nav_advance_backward: true,
+            ..Settings::default()
+        };
+        let report = parse_preferences(&document(
+            json!({"fullscreen_manual_nav_advance_folder": true}),
+        ))
+        .unwrap()
+        .apply_to(&mut destination);
+        assert!(report.issues.is_empty());
+        assert!(destination.fullscreen_manual_nav_advance_backward);
+        assert_eq!(
+            destination.fullscreen_manual_nav_end_action(),
+            crate::settings::FsManualNavEndAction::AdvanceBothWays
         );
     }
 

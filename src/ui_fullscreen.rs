@@ -12621,6 +12621,7 @@ pub(crate) enum FsNavNoOpReason {
     LocalFilterActive,
     SearchResultList,
     SearchSiblingUnsupported,
+    PreviousBookLastUnavailable,
     SubfolderExpansion,
     SmartFolder,
     DetachedIndependent,
@@ -24315,21 +24316,6 @@ impl App {
         {
             return Self::detached_image_window_viewport_id(window_id);
         }
-        // 現に detached host を **表示済み** (fs_viewport_presentation==DetachedWindow) の間は、
-        // たとえ switching が失敗/timeout して presentation が非 detached へ戻っても detached ID を
-        // 返し続ける。これで cleanup (`hide_current_fullscreen_viewport_for_recreate` /
-        // `keep_fullscreen_viewport_alive`) の `Visible(false)` が、実際に出した detached host 窓
-        // (detached ID) を正しく隠せる。fallback ID を返すと pre-commit detached host が閉じられず
-        // 宙に残る (Codex 実機レビュー P2 = 失敗系 cleanup)。cleanup が fs_viewport_presentation を
-        // None にした後はこの分岐は発火しない。
-        #[cfg(windows)]
-        if matches!(
-            self.fs_viewport_presentation,
-            Some(ViewerPresentation::DetachedWindow)
-        ) && let Some(window_id) = self.detached_viewer_window_id()
-        {
-            return Self::detached_image_window_viewport_id(window_id);
-        }
         egui::ViewportId::from_hash_of(("fullscreen_viewer", self.fs_viewport_generation))
     }
 
@@ -29144,11 +29130,39 @@ impl App {
     ///   変更した。代償として `close_fullscreen` 後の再入場時に 1x1 → フルサイズの DWM 遷移
     ///   フラッシュが毎回出る (`fs_viewport_recreate_after_hide` で generation が進み新しい
     ///   ViewportId になるため)。
+    pub(crate) fn shown_viewport_holdover_wanted(&self) -> bool {
+        // Closing is terminal even when cancellation has not yet drained content work.
+        if let Some(crate::app::ShownViewportOutput::Detached { window_id }) =
+            self.fs_viewport_output
+            && self.detached_window_state(window_id)
+                == Some(crate::app::DetachedWindowState::Closing)
+        {
+            return false;
+        }
+        self.fs_nav_deferred_reopen_wait_active() || {
+            #[cfg(windows)]
+            {
+                self.detached_active_window_alive_wanted()
+                    && self.active_detached_transition_outstanding()
+            }
+            #[cfg(not(windows))]
+            {
+                false
+            }
+        }
+    }
+
     pub(crate) fn keep_fullscreen_viewport_alive(&mut self, ctx: &egui::Context) {
         if self.fullscreen_idx.is_some() {
             return; // アクティブなときは render_fullscreen_viewport が担当
         }
-        let fs_id = self.fullscreen_viewport_id();
+        if self.fs_viewport_output.is_some() && !self.owns_shown_viewport_output() {
+            return;
+        }
+        let fs_id = self
+            .fs_viewport_output
+            .map(|output| output.viewport_id())
+            .unwrap_or_else(|| self.fullscreen_viewport_id());
 
         #[cfg(windows)]
         let detached_transition_hold = self.detached_active_window_alive_wanted()
@@ -29163,7 +29177,7 @@ impl App {
         // publishes visibility only after the loading canvas has been painted, and only then
         // advances Opening/Resuming through the runtime reducer.
         #[cfg(windows)]
-        if !self.fs_viewport_shown && detached_transition_hold {
+        if !self.fs_viewport_output.is_some() && detached_transition_hold {
             let Some(window_id) = self.active_detached_window_id() else {
                 return;
             };
@@ -29195,6 +29209,9 @@ impl App {
             );
             let loading_location = self.address.clone();
             let mut cancel = false;
+            self.claim_shown_viewport_output(crate::app::ShownViewportOutput::Detached {
+                window_id,
+            });
             ctx.show_viewport_immediate(fs_id, builder, |vp_ctx_ui, _class| {
                 let vp_ctx = &vp_ctx_ui.ctx().clone();
                 #[cfg(windows)]
@@ -29226,8 +29243,6 @@ impl App {
                 "detached_loading_shell",
                 fs_id,
             );
-            self.fs_viewport_shown = true;
-            self.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
             if cancel {
                 #[cfg(windows)]
                 self.transfer_projected_terminal_close_return(crate::app::ViewerCloseCause::User);
@@ -29284,12 +29299,10 @@ impl App {
         // 体感を緩和する。terminal intent は finalize と同じ唯一の述語
         // detached_active_window_alive_wanted() で判断し、main context では従来の
         // deferred reopen だけを対象にする。
-        if self.fs_viewport_shown
-            && (self.fs_nav_deferred_reopen_wait_active() || detached_transition_hold)
-        {
+        if self.fs_viewport_output.is_some() && self.shown_viewport_holdover_wanted() {
             #[cfg(windows)]
             let detached_host_needs_create = matches!(
-                self.fs_viewport_presentation,
+                self.fs_viewport_output.map(|output| output.presentation()),
                 Some(ViewerPresentation::DetachedWindow)
             ) && self.detached_viewer_should_seed_placement();
             #[cfg(windows)]
@@ -29430,69 +29443,9 @@ impl App {
 
         // フルスクリーン非アクティブ時の hidden viewport 維持コストを排除する。
         // 詳細は関数 doc を参照。
-        if !self.fs_viewport_shown {
-            return;
-        }
-        // ここに到達 = `fullscreen_idx=None` かつ `fs_viewport_shown` かつ deferred 待ちでない
-        // = 「本当に detached/fullscreen を閉じた」cleanup フレーム (folder-nav は上の deferred
-        // 分岐 or 同フレーム reopen で到達しない)。keep-alive session をここで確実に畳む
-        // (§3.7 closing の robust chokepoint)。これを忘れると backstop が空の detached 窓を
-        // 描き続け「小窓が残る / 閉じられない」になる (Codex レビュー #3 / 実機ログ)。
-        // 明示 close 経路 (handle_fullscreen_close_request 等) と二重でも idempotent。
-        #[cfg(windows)]
-        if self.active_detached_session.is_some() {
-            self.begin_active_detached_session_close("keep_alive_cleanup");
-            self.finish_active_detached_session_close("keep_alive_cleanup");
-        }
-        // ここに来るのは close_fullscreen 直後の 1 フレーム。
-        // show_viewport_immediate を 1 回呼んで viewport を alive にし、
-        // ViewportBuilder::with_visible(false) は「initial」可視性しか制御しないため、
-        // 一度表示済みのビューポートを隠すには明示的に Visible(false) を送る必要がある。
-        // 送信直前に DWM トランジションを無効化して Win11 のフェードアウトを抑止する。
-        #[cfg(windows)]
-        let fs_builder = self
-            .build_inactive_fullscreen_viewport_builder_with_source(0, "keep_alive_cleanup")
-            .with_visible(false);
-        #[cfg(not(windows))]
-        let fs_builder = self.build_fullscreen_viewport_builder().with_visible(false);
-        #[cfg(windows)]
-        let cleanup_presentation = self.fs_viewport_presentation;
-        #[cfg(windows)]
-        crate::logger::log(format!(
-            "[viewport] cleanup_visible_false: presentation={:?} recreate={} generation={} host={}",
-            cleanup_presentation,
-            self.fs_viewport_recreate_after_hide,
-            self.fs_viewport_generation,
-            self.detached_viewer_host_debug_state()
-        ));
-        ctx.show_viewport_immediate(fs_id, fs_builder, |_ctx_ui, _class| {
-            let _ctx = &_ctx_ui.ctx().clone();
+        if self.owns_shown_viewport_output() {
             #[cfg(windows)]
-            self.capture_current_detached_viewport_registration(_ctx);
-        });
-        crate::dwm_transitions::disable_transitions_for_thread_windows();
-        #[cfg(windows)]
-        self.log_main_flash_probe(
-            "fs_visible_false",
-            format!("reason=keep_alive_cleanup viewport={fs_id:?}"),
-        );
-        ctx.send_viewport_cmd_to(fs_id, egui::ViewportCommand::Visible(false));
-        #[cfg(windows)]
-        self.observe_viewport_presentation_command(
-            fs_id,
-            crate::presentation_observer::WindowAction::Visible,
-            "ui_fullscreen::keep_alive_cleanup",
-            "value=false",
-        );
-        self.fs_viewport_shown = false;
-        #[cfg(windows)]
-        {
-            self.fs_viewport_presentation = None;
-            self.clear_detached_viewer_host_hwnd();
-        }
-        if self.fs_viewport_recreate_after_hide {
-            self.fs_viewport_generation = self.fs_viewport_generation.wrapping_add(1);
-            self.fs_viewport_recreate_after_hide = false;
+            self.hide_owned_viewport_output(ctx, "keep_alive_cleanup", false);
         }
     }
 
@@ -30109,26 +30062,22 @@ impl App {
         let main_ctx = ctx;
         #[cfg(windows)]
         let hide_viewport_after_embedded_paint = embedded
-            && self.fs_viewport_shown
+            && self.owns_shown_viewport_output()
             && !self.active_detached_session_owns_visible_fullscreen_viewport();
         #[cfg(windows)]
-        let desired_viewport_presentation = if detached {
-            ViewerPresentation::DetachedWindow
-        } else {
-            ViewerPresentation::Fullscreen
-        };
-        #[cfg(windows)]
         if !embedded
-            && self.fs_viewport_shown
-            && self.fs_viewport_presentation != Some(desired_viewport_presentation)
+            && self
+                .fs_viewport_output
+                .is_some_and(|output| !output.same_output(&self.proposed_shown_viewport_output()))
         {
             self.hide_current_fullscreen_viewport_for_recreate(ctx, fs_idx);
         }
         #[cfg(windows)]
         let detached_host_lost_before_render = !embedded
             && detached
-            && self.fs_viewport_shown
-            && self.fs_viewport_presentation == Some(ViewerPresentation::DetachedWindow)
+            && self.fs_viewport_output.is_some()
+            && self.fs_viewport_output.map(|output| output.presentation())
+                == Some(ViewerPresentation::DetachedWindow)
             && self.detached_viewer_host_lost();
         // host_lost を検出しても viewport は recreate しない (= generation を bump しない)。
         // recreate するたびに既定サイズの窓が一瞬生成されるフラッシュ + recreate ループの
@@ -30141,16 +30090,21 @@ impl App {
         #[cfg(windows)]
         if !embedded
             && detached
-            && self.fs_viewport_shown
-            && self.fs_viewport_presentation == Some(ViewerPresentation::DetachedWindow)
+            && self.fs_viewport_output.is_some()
+            && self.fs_viewport_output.map(|output| output.presentation())
+                == Some(ViewerPresentation::DetachedWindow)
             && std::mem::take(&mut self.detached_viewer_recreate_on_next_render)
         {
             self.hide_current_fullscreen_viewport_for_recreate(ctx, fs_idx);
         } else {
             self.detached_viewer_recreate_on_next_render = false;
         }
-        let fs_id = self.fullscreen_viewport_id();
-        let need_show = !self.fs_viewport_shown;
+        let output = self.proposed_shown_viewport_output();
+        let fs_id = output.viewport_id();
+        // Snapshot before claim; ownership begins before show but must not suppress first visibility.
+        let need_show = !self
+            .fs_viewport_output
+            .is_some_and(|shown| shown.same_output(&output));
         #[cfg(windows)]
         let detached_activate_on_show = if detached {
             if need_show {
@@ -30354,6 +30308,9 @@ impl App {
             // The immediate viewport can run multiple layout passes. Lend the recorder only
             // to the first preparation; later preparations belong to ViewportRender.
             let mut fs_preparation_perf = fs_render_perf.as_mut();
+            if !embedded {
+                self.claim_shown_viewport_output(output);
+            }
             let mut render_fs_body = |root_ui: &mut egui::Ui, embedded: bool| {
                 outcome.ran = true;
                 let continuation_before = self.page_turn_has_continuation();
@@ -30641,7 +30598,7 @@ impl App {
                         crate::logger::log(format!(
                             "[detached-viewer] viewport close_requested: fs_idx={fs_idx} \
                          detached={detached} presentation={:?} host={}",
-                            self.fs_viewport_presentation,
+                            self.fs_viewport_output.map(|output| output.presentation()),
                             self.detached_viewer_host_debug_state()
                         ));
                         close_fs = true;
@@ -33224,15 +33181,6 @@ impl App {
             FsRenderPerfStage::FsViewportBreakdownEmit,
         );
 
-        if !embedded {
-            // embedded のときは専用 viewport を作っていないので shown フラグは
-            // 立てない (close 後の viewport 後始末も走らせない)。
-            self.fs_viewport_shown = true;
-            #[cfg(windows)]
-            {
-                self.fs_viewport_presentation = Some(desired_viewport_presentation);
-            }
-        }
         mark_fs_render_perf(
             fs_render_perf.as_mut(),
             FsRenderPerfStage::ViewportShownStateUpdate,
@@ -35600,135 +35548,108 @@ impl App {
     /// `keep_fullscreen_viewport_alive` の cleanup と同じ手順。
     #[cfg(windows)]
     pub(crate) fn hide_native_video_black_backdrop_if_shown(&mut self, ctx: &egui::Context) {
-        if !self.fs_viewport_shown {
-            return;
+        if self.owns_shown_viewport_output()
+            && !self.active_detached_session_owns_visible_fullscreen_viewport()
+        {
+            self.hide_owned_viewport_output(ctx, "native_video_backdrop_hide", false);
         }
-        if self.active_detached_session_owns_visible_fullscreen_viewport() {
-            self.log_detached_image_window_debug(
-                "skip_backdrop_hide_active_detached_session".to_string(),
-            );
-            return;
-        }
-        let fs_id = self.fullscreen_viewport_id();
-        let fs_builder = self.build_fullscreen_viewport_builder().with_visible(false);
-        ctx.show_viewport_immediate(fs_id, fs_builder, |_ctx_ui, _class| {
-            let _ctx = &_ctx_ui.ctx().clone();
-            #[cfg(windows)]
-            self.capture_current_detached_viewport_registration(_ctx);
-        });
-        crate::dwm_transitions::disable_transitions_for_thread_windows();
-        self.log_main_flash_probe(
-            "fs_visible_false",
-            format!("reason=native_video_backdrop_hide viewport={fs_id:?}"),
-        );
-        ctx.send_viewport_cmd_to(fs_id, egui::ViewportCommand::Visible(false));
-        self.observe_viewport_presentation_command(
-            fs_id,
-            crate::presentation_observer::WindowAction::Visible,
-            "ui_fullscreen::native_video_backdrop_hide",
-            "value=false",
-        );
-        self.fs_viewport_shown = false;
-        self.fs_viewport_presentation = None;
-        self.clear_detached_viewer_host_hwnd();
     }
 
-    /// in-window 静止画/PDF へ戻るときに、残っている専用 fullscreen/detached
-    /// viewport だけを隠す。viewport の表示 lifetime は shared renderer の font atlas を
-    /// 所有しないため、この経路を含む cleanup はフォント定義を再設定しない。
     #[cfg(windows)]
     pub(crate) fn hide_embedded_still_viewport_if_shown(&mut self, ctx: &egui::Context) {
-        if !self.fs_viewport_shown {
-            return;
+        if self.owns_shown_viewport_output()
+            && !self.active_detached_session_owns_visible_fullscreen_viewport()
+        {
+            self.hide_owned_viewport_output(ctx, "embedded_still_viewport_hide", false);
         }
-        if self.active_detached_session_owns_visible_fullscreen_viewport() {
-            self.log_detached_image_window_debug(
-                "skip_embedded_still_viewport_hide_active_detached_session".to_string(),
-            );
-            return;
-        }
-        let fs_id = self.fullscreen_viewport_id();
-        let fs_builder = self.build_fullscreen_viewport_builder().with_visible(false);
-        ctx.show_viewport_immediate(fs_id, fs_builder, |_ctx_ui, _class| {
-            let _ctx = &_ctx_ui.ctx().clone();
-            #[cfg(windows)]
-            self.capture_current_detached_viewport_registration(_ctx);
-        });
-        crate::dwm_transitions::disable_transitions_for_thread_windows();
-        self.log_main_flash_probe(
-            "fs_visible_false",
-            format!("reason=embedded_still_viewport_hide viewport={fs_id:?}"),
-        );
-        ctx.send_viewport_cmd_to(fs_id, egui::ViewportCommand::Visible(false));
-        self.observe_viewport_presentation_command(
-            fs_id,
-            crate::presentation_observer::WindowAction::Visible,
-            "ui_fullscreen::embedded_still_viewport_hide",
-            "value=false",
-        );
-        self.fs_viewport_shown = false;
-        self.fs_viewport_presentation = None;
-        self.clear_detached_viewer_host_hwnd();
-        self.log_detached_image_window_debug("embedded_still_viewport_hidden".to_string());
     }
 
     #[cfg(windows)]
     pub(crate) fn hide_current_fullscreen_viewport_for_recreate(
         &mut self,
         ctx: &egui::Context,
-        fs_idx: usize,
+        _fs_idx: usize,
     ) {
-        if !self.fs_viewport_shown {
+        self.hide_owned_viewport_output(ctx, "fullscreen_viewport_recreate", true);
+    }
+
+    /// Ends management of the exact existing output, independently of the next destination.
+    #[cfg(windows)]
+    fn hide_owned_viewport_output(
+        &mut self,
+        ctx: &egui::Context,
+        reason: &'static str,
+        explicit_recreate: bool,
+    ) {
+        use crate::app::ShownViewportOutput;
+        let Some(output) = self.fs_viewport_output else {
             return;
-        }
-        if self.fs_viewport_presentation == Some(ViewerPresentation::DetachedWindow) {
-            self.capture_active_detached_placement_at_decision("fullscreen_viewport_recreate");
-        }
-        let fs_id = self.fullscreen_viewport_id();
-        let builder = match self.fs_viewport_presentation {
-            Some(ViewerPresentation::DetachedWindow) => self
-                .build_detached_viewer_viewport_builder(
-                    fs_idx,
-                    None,
-                    DetachedViewportBuilderVisibility::Hidden,
-                    false,
-                    None,
-                    "fullscreen_viewport_recreate",
-                ),
-            _ => self.build_fullscreen_viewport_builder(),
+        };
+        let fs_id = output.viewport_id();
+        let builder = match output {
+            ShownViewportOutput::Standalone { .. } => self.build_fullscreen_viewport_builder(),
+            // Preserve this existing window's geometry and decoration. The active runtime
+            // may already describe its replacement, so never build from that runtime here.
+            ShownViewportOutput::Detached { .. } => egui::ViewportBuilder::default(),
         }
         .with_visible(false);
-        ctx.show_viewport_immediate(fs_id, builder, |_ctx_ui, _class| {
-            let _ctx = &_ctx_ui.ctx().clone();
-            #[cfg(windows)]
-            self.capture_current_detached_viewport_registration(_ctx);
-        });
+        ctx.show_viewport_immediate(fs_id, builder, |_ctx_ui, _class| {});
         crate::dwm_transitions::disable_transitions_for_thread_windows();
         self.log_main_flash_probe(
             "fs_visible_false",
-            format!("reason=fullscreen_viewport_recreate viewport={fs_id:?} fs_idx={fs_idx}"),
+            format!("reason={reason} viewport={fs_id:?}"),
         );
-        if let Some(session) = self.active_detached_session {
-            self.request_detached_window_visibility(ctx, session.window_id, false, None, false);
-        } else {
-            ctx.send_viewport_cmd_to(fs_id, egui::ViewportCommand::Visible(false));
+        match output {
+            ShownViewportOutput::Detached { window_id } => {
+                self.request_detached_window_visibility(ctx, window_id, false, None, false);
+                self.clear_detached_window_hwnd_for_window_id(window_id);
+            }
+            ShownViewportOutput::Standalone { .. } => {
+                ctx.send_viewport_cmd_to(fs_id, egui::ViewportCommand::Visible(false));
+                self.release_shown_standalone_output(output, explicit_recreate);
+            }
         }
         self.observe_viewport_presentation_command(
             fs_id,
             crate::presentation_observer::WindowAction::Visible,
-            "ui_fullscreen::fullscreen_viewport_recreate",
+            match reason {
+                "keep_alive_cleanup" => "ui_fullscreen::keep_alive_cleanup",
+                "fullscreen_viewport_recreate" => "ui_fullscreen::fullscreen_viewport_recreate",
+                "native_video_backdrop_hide" => "ui_fullscreen::native_video_backdrop_hide",
+                "embedded_still_viewport_hide" => "ui_fullscreen::embedded_still_viewport_hide",
+                other => other,
+            },
             "value=false",
         );
-        self.fs_viewport_shown = false;
-        self.fs_viewport_presentation = None;
-        self.clear_detached_viewer_host_hwnd();
-        self.fs_viewport_generation = self.fs_viewport_generation.wrapping_add(1);
+        if matches!(output, ShownViewportOutput::Detached { .. }) {
+            self.fs_viewport_output = None;
+        }
+        if reason == "keep_alive_cleanup" {
+            if let ShownViewportOutput::Detached { window_id } = output
+                && self
+                    .active_detached_session
+                    .is_some_and(|session| session.window_id == window_id)
+            {
+                self.begin_active_detached_session_close(reason);
+                self.finish_active_detached_session_close(reason);
+            }
+        }
     }
 
     #[cfg(windows)]
     fn show_native_video_black_backdrop(&mut self, ctx: &egui::Context, fs_idx: usize) {
-        let fs_id = self.fullscreen_viewport_id();
-        let need_show = !self.fs_viewport_shown;
+        if self
+            .fs_viewport_output
+            .is_some_and(|output| !output.same_output(&self.proposed_shown_viewport_output()))
+        {
+            self.hide_current_fullscreen_viewport_for_recreate(ctx, fs_idx);
+        }
+        let output = self.proposed_shown_viewport_output();
+        let fs_id = output.viewport_id();
+        // Keep the pre-claim visibility decision across all immediate callback layout passes.
+        let need_show = !self
+            .fs_viewport_output
+            .is_some_and(|shown| shown.same_output(&output));
         let fs_builder = self.build_fullscreen_viewport_builder_with_transparency(false);
         let fs_builder = if need_show || !self.window_visible {
             // Create the fullscreen backdrop HWND hidden first. The DWM
@@ -35740,6 +35661,7 @@ impl App {
         };
         let expected_physical_rect = self.fullscreen_backdrop_physical_rect();
         let mut close_fs = false;
+        self.claim_shown_viewport_output(output);
         ctx.show_viewport_immediate(fs_id, fs_builder, |ctx_ui, _class| {
             let ctx = &ctx_ui.ctx().clone();
             #[cfg(windows)]
@@ -35826,8 +35748,6 @@ impl App {
                 ));
             }
         }
-        self.fs_viewport_shown = true;
-        self.fs_viewport_presentation = Some(ViewerPresentation::Fullscreen);
         if close_fs {
             self.handle_fullscreen_close_request();
             ctx.request_repaint();
@@ -35858,7 +35778,7 @@ impl App {
         fs_idx: usize,
         source: &'static str,
     ) -> egui::ViewportBuilder {
-        match self.fs_viewport_presentation {
+        match self.fs_viewport_output.map(|output| output.presentation()) {
             Some(ViewerPresentation::DetachedWindow) => {
                 // holdover / cleanup 用の inactive builder。新規 OS 窓が生成される場合
                 // (= host HWND が未捕捉 or 死んでいて再生成される) だけ placement を seed し、
@@ -35883,7 +35803,17 @@ impl App {
                     source,
                 )
             }
-            Some(ViewerPresentation::Fullscreen) if !self.fs_viewport_recreate_after_hide => {
+            Some(ViewerPresentation::Fullscreen)
+                if !self.fs_viewport_output.is_some_and(|output| {
+                    matches!(
+                        output,
+                        crate::app::ShownViewportOutput::Standalone {
+                            recreate_after_hide: true,
+                            ..
+                        }
+                    )
+                }) =>
+            {
                 // Ctrl+↑↓ の PDF/ZIP deferred reopen は既存の静止画 fullscreen viewport
                 // を維持する内部遷移。待機描画中に位置・サイズを再指定すると
                 // OS 側で既存ウィンドウが一瞬別サイズへ寄ることがあるため、
@@ -38986,8 +38916,13 @@ impl App {
                     || (key_action == KeyAction::VideoLoop
                         && (self.video_continuous_mode.is_enabled()
                             || !self.player_ab_repeat(fs_idx).is_off()))
-                    || (key_action == KeyAction::VideoAbRepeat
-                        && self.video_continuous_mode.is_enabled())
+                    || (matches!(
+                        key_action,
+                        KeyAction::VideoAbRepeat
+                            | KeyAction::VideoAbRepeatSetStart
+                            | KeyAction::VideoAbRepeatSetEnd
+                            | KeyAction::VideoAbRepeatClear
+                    ) && self.video_continuous_mode.is_enabled())
                     || (self.fs_music_view_active(fs_idx)
                         && self.music_fullscreen_editor_or_modal_blocks_input(ctx, fs_idx))
                 {
@@ -39956,6 +39891,66 @@ impl App {
                 ctx,
                 fs_idx,
                 KeyAction::VideoAbRepeat,
+                VideoKeyActionSurface::EguiMusic,
+            );
+            #[cfg(not(windows))]
+            let _ = (ctx, fs_idx);
+        }
+
+        if fs_music_view_active
+            && self.fs_context_menu_idx.is_none()
+            && !self.ime_input_active(ctx)
+            && !ctx.egui_wants_keyboard_input()
+            && !self.music_bookmark_modal_open()
+            && self
+                .keymap
+                .consume_action_no_repeat(ctx, KeyAction::VideoAbRepeatSetStart)
+        {
+            #[cfg(windows)]
+            self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoAbRepeatSetStart,
+                VideoKeyActionSurface::EguiMusic,
+            );
+            #[cfg(not(windows))]
+            let _ = (ctx, fs_idx);
+        }
+
+        if fs_music_view_active
+            && self.fs_context_menu_idx.is_none()
+            && !self.ime_input_active(ctx)
+            && !ctx.egui_wants_keyboard_input()
+            && !self.music_bookmark_modal_open()
+            && self
+                .keymap
+                .consume_action_no_repeat(ctx, KeyAction::VideoAbRepeatSetEnd)
+        {
+            #[cfg(windows)]
+            self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoAbRepeatSetEnd,
+                VideoKeyActionSurface::EguiMusic,
+            );
+            #[cfg(not(windows))]
+            let _ = (ctx, fs_idx);
+        }
+
+        if fs_music_view_active
+            && self.fs_context_menu_idx.is_none()
+            && !self.ime_input_active(ctx)
+            && !ctx.egui_wants_keyboard_input()
+            && !self.music_bookmark_modal_open()
+            && self
+                .keymap
+                .consume_action_no_repeat(ctx, KeyAction::VideoAbRepeatClear)
+        {
+            #[cfg(windows)]
+            self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoAbRepeatClear,
                 VideoKeyActionSurface::EguiMusic,
             );
             #[cfg(not(windows))]
@@ -48211,7 +48206,12 @@ impl App {
                 forward,
             } => {
                 self.handle_fullscreen_ctrl_nav_context_with_admission(
-                    ctx, idx, forward, false, &admission,
+                    ctx,
+                    idx,
+                    forward,
+                    false,
+                    &admission,
+                    crate::app::FolderNavLanding::Configured,
                 );
             }
             crate::app::book_composition_permission::BookDfsContinuation::Slideshow => {
@@ -48280,7 +48280,13 @@ impl App {
         // 抜け、次の実フォルダへ進む。holdover / 端での lock 残留対策は
         // zip_nav_dfs_fullscreen 側に集約されている。
         if self.zip_nav.is_some() {
-            if self.zip_nav_dfs_fullscreen_with_admission(None, fs_idx, true, admission) {
+            if self.zip_nav_dfs_fullscreen_with_admission(
+                None,
+                fs_idx,
+                true,
+                admission,
+                crate::app::FolderNavLanding::Configured,
+            ) {
                 // Qualification may still be pending. Its completion owns the timer.
                 return true;
             }
@@ -49100,7 +49106,9 @@ impl App {
                             position: self.settings.book_nav_resume.resumes().into(),
                         }
                     } else {
-                        crate::app::FolderNavMode::Fullscreen
+                        crate::app::FolderNavMode::Fullscreen {
+                            landing: crate::app::FolderNavLanding::Configured,
+                        }
                     },
                 )
             });
@@ -49174,8 +49182,14 @@ impl App {
                 },
             ));
         }
-        self.effective_folder()
-            .map(|current| (current, crate::app::FolderNavMode::Fullscreen))
+        self.effective_folder().map(|current| {
+            (
+                current,
+                crate::app::FolderNavMode::Fullscreen {
+                    landing: crate::app::FolderNavLanding::Configured,
+                },
+            )
+        })
     }
 
     pub(crate) fn handle_fullscreen_list_order_nav_context(
@@ -49334,7 +49348,7 @@ impl App {
     }
 
     /// The sole outcome router for a manual page step reaching an edge.
-    /// Returns true only when dispatched to the existing Ctrl+Down entry point.
+    /// Returns true only when dispatched to the existing Ctrl navigation entry point.
     pub(crate) fn finish_manual_page_navigation_at_edge(
         &mut self,
         ctx: &egui::Context,
@@ -49342,16 +49356,27 @@ impl App {
         at_end: bool,
         native_toast: bool,
     ) -> bool {
-        if at_end
-            && self.settings.fullscreen_manual_nav_end_action()
-                == crate::settings::FsManualNavEndAction::AdvanceFolder
+        if self
+            .settings
+            .fullscreen_manual_nav_end_action()
+            .moves_folder_at(at_end)
         {
             if self.fullscreen_context_navigation_in_progress() {
                 self.note_fullscreen_nav_request_dropped();
                 crate::logger::log("[NAV] boundary advance dropped during context navigation");
                 return false;
             }
-            self.handle_fullscreen_ctrl_nav_context(ctx, fs_idx, true, native_toast);
+            if at_end {
+                self.handle_fullscreen_ctrl_nav_context(ctx, fs_idx, true, native_toast);
+            } else {
+                self.handle_fullscreen_ctrl_nav_context_at(
+                    ctx,
+                    fs_idx,
+                    false,
+                    native_toast,
+                    crate::app::FolderNavLanding::Last,
+                );
+            }
             return true;
         }
         #[cfg(windows)]
@@ -49375,12 +49400,30 @@ impl App {
         forward: bool,
         native_toast: bool,
     ) {
+        self.handle_fullscreen_ctrl_nav_context_at(
+            ctx,
+            fs_idx,
+            forward,
+            native_toast,
+            crate::app::FolderNavLanding::Configured,
+        );
+    }
+
+    pub(crate) fn handle_fullscreen_ctrl_nav_context_at(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        forward: bool,
+        native_toast: bool,
+        landing: crate::app::FolderNavLanding,
+    ) {
         self.handle_fullscreen_ctrl_nav_context_with_admission(
             ctx,
             fs_idx,
             forward,
             native_toast,
             &crate::app::book_composition_permission::BookDfsAdmission::NewRequest,
+            landing,
         );
     }
 
@@ -49391,6 +49434,7 @@ impl App {
         forward: bool,
         native_toast: bool,
         admission: &crate::app::book_composition_permission::BookDfsAdmission,
+        landing: crate::app::FolderNavLanding,
     ) {
         if !admission.allows(self)
             || (self.is_snapshot_active() && self.document_open_modal_admission_blocked())
@@ -49409,11 +49453,17 @@ impl App {
         if self.fs_list_order_navigation_blocks_new_target() {
             return;
         }
+        let last = landing == crate::app::FolderNavLanding::Last;
+        if last && self.fullscreen_context_navigation_in_progress() {
+            self.note_fullscreen_nav_request_dropped();
+            return;
+        }
         // Compatible list-origin presses belong to the existing request, even before adoption.
         if matches!(
             admission,
             crate::app::book_composition_permission::BookDfsAdmission::NewRequest
-        ) && self.accumulate_list_origin_fullscreen_navigation(forward, false)
+        ) && !last
+            && self.accumulate_list_origin_fullscreen_navigation(forward, false)
         {
             return;
         }
@@ -49451,11 +49501,30 @@ impl App {
         let detached_collection_origin = self.has_detached_collection_navigation_origin();
         if detached_collection_origin
             && self.zip_nav.is_some()
-            && self.zip_nav_dfs_fullscreen_with_admission(Some(ctx), fs_idx, forward, admission)
+            && self.zip_nav_dfs_fullscreen_with_admission(
+                Some(ctx),
+                fs_idx,
+                forward,
+                admission,
+                landing,
+            )
         {
             return;
         }
-        if detached_collection_origin
+        if last
+            && detached_collection_origin
+            && (self.collection_outer_fullscreen_navigation_available(fs_idx)
+                || self.top_level_grid_view.smart_folder().is_some())
+        {
+            self.show_fullscreen_nav_noop(
+                ctx,
+                FsNavNoOpReason::PreviousBookLastUnavailable,
+                native_toast,
+            );
+            return;
+        }
+        if !last
+            && detached_collection_origin
             && self.start_list_origin_fullscreen_navigation_with_admission(
                 ctx,
                 fs_idx,
@@ -49477,7 +49546,7 @@ impl App {
                 self.start_folder_nav_with_admission(
                     cur,
                     forward,
-                    crate::app::FolderNavMode::Fullscreen,
+                    crate::app::FolderNavMode::Fullscreen { landing },
                     admission,
                 );
             }
@@ -49485,17 +49554,37 @@ impl App {
         }
 
         #[cfg(windows)]
-        if matches!(
-            self.navigation_scope,
-            crate::app::ViewerNavigationScope::CollectionRoot
-        ) && self.start_list_origin_fullscreen_navigation_with_admission(
-            ctx,
-            fs_idx,
-            forward,
-            native_toast,
-            false,
-            admission,
-        ) {
+        if last
+            && matches!(
+                self.navigation_scope,
+                crate::app::ViewerNavigationScope::CollectionRoot
+            )
+            && (self.collection_outer_fullscreen_navigation_available(fs_idx)
+                || self.top_level_grid_view.smart_folder().is_some())
+        {
+            self.show_fullscreen_nav_noop(
+                ctx,
+                FsNavNoOpReason::PreviousBookLastUnavailable,
+                native_toast,
+            );
+            return;
+        }
+
+        #[cfg(windows)]
+        if !last
+            && matches!(
+                self.navigation_scope,
+                crate::app::ViewerNavigationScope::CollectionRoot
+            )
+            && self.start_list_origin_fullscreen_navigation_with_admission(
+                ctx,
+                fs_idx,
+                forward,
+                native_toast,
+                false,
+                admission,
+            )
+        {
             return;
         }
 
@@ -49514,6 +49603,14 @@ impl App {
         // ★固定 中は snapshot 内 entry を巡回する (= §4.6)。
         // Folder/Image/Video 混合 entry 全部対象。
         if self.is_snapshot_active() {
+            if last {
+                self.show_fullscreen_nav_noop(
+                    ctx,
+                    FsNavNoOpReason::PreviousBookLastUnavailable,
+                    native_toast,
+                );
+                return;
+            }
             let _ = self.snapshot_navigate(
                 ctx,
                 forward,
@@ -49526,6 +49623,14 @@ impl App {
 
         if self.global_search.active {
             if self.global_search.drill.is_some() {
+                if last {
+                    self.show_fullscreen_nav_noop(
+                        ctx,
+                        FsNavNoOpReason::PreviousBookLastUnavailable,
+                        native_toast,
+                    );
+                    return;
+                }
                 self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
                 if self.global_search_ctrl_nav_fullscreen(ctx, forward) {
                     self.bind_fs_navigation_sequence_to_current_target();
@@ -49545,6 +49650,14 @@ impl App {
                 self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::SearchResultList, native_toast);
                 return;
             };
+            if last {
+                self.show_fullscreen_nav_noop(
+                    ctx,
+                    FsNavNoOpReason::PreviousBookLastUnavailable,
+                    native_toast,
+                );
+                return;
+            }
             let Some(current) = self.favsearch.nav_stack.last().cloned() else {
                 return;
             };
@@ -49565,7 +49678,23 @@ impl App {
             if self.tag_view.nav_stack.is_empty() {
                 self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::SearchResultList, native_toast);
             } else {
-                self.handle_fullscreen_list_order_nav_context(ctx, fs_idx, forward, native_toast);
+                if last {
+                    self.handle_fullscreen_list_order_nav_context_with_position(
+                        ctx,
+                        fs_idx,
+                        forward,
+                        native_toast,
+                        None,
+                        crate::app::BookOpenPosition::Last,
+                    );
+                } else {
+                    self.handle_fullscreen_list_order_nav_context(
+                        ctx,
+                        fs_idx,
+                        forward,
+                        native_toast,
+                    );
+                }
             }
             return;
         }
@@ -49587,19 +49716,38 @@ impl App {
         // DFS へ続く (グリッド側 zip_nav_handle_ctrl_updown と対称)。
         // holdover は移動確定後に zip_nav_dfs_fullscreen 内で取る (端で lock が残るのを防ぐ)。
         if self.zip_nav.is_some()
-            && self.zip_nav_dfs_fullscreen_with_admission(Some(ctx), fs_idx, forward, admission)
+            && self.zip_nav_dfs_fullscreen_with_admission(
+                Some(ctx),
+                fs_idx,
+                forward,
+                admission,
+                landing,
+            )
         {
             return;
         }
 
-        if self.start_list_origin_fullscreen_navigation_with_admission(
-            ctx,
-            fs_idx,
-            forward,
-            native_toast,
-            false,
-            admission,
-        ) {
+        if last
+            && (self.collection_outer_fullscreen_navigation_available(fs_idx)
+                || self.top_level_grid_view.smart_folder().is_some())
+        {
+            self.show_fullscreen_nav_noop(
+                ctx,
+                FsNavNoOpReason::PreviousBookLastUnavailable,
+                native_toast,
+            );
+            return;
+        }
+        if !last
+            && self.start_list_origin_fullscreen_navigation_with_admission(
+                ctx,
+                fs_idx,
+                forward,
+                native_toast,
+                false,
+                admission,
+            )
+        {
             return;
         }
 
@@ -49611,7 +49759,7 @@ impl App {
             self.start_folder_nav_with_admission(
                 cur,
                 forward,
-                crate::app::FolderNavMode::Fullscreen,
+                crate::app::FolderNavMode::Fullscreen { landing },
                 admission,
             );
         }
@@ -49934,6 +50082,7 @@ impl App {
             FsNavNoOpReason::PlaneEntry(reason) => reason.message(),
             FsNavNoOpReason::LocalFilterActive => unreachable!(),
             FsNavNoOpReason::SearchResultList => unreachable!(),
+            FsNavNoOpReason::PreviousBookLastUnavailable => "この場所では前の本の末尾へ戻れません",
             FsNavNoOpReason::SearchSiblingUnsupported => "検索中は兄弟フォルダ移動しません",
             FsNavNoOpReason::SubfolderExpansion => "サブ展開中はフォルダ移動しません",
             FsNavNoOpReason::SmartFolder => "スマートフォルダではフォルダ移動しません",
@@ -50121,8 +50270,10 @@ impl App {
             && mouse_nav.is_none()
             && jump_to.is_none()
             && !page_nav.is_none()
-            && self.settings.fullscreen_manual_nav_end_action()
-                == crate::settings::FsManualNavEndAction::AdvanceFolder
+            && self
+                .settings
+                .fullscreen_manual_nav_end_action()
+                .moves_folder()
             && self.fullscreen_folder_navigation_in_progress()
         {
             self.note_fullscreen_nav_request_dropped();
@@ -50287,7 +50438,9 @@ impl App {
             #[cfg(not(windows))]
             let presentation_was_transitioning = false;
             self.finish_fullscreen_navigation_for_true_close();
-            self.close_fullscreen_to_page_list();
+            if self.try_close_fullscreen_to_page_list() {
+                self.reveal_minimized_main_for_root_dialog(ctx);
+            }
             if !presentation_was_transitioning {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 #[cfg(windows)]
@@ -62971,6 +63124,17 @@ impl App {
                     .collect(),
             ),
             FsBoundaryHint::NavNoOp {
+                reason: FsNavNoOpReason::PreviousBookLastUnavailable,
+                ..
+            } => (
+                nav_title.as_str(),
+                self.keymap
+                    .ui_key_parts(KeyAction::FsCtrlNavPrev)
+                    .map(|key| format!("{key} 前のフォルダ・本へ"))
+                    .into_iter()
+                    .collect(),
+            ),
+            FsBoundaryHint::NavNoOp {
                 reason: FsNavNoOpReason::SearchSiblingUnsupported,
                 ..
             } => (
@@ -66677,6 +66841,15 @@ impl App {
         let ab_repeat_key = self
             .keymap
             .consume_action_no_repeat(ctx, KeyAction::VideoAbRepeat);
+        let ab_repeat_start_key = self
+            .keymap
+            .consume_action_no_repeat(ctx, KeyAction::VideoAbRepeatSetStart);
+        let ab_repeat_end_key = self
+            .keymap
+            .consume_action_no_repeat(ctx, KeyAction::VideoAbRepeatSetEnd);
+        let ab_repeat_clear_key = self
+            .keymap
+            .consume_action_no_repeat(ctx, KeyAction::VideoAbRepeatClear);
         // Phase 5.4.1: B キーで現在位置にブックマーク追加 (動画モード限定)。
         // 画像モードの Shift+B (透過背景循環) とは handle_video_input 先行 consume で分離。
         let bookmark_key = self.keymap.consume_action(ctx, KeyAction::VideoBookmark);
@@ -67035,6 +67208,33 @@ impl App {
                 ctx,
                 fs_idx,
                 KeyAction::VideoAbRepeat,
+                VideoKeyActionSurface::EguiVideo,
+            );
+        }
+        #[cfg(windows)]
+        if ab_repeat_start_key {
+            key_action = self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoAbRepeatSetStart,
+                VideoKeyActionSurface::EguiVideo,
+            );
+        }
+        #[cfg(windows)]
+        if ab_repeat_end_key {
+            key_action = self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoAbRepeatSetEnd,
+                VideoKeyActionSurface::EguiVideo,
+            );
+        }
+        #[cfg(windows)]
+        if ab_repeat_clear_key {
+            key_action = self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoAbRepeatClear,
                 VideoKeyActionSurface::EguiVideo,
             );
         }
@@ -70623,7 +70823,11 @@ mod tests {
             app.settings.always_on_top = enabled;
             let expected = Some(crate::settings::viewer_window_level(enabled));
 
-            app.fs_viewport_presentation = Some(ViewerPresentation::Fullscreen);
+            app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+                owner: app.projected_viewer_context_id_for_test(),
+                generation: app.fs_viewport_generation,
+                recreate_after_hide: false,
+            });
             assert_eq!(
                 app.build_fullscreen_viewport_builder().window_level,
                 expected
@@ -70638,7 +70842,8 @@ mod tests {
                 expected
             );
 
-            app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+            app.fs_viewport_output =
+                Some(crate::app::ShownViewportOutput::Detached { window_id: 1165 });
             assert_eq!(
                 app.build_detached_viewer_viewport_builder(
                     0,
@@ -115268,6 +115473,8 @@ mod ai_colorize_priority_tests;
 
 #[cfg(test)]
 mod boundary_advance_1023_tests;
+#[cfg(test)]
+mod boundary_backward_1069_tests;
 
 #[cfg(test)]
 mod book_navigation_1040_tests;
@@ -115379,7 +115586,12 @@ mod section1463_pointer_close_tests {
         );
         assert_eq!(app.viewer_presentation, ViewerPresentation::DetachedWindow);
         assert!(app.detached_viewer_window_id().is_some());
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: app
+                .detached_viewer_window_id()
+                .or_else(|| app.active_detached_window_id())
+                .expect("fixture owns detached output"),
+        });
         app
     }
 
@@ -115699,3 +115911,7 @@ mod archive_modal_timer_1078_tests {
         }
     }
 }
+
+#[cfg(all(test, windows))]
+#[path = "ui_fullscreen/shown_viewport_output_1165_tests.rs"]
+mod shown_viewport_output_1165_tests;

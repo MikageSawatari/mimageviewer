@@ -125,7 +125,7 @@ impl TopBarNameViewer {
         let embedded = app.fullscreen_embedded_still_active();
         let expected_child = app.fullscreen_viewport_id();
         let retires_child = embedded
-            && app.fs_viewport_shown
+            && app.fs_viewport_output.is_some()
             && !app.active_detached_session_owns_visible_fullscreen_viewport();
         let root_events = if embedded {
             events
@@ -155,7 +155,7 @@ impl TopBarNameViewer {
                     "retired child must not paint a bar: {hidden_lines:?}"
                 );
                 assert!(
-                    !app.fs_viewport_shown,
+                    !app.fs_viewport_output.is_some(),
                     "the old child must be hidden after ROOT paint"
                 );
             }

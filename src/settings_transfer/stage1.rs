@@ -1358,9 +1358,9 @@ mod tests {
         assert_eq!(rows.len(), keys.len());
         let (export, issues) = project(capture_export(&settings));
         assert!(issues.is_empty(), "{issues:?}");
-        assert_eq!(export.len(), 199); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one transferable video preference; §1.1141 adds video_speed_cycle; §1.1079 adds thumb_video_hover_preview; §1.1162 adds music_bass_analysis.
-        assert_eq!(STAGE1_MARKED_ANCHORS.len(), 71); // §1.1141 adds video_speed_cycle; §1.1079 marks thumb_video_hover_preview; §1.1162 marks music_bass_analysis.
-        assert_eq!(rows.len(), 259); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one writable MCP row; §1.1141 adds video_speed_cycle; §1.1079 adds thumb_video_hover_preview; §1.1162 adds music_bass_analysis.
+        assert_eq!(export.len(), 200); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one transferable video preference; §1.1141 adds video_speed_cycle; §1.1079 adds thumb_video_hover_preview; §1.1069 adds fullscreen_manual_nav_advance_backward; §1.1162 adds music_bass_analysis.
+        assert_eq!(STAGE1_MARKED_ANCHORS.len(), 74); // §1.1141 adds video_speed_cycle; §1.1079 marks thumb_video_hover_preview; §1.1069 marks all three manual edge settings; §1.1162 marks music_bass_analysis.
+        assert_eq!(rows.len(), 260); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one writable MCP row; §1.1141 adds video_speed_cycle; §1.1079 adds thumb_video_hover_preview; §1.1069 adds fullscreen_manual_nav_advance_backward; §1.1162 adds music_bass_analysis.
         for key in export.keys() {
             assert!(keys.contains(key.as_str()), "{key}");
         }
@@ -1401,6 +1401,31 @@ mod tests {
         assert!(
             include_str!("../../htdocs/mimageviewer/manual/grid.html").contains("id=\"flipbook\"")
         );
+    }
+    #[test]
+    fn section1069_manual_edge_settings_share_export_classification_and_preferences_anchor() {
+        let settings = default_settings();
+        let rows = capture_stage1(&settings, false, false);
+        let classified = classifications();
+        let (export, issues) = project(capture_export(&settings));
+        assert!(issues.is_empty());
+        for key in [
+            "fullscreen_manual_nav_wrap",
+            "fullscreen_manual_nav_advance_folder",
+            "fullscreen_manual_nav_advance_backward",
+        ] {
+            assert!(classified.contains(&(key, None)));
+            assert!(STAGE1_MARKED_ANCHORS.contains(&(key, "spread/manual-nav-wrap")));
+            let row = rows.iter().find(|row| row.key == key).unwrap();
+            assert_eq!(row.value, json!(false));
+            assert_eq!(export.get(key), Some(&json!(false)));
+            let candidate = stage1_validate(&settings, &change(key, json!(true))).unwrap();
+            let row = capture_stage1(&candidate, false, false)
+                .into_iter()
+                .find(|row| row.key == key)
+                .unwrap();
+            assert_eq!(row.value, json!(true));
+        }
     }
     #[test]
     fn stage1_video_hover_preview_reads_writes_and_has_real_anchor() {

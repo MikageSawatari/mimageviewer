@@ -59,6 +59,10 @@ slow-timeout = { period = "120s", terminate-after = 5 }
 # libs (standalone graphs); kind(test) keeps the vendor libs' CPU tests out, and
 # the module prefix selects the four former GPU binaries inside integration
 # (section 1.908), including their CPU tests.
+# priority 90 starts this group right after the priority-100 tests above. In
+# name order its 2 slots sat idle mid-run and the backlog ran alone at the end
+# (2026-12-20 lib runs: only GPU tests ran for the last 157-218s); see
+# docs/test-speed-report.md, section 2026-12-20.
 [[profile.default.overrides]]
 filter = '''
     test(/(^|::)gpu_tests::/)
@@ -165,7 +169,7 @@ filter = '''
     | test(/^ui_dialogs::depth_addon::tests::(depth_addon_confirm_snapshot|depth_addon_preferences_snapshot)$/)
     | test(/^ui_dialogs::mangajanai_addon::tests::(mangajanai_trt_download_snapshot_small_light|mangajanai_trt_preferences_snapshot_dark)$/)
     | test(/^ui_dialogs::favorites_editor::tests::(favorites_full_outcomes_and_maintenance_snapshot_dark|similar_index_progress_snapshot_dark)$/)
-    | test(/^ui_dialogs::preferences::pages::fullscreen_manual_nav_wrap_setting_tests::(boundary_advance_1023_setting_snapshot_dark_advance|fullscreen_manual_nav_wrap_setting_snapshot_dark_on|fullscreen_manual_nav_wrap_setting_snapshot_light_off)$/)
+    | test(/^ui_dialogs::preferences::pages::fullscreen_manual_nav_wrap_setting_tests::(boundary_advance_1023_setting_snapshot_dark_advance|fullscreen_manual_nav_wrap_setting_snapshot_dark_on|fullscreen_manual_nav_wrap_setting_snapshot_light_off|section1069_manual_nav_wrap_setting_snapshot_dark_both_ways)$/)
     | test(/^ui_dialogs::preferences::pages::page_turn_animation_settings_tests::(page_turn_animation_settings_snapshot_dark_off|page_turn_animation_settings_snapshot_light_on|page_turn_animation_settings_snapshot_light_slide)$/)
     | test(=ui_dialogs::preferences::pages::tests::command_chords_catalog_snapshot_dark)
     | test(=ui_dialogs::preferences::pages::tests::command_filter_assigned_snapshot_dark)
@@ -217,3 +221,10 @@ filter = '''
     | test(=winit::tests::zero_client_surface_skips_configure_and_acquire_then_resumes_rendering)
 '''
 test-group = "gpu"
+priority = 90
+
+# Start the long video upscale job tests (111 tests, ~950s in all) after the GPU
+# group; in name order they began near the end and became the next tail.
+[[profile.default.overrides]]
+filter = 'test(/^video::upscale::job::/)'
+priority = 80

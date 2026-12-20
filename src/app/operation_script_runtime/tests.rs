@@ -1072,6 +1072,7 @@ fn snapshot_945_container_linked_detached_reads_only_the_mounted_context() {
             true,
             crate::app::detached_window_manager::DetachedWindowPurpose::Normal,
             crate::app::external_open::MainReturn::Keep,
+            crate::app::detached_window_manager::DetachedPlacementOrigin::Saved,
         )
         .unwrap();
     app.begin_active_detached_session(945_001, crate::app::DetachedSource::Image);
@@ -1868,13 +1869,15 @@ fn section1463_native_script_action_preserves_close_owner_and_rejects_without_te
     for rejected in [false, true] {
         let mut app = video_app("[]", false);
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output =
+            Some(crate::app::ShownViewportOutput::Detached { window_id: WINDOW });
         app.detached_window_manager
             .create_with_purpose(
                 WINDOW,
                 true,
                 DetachedWindowPurpose::BrowserView,
                 MainReturn::Tray,
+                crate::app::detached_window_manager::DetachedPlacementOrigin::Requested,
             )
             .unwrap();
         app.begin_mounted_detached_session_for_test(WINDOW, DetachedSource::Video);
@@ -1917,13 +1920,14 @@ fn section1463_native_deferred_script_close_rejects_followup_and_emits_owner_onc
     let mut app = video_app("[]", false);
     const WINDOW: u64 = 1_463_971;
     app.viewer_presentation = ViewerPresentation::DetachedWindow;
-    app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+    app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached { window_id: WINDOW });
     app.detached_window_manager
         .create_with_purpose(
             WINDOW,
             true,
             DetachedWindowPurpose::BrowserView,
             MainReturn::Tray,
+            crate::app::detached_window_manager::DetachedPlacementOrigin::Requested,
         )
         .unwrap();
     app.begin_mounted_detached_session_for_test(WINDOW, DetachedSource::Video);

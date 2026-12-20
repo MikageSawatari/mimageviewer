@@ -914,3 +914,447 @@ fn ab_repeat_admitted_open_clears_old_cached_player_but_refresh_keeps_it() {
     assert!(player.loop_enabled_for_test());
     assert_eq!(player.loop_target_secs(), 0.0);
 }
+
+fn individual_action(
+    app: &mut App,
+    idx: usize,
+    route: VideoKeyActionSurface,
+    action: KeyAction,
+    pos: f64,
+) -> bool {
+    let player = app.fs_video_player(idx).unwrap();
+    // Model navigation before the edit, including any previous unpresented seek.
+    if player.user_seek_base_secs() != pos {
+        player.seek_immediate(
+            pos,
+            crate::video::SeekPlayback::PreserveIntent,
+            crate::video::SeekOrigin::User,
+        );
+    }
+    matches!(
+        app.execute_video_key_action(&egui::Context::default(), idx, action, route),
+        VideoKeyActionResult::Accepted(_)
+    )
+}
+
+#[test]
+fn ab_repeat_individual_actions_edit_both_orders_and_preserve_pause_on_all_surfaces() {
+    use KeyAction::{
+        VideoAbRepeatClear as Clear, VideoAbRepeatSetEnd as End, VideoAbRepeatSetStart as Start,
+    };
+    for route in [
+        VideoKeyActionSurface::Native,
+        VideoKeyActionSurface::EguiVideo,
+        VideoKeyActionSurface::EguiMusic,
+    ] {
+        for end_first in [false, true] {
+            let (mut app, idx) = setup(route == VideoKeyActionSurface::EguiMusic, 2.0, false);
+            assert!(!individual_action(&mut app, idx, route, Clear, 2.0));
+            if end_first {
+                assert!(individual_action(&mut app, idx, route, End, 8.0));
+                assert_eq!(
+                    app.player_ab_repeat(idx),
+                    AbRepeatState::Active { a: 0.0, b: 8.0 }
+                );
+                assert_eq!(app.fs_video_player(idx).unwrap().user_seek_base_secs(), 0.0);
+                let player = app.fs_video_player(idx).unwrap();
+                assert!(!player.intent_playing());
+                assert!(player.loop_enabled_for_test());
+                assert_eq!(player.loop_target_secs(), 0.0);
+            } else {
+                assert!(individual_action(&mut app, idx, route, Start, 2.0));
+                assert_eq!(
+                    app.player_ab_repeat(idx),
+                    AbRepeatState::APending { a: 2.0 }
+                );
+                assert!(individual_action(&mut app, idx, route, End, 8.0));
+                let player = app.fs_video_player(idx).unwrap();
+                assert_eq!(player.ab_repeat(), AbRepeatState::Active { a: 2.0, b: 8.0 });
+                assert_eq!(player.user_seek_base_secs(), 2.0);
+                assert!(!player.intent_playing());
+                assert!(player.loop_enabled_for_test());
+                assert_eq!(player.loop_target_secs(), 2.0);
+            }
+            app.fs_video_player(idx).unwrap().seek_immediate(
+                3.0,
+                crate::video::SeekPlayback::PreserveIntent,
+                crate::video::SeekOrigin::User,
+            );
+            let serial = app.fs_video_player(idx).unwrap().current_seek_serial();
+            assert!(individual_action(&mut app, idx, route, Start, 3.0));
+            let player = app.fs_video_player(idx).unwrap();
+            assert_eq!(player.ab_repeat(), AbRepeatState::Active { a: 3.0, b: 8.0 });
+            assert_eq!(player.current_seek_serial(), serial);
+            assert_eq!(player.user_seek_base_secs(), 3.0);
+            assert_eq!(player.loop_target_secs(), 3.0);
+            assert!(individual_action(&mut app, idx, route, End, 9.0));
+            let player = app.fs_video_player(idx).unwrap();
+            assert_eq!(player.ab_repeat(), AbRepeatState::Active { a: 3.0, b: 9.0 });
+            assert_eq!(player.user_seek_base_secs(), 3.0);
+            assert!(!player.intent_playing());
+            app.settings.video_loop_mode = crate::settings::VideoLoopMode::Full;
+            assert!(individual_action(&mut app, idx, route, Clear, 4.0));
+            let player = app.fs_video_player(idx).unwrap();
+            assert_eq!(player.ab_repeat(), AbRepeatState::Off);
+            assert!(player.loop_enabled_for_test());
+            assert_eq!(player.loop_target_secs(), 0.0);
+            assert!(individual_action(&mut app, idx, route, Start, 4.0));
+            assert!(individual_action(&mut app, idx, route, Clear, 4.0));
+            assert_eq!(app.player_ab_repeat(idx), AbRepeatState::Off);
+        }
+    }
+}
+
+#[test]
+fn ab_repeat_individual_rejections_do_not_mutate_state_position_or_target() {
+    use KeyAction::{VideoAbRepeatSetEnd as End, VideoAbRepeatSetStart as Start};
+    for route in [
+        VideoKeyActionSurface::Native,
+        VideoKeyActionSurface::EguiVideo,
+        VideoKeyActionSurface::EguiMusic,
+    ] {
+        for (state, action, pos) in [
+            (AbRepeatState::Off, Start, 29.01),
+            (AbRepeatState::APending { a: 2.0 }, Start, 29.01),
+            (AbRepeatState::Off, End, 0.24),
+            (AbRepeatState::APending { a: 2.0 }, End, 1.0),
+            (AbRepeatState::APending { a: 2.0 }, End, 2.24),
+            (AbRepeatState::Active { a: 2.0, b: 8.0 }, Start, 8.0),
+            (AbRepeatState::Active { a: 2.0, b: 8.0 }, Start, 7.76),
+            (AbRepeatState::Active { a: 2.0, b: 8.0 }, End, 2.0),
+            (AbRepeatState::Active { a: 2.0, b: 8.0 }, End, 2.24),
+            (AbRepeatState::Active { a: 2.0, b: 30.0 }, Start, 29.01),
+            (AbRepeatState::APending { a: 29.5 }, End, 30.0),
+        ] {
+            let (mut app, idx) = setup(route == VideoKeyActionSurface::EguiMusic, pos, false);
+            app.fs_video_player(idx).unwrap().set_ab_repeat(state);
+            app.apply_current_media_loop_mode(idx);
+            let player = app.fs_video_player(idx).unwrap();
+            let serial = player.current_seek_serial();
+            let target = player.loop_target_secs();
+            assert!(!individual_action(&mut app, idx, route, action, pos));
+            let player = app.fs_video_player(idx).unwrap();
+            assert_eq!(player.ab_repeat(), state);
+            assert_eq!(player.user_seek_base_secs(), pos);
+            assert_eq!(player.current_seek_serial(), serial);
+            assert_eq!(player.loop_target_secs(), target);
+        }
+    }
+}
+
+#[test]
+fn ab_repeat_individual_and_advance_share_state_on_all_surfaces() {
+    use AbRepeatState::{APending, Active, Off};
+    use KeyAction::{
+        VideoAbRepeat as Advance, VideoAbRepeatSetEnd as End, VideoAbRepeatSetStart as Start,
+    };
+    for route in [
+        VideoKeyActionSurface::Native,
+        VideoKeyActionSurface::EguiVideo,
+        VideoKeyActionSurface::EguiMusic,
+    ] {
+        for steps in [
+            vec![
+                (Advance, 2.0, APending { a: 2.0 }),
+                (End, 8.0, Active { a: 2.0, b: 8.0 }),
+                (Advance, 3.0, Off),
+            ],
+            vec![
+                (Start, 8.0, APending { a: 8.0 }),
+                (Advance, 2.0, Active { a: 2.0, b: 8.0 }),
+            ],
+            vec![(Start, 3.0, APending { a: 3.0 }), (Advance, 3.0, Off)],
+            vec![
+                (Start, 2.0, APending { a: 2.0 }),
+                (Advance, 8.0, Active { a: 2.0, b: 8.0 }),
+            ],
+            vec![
+                (Start, 2.0, APending { a: 2.0 }),
+                (End, 8.0, Active { a: 2.0, b: 8.0 }),
+                (Start, 3.0, Active { a: 3.0, b: 8.0 }),
+                (Advance, 3.0, Off),
+            ],
+        ] {
+            let (mut app, idx) = setup(route == VideoKeyActionSurface::EguiMusic, 2.0, false);
+            assert_eq!(app.player_ab_repeat(idx), Off);
+            for (action, pos, expected) in steps {
+                assert!(individual_action(&mut app, idx, route, action, pos));
+                assert_eq!(
+                    app.player_ab_repeat(idx),
+                    expected,
+                    "route={route:?}, action={action:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn ab_repeat_individual_actions_reject_continuous_and_loading_on_all_surfaces() {
+    for route in [
+        VideoKeyActionSurface::Native,
+        VideoKeyActionSurface::EguiVideo,
+        VideoKeyActionSurface::EguiMusic,
+    ] {
+        for action in [
+            KeyAction::VideoAbRepeatSetStart,
+            KeyAction::VideoAbRepeatSetEnd,
+            KeyAction::VideoAbRepeatClear,
+        ] {
+            for loading in [false, true] {
+                let (mut app, idx) = setup(route == VideoKeyActionSurface::EguiMusic, 3.0, false);
+                if loading {
+                    let path = app.fs_video_player(idx).unwrap().path().clone();
+                    app.fs_cache.insert(
+                        idx,
+                        FsCacheEntry::Video {
+                            player: Box::new(VideoPlayer::disconnected_for_test(path, 3.0)),
+                            load_seq: 0,
+                        },
+                    );
+                } else {
+                    app.video_continuous_mode = VideoContinuousMode::Continuous;
+                    assert!(!app.native_video_script_action_admitted(idx, action));
+                }
+                let state = AbRepeatState::Active { a: 2.0, b: 8.0 };
+                app.fs_video_player(idx).unwrap().set_ab_repeat(state);
+                assert!(!individual_action(&mut app, idx, route, action, 3.0));
+                assert_eq!(app.player_ab_repeat(idx), state);
+            }
+        }
+    }
+}
+
+#[test]
+fn ab_repeat_individual_end_at_eof_restarts_at_a() {
+    for route in [
+        VideoKeyActionSurface::Native,
+        VideoKeyActionSurface::EguiVideo,
+        VideoKeyActionSurface::EguiMusic,
+    ] {
+        let (mut app, idx) = setup(route == VideoKeyActionSurface::EguiMusic, 2.0, false);
+        app.fs_video_player(idx).unwrap().mark_eof_for_test(30.0);
+        assert!(matches!(
+            app.execute_video_key_action(
+                &egui::Context::default(),
+                idx,
+                KeyAction::VideoAbRepeatSetEnd,
+                route
+            ),
+            VideoKeyActionResult::Accepted(_)
+        ));
+        let player = app.fs_video_player(idx).unwrap();
+        assert_eq!(
+            player.ab_repeat(),
+            AbRepeatState::Active { a: 0.0, b: 30.0 }
+        );
+        assert_eq!(player.user_seek_base_secs(), 0.0);
+        assert!(player.intent_playing());
+    }
+}
+#[test]
+fn ab_repeat_individual_clear_restores_each_regular_loop_mode() {
+    use crate::settings::VideoLoopMode;
+    for music in [false, true] {
+        for mode in [
+            VideoLoopMode::Off,
+            VideoLoopMode::Full,
+            VideoLoopMode::Chapter,
+            VideoLoopMode::Bookmark,
+        ] {
+            let (mut app, idx) = setup(music, 6.0, false);
+            app.settings.video_loop_mode = mode;
+            let path = app.fs_video_player(idx).unwrap().path().clone();
+            let bookmarks = vec![0.0, 5.0, 10.0]
+                .into_iter()
+                .enumerate()
+                .map(|(id, pts_secs)| crate::video_bookmarks::VideoBookmarkMeta {
+                    id: id as i64,
+                    pts_secs,
+                    title: None,
+                })
+                .collect::<Vec<_>>();
+            if music {
+                app.music_bookmarks_loaded_for = Some(path);
+                app.music_bookmarks = bookmarks;
+            } else {
+                if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&idx) {
+                    player.set_chapters_for_test(&[0.0, 5.0, 10.0]);
+                }
+                app.fullscreen_video_marker_cache = Some(FullscreenVideoMarkerCache {
+                    fs_idx: idx,
+                    path,
+                    pin_pts: None,
+                    pin_thumbnail: None,
+                    pin_thumb_current: false,
+                    bookmarks,
+                    bookmark_thumbnails: Default::default(),
+                    chapter_thumbnails: Default::default(),
+                });
+            }
+            app.fs_video_player(idx)
+                .unwrap()
+                .set_ab_repeat(AbRepeatState::Active { a: 2.0, b: 8.0 });
+            app.apply_current_media_loop_mode(idx);
+            assert_eq!(app.fs_video_player(idx).unwrap().loop_target_secs(), 2.0);
+            assert!(app.clear_ab_repeat_by_user(idx));
+            let player = app.fs_video_player(idx).unwrap();
+            assert_eq!(player.ab_repeat(), AbRepeatState::Off);
+            assert_eq!(player.loop_enabled_for_test(), mode != VideoLoopMode::Off);
+            let section =
+                mode == VideoLoopMode::Bookmark || (!music && mode == VideoLoopMode::Chapter);
+            assert_eq!(player.loop_target_secs(), if section { 5.0 } else { 0.0 });
+        }
+    }
+}
+
+#[test]
+fn ab_repeat_individual_start_while_playing_loops_to_new_a_on_all_surfaces() {
+    for route in [
+        VideoKeyActionSurface::Native,
+        VideoKeyActionSurface::EguiVideo,
+        VideoKeyActionSurface::EguiMusic,
+    ] {
+        let music = route == VideoKeyActionSurface::EguiMusic;
+        let (mut app, idx) = setup(music, 3.0, true);
+        let ctx = egui::Context::default();
+        let player = app.fs_video_player(idx).unwrap();
+        player.set_ab_repeat(AbRepeatState::Active { a: 2.0, b: 8.0 });
+        player.freeze_playback_position_for_test();
+        player.set_frozen_position_for_test(3.0);
+        app.apply_current_media_loop_mode(idx);
+        let serial = app.fs_video_player(idx).unwrap().current_seek_serial();
+        assert!(matches!(
+            app.execute_video_key_action(&ctx, idx, KeyAction::VideoAbRepeatSetStart, route),
+            VideoKeyActionResult::Accepted(_)
+        ));
+        let player = app.fs_video_player(idx).unwrap();
+        assert_eq!(player.ab_repeat(), AbRepeatState::Active { a: 3.0, b: 8.0 });
+        assert_eq!(player.current_seek_serial(), serial);
+        assert_eq!(player.user_seek_base_secs(), 3.0);
+        assert!(player.intent_playing());
+        assert!(player.loop_enabled_for_test());
+        assert_eq!(player.loop_target_secs(), 3.0);
+
+        // Establish the baseline via the normal playing tick, then cross the unchanged B.
+        playing_position(&mut app, idx, 6.0);
+        app.fs_video_player(idx)
+            .unwrap()
+            .freeze_playback_position_for_test();
+        assert!(app.fs_video_player(idx).unwrap().is_playing());
+        if music {
+            app.tick_music_loop_boundary(idx);
+        } else {
+            app.tick_native_video_loop_boundary(idx);
+        }
+        assert_eq!(app.last_loop_pos[&idx].1, serial);
+        assert_eq!(
+            app.fs_video_player(idx).unwrap().current_seek_serial(),
+            serial
+        );
+        app.fs_video_player(idx)
+            .unwrap()
+            .set_frozen_position_for_test(8.01);
+        if music {
+            app.tick_music_loop_boundary(idx);
+        } else {
+            app.tick_native_video_loop_boundary(idx);
+        }
+        let player = app.fs_video_player(idx).unwrap();
+        assert!(player.current_seek_serial() > serial);
+        assert_eq!(player.user_seek_base_secs(), 3.0);
+        assert_eq!(player.loop_target_secs(), 3.0);
+        assert!(player.intent_playing());
+    }
+}
+
+#[test]
+fn ab_repeat_individual_end_while_playing_uses_extended_and_shortened_b_on_all_surfaces() {
+    for route in [
+        VideoKeyActionSurface::Native,
+        VideoKeyActionSurface::EguiVideo,
+        VideoKeyActionSurface::EguiMusic,
+    ] {
+        for b in [9.0, 6.0] {
+            let music = route == VideoKeyActionSurface::EguiMusic;
+            let (mut app, idx) = setup(music, b, true);
+            let ctx = egui::Context::default();
+            let player = app.fs_video_player(idx).unwrap();
+            player.set_ab_repeat(AbRepeatState::Active { a: 2.0, b: 8.0 });
+            player.freeze_playback_position_for_test();
+            player.set_frozen_position_for_test(b);
+            app.apply_current_media_loop_mode(idx);
+            assert!(matches!(
+                app.execute_video_key_action(&ctx, idx, KeyAction::VideoAbRepeatSetEnd, route),
+                VideoKeyActionResult::Accepted(_)
+            ));
+            let player = app.fs_video_player(idx).unwrap();
+            assert_eq!(player.ab_repeat(), AbRepeatState::Active { a: 2.0, b });
+            assert_eq!(player.user_seek_base_secs(), 2.0);
+            assert!(player.intent_playing());
+            assert!(player.loop_enabled_for_test());
+            assert_eq!(player.loop_target_secs(), 2.0);
+            let seek_serial = player.current_seek_serial();
+            player.complete_seek_for_test(2.0);
+            assert!(
+                player.clock_is_seeking_for_test(),
+                "readiness is not output consumption"
+            );
+            // No audio callback or presenter runs in this fixture. Retire the
+            // current seek's override as real post-seek output consumption would.
+            player.consume_post_seek_output_for_test();
+            assert!(!player.clock_is_seeking_for_test());
+            assert_eq!(player.current_seek_serial(), seek_serial);
+            assert!(player.intent_playing());
+            playing_position(&mut app, idx, 5.0);
+            app.fs_video_player(idx)
+                .unwrap()
+                .freeze_playback_position_for_test();
+            assert!(app.fs_video_player(idx).unwrap().is_playing());
+            assert_eq!(app.fs_video_player(idx).unwrap().position_secs(), 5.0);
+            if music {
+                app.tick_music_loop_boundary(idx);
+            } else {
+                app.tick_native_video_loop_boundary(idx);
+            }
+            let serial = app.fs_video_player(idx).unwrap().current_seek_serial();
+            assert_eq!(serial, seek_serial);
+            assert_eq!(app.last_loop_pos[&idx], (5.0, serial));
+            if b > 8.0 {
+                app.fs_video_player(idx)
+                    .unwrap()
+                    .set_frozen_position_for_test(8.01);
+                assert_eq!(app.fs_video_player(idx).unwrap().position_secs(), 8.01);
+                if music {
+                    app.tick_music_loop_boundary(idx);
+                } else {
+                    app.tick_native_video_loop_boundary(idx);
+                }
+                let player = app.fs_video_player(idx).unwrap();
+                assert_eq!(
+                    player.current_seek_serial(),
+                    serial,
+                    "old B must no longer loop"
+                );
+                assert_eq!(player.position_secs(), 8.01);
+                assert_eq!(app.last_loop_pos[&idx], (8.01, serial));
+                assert_eq!(player.ab_repeat(), AbRepeatState::Active { a: 2.0, b });
+                assert!(player.intent_playing());
+            }
+            app.fs_video_player(idx)
+                .unwrap()
+                .set_frozen_position_for_test(b + 0.01);
+            assert_eq!(app.fs_video_player(idx).unwrap().position_secs(), b + 0.01);
+            if music {
+                app.tick_music_loop_boundary(idx);
+            } else {
+                app.tick_native_video_loop_boundary(idx);
+            }
+            let player = app.fs_video_player(idx).unwrap();
+            assert!(player.current_seek_serial() > serial);
+            assert_eq!(player.user_seek_base_secs(), 2.0);
+            assert_eq!(player.loop_target_secs(), 2.0);
+            assert!(player.intent_playing());
+        }
+    }
+}

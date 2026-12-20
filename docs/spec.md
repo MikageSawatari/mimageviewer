@@ -1995,6 +1995,8 @@ F12 は F11 のフルスクリーン / ウィンドウ内選択を変更せず�
   APending も含め L の切り替えは拒否する。連続再生中は A/B を保持して無効として扱い、
   灰色で表示する。連続再生を切ると同じ区間が再び有効になる。
   状態は player の寿命と別 item への open 受理で消え、同 item の refresh では保持する。
+  始点・終点・解除の個別操作も操作カスタマイズで割り当て可能（既定キーなし）。片端だけを変更し、
+  逆転・0.25 秒未満は拒否して状態を保つ。始点未指定で終点を決めた場合は先頭を始点にする。
   詳細は [動画設計の A-B リピート](video-architecture.md#a-b-リピート-11143) を正本とする。
 - 動画連続再生は HUD の連続再生ボタンで 3 段階サイクル切替する
   (オフ → 連続再生 → 連続再生 + ループ → オフ)。設定キー
@@ -3044,8 +3046,9 @@ Explorer で開く。検索結果など複数チェックから単一の実フ�
 | `fullscreen_navigator_corner` | FullscreenNavigatorCorner | BottomRight | ナビゲータの配置。TopLeft / TopRight / BottomLeft / BottomRight。未知値は BottomRight へ正規化 |
 | `fullscreen_navigator_size` | f32 | 260.0 | ナビゲータの縮小画像領域の一辺（logical point）。160〜520 に正規化し、画面内へ収まる大きさに描画する |
 | `fullscreen_boundary_notice_visible` | bool | true | 静止画 / 本 / native 動画で一覧の先頭または末尾へ進もうとしたとき、「先頭です」「末尾です」と次の移動操作を案内する。OFF は案内の描画だけを止め、境界判定と案内状態の寿命は変えない |
-| `fullscreen_manual_nav_wrap` | bool | false | 閲覧表示の手動前後移動を現在の閲覧順・表示対象の先頭 / 末尾で折り返す。画像・本・動画・音声・コレクションに適用し、別フォルダ / 別の本へは移らない。見開きは表示単位、分割は読み順のステップ、連結読みの明示移動は静止画単位。移動先が現在と同じなら境界案内。Home/End・固定量ジャンプ・見開きnudge・フォルダ横断・seek・スタックジャンプ・連結スクロール・自動送り・Remoteは対象外。一覧カーソル / スライドショー / 連続再生のループ、境界案内の表示設定とは独立。UI は Stop / Wrap / AdvanceFolder の3択で、新項目が true の場合は AdvanceFolder を優先する。設定転送対象。旧設定は項目なしでOFF。詳細は `manual-nav-wrap-plan.md`、`boundary-advance-1023-plan.md` |
-| `fullscreen_manual_nav_advance_folder` | bool | false | 閲覧表示の最後の表示単位でさらに手動の「次」を送ると、操作した窓の Ctrl+↓ と同じ次のフォルダ・本へ進む。対象入力は手動前後移動ループと同じ。先頭での「前」は停止し、ループしない。本・フォルダ移動中のページ入力は積まずに捨て、同じ本の通常ページ表示待ちは既存の保留を維持する。着地後のリピートや慣性による入力は新しい本へ適用する。境界案内の表示設定とは独立。実効値は `fullscreen_manual_nav_end_action()` が返す `FsManualNavEndAction` に集約し、両 bool が true でも AdvanceFolder を優先。UI の選択変更は2つの bool を揃えて書く。設定転送対象で、欠落項目の取り込みは既存値を保持する。詳細は `boundary-advance-1023-plan.md` |
+| `fullscreen_manual_nav_wrap` | bool | false | 閲覧表示の手動前後移動を現在の閲覧順・表示対象の先頭 / 末尾で折り返す。画像・本・動画・音声・コレクションに適用し、別フォルダ / 別の本へは移らない。見開きは表示単位、分割は読み順のステップ、連結読みの明示移動は静止画単位。移動先が現在と同じなら境界案内。Home/End・固定量ジャンプ・見開きnudge・フォルダ横断・seek・スタックジャンプ・連結スクロール・自動送り・Remoteは対象外。一覧カーソル / スライドショー / 連続再生のループ、境界案内の表示設定とは独立。UI は Stop / Wrap / AdvanceFolder / AdvanceBothWays の4択。advance と backward が true なら AdvanceBothWays、advance のみなら AdvanceFolder を優先する。設定転送対象。旧設定は項目なしでOFF。詳細は `manual-nav-wrap-plan.md`、`boundary-advance-1023-plan.md` |
+| `fullscreen_manual_nav_advance_backward` | bool | false | advance_folder と共に true なら先頭の「前」で Ctrl+↑ と同じ順の前の本を Last で開く。book_nav_resume を使わず End と同じ表示単位へ着地する。backward のみ true は無視。Last を運べない一覧由来では要求を作らず案内。設定転送の部分更新で欠落値は保持する。詳細は `prev-book-edge-1069-plan.md` |
+| `fullscreen_manual_nav_advance_folder` | bool | false | 閲覧表示の最後の表示単位でさらに手動の「次」を送ると、操作した窓の Ctrl+↓ と同じ次のフォルダ・本へ進む。対象入力は手動前後移動ループと同じ。先頭での「前」は停止し、ループしない。本・フォルダ移動中のページ入力は積まずに捨て、同じ本の通常ページ表示待ちは既存の保留を維持する。着地後のリピートや慣性による入力は新しい本へ適用する。境界案内の表示設定とは独立。実効値は `fullscreen_manual_nav_end_action()` が返す `FsManualNavEndAction` に集約し、wrap と advance_folder が true でも本移動を優先し、backward も true なら AdvanceBothWays。UI の選択変更は3つの bool を揃えて書く。設定転送対象で、欠落項目の取り込みは既存値を保持する。詳細は `boundary-advance-1023-plan.md` |
 | `fullscreen_processing_status_visible` | bool | true | 現在ページの高解像度読み込み、PDF 再描画、AI 処理中 / 完了、消去補完済みの表示を切り替える。まだ表示できる画像がないページ中央の「読込中...」は対象外。OFF にしても各処理は続ける |
 | `fullscreen_prefetch_status_visible` | bool | true | AI 先読み中の行と前後ページ別の点表示を切り替える。点は前のページを遠い→近い、次のページを近い→遠い順に現在位置の区切りを挟んで並べ、取得済みは緑、取得中は黄、未取得は灰色の輪郭で示す。片側 4 ページを超える場合は現在に近い 4 ページを点で残し、遠方分を状態別件数へまとめる。
 先読み枚数の設定上限が前後とも 10 枚なので、上限まで増やしても行が伸び続けない。ホバー時は全対象の状態別件数を表示する。OFF にしても先読み処理は続ける。処理状況も OFF のとき、表示する行も点表示もなければ左下の枠自体を描画しない |

@@ -379,8 +379,7 @@ fn browser818_presentation_replacement_selection_survives_each_old_reader_close(
             // Both ordinary in-main presentations use the same terminal cursor restore.
             app.fullscreen_idx = Some(0);
             app.viewer_presentation = previous;
-            app.fs_viewport_shown = previous == ViewerPresentation::Fullscreen;
-            app.fs_viewport_presentation = app.fs_viewport_shown.then_some(previous);
+            app.fs_viewport_output = app.shown_viewport_fixture_output(previous);
         }
         let adoption = browser(&app);
         app.open_fullscreen_with_adoption(1, HistoryTrigger::UserChosen, None, adoption);
@@ -455,6 +454,7 @@ fn browser818_presentation_multiple_materialized_fork_keeps_independent_sibling(
                 false,
                 DetachedWindowPurpose::Normal,
                 crate::app::external_open::MainReturn::Keep,
+                crate::app::detached_window_manager::DetachedPlacementOrigin::Saved,
             )
             .unwrap();
         let sibling = app.build_window_context_for_test(sibling_window, |app| {
@@ -531,6 +531,8 @@ fn browser818_presentation_loading_seed_and_invalid_positions_use_existing_fallb
             app.default_detached_viewer_window_placement()
         };
         let seed = DetachedWindowSeed {
+            placement_origin:
+                crate::app::detached_window_manager::DetachedPlacementOrigin::Requested,
             purpose: DetachedWindowPurpose::BrowserView,
             main_return: crate::app::external_open::MainReturn::Keep,
             placement: Some(if invalid == 1 {
@@ -576,6 +578,13 @@ fn browser818_presentation_loading_seed_and_invalid_positions_use_existing_fallb
             )
             .unwrap();
         assert_eq!(app.detached_window_manager.placement(id), Some(expected));
+        assert_eq!(
+            app.detached_window_manager
+                .runtime(id)
+                .unwrap()
+                .placement_origin(),
+            crate::app::detached_window_manager::DetachedPlacementOrigin::Requested
+        );
         assert!(!app.detached_window_manager.runtime(id).unwrap().linked);
     }
     let mut app = fixture();
@@ -822,8 +831,11 @@ fn browser818_presentation_tray_restore_keeps_all_visibility_without_old_media_f
         );
         app.fullscreen_idx = Some(0);
         app.viewer_presentation = ViewerPresentation::Fullscreen;
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(ViewerPresentation::Fullscreen);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+            owner: app.projected_viewer_context_id(),
+            generation: app.fs_viewport_generation,
+            recreate_after_hide: false,
+        });
         app.window_visible = false;
         let viewport = app.fullscreen_viewport_id();
         let generation = app.items_generation;
@@ -882,6 +894,7 @@ fn browser818_presentation_active_independent_media_remains_parked_live() {
             false,
             DetachedWindowPurpose::Normal,
             crate::app::external_open::MainReturn::Keep,
+            crate::app::detached_window_manager::DetachedPlacementOrigin::Saved,
         )
         .unwrap();
     app.begin_active_detached_session(id, DetachedSource::Video);

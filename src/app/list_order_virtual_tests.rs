@@ -4,7 +4,7 @@ use collection_navigation::{PhysicalHistoryPreflight, PhysicalHistoryPreflightPa
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug)]
-enum TargetKind {
+pub(crate) enum TargetKind {
     Zip,
     BranchZip,
     ColdPdf,
@@ -168,7 +168,7 @@ fn configure_fixture(
     (source, target, snapshot)
 }
 
-fn wait_for_folder_result(app: &mut App, ctx: &egui::Context) -> FolderNavResult {
+pub(crate) fn wait_for_folder_result(app: &mut App, ctx: &egui::Context) -> FolderNavResult {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         app.poll_sidecar_restore(ctx);
@@ -180,7 +180,7 @@ fn wait_for_folder_result(app: &mut App, ctx: &egui::Context) -> FolderNavResult
     }
 }
 
-fn replace_pdf_preflight(app: &mut App) {
+pub(crate) fn replace_pdf_preflight(app: &mut App) {
     let Some(HistoryNavigationTransition::Physical(request)) =
         app.top_level_grid_view.history_navigation_transition_mut()
     else {
@@ -194,7 +194,7 @@ fn replace_pdf_preflight(app: &mut App) {
     );
 }
 
-fn finish_reopen(app: &mut App, ctx: &egui::Context) {
+pub(crate) fn finish_reopen(app: &mut App, ctx: &egui::Context) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while app.top_level_grid_view.open_path_classification().is_some()
         || app.direct_navigation_scan_pending()
@@ -221,7 +221,7 @@ fn finish_reopen(app: &mut App, ctx: &egui::Context) {
     }
 }
 
-fn book_1053_seed_resume(app: &App, target: &Path, page: Option<usize>) {
+pub(crate) fn book_1053_seed_resume(app: &App, target: &Path, page: Option<usize>) {
     let writer = app.book_resume_writer.as_ref().unwrap();
     if let Some(page) = page {
         assert!(writer.record(target, page, None));
@@ -375,7 +375,7 @@ fn book_1053_ctrl_sibling_list_order_and_script_restore_saved_page() {
     }
 }
 
-fn configure_previous_fixture(
+pub(crate) fn configure_previous_fixture(
     app: &mut AppTestEnv,
     kind: TargetKind,
 ) -> (PathBuf, PathBuf, Arc<ListOrderSnapshot>) {
@@ -403,7 +403,7 @@ fn configure_previous_fixture(
     (source, target, snapshot)
 }
 
-fn assert_single_last_open(app: &App, destination: &Path, index: usize) {
+pub(crate) fn assert_single_last_open(app: &App, destination: &Path, index: usize) {
     // Inspect the actual open and history boundaries, not just the final index:
     // a provisional first-page open followed by End must fail this assertion.
     assert_eq!(

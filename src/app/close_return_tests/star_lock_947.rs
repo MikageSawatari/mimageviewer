@@ -641,7 +641,12 @@ fn section1947_linked_still_close_handler_returns_fixed_list_and_cannot_keep_vie
         app.begin_mounted_detached_session_for_test(window, DetachedSource::Image);
         app.update_detached_window_runtime_flags(window, true, "section1947-linked");
         let viewport = register_standalone(&mut app, &ctx);
-        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: app
+                .detached_viewer_window_id()
+                .or_else(|| app.active_detached_window_id())
+                .expect("fixture owns detached output"),
+        });
         assert_eq!(
             app.locate_window_context(window).map(|(owner, _)| owner),
             Some(app.viewer_context_main())
@@ -654,7 +659,7 @@ fn section1947_linked_still_close_handler_returns_fixed_list_and_cannot_keep_vie
         assert!(app.take_pending_return_to_parent_nav().is_none());
         returned(&app, &root, &fixed, Some(1));
         assert!(ctx.viewport_registration(viewport).is_none());
-        assert!(!app.fs_viewport_shown);
+        assert!(!app.fs_viewport_output.is_some());
         assert!(app.active_detached_session.is_none());
         let calls = std::rc::Rc::new(std::cell::Cell::new(0));
         let seen = calls.clone();

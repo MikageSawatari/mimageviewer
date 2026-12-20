@@ -55,6 +55,7 @@ fn install_previous(app: &mut App, main_return: MainReturn) {
             false,
             DetachedWindowPurpose::BrowserView,
             main_return,
+            crate::app::detached_window_manager::DetachedPlacementOrigin::Saved,
         )
         .unwrap();
     app.build_window_context_for_test(PREVIOUS, |owner| {
@@ -366,6 +367,10 @@ fn section1463_media_direct_adoption_forces_detached_for_every_window_preference
                     let id = current_window(&app);
                     let runtime = app.detached_window_manager.runtime(id).unwrap();
                     assert_eq!(runtime.purpose(), DetachedWindowPurpose::BrowserView);
+                    assert_eq!(
+                        runtime.placement_origin(),
+                        crate::app::detached_window_manager::DetachedPlacementOrigin::Saved
+                    );
                     assert_eq!(runtime.main_return(), MainReturn::Minimize);
                     assert_eq!(
                         runtime.linked,
@@ -396,6 +401,7 @@ fn section1463_creation_rejects_conflicting_purpose_or_return_without_mutating_r
                 true,
                 DetachedWindowPurpose::BrowserView,
                 MainReturn::Tray,
+                crate::app::detached_window_manager::DetachedPlacementOrigin::Saved,
             )
             .unwrap();
         assert!(
@@ -404,7 +410,8 @@ fn section1463_creation_rejects_conflicting_purpose_or_return_without_mutating_r
                     id,
                     true,
                     DetachedWindowPurpose::BrowserView,
-                    MainReturn::Tray
+                    MainReturn::Tray,
+                    crate::app::detached_window_manager::DetachedPlacementOrigin::Saved,
                 )
                 .is_ok()
         );
@@ -421,6 +428,7 @@ fn section1463_creation_rejects_conflicting_purpose_or_return_without_mutating_r
             } else {
                 MainReturn::Keep
             },
+            crate::app::detached_window_manager::DetachedPlacementOrigin::Saved,
         );
         assert!(result.is_err());
         let runtime = app.detached_window_manager.runtime(id).unwrap();
@@ -439,6 +447,7 @@ fn section1463_relinquishing_return_is_one_shot_and_preserves_normal_windows() {
             true,
             DetachedWindowPurpose::Normal,
             MainReturn::Keep,
+            crate::app::detached_window_manager::DetachedPlacementOrigin::Saved,
         )
         .unwrap();
     assert_eq!(
@@ -530,6 +539,7 @@ fn root_focus_count(output: &egui::FullOutput) -> usize {
 
 fn close_owner(main_return: MainReturn, cause: ViewerCloseCause) -> DetachedCloseOwner {
     DetachedCloseOwner {
+        placement_origin: crate::app::detached_window_manager::DetachedPlacementOrigin::Requested,
         lease: App::detached_session_lease(PREVIOUS),
         purpose: DetachedWindowPurpose::BrowserView,
         main_return,
@@ -625,6 +635,7 @@ fn section1463_return_batch_suppresses_normal_focus_and_uses_owner_after_runtime
     app.finish_detached_close_owner(responsible, "section1463_retire");
     assert!(app.detached_window_manager.runtime(PREVIOUS).is_none());
     let normal = DetachedCloseOwner {
+        placement_origin: crate::app::detached_window_manager::DetachedPlacementOrigin::Requested,
         lease: App::detached_session_lease(PREVIOUS + 1),
         purpose: DetachedWindowPurpose::Normal,
         cause: ViewerCloseCause::User,
@@ -660,6 +671,7 @@ fn section1463_remaining_window_or_main_media_causes_minimize_and_preserves_its_
                     false,
                     DetachedWindowPurpose::Normal,
                     MainReturn::Keep,
+                    crate::app::detached_window_manager::DetachedPlacementOrigin::Saved,
                 )
                 .unwrap();
             sibling = Some(app.build_window_context_for_test(PREVIOUS + 1, |owner| {
@@ -1073,6 +1085,14 @@ fn section1463_media_exchange_transfers_current_purpose_and_return_before_new_ru
                     assert!(owner.detached_window_manager.runtime(old).is_none());
                     let runtime = owner.detached_window_manager.runtime(new).unwrap();
                     assert_eq!(runtime.purpose(), DetachedWindowPurpose::BrowserView);
+                    assert_eq!(
+                        runtime.placement_origin(),
+                        if browser {
+                            crate::app::detached_window_manager::DetachedPlacementOrigin::Requested
+                        } else {
+                            crate::app::detached_window_manager::DetachedPlacementOrigin::Saved
+                        }
+                    );
                     assert_eq!(
                         runtime.main_return(),
                         if relinquished {
@@ -1512,6 +1532,49 @@ fn section1463_received_request_panics_at_presentation_and_direct_media_boundari
         assert_eq!(
             request.intent,
             ViewerOpenIntent::ExternalViewReceived { placement: None }
+        );
+    }
+}
+
+#[test]
+fn section1119_placement_priority_requested_saved_default() {
+    use crate::detached_window_geometry::{PhysicalRect, PhysicalWindowPlacement};
+    let mut app = fixture();
+    app.settings.detached_viewer_window_placement = None;
+    let default = app.default_detached_viewer_window_placement();
+    let saved = PhysicalWindowPlacement {
+        outer: PhysicalRect {
+            left: default.outer.left + 20,
+            top: default.outer.top + 20,
+            ..default.outer
+        },
+        maximized: false,
+    };
+    let requested = PhysicalWindowPlacement {
+        outer: PhysicalRect {
+            left: default.outer.left + 40,
+            top: default.outer.top + 40,
+            ..default.outer
+        },
+        maximized: false,
+    };
+    let invalid = PhysicalWindowPlacement {
+        outer: PhysicalRect::default(),
+        maximized: false,
+    };
+    for (id, explicit, stored, expected) in [
+        (111901, Some(requested), Some(saved), requested),
+        (111902, None, Some(saved), saved),
+        (111903, None, None, default),
+        (111904, Some(invalid), Some(invalid), default),
+    ] {
+        app.settings.detached_viewer_window_physical_placement = stored;
+        let effective = explicit.unwrap_or_else(|| app.detached_viewer_window_placement());
+        app.install_detached_window_seed(id, false, DetachedWindowSeed::normal(Some(effective)))
+            .unwrap();
+        assert_eq!(
+            app.detached_window_manager.runtime(id).unwrap().placement,
+            Some(expected)
         );
     }
 }

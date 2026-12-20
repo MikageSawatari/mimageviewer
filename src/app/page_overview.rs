@@ -761,7 +761,9 @@ mod tests {
         for (action, mode) in [
             (
                 crate::keymap::KeyAction::FsCtrlNavNext,
-                FolderNavMode::Fullscreen,
+                FolderNavMode::Fullscreen {
+                    landing: crate::app::FolderNavLanding::Configured,
+                },
             ),
             (
                 crate::keymap::KeyAction::FsSiblingNext,

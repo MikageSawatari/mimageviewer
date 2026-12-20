@@ -1732,7 +1732,7 @@ MainWorker 経路へ渡す。新しい設定・DB・viewer context の共有状�
 | [catalog-design.md](catalog-design.md) | サムネイルキャッシュ DB の詳細設計 |
 | [archive/performance-refactoring/thumbnail-memory-redesign.md](archive/performance-refactoring/thumbnail-memory-redesign.md) | サムネイルメモリ管理の背景経緯 |
 
-A-B リピート (§1.1143) の状態遷移と実効ループの優先順位は `video/ab_repeat.rs`、
+A-B リピート (§1.1143、§1.1169 の始点・終点・解除の個別操作を含む) の状態遷移と実効ループの優先順位は `video/ab_repeat.rs`、
 App の操作・連続再生との排他・共通境界 tick は `app/ab_repeat.rs` に置く。
 一時状態は `VideoPlayer` が所有し、保存・Remote IPC・viewer のウィンドウ制御には追加しない。
 
@@ -1787,13 +1787,14 @@ UI は利用不可／準備中／利用可能／処理中の snapshot と、解�
 
 ## ブラウザからの表示要求と中継 exe（§1.818 段階2〜6）
 
-`app/external_open.rs` の `ViewerOpenRequest` が相関 ID と `Preferences` / `BrowserOverlay` の意図を持ち、
+`app/external_open.rs` の `ViewerOpenRequest` が相関 ID と `Preferences` / `ExternalViewReceived` / `ExternalView` の意図を持ち、
 `ExplicitOpenPath`・startup/navigation owner・既存 `ViewerOpenAdoption` を通して表示確定まで運ぶ。
+外部要求の採用時は `ExternalViewReceived` から `ExternalView` へ移し、`main_return` を確定しつつ位置の指定の有無 (`placement` の None / Some) を保つ。
 明示選択は sidecar/composition 復元中も同じ要求が所有し、履歴のスクロール等の復元は維持する。
 `app/browser_presentation.rs` は生成値 `DetachedWindowSeed` を既存の linked/loading/materialized 経路へ渡す。
 用途 `Normal` / `BrowserView` は `DetachedWindowRuntime` の生成時に固定し、placement の新しい保存先は作らない。
 終了開始前に `DetachedCloseOwner` が lease・用途・理由を捕捉するため、runtime 削除後も保存と focus を同じ値から決める。
-BrowserView は位置を保存せず、利用者終了ではメインへ focus しない。F12 は対象 lease の用途で共通入口が拒否する。
+BrowserView のうち位置の指定があるブラウザ連携の窓は位置を保存しない。指定の無い `--view` は Normal と同じ保存先へ大きさ・位置・最大化の状態を保存する (§1.1168)。生成時の `DetachedPlacementOrigin` を seed → runtime → close owner へ運び、host の再生成・park・F11・媒体交換でも保持する。BrowserView は利用者終了ではメインへ focus しない。F12 は対象 lease の用途で共通入口が拒否する。
 
 `crates/browser-view-ipc` は GUI・設定・デコードに依存しない CLI / framing / Windows transport の共有部品。
 launcher と core の二重起動競合の両方で専用経路を使い、`single_instance/browser_view.rs` が

@@ -145,7 +145,11 @@ fn retained_media_modal_app() -> crate::app::AppTestEnvForTest {
     app.items.push(GridItem::Video(path.clone()));
     app.fullscreen_idx = Some(0);
     app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
-    app.fs_viewport_shown = true;
+    app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+        owner: app.projected_viewer_context_id_for_test(),
+        generation: app.fs_viewport_generation,
+        recreate_after_hide: false,
+    });
     app.fs_cache.insert(
         0,
         crate::fs_animation::FsCacheEntry::Video {

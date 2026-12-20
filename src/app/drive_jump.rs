@@ -246,6 +246,7 @@ impl App {
                 );
                 return false;
             }
+            self.reveal_minimized_main_for_root_dialog(ctx);
         }
         true
     }

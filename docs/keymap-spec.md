@@ -2076,6 +2076,9 @@ SNS 中の通常 `FsExport` は案内だけを表示し、枠の確定・取消�
 | キー / 入力 | 動作 | 備考 |
 |---|---|---|
 | <kbd>Shift</kbd>+<kbd>L</kbd> | A-B リピートの A・B を決める / 解除する | Action: `VideoAbRepeat`。FsVideo / Press、自動繰り返しなし。動画・音楽の HUD「A-B」と共通。連続再生中は無効、A だけの状態も含め通常ループの切り替えは受けない。リングは対象外 |
+| 既定なし | A-B リピートの始点 (A) を今の位置にする | Action: `VideoAbRepeatSetStart`。FsVideo / Press、自動繰り返しなし、リング対象外。既定なしの理由と規則は [動画設計 §1.1169](video-architecture.md#始点終点解除の個別の操作-11169) を参照 |
+| 既定なし | A-B リピートの終点 (B) を今の位置にする | Action: `VideoAbRepeatSetEnd`。FsVideo / Press、自動繰り返しなし、リング対象外。既定なしの理由と規則は [動画設計 §1.1169](video-architecture.md#始点終点解除の個別の操作-11169) を参照 |
+| 既定なし | A-B リピートを解除する | Action: `VideoAbRepeatClear`。FsVideo / Press、自動繰り返しなし、リング対象外。既定なしの理由と規則は [動画設計 §1.1169](video-architecture.md#始点終点解除の個別の操作-11169) を参照 |
 | <kbd>]</kbd> | 再生速度を上げる | Action: `VideoSpeedUp`。FsVideo / Press、自動繰り返しなし。次の速度段階へ進み、上限で止まる |
 | <kbd>[</kbd> | 再生速度を下げる | Action: `VideoSpeedDown`。FsVideo / Press、自動繰り返しなし。前の速度段階へ戻り、下限で止まる |
 | 既定キーなし | 再生速度を x1 に戻す | Action: `VideoSpeedReset`。FsVideo / Press、自動繰り返しなし |
@@ -2378,3 +2381,5 @@ Ctrl と Shift の行だけが残った (mIV 側の問題ではない)。送り�
 FXの復帰案内は既に丸括弧の文中なので、角括弧キーの場合は「キー ] または操作バーの FX」とし、括弧を重ねない。
 `ui_key_parts` は修飾キーと本体を別々のキーキャップとして示す書式なので対象外。
 固定マウス操作の説明は変更しない。本の見開きの固定キー案内もtokenを使うが、固定値2〜5なので表示は変わらない。
+
+§1.1069: 新しいキー操作は追加しない。両方向の本移動の設定ヒントと移動不能の補足は、FsCtrlNavPrev の実効割り当てから作り、未割り当てならキー部分を省く。

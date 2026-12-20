@@ -1264,6 +1264,7 @@ fn depth_linked_dialogs_draw_only_in_main_context_and_return_to_root_after_close
             viewer.frame(&mut app, vec![]);
             viewer.frame(&mut app, vec![]);
             viewer.label(heading);
+            let main_viewport = viewer.child_viewport();
             app.with_viewer_context(sibling, |owner| {
                 assert!(!if addon {
                     owner.depth_addon_dialog_in_mounted_viewer()
@@ -1277,6 +1278,11 @@ fn depth_linked_dialogs_draw_only_in_main_context_and_return_to_root_after_close
                     viewer.child_passes() > before,
                     "independent body really ran"
                 );
+                assert_ne!(
+                    viewer.child_viewport(),
+                    main_viewport,
+                    "independent context renders in its own viewport"
+                );
                 assert!(
                     viewer.text_rects(heading).is_empty(),
                     "main dialog leaked into independent child"
@@ -1288,6 +1294,11 @@ fn depth_linked_dialogs_draw_only_in_main_context_and_return_to_root_after_close
             } else {
                 app.depth_export_dialog_in_mounted_viewer()
             });
+            viewer.frame(&mut app, vec![]);
+            assert_eq!(viewer.child_viewport(), main_viewport);
+            // The sibling passes did not retain the main viewport. Its dialog
+            // area is created again on return, so complete the sizing pass just
+            // as for the initial linked viewport before checking visible text.
             viewer.frame(&mut app, vec![]);
             viewer.label(heading);
             app.close_fullscreen();

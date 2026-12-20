@@ -1295,6 +1295,8 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
             "反対側の端へ移る (ループ)",
             "止まる",
             "末尾から次のフォルダ・本へ進む",
+            "先頭から前、末尾から次のフォルダ・本へ移る",
+            "前の本 戻る",
             "次の本",
             "次のフォルダ",
             "末尾",
@@ -3028,6 +3030,22 @@ mod tests {
                 .into_iter()
                 .find(|entry| entry.anchor == "spread/manual-nav-wrap")
                 .expect("手動の前後移動の末尾動作が検索できる");
+            assert_eq!(entry.page, PreferencesPage::SpreadMode);
+        }
+    }
+
+    #[test]
+    fn section1069_manual_nav_backward_setting_is_searchable() {
+        for query in [
+            "先頭から前、末尾から次のフォルダ・本へ移る",
+            "前の本",
+            "先頭",
+            "戻る",
+        ] {
+            let entry = search_preferences(query, test_tree_position)
+                .into_iter()
+                .find(|entry| entry.anchor == "spread/manual-nav-wrap")
+                .expect("先頭から前の本へ戻る設定が検索できる");
             assert_eq!(entry.page, PreferencesPage::SpreadMode);
         }
     }

@@ -38,24 +38,19 @@ impl App {
         visible: bool,
     ) -> usize {
         let mut viewports = Vec::new();
-        if self.fs_viewport_shown {
-            #[cfg(windows)]
-            let presentation = self
-                .active_detached_hwnd_window_id()
-                .filter(|window_id| {
-                    Self::detached_image_window_viewport_id(*window_id)
-                        == self.fullscreen_viewport_id()
-                        && self.fs_viewport_presentation
-                            == Some(crate::app::ViewerPresentation::DetachedWindow)
-                })
-                .map(|window_id| RetainedViewportPresentation::Detached {
-                    window_id,
-                    maximized: self.active_detached_viewport_maximized_on_visible_commit(),
-                })
-                .unwrap_or(RetainedViewportPresentation::Plain);
-            #[cfg(not(windows))]
-            let presentation = RetainedViewportPresentation::Plain;
-            viewports.push((self.fullscreen_viewport_id(), presentation));
+        if let Some(output) = self.fs_viewport_output {
+            let presentation = match output {
+                crate::app::ShownViewportOutput::Detached { window_id } => {
+                    RetainedViewportPresentation::Detached {
+                        window_id,
+                        maximized: self.detached_window_seed_placement(window_id).maximized,
+                    }
+                }
+                crate::app::ShownViewportOutput::Standalone { .. } => {
+                    RetainedViewportPresentation::Plain
+                }
+            };
+            viewports.push((output.viewport_id(), presentation));
         }
         #[cfg(windows)]
         {
@@ -793,8 +788,12 @@ mod tests {
         let mut app = crate::app::setup_app_for_test();
         let window_id = 41;
         app.begin_active_detached_session(window_id, crate::app::DetachedSource::Video);
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(crate::app::ViewerPresentation::DetachedWindow);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+            window_id: app
+                .detached_viewer_window_id()
+                .or_else(|| app.active_detached_window_id())
+                .expect("fixture owns detached output"),
+        });
         app.video_presentation_transition
             .reset_stable(crate::app::ViewerPresentation::DetachedWindow);
         let viewport_id = App::detached_image_window_viewport_id(window_id);
@@ -840,8 +839,11 @@ mod tests {
     #[test]
     fn tray_restore_keeps_plain_viewport_visibility_immediate() {
         let mut app = crate::app::setup_app_for_test();
-        app.fs_viewport_shown = true;
-        app.fs_viewport_presentation = Some(crate::app::ViewerPresentation::Fullscreen);
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+            owner: app.projected_viewer_context_id_for_test(),
+            generation: app.fs_viewport_generation,
+            recreate_after_hide: false,
+        });
         let viewport_id = app.fullscreen_viewport_id();
         let ctx = egui::Context::default();
         ctx.set_embed_viewports(false);
