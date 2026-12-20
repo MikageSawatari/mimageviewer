@@ -8,6 +8,33 @@ pub(crate) enum MainContextDialog {
 }
 
 impl App {
+    /// Native activation only: callers retain ownership of tray sync and egui focus.
+    #[cfg(windows)]
+    fn activate_main_for_root_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        _state: external_open::MainReturn,
+    ) -> bool {
+        #[cfg(test)]
+        if test_effects::intercept(_state, egui::ViewportId::ROOT) {
+            return true;
+        }
+        if let (Some(hwnd), Some(slot)) = (self.main_hwnd, self.placement_slot.as_ref()) {
+            crate::window_activation::activate_main_window(hwnd, slot, ctx, "main context dialog");
+        }
+        false
+    }
+
+    // Shared by root dialogs and accepted navigation to the main list.
+    pub(crate) fn reveal_minimized_main_for_root_dialog(&mut self, ctx: &egui::Context) {
+        #[cfg(windows)]
+        if self.external_view_main_return_now(ctx) == external_open::MainReturn::Minimize {
+            self.activate_main_for_root_dialog(ctx, external_open::MainReturn::Minimize);
+        }
+        #[cfg(not(windows))]
+        let _ = ctx;
+    }
+
     /// Errors keep ordinary opens' existing behavior. Only the current adopted
     /// external open promotes an error to a response-waiting dialog.
     pub(crate) fn foreground_external_view_error(
@@ -108,27 +135,17 @@ impl App {
                 // Archive callers prepare content-close before resolving this destination.
                 return;
             };
-            #[cfg(test)]
-            let suppress_native = test_effects::intercept(state, destination);
-            #[cfg(not(test))]
-            let suppress_native = false;
             if destination == egui::ViewportId::ROOT {
-                if !suppress_native {
-                    if let (Some(hwnd), Some(slot)) = (self.main_hwnd, self.placement_slot.as_ref())
-                    {
-                        crate::window_activation::activate_main_window(
-                            hwnd,
-                            slot,
-                            ctx,
-                            "main context dialog",
-                        );
-                    }
-                    if state == external_open::MainReturn::Tray {
-                        self.sync_after_restore(ctx);
-                    }
+                let suppress_native = self.activate_main_for_root_dialog(ctx, state);
+                if state == external_open::MainReturn::Tray && !suppress_native {
+                    self.sync_after_restore(ctx);
                 }
                 ctx.send_viewport_cmd_to(destination, egui::ViewportCommand::Focus);
             } else {
+                #[cfg(test)]
+                let suppress_native = test_effects::intercept(state, destination);
+                #[cfg(not(test))]
+                let suppress_native = false;
                 if state == external_open::MainReturn::Tray && !suppress_native {
                     self.restore_for_browser_overlay(ctx);
                 }
@@ -218,6 +235,29 @@ pub(crate) mod test_effects {
                 false
             }
         })
+    }
+
+    pub(crate) fn refuse_close(app: &mut App, root: &std::path::Path) {
+        let folder = root.join("section1119-close-refusal");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut builder =
+            crate::book_append_undo::AppendReceiptBuilder::begin(root, &folder, "test".into())
+                .unwrap();
+        let page = folder.join("page.png");
+        std::fs::write(&page, b"page").unwrap();
+        builder.record(&page).unwrap();
+        let receipt = crate::book_append_undo::BookAppendUndoReceipt {
+            files: builder.finish().unwrap(),
+            operation_id: 1119,
+            source_context: app.projected_viewer_context_id(),
+            accepted_revision: app.book_append_undo_revision,
+        };
+        let (_, rx) = std::sync::mpsc::channel();
+        app.book_op_pending = Some(crate::books::BookOpPending {
+            rx,
+            intent: crate::books::BookOpIntent::UndoAppend { receipt },
+            shelf_scope: None,
+        });
     }
 
     pub(crate) struct Scope;

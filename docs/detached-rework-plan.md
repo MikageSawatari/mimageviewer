@@ -10261,3 +10261,28 @@ placement、focus、入力の所有、park / 復帰の所有・遷移は変更�
 **ClaudeCode (設計担当) と Codex (独立レビュー Astra、実装レビュー 2 回目) の双方が「症状パッチではなく
 構造的修正である」ことに合意した。** 連続再生の設定を変えたときに全 context の player の A-B を消す案と、
 毎 tick 掃除する案は、context をまたぐ一括 reset になるため採らなかった。
+
+### 2026-12-20: §1.1119 最小化の維持 (実装)
+
+設計は [keep-minimized-browser-view-1119-plan.md](keep-minimized-browser-view-1119-plan.md)。
+設計上の構造的修正の合意は同文書§11.2・§11.3の既存記録を参照する。
+実装も構造的修正であることに、実装の独立レビュー (GPT-6.3 Astra / high) と設計担当 (ClaudeCode Opus 5.5) が合意した
+(同文書§11.4・§11.5。3回目で ACCEPT)。
+
+変更は native復帰のPreserveForeground＋Minimizedの腕、既定placementの基準rect、
+vendor eframeの予約／Full終端sleepに使うpass単位のnative可視性、
+メイン専用ダイアログを受け付けた後のnative前面化。
+既存の所有境界で入力・判断を正し、Appの状態・時間窓・retry・追加repaint・一括resetは足さない。
+背景rect・閉じる方針・トレイ復帰・UI／surface paintの資格は不変。
+ファイル・入口・テストは [実装引き継ぎ](keep-minimized-browser-view-1119-implementation.md)。
+
+### 2026-12-20: §1.1119 §3.5 と実装レビュー1回目の指摘への対応
+
+[正本 §3.5・§11.4](keep-minimized-browser-view-1119-plan.md)の指示に従い、
+一覧・別の場所へ移る明示の判断で、既存の最小化中のメインへのnative前面化を共有する。
+閉じるだけ・普通の画像のBS・自動終了の分類は維持。表示遷移中のTerminalCloseは
+受付済みの閉じる要求として扱い、新しいpendingや待ちを作らない。
+vendorでは構造の探索とnative読みを分け、scheduler配線のheadless回帰を補強した。
+[変更箇所とテスト](keep-minimized-browser-view-1119-implementation.md)を参照。
+`9dfd3cbac` で vendor eframe の lib テストと本体の関連 filter が成功 (設計担当が実行)。再レビューは2回目 ACCEPT WITH CHANGES
+(テストと文書だけ)、3回目 ACCEPT。

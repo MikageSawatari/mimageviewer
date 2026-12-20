@@ -23,6 +23,7 @@ impl MainWindowDialogOpen {
 impl App {
     pub(crate) fn request_main_window_dialog_from_viewer(
         &mut self,
+        ctx: &eframe::egui::Context,
         request: MainWindowDialogRequest,
     ) -> MainWindowDialogOpen {
         if !self.dialog_entry_allowed() {
@@ -37,6 +38,7 @@ impl App {
             }
             MainWindowDialogRequest::FavoritesEditor => self.show_favorites_editor = true,
         }
+        self.reveal_minimized_main_for_root_dialog(ctx);
         if close_requester {
             MainWindowDialogOpen::OpenedCloseViewer
         } else {

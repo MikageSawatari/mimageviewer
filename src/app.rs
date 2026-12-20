@@ -591,6 +591,8 @@ mod browser818_close_tests;
 mod browser_presentation;
 mod external_view_dialog;
 pub(crate) use external_view_dialog::MainContextDialog;
+#[cfg(all(test, windows))]
+pub(crate) use external_view_dialog::test_effects as root_dialog_test_effects;
 mod cache_ops;
 mod color_filter;
 mod content_identity_detection;
@@ -91195,15 +91197,25 @@ impl App {
     /// `keep_fullscreen_viewport_alive` がこのフラグを見て Visible(false) を
     /// 送信し、その直後に false に落とす。ここで先に落とすと送信が抑止される。
     pub(crate) fn close_fullscreen(&mut self) {
-        self.close_fullscreen_for_destination(self.fullscreen_close_destination());
+        let _ = self.try_close_fullscreen();
     }
 
-    fn close_fullscreen_for_destination(&mut self, destination: FullscreenCloseDestination) {
+    /// Returns acceptance, including an accepted deferred TerminalClose.
+    /// Existing callers that do not need this result use close_fullscreen.
+    #[must_use]
+    pub(crate) fn try_close_fullscreen(&mut self) -> bool {
+        self.close_fullscreen_for_destination(self.fullscreen_close_destination())
+    }
+
+    fn close_fullscreen_for_destination(
+        &mut self,
+        destination: FullscreenCloseDestination,
+    ) -> bool {
         if self.book_append_undo_in_progress() {
-            return;
+            return false;
         }
         self.finish_fullscreen_navigation_for_true_close();
-        self.close_fullscreen_content_for_destination(destination);
+        self.close_fullscreen_content_for_destination(destination)
     }
 
     /// Content-only teardown for an owner that will reopen or transfer this reader.
@@ -91231,9 +91243,9 @@ impl App {
     fn close_fullscreen_content_for_destination(
         &mut self,
         destination: FullscreenCloseDestination,
-    ) {
+    ) -> bool {
         if self.book_append_undo_in_progress() {
-            return;
+            return false;
         }
         self.retire_book_presentation_permission();
         self.finish_rating_picker_for_manual_navigation();
@@ -91247,9 +91259,10 @@ impl App {
         if self.video_presentation_transition.is_transitioning() {
             self.video_presentation_transition
                 .dispatch(PresentationTransitionEvent::TerminalClose);
-            return;
+            return true;
         }
         self.close_fullscreen_now_for_destination(FsMetadataBoundary::Manual, destination);
+        true
     }
 
     /// 「後で」が無い経路から、フルスクリーンを終端まで閉じる。

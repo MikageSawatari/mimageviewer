@@ -6298,7 +6298,9 @@ impl App {
         self.clear_native_video_picker_overlay(ctx);
         self.gamepad.state.require_directional_neutral();
         if self.projected_viewer_session_open() {
-            self.close_fullscreen();
+            if self.try_close_fullscreen() {
+                self.reveal_minimized_main_for_root_dialog(ctx);
+            }
         }
         if let Some(target) = favorite_target {
             self.bump_input_seq(
@@ -8778,7 +8780,9 @@ impl App {
             return None;
         };
         if self.projected_viewer_session_open() {
-            self.close_fullscreen();
+            if self.try_close_fullscreen() {
+                self.reveal_minimized_main_for_root_dialog(ctx);
+            }
         }
         self.bump_input_seq(source, Some(&format!("favorite_slot={slot}")));
         ctx.request_repaint();
@@ -9190,6 +9194,7 @@ impl App {
                     );
                     return None;
                 }
+                self.reveal_minimized_main_for_root_dialog(ctx);
             }
             return self.apply_saved_group_key_action(ctx, key_action);
         }
@@ -17593,6 +17598,123 @@ mod section1463_input_close_tests {
                 .detached_close_owner
                 .is_none()
         );
+    }
+
+    #[test]
+    fn section1119_favorite_picker_reveals_only_accepted_minimized_main() {
+        use crate::ring_shortcut::{
+            GamepadFavoritePickerState, GamepadFavoritePickerTab, GamepadListCursor,
+        };
+        for video in [false, true] {
+            for (minimized, refused) in [(true, false), (false, false), (true, true)] {
+                let mut app = fixture(video);
+                app.main_hwnd = None;
+                app.window_visible = true;
+                let target = app.tmp.path().to_owned();
+                app.current_folder = Some(target.clone());
+                app.settings.favorites = vec![crate::settings::FavoriteEntry::new(
+                    "picker target".into(),
+                    target.clone(),
+                )];
+                app.gamepad_favorite_picker = Some(GamepadFavoritePickerState {
+                    tab: GamepadFavoritePickerTab::Favorites,
+                    favorites: GamepadListCursor::new(0),
+                    smart_folders: GamepadListCursor::new(0),
+                });
+                if refused {
+                    crate::app::root_dialog_test_effects::refuse_close(&mut app, &target);
+                }
+                let effects = crate::app::root_dialog_test_effects::Scope::new();
+                let ctx = egui::Context::default();
+                let mut raw = egui::RawInput::default();
+                raw.viewports
+                    .entry(egui::ViewportId::ROOT)
+                    .or_default()
+                    .minimized = Some(minimized);
+                let mut navigation = None;
+                ctx.run_pass(raw, |ctx| {
+                    navigation = app.dispatch_gamepad_favorite_picker_button(
+                        ctx,
+                        PadAction {
+                            operation_id: PadOperationId::unassigned(),
+                            button: PadButton::South,
+                            kind: PadActionKind::Press,
+                        },
+                    );
+                })
+                .drop_without_applying_deltas();
+                assert!(
+                    matches!(navigation, Some(AddressBarNav::WorkerFavorite(path)) if path == target)
+                );
+                assert!(app.gamepad_favorite_picker.is_none());
+                assert_eq!(
+                    app.fullscreen_idx.is_some(),
+                    refused,
+                    "video={video}, refused={refused}"
+                );
+                assert_eq!(
+                    effects.take(),
+                    vec![
+                        (MainReturn::Minimize, egui::ViewportId::ROOT);
+                        usize::from(minimized && !refused)
+                    ],
+                    "video={video}, minimized={minimized}, refused={refused}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn section1119_navigation_to_main_activation_table() {
+        for route in ["favorite", "location", "drive", "saved-group"] {
+            for (minimized, refused) in [(false, false), (true, false), (true, true)] {
+                let mut app = fixture(false);
+                app.main_hwnd = None;
+                app.window_visible = true;
+                let target = app.tmp.path().to_owned();
+                app.current_folder = Some(target.clone());
+                app.settings
+                    .favorites
+                    .push(crate::settings::FavoriteEntry::new(
+                        "next".into(),
+                        target.clone(),
+                    ));
+                if refused {
+                    crate::app::root_dialog_test_effects::refuse_close(&mut app, &target);
+                }
+                let effects = crate::app::root_dialog_test_effects::Scope::new();
+                let ctx = egui::Context::default();
+                let mut raw = egui::RawInput::default();
+                raw.viewports
+                    .entry(egui::ViewportId::ROOT)
+                    .or_default()
+                    .minimized = Some(minimized);
+                ctx.run_pass(raw, |ctx| {
+                    let action = match route {
+                        "favorite" => RingActionId::OpenFavorite1,
+                        "location" => RingActionId::OpenLocationDriveList,
+                        "drive" => {
+                            app.apply_ring_drive_letter(ctx, 'C', "section1119");
+                            return;
+                        }
+                        _ => RingActionId::OpenBook1,
+                    };
+                    app.apply_ring_action(
+                        ctx,
+                        RingShortcutContext::ImageFullscreen,
+                        action,
+                        "section1119",
+                    );
+                })
+                .drop_without_applying_deltas();
+                assert_eq!(
+                    effects.take().len(),
+                    usize::from(minimized && !refused),
+                    "{route}"
+                );
+                assert_eq!(app.fullscreen_idx.is_some(), refused, "{route}");
+            }
+        }
     }
 
     #[test]

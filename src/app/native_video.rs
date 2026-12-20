@@ -14098,7 +14098,9 @@ impl App {
                 }
             }
             _ if !key.repeat && resolved_action == Some(KeyAction::FsBackToList) => {
-                self.close_fullscreen_to_page_list();
+                if self.try_close_fullscreen_to_page_list() {
+                    self.reveal_minimized_main_for_root_dialog(ctx);
+                }
                 hud_activity = false;
                 NativeVideoKeyOutcome::Action(KeyAction::FsBackToList)
             }
@@ -25675,6 +25677,9 @@ mod section1463_close_route_tests {
     fn section1463_back_to_list_and_backspace_emit_no_return_owner() {
         for native in [false, true] {
             let mut app = fixture();
+            let effects = crate::app::root_dialog_test_effects::Scope::new();
+            app.main_hwnd = None;
+            app.window_visible = true;
             let ctx = egui::Context::default();
             if native {
                 app.keymap = crate::keymap::Keymap::from_ini_str("[FsVideo]\nFsBackToList = F16\n");
@@ -25696,12 +25701,260 @@ mod section1463_close_route_tests {
                 );
                 assert!(result.is_empty());
             }
+            assert!(effects.take().is_empty());
             assert!(app.fullscreen_idx.is_none());
             assert!(
                 app.execute_video_presentation_transition_effects_owned(&ctx)
                     .detached_close_owner
                     .is_none()
             );
+        }
+    }
+
+    fn section1119_still_fixture() -> AppTestEnv {
+        let mut app = setup_app();
+        app.items = vec![GridItem::Image(app.tmp.path().join("image.png"))];
+        app.thumbnails = vec![ThumbnailState::Pending];
+        app.image_metas = vec![None];
+        app.visible_indices = vec![0];
+        app.selected = Some(0);
+        app.fullscreen_idx = Some(0);
+        app.viewer_presentation = ViewerPresentation::DetachedWindow;
+        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.fs_cache.insert(0, FsCacheEntry::Failed);
+        app.detached_window_manager
+            .create_with_purpose(
+                WINDOW,
+                true,
+                DetachedWindowPurpose::BrowserView,
+                MainReturn::Minimize,
+            )
+            .unwrap();
+        app.begin_mounted_detached_session_for_test(WINDOW, DetachedSource::Image);
+        app.video_presentation_transition
+            .reset_stable(ViewerPresentation::DetachedWindow);
+        app
+    }
+
+    struct Section1119KeyFrame;
+    impl Drop for Section1119KeyFrame {
+        fn drop(&mut self) {
+            crate::key_input::clear_test_frame();
+        }
+    }
+    fn section1119_backspace_frame(app: &mut App, ctx: &egui::Context) -> Section1119KeyFrame {
+        crate::key_input::set_test_frame(vec![crate::key_input::KeyEdge {
+            operation_id: crate::key_input::KeyOperationId::unassigned(),
+            source_hwnd: 1,
+            source_viewport: ctx.viewport_id(),
+            virtual_key: 0x08,
+            scan_code: 0,
+            extended: false,
+            pressed: true,
+            repeat: false,
+            ctrl: false,
+            shift: false,
+            alt: false,
+        }]);
+        app.detached_window_manager
+            .note_input_surface(crate::app::ActionSurface::Viewer);
+        app.refresh_keyboard_owner_for_flipbook_test(ctx);
+        Section1119KeyFrame
+    }
+
+    #[test]
+    fn section1119_plain_image_backspace_returns_user_owner_without_reveal() {
+        let _keys = crate::key_input::lock_test_input();
+        let mut app = section1119_still_fixture();
+        app.main_hwnd = None;
+        app.window_visible = true;
+        app.current_folder = None;
+        app.items[0] = GridItem::Image(app.tmp.path().join("image.png"));
+        app.fs_cache.insert(0, FsCacheEntry::Failed);
+        let effects = crate::app::root_dialog_test_effects::Scope::new();
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .minimized = Some(true);
+        raw.events.push(egui::Event::Key {
+            key: egui::Key::Backspace,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        raw.viewport_id = app.fullscreen_viewport_id();
+        raw.viewports.entry(raw.viewport_id).or_default().parent = Some(egui::ViewportId::ROOT);
+        raw.viewports.get_mut(&raw.viewport_id).unwrap().focused = Some(true);
+        let mut owners = crate::app::ViewerCloseResults::default();
+        ctx.run_pass(raw, |ctx| {
+            let _frame = section1119_backspace_frame(&mut app, ctx);
+            let action = app.handle_fs_key_input(ctx, 0, false);
+            assert!(action.close);
+            assert!(!action.close_to_page_list);
+            owners = app.handle_fs_navigation(
+                ctx,
+                action.close,
+                action.close_to_page_list,
+                None,
+                None,
+                None,
+                crate::ui_fullscreen::FsPageNav::None,
+                None,
+                0,
+            );
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(owners.detached.len(), 1);
+        assert_eq!(owners.detached[0].cause, crate::app::ViewerCloseCause::User);
+        assert!(effects.take().is_empty());
+    }
+
+    #[test]
+    fn section1119_transition_back_to_list_reveals_once_without_return_owner() {
+        let mut app = fixture();
+        app.main_hwnd = None;
+        app.window_visible = true;
+        app.keymap = crate::keymap::Keymap::from_ini_str("[FsVideo]\nFsBackToList = F16\n");
+        app.video_presentation_transition.request_transition(
+            ViewerPresentation::MainWindow,
+            false,
+            false,
+            0,
+            None,
+            None,
+        );
+        assert!(app.video_presentation_transition.is_transitioning());
+        let effects = crate::app::root_dialog_test_effects::Scope::new();
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .minimized = Some(true);
+        let mut close_owner = None;
+        ctx.run_pass(raw, |ctx| {
+            close_owner = app.handle_native_video_key_event(ctx, 0, key(0x7f));
+        })
+        .drop_without_applying_deltas();
+        assert!(close_owner.is_none());
+        assert!(
+            app.video_presentation_transition
+                .has_pending_terminal_close()
+        );
+        assert_eq!(
+            app.fullscreen_idx,
+            Some(0),
+            "teardown must still be deferred"
+        );
+        assert_eq!(
+            effects.take(),
+            vec![(MainReturn::Minimize, egui::ViewportId::ROOT)]
+        );
+
+        let completed = app.execute_video_presentation_transition_effects_owned(&ctx);
+        assert!(completed.detached_close_owner.is_none());
+        assert!(app.fullscreen_idx.is_none());
+        assert!(
+            !app.video_presentation_transition
+                .has_pending_terminal_close()
+        );
+        assert!(
+            effects.take().is_empty(),
+            "terminal effect must not reveal main again"
+        );
+        assert!(
+            app.execute_video_presentation_transition_effects_owned(&ctx)
+                .detached_close_owner
+                .is_none()
+        );
+        assert!(effects.take().is_empty());
+    }
+
+    #[test]
+    fn section1119_back_to_list_activation_and_refused_close() {
+        let _keys = crate::key_input::lock_test_input();
+        for (minimized, refused) in [(false, false), (true, false), (true, true)] {
+            for native in [false, true] {
+                let mut app = if native {
+                    fixture()
+                } else {
+                    section1119_still_fixture()
+                };
+                app.main_hwnd = None;
+                app.window_visible = true;
+                if refused {
+                    let root = app.tmp.path().to_owned();
+                    crate::app::root_dialog_test_effects::refuse_close(&mut app, &root);
+                }
+                if !native {
+                    app.current_folder = Some(app.tmp.path().join("book.zip"));
+                    app.items[0] = GridItem::Image(app.tmp.path().join("page.png"));
+                    app.fs_cache.insert(0, FsCacheEntry::Failed);
+                }
+                let effects = crate::app::root_dialog_test_effects::Scope::new();
+                let ctx = egui::Context::default();
+                let mut raw = egui::RawInput::default();
+                raw.viewports
+                    .entry(egui::ViewportId::ROOT)
+                    .or_default()
+                    .minimized = Some(minimized);
+                if !native {
+                    raw.viewport_id = app.fullscreen_viewport_id();
+                    raw.viewports.entry(raw.viewport_id).or_default().parent =
+                        Some(egui::ViewportId::ROOT);
+                    raw.viewports.get_mut(&raw.viewport_id).unwrap().focused = Some(true);
+                    raw.events.push(egui::Event::Key {
+                        key: egui::Key::Backspace,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                let output = ctx.run_pass(raw, |ctx| {
+                    if native {
+                        app.keymap =
+                            crate::keymap::Keymap::from_ini_str("[FsVideo]\nFsBackToList = F16\n");
+                        assert!(
+                            app.handle_native_video_key_event(&ctx, 0, key(0x7f))
+                                .is_none()
+                        );
+                    } else {
+                        let _frame = section1119_backspace_frame(&mut app, ctx);
+                        let action = app.handle_fs_key_input(ctx, 0, false);
+                        // Refusal may stop key admission before semantic dispatch.
+                        if refused && !action.close_to_page_list {
+                            assert!(!action.close);
+                            return;
+                        }
+                        assert!(action.close_to_page_list);
+                        assert!(!action.close);
+                        let result = app.handle_fs_navigation(
+                            &ctx,
+                            false,
+                            true,
+                            None,
+                            None,
+                            None,
+                            crate::ui_fullscreen::FsPageNav::None,
+                            None,
+                            0,
+                        );
+                        assert!(result.is_empty());
+                    }
+                });
+                output.drop_without_applying_deltas();
+                assert_eq!(effects.take().len(), usize::from(minimized && !refused));
+                assert_eq!(app.fullscreen_idx.is_some(), refused);
+                assert!(
+                    app.execute_video_presentation_transition_effects_owned(&ctx)
+                        .detached_close_owner
+                        .is_none()
+                );
+            }
         }
     }
 
