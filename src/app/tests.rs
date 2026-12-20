@@ -74503,18 +74503,17 @@ mod still_window_mode_key_tests {
     fn active_to_passive_handoff_preserves_live_registered_hwnd() {
         for has_session in [true, false] {
             let mut app = setup_app();
+            let image = push_image(&mut app, r"C:/pics/cursor-owner.jpg");
+            app.fullscreen_idx = Some(image);
+            app.viewer_presentation = ViewerPresentation::DetachedWindow;
             app.set_detached_window_binding_for_test(Some(42));
             app.detached_window_hwnd_set(42, 0x4200);
             app.detached_window_hwnd_set(77, 0x7700);
             app.set_detached_window_live_hwnds_for_test([0x4200, 0x7700]);
             app.begin_active_detached_session(42, DetachedSource::Image);
             app.transition_detached_window_state(42, DetachedWindowState::Active, "test_handoff");
-            app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
-                window_id: app
-                    .detached_viewer_window_id()
-                    .or_else(|| app.active_detached_window_id())
-                    .expect("fixture owns detached output"),
-            });
+            app.fs_viewport_output =
+                Some(crate::app::ShownViewportOutput::Detached { window_id: 42 });
             app.cursor_last_activity = Some(std::time::Instant::now());
             app.cursor_hide_reason = Some(crate::ui_fullscreen::FsCursorHide::Idle);
 
@@ -74539,6 +74538,33 @@ mod still_window_mode_key_tests {
                 !app.cursor_hidden(),
                 "active viewer auto-hide state must not leak into the passive or next viewer"
             );
+        }
+    }
+
+    #[test]
+    fn sessionless_media_or_unknown_handoff_does_not_own_egui_cursor() {
+        for item in [
+            Some(GridItem::Video(PathBuf::from("C:/clips/cursor-owner.mp4"))),
+            Some(GridItem::Audio(PathBuf::from("C:/audio/cursor-owner.mp3"))),
+            None,
+        ] {
+            let mut app = setup_app();
+            if let Some(item) = item {
+                app.items = vec![item];
+                app.fullscreen_idx = Some(0);
+            }
+            app.set_detached_window_binding_for_test(Some(42));
+            app.update_detached_window_runtime_flags(42, false, "cursor_media_fixture");
+            app.fs_viewport_output = Some(ShownViewportOutput::Detached { window_id: 42 });
+            assert!(app.active_detached_session.is_none());
+            let activity = std::time::Instant::now();
+            app.cursor_last_activity = Some(activity);
+            app.cursor_hide_reason = Some(crate::ui_fullscreen::FsCursorHide::Idle);
+            app.handoff_active_detached_viewport_to_passive(42, "cursor_media_handoff");
+            assert!(app.detached_image_window_cursor_show_pending.is_empty());
+            assert_eq!(app.cursor_last_activity, Some(activity));
+            assert!(app.cursor_hide_reason.is_some());
+            assert!(app.fs_viewport_output.is_none());
         }
     }
 
@@ -94588,6 +94614,70 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
     #[test]
     #[cfg(windows)]
+    fn fullfeature_linked_still_reuse_retires_pending_standalone_cleanup() {
+        let mut app = setup_app();
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let image = push_image(&mut app, r"C:/pics/reuse-pending.jpg");
+        let video = push_video(&mut app, r"C:/clips/reuse-pending.mp4");
+        let (placement, _) = install_fullfeature_linked_still_with_parked_media(
+            &mut app, &ctx, image, video, 111, 112,
+        );
+        assert!(app.preserve_active_detached_image_window_for_main_context_change_inner(true));
+        assert!(app.active_detached_session.is_none());
+        assert!(app.detached_viewer_window_id().is_none());
+        assert_eq!(
+            app.detached_window_state(111),
+            Some(DetachedWindowState::Parked)
+        );
+        app.viewer_presentation = ViewerPresentation::Fullscreen;
+        app.fullscreen_idx = None;
+        app.fs_viewport_generation = 77;
+        let old = ShownViewportOutput::Standalone {
+            owner: app.viewer_context_main(),
+            generation: 77,
+            recreate_after_hide: true,
+        };
+        app.fs_viewport_output = Some(old);
+        ctx.run_ui(Default::default(), |_| {
+            ctx.show_viewport_deferred(old.viewport_id(), Default::default(), |_, _| {});
+        })
+        .drop_without_applying_deltas();
+        let registration = ctx.viewport_registration(old.viewport_id()).unwrap();
+        app.fullscreen_viewport_binding =
+            viewport_retirement::ViewportCommandBinding::capture(&ctx, old.viewport_id());
+        let frame = ctx.run_ui(Default::default(), |_| {
+            assert_eq!(
+                complete_detached_grid_open_for_test(&mut app, &ctx, image),
+                111
+            );
+        });
+        assert!(frame.viewport_output.values().flat_map(|vp| &vp.commands).any(|command|
+            matches!(command, egui::ViewportCommand::RetireApproved(approval) if approval.registrations().contains(&registration))));
+        assert!(matches!(
+            app.fs_viewport_output,
+            Some(ShownViewportOutput::Detached { window_id: 111 })
+        ));
+        assert_eq!(
+            app.fs_viewport_generation, 78,
+            "old recreate request is consumed exactly once"
+        );
+        assert_eq!(app.detached_window_runtime_placement(111), Some(placement));
+        assert!(
+            !app.detached_image_windows
+                .iter()
+                .any(|snapshot| snapshot.id == 111)
+        );
+        assert!(
+            app.detached_image_windows
+                .iter()
+                .any(|snapshot| snapshot.id == 112)
+        );
+        frame.drop_without_applying_deltas();
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn fullfeature_image_media_media_image_reuses_same_still_window() {
         // 実機列: 画像→動画→動画→画像でもstill snapshotを増殖させない。
         let mut app = setup_app();
@@ -96799,6 +96889,14 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 recreate_after_hide: false,
             };
             app.fs_viewport_output = Some(old);
+            ctx.set_embed_viewports(false);
+            ctx.run_ui(Default::default(), |_| {
+                ctx.show_viewport_deferred(old.viewport_id(), Default::default(), |_, _| {});
+            })
+            .drop_without_applying_deltas();
+            let old_registration = ctx.viewport_registration(old.viewport_id()).unwrap();
+            app.fullscreen_viewport_binding =
+                viewport_retirement::ViewportCommandBinding::capture(&ctx, old.viewport_id());
             if close_before_resume {
                 app.close_fullscreen();
             }
@@ -96820,16 +96918,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             let frame = ctx.run_ui(Default::default(), |_| {
                 assert!(app.activate_detached_image_window_snapshot(&ctx, 82));
             });
-            assert!(
-                frame
-                    .viewport_output
-                    .get(&old.viewport_id())
-                    .is_some_and(|vp| vp
-                        .commands
-                        .iter()
-                        .any(|command| matches!(command, egui::ViewportCommand::Visible(false)))),
-                "main standalone is hidden at the transfer boundary"
-            );
+            assert!(frame.viewport_output.values().flat_map(|vp| &vp.commands).any(|command|
+                matches!(command, egui::ViewportCommand::RetireApproved(approval) if approval.registrations().contains(&old_registration))),
+                "main standalone is retired at the successful transfer boundary");
             frame.drop_without_applying_deltas();
             assert_eq!(
                 app.fullscreen_idx,

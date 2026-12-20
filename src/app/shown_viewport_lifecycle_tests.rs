@@ -3,8 +3,27 @@ use super::*;
 
 #[test]
 fn section1165_t7_building_adopt_abort_never_publishes_output() {
+    for recreate in [None, Some(false), Some(true)] {
+        t7_resume_abort_preserves_output(recreate);
+    }
+}
+
+fn t7_resume_abort_preserves_output(recreate: Option<bool>) {
     let mut app = setup_app_for_test();
     let ctx = egui::Context::default();
+    app.viewer_presentation = ViewerPresentation::Fullscreen;
+    app.fs_viewport_generation = 4242;
+    let old = recreate.map(|recreate_after_hide| ShownViewportOutput::Standalone {
+        owner: app.viewer_context_main(),
+        generation: 4242,
+        recreate_after_hide,
+    });
+    app.fs_viewport_output = old;
+    if let Some(output) = old {
+        app.items = vec![GridItem::Image(app.tmp.path().join("outgoing-still.png"))];
+        app.fullscreen_idx = Some(0);
+        register_standalone(&mut app, &ctx, output);
+    }
     let window_id = 116507;
     let path = app.tmp.path().join("removed-collection-entry.png");
     let collection_id = crate::collection_store::CollectionId::new();
@@ -36,6 +55,20 @@ fn section1165_t7_building_adopt_abort_never_publishes_output() {
         wanted_revision: 1,
         observed_catalog_revision: 1,
     };
+    // Exercise the same anchor failure as a fresh (non-resume) build too.
+    let (built, fresh_frame) = {
+        let mut built = true;
+        let frame = ctx.run_ui(Default::default(), |_| {
+            if let Some(output) = old {
+                ctx.show_viewport_deferred(output.viewport_id(), Default::default(), |_, _| {});
+            }
+            built = app.start_active_detached_collection_root_image(plan.clone(), &ctx, None, None);
+        });
+        (built, frame)
+    };
+    assert!(!built);
+    assert_abort_output_unchanged(&app, old, 4242, &fresh_frame, &ctx);
+    fresh_frame.drop_without_applying_deltas();
     let texture = ctx.load_texture(
         "t7_passive",
         egui::ColorImage::new([1, 1], vec![egui::Color32::BLACK]),
@@ -69,8 +102,14 @@ fn section1165_t7_building_adopt_abort_never_publishes_output() {
     app.update_detached_window_runtime_flags(window_id, false, "t7_passive");
     app.transition_detached_window_state(window_id, DetachedWindowState::Parked, "t7_passive");
     assert!(app.locate_window_context(window_id).is_none());
-    let (activated, logs) = crate::logger::capture_for_test(|| {
-        app.activate_detached_image_window_snapshot(&ctx, window_id)
+    let mut activated = true;
+    let (frame, logs) = crate::logger::capture_for_test(|| {
+        ctx.run_ui(Default::default(), |_| {
+            if let Some(output) = old {
+                ctx.show_viewport_deferred(output.viewport_id(), Default::default(), |_, _| {});
+            }
+            activated = app.activate_detached_image_window_snapshot(&ctx, window_id);
+        })
     });
     assert!(!activated);
     assert!(
@@ -79,7 +118,8 @@ fn section1165_t7_building_adopt_abort_never_publishes_output() {
                 && line.contains("abort=collection_root_anchor_missing")),
         "must reach the actual reserved resume builder, rather than fail admission: {logs:?}"
     );
-    assert!(app.fs_viewport_output.is_none());
+    assert_abort_output_unchanged(&app, old, 4242, &frame, &ctx);
+    frame.drop_without_applying_deltas();
     assert!(app.active_detached_session.is_none());
     assert!(app.locate_window_context(window_id).is_none());
     assert_eq!(
@@ -277,6 +317,7 @@ fn section1165_new_loading_password_context_releases_main_standalone_before_shel
     app.fullscreen_idx = Some(0);
     let old = app.proposed_shown_viewport_output();
     app.claim_shown_viewport_output(old);
+    let old_registration = register_standalone(&mut app, &ctx, old);
     app.close_fullscreen();
     let path = app.tmp.path().join("loading-password.pdf");
     let mut window = None;
@@ -293,15 +334,9 @@ fn section1165_new_loading_password_context_releases_main_standalone_before_shel
         );
     });
     let window = window.expect("loading context commits");
-    assert!(
-        frame
-            .viewport_output
-            .get(&old.viewport_id())
-            .is_some_and(|vp| vp
-                .commands
-                .iter()
-                .any(|cmd| matches!(cmd, egui::ViewportCommand::Visible(false))))
-    );
+    assert!(frame.viewport_output.values().flat_map(|vp| &vp.commands).any(|command|
+        matches!(command, egui::ViewportCommand::RetireApproved(approval) if approval.registrations().contains(&old_registration))),
+        "successful construction retires the exact outgoing standalone registration");
     frame.drop_without_applying_deltas();
     assert!(
         app.fs_viewport_output.is_none(),
@@ -321,4 +356,117 @@ fn section1165_new_loading_password_context_releases_main_standalone_before_shel
         matches!(app.fs_viewport_output, Some(ShownViewportOutput::Detached { window_id }) if window_id == window)
     );
     assert!(!app.fs_viewport_cleanup_pending(Some((app.fs_viewport_output.unwrap(), false))));
+}
+
+fn assert_abort_output_unchanged(
+    app: &App,
+    old: Option<ShownViewportOutput>,
+    generation: u64,
+    frame: &egui::FullOutput,
+    ctx: &egui::Context,
+) {
+    assert_eq!(
+        app.fs_viewport_generation, generation,
+        "failed build cannot publish its reserved generation"
+    );
+    match (old, app.fs_viewport_output) {
+        (None, None) => {}
+        (Some(expected), Some(actual)) => {
+            assert!(actual.same_output(&expected));
+            let binding = app
+                .fullscreen_viewport_binding
+                .as_ref()
+                .expect("Abort preserves the original command authority");
+            assert_eq!(binding.viewport_id(), expected.viewport_id());
+            assert_eq!(
+                ctx.viewport_registration(expected.viewport_id()),
+                Some(binding.registration()),
+                "Abort preserves the still-live exact registration"
+            );
+            if let (
+                ShownViewportOutput::Standalone {
+                    recreate_after_hide: actual_recreate,
+                    ..
+                },
+                ShownViewportOutput::Standalone {
+                    recreate_after_hide: expected_recreate,
+                    ..
+                },
+            ) = (actual, expected)
+            {
+                assert_eq!(
+                    actual_recreate, expected_recreate,
+                    "recreate request survives Abort too"
+                );
+            } else {
+                panic!("this fixture must retain a standalone output");
+            }
+            assert!(app.proposed_shown_viewport_output().same_output(&expected));
+            assert!(
+                !frame
+                    .viewport_output
+                    .get(&expected.viewport_id())
+                    .is_some_and(|vp| vp
+                        .commands
+                        .iter()
+                        .any(|cmd| matches!(cmd, egui::ViewportCommand::Visible(false)))),
+                "failed handoff must not hide the outgoing host"
+            );
+            assert!(!frame.viewport_output.values().flat_map(|vp| &vp.commands).any(|cmd| matches!(cmd, egui::ViewportCommand::RetireApproved(approval) if approval.registrations().iter().any(|r| r.viewport_id() == expected.viewport_id()))), "failed handoff must not retire the outgoing host");
+        }
+        pair => panic!("Abort changed output ownership: {pair:?}"),
+    }
+}
+
+#[test]
+fn section1165_loading_abort_keeps_standalone_and_generation() {
+    for recreate_after_hide in [false, true] {
+        let mut app = setup_app_for_test();
+        let ctx = egui::Context::default();
+        app.viewer_presentation = ViewerPresentation::Fullscreen;
+        app.fs_viewport_generation = 5000;
+        app.items = vec![GridItem::Image(
+            app.tmp.path().join("outgoing-loading-still.png"),
+        )];
+        app.fullscreen_idx = Some(0);
+        let old = ShownViewportOutput::Standalone {
+            owner: app.viewer_context_main(),
+            generation: 5000,
+            recreate_after_hide,
+        };
+        app.fs_viewport_output = Some(old);
+        register_standalone(&mut app, &ctx, old);
+        let path = app.tmp.path().join("cancelled-loading.pdf");
+        let mut built = None;
+        let frame = ctx.run_ui(Default::default(), |_| {
+            ctx.show_viewport_deferred(old.viewport_id(), Default::default(), |_, _| {});
+            built = app.start_active_detached_loading_context(
+                &ctx,
+                None,
+                DetachedSource::Book,
+                path.clone(),
+                |_, _| DetachedLoadingContextInit::Abort("section1165_abort"),
+            );
+        });
+        assert!(built.is_none());
+        assert_abort_output_unchanged(&app, Some(old), 5000, &frame, &ctx);
+        assert_eq!(app.fullscreen_idx, Some(0));
+        frame.drop_without_applying_deltas();
+    }
+}
+
+fn register_standalone(
+    app: &mut App,
+    ctx: &egui::Context,
+    output: ShownViewportOutput,
+) -> egui::ViewportRegistration {
+    ctx.set_embed_viewports(false);
+    ctx.run_ui(Default::default(), |_| {
+        ctx.show_viewport_deferred(output.viewport_id(), Default::default(), |_, _| {});
+    })
+    .drop_without_applying_deltas();
+    let registration = ctx.viewport_registration(output.viewport_id()).unwrap();
+    app.fullscreen_viewport_binding =
+        viewport_retirement::ViewportCommandBinding::capture(ctx, output.viewport_id());
+    registration
 }

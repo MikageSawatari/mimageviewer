@@ -1464,6 +1464,12 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-20: §1.1165 実装レビュー2回目への対応 (実装済み・修正後のコンパイル/テスト未実行・再レビュー前)
+
+- Astra の6指摘をコードで確認して修正。失敗前の Standalone 解放と Building 中の generation 公開を廃止し、成功確定後・新 session/claim 前の共通境界へ集約した。連動画像窓の再利用も同じ境界を通す。旧出力は保存 ID と一致する既存 registration の retirement と共有解放で終え、main の閲覧内容は維持する。
+- session 消失後の静止画カーソル処理は、window_id に対応する context の現在アイテム・画像/本 snapshot descriptor で判別する。Video/Audio に操作を広げない。HUD・popup の fixture を実際の引き継ぎ対象／claim済出力で構成し直し、旧出力と recreate 要求を持つ Abort・連動窓再利用を補強した。
+- BA-7 と Phase A2 の分離を維持。App の状態フィールド、時間窓、retry、追加 repaint は導入しない。詳細と追加 grep 監査は設計書 §9.10 の追補。今回も cargo fmt 以外の cargo・コミットは実行しない。
+
 ### 2026-12-20: §1.1165 実装レビュー1回目への対応 (実装済み・修正後のコンパイル/テスト未実行・再レビュー前)
 
 - Astra / high と agy の両レビューは構造的修正に合意し要修正。各指摘をコードと照合し、Standaloneから復帰・新規loadingへの出力終了、正確なOS close registration、sessionなしhandoff、passive claim除外、fixtureとT1/T6/T7/T11の検査を修正。詳細は設計書 §9.10 の追補。

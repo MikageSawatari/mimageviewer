@@ -35572,18 +35572,6 @@ impl App {
         self.hide_owned_viewport_output(ctx, "fullscreen_viewport_recreate", true);
     }
 
-    /// The outgoing dedicated host disappears when the active renderer is transferred.
-    /// Preserve its content context; end only this exact OS output's management.
-    #[cfg(windows)]
-    pub(crate) fn finish_standalone_output_for_handoff(&mut self, ctx: &egui::Context) {
-        if matches!(
-            self.fs_viewport_output,
-            Some(crate::app::ShownViewportOutput::Standalone { .. })
-        ) {
-            self.hide_owned_viewport_output(ctx, "ui_fullscreen::standalone_handoff", false);
-        }
-    }
-
     /// Ends management of the exact existing output, independently of the next destination.
     #[cfg(windows)]
     fn hide_owned_viewport_output(

@@ -72086,15 +72086,36 @@ impl App {
         // handoff された旧画像窓へ後からマウスを戻したときもカーソルが消えたままになる。
         // native presenter が独自管理する Video / Audio には送らず、egui がカーソルを所有する
         // Image / Book だけを対象にする。
-        if let Some(session) = session_before.filter(|session| {
+        let still_source = if let Some(session) =
+            session_before.filter(|s| s.window_id == window_id)
+        {
             matches!(session.source, DetachedSource::Image | DetachedSource::Book)
-        }) {
+        } else {
+            let bound_item = self
+                .locate_window_context(window_id)
+                .and_then(|(owner, _)| {
+                    self.with_viewer_context_ref(owner, |context| {
+                        context
+                            .fullscreen_idx()
+                            .and_then(|idx| context.items().get(idx))
+                            .map(|item| !matches!(item, GridItem::Video(_) | GridItem::Audio(_)))
+                    })
+                    .ok()
+                    .flatten()
+                });
+            bound_item.unwrap_or_else(|| {
+                self.detached_image_windows.iter().any(|snapshot| {
+                    snapshot.id == window_id && snapshot.reopen_descriptor.is_some()
+                })
+            })
+        };
+        if still_source {
             if !self
                 .detached_image_window_cursor_show_pending
-                .contains(&session.window_id)
+                .contains(&window_id)
             {
                 self.detached_image_window_cursor_show_pending
-                    .push(session.window_id);
+                    .push(window_id);
             }
             // cursor auto-hide state は active viewer の状態なので、passive への所有権移管後に
             // main / 次の viewer へ持ち越さない。新規 viewer は open_fullscreen で timer を
@@ -74128,6 +74149,7 @@ impl App {
             "parked_live_activate_commit",
         );
         self.last_active_detached_window_id = Some(id);
+        self.finish_detached_output_activation(None);
         self.begin_active_detached_session(id, source);
         self.claim_shown_viewport_output(ShownViewportOutput::Detached { window_id: id });
         self.retire_main_depth_for_independent_activation(context_id);
@@ -74139,6 +74161,24 @@ impl App {
         ));
         ctx.request_repaint();
         true
+    }
+
+    /// Called after commit/mount success and before publishing a session or claim.
+    #[cfg(windows)]
+    fn finish_detached_output_activation(&mut self, generation: Option<u64>) {
+        if let Some(output @ ShownViewportOutput::Standalone { owner, .. }) =
+            self.fs_viewport_output
+        {
+            self.release_retiring_context_output(owner, None);
+            debug_assert!(
+                !self
+                    .fs_viewport_output
+                    .is_some_and(|current| current.same_output(&output))
+            );
+        }
+        if let Some(generation) = generation {
+            self.fs_viewport_generation = generation;
+        }
     }
 
     #[cfg(windows)]
@@ -74166,7 +74206,7 @@ impl App {
         self.detached_viewer_borderless_transition = None;
         self.still_fullscreen_viewport_enter_suppress_until = None;
 
-        self.fs_viewport_generation = generation;
+        // Generation is published only by the successful activation boundary.
         self.detached_viewer_recreate_on_next_render = false;
         self.detached_viewer_focus_requested = false;
         self.detached_viewer_no_activate_once = false;
@@ -74466,7 +74506,6 @@ impl App {
             .detached_image_windows
             .iter()
             .position(|window| window.id == destination)?;
-        self.finish_standalone_output_for_handoff(ctx);
         self.log_detached_image_window_debug(format!(
             "snapshot_activation_handoff source={source:?} destination={destination} pos={pos} preserve_linked_still={preserve_fullfeature_linked_still}"
         ));
@@ -74567,7 +74606,7 @@ impl App {
         let window_id = self
             .viewer_context_window(built)
             .expect("committed detached loading context publishes its window identity");
-        self.finish_standalone_output_for_handoff(ctx);
+        self.finish_detached_output_activation(Some(built.serial()));
         self.begin_active_detached_session(window_id, source);
         self.retire_main_depth_for_independent_activation(built);
         ctx.request_repaint();
@@ -74774,7 +74813,7 @@ impl App {
         let window_id = self
             .viewer_context_window(built)
             .expect("committed collection root must publish its window binding");
-        self.finish_standalone_output_for_handoff(ctx);
+        self.finish_detached_output_activation(Some(built.serial()));
         self.begin_active_detached_session(window_id, DetachedSource::Image);
         if resume_window_id.is_some() {
             self.claim_shown_viewport_output(ShownViewportOutput::Detached { window_id });
@@ -75168,7 +75207,7 @@ impl App {
                 ViewerContextDescriptor::Image { .. } => DetachedSource::Image,
                 _ => DetachedSource::Book,
             };
-            self.finish_standalone_output_for_handoff(ctx);
+            self.finish_detached_output_activation(Some(built.serial()));
             self.begin_active_detached_session(window_id, session_source);
             if resume_window_id.is_some() {
                 self.claim_shown_viewport_output(ShownViewportOutput::Detached { window_id });
@@ -76091,6 +76130,7 @@ impl App {
                 });
                 if let Ok(source) = activation {
                     self.last_active_detached_window_id = Some(id);
+                    self.finish_detached_output_activation(None);
                     self.begin_active_detached_session(id, source);
                     self.claim_shown_viewport_output(ShownViewportOutput::Detached {
                         window_id: id,
@@ -79101,6 +79141,7 @@ impl App {
         self.adopt_active_detached_viewport_runtime_from_passive(
             "fullfeature_linked_still_grid_reuse",
         );
+        self.finish_detached_output_activation(None);
         self.claim_shown_viewport_output(ShownViewportOutput::Detached { window_id });
         self.log_detached_image_window_debug(format!(
             "fullfeature_linked_still_reuse id={window_id} idx={idx} title={:?} passive_remaining={}",
@@ -79208,6 +79249,7 @@ impl App {
                 } else {
                     self.detached_source_for_idx(idx)
                 };
+                self.finish_detached_output_activation(None);
                 self.begin_active_detached_session(id, source);
             }
         } else {
@@ -79412,6 +79454,7 @@ impl App {
             },
         );
         self.reset_active_detached_viewport_runtime_for_new_window(window_id, reason);
+        self.finish_detached_output_activation(Some(window_id));
         self.last_active_detached_window_id = Some(window_id);
         self.commit_viewer_session(ViewerPresentation::DetachedWindow, true, reason);
         self.transition_detached_window_state(window_id, DetachedWindowState::Opening, reason);
@@ -120054,6 +120097,17 @@ mod archive_modal_1078_tests;
 #[cfg(all(test, windows))]
 mod playback_overflow_handoff_tests {
     use eframe::egui;
+
+    fn prepare_audio_owner(app: &mut super::App, window_id: u64) -> egui::ViewportId {
+        app.viewer_presentation = super::ViewerPresentation::DetachedWindow;
+        app.begin_mounted_detached_session_for_test(window_id, super::DetachedSource::Audio);
+        app.claim_shown_viewport_output(super::ShownViewportOutput::Detached { window_id });
+        assert!(
+            matches!(app.fs_viewport_output, Some(super::ShownViewportOutput::Detached { window_id: actual }) if actual == window_id)
+        );
+        super::App::detached_image_window_viewport_id(window_id)
+    }
+
     #[test]
     fn playback_overflow_more_press_handoff_release_does_not_reopen_panel() {
         use crate::ui_music_panels::MusicHudPresentation::Interactive;
@@ -120064,7 +120118,8 @@ mod playback_overflow_handoff_tests {
             let ctx = egui::Context::default();
             ctx.set_embed_viewports(false);
             crate::ui_fonts::configure_fonts(&ctx);
-            let owner = egui::ViewportId::from_hash_of("music_more_owner");
+            let window_id = 1165_201;
+            let owner = prepare_audio_owner(&mut app, window_id);
             let raw = |viewport_id, events, time| {
                 let mut raw = egui::RawInput {
                     viewport_id,
@@ -120085,7 +120140,7 @@ mod playback_overflow_handoff_tests {
                         .show_viewport_deferred(owner, Default::default(), |_, _| {});
                     if handoff {
                         app.handoff_active_detached_viewport_to_passive(
-                            app.active_detached_window_id().expect("test active window"),
+                            window_id,
                             "music_more_test",
                         );
                     }
@@ -120152,7 +120207,8 @@ mod playback_overflow_handoff_tests {
             app.fullscreen_idx = Some(0);
             let ctx = egui::Context::default();
             crate::ui_fonts::configure_fonts(&ctx);
-            let owner = egui::ViewportId::from_hash_of("music_owner");
+            let window_id = 1165_202;
+            let owner = prepare_audio_owner(&mut app, window_id);
             ctx.set_embed_viewports(false);
             let raw = |viewport_id, events| {
                 let mut raw = egui::RawInput {
@@ -120261,7 +120317,7 @@ mod playback_overflow_handoff_tests {
                         assert_eq!(ctx.dragged_id(), Some(root_id));
                         let saves = crate::settings::save_generation();
                         app.handoff_active_detached_viewport_to_passive(
-                            app.active_detached_window_id().expect("test active window"),
+                            window_id,
                             "nonroot_music_test",
                         );
                         assert_eq!(crate::settings::save_generation(), saves + 1);
@@ -120349,7 +120405,23 @@ mod playback_overflow_handoff_tests {
         app.fullscreen_idx = Some(0);
         let ctx = egui::Context::default();
         crate::ui_fonts::configure_fonts(&ctx);
-        let output = ctx.run_ui(Default::default(), |ui| {
+        ctx.set_embed_viewports(false);
+        let window_id = 1165_203;
+        let owner = prepare_audio_owner(&mut app, window_id);
+        ctx.run_ui(Default::default(), |_| {
+            ctx.show_viewport_deferred(owner, Default::default(), |_, _| {});
+        })
+        .drop_without_applying_deltas();
+        let registration = ctx.viewport_registration(owner).unwrap();
+        let raw = || {
+            let mut input = egui::RawInput {
+                viewport_id: owner,
+                ..Default::default()
+            };
+            input.viewports.entry(owner).or_default().parent = Some(egui::ViewportId::ROOT);
+            input
+        };
+        let output = ctx.run_ui(raw(), |ui| {
             let hud = egui::Rect::from_min_size(
                 egui::pos2(0.0, 200.0),
                 egui::vec2(360.0, crate::ui_music_panels::MUSIC_HUD_HEIGHT),
@@ -120370,11 +120442,10 @@ mod playback_overflow_handoff_tests {
         app.music_hud_last_volume_target = Some(0.5);
         app.settings.video_volume = 0.5; // drag has already applied its live value
         let saved = crate::settings::save_generation();
-        app.handoff_active_detached_viewport_to_passive(
-            app.active_detached_window_id().expect("test active window"),
-            "playback_overflow_test",
-        );
+        app.handoff_active_detached_viewport_to_passive(window_id, "playback_overflow_test");
         assert_eq!(crate::settings::save_generation(), saved + 1);
+        assert_eq!(ctx.viewport_registration(owner), Some(registration));
+        assert!(app.fs_viewport_output.is_none());
         assert_eq!(
             app.music_playback_popup,
             crate::video::playback_controls::PlaybackPopup::Closed
@@ -120383,7 +120454,7 @@ mod playback_overflow_handoff_tests {
         assert!(app.music_hud_last_volume_target.is_none());
         assert!(app.music_hud_runtime.is_reset_for_test());
         for _ in 0..3 {
-            let output = ctx.run_ui(Default::default(), |ui| {
+            let output = ctx.run_ui(raw(), |ui| {
                 let hud = egui::Rect::from_min_size(
                     egui::pos2(0.0, 200.0),
                     egui::vec2(360.0, crate::ui_music_panels::MUSIC_HUD_HEIGHT),

@@ -171,7 +171,9 @@ fn rotation_popup_root_forwarded_escape_closes_display_menu_then_fullscreen() {
             let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
             app.native_video_in_window_active = false;
             app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
-            let display = app.fullscreen_viewport_id();
+            let managed_output = app.proposed_shown_viewport_output();
+            app.claim_shown_viewport_output(managed_output);
+            let display = managed_output.viewport_id();
             let root = egui::ViewportId::ROOT;
             let child_events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
             let queued = child_events.clone();
@@ -230,6 +232,7 @@ fn rotation_popup_root_forwarded_escape_closes_display_menu_then_fullscreen() {
                 }
                 ctx.run_pass(raw, |ctx| {
                     if step == 1 || step == 3 {
+                        assert_eq!(app.fullscreen_popup_display_viewport(ctx), display);
                         assert_eq!(
                             crate::keyboard_input::popup_owned_escape_at_pass_start_for(
                                 ctx,
@@ -285,7 +288,10 @@ fn rotation_popup_close_request_does_not_reach_reopened_viewport() {
     crate::ime_focus::install_ime_input_policy(&ctx);
     let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
     app.native_video_in_window_active = false;
-    let display = app.fullscreen_viewport_id();
+    app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
+    let managed_output = app.proposed_shown_viewport_output();
+    app.claim_shown_viewport_output(managed_output);
+    let display = managed_output.viewport_id();
     let raw = |viewport, events| {
         let mut raw = egui::RawInput {
             viewport_id: viewport,
@@ -310,6 +316,7 @@ fn rotation_popup_close_request_does_not_reach_reopened_viewport() {
     ctx.run_pass(
         raw(egui::ViewportId::ROOT, vec![key(egui::Key::Escape, true)]),
         |ctx| {
+            assert_eq!(app.fullscreen_popup_display_viewport(ctx), display);
             assert!(app.handle_fullscreen_root_key_input(ctx));
             assert_eq!(app.fullscreen_idx, Some(0));
             assert_eq!(

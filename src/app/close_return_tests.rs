@@ -189,7 +189,10 @@ fn full(backend: &mut eframe::HeadlessEpiIntegration, env: &mut App) {
 
 fn register_standalone(env: &mut App, ctx: &egui::Context) -> egui::ViewportId {
     ctx.set_embed_viewports(false);
-    let id = env.fullscreen_viewport_id();
+    // Linked-reader callers use this same registration fixture for a Detached output.
+    let output = env.proposed_shown_viewport_output();
+    env.claim_shown_viewport_output(output);
+    let id = output.viewport_id();
     ctx.run_ui(Default::default(), |_| {
         ctx.show_viewport_deferred(id, egui::ViewportBuilder::default(), |_, _| {});
     })
@@ -214,11 +217,14 @@ fn register_standalone(env: &mut App, ctx: &egui::Context) -> egui::ViewportId {
         |ui| env.capture_current_detached_viewport_registration(ui.ctx()),
     )
     .drop_without_applying_deltas();
-    env.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
-        owner: env.projected_viewer_context_id(),
-        generation: env.fs_viewport_generation,
-        recreate_after_hide: false,
-    });
+    if matches!(output, ShownViewportOutput::Standalone { .. }) {
+        assert!(
+            env.fullscreen_viewport_binding
+                .as_ref()
+                .is_some_and(|binding| binding.viewport_id() == id)
+        );
+    }
+    assert!(ctx.viewport_registration(id).is_some());
     id
 }
 

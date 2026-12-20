@@ -455,3 +455,14 @@ Astra and agy findings were checked against source; all reported defects were co
 - Standalone callback uses an exact existing binding or captures an existing target registration immediately before retirement; mismatched bindings are retained. Without authority it delegates rather than pretending retirement completed. Capture uses the saved output ID, not the mutable generation counter. Hide/callback/context-retirement share one exact release helper and consume recreate once.
 - T1 records the actual root tail decision (test-only thread-local observer, no App field) rather than re-evaluating with None. The legacy RED patch has the same observation, and was checked against a temporary index at 29759d83d. T6 verifies child content closure/exact retirement/reentry/stale callback; child Remote acquire covers GC on/off. T7 uses real resume reservation/Abort. T11 covers real close before/after keep-alive. Building fixtures publish known IDs after commit; generation fixtures retain the old witness scope while publishing the next generation.
 - Main chrome restoration waits only for main-owned Standalone output, not an unrelated Detached output. Existing observation source labels regain the ui_fullscreen:: prefix. Redundant presentation predicates in close-all are removed without changing its other lifetime checks.
+
+#### 実装レビュー2回目への対応 (基点 5975fdb40)
+
+6指摘をコードで確認し、すべて正しいと判断した。以下は上の実装メモの成功境界・generation 公開・handoff カーソル判定を更新する。構造的修正への合意は継続、実装 ACCEPT はまだない。今回の変更後のコンパイル・テストは共有 runner 待ち。
+
+- 共通の `finish_detached_output_activation(generation)` を成功後・新 session/claim の公開前に呼ぶ。snapshot の取り出し時には呼ばない。context 復帰、ParkedLive 復帰、新規 loading/collection/book の commit、連動画像窓の再利用をこの境界へそろえた。
+- 連動画像窓の再利用には egui Context 引数がない。producer ごとの hide を増やさず、共通境界が保存 Standalone ID と一致する既存 binding の正確な retirement を移譲し、共有の解放処理で recreate を一度消費する。hidden show による再登録はしない。context 自体は退役させず、main の閲覧内容を維持する。旧版で専用窓が消える成功時の結果を保つ。
+- `reset_active_detached_viewport_runtime_for_new_window` は generation を公開しない。新しい generation は共通成功境界の中で、旧出力の終了後にだけ公開する。Abort 時は旧出力・recreate 要求・counter・次回 proposed output を変えない。T7 は出力なし／旧 Standalone の recreate=false／true を検査し、新規 build の Abort も補強した。
+- session のない handoff は、渡された window_id の束縛先 context の現在アイテムを参照する。Video/Audio は除外する。現在アイテム不明なら同じ窓の画像・本専用 reopen descriptor を参照し、どちらからも判別できなければカーソル状態を変えない。テストも実 Image の内容を持つ fixture にし、Video/Audio の除外を検査する。
+- 音楽 HUD 3件は実際の引き継ぎ対象 window ID・Audio session・束縛・claim 済出力を用意した。rotation popup と close-return は claim → registration 捕捉の順へ修正した。close-return 共通 helper は連動 Detached にも使われるため、Standalone を強制せず proposed output を使う。
+- 追加監査: registration 捕捉12箇所、fixture の ID 取得33箇所、残る session 依存 expect 5箇所を周辺コードまで確認した。close-return の連動窓対応を追加修正。それ以外の対象は事前 bind または commit/open 後の取得であり、変更不要と判断した。
