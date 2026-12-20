@@ -125,6 +125,8 @@ mod aliases {
             section_hash_input("p.html", &s),
             "p.html\n見出し\n一\n二\n\n三".as_bytes()
         );
+        // hashlib.sha256(that.encode()).hexdigest()[:16] (gen_aliases.py, 2026-12-20)
+        assert_eq!(section_hash("p.html", &s), "dff2edb2b293bca1");
     }
 
     #[test]
