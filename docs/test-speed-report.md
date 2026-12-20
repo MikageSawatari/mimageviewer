@@ -1516,7 +1516,8 @@ override を足す（priority 100 の一覧はそのまま最初に始まる）�
   まだ決まっていないものだけを採る。priority の範囲は −100〜100 で、0.9.91 から使える。GPU の組の所属・timeout・retry は変わらない
   （2 つの記録で、変更前後の GPU の組の所属の差は 0 件）。`test()` は該当のない graph でも設定エラーにならない。
   `.config/` は source の hash に入るので、変更前の成功の記録は再利用されない。
-- 設定を nextest が実際に読めることは、下の計測の `cargo nextest show-config test-groups` で確かめる予定（**未計測**。run-heavy の待ち行列にある）。
+- 設定を nextest が読めることは、12-21 の計測で `cargo nextest show-config test-groups -p mimageviewer --lib --cargo-profile test` が
+  exit 0 で終わったことで確かめた（`gpu (max threads = 2)` の組と、その override の filter が表示された）。
 - 効果は、次の master の lib 全件の記録を `scripts/analyze_nextest_junit.py` で集計して確かめる（統括が流す）。
   模擬の見込みは 1,521 → 1,361 秒、1,815 → 1,599 秒。並べ方が変わったことによる 1 件の時間の伸びは模擬に入っていない。
 
@@ -1639,31 +1640,52 @@ override を足す（priority 100 の一覧はそのまま最初に始まる）�
 nextest の profile（`[profile.daily]` に `default-filter` を置く）でも分けられるが、どのスクリプトも `--ignore-default-filter` を付けていて
 （既定の絞り込みでテストが落ちないように）、その前提を崩すことになる。スクリプトの引数で分けるほうが、今の作りに合う。
 
-### LibRaw をテストのビルドでも最適化する件（計測）
-
-**未計測**（run-heavy の待ち行列にある。結果は後でこの節に足す）。分かっていることと計測の段取り:
+### LibRaw をテストのビルドでも最適化する件（計測、2026-12-21）
 
 - `crates/libraw-sys/build.rs` は `cc::Build::new()` に `opt_level` を指定していない。cc は Cargo の `OPT_LEVEL` に従うので、
   test のビルド（`[profile.dev]` を継ぐ。opt-level 0）では LibRaw と同梱の zlib が最適化なしでコンパイルされる
-  （コードからの推論。実測していない）。`dev-runtime` と `release` は `release` を継ぐので最適化されている。
-- 変える場所の候補: `Cargo.toml` に `[profile.dev.package.libraw-sys]` `opt-level = 3`（test は dev を継ぐので両方に効く）。
-  Rust 側の本体のビルドは変わらない。テストの範囲は狭まらない（同じテストが同じ条件で流れる。C 側の最適化の有無だけが違う）。
-- 効果が見込めるのは `raw::` のテスト。とくに `raw::tests::all_cc0_samples_info_develop_and_preview_orientation`（167 秒 / 230 秒、
-  lib 全件で最長）。短くなる倍率は未計測。十分に短くなるなら、このテストは上の「外す一覧」から外せる。
-- 計測の段取り（`scripts/measure-lib-test-build-timings.ps1`、run-heavy `-Priority other`、`-j 8`、メモリの安全弁つき）:
-  今の設定で `cargo nextest run -p mimageviewer --lib -E 'test(/^raw::/)'` を流し、
-  `--config profile.test.package.libraw-sys.opt-level=3` でビルドし直して同じテストを流す。テストの時間の差と、
-  libraw-sys を最適化してビルドし直す時間（毎回ではなく LibRaw を変えたときだけ掛かる）を比べる。
+  （コードからの推論）。`dev-runtime` と `release` は `release` を継ぐので最適化されている。
+- 計測（`scripts/measure-lib-test-build-timings.ps1 -Jobs 4 -SkipCold`、run-heavy `-Priority other`、12-21 04:54〜05:27、
+  同じ時間に run-heavy の別の作業が 1 本動いていた）:
 
-### テストのビルドの内訳（`--timings`、計測）
+| | `raw::` の 24 件（`cargo nextest run -E 'test(/^raw::/)'`） | 最長の 1 件 |
+| --- | --- | --- |
+| 今の設定（LibRaw は opt-level 0） | 119.7 秒 | （記録は上書きされた。全体の時間からほぼこの 1 件） |
+| `--config profile.test.package.libraw-sys.opt-level=3` | 34.9 秒 | `raw::tests::all_cc0_samples_info_develop_and_preview_orientation` 34.5 秒 |
 
-**未計測**（同じ計測の中で流す。結果は後でこの節に足す）。今ある記録から分かること:
+- 24 件とも両方で成功した。最長の 1 件は 12-20 の lib 全件の記録では 167 秒 / 230 秒（ほかのテストと並んだ負荷の下）。
+  最適化すると単独で 34.5 秒なので、全件の中でも 30 秒台〜50 秒程度になると見込む（**全件の中では未計測**）。
+- 掛かる費用:
+  - LibRaw の build script の実行は opt-level 0 で 26.0 秒（12-21 04:32 の cold check）、3 で 22.6 秒。遅くはならない（負荷の差の範囲）。
+  - 設定を変えると、本体 lib の test のビルドが 1 回まるごとやり直しになった（743 秒）。libraw-sys が変わると
+    本体 crate の incremental がほぼ効かないため。worktree ごとに最初の 1 回だけ掛かり、その後は LibRaw を変えたときだけ。
+- 範囲は狭まらない（同じテストが同じ条件で流れる。C 側の最適化の有無だけが違う）。
+- 段分けとの関係: このテストは②で外す 43 件に入っている。最適化すれば③（リリース前）の時間が縮む。
+  ②に戻すかどうかは、全件の中での時間を見てから決める（30 秒を超えたままなら外したまま）。
+- 入れるなら `Cargo.toml` に `[profile.dev.package.libraw-sys]` `opt-level = 3`（test は dev を継ぐので両方に効く）。
+  計測は `profile.test` だけに付けたので、`dev` に付けた場合の check などのやり直しは別に 1 回掛かる。決めるのは統括。
 
-- 最近 12 回の lib 全件のビルドは 3 分 40 秒〜19 分 41 秒。11:54 の実行は `mimageviewer` の 1 crate だけをコンパイルして
-  14 分 15 秒だったので、本体 crate のコンパイルとリンクだけで 12〜14 分掛かっているらしい（記録の時刻からの推定）。
-  16:33 の 19 分 41 秒は 541 crate のビルドし直しで、何がきっかけかは分かっていない。
-- 計測の段取り: `-j 8`（`test-full` と同じ）で、(1) 冷えた状態の `cargo check -p mimageviewer --lib --bins --timings`、
-  (2) 冷えた状態の `cargo test -p mimageviewer --lib --no-run --timings`、(3) `src/lib.rs` の更新時刻だけを変えて (1)、
-  (4) 同じく (2)。それぞれの所要時間、commit charge の最大、`--timings` の crate ごとの内訳を記録する。
-  本体 crate の中で codegen とリンクのどちらに時間が掛かっているかが分かれば、テストのビルドの短縮案（codegen-units・
-  debug 情報・リンカなど）を判断できる。
+### テストのビルドの内訳（`--timings`、計測、2026-12-21）
+
+cold の test build（`-Jobs 8`）は、PC 全体の commit charge が 128.8 GB（上限 146.3 GB の 88%）を超えたため、
+`measure-test-build.ps1` の安全弁が 433 秒の時点で止めた（始めの commit は 77.5 GB、このビルドで 51.3 GB 増えた。
+rustc 1 本で最大 34.0 GB、同時に最大 9 本）。依存 crate はそこまででできていたので、cold の test build の時間は取れていない。
+
+| 手順 | 所要時間 | 内訳 | commit の増え |
+| --- | --- | --- | --- |
+| cold check（`check -p mimageviewer --lib --bins`、`-j 8`） | 205 秒 | `mimageviewer` 114 秒、`windows` 42 秒、`unrar_sys` build script 41 秒、`turbojpeg-sys` build script 30 秒 | 2.4 GB |
+| 本体 lib の test をはじめからコンパイル（依存はできた状態、`-j 4`） | 858 秒 | `mimageviewer` lib (test) の 1 単位で 856 秒 | 28.8 GB |
+| `src/lib.rs` の更新時刻だけ変えて check | 21 秒 | `mimageviewer` 19 秒（frontend 15.8 秒、codegen 3.3 秒） | 6.8 GB |
+| 同じく test build | 132 秒 | `mimageviewer` lib (test) 131 秒 | 25.5 GB |
+| libraw-sys を opt-level 3 にして test build | 769 秒 | `mimageviewer` lib (test) 743 秒、LibRaw の build script 23 秒 | 18.9 GB |
+
+- 本体を少し変えたときの lib 全件の前のビルドは約 2 分、依存や `Cargo.lock` が変わって本体をはじめからコンパイルし直すときは
+  12〜14 分。12-20 の「1 crate だけで 14 分 15 秒」の記録と合う。
+- test の単位は cargo が frontend と codegen を分けて記録しない。check の frontend が 15.8 秒なので、test の 131 秒の大半は
+  codegen とリンクだと推定する（推定。分けて測っていない）。
+- ここから考えられる短縮（どれも未計測、試すかどうかは統括が決める）:
+  - test のビルドの debug 情報を減らす（`[profile.test] debug = "line-tables-only"` など）。codegen とリンクの両方に効く見込み。
+    panic の backtrace の行番号は残る。
+  - 本体 crate を分ける。効果は一番大きいはずだが構造の変更で、この報告の範囲を超える。
+- 計測の手順の不具合: 止まった cargo は timing の報告を書かないのに、スクリプトが手順 1 の報告を手順 2 のものとして写していた。
+  手順を始めた後に書かれた報告だけを写すように直した（`bd9f4645a`）。
