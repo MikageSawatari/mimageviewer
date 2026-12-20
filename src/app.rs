@@ -79496,7 +79496,11 @@ impl App {
             .detached_window_manager
             .runtime(old.window_id)
             .expect("independent media window owns its creation attributes");
-        let creation = (old_runtime.purpose(), old_runtime.main_return());
+        let creation = (
+            old_runtime.purpose(),
+            old_runtime.main_return(),
+            old_runtime.placement_origin(),
+        );
         let previous_idx = self.fullscreen_idx.expect("admitted media item");
         // The navigation resolver has already taken the accepted request into a local
         // value before entering open_fullscreen. Runtime removal may cancel old inputs.
@@ -79537,6 +79541,7 @@ impl App {
             false,
             DetachedWindowSeed {
                 purpose: creation.0,
+                placement_origin: creation.2,
                 main_return: creation.1,
                 placement: Some(placement),
             },

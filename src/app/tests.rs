@@ -88122,6 +88122,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                             false,
                             DetachedWindowPurpose::BrowserView,
                             MainReturn::Minimize,
+                            crate::app::detached_window_manager::DetachedPlacementOrigin::Requested,
                         )
                         .unwrap();
                     app.transition_detached_window_state(

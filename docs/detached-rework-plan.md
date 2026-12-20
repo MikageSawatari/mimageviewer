@@ -1464,6 +1464,13 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-21: §1.1168 `--view` の大きさ・位置の保存 (実装済み・独立レビュー ACCEPT・構造的修正に合意)
+
+- 設計担当 ClaudeCode の [設計](view-placement-1168-plan.md) と実装指示に基づき、生成時の位置指定の有無を enum で seed → runtime → close owner に運ぶ。媒体から静止画への窓交換でも同じ値を引き継ぐ。
+- 構造的修正と判断した理由: 保存しない原因である用途だけの判定を、要求を採用する生成境界で確定した事実による判定へ変更する。保存の実行箇所・保存先・用途・focus・閉じる理由は既存のまま。App の bool / Option / pending、guard・delay・retry・silent fallback は追加しない (憲法 §2-3／§2-4)。
+- 合意: 実装の独立レビュー (GPT-6.3 Astra / high、read-only、実装者とは別のセッション) が 1 回目 (`72e37692c`) で ACCEPT・AGREE、P3 2 件 (テストの値・文書の名前) を `8bc8c6ff0` で直し 2 回目も ACCEPT・AGREE。レビュー担当の言葉:「従来の保存方針を決めていた所有境界そのものを変更しており、症状パッチには該当しません。」設計担当 ClaudeCode も同意する。agy の第 3 の意見も ACCEPT (P3 2 件は、今の本番に経路が無い潜在の指摘と、ほかのテストで検査済みの指摘)。
+- 検証: 関連 nextest 641 件のうち 640 件成功。残る 1 件 (`plugin_addition_call_inventory_has_no_unregistered_direct_paths`) は master の §1.1079 の `list_video_preview_handler_tests.rs` が未登録のためで、§1.1168 とは無関係 (統括へ報告済み)。実機は未確認。
+
 ### 2026-12-20: §1.1165 最終状態 (Astra の実装レビュー 6 回目・7 回目で ACCEPT・狙った RED 確認・lib 全件成功・実機未確認)
 
 - 対象: `claude/fs-shown-1165`、基点 `29759d83d`、最終 `96be2e1b0` (途中で master を `ba10db908` で取り込み)。下の同日の記録 7 件は修正の回ごとの経過で、見出しの「未実行・再レビュー前」はその時点の状態。最終の状態はこの記録を正とする。

@@ -89,6 +89,7 @@ fn linked_image(body: &str) -> AppTestEnv {
             true,
             crate::app::detached_window_manager::DetachedWindowPurpose::Normal,
             crate::app::external_open::MainReturn::Keep,
+            crate::app::detached_window_manager::DetachedPlacementOrigin::Saved,
         )
         .unwrap();
     app.begin_active_detached_session(927_001, crate::app::DetachedSource::Image);
@@ -188,6 +189,7 @@ fn script_927_app_facts_require_active_linked_normal_image_without_switching() {
             true,
             DetachedWindowPurpose::BrowserView,
             crate::app::external_open::MainReturn::Keep,
+            crate::app::detached_window_manager::DetachedPlacementOrigin::Requested,
         )
         .unwrap();
     app.transition_detached_window_state(
@@ -223,6 +225,7 @@ fn script_927_linked_runtime_cannot_grant_another_context_main_context_privilege
             true,
             DetachedWindowPurpose::Normal,
             crate::app::external_open::MainReturn::Keep,
+            crate::app::detached_window_manager::DetachedPlacementOrigin::Saved,
         )
         .unwrap();
     app.transition_detached_window_state(

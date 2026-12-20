@@ -2080,6 +2080,8 @@ mod tests {
                     assert!(!app.main_waits_for_user_response());
                     let close_effects = MainReturnEffectsGuard::install();
                     let owner = DetachedCloseOwner {
+                        placement_origin:
+                            crate::app::detached_window_manager::DetachedPlacementOrigin::Requested,
                         lease: App::detached_session_lease(1463010),
                         purpose: detached_window_manager::DetachedWindowPurpose::BrowserView,
                         cause: ViewerCloseCause::User,
@@ -2380,6 +2382,8 @@ mod tests {
                 assert!(app.main_waits_for_user_response(), "{kind}/{external}");
                 let effects = MainReturnEffectsGuard::install();
                 let owner = DetachedCloseOwner {
+                    placement_origin:
+                        crate::app::detached_window_manager::DetachedPlacementOrigin::Requested,
                     lease: App::detached_session_lease(1463012),
                     purpose: detached_window_manager::DetachedWindowPurpose::BrowserView,
                     cause: ViewerCloseCause::User,

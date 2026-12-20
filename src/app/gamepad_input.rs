@@ -17410,6 +17410,7 @@ mod section1463_input_close_tests {
                 true,
                 DetachedWindowPurpose::BrowserView,
                 MainReturn::Minimize,
+                crate::app::detached_window_manager::DetachedPlacementOrigin::Requested,
             )
             .unwrap();
         app.begin_mounted_detached_session_for_test(

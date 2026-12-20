@@ -39,6 +39,14 @@ pub(crate) enum DetachedWindowPurpose {
     BrowserView,
 }
 
+/// Whether creation supplied a position, independent of the position eventually used.
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DetachedPlacementOrigin {
+    Saved,
+    Requested,
+}
+
 /// Exact identity of one OS-host incarnation owned by a detached session lease.
 ///
 /// `HWND` values can be reused by Windows. The manager-issued incarnation prevents an
@@ -247,6 +255,7 @@ pub(crate) struct DetachedWindowRuntime {
     pub(crate) window_id: u64,
     purpose: DetachedWindowPurpose,
     main_return: MainReturn,
+    placement_origin: DetachedPlacementOrigin,
     pub(crate) state: DetachedWindowState,
     native_host: DetachedNativeHost,
     pub(crate) host_incarnation: u64,
@@ -281,16 +290,22 @@ impl DetachedWindowRuntime {
         self.main_return
     }
 
+    pub(crate) fn placement_origin(&self) -> DetachedPlacementOrigin {
+        self.placement_origin
+    }
+
     fn new(
         window_id: u64,
         linked: bool,
         purpose: DetachedWindowPurpose,
         main_return: MainReturn,
+        placement_origin: DetachedPlacementOrigin,
     ) -> Self {
         Self {
             window_id,
             purpose,
             main_return,
+            placement_origin,
             state: DetachedWindowState::Opening,
             native_host: DetachedNativeHost::Absent,
             host_incarnation: 0,
@@ -342,8 +357,8 @@ pub(super) struct RuntimeTransition {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DetachedWindowCreationConflict {
     pub(crate) window_id: u64,
-    pub(crate) existing: (DetachedWindowPurpose, MainReturn),
-    pub(crate) requested: (DetachedWindowPurpose, MainReturn),
+    pub(crate) existing: (DetachedWindowPurpose, MainReturn, DetachedPlacementOrigin),
+    pub(crate) requested: (DetachedWindowPurpose, MainReturn, DetachedPlacementOrigin),
 }
 
 impl DetachedWindowManager {
@@ -391,6 +406,7 @@ impl DetachedWindowManager {
                 default_linked,
                 DetachedWindowPurpose::Normal,
                 MainReturn::Keep,
+                DetachedPlacementOrigin::Saved,
             )
         })
     }
@@ -402,16 +418,26 @@ impl DetachedWindowManager {
         linked: bool,
         purpose: DetachedWindowPurpose,
         main_return: MainReturn,
+        placement_origin: DetachedPlacementOrigin,
     ) -> Result<(), DetachedWindowCreationConflict> {
         use std::collections::hash_map::Entry;
         match self.runtimes.entry(window_id) {
             Entry::Occupied(entry) => {
                 let runtime = entry.get();
-                if (runtime.purpose, runtime.main_return) != (purpose, main_return) {
+                if (
+                    runtime.purpose,
+                    runtime.main_return,
+                    runtime.placement_origin,
+                ) != (purpose, main_return, placement_origin)
+                {
                     return Err(DetachedWindowCreationConflict {
                         window_id,
-                        existing: (runtime.purpose, runtime.main_return),
-                        requested: (purpose, main_return),
+                        existing: (
+                            runtime.purpose,
+                            runtime.main_return,
+                            runtime.placement_origin,
+                        ),
+                        requested: (purpose, main_return, placement_origin),
                     });
                 }
             }
@@ -421,6 +447,7 @@ impl DetachedWindowManager {
                     linked,
                     purpose,
                     main_return,
+                    placement_origin,
                 ));
             }
         }

@@ -454,6 +454,7 @@ fn browser818_presentation_multiple_materialized_fork_keeps_independent_sibling(
                 false,
                 DetachedWindowPurpose::Normal,
                 crate::app::external_open::MainReturn::Keep,
+                crate::app::detached_window_manager::DetachedPlacementOrigin::Saved,
             )
             .unwrap();
         let sibling = app.build_window_context_for_test(sibling_window, |app| {
@@ -530,6 +531,8 @@ fn browser818_presentation_loading_seed_and_invalid_positions_use_existing_fallb
             app.default_detached_viewer_window_placement()
         };
         let seed = DetachedWindowSeed {
+            placement_origin:
+                crate::app::detached_window_manager::DetachedPlacementOrigin::Requested,
             purpose: DetachedWindowPurpose::BrowserView,
             main_return: crate::app::external_open::MainReturn::Keep,
             placement: Some(if invalid == 1 {
@@ -575,6 +578,13 @@ fn browser818_presentation_loading_seed_and_invalid_positions_use_existing_fallb
             )
             .unwrap();
         assert_eq!(app.detached_window_manager.placement(id), Some(expected));
+        assert_eq!(
+            app.detached_window_manager
+                .runtime(id)
+                .unwrap()
+                .placement_origin(),
+            crate::app::detached_window_manager::DetachedPlacementOrigin::Requested
+        );
         assert!(!app.detached_window_manager.runtime(id).unwrap().linked);
     }
     let mut app = fixture();
@@ -884,6 +894,7 @@ fn browser818_presentation_active_independent_media_remains_parked_live() {
             false,
             DetachedWindowPurpose::Normal,
             crate::app::external_open::MainReturn::Keep,
+            crate::app::detached_window_manager::DetachedPlacementOrigin::Saved,
         )
         .unwrap();
     app.begin_active_detached_session(id, DetachedSource::Video);
