@@ -25,8 +25,9 @@
   MCP と本体の両方がビルド時に同じ規則で埋め込む。別名は repo に置いた JSON (節ごとに本文のハッシュ付き) をビルド時に照らし、
   本文が変わった節の別名は使わずに警告を出す。BM25 の表は実行時に worker の thread で作る (CPU で 1 秒未満、§4.3)。
 - GPU の排他: 窓はモーダルで、LLM の worker は窓が開いている間だけ生きる。窓を開いた時点で AI 説明文・文字起こしの作成中
-  (取得の完了を待って作成を始める予約を含む) なら、答えの文は出さず場所だけにする。段 B の窓は Remote の
-  `LocalModalLease` を持ち、開いている間は端末からの操作権の取得を断る。AI 補正・着色のモデルは降ろさない (割り切り、§7)。
+  (取得の完了を待って作成を始める予約を含む) なら、答えの文は出さず場所だけにする。窓は Remote の
+  `LocalModalLease` を窓の寿命の間ずっと持ち、開いている間は端末からの操作権の取得を断る (Remote が操作権を持っている間は窓を開かない)。
+  AI 補正・着色のモデルは降ろさない (割り切り、§7)。
 - 質問の履歴・専用の設定項目・新しい DB は足さない。既存のメニューの並びの保存・キーの割り当て・worker の展開は今までどおり起きる (§8.1)。
 - 利用者の判断: §13 の U-H1〜U-H5。範囲を削る案 (段 A だけ先に出す) は U-H5。
 
@@ -70,8 +71,8 @@
        2. BM25(質問 + 別名×8 + 検索語×1) → 上位 4 節 (調査 §10 の最良の組)
        3. 抜粋 (節ごとに 1,400 字の窓、合計 4,800 字まで。調査の試験と同じ) + 質問で答えを書かせる
           (答えの指示は調査 §10 の base)。抜粋が 0 件なら答えを書かせない
-       4. 答えが引用した節を先に、残りをその後に、場所 4 件
-       5. 根拠なしの印なら、答えの代わりに決まった文 + 場所 4 件 + トラブルシューティング・FAQ
+       4. 答えが引用した節を先に、残りの抜粋の節をその後に、場所 (実際に渡した抜粋の節だけ、4 件まで)
+       5. 根拠なしの印・有効な引用が無い答えなら、答えの代わりに決まった文 + 場所 + トラブルシューティング・FAQ
 ```
 
 - 段 B が使えないとき (モデル未導入・GPU の条件外・作成中のジョブあり・worker の失敗) は、同じ窓が段 A だけで動く。
@@ -103,7 +104,8 @@
 - 評価・別名の作り直し用の JSON (今の `export_index.py` が生成物の Rust を正規表現で読んでいるもの) は、`help-index` の切り出しの結果から
   直接書く道具に替える (生成物に `aliases` を足すと、今の正規表現が別名を本文として拾い得る、r1 P2-5)。
   節の本文は `parts.join("\n\n")`、ハッシュの入力は `gen_aliases.py` の `section_hash` と**バイト列まで同じ**にし、テストで固定する。
-- 両方の `build.rs` で、マニュアルの各ファイルと別名の JSON を `rerun-if-changed` に登録する。
+- 両方の `build.rs` で、今の MCP と同じく**マニュアルのディレクトリ**を `rerun-if-changed` で見る (ページを足しただけでも
+  索引に入る。ファイルごとの登録にしない、r2 P2-3)。別名の JSON は、それを使う本体の `build.rs` だけが見る。
 - `scraper` は `help-index` の feature `build` の中に閉じ込め、実行時の依存に入れない。
 - 本体は root の `build.rs` から同じ `generate` を呼び、`$OUT_DIR` に同じ形のファイルを作って埋め込む。
   **同じ規則を 2 か所に書かない** (切り出しも生成も `help-index` の 1 か所)。生成物が MCP と本体の 2 つの OUT_DIR にできるのは、
@@ -127,7 +129,8 @@
   テストを落とすと毎回止まる)。ずれた節は別名なしで検索され、品質が少し落ちるだけ。
   リリースの手順 (`docs/release-checklist.md` の Phase 2 あたり) に「`python scripts/help-aliases/check.py` で stale と missing を 0 にする
   (0 でなければ差分を作り直してコミット)」を 1 項目足す。
-- 最初の版のときに、全節を文法つきで作り直す (§12 の B0)。その後の検索の成績を、調査 §12 と同じ採点で確かめる。
+- 最初の版のときに、全節を文法つきで作り直す (§12 の A0)。その後の検索の成績を、調査 §12 と同じ採点で確かめる。
+  段 A だけで出す場合も、この作り直しと stale・missing の確かめは段 B・段 D と別に行える。
 
 ### 4.3 BM25 の表は実行時に作る
 
@@ -163,7 +166,7 @@
   - `load {model_path, device_luid, cpu_threads}` → `{type: "load", status: ok|fatal, model_load_s, device}`。**画像用部品 (mmproj) は読まない**
     (`libmtmd` を使わない新しい text-only の推論部品。本体と画像用部品の読み込みは `inference.cpp:35-50` で分かれている)。
     文脈 8,192、`n_gpu_layers = 999` (説明文と同じ)。
-  - `complete {seq, kind: "terms"|"answer", system, user}` → `{type: "complete", seq, kind, status: ok|truncated|fatal, text,
+  - `complete {seq, kind: "terms"|"answer", system, user}` → `{type: "complete", seq, kind, status: ok|truncated|input_too_long|fatal, text,
     prompt_tokens, generated_tokens, wall_s}`。`seq` は client が `complete` ごとに振る通番で、応答の `type`・`seq`・`kind` が
     送ったものと全部一致しなければ client を退かせる (説明文の client と同じ検査、`src/ai/vlm_worker.rs:267-295`)。
     1 つの質問は `terms` と `answer` の 2 回の `complete` になり、`seq` で区別する (r1 P1-4)。
@@ -175,7 +178,7 @@
   - **利用者の文は特別なトークンとして解釈させない**: system・user の文は `parse_special = false` でトークンにし、
     固定の形の制御トークンだけを特別なトークンとして入れる (質問に `<|im_start|>` などの表記が含まれても境界が崩れない)。
   - **入力の予算**: 実際のトークン数で数え、`n_ctx` (8,192) から生成の上限分を予約した残りに収まらなければ `fatal` ではなく
-    要求の誤りとして返す (Rust 側は抜粋を減らさず、その質問を段 A の結果で返す)。Rust 側は質問を 200 字まで
+    要求ごとの status `input_too_long` を返す (Rust 側は抜粋を減らさず、その質問を段 A の結果で返す)。Rust 側は質問を 200 字まで
     (MCP の `search_help` と同じ上限) に切り、抜粋は合計 4,800 字までにするので、通常は収まる (推定、B0 で確かめる)。
   - `kind` ごとの固定の文法と生成の上限: `terms` は JSON の文字列の配列 (1〜6 個、各 24 字まで)、最大 96 トークン。
     `answer` は最大 400 トークン (調査の試験と同じ)、文法は B0 で決める (下)。上限で止まったら `truncated` を返し、Rust 側は
@@ -184,8 +187,10 @@
   - 文法と上限は worker の中に固定し、IPC で渡さない (説明文の `caption-grammar.h` と同じ。任意の文法を通す口を作らない)。
 - サンプリング: 説明文と同じ greedy (調査の試験は温度 0.2。B0 で greedy でも成績が落ちないことを確かめる)。
 - 時間の上限: hello 30 秒、load 120 秒、**最初の `complete` 120 秒** (Vulkan の初回の準備は最初の推論にかかる、
-  `docs/local-vlm-caption-plan.md:806`)、以降の `complete` 60 秒。B2 の実測で縮めるかを決める。どの失敗でも client を退かせ、
-  再試行しない (説明文の `fail` と同じ)。
+  `docs/local-vlm-caption-plan.md:806`)、以降の `complete` 60 秒。B2 の実測で縮めるかを決める。
+- **失敗の 2 つの種類** (r2 P2-1): `truncated`・`input_too_long` は**その質問だけ**の失敗で、client は残し、その質問を段 A の結果で返す。
+  `fatal`・通信の異常・応答の相関の不一致・時間切れ・異常終了は client を退かせ (説明文の `fail` と同じ)、その窓は以後段 A に固定する。
+  どちらも再試行しない。
 - **stderr とエラーの文に利用者の文を入れない**: worker の stderr は本体のログへそのまま写される (`src/ai/worker_transport.rs:139-152`)。
   chat の役割の例外・解析の失敗の文は、長さ・種類・`seq` だけにする。テストで、質問・抜粋に目印の文字列を入れて失敗させ、
   ログに目印が残らないことを確かめる (r1 P2-4)。
@@ -194,7 +199,10 @@
   - (b) 文法で JSON `{"found": bool, "answer": string, "cited": [1..4]}` に縛る。
   指示の文は選んだ文法に合わせて書き直す。どちらも、調査 §12 の採点 (案内 28/31・答えの無い問いで断る 2/2) を下回らないほうを採る。
   両方下回るなら、文法なしの今の指示 + 断りの言い方の一覧で判定する形に戻す (その場合は一覧を `help-index` の 1 か所に置き、テストで固定する)。
-  どの案でも、引用の番号は実際に渡した抜粋の番号だけを採り、範囲外の番号は捨てる。
+  どの案でも、引用の番号は実際に渡した抜粋の番号だけを採り、範囲外の番号は捨てる。**有効な引用が 1 つも残らない答えは採らず**、
+  「根拠なし」と同じ表示 (決まった文 + 場所) にする (r2 P2-2)。B1 ではこの場合と、モデル自身の「根拠なし」を分けて数える。
+- **出す場所は、実際に渡した抜粋の節だけ** (r2 P2-2)。合計 4,800 字の上限で抜粋が 3 件以下になったら、場所も 3 件以下にする
+  (調査の採点と同じ条件。検索の 4 件目で埋めない)。段 A は抜粋を作らないので、検索の上位 4 件をそのまま出す。
 - 受け入れの試験の入口は **Rust 側** に置く (§11)。C++ の `--chat-selftest` は推論の契約 (固定の形・文法・上限・`seq`) の検査だけにする (r1 P2-3)。
 - worker の C++ を変えると、本体の `build.rs` の worker の identity の検査 (`build.rs:144-149,288-322`) にかかる。
   リリースビルドの順 (`scripts/build-release.ps1`) は変えず、段 B の開発の検証でも更新した worker を先に作る (r1 P3-2)。
@@ -205,36 +213,41 @@
 
 - App に `help_ask: Option<HelpAskWindow>` を 1 つ持つ。窓を開くと `Some`、閉じると `None` (drop)。
 - `HelpAskWindow` が持つもの:
-  - 入力欄の文、最後の結果 (`Option<HelpAskResult>`)、今の段 (`HelpAskPhase`)、段 B が使えない理由 (`Option<LlmUnavailable>`)
+  - 入力欄の文、最後の結果 (`Option<HelpAskResult>`)、今の段 (`HelpAskPhase`)、段 B が使えない理由 (`Option<SearchOnlyReason>`)
   - `session: HelpSession` — **段 A・段 B の共通の持ち主** (r1 P1-4)。専用の thread を 1 本持ち、BM25 の表の用意と検索をその thread で行う。
-    段 B の窓では、同じ thread が `ChatWorkerClient` (worker のプロセス) も持つ。
-  - `remote_lease: Option<LocalModalLease>` — 段 B の窓だけ (§7.3)。
+    段 B に決まった窓では、同じ thread が `ChatWorkerClient` (worker のプロセス) も持つ。
+  - `remote_lease: Option<LocalModalLease>` — **窓の寿命の間ずっと** (段 A でも、§7.3)。
   - `lifetime: WorkerLifetime` — 説明文の作成の `WorkerLifetime` (`src/ai/caption_job_worker.rs:78-120`) と同じ形を共用する。
     終了の要求の印と、worker のプロセスの kill handle の公開を 1 つにまとめる。
+  - `preparation: HelpPreparation` — 段 B を使えるかを決める途中の状態 (§7.1)。App が進め、決まったら session に 1 回だけ渡す。
 - `HelpAskPhase` は 1 つの enum にする (bool・Option を並べない):
-  - `Preparing` — 段 B の準備中 (モデルの状態の走査・GPU の判定・worker の起動と読み込み)。質問はまだ受けていない。
-  - `PreparingWithQuestion{request_id, question}` — 準備中に質問を 1 つ受けた。入力と「質問する」を止める。
+  - `Preparing` — 段 B を使えるかの判定、または worker の起動と読み込みの途中。質問はまだ受けていない。
+  - `PreparingWithQuestion{request_id, question}` — 準備中に質問を 1 つ受けた。入力と「質問する」を止める。質問は UI だけが持つ。
   - `Idle` — 質問を受けられる (結果は `last_result` に表示)。
-  - `Working{request_id}` — 質問の処理中 (段 A の検索、または段 B の検索語・検索・答え)。入力と「質問する」を止める。
-- UI からは `Sender<SessionCommand>` で `Ask{request_id, question}` を送り、`Receiver<SessionEvent>` で
-  `Ready{llm: bool}` / `Result{request_id, result}` / `LlmFailed{reason}` を受ける。
+  - `Working{request_id}` — 質問の処理中。入力と「質問する」を止める。質問は session が持つ。
+- UI → session: `Configure(SearchOnly(reason) | Chat{model_path, device_luid})` (1 回だけ)、`Ask{request_id, question}`。
+- session → UI: `Ready(SearchOnly(reason) | Chat)` (1 回だけ)、`Result{request_id, result, llm_retired: Option<reason>}`。
+  準備の失敗も `Ready(SearchOnly(LlmFailed))` で表す (失敗のための別の通知を作らない、r2 P1-2)。
 
 ### 6.2 生き死に
 
 | 出来事 | すること |
 | --- | --- |
-| 窓を開く | 判定 (§7.1) を始める。段 B が使えそうなら `Preparing` で session を始め、使えなければ段 A だけの session を始める (`Idle`) |
+| 窓を開く | 受付 (§7.4) を通ったら、Remote の lease (§7.3) を取り、session の thread を始め (BM25 の表を用意)、`preparation` を始める (`Preparing`) |
+| `preparation` が決まる (§7.1) | App が `Configure` を 1 回だけ送る。`SearchOnly` なら session はすぐ `Ready(SearchOnly)` を返す。`Chat` なら session が worker を起動・`hello`・`load` し、成功で `Ready(Chat)`、失敗で `Ready(SearchOnly(LlmFailed))` を返す |
 | 質問する (Enter / 「質問する」) | 1 つの受付の処理 (§8.2) だけが受ける。`Idle` なら `request_id` を進めて `Ask` を送り `Working` へ。`Preparing` なら `PreparingWithQuestion` に移して質問を保つ (送らない)。それ以外は無視 (二重の送信を作らない) |
-| `Ready{llm}` が届く | `PreparingWithQuestion` なら保っていた質問を `Ask` で送り `Working` へ。`Preparing` なら `Idle` へ。`llm = false` なら段 A だけになった理由を表示 |
-| 準備の失敗 (`LlmFailed`) | 段 B をやめ、段 A に落とす (理由の 1 行を出す)。`PreparingWithQuestion` の質問は同じ `request_id` で段 A の結果を 1 回だけ返す |
-| 処理中の段 B の失敗 (時間切れ・異常終了・`truncated`・入力の予算超え) | 時間切れ・異常終了なら段 B をやめる。どの場合も、その質問は同じ `request_id` で段 A の結果を 1 回だけ返す |
-| 結果が届く | `request_id` が今のものと一致するときだけ採る。古いものは捨てる |
-| 窓を閉じる (× / 閉じる / Escape / 「設定を開く」) | `lifetime` に終了を要求し (公開済みなら kill handle で worker を終える)、`Sender` を落とし、`remote_lease` を落とす。UI は thread を join しない。thread は、準備の区切りごと (GPU の判定の後・exe の展開の後・起動の後・`hello` の前・`load` の後) と各 `complete` の前に終了の印を見て、立っていれば worker を終えて抜ける (kill はプロセスの終了を待たない、`src/job_process.rs:46-66`) |
-| メイン窓を閉じる (トレイへ隠す設定を含む) | トレイの扱いに入る前に、ヘルプの窓を閉じる (上と同じ)。窓を残したまま隠さない (r1 P1-3) |
+| `Ready(mode)` が届く | `PreparingWithQuestion` なら保っていた質問をこのときに 1 回だけ `Ask` で送り `Working` へ。`Preparing` なら `Idle` へ。`SearchOnly(reason)` なら理由の 1 行を出す |
+| 処理中の段 B の失敗 | session がその質問を持っているので、同じ `request_id` で段 A の結果を 1 回だけ返す。質問だけの失敗 (`truncated`・`input_too_long`・有効な引用なし) なら client は残す。client を退かせる失敗 (§5) なら worker を終え、`llm_retired` に理由を入れて返し、以後この窓は段 A だけ |
+| `Result` が届く | `Working{request_id}` と一致するときだけ採り、`Idle` へ戻す。古いものは捨てる。`llm_retired` があれば理由の 1 行を出す |
+| 窓を閉じる (× / 閉じる / Escape / 「設定を開く」) | `lifetime` に終了を要求し (公開済みなら kill handle で worker を終える)、`Sender` を落とし、**その後に** `remote_lease` を落とす。UI は thread を join しない。thread は、準備の区切りごと (exe の展開の後・起動の後・`hello` の前・`load` の後) と各 `complete` の前に終了の印を見て、立っていれば worker を終えて抜ける (kill はプロセスの終了を待たない、`src/job_process.rs:46-66`) |
+| メイン窓を閉じる (トレイへ隠す設定を含む) | トレイの扱いに入る前に、ヘルプの窓を閉じる (上と同じ)。窓を残したまま隠さない (r1 P1-3)。描画に依存しない root の lifecycle の中で行う (`src/app/root_lifecycle.rs`) |
 | mIV の終了 | 窓の drop と同じ (worker は job object の子なので、mIV が落ちても残らない、`src/job_process.rs:300`) |
 
 - 結果の受信は窓を描く frame の `try_recv` だけ (root の poll を足さない)。session の thread は送るたびに ROOT の repaint を頼む。
+  `preparation` の GPU の probe とモデルの走査の結果は、既存の `poll_vlm_setup` (`src/app.rs:112710` からの経路) が回収し、そこからヘルプの窓の
+  `preparation` に渡す (別の受信口を作らない)。
 - 窓は 1 つだけ (メインウィンドウの root viewport)。detached viewer の viewport には出さない。
+- lease は窓の寿命の間ずっと持つので、段 A に決まった・段 B をやめた、で lease を落とす経路は作らない (r2 P1-2 の後半は、§7.3 の単純化で無くなった)。
 
 ### 6.3 状態を減らす検討
 
@@ -246,28 +259,34 @@
 | 段 A の結果を先に出し、段 B で入れ替える | 「どちらの結果を表示中か」の状態と、並びが変わる表示が増える。採らない (§3) |
 | 生成の途中の取り消しボタン | 閉じれば止まるので足さない |
 | 準備中は質問を受け付けない | 入力欄だけ開いて待たせる形も単純だが、初回は 1 分ほど待つことがあり、書いた質問を待たせて自動で送るほうが手間が少ない。保つ質問は 1 つだけ (状態は `PreparingWithQuestion` の 1 つ) |
+| **Remote の lease を段 B の窓だけ持つ** (r1 の後の案) | 段 A の窓が開いている間に Remote が操作権を取れてしまい、窓を閉じる仕組み・返却時の再読み込みとの順番が要る (r2 P1-1)。採らない。**窓の全体で lease を持つ** (§7.3) |
+| 開いた後の受付済みの開く処理を窓の側で保留する | sidecar の復元と同じ形の保留の仕組みが要る。採らない。**開く処理の途中は窓を開かない** (§7.4) |
 
 ## 7. GPU の排他
 
-### 7.1 段 B を使えるかの判定 (窓を開いたときに 1 回)
+### 7.1 段 B を使えるかの判定 (窓を開いたときに 1 回、App が進める)
 
-表示の理由の順 (最初に当たったものを出す) と、非同期の処理の順は分ける (r1 P2-1)。先に安い判定で段 A が決まれば、重い判定はしない。
+表示の理由は下の順で、最初に当たったものを出す。処理は、1・2 が App の状態だけで決まる安い判定なので先に見て、当たればそれで
+`SearchOnly` に決め、3・4 の重い判定は始めない (r1 P2-1)。3 と 4 は、段 B にはどちらも要るので、既存の `VlmSetup` の `ensure_checked()` で
+同時に始めてよい (両方がそろってから理由の順に当てはめる)。
 
-1. **作成中のジョブ** (安い、App の状態だけ): `App.caption_job` (AI 説明文の作成) または `App.transcript_job` (文字起こし) が動いているか停止の処理中、
-   または **取得の完了を待って作成を始める予約** (`VlmSetup` の `Downloading(targets)`・`AsrSetup` の `Downloading(targets)`、
-   `src/ui_dialogs/vlm_addon.rs:38-44`・`src/ui_dialogs/asr_addon.rs:21-29`) がある (r1 P1-2)。それぞれの setup の持ち主に
-   「作成の予約があるか」を返す判定を足す。設定からの対象なしの取得とは区別する。既に受け付けたジョブはそのまま進める (延期・再開の仕組みは作らない)。
-2. **モデルの取得・削除の処理中**: `VlmSetup` のパックの変更の処理中 (取得・削除) なら段 A (前の `Valid` が残っていても使わない)。
-3. **Remote**: §7.3 の lease を取れなければ段 A。
-4. **GPU の条件**: AI 説明文と同じ `GpuDecision::is_eligible` (Vulkan + 専用メモリ 7.5GiB 以上、`src/ai/vlm_worker.rs:434-438`)。
-   空き VRAM では決めない (調査 R-H5)。既存の `VlmSetup` の GPU の probe の持ち主を使い、UI スレッドでは待たない (`Preparing` の中で取る)。
+1. **作成中のジョブ**: `App.caption_job` (AI 説明文の作成) または `App.transcript_job` (文字起こし) が動いているか停止の処理中、
+   または **取得の完了を待って作成を始める予約** がある (r1 P1-2)。予約は、説明文は `VlmSetup` の `Dialog::Running(CaptionTargets)` で対象が空でないもの、
+   文字起こしは `AsrSetup` の `Dialog::Downloading(TranscriptTargets)` (`src/ui_dialogs/vlm_addon.rs:25-44`・`src/ui_dialogs/asr_addon.rs:21-29`、r2 P3-1)。
+   それぞれの setup の持ち主に「作成の予約があるか」を返す判定を足す。設定からの対象なしの取得 (説明文の対象なしの `Running`) とは区別する。
+   既に受け付けたジョブはそのまま進める (延期・再開の仕組みは作らない)。
+2. **モデルの取得・削除の処理中**: `VlmSetup` のパックの変更の処理中 (取得・削除・`Cancelling`、`src/addon.rs:915-927`) なら段 A
+   (前の `Valid` が残っていても使わない)。
+3. **GPU の条件**: AI 説明文と同じ `GpuDecision::is_eligible` (Vulkan + 専用メモリ 7.5GiB 以上、`src/ai/vlm_worker.rs:434-438`)。
+   空き VRAM では決めない (調査 R-H5)。既存の `VlmSetup` の GPU の probe の持ち主を使い、UI スレッドでは待たない。
    GPU の判定とその失敗は process の間ずっと覚えられる (`src/ai/worker_gpu.rs:28-38`・`src/ai/vlm_worker.rs:447-458`)。
    判定に失敗したときの 1 行は「mIV を起動し直すと判定し直します」と、実際の挙動に合わせる (再試行の仕組みは足さない)。
-5. **モデル**: `VlmSetup` の走査の持ち主 (`request_scan()`) を使う。`ModelAddon` の初期値は「未走査の `Missing`」なので
-   (`src/addon.rs:898-946`)、走査が終わるまでは `Preparing` で待ち、未走査を未導入と見なさない。`Valid` でなければ
-   「答えの文を出すには AI 説明文のモデルが要ります」+「設定を開く」。
+4. **モデル**: `VlmSetup` の走査の持ち主 (`request_scan()`) を使う。`ModelAddon` の初期値は「未走査の `Missing`」なので
+   (`src/addon.rs:898-946`)、走査が終わるまでは決めず、未走査を未導入と見なさない。`Valid` でなければ
+   「答えの文を出すには AI 説明文のモデルが要ります」+「設定を開く」。`Valid` なら、その `model_path` と GPU の LUID で `Chat` に決める。
 
 開いた後に条件が変わっても窓の中では判定し直さない (窓を開き直せば合う)。窓はモーダルなので、開いている間に新しいジョブ・取得は始まらない (§7.4)。
+Remote は判定の理由に入らない (Remote が操作権を持っている間は窓そのものを開かない、§7.3)。
 
 ### 7.2 AI 補正・着色・タグ付けのモデル (DirectML) は降ろさない (推す案)
 
@@ -287,24 +306,37 @@
 - Remote (mIV Remote) が操作権を取るときに、ローカルのモーダルと順番を付ける仕組みは `LocalModalLease`
   (`src/remote_ipc/session.rs:354-374,1563-1585`)。`common_modal_dialog_open` への登録だけでは操作権の取得を止められず、
   ヘルプの worker が GPU を使ったまま、端末からの AI 補正 (`src/remote_ipc/container.rs:5822,6317`) と重なり得る (r1 P1-1)。
-- **段 B の窓は、開くときに `try_local_modal_lease_with_notice` で lease を取り、窓が持って、閉じるときに落とす** (先例 `src/app/depth_export.rs:767-797`)。
-  端末には「PC でマニュアルに質問の窓を使っています。閉じてから接続してください」。Remote がすでに操作権を持っていて lease を取れなければ、
-  その窓は段 A だけにする (理由の 1 行「リモート閲覧中は、答えの文は出せません」)。
-- 段 A だけの窓は GPU を使わないので lease を取らない。
+- **窓は、段 A・段 B に関係なく、開くときに `try_local_modal_lease_with_notice` で lease を取り、窓の寿命の間ずっと持ち、閉じるときに
+  (worker の終了の要求の後に) 落とす** (先例 `src/app/depth_export.rs:767-797`、r2 P1-1)。端末には
+  「PC でマニュアルに質問の窓を使っています。閉じてから接続してください」。
+  - lease を取れない (Remote がすでに操作権を持っている) ときは、**窓を開かない**。トースト「リモート閲覧中は使えません」(先例と同じ形)。
+    Remote が操作権を持っている間は、もともと共通のモーダルの判定でも断られる側にある (`src/app.rs:25922`)。
+  - Remote の server が動いていない (`remote_session_handle()` が無い) ときは lease を取らずに開く。**窓が開いている間に Remote の
+    server を始める入口 (トレイ・設定) があるかを実装で確かめ**、あればモーダルの間は受け付けない (窓の中で lease を取り直す経路は作らない)。
+  - これで、段 A の窓が開いている間に Remote が操作権を取り、返却時の再読み込み (`pending_local_display`) が文書を開く受付の判定で
+    断られる、という組み合わせ (r2 P1-1) が起きない。
 - `LocalAiActivityLease` (Remote の受け渡しの関門 `LocalAiRemoteBarrierSnapshot`) には入れない。窓の寿命の間ずっと activity lease を
   持つと、Remote の取得が時間切れで失敗する形になる (r1 P1-1)。別プロセスの VRAM を `AiRuntime` の関門に数える必要もない。
 - 窓を開いたまま席を離れると、その間は端末から接続できない。窓はモーダルで利用者が前面で使っているものなので、割り切る。
 
-### 7.4 モーダルで止まる入口と止まらない入口
+### 7.4 窓を開く受付と、開いている間に止まる入口
 
 `common_modal_dialog_open` (`src/app.rs:25734-25736`) と、文書を開く受付の判定 (`document_open_nonarchive_modal_admission_blocked`、
 `src/app.rs:48285`) は別の表で、外部起動 (Explorer から画像を開く) の受付と解決結果の採用は後者を使う (`src/app/startup_ops.rs:416-439,527-535,1080-1097`)。
 トレイへ隠せるかも別の持ち主の一覧 (`src/tray_integration.rs:280`) で決まる (r1 P1-3)。
 
-- ヘルプの窓を `modal_dialog_block_reason_filtered` と `document_open_nonarchive_modal_admission_blocked` の**両方**に登録する。
-- 実装の段で、入口ごとに止まることを確かめてテストに残す: 外部起動・2 つ目の起動からの受け渡し・既に受け付けた開く処理の完了・
-  メディアの自動送り (スライドショー・動画の次へ)・detached viewer からの操作・ブラウザ連携の受け渡し。止まらない入口が見つかったら、
-  その入口の受付の判定にヘルプを足す (窓の側で割り込みを元に戻す仕組みは作らない)。
+- **開く前の受付** (上から順に、当たれば開かない):
+  1. フルスクリーン・detached viewer・ほかのモーダルが開いている (§8.1)。
+  2. **受け付け済みの非同期の開く処理が残っている** (r2 P1-3)。PDF のパスワードの要否の確かめなど、受け付けた後に結果を待っている
+     開く処理 (`src/app.rs:40271-40296` の要求の一覧を起点に、実装で対象を洗い出す) があれば、トースト「開いている途中です。終わってから使ってください」。
+     開いた後にこれらの結果が届いて、文書を開く受付の判定で黙って捨てられる経路 (`src/app.rs:41364-41375,41880-41909` の
+     `archive_modal_refuses_new_child()` など) を作らない。
+  3. Remote の lease を取れない (§7.3)。
+- **開いている間**: ヘルプの窓を `modal_dialog_block_reason_filtered` と `document_open_nonarchive_modal_admission_blocked` の**両方**に登録する。
+  外部起動の受付と解決結果は、文書を開く受付の判定で保留される (`src/app/startup_ops.rs:527-535,1084-1097`)。
+- 実装の段で、入口ごとに止まることを確かめてテストに残す: 外部起動・2 つ目の起動からの受け渡し・メディアの自動送り (スライドショー・動画の次へ)・
+  detached viewer からの操作・ブラウザ連携の受け渡し・Remote の server の開始。止まらない入口が見つかったら、その入口の受付の判定にヘルプを足す
+  (窓の側で割り込みを元に戻す仕組みは作らない)。
 - メイン窓を閉じる操作は §6.2 のとおり先にヘルプを閉じる。「設定を開く」もヘルプを閉じてから環境設定を開く。
 
 ## 8. 画面
@@ -402,9 +434,12 @@
   - 別名の照合: ハッシュの一致・不一致・欠け・JSON の壊れの各場合 (壊れはビルドを止める。止めないのは stale と missing だけ)。
   - 切り出しの移動の前後で、MCP の `search_help`・`get_help` の検索結果の期待値が変わらないこと (新しい fixture へ移したテストで)。
 - 窓の所有者: 状態遷移のテスト (開く → 準備 → 質問 → 結果、`PreparingWithQuestion`、二重の送信、古い request_id の結果を捨てる、
-  生成中に閉じる、準備の各区切りで閉じる、準備の失敗と処理中の失敗で段 A の結果を 1 回だけ返す、判定の各理由と順、lease を取れないとき)。
+  生成中に閉じる、準備の各区切りで閉じる、準備の失敗と処理中の失敗で段 A の結果を 1 回だけ返す、質問だけの失敗では client が残ること、`Configure` と `Ready` が 1 回だけのこと、
+  判定の各理由と順 (1・2 に当たれば重い判定を始めないこと)、lease を取れないときは窓を開かないこと、閉じるときに lease を落とすのが worker の終了の要求の後であること)。
   worker は差し替えの fake で、実のプロセスを起動しない。
 - 入口: §7.4 の入口ごとに、窓が開いている間は受け付けないこと。メイン窓を閉じるとヘルプが先に閉じること。
+  受け付け済みの非同期の開く処理が残っている間は窓を開かないこと。「開く処理を受け付ける → ヘルプを開こうとする (断られる) →
+  通常の結果・パスワードの要求が届く」で、元の要求が失われず 1 回だけ完了すること (r2 P1-3)。
 - 入力: Enter (入力欄・リンク・閉じるのそれぞれのフォーカス)・Escape・IME 確定の handler のテスト。窓の UI のスナップショット
   (`tests/ui_snapshot.rs`) と 1093×614 の検査。
 - ログ: 質問・抜粋に目印の文字列を入れて worker を失敗させ (fake と実の worker の両方)、ログに目印が残らないこと。
@@ -423,9 +458,9 @@
 | 段 | 中身 | 担当 | 見込み (推定) |
 | --- | --- | --- | --- |
 | A0 | 別名を文法つきで全節作り直す。段 A の一致テストの fixture と正解を作る | ClaudeCode (開発機、run-heavy `-Gpu -Priority next`) | 2〜3 時間 |
-| A | `help-index` crate、MCP の付け替えとテストの移動、評価用 JSON の出力、本体の埋め込み、BM25、`HelpSession`・窓 (段 A だけ)、入口の登録 (§7.4)、メニュー・KeyAction、テスト | Codex | 1〜2 日 |
+| A | `help-index` crate、MCP の付け替えとテストの移動、評価用 JSON の出力、本体の埋め込み、BM25、`HelpSession`・窓 (段 A だけ)、窓を開く受付と入口の登録 (§7.4)・Remote の lease (§7.3)、メニュー・KeyAction、テスト | Codex | 1〜2 日 |
 | B0 | `answer` の文法 (§5 の a / b) と greedy を、製品と同じ抜粋の量・生成の上限で、llama-server で採点して決める | ClaudeCode (同上) | 半日 |
-| B | `--chat-serve` (C++、固定の形・文法・seq)、`ChatWorkerClient`、`HelpSession` の段 B、判定 (§7.1)・Remote の lease、窓の段 B、`--chat-selftest`、Rust の評価の入口 | Codex | 2〜3 日 |
+| B | `--chat-serve` (C++、固定の形・文法・seq)、`ChatWorkerClient`、`HelpSession` の段 B、判定 (§7.1)、窓の段 B、`--chat-selftest`、Rust の評価の入口 | Codex | 2〜3 日 |
 | B1 | 受け入れの採点 | ClaudeCode | 半日 |
 | B2 | サブ PC・サブ PC2 の実機の確認と計測 | サブ PC の担当 (統括へ一言) | 半日 |
 | D | マニュアル・製品ページ・privacy.html・リリースの手順の 1 項目 | Codex (文書は ClaudeCode が検収) | 半日 |
@@ -440,7 +475,7 @@
 | # | 問い | 選択肢 | おすすめ |
 | --- | --- | --- | --- |
 | **U-H1** | モデルの配り方 | (a) **AI 説明文のパックと共用** (取得 3.46GB、うち画像用部品 0.67GB は答えの文では使わない。説明文を入れている人は取得 0)。(b) 文章だけの別のパック (取得 2.78GB。説明文と両方入れると同じ 2.78GB が 2 つ)。(c) 説明文のパックを「画像用部品なしでも入れられる」形に変える (出荷済みのパックの形式と検査を変えるので移行の手当てが要る) | **(a)**。新しい配布物・取得の画面・形式の変更が無く、v6.5 の範囲に収まる。取得の 0.67GB の無駄は割り切る。答えの文を使いたい人が説明文の設定から入れる流れになることを、窓の 1 行で案内する |
-| **U-H2** | AI 補正・着色との排他 | (i) **窓はモーダル + 作成中 (と作成の予約) の説明文・文字起こしのジョブがあれば答えの文を出さない + 答えの文を出す窓が開いている間は端末 (mIV Remote) からの接続を断る + AI 補正・着色のモデルは降ろさない** (8GB 機で「高品質」の後は遅くなり得る、と案内)。(ii) (i) に加え、窓を開くときに AI 補正・着色のモデルを降ろす | **(i)**。(ii) は先読みの AI 補正・Remote の AI との所有境界の設計が要り、v6.5 の危険を増やす。サブ PC の計測 (B2) で問題が見えたら、(ii) を別の作業として相談する |
+| **U-H2** | AI 補正・着色との排他 | (i) **窓はモーダル + 作成中 (と作成の予約) の説明文・文字起こしのジョブがあれば答えの文を出さない + 窓が開いている間は端末 (mIV Remote) からの接続を断る (Remote の接続中は窓を開かない) + AI 補正・着色のモデルは降ろさない** (8GB 機で「高品質」の後は遅くなり得る、と案内)。(ii) (i) に加え、窓を開くときに AI 補正・着色のモデルを降ろす | **(i)**。(ii) は先読みの AI 補正・Remote の AI との所有境界の設計が要り、v6.5 の危険を増やす。サブ PC の計測 (B2) で問題が見えたら、(ii) を別の作業として相談する |
 | **U-H3** | GPU の条件を満たさない PC (内蔵 GPU・GPU なし・VRAM 8GB 未満) | (a) **答えの文は出さず、場所の検索 (段 A) だけ使える**。(b) 内蔵 GPU でも答えの文を出す (最初の語まで数十秒の見込み、推定)。(c) 窓ごと出さない | **(a)**。段 A は CPU だけで、どの PC でも 4 件に 25/31 の案内ができる (§4.4)。条件は AI 説明文と同じにして、利用者が覚える条件を増やさない |
 | **U-H4** | 出す基準 | (a) **製品の組み立てで、調査 §12 と同じ 33 問・同じ採点: 案内 27/31 以上、答えの無い問いで断る 2/2、誤答が調査の base より増えない**。加えてサブ PC 2 台の実機の確認。(b) (a) に加えて利用者が開発版で試す | **(a)**。利用者の言葉「ある程度それっぽい回答ができれば、いったんそれでリリースでも良い」に合わせる。正解の節は ClaudeCode が選んだもの (利用者の確認なし) のまま進めてよいか、もここで確かめたい |
 | **U-H5** | v6.5 に間に合わせるための範囲 | (a) **段 A (場所だけ) と段 B (答えの文) を別の塊で作り、段 B が間に合わなければ段 A だけ v6.5 に入れる**。(b) 両方そろわなければ次の版に回す | **(a)**。段 A は GPU・worker・モデルに触れず危険が小さい。段 A だけでも「自分でヘルプを探すより楽に調べられる」に近づく。ただし段 A だけのとき、メニューの名前は「マニュアルを探す…」のように「質問」と言わない形にする案もある (利用者の判断) |
@@ -456,8 +491,8 @@
 - 8GB 機の GPU メモリと速さは推定のまま (§3、調査 §3)。サブ PC 2 台はどちらも 16GB。
 - 答えの文法 (§5) で答えの質が変わるかは B0 まで分からない。下回れば文法なしに戻す。
 - 別名の重み (8 / 1) は同じ質問の集で選んだ値。質問を足すと成績が変わり得る。
-- Qwen3.5 の chat テンプレートの扱い (考える出力を切る) は、説明文の worker の `fixed_prompt` を流用する前提。文章だけの役割で
-  同じに動くかは B で確かめる。
+- Qwen3.5 の system + user + 考える出力なしの新しい固定の形 (§5) が、調査の llama-server の chat テンプレートと同じ答えの質になるかは
+  B0・B1 で確かめる (説明文の `fixed_prompt` は user 1 件だけの形なので流用しない)。
 - 段 B の 1 問の時間 (8GB の単体 GPU で数秒、推定)。初回の Vulkan の準備 (約 30 秒、4090 の説明文での実測) は窓の「準備中」の表示で待たせる。
 
 ## 15. 独立レビューの記録
@@ -473,3 +508,14 @@
     P2-5 索引の移動で壊れる利用者 → §4.1。P2-6 順位を固定するテストと stale の許容 → §4.1・§11。P2-7 モーダルの入力と受付 → §8.1・§8.2。
   - P3-1 文字起こしの VRAM・常駐の上限の記述 → §7.2。P3-2 使わない人への負担・ビルドの順 → §4.1・§4.3・§5。P3-3 永続データの記述・段 A だけの条件 → §0・§8.1・§12。
 - agy の第 3 の意見は設計レビューには付けない ([agy-cli-usage.md](agy-cli-usage.md) の 2026-12-15 の利用者の決定)。実装のレビューには毎回付ける。
+- **設計 r2** (2026-12-20、同じ Astra のセッションの続き、対象 `538df4357`): REVISE。P1 3 件・P2 3 件・P3 2 件 (どれも r1 の直し方の残件)。
+  コードを読んで正しいと判断し、全部を入れた (本文の「r2 P…」の印)。
+  - P1-1 段 A の窓と Remote の操作権が並び得る → **lease を窓の全体で持ち、Remote の接続中は窓を開かない** (§7.3。状態が減る方を採った)。
+  - P1-2 準備の結果を session に渡す経路・段 A へ移るときの lease → `Configure` (App → session、1 回)・`Ready` (1 種類) に一本化 (§6.1・§6.2)。
+    lease は窓の寿命で持つので、段 A へ移るときに落とす経路は要らなくなった。
+  - P1-3 受け付け済みの非同期の開く処理を失う経路 → 開く処理の途中は窓を開かない (§7.4、テストは §11)。
+  - P2-1 入力の予算超えの status → `input_too_long` と、質問だけの失敗・client を退かせる失敗の 2 種類 (§5)。
+  - P2-2 抜粋に入らなかった節・有効な引用の無い答え → 場所は実際に渡した抜粋の節だけ、引用の無い答えは「根拠なし」と同じ表示 (§3・§5)。
+  - P2-3 ページを足しただけの増分ビルド → マニュアルのディレクトリを見る (§4.1)。
+  - P3-1 説明文の作成の予約の型名 → `Dialog::Running(CaptionTargets)` で対象が空でないもの、`Cancelling` も含める (§7.1)。
+  - P3-2 古い参照 → A0・新しい固定の形に直した (§4.2・§14)。
