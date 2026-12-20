@@ -280,6 +280,171 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn music_bass_lru_1162_ensure_restores_timeline_without_cached_bass() {
+        use super::super::{FsCacheEntry, MusicAnalysisCacheEntry, MusicAnalysisKey};
+        let mut app = super::super::tests::phase_c_support::setup_app();
+        let path = app.tmp.path().join("cached-timeline-only.wav");
+        let mut player =
+            crate::video::VideoPlayer::stream_ready_disconnected_for_test(path.clone());
+        player.set_opened_audio_stream_for_test(1, 1);
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::Video {
+                player: Box::new(player),
+                load_seq: 1,
+            },
+        );
+        let key = MusicAnalysisKey {
+            path: crate::adjustment_db::normalize_path(&path),
+            stream_index: 1,
+            mtime: 1,
+            size: 1,
+        };
+        let timeline = Arc::new(music_core::TimelineAnalysis::default());
+        app.music_analysis_lru_insert(
+            key.clone(),
+            MusicAnalysisCacheEntry {
+                timeline: timeline.clone(),
+                bass: None,
+            },
+        );
+        app.ensure_music_analysis(0, &path, Some((1, 1)));
+        assert!(Arc::ptr_eq(app.music_analysis.as_ref().unwrap(), &timeline));
+        assert!(app.music_bass.is_none());
+        let pending = app.music_analysis_pending.as_ref().unwrap();
+        assert!(!pending.bass_from_cache); // §1.1162: worker must calculate missing bass.
+        assert!(pending.lru_key.as_ref() == Some(&key));
+        app.cancel_music_analysis();
+    }
+
+    // §1.1162: install the optimistic pair before a worker reports a rebuilt timeline.
+    fn cached_bass_poll_for_lru_test(
+        app: &mut super::super::App,
+        path: std::path::PathBuf,
+    ) -> (
+        mpsc::Sender<super::super::MusicAnalysisMsg>,
+        super::super::MusicAnalysisKey,
+        Arc<TimelineBassTrack>,
+    ) {
+        use super::super::{
+            FsCacheEntry, MusicAnalysisCacheEntry, MusicAnalysisKey, MusicAnalysisPending,
+        };
+        let mut player =
+            crate::video::VideoPlayer::stream_ready_disconnected_for_test(path.clone());
+        player.set_opened_audio_stream_for_test(1, 1);
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::Video {
+                player: Box::new(player),
+                load_seq: 1,
+            },
+        );
+        let source = app.music_analysis_source_for_player(0).unwrap();
+        app.music_analysis_source = Some(source.clone());
+        let key = MusicAnalysisKey {
+            path: crate::adjustment_db::normalize_path(&path),
+            stream_index: 1,
+            mtime: 1,
+            size: 1,
+        };
+        let timeline = Arc::new(music_core::TimelineAnalysis::default());
+        let bass = complete_bass_for_lru_test();
+        app.music_analysis_lru_insert(
+            key.clone(),
+            MusicAnalysisCacheEntry {
+                timeline: timeline.clone(),
+                bass: Some(bass.clone()),
+            },
+        );
+        app.set_music_analysis(Some(timeline));
+        app.music_bass = Some(bass.clone());
+        let (tx, rx) = mpsc::channel();
+        app.music_analysis_pending = Some(MusicAnalysisPending {
+            source,
+            lru_key: Some(key.clone()),
+            bass_from_cache: true,
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx,
+        });
+        (tx, key, bass)
+    }
+
+    #[test]
+    fn music_bass_lru_1162_poll_partial_drops_cached_bass_and_rekeys_complete() {
+        use super::super::MusicAnalysisMsg;
+        let mut app = super::super::tests::phase_c_support::setup_app();
+        let path = app.tmp.path().join("stale-partial.wav");
+        let (tx, old_key, old_bass) = cached_bass_poll_for_lru_test(&mut app, path);
+        let ctx = egui::Context::default();
+        let version = app.music_analysis_version;
+        tx.send(MusicAnalysisMsg::Timeline(Ok(
+            music_core::TimelineAnalysis::default(),
+        )))
+        .unwrap();
+        app.poll_music_analysis(&ctx);
+        assert!(app.music_analysis.is_some());
+        assert!(app.music_bass.is_none());
+        assert_eq!(app.music_analysis_version, version + 1);
+        let pending = app.music_analysis_pending.as_ref().unwrap();
+        assert!(!pending.bass_from_cache);
+        assert!(pending.lru_key.is_none());
+
+        tx.send(MusicAnalysisMsg::TimelineComplete {
+            analysis: music_core::TimelineAnalysis::default(),
+            meta: Some((2, 2)),
+        })
+        .unwrap();
+        app.poll_music_analysis(&ctx);
+        let mut new_key = old_key.clone();
+        new_key.mtime = 2;
+        new_key.size = 2;
+        let pending = app.music_analysis_pending.as_ref().unwrap();
+        assert!(pending.lru_key.as_ref() == Some(&new_key));
+        assert_eq!(app.music_analysis_version, version + 2);
+
+        let new_bass = complete_bass_for_lru_test();
+        tx.send(MusicAnalysisMsg::Bass(new_bass.clone())).unwrap();
+        app.poll_music_analysis(&ctx);
+        assert!(Arc::ptr_eq(app.music_bass.as_ref().unwrap(), &new_bass));
+        assert_eq!(app.music_analysis_version, version + 3);
+        assert!(Arc::ptr_eq(
+            app.music_analysis_lru_get(&new_key)
+                .unwrap()
+                .bass
+                .as_ref()
+                .unwrap(),
+            &new_bass,
+        ));
+        assert!(Arc::ptr_eq(
+            app.music_analysis_lru_get(&old_key)
+                .unwrap()
+                .bass
+                .as_ref()
+                .unwrap(),
+            &old_bass,
+        ));
+    }
+
+    #[test]
+    fn music_bass_lru_1162_poll_error_drops_cached_bass_and_key() {
+        use super::super::MusicAnalysisMsg;
+        let mut app = super::super::tests::phase_c_support::setup_app();
+        let path = app.tmp.path().join("stale-error.wav");
+        let (tx, _, _) = cached_bass_poll_for_lru_test(&mut app, path);
+        let version = app.music_analysis_version;
+        tx.send(MusicAnalysisMsg::Timeline(Err("decode failed".into())))
+            .unwrap();
+        app.poll_music_analysis(&egui::Context::default());
+        assert!(app.music_bass.is_none());
+        assert!(app.music_analysis.is_none());
+        assert_eq!(app.music_analysis_error.as_deref(), Some("decode failed"));
+        assert_eq!(app.music_analysis_version, version + 1);
+        let pending = app.music_analysis_pending.as_ref().unwrap();
+        assert!(!pending.bass_from_cache);
+        assert!(pending.lru_key.is_none());
+    }
+
+    #[test]
     fn music_bass_lru_1162_poll_attaches_complete_only_and_clears_stale_bass() {
         use super::super::{
             FsCacheEntry, MusicAnalysisCacheEntry, MusicAnalysisKey, MusicAnalysisMsg,
@@ -450,6 +615,18 @@ pub(super) mod tests {
             );
             runs.push((run_id, want_analysis, want_bass));
         }
+        let cancelled_run_id = super::super::MUSIC_ANALYSIS_RUN_ID.fetch_add(1, Ordering::Relaxed);
+        let (tx, _rx) = mpsc::channel();
+        super::super::run_music_analysis(
+            path,
+            0,
+            &AtomicBool::new(true),
+            &tx,
+            true,
+            true,
+            hit_meta,
+            cancelled_run_id,
+        );
         assert!(writer.shutdown());
         let log = std::fs::read_to_string(directory.path().join("perf_events.jsonl")).unwrap();
         let rows: Vec<serde_json::Value> = log
@@ -492,8 +669,17 @@ pub(super) mod tests {
                     "bass_cached"
                 },
             );
+            assert_eq!(events.last().unwrap()["cancelled"], false);
         }
-        assert_eq!(rows.len(), 17);
+        let cancelled_events: Vec<_> = rows
+            .iter()
+            .filter(|row| row["run_id"] == cancelled_run_id)
+            .collect();
+        assert_eq!(cancelled_events.len(), 1);
+        assert_eq!(cancelled_events[0]["kind"], "end");
+        assert_eq!(cancelled_events[0]["stage"], "cancel_before_probe");
+        assert_eq!(cancelled_events[0]["cancelled"], true);
+        assert_eq!(rows.len(), 18);
     }
 
     #[test]

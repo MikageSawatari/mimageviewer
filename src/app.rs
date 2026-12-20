@@ -16283,7 +16283,7 @@ pub(crate) enum MusicAnalysisMsg {
 pub(crate) struct MusicAnalysisPending {
     /// 解析を開始した viewer / player / source / stream の完全な identity。
     pub(crate) source: MusicAnalysisSource,
-    /// §1.1162: verified timeline key (or optimistic hit until TimelineComplete).
+    /// §1.1162: verified timeline key (or optimistic hit until a rebuilt timeline arrives).
     pub(crate) lru_key: Option<MusicAnalysisKey>,
     /// This run initially displayed cached bass; clear it on a rebuilt timeline.
     pub(crate) bass_from_cache: bool,
@@ -16303,13 +16303,14 @@ const MUSIC_PCM_RESERVE_MAX_FRAMES: usize = 4 * 3600 * 48_000;
 // §1.1162: correlate stage timings without changing the analysis lifecycle.
 static MUSIC_ANALYSIS_RUN_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-struct MusicAnalysisPerf {
+struct MusicAnalysisPerf<'a> {
     run_id: u64,
     started: Option<std::time::Instant>,
     stage: &'static str,
+    cancel: &'a std::sync::atomic::AtomicBool,
 }
 
-impl Drop for MusicAnalysisPerf {
+impl Drop for MusicAnalysisPerf<'_> {
     fn drop(&mut self) {
         if let Some(started) = self.started {
             crate::perf::event(
@@ -16324,6 +16325,12 @@ impl Drop for MusicAnalysisPerf {
                         (started.elapsed().as_secs_f64() * 1000.0).into(),
                     ),
                     ("stage", self.stage.into()),
+                    (
+                        "cancelled",
+                        self.cancel
+                            .load(std::sync::atomic::Ordering::Relaxed)
+                            .into(),
+                    ),
                 ],
             );
         }
@@ -16361,6 +16368,7 @@ fn run_music_analysis(
         run_id,
         started: perf_enabled.then(std::time::Instant::now),
         stage: "cancel_before_probe",
+        cancel,
     };
     if cancel.load(Ordering::Relaxed) {
         return;
@@ -16565,7 +16573,7 @@ fn run_music_analysis(
     }
     // Pcm は既にデコード開始前に送信済み (共有 Arc に append してきた)。ここでは再送しない。
     // §1.1162: decode remains necessary for spectrum even with cached bass.
-    if want_bass || hit_meta != fresh_meta {
+    if want_bass || should_analyze {
         perf.stage = "bass";
         music_bass::run(&pcm, cancel, run_id, |bass| {
             tx.send(MusicAnalysisMsg::Bass(bass)).is_ok()
@@ -88318,6 +88326,14 @@ impl App {
         music_analysis_lru_insert(&mut self.music_analysis_lru, key, analysis);
     }
 
+    // §1.1162: the first rebuilt timeline (partial, error or complete) invalidates cached bass.
+    fn drop_cached_bass_for_rebuilt_timeline(&mut self, pending: &mut MusicAnalysisPending) {
+        if pending.bass_from_cache {
+            self.music_bass = None;
+            pending.bass_from_cache = false;
+        }
+    }
+
     /// 解析ワーカーの結果を 1 フレームで取り込む (UI スレッド)。pending 中は repaint を要求。
     ///
     /// ワーカーは timeline / spectrum PCM を複数メッセージで送るので、届いている分を全て drain
@@ -88357,10 +88373,14 @@ impl App {
                         match msg {
                             // progressive 途中経過: 表示だけ更新 (LRU には載せない)。
                             MusicAnalysisMsg::Timeline(Ok(analysis)) => {
+                                self.drop_cached_bass_for_rebuilt_timeline(&mut pending);
+                                pending.lru_key = None;
                                 latest_analysis = Some(Some(Arc::new(analysis)));
                                 self.music_analysis_error = None;
                             }
                             MusicAnalysisMsg::Timeline(Err(e)) => {
+                                self.drop_cached_bass_for_rebuilt_timeline(&mut pending);
+                                pending.lru_key = None;
                                 latest_analysis = Some(None);
                                 self.music_analysis_error = Some(e);
                             }
@@ -88372,11 +88392,7 @@ impl App {
                                 let arc = std::sync::Arc::new(analysis);
                                 latest_analysis = Some(Some(arc.clone()));
                                 self.music_analysis_error = None;
-                                // §1.1162: rebuilt timeline must never retain optimistic old bass.
-                                if pending.bass_from_cache {
-                                    self.music_bass = None;
-                                    pending.bass_from_cache = false;
-                                }
+                                self.drop_cached_bass_for_rebuilt_timeline(&mut pending);
                                 pending.lru_key = meta.map(|(mtime, size)| MusicAnalysisKey {
                                     path: crate::adjustment_db::normalize_path(
                                         &pending.source.path,

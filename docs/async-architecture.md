@@ -768,13 +768,13 @@ F12は同ownerを移し、forkはpending／receiver／取消tokenを共有しな
 
 `run_music_analysis` はデコード成功と取消なしを確認し、必要な `TimelineComplete` の送信後に
 独立したベース計算を必要時に始める。§1.1162 (2026-12) で LRU に timeline と完了ベースの組を保持し、有効なベース付きヒットでは計算を省く。失敗／取消時の `MusicPcm::mark_complete`
-を成功の印には使わない。pending のキーは `TimelineComplete.meta` で更新し、全区間計算済み `Bass` だけを既存LRUキーへ順序を変えず付ける。stale の確定timelineではキャッシュ由来の旧ベースを外す。PCMデコードは毎回行う。
+を成功の印には使わない。pending のキーは `TimelineComplete.meta` で更新し、全区間計算済み `Bass` だけを既存LRUキーへ順序を変えず付ける。stale の最初のtimeline (途中・失敗・確定) でキャッシュ由来の旧ベースを外し、途中・失敗では旧キーも外す。PCMデコードは毎回行う。
 スコープ付きスレッドは最大 `min(4, available_parallelism)` 本、
 Windowsでは `THREAD_PRIORITY_BELOW_NORMAL`。atomicの次区間番号を取得し、20秒ごとの区間に
 58フレームの助走を付け、各推論フレームで既存の取消トークンを確認する。
 
 §1.1162 の perf 計装は `music_analysis` カテゴリで `ensure` / `probe` / `decode_done` /
-`timeline_final` または `skip_analyze` / `bass_start`・`bass_done` または `skip_bass` / `end` を記録する (`ensure.bass_cached`、省略時 `end.stage=bass_cached`)。
+`timeline_final` または `skip_analyze` / `bass_start`・`bass_done` または `skip_bass` / `end` を記録する (`ensure.bass_cached`、省略時 `end.stage=bass_cached`、`end.cancelled` は出口時点の cancel の bool 値)。
 全段をプロセス内連番 `run_id`（seqにも使用）で相関し、partial解析時間とBassの区間計算時間の合計も測る。ファイルパスは記録しない。
 
 区間workerは番号と区間の値だけをmpscで持ち主へ返す。持ち主が `TimelineBassTrack` へ結合して
@@ -787,7 +787,7 @@ tooltipはその表示中textureの票を参照する。旧snapshotをUIで複�
 
 曲／適用済み音声トラックの変更・closeではBassを破棄し、park／復帰は同じsourceの状態を保持する。
 スレッド生成のまれな失敗はログを残し、生成できた本数で続ける。再試行や回復機構は追加しない。
-ベース結果のLRU保存も行わない。
+§1.1162 B1 から、全区間を計算し終えたベースはtimelineと組でLRUに載せ、開き直しでは計算しない (上の LRU の節)。
 
 ## 実Folderの自動観測（§1.375 R10）
 
