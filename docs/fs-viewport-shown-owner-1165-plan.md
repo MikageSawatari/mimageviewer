@@ -1,6 +1,7 @@
 # §1.1165 閲覧の窓の「表示済み」を窓ごとの状態にする (設計)
 
-- 状態: 設計 (Astra の設計レビュー前)。ブランチ `claude/fs-shown-1165` (master `3cf933341` から)。
+- 状態: **案 A は取り下げ候補 (統括経由で利用者に再判断を依頼中)**。ブランチ `claude/fs-shown-1165` (master `3cf933341` から)。
+  下の §1〜§7 は案 A の初版で、記録として残す。レビューの結果は §8。
 - 利用者決定 (2026-12-19): v6.5 で案 A。
 - detached の凍結ルールの対象。[detached-rework-plan.md §2](detached-rework-plan.md) を読んだうえで書いている。
   記録は同文書 §11 に足す。
@@ -155,3 +156,36 @@ ReleaseChecks の idle ケースの追加は、案を統括へ出す (本設計�
    mount した状態で走るか。
 3. §5 の fork 直後に古い OS 窓を誰が隠すか。
 4. §4.4 の兄弟のフィールドを App に残すことで、新しい食い違いが生まれないか。
+
+## 8. 設計レビューの結果 (2026-12-20、GPT-6.3 Astra / high、read-only)
+
+### 1 回目: 案 A は要修正、構造的修正への合意なし
+
+- 2 つのフィールドは、2026-06 の Phase A2 で**意図的に bundle から外したもの**
+  ([phase-a1 §2.1](archive/detached/detached-window-phase-a1-transient-audit.md)・[phase-a2 §1](archive/detached/detached-window-phase-a2-runtime-separation.md))。
+  bundle に入れると pause / resume で古い「表示済み」を戻す。案 A はこれを逆戻りさせる。ClaudeCode も文書で確認した。
+  phase-a1 §3.2 は「main の通常フルスクリーンの cleanup と detached active の cleanup を混同しない条件整理が必要」と
+  残しており、§1.1165 はその整理が抜けていた所に当たる。
+- 窓を閉じる経路の一部は、所有 context を mount できない (Retiring)。F12 は fork しない (§5 の前提が誤り)。
+
+### 2 回目: 案 A' の方向に「症状パッチではなく構造的修正」と合意、ただし骨子のままでは要修正
+
+案 A': 表示状態は Phase A2 のとおり App に 1 組の「いま描いている出力」のまま。`fs_viewport_shown` と
+`fs_viewport_presentation` を 1 つの型付きの値 (どの出力か: 通常フルスクリーン / 窓 `window_id`) にまとめ、
+cleanup と末尾判定は「その出力の所有者に未完了の cleanup があるか」で問う。
+
+Astra が合意の条件にした 4 点:
+
+1. 通常フルスクリーンの出力に、生成時の所有 context と ID の世代を持たせる (main 以外の context も通常フルスクリーンを作れる。
+   `fullscreen_viewport_binding` は close で先に `take()` されるので所有者の正本にならない)。
+2. 描画先の決定と既存出力の終了処理を分ける。同じ描画の中で F12 により退役した出力を、描画の末尾で書き戻さない
+   (今のコードにもある順序の問題)。
+3. Building 中の adopt (passive からの再開) は、builder の commit 成功に合わせて公開する。Retiring 中の解放は出力の
+   `window_id` で直接照合する。
+4. `fs_viewport_recreate_after_hide` の書き込み・参照・消費を同じ出力にそろえる。
+
+規模の見積もり (Astra): 本体 7〜10 ファイル・判断の変更 20〜30 か所、テストは約 40 ファイルの直接参照 (旧フィールドへの
+代入 約 190 行) の移行、回帰テスト 8〜12 件の追加。registry (bundle / swap / fork) の変更は不要。
+
+「既存フィールドのまま、末尾判定だけを本当の前面の context の状態で問う小さい修正」は、idle の描き直しは止められるが、
+F12 前の旧出力・切り替え失敗後の出力の所有を保証できないとして非推奨。
