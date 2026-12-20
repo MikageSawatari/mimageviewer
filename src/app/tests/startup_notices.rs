@@ -42,12 +42,11 @@ fn deferred_navigation_reopen() -> DeferredFsReopen {
 #[cfg(windows)]
 fn register_waiting_viewer(app: &mut App, ctx: &egui::Context, detached: bool) -> egui::ViewportId {
     app.native_video_in_window_active = false;
-    app.fs_viewport_shown = true;
-    app.fs_viewport_presentation = Some(if detached {
-        ViewerPresentation::DetachedWindow
+    app.fs_viewport_output = if detached {
+        Some(ShownViewportOutput::Detached { window_id: 1236 })
     } else {
-        ViewerPresentation::Fullscreen
-    });
+        app.shown_viewport_fixture_output(ViewerPresentation::Fullscreen)
+    };
     let viewport_id = if detached {
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
         app.stash_mounted_as_active_for_test(1236);
@@ -145,8 +144,7 @@ pub(in crate::app) fn end_waiting_viewer(app: &mut App, ctx: &egui::Context, clo
     } else {
         app.viewer_presentation = ViewerPresentation::MainWindow;
         app.native_video_in_window_active = true;
-        app.fs_viewport_shown = false;
-        app.fs_viewport_presentation = None;
+        app.fs_viewport_output = None;
     }
     match close {
         "scale_fullscreen" | "scale_embedded" | "scale_detached" => {
@@ -354,12 +352,16 @@ fn startup_notices_bulk_settings_close_preserves_list_only_password_request() {
                 owner.viewer_presentation = ViewerPresentation::DetachedWindow;
             });
             app.with_active_viewer_context(|owner| {
-                owner.fs_viewport_shown = true;
-                owner.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+                owner.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+                    window_id: owner
+                        .detached_viewer_window_id()
+                        .or_else(|| owner.active_detached_window_id())
+                        .expect("fixture owns detached output"),
+                });
             })
             .unwrap();
             // These flags outlive projection changes; they are not main's viewer.
-            assert!(app.fs_viewport_shown);
+            assert!(app.fs_viewport_output.is_some());
             assert!(app.active_detached_context_is_at_rest());
         }
         assert!(!app.projected_viewer_session_open());
@@ -430,7 +432,12 @@ fn startup_notices_defer_through_enumeration_reopen_and_show_after_cancel() {
         // Both PDF and ZIP navigation transfer the reopen to this owner while
         // the index is absent. Embedded mode retains its main surface instead
         // of an OS viewport, so fs_viewport_shown is deliberately false there.
-        app.fs_viewport_shown = presentation != ViewerPresentation::MainWindow;
+        app.fs_viewport_output = if presentation == ViewerPresentation::DetachedWindow {
+            // This case models a main-linked loading surface without a session.
+            Some(ShownViewportOutput::Detached { window_id: 1236 })
+        } else {
+            app.shown_viewport_fixture_output(presentation)
+        };
         #[cfg(windows)]
         {
             app.native_video_in_window_active = presentation == ViewerPresentation::MainWindow;

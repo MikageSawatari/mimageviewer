@@ -16980,7 +16980,11 @@ mod tests {
                 if dedicated {
                     app.fullscreen_idx = Some(0);
                     app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
-                    app.fs_viewport_shown = true;
+                    app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+                        owner: app.projected_viewer_context_id(),
+                        generation: app.fs_viewport_generation,
+                        recreate_after_hide: false,
+                    });
                 }
                 app.window_visible = main_state != MainReturn::Tray;
                 let effects = Scope::new();

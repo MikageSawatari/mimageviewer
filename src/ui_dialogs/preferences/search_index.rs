@@ -464,6 +464,12 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ["再生アイコン", "左下バッジ", "非表示"]
     ),
     entry!(
+        "thumbnail/video-hover-preview",
+        Thumbnail,
+        "動画のサムネイルにマウスを乗せると、音声なしで再生する",
+        ["ホバー", "プレビュー", "無音", "マウス", "再生"]
+    ),
+    entry!(
         "thumbnail/audio-indicator",
         Thumbnail,
         "音声サムネイルの目印",
@@ -3065,6 +3071,18 @@ mod tests {
                 .expect("page count badge setting must be discoverable");
             assert_eq!(result.page, PreferencesPage::Thumbnail);
         }
+    }
+
+    #[test]
+    fn thumb_video_hover_preview_setting_is_searchable() {
+        for query in ["動画 ホバー", "サムネイル 無音", "動画 プレビュー"] {
+            let entry = search_preferences(query, test_tree_position)
+                .into_iter()
+                .find(|entry| entry.anchor == "thumbnail/video-hover-preview")
+                .expect("video hover preview setting must be discoverable");
+            assert_eq!(entry.page, PreferencesPage::Thumbnail);
+        }
+        assert!(PAGES_SOURCE.contains("anchored(ui, state, \"thumbnail/video-hover-preview\""));
     }
 
     #[test]

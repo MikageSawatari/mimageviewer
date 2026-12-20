@@ -27,8 +27,7 @@ fn fixture(
     app.fullscreen_idx = Some(0);
     app.fs_cache.insert(0, FsCacheEntry::Failed);
     app.viewer_presentation = ViewerPresentation::DetachedWindow;
-    app.fs_viewport_shown = true;
-    app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+    app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached { window_id: WINDOW });
     app.detached_window_manager
         .create_with_purpose(
             WINDOW,

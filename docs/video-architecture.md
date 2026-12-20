@@ -234,7 +234,9 @@ native の背景フレームも C5 の pane 完了を回収する。[設計 §6.
 独立 Win32 HWND + 自前 D3D11 swap chain + DirectComposition) に統一済み。
 ローカル画面へ出す動画再生は **常に native presenter 経路を必須**とする (旧 egui 描画パスと
 `MIV_NATIVE_VIDEO_PRESENTER` フォールバック環境変数は削除済み)。例外は mIV Remote session が
-所有する headless player だけで、画面を作らず専用 consumer が通常出力 queue を drain する。
+所有する headless player (画面を作らず専用 consumer が通常出力 queue を drain) と、
+一覧のセルの中の音声なしのプレビュー (§1.1079) だけ。一覧は最大 640×360・30 fps の
+RGBA を egui のテクスチャ 1 枚で描く。全画面の旧 egui 再生経路は復活させない。
 
 mIV Remote の音声は headless player が開いた stream index で始まり、明示的な start 指定が列挙済みならそれを優先する。トラック切り替えは配信 session が新 generation を作り、実際に開いた音声 stream index を Ready 情報へ載せる。App は現行 generation の Ready と要求 index が一致した時だけ `settings.db` のファイル別選択を更新する。worker の Ready 公開と generation の退役は同じ状態 lock で直列化し、退役時に確定済みの選択を App へ返す。画質・音声トラック変更、seek、stop、新しい start、所有権移動、終了はこの境界を使う。Remote service は設定の書き手にならない。詳細は [audio-track-selection-plan.md](audio-track-selection-plan.md) §9A と [web-remote-video-streaming-plan.md](web-remote-video-streaming-plan.md) §6 を参照。
 
@@ -1349,6 +1351,7 @@ src/video/
 ├── gpu_renderer/           # decoder + presenter の D3D11 共有基盤、unsafe 境界
 ├── dsp/                    # chain 単位 VST3 bridge / GUI / scanner / extract
 ├── thumbnail.rs            # hover / marker thumbnail worker
+├── grid_preview.rs         # 一覧セル専用の音声なし連続プレビュー worker (§1.1079)
 ├── seek_strip.rs           # seek strip の軸・窓・gesture 純ロジック
 ├── seek_strip_thumbs.rs    # seek strip の窓単位 thumbnail worker
 ├── seek_strip_wave.rs      # seek strip の時間窓 / 粗い全尺 waveform 解析・raster worker
@@ -1363,6 +1366,16 @@ src/video/
 参照。Phase 1 (skeleton) → Phase 2 (facade 化、AvClock を MasterClock + AudioBookkeeping に
 分割) → Phase 3 (state machine 配線) → Phase 4 (薄い facade 化を最終形として固定) の
 順で導入された。
+
+`grid_preview.rs` の `GridPreviewPlayer` は ROOT のサムネイル一覧専用。SW decode 2 threads、
+メディア時刻で最大 30 fps に間引いた公開、縮小・向き・SAR、EOF での繰り返し、オンライン専用ファイルの
+拒否を所有する。latest は 1 枚だけ、drop で取消し、停止を待たずに戻る。同時に最大 2 本
+(停止中を含む) とし、本編の `VideoPlayer`・native presenter・音声・Remote は共有しない。
+一覧 owner がマウスの滞留・取消・ROOT のフレームあたり 1 枚の texture 差し替えを所有する。
+公開の予定 `due` と実際の公開時刻を分け、通常の 1/30 秒間隔は前の `due` から取る。
+実時間の 1/60 秒下限は待ちの目標だけに適用し、300 ms 程度の読み込み停止後は最大 60 枚/秒で追いつく。
+EOF の表示時間は実際の公開時刻から確保する。
+詳細は [一覧動画プレビューの設計](video-hover-preview-1079-plan.md)。
 
 `thumbnail.rs` の `ThumbnailWorker` は seek bar / seek strip の共有 hover preview、mIV Remote の seek preview、
 左 jump panel (pin/bookmark/chapter) のサムネイル warmup で共有する。API は

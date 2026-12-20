@@ -643,7 +643,11 @@ mod tests {
             let (tx, result, token) = hold(&mut app);
             app.fs_info_panel.locked = true;
             if close == "focus" {
-                app.fs_viewport_shown = true;
+                app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+                    owner: app.projected_viewer_context_id(),
+                    generation: app.fs_viewport_generation,
+                    recreate_after_hide: false,
+                });
                 app.viewer_presentation = ViewerPresentation::Fullscreen;
                 app.fs_focus_grace_elapsed = true;
                 app.settings.fullscreen_keep_on_app_switch = false;

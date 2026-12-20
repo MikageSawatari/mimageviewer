@@ -579,6 +579,20 @@ impl WinitApp for WgpuWinitApp<'_> {
             .flatten()
     }
 
+    fn pass_draws_visible_window(&self, window_id: WindowId) -> bool {
+        let Some(running) = self.running.as_ref() else {
+            return true;
+        };
+        let owner = running.shared.borrow();
+        pass_draws_visible_native_window(
+            &owner.viewports, owner.viewport_from_window.get(&window_id).copied(), |vp| {
+                vp.window.as_deref().map(|window| {
+                    !super::winit_integration::is_invisible_or_minimized(window)
+                })
+            },
+        )
+    }
+
     fn window_id_from_viewport_id(&self, id: ViewportId) -> Option<WindowId> {
         Some(
             self.running
@@ -1259,7 +1273,13 @@ impl WgpuWinitRunning<'_> {
         };
         integration.maybe_autosave(app.as_mut(), window_for_autosave);
 
-        sleep_if_invisible_or_minimized(window.map(|window| window.as_ref()));
+        super::winit_integration::sleep_after_full_pass(pass_draws_visible_native_window(
+            viewports, viewport_from_window.get(&window_id).copied(), |vp| {
+                vp.window.as_deref().map(|window| {
+                    !super::winit_integration::is_invisible_or_minimized(window)
+                })
+            },
+        ));
 
         // Immediate children can queue Close while the outer pass is active.
         // Output and shared deltas have been delivered before retirement.
@@ -1648,6 +1668,18 @@ fn create_window(
     let window = result?;
     epi_integration::apply_window_settings(&window, window_settings);
     Ok((window, viewport_builder))
+}
+
+fn pass_draws_visible_native_window(
+    viewports: &Viewports,
+    id: Option<ViewportId>,
+    native_visible: impl Fn(&Viewport) -> Option<bool> + Copy,
+) -> bool {
+    id.is_none_or(|id| {
+        super::winit_integration::pass_draws_visible_window(
+            viewports, id, |vp| (vp.ids, vp.class), native_visible,
+        )
+    })
 }
 
 /// Is this viewport, or any of its (transitive) descendant viewports, visible?
@@ -3038,6 +3070,36 @@ mod stage2c4a_tests {
             );
         }
         shared
+    }
+
+    #[test]
+    fn section1119_wgpu_full_pass_sleep_follows_native_descendants() {
+        let child = ViewportId::from_hash_of("visible-child");
+        let sibling = ViewportId::from_hash_of("deferred-child");
+        let ctx = egui::Context::default();
+        let mut shared = fixture(&ctx, child, sibling);
+        let viewports = &mut shared.viewports;
+        viewports.get_mut(&child).unwrap().class = ViewportClass::Immediate;
+        // Fake native reader replaces the HWND query; metadata remains minimized.
+        let visible = |vp: &Viewport| Some(vp.ids.this == child);
+        // No pass HWND (including a retired/unknown viewport) keeps old no-sleep behavior.
+        let no_window = |_: &Viewport| None;
+        for id in [Some(ViewportId::ROOT), Some(ViewportId::from_hash_of("missing-pass")), None] {
+            assert!(!super::super::winit_integration::full_pass_should_sleep(
+                pass_draws_visible_native_window(viewports, id, no_window)));
+        }
+
+        assert!(pass_draws_visible_native_window(viewports, Some(ViewportId::ROOT), visible));
+        assert!(!super::super::winit_integration::full_pass_should_sleep(
+            pass_draws_visible_native_window(viewports, Some(ViewportId::ROOT), visible)));
+        viewports.get_mut(&child).unwrap().class = ViewportClass::Deferred;
+        assert!(super::super::winit_integration::full_pass_should_sleep(
+            pass_draws_visible_native_window(viewports, Some(ViewportId::ROOT), visible)));
+        assert!(!super::super::winit_integration::full_pass_should_sleep(
+            pass_draws_visible_native_window(viewports, Some(child), visible)));
+        viewports.remove(&child);
+        assert!(super::super::winit_integration::full_pass_should_sleep(
+            pass_draws_visible_native_window(viewports, Some(ViewportId::ROOT), visible)));
     }
 
     #[test]

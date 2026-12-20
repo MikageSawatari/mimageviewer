@@ -732,6 +732,109 @@ fn clear_repaints(fixture: &Fixture, requests: &std::sync::atomic::AtomicUsize) 
 }
 
 #[test]
+fn video_preview_external_drag_mirror_tracks_sessions_and_wakes_root() {
+    use std::sync::atomic::Ordering;
+    // Even rejected/non-file external data owns an OLE drag session.
+    let fixture = fixture_with_paths(None, false, false);
+    fixture.shared.borrow_mut().admission = Err("blocked".into());
+    *fixture.hit.borrow_mut() = Some(Hit::ExistingDropArea);
+    let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = requests.clone();
+    fixture.ctx.set_request_repaint_callback(move |info| {
+        assert_eq!(info.viewport_id, egui::ViewportId::ROOT);
+        observed.fetch_add(1, Ordering::Relaxed);
+    });
+    clear_repaints(&fixture, &requests);
+    let mut output = DROPEFFECT_COPY;
+    unsafe {
+        fixture
+            .target
+            .DragEnter(&fixture.data, MODIFIERKEYS_FLAGS(0), point(), &mut output)
+    }
+    .unwrap();
+    assert!(fixture.shared.borrow().external_drag_active);
+    assert_eq!(output, DROPEFFECT_NONE);
+    assert!(requests.load(Ordering::Relaxed) > 0);
+    clear_repaints(&fixture, &requests);
+    unsafe {
+        fixture
+            .target
+            .DragOver(MODIFIERKEYS_FLAGS(0), point(), &mut output)
+    }
+    .unwrap();
+    unsafe {
+        fixture
+            .target
+            .DragEnter(&fixture.data, MODIFIERKEYS_FLAGS(0), point(), &mut output)
+    }
+    .unwrap();
+    assert!(fixture.shared.borrow().external_drag_active);
+    assert_eq!(
+        requests.load(Ordering::Relaxed),
+        0,
+        "unchanged session kind must not wake the preview"
+    );
+    unsafe { fixture.target.DragLeave() }.unwrap();
+    assert!(!fixture.shared.borrow().external_drag_active);
+    assert!(requests.load(Ordering::Relaxed) > 0);
+    clear_repaints(&fixture, &requests);
+    unsafe { fixture.target.DragLeave() }.unwrap();
+    assert_eq!(requests.load(Ordering::Relaxed), 0);
+
+    // Replacement by an internal session clears the same mirror at the write boundary.
+    unsafe {
+        fixture
+            .target
+            .DragEnter(&fixture.data, MODIFIERKEYS_FLAGS(0), point(), &mut output)
+    }
+    .unwrap();
+    fixture.shared.borrow_mut().internal = Some(InternalDrag {
+        paths: vec![r"C:\source.jpg".into()],
+        excluded_virtual: false,
+        failed_paths: 0,
+    });
+    clear_repaints(&fixture, &requests);
+    unsafe {
+        fixture
+            .target
+            .DragEnter(&fixture.data, MODIFIERKEYS_FLAGS(0), point(), &mut output)
+    }
+    .unwrap();
+    assert!(!fixture.shared.borrow().external_drag_active);
+    assert!(requests.load(Ordering::Relaxed) > 0);
+    clear_repaints(&fixture, &requests);
+    unsafe { fixture.target.DragLeave() }.unwrap();
+    assert_eq!(requests.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn video_preview_external_drag_mirror_clears_on_drop_and_read_failure() {
+    for failed_paths in [false, true] {
+        let fixture = fixture(None, failed_paths);
+        *fixture.hit.borrow_mut() = Some(Hit::ExistingDropArea);
+        let requests = observe_repaints(&fixture);
+        let mut output = DROPEFFECT_COPY;
+        unsafe {
+            fixture
+                .target
+                .DragEnter(&fixture.data, MODIFIERKEYS_FLAGS(0), point(), &mut output)
+        }
+        .unwrap();
+        assert!(fixture.shared.borrow().external_drag_active);
+        clear_repaints(&fixture, &requests);
+        unsafe {
+            fixture
+                .target
+                .Drop(&fixture.data, MODIFIERKEYS_FLAGS(0), point(), &mut output)
+        }
+        .unwrap();
+        assert!(!fixture.shared.borrow().external_drag_active);
+        assert!(requests.load(std::sync::atomic::Ordering::Relaxed) > 0);
+        assert_eq!(fixture.shared.borrow().drops.len(), 1);
+    }
+}
+
+#[test]
 fn hover_860_external_callbacks_track_path_place_and_repaint_only_changes() {
     use std::sync::atomic::Ordering;
     let fixture = fixture(None, false);
@@ -763,7 +866,7 @@ fn hover_860_external_callbacks_track_path_place_and_repaint_only_changes() {
     assert_eq!(
         requests.load(Ordering::Relaxed),
         0,
-        "replacing the session on the same folder keeps the same hover"
+        "replacing the session on the same folder keeps both hover and external-drag state"
     );
 
     for (hit, hover, repaint) in [
@@ -820,11 +923,14 @@ fn hover_860_external_callbacks_track_path_place_and_repaint_only_changes() {
         }
         .unwrap();
         assert_eq!(fixture.shared.borrow().hover, hover);
+        assert!(fixture.shared.borrow().external_drag_active);
+        // DragOver does not replace the session: these wakes belong only to hover.
         assert_eq!(requests.load(Ordering::Relaxed) > 0, repaint);
     }
     clear_repaints(&fixture, &requests);
     unsafe { fixture.target.DragLeave() }.unwrap();
     assert!(fixture.shared.borrow().hover.is_none());
+    assert!(!fixture.shared.borrow().external_drag_active);
     assert!(requests.load(Ordering::Relaxed) > 0);
     clear_repaints(&fixture, &requests);
     unsafe { fixture.target.DragLeave() }.unwrap();
@@ -926,6 +1032,8 @@ fn hover_860_internal_and_rejected_sources_never_acquire_hover() {
                 place,
             });
             clear_repaints(&fixture, &requests);
+            let external_before = fixture.shared.borrow().external_drag_active;
+            let external = fixture.shared.borrow().internal.is_none();
             let mut output = if allows_copy {
                 DROPEFFECT_COPY
             } else {
@@ -938,7 +1046,14 @@ fn hover_860_internal_and_rejected_sources_never_acquire_hover() {
             }
             .unwrap();
             assert!(fixture.shared.borrow().hover.is_none());
-            assert_eq!(requests.load(Ordering::Relaxed), 0);
+            assert_eq!(fixture.shared.borrow().external_drag_active, external);
+            // Rejected external data still opens an OLE session and wakes ROOT
+            // once. Replacing that session at the next place changes no state.
+            assert_eq!(
+                requests.load(Ordering::Relaxed) > 0,
+                external_before != external,
+                "only the external-drag transition may wake ROOT without hover"
+            );
             clear_repaints(&fixture, &requests);
             unsafe {
                 fixture
@@ -947,6 +1062,7 @@ fn hover_860_internal_and_rejected_sources_never_acquire_hover() {
             }
             .unwrap();
             assert!(fixture.shared.borrow().hover.is_none());
+            assert_eq!(fixture.shared.borrow().external_drag_active, external);
             assert_eq!(requests.load(Ordering::Relaxed), 0);
         }
     }
@@ -963,6 +1079,7 @@ fn hover_860_rejection_and_missing_session_clear_previous_hover() {
     }
     .unwrap();
     assert!(fixture.shared.borrow().hover.is_some());
+    assert!(fixture.shared.borrow().external_drag_active);
     fixture.shared.borrow_mut().admission = Err("blocked".into());
     unsafe {
         fixture
@@ -971,7 +1088,12 @@ fn hover_860_rejection_and_missing_session_clear_previous_hover() {
     }
     .unwrap();
     assert!(fixture.shared.borrow().hover.is_none());
+    assert!(
+        fixture.shared.borrow().external_drag_active,
+        "admission rejection clears hover but does not finish the OLE session"
+    );
     unsafe { fixture.target.DragLeave() }.unwrap();
+    assert!(!fixture.shared.borrow().external_drag_active);
     fixture.shared.borrow_mut().hover = Some(DropHover {
         path: r"C:\stale".into(),
         place: DropPlace::Grid,
@@ -983,6 +1105,7 @@ fn hover_860_rejection_and_missing_session_clear_previous_hover() {
     }
     .unwrap();
     assert!(fixture.shared.borrow().hover.is_none());
+    assert!(!fixture.shared.borrow().external_drag_active);
 }
 
 /// A raw Shell object models the external source without a drag loop or any window.

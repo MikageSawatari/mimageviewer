@@ -189,7 +189,10 @@ fn full(backend: &mut eframe::HeadlessEpiIntegration, env: &mut App) {
 
 fn register_standalone(env: &mut App, ctx: &egui::Context) -> egui::ViewportId {
     ctx.set_embed_viewports(false);
-    let id = env.fullscreen_viewport_id();
+    // Linked-reader callers use this same registration fixture for a Detached output.
+    let output = env.proposed_shown_viewport_output();
+    env.claim_shown_viewport_output(output);
+    let id = output.viewport_id();
     ctx.run_ui(Default::default(), |_| {
         ctx.show_viewport_deferred(id, egui::ViewportBuilder::default(), |_, _| {});
     })
@@ -214,8 +217,14 @@ fn register_standalone(env: &mut App, ctx: &egui::Context) -> egui::ViewportId {
         |ui| env.capture_current_detached_viewport_registration(ui.ctx()),
     )
     .drop_without_applying_deltas();
-    env.fs_viewport_shown = true;
-    env.fs_viewport_presentation = Some(ViewerPresentation::Fullscreen);
+    if matches!(output, ShownViewportOutput::Standalone { .. }) {
+        assert!(
+            env.fullscreen_viewport_binding
+                .as_ref()
+                .is_some_and(|binding| binding.viewport_id() == id)
+        );
+    }
+    assert!(ctx.viewport_registration(id).is_some());
     id
 }
 
@@ -247,7 +256,7 @@ fn close_return_standalone_bookmark_navigation_survives_viewer_teardown() {
         eframe::ViewportCloseResponse::RetirementTransferred
     );
     assert!(env.fullscreen_idx.is_none());
-    assert!(!env.fs_viewport_shown);
+    assert!(!env.fs_viewport_output.is_some());
     assert!(env.fullscreen_viewport_binding.is_none());
     assert!(env.bookmark_view_state.is_none());
     assert!(matches!(
@@ -852,9 +861,8 @@ fn close_return_independent_loading_and_holdover_shell_close_preserve_main() {
                 let (owner, _) = active(&mut env, 94_010, target, None);
                 env.with_viewer_context_state(owner, |viewer| {
                     viewer.fullscreen_idx = None;
-                    viewer.fs_viewport_shown = shown;
-                    viewer.fs_viewport_presentation =
-                        shown.then_some(ViewerPresentation::DetachedWindow);
+                    viewer.fs_viewport_output =
+                        shown.then_some(ShownViewportOutput::Detached { window_id: 94_010 });
                     viewer.window_visible = false;
                 })
                 .unwrap();

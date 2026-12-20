@@ -193,12 +193,27 @@ impl MainDropTarget_Impl {
         self.session.borrow().clone()
     }
 
-    fn finish_session(&self) {
-        let old = self.session.borrow_mut().take();
+    /// The only session write boundary also publishes the external-drag mirror.
+    fn replace_session(&self, next: Option<Rc<DragSession>>) {
+        let external = next.as_ref().is_some_and(|session| session.external);
+        let old = self.session.replace(next);
+        let changed = {
+            let mut shared = self.shared.borrow_mut();
+            let changed = shared.external_drag_active != external;
+            shared.external_drag_active = external;
+            changed
+        };
+        if changed {
+            self.ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
         // Describe/Release can reenter COM; neither RefCell is borrowed here.
         if let Some(session) = old {
             session.describe(Description::Invalid);
         }
+    }
+
+    fn finish_session(&self) {
+        self.replace_session(None);
     }
 }
 
@@ -221,8 +236,8 @@ impl IDropTarget_Impl for MainDropTarget_Impl {
         let output = unsafe { output.as_mut() }.ok_or(E_INVALIDARG)?;
         let allows_copy = output.0 & DROPEFFECT_COPY.0 != 0;
         *output = DROPEFFECT_NONE;
-        self.finish_session();
         let Some(data) = data.as_ref() else {
+            self.finish_session();
             self.set_hover(None);
             return Err(E_INVALIDARG.into());
         };
@@ -232,8 +247,7 @@ impl IDropTarget_Impl for MainDropTarget_Impl {
             allows_copy,
             internal,
         ));
-        let old = self.session.borrow_mut().replace(session.clone());
-        drop(old);
+        self.replace_session(Some(session.clone()));
         let (decision, _) = self.evaluate(&session, *point, keys.0, false);
         *output = effect(&decision);
         let point = POINT {
@@ -287,7 +301,10 @@ impl IDropTarget_Impl for MainDropTarget_Impl {
         let output = unsafe { output.as_mut() }.ok_or(E_INVALIDARG)?;
         *output = DROPEFFECT_NONE;
         self.set_hover(None);
-        let data = data.as_ref().ok_or(E_INVALIDARG)?;
+        let Some(data) = data.as_ref() else {
+            self.finish_session();
+            return Err(E_INVALIDARG.into());
+        };
         if let Some(session) = self.session() {
             let (decision, internal) = self.evaluate(&session, *point, keys.0, true);
             self.describe_decision(&session, &decision);

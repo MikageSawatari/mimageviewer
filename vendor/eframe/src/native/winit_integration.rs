@@ -30,6 +30,46 @@ pub fn sleep_if_invisible_or_minimized(window: Option<&Window>) {
     }
 }
 
+/// Preserve the old pass-window policy: absent native windows do not throttle.
+/// Only a hidden/minimized pass needs to look for visible immediate descendants.
+/// The adapter returns None for a viewport without a native window.
+pub(super) fn pass_draws_visible_window<T>(
+    viewports: &egui::OrderedViewportIdMap<T>,
+    id: ViewportId,
+    structure: impl Fn(&T) -> (egui::ViewportIdPair, egui::ViewportClass) + Copy,
+    native_visible: impl Fn(&T) -> Option<bool> + Copy,
+) -> bool {
+    let Some(viewport) = viewports.get(&id) else { return true; };
+    native_visible(viewport) != Some(false)
+        || immediate_descendant_has_visible_window(viewports, id, structure, native_visible)
+}
+
+fn immediate_descendant_has_visible_window<T>(
+    viewports: &egui::OrderedViewportIdMap<T>,
+    id: ViewportId,
+    structure: impl Fn(&T) -> (egui::ViewportIdPair, egui::ViewportClass) + Copy,
+    native_visible: impl Fn(&T) -> Option<bool> + Copy,
+) -> bool {
+    viewports.values().any(|child| {
+        let (ids, class) = structure(child);
+        ids.this != id && ids.parent == id && class == egui::ViewportClass::Immediate
+            && (native_visible(child) == Some(true)
+                || immediate_descendant_has_visible_window(viewports, ids.this, structure, native_visible))
+    })
+}
+
+pub(super) fn full_pass_should_sleep(draws_visible_window: bool) -> bool {
+    !draws_visible_window
+}
+
+/// Full passes use the same native visibility answer as scheduling.
+pub(super) fn sleep_after_full_pass(draws_visible_window: bool) {
+    if full_pass_should_sleep(draws_visible_window) {
+        profiling::scope!("minimized_sleep");
+        std::thread::sleep(core::time::Duration::from_millis(10));
+    }
+}
+
 /// Does the pass show an [`egui::EmbeddedView`] below egui's surface?
 ///
 /// Such a view only shows if the surface keeps its alpha.
@@ -116,6 +156,11 @@ pub trait WinitApp {
     fn egui_ctx(&self) -> Option<&egui::Context>;
 
     fn window(&self, window_id: WindowId) -> Option<Arc<Window>>;
+
+    /// Whether this pass avoids hidden-window throttling/sleep. A missing pass
+    /// HWND keeps the legacy unthrottled policy; missing descendant HWNDs do not
+    /// count as visible windows.
+    fn pass_draws_visible_window(&self, window_id: WindowId) -> bool;
 
     fn window_id_from_viewport_id(&self, id: ViewportId) -> Option<WindowId>;
 
@@ -291,5 +336,68 @@ pub(crate) fn on_accesskit_window_event(
             // so there's no need to repaint.
             EventResult::Wait
         }
+    }
+}
+
+#[cfg(test)]
+mod section1119_tests {
+    use super::*;
+    use egui::{ViewportClass, ViewportIdPair};
+
+    struct NativeViewport {
+        ids: ViewportIdPair,
+        class: ViewportClass,
+        // None means no HWND, independent of metadata visibility.
+        native: Option<(bool, bool)>,
+        metadata: egui::ViewportInfo,
+    }
+
+    #[test]
+    fn section1119_pass_tree_uses_native_immediate_descendants() {
+        let root = ViewportId::ROOT;
+        let child = ViewportId::from_hash_of("child");
+        let grandchild = ViewportId::from_hash_of("grandchild");
+        let deferred = ViewportId::from_hash_of("deferred");
+        let deferred_child = ViewportId::from_hash_of("deferred-child");
+        let mut tree = egui::OrderedViewportIdMap::default();
+        for (id, parent, class, native) in [
+            (root, root, ViewportClass::Root, Some((true, true))),
+            (child, root, ViewportClass::Immediate, Some((false, false))),
+            (grandchild, child, ViewportClass::Immediate, Some((true, false))),
+            (deferred, root, ViewportClass::Deferred, Some((false, false))),
+            (deferred_child, deferred, ViewportClass::Immediate, Some((true, false))),
+        ] {
+            tree.insert(id, NativeViewport {
+                ids: ViewportIdPair { this: id, parent }, class, native,
+                metadata: egui::ViewportInfo { minimized: Some(false), occluded: Some(false), ..Default::default() },
+            });
+        }
+        let describe = |vp: &NativeViewport| (vp.ids, vp.class);
+        let reads = std::cell::RefCell::new(Vec::new());
+        let native = |vp: &NativeViewport| {
+            reads.borrow_mut().push(vp.ids.this);
+            vp.native.map(|(visible, minimized)| visible && !minimized)
+        };
+        assert!(pass_draws_visible_window(&tree, root, describe, native)); // immediate grandchild
+        assert_eq!(reads.borrow().iter().filter(|id| **id == root).count(), 1);
+        assert!(!reads.borrow().contains(&deferred));
+        assert!(!reads.borrow().contains(&deferred_child));
+        reads.borrow_mut().clear();
+        tree.remove(&grandchild);
+        assert!(!pass_draws_visible_window(&tree, root, describe, native)); // deferred branch excluded
+        assert!(pass_draws_visible_window(&tree, deferred, describe, native));
+        assert_eq!(tree[&child].metadata.visible(), Some(true));
+        tree.get_mut(&child).unwrap().native = None;
+        assert!(!pass_draws_visible_window(&tree, root, describe, native)); // no HWND
+        tree.get_mut(&child).unwrap().native = Some((true, false));
+        assert!(pass_draws_visible_window(&tree, root, describe, native));
+        tree.remove(&child);
+        assert!(!pass_draws_visible_window(&tree, root, describe, native)); // last visible child retired
+        tree.get_mut(&root).unwrap().native = None;
+        assert!(pass_draws_visible_window(&tree, root, describe, native)); // absent pass HWND is unthrottled
+        assert!(!full_pass_should_sleep(pass_draws_visible_window(&tree, root, describe, native)));
+        tree.remove(&root);
+        assert!(pass_draws_visible_window(&tree, root, describe, native)); // absent pass mapping too
+        assert!(!full_pass_should_sleep(pass_draws_visible_window(&tree, root, describe, native)));
     }
 }

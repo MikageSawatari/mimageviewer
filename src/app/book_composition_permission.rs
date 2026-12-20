@@ -1087,6 +1087,26 @@ impl App {
             );
         }
     }
+    /// The request remains with the existing presentation-permission owner.
+    #[cfg(windows)]
+    pub(super) fn book_detached_still_resume_pending(
+        &self,
+        window_id: u64,
+        command_activation: u64,
+    ) -> bool {
+        let intent = match &self.book_composition_permission.open {
+            OpenPermission::Checking { intent, .. }
+            | OpenPermission::Ready { intent, .. }
+            | OpenPermission::Resuming { intent, .. } => intent,
+            _ => return false,
+        };
+        intent.context_id == self.spread_shift_context_id().serial()
+            && intent.items_generation == self.items_generation
+            && matches!(&intent.route, BookTargetRoute::FullscreenOpen { viewer_adoption, .. }
+                if viewer_adoption.resume_detached_still_window() == Some(window_id)
+                    && viewer_adoption.resume_detached_still_command_activation() == Some(command_activation))
+    }
+
     #[cfg(test)]
     pub(crate) fn presentation_demand_count_for_test(&self) -> usize {
         self.book_composition_permission.occurrences.len()
@@ -2223,8 +2243,33 @@ impl App {
             }
             _ => None,
         };
+        let same_resume_owner = |left: &BookTargetRoute, right: &BookTargetRoute| {
+            #[cfg(windows)]
+            {
+                let resume_owner = |route: &BookTargetRoute| match route {
+                    BookTargetRoute::FullscreenOpen {
+                        viewer_adoption, ..
+                    } => viewer_adoption
+                        .resume_detached_still_window()
+                        .map(|window_id| {
+                            (
+                                window_id,
+                                viewer_adoption.resume_detached_still_command_activation(),
+                            )
+                        }),
+                    _ => None,
+                };
+                resume_owner(left) == resume_owner(right)
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = (left, right);
+                true
+            }
+        };
         if let Some(accepted) = captured {
-            if accepted.context_id == intent.context_id
+            if same_resume_owner(&accepted.route, &intent.route)
+                && accepted.context_id == intent.context_id
                 && accepted.items_generation == intent.items_generation
                 && accepted.idx == intent.idx
                 && accepted.history_trigger == intent.history_trigger
@@ -2234,7 +2279,7 @@ impl App {
             }
         }
         let demand = intent.presentation_demand(self.book_target_presentation_demand(idx));
-        if matches!(&self.book_composition_permission.open, OpenPermission::Ready { intent: accepted, candidates } | OpenPermission::Resuming { intent: accepted, candidates } if accepted.context_id == intent.context_id && accepted.items_generation == intent.items_generation && accepted.idx == intent.idx && accepted.history_trigger == intent.history_trigger && accepted.landing == intent.landing && candidates.iter().map(|candidate| candidate.occurrence()).eq(demand.iter().copied()))
+        if matches!(&self.book_composition_permission.open, OpenPermission::Ready { intent: accepted, candidates } | OpenPermission::Resuming { intent: accepted, candidates } if same_resume_owner(&accepted.route, &intent.route) && accepted.context_id == intent.context_id && accepted.items_generation == intent.items_generation && accepted.idx == intent.idx && accepted.history_trigger == intent.history_trigger && accepted.landing == intent.landing && candidates.iter().map(|candidate| candidate.occurrence()).eq(demand.iter().copied()))
         {
             if self.book_composition.is_pending() {
                 return super::ActionRouteResult::new(true, super::ActionAdmission::Accepted);

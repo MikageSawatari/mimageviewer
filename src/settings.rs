@@ -5883,6 +5883,9 @@ pub struct Settings {
     /// 動画サムネイルを示す目印。既定は従来どおり中央の再生アイコン。
     #[serde(default)]
     pub video_thumbnail_indicator: VideoThumbnailIndicator,
+    /// 一覧の動画セルにマウスを止めると、音声なしでプレビュー再生する。
+    #[serde(default = "default_true")]
+    pub thumb_video_hover_preview: bool,
     /// 音声の代表画像に重ねる目印。無画像時の音楽アイコンは常に表示する。
     #[serde(default)]
     pub audio_thumbnail_indicator: AudioThumbnailIndicator,
@@ -9261,6 +9264,7 @@ impl Default for Settings {
             subfolder_expansion_filter_size_preset: None,
             grid_display_order: GridDisplayOrder::default(),
             video_thumbnail_indicator: VideoThumbnailIndicator::default(),
+            thumb_video_hover_preview: true,
             audio_thumbnail_indicator: AudioThumbnailIndicator::default(),
             thumb_px: default_thumb_px(),
             text_preview_scale: default_text_preview_scale(),
@@ -16592,6 +16596,23 @@ mod tests {
         );
         loaded.sanitize();
         assert_eq!(loaded.fullscreen_side_panel_mode, FsSidePanelMode::Hover);
+    }
+
+    #[test]
+    fn thumb_video_hover_preview_defaults_on_and_preserves_explicit_choice() {
+        assert!(Settings::default().thumb_video_hover_preview);
+        let legacy: Settings = serde_json::from_str("{}").unwrap();
+        assert!(legacy.thumb_video_hover_preview);
+        for enabled in [false, true] {
+            let loaded: Settings = serde_json::from_value(serde_json::json!({
+                "thumb_video_hover_preview": enabled
+            }))
+            .unwrap();
+            assert_eq!(loaded.thumb_video_hover_preview, enabled);
+            let roundtrip: Settings =
+                serde_json::from_value(serde_json::to_value(loaded).unwrap()).unwrap();
+            assert_eq!(roundtrip.thumb_video_hover_preview, enabled);
+        }
     }
 
     #[test]

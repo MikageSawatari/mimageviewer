@@ -1923,8 +1923,12 @@ fn section1676_linked_f12_returns_main_level_and_preserves_same_archive_sibling(
     };
     let before = app.with_viewer_context_state(sibling, snapshot).unwrap();
     app.viewer_presentation = ViewerPresentation::DetachedWindow;
-    app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
-    app.fs_viewport_shown = true;
+    app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+        window_id: app
+            .detached_viewer_window_id()
+            .or_else(|| app.active_detached_window_id())
+            .expect("fixture owns detached output"),
+    });
     app.handle_fullscreen_close_request_immediate();
     settle(&mut app, &ctx);
     assert_returned(&app, &[], "A/");
@@ -3006,8 +3010,10 @@ fn section1676_pending_main_live_return_preserves_newly_active_sibling_session()
             viewer.selected,
             viewer.fullscreen_idx,
             viewer.grid_scroll.offset(),
-            viewer.fs_viewport_shown,
-            viewer.fs_viewport_presentation,
+            viewer.fs_viewport_output.is_some(),
+            viewer
+                .fs_viewport_output
+                .map(|output| output.presentation()),
             viewer.viewer_presentation,
             viewer.zip_nav.as_ref().unwrap().current().to_vec(),
         )

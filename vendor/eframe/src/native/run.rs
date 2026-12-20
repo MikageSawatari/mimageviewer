@@ -479,16 +479,20 @@ impl<T: WinitApp> WinitAppWrapper<T> {
         }
     }
 
-    fn window_is_invisible_or_minimized(&self, window_id: WindowId) -> bool {
-        self.winit_app
-            .window(window_id)
-            .is_some_and(|window| is_invisible_or_minimized(&window))
+    fn schedule_repaint(&mut self, window_id: WindowId, when: Instant) {
+        let hidden = !self.winit_app.pass_draws_visible_window(window_id);
+        self.render_scheduler.schedule_repaint(window_id, when, hidden, Instant::now());
     }
 
-    fn schedule_repaint(&mut self, window_id: WindowId, when: Instant) {
-        let hidden = self.window_is_invisible_or_minimized(window_id);
-        self.render_scheduler
-            .schedule_repaint(window_id, when, hidden, Instant::now());
+    fn handle_repaint_next(&mut self, window_id: WindowId, paint_origin: Option<WindowId>, now: Instant) {
+        if paint_origin.is_some_and(|origin| origin != window_id)
+            && let Some(parent) = self.winit_app.render_target(window_id)
+        {
+            let hidden = !self.winit_app.pass_draws_visible_window(window_id);
+            self.render_scheduler.promote_immediate_child(parent.into(), hidden, now);
+        } else {
+            self.schedule_repaint(window_id, now);
+        }
     }
 
     fn handle_event_result(
@@ -532,16 +536,7 @@ impl<T: WinitApp> WinitAppWrapper<T> {
                 }
                 EventResult::RepaintNext(window_id) => {
                     log::trace!("RepaintNext of {window_id:?}",);
-                    let now = Instant::now();
-                    if paint_origin.is_some_and(|origin| origin != window_id)
-                        && let Some(parent) = self.winit_app.render_target(window_id)
-                    {
-                        let hidden = self.window_is_invisible_or_minimized(window_id);
-                        self.render_scheduler
-                            .promote_immediate_child(parent.into(), hidden, now);
-                    } else {
-                        self.schedule_repaint(window_id, now);
-                    }
+                    self.handle_repaint_next(window_id, paint_origin, Instant::now());
                     event_result
                 }
                 EventResult::RepaintAt(window_id, repaint_time) => {
@@ -1098,6 +1093,53 @@ mod tests {
         assert!(scheduler.claim_next_outer(epoch).is_none());
         let next_epoch = scheduler.begin_outer_phase();
         assert!(scheduler.claim_next_outer(next_epoch).is_some());
+    }
+
+    #[test]
+    fn section1119_missing_pass_window_preserves_unthrottled_policy() {
+        let now = Instant::now();
+        let tree = egui::OrderedViewportIdMap::<()>::default();
+        let eligible = super::super::winit_integration::pass_draws_visible_window(
+            &tree, egui::ViewportId::ROOT, |_: &()| {
+                (egui::ViewportIdPair::from_self_and_parent(egui::ViewportId::ROOT, egui::ViewportId::ROOT), egui::ViewportClass::Root)
+            }, |_| None,
+        );
+        for promoted in [false, true] {
+            let mut scheduler = TestScheduler::default();
+            if promoted {
+                scheduler.promote_immediate_child(target(1, 11, 1), !eligible, now);
+            } else {
+                scheduler.schedule_repaint(1, now, !eligible, now);
+            }
+            assert_eq!(scheduler.next_repaint_time(), Some(now));
+        }
+    }
+
+    #[test]
+    fn section1119_direct_and_promoted_requests_share_throttle_policy() {
+        let now = Instant::now();
+        for visible in [false, true] {
+            for promoted in [false, true] {
+                let mut scheduler = TestScheduler::default();
+                if promoted {
+                    scheduler.promote_immediate_child(target(1, 11, 1), !visible, now);
+                } else {
+                    scheduler.schedule_repaint(1, now, !visible, now);
+                }
+                assert_eq!(scheduler.next_repaint_time(), Some(if visible {
+                    now
+                } else {
+                    now + INVISIBLE_WINDOW_REPAINT_INTERVAL
+                }));
+            }
+        }
+        let mut scheduler = TestScheduler::default();
+        let later = now + Duration::from_secs(5);
+        scheduler.schedule_repaint(1, later, true, now);
+        assert_eq!(scheduler.next_repaint_time(), Some(later));
+        scheduler.schedule_repaint(1, now, false, now);
+        scheduler.schedule_repaint(1, later, true, now);
+        assert_eq!(scheduler.next_repaint_time(), Some(now));
     }
 
     #[test]
@@ -1785,4 +1827,68 @@ pub enum EframePumpStatus {
 
     /// The exit code for the application
     Exit(i32),
+}
+
+#[cfg(test)]
+mod section1119_wiring_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::sync::Arc;
+    use winit::window::Window;
+
+    struct FakeApp {
+        visible_child: bool,
+        queries: RefCell<Vec<WindowId>>,
+        targets: RefCell<Vec<WindowId>>,
+    }
+    impl WinitApp for FakeApp {
+        fn egui_ctx(&self) -> Option<&egui::Context> { None }
+        fn window(&self, _: WindowId) -> Option<Arc<Window>> { None }
+        fn window_id_from_viewport_id(&self, _: egui::ViewportId) -> Option<WindowId> { None }
+        fn pass_draws_visible_window(&self, id: WindowId) -> bool {
+            self.queries.borrow_mut().push(id);
+            self.visible_child
+        }
+        fn render_target(&self, id: WindowId) -> Option<RenderTarget> {
+            self.targets.borrow_mut().push(id);
+            Some(RenderTarget { window_id: id, viewport_id: egui::ViewportId::ROOT,
+                surface_generation: 1, size: winit::dpi::PhysicalSize::new(640, 480) })
+        }
+        fn save(&mut self) {}
+        fn save_and_destroy(&mut self) {}
+        fn run_ui_and_paint(&mut self, _: &ActiveEventLoop, _: WindowId, _: PassMode) -> crate::Result<EventResult> { unreachable!() }
+        fn suspended(&mut self, _: &ActiveEventLoop) -> crate::Result<EventResult> { unreachable!() }
+        fn resumed(&mut self, _: &ActiveEventLoop) -> crate::Result<EventResult> { unreachable!() }
+        fn device_event(&mut self, _: &ActiveEventLoop, _: winit::event::DeviceId, _: winit::event::DeviceEvent) -> crate::Result<EventResult> { unreachable!() }
+        fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: winit::event::WindowEvent) -> crate::Result<EventResult> { unreachable!() }
+        #[cfg(feature = "accesskit")]
+        fn on_accesskit_event(&mut self, _: egui_winit::accesskit_winit::Event) -> crate::Result<EventResult> { unreachable!() }
+    }
+
+    #[test]
+    fn section1119_wrapper_queries_parent_for_direct_and_promoted_repaint() {
+        let parent = WindowId::from(111901);
+        let child = WindowId::from(111902);
+        for visible_child in [false, true] {
+            for promoted in [false, true] {
+                let mut wrapper = WinitAppWrapper::new(FakeApp { visible_child, queries: Default::default(), targets: Default::default() }, true, false);
+                let before = Instant::now();
+                if promoted {
+                    wrapper.handle_repaint_next(parent, Some(child), before);
+                } else {
+                    wrapper.schedule_repaint(parent, before);
+                }
+                let after = Instant::now();
+                let deadline = wrapper.render_scheduler.next_repaint_time().unwrap();
+                if visible_child {
+                    assert_eq!(deadline, before);
+                } else {
+                    assert!(deadline >= before + INVISIBLE_WINDOW_REPAINT_INTERVAL);
+                    assert!(deadline <= after + INVISIBLE_WINDOW_REPAINT_INTERVAL);
+                }
+                assert_eq!(*wrapper.winit_app.queries.borrow(), vec![parent]);
+                assert_eq!(*wrapper.winit_app.targets.borrow(), if promoted { vec![parent] } else { vec![] });
+            }
+        }
+    }
 }

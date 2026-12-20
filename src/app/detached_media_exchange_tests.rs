@@ -542,8 +542,8 @@ fn run_maintenance_independence_after_live_fork(reactivate: bool) {
         })
         .unwrap();
     let globals = (
-        app.fs_viewport_shown,
-        app.fs_viewport_presentation,
+        app.fs_viewport_output.is_some(),
+        app.fs_viewport_output.map(|output| output.presentation()),
         app.fs_viewport_generation,
         app.detached_viewer_borderless_fullscreen,
         app.detached_viewer_restore_placement,
@@ -634,8 +634,8 @@ fn run_maintenance_independence_after_live_fork(reactivate: bool) {
         );
         assert_eq!(
             (
-                app.fs_viewport_shown,
-                app.fs_viewport_presentation,
+                app.fs_viewport_output.is_some(),
+                app.fs_viewport_output.map(|output| output.presentation()),
                 app.fs_viewport_generation,
                 app.detached_viewer_borderless_fullscreen,
                 app.detached_viewer_restore_placement,
@@ -782,8 +782,12 @@ fn independent_media_exchange_deferred_reopen_keeps_session_and_explicit_f12() {
             app.with_viewer_context(c, |owner| {
                 owner.open_fullscreen_from_fs_navigation(&ctx, 2, HistoryTrigger::UserChosen);
                 let b = owner.detached_viewer_window_id().unwrap();
-                owner.fs_viewport_shown = true;
-                owner.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+                owner.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+                    window_id: owner
+                        .detached_viewer_window_id()
+                        .or_else(|| owner.active_detached_window_id())
+                        .expect("fixture owns detached output"),
+                });
                 owner.close_fullscreen_for_folder_nav_reopen();
                 assert_eq!(owner.detached_viewer_window_id(), Some(b));
                 assert!(owner.fullscreen_idx.is_none());
@@ -1105,8 +1109,8 @@ fn run_late_manual_case(
     let d_session = format!("{:?}", app.active_detached_session);
     let d_runtime = app.detached_window_manager.runtime(d).unwrap().clone();
     let d_globals = (
-        app.fs_viewport_shown,
-        app.fs_viewport_presentation,
+        app.fs_viewport_output.is_some(),
+        app.fs_viewport_output.map(|output| output.presentation()),
         app.fs_viewport_generation,
         app.detached_viewer_borderless_fullscreen,
         app.detached_viewer_restore_placement,
@@ -1216,8 +1220,8 @@ fn run_late_manual_case(
     );
     assert_eq!(
         (
-            app.fs_viewport_shown,
-            app.fs_viewport_presentation,
+            app.fs_viewport_output.is_some(),
+            app.fs_viewport_output.map(|output| output.presentation()),
             app.fs_viewport_generation,
             app.detached_viewer_borderless_fullscreen,
             app.detached_viewer_restore_placement,
@@ -1339,8 +1343,8 @@ fn run_late_manual_case(
     );
     assert_eq!(
         (
-            app.fs_viewport_shown,
-            app.fs_viewport_presentation,
+            app.fs_viewport_output.is_some(),
+            app.fs_viewport_output.map(|output| output.presentation()),
             app.fs_viewport_generation,
             app.detached_viewer_borderless_fullscreen,
             app.detached_viewer_restore_placement,

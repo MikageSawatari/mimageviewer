@@ -49,7 +49,7 @@ fn light_v6_method_serde_and_helpers_preserve_released_values() {
 
 #[test]
 fn light_v6_final_ai_key_separates_models_but_shares_compose_variants() {
-    let app = App::default();
+    let app = crate::app::setup_app_for_test();
     let mut params = crate::adjustment::AdjustParams::default();
     let snapshot = app.mangajanai_addon.snapshot();
     let key = |params: &crate::adjustment::AdjustParams| {
@@ -83,7 +83,7 @@ fn light_v6_final_composite_hash_tracks_only_its_model_availability() {
             Admission, ClosedReason, SuspensionReason, TicketState, test_ticket_for_kind_for_test,
         },
     };
-    let app = App::default();
+    let app = crate::app::setup_app_for_test();
     let (sana, _) = test_ticket_for_kind_for_test(TicketState::Waiting, AiColorizeInputKind::Sana);
     let (v6, _) = test_ticket_for_kind_for_test(TicketState::Waiting, AiColorizeInputKind::LightV6);
     assert!(

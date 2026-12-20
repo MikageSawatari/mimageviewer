@@ -70,7 +70,7 @@ impl App {
             },
             |ctx| self.keep_fullscreen_viewport_alive(ctx),
         ));
-        assert!(self.fs_viewport_shown);
+        assert!(self.fs_viewport_output.is_some());
         assert!(!output.viewport_output.values().any(|output| {
             output
                 .commands
@@ -1760,8 +1760,12 @@ pub(super) mod rar_boundary_tests {
             assert!(owner.viewer_session_is_detached());
             // Model an already shown F12/independent host, as in the existing
             // detached Ctrl-nav fixtures. No native window is created here.
-            owner.fs_viewport_shown = true;
-            owner.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+            owner.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+                window_id: owner
+                    .detached_viewer_window_id()
+                    .or_else(|| owner.active_detached_window_id())
+                    .expect("fixture owns detached output"),
+            });
             assert!(!owner.fullscreen_context_navigation_in_progress());
             owner.boundary_advance_rar_input_for_test(&ctx, input);
             rar_boundary_settle(owner, &ctx);
@@ -2117,8 +2121,7 @@ pub(super) mod rar_boundary_tests {
             assert_eq!(sibling_binding.map(|(id, _)| id), Some(sibling));
             let sibling_before = app.with_viewer_context(sibling, snapshot).unwrap();
             app.with_viewer_context(context, |owner| {
-                owner.fs_viewport_shown = true;
-                owner.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+                owner.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached { window_id: owner.detached_viewer_window_id().or_else(|| owner.active_detached_window_id()).expect("fixture owns detached output") });
                 owner.mark_active_detached_viewport_rendered(&ctx);
                 // Reach A's final display unit through the actual page handler.
                 for page in 1..4 {
@@ -2488,8 +2491,7 @@ pub(super) mod rar_boundary_tests {
             .with_viewer_context(sibling, |owner| rar_boundary_context_snapshot(owner))
             .unwrap();
         app.with_active_viewer_context(|owner| {
-            owner.fs_viewport_shown = true;
-            owner.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+            owner.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached { window_id: owner.detached_viewer_window_id().or_else(|| owner.active_detached_window_id()).expect("fixture owns detached output") });
             // This fixture starts with A already displayed, matching the RAR
             // fixture's established host rather than an initial-open shell.
             owner.mark_active_detached_viewport_rendered(&ctx);
@@ -3381,8 +3383,12 @@ pub(super) mod rar_boundary_tests {
             app.set_detached_window_binding_for_test(Some(10660));
             app.begin_active_detached_session(10660, DetachedSource::Image);
             app.update_detached_window_runtime_flags(10660, true, "section1066_fixture");
-            app.fs_viewport_shown = true;
-            app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+            app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+                window_id: app
+                    .detached_viewer_window_id()
+                    .or_else(|| app.active_detached_window_id())
+                    .expect("fixture owns detached output"),
+            });
             assert!(!app.detached_physical_folder_nav_available());
         }
         assert!(env.app.main_folder_history_available());
@@ -3722,7 +3728,7 @@ pub(super) mod rar_boundary_tests {
                     section1066_assert_source(app, &source, &stack);
                 }
                 if linked_f12 {
-                    assert!(app.fs_viewport_shown);
+                    assert!(app.fs_viewport_output.is_some());
                     assert!(app.detached_active_window_alive_wanted());
                     assert_eq!(app.detached_viewer_window_id(), Some(10660));
                     assert_eq!(app.viewer_presentation, ViewerPresentation::DetachedWindow);

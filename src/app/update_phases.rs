@@ -2432,7 +2432,7 @@ impl App {
                             ),
                             (
                                 "fs_viewport_shown",
-                                serde_json::Value::from(self.fs_viewport_shown),
+                                serde_json::Value::from(self.fs_viewport_output.is_some()),
                             ),
                         ],
                     );
