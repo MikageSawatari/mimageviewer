@@ -6,6 +6,41 @@ mod identity_tests {
     use super::*;
 
     #[test]
+    fn passive_runtime_cannot_be_claimed_until_resume() {
+        for passive in [
+            super::super::DetachedWindowState::Parked,
+            super::super::DetachedWindowState::ParkedLive,
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            let window_id = 116527;
+            app.begin_mounted_detached_session_for_test(
+                window_id,
+                super::super::DetachedSource::Image,
+            );
+            app.transition_detached_window_state(
+                window_id,
+                super::super::DetachedWindowState::Active,
+                "claim_test_active",
+            );
+            app.transition_detached_window_state(window_id, passive, "claim_test_passive");
+            assert_eq!(app.detached_window_state(window_id), Some(passive));
+            let output = ShownViewportOutput::Detached { window_id };
+            app.claim_shown_viewport_output(output);
+            assert!(
+                app.fs_viewport_output.is_none(),
+                "passive output belongs to its passive renderer"
+            );
+            app.transition_detached_window_state(
+                window_id,
+                super::super::DetachedWindowState::Resuming,
+                "claim_test_resume",
+            );
+            app.claim_shown_viewport_output(output);
+            assert!(app.fs_viewport_output.unwrap().same_output(&output));
+        }
+    }
+
+    #[test]
     fn conflicting_claim_retains_unreleased_output_and_bounds_diagnostics() {
         let mut app = crate::app::setup_app_for_test();
         let old = ShownViewportOutput::Standalone {
@@ -192,10 +227,15 @@ impl App {
         }
         let eligible = match output {
             ShownViewportOutput::Detached { window_id } => {
-                self.detached_window_manager
-                    .reusable_session_lease(window_id)
-                    && (self.detached_viewer_window_id() == Some(window_id)
-                        || self.active_detached_window_id() == Some(window_id))
+                matches!(
+                    self.detached_window_state(window_id),
+                    Some(
+                        super::DetachedWindowState::Opening
+                            | super::DetachedWindowState::Resuming
+                            | super::DetachedWindowState::Active
+                    )
+                ) && (self.detached_viewer_window_id() == Some(window_id)
+                    || self.active_detached_window_id() == Some(window_id))
             }
             ShownViewportOutput::Standalone { owner, .. } => {
                 owner == self.projected_viewer_context_id()
@@ -270,6 +310,28 @@ impl App {
         })
     }
 
+    /// Consume one exact standalone lifetime after hide or retirement. Teardown may
+    /// have set its recreate request after the caller captured the output identity.
+    pub(crate) fn release_shown_standalone_output(
+        &mut self,
+        expected: ShownViewportOutput,
+        force_recreate: bool,
+    ) {
+        if let Some(ShownViewportOutput::Standalone {
+            recreate_after_hide,
+            ..
+        }) = self.fs_viewport_output
+            && self
+                .fs_viewport_output
+                .is_some_and(|current| current.same_output(&expected))
+        {
+            self.fs_viewport_output = None;
+            if recreate_after_hide || force_recreate {
+                self.fs_viewport_generation = self.fs_viewport_generation.wrapping_add(1);
+            }
+        }
+    }
+
     /// Retirement never renders a hidden viewport or reacquires a registration.
     pub(super) fn release_retiring_context_output(
         &mut self,
@@ -283,11 +345,7 @@ impl App {
             ShownViewportOutput::Detached { window_id } if Some(window_id) == window => {
                 self.fs_viewport_output = None;
             }
-            ShownViewportOutput::Standalone {
-                owner: id,
-                recreate_after_hide,
-                ..
-            } if id == owner => {
+            ShownViewportOutput::Standalone { owner: id, .. } if id == owner => {
                 if self
                     .fullscreen_viewport_binding
                     .as_ref()
@@ -295,10 +353,7 @@ impl App {
                 {
                     self.transfer_fullscreen_viewport_retirement();
                 }
-                self.fs_viewport_output = None;
-                if recreate_after_hide {
-                    self.fs_viewport_generation = self.fs_viewport_generation.wrapping_add(1);
-                }
+                self.release_shown_standalone_output(output, false);
             }
             _ => {}
         }

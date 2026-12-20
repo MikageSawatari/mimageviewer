@@ -74501,39 +74501,45 @@ mod still_window_mode_key_tests {
 
     #[test]
     fn active_to_passive_handoff_preserves_live_registered_hwnd() {
-        let mut app = setup_app();
-        app.set_detached_window_binding_for_test(Some(42));
-        app.detached_window_hwnd_set(42, 0x4200);
-        app.detached_window_hwnd_set(77, 0x7700);
-        app.set_detached_window_live_hwnds_for_test([0x4200, 0x7700]);
-        app.begin_active_detached_session(42, DetachedSource::Image);
-        app.transition_detached_window_state(42, DetachedWindowState::Active, "test_handoff");
-        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
-            window_id: app
-                .detached_viewer_window_id()
-                .or_else(|| app.active_detached_window_id())
-                .expect("fixture owns detached output"),
-        });
-        app.cursor_last_activity = Some(std::time::Instant::now());
-        app.cursor_hide_reason = Some(crate::ui_fullscreen::FsCursorHide::Idle);
+        for has_session in [true, false] {
+            let mut app = setup_app();
+            app.set_detached_window_binding_for_test(Some(42));
+            app.detached_window_hwnd_set(42, 0x4200);
+            app.detached_window_hwnd_set(77, 0x7700);
+            app.set_detached_window_live_hwnds_for_test([0x4200, 0x7700]);
+            app.begin_active_detached_session(42, DetachedSource::Image);
+            app.transition_detached_window_state(42, DetachedWindowState::Active, "test_handoff");
+            app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+                window_id: app
+                    .detached_viewer_window_id()
+                    .or_else(|| app.active_detached_window_id())
+                    .expect("fixture owns detached output"),
+            });
+            app.cursor_last_activity = Some(std::time::Instant::now());
+            app.cursor_hide_reason = Some(crate::ui_fullscreen::FsCursorHide::Idle);
 
-        app.handoff_active_detached_viewport_to_passive("test_handoff");
+            if !has_session {
+                app.active_detached_session = None;
+            }
+            app.handoff_active_detached_viewport_to_passive(42, "test_handoff");
+            assert!(app.fs_viewport_output.is_none());
 
-        assert_eq!(
-            app.detached_window_hwnd_alive_for_window_id(42),
-            Some(0x4200),
-            "active->passive handoff keeps the same live OS window registered"
-        );
-        assert_eq!(
-            app.detached_image_window_cursor_show_pending,
-            vec![42],
-            "handoff must schedule one cursor-visible command for the same passive viewport"
-        );
-        assert_eq!(app.cursor_last_activity, None);
-        assert!(
-            !app.cursor_hidden(),
-            "active viewer auto-hide state must not leak into the passive or next viewer"
-        );
+            assert_eq!(
+                app.detached_window_hwnd_alive_for_window_id(42),
+                Some(0x4200),
+                "active->passive handoff keeps the same live OS window registered"
+            );
+            assert_eq!(
+                app.detached_image_window_cursor_show_pending,
+                vec![42],
+                "handoff must schedule one cursor-visible command for the same passive viewport"
+            );
+            assert_eq!(app.cursor_last_activity, None);
+            assert!(
+                !app.cursor_hidden(),
+                "active viewer auto-hide state must not leak into the passive or next viewer"
+            );
+        }
     }
 
     #[test]
@@ -75584,12 +75590,7 @@ mod still_window_mode_key_tests {
             app.build_active_context_for_test(Some(window_id), DetachedSource::Book, |context| {
                 context.viewer_presentation = ViewerPresentation::DetachedWindow;
             });
-        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
-            window_id: app
-                .detached_viewer_window_id()
-                .or_else(|| app.active_detached_window_id())
-                .expect("fixture owns detached output"),
-        });
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached { window_id });
 
         app.begin_active_detached_session_close("test_session_first");
         app.finish_active_detached_session_close("test_session_first");
@@ -89013,12 +89014,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             "a session with no shown viewport does not own anything hideable yet"
         );
 
-        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
-            window_id: app
-                .detached_viewer_window_id()
-                .or_else(|| app.active_detached_window_id())
-                .expect("fixture owns detached output"),
-        });
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached { window_id });
         assert!(
             app.active_detached_session_owns_visible_fullscreen_viewport(),
             "main embedded paint must not hide an active detached session viewport"
@@ -89031,12 +89027,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
         app.finish_active_detached_session_close("test");
 
-        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
-            window_id: app
-                .detached_viewer_window_id()
-                .or_else(|| app.active_detached_window_id())
-                .expect("fixture owns detached output"),
-        });
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached { window_id });
         assert!(
             !app.active_detached_session_owns_visible_fullscreen_viewport(),
             "a stale detached viewport without an active session may still be hidden"
@@ -91673,12 +91664,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let ctx = egui::Context::default();
         let idx = push_image(&mut app, r"C:\pics\recreate.jpg");
         app.fullscreen_idx = Some(idx);
+        app.fs_viewport_generation = 4;
         app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
             owner: app.projected_viewer_context_id(),
             generation: app.fs_viewport_generation,
             recreate_after_hide: false,
         });
-        app.fs_viewport_generation = 4;
 
         ctx.run_pass(egui::RawInput::default(), |ctx| {
             app.hide_current_fullscreen_viewport_for_recreate(ctx, idx);
@@ -96752,85 +96743,118 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
     #[test]
     #[cfg(windows)]
     fn parked_live_native_activation_waits_until_passive_render_handoff() {
-        let mut app = setup_app();
-        let ctx = egui::Context::default();
-        let video = push_video(&mut app, r"C:\clips\live.mp4");
-        let items = app.items.clone();
-        let tex = ctx.load_texture(
-            "parked_live_delayed_activation",
-            egui::ColorImage::new([1, 1], vec![egui::Color32::BLACK]),
-            egui::TextureOptions::LINEAR,
-        );
-        app.detached_image_windows
-            .push(DetachedImageWindowSnapshot {
-                mirror_x: false,
-                id: 82,
-                display: (crate::gpu_lanczos::FullscreenPaintResource::direct(tex)).into(),
-                title: "live".to_owned(),
-                location_display: "live".to_owned(),
-                location_full_path: "live".to_owned(),
-                image_dims: None,
-                rotation: crate::rotation_db::Rotation::None,
-                zoom_pan: None,
-                automatic_initial_view: None,
-                free_rotation: 0.0,
-                image_rect_norm: egui::Rect::from_min_max(
-                    egui::pos2(0.0, 0.0),
-                    egui::pos2(1.0, 1.0),
-                ),
-                image_content_bbox: None,
-                image_underlay: DetachedImageWindowUnderlay::Solid(egui::Color32::BLACK),
-                frozen_continuous_pages: Vec::new(),
-                reopen_descriptor: None,
-                reopen_sync_stamp: None,
-                reopen_collection_root: None,
-                activation_ready_frame: 0,
-                activation_armed: true,
-                focused_last_frame: false,
-                initial_placement_applied: true,
-            });
-        app.build_window_context_for_test(82, move |bundle| {
-            bundle.items = items;
-            bundle.fullscreen_idx = Some(video);
-            bundle.viewer_presentation = ViewerPresentation::DetachedWindow;
-            bundle.set_detached_window_binding_for_test(Some(82));
-        });
-        app.transition_detached_window_state(82, DetachedWindowState::ParkedLive, "test_setup");
-        app.native_video_parked_live_activation_requests.push(82);
-
-        app.poll_parked_live_detached_windows(&ctx);
-
-        assert!(
+        for close_before_resume in [false, true] {
+            let mut app = setup_app();
+            let ctx = egui::Context::default();
+            let video = push_video(&mut app, r"C:\clips\live.mp4");
+            let items = app.items.clone();
+            let tex = ctx.load_texture(
+                "parked_live_delayed_activation",
+                egui::ColorImage::new([1, 1], vec![egui::Color32::BLACK]),
+                egui::TextureOptions::LINEAR,
+            );
             app.detached_image_windows
-                .iter()
-                .any(|window| window.id == 82),
-            "native ParkedLive click must not remove the passive owner before it has rendered"
-        );
-        assert!(
-            app.active_viewer_context_id().is_none(),
-            "activation is committed only after the passive render handoff point"
-        );
-        let pending = app.take_parked_live_activation_requests_after_passive_render();
-        assert_eq!(pending, vec![82]);
-        assert!(
-            app.fs_viewport_output.is_none(),
-            "T8: passive has no active output"
-        );
-        assert!(app.activate_detached_image_window_snapshot(&ctx, 82));
-        let output = app
-            .fs_viewport_output
-            .expect("committed promotion owns output");
-        assert!(matches!(
-            output,
-            ShownViewportOutput::Detached { window_id: 82 }
-        ));
-        assert_eq!(output.owner_context(&app), app.active_viewer_context_id());
-        assert!(app.other_active_viewer_context_contains_video());
-        assert!(
-            !app.detached_image_windows
-                .iter()
-                .any(|window| window.id == 82)
-        );
+                .push(DetachedImageWindowSnapshot {
+                    mirror_x: false,
+                    id: 82,
+                    display: (crate::gpu_lanczos::FullscreenPaintResource::direct(tex)).into(),
+                    title: "live".to_owned(),
+                    location_display: "live".to_owned(),
+                    location_full_path: "live".to_owned(),
+                    image_dims: None,
+                    rotation: crate::rotation_db::Rotation::None,
+                    zoom_pan: None,
+                    automatic_initial_view: None,
+                    free_rotation: 0.0,
+                    image_rect_norm: egui::Rect::from_min_max(
+                        egui::pos2(0.0, 0.0),
+                        egui::pos2(1.0, 1.0),
+                    ),
+                    image_content_bbox: None,
+                    image_underlay: DetachedImageWindowUnderlay::Solid(egui::Color32::BLACK),
+                    frozen_continuous_pages: Vec::new(),
+                    reopen_descriptor: None,
+                    reopen_sync_stamp: None,
+                    reopen_collection_root: None,
+                    activation_ready_frame: 0,
+                    activation_armed: true,
+                    focused_last_frame: false,
+                    initial_placement_applied: true,
+                });
+            app.build_window_context_for_test(82, move |bundle| {
+                bundle.items = items;
+                bundle.fullscreen_idx = Some(video);
+                bundle.viewer_presentation = ViewerPresentation::DetachedWindow;
+                bundle.set_detached_window_binding_for_test(Some(82));
+            });
+            app.transition_detached_window_state(82, DetachedWindowState::ParkedLive, "test_setup");
+            app.native_video_parked_live_activation_requests.push(82);
+
+            let still = push_image(&mut app, r"C:/pics/main-standalone.jpg");
+            app.fullscreen_idx = Some(still);
+            app.viewer_presentation = ViewerPresentation::Fullscreen;
+            let old = ShownViewportOutput::Standalone {
+                owner: app.viewer_context_main(),
+                generation: app.fs_viewport_generation,
+                recreate_after_hide: false,
+            };
+            app.fs_viewport_output = Some(old);
+            if close_before_resume {
+                app.close_fullscreen();
+            }
+            app.poll_parked_live_detached_windows(&ctx);
+
+            assert!(
+                app.detached_image_windows
+                    .iter()
+                    .any(|window| window.id == 82),
+                "native ParkedLive click must not remove the passive owner before it has rendered"
+            );
+            assert!(
+                app.active_viewer_context_id().is_none(),
+                "activation is committed only after the passive render handoff point"
+            );
+            let pending = app.take_parked_live_activation_requests_after_passive_render();
+            assert_eq!(pending, vec![82]);
+            assert!(app.fs_viewport_output.unwrap().same_output(&old));
+            let frame = ctx.run_ui(Default::default(), |_| {
+                assert!(app.activate_detached_image_window_snapshot(&ctx, 82));
+            });
+            assert!(
+                frame
+                    .viewport_output
+                    .get(&old.viewport_id())
+                    .is_some_and(|vp| vp
+                        .commands
+                        .iter()
+                        .any(|command| matches!(command, egui::ViewportCommand::Visible(false)))),
+                "main standalone is hidden at the transfer boundary"
+            );
+            frame.drop_without_applying_deltas();
+            assert_eq!(
+                app.fullscreen_idx,
+                if close_before_resume {
+                    None
+                } else {
+                    Some(still)
+                },
+                "handoff preserves main content state"
+            );
+            let output = app
+                .fs_viewport_output
+                .expect("committed promotion owns output");
+            assert!(matches!(
+                output,
+                ShownViewportOutput::Detached { window_id: 82 }
+            ));
+            assert_eq!(output.owner_context(&app), app.active_viewer_context_id());
+            assert!(app.other_active_viewer_context_contains_video());
+            assert!(
+                !app.detached_image_windows
+                    .iter()
+                    .any(|window| window.id == 82)
+            );
+        }
     }
 
     #[test]
@@ -120095,9 +120119,13 @@ fn front_popup_f12_round_trip_and_passive_handoff_retire_the_foreground_owner() 
         .push(GridItem::Image(PathBuf::from(r"C:\pics\front-owner.jpg")));
     app.fullscreen_idx = Some(0);
     app.viewer_presentation = ViewerPresentation::Fullscreen;
+    let mut handoff_window_id = None;
     for detached in [true, false] {
         app.fs_front_pointer = crate::ui_fullscreen::FsFrontPointerOwnership::primary_for_test();
         app.toggle_detached_viewer_mode();
+        if detached {
+            handoff_window_id = app.detached_viewer_window_id();
+        }
         assert_eq!(app.settings.detached_viewer_enabled, detached);
         assert_eq!(
             app.viewer_presentation == ViewerPresentation::DetachedWindow,
@@ -120110,7 +120138,10 @@ fn front_popup_f12_round_trip_and_passive_handoff_retire_the_foreground_owner() 
         assert_eq!(app.fullscreen_idx, Some(0));
     }
     app.fs_front_pointer = crate::ui_fullscreen::FsFrontPointerOwnership::primary_for_test();
-    app.handoff_active_detached_viewport_to_passive("front_popup_owner_test");
+    app.handoff_active_detached_viewport_to_passive(
+        handoff_window_id.unwrap(),
+        "front_popup_owner_test",
+    );
     assert!(
         !app.fs_front_pointer.is_active(),
         "handoff retires front input even for live-media callers"

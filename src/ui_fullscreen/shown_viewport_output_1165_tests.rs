@@ -157,3 +157,49 @@ fn t11_cleanup_is_consumed_once_by_keepalive() {
     assert!(app.fs_viewport_output.is_none());
     output.drop_without_applying_deltas();
 }
+
+#[test]
+fn t11_real_close_before_or_after_keepalive_requests_zero_or_one_cleanup_frame() {
+    for close_after_keepalive in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
+        app.viewer_presentation = ViewerPresentation::Fullscreen;
+        app.settings.video_in_window_mode = false;
+        ctx.run_ui(Default::default(), |ui| app.render_fullscreen_viewport(ui))
+            .drop_without_applying_deltas();
+        let identity = app
+            .fs_viewport_output
+            .expect("real render begins output management");
+        assert!(matches!(identity, ShownViewportOutput::Standalone { .. }));
+        if close_after_keepalive {
+            ctx.run_ui(Default::default(), |_| {
+                app.keep_fullscreen_viewport_alive(&ctx)
+            })
+            .drop_without_applying_deltas();
+            assert!(app.fullscreen_idx.is_some());
+        }
+        app.close_fullscreen_to_completion(&ctx).unwrap();
+        assert!(app.fullscreen_idx.is_none());
+        if !close_after_keepalive {
+            let output = ctx.run_ui(Default::default(), |_| {
+                app.keep_fullscreen_viewport_alive(&ctx)
+            });
+            assert!(hidden(&output, identity.viewport_id()));
+            output.drop_without_applying_deltas();
+        }
+        // This is the product root-tail predicate, after the same close/keep-alive ordering.
+        let first_tail = app.fs_viewport_cleanup_pending(None);
+        assert_eq!(first_tail, close_after_keepalive);
+        ctx.run_ui(Default::default(), |_| {
+            app.keep_fullscreen_viewport_alive(&ctx)
+        })
+        .drop_without_applying_deltas();
+        let second_tail = app.fs_viewport_cleanup_pending(None);
+        assert!(!second_tail);
+        assert_eq!(
+            usize::from(first_tail) + usize::from(second_tail),
+            usize::from(close_after_keepalive)
+        );
+        assert!(app.fs_viewport_output.is_none());
+    }
+}

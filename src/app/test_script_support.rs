@@ -1173,10 +1173,8 @@ mod tests {
         let ctx = egui::Context::default();
         let viewport = app.fullscreen_viewport_id();
         let first = eframe::miv_test_script_window_witness::WindowWitnessFixture::new();
-        let original = {
-            let _scope = first.enter(&ctx, viewport, 0x4831);
-            app.test_script_main_fullscreen_identity().unwrap()
-        };
+        let first_scope = first.enter(&ctx, viewport, 0x4831);
+        let original = app.test_script_main_fullscreen_identity().unwrap();
         app.fullscreen_idx = None;
         assert!(app.test_script_main_fullscreen_identity().is_none());
         assert!(
@@ -1187,17 +1185,26 @@ mod tests {
         app.fullscreen_idx = Some(0);
         app.fs_viewport_output = None;
         assert!(app.test_script_main_fullscreen_identity().is_none());
+        assert!(eframe::miv_test_script_window_witness::latest(viewport).is_some());
+        app.fs_viewport_generation += 1;
         app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
             owner: app.projected_viewer_context_id(),
             generation: app.fs_viewport_generation,
             recreate_after_hide: false,
         });
-        app.fs_viewport_generation += 1;
+        assert_ne!(app.fs_viewport_output.unwrap().viewport_id(), viewport);
         assert!(
             app.test_script_main_fullscreen_identity().is_none(),
             "old viewport witness cannot serve a new host"
         );
+        assert!(eframe::miv_test_script_window_witness::latest(viewport).is_some());
+        drop(first_scope);
         app.fs_viewport_generation -= 1;
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+            owner: app.projected_viewer_context_id(),
+            generation: app.fs_viewport_generation,
+            recreate_after_hide: false,
+        });
         let replacement = eframe::miv_test_script_window_witness::WindowWitnessFixture::new();
         let _scope = replacement.enter(&ctx, viewport, original.hwnd());
         let current = app.test_script_main_fullscreen_identity().unwrap();

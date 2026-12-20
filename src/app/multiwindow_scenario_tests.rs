@@ -14,6 +14,36 @@ use std::sync::Arc;
 
 mod script_927;
 
+// Observe the actual root-tail decision without re-evaluating it with synthetic mount data.
+std::thread_local! {
+    static ROOT_FS_CLEANUP_DECISIONS: RefCell<Option<Vec<bool>>> = const { RefCell::new(None) };
+}
+
+pub(super) fn record_root_fs_cleanup(pending: bool) {
+    ROOT_FS_CLEANUP_DECISIONS.with_borrow_mut(|capture| {
+        if let Some(decisions) = capture {
+            decisions.push(pending);
+        }
+    });
+}
+
+fn capture_root_fs_cleanup<T>(run: impl FnOnce() -> T) -> (T, Vec<bool>) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            ROOT_FS_CLEANUP_DECISIONS.with_borrow_mut(|capture| *capture = None);
+        }
+    }
+    ROOT_FS_CLEANUP_DECISIONS.with_borrow_mut(|capture| {
+        assert!(capture.is_none(), "nested root cleanup capture");
+        *capture = Some(Vec::new());
+    });
+    let _reset = Reset;
+    let result = run();
+    let decisions = ROOT_FS_CLEANUP_DECISIONS.with_borrow_mut(|capture| capture.take().unwrap());
+    (result, decisions)
+}
+
 #[test]
 fn multiwindow_rating_folder_reload_keeps_sibling_order_and_generation() {
     let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
@@ -5776,13 +5806,14 @@ fn section1165_t1_t2_root_idle_detached_output_is_not_main_cleanup() {
         let owner = app.locate_window_context(window_id).unwrap().0;
         driver.focus(App::detached_image_window_viewport_id(window_id));
         for _ in 0..4 {
-            driver.root(&mut app);
+            let (_, cleanup_decisions) = capture_root_fs_cleanup(|| driver.root(&mut app));
             assert_eq!(app.projected_viewer_context_id(), app.viewer_context_main());
             assert!(app.fullscreen_idx.is_none());
             app.with_viewer_context_ref(owner, |child| assert!(child.fullscreen_idx().is_some())).unwrap();
             assert!(matches!(app.fs_viewport_output, Some(ShownViewportOutput::Detached { window_id: id }) if id == window_id));
             assert_eq!(app.fs_viewport_output.unwrap().owner_context(&app), Some(owner));
-            assert!(!app.fs_viewport_cleanup_pending(None), "idle child output must not demand main cleanup");
+            assert!(!cleanup_decisions.is_empty(), "real root tail must have been observed");
+            assert!(cleanup_decisions.iter().all(|pending| !pending), "real root consumed an idle child cleanup request: {cleanup_decisions:?}");
         }
     }).join().unwrap();
 }

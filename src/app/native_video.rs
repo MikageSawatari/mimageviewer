@@ -5342,7 +5342,10 @@ impl App {
             return;
         };
         let now = std::time::Instant::now();
-        if self.fullscreen_idx.is_some() || self.fs_viewport_output.is_some() {
+        if self.fullscreen_idx.is_some()
+            || matches!(self.fs_viewport_output,
+                Some(super::ShownViewportOutput::Standalone { owner, .. }) if owner == self.viewer_context_main())
+        {
             self.native_video_main_chrome_restore_at =
                 Some(now + std::time::Duration::from_millis(80));
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
@@ -24663,16 +24666,12 @@ mod section1463_close_route_tests {
                     owner.visible_indices = vec![0];
                     owner.fullscreen_idx = Some(0);
                     owner.viewer_presentation = ViewerPresentation::DetachedWindow;
-                    owner.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
-                        window_id: owner
-                            .detached_viewer_window_id()
-                            .or_else(|| owner.active_detached_window_id())
-                            .expect("fixture owns detached output"),
-                    });
                     owner
                         .video_presentation_transition
                         .reset_stable(ViewerPresentation::DetachedWindow);
                 });
+            app.fs_viewport_output =
+                Some(crate::app::ShownViewportOutput::Detached { window_id: WINDOW });
             assert!(app.active_detached_context_is_at_rest());
             let owner = app
                 .capture_detached_close_owner(
@@ -25945,5 +25944,34 @@ mod section1463_close_route_tests {
         let second = app.execute_video_presentation_transition_effects_owned(&ctx);
         assert_eq!(second.outcome, PresentationEffectsOutcome::DidNotClose);
         assert!(second.detached_close_owner.is_none());
+    }
+}
+
+#[cfg(all(test, windows))]
+mod shown_output_chrome_1165_tests {
+    use super::*;
+    #[test]
+    fn unrelated_detached_output_does_not_extend_main_chrome_restore() {
+        for standalone in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let ctx = egui::Context::default();
+            app.native_video_main_chrome_black = true;
+            app.native_video_main_chrome_restore_at =
+                Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+            app.fs_viewport_output = Some(if standalone {
+                crate::app::ShownViewportOutput::Standalone {
+                    owner: app.viewer_context_main(),
+                    generation: 0,
+                    recreate_after_hide: false,
+                }
+            } else {
+                crate::app::ShownViewportOutput::Detached { window_id: 116599 }
+            });
+            app.process_native_video_main_chrome_restore(&ctx);
+            assert_eq!(
+                app.native_video_main_chrome_restore_at.is_some(),
+                standalone
+            );
+        }
     }
 }

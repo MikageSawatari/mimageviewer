@@ -4271,9 +4271,10 @@ impl App {
             .find(|id| Self::detached_image_window_viewport_id(*id) == viewport_id)
         {
             self.capture_detached_viewport_registration(ctx, window_id);
-        } else if viewport_id
-            == egui::ViewportId::from_hash_of(("fullscreen_viewer", self.fs_viewport_generation))
-        {
+        } else if self.fs_viewport_output.is_some_and(|output| {
+            matches!(output, ShownViewportOutput::Standalone { .. })
+                && output.viewport_id() == viewport_id
+        }) {
             if let Some(binding) =
                 viewport_retirement::ViewportCommandBinding::capture(ctx, viewport_id)
                 && self
@@ -72040,7 +72041,7 @@ impl App {
         let snapshot_image_dims = snapshot.image_dims;
         self.detached_image_windows.push(snapshot);
         self.update_detached_window_runtime_flags(snapshot_id, false, "pause_active_context");
-        self.handoff_active_detached_viewport_to_passive("pause_active_context");
+        self.handoff_active_detached_viewport_to_passive(snapshot_id, "pause_active_context");
         self.transition_detached_window_state(
             snapshot_id,
             DetachedWindowState::Parked,
@@ -72065,7 +72066,11 @@ impl App {
     }
 
     #[cfg(windows)]
-    fn handoff_active_detached_viewport_to_passive(&mut self, reason: &'static str) {
+    fn handoff_active_detached_viewport_to_passive(
+        &mut self,
+        window_id: u64,
+        reason: &'static str,
+    ) {
         // End the active music input owner before handing the same viewport to
         // passive rendering. This also commits an outstanding volume drag once.
         self.close_music_playback_controls();
@@ -72104,6 +72109,10 @@ impl App {
         // ユーザーには「ピン留め窓が消えた」ように見える。
         self.begin_active_detached_session_close(reason);
         self.finish_active_detached_session_handoff(reason);
+        if matches!(self.fs_viewport_output, Some(ShownViewportOutput::Detached { window_id: id }) if id == window_id)
+        {
+            self.fs_viewport_output = None;
+        }
         self.detached_viewer_recreate_on_next_render = false;
         self.detached_active_viewport_rendered_frame = u64::MAX;
         self.log_detached_image_window_debug(format!(
@@ -72358,8 +72367,6 @@ impl App {
             || !self.other_viewer_context_ids().is_empty()
             || self.active_detached_session.is_some()
             || self.viewer_session_is_detached_or_switching()
-            || self.fs_viewport_output.map(|output| output.presentation())
-                == Some(ViewerPresentation::DetachedWindow)
             || self.fs_viewport_output.is_some()
             || !self.detached_image_windows.is_empty()
             || !self.deferred_detached_image_window_views.is_empty()
@@ -72412,11 +72419,7 @@ impl App {
             .map(|session| session.window_id)
             .or(self.detached_viewer_window_id())
             .or(self.last_active_detached_window_id);
-        if self.viewer_session_is_detached_or_switching()
-            || self.fs_viewport_output.map(|output| output.presentation())
-                == Some(ViewerPresentation::DetachedWindow)
-            || self.fs_viewport_output.is_some()
-        {
+        if self.viewer_session_is_detached_or_switching() || self.fs_viewport_output.is_some() {
             if let Some(window_id) = active_window_id {
                 self.transition_detached_window_state(
                     window_id,
@@ -74463,6 +74466,7 @@ impl App {
             .detached_image_windows
             .iter()
             .position(|window| window.id == destination)?;
+        self.finish_standalone_output_for_handoff(ctx);
         self.log_detached_image_window_debug(format!(
             "snapshot_activation_handoff source={source:?} destination={destination} pos={pos} preserve_linked_still={preserve_fullfeature_linked_still}"
         ));
@@ -74563,6 +74567,7 @@ impl App {
         let window_id = self
             .viewer_context_window(built)
             .expect("committed detached loading context publishes its window identity");
+        self.finish_standalone_output_for_handoff(ctx);
         self.begin_active_detached_session(window_id, source);
         self.retire_main_depth_for_independent_activation(built);
         ctx.request_repaint();
@@ -74769,6 +74774,7 @@ impl App {
         let window_id = self
             .viewer_context_window(built)
             .expect("committed collection root must publish its window binding");
+        self.finish_standalone_output_for_handoff(ctx);
         self.begin_active_detached_session(window_id, DetachedSource::Image);
         if resume_window_id.is_some() {
             self.claim_shown_viewport_output(ShownViewportOutput::Detached { window_id });
@@ -75162,6 +75168,7 @@ impl App {
                 ViewerContextDescriptor::Image { .. } => DetachedSource::Image,
                 _ => DetachedSource::Book,
             };
+            self.finish_standalone_output_for_handoff(ctx);
             self.begin_active_detached_session(window_id, session_source);
             if resume_window_id.is_some() {
                 self.claim_shown_viewport_output(ShownViewportOutput::Detached { window_id });
@@ -77016,7 +77023,7 @@ impl App {
         // 別 parked window の owner は一致しないため変更しない (review-v2.3.0 追補2 BA-7)。
         self.rebind_native_video_pending_owners(None, Some(snapshot_id), "parked_live_park_commit");
         self.update_detached_window_runtime_flags(snapshot_id, false, reason);
-        self.handoff_active_detached_viewport_to_passive(reason);
+        self.handoff_active_detached_viewport_to_passive(snapshot_id, reason);
         self.transition_detached_window_state(snapshot_id, DetachedWindowState::ParkedLive, reason);
         self.fullscreen_epub_source = None;
         self.fullscreen_idx = None;
@@ -77189,7 +77196,7 @@ impl App {
         self.detached_image_windows.push(snapshot);
         self.rebind_native_video_pending_owners(None, Some(snapshot_id), "parked_live_park_commit");
         self.update_detached_window_runtime_flags(snapshot_id, false, reason);
-        self.handoff_active_detached_viewport_to_passive(reason);
+        self.handoff_active_detached_viewport_to_passive(snapshot_id, reason);
         self.transition_detached_window_state(snapshot_id, DetachedWindowState::ParkedLive, reason);
         self.fullscreen_epub_source = None;
         self.fullscreen_idx = None;
@@ -77339,7 +77346,7 @@ impl App {
             let mounted = self
                 .mounted_viewer_context_id()
                 .expect("preserving a detached still requires a mounted context");
-            self.handoff_active_detached_viewport_to_passive("main_context_change");
+            self.handoff_active_detached_viewport_to_passive(window_id, "main_context_change");
             let owner = self
                 .unbind_window(window_id)
                 .expect("preserved detached still window must be bound before handoff");
@@ -77615,6 +77622,10 @@ impl App {
                 .mounted_viewer_context_id()
                 .expect("always-new detached still open requires a mounted context");
             self.finish_active_detached_session_handoff("always_new_window_rebind");
+            if matches!(self.fs_viewport_output, Some(ShownViewportOutput::Detached { window_id: id }) if id == parked_window_id)
+            {
+                self.fs_viewport_output = None;
+            }
             let owner = self
                 .unbind_window(parked_window_id)
                 .expect("parked detached still window must be bound");
@@ -111627,6 +111638,8 @@ impl App {
         // 依存させない。出力の所有者について未完了の cleanup を評価し、active mount の
         // 結果は同じ出力にだけ使う。hide / retirement で解放された後は要求しない。
         let fs_cleanup_pending = self.fs_viewport_cleanup_pending(active_cleanup_output);
+        #[cfg(all(test, windows))]
+        multiwindow_scenario_tests::record_root_fs_cleanup(fs_cleanup_pending);
         if fs_cleanup_pending {
             reasons.push("fs_viewport_cleanup");
         }
@@ -120071,7 +120084,10 @@ mod playback_overflow_handoff_tests {
                     ui.ctx()
                         .show_viewport_deferred(owner, Default::default(), |_, _| {});
                     if handoff {
-                        app.handoff_active_detached_viewport_to_passive("music_more_test");
+                        app.handoff_active_detached_viewport_to_passive(
+                            app.active_detached_window_id().expect("test active window"),
+                            "music_more_test",
+                        );
                     }
                 })
                 .drop_without_applying_deltas();
@@ -120244,7 +120260,10 @@ mod playback_overflow_handoff_tests {
                     if handoff {
                         assert_eq!(ctx.dragged_id(), Some(root_id));
                         let saves = crate::settings::save_generation();
-                        app.handoff_active_detached_viewport_to_passive("nonroot_music_test");
+                        app.handoff_active_detached_viewport_to_passive(
+                            app.active_detached_window_id().expect("test active window"),
+                            "nonroot_music_test",
+                        );
                         assert_eq!(crate::settings::save_generation(), saves + 1);
                         assert_eq!(ctx.dragged_id(), Some(root_id));
                     }
@@ -120351,7 +120370,10 @@ mod playback_overflow_handoff_tests {
         app.music_hud_last_volume_target = Some(0.5);
         app.settings.video_volume = 0.5; // drag has already applied its live value
         let saved = crate::settings::save_generation();
-        app.handoff_active_detached_viewport_to_passive("playback_overflow_test");
+        app.handoff_active_detached_viewport_to_passive(
+            app.active_detached_window_id().expect("test active window"),
+            "playback_overflow_test",
+        );
         assert_eq!(crate::settings::save_generation(), saved + 1);
         assert_eq!(
             app.music_playback_popup,

@@ -445,3 +445,13 @@ Closing になる」(archive_root_list_fallback_tests.rs 593〜620 のシナリ�
 4. その後に今回の全実装を runner へ渡して同じテストと関連 suite を実行する。旧式の patch と新式への変更の境目はこの 2 と 4。ここでは RED / GREEN を観測済みとは記録しない。
 
 追加・変更テストの詳しい対応と確認箇所は [実装引き継ぎ](verification/section1165-handoff.md) を参照。
+
+#### Implementation review round 1 follow-up (556012716)
+
+Astra and agy findings were checked against source; all reported defects were confirmed (including diagnostic-label compatibility and redundant predicates). No false positives were used to waive a finding. Compilation/tests for this revision remain pending on the shared runner; only cargo fmt is run here.
+
+- Outgoing Standalone: baseline 29759d83d reset/adopt overwrote shown/presentation (app.rs:74155/74197); active-child updates skipped root dedicated rendering (app.rs:110929/110978). The old dedicated OS output disappeared while main content survived. Preserve that result: finish_standalone_output_for_handoff hides the saved exact ID after successful snapshot handoff and after successful loading/book/collection build commit, before publishing the new active session. It does not close main content. Failed builds do not hide it. The root keep-alive skip need not change because the ownership boundary now ends the outgoing output.
+- Handoff receives the actual snapshot window_id and releases matching Detached output independently of session presence. Always-new also releases the known parked_window_id before unbind. Passive runtime states cannot claim active output.
+- Standalone callback uses an exact existing binding or captures an existing target registration immediately before retirement; mismatched bindings are retained. Without authority it delegates rather than pretending retirement completed. Capture uses the saved output ID, not the mutable generation counter. Hide/callback/context-retirement share one exact release helper and consume recreate once.
+- T1 records the actual root tail decision (test-only thread-local observer, no App field) rather than re-evaluating with None. The legacy RED patch has the same observation, and was checked against a temporary index at 29759d83d. T6 verifies child content closure/exact retirement/reentry/stale callback; child Remote acquire covers GC on/off. T7 uses real resume reservation/Abort. T11 covers real close before/after keep-alive. Building fixtures publish known IDs after commit; generation fixtures retain the old witness scope while publishing the next generation.
+- Main chrome restoration waits only for main-owned Standalone output, not an unrelated Detached output. Existing observation source labels regain the ui_fullscreen:: prefix. Redundant presentation predicates in close-all are removed without changing its other lifetime checks.

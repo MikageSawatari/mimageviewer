@@ -35572,6 +35572,18 @@ impl App {
         self.hide_owned_viewport_output(ctx, "fullscreen_viewport_recreate", true);
     }
 
+    /// The outgoing dedicated host disappears when the active renderer is transferred.
+    /// Preserve its content context; end only this exact OS output's management.
+    #[cfg(windows)]
+    pub(crate) fn finish_standalone_output_for_handoff(&mut self, ctx: &egui::Context) {
+        if matches!(
+            self.fs_viewport_output,
+            Some(crate::app::ShownViewportOutput::Standalone { .. })
+        ) {
+            self.hide_owned_viewport_output(ctx, "ui_fullscreen::standalone_handoff", false);
+        }
+    }
+
     /// Ends management of the exact existing output, independently of the next destination.
     #[cfg(windows)]
     fn hide_owned_viewport_output(
@@ -35603,23 +35615,26 @@ impl App {
                 self.request_detached_window_visibility(ctx, window_id, false, None, false);
                 self.clear_detached_window_hwnd_for_window_id(window_id);
             }
-            ShownViewportOutput::Standalone {
-                recreate_after_hide,
-                ..
-            } => {
+            ShownViewportOutput::Standalone { .. } => {
                 ctx.send_viewport_cmd_to(fs_id, egui::ViewportCommand::Visible(false));
-                if explicit_recreate || recreate_after_hide {
-                    self.fs_viewport_generation = self.fs_viewport_generation.wrapping_add(1);
-                }
+                self.release_shown_standalone_output(output, explicit_recreate);
             }
         }
         self.observe_viewport_presentation_command(
             fs_id,
             crate::presentation_observer::WindowAction::Visible,
-            reason,
+            match reason {
+                "keep_alive_cleanup" => "ui_fullscreen::keep_alive_cleanup",
+                "fullscreen_viewport_recreate" => "ui_fullscreen::fullscreen_viewport_recreate",
+                "native_video_backdrop_hide" => "ui_fullscreen::native_video_backdrop_hide",
+                "embedded_still_viewport_hide" => "ui_fullscreen::embedded_still_viewport_hide",
+                other => other,
+            },
             "value=false",
         );
-        self.fs_viewport_output = None;
+        if matches!(output, ShownViewportOutput::Detached { .. }) {
+            self.fs_viewport_output = None;
+        }
         if reason == "keep_alive_cleanup" {
             if let ShownViewportOutput::Detached { window_id } = output
                 && self

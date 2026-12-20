@@ -185,7 +185,8 @@ impl App {
         // The standalone fullscreen surface has its own existing owner. Other
         // application/tool viewports retain the backend's UI delegation contract.
         #[cfg(windows)]
-        if let Some(super::ShownViewportOutput::Standalone { owner, .. }) = self.fs_viewport_output
+        if let Some(output @ super::ShownViewportOutput::Standalone { owner, .. }) =
+            self.fs_viewport_output
             && self
                 .fs_viewport_output
                 .is_some_and(|output| output.viewport_id() == viewport_id)
@@ -199,8 +200,22 @@ impl App {
             if !allowed {
                 return ViewportCloseResponse::Cancel;
             }
+            // The backend callback can precede the first UI capture. Capture only
+            // an existing registration; a different stored binding is not ours to take.
+            let binding = if self
+                .fullscreen_viewport_binding
+                .as_ref()
+                .is_some_and(|binding| binding.viewport_id() == viewport_id)
+            {
+                self.fullscreen_viewport_binding.take()
+            } else {
+                ViewportCommandBinding::capture(ctx, viewport_id)
+            };
+            let Some(binding) = binding else {
+                return ViewportCloseResponse::DelegateToUi;
+            };
             self.transfer_terminal_close_return(owner, super::ViewerCloseCause::User);
-            self.transfer_fullscreen_viewport_retirement();
+            binding.transfer_retirement();
             let result =
                 self.with_viewer_context(owner, |app| app.close_fullscreen_to_completion(ctx));
             match result {
@@ -212,13 +227,8 @@ impl App {
                 }
                 Ok(Ok(())) => {}
             }
-            // Closing content may have retired the context and already released this output.
-            if self
-                .fs_viewport_output
-                .is_some_and(|output| output.viewport_id() == viewport_id)
-            {
-                self.fs_viewport_output = None;
-            }
+            // Retirement may already have consumed this exact lifetime.
+            self.release_shown_standalone_output(output, false);
             return ViewportCloseResponse::RetirementTransferred;
         }
         ViewportCloseResponse::DelegateToUi
@@ -259,13 +269,9 @@ mod section1463_retirement_tests {
             viewer.fullscreen_idx = Some(0);
             viewer.fs_cache.insert(0, FsCacheEntry::Failed);
             viewer.viewer_presentation = ViewerPresentation::DetachedWindow;
-            viewer.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
-                window_id: viewer
-                    .detached_viewer_window_id()
-                    .or_else(|| viewer.active_detached_window_id())
-                    .expect("fixture owns detached output"),
-            });
         });
+        app.fs_viewport_output =
+            Some(crate::app::ShownViewportOutput::Detached { window_id: ACTIVE });
         for id in [ACTIVE, PASSIVE] {
             if id == PASSIVE {
                 app.detached_window_manager

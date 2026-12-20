@@ -422,9 +422,38 @@ fn viewport_retirement_remote_logic_waits_for_command_delivery_and_existing_save
 
 #[test]
 fn viewport_retirement_remote_standalone_fullscreen_keeps_exact_authority_after_context_gc() {
+    assert_remote_standalone_fullscreen_acquire(false);
+}
+
+#[test]
+fn section1165_child_standalone_remote_acquire_completes_with_and_without_gc() {
+    assert_remote_standalone_fullscreen_acquire(true);
+}
+
+fn assert_remote_standalone_fullscreen_acquire(child_owner: bool) {
     use crate::remote_ipc::session::{RemoteControlPhase, SessionHandle};
     for gc_before_close in [false, true] {
         let mut app = setup_app_for_test();
+        let owner = if child_owner {
+            let child =
+                app.build_active_context_for_test(Some(116516), DetachedSource::Image, |viewer| {
+                    viewer.fullscreen_idx = Some(0);
+                    viewer.viewer_presentation = ViewerPresentation::Fullscreen;
+                    viewer.items = vec![crate::grid_item::GridItem::Image(
+                        std::path::PathBuf::from("child.png"),
+                    )];
+                });
+            app.active_detached_session = None;
+            app.last_active_detached_window_id = Some(116516);
+            child
+        } else {
+            app.viewer_context_main()
+        };
+        app.fs_viewport_output = Some(ShownViewportOutput::Standalone {
+            owner,
+            generation: app.fs_viewport_generation,
+            recreate_after_hide: false,
+        });
         let ctx = egui::Context::default();
         ctx.set_embed_viewports(false);
         let id = app.fullscreen_viewport_id();
@@ -456,7 +485,7 @@ fn viewport_retirement_remote_standalone_fullscreen_keeps_exact_authority_after_
         )
         .drop_without_applying_deltas();
         app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
-            owner: app.projected_viewer_context_id(),
+            owner,
             generation: app.fs_viewport_generation,
             recreate_after_hide: false,
         });
@@ -649,37 +678,82 @@ fn section1165_t3_child_standalone_retirement_never_reacquires_binding() {
 // T6: the backend callback closes the captured owner, never the projected main.
 #[test]
 fn section1165_t6_child_standalone_callback_uses_owner_and_generation() {
-    let mut app = setup_app_for_test();
-    let ctx = egui::Context::default();
-    let child = app.build_active_context_for_test(Some(116506), DetachedSource::Image, |app| {
-        app.fullscreen_idx = Some(0);
-        app.items = vec![crate::grid_item::GridItem::Image(std::path::PathBuf::from(
-            "child.png",
-        ))];
-    });
-    app.fullscreen_idx = Some(7);
-    let output = ShownViewportOutput::Standalone {
-        owner: child,
-        generation: app.fs_viewport_generation,
-        recreate_after_hide: false,
-    };
-    app.fs_viewport_output = Some(output);
-    let stale = ShownViewportOutput::Standalone {
-        owner: child,
-        generation: app.fs_viewport_generation.wrapping_add(1),
-        recreate_after_hide: false,
-    };
-    assert!(matches!(
-        app.accept_viewport_close_request(&ctx, stale.viewport_id()),
-        eframe::ViewportCloseResponse::DelegateToUi
-    ));
-    assert!(app.fs_viewport_output.unwrap().same_output(&output));
-    assert!(matches!(
-        app.accept_viewport_close_request(&ctx, output.viewport_id()),
-        eframe::ViewportCloseResponse::RetirementTransferred
-    ));
-    assert_eq!(app.fullscreen_idx, Some(7));
-    assert!(app.fs_viewport_output.is_none());
+    for gc in [false, true] {
+        let mut app = setup_app_for_test();
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let child = app.build_active_context_for_test(Some(116506), DetachedSource::Image, |app| {
+            app.fullscreen_idx = Some(0);
+            app.viewer_presentation = ViewerPresentation::Fullscreen;
+            app.items = vec![crate::grid_item::GridItem::Image(std::path::PathBuf::from(
+                "child.png",
+            ))];
+        });
+        app.fullscreen_idx = Some(7);
+        let generation = app.fs_viewport_generation;
+        let output = ShownViewportOutput::Standalone {
+            owner: child,
+            generation: app.fs_viewport_generation,
+            recreate_after_hide: false,
+        };
+        app.fs_viewport_output = Some(output);
+        let old_id = output.viewport_id();
+        ctx.run_ui(Default::default(), |_| {
+            ctx.show_viewport_deferred(old_id, egui::ViewportBuilder::default(), |_, _| {});
+        })
+        .drop_without_applying_deltas();
+        let exact = ctx.viewport_registration(old_id).unwrap();
+        if gc {
+            app.fullscreen_viewport_binding =
+                viewport_retirement::ViewportCommandBinding::capture(&ctx, old_id);
+            ctx.run_ui(Default::default(), |_| {})
+                .drop_without_applying_deltas();
+            assert!(ctx.viewport_registration(old_id).is_none());
+        } else {
+            assert!(
+                app.fullscreen_viewport_binding.is_none(),
+                "callback must capture first registration"
+            );
+        }
+        assert!(matches!(
+            app.accept_viewport_close_request(&ctx, old_id),
+            eframe::ViewportCloseResponse::RetirementTransferred
+        ));
+        assert_eq!(app.fullscreen_idx, Some(7));
+        assert_eq!(
+            app.with_viewer_context_ref(child, |owner| owner.fullscreen_idx())
+                .unwrap(),
+            None
+        );
+        assert!(app.fs_viewport_output.is_none());
+        assert_eq!(app.fs_viewport_generation, generation.wrapping_add(1));
+        let frame = ctx.run_ui(Default::default(), |_| {});
+        assert_eq!(approvals(&frame).iter().filter(|&&r| r == exact).count(), 1);
+        frame.drop_without_applying_deltas();
+        let frame = ctx.run_ui(Default::default(), |_| {});
+        assert!(!approvals(&frame).contains(&exact));
+        frame.drop_without_applying_deltas();
+        // Re-enter the same owner, using the consumed recreate generation.
+        app.with_viewer_context(child, |owner| owner.fullscreen_idx = Some(0))
+            .unwrap();
+        let next = ShownViewportOutput::Standalone {
+            owner: child,
+            generation: app.fs_viewport_generation,
+            recreate_after_hide: false,
+        };
+        app.fs_viewport_output = Some(next);
+        assert_ne!(next.viewport_id(), old_id);
+        assert!(matches!(
+            app.accept_viewport_close_request(&ctx, old_id),
+            eframe::ViewportCloseResponse::DelegateToUi
+        ));
+        assert!(app.fs_viewport_output.unwrap().same_output(&next));
+        assert_eq!(
+            app.with_viewer_context_ref(child, |owner| owner.fullscreen_idx())
+                .unwrap(),
+            Some(0)
+        );
+    }
 }
 
 // T3: a pre-session detached producer is released at its binding owner's retirement.
@@ -693,4 +767,69 @@ fn section1165_t3_pre_session_detached_retirement_releases_only_its_output() {
         .unwrap();
     assert!(app.fs_viewport_output.is_none());
     assert_eq!(app.projected_viewer_context_id(), app.viewer_context_main());
+}
+
+#[test]
+fn section1165_standalone_close_captures_only_target_registration() {
+    let mut app = setup_app_for_test();
+    let ctx = egui::Context::default();
+    ctx.set_embed_viewports(false);
+    app.fullscreen_idx = Some(0);
+    app.items = vec![crate::grid_item::GridItem::Image(std::path::PathBuf::from(
+        "main.png",
+    ))];
+    let target = ShownViewportOutput::Standalone {
+        owner: app.viewer_context_main(),
+        generation: app.fs_viewport_generation,
+        recreate_after_hide: false,
+    };
+    let unrelated_id = egui::ViewportId::from_hash_of("unrelated_standalone_binding");
+    ctx.run_ui(Default::default(), |_| {
+        ctx.show_viewport_deferred(
+            target.viewport_id(),
+            egui::ViewportBuilder::default(),
+            |_, _| {},
+        );
+        ctx.show_viewport_deferred(unrelated_id, egui::ViewportBuilder::default(), |_, _| {});
+    })
+    .drop_without_applying_deltas();
+    let exact = ctx.viewport_registration(target.viewport_id()).unwrap();
+    let unrelated = ctx.viewport_registration(unrelated_id).unwrap();
+    app.fullscreen_viewport_binding =
+        viewport_retirement::ViewportCommandBinding::capture(&ctx, unrelated_id);
+    app.fs_viewport_output = Some(target);
+    assert!(matches!(
+        app.accept_viewport_close_request(&ctx, target.viewport_id()),
+        eframe::ViewportCloseResponse::RetirementTransferred
+    ));
+    assert_eq!(
+        app.fullscreen_viewport_binding
+            .as_ref()
+            .unwrap()
+            .registration(),
+        unrelated
+    );
+    let frame = ctx.run_ui(Default::default(), |_| {});
+    assert_eq!(approvals(&frame), vec![exact]);
+    frame.drop_without_applying_deltas();
+}
+
+#[test]
+fn section1165_unregistered_standalone_close_delegates_without_consuming_content() {
+    let mut app = setup_app_for_test();
+    let ctx = egui::Context::default();
+    app.fullscreen_idx = Some(0);
+    let target = ShownViewportOutput::Standalone {
+        owner: app.viewer_context_main(),
+        generation: app.fs_viewport_generation,
+        recreate_after_hide: false,
+    };
+    app.fs_viewport_output = Some(target);
+    assert!(matches!(
+        app.accept_viewport_close_request(&ctx, target.viewport_id()),
+        eframe::ViewportCloseResponse::DelegateToUi
+    ));
+    assert_eq!(app.fullscreen_idx, Some(0));
+    assert!(app.fs_viewport_output.unwrap().same_output(&target));
+    assert!(!ctx.has_pending_viewport_retirements());
 }

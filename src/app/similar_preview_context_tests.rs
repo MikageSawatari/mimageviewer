@@ -191,15 +191,12 @@ fn similar_preview_actual_park_cancels_owner_without_servicing_at_rest() {
             viewer.fullscreen_idx = Some(idx);
             viewer.viewer_presentation = ViewerPresentation::DetachedWindow;
             viewer.detached_viewer_independent_active = true;
-            viewer.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
-                window_id: viewer
-                    .detached_viewer_window_id()
-                    .or_else(|| viewer.active_detached_window_id())
-                    .expect("fixture owns detached output"),
-            });
             completion = Some(begin_preview(viewer, &ctx, &preview_hit(&path, 1)));
         },
     );
+    app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Detached {
+        window_id: window_id,
+    });
     assert_eq!(
         app.viewer_context_residence(context_id),
         ContextResidence::AtRest

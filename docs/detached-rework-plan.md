@@ -1464,6 +1464,12 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-20: §1.1165 実装レビュー1回目への対応 (実装済み・修正後のコンパイル/テスト未実行・再レビュー前)
+
+- Astra / high と agy の両レビューは構造的修正に合意し要修正。各指摘をコードと照合し、Standaloneから復帰・新規loadingへの出力終了、正確なOS close registration、sessionなしhandoff、passive claim除外、fixtureとT1/T6/T7/T11の検査を修正。詳細は設計書 §9.10 の追補。
+- 旧版で復帰後に消えていたStandalone出力を、所有移譲境界で保存IDへhideして解放する。mainの閲覧内容は維持する。新しいApp状態・待機・retry・追加repaintを作らず、BA-7とPhase A2のcontent/runtime分離を保つ。通常操作を禁止しない。
+- 共有runnerの556012716でのcargo check成功は利用者引き継ぎ。今回の変更後はcargo fmt以外を実行せず、テスト結果・実装レビューACCEPTはまだ記録しない。
+
 ### 2026-12-20: §1.1165 閲覧の出力に identity と所有者を持たせる・案 A' (実装済み・コンパイル/テスト未実行・Astra の実装レビュー前)
 
 - 対象: `claude/fs-shown-1165`、基点 `29759d83d`。正本: [設計 §9](fs-viewport-shown-owner-1165-plan.md#9-確定する設計-案-a-利用者決定-2026-12-20案-a-を-11124-11080-と同じ並行開発の扱いで進める)。具体と検証の引き継ぎは同書 §9.10。
