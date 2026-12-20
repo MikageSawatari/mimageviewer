@@ -19839,8 +19839,9 @@ mod tests {
                 // Compare only the uniform subject side; exclude the original image edge.
                 // At radius 1 the blur reaches the background only one pixel in, so both
                 // the legacy and the weighted result step there (0 -> 96 legacy, 0 -> 103
-                // here for black/white). The regression this guards against was a step of
-                // 124 on a uniform image whose legacy step was 2-3, so allow + 8.
+                // here for black/white). The regressions this guards against were a step
+                // of 44 on the uniform image (legacy 2-3) and of 124 on the subject side
+                // for black/white at radius 2, so allow + 8.
                 let max = lens_blur_max_line_step(&actual, src.width, 0, 128);
                 let old = lens_blur_max_line_step(&legacy, src.width, 0, 128);
                 assert!(
