@@ -944,6 +944,23 @@ fn drive_icon_shapes(inner: egui::Rect, dark: bool) -> Vec<egui::Shape> {
 #[derive(Default)]
 pub(crate) struct ThumbnailHitAreas {
     rects: Vec<egui::Rect>,
+    // Paint once after caller-owned bookmark and drop decorations, too.
+    pub(crate) video_progress: Option<PreviewProgressPaint>,
+}
+
+/// Final cell decoration, retained until caller-owned bookmark/drop overlays finish.
+#[derive(Clone, Copy)]
+pub(crate) struct PreviewProgressPaint {
+    track: egui::Rect,
+    fill: egui::Rect,
+}
+impl PreviewProgressPaint {
+    pub(crate) fn paint(self, ui: &egui::Ui) {
+        let palette = crate::os_theme::list_video_preview_progress_palette(ui.visuals().dark_mode);
+        // Status colors stay opaque even when cut image content is faded.
+        ui.painter().rect_filled(self.track, 0.0, palette.track);
+        ui.painter().rect_filled(self.fill, 0.0, palette.fill);
+    }
 }
 
 impl ThumbnailHitAreas {
@@ -1111,8 +1128,8 @@ pub(crate) fn draw_cell_with_display_image_and_video_preview(
     folder_background: &crate::folder_cell_background::FolderCellBackground,
     display_image: Option<&ThumbnailDisplayImage>,
     preview: Option<&super::list_video_preview::ShownFrame>,
-) {
-    let _ = paint_cell_with_video_preview(
+) -> ThumbnailHitAreas {
+    paint_cell_with_video_preview(
         ui,
         rect,
         is_selected,
@@ -1132,7 +1149,7 @@ pub(crate) fn draw_cell_with_display_image_and_video_preview(
         folder_background,
         display_image,
         preview,
-    );
+    )
 }
 
 #[cfg(test)]
@@ -1269,7 +1286,7 @@ fn paint_cell(
     )
 }
 
-/// The progress band belongs to the displayed image, before all cell overlays.
+/// The progress band stays inside the displayed image, above all cell overlays.
 fn preview_progress_rect(
     image: egui::Rect,
     media_secs: f64,
@@ -1283,7 +1300,7 @@ fn preview_progress_rect(
     (fraction > 0.0).then(|| {
         egui::Rect::from_min_size(
             image.min,
-            egui::vec2(image.width() * fraction, 2.0_f32.min(image.height())),
+            egui::vec2(image.width() * fraction, 3.0_f32.min(image.height())),
         )
     })
 }
@@ -1310,7 +1327,14 @@ mod video_preview_paint_tests {
         }
         let quarter = preview_progress_rect(image, 2.5, Some(10.0)).unwrap();
         assert_eq!(quarter.min, image.min);
-        assert_eq!(quarter.size(), egui::vec2(20.0, 2.0));
+        assert_eq!(quarter.size(), egui::vec2(20.0, 3.0));
+        let shallow = egui::Rect::from_min_size(image.min, egui::vec2(80.0, 1.5));
+        assert_eq!(
+            preview_progress_rect(shallow, 2.5, Some(10.0))
+                .unwrap()
+                .height(),
+            1.5
+        );
         assert_eq!(
             preview_progress_rect(image, 15.0, Some(10.0))
                 .unwrap()
@@ -1331,7 +1355,9 @@ mod video_preview_paint_tests {
                             egui::vec2(140.0, 100.0),
                         );
                         let mut texture_id = None;
-                        let color = ctx.global_style().visuals.selection.bg_fill;
+                        let palette = crate::os_theme::list_video_preview_progress_palette(
+                            ctx.global_style().visuals.dark_mode,
+                        );
                         let output = crate::test_ui::headless_paint_output(ctx.run_pass(
                             egui::RawInput {
                                 screen_rect: Some(egui::Rect::from_min_size(
@@ -1392,6 +1418,7 @@ mod video_preview_paint_tests {
                                             Some(&shown),
                                         );
                                         assert!(!hits.rects.is_empty());
+                                        hits.video_progress.unwrap().paint(ui);
                                     });
                                 });
                             },
@@ -1438,9 +1465,17 @@ mod video_preview_paint_tests {
                             .position(|shape| {
                                 matches!(shape, egui::Shape::Rect(rect)
                             if rect.rect == preview_progress_rect(image, 3.0, Some(12.0)).unwrap()
-                                && rect.fill == color.gamma_multiply(opacity))
+                                && rect.fill == palette.fill)
                             })
-                            .expect("progress uses content opacity");
+                            .expect("progress remains opaque");
+                        assert_eq!(
+                            progress,
+                            shapes.len() - 1,
+                            "progress follows every cell overlay"
+                        );
+                        assert!(
+                            matches!(shapes[progress-1], egui::Shape::Rect(rect) if rect.rect == egui::Rect::from_min_size(image.min, egui::vec2(image.width(),3.0)) && rect.fill == palette.track)
+                        );
                         if !cut {
                             assert!(
                                 !shapes.iter().any(|shape| matches!(
@@ -1457,11 +1492,129 @@ mod video_preview_paint_tests {
                             .fill
                             .gamma_multiply(opacity);
                             let meter_index = shapes.iter().position(|shape| matches!(shape, egui::Shape::Rect(rect) if rect.fill == fill)).expect("resume meter remains visible");
-                            assert!(progress < meter_index);
+                            assert!(progress > meter_index);
                         }
                     }
                 }
             }
+        }
+    }
+    #[test]
+    fn video_preview_progress_finishes_after_badges_checks_and_external_bookmarks() {
+        for meter in [false, true] {
+            let ctx = egui::Context::default();
+            let output = crate::test_ui::headless_paint_output(ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(240.0, 200.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    ctx.root_ui(|root| {
+                        egui::CentralPanel::default().show(root, |ui| {
+                            let cell = egui::Rect::from_min_size(
+                                egui::pos2(20.0, 20.0),
+                                egui::vec2(180.0, 140.0),
+                            );
+                            let item = GridItem::Video("movie.mp4".into());
+                            let layout = layout_cell_overlays(
+                                ui.painter(),
+                                cell,
+                                EditBadgeFlags::default(),
+                                3,
+                                &item,
+                                &ThumbnailState::Pending,
+                                &["tag".into()],
+                                Some("0:45"),
+                                Some("bookmark"),
+                                false,
+                                VideoThumbnailIndicator::PlayIcon,
+                                AudioThumbnailIndicator::default(),
+                                true,
+                                None,
+                                Some("2:00"),
+                                None,
+                                meter,
+                                crate::thumb_overlay_layout::ThumbnailNameStyle::default(),
+                                true,
+                                false,
+                            );
+                            assert!(layout.top_left.tag.is_some());
+                            assert!(layout.check.is_some());
+                            assert!(layout.type_icon.is_some());
+                            assert!(layout.media_duration.is_some());
+                            let shown = super::super::list_video_preview::ShownFrame {
+                                seq: 1,
+                                media_secs: 9.0,
+                                duration_secs: Some(12.0),
+                                texture: ctx.load_texture(
+                                    "progress-order",
+                                    egui::ColorImage::filled([80, 40], egui::Color32::WHITE),
+                                    Default::default(),
+                                ),
+                            };
+                            let painted =
+                                draw_cell_with_hit_areas_and_display_image_and_video_preview(
+                                    ui,
+                                    cell,
+                                    false,
+                                    true,
+                                    false,
+                                    &layout,
+                                    &item,
+                                    &ThumbnailState::Pending,
+                                    Rotation::None,
+                                    None,
+                                    false,
+                                    VideoThumbnailIndicator::PlayIcon,
+                                    AudioThumbnailIndicator::default(),
+                                    false,
+                                    meter.then_some(0.7),
+                                    &Default::default(),
+                                    None,
+                                    Some(&shown),
+                                );
+                            // The ROOT caller paints these bookmark decorations after the cell.
+                            if let Some(time) = &layout.top_left.bookmark_time {
+                                crate::ui_helpers::draw_overlay_bookmark_time_badge(
+                                    ui.painter(),
+                                    time,
+                                    false,
+                                );
+                            }
+                            if let Some(title) = &layout.bookmark_title {
+                                crate::ui_helpers::draw_overlay_bookmark_title_badge(
+                                    ui.painter(),
+                                    title,
+                                );
+                            }
+                            painted.video_progress.unwrap().paint(ui);
+                        });
+                    })
+                },
+            ));
+            let shapes = &output.shapes;
+            let palette = crate::os_theme::list_video_preview_progress_palette(
+                ctx.global_style().visuals.dark_mode,
+            );
+            assert!(
+                shapes[..shapes.len() - 2]
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Text(_)))
+            );
+            assert!(
+                shapes[..shapes.len() - 2]
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Circle(_)))
+            );
+            assert!(
+                matches!(&shapes[shapes.len()-2].shape,egui::Shape::Rect(r) if r.fill==palette.track)
+            );
+            assert!(
+                matches!(&shapes[shapes.len()-1].shape,egui::Shape::Rect(r) if r.fill==palette.fill)
+            );
         }
     }
 }
@@ -1494,6 +1647,7 @@ fn paint_cell_with_video_preview(
     // the new item's real thumbnail state.
     let display_image = display_image.filter(|_| matches!(thumb, ThumbnailState::Pending));
     let mut hit_areas = ThumbnailHitAreas::default();
+    let mut video_progress = None;
     if !ui.is_rect_visible(rect) {
         return hit_areas;
     }
@@ -1638,7 +1792,13 @@ fn paint_cell_with_video_preview(
                 if let Some(progress) =
                     preview_progress_rect(image_rect, preview.media_secs, preview.duration_secs)
                 {
-                    painter.rect_filled(progress, 0.0, ui.visuals().selection.bg_fill);
+                    video_progress = Some(PreviewProgressPaint {
+                        track: egui::Rect::from_min_size(
+                            image_rect.min,
+                            egui::vec2(image_rect.width(), progress.height()),
+                        ),
+                        fill: progress,
+                    });
                 }
             } else {
                 match thumb {
@@ -2261,6 +2421,7 @@ fn paint_cell_with_video_preview(
             stroke,
         );
     }
+    hit_areas.video_progress = video_progress;
     hit_areas
 }
 
@@ -4619,16 +4780,62 @@ pub fn draw_list_video_preview_snapshot_fixture(ui: &mut egui::Ui, meter: bool) 
         ),
         Default::default(),
     );
+    let bright = crate::ui_helpers::load_snapshot_texture(
+        ui.ctx(),
+        "video-preview-bright",
+        egui::ColorImage::new(
+            [96, 54],
+            (0..54)
+                .flat_map(|y| {
+                    (0..96)
+                        .map(move |x| egui::Color32::from_gray(235 + ((x / 8 + y / 6) % 20) as u8))
+                })
+                .collect(),
+        ),
+        Default::default(),
+    );
+    let dim = crate::ui_helpers::load_snapshot_texture(
+        ui.ctx(),
+        "video-preview-dim",
+        egui::ColorImage::new(
+            [96, 54],
+            (0..54)
+                .flat_map(|y| {
+                    (0..96).map(move |x| egui::Color32::from_gray(2 + ((x / 8 + y / 6) % 18) as u8))
+                })
+                .collect(),
+        ),
+        Default::default(),
+    );
+    let colorful = crate::ui_helpers::load_snapshot_texture(
+        ui.ctx(),
+        "video-preview-colorful",
+        egui::ColorImage::new(
+            [96, 54],
+            (0..54)
+                .flat_map(|y| {
+                    (0..96).map(move |x| {
+                        egui::Color32::from_rgb(
+                            ((x * 19 + y * 7) % 256) as u8,
+                            ((x * 3 + y * 31) % 256) as u8,
+                            ((x * 37 + y * 11) % 256) as u8,
+                        )
+                    })
+                })
+                .collect(),
+        ),
+        Default::default(),
+    );
     ui.label(if meter {
         "前回の位置 ON"
     } else {
         "前回の位置 OFF"
     });
-    for row in 0..4 {
+    for row in 0..6 {
         ui.horizontal(|ui| {
             for col in 0..3 {
                 let case = row * 3 + col;
-                if case >= 10 {
+                if case >= 16 {
                     break;
                 }
                 ui.vertical(|ui| {
@@ -4644,6 +4851,12 @@ pub fn draw_list_video_preview_snapshot_fixture(ui: &mut egui::Ui, meter: bool) 
                             "小さいセル",
                             "長さ不明",
                             "タグなし・80%",
+                            "明るい・タグあり",
+                            "明るい・タグなし",
+                            "暗い・タグあり",
+                            "暗い・タグなし",
+                            "多色・タグあり",
+                            "多色・タグなし",
                         ][case],
                     );
                     let size = if case == 7 {
@@ -4670,7 +4883,7 @@ pub fn draw_list_video_preview_snapshot_fixture(ui: &mut egui::Ui, meter: bool) 
                         3,
                         &video,
                         thumb,
-                        &if case == 9 {
+                        &if case == 9 || (case >= 10 && case % 2 == 1) {
                             Vec::new()
                         } else {
                             vec!["旅行".to_owned()]
@@ -4691,15 +4904,21 @@ pub fn draw_list_video_preview_snapshot_fixture(ui: &mut egui::Ui, meter: bool) 
                     );
                     let shown = super::list_video_preview::ShownFrame {
                         seq: 1,
-                        media_secs: if case == 9 { 96.0 } else { 45.0 },
+                        media_secs: if case >= 9 { 96.0 } else { 45.0 },
                         duration_secs: (case != 8).then_some(120.0),
-                        texture: if case == 2 {
+                        texture: if case >= 10 {
+                            match (case - 10) / 2 {
+                                0 => bright.clone(),
+                                1 => dim.clone(),
+                                _ => colorful.clone(),
+                            }
+                        } else if case == 2 {
                             portrait.clone()
                         } else {
                             landscape.clone()
                         },
                     };
-                    draw_cell_with_display_image_and_video_preview(
+                    let painted = draw_cell_with_display_image_and_video_preview(
                         ui,
                         rect,
                         false,
@@ -4723,6 +4942,9 @@ pub fn draw_list_video_preview_snapshot_fixture(ui: &mut egui::Ui, meter: bool) 
                         None,
                         (case != 0).then_some(&shown),
                     );
+                    if let Some(progress) = painted.video_progress {
+                        progress.paint(ui);
+                    }
                 });
             }
         });

@@ -339,6 +339,29 @@ pub fn book_resume_meter_palette(dark: bool) -> BookResumeMeterPalette {
     }
 }
 
+/// Opaque colors for the current silent-preview position, distinct from saved progress.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListVideoPreviewProgressPalette {
+    pub track: egui::Color32,
+    pub fill: egui::Color32,
+}
+
+pub fn list_video_preview_progress_palette(dark: bool) -> ListVideoPreviewProgressPalette {
+    // selection.bg_fill represents selection, not playback position. Keep this
+    // semantic pair independent so track/fill contrast does not vary with selection styling.
+    if dark {
+        ListVideoPreviewProgressPalette {
+            track: egui::Color32::from_gray(16),
+            fill: egui::Color32::from_rgb(255, 208, 64),
+        }
+    } else {
+        ListVideoPreviewProgressPalette {
+            track: egui::Color32::from_gray(32),
+            fill: egui::Color32::from_rgb(255, 192, 0),
+        }
+    }
+}
+
 /// Opaque category plates only; icon ink follows the active app text contrast.
 pub(crate) fn thumbnail_type_background(
     dark: bool,
@@ -489,6 +512,22 @@ mod tests {
             for cover in [Color32::WHITE, Color32::BLACK] {
                 assert!(contrast_ratio(palette.boundary, cover) >= 2.0);
             }
+        }
+    }
+
+    #[test]
+    fn list_video_preview_progress_palette_is_opaque_contrasting_and_distinct_from_saved_position()
+    {
+        for dark in [false, true] {
+            let palette = list_video_preview_progress_palette(dark);
+            assert_eq!(palette.track.a(), 255);
+            assert_eq!(palette.fill.a(), 255);
+            assert!(contrast_ratio(palette.track, palette.fill) >= 3.0);
+            assert_ne!(palette.fill, book_resume_meter_palette(dark).fill);
+            assert!(
+                palette.fill.r() > palette.fill.b(),
+                "live progress is amber, saved progress is blue"
+            );
         }
     }
 
