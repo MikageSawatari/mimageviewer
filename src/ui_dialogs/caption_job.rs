@@ -1875,18 +1875,48 @@ mod help_new_request_tests {
     use super::*;
     #[test]
     fn help_rejects_new_caption_requests_at_admission() {
-        let mut app = crate::app::setup_app_for_test();
-        let (window, _commands, _events, _) = crate::help_ask::test_window(None);
-        app.help_ask = Some(window);
-        assert!(app.caption_creation_admission_reason().is_some());
-        for background in [false, true] {
-            assert!(app.caption_creation_disabled_reason(background).is_some());
-            app.request_create_ai_captions(&egui::Context::default(), background);
+        for running in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let folder = app.tmp.path().join("synthetic");
+            let first = folder.join("first.png");
+            let next = folder.join("next.png");
+            app.current_folder = Some(folder);
+            app.items = vec![crate::grid_item::GridItem::Image(first.clone())];
+            app.checked = [0].into_iter().collect();
+            for background in [false, true] {
+                assert_eq!(app.caption_targets(background).paths.len(), 1);
+                assert!(app.caption_creation_disabled_reason(background).is_none());
+            }
+            let cancel = Arc::new(AtomicBool::new(false));
+            let (worker, commands, _events) = CaptionWorker::test_channels(cancel.clone());
+            if running {
+                app.caption_job = Some(CaptionJob::new(worker, cancel));
+                app.request_create_ai_captions(&egui::Context::default(), false);
+                assert_eq!(
+                    app.caption_job.as_ref().unwrap().queue.len(),
+                    1,
+                    "pre-help request must append"
+                );
+            }
+            // A different path makes deduplication unable to hide an admission bug.
+            app.items = vec![crate::grid_item::GridItem::Image(next.clone())];
+            for background in [false, true] {
+                assert_eq!(app.caption_targets(background).paths.len(), 1);
+                assert!(app.caption_creation_disabled_reason(background).is_none());
+            }
+            let before = app.caption_job.as_ref().map(|j| j.queue.len());
+            let (window, _help_commands, _help_events, _) = crate::help_ask::test_window(None);
+            app.help_ask = Some(window);
+            for background in [false, true] {
+                assert!(app.caption_creation_disabled_reason(background).is_some());
+                app.request_create_ai_captions(&egui::Context::default(), background);
+            }
+            app.request_create_ai_captions_for_targets(
+                &egui::Context::default(),
+                vec![next].into(),
+            );
+            assert_eq!(app.caption_job.as_ref().map(|j| j.queue.len()), before);
+            assert!(commands.try_recv().is_err());
         }
-        app.request_create_ai_captions_for_targets(
-            &egui::Context::default(),
-            vec![PathBuf::from("fake.png")].into(),
-        );
-        assert!(app.caption_job.is_none());
     }
 }

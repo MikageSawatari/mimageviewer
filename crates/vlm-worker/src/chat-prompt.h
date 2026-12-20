@@ -1,5 +1,6 @@
 #pragma once
 #include "llama.h"
+#include "chat-literal.h"
 #include <string>
 #include <vector>
 #include <stdexcept>
@@ -28,13 +29,16 @@ inline void append_tokens(std::vector<llama_token> & out, const llama_vocab * vo
     if (actual < 0) throw std::runtime_error("Chat tokenization failed");
     out.insert(out.end(), tokens.begin(), tokens.begin() + actual);
 }
-inline std::vector<llama_token> tokenize(const llama_vocab * vocab, const std::string & system, const std::string & user) {
+inline std::vector<llama_token> tokenize(const llama_vocab * vocab, const LiteralTokenizer & literal, const std::string & system, const std::string & user) {
     std::vector<llama_token> out;
     append_tokens(out, vocab, "<|im_start|>system\n", true);
-    append_tokens(out, vocab, system, false);
+    literal.append(out, system);
     append_tokens(out, vocab, "<|im_end|>\n<|im_start|>user\n", true);
-    append_tokens(out, vocab, user, false);
+    literal.append(out, user);
     append_tokens(out, vocab, "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n", true);
     return out;
+}
+inline std::vector<llama_token> tokenize(const llama_vocab * vocab, const std::string & system, const std::string & user) {
+    return tokenize(vocab,LiteralTokenizer(vocab),system,user);
 }
 }

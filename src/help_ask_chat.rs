@@ -650,7 +650,10 @@ mod revision_tests {
                             |_| Ok(()),
                             |_| Ok(()),
                             |_| if fail == 4 { Err(()) } else { Ok(()) },
-                            |_| Err(()),
+                            |_| {
+                                assert_eq!(fail, 5, "load called after hello failure");
+                                Err(())
+                            },
                         )?;
                         unreachable!()
                     },
@@ -659,9 +662,15 @@ mod revision_tests {
             let Event::Ready(mode) = ready_rx.recv().unwrap() else {
                 panic!()
             };
+            assert_eq!(mode, Mode::SearchOnly(Some(SearchOnlyReason::LlmFailed)));
             events.send(Event::Ready(mode)).unwrap();
             window.poll();
-            tx.send(commands.recv().unwrap()).unwrap();
+            tx.send(
+                commands
+                    .try_recv()
+                    .expect("queued question was not released"),
+            )
+            .unwrap();
             drop(tx);
             let result = ready_rx.recv().unwrap();
             assert!(matches!(

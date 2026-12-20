@@ -4,6 +4,7 @@
 void require(bool ok) { if (!ok) throw std::runtime_error("Chat contract failed"); }
 int main() {
     try {
+        chat::literal_partition_selftest();
         require(chat::limit("terms")==96 && chat::limit("answer")==400 && chat::kContext==8192);
         require(chat::fits_budget(8096,"terms") && !chat::fits_budget(8097,"terms"));
         require(chat::fits_budget(7792,"answer") && !chat::fits_budget(7793,"answer"));

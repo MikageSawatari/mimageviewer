@@ -10,6 +10,12 @@ load は model_path / device_luid / cpu_threads だけで、mmproj は読まな�
 入力は実トークン数で生成上限を予約する。上限超過は input_too_long、生成上限は truncated。
 この2つは要求単位の失敗で、fatal と通信の異常は client を終了する。再試行しない。
 任意の文法を受け取る IPC は無い。system / user の本文は parse_special=false とする。
+それだけでは USER_DEFINED の表記を専用 ID にしてしまうため、`chat-literal.h` は読み込んだ語彙の
+全 ID の属性と表記を `llama_vocab_get_attr` / `llama_vocab_get_text` から取得する。
+CONTROL / USER_DEFINED の表記を本文で見つけたら、先頭の UTF-8 文字を NORMAL / BYTE 属性の
+1バイトの piece に分け、残りから検索を続ける。通常の部分だけを tokenize する。
+表記の重なりや1文字だけの表記も文字列を変更せず処理し、本文から専用 ID は出さない。
+表記・通常バイト ID の一覧はモデルの読み込み時に作り、固定形の thinking token は従来どおり入れる。
 エラー文は固定で、エンジンのログ callback も本文を stderr に流さない。
 
 固定の形は説明文の prompt.h と独立した `src/chat-prompt.h` に置く。
@@ -38,14 +44,17 @@ ctest --test-dir crates/vlm-worker/build -C Release --output-on-failure -R chat-
 描画した UTF-8 バイト列と、一括トークン化した列 (server と同じ add_special=true) を、
 固定の形と分割トークン化した列に比較し、不一致なら終了コード1にする。
 日本語・ASCII の合成入力2件について bytes / tokens を JSONL に書く。
-利用者の本文に制御トークンの綴りが入る場合も、parse_special=false の列が制御用と異なることを調べる。
+語彙にある専用表記それぞれの反復・前後の通常文・全表記の連結を system/user に渡す。
+本文の専用 ID が0個で、完成 prompt の専用 ID 列が固定形だけの場合と同じであること、
+本文と prompt を detokenize して元の UTF-8 バイト列へ戻ることも調べる。
 同じ入口は2つの固定文法を json_schema_to_grammar の結果と完全比較する。
 生成した参照 JSONL は repo に持ち込まず検証の記録と一緒に保持する。
 
 任意で `-DMIV_CHAT_REFERENCE_MODEL=<GGUF>` を CMake に渡すと、参照の比較を
 CTest `chat-fixed-template-byte-token-reference` に登録する (VLM_REFERENCE_TOOLS=ON が必要)。
 他の CTest は `chat-protocol-prompt-limits-seq`、`chat-selftest`、`chat-error-privacy`。
-`--chat-selftest` は固定の形・schema の上限・seq の契約だけで、モデルも検索品質も評価しない。
+`--chat-selftest` は固定の形・schema の上限・seq・本文の区切りの契約だけで、モデルも検索品質も評価しない。
+区切りの検査は重複・重なり・1文字・UTF-8・通常文・空文字列を合成の語彙で扱う。
 `chat-error-privacy` は実 worker へ不正な順序の要求を送り、モデルを読まずに stderr の目印漏れを検査する。
 
 source-identity.ps1 は src の全 .h/.cpp と tests の .cpp/.ps1 を列挙するため、新規の runtime とテストは対象に入る。

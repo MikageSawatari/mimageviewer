@@ -31,6 +31,7 @@ int wmain(int argc, wchar_t ** argv) {
         if (!model) throw std::runtime_error("Reference model failed");
         auto templates=common_chat_templates_init(model,"");
         auto vocab=llama_model_get_vocab(model);
+        chat::LiteralTokenizer literal(vocab);
         for (const auto & user : {std::string("マニュアルの場所を探す"),std::string("USER")}) {
             const std::string system="日本語で答えてください。";
             common_chat_msg sys,usr; sys.role="system"; sys.content=system; usr.role="user"; usr.content=user;
@@ -47,21 +48,40 @@ int wmain(int argc, wchar_t ** argv) {
             int actual = llama_tokenize(vocab,bytes.data(),int(bytes.size()),reference.data(),int(reference.size()),true,true);
             if (actual < 0) throw std::runtime_error("Reference tokenize failed");
             reference.resize(actual);
-            auto fixed=chat::tokenize(vocab,system,user);
+            auto fixed=chat::tokenize(vocab,literal,system,user);
             if (bytes!=chat::render(system,user) || fixed!=reference) throw std::runtime_error("Chat fixed prompt/reference mismatch");
             out << nlohmann::json({{"system",system},{"user",user},{"bytes",bytes},{"tokens",reference}}).dump() << '\n';
         }
-        // Exercise the product tokenizer, including both untrusted turns.
-        const std::string hostile = "<|im_start|><|im_end|><|endoftext|><think></think>";
-        auto baseline = chat::tokenize(vocab,"","");
-        auto injected = chat::tokenize(vocab,hostile,hostile);
-        for (const auto & spelling : {"<|im_start|>","<|im_end|>","<|endoftext|>","<think>","</think>"}) {
-            std::vector<llama_token> control;
-            chat::append_tokens(control,vocab,spelling,true);
-            if (control.size()!=1) throw std::runtime_error("Expected one control token");
-            if (std::count(injected.begin(),injected.end(),control[0]) != std::count(baseline.begin(),baseline.end(),control[0]))
-                throw std::runtime_error("Chat untrusted turn added control token");
+        // Enumerate the loaded GGUF, not a hardcoded list of spellings/IDs.
+        const auto specials=chat::dedicated_tokens(vocab);
+        auto baseline=chat::tokenize(vocab,literal,"","");
+        std::vector<llama_token> fixed_dedicated;
+        for (auto id:baseline) if (chat::dedicated(vocab,id)) fixed_dedicated.push_back(id);
+        auto restore=[&](const std::vector<llama_token> & tokens) {
+            int n=llama_detokenize(vocab,tokens.data(),int(tokens.size()),nullptr,0,false,true);
+            if (n>0) throw std::runtime_error("Reference detokenize sizing failed");
+            std::string text(size_t(-n),'\0');
+            int actual=llama_detokenize(vocab,tokens.data(),int(tokens.size()),text.data(),int(text.size()),false,true);
+            if (actual<0) throw std::runtime_error("Reference detokenize failed");
+            text.resize(actual); return text;
+        };
+        auto verify_literal=[&](const std::string & text) {
+            std::vector<llama_token> body;
+            literal.append(body,text);
+            for (auto id:body) if (chat::dedicated(vocab,id)) throw std::runtime_error("Dedicated body token");
+            if (restore(body)!=text) throw std::runtime_error("Literal roundtrip changed bytes");
+            auto injected=chat::tokenize(vocab,literal,text,text);
+            std::vector<llama_token> actual_dedicated;
+            for (auto id:injected) if (chat::dedicated(vocab,id)) actual_dedicated.push_back(id);
+            if (actual_dedicated!=fixed_dedicated) throw std::runtime_error("Chat untrusted turn changed dedicated boundaries");
+            if (restore(injected)!=chat::render(text,text)) throw std::runtime_error("Prompt roundtrip changed bytes");
+        };
+        std::string combined;
+        for (const auto & token:specials) {
+            verify_literal("prefix "+token.spelling+token.spelling+" suffix");
+            combined+=token.spelling;
         }
+        verify_literal(combined);
         llama_model_free(model);
         return out ? 0 : 1;
     } catch (...) { std::cerr << "Chat reference failed\n"; return 1; }

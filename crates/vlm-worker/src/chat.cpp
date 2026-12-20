@@ -18,6 +18,7 @@ class TextEngine {
     DeviceSelection selected_;
     int threads_;
     Owned<llama_model, llama_model_free> model_{nullptr, llama_model_free};
+    std::unique_ptr<chat::LiteralTokenizer> literal_;
 public:
     TextEngine(const nlohmann::json & h) : selected_(select_device(framing::string_field(h,"device_luid"))),
         threads_(int(framing::uint_field(h,"cpu_threads"))) {
@@ -26,13 +27,14 @@ public:
         mp.devices = devices; mp.n_gpu_layers = 999; mp.split_mode = LLAMA_SPLIT_MODE_NONE;
         model_.reset(llama_model_load_from_file(framing::string_field(h,"model_path").c_str(),mp));
         if (!model_) throw std::runtime_error("Chat model load failed");
+        literal_=std::make_unique<chat::LiteralTokenizer>(llama_model_get_vocab(model_.get()));
     }
     const nlohmann::json & device() const { return selected_.description; }
     void complete(nlohmann::json & rec, const nlohmann::json & h) {
         auto vocab = llama_model_get_vocab(model_.get());
         const auto kind = framing::string_field(h,"kind");
         int limit = chat::limit(kind);
-        auto tokens = chat::tokenize(vocab, framing::string_field(h,"system"), framing::string_field(h,"user"));
+        auto tokens = chat::tokenize(vocab, *literal_, framing::string_field(h,"system"), framing::string_field(h,"user"));
         rec["prompt_tokens"] = tokens.size(); rec["generated_tokens"] = 0; rec["text"] = "";
         if (!chat::fits_budget(tokens.size(), kind)) { rec["status"] = "input_too_long"; return; }
         auto cp = llama_context_default_params();
@@ -100,6 +102,7 @@ int chat_serve() {
 }
 int chat_selftest() {
     try {
+        chat::literal_partition_selftest();
         if (chat::limit("terms")!=96 || chat::limit("answer")!=400 || chat::kContext!=8192) return 1;
         if (chat::render("S","U")!="<|im_start|>system\nS<|im_end|>\n<|im_start|>user\nU<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n") return 1;
         auto terms=nlohmann::json::parse(chat::kTermsSchema);

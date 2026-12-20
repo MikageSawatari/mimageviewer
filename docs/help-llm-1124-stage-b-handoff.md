@@ -1,5 +1,34 @@
 # §1.1124 段 B の実装引き渡し (2026-12-20)
 
+## 2回目の指摘への修正 (開始 HEAD a8b21077e)
+
+ビルド・テスト・モデル実行・commit・他モデルへの依頼は行っていない。
+
+1. `crates/vlm-worker/src/chat-literal.h` を追加。読み込んだモデルの語彙を全 ID 列挙し、
+   `llama_vocab_get_attr` の CONTROL / USER_DEFINED と `llama_vocab_get_text` の表記から一覧を作る。
+   表記や ID の決め打ちはしない。本文で見つかった表記の先頭 UTF-8 文字を通常バイト ID に分け、
+   残りから検索を再開する。1文字の専用表記・重なりも扱い、元の文字列は書き換えない。
+   通常バイト ID は NORMAL / BYTE 属性の token_to_piece が1バイトの ID から取得する。
+   `chat-prompt.h` の本文だけをこの処理に通し、`chat.cpp` の TextEngine が一覧をロード時に保持する。
+   固定形の thinking token はそのまま専用 ID とする。入力予算は分解後の実トークン数で数える。
+   `tools/chat-reference.cpp` は通常入力の参照一致に加え、語彙の全専用表記の反復と連結を検査する。
+   本文に専用 ID が無く、完成 prompt の専用 ID 列が固定形のみと一致し、本文・prompt の両方を
+   detokenize すると元の UTF-8 バイト列になることを調べる。
+   モデル不要の `literal_partition_selftest` を `chat-selftest` と `chat-protocol-prompt-limits-seq` から呼ぶ。
+   参照の検査は既存 `chat-fixed-template-byte-token-reference` が対象。すべて未実行。
+2. `src/ui_dialogs/caption_job.rs` の `help_rejects_new_caption_requests_at_admission` と
+   `transcript_job.rs` の `help_rejects_new_transcript_requests_at_admission` を更新。
+   合成の Image / Video GridItem と選択・現在フォルダを用意し、前後とも対象が1件あること、
+   ヘルプ前は受付可能で、ヘルプ後は拒否されることを対にした。既存ジョブがある場合は、
+   ヘルプ前に実際の要求でキューが1件増えることも調べる。次は別パスに替えて重複除去による
+   偽陽性を避け、ヘルプ中の選択・フォルダ・対象指定要求でキューが増えないことを確認する。
+   fake worker の channel を使い、実ファイルの復号や実プロセスは使わない。
+3. `src/help_ask_chat.rs::revision_tests::help_prepare_hello_load_failure_answers_queued_question_once`
+   を更新。hello が失敗したケースで load に達したら panic する。通知を
+   Ready(SearchOnly(Some(LlmFailed))) と明示で比較し、UI の poll 直後は try_recv で取り出す。
+
+静的確認は差分とソースの確認のみ。新しいヘッダーも既存 source-identity の src/*.h 列挙対象に入る。
+
 ## 初回指摘への修正 (開始 HEAD 1f156b801)
 
 以下は修正とテストの記述だけ。ビルド・テスト・整形・モデル・アプリの実行、コミット、他 agent への依頼は行っていない。
