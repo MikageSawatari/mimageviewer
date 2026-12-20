@@ -156,3 +156,9 @@ BS・native FsBackToList・お気に入りpicker／slot・場所の入口は返�
 Vecへの記録は各show_fs_context_menuの直後なので、返値を取り逃して最後のフレームだけを
 見ていたわけではない。製品の選択後の閉じる判定は変更していない。
 修正後のcargo／fmt／テスト／ビルドは未実施。解消確認は設計担当の再実行に残る。
+
+## 検証とレビューの結果 (2026-12-20、設計担当が追記)
+
+上の各節の「未実施」「未取得」は、それぞれを書いた時点の実装担当の記録。その後、設計担当が `9dfd3cbac` で
+vendor eframe の lib テスト (wgpu 70 件・glow 72 件) と本体の関連 filter (562 件) を実行し、すべて成功した。
+実装の独立レビュー (GPT-6.3 Astra / high) は 3 回目で ACCEPT ([設計 §11.5](keep-minimized-browser-view-1119-plan.md))。
