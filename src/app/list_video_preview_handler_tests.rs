@@ -767,6 +767,7 @@ mod root_connection {
         env.settings.minimize_to_tray_on_close = true;
         env.tray_controller = Some(crate::tray::TrayController::controller_for_test());
         assert!(env.window_visible);
+        assert!(env.root_hover_eligible(&ctx));
         let mut close = raw(vec![egui::Event::PointerMoved(pos + egui::vec2(1.0, 0.0))]);
         close
             .viewports

@@ -898,6 +898,22 @@ mod tests {
         close(clock.now(), 2.0 * (2.0 + FRAME_INTERVAL));
     }
     #[test]
+    fn grid_preview_vfr_skipped_tail_extends_eof_beyond_minimum_interval() {
+        let (mut source, mut clock) =
+            fixture(vec![Some(0.0), Some(2.0), Some(2.01), Some(2.03)], 0.01);
+        source.loops = 1;
+        let (frames, decoded, _) = run(&mut source, &mut clock);
+        assert_eq!(decoded, 8);
+        assert_eq!(frames.len(), 4);
+        close(frames[1].0, 2.0);
+        close(frames[1].1, 2.0);
+        // The final decoded frame lasts 20ms, and the skipped tail spans
+        // another 30ms from the last publication. Both contribute to EOF.
+        close(frames[2].0, 0.0);
+        close(frames[2].1, 2.05);
+        close(clock.now(), 4.1);
+    }
+    #[test]
     fn grid_preview_eof_cycle_uses_decoded_media_end_at_60_and_30_fps() {
         for fps in [60, 30] {
             let step = 1.0 / f64::from(fps);
