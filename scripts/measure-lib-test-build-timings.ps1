@@ -9,7 +9,9 @@
 param(
     [Parameter(Mandatory = $true)][string] $LogDir,
     [int] $Jobs = 8,
-    [double] $AbortFraction = 0.88
+    [double] $AbortFraction = 0.88,
+    # Skip the cold steps 1-2 (for a rerun after an aborted cold build) and finish the test build first.
+    [switch] $SkipCold
 )
 $ErrorActionPreference = 'Continue'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -23,12 +25,13 @@ function Get-Slots {
 }
 function Invoke-Build([string] $label, [string[]] $cargoArgs) {
     $out = Join-Path $LogDir $label
+    $started = Get-Date
     Write-Line ('{0} start {1} slots=[{2}]' -f (Get-Date -Format s), $label, (Get-Slots))
     & (Join-Path $repo 'scripts\measure-test-build.ps1') -Label $label -OutDir $out -Jobs $Jobs -AbortFraction $AbortFraction -CargoArgs $cargoArgs
     $s = Join-Path $out 'summary.txt'
     if (Test-Path $s) { Write-Line ((Get-Content $s | Where-Object { $_ -match '^(exit|wall_seconds|commit_|peak_)' }) -join ' ') }
     $timing = Get-ChildItem (Join-Path $repo 'target\cargo-timings') -Filter 'cargo-timing-2*.html' -ErrorAction SilentlyContinue |
-        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        Where-Object { $_.LastWriteTime -ge $started } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($timing) { Copy-Item $timing.FullName (Join-Path $out ($label + '-timing.html')) }
     return (Test-Path $s) -and ((Get-Content $s) -contains 'exit=0')
 }
@@ -43,8 +46,12 @@ $build = @('test', '-p', 'mimageviewer', '--lib', '--no-run', '--timings')
 $opt = @('--config', 'profile.test.package.libraw-sys.opt-level=3')
 $raw = @('-p', 'mimageviewer', '--lib', '--cargo-profile', 'test', '-E', 'test(/^raw::/)', '--no-fail-fast', '--retries', '0')
 
-if (-not (Invoke-Build '1-check-cold' $check)) { Write-Line 'stop: 1-check-cold failed'; exit 1 }
-if (-not (Invoke-Build '2-test-build-cold' $build)) { Write-Line 'stop: 2-test-build-cold failed'; exit 1 }
+if ($SkipCold) {
+    if (-not (Invoke-Build '2b-test-build-finish' $build)) { Write-Line 'stop: 2b-test-build-finish failed'; exit 1 }
+} else {
+    if (-not (Invoke-Build '1-check-cold' $check)) { Write-Line 'stop: 1-check-cold failed'; exit 1 }
+    if (-not (Invoke-Build '2-test-build-cold' $build)) { Write-Line 'stop: 2-test-build-cold failed'; exit 1 }
+}
 (Get-Item src\lib.rs).LastWriteTime = Get-Date
 [void] (Invoke-Build '3-check-touch' $check)
 [void] (Invoke-Build '4-test-build-touch' $build)
