@@ -331,6 +331,12 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
      37 ページが変わったのに `<lastmod>` が 1 つも動いておらず、`manual/external-tools.html`
      は追加されたまま一度も sitemap に入っていなかった。手順のどこからも参照されて
      いなかったので、腐る以外の道が無かった。
+6.7. **「マニュアルに質問」の別名をマニュアルに合わせる** — マニュアルの編集がすべて終わったら
+   `.\scripts\help-llm-eval\regen-aliases.ps1 -CheckOnly` を流す (開発機、GPU は使わない)。
+   `0 stale, 0 missing` でなければ (`cargo check` が出す `help aliases: N stale, M missing` の警告と同じ)、ClaudeCode が開発機で
+   run-heavy の `-Gpu` から `regen-aliases.ps1` を流して、ずれた節の別名だけを作り直し、表示される新旧の別名を見てから
+   `crates/help-index/data/aliases-ja.json` をコミットする。ずれた節は別名なしで検索されるだけで、ビルドは止まらない。
+   手順と経緯は [docs/help-llm-1124-product-plan.md](help-llm-1124-product-plan.md) §4.2 (v6.5 の準備で 35 節がずれていた)。
 
 ### Phase 2: 依存物の確認 + 性能回帰チェック
 

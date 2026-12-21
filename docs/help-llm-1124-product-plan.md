@@ -127,8 +127,11 @@
 - 製品のビルドは LLM を動かさない。作り直しは ClaudeCode が開発機で行い、人が JSON の差分を見てコミットする。
 - **マニュアルとのずれ**: マニュアルを直すたびに別名の作り直しを必須にはしない (機能の追加ごとにマニュアルを直すので、
   テストを落とすと毎回止まる)。ずれた節は別名なしで検索され、品質が少し落ちるだけ。
-  リリースの手順 (`docs/release-checklist.md` の Phase 2 あたり) に「`python scripts/help-aliases/check.py` で stale と missing を 0 にする
-  (0 でなければ差分を作り直してコミット)」を 1 項目足す。
+  リリースの手順 (`docs/release-checklist.md` の 6.7) で、マニュアルの編集の後に `scripts/help-llm-eval/regen-aliases.ps1 -CheckOnly` で
+  stale と missing が 0 かを確かめ、0 でなければ `regen-aliases.ps1` (run-heavy の `-Gpu`) で差分だけ作り直してコミットする。
+  中身は `export-help-index` で今のマニュアルを書き出し、`alias_diff.py` の check・prep・merge と `gen_aliases.py` (json_schema、
+  説明文のパックと同じ imat の GGUF) を順に呼ぶ。merge は節の id の順に並べ、同じ節の重複した別名と 2 字未満の語を落とす。
+  (設計の当初は `scripts/help-aliases/check.py` としていたが、v6.5 の準備まで作っておらず、2026-12-22 に上の 2 本で入れた。)
 - 最初の版のときに、全節を文法つきで作り直す (§12 の A0)。その後の検索の成績を、調査 §12 と同じ採点で確かめる。
   段 A だけで出す場合も、この作り直しと stale・missing の確かめは段 B・段 D と別に行える。
 - **A0 の結果と判断 (2026-12-20、ClaudeCode、開発機)**: 文法つきで全 1,334 節を作り直した (971 秒、崩れ 0)。568 節で別名が変わり、
