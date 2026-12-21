@@ -157,7 +157,17 @@ reason連続・同一work反復)、`measurement` (入力混入・必要ログや
 `unclassified` (分類情報のない外部FAIL) を保存する。全件が `performance` のときだけ継続する。
 入力混入と性能違反の併発、必要ログの欠け、分類欠落でも停止する。既存verdict・exit code・閾値は変えない。
 環境エラーを伴うFAIL・SKIPPED・異常終了では停止し、画像前面のFAILはsuite結果に残す。
-実機比較は今回の実装作業では未実施。
+実機比較 (2026-12-21、サブ PC DESKTOP-4060TI、RDP セッション・1920×1200・DPI 96)。キットを流したのはサブ PC の Claude
+(ターミナル パネルから、mIV の画面への入力なし)。判定と数値は各 run の `summary.json` (メイン PC で読み直した):
+
+| キット (artifact の source) | run | 全体 | 新 2 ケース | 既存 7 ケース |
+| --- | --- | --- | --- | --- |
+| 修正前 `29759d83d` | `release-checks-20261221-140424-fb79e323` | FAIL / exit 1 | 両方 FAIL。`failure_kinds` はすべて `performance`、環境エラーなし。各 480 frame / 15 秒 (31.99/s)、tail reason は全件 `fs_viewport_cleanup` (14.97 秒連続)、app ログ +78,307 / +77,648 B、perf ログ +9.37 / +9.32 MB | PASS (perf-cached・perf-uncached は PASS_WITH_WARNINGS) |
+| 修正後 `daf80a15c` | `release-checks-20261221-141944-b31013f2` | PASS_WITH_WARNINGS / exit 0 | 両方 PASS。0 frame、tail reason なし、app ログ +0 B、perf ログ +3,266 / +3,489 B | 同上 (警告は修正前と同じ内容) |
+
+画像前面ケースの性能 FAIL の後に一覧前面ケースへ続く規則も、修正前のキットで実際に通った。
+両キットとも scripts は `869507c95`。結果は `C:\home\mimageviewer-subpc\relcheck\<kit-id>-results\` にある。
+mIV の窓の見た目・手動確認項目 (実タイトルバー [×]・IME・DPI など) は確かめていない。
 
 簡素化: 2つの前面状態を1session内で切り替える案は採らず、既存のケースごとの終了・seed復元を使う。
 live設定変更やresume状態を増やさず、同じ画像窓1つの構成を独立に作る。
