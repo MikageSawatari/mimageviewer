@@ -605,6 +605,10 @@ pub(super) fn assert_preview_progress_decoration_clearance(
     // do not let a later layout change silently preserve a hardcoded allowance.
     let allowed_overlap = inner.top() - cell.top() - crate::thumb_overlay_layout::TOP_LEFT_OFFSET;
     assert!(allowed_overlap >= 0.0);
+    assert!(
+        allowed_overlap <= 1.0,
+        "the accepted plate overlap is at most 1 pt"
+    );
     for badge in layout
         .top_left
         .placements()
@@ -1478,6 +1482,184 @@ mod video_preview_paint_tests {
             );
         }
     }
+    #[test]
+    fn video_preview_margin_reserves_rounded_frame_at_multiple_origins_and_dpi() {
+        for ppp in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            for top in [0.0, 20.2, 21.25, 22.0, 22.6] {
+                let cell =
+                    egui::Rect::from_min_size(egui::pos2(20.3, top), egui::vec2(180.4, 140.4));
+                let progress =
+                    preview_progress_geometry(cell.shrink(4.0), ppp, 8.0, Some(10.0)).unwrap();
+                for width in [1.0, 2.0] {
+                    let mut center = top;
+                    egui::Stroke::new(width, egui::Color32::WHITE)
+                        .round_center_to_pixel(ppp, &mut center);
+                    assert!(
+                        progress.track.top() + 1e-5 >= center + width / 2.0,
+                        "frame collision: ppp={ppp}, top={top}, stroke={width}"
+                    );
+                }
+                if ppp == 1.25 && top == 22.0 {
+                    // Without the rounded frame reservation the nominal 3pt band
+                    // starts at 29px, inside the frame's 29.25px inward edge.
+                    assert_eq!(progress.track.top() * ppp, 30.0);
+                    assert_eq!(((cell.shrink(4.0).top() - 3.0) * ppp).ceil(), 29.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn video_preview_small_landscape_duration_can_overlap_margin_plate() {
+        use crate::thumb_overlay_layout::{BOOK_RESUME_METER_RESERVE, media_duration_style};
+        for ppp in [1.0, 1.25] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(ppp);
+            ctx.run_ui(Default::default(), |ui| {
+                assert_eq!(ui.ctx().pixels_per_point(), ppp);
+                let style = media_duration_style();
+                let galley = ui.painter().layout_no_wrap(
+                    "1:00".into(),
+                    crate::ui_helpers::thumbnail_badge_font(style),
+                    egui::Color32::WHITE,
+                );
+                let badge_height = galley.size().y + style.padding.top + style.padding.bottom;
+                // place_bottom_right only requires cell containment, not inner
+                // containment. Arrange its natural top in the upper margin.
+                let height = badge_height + 3.0 + BOOK_RESUME_METER_RESERVE + 3.5;
+                let cell =
+                    egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(68.0, height));
+                let layout = layout_cell_overlays(
+                    ui.painter(),
+                    cell,
+                    Default::default(),
+                    3,
+                    &GridItem::Video("v.mp4".into()),
+                    &ThumbnailState::Pending,
+                    &[],
+                    None,
+                    None,
+                    false,
+                    VideoThumbnailIndicator::PlayIcon,
+                    AudioThumbnailIndicator::default(),
+                    false,
+                    None,
+                    Some("1:00"),
+                    None,
+                    true,
+                    Default::default(),
+                    true,
+                    false,
+                );
+                let duration = layout
+                    .media_duration
+                    .as_ref()
+                    .expect("duration fits beside the icon");
+                let progress =
+                    preview_progress_geometry(cell.shrink(4.0), ppp, 8.0, Some(10.0)).unwrap();
+                assert!((duration.rect.top() - cell.top() - 3.5).abs() < 0.0001);
+                assert!(
+                    progress.track.intersect(duration.rect).is_positive(),
+                    "the bottom duration plate can enter the top progress margin"
+                );
+                assert!((progress.track.intersect(duration.rect).height() - 0.5).abs() < 0.0001);
+                assert!(thumbnail_badge_ink_rect(ui.painter(), duration).is_positive());
+                assert!(
+                    !progress
+                        .track
+                        .intersect(thumbnail_badge_ink_rect(ui.painter(), duration))
+                        .is_positive(),
+                    "this reproducer covers the plate, not its text"
+                );
+                assert!(
+                    layout.bottom_left.placements().next().is_none(),
+                    "other bottom labels yield to the type icon in this short cell"
+                );
+                // The old image-top band also crossed this plate. Its earlier
+                // paint order let the plate cover it, rather than the reverse.
+                let texture = ctx.load_texture(
+                    "small-landscape",
+                    egui::ColorImage::filled([16, 9], egui::Color32::WHITE),
+                    Default::default(),
+                );
+                let image = draw_thumb_texture(
+                    ui.painter(),
+                    cell.shrink(4.0),
+                    &texture,
+                    &ThumbnailState::Pending,
+                    Rotation::None,
+                );
+                let old_band = egui::Rect::from_min_size(image.min, egui::vec2(image.width(), 2.0));
+                assert!(old_band.intersect(duration.rect).is_positive());
+            })
+            .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn video_preview_small_cell_filename_can_overlap_margin_plate_without_type_icon() {
+        use crate::thumb_overlay_layout::{
+            BOOK_RESUME_METER_RESERVE, BOTTOM_LEFT_OFFSET, filename_badge_style,
+        };
+        for ppp in [1.0, 1.25] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(ppp);
+            ctx.run_ui(Default::default(), |ui| {
+                let style = filename_badge_style();
+                let galley = ui.painter().layout_no_wrap(
+                    "v.mp4".into(),
+                    crate::ui_helpers::thumbnail_badge_font(style),
+                    egui::Color32::WHITE,
+                );
+                // Lower-left labels have an additional 4pt inner inset.
+                let height = galley.size().y
+                    + style.padding.top
+                    + style.padding.bottom
+                    + 4.0
+                    + BOTTOM_LEFT_OFFSET
+                    + BOOK_RESUME_METER_RESERVE
+                    + 3.5;
+                let cell =
+                    egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(68.0, height));
+                let layout = layout_cell_overlays(
+                    ui.painter(),
+                    cell,
+                    Default::default(),
+                    0,
+                    &GridItem::Video("v.mp4".into()),
+                    &ThumbnailState::Pending,
+                    &[],
+                    None,
+                    None,
+                    false,
+                    VideoThumbnailIndicator::PlayIcon,
+                    AudioThumbnailIndicator::default(),
+                    false,
+                    None,
+                    None,
+                    None,
+                    true,
+                    Default::default(),
+                    false,
+                    false,
+                );
+                let filename = layout
+                    .bottom_left
+                    .filename
+                    .as_ref()
+                    .expect("filename fits without type icon");
+                assert!((filename.rect.top() - cell.top() - 3.5).abs() < 0.0001);
+                let progress =
+                    preview_progress_geometry(cell.shrink(4.0), ppp, 8.0, Some(10.0)).unwrap();
+                assert!(progress.track.intersect(filename.rect).is_positive());
+                let ink = thumbnail_badge_ink_rect(ui.painter(), filename);
+                assert!(ink.is_positive());
+                assert!(!progress.track.intersect(ink).is_positive());
+            })
+            .drop_without_applying_deltas();
+        }
+    }
+
     #[test]
     fn video_preview_margin_matches_meter_and_avoids_frames_and_badges_at_fractional_dpi() {
         for ppp in [1.0, 1.25] {
