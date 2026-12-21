@@ -274,9 +274,13 @@ pub fn draw_help_ask_snapshot_fixture(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
     #[test]
+    #[expect(
+        deprecated,
+        reason = "egui-winit still emits ImeEvent::Enabled/Disabled; tests mirror real input"
+    )]
     fn help_handler_enter_input_link_close_and_ime() {
         for target in ["input", "link", "close", "ime"] {
             let mut app = crate::app::setup_app_for_test();
@@ -334,6 +338,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        deprecated,
+        reason = "egui-winit still emits ImeEvent::Enabled/Disabled; tests mirror real input"
+    )]
     fn help_handler_escape_closes_without_submitting() {
         let mut app = crate::app::setup_app_for_test();
         let (window, commands, events, lifetime) = crate::help_ask::test_window(None);
@@ -521,7 +529,7 @@ pub fn draw_help_ask_chat_snapshot_fixture(ctx: &egui::Context) {
 #[cfg(test)]
 mod revision_render_tests {
     use super::*;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
     static PAGES: &[help_index::HelpPage] = &[help_index::HelpPage {
         id: "p",
         title: "help",

@@ -76344,7 +76344,7 @@ impl App {
         Some(started)
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, test))]
     pub(crate) fn activate_detached_image_window_snapshot(
         &mut self,
         ctx: &egui::Context,

@@ -196,7 +196,6 @@ fn section1165_t5_handoff_adopt_preserves_passive_identity() {
 #[test]
 fn section1165_t12_password_holdover_uses_child_mount_and_cancel() {
     let mut app = setup_app_for_test();
-    let ctx = egui::Context::default();
     let window_id = 116512;
     let owner =
         app.build_active_context_for_test(Some(window_id), DetachedSource::Book, |viewer| {

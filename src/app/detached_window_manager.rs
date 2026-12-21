@@ -1,4 +1,6 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+#[cfg(test)]
+use std::collections::HashSet;
 
 use super::ActionSurface;
 #[cfg(windows)]
@@ -747,10 +749,6 @@ impl DetachedWindowManager {
         }
     }
 
-    pub(super) fn set_host_awaiting_unzoom(&mut self, window_id: u64, awaiting_unzoom: bool) {
-        self.mark_host_unplaced(window_id, awaiting_unzoom);
-    }
-
     /// A stale apply completion cannot mark a replacement host placed or take
     /// its pending visibility request. Mismatch still permits visibility.
     pub(super) fn mark_host_placed(
@@ -902,6 +900,7 @@ impl DetachedWindowManager {
         previous
     }
 
+    #[cfg(test)]
     pub(super) fn registered_hwnds(&self) -> HashSet<u64> {
         self.runtimes
             .values()
@@ -1309,6 +1308,7 @@ impl DetachedWindowManager {
     }
 
     /// Activation failure/modal/terminal retirement drops the single command owner.
+    #[cfg(test)]
     pub(super) fn discard_detached_command(&mut self, window_id: u64) -> bool {
         self.runtimes
             .get_mut(&window_id)
@@ -1414,14 +1414,6 @@ impl DetachedWindowManager {
             .values()
             .filter(|runtime| runtime.state == state)
             .count()
-    }
-
-    pub(super) fn claimed_hwnds(&self) -> Vec<u64> {
-        self.runtimes
-            .values()
-            .map(|runtime| runtime.hwnd())
-            .filter(|hwnd| *hwnd != 0)
-            .collect()
     }
 
     pub(super) fn note_input_surface(&mut self, surface: ActionSurface) {

@@ -1418,8 +1418,7 @@ mod tests {
             unsafe {
                 GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u).unwrap();
             }
-            let t =
-                |f: FILETIME| ((u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime));
+            let t = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
             (t(k) + t(u)) as f64 / 10_000_000.0
         }
 
