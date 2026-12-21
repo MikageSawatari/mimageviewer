@@ -50,7 +50,8 @@ repository経路はseed込み約7〜10分、初回buildは別（採用確認日�
 いずれも新しい2ケースで従来より約2分増の概算。
 
 複数ウィンドウの2ケースは、生成静止画を画像窓1つに開き、画像窓／一覧をそれぞれ前面にする。
-新2ケースの初期root前面化から画像窓への切替までは台本が所有し、runnerはrootの所有PID・geometryと前面の照合だけを行う。
+新2ケースでもmIV以外が前面ならrunnerが公開rootを前面化する。既にmIVの窓が前面なら触らず、両経路でrootの所有PID・geometryを検証する。
+同一プロセス内のroot／画像窓の切替は台本が行い、ready後のrunnerは前面を照合するだけにする。
 両窓のPID・HWND・viewportと測定区間のtail repaint reason内訳を保存する。
 5秒warmup・15秒測定とstatic-foregroundの閾値を共有する。§1.1165の背景と旧版比較は
 [自動化計画 §4](release-check-automation-plan.md#4-idle-シナリオと窓操作) を参照。

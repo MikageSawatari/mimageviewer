@@ -193,8 +193,8 @@ if CASE_ID == "seed-profile" || CASE_ID == "seed-perf-cached" {
     } else {
         settled(path);
         if CASE_ID.starts_with("multiwindow-") {
-            // This suite branch owns initial root focus as well as the later
-            // image/root handoff. The runner never activates a multiwindow root.
+            // The runner acquires initial foreground only while mIV is not
+            // foreground. This action selects root within the mIV process.
             run_action("GridMoveFirst");
             focused();
             tap_key("Home");

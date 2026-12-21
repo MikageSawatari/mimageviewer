@@ -239,16 +239,41 @@ public static class MivReleaseCheckNative {
         $geometry=@($session.FindAll({param($n)$n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Get-ReleaseCheckWindowGeometry'},$true))
         Assert-True ($geometry.Count -eq 2) 'Root geometry proof disappeared.'
         foreach($call in $geometry){Assert-True ($call.Extent.Text.EndsWith('$publishedRoot')) 'Geometry proof uses a different root identity.'}
-        # Execute the real choice between script-owned and runner-owned focus.
-        $choice=@($session.FindAll({param($n)$n -is [Management.Automation.Language.IfStatementAst] -and $n.Clauses[0].Item1.Extent.Text -eq "`$CaseId -like 'multiwindow-*'" -and $n.Extent.Text.Contains('$focusAcquired=$true')},$true))
-        Assert-True ($choice.Count -eq 1) 'Multiwindow focus ownership is ambiguous.'
-        function Invoke-ReleaseCheckInitialForeground {param($AppPid,$RootHwnd) $script:initialActivations++;return $true}
+        # Execute the whole real initial-focus block, including its geometry
+        # proof, against fake native windows. A delayed runner can observe an
+        # already-open image HWND (777) without activating root (888).
         $script:owned=[pscustomobject]@{Id=101};$publishedRoot=888
+        $focusTimer=[pscustomobject]@{Elapsed=[timespan]::Zero}
+        $geometry=Get-ReleaseCheckCaseGeometry 'static-foreground' 96
+        [MivReleaseCheckNative]::BackgroundOwner=101
         foreach($CaseId in @('multiwindow-image-foreground','multiwindow-list-foreground','static-foreground','static-background','video-pin-background','tray-close-while-loading','tray-close-after-loading','perf-cached','perf-uncached')){
-            $script:initialActivations=0;$focusAcquired=$false
-            . ([scriptblock]::Create($choice[0].Extent.Text))
-            Assert-True ($focusAcquired -and $script:initialActivations -eq $(if($CaseId -like 'multiwindow-*'){0}else{1})) 'Initial runner focus overlapped a script-owned handoff or changed an existing case.'
+            foreach($foregroundPid in @(101,202)){
+                [MivReleaseCheckNative]::ActivationCalls=0
+                [MivReleaseCheckNative]::ForegroundHwnd=777;[MivReleaseCheckNative]::ForegroundOwner=$foregroundPid
+                $focusAcquired=$false;$metadata=@{dpi_by_case=@{};window_geometry_by_case=@{}}
+                . ([scriptblock]::Create($focus[0].Extent.Text))
+                $skip=$CaseId -like 'multiwindow-*' -and $foregroundPid -eq 101
+                Assert-True ($focusAcquired -and [MivReleaseCheckNative]::ActivationCalls -eq $(if($skip){0}else{1})) 'Initial activation did not follow foreground PID ownership.'
+                Assert-True ([MivReleaseCheckNative]::ForegroundHwnd -eq $(if($skip){777}else{888})) 'Runner activated a different window or stole mIV image focus.'
+                $actual=$metadata.window_geometry_by_case[$CaseId]
+                Assert-True ($actual.pid -eq 101 -and $actual.root_hwnd -eq 888 -and $metadata.dpi_by_case[$CaseId] -eq 96) 'Root owner/geometry proof was lost on an acquisition branch.'
+            }
         }
+        foreach($CaseId in @('multiwindow-image-foreground','multiwindow-list-foreground')){
+            foreach($foregroundPid in @(101,202)){
+                foreach($invalid in @('owner','geometry')){
+                    [MivReleaseCheckNative]::ForegroundHwnd=777;[MivReleaseCheckNative]::ForegroundOwner=$foregroundPid
+                    [MivReleaseCheckNative]::PublishedRootOwner=if($invalid -eq 'owner'){303}else{101}
+                    [MivReleaseCheckNative]::ClientSize=if($invalid -eq 'geometry'){@(1,1)}else{@(1420,900)}
+                    [MivReleaseCheckNative]::ActivationCalls=0
+                    $focusAcquired=$false;$metadata=@{dpi_by_case=@{};window_geometry_by_case=@{}}
+                    Assert-Throws {. ([scriptblock]::Create($focus[0].Extent.Text))} 'Invalid root owner or geometry was accepted on an acquisition branch.'
+                    if($invalid -eq 'owner'){Assert-True ([MivReleaseCheckNative]::ActivationCalls -eq 0) 'Foreign root owner reached activation.'}
+                }
+            }
+        }
+        [MivReleaseCheckNative]::ClientSize=@(1420,900)
+
     }finally{
         [MivReleaseCheckNative]::ForegroundHwnd=888;[MivReleaseCheckNative]::ForegroundOwner=101
         [MivReleaseCheckNative]::PublishedRootOwner=101;[MivReleaseCheckNative]::BackgroundOwner=202

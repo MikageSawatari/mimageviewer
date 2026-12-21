@@ -128,11 +128,13 @@ fixture の root と全親の絶対パス・reparse を確認してからコピ�
 | `multiwindow-list-foreground` | 同じ準備を別sessionで行い、画像窓を残す。`select_root()` 後の `run_action("GridMoveFirst")` が既存の対象アクションのFocus経路を通ってrootへ前面を戻し、rootのHWNDと `focused` を確認する |
 
 両ケースは既存 `release_check_pause` の前に、既存snapshot / traceでrootと画像窓の識別を記録する。
-台本内で前面を確定してからpauseへ入り、runnerはPID・公開rootとの一致と各HWNDの所有PID・実foregroundを照合するだけにする。
-新2ケースは初期のroot前面化も台本が所有する。画像を開く前の既存 `focused()` の直前に
-`run_action("GridMoveFirst")` を通し、対象rootへのFocus完了を要求する。runnerは `root-window.json` を
-読んだ時点で所有PIDとgeometryを検証するが、これら2ケースでは `Invoke-ReleaseCheckInitialForeground` を呼ばない。
-runnerが画像窓の作成後にroot公開を読んでも前面には触らず、初期前面化との競合が構造上なくなる。
+台本内で前面を確定してからpauseへ入り、ready後のrunnerはPID・公開rootとの一致と各HWNDの所有PID・実foregroundを照合するだけにする。
+新2ケースもrunnerの初期root前面化を使う。ただし `Get-ReleaseCheckWindowSample` の `foreground_pid` が
+対象mIVのPIDなら、どの窓であっても前面には触らず取得済みとする。mIV以外が前面のときだけ
+`Invoke-ReleaseCheckInitialForeground` で公開rootを前面化する。両経路でroot所有PIDとgeometryを検証する。
+画像を開く前の `run_action("GridMoveFirst"); focused();` は残し、同一プロセス内でrootへFocusを確定してから
+Home / Enterへ進む。runnerはmIVが前面になった後の画像窓への移行を妨げず、前面化の対象を探す列挙や別窓の選び直しはしない。
+判定直後にmIVが前面を得るごく短い競合は、まれな失敗として止めて報告する扱いとし、追加の回復処理は作らない。
 既存7ケースの初期前面化・20秒の上限は変更せず、新たな待機・再試行・完了markerは追加しない。
 detachedにはroot専用の `draw/pages` を要求せず、context・世代・page index・item identityが一致する最終画像の `paints` を使う。
 5秒warmup / 15秒測定・`idle_health_thresholds.json` はstatic-foregroundと同じ。

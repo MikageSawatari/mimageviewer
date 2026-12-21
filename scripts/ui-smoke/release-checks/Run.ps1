@@ -197,10 +197,14 @@ function Invoke-ReleaseSession {
         Write-ReleaseCheckForegroundTimeline $foregroundTimeline $publishedRoot
         if($timer.Elapsed.TotalSeconds -gt $TimeoutSeconds){throw "$CaseId session deadline exceeded."}
         if(-not $focusAcquired -and $focusTimer.Elapsed.TotalSeconds -le 20 -and $publishedRoot -ne 0){
-            # Multiwindow scripts own ALL focus transitions through run_action.
-            # The runner may observe publication after the image is already open;
-            # validate owner/geometry below without ever activating root here.
-            if($CaseId -like 'multiwindow-*'){$focusAcquired=$true}
+            # Once mIV owns foreground, the script may already have opened its
+            # image host. Do not steal focus back to root in that case.
+            # Before mIV owns foreground, retain the proven runner activation.
+            if($CaseId -like 'multiwindow-*' -and
+                (Get-ReleaseCheckWindowSample $script:owned.Id).foreground_pid -eq $script:owned.Id){
+                Assert-ReleaseCheckPublishedRootOwner $script:owned.Id $publishedRoot
+                $focusAcquired=$true
+            }
             else{$focusAcquired=Invoke-ReleaseCheckInitialForeground $script:owned.Id $publishedRoot}
             if($focusAcquired){
                 $actual=Get-ReleaseCheckWindowGeometry $script:owned.Id $publishedRoot
