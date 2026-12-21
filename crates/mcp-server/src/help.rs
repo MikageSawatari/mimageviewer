@@ -6,17 +6,7 @@ use serde_json::{Value, json};
 pub(super) const MAX_HELP_QUERY_CHARS: usize = 200;
 pub(super) const MAX_HELP_QUERY_TERMS: usize = 8;
 
-struct HelpPage {
-    id: &'static str,
-    title: &'static str,
-    sections: &'static [HelpSection],
-}
-
-struct HelpSection {
-    id: &'static str,
-    heading: &'static str,
-    parts: &'static [&'static str],
-}
+use help_index::{HelpPage, HelpSection};
 
 include!(concat!(env!("OUT_DIR"), "/bundled_help.rs"));
 

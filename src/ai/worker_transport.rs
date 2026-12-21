@@ -139,17 +139,42 @@ pub(crate) fn spawn_pipes(
     std::thread::Builder::new()
         .name(format!("{role}-stderr"))
         .spawn(move || {
-            let mut reader = BufReader::new(stderr);
-            loop {
-                let mut chunk = Vec::new();
-                match reader.by_ref().take(8192).read_until(b'\n', &mut chunk) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => crate::logger::log(format!(
-                        "{role}_worker: {}",
-                        String::from_utf8_lossy(&chunk).trim_end()
-                    )),
-                }
-            }
+            drain_stderr(stderr, role);
         })?;
     Ok((child, kill, stdin, stdout))
+}
+
+fn drain_stderr(reader: impl Read, role: &str) {
+    let mut reader = BufReader::new(reader);
+    loop {
+        let mut chunk = Vec::new();
+        match reader.by_ref().take(8192).read_until(b'\n', &mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => crate::logger::log(format!(
+                "{role}_worker: {}",
+                String::from_utf8_lossy(&chunk).trim_end()
+            )),
+        }
+    }
+}
+
+#[cfg(test)]
+mod stderr_tests {
+    use super::*;
+    #[test]
+    fn chat_stderr_capture_observes_reader_thread_output() {
+        let lines = std::thread::spawn(|| {
+            crate::logger::capture_for_test(|| {
+                drain_stderr(std::io::Cursor::new(b"STDERR_OBSERVER_MARKER\n"), "chat");
+            })
+            .1
+        })
+        .join()
+        .unwrap();
+        assert!(
+            lines
+                .iter()
+                .any(|s| s.contains("chat_worker: STDERR_OBSERVER_MARKER"))
+        );
+    }
 }

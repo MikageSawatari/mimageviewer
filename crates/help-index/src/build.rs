@@ -279,7 +279,7 @@ pub fn extract_page(id: &str, source: &str) -> Result<Page, String> {
     Ok(page)
 }
 
-pub fn generate(pages: &[Page]) -> String {
+pub fn generate(pages: &[Page], aliases: &Aliases) -> String {
     let mut out = String::from(
         "// Generated from the bundled manual. Do not edit.\nconst PAGES: &[HelpPage] = &[\n",
     );
@@ -293,8 +293,11 @@ pub fn generate(pages: &[Page]) -> String {
         for section in &page.sections {
             writeln!(
                 out,
-                "HelpSection {{ id: {:?}, heading: {:?}, parts: &{:?} }},",
-                section.id, section.heading, section.parts
+                "HelpSection {{ id: {:?}, heading: {:?}, parts: &{:?}, aliases: &{:?} }},",
+                section.id,
+                section.heading,
+                section.parts,
+                aliases.get(&section.id).map(Vec::as_slice).unwrap_or(&[])
             )
             .unwrap();
         }
@@ -302,4 +305,107 @@ pub fn generate(pages: &[Page]) -> String {
     }
     out.push_str("];\n");
     out
+}
+
+pub type Aliases = std::collections::BTreeMap<String, Vec<String>>;
+
+/// Identical UTF-8 bytes to gen_aliases.py::section_hash.
+pub fn section_hash_input(page_id: &str, section: &Section) -> Vec<u8> {
+    format!(
+        "{}\n{}\n{}",
+        page_id,
+        section.heading,
+        section.parts.join("\n\n")
+    )
+    .into_bytes()
+}
+
+pub fn section_hash(page_id: &str, section: &Section) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(section_hash_input(page_id, section)))[..16].to_owned()
+}
+
+#[derive(serde::Deserialize)]
+struct AliasFile {
+    schema: u32,
+    generator: AliasGenerator,
+    sections: std::collections::BTreeMap<String, AliasEntry>,
+}
+
+#[derive(serde::Deserialize)]
+struct AliasGenerator {
+    #[serde(rename = "model_id")]
+    _model_id: String,
+    #[serde(rename = "prompt_version")]
+    _prompt_version: u32,
+}
+
+#[derive(serde::Deserialize)]
+struct AliasEntry {
+    hash: String,
+    aliases: Vec<String>,
+}
+
+pub struct AliasMatch {
+    pub aliases: Aliases,
+    pub stale: usize,
+    pub missing: usize,
+}
+
+pub fn match_aliases(pages: &[Page], json: &str) -> Result<AliasMatch, String> {
+    let file: AliasFile =
+        serde_json::from_str(json).map_err(|e| format!("help aliases JSON: {e}"))?;
+    if file.schema != 1 {
+        return Err("help aliases: unsupported schema".into());
+    }
+    let _ = file.generator;
+    let mut result = AliasMatch {
+        aliases: Aliases::new(),
+        stale: 0,
+        missing: 0,
+    };
+    for page in pages {
+        for section in &page.sections {
+            match file.sections.get(&section.id) {
+                Some(entry) if entry.hash == section_hash(&page.id, section) => {
+                    result
+                        .aliases
+                        .insert(section.id.clone(), entry.aliases.clone());
+                }
+                Some(_) => result.stale += 1,
+                None => result.missing += 1,
+            }
+        }
+    }
+    Ok(result)
+}
+
+pub fn load_aliases(pages: &[Page], path: &Path) -> Result<Aliases, String> {
+    let json = fs::read_to_string(path).map_err(|e| format!("help aliases: {e}"))?;
+    let result = match_aliases(pages, &json)?;
+    if let Some(warning) = alias_warning(result.stale, result.missing) {
+        println!("{warning}");
+    }
+    Ok(result.aliases)
+}
+
+pub(crate) fn alias_warning(stale: usize, missing: usize) -> Option<String> {
+    (stale != 0 || missing != 0)
+        .then(|| format!("cargo:warning=help aliases: {stale} stale, {missing} missing"))
+}
+
+pub fn export_json(pages: &[Page]) -> Result<String, String> {
+    use serde_json::json;
+    let pages: Vec<_> = pages
+        .iter()
+        .map(|page| {
+            json!({
+                "id": page.id, "title": page.title,
+                "sections": page.sections.iter().map(|s| json!({
+                    "id": s.id, "heading": s.heading, "text": s.parts.join("\n\n")
+                })).collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    serde_json::to_string_pretty(&pages).map_err(|e| e.to_string())
 }

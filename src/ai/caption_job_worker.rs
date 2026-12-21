@@ -3,15 +3,16 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use super::job_item_timing::JobItemTiming;
 use super::vlm_worker::{
     self, CaptionOutcome, KillHandle, LoadRequest, PROMPT_VERSION, VlmError, VlmWorkerClient,
 };
+use super::worker_lifetime::WorkerLifetime;
 use crate::ai_caption_db::{
     CaptionDb, CaptionResult, CaptionStatus, FileSignature, SaveOutcome, SaveRequest,
 };
@@ -84,34 +85,6 @@ pub struct CaptionWorker {
     cancel: Arc<AtomicBool>,
 }
 
-#[derive(Default)]
-struct WorkerLifetime {
-    exit: AtomicBool,
-    kill: Mutex<Option<KillHandle>>,
-}
-
-impl WorkerLifetime {
-    fn publish(&self, kill: KillHandle) -> bool {
-        let mut slot = self.kill.lock().unwrap();
-        if self.exit.load(Ordering::Acquire) {
-            drop(slot);
-            let _ = kill.kill();
-            return false;
-        }
-        *slot = Some(kill);
-        true
-    }
-
-    fn terminate(&self) {
-        self.exit.store(true, Ordering::Release);
-        // Never keep this brief publication lock across a process API call.
-        let kill = self.kill.lock().unwrap().clone();
-        if let Some(kill) = kill {
-            let _ = kill.kill();
-        }
-    }
-}
-
 impl CaptionWorker {
     /// Application exit, unlike the user's graceful cancel, kills immediately.
     pub fn stop_for_exit(&self) {
@@ -154,6 +127,14 @@ pub fn spawn_caption_worker(
     cancel: Arc<AtomicBool>,
     repaint: egui::Context,
 ) -> io::Result<CaptionWorker> {
+    #[cfg(test)]
+    if let Some(worker) = TEST_SPAWN.with_borrow_mut(|slot| {
+        slot.as_mut()
+            .map(|q| q.pop_front().expect("duplicate job start"))
+    }) {
+        return Ok(worker);
+    }
+
     let (commands, command_rx) = mpsc::channel();
     let (event_tx, events) = mpsc::channel();
     let lifetime = Arc::new(WorkerLifetime::default());
@@ -1631,4 +1612,24 @@ mod tests {
             CaptionWorkerEvent::Finished(Ok(()))
         ));
     }
+}
+
+#[cfg(test)]
+std::thread_local! { static TEST_SPAWN: std::cell::RefCell<Option<std::collections::VecDeque<CaptionWorker>>> = const { std::cell::RefCell::new(None) }; }
+#[cfg(test)]
+pub(crate) fn with_spawn_for_test<T>(worker: CaptionWorker, run: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_SPAWN.with_borrow_mut(|s| *s = None);
+        }
+    }
+    TEST_SPAWN.with_borrow_mut(|s| {
+        assert!(s.is_none());
+        *s = Some([worker].into());
+    });
+    let _reset = Reset;
+    let result = run();
+    TEST_SPAWN.with_borrow(|s| assert!(s.as_ref().unwrap().is_empty(), "job never started"));
+    result
 }

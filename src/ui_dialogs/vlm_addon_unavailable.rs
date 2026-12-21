@@ -7,6 +7,12 @@ use eframe::egui;
 pub(crate) struct VlmSetup;
 
 impl VlmSetup {
+    pub(crate) fn help_configuration(&self) -> Option<crate::help_ask::Configure> {
+        Some(crate::help_ask::Configure::SearchOnly(Some(
+            crate::help_ask::SearchOnlyReason::GpuIneligible,
+        )))
+    }
+    pub(crate) fn ensure_checked(&mut self, _ctx: &egui::Context) {}
     pub(crate) fn modal_open(&self) -> bool {
         false
     }

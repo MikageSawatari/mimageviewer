@@ -526,11 +526,16 @@ function Get-MivFocusedPlan {
             # Their coverage belongs to the common typing family.
             if ($path -match '^src/app/tests/typing/|^src/app/facet_name_filter\.rs$') { continue }
         }
-        # The bundled manual is a build/test input of the standalone MCP crate.
-        if ($path -cmatch '^htdocs/mimageviewer/manual/(sound/)?(?!changelog\.html$)[^/]+\.html$') {
-            $selection = @('-p', 'mimageviewer-mcp')
-            if ($seen.Add('-p|mimageviewer-mcp|all()')) {
-                $entries.Add([pscustomobject]@{ Path = $path; Selection = $selection; Filter = 'all()' })
+        # Extraction feeds both executables; retrieval/alias changes need the core too.
+        if ($path -cmatch '^htdocs/mimageviewer/manual/(sound/)?(?!changelog\.html$)[^/]+\.html$|^crates/help-index/') {
+            foreach ($packageName in @('mimageviewer-mcp', 'help-index', 'mimageviewer')) {
+                $selection = @('-p', $packageName)
+                if ($packageName -eq 'mimageviewer') { $selection += '--lib' }
+                if ($packageName -eq 'help-index') { $selection += @('--features', 'help-index/build') }
+                $filter = if ($packageName -eq 'mimageviewer') { 'test(/help_/)' } else { 'all()' }
+                if ($seen.Add(($selection -join '|') + '|' + $filter)) {
+                    $entries.Add([pscustomobject]@{ Path = $path; Selection = $selection; Filter = $filter })
+                }
             }
             continue
         }

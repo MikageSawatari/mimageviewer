@@ -64,7 +64,7 @@ endif()
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/build_identity.h"
     CONTENT "#pragma once\n#define MIV_VLM_SOURCE_SHA256 \"@VLM_SOURCE_SHA256@\"\n#define MIV_VLM_SOURCE_MARKER \"MIV_VLM_SOURCE_SHA256:@VLM_SOURCE_SHA256@\"\n" @ONLY)
-add_executable(mimageviewer-vlm src/main.cpp src/devices.cpp src/inference.cpp src/serve.cpp src/asr.cpp)
+add_executable(mimageviewer-vlm src/main.cpp src/devices.cpp src/inference.cpp src/serve.cpp src/asr.cpp src/chat.cpp)
 target_include_directories(mimageviewer-vlm PRIVATE "${LLAMA_ROOT}/vendor" "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(mimageviewer-vlm PRIVATE ggml llama mtmd whisper Vulkan::Vulkan dxgi)
 target_compile_definitions(mimageviewer-vlm PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -113,3 +113,25 @@ target_compile_options(asr-contract-tests PRIVATE /utf-8)
 add_test(NAME asr-stream-protocol-and-windows COMMAND asr-contract-tests)
 add_test(NAME asr-pinned-source-identity COMMAND powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass
     -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/source-identity.ps1")
+
+add_executable(chat-contract-tests tests/chat.cpp)
+target_include_directories(chat-contract-tests PRIVATE src "${LLAMA_ROOT}/vendor")
+target_link_libraries(chat-contract-tests PRIVATE llama)
+target_compile_options(chat-contract-tests PRIVATE /utf-8)
+add_test(NAME chat-protocol-prompt-limits-seq COMMAND chat-contract-tests)
+add_test(NAME chat-selftest COMMAND mimageviewer-vlm --chat-selftest)
+if(VLM_REFERENCE_TOOLS)
+    add_executable(chat-reference tools/chat-reference.cpp)
+    target_include_directories(chat-reference PRIVATE src "${LLAMA_ROOT}/vendor")
+    target_link_libraries(chat-reference PRIVATE llama-common)
+    target_compile_options(chat-reference PRIVATE /utf-8)
+endif()
+
+set(MIV_CHAT_REFERENCE_MODEL "" CACHE FILEPATH "Optional vocab-only chat reference GGUF")
+if(VLM_REFERENCE_TOOLS AND MIV_CHAT_REFERENCE_MODEL)
+    add_test(NAME chat-fixed-template-byte-token-reference COMMAND chat-reference
+        "${MIV_CHAT_REFERENCE_MODEL}" "${CMAKE_CURRENT_BINARY_DIR}/chat-reference.jsonl")
+endif()
+
+add_test(NAME chat-error-privacy COMMAND powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass
+    -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/chat-privacy.ps1" -Worker "$<TARGET_FILE:mimageviewer-vlm>")

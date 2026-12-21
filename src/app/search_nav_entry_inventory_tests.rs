@@ -733,7 +733,8 @@ fn key_entry(action: KeyAction) -> Entry {
         | LaConfirmPolygon
         | LaDeleteShape
         | LaSpacePan
-        | LaScrubZoomHold => Entry::NoLocationChange,
+        | LaScrubZoomHold
+        | GridHelpAskManual => Entry::NoLocationChange,
     }
 }
 
@@ -801,6 +802,7 @@ fn menu_entry(action: MenuCommandId) -> MenuEntry {
         | SettingsRefBoard
         | SettingsRemoteConnection
         | SettingsAgentIntegration
+        | HelpAskManual
         | HelpAskAi
         | HelpShowWhatsNew
         | HelpAbout => MenuEntry::NoLocationChange,
@@ -868,6 +870,18 @@ fn script_slot_search_navigation_policy_is_indirect() {
 fn ask_ai_menu_inventory_does_not_change_location() {
     assert_eq!(
         menu_entry(MenuCommandId::HelpAskAi),
+        MenuEntry::NoLocationChange
+    );
+}
+
+#[test]
+fn help_manual_key_and_menu_inventory_does_not_change_location() {
+    assert_eq!(
+        key_entry(KeyAction::GridHelpAskManual),
+        Entry::NoLocationChange
+    );
+    assert_eq!(
+        menu_entry(MenuCommandId::HelpAskManual),
         MenuEntry::NoLocationChange
     );
 }

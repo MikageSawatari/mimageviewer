@@ -2,6 +2,7 @@
 #include "inference.h"
 #include "serve.h"
 #include "asr.h"
+#include "chat-protocol.h"
 #include "exclusive_output.h"
 #include "prompt.h"
 #include "build_identity.h"
@@ -18,6 +19,8 @@ namespace fs = std::filesystem;
 int run(const std::vector<std::string> & args) {
     std::cerr << MIV_VLM_SOURCE_MARKER << '\n';
     route_engine_logs_to_stderr();
+    if (args.size() == 1 && args[0] == "--chat-serve") return chat_serve();
+    if (args.size() == 1 && args[0] == "--chat-selftest") return chat_selftest();
     if (args.size() == 1 && args[0] == "--serve") return serve();
     if (args.size() == 1 && args[0] == "--asr-serve") return asr_serve();
     if (args.size() == 1 && args[0] == "--list-devices") {

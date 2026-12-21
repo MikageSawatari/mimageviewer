@@ -29,6 +29,25 @@ use egui_kittest::kittest::NodeT;
 use egui_kittest::{Harness, kittest::Queryable};
 
 #[test]
+fn help_ask_results_small_screen() {
+    let mut h = test_ui::builder()
+        .with_size(egui::vec2(1093.0, 614.0))
+        .with_context_setup(|ctx| {
+            install_app_fonts(ctx);
+            mimageviewer::os_theme::apply_resolved(ctx, mimageviewer::os_theme::ResolvedTheme::Light);
+        })
+        .build_ui(|ui| mimageviewer::draw_help_ask_snapshot_fixture(ui.ctx()));
+    h.run_steps(6);
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "知りたいことを書いてください");
+    for label in ["質問する", "閉じる", "フルスクリーン表示 > 360 度パノラマビュー"] {
+        let node = h.get_by_label(label);
+        assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0, 614.0))
+            .contains_rect(node.rect()));
+    }
+    h.snapshot("help_ask_results_small_screen");
+}
+
+#[test]
 fn fullscreen_progress_line_fixed_phase() {
     snapshot_with_theme(
         "fullscreen_progress_line_fixed_phase",
@@ -7422,4 +7441,18 @@ fn audio_effects_hud_states_light() {
     snapshot_with_theme_at_size("audio_effects_hud_states_light",
         mimageviewer::os_theme::ResolvedTheme::Light, egui::vec2(220.0, 80.0), None,
         mimageviewer::video::native_presenter::draw_audio_effects_snapshot_fixture);
+}
+
+#[test]
+fn help_ask_chat_small_screen() {
+    let mut h = test_ui::builder().with_size(egui::vec2(1093.0, 614.0))
+        .with_context_setup(|ctx| { install_app_fonts(ctx); mimageviewer::os_theme::apply_resolved(ctx, mimageviewer::os_theme::ResolvedTheme::Light); })
+        .build_ui(|ui| mimageviewer::draw_help_ask_chat_snapshot_fixture(ui.ctx()));
+    h.run_steps(6);
+    for label in ["質問する", "閉じる"] {
+        assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0,614.0)).contains_rect(h.get_by_label(label).rect()));
+    }
+    let input = h.get_by_role(egui::accesskit::Role::TextInput).rect();
+    assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0,614.0)).contains_rect(input));
+    h.snapshot("help_ask_chat_small_screen");
 }

@@ -932,6 +932,14 @@ fn remote_video_start_outcome_for_player(
 }
 
 impl crate::app::App {
+    pub(crate) fn remote_help_return_pending(&self) -> bool {
+        self.remote_session_ui.pending_local_display.is_some()
+            || self.remote_session_handle().is_some_and(|handle| {
+                handle.snapshot().control_return_sequence
+                    != self.remote_session_ui.last_control_return_sequence
+            })
+    }
+
     pub(crate) fn remote_session_handle(&self) -> Option<&SessionHandle> {
         self.remote_session_ui.handle.as_ref()
     }
@@ -1020,6 +1028,9 @@ impl crate::app::App {
     }
 
     pub(crate) fn open_remote_connection_dialog(&mut self) {
+        if self.help_ask.is_some() {
+            return;
+        }
         let service_control = self.remote_session_ui.remote_service_control.as_ref();
         let pin_configured =
             service_control.is_some_and(super::RemoteServiceControl::pin_configured);
@@ -4661,7 +4672,7 @@ impl crate::app::App {
             ctx.request_repaint();
         }
 
-        if let Some(enabled) = requested_enabled {
+        if let Some(enabled) = requested_enabled.filter(|_| self.help_ask.is_none()) {
             self.settings.remote_service_enabled = enabled;
             self.settings.save();
             if let Some(control) = service_control.as_ref() {
@@ -8848,3 +8859,34 @@ mod continuation_tests;
 #[cfg(test)]
 #[path = "ui/resume1084_tests.rs"]
 mod resume1084_tests;
+
+#[cfg(test)]
+mod help_return_tests {
+    use super::*;
+
+    #[test]
+    fn help_admission_waits_for_remote_return_consumption_and_releases_lease() {
+        let mut app = crate::app::setup_app_for_test();
+        let handle = SessionHandle::new();
+        app.set_remote_session_handle(handle.clone());
+        app.remote_session_ui.last_control_return_sequence =
+            handle.snapshot().control_return_sequence.wrapping_add(1);
+        assert!(app.remote_help_return_pending());
+        app.open_help_ask(&egui::Context::default());
+        assert!(app.help_ask.is_none());
+        assert!(handle.try_local_modal_lease().is_some());
+        app.remote_session_ui.last_control_return_sequence =
+            handle.snapshot().control_return_sequence;
+        assert!(!app.remote_help_return_pending());
+        let sequence = handle.snapshot().control_return_sequence;
+        app.remote_session_ui.pending_local_display = Some(PendingLocalDisplay {
+            acquisition_sequence: handle.snapshot().acquisition_sequence,
+            control_return_sequence: sequence,
+            view: ReloadedView::Other,
+        });
+        assert!(app.remote_help_return_pending());
+        app.open_help_ask(&egui::Context::default());
+        assert!(app.help_ask.is_none());
+        assert!(handle.try_local_modal_lease().is_some());
+    }
+}

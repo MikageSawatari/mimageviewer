@@ -41,7 +41,69 @@ ANSWER_SYSTEM_STRONG = (
     "5. 最後の行に、根拠にした抜粋の番号を [1] [2] の形で書く。"
 )
 
-ANSWER_VARIANTS = {"base": ANSWER_SYSTEM, "strong": ANSWER_SYSTEM_STRONG}
+# Product stage B0 (docs/help-llm-1124-product-plan.md section 5): a fixed "no basis" marker instead of free wording.
+ANSWER_SYSTEM_LINE = (
+    "あなたは画像ビューア mImageViewer (mIV) のヘルプ係です。"
+    "下の「マニュアルの抜粋」だけを根拠に、利用者の質問に日本語で短く (1〜3 文で) 答えてください。"
+    "操作の手順は、抜粋に書かれているメニュー名・キーの名前をそのまま使ってください。"
+    "抜粋に答えが書かれていないときは、推測で答えずに「なし」とだけ書いてください。"
+    "答えたときは、最後の行に、根拠にした抜粋の番号を [1] [2] の形で書いてください。"
+)
+ANSWER_SYSTEM_JSON = (
+    "あなたは画像ビューア mImageViewer (mIV) のヘルプ係です。"
+    "下の「マニュアルの抜粋」だけを根拠に、利用者の質問に日本語で短く (1〜3 文で) 答えてください。"
+    "操作の手順は、抜粋に書かれているメニュー名・キーの名前をそのまま使ってください。"
+    "JSON で出力してください。found は抜粋に答えが書かれているときだけ true、answer は答えの文、"
+    "cited は根拠にした抜粋の番号の配列です。抜粋に答えが無いときは、推測で答えずに "
+    "found を false、answer を空、cited を空にしてください。"
+)
+LINE_GRAMMAR = r"""
+root ::= "なし" | ans
+ans ::= line ("\n" line){0,2} "\n" cite (" " cite){0,3}
+line ::= [^\n\[]+
+cite ::= "[" [1-4] "]"
+"""
+ANSWER_JSON_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "found": {"type": "boolean"},
+        "answer": {"type": "string", "maxLength": 300},
+        "cited": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 4}, "maxItems": 4},
+    },
+    "required": ["found", "answer", "cited"],
+}
+
+ANSWER_VARIANTS = {"base": ANSWER_SYSTEM, "strong": ANSWER_SYSTEM_STRONG,
+                   "base_g": ANSWER_SYSTEM, "line": ANSWER_SYSTEM_LINE, "json": ANSWER_SYSTEM_JSON}
+# variant -> (temperature, grammar, json_schema); the research variants keep temperature 0.2
+ANSWER_SAMPLING = {"base_g": (0.0, None, None), "line": (0.0, LINE_GRAMMAR, None), "json": (0.0, None, ANSWER_JSON_SCHEMA)}
+
+
+def structured(variant, content, ctx_ids):
+    """Product-style reading: (declined, cited section ids). Unknown cite numbers are dropped;
+    an answer with no valid cite is shown like a decline (declined_by='no_cite')."""
+    n = len(ctx_ids)
+    if variant == "json":
+        try:
+            v = json.loads(content)
+        except json.JSONDecodeError:
+            return {"declined": True, "by": "bad_json", "cited": []}
+        if not v.get("found"):
+            return {"declined": True, "by": "model", "cited": []}
+        nums = v.get("cited") or []
+    elif variant == "line":
+        if content.strip() == "なし":
+            return {"declined": True, "by": "model", "cited": []}
+        nums = [int(x) for x in re.findall(r"\[(\d+)\]", content)]
+    else:
+        return None
+    cited = []
+    for k in nums:
+        if 1 <= k <= n and ctx_ids[k - 1] not in cited:
+            cited.append(ctx_ids[k - 1])
+    if not cited:
+        return {"declined": True, "by": "no_cite", "cited": []}
+    return {"declined": False, "by": "", "cited": cited}
 
 
 def sources(answer, by_id, ctx_ids):
@@ -98,7 +160,7 @@ def post(server, body, timeout=600):
     return data, time.perf_counter() - t0
 
 
-def chat(server, system, user, max_tokens, temperature=0.2, think=None):
+def chat(server, system, user, max_tokens, temperature=0.2, think=None, json_schema=None, grammar=None):
     body = {
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         "max_tokens": max_tokens,
@@ -109,6 +171,10 @@ def chat(server, system, user, max_tokens, temperature=0.2, think=None):
     }
     if think is not None:
         body["chat_template_kwargs"] = {"enable_thinking": bool(think)}
+    if json_schema is not None:
+        body["json_schema"] = json_schema
+    if grammar is not None:
+        body["grammar"] = grammar
     data, wall = post(server, body)
     m = data["choices"][0]["message"]
     msg = m.get("content") or ""
@@ -234,9 +300,15 @@ def main():
             user = f"マニュアルの抜粋:\n{context}\n\n質問: {q['q']}"
             rec["answers"] = {}
             for v in args.answers.split(","):
+                temp, grammar, schema = ANSWER_SAMPLING.get(v, (0.2, None, None))
                 ar = chat(args.server, ANSWER_VARIANTS[v], user, 1200 if args.think else 400,
-                          think=(True if args.think else helper_think))
+                          temperature=temp, think=(True if args.think else helper_think),
+                          json_schema=schema, grammar=grammar)
                 ar["sources"] = sources(ar["content"], by_id, rec["context_ids"])
+                st = structured(v, ar["content"], rec["context_ids"])
+                if st is not None:
+                    ar["structured"] = st
+                    ar["sources"]["lines"] = [f"{by_id[s][0]['title']} > {by_id[s][1]['heading']} ({s})" for s in st["cited"]]
                 rec["answers"][v] = ar
             first = rec["answers"][args.answers.split(",")[0]]
             rec["answer_call"] = first

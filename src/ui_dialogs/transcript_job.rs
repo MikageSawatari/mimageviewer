@@ -278,6 +278,9 @@ impl App {
         &self,
         background: bool,
     ) -> Option<&'static str> {
+        if self.help_ask.is_some() {
+            return Some("マニュアルに質問の窓を閉じてから作成してください");
+        }
         if self.remote_session_blocks_local_control() {
             return Some("リモート閲覧中は文字起こしを作れません");
         }
@@ -958,5 +961,64 @@ mod tests {
             });
         harness.run_steps(4);
         harness.snapshot("transcript_job_progress");
+    }
+}
+
+#[cfg(test)]
+mod help_new_request_tests {
+    use super::*;
+    #[test]
+    fn help_rejects_new_transcript_requests_at_admission() {
+        for running in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let folder = app.tmp.path().join("synthetic");
+            let first = folder.join("first.mp4");
+            let next = folder.join("next.mp4");
+            app.current_folder = Some(folder);
+            app.items = vec![crate::grid_item::GridItem::Video(first.clone())];
+            app.checked = [0].into_iter().collect();
+            for background in [false, true] {
+                assert_eq!(app.transcript_targets(background).paths.len(), 1);
+                assert!(
+                    app.transcript_creation_disabled_reason(background)
+                        .is_none()
+                );
+            }
+            let cancel = Arc::new(AtomicBool::new(false));
+            let (worker, commands, _events) = TranscriptWorker::test_channels(cancel.clone());
+            if running {
+                app.transcript_job = Some(Box::new(TranscriptJob::new(worker, cancel)));
+                app.request_create_transcripts(&egui::Context::default(), false);
+                assert_eq!(
+                    app.transcript_job.as_ref().unwrap().queue.items.len(),
+                    1,
+                    "pre-help request must append"
+                );
+            }
+            // A different path makes deduplication unable to hide an admission bug.
+            app.items = vec![crate::grid_item::GridItem::Video(next.clone())];
+            for background in [false, true] {
+                assert_eq!(app.transcript_targets(background).paths.len(), 1);
+                assert!(
+                    app.transcript_creation_disabled_reason(background)
+                        .is_none()
+                );
+            }
+            let before = app.transcript_job.as_ref().map(|j| j.queue.items.len());
+            let (window, _help_commands, _help_events, _) = crate::help_ask::test_window(None);
+            app.help_ask = Some(window);
+            for background in [false, true] {
+                assert!(
+                    app.transcript_creation_disabled_reason(background)
+                        .is_some()
+                );
+                app.request_create_transcripts(&egui::Context::default(), background);
+            }
+            assert_eq!(
+                app.transcript_job.as_ref().map(|j| j.queue.items.len()),
+                before
+            );
+            assert!(commands.try_recv().is_err());
+        }
     }
 }
