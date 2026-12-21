@@ -3,7 +3,7 @@ use super::*;
 use crate::app::FinalCompositeEntry;
 use crate::colorize::{ColorizeMethod, ColorizeMode};
 use crate::final_composite::ColorizeApplicability;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use std::sync::Arc;
 
 const MIX_LABEL: &str = "AI 着色の混ぜ具合";
@@ -31,30 +31,7 @@ fn panel(with_mono_result: bool) -> egui_kittest::Harness<'static, crate::app::A
     params.colorize.ai_mix = 100;
     app.set_page_params(0, params);
     if with_mono_result {
-        // This is the exact entry that App's real key lookup reads. Changing mix
-        // through the panel invalidates that lookup without a test-only toggle.
-        let ctx = egui::Context::default();
-        let pixels = Arc::new(egui::ColorImage::filled([32, 32], egui::Color32::GRAY));
-        let texture = ctx.load_texture(
-            "numeric-colorize",
-            pixels.clone(),
-            egui::TextureOptions::LINEAR,
-        );
-        let key = app.final_composite_key_for_pixels(
-            app.current_edit_result_key(0),
-            pixels.resolution(),
-            app.effective_params(0),
-        );
-        let mut entry = FinalCompositeEntry::raster(
-            None,
-            pixels.resolution(),
-            pixels,
-            texture,
-            egui::TextureOptions::LINEAR,
-            true,
-        );
-        entry.colorize_applicability = Some(ColorizeApplicability::monochrome(9.9, 12));
-        app.final_composite_cache.insert(key, entry);
+        publish_mono_result(&mut app, 9.9, 12);
     }
     crate::test_ui::builder()
         .with_context_setup(crate::ui_fonts::configure_fonts)
@@ -74,13 +51,42 @@ fn panel(with_mono_result: bool) -> egui_kittest::Harness<'static, crate::app::A
         )
 }
 
+fn publish_mono_result(app: &mut crate::app::AppTestEnvForTest, p95: f32, tolerance: u8) {
+    // This is the exact entry that App's real key lookup reads. Changing mix
+    // through the panel invalidates that lookup without a test-only toggle.
+    let ctx = egui::Context::default();
+    let pixels = Arc::new(egui::ColorImage::filled([32, 32], egui::Color32::GRAY));
+    let texture = ctx.load_texture(
+        "numeric-colorize",
+        pixels.clone(),
+        egui::TextureOptions::LINEAR,
+    );
+    let key = app.final_composite_key_for_pixels(
+        app.current_edit_result_key(0),
+        pixels.resolution(),
+        app.effective_params(0),
+    );
+    let mut entry = FinalCompositeEntry::raster(
+        None,
+        pixels.resolution(),
+        pixels,
+        texture,
+        egui::TextureOptions::LINEAR,
+        true,
+    );
+    entry.colorize_applicability = Some(ColorizeApplicability::monochrome(p95, tolerance));
+    app.final_composite_cache.insert(key, entry);
+}
+
 fn enter_mix_one_digit_per_frame(with_mono_result: bool) {
     let mut harness = panel(with_mono_result);
     harness.run_steps(3);
-    assert_eq!(
-        harness.query_by_label(MONO_LABEL).is_some(),
-        with_mono_result
-    );
+    let mono_label = if with_mono_result {
+        MONO_LABEL
+    } else {
+        "このページの色味: 未判定"
+    };
+    let before = status_and_mix_vertical_bounds(&harness, mono_label);
     harness
         .get_by_role_and_label(egui::accesskit::Role::SpinButton, MIX_LABEL)
         .click();
@@ -101,11 +107,8 @@ fn enter_mix_one_digit_per_frame(with_mono_result: bool) {
         );
         if expected != 100 {
             assert!(harness.state().current_colorize_applicability(0).is_none());
-            assert!(
-                harness.query_by_label(MONO_LABEL).is_none(),
-                "changing mix must remove the stale classification row"
-            );
         }
+        assert_eq!(status_and_mix_vertical_bounds(&harness, mono_label), before);
         assert!(
             harness
                 .get_by_role_and_label(egui::accesskit::Role::SpinButton, MIX_LABEL)
@@ -117,11 +120,209 @@ fn enter_mix_one_digit_per_frame(with_mono_result: bool) {
 }
 
 #[test]
-fn ai_colorize_panel_numeric_entry_keeps_focus_when_mono_result_disappears() {
+fn ai_colorize_panel_numeric_entry_keeps_mono_value_and_positions() {
     enter_mix_one_digit_per_frame(true);
 }
 
 #[test]
 fn ai_colorize_panel_numeric_entry_keeps_focus_without_mono_result() {
     enter_mix_one_digit_per_frame(false);
+}
+
+fn status_and_mix_vertical_bounds(
+    harness: &egui_kittest::Harness<'_, crate::app::AppTestEnvForTest>,
+    mono_label: &str,
+) -> [f64; 6] {
+    let row = harness.get_by_label(mono_label);
+    let row_bounds = row.accesskit_node().data().bounds().expect("status bounds");
+    let mix = harness.get_by_role_and_label(egui::accesskit::Role::SpinButton, MIX_LABEL);
+    let mix_bounds = mix
+        .accesskit_node()
+        .data()
+        .bounds()
+        .expect("mix input bounds");
+    let slider = harness.get_by_role_and_label(egui::accesskit::Role::Slider, MIX_LABEL);
+    let slider_bounds = slider
+        .accesskit_node()
+        .data()
+        .bounds()
+        .expect("mix rail bounds");
+    [
+        row_bounds.y0,
+        row_bounds.y1,
+        mix_bounds.y0,
+        mix_bounds.y1,
+        slider_bounds.y0,
+        slider_bounds.y1,
+    ]
+}
+
+#[test]
+fn ai_colorize_panel_mix_drag_keeps_positions_through_classification_changes() {
+    for (initially_known, first_p95) in [(false, 12.4), (false, 9.9), (true, 12.4)] {
+        let mut harness = panel(initially_known);
+        harness.run_steps(3);
+        let mut label = if initially_known {
+            MONO_LABEL
+        } else {
+            "このページの色味: 未判定"
+        };
+        let before = status_and_mix_vertical_bounds(&harness, label);
+        let slider = harness.get_by_role_and_label(egui::accesskit::Role::Slider, MIX_LABEL);
+        let bounds = slider
+            .accesskit_node()
+            .data()
+            .bounds()
+            .expect("mix rail bounds");
+        let y = ((bounds.y0 + bounds.y1) * 0.5) as f32;
+        let start = egui::pos2(((bounds.x0 + bounds.x1) * 0.5) as f32, y);
+        let end_x = bounds.x0 as f32 + 8.0;
+        drop(slider);
+        harness.event(egui::Event::PointerMoved(start));
+        harness.event(egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(1);
+        assert_eq!(status_and_mix_vertical_bounds(&harness, label), before);
+        let mut previous_mix = harness.state().effective_params(0).colorize.ai_mix;
+        for (fraction, p95) in [(0.2, first_p95), (0.4, 9.9), (0.6, 12.4), (0.8, 9.9)] {
+            let pos = egui::pos2(start.x + (end_x - start.x) * fraction, y);
+            harness.event(egui::Event::PointerMoved(pos));
+            harness.run_steps(1);
+            assert_eq!(status_and_mix_vertical_bounds(&harness, label), before);
+            let mix = harness.state().effective_params(0).colorize.ai_mix;
+            assert_ne!(mix, previous_mix, "drag must keep following the pointer");
+            previous_mix = mix;
+            assert!(harness.state().current_colorize_applicability(0).is_none());
+            // Deliver while the pointer is still held, then move again on the next frame.
+            publish_mono_result(harness.state_mut(), p95, 12);
+            harness.run_steps(1);
+            label = if p95 > 12.0 {
+                "このページの色味: 13"
+            } else {
+                MONO_LABEL
+            };
+            assert_eq!(status_and_mix_vertical_bounds(&harness, label), before);
+            assert_eq!(
+                harness.query_by_label(COLORIZE_MONO_REJECTED).is_some(),
+                p95 > 12.0
+            );
+        }
+        harness.event(egui::Event::PointerButton {
+            pos: egui::pos2(start.x + (end_x - start.x) * 0.8, y),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(1);
+        assert_eq!(status_and_mix_vertical_bounds(&harness, label), before);
+    }
+}
+
+#[test]
+fn ai_colorize_panel_first_mono_result_replaces_unknown_without_moving_controls() {
+    for p95 in [9.9, 12.4] {
+        let mut harness = panel(false);
+        harness.run_steps(3);
+        let before = status_and_mix_vertical_bounds(&harness, "このページの色味: 未判定");
+        publish_mono_result(harness.state_mut(), p95, 12);
+        harness.run_steps(1);
+        let label = if p95 > 12.0 {
+            "このページの色味: 13"
+        } else {
+            MONO_LABEL
+        };
+        assert_eq!(status_and_mix_vertical_bounds(&harness, label), before);
+        assert!(harness.query_by_label("このページの色味: 未判定").is_none());
+    }
+}
+
+#[test]
+fn ai_colorize_panel_effective_tolerance_changes_keep_lower_controls_in_place() {
+    let mut harness = panel(false);
+    harness.run_steps(3);
+    publish_mono_result(harness.state_mut(), 12.4, 12);
+    harness.run_steps(1);
+    let before = status_and_mix_vertical_bounds(&harness, "このページの色味: 13");
+    let method_y = harness
+        .get_by_label("方式")
+        .accesskit_node()
+        .data()
+        .bounds()
+        .unwrap()
+        .y0;
+    for (tolerance, rejected) in [(13, false), (12, true), (13, false)] {
+        let mut params = harness.state().effective_params(0).clone();
+        params.colorize.mono_tolerance = tolerance;
+        harness.state_mut().set_page_params(0, params);
+        assert!(harness.state().current_colorize_applicability(0).is_none());
+        harness.run_steps(1);
+        assert_eq!(
+            harness.query_by_label(COLORIZE_MONO_REJECTED).is_some(),
+            rejected
+        );
+        assert_eq!(
+            status_and_mix_vertical_bounds(&harness, "このページの色味: 13"),
+            before
+        );
+        assert_eq!(
+            harness
+                .get_by_label("方式")
+                .accesskit_node()
+                .data()
+                .bounds()
+                .unwrap()
+                .y0,
+            method_y
+        );
+    }
+}
+
+#[test]
+fn ai_colorize_panel_page_override_uses_effective_tolerance_with_standard_selection() {
+    let mut harness = panel(false);
+    harness.run_steps(3);
+    {
+        let app = harness.state_mut();
+        app.settings.global_preset.colorize.mode = ColorizeMode::MonochromeOnly;
+        app.settings.global_preset.colorize.method = ColorizeMethod::Ai;
+        app.settings.global_preset.colorize.mono_tolerance = 5;
+        let mut params = app.effective_params(0).clone();
+        params.colorize.mono_tolerance = 20;
+        app.set_page_params(0, params);
+        app.adjust_scope_selection = crate::app::AdjustScopeSelection::Standard;
+    }
+    publish_mono_result(harness.state_mut(), 12.4, 20);
+    harness.run_steps(1);
+    harness.state_mut().input_generation.insert(0, 1);
+    assert!(harness.state().current_colorize_applicability(0).is_none());
+    harness.run_steps(1);
+    assert_eq!(
+        harness.state().adjust_scope_selection,
+        crate::app::AdjustScopeSelection::Standard
+    );
+    // Existing policy forces the displayed scope to Page while an override exists,
+    // even when the stored selection is Standard. Do not alter that policy for this test.
+    assert_eq!(
+        effective_adjust_scope_selection(true, harness.state().adjust_scope_selection),
+        crate::app::AdjustScopeSelection::Page
+    );
+    assert_eq!(
+        harness
+            .state()
+            .settings
+            .global_preset
+            .colorize
+            .mono_tolerance,
+        5
+    );
+    assert_eq!(
+        harness.state().effective_params(0).colorize.mono_tolerance,
+        20
+    );
+    harness.get_by_label("このページの色味: 13");
+    assert!(harness.query_by_label(COLORIZE_MONO_REJECTED).is_none());
 }

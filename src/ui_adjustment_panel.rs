@@ -9122,30 +9122,75 @@ fn draw_colorize_preset_slots(
     (changed, settings_changed)
 }
 
+/// Display-only identity: source/input generations intentionally do not retire the last value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ColorizeMonoPage {
+    item_id: crate::item_identity::ItemId,
+    items_generation: u64,
+    idx: usize,
+}
+
+impl From<crate::app::EditResultKey> for ColorizeMonoPage {
+    fn from(key: crate::app::EditResultKey) -> Self {
+        Self {
+            item_id: key.item_id,
+            items_generation: key.items_generation,
+            idx: key.idx,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RememberedColorizeMonoValue {
+    page: ColorizeMonoPage,
+    p95: f32,
+}
+
+type ColorizeMonoStatus = Option<crate::final_composite::ColorizeApplicability>;
+
+fn resolve_colorize_mono_status(
+    page: ColorizeMonoPage,
+    current: ColorizeMonoStatus,
+    remembered: Option<RememberedColorizeMonoValue>,
+    effective_tolerance: u8,
+) -> ColorizeMonoStatus {
+    current
+        .filter(|decision| decision.p95_residual.is_some())
+        .or_else(|| {
+            remembered.filter(|value| value.page == page).map(|value| {
+                crate::final_composite::ColorizeApplicability::monochrome(
+                    value.p95,
+                    effective_tolerance,
+                )
+            })
+        })
+}
+
+const COLORIZE_MONO_REJECTED: &str =
+    "(許容量を超えるため、カラー画像として扱い、カラー化していません)";
+
 fn colorize_mono_status_text(
-    mode: crate::colorize::ColorizeMode,
     decision: Option<crate::final_composite::ColorizeApplicability>,
-) -> Option<String> {
-    if mode != crate::colorize::ColorizeMode::MonochromeOnly {
-        return None;
-    }
-    let decision = decision?;
-    let p95 = decision.p95_residual?;
-    let mut text = format!("このページの色味: {:.0}", p95.ceil());
-    if !decision.applies {
-        text.push_str("\n(許容量を超えるため、カラー画像として扱い、カラー化していません)");
-    }
-    Some(text)
+) -> String {
+    let Some(p95) = decision.and_then(|d| d.p95_residual) else {
+        return "このページの色味: 未判定".to_owned();
+    };
+    format!("このページの色味: {:.0}", p95.ceil())
 }
 
 fn draw_colorize_mono_status(
     ui: &mut egui::Ui,
-    mode: crate::colorize::ColorizeMode,
     decision: Option<crate::final_composite::ColorizeApplicability>,
 ) {
-    if let Some(text) = colorize_mono_status_text(mode, decision) {
-        ui.add(egui::Label::new(egui::RichText::new(text).weak()).wrap());
-    }
+    let text = colorize_mono_status_text(decision);
+    ui.add(egui::Label::new(egui::RichText::new(text).weak()).wrap());
+    // add_visible still lays out the actual wrapped label when hidden. Reserve exactly
+    // its current font/width-dependent height in every classification state.
+    let rejected = decision.is_some_and(|d| d.p95_residual.is_some() && !d.applies);
+    ui.add_visible(
+        rejected,
+        egui::Label::new(egui::RichText::new(COLORIZE_MONO_REJECTED).weak()).wrap(),
+    );
 }
 
 const LUT_COLORIZE_TONE_HINT: &str = "この画像には灰色の部分がほとんどないため、色がつきません。「スクリーントーン濃淡変換」を併用すると着色されやすくなります。";
@@ -9170,7 +9215,7 @@ fn draw_colorize_settings(
     read_only_params: bool,
     availability: &crate::ui_sana_colorize::AiColorizePanelAvailability,
     setup_requested: &mut Option<crate::ai::sana_colorize::input::AiColorizeInputKind>,
-    mono_decision: Option<crate::final_composite::ColorizeApplicability>,
+    mono_status: ColorizeMonoStatus,
     colorize_stats: Option<crate::final_composite::ColorizeStatistics>,
 ) -> (bool, bool, bool) {
     use crate::colorize::{ColorizeControlPoint, ColorizeMode, ColorizePalette, ToneDensityMethod};
@@ -9245,7 +9290,7 @@ fn draw_colorize_settings(
                 );
                 changed |= edited;
                 dragging |= dragged;
-                draw_colorize_mono_status(ui, params.colorize.mode, mono_decision);
+                draw_colorize_mono_status(ui, mono_status);
             }
 
             ui.add_space(8.0);
@@ -9547,6 +9592,7 @@ mod ai_colorize_snapshot_tests {
         kind: crate::final_composite::AiColorizeAvailabilityKind,
         customized: bool,
         method: crate::colorize::ColorizeMethod,
+        mono_status: ColorizeMonoStatus,
     ) {
         let mut params = AdjustParams::default();
         params.colorize.mode = crate::colorize::ColorizeMode::MonochromeOnly;
@@ -9579,7 +9625,7 @@ mod ai_colorize_snapshot_tests {
                 false,
                 &availability,
                 &mut setup_requested,
-                None,
+                mono_status,
                 None,
             ),
             (false, false, false)
@@ -9638,6 +9684,7 @@ mod ai_colorize_snapshot_tests {
                             AiColorizeAvailabilityKind::Ready,
                             customized,
                             method,
+                            None,
                         );
                     });
                 harness.run();
@@ -9665,19 +9712,69 @@ mod ai_colorize_snapshot_tests {
         }
 
         #[test]
+        fn colorize_mono_status_rejected_snapshot_light() {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(320.0, 600.0))
+                .build_ui(|ui| {
+                    crate::os_theme::apply_resolved(ui.ctx(), ResolvedTheme::Light);
+                    draw_ai_colorize_panel_fixture(
+                        ui,
+                        AiColorizeAvailabilityKind::Ready,
+                        false,
+                        crate::colorize::ColorizeMethod::Ai,
+                        Some(crate::final_composite::ColorizeApplicability::monochrome(
+                            12.4, 12,
+                        )),
+                    );
+                });
+            harness.run();
+            harness.get_by_label("このページの色味: 13");
+            harness.get_by_label(COLORIZE_MONO_REJECTED);
+            harness.snapshot("colorize_mono_status_rejected_light");
+        }
+
+        #[test]
+        fn colorize_mono_status_rejected_dark_narrow() {
+            // Production panel: 292 minus 10 + 10 padding and 14 scrollbar reserve = 258.
+            let body_width =
+                LEFT_PANEL_WIDTH - BODY_PAD_LEFT - BODY_PAD_RIGHT - BODY_SCROLLBAR_RESERVE;
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(LEFT_PANEL_WIDTH, 700.0))
+                .build_ui(move |ui| {
+                    crate::os_theme::apply_resolved(ui.ctx(), ResolvedTheme::Dark);
+                    ui.set_width(body_width);
+                    draw_ai_colorize_panel_fixture(
+                        ui,
+                        AiColorizeAvailabilityKind::Ready,
+                        false,
+                        crate::colorize::ColorizeMethod::Ai,
+                        Some(crate::final_composite::ColorizeApplicability::monochrome(
+                            12.4, 12,
+                        )),
+                    );
+                });
+            harness.run();
+            harness.get_by_label(COLORIZE_MONO_REJECTED);
+            harness.snapshot("colorize_mono_status_rejected_dark_narrow");
+        }
+
+        #[test]
         fn ai_colorize_panel_unavailable_snapshot_dark() {
             let mut harness = crate::test_ui::builder()
                 .with_context_setup(|ctx| {
                     crate::ui_fonts::configure_fonts(ctx);
                     crate::os_theme::apply_resolved(ctx, ResolvedTheme::Dark);
                 })
-                .with_size(egui::vec2(320.0, 600.0))
+                .with_size(egui::vec2(320.0, 700.0))
                 .build_ui(|ui| {
                     draw_ai_colorize_panel_fixture(
                         ui,
                         AiColorizeAvailabilityKind::ModeRestricted,
                         true,
                         crate::colorize::ColorizeMethod::Ai,
+                        None,
                     );
                 });
             harness.run();
@@ -9757,7 +9854,7 @@ fn draw_sliders(
     manga_engine_preferences_requested: &mut bool,
     ai_colorize_availability: &crate::ui_sana_colorize::AiColorizePanelAvailability,
     sana_setup_requested: &mut Option<crate::ai::sana_colorize::input::AiColorizeInputKind>,
-    mono_decision: Option<crate::final_composite::ColorizeApplicability>,
+    mono_status: ColorizeMonoStatus,
     colorize_stats: Option<crate::final_composite::ColorizeStatistics>,
 ) -> (bool, bool, bool) {
     let mut changed = false;
@@ -10199,7 +10296,7 @@ fn draw_sliders(
             read_only_params,
             ai_colorize_availability,
             sana_setup_requested,
-            mono_decision,
+            mono_status,
             if changed { None } else { colorize_stats },
         );
         changed |= colorize_result.0;
@@ -16917,6 +17014,29 @@ impl App {
         let upscale_user_models = self.upscale_user_options();
         let ai_colorize_availability = self.ai_colorize_panel_availability();
         let colorize_mono_decision = self.current_colorize_applicability(fs_idx);
+        let colorize_mono_tolerance = self.effective_params(fs_idx).colorize.mono_tolerance;
+        let colorize_mono_page = ColorizeMonoPage::from(self.current_edit_result_key(fs_idx));
+        let colorize_mono_id = egui::Id::unique((
+            "colorize_mono_last_page_value",
+            body_child.ctx().viewport_id(),
+        ));
+        let colorize_mono_status = body_child.data_mut(|data| {
+            if let Some(p95) = colorize_mono_decision.and_then(|decision| decision.p95_residual) {
+                data.insert_temp(
+                    colorize_mono_id,
+                    RememberedColorizeMonoValue {
+                        page: colorize_mono_page,
+                        p95,
+                    },
+                );
+            }
+            resolve_colorize_mono_status(
+                colorize_mono_page,
+                colorize_mono_decision,
+                data.get_temp::<RememberedColorizeMonoValue>(colorize_mono_id),
+                colorize_mono_tolerance,
+            )
+        });
         let colorize_stats = (edit_params.colorize.is_enabled()
             && edit_params.colorize.method == crate::colorize::ColorizeMethod::Lut
             && edit_params == *self.effective_params(fs_idx))
@@ -17103,7 +17223,7 @@ impl App {
                             &mut manga_engine_preferences_requested,
                             &ai_colorize_availability,
                             &mut sana_setup_requested,
-                            colorize_mono_decision,
+                            colorize_mono_status,
                             colorize_stats,
                         );
 
