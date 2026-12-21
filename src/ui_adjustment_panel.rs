@@ -9146,58 +9146,36 @@ struct RememberedColorizeMonoValue {
     p95: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-enum ColorizeMonoStatus {
-    Current(crate::final_composite::ColorizeApplicability),
-    Remembered(f32),
-    #[default]
-    Unknown,
-}
+type ColorizeMonoStatus = Option<crate::final_composite::ColorizeApplicability>;
 
 fn resolve_colorize_mono_status(
     page: ColorizeMonoPage,
-    current: Option<crate::final_composite::ColorizeApplicability>,
+    current: ColorizeMonoStatus,
     remembered: Option<RememberedColorizeMonoValue>,
+    effective_tolerance: u8,
 ) -> ColorizeMonoStatus {
-    if let Some(decision) = current.filter(|decision| decision.p95_residual.is_some()) {
-        ColorizeMonoStatus::Current(decision)
-    } else if let Some(value) = remembered.filter(|value| value.page == page) {
-        ColorizeMonoStatus::Remembered(value.p95)
-    } else {
-        ColorizeMonoStatus::Unknown
-    }
+    current
+        .filter(|decision| decision.p95_residual.is_some())
+        .or_else(|| {
+            remembered.filter(|value| value.page == page).map(|value| {
+                crate::final_composite::ColorizeApplicability::monochrome(
+                    value.p95,
+                    effective_tolerance,
+                )
+            })
+        })
 }
 
-fn colorize_mono_status_decision(
-    status: ColorizeMonoStatus,
-    tolerance: u8,
-    tolerance_edited: bool,
-) -> Option<crate::final_composite::ColorizeApplicability> {
-    use crate::final_composite::ColorizeApplicability;
-    match status {
-        // Preserve the entry's actual decision, including a thumbnail-derived override.
-        ColorizeMonoStatus::Current(decision) if !tolerance_edited => Some(decision),
-        ColorizeMonoStatus::Current(decision) => decision
-            .p95_residual
-            .map(|p95| ColorizeApplicability::monochrome(p95, tolerance)),
-        ColorizeMonoStatus::Remembered(p95) => {
-            Some(ColorizeApplicability::monochrome(p95, tolerance))
-        }
-        ColorizeMonoStatus::Unknown => None,
-    }
-}
+const COLORIZE_MONO_REJECTED: &str =
+    "(許容量を超えるため、カラー画像として扱い、カラー化していません)";
 
 fn colorize_mono_status_text(
     decision: Option<crate::final_composite::ColorizeApplicability>,
 ) -> String {
-    let Some((decision, p95)) = decision.and_then(|d| d.p95_residual.map(|p95| (d, p95))) else {
-        return "このページの色味: —".to_owned();
+    let Some(p95) = decision.and_then(|d| d.p95_residual) else {
+        return "このページの色味: 未判定".to_owned();
     };
-    let mut text = format!("このページの色味: {:.0}", p95.ceil());
-    if !decision.applies {
-        text.push_str("\n(許容量を超えるため、カラー画像として扱い、カラー化していません)");
-    }
-    text
+    format!("このページの色味: {:.0}", p95.ceil())
 }
 
 fn draw_colorize_mono_status(
@@ -9206,6 +9184,13 @@ fn draw_colorize_mono_status(
 ) {
     let text = colorize_mono_status_text(decision);
     ui.add(egui::Label::new(egui::RichText::new(text).weak()).wrap());
+    // add_visible still lays out the actual wrapped label when hidden. Reserve exactly
+    // its current font/width-dependent height in every classification state.
+    let rejected = decision.is_some_and(|d| d.p95_residual.is_some() && !d.applies);
+    ui.add_visible(
+        rejected,
+        egui::Label::new(egui::RichText::new(COLORIZE_MONO_REJECTED).weak()).wrap(),
+    );
 }
 
 const LUT_COLORIZE_TONE_HINT: &str = "この画像には灰色の部分がほとんどないため、色がつきません。「スクリーントーン濃淡変換」を併用すると着色されやすくなります。";
@@ -9305,13 +9290,7 @@ fn draw_colorize_settings(
                 );
                 changed |= edited;
                 dragging |= dragged;
-                // Resolve after the slider so tolerance edits affect this very frame.
-                let decision = colorize_mono_status_decision(
-                    mono_status,
-                    params.colorize.mono_tolerance,
-                    edited,
-                );
-                draw_colorize_mono_status(ui, decision);
+                draw_colorize_mono_status(ui, mono_status);
             }
 
             ui.add_space(8.0);
@@ -9705,7 +9684,7 @@ mod ai_colorize_snapshot_tests {
                             AiColorizeAvailabilityKind::Ready,
                             customized,
                             method,
-                            ColorizeMonoStatus::Unknown,
+                            None,
                         );
                     });
                 harness.run();
@@ -9744,14 +9723,41 @@ mod ai_colorize_snapshot_tests {
                         AiColorizeAvailabilityKind::Ready,
                         false,
                         crate::colorize::ColorizeMethod::Ai,
-                        ColorizeMonoStatus::Current(
-                            crate::final_composite::ColorizeApplicability::monochrome(12.4, 12),
-                        ),
+                        Some(crate::final_composite::ColorizeApplicability::monochrome(
+                            12.4, 12,
+                        )),
                     );
                 });
             harness.run();
-            harness.get_by_label("このページの色味: 13\n(許容量を超えるため、カラー画像として扱い、カラー化していません)");
+            harness.get_by_label("このページの色味: 13");
+            harness.get_by_label(COLORIZE_MONO_REJECTED);
             harness.snapshot("colorize_mono_status_rejected_light");
+        }
+
+        #[test]
+        fn colorize_mono_status_rejected_dark_narrow() {
+            // Production panel: 292 minus 10 + 10 padding and 14 scrollbar reserve = 258.
+            let body_width =
+                LEFT_PANEL_WIDTH - BODY_PAD_LEFT - BODY_PAD_RIGHT - BODY_SCROLLBAR_RESERVE;
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(LEFT_PANEL_WIDTH, 700.0))
+                .build_ui(move |ui| {
+                    crate::os_theme::apply_resolved(ui.ctx(), ResolvedTheme::Dark);
+                    ui.set_width(body_width);
+                    draw_ai_colorize_panel_fixture(
+                        ui,
+                        AiColorizeAvailabilityKind::Ready,
+                        false,
+                        crate::colorize::ColorizeMethod::Ai,
+                        Some(crate::final_composite::ColorizeApplicability::monochrome(
+                            12.4, 12,
+                        )),
+                    );
+                });
+            harness.run();
+            harness.get_by_label(COLORIZE_MONO_REJECTED);
+            harness.snapshot("colorize_mono_status_rejected_dark_narrow");
         }
 
         #[test]
@@ -9768,7 +9774,7 @@ mod ai_colorize_snapshot_tests {
                         AiColorizeAvailabilityKind::ModeRestricted,
                         true,
                         crate::colorize::ColorizeMethod::Ai,
-                        ColorizeMonoStatus::Unknown,
+                        None,
                     );
                 });
             harness.run();
@@ -17008,6 +17014,7 @@ impl App {
         let upscale_user_models = self.upscale_user_options();
         let ai_colorize_availability = self.ai_colorize_panel_availability();
         let colorize_mono_decision = self.current_colorize_applicability(fs_idx);
+        let colorize_mono_tolerance = self.effective_params(fs_idx).colorize.mono_tolerance;
         let colorize_mono_page = ColorizeMonoPage::from(self.current_edit_result_key(fs_idx));
         let colorize_mono_id = egui::Id::unique((
             "colorize_mono_last_page_value",
@@ -17027,6 +17034,7 @@ impl App {
                 colorize_mono_page,
                 colorize_mono_decision,
                 data.get_temp::<RememberedColorizeMonoValue>(colorize_mono_id),
+                colorize_mono_tolerance,
             )
         });
         let colorize_stats = (edit_params.colorize.is_enabled()

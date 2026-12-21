@@ -213,7 +213,7 @@ fn hint_panel(
                         light_v6: availability,
                     },
                     &mut None,
-                    ColorizeMonoStatus::Unknown,
+                    None,
                     Some(stats()),
                 )
                 .0;
