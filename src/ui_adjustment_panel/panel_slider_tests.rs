@@ -368,7 +368,7 @@ impl AdjustmentFixture {
                 },
             },
             &mut None,
-            Some(crate::final_composite::ColorizeApplicability::monochrome(
+            ColorizeMonoStatus::Current(crate::final_composite::ColorizeApplicability::monochrome(
                 9.9, 12,
             )),
             None,

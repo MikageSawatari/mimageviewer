@@ -77,35 +77,22 @@ fn colorize_mono_all_images_and_disabled_do_not_publish_a_residual() {
         };
         assert_eq!(timing.colorize_applicability.p95_residual, None);
         assert_eq!(
-            colorize_mono_status_text(mode, Some(timing.colorize_applicability)),
-            None
+            colorize_mono_status_text(Some(timing.colorize_applicability)),
+            "このページの色味: —"
         );
     }
-    assert_eq!(
-        colorize_mono_status_text(ColorizeMode::MonochromeOnly, None),
-        None
-    );
+    assert_eq!(colorize_mono_status_text(None), "このページの色味: —");
 }
 
 #[test]
 fn colorize_mono_status_rounds_up_and_only_explains_rejected_pages() {
     assert_eq!(
-        colorize_mono_status_text(
-            ColorizeMode::MonochromeOnly,
-            Some(ColorizeApplicability::monochrome(12.4, 12))
-        )
-        .as_deref(),
-        Some(
-            "このページの色味: 13\n(許容量を超えるため、カラー画像として扱い、カラー化していません)"
-        )
+        colorize_mono_status_text(Some(ColorizeApplicability::monochrome(12.4, 12))),
+        "このページの色味: 13\n(許容量を超えるため、カラー画像として扱い、カラー化していません)"
     );
     assert_eq!(
-        colorize_mono_status_text(
-            ColorizeMode::MonochromeOnly,
-            Some(ColorizeApplicability::monochrome(9.9, 12))
-        )
-        .as_deref(),
-        Some("このページの色味: 10")
+        colorize_mono_status_text(Some(ColorizeApplicability::monochrome(9.9, 12))),
+        "このページの色味: 10"
     );
 }
 
@@ -191,5 +178,133 @@ fn colorize_mono_panel_uses_the_selected_spread_page_and_rejects_stale_keys() {
     harness.state_mut().input_generation.insert(0, 1);
     assert_eq!(harness.state().current_colorize_applicability(0), None);
     harness.run_steps(3);
+    harness.get_by_label(
+        "このページの色味: 13\n(許容量を超えるため、カラー画像として扱い、カラー化していません)",
+    );
+    harness.get_by_label("右ページ").click();
+    harness.run_steps(3);
+    harness.get_by_label("このページの色味: 10");
     assert!(harness.query_by_label("このページの色味: 13\n(許容量を超えるため、カラー画像として扱い、カラー化していません)").is_none());
+    // A page with no current result cannot borrow the opposite page's remembered value.
+    harness.state_mut().input_generation.insert(0, 2);
+    harness.get_by_label("左ページ").click();
+    harness.run_steps(3);
+    harness.get_by_label("このページの色味: —");
+}
+
+#[test]
+fn colorize_mono_display_resolver_preserves_current_and_scopes_memory_to_page() {
+    let mut app = crate::app::tests::phase_c_support::setup_app();
+    app.items = vec![
+        crate::grid_item::GridItem::Image("first.png".into()),
+        crate::grid_item::GridItem::Image("second.png".into()),
+    ];
+    let key = app.current_edit_result_key(0);
+    let page = ColorizeMonoPage::from(key);
+    let remembered = Some(RememberedColorizeMonoValue { page, p95: 12.4 });
+    // An inherited decision need not equal a fresh comparison: never recompute it.
+    let current = ColorizeApplicability {
+        applies: true,
+        p95_residual: Some(12.4),
+    };
+    let status = resolve_colorize_mono_status(page, Some(current), remembered);
+    assert_eq!(
+        colorize_mono_status_decision(status, 12, false),
+        Some(current)
+    );
+    assert_eq!(
+        resolve_colorize_mono_status(page, None, remembered),
+        ColorizeMonoStatus::Remembered(12.4)
+    );
+    assert_eq!(
+        resolve_colorize_mono_status(page, None, None),
+        ColorizeMonoStatus::Unknown
+    );
+    for other in [
+        ColorizeMonoPage::from(app.current_edit_result_key(1)),
+        ColorizeMonoPage {
+            items_generation: page.items_generation + 1,
+            ..page
+        },
+        ColorizeMonoPage {
+            item_id: app.current_edit_result_key(1).item_id,
+            ..page
+        },
+        ColorizeMonoPage { idx: 1, ..page },
+    ] {
+        assert_eq!(
+            resolve_colorize_mono_status(other, None, remembered),
+            ColorizeMonoStatus::Unknown
+        );
+    }
+    let mut regenerated = key;
+    regenerated.source_gen += 1;
+    regenerated.local_gen += 1;
+    assert_eq!(
+        resolve_colorize_mono_status(regenerated.into(), None, remembered),
+        ColorizeMonoStatus::Remembered(12.4)
+    );
+    assert_eq!(
+        resolve_colorize_mono_status(page, Some(ColorizeApplicability::default()), remembered),
+        ColorizeMonoStatus::Remembered(12.4)
+    );
+}
+
+#[test]
+fn colorize_mono_remembered_value_uses_the_live_tolerance() {
+    let status = ColorizeMonoStatus::Remembered(12.4);
+    for (tolerance, rejected) in [(12, true), (13, false), (12, true)] {
+        let text =
+            colorize_mono_status_text(colorize_mono_status_decision(status, tolerance, false));
+        assert!(text.starts_with("このページの色味: 13"));
+        assert_eq!(text.contains("許容量を超えるため"), rejected);
+    }
+    // The slider precedes the row, so its edit must replace a current decision in this frame.
+    let status = ColorizeMonoStatus::Current(ColorizeApplicability::monochrome(12.4, 12));
+    assert_eq!(
+        colorize_mono_status_decision(status, 13, true),
+        Some(ColorizeApplicability::monochrome(12.4, 13))
+    );
+}
+
+#[test]
+fn colorize_mono_disabled_panel_keeps_the_status_row() {
+    use egui_kittest::kittest::Queryable;
+    for (status, label) in [
+        (ColorizeMonoStatus::Remembered(9.9), "このページの色味: 10"),
+        (ColorizeMonoStatus::Unknown, "このページの色味: —"),
+    ] {
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(360.0, 1200.0))
+            .build_ui(move |ui| {
+                let mut params = AdjustParams::default();
+                params.colorize.mode = ColorizeMode::Disabled;
+                let mut slots = crate::colorize::ColorizePresetSlots::default();
+                let mut setup = None;
+                let availability = crate::ui_sana_colorize::AiColorizePanelAvailability {
+                    sana: crate::final_composite::AiColorizeAvailability {
+                        kind: crate::final_composite::AiColorizeAvailabilityKind::NotInstalled,
+                        revision: 1,
+                    },
+                    light_v6: crate::final_composite::AiColorizeAvailability {
+                        kind: crate::final_composite::AiColorizeAvailabilityKind::NotInstalled,
+                        revision: 1,
+                    },
+                    light_v6_installed: false,
+                };
+                draw_colorize_settings(
+                    ui,
+                    &mut params,
+                    &mut slots,
+                    false,
+                    &availability,
+                    &mut setup,
+                    status,
+                    None,
+                );
+            });
+        harness.run_steps(3);
+        harness.get_by_label(label);
+    }
 }
