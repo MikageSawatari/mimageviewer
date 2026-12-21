@@ -66,6 +66,8 @@ CASE_PATHS = {
     "tray-close-after-loading": "tray-after",
     "perf-cached": "cached",
     "perf-uncached": "uncached",
+    "multiwindow-image-foreground": "static",
+    "multiwindow-list-foreground": "static",
 }
 
 
@@ -120,7 +122,7 @@ def fixture_png(identity: int, prompt: str | None = None, *,
 
 def settings_overlay(start_path: Path, search_root: Path, *, tray_case: bool = False,
                      seed_cache: bool = False, static_case: bool = False,
-                     dpi: int = 144) -> dict:
+                     dpi: int = 144, multiwindow_case: bool = False) -> dict:
     geometry = case_geometry("seed-profile" if static_case else
                              "tray-fixture" if tray_case else "default", dpi)
     overlay = {
@@ -139,6 +141,8 @@ def settings_overlay(start_path: Path, search_root: Path, *, tray_case: bool = F
         "sort_order": "FileName",
         "minimize_to_tray_on_close": True,
         "always_on_top": False,
+        "detached_viewer_enabled": multiwindow_case,
+        "detached_viewer_open_images_in_window": multiwindow_case,
         "auto_fullscreen_image_folders": False,
         "remember_favorite_view_state": False,
         # The stopped seed profile persists Always. Override it explicitly in
@@ -274,6 +278,7 @@ def generate(output: Path, ffmpeg: Path, *, allowed_root: Path = DEFAULT_ALLOWED
     overlay_values = {}
     for case, name in CASE_PATHS.items():
         overlay_values[case] = settings_overlay(Path(paths[name]), Path(paths["search"]),
+                                               multiwindow_case=case.startswith("multiwindow-"),
                                                tray_case=case.startswith("tray-"),
                                                static_case=case.startswith("static-"), dpi=dpi)
     for seed, name in (("seed-static", "static"), ("seed-perf-cached", "cached"),
@@ -453,6 +458,7 @@ def verify_fixture(output: Path, *, allowed_root: Path = DEFAULT_ALLOWED_ROOT) -
         if case in CASE_PATHS:
             expected = settings_overlay(Path(manifest["paths"][CASE_PATHS[case]]),
                                         Path(manifest["paths"]["search"]),
+                                        multiwindow_case=case.startswith("multiwindow-"),
                                         tray_case=case.startswith("tray-"),
                                         static_case=case.startswith("static-"), dpi=dpi)
         elif case in ("seed-static", "seed-perf-cached", "seed-video-pin", "seed-search"):

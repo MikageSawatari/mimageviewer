@@ -83,11 +83,14 @@ C:\miv-relcheck\root\scripts\relcheck-kit\Run-SubPcProbe.cmd
 `C:\miv-relcheck\root\target\ui-smoke\env-probe.json` の中身を結果に付けてください。
 **`NOT_READY` なら本番へ進まず**、そのまま結果を返してください。回避の工夫 (別の起動方法・設定の変更) はしないでください。
 
-## 4. 本番 (約 10 分。途中で PC を操作しない)
+## 4. 本番 (seed込み約12分。事前確認約1分・コピー・メインPCのbuildは別。途中で PC を操作しない)
 同じターミナル パネルで:
 ```powershell
 C:\miv-relcheck\root\scripts\relcheck-kit\Run-SubPcSuite.cmd
 ```
+- 7 idle + 2 perf (seed準備は別sessionで、上の所要時間に含む)。追加idleは `multiwindow-image-foreground` / `multiwindow-list-foreground`。
+  この2ケースはperf-uncachedの後に実行する。所要は従来より約2分増の概算。
+  画像窓1つを残して画像窓／一覧をそれぞれ前面にし、静止中のrepaintを測る。
 - 終わるまで、ほかのコマンドを流さず、窓をクリックしない。mIV の窓は何度か開いて閉じます。
 - **本番のあいだは、終わりを待つためのシェルの命令も流さないでください** (ファイルの有無を一定間隔で見る待機のループや sleep も含む)。
   終わりの確かめは、ターミナル パネルの表示を読む機能 (read_terminal。新しい出力を待つ指定があれば使う) だけで行い、

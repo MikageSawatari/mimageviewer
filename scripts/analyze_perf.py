@@ -3236,21 +3236,30 @@ def analyze_idle_health(
         for e in session_events
         if expected_pid is not None and int(e.get("pid", -1)) == expected_pid
     ]
+    failure_kinds = []
+
+    def fail(message, kind="measurement"):
+        failures.append(message)
+        failure_kinds.append(kind)
+
+    def performance_fail(message):
+        fail(message, "performance")
+
     if expected_pid is not None and not matching_session_events:
         observed_pids = sorted(
             {int(e.get("pid", -1)) for e in session_events if "pid" in e}
         )
-        failures.append(
+        fail(
             f"perf log の session PID が測定対象 PID {expected_pid} と一致しません "
             f"(observed={observed_pids})"
         )
     if not selected:
         if not allow_sleeping_window:
-            failures.append(
+            fail(
                 "測定区間に perf event が無く、窓ずれと sleep を区別できません"
             )
         elif expected_pid is None:
-            failures.append(
+            fail(
                 "空の測定区間を許可するには同一 session の expected PID が必要です"
             )
         else:
@@ -3260,7 +3269,7 @@ def analyze_idle_health(
             )
     if require_work_key is not None:
         if not matched_evidence:
-            failures.append(
+            fail(
                 f'対象タイル (key に "{require_work_key}" を含む) の thumbnail work が'
                 "evidence 下限から測定終了までに無く、keep 範囲へ入った証拠がありません"
             )
@@ -3277,16 +3286,16 @@ def analyze_idle_health(
                 "(アプリ再起動後など) で測り直してください"
             )
     if not any(e.get("cat") == "frame" and e.get("kind") == "begin" for e in events):
-        failures.append("perf log に frame.begin が無く、測定が有効か確認できません")
+        fail("perf log に frame.begin が無く、測定が有効か確認できません")
     if not any(e.get("cat") == "ui" and e.get("kind") == "tail_repaint" for e in events):
-        failures.append("perf log に ui.tail_repaint が無く、対応ビルドか確認できません")
+        fail("perf log に ui.tail_repaint が無く、対応ビルドか確認できません")
     if len(input_events) > max_input_events:
-        failures.append(
+        fail(
             f"測定区間に input event が {len(input_events)} 件あります "
             f"(上限 {max_input_events})"
         )
     if update_rate > max_update_rate:
-        failures.append(
+        performance_fail(
             f"静止中の update rate が {update_rate:.2f}/s です "
             f"(上限 {max_update_rate:.2f}/s)"
         )
@@ -3297,12 +3306,12 @@ def analyze_idle_health(
         )
     for reason, streak in sorted(max_reason_streaks.items()):
         if streak > max_reason_streak_secs:
-            failures.append(
+            performance_fail(
                 f"repaint reason `{reason}` が {streak:.2f}s 継続しました "
                 f"(上限 {max_reason_streak_secs:.2f}s)"
             )
     if max_work_count > max_same_work:
-        failures.append(
+        performance_fail(
             f"同一 thumbnail work が最大 {max_work_count} 回発生しました "
             f"(上限 {max_same_work} 回)"
         )
@@ -3367,6 +3376,7 @@ def analyze_idle_health(
         "top_repaint_causes": top_causes,
         "warnings": warnings,
         "failures": failures,
+        "failure_kinds": failure_kinds,
     }
 
 

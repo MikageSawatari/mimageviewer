@@ -41,10 +41,23 @@ command lineに`--perf-log`があるという事実だけではPASSにしない�
 ```
 
 診断portableのbuildと生成fixture／隔離dataのseedを行い、static-foreground、static-background、
-video-pin-background、tray-close-while-loading、tray-close-after-loadingの5 idleケースと、
+video-pin-background、tray-close-while-loading、tray-close-after-loading、
+multiwindow-image-foreground、multiwindow-list-foregroundの7 idleケースと、
 cached／uncached perfを逐次実行する。通常終了後に証跡を保存して解析し、途中のEnterや手動setupは不要。
 **CLAUDE Phase 2 9.6／9.7は同じ1回のrunで確認する**。FFmpeg CLIがPATHに必要。
-seed込み約5〜8分、初回buildは別（採用確認日のbuildは約7.5分）。
+repository経路はseed込み約7〜10分、初回buildは別（採用確認日のbuildは約7.5分）。
+サブPCのキットはseed込み本番約12分＋事前確認約1分、コピー・メインPCのbuildは別。
+いずれも新しい2ケースで従来より約2分増の概算。
+
+複数ウィンドウの2ケースは、生成静止画を画像窓1つに開き、画像窓／一覧をそれぞれ前面にする。
+新2ケースでもmIV以外が前面ならrunnerが公開rootを前面化する。既にmIVの窓が前面なら触らず、両経路でrootの所有PID・geometryを検証する。
+同一プロセス内のroot／画像窓の切替は台本が行い、ready後のrunnerは前面を照合するだけにする。
+両窓のPID・HWND・viewportと測定区間のtail repaint reason内訳を保存する。
+5秒warmup・15秒測定とstatic-foregroundの閾値を共有する。§1.1165の背景と旧版比較は
+[自動化計画 §4](release-check-automation-plan.md#4-idle-シナリオと窓操作) を参照。
+idle結果の `failure_kinds` に性能違反と測定不成立を区別して記録する。画像前面から一覧前面へは
+性能違反だけのFAILの場合に限り継続し、入力混入・必要ログ欠落・未分類のFAILが混ざれば停止する。
+既存のverdictと終了コードは維持する。
 
 開始前に他アプリの窓を最小化し、build待ちを含め終了までPCに触れない。suiteがexact rootを
 前面にし、背面ケースではrunner所有の専用窓へ移行する。利用者がコンソール等へ切り替えない。

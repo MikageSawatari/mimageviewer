@@ -36,7 +36,7 @@ $perf = Join-Path $data 'logs\perf_events.jsonl'
 $app = Join-Path $data 'logs\mimageviewer.log'
 $thresholds = Get-Content -LiteralPath (Join-Path $scripts 'idle_health_thresholds.json') -Encoding UTF8 -Raw | ConvertFrom-Json
 $reportPath = Join-Path $OutputDirectory 'sampler.json'
-$report = [ordered]@{ schema_version=1; case_id=$CaseId; expected_pid=$ProcessId; verdict='SKIPPED'; exit_code=2; failures=@(); environment_errors=@(); warnings=@(); thresholds=$thresholds }
+$report = [ordered]@{ schema_version=1; case_id=$CaseId; expected_pid=$ProcessId; verdict='SKIPPED'; exit_code=2; failures=@(); failure_kinds=@(); environment_errors=@(); warnings=@(); thresholds=$thresholds }
 function Get-ExactMeasuredProcess {
     param($Process)
     $p = $Process
@@ -52,6 +52,10 @@ function Get-ExactMeasuredProcess {
 try {
     $p = Get-ExactMeasuredProcess
     if (-not (Test-InitialIndexScanSettled $perf)) { throw 'Initial index scan not settled before idle pause.' }
+    if($CaseId -like 'multiwindow-*'){
+        $report.multiwindow=Read-ReleaseCheckMultiwindow $OutputDirectory $ProcessId $RootHwnd
+    }
+    $foregroundHwnd=if($CaseId -eq 'multiwindow-image-foreground'){$report.multiwindow.image.hwnd}else{$RootHwnd}
     $report.index_scan_wait='settled'; $report.identity_evidence='command_line'; $report.portable_identity_verified=$true
     if ($Scenario -eq 'video-pin-background' -and [string]::IsNullOrWhiteSpace($TargetKey)) { throw 'Video pin target key missing.' }
     Start-Sleep -Seconds ([int]$thresholds.warmup_seconds)
@@ -60,7 +64,11 @@ try {
     $startApp = Get-FileLength $app; $startPerf = Get-FileLength $perf
     $samples = New-Object 'Collections.Generic.List[object]'
     $sampleRoot=if($Scenario -like 'static-*'){$RootHwnd}else{0}
-    $samples.Add((Get-ReleaseCheckWindowSample $ProcessId -RootHwnd $sampleRoot))
+    $sample=Get-ReleaseCheckWindowSample $ProcessId -RootHwnd $sampleRoot
+    if($CaseId -like 'multiwindow-*'){
+        $sample | Add-Member -MemberType NoteProperty -Name multiwindow -Value (Get-ReleaseCheckMultiwindowSample $ProcessId $report.multiwindow)
+    }
+    $samples.Add($sample)
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $startUtc = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     while ($clock.Elapsed.TotalSeconds -lt [double]$thresholds.measure_seconds) {
@@ -70,7 +78,11 @@ try {
         if ($remainingMs -gt 0) { Start-Sleep -Milliseconds ([int][Math]::Min(250, [Math]::Ceiling($remainingMs))) }
         $p.Refresh()
         if ($p.HasExited) { throw 'Owned measured process exited during measurement.' }
-        $samples.Add((Get-ReleaseCheckWindowSample $ProcessId -RootHwnd $sampleRoot))
+        $sample=Get-ReleaseCheckWindowSample $ProcessId -RootHwnd $sampleRoot
+        if($CaseId -like 'multiwindow-*'){
+            $sample | Add-Member -MemberType NoteProperty -Name multiwindow -Value (Get-ReleaseCheckMultiwindowSample $ProcessId $report.multiwindow)
+        }
+        $samples.Add($sample)
         if ('System.Windows.Forms.Application' -as [type]) { [Windows.Forms.Application]::DoEvents() }
     }
     $endUtc = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); $clock.Stop()
@@ -85,9 +97,9 @@ try {
     $report.app_log_growth_bytes=$report.metrics.app_log_growth_bytes; $report.perf_log_growth_bytes=$report.metrics.perf_log_growth_bytes
     # These completed external measurements are independent of perf clock and
     # delivery evidence. Preserve observed failures even if those proofs fail.
-    if ($report.metrics.cpu_one_core_ratio -gt $thresholds.max_cpu_core_ratio) { $report.failures += 'CPU one-core limit exceeded.' }
+    if ($report.metrics.cpu_one_core_ratio -gt $thresholds.max_cpu_core_ratio) { $report.failures += 'CPU one-core limit exceeded.'; $report.failure_kinds += 'performance' }
     elseif ($report.metrics.cpu_one_core_ratio -gt $thresholds.target_cpu_core_ratio) { $report.warnings += 'CPU target exceeded.' }
-    if ($report.metrics.app_log_growth_bytes -gt $thresholds.max_app_log_growth_bytes -or $report.metrics.perf_log_growth_bytes -gt $thresholds.max_perf_log_growth_bytes) { $report.failures += 'Log growth limit exceeded.' }
+    if ($report.metrics.app_log_growth_bytes -gt $thresholds.max_app_log_growth_bytes -or $report.metrics.perf_log_growth_bytes -gt $thresholds.max_perf_log_growth_bytes) { $report.failures += 'Log growth limit exceeded.'; $report.failure_kinds += 'performance' }
     if ($report.metrics.app_log_growth_bytes -lt 0 -or $report.metrics.perf_log_growth_bytes -lt 0) { throw 'Logs rotated during measurement.' }
     $report.process_alive_start=$true; $report.process_alive_end=$true
     $report.root_hwnd=$RootHwnd; $report.background_hwnd=$BackgroundHwnd; $report.background_process_id=$BackgroundProcessId
@@ -96,7 +108,7 @@ try {
     $null = Get-ExactMeasuredProcess $p
     # Window validity is independent of clock containment. Preserve a failed
     # lifetime verdict and still collect the real worker completion boundaries.
-    try { Assert-ReleaseCheckWindowSamples $samples $Scenario $ProcessId $RootHwnd $BackgroundHwnd $BackgroundProcessId }
+    try { Assert-ReleaseCheckWindowSamples $samples $Scenario $ProcessId $foregroundHwnd $BackgroundHwnd $BackgroundProcessId }
     catch { $report.environment_errors += $_.Exception.Message }
     # Reuse the existing samples: prove that covering the static root did not
     # resize it, that its DPI still matches fixture generation, and that its

@@ -36,6 +36,25 @@ def png_chunks(encoded):
 
 
 class ReleaseChecksFixtureTests(unittest.TestCase):
+    def test_multiwindow_overlays_and_manifest_verification(self):
+        with patch.object(fixture, "fixture_png", return_value=b"test-image"):
+            manifest = self.generate_small()
+        self.assertEqual(self.verify_small(), manifest)
+        for case, file in manifest["overlays"].items():
+            overlay = json.loads(Path(file).read_text(encoding="utf-8"))
+            for key in ("detached_viewer_enabled", "detached_viewer_open_images_in_window"):
+                self.assertEqual(overlay[key], case.startswith("multiwindow-"))
+        case = "multiwindow-image-foreground"
+        path = Path(manifest["overlays"][case])
+        value = json.loads(path.read_text(encoding="utf-8"))
+        value["detached_viewer_open_images_in_window"] = False
+        path.write_text(json.dumps(value), encoding="utf-8")
+        entry = next(item for item in manifest["files"] if item["path"] == str(path))
+        entry.update(sha256=fixture.sha256(path), size_bytes=path.stat().st_size)
+        (self.output / "fixture-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "settings overlay"):
+            self.verify_small()
+
     def setUp(self):
         test_root = Path(__file__).resolve().parents[2] / "target" / "release-fixture-tests"
         fixture.reject_reparse(test_root)

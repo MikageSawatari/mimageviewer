@@ -86,6 +86,11 @@ S0 の環境確認 (同計画 §12) もこの範囲で行う。サブ PC の Cla
 
 ## サブ PC のキットで流す ReleaseChecks (2026-11-21〜)
 
+現行suiteは7 idle + 2 perfとseed。複数ウィンドウの静止画も画像窓前面／一覧前面で各1ケースを測る。
+画像窓とrootの切替を含み、既存の5秒warmup・15秒測定を維持する。
+サブPCのキットはseed込みの本番約12分＋事前確認約1分 (コピー・メインPCのbuildは別)。
+repository経路はseed込み約7〜10分 (初回buildは別)。新しい2ケースで従来より約2分増の概算。
+
 利用者決定 (2026-11-21): リリース前の ReleaseChecks は、公開前にサブ PC で流す
 (手順は [リリース手順チェックリスト](release-checklist.md) 9.6、仕組みは
 [自動化計画 §11](release-check-automation-plan.md#relcheck-subpc-kit))。

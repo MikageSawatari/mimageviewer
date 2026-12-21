@@ -1180,6 +1180,128 @@ class EvidenceTests(unittest.TestCase):
 
 
 class IdleTests(unittest.TestCase):
+    def test_idle_failure_kinds_preserve_verdict_and_reject_invalid_measurements(self):
+        for scenario in ("input", "input-and-performance", "missing-frame", "missing-tail", "performance", "cpu"):
+            with self.subTest(scenario=scenario):
+                events, sampler, evidence, thresholds = self.setup_case()
+                if scenario in ("input", "input-and-performance"):
+                    events.append({"cat": "input", "kind": "key", "t": 12})
+                if scenario in ("performance", "input-and-performance"):
+                    for i in range(480):
+                        t = 10.01 + i / 32
+                        events.extend([{"cat": "frame", "kind": "begin", "t": t, "n": i + 2},
+                                       {"cat": "ui", "kind": "tail_repaint", "t": t, "n": i + 2,
+                                        "reasons": ["fs_viewport_cleanup"], "action": "request_repaint"}])
+                if scenario.startswith("missing-"):
+                    kind = "begin" if scenario == "missing-frame" else "tail_repaint"
+                    events = [e for e in events if e.get("kind") != kind]
+                if scenario == "cpu":
+                    sampler["cpu_core_ratio"] = .2
+                result = analyze_idle_case(seal(events), sampler, evidence, thresholds, PID)
+                self.assertEqual((result["verdict"], result["exit_code"]), ("FAIL", 1))
+                self.assertEqual(len(result["failure_kinds"]), len(result["failures"]))
+                if scenario in ("performance", "cpu"):
+                    self.assertEqual(set(result["failure_kinds"]), {"performance"})
+                else:
+                    self.assertIn("measurement", result["failure_kinds"])
+                if scenario == "input-and-performance":
+                    self.assertIn("performance", result["failure_kinds"])
+
+    def test_multiwindow_regression_and_exact_foreground(self):
+        for case in ("multiwindow-image-foreground", "multiwindow-list-foreground"):
+            for spinning in (False, True):
+                with self.subTest(case=case, spinning=spinning):
+                    events, sampler, evidence, thresholds = self.setup_case()
+                    evidence["case_id"] = sampler["case_id"] = case
+                    next(e for e in events if e.get("kind") == "on_exit")["case_id"] = case
+                    evidence["multiwindow"] = {}
+                    sampler["multiwindow"] = {}
+                    for role, hwnd in (("root", 123), ("image", 456)):
+                        viewport = "ROOT" if role == "root" else "detached-1"
+                        evidence["multiwindow"][role] = {"role": "root" if role == "root" else "detached",
+                            "hwnd": f"0x{hwnd:x}", "viewport": viewport, "host_ready": True}
+                        sampler["multiwindow"][role] = {"pid": PID, "hwnd": hwnd, "viewport": viewport}
+                    foreground = 456 if case == "multiwindow-image-foreground" else 123
+                    for sample in sampler["window_samples"]:
+                        sample.update(foreground_hwnd=foreground, total=2, visible=2,
+                            multiwindow={role: {"root_pid": PID, "root_hwnd": hwnd, "root_alive": True,
+                                "root_visible": True, "root_minimized": False, "root_hung": False}
+                                for role, hwnd in (("root", 123), ("image", 456))})
+                    if spinning:
+                        for i in range(480):
+                            t = 10.01 + i / 32
+                            events.extend([{"cat": "frame", "kind": "begin", "t": t, "n": i + 2},
+                                           {"cat": "ui", "kind": "tail_repaint", "t": t, "n": i + 2,
+                                            "action": "request_repaint", "reasons": ["fs_viewport_cleanup"]}])
+                    result = analyze_idle_case(seal(events), sampler, evidence, thresholds, PID)
+                    self.assertEqual(result["verdict"], "FAIL" if spinning else "PASS_WITH_WARNINGS", result)
+                    self.assertEqual(result["metrics"]["idle"]["frames"], 480 if spinning else 0)
+                    self.assertEqual(result["metrics"]["tail_repaint_reason_counts"],
+                                     {"fs_viewport_cleanup": 480} if spinning else {})
+                    self.assertEqual(result["evidence"]["multiwindow"], sampler["multiwindow"])
+                    sampler["window_samples"][0]["foreground_hwnd"] = 123 if foreground == 456 else 456
+                    wrong = analyze_idle_case(seal(events), sampler, evidence, thresholds, PID)
+                    self.assertEqual(wrong["verdict"], "FAIL" if spinning else "SKIPPED", wrong)
+                    sampler["window_samples"][0]["foreground_hwnd"] = foreground
+                    sampler["window_samples"][-1]["multiwindow"]["image"]["root_alive"] = False
+                    missing = analyze_idle_case(seal(events), sampler, evidence, thresholds, PID)
+                    self.assertEqual(missing["verdict"], "FAIL" if spinning else "SKIPPED", missing)
+                    for sample in sampler["window_samples"]:
+                        sample["multiwindow"]["image"]["root_alive"] = False
+                    missing = analyze_idle_case(seal(events), sampler, evidence, thresholds, PID)
+                    self.assertEqual(missing["environment_errors"].count("multiwindow image lifetime not proven"), 1)
+                    for invalid in (None, [], 1, "bad", {"image": None, "root": []}):
+                        sampler["multiwindow"] = invalid
+                        evidence["multiwindow"] = invalid
+                        for sample in sampler["window_samples"]:
+                            sample["multiwindow"] = invalid
+                        invalid_result = analyze_idle_case(seal(events), sampler, evidence, thresholds, PID)
+                        self.assertEqual(invalid_result["exit_code"], 1 if spinning else 2)
+                        for role in ("root", "image"):
+                            self.assertEqual(invalid_result["environment_errors"].count(f"multiwindow {role} lifetime not proven"), 1)
+
+    def test_multiwindow_recipe_uses_published_detached_schema_before_pause(self):
+        import re
+        root = Path(__file__).resolve().parents[1]
+        recipe = (root / "scripts/ui-smoke/release-checks.rhai").read_text(encoding="utf-8")
+        helpers = recipe[recipe.index("fn multiwindow_ready"):recipe.index("// Win32 canonical")]
+        schema = (root / "src/test_script.rs").read_text(encoding="utf-8")
+        schema += (root / "src/test_script/observation.rs").read_text(encoding="utf-8")
+        for name in re.findall(r"\b(?:w|paint|host|s)\.([a-z_]+)", helpers):
+            self.assertIn(f'"{name}"', schema, name)
+        self.assertNotRegex(helpers, r"\bw\.(draw|pages)\b")
+        compact = " ".join(helpers.split())
+        for expression in (
+            'if w.role == "detached" { images += 1;',
+            'if !w.host_ready || w.media_kind != "image" || !w.page_ready || w.page_index != 0 || w.blockers.len() != 0 { return false; }',
+            'if paint.context_serial == w.context_serial && paint.items_generation == w.items_generation && paint.page_index == w.page_index && paint.item_identity == w.item_identity && (paint.final_composite_complete || paint.source == "full_or_processed") { painted = true; }',
+            'if !painted { return false; }', 'images == 1',
+            'if w.role == role && w.host_ready',
+            'if host.role == role && host.hwnd == w.hwnd && host.foreground_hwnd == w.hwnd { return true; }',
+        ):
+            self.assertIn(expression, compact)
+        for name in ("paints", "page_ready", "page_index", "context_serial", "items_generation",
+                     "item_identity", "final_composite_complete", "foreground_hwnd"):
+            self.assertIn(f".{name}", helpers)
+        prepare = recipe[recipe.index('if CASE_ID.starts_with("multiwindow-")'):recipe.index("release_check_pause(CASE_DIRECTORY")]
+        self.assertIn('run_action("GridMoveFirst")', prepare)
+        self.assertIn('s.focused && multiwindow_foreground(s, "root")', prepare)
+        self.assertIn('multiwindow_foreground(s, "detached")', prepare)
+
+    def test_runner_fixture_and_analyzer_case_inventory_match(self):
+        import re
+        root = Path(__file__).parent
+        runner = (root / "ui-smoke/release-checks/Run.ps1").read_text(encoding="utf-8")
+        ids = re.search(r"\$caseIds=@\(([^\n]+)\)", runner).group(1)
+        self.assertEqual(tuple(re.findall(r"'([^']+)'", ids)), REQUIRED_CASES)
+        sys.path.insert(0, str(root / "ui-smoke"))
+        from generate_release_checks_fixture import CASE_PATHS
+        self.assertEqual(tuple(CASE_PATHS), REQUIRED_CASES)
+        cases = [finish(report(case)) for case in REQUIRED_CASES]
+        md = release_record(summarize_suite(cases, metadata()))
+        for case in REQUIRED_CASES:
+            self.assertIn(f"**{case}**", md)
+
     def setup_case(self):
         case = "static-foreground"
         events = [session(), {"cat": "frame", "kind": "begin", "t": 8, "n": 1},
