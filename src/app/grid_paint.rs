@@ -1575,8 +1575,8 @@ mod video_preview_paint_tests {
                     layout.bottom_left.placements().next().is_none(),
                     "other bottom labels yield to the type icon in this short cell"
                 );
-                // The old image-top band also crossed this plate. Its earlier
-                // paint order let the plate cover it, rather than the reverse.
+                // The image-top band just before option A (3 pt, painted after the
+                // badges, as now) also crossed this plate.
                 let texture = ctx.load_texture(
                     "small-landscape",
                     egui::ColorImage::filled([16, 9], egui::Color32::WHITE),
@@ -1589,7 +1589,10 @@ mod video_preview_paint_tests {
                     &ThumbnailState::Pending,
                     Rotation::None,
                 );
-                let old_band = egui::Rect::from_min_size(image.min, egui::vec2(image.width(), 2.0));
+                let old_band = egui::Rect::from_min_size(
+                    image.min,
+                    egui::vec2(image.width(), 3.0_f32.min(image.height())),
+                );
                 assert!(old_band.intersect(duration.rect).is_positive());
             })
             .drop_without_applying_deltas();
