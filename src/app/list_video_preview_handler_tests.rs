@@ -845,18 +845,36 @@ mod root_connection {
             "stationary pointer must not restart after geometry changes"
         );
     }
-    fn root_progress_shapes_use_product_completion(hit_first: bool, media_secs: f64) {
+    fn root_progress_shapes_use_product_completion(hit_first: bool, media_secs: f64, ppp: f32) {
         let (mut env, ctx, mut backend) = prepared();
         env.settings.grid_cols = 2;
         env.settings.grid_background_double_click_parent = hit_first;
         env.settings.thumb_show_type_icon = true;
         env.settings.thumb_show_resume_meter = true;
-        let pos = settle(&mut env, &mut backend);
-        full(
-            &mut backend,
-            &mut env.app,
-            vec![egui::Event::PointerMoved(pos)],
-        );
+        let input_at_scale = |events| {
+            let mut input = raw(events);
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(ppp);
+            input
+        };
+        for _ in 0..2 {
+            backend
+                .update(&mut env.app, input_at_scale(vec![]))
+                .drop_without_applying_deltas();
+        }
+        let pos = env
+            .selected_cell_rect
+            .expect("real ROOT cell at the requested scale")
+            .center();
+        backend
+            .update(
+                &mut env.app,
+                input_at_scale(vec![egui::Event::PointerMoved(pos)]),
+            )
+            .drop_without_applying_deltas();
         let t = target(&env);
         env.tags_cache.insert(
             crate::tags_db::item_key_for_path(&t.path),
@@ -883,8 +901,10 @@ mod root_connection {
             .test_activate(t.clone(), Instant::now(), &ctx);
         env.list_video_preview
             .test_show_frame(&ctx, media_secs, Some(10.0));
-        let output =
-            crate::test_ui::headless_paint_output(backend.update(&mut env.app, raw(vec![])));
+        let output = crate::test_ui::headless_paint_output(
+            backend.update(&mut env.app, input_at_scale(vec![])),
+        );
+        assert!((ctx.pixels_per_point() - ppp).abs() < 0.0001);
         let texture = env
             .list_video_preview_shown(0)
             .expect("shown preview from the real ROOT drawing path")
@@ -956,6 +976,24 @@ mod root_connection {
                 _ => None,
             })
             .expect("product caller must paint the track after the latest cell image");
+        let egui::Shape::Rect(track_shape) = &shapes[track].shape else {
+            unreachable!()
+        };
+        let track_rect = track_shape.rect;
+        let inner = cell.shrink(4.0);
+        assert!((track_rect.left() - (inner.left() * ppp).ceil() / ppp).abs() < 0.0001);
+        assert!((track_rect.right() - (inner.right() * ppp).floor() / ppp).abs() < 0.0001);
+        assert!((track_rect.bottom() - (inner.top() * ppp).floor() / ppp).abs() < 0.0001);
+        assert!(track_rect.top() >= cell.top() + 1.0 - 0.0001);
+        assert!(track_rect.height() > 0.0 && track_rect.height() <= 3.0 + 0.0001);
+        let meter = layout
+            .book_resume_meter
+            .expect("saved-position meter placement");
+        assert!((track_rect.left() - (meter.left() * ppp).ceil() / ppp).abs() < 0.0001);
+        assert!((track_rect.right() - (meter.right() * ppp).floor() / ppp).abs() < 0.0001);
+        crate::app::grid_paint::assert_preview_progress_decoration_clearance(
+            &painter, track_rect, cell, inner, &layout,
+        );
         let fill = shapes
             .iter()
             .enumerate()
@@ -1006,16 +1044,22 @@ mod root_connection {
 
     #[test]
     fn list_video_preview_connection_root_shapes_finish_progress_after_all_overlays() {
-        root_progress_shapes_use_product_completion(false, 8.0);
+        for ppp in [1.0, 1.25] {
+            root_progress_shapes_use_product_completion(false, 8.0, ppp);
+        }
     }
     #[test]
     fn list_video_preview_connection_hit_first_finishes_progress_after_all_overlays() {
-        root_progress_shapes_use_product_completion(true, 8.0);
+        for ppp in [1.0, 1.25] {
+            root_progress_shapes_use_product_completion(true, 8.0, ppp);
+        }
     }
     #[test]
     fn list_video_preview_connection_zero_position_keeps_root_track_without_fill() {
         for hit_first in [false, true] {
-            root_progress_shapes_use_product_completion(hit_first, 0.0);
+            for ppp in [1.0, 1.25] {
+                root_progress_shapes_use_product_completion(hit_first, 0.0, ppp);
+            }
         }
     }
 }
