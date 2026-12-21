@@ -9767,7 +9767,7 @@ mod ai_colorize_snapshot_tests {
                     crate::ui_fonts::configure_fonts(ctx);
                     crate::os_theme::apply_resolved(ctx, ResolvedTheme::Dark);
                 })
-                .with_size(egui::vec2(320.0, 600.0))
+                .with_size(egui::vec2(320.0, 700.0))
                 .build_ui(|ui| {
                     draw_ai_colorize_panel_fixture(
                         ui,
