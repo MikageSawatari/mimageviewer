@@ -3,7 +3,7 @@
  "generator": {
   "model_id": "qwen3.5-4b-miv-q4km-777d8abc7e8f",
   "prompt_version": 0,
-  "note": "research round-4 aliases (free output) with stray JSON brackets/quotes stripped; the grammar-constrained regeneration (A0, 2026-12-20) measured 26/31 vs 28/31 for stage B retrieval, so these are kept; 2026-12-22: 35 stale/missing sections (v6.5 manual) regenerated with the grammar-constrained gen_aliases.py and the imat pack model"
+  "note": "research round-4 aliases (free output) with stray JSON brackets/quotes stripped; the grammar-constrained regeneration (A0, 2026-12-20) measured 26/31 vs 28/31 for stage B retrieval, so these are kept; 2026-12-22: 35 stale/missing sections (v6.5 manual) regenerated with the grammar-constrained gen_aliases.py and the imat pack model; settings.html#data-paths keeps the previous aliases by hand (same topic, the regenerated ones were about data loss and dropped q11)"
  },
  "sections": {
   "adjustment.html#0": {
@@ -3908,11 +3908,11 @@
   "settings.html#data-paths": {
    "hash": "5ea3df88c4e0f27b",
    "aliases": [
-    "画像の回転角度が保存されない",
-    "付箋の位置がリセットされてしまう",
-    "画像の補正が反映されない",
-    "見開き設定がフォルダ単位で保存されない",
-    "レーティングのデータが消えてしまう"
+    "画像の保存場所がどこにあるか知りたい",
+    "設定データがどこに保存されているか",
+    "付箋ボードのデータはどこにあるか",
+    "画像の回転情報はどこに格納されているか",
+    "設定ファイルのパスを確認したい"
    ]
   },
   "settings.html#depth-addon": {
