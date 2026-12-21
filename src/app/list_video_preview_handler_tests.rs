@@ -845,4 +845,221 @@ mod root_connection {
             "stationary pointer must not restart after geometry changes"
         );
     }
+    fn root_progress_shapes_use_product_completion(hit_first: bool, media_secs: f64, ppp: f32) {
+        let (mut env, ctx, mut backend) = prepared();
+        env.settings.grid_cols = 2;
+        env.settings.grid_background_double_click_parent = hit_first;
+        env.settings.thumb_show_type_icon = true;
+        env.settings.thumb_show_resume_meter = true;
+        let input_at_scale = |events| {
+            let mut input = raw(events);
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(ppp);
+            input
+        };
+        for _ in 0..2 {
+            backend
+                .update(&mut env.app, input_at_scale(vec![]))
+                .drop_without_applying_deltas();
+        }
+        let pos = env
+            .selected_cell_rect
+            .expect("real ROOT cell at the requested scale")
+            .center();
+        backend
+            .update(
+                &mut env.app,
+                input_at_scale(vec![egui::Event::PointerMoved(pos)]),
+            )
+            .drop_without_applying_deltas();
+        let t = target(&env);
+        env.tags_cache.insert(
+            crate::tags_db::item_key_for_path(&t.path),
+            vec!["visible-tag".into()],
+        );
+        env.checked.insert(0);
+        env.items_are_bookmark_view = true;
+        env.bookmark_browser_rows = vec![crate::bookmark_browser::BookmarkBrowserRow {
+            source: crate::bookmark_browser::BookmarkRowSource::Media {
+                id: 1,
+                path: t.path.clone(),
+                pts_secs: 45.0,
+                title: Some("visible-bookmark".into()),
+                is_audio: false,
+            },
+            item: env.items[0].clone(),
+            relative_page_provenance: None,
+            image_meta: None,
+            marker_thumbnail: None,
+            created_at_ms: 0,
+            missing: false,
+        }];
+        env.list_video_preview
+            .test_activate(t.clone(), Instant::now(), &ctx);
+        env.list_video_preview
+            .test_show_frame(&ctx, media_secs, Some(10.0));
+        let output = crate::test_ui::headless_paint_output(
+            backend.update(&mut env.app, input_at_scale(vec![])),
+        );
+        assert!((ctx.pixels_per_point() - ppp).abs() < 0.0001);
+        let texture = env
+            .list_video_preview_shown(0)
+            .expect("shown preview from the real ROOT drawing path")
+            .texture
+            .id();
+        assert_eq!(env.list_video_preview.test_state(), "active");
+        let cell = env
+            .selected_cell_rect
+            .expect("the actual ROOT cell was painted");
+        let row = env
+            .bookmark_view_row(0)
+            .expect("real bookmark data must be present");
+        let time = row.badge_label();
+        // Layout inspection measures only. It never draws a line or decoration;
+        // every shape below comes from actual App::ui / its product redraw path.
+        let painter = ctx.layer_painter(egui::LayerId::background());
+        let layout = crate::app::layout_cell_overlays(
+            &painter,
+            cell,
+            crate::thumb_overlay_layout::EditBadgeFlags::default(),
+            0,
+            &env.items[0],
+            &env.thumbnails[0],
+            env.cell_tag_list(0),
+            Some(&time),
+            row.title(),
+            false,
+            env.settings.video_thumbnail_indicator,
+            env.settings.audio_thumbnail_indicator,
+            true,
+            None,
+            None,
+            None,
+            env.settings.thumb_show_resume_meter,
+            crate::thumb_overlay_layout::ThumbnailNameStyle::from_settings(&env.settings),
+            true,
+            false,
+        );
+        let kind = layout.type_icon.as_ref().expect("type icon placement").rect;
+        let tag = layout.top_left.tag.as_ref().expect("tag placement").rect;
+        let bookmark_time = layout
+            .top_left
+            .bookmark_time
+            .as_ref()
+            .expect("bookmark time placement")
+            .rect;
+        let bookmark_title = layout
+            .bookmark_title
+            .as_ref()
+            .expect("bookmark title placement")
+            .rect;
+        let check = layout.check.expect("check placement");
+        let shapes = &output.shapes;
+        let last_image = shapes
+            .iter()
+            .rposition(|s| matches!(&s.shape,egui::Shape::Mesh(m) if m.texture_id==texture))
+            .expect("ROOT paints the shown preview frame");
+        let palette = crate::os_theme::list_video_preview_progress_palette(
+            ctx.global_style().visuals.dark_mode,
+        );
+        let track = shapes
+            .iter()
+            .enumerate()
+            .skip(last_image + 1)
+            .find_map(|(i, s)| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == palette.track && cell.contains_rect(r.rect) => {
+                    Some(i)
+                }
+                _ => None,
+            })
+            .expect("product caller must paint the track after the latest cell image");
+        let egui::Shape::Rect(track_shape) = &shapes[track].shape else {
+            unreachable!()
+        };
+        let track_rect = track_shape.rect;
+        let inner = cell.shrink(4.0);
+        assert!((track_rect.left() - (inner.left() * ppp).ceil() / ppp).abs() < 0.0001);
+        assert!((track_rect.right() - (inner.right() * ppp).floor() / ppp).abs() < 0.0001);
+        assert!((track_rect.bottom() - (inner.top() * ppp).floor() / ppp).abs() < 0.0001);
+        assert!(track_rect.top() >= cell.top() + 1.0 - 0.0001);
+        assert!(track_rect.height() > 0.0 && track_rect.height() <= 3.0 + 0.0001);
+        let meter = layout
+            .book_resume_meter
+            .expect("saved-position meter placement");
+        assert!((track_rect.left() - (meter.left() * ppp).ceil() / ppp).abs() < 0.0001);
+        assert!((track_rect.right() - (meter.right() * ppp).floor() / ppp).abs() < 0.0001);
+        crate::app::grid_paint::assert_preview_progress_decoration_clearance(
+            &painter, track_rect, cell, inner, &layout,
+        );
+        let fill = shapes
+            .iter()
+            .enumerate()
+            .skip(track + 1)
+            .find_map(|(i, s)| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == palette.fill && cell.contains_rect(r.rect) => {
+                    Some(i)
+                }
+                _ => None,
+            });
+        if media_secs == 0.0 {
+            assert!(fill.is_none(), "zero position must have no fill shape");
+        } else {
+            assert_eq!(
+                fill,
+                Some(track + 1),
+                "product caller must paint fill after track"
+            );
+        }
+        for (name, rect) in [
+            ("type icon", kind),
+            ("tag", tag),
+            ("bookmark time", bookmark_time),
+            ("bookmark title", bookmark_title),
+        ] {
+            let indices: Vec<_> = shapes
+                .iter()
+                .enumerate()
+                .skip(last_image + 1)
+                .filter_map(|(i, s)| {
+                    matches!(&s.shape,egui::Shape::Rect(r) if r.rect==rect).then_some(i)
+                })
+                .collect();
+            assert!(
+                !indices.is_empty(),
+                "actual {name} plate must have been drawn"
+            );
+            assert!(
+                indices.iter().all(|i| *i < track),
+                "{name} must be behind the line"
+            );
+        }
+        let check_index = shapes.iter().enumerate().skip(last_image+1).find_map(|(i,s)| {
+            matches!(&s.shape,egui::Shape::Circle(c) if c.center==check.center() && c.fill==egui::Color32::from_rgb(40,140,40)).then_some(i)
+        }).expect("actual check shape");
+        assert!(check_index < track);
+    }
+
+    #[test]
+    fn list_video_preview_connection_root_shapes_finish_progress_after_all_overlays() {
+        for ppp in [1.0, 1.25] {
+            root_progress_shapes_use_product_completion(false, 8.0, ppp);
+        }
+    }
+    #[test]
+    fn list_video_preview_connection_hit_first_finishes_progress_after_all_overlays() {
+        for ppp in [1.0, 1.25] {
+            root_progress_shapes_use_product_completion(true, 8.0, ppp);
+        }
+    }
+    #[test]
+    fn list_video_preview_connection_zero_position_keeps_root_track_without_fill() {
+        for hit_first in [false, true] {
+            for ppp in [1.0, 1.25] {
+                root_progress_shapes_use_product_completion(hit_first, 0.0, ppp);
+            }
+        }
+    }
 }

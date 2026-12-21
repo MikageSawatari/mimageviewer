@@ -582,6 +582,60 @@ fn thumbnail_badge_ink_rect(
     )
 }
 
+#[cfg(test)]
+pub(super) fn assert_preview_progress_decoration_clearance(
+    painter: &egui::Painter,
+    track: egui::Rect,
+    cell: egui::Rect,
+    inner: egui::Rect,
+    layout: &ThumbnailOverlayLayout,
+) {
+    for rect in layout
+        .type_icon
+        .iter()
+        .map(|icon| icon.rect)
+        .chain(layout.check)
+    {
+        assert!(
+            !track.intersect(rect).is_positive(),
+            "progress must avoid the type icon and check"
+        );
+    }
+    // Derive the permitted plate lip from the cell inset and layout's offset;
+    // do not let a later layout change silently preserve a hardcoded allowance.
+    let allowed_overlap = inner.top() - cell.top() - crate::thumb_overlay_layout::TOP_LEFT_OFFSET;
+    assert!(allowed_overlap >= 0.0);
+    assert!(
+        allowed_overlap <= 1.0,
+        "the accepted plate overlap is at most 1 pt"
+    );
+    for badge in layout
+        .top_left
+        .placements()
+        .chain(layout.bookmark_title.iter())
+    {
+        let overlap = track.intersect(badge.rect);
+        if overlap.is_positive() {
+            assert!(
+                overlap.bottom() <= badge.rect.top() + allowed_overlap + 0.0001,
+                "progress may cover only the top plate lip: {:?}",
+                badge.kind
+            );
+        }
+        let ink = thumbnail_badge_ink_rect(painter, badge);
+        assert!(
+            badge.text.is_empty() || ink.is_positive(),
+            "badge text must have measurable ink: {:?}",
+            badge.kind
+        );
+        assert!(
+            !track.intersect(ink).is_positive(),
+            "progress must avoid badge glyphs: {:?}",
+            badge.kind
+        );
+    }
+}
+
 // Custom lower captions follow the common reservation. In a small cell omit a
 // caption that no longer fits, rather than moving it or the fixed primary icon.
 fn lower_caption_ink(
@@ -944,6 +998,25 @@ fn drive_icon_shapes(inner: egui::Rect, dark: bool) -> Vec<egui::Shape> {
 #[derive(Default)]
 pub(crate) struct ThumbnailHitAreas {
     rects: Vec<egui::Rect>,
+    // Paint once after caller-owned bookmark and drop decorations, too.
+    pub(crate) video_progress: Option<PreviewProgressPaint>,
+}
+
+/// Final cell decoration, retained until caller-owned bookmark/drop overlays finish.
+#[derive(Clone, Copy)]
+pub(crate) struct PreviewProgressPaint {
+    track: egui::Rect,
+    fill: egui::Rect,
+}
+impl PreviewProgressPaint {
+    pub(crate) fn paint(self, ui: &egui::Ui) {
+        let palette = crate::os_theme::list_video_preview_progress_palette(ui.visuals().dark_mode);
+        // Status colors stay opaque even when cut image content is faded.
+        ui.painter().rect_filled(self.track, 0.0, palette.track);
+        if self.fill.is_positive() {
+            ui.painter().rect_filled(self.fill, 0.0, palette.fill);
+        }
+    }
 }
 
 impl ThumbnailHitAreas {
@@ -1111,8 +1184,8 @@ pub(crate) fn draw_cell_with_display_image_and_video_preview(
     folder_background: &crate::folder_cell_background::FolderCellBackground,
     display_image: Option<&ThumbnailDisplayImage>,
     preview: Option<&super::list_video_preview::ShownFrame>,
-) {
-    let _ = paint_cell_with_video_preview(
+) -> ThumbnailHitAreas {
+    paint_cell_with_video_preview(
         ui,
         rect,
         is_selected,
@@ -1132,7 +1205,7 @@ pub(crate) fn draw_cell_with_display_image_and_video_preview(
         folder_background,
         display_image,
         preview,
-    );
+    )
 }
 
 #[cfg(test)]
@@ -1269,23 +1342,54 @@ fn paint_cell(
     )
 }
 
-/// The progress band belongs to the displayed image, before all cell overlays.
-fn preview_progress_rect(
-    image: egui::Rect,
+/// Sole placement boundary for the cell-margin track and fill (user's option A).
+/// Match the resume meter's inward horizontal pixel snapping, independently of
+/// the decoded image. Keep the band above inner and inside the rounded cell frame.
+fn preview_progress_geometry(
+    inner: egui::Rect,
+    pixels_per_point: f32,
     media_secs: f64,
     duration_secs: Option<f64>,
-) -> Option<egui::Rect> {
+) -> Option<PreviewProgressPaint> {
     let duration = duration_secs.filter(|value| value.is_finite() && *value > 0.0)?;
-    if !media_secs.is_finite() || !image.is_positive() {
+    if !media_secs.is_finite()
+        || media_secs < 0.0
+        || !inner.is_positive()
+        || !inner.is_finite()
+        || !pixels_per_point.is_finite()
+        || pixels_per_point <= 0.0
+    {
+        return None;
+    }
+    let ppp = pixels_per_point;
+    // The cell's ordinary/selected/drop frames use 1/2 pt Middle strokes.
+    // Epaint snaps their centers; reserve the actual inward edge before
+    // rounding the band's top inward. Fractional DPI can shorten its 3pt height.
+    let mut frame_inside = f32::NEG_INFINITY;
+    for width in [1.0, 2.0] {
+        let mut center = inner.top() - 4.0;
+        egui::Stroke::new(width, egui::Color32::WHITE).round_center_to_pixel(ppp, &mut center);
+        frame_inside = frame_inside.max(center + width / 2.0);
+    }
+    let track = egui::Rect::from_min_max(
+        egui::pos2(
+            (inner.left() * ppp).ceil() / ppp,
+            ((inner.top() - 3.0).max(frame_inside) * ppp).ceil() / ppp,
+        ),
+        egui::pos2(
+            (inner.right() * ppp).floor() / ppp,
+            (inner.top() * ppp).floor() / ppp,
+        ),
+    );
+    if !track.is_positive() {
         return None;
     }
     let fraction = (media_secs / duration).clamp(0.0, 1.0) as f32;
-    (fraction > 0.0).then(|| {
-        egui::Rect::from_min_size(
-            image.min,
-            egui::vec2(image.width() * fraction, 2.0_f32.min(image.height())),
-        )
-    })
+    let fill = egui::Rect::from_min_size(
+        track.min,
+        egui::vec2(track.width() * fraction, track.height()),
+    );
+    Some(PreviewProgressPaint { track, fill })
 }
 
 #[cfg(test)]
@@ -1295,7 +1399,7 @@ mod video_preview_paint_tests {
 
     #[test]
     fn video_preview_progress_is_bounded_and_omitted_for_unknown_duration() {
-        let image = egui::Rect::from_min_size(egui::pos2(10.0, 15.0), egui::vec2(80.0, 50.0));
+        let inner = egui::Rect::from_min_size(egui::pos2(10.0, 15.0), egui::vec2(80.0, 50.0));
         for duration in [
             None,
             Some(0.0),
@@ -1303,22 +1407,379 @@ mod video_preview_paint_tests {
             Some(f64::NAN),
             Some(f64::INFINITY),
         ] {
-            assert!(preview_progress_rect(image, 2.0, duration).is_none());
+            assert!(preview_progress_geometry(inner, 1.0, 2.0, duration).is_none());
         }
-        for time in [-1.0, 0.0, f64::NAN, f64::INFINITY] {
-            assert!(preview_progress_rect(image, time, Some(10.0)).is_none());
+        for time in [-1.0, f64::NAN, f64::INFINITY] {
+            assert!(preview_progress_geometry(inner, 1.0, time, Some(10.0)).is_none());
         }
-        let quarter = preview_progress_rect(image, 2.5, Some(10.0)).unwrap();
-        assert_eq!(quarter.min, image.min);
-        assert_eq!(quarter.size(), egui::vec2(20.0, 2.0));
+        let quarter = preview_progress_geometry(inner, 1.0, 2.5, Some(10.0)).unwrap();
+        assert_eq!(quarter.fill.min, inner.min - egui::vec2(0.0, 3.0));
+        assert_eq!(quarter.fill.size(), egui::vec2(20.0, 3.0));
+        let shallow = egui::Rect::from_min_size(inner.min, egui::vec2(80.0, 1.5));
         assert_eq!(
-            preview_progress_rect(image, 15.0, Some(10.0))
+            preview_progress_geometry(shallow, 1.0, 2.5, Some(10.0))
                 .unwrap()
+                .fill
+                .height(),
+            3.0
+        );
+        assert_eq!(
+            preview_progress_geometry(inner, 1.0, 15.0, Some(10.0))
+                .unwrap()
+                .fill
                 .width(),
-            image.width()
+            inner.width()
         );
     }
 
+    #[test]
+    fn video_preview_progress_at_zero_keeps_opaque_track_without_fill() {
+        let ctx = egui::Context::default();
+        let inner = egui::Rect::from_min_size(egui::pos2(10.0, 15.0), egui::vec2(80.0, 50.0));
+        let geometry = preview_progress_geometry(inner, 1.0, 0.0, Some(10.0)).unwrap();
+        assert_eq!(
+            geometry.track,
+            egui::Rect::from_min_size(inner.min - egui::vec2(0.0, 3.0), egui::vec2(80.0, 3.0))
+        );
+        assert_eq!(geometry.fill.width(), 0.0);
+        let output = crate::test_ui::headless_paint_output(ctx.run_pass(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(160.0, 100.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| ctx.root_ui(|ui| geometry.paint(ui)),
+        ));
+        let palette = crate::os_theme::list_video_preview_progress_palette(
+            ctx.global_style().visuals.dark_mode,
+        );
+        assert_eq!(output.shapes.iter().filter(|s| matches!(&s.shape,egui::Shape::Rect(r) if r.rect==geometry.track && r.fill==palette.track)).count(),1);
+        assert!(
+            !output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape,egui::Shape::Rect(r) if r.fill==palette.fill))
+        );
+    }
+    #[test]
+    fn video_preview_progress_omits_nonpositive_inner() {
+        for size in [
+            egui::vec2(0.0, 40.0),
+            egui::vec2(40.0, 0.0),
+            egui::vec2(-1.0, 40.0),
+            egui::vec2(40.0, -1.0),
+        ] {
+            assert!(
+                preview_progress_geometry(
+                    egui::Rect::from_min_size(egui::pos2(20.0, 20.0), size),
+                    1.0,
+                    2.0,
+                    Some(10.0)
+                )
+                .is_none()
+            );
+        }
+    }
+    #[test]
+    fn video_preview_margin_reserves_rounded_frame_at_multiple_origins_and_dpi() {
+        for ppp in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            for top in [0.0, 20.2, 21.25, 22.0, 22.6] {
+                let cell =
+                    egui::Rect::from_min_size(egui::pos2(20.3, top), egui::vec2(180.4, 140.4));
+                let progress =
+                    preview_progress_geometry(cell.shrink(4.0), ppp, 8.0, Some(10.0)).unwrap();
+                for width in [1.0, 2.0] {
+                    let mut center = top;
+                    egui::Stroke::new(width, egui::Color32::WHITE)
+                        .round_center_to_pixel(ppp, &mut center);
+                    assert!(
+                        progress.track.top() + 1e-5 >= center + width / 2.0,
+                        "frame collision: ppp={ppp}, top={top}, stroke={width}"
+                    );
+                }
+                if ppp == 1.25 && top == 22.0 {
+                    // Without the rounded frame reservation the nominal 3pt band
+                    // starts at 29px, inside the frame's 29.25px inward edge.
+                    assert_eq!(progress.track.top() * ppp, 30.0);
+                    assert_eq!(((cell.shrink(4.0).top() - 3.0) * ppp).ceil(), 29.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn video_preview_small_landscape_duration_can_overlap_margin_plate() {
+        use crate::thumb_overlay_layout::{BOOK_RESUME_METER_RESERVE, media_duration_style};
+        for ppp in [1.0, 1.25] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(ppp);
+            ctx.run_ui(Default::default(), |ui| {
+                assert_eq!(ui.ctx().pixels_per_point(), ppp);
+                let style = media_duration_style();
+                let galley = ui.painter().layout_no_wrap(
+                    "1:00".into(),
+                    crate::ui_helpers::thumbnail_badge_font(style),
+                    egui::Color32::WHITE,
+                );
+                let badge_height = galley.size().y + style.padding.top + style.padding.bottom;
+                // place_bottom_right only requires cell containment, not inner
+                // containment. Arrange its natural top in the upper margin.
+                let height = badge_height + 3.0 + BOOK_RESUME_METER_RESERVE + 3.5;
+                let cell =
+                    egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(68.0, height));
+                let layout = layout_cell_overlays(
+                    ui.painter(),
+                    cell,
+                    Default::default(),
+                    3,
+                    &GridItem::Video("v.mp4".into()),
+                    &ThumbnailState::Pending,
+                    &[],
+                    None,
+                    None,
+                    false,
+                    VideoThumbnailIndicator::PlayIcon,
+                    AudioThumbnailIndicator::default(),
+                    false,
+                    None,
+                    Some("1:00"),
+                    None,
+                    true,
+                    Default::default(),
+                    true,
+                    false,
+                );
+                let duration = layout
+                    .media_duration
+                    .as_ref()
+                    .expect("duration fits beside the icon");
+                let progress =
+                    preview_progress_geometry(cell.shrink(4.0), ppp, 8.0, Some(10.0)).unwrap();
+                assert!((duration.rect.top() - cell.top() - 3.5).abs() < 0.0001);
+                assert!(
+                    progress.track.intersect(duration.rect).is_positive(),
+                    "the bottom duration plate can enter the top progress margin"
+                );
+                assert!((progress.track.intersect(duration.rect).height() - 0.5).abs() < 0.0001);
+                assert!(thumbnail_badge_ink_rect(ui.painter(), duration).is_positive());
+                assert!(
+                    !progress
+                        .track
+                        .intersect(thumbnail_badge_ink_rect(ui.painter(), duration))
+                        .is_positive(),
+                    "this reproducer covers the plate, not its text"
+                );
+                assert!(
+                    layout.bottom_left.placements().next().is_none(),
+                    "other bottom labels yield to the type icon in this short cell"
+                );
+                // The image-top band just before option A (3 pt, painted after the
+                // badges, as now) also crossed this plate.
+                let texture = ctx.load_texture(
+                    "small-landscape",
+                    egui::ColorImage::filled([16, 9], egui::Color32::WHITE),
+                    Default::default(),
+                );
+                let image = draw_thumb_texture(
+                    ui.painter(),
+                    cell.shrink(4.0),
+                    &texture,
+                    &ThumbnailState::Pending,
+                    Rotation::None,
+                );
+                let old_band = egui::Rect::from_min_size(
+                    image.min,
+                    egui::vec2(image.width(), 3.0_f32.min(image.height())),
+                );
+                assert!(old_band.intersect(duration.rect).is_positive());
+            })
+            .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn video_preview_small_cell_filename_can_overlap_margin_plate_without_type_icon() {
+        use crate::thumb_overlay_layout::{
+            BOOK_RESUME_METER_RESERVE, BOTTOM_LEFT_OFFSET, filename_badge_style,
+        };
+        for ppp in [1.0, 1.25] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(ppp);
+            ctx.run_ui(Default::default(), |ui| {
+                let style = filename_badge_style();
+                let galley = ui.painter().layout_no_wrap(
+                    "v.mp4".into(),
+                    crate::ui_helpers::thumbnail_badge_font(style),
+                    egui::Color32::WHITE,
+                );
+                // Lower-left labels have an additional 4pt inner inset.
+                let height = galley.size().y
+                    + style.padding.top
+                    + style.padding.bottom
+                    + 4.0
+                    + BOTTOM_LEFT_OFFSET
+                    + BOOK_RESUME_METER_RESERVE
+                    + 3.5;
+                let cell =
+                    egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(68.0, height));
+                let layout = layout_cell_overlays(
+                    ui.painter(),
+                    cell,
+                    Default::default(),
+                    0,
+                    &GridItem::Video("v.mp4".into()),
+                    &ThumbnailState::Pending,
+                    &[],
+                    None,
+                    None,
+                    false,
+                    VideoThumbnailIndicator::PlayIcon,
+                    AudioThumbnailIndicator::default(),
+                    false,
+                    None,
+                    None,
+                    None,
+                    true,
+                    Default::default(),
+                    false,
+                    false,
+                );
+                let filename = layout
+                    .bottom_left
+                    .filename
+                    .as_ref()
+                    .expect("filename fits without type icon");
+                assert!((filename.rect.top() - cell.top() - 3.5).abs() < 0.0001);
+                let progress =
+                    preview_progress_geometry(cell.shrink(4.0), ppp, 8.0, Some(10.0)).unwrap();
+                assert!(progress.track.intersect(filename.rect).is_positive());
+                let ink = thumbnail_badge_ink_rect(ui.painter(), filename);
+                assert!(ink.is_positive());
+                assert!(!progress.track.intersect(ink).is_positive());
+            })
+            .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn video_preview_margin_matches_meter_and_avoids_frames_and_badges_at_fractional_dpi() {
+        for ppp in [1.0, 1.25] {
+            for dimensions in [[80, 40], [40, 80]] {
+                for rotation in [Rotation::None, Rotation::Cw90] {
+                    let ctx = egui::Context::default();
+                    let mut raw = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(300.0, 240.0),
+                        )),
+                        ..Default::default()
+                    };
+                    raw.viewports
+                        .get_mut(&egui::ViewportId::ROOT)
+                        .unwrap()
+                        .native_pixels_per_point = Some(ppp);
+                    ctx.run_ui(raw, |ui| {
+                        assert_eq!(ui.ctx().pixels_per_point(), ppp);
+                        let cell = egui::Rect::from_min_size(
+                            egui::pos2(20.3, 20.2),
+                            egui::vec2(180.4, 140.4),
+                        );
+                        let inner = cell.shrink(4.0);
+                        let item = GridItem::Video("margin.mp4".into());
+                        let layout = layout_cell_overlays(
+                            ui.painter(),
+                            cell,
+                            EditBadgeFlags {
+                                local_adjust: true,
+                                ..Default::default()
+                            },
+                            3,
+                            &item,
+                            &ThumbnailState::Pending,
+                            &["tag".into()],
+                            None,
+                            None,
+                            false,
+                            VideoThumbnailIndicator::PlayIcon,
+                            AudioThumbnailIndicator::default(),
+                            true,
+                            None,
+                            Some("1:00"),
+                            None,
+                            true,
+                            crate::thumb_overlay_layout::ThumbnailNameStyle::default(),
+                            true,
+                            false,
+                        );
+                        let shown = super::super::list_video_preview::ShownFrame {
+                            seq: 1,
+                            media_secs: 8.0,
+                            duration_secs: Some(10.0),
+                            texture: ctx.load_texture(
+                                "aspect-test",
+                                egui::ColorImage::filled(dimensions, egui::Color32::WHITE),
+                                Default::default(),
+                            ),
+                        };
+                        let painted = draw_cell_with_hit_areas_and_display_image_and_video_preview(
+                            ui,
+                            cell,
+                            true,
+                            true,
+                            false,
+                            &layout,
+                            &item,
+                            &ThumbnailState::Pending,
+                            rotation,
+                            None,
+                            false,
+                            VideoThumbnailIndicator::PlayIcon,
+                            AudioThumbnailIndicator::default(),
+                            false,
+                            Some(0.5),
+                            &Default::default(),
+                            None,
+                            Some(&shown),
+                        );
+                        let progress = painted.video_progress.unwrap();
+                        let meter = thumbnail_resume_meter_rect(ui.painter(), &layout).unwrap();
+                        assert_eq!(progress.track.left(), meter.left());
+                        assert_eq!(progress.track.right(), meter.right());
+                        assert!(progress.track.bottom() <= inner.top());
+                        assert!(progress.track.top() >= cell.top());
+                        assert!(progress.track.height() > 0.0 && progress.track.height() <= 3.0);
+                        for width in [1.0, 2.0] {
+                            let mut center = cell.top();
+                            egui::Stroke::new(width, egui::Color32::WHITE)
+                                .round_center_to_pixel(ppp, &mut center);
+                            assert!(
+                                progress.track.top() + 1e-5 >= center + width / 2.0,
+                                "frame collision at ppp={ppp}"
+                            );
+                        }
+                        assert!(
+                            !layout.top_left.edit_badges.is_empty(),
+                            "exercise an edit badge"
+                        );
+                        assert_preview_progress_decoration_clearance(
+                            ui.painter(),
+                            progress.track,
+                            cell,
+                            inner,
+                            &layout,
+                        );
+                        // The same cell geometry must win over image aspect and rotation.
+                        assert_eq!(progress.track.left(), (inner.left() * ppp).ceil() / ppp);
+                        assert_eq!(progress.track.right(), (inner.right() * ppp).floor() / ppp);
+                        progress.paint(ui);
+                    })
+                    .drop_without_applying_deltas();
+                }
+            }
+        }
+    }
     #[test]
     fn video_preview_paint_uses_frame_for_all_thumbnail_states_and_preserves_meter() {
         for state in 0..5 {
@@ -1331,7 +1792,9 @@ mod video_preview_paint_tests {
                             egui::vec2(140.0, 100.0),
                         );
                         let mut texture_id = None;
-                        let color = ctx.global_style().visuals.selection.bg_fill;
+                        let palette = crate::os_theme::list_video_preview_progress_palette(
+                            ctx.global_style().visuals.dark_mode,
+                        );
                         let output = crate::test_ui::headless_paint_output(ctx.run_pass(
                             egui::RawInput {
                                 screen_rect: Some(egui::Rect::from_min_size(
@@ -1392,6 +1855,7 @@ mod video_preview_paint_tests {
                                             Some(&shown),
                                         );
                                         assert!(!hits.rects.is_empty());
+                                        hits.video_progress.unwrap().paint(ui);
                                     });
                                 });
                             },
@@ -1437,10 +1901,18 @@ mod video_preview_paint_tests {
                             .iter()
                             .position(|shape| {
                                 matches!(shape, egui::Shape::Rect(rect)
-                            if rect.rect == preview_progress_rect(image, 3.0, Some(12.0)).unwrap()
-                                && rect.fill == color.gamma_multiply(opacity))
+                            if rect.rect == preview_progress_geometry(cell.shrink(4.0), ctx.pixels_per_point(), 3.0, Some(12.0)).unwrap().fill
+                                && rect.fill == palette.fill)
                             })
-                            .expect("progress uses content opacity");
+                            .expect("progress remains opaque");
+                        assert_eq!(
+                            progress,
+                            shapes.len() - 1,
+                            "progress follows every cell overlay"
+                        );
+                        assert!(
+                            matches!(shapes[progress-1], egui::Shape::Rect(rect) if rect.rect == egui::Rect::from_min_size(cell.shrink(4.0).min-egui::vec2(0.0,3.0), egui::vec2(cell.width()-8.0,3.0)) && rect.fill == palette.track)
+                        );
                         if !cut {
                             assert!(
                                 !shapes.iter().any(|shape| matches!(
@@ -1457,11 +1929,129 @@ mod video_preview_paint_tests {
                             .fill
                             .gamma_multiply(opacity);
                             let meter_index = shapes.iter().position(|shape| matches!(shape, egui::Shape::Rect(rect) if rect.fill == fill)).expect("resume meter remains visible");
-                            assert!(progress < meter_index);
+                            assert!(progress > meter_index);
                         }
                     }
                 }
             }
+        }
+    }
+    #[test]
+    fn video_preview_progress_finishes_after_badges_checks_and_external_bookmarks() {
+        for meter in [false, true] {
+            let ctx = egui::Context::default();
+            let output = crate::test_ui::headless_paint_output(ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(240.0, 200.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    ctx.root_ui(|root| {
+                        egui::CentralPanel::default().show(root, |ui| {
+                            let cell = egui::Rect::from_min_size(
+                                egui::pos2(20.0, 20.0),
+                                egui::vec2(180.0, 140.0),
+                            );
+                            let item = GridItem::Video("movie.mp4".into());
+                            let layout = layout_cell_overlays(
+                                ui.painter(),
+                                cell,
+                                EditBadgeFlags::default(),
+                                3,
+                                &item,
+                                &ThumbnailState::Pending,
+                                &["tag".into()],
+                                Some("0:45"),
+                                Some("bookmark"),
+                                false,
+                                VideoThumbnailIndicator::PlayIcon,
+                                AudioThumbnailIndicator::default(),
+                                true,
+                                None,
+                                Some("2:00"),
+                                None,
+                                meter,
+                                crate::thumb_overlay_layout::ThumbnailNameStyle::default(),
+                                true,
+                                false,
+                            );
+                            assert!(layout.top_left.tag.is_some());
+                            assert!(layout.check.is_some());
+                            assert!(layout.type_icon.is_some());
+                            assert!(layout.media_duration.is_some());
+                            let shown = super::super::list_video_preview::ShownFrame {
+                                seq: 1,
+                                media_secs: 9.0,
+                                duration_secs: Some(12.0),
+                                texture: ctx.load_texture(
+                                    "progress-order",
+                                    egui::ColorImage::filled([80, 40], egui::Color32::WHITE),
+                                    Default::default(),
+                                ),
+                            };
+                            let painted =
+                                draw_cell_with_hit_areas_and_display_image_and_video_preview(
+                                    ui,
+                                    cell,
+                                    false,
+                                    true,
+                                    false,
+                                    &layout,
+                                    &item,
+                                    &ThumbnailState::Pending,
+                                    Rotation::None,
+                                    None,
+                                    false,
+                                    VideoThumbnailIndicator::PlayIcon,
+                                    AudioThumbnailIndicator::default(),
+                                    false,
+                                    meter.then_some(0.7),
+                                    &Default::default(),
+                                    None,
+                                    Some(&shown),
+                                );
+                            // The ROOT caller paints these bookmark decorations after the cell.
+                            if let Some(time) = &layout.top_left.bookmark_time {
+                                crate::ui_helpers::draw_overlay_bookmark_time_badge(
+                                    ui.painter(),
+                                    time,
+                                    false,
+                                );
+                            }
+                            if let Some(title) = &layout.bookmark_title {
+                                crate::ui_helpers::draw_overlay_bookmark_title_badge(
+                                    ui.painter(),
+                                    title,
+                                );
+                            }
+                            painted.video_progress.unwrap().paint(ui);
+                        });
+                    })
+                },
+            ));
+            let shapes = &output.shapes;
+            let palette = crate::os_theme::list_video_preview_progress_palette(
+                ctx.global_style().visuals.dark_mode,
+            );
+            assert!(
+                shapes[..shapes.len() - 2]
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Text(_)))
+            );
+            assert!(
+                shapes[..shapes.len() - 2]
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Circle(_)))
+            );
+            assert!(
+                matches!(&shapes[shapes.len()-2].shape,egui::Shape::Rect(r) if r.fill==palette.track)
+            );
+            assert!(
+                matches!(&shapes[shapes.len()-1].shape,egui::Shape::Rect(r) if r.fill==palette.fill)
+            );
         }
     }
 }
@@ -1494,6 +2084,7 @@ fn paint_cell_with_video_preview(
     // the new item's real thumbnail state.
     let display_image = display_image.filter(|_| matches!(thumb, ThumbnailState::Pending));
     let mut hit_areas = ThumbnailHitAreas::default();
+    let mut video_progress = None;
     if !ui.is_rect_visible(rect) {
         return hit_areas;
     }
@@ -1635,11 +2226,12 @@ fn paint_cell_with_video_preview(
                     rotation,
                 );
                 record(image_rect);
-                if let Some(progress) =
-                    preview_progress_rect(image_rect, preview.media_secs, preview.duration_secs)
-                {
-                    painter.rect_filled(progress, 0.0, ui.visuals().selection.bg_fill);
-                }
+                video_progress = preview_progress_geometry(
+                    inner,
+                    ui.ctx().pixels_per_point(),
+                    preview.media_secs,
+                    preview.duration_secs,
+                );
             } else {
                 match thumb {
                     ThumbnailState::Pending if display_image.is_some() => {
@@ -2261,6 +2853,7 @@ fn paint_cell_with_video_preview(
             stroke,
         );
     }
+    hit_areas.video_progress = video_progress;
     hit_areas
 }
 
@@ -4619,16 +5212,62 @@ pub fn draw_list_video_preview_snapshot_fixture(ui: &mut egui::Ui, meter: bool) 
         ),
         Default::default(),
     );
+    let bright = crate::ui_helpers::load_snapshot_texture(
+        ui.ctx(),
+        "video-preview-bright",
+        egui::ColorImage::new(
+            [96, 54],
+            (0..54)
+                .flat_map(|y| {
+                    (0..96)
+                        .map(move |x| egui::Color32::from_gray(235 + ((x / 8 + y / 6) % 20) as u8))
+                })
+                .collect(),
+        ),
+        Default::default(),
+    );
+    let dim = crate::ui_helpers::load_snapshot_texture(
+        ui.ctx(),
+        "video-preview-dim",
+        egui::ColorImage::new(
+            [96, 54],
+            (0..54)
+                .flat_map(|y| {
+                    (0..96).map(move |x| egui::Color32::from_gray(2 + ((x / 8 + y / 6) % 18) as u8))
+                })
+                .collect(),
+        ),
+        Default::default(),
+    );
+    let colorful = crate::ui_helpers::load_snapshot_texture(
+        ui.ctx(),
+        "video-preview-colorful",
+        egui::ColorImage::new(
+            [96, 54],
+            (0..54)
+                .flat_map(|y| {
+                    (0..96).map(move |x| {
+                        egui::Color32::from_rgb(
+                            ((x * 19 + y * 7) % 256) as u8,
+                            ((x * 3 + y * 31) % 256) as u8,
+                            ((x * 37 + y * 11) % 256) as u8,
+                        )
+                    })
+                })
+                .collect(),
+        ),
+        Default::default(),
+    );
     ui.label(if meter {
         "前回の位置 ON"
     } else {
         "前回の位置 OFF"
     });
-    for row in 0..4 {
+    for row in 0..6 {
         ui.horizontal(|ui| {
             for col in 0..3 {
                 let case = row * 3 + col;
-                if case >= 10 {
+                if case >= 16 {
                     break;
                 }
                 ui.vertical(|ui| {
@@ -4644,6 +5283,12 @@ pub fn draw_list_video_preview_snapshot_fixture(ui: &mut egui::Ui, meter: bool) 
                             "小さいセル",
                             "長さ不明",
                             "タグなし・80%",
+                            "明るい・タグあり",
+                            "明るい・タグなし",
+                            "暗い・タグあり",
+                            "暗い・タグなし",
+                            "多色・タグあり",
+                            "多色・タグなし",
                         ][case],
                     );
                     let size = if case == 7 {
@@ -4670,7 +5315,7 @@ pub fn draw_list_video_preview_snapshot_fixture(ui: &mut egui::Ui, meter: bool) 
                         3,
                         &video,
                         thumb,
-                        &if case == 9 {
+                        &if case == 9 || (case >= 10 && case % 2 == 1) {
                             Vec::new()
                         } else {
                             vec!["旅行".to_owned()]
@@ -4691,15 +5336,21 @@ pub fn draw_list_video_preview_snapshot_fixture(ui: &mut egui::Ui, meter: bool) 
                     );
                     let shown = super::list_video_preview::ShownFrame {
                         seq: 1,
-                        media_secs: if case == 9 { 96.0 } else { 45.0 },
+                        media_secs: if case >= 9 { 96.0 } else { 45.0 },
                         duration_secs: (case != 8).then_some(120.0),
-                        texture: if case == 2 {
+                        texture: if case >= 10 {
+                            match (case - 10) / 2 {
+                                0 => bright.clone(),
+                                1 => dim.clone(),
+                                _ => colorful.clone(),
+                            }
+                        } else if case == 2 {
                             portrait.clone()
                         } else {
                             landscape.clone()
                         },
                     };
-                    draw_cell_with_display_image_and_video_preview(
+                    let painted = draw_cell_with_display_image_and_video_preview(
                         ui,
                         rect,
                         false,
@@ -4723,6 +5374,9 @@ pub fn draw_list_video_preview_snapshot_fixture(ui: &mut egui::Ui, meter: bool) 
                         None,
                         (case != 0).then_some(&shown),
                     );
+                    if let Some(progress) = painted.video_progress {
+                        progress.paint(ui);
+                    }
                 });
             }
         });

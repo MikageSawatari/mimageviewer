@@ -21790,7 +21790,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     self.thumb_adjust_tex.get(&idx)
                 };
                 let display_image = self.grid_thumbnail_display_image(idx);
-                crate::app::draw_cell_with_display_image_and_video_preview(
+                let painted = crate::app::draw_cell_with_display_image_and_video_preview(
                     &ui,
                     rect,
                     self.selected == Some(idx),
@@ -21828,6 +21828,9 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         1.0
                     },
                 );
+                if let Some(progress) = painted.video_progress {
+                    progress.paint(&ui);
+                }
             }
         }
         if self.selected == Some(idx) {
@@ -25644,6 +25647,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
 
                                 let selected_before = self.selected == Some(idx);
                                 let painted_generation = self.items_generation;
+                                let mut video_progress = None;
                                 let hit_areas = if self.settings.grid_background_double_click_parent {
                                     let rot = self.grid_tile_rotation(idx);
                                     let resume = self.thumbnail_resume_meter(idx);
@@ -25700,6 +25704,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                     ) {
                                         areas.include(title);
                                     }
+                                    video_progress = areas.video_progress;
                                     Some(areas)
                                 } else {
                                     None
@@ -25814,7 +25819,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                     // ネスト ZIP では本ごとピン (Model B): book キー + ZipEntry source
                                     // (ルート = zip_path / 本の中 = 実効 prefix)。
                                     let display_image = self.grid_thumbnail_display_image(idx);
-                                    crate::app::draw_cell_with_display_image_and_video_preview(
+                                    let painted = crate::app::draw_cell_with_display_image_and_video_preview(
                                         ui,
                                         cell_rect,
                                         self.selected == Some(idx),
@@ -25838,6 +25843,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                         display_image.as_ref(),
                                         self.list_video_preview_shown(idx),
                                     );
+                                    video_progress = painted.video_progress;
                                 }
                                 // 小さい右下バッジに限らずセル全体をホバー領域にして
                                 // ★内訳 tooltip を出す。
@@ -25878,6 +25884,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                 if self.grid_drop_hover(idx) {
                                     crate::app::draw_grid_drop_target(ui.painter(), cell_rect, ui.visuals());
                                 }
+                                if let Some(progress) = video_progress { progress.paint(ui); }
                                 if self.selected == Some(idx) {
                                     self.selected_cell_rect = Some(cell_rect);
                                 }
