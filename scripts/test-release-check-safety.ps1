@@ -244,9 +244,13 @@ public static class MivReleaseCheckNative {
         # already-open image HWND (777) without activating root (888).
         $script:owned=[pscustomobject]@{Id=101};$publishedRoot=888
         $focusTimer=[pscustomobject]@{Elapsed=[timespan]::Zero}
-        $geometry=Get-ReleaseCheckCaseGeometry 'static-foreground' 96
         [MivReleaseCheckNative]::BackgroundOwner=101
         foreach($CaseId in @('multiwindow-image-foreground','multiwindow-list-foreground','static-foreground','static-background','video-pin-background','tray-close-while-loading','tray-close-after-loading','perf-cached','perf-uncached')){
+            $geometry=Get-ReleaseCheckCaseGeometry $CaseId 96
+            if($CaseId -like 'multiwindow-*'){
+                Assert-True (($geometry.window_size -join ',') -eq '1328,900' -and $geometry.grid_cols -eq 7) 'Multiwindow case selected static geometry instead of default geometry.'
+            }
+            [MivReleaseCheckNative]::ClientSize=@($geometry.window_size)
             foreach($foregroundPid in @(101,202)){
                 [MivReleaseCheckNative]::ActivationCalls=0
                 [MivReleaseCheckNative]::ForegroundHwnd=777;[MivReleaseCheckNative]::ForegroundOwner=$foregroundPid
@@ -260,11 +264,13 @@ public static class MivReleaseCheckNative {
             }
         }
         foreach($CaseId in @('multiwindow-image-foreground','multiwindow-list-foreground')){
+            $geometry=Get-ReleaseCheckCaseGeometry $CaseId 96
             foreach($foregroundPid in @(101,202)){
                 foreach($invalid in @('owner','geometry')){
                     [MivReleaseCheckNative]::ForegroundHwnd=777;[MivReleaseCheckNative]::ForegroundOwner=$foregroundPid
                     [MivReleaseCheckNative]::PublishedRootOwner=if($invalid -eq 'owner'){303}else{101}
-                    [MivReleaseCheckNative]::ClientSize=if($invalid -eq 'geometry'){@(1,1)}else{@(1420,900)}
+                    # The 96-DPI static size must fail for these default-size cases.
+                    [MivReleaseCheckNative]::ClientSize=if($invalid -eq 'geometry'){@(1420,900)}else{@($geometry.window_size)}
                     [MivReleaseCheckNative]::ActivationCalls=0
                     $focusAcquired=$false;$metadata=@{dpi_by_case=@{};window_geometry_by_case=@{}}
                     Assert-Throws {. ([scriptblock]::Create($focus[0].Extent.Text))} 'Invalid root owner or geometry was accepted on an acquisition branch.'
@@ -774,7 +780,7 @@ Assert-True ($samplerText.Contains("perf_evaluation='deferred_until_normal_exit'
     $thresholds=[pscustomobject]@{warmup_seconds=0;measure_seconds=0.3;max_cpu_core_ratio=0.02;target_cpu_core_ratio=0.01;max_app_log_growth_bytes=100;max_perf_log_growth_bytes=100}
     $report=[ordered]@{failures=@();failure_kinds=@();environment_errors=@();warnings=@();verdict='SKIPPED';exit_code=2}
     $CaseId='tray-close-after-loading';$ProcessId=101;$Scenario='tray-residency';$TargetKey='';$RootHwnd=1001;$BackgroundHwnd=0;$BackgroundProcessId=0
-    $script:windowPlan=Get-ReleaseCheckCaseGeometry 'static-background' 96
+    $script:windowPlan=Get-ReleaseCheckCaseGeometry $CaseId 96
     $perf='fake-perf';$app='fake-app';$reportPath='fake-report';$OutputDirectory='fake-output';$SleepEvidencePath='fake-completion';$scripts='fake-scripts';$ExpectedStartTimeUtc=[datetime]'2026-10-09T00:00:00Z'
     $script:fakeCpuCounter=0;$script:fakeProcessQueries=0
     $script:fakeWmiWindows=New-Object 'Collections.Generic.List[object]'
@@ -796,7 +802,11 @@ Assert-True ($samplerText.Contains("perf_evaluation='deferred_until_normal_exit'
     function Get-ReleaseCheckWindowSample {param($ProcessId) [pscustomobject]@{unix_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();total=1;visible=0}}
     function Assert-ReleaseCheckWindowSamples {param($Samples,$Scenario,$ProcessId,$RootHwnd,$BackgroundHwnd,$BackgroundProcessId)}
     function Test-Path {param($LiteralPath,$PathType) $true}
-    function Get-Content {param($LiteralPath,$Encoding,[switch]$Raw) '{"pid":101,"sleep_start_unix_ms":1,"sleep_end_unix_ms":2}'}
+    function Get-Content {
+        param($LiteralPath,$Encoding,[switch]$Raw)
+        if($LiteralPath -like '*release_check_geometry.json'){return Microsoft.PowerShell.Management\Get-Content -LiteralPath $LiteralPath -Encoding UTF8 -Raw}
+        '{"pid":101,"sleep_start_unix_ms":1,"sleep_end_unix_ms":2}'
+    }
     function Write-ReleaseCheckJson {param($Path,$Value)}
     function python {throw 'fake missing session clock anchor'}
     & ([scriptblock]::Create($body[0].Extent.Text))
@@ -827,12 +837,14 @@ Assert-True ($samplerText.Contains("perf_evaluation='deferred_until_normal_exit'
     # Reproduce the real background failure after a completed measurement.
     # It must still wait for/import worker completion and convert its clock.
     $report=[ordered]@{failures=@();failure_kinds=@();environment_errors=@();warnings=@();verdict='SKIPPED';exit_code=2}
-    $script:fakeMeasured.HasExited=$false;$Scenario='static-background'
+    $script:fakeMeasured.HasExited=$false;$Scenario='static-background';$CaseId='static-background'
+    $script:windowPlan=Get-ReleaseCheckCaseGeometry $CaseId 96
     $thresholds.max_cpu_core_ratio=100;$thresholds.target_cpu_core_ratio=100
     function Get-ReleaseCheckWindowSample {param($ProcessId,$RootHwnd) [pscustomobject]@{unix_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();foreground_pid=101;foreground_hwnd=1001;total=1;visible=1;window_geometry=[pscustomobject]@{dpi=96;client_size=@(1420,900);window_rect=@(60,40,1496,979);work_area=@(0,0,1920,1040)}}}
     function Assert-ReleaseCheckWindowSamples {param($Samples,$Scenario,$ProcessId,$RootHwnd,$BackgroundHwnd,$BackgroundProcessId) throw 'fake lost runner background'}
     function Get-Content {
         param($LiteralPath,$Encoding,[switch]$Raw)
+        if($LiteralPath -like '*release_check_geometry.json'){return Microsoft.PowerShell.Management\Get-Content -LiteralPath $LiteralPath -Encoding UTF8 -Raw}
         if($LiteralPath -like '*clock.json'){return '{"evidence":{"clock":{"included":true}}}'}
         return '{"pid":101,"sleep_start_unix_ms":1,"sleep_end_unix_ms":2}'
     }
@@ -844,8 +856,14 @@ Assert-True ($samplerText.Contains("perf_evaluation='deferred_until_normal_exit'
     Assert-True ($report.sleep_start_unix_ms -eq 1 -and $report.sleep_end_unix_ms -eq 2 -and $script:fakeClockConverted -and $report.evidence.clock.included) 'Window failure discarded independent UTC/sleep/clock evidence.'
     foreach($case in @('multiwindow-image-foreground','multiwindow-list-foreground')){
         $CaseId=$case;$Scenario='static-foreground';$RootHwnd=888
+        $script:windowPlan=Get-ReleaseCheckCaseGeometry $CaseId 96
+        Assert-True (($script:windowPlan.window_size -join ',') -eq '1328,900' -and $script:windowPlan.grid_cols -eq 7) 'Multiwindow sampler selected static geometry instead of default geometry.'
         function Read-ReleaseCheckMultiwindow {param($Directory,$AppPid,$RootHwnd) @{root=@{hwnd=888};image=@{hwnd=999}}}
-        function Get-ReleaseCheckWindowSample {param($ProcessId) [pscustomobject]@{unix_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();foreground_pid=101;foreground_hwnd=$script:fakeForeground;window_geometry=[pscustomobject]@{dpi=96;client_size=@(1420,900);window_rect=@(60,40,1496,979);work_area=@(0,0,1920,1040)}}}
+        function Get-ReleaseCheckWindowSample {
+            param($ProcessId)
+            $size=@($script:windowPlan.window_size)
+            [pscustomobject]@{unix_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();foreground_pid=101;foreground_hwnd=$script:fakeForeground;window_geometry=[pscustomobject]@{dpi=96;client_size=$size;window_rect=@(60,40,(60+$size[0]+16),(40+$size[1]+39));work_area=@(0,0,1920,1040)}}
+        }
         function Assert-ReleaseCheckWindowSamples {param($Samples,$Scenario,$ProcessId,$RootHwnd,$BackgroundHwnd,$BackgroundProcessId)
             $script:checkedForeground=$RootHwnd
             foreach($sample in $Samples){if($sample.foreground_hwnd -ne $RootHwnd){throw 'fake wrong foreground'}}

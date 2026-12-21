@@ -28,7 +28,7 @@ repository経路の入口は次のとおり。利用者がrepository rootのPowe
 # 同一ソースの診断ビルドが確認できる場合だけ -SkipBuild を追加
 ```
 
-診断portable build → 生成 → seed準備 → idle 7 ケース → perf の cached / uncached 2 ケース → 終了 → 解析 →
+診断portable build → 生成 → seed準備 → idle 5 ケース → perf の cached / uncached 2 ケース → 複数ウィンドウの idle 2 ケース → 終了 → 解析 →
 貼り付け用 Markdown まで実行し、途中の Enter や利用者の操作は不要にする。
 FFmpeg CLIがPATHに必要。他アプリ窓を最小化し、build待ちを含め終了までPCに触れない。
 同一ソースの診断artifactが検証できる場合だけ `-SkipBuild` を追加する。
