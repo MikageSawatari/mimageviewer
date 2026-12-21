@@ -49,6 +49,7 @@
 - 状態: 起票のみ。出荷版 (e465729f0) からある作り。§1.1080 の担当のコードの読みで、実機では確かめていない。記録は `docs/browse-nav-bundle-stage2c2-implementation.md` (334 行目付近)。
 - 対象: 再表示の予約もパスワードの要求も無い PDF の失敗、分類へ引き渡した一覧の DFS と Snapshot の cache、Physical に移った一覧の要求、Snapshot (★固定) の 3 経路と採用済みの PDF の検証。
 - 進め方: Snapshot の分は §1.1080 の段 7 で外す予定なので、段 7 の後に消えたかを確かめてから、残った分だけ直す (§1.1171 と同じ扱い)。
+- 追加の候補 (段 2c-2d の確認から、12-22、出荷版も同じ): (1) 外部から開く処理の事前の走査が失敗したとき、無条件で lock を外す (`src/app/startup_ops.rs:2223` 付近)。ほかの要求の lock を外し得る。(2) 動画の遅らせた送り (`native_video_deferred_nav_delta`) が表示の権利を持たず、detached の待ちの持ち主がいると close で消えずに残る。別の viewer に効き得るかは未確認。記録は `docs/search-virtual-folder-plan.md` §7.8.0e (ブランチ claude/browse-nav-bundle、95d569c45)。
 
 ### 1.1187 画像のページの本でスタック表示を ON にすると、並べ直しが普通の一覧の扱いになる件を直す — 入れ物のルールの整理 (claude/container-rules の第 3.5.1 版 7c5b51afc、docs/container-rules-plan.md §7.0) から (2026-12-22)
 
