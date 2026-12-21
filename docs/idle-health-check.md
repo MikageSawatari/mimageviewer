@@ -50,9 +50,13 @@ repository経路はseed込み約7〜10分、初回buildは別（採用確認日�
 いずれも新しい2ケースで従来より約2分増の概算。
 
 複数ウィンドウの2ケースは、生成静止画を画像窓1つに開き、画像窓／一覧をそれぞれ前面にする。
+新2ケースの初期root前面化から画像窓への切替までは台本が所有し、runnerはrootの所有PID・geometryと前面の照合だけを行う。
 両窓のPID・HWND・viewportと測定区間のtail repaint reason内訳を保存する。
 5秒warmup・15秒測定とstatic-foregroundの閾値を共有する。§1.1165の背景と旧版比較は
 [自動化計画 §4](release-check-automation-plan.md#4-idle-シナリオと窓操作) を参照。
+idle結果の `failure_kinds` に性能違反と測定不成立を区別して記録する。画像前面から一覧前面へは
+性能違反だけのFAILの場合に限り継続し、入力混入・必要ログ欠落・未分類のFAILが混ざれば停止する。
+既存のverdictと終了コードは維持する。
 
 開始前に他アプリの窓を最小化し、build待ちを含め終了までPCに触れない。suiteがexact rootを
 前面にし、背面ケースではrunner所有の専用窓へ移行する。利用者がコンソール等へ切り替えない。

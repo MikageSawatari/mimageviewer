@@ -193,6 +193,9 @@ if CASE_ID == "seed-profile" || CASE_ID == "seed-perf-cached" {
     } else {
         settled(path);
         if CASE_ID.starts_with("multiwindow-") {
+            // This suite branch owns initial root focus as well as the later
+            // image/root handoff. The runner never activates a multiwindow root.
+            run_action("GridMoveFirst");
             focused();
             tap_key("Home");
             tap_key("Enter");

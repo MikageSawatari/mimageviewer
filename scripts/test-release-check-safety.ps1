@@ -46,14 +46,18 @@ foreach($case in @('static-foreground','tray-close-after-loading','perf-uncached
 Assert-True (-not (Test-ReleaseCheckContinueAfterAnalysis 'perf-cached' 2)) 'Environment-only cached SKIPPED bypassed the stop condition.'
 & {
     $id='multiwindow-image-foreground'
-    $analysis=[pscustomobject]@{case_id=$id;verdict='FAIL';exit_code=1;failures=@('frame rate exceeded');environment_errors=@()}
+    $analysis=[pscustomobject]@{case_id=$id;verdict='FAIL';exit_code=1;failures=@('frame rate exceeded');failure_kinds=@('performance');environment_errors=@()}
     Assert-True (Test-ReleaseCheckContinueAfterAnalysis $id 1 $analysis) 'Pure image performance failure blocked list evidence.'
     $analysis.environment_errors=@('wrong foreground')
     Assert-True (-not (Test-ReleaseCheckContinueAfterAnalysis $id 1 $analysis)) 'Mixed environment/performance failure continued.'
     Assert-True (-not (Test-ReleaseCheckContinueAfterAnalysis $id 1)) 'Missing analysis continued.'
     Assert-True (-not (Test-ReleaseCheckContinueAfterAnalysis $id 2 $analysis)) 'Skipped image case continued.'
-    foreach($mutation in @(@{name='case_id';value='other'},@{name='verdict';value='PASS'},@{name='exit_code';value=0},@{name='failures';value=@()})){
-        $bad=[pscustomobject]@{case_id=$id;verdict='FAIL';exit_code=1;failures=@('frame rate exceeded');environment_errors=@()}
+    foreach($kinds in @(@('measurement'),@('measurement','performance'),@('unclassified'))){
+        $invalid=[pscustomobject]@{case_id=$id;verdict='FAIL';exit_code=1;environment_errors=@();failure_kinds=$kinds;failures=@($kinds | ForEach-Object {'failure'})}
+        Assert-True (-not (Test-ReleaseCheckContinueAfterAnalysis $id 1 $invalid)) 'Input contamination, missing logs or unknown failure continued.'
+    }
+    foreach($mutation in @(@{name='case_id';value='other'},@{name='verdict';value='PASS'},@{name='exit_code';value=0},@{name='failures';value=@()},@{name='failure_kinds';value=@('measurement')},@{name='failure_kinds';value=@('measurement','performance')},@{name='failure_kinds';value=@()})){
+        $bad=[pscustomobject]@{case_id=$id;verdict='FAIL';exit_code=1;failures=@('frame rate exceeded');failure_kinds=@('performance');environment_errors=@()}
         $bad.($mutation.name)=$mutation.value
         Assert-True (-not (Test-ReleaseCheckContinueAfterAnalysis $id 1 $bad)) 'Unproven performance result continued.'
     }
@@ -235,6 +239,16 @@ public static class MivReleaseCheckNative {
         $geometry=@($session.FindAll({param($n)$n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Get-ReleaseCheckWindowGeometry'},$true))
         Assert-True ($geometry.Count -eq 2) 'Root geometry proof disappeared.'
         foreach($call in $geometry){Assert-True ($call.Extent.Text.EndsWith('$publishedRoot')) 'Geometry proof uses a different root identity.'}
+        # Execute the real choice between script-owned and runner-owned focus.
+        $choice=@($session.FindAll({param($n)$n -is [Management.Automation.Language.IfStatementAst] -and $n.Clauses[0].Item1.Extent.Text -eq "`$CaseId -like 'multiwindow-*'" -and $n.Extent.Text.Contains('$focusAcquired=$true')},$true))
+        Assert-True ($choice.Count -eq 1) 'Multiwindow focus ownership is ambiguous.'
+        function Invoke-ReleaseCheckInitialForeground {param($AppPid,$RootHwnd) $script:initialActivations++;return $true}
+        $script:owned=[pscustomobject]@{Id=101};$publishedRoot=888
+        foreach($CaseId in @('multiwindow-image-foreground','multiwindow-list-foreground','static-foreground','static-background','video-pin-background','tray-close-while-loading','tray-close-after-loading','perf-cached','perf-uncached')){
+            $script:initialActivations=0;$focusAcquired=$false
+            . ([scriptblock]::Create($choice[0].Extent.Text))
+            Assert-True ($focusAcquired -and $script:initialActivations -eq $(if($CaseId -like 'multiwindow-*'){0}else{1})) 'Initial runner focus overlapped a script-owned handoff or changed an existing case.'
+        }
     }finally{
         [MivReleaseCheckNative]::ForegroundHwnd=888;[MivReleaseCheckNative]::ForegroundOwner=101
         [MivReleaseCheckNative]::PublishedRootOwner=101;[MivReleaseCheckNative]::BackgroundOwner=202
@@ -733,7 +747,7 @@ Assert-True ($samplerText.Contains("perf_evaluation='deferred_until_normal_exit'
     Assert-True ($body.Count -eq 1 -and $verdicts.Count -eq 2) 'Sampler fake cannot identify its real measurement/verdict statements.'
     Import-ReleaseCheckFunctions (Join-Path $PSScriptRoot 'ui-smoke\release-checks\Sampler.ps1') @('Get-ExactMeasuredProcess')
     $thresholds=[pscustomobject]@{warmup_seconds=0;measure_seconds=0.3;max_cpu_core_ratio=0.02;target_cpu_core_ratio=0.01;max_app_log_growth_bytes=100;max_perf_log_growth_bytes=100}
-    $report=[ordered]@{failures=@();environment_errors=@();warnings=@();verdict='SKIPPED';exit_code=2}
+    $report=[ordered]@{failures=@();failure_kinds=@();environment_errors=@();warnings=@();verdict='SKIPPED';exit_code=2}
     $CaseId='tray-close-after-loading';$ProcessId=101;$Scenario='tray-residency';$TargetKey='';$RootHwnd=1001;$BackgroundHwnd=0;$BackgroundProcessId=0
     $script:windowPlan=Get-ReleaseCheckCaseGeometry 'static-background' 96
     $perf='fake-perf';$app='fake-app';$reportPath='fake-report';$OutputDirectory='fake-output';$SleepEvidencePath='fake-completion';$scripts='fake-scripts';$ExpectedStartTimeUtc=[datetime]'2026-10-09T00:00:00Z'
@@ -774,7 +788,7 @@ Assert-True ($samplerText.Contains("perf_evaluation='deferred_until_normal_exit'
         Assert-True ($report.window_samples[$i].unix_ms-$report.window_samples[$i-1].unix_ms -le 1100) 'Slow WMI caused a lifetime sampling gap.'
     }
     # A held handle is only useful if process exit still invalidates the run.
-    $report=[ordered]@{failures=@();environment_errors=@();warnings=@();verdict='SKIPPED';exit_code=2}
+    $report=[ordered]@{failures=@();failure_kinds=@();environment_errors=@();warnings=@();verdict='SKIPPED';exit_code=2}
     $script:fakeMeasured.HasExited=$false;$script:fakeSampleCount=0
     function Get-ReleaseCheckWindowSample {
         param($ProcessId)
@@ -787,7 +801,7 @@ Assert-True ($samplerText.Contains("perf_evaluation='deferred_until_normal_exit'
     Assert-True ($report.verdict -eq 'SKIPPED' -and ($report.environment_errors -join ' ') -like '*Owned measured process exited*') 'Process exit during sampling was accepted.'
     # Reproduce the real background failure after a completed measurement.
     # It must still wait for/import worker completion and convert its clock.
-    $report=[ordered]@{failures=@();environment_errors=@();warnings=@();verdict='SKIPPED';exit_code=2}
+    $report=[ordered]@{failures=@();failure_kinds=@();environment_errors=@();warnings=@();verdict='SKIPPED';exit_code=2}
     $script:fakeMeasured.HasExited=$false;$Scenario='static-background'
     $thresholds.max_cpu_core_ratio=100;$thresholds.target_cpu_core_ratio=100
     function Get-ReleaseCheckWindowSample {param($ProcessId,$RootHwnd) [pscustomobject]@{unix_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();foreground_pid=101;foreground_hwnd=1001;total=1;visible=1;window_geometry=[pscustomobject]@{dpi=96;client_size=@(1420,900);window_rect=@(60,40,1496,979);work_area=@(0,0,1920,1040)}}}
@@ -806,20 +820,25 @@ Assert-True ($samplerText.Contains("perf_evaluation='deferred_until_normal_exit'
     foreach($case in @('multiwindow-image-foreground','multiwindow-list-foreground')){
         $CaseId=$case;$Scenario='static-foreground';$RootHwnd=888
         function Read-ReleaseCheckMultiwindow {param($Directory,$AppPid,$RootHwnd) @{root=@{hwnd=888};image=@{hwnd=999}}}
-        function Get-ReleaseCheckWindowSample {param($ProcessId) [pscustomobject]@{unix_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();foreground_pid=101;foreground_hwnd=$script:fakeForeground;window_geometry=@{}}}
+        function Get-ReleaseCheckWindowSample {param($ProcessId) [pscustomobject]@{unix_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();foreground_pid=101;foreground_hwnd=$script:fakeForeground;window_geometry=[pscustomobject]@{dpi=96;client_size=@(1420,900);window_rect=@(60,40,1496,979);work_area=@(0,0,1920,1040)}}}
         function Assert-ReleaseCheckWindowSamples {param($Samples,$Scenario,$ProcessId,$RootHwnd,$BackgroundHwnd,$BackgroundProcessId)
             $script:checkedForeground=$RootHwnd
             foreach($sample in $Samples){if($sample.foreground_hwnd -ne $RootHwnd){throw 'fake wrong foreground'}}
         }
-        foreach($wrong in @($false,$true)){
-            $report=[ordered]@{failures=@();environment_errors=@();warnings=@();verdict='SKIPPED';exit_code=2}
+        foreach($mode in @('healthy','missing','foreground')){
+            $wrong=$mode -eq 'foreground'
+            $report=[ordered]@{failures=@();failure_kinds=@();environment_errors=@();warnings=@();verdict='SKIPPED';exit_code=2}
             $script:fakeForeground=if($case -eq 'multiwindow-image-foreground'){999}else{888}
             if($wrong){$script:fakeForeground=777}
-            [MivReleaseCheckNative]::MissingHwnd=999
+            [MivReleaseCheckNative]::MissingHwnd=if($mode -eq 'missing'){999}else{0}
             & ([scriptblock]::Create($body[0].Extent.Text))
             Assert-True ($script:checkedForeground -eq $(if($case -eq 'multiwindow-image-foreground'){999}else{888})) 'Sampler checked the wrong foreground target.'
             Assert-True (($report.environment_errors -contains 'fake wrong foreground') -eq $wrong) 'Sampler ignored foreground mismatch.'
-            Assert-True (-not $report.window_samples[0].multiwindow.image.root_alive -and $report.window_samples[0].multiwindow.root.root_alive) 'Sampler lost per-window disappearance evidence.'
+            Assert-True ($report.window_samples[0].multiwindow.image.root_alive -eq ($mode -ne 'missing') -and $report.window_samples[0].multiwindow.root.root_alive) 'Sampler lost per-window disappearance evidence.'
+            foreach($statement in $verdicts){& ([scriptblock]::Create($statement.Extent.Text))}
+            if($mode -eq 'healthy'){
+                Assert-True ($report.verdict -eq 'PASS' -and $report.exit_code -eq 0 -and $report.environment_errors.Count -eq 0 -and $report.evidence.clock.included) 'Healthy multiwindow geometry/lifetime measurement did not finish successfully.'
+            }
         }
         [MivReleaseCheckNative]::MissingHwnd=0
     }

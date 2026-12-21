@@ -1180,6 +1180,33 @@ class EvidenceTests(unittest.TestCase):
 
 
 class IdleTests(unittest.TestCase):
+    def test_idle_failure_kinds_preserve_verdict_and_reject_invalid_measurements(self):
+        for scenario in ("input", "input-and-performance", "missing-frame", "missing-tail", "performance", "cpu"):
+            with self.subTest(scenario=scenario):
+                events, sampler, evidence, thresholds = self.setup_case()
+                if scenario in ("input", "input-and-performance"):
+                    events.append({"cat": "input", "kind": "key", "t": 12})
+                if scenario in ("performance", "input-and-performance"):
+                    for i in range(480):
+                        t = 10.01 + i / 32
+                        events.extend([{"cat": "frame", "kind": "begin", "t": t, "n": i + 2},
+                                       {"cat": "ui", "kind": "tail_repaint", "t": t, "n": i + 2,
+                                        "reasons": ["fs_viewport_cleanup"], "action": "request_repaint"}])
+                if scenario.startswith("missing-"):
+                    kind = "begin" if scenario == "missing-frame" else "tail_repaint"
+                    events = [e for e in events if e.get("kind") != kind]
+                if scenario == "cpu":
+                    sampler["cpu_core_ratio"] = .2
+                result = analyze_idle_case(seal(events), sampler, evidence, thresholds, PID)
+                self.assertEqual((result["verdict"], result["exit_code"]), ("FAIL", 1))
+                self.assertEqual(len(result["failure_kinds"]), len(result["failures"]))
+                if scenario in ("performance", "cpu"):
+                    self.assertEqual(set(result["failure_kinds"]), {"performance"})
+                else:
+                    self.assertIn("measurement", result["failure_kinds"])
+                if scenario == "input-and-performance":
+                    self.assertIn("performance", result["failure_kinds"])
+
     def test_multiwindow_regression_and_exact_foreground(self):
         for case in ("multiwindow-image-foreground", "multiwindow-list-foreground"):
             for spinning in (False, True):
@@ -1243,6 +1270,16 @@ class IdleTests(unittest.TestCase):
         for name in re.findall(r"\b(?:w|paint|host|s)\.([a-z_]+)", helpers):
             self.assertIn(f'"{name}"', schema, name)
         self.assertNotRegex(helpers, r"\bw\.(draw|pages)\b")
+        compact = " ".join(helpers.split())
+        for expression in (
+            'if w.role == "detached" { images += 1;',
+            'if !w.host_ready || w.media_kind != "image" || !w.page_ready || w.page_index != 0 || w.blockers.len() != 0 { return false; }',
+            'if paint.context_serial == w.context_serial && paint.items_generation == w.items_generation && paint.page_index == w.page_index && paint.item_identity == w.item_identity && (paint.final_composite_complete || paint.source == "full_or_processed") { painted = true; }',
+            'if !painted { return false; }', 'images == 1',
+            'if w.role == role && w.host_ready',
+            'if host.role == role && host.hwnd == w.hwnd && host.foreground_hwnd == w.hwnd { return true; }',
+        ):
+            self.assertIn(expression, compact)
         for name in ("paints", "page_ready", "page_index", "context_serial", "items_generation",
                      "item_identity", "final_composite_complete", "foreground_hwnd"):
             self.assertIn(f".{name}", helpers)

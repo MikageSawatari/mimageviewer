@@ -36,7 +36,7 @@ $perf = Join-Path $data 'logs\perf_events.jsonl'
 $app = Join-Path $data 'logs\mimageviewer.log'
 $thresholds = Get-Content -LiteralPath (Join-Path $scripts 'idle_health_thresholds.json') -Encoding UTF8 -Raw | ConvertFrom-Json
 $reportPath = Join-Path $OutputDirectory 'sampler.json'
-$report = [ordered]@{ schema_version=1; case_id=$CaseId; expected_pid=$ProcessId; verdict='SKIPPED'; exit_code=2; failures=@(); environment_errors=@(); warnings=@(); thresholds=$thresholds }
+$report = [ordered]@{ schema_version=1; case_id=$CaseId; expected_pid=$ProcessId; verdict='SKIPPED'; exit_code=2; failures=@(); failure_kinds=@(); environment_errors=@(); warnings=@(); thresholds=$thresholds }
 function Get-ExactMeasuredProcess {
     param($Process)
     $p = $Process
@@ -97,9 +97,9 @@ try {
     $report.app_log_growth_bytes=$report.metrics.app_log_growth_bytes; $report.perf_log_growth_bytes=$report.metrics.perf_log_growth_bytes
     # These completed external measurements are independent of perf clock and
     # delivery evidence. Preserve observed failures even if those proofs fail.
-    if ($report.metrics.cpu_one_core_ratio -gt $thresholds.max_cpu_core_ratio) { $report.failures += 'CPU one-core limit exceeded.' }
+    if ($report.metrics.cpu_one_core_ratio -gt $thresholds.max_cpu_core_ratio) { $report.failures += 'CPU one-core limit exceeded.'; $report.failure_kinds += 'performance' }
     elseif ($report.metrics.cpu_one_core_ratio -gt $thresholds.target_cpu_core_ratio) { $report.warnings += 'CPU target exceeded.' }
-    if ($report.metrics.app_log_growth_bytes -gt $thresholds.max_app_log_growth_bytes -or $report.metrics.perf_log_growth_bytes -gt $thresholds.max_perf_log_growth_bytes) { $report.failures += 'Log growth limit exceeded.' }
+    if ($report.metrics.app_log_growth_bytes -gt $thresholds.max_app_log_growth_bytes -or $report.metrics.perf_log_growth_bytes -gt $thresholds.max_perf_log_growth_bytes) { $report.failures += 'Log growth limit exceeded.'; $report.failure_kinds += 'performance' }
     if ($report.metrics.app_log_growth_bytes -lt 0 -or $report.metrics.perf_log_growth_bytes -lt 0) { throw 'Logs rotated during measurement.' }
     $report.process_alive_start=$true; $report.process_alive_end=$true
     $report.root_hwnd=$RootHwnd; $report.background_hwnd=$BackgroundHwnd; $report.background_process_id=$BackgroundProcessId

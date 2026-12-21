@@ -197,7 +197,11 @@ function Invoke-ReleaseSession {
         Write-ReleaseCheckForegroundTimeline $foregroundTimeline $publishedRoot
         if($timer.Elapsed.TotalSeconds -gt $TimeoutSeconds){throw "$CaseId session deadline exceeded."}
         if(-not $focusAcquired -and $focusTimer.Elapsed.TotalSeconds -le 20 -and $publishedRoot -ne 0){
-            $focusAcquired=Invoke-ReleaseCheckInitialForeground $script:owned.Id $publishedRoot
+            # Multiwindow scripts own ALL focus transitions through run_action.
+            # The runner may observe publication after the image is already open;
+            # validate owner/geometry below without ever activating root here.
+            if($CaseId -like 'multiwindow-*'){$focusAcquired=$true}
+            else{$focusAcquired=Invoke-ReleaseCheckInitialForeground $script:owned.Id $publishedRoot}
             if($focusAcquired){
                 $actual=Get-ReleaseCheckWindowGeometry $script:owned.Id $publishedRoot
                 $metadata.dpi_by_case[$CaseId]=$actual.dpi

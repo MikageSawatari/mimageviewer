@@ -978,6 +978,7 @@ def analyze_idle_case(events: list[dict], sampler: dict, evidence: dict,
     """Combine the established idle counter with the stricter suite setup contract."""
     result = convert_clock_window(events, sampler, expected_pid)
     result["case_id"] = evidence.get("case_id", sampler.get("case_id", "idle"))
+    result["failure_kinds"] = ["unclassified"] * len(result["failures"])
     clock = result["evidence"].get("clock")
     clock_valid = clock is not None and not result["environment_errors"]
     witnesses = analyze_case_evidence(events, evidence, expected_pid,
@@ -992,7 +993,11 @@ def analyze_idle_case(events: list[dict], sampler: dict, evidence: dict,
     if sampler.get("verdict") == "PASS_WITH_WARNINGS" and not sampler.get("warnings"):
         result["warnings"].append("external sampler reported warnings (details absent)")
     if sampler.get("verdict") == "FAIL":
-        result["failures"].extend(sampler.get("failures") or ["external sampler FAIL"])
+        external = sampler.get("failures") or ["external sampler FAIL"]
+        result["failures"].extend(external)
+        kinds = sampler.get("failure_kinds")
+        result["failure_kinds"].extend(kinds if isinstance(kinds, list) and len(kinds) == len(external)
+                                       else ["unclassified"] * len(external))
     for field, limit in (("cpu_core_ratio", "max_cpu_core_ratio"),
                          ("app_log_growth_bytes", "max_app_log_growth_bytes"),
                          ("perf_log_growth_bytes", "max_perf_log_growth_bytes")):
@@ -1001,6 +1006,7 @@ def analyze_idle_case(events: list[dict], sampler: dict, evidence: dict,
             result["environment_errors"].append(f"missing/invalid external {field}")
         elif value > thresholds[limit]:
             result["failures"].append(f"{field} {value} exceeds {thresholds[limit]}")
+            result["failure_kinds"].append("performance")
         elif field == "cpu_core_ratio" and value > thresholds["target_cpu_core_ratio"]:
             result["warnings"].append(f"CPU one-core ratio {value} exceeds target {thresholds['target_cpu_core_ratio']}")
         result["metrics"][field] = value
@@ -1092,6 +1098,7 @@ def analyze_idle_case(events: list[dict], sampler: dict, evidence: dict,
     if idle["status"] == "CannotJudge":
         result["environment_errors"].extend(f"idle log delivery: {reason}" for reason in idle["delivery"]["reasons"])
     result["failures"].extend(idle["failures"])
+    result["failure_kinds"].extend(idle["failure_kinds"])
     result["warnings"].extend(idle["warnings"])
     if result["case_id"] == "video-pin-background":
         key = evidence.get("target_key")

@@ -129,6 +129,11 @@ fixture の root と全親の絶対パス・reparse を確認してからコピ�
 
 両ケースは既存 `release_check_pause` の前に、既存snapshot / traceでrootと画像窓の識別を記録する。
 台本内で前面を確定してからpauseへ入り、runnerはPID・公開rootとの一致と各HWNDの所有PID・実foregroundを照合するだけにする。
+新2ケースは初期のroot前面化も台本が所有する。画像を開く前の既存 `focused()` の直前に
+`run_action("GridMoveFirst")` を通し、対象rootへのFocus完了を要求する。runnerは `root-window.json` を
+読んだ時点で所有PIDとgeometryを検証するが、これら2ケースでは `Invoke-ReleaseCheckInitialForeground` を呼ばない。
+runnerが画像窓の作成後にroot公開を読んでも前面には触らず、初期前面化との競合が構造上なくなる。
+既存7ケースの初期前面化・20秒の上限は変更せず、新たな待機・再試行・完了markerは追加しない。
 detachedにはroot専用の `draw/pages` を要求せず、context・世代・page index・item identityが一致する最終画像の `paints` を使う。
 5秒warmup / 15秒測定・`idle_health_thresholds.json` はstatic-foregroundと同じ。
 測定区間の全外部sample (開始・終了を含む) でexact PID / 対象HWNDの前面を要求し、両窓の生存・可視・非最小化・応答も確認する。
@@ -145,6 +150,10 @@ Rust / test-script API の追加は不要で、製品コードも変更しない
 masterの修正版artifact + 同じscriptsのキットをそれぞれ使う。全件を流し、末尾 (`perf-uncached` の後) の
 image-foreground → list-foregroundで前者FAIL・後者成功、reason内訳・framesを確認する。ケース選択引数は追加しない。
 画像前面ケースが正常終了し、case結果の環境エラーが空で性能FAIL (exit 1) の場合だけ一覧前面へ続ける。
+idle結果の `failure_kinds` は `failures` と同じ順序・件数で、`performance` (CPU・ログ増加・描画頻度・
+reason連続・同一work反復)、`measurement` (入力混入・必要ログや測定成立証拠の欠落)、
+`unclassified` (分類情報のない外部FAIL) を保存する。全件が `performance` のときだけ継続する。
+入力混入と性能違反の併発、必要ログの欠け、分類欠落でも停止する。既存verdict・exit code・閾値は変えない。
 環境エラーを伴うFAIL・SKIPPED・異常終了では停止し、画像前面のFAILはsuite結果に残す。
 実機比較は今回の実装作業では未実施。
 
