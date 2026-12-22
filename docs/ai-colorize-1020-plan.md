@@ -1428,7 +1428,7 @@ AI の出力は白の部分の多くにも色を付けている (白の画素で
 
 ### 15.8 最終段の値の変更中の代役 (§1.1194、2026-12-22)
 
-実装: ブランチ `claude/colorize-final-stage-holdover-1194` (35eea7aaf〜2d38a814c)。独立レビュー (Astra、agy の第 3 の意見) は 4 回目で ACCEPT。実機では未確認。
+実装: ブランチ `claude/colorize-final-stage-holdover-1194` (35eea7aaf〜2d38a814c)。独立レビュー (Astra、agy の第 3 の意見) は 4 回目で ACCEPT。利用者が確認用バイナリで実機確認した (2026-12-22、統括経由、利用者の言葉「AI着色スライダー大丈夫そうです」)。
 
 #### 原因
 
