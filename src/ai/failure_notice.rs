@@ -9,7 +9,8 @@ use std::sync::{
 };
 
 pub(crate) const DESCRIPTION: &str = "AI 補正 (アップスケール・ノイズ除去) の結果が崩れている可能性があります。mIV を終了して起動し直すと、直ることがあります。常駐しているときは、通知領域のアイコンから終了してください。ファイル名や画像は、報告用の文に含まれません。";
-pub(crate) const CONTACTS: [&str; 2] = ["メール: mikage@sawatari.info", "X: @mikage"];
+pub(crate) const CONTACTS: [(&str, &str); 2] =
+    [("メール", "mikage@sawatari.info"), ("X", "@mikage")];
 pub(crate) const REPORT_REQUEST: &str =
     "続けて起きるときは、下の文をコピーして、開発者へお知らせください。";
 
@@ -286,7 +287,7 @@ fn format_report(m: Measurements, env: Environment) -> AiFailureReport {
         m.width, m.height, m.suspect, m.tiles
     );
     let provenance = match m.provenance {
-        Some(FirstSuspectProvenance::TensorRt) => "方式 trt / セッション trt".into(),
+        Some(FirstSuspectProvenance::TensorRt) => format!("{method} (経路 trt) / セッション trt"),
         Some(FirstSuspectProvenance::Local {
             serial, run, route, ..
         }) => {
@@ -298,9 +299,9 @@ fn format_report(m: Measurements, env: Environment) -> AiFailureReport {
                 LocalInferenceRoute::TrtFallbackDirectMl => "trt_fallback_dml",
                 LocalInferenceRoute::Unknown => "不明",
             };
-            format!("方式 {route} / セッション {session}")
+            format!("{method} (経路 {route}) / セッション {session}")
         }
-        None => "方式 不明 / セッション 不明".into(),
+        None => format!("{method} (経路 不明) / セッション 不明"),
     };
     let device = match m.device {
         Some(DeviceQueryResult::Hresult(code)) => device_status(code),
@@ -368,9 +369,8 @@ fn detection_time() -> Option<[u16; 5]> {
 
 #[cfg(windows)]
 fn query_environment() -> Environment {
-    use windows::Win32::Graphics::Direct3D11::ID3D11Device;
     use windows::Win32::Graphics::Dxgi::{
-        CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
+        CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIDevice, IDXGIFactory1,
     };
     use windows::core::Interface;
     let mut env = Environment {
@@ -397,19 +397,26 @@ fn query_environment() -> Environment {
                     .iter()
                     .position(|&v| v == 0)
                     .unwrap_or(desc.Description.len());
+                let software = (desc.Flags as i32 & DXGI_ADAPTER_FLAG_SOFTWARE.0) != 0;
+                let driver = if software {
+                    None
+                } else {
+                    let driver = adapter
+                        .CheckInterfaceSupport(&IDXGIDevice::IID)
+                        .ok()
+                        .map(|v| v as u64);
+                    if driver.is_none() {
+                        crate::logger::log("[AI] failure notice: DXGI driver version unavailable");
+                    }
+                    driver
+                };
                 env.gpus.push(Gpu {
                     description: String::from_utf16_lossy(&desc.Description[..end]),
                     luid: (desc.AdapterLuid.LowPart, desc.AdapterLuid.HighPart),
                     index,
-                    software: (desc.Flags as i32 & DXGI_ADAPTER_FLAG_SOFTWARE.0) != 0,
-                    driver: adapter
-                        .CheckInterfaceSupport(&ID3D11Device::IID)
-                        .ok()
-                        .map(|v| v as u64),
+                    software,
+                    driver,
                 });
-                if env.gpus.last().is_some_and(|gpu| gpu.driver.is_none()) {
-                    crate::logger::log("[AI] failure notice: DXGI driver version unavailable");
-                }
             }
         } else {
             crate::logger::log("[AI] failure notice: DXGI enumeration unavailable");
@@ -463,6 +470,86 @@ fn query_environment() -> Environment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "real DXGI adapter driver query; run explicitly on verification hardware"]
+    fn ai_1201_real_adapter_driver_versions() {
+        let env = query_environment();
+        let hardware: Vec<_> = env.gpus.iter().filter(|gpu| !gpu.software).collect();
+        assert!(!hardware.is_empty(), "no hardware GPU enumerated");
+        for gpu in hardware {
+            let version = gpu.driver.expect("hardware GPU driver version unavailable");
+            assert_ne!(version, 0, "hardware GPU driver version is zero");
+            eprintln!("{}: {}", gpu.description, driver_version(Some(version)));
+        }
+    }
+
+    #[test]
+    fn ai_1201_report_method_and_route_agree_with_registration() {
+        for (provenance, method, route, session) in [
+            (
+                Some(FirstSuspectProvenance::Local {
+                    route: LocalInferenceRoute::DirectMl,
+                    serial: Some(3),
+                    run: 41,
+                    target: RegistrationRoute::Selected(1),
+                }),
+                "DirectML",
+                "dml",
+                "#3 run=41",
+            ),
+            (
+                Some(FirstSuspectProvenance::Local {
+                    route: LocalInferenceRoute::DirectMl,
+                    serial: Some(3),
+                    run: 41,
+                    target: RegistrationRoute::Cpu,
+                }),
+                "CPU",
+                "dml",
+                "#3 run=41",
+            ),
+            (
+                Some(FirstSuspectProvenance::Local {
+                    route: LocalInferenceRoute::DirectMl,
+                    serial: Some(3),
+                    run: 41,
+                    target: RegistrationRoute::None,
+                }),
+                "不明",
+                "dml",
+                "#3 run=41",
+            ),
+            (
+                Some(FirstSuspectProvenance::Local {
+                    route: LocalInferenceRoute::TrtFallbackDirectMl,
+                    serial: Some(3),
+                    run: 41,
+                    target: RegistrationRoute::OrtDefault,
+                }),
+                "DirectML",
+                "trt_fallback_dml",
+                "#3 run=41",
+            ),
+            (
+                Some(FirstSuspectProvenance::TensorRt),
+                "TensorRT",
+                "trt",
+                "trt",
+            ),
+            (None, "不明", "不明", "不明"),
+        ] {
+            let body = format_report(measurements(provenance), Environment::default()).body;
+            assert!(
+                body.lines()
+                    .nth(1)
+                    .unwrap()
+                    .contains(&format!("/ {method} /"))
+            );
+            assert!(body.contains(&format!("最初に疑いが出たタイル: {method} (経路 {route}) / セッション {session} / GPU の状態")));
+        }
+    }
 
     fn summary(target: RegistrationRoute) -> OutputCheckSummary {
         OutputCheckSummary {
@@ -655,9 +742,8 @@ mod tests {
             );
             assert!(!report.body.contains(DESCRIPTION));
             assert!(!report.body.contains(REPORT_REQUEST));
-            for contact in CONTACTS {
-                assert!(!report.body.contains(contact));
-                assert!(!report.body.contains(contact.split_once(": ").unwrap().1));
+            for (_, value) in CONTACTS {
+                assert!(!report.body.contains(value));
             }
         }
         assert_eq!(driver_version(gpu(0, false).driver), "32.0.16.2147");
@@ -675,7 +761,7 @@ mod tests {
         for text in [
             "Windows 不明",
             "この PC の GPU: 不明",
-            "方式 不明 / セッション 不明 / GPU の状態 不明",
+            "不明 (経路 不明) / セッション 不明 / GPU の状態 不明",
             "検出した時刻: 不明",
         ] {
             assert!(body.contains(text), "{body}");
@@ -726,7 +812,9 @@ mod tests {
         ));
         let body = &state.report.get().unwrap().body;
         assert!(body.contains("CPU"));
-        assert!(body.contains("方式 dml / セッション #3 run=41 / GPU の状態 0x00000000 S_OK"));
+        assert!(
+            body.contains("CPU (経路 dml) / セッション #3 run=41 / GPU の状態 0x00000000 S_OK")
+        );
         for forbidden in ["secret-image-name", "private", "error text", "#99", "runs="] {
             assert!(!body.contains(forbidden));
         }

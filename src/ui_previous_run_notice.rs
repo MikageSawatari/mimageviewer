@@ -59,6 +59,14 @@ struct DrawResult {
     summary: Option<egui::Rect>,
     #[cfg(test)]
     contacts: Vec<egui::Response>,
+    #[cfg(test)]
+    contact_copies: Vec<egui::Response>,
+    #[cfg(test)]
+    labels: Vec<egui::Response>,
+    #[cfg(test)]
+    scroll: Option<crate::test_ui::scroll_layout::ScrollLayout>,
+    #[cfg(test)]
+    body_row_height: f32,
 }
 
 fn draw_notice(
@@ -66,7 +74,7 @@ fn draw_notice(
     title: &str,
     id: &str,
     description: &str,
-    contacts: Option<&[&str; 2]>,
+    contacts: Option<&[(&str, &str); 2]>,
     details: &str,
     copy_text: &str,
 ) -> DrawResult {
@@ -106,55 +114,55 @@ fn draw_notice(
             let separator_height = 8.0;
             let footer_height =
                 action_height + separator_height + 2.0 * ui.spacing().item_spacing.y;
-            let summary = ui.add(egui::Label::new(description).wrap());
-            #[cfg(test)]
-            {
-                result.summary = Some(summary.rect);
-            }
-            #[cfg(not(test))]
-            let _ = summary;
             if let Some(contacts) = contacts {
-                ui.add(egui::Label::new(crate::ai::failure_notice::REPORT_REQUEST).wrap());
-                for contact in contacts {
-                    let response = ui.add(egui::Label::new(*contact).selectable(true));
-                    #[cfg(test)]
-                    {
-                        result.contacts.push(response);
-                    }
-                    #[cfg(not(test))]
-                    let _ = response;
+                draw_ai_body(
+                    ui,
+                    id,
+                    description,
+                    contacts,
+                    details,
+                    footer_height,
+                    &mut result,
+                );
+            } else {
+                let summary = ui.add(egui::Label::new(description).wrap());
+                #[cfg(test)]
+                {
+                    result.summary = Some(summary.rect);
                 }
+                #[cfg(not(test))]
+                let _ = summary;
+                let header = egui::CollapsingHeader::new(DETAILS_LABEL)
+                    .id_salt(format!("{id}_details"))
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        let body_height = (ui.available_height() - footer_height)
+                            .min(viewport.bottom() - 16.0 - ui.cursor().top() - footer_height)
+                            .max(1.0);
+                        let body = egui::ScrollArea::vertical()
+                            .id_salt(format!("{id}_report_body"))
+                            .max_height(body_height)
+                            .min_scrolled_height(0.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.add(egui::Label::new(details).wrap());
+                            });
+                        #[cfg(test)]
+                        {
+                            result.body = Some(
+                                crate::test_ui::scroll_layout::ScrollLayout::from_output(&body),
+                            );
+                        }
+                        #[cfg(not(test))]
+                        let _ = body;
+                    });
+                #[cfg(test)]
+                {
+                    result.heading = Some(header.header_response);
+                }
+                #[cfg(not(test))]
+                let _ = header;
             }
-            let header = egui::CollapsingHeader::new(DETAILS_LABEL)
-                .id_salt(format!("{id}_details"))
-                .default_open(false)
-                .show(ui, |ui| {
-                    let body_height = (ui.available_height() - footer_height)
-                        .min(viewport.bottom() - 16.0 - ui.cursor().top() - footer_height)
-                        .max(1.0);
-                    let body = egui::ScrollArea::vertical()
-                        .id_salt(format!("{id}_report_body"))
-                        .max_height(body_height)
-                        .min_scrolled_height(0.0)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            ui.add(egui::Label::new(details).wrap());
-                        });
-                    #[cfg(test)]
-                    {
-                        result.body = Some(
-                            crate::test_ui::scroll_layout::ScrollLayout::from_output(&body),
-                        );
-                    }
-                    #[cfg(not(test))]
-                    let _ = body;
-                });
-            #[cfg(test)]
-            {
-                result.heading = Some(header.header_response);
-            }
-            #[cfg(not(test))]
-            let _ = header;
             ui.add(egui::Separator::default().spacing(separator_height));
             ui.horizontal(|ui| {
                 let copy = ui.button(COPY_LABEL);
@@ -171,6 +179,92 @@ fn draw_notice(
         });
     result.closed |= !open;
     result
+}
+
+// This modeless notice does not own the list's Copy shortcut. Text selection
+// stays disabled; each explicit copy button publishes only its own value.
+fn draw_ai_body(
+    ui: &mut egui::Ui,
+    id: &str,
+    description: &str,
+    contacts: &[(&str, &str); 2],
+    details: &str,
+    footer_height: f32,
+    result: &mut DrawResult,
+) {
+    #[cfg(test)]
+    {
+        result.body_row_height = ui.text_style_height(&egui::TextStyle::Body);
+    }
+    let body_height = (ui.available_height() - footer_height)
+        .min(ui.ctx().content_rect().bottom() - 16.0 - ui.cursor().top() - footer_height)
+        .max(1.0);
+    let body = egui::ScrollArea::vertical()
+        .id_salt(format!("{id}_report_body"))
+        .max_height(body_height)
+        .min_scrolled_height(0.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            let summary = ui.add(egui::Label::new(description).wrap().selectable(false));
+            let request = ui.add(
+                egui::Label::new(crate::ai::failure_notice::REPORT_REQUEST)
+                    .wrap()
+                    .selectable(false),
+            );
+            #[cfg(test)]
+            {
+                result.summary = Some(summary.rect);
+                result.labels.extend([summary, request]);
+            }
+            #[cfg(not(test))]
+            let _ = (summary, request);
+            for (name, value) in contacts {
+                ui.horizontal(|ui| {
+                    let contact =
+                        ui.add(egui::Label::new(format!("{name}: {value}")).selectable(false));
+                    let copy = ui.small_button("コピー");
+                    if copy.clicked() {
+                        ui.ctx().copy_text((*value).to_owned());
+                    }
+                    #[cfg(test)]
+                    {
+                        result.labels.push(contact.clone());
+                        result.contacts.push(contact);
+                        result.contact_copies.push(copy);
+                    }
+                    #[cfg(not(test))]
+                    let _ = contact;
+                });
+            }
+            let header = egui::CollapsingHeader::new(DETAILS_LABEL)
+                .id_salt(format!("{id}_details"))
+                .default_open(false)
+                .show(ui, |ui| {
+                    let label = ui.add(egui::Label::new(details).wrap().selectable(false));
+                    #[cfg(test)]
+                    result.labels.push(label);
+                    #[cfg(not(test))]
+                    let _ = label;
+                });
+            let expanded = header.body_returned.is_some();
+            #[cfg(test)]
+            {
+                result.heading = Some(header.header_response);
+            }
+            #[cfg(not(test))]
+            let _ = header;
+            expanded
+        });
+    #[cfg(test)]
+    {
+        let layout = crate::test_ui::scroll_layout::ScrollLayout::from_output(&body);
+        result.scroll = Some(layout);
+        if body.inner {
+            result.body = Some(layout);
+        }
+    }
+    #[cfg(not(test))]
+    let _ = (body, result);
 }
 
 #[cfg(test)]
@@ -292,10 +386,37 @@ mod tests {
         }
     }
     fn expand(h: &mut Harness<'_, State>) {
+        if let Some(scroll) = h.state().result.scroll {
+            let heading = h.state().result.heading.as_ref().unwrap().rect;
+            if !scroll.inner.contains_rect(heading) {
+                scroll_end(h, scroll);
+            }
+        }
         let pos = h.state().result.heading.as_ref().unwrap().rect.center();
         click(h, pos);
         h.run_steps(24);
         assert!(h.state().result.body.is_some());
+    }
+
+    fn scroll_end(h: &mut Harness<'_, State>, scroll: ScrollLayout) {
+        h.hover_at(scroll.inner.center());
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -100_000.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(24);
+    }
+
+    fn assert_no_late_copy_or_url(h: &Harness<'_, State>) {
+        assert!(!h.output().platform_output.commands.iter().any(|command| {
+            matches!(
+                command,
+                egui::OutputCommand::CopyText(_) | egui::OutputCommand::OpenUrl(_)
+            )
+        }));
     }
 
     fn ai_report() -> crate::ai::failure_notice::AiFailureReport {
@@ -308,7 +429,7 @@ mod tests {
                 "Windows 11 25H2 (26300.1234)\n",
                 "この PC の GPU: NVIDIA GeForce RTX 4090 (32.0.16.2147) [DirectML の処理先], Intel(R) Graphics (32.0.101.7000)\n",
                 "画像の大きさ: 1280x1810 / 疑い 48/48 タイル\n",
-                "最初に疑いが出たタイル: 方式 dml / セッション #3 run=41 / GPU の状態 S_OK\n",
+                "最初に疑いが出たタイル: DirectML (経路 dml) / セッション #3 run=41 / GPU の状態 S_OK\n",
                 "起動からの時間: 2 時間 13 分 / 検出した時刻: 2026-12-23 21:04"
             )
             .to_owned(),
@@ -333,12 +454,10 @@ mod tests {
                 assert!(h.state().result.body.is_none());
                 expand(&mut h);
                 let viewport = h.ctx.content_rect();
-                assert!(viewport.contains_rect(h.state().result.summary.unwrap()));
                 assert_eq!(h.state().result.contacts.len(), 2);
-                for contact in &h.state().result.contacts {
-                    assert!(viewport.contains_rect(contact.rect));
-                }
-                assert!(viewport.contains_rect(h.state().result.body.unwrap().inner));
+                let body = h.state().result.body.unwrap();
+                assert!(viewport.contains_rect(body.inner));
+                assert!(body.inner.height() >= 3.0 * h.state().result.body_row_height);
                 for response in h
                     .state()
                     .result
@@ -355,9 +474,8 @@ mod tests {
                 let copied = &h.state().copied[0];
                 assert!(!copied.contains(crate::ai::failure_notice::DESCRIPTION));
                 assert!(!copied.contains(crate::ai::failure_notice::REPORT_REQUEST));
-                for contact in crate::ai::failure_notice::CONTACTS {
-                    assert!(!copied.contains(contact));
-                    assert!(!copied.contains(contact.split_once(": ").unwrap().1));
+                for (_, value) in crate::ai::failure_notice::CONTACTS {
+                    assert!(!copied.contains(value));
                 }
                 assert!(!h.state().opened_url);
                 assert!(!h.state().closed);
@@ -394,26 +512,56 @@ mod tests {
     }
 
     #[test]
-    fn ai_1201_notice_contacts_select_and_copy_without_opening_external_app() {
+    fn ai_1201_notice_contact_buttons_copy_value_once_without_opening_external_app() {
         for scale in [1.0, 2.0] {
-            for (index, contact) in crate::ai::failure_notice::CONTACTS.into_iter().enumerate() {
+            for (index, (_, value)) in crate::ai::failure_notice::CONTACTS.into_iter().enumerate() {
                 let mut h = ai_harness(scale, ResolvedTheme::Light);
                 h.run_steps(12);
                 assert_eq!(h.state().result.contacts.len(), 2);
-                let rect = h.state().result.contacts[index].rect;
-                assert!(h.ctx.content_rect().contains_rect(rect));
-                // Each contact has its own single-line selectable label.
-                assert!(
-                    rect.height() < 2.0 * h.ctx.style().text_styles[&egui::TextStyle::Body].size
-                );
+                let scroll = h.state().result.scroll.unwrap();
+                if !scroll
+                    .inner
+                    .contains_rect(h.state().result.contact_copies[index].rect)
+                {
+                    scroll_end(&mut h, scroll);
+                }
+                let rect = h.state().result.contact_copies[index].rect;
+                assert!(h.state().result.scroll.unwrap().inner.contains_rect(rect));
                 click(&mut h, rect.center());
+                assert_eq!(h.state().copied, [value]);
+                assert_no_late_copy_or_url(&h);
                 assert!(!h.state().opened_url);
-                assert!(h.state().copied.is_empty());
+                assert!(!h.state().closed);
+            }
+        }
+    }
 
-                // Select each label independently, then use egui's ordinary
-                // Copy event. No hyperlink action is attached to either row.
+    #[test]
+    fn ai_1201_notice_all_text_drag_and_copy_emits_no_text_or_url() {
+        for scale in [1.0, 2.0] {
+            // Description, reporting request, two contacts, expanded details.
+            for index in 0..5 {
+                let mut h = ai_harness(scale, ResolvedTheme::Light);
+                h.run_steps(12);
+                expand(&mut h);
+                assert_eq!(h.state().result.labels.len(), 5);
+                let scroll = h.state().result.scroll.unwrap();
+                let label = h.state().result.labels[index].rect;
+                h.hover_at(scroll.inner.center());
+                h.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, scroll.inner.center().y - label.center().y),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                });
+                h.run_steps(24);
+                let rect = h.state().result.labels[index]
+                    .rect
+                    .intersect(h.state().result.scroll.unwrap().inner);
+                assert!(rect.is_positive(), "label {index} must be visible");
                 let start = egui::pos2(rect.left() + 1.0, rect.center().y);
-                let end = egui::pos2(rect.right() + 5.0, rect.center().y);
+                let end = egui::pos2(rect.right() - 1.0, rect.center().y);
                 h.hover_at(start);
                 h.run();
                 h.event(egui::Event::PointerButton {
@@ -434,11 +582,59 @@ mod tests {
                 h.step();
                 h.event(egui::Event::Copy);
                 h.step();
-                let copied = h.state().copied.last().expect("selected contact is copied");
-                assert_eq!(copied, contact);
+                // Selection commands are published at on_end_pass, after draw.
+                assert_no_late_copy_or_url(&h);
+                assert!(h.state().copied.is_empty());
                 assert!(!h.state().opened_url);
                 assert!(!h.state().closed);
             }
+        }
+    }
+
+    #[test]
+    fn ai_1201_notice_body_scroll_reaches_end_without_moving_actions() {
+        for scale in [1.0, 2.0] {
+            let mut report = ai_report();
+            report.body = report.body.repeat(20);
+            let mut h = harness_draw(
+                egui::vec2(1093.0, 614.0),
+                scale,
+                ResolvedTheme::Dark,
+                move |ctx| draw_ai_failure_notice(ctx, &report),
+            );
+            h.run_steps(12);
+            expand(&mut h);
+            let before = h.state().result.body.unwrap();
+            before.assert_height(HeightExpectation::Scrolls, h.ctx.content_rect(), scale);
+            assert!(before.inner.height() >= 3.0 * h.state().result.body_row_height);
+            let controls: Vec<_> = h.state().result.controls.iter().map(|r| r.rect).collect();
+            scroll_end(&mut h, before);
+            h.state()
+                .result
+                .body
+                .unwrap()
+                .assert_scrolled_to_end(before, scale);
+            assert_eq!(
+                h.state()
+                    .result
+                    .controls
+                    .iter()
+                    .map(|r| r.rect)
+                    .collect::<Vec<_>>(),
+                controls
+            );
+            let details = h.state().result.labels.last().unwrap().rect;
+            assert!(
+                h.state()
+                    .result
+                    .body
+                    .unwrap()
+                    .inner
+                    .expand(1.0 / scale)
+                    .contains(details.right_bottom())
+            );
+            assert!(h.state().copied.is_empty());
+            assert_no_late_copy_or_url(&h);
         }
     }
 

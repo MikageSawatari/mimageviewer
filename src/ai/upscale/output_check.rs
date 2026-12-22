@@ -362,6 +362,26 @@ mod tests {
     }
 
     #[test]
+    fn ai_1201_nan_fraction_through_check() {
+        for scale in [1, 2, 4] {
+            let (input, tile, mut output) = fixture(5, 4, scale, |_, _| [0; 3]);
+            let count = output.data.len();
+            assert_eq!(count % 20, 0);
+            let five_percent = count / 20;
+            output.data[..five_percent].fill(f32::NAN);
+            let measured = check(&input, &tile, &output, scale, &mut Scratch::default());
+            assert_eq!(measured.values, count as u64);
+            assert_eq!(measured.nan, five_percent as u64);
+            assert!(!measured.clear_failure(), "exactly 5%: {measured:?}");
+            output.data[five_percent] = f32::NAN;
+            let measured = check(&input, &tile, &output, scale, &mut Scratch::default());
+            assert_eq!(measured.values, count as u64);
+            assert_eq!(measured.nan, five_percent as u64 + 1);
+            assert!(measured.clear_failure(), "one value over 5%: {measured:?}");
+        }
+    }
+
+    #[test]
     fn ai_1128_one_nan() {
         let (input, tile, mut output) = fixture(16, 16, 2, |_, _| [100; 3]);
         output.data[9] = f32::NAN;
