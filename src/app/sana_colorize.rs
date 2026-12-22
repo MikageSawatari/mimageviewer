@@ -664,6 +664,28 @@ impl App {
         assert!(self.sana_colorize.service.set(Ok(service)).is_ok());
     }
 
+    #[cfg(test)]
+    pub(crate) fn install_ai_colorize_service_for_kind_for_draw_test(
+        &mut self,
+        kind: AiColorizeInputKind,
+        service: Arc<SanaColorizeService>,
+    ) -> bool {
+        self.sana_colorize
+            .install_service_for_kind_for_test(kind, service)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cancel_final_effects_for_draw_test(&mut self, idx: usize) {
+        self.cancel_final_effects_for_idx(idx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn final_effect_cancelled_for_draw_test(&self, key: &FinalCompositeKey) -> bool {
+        self.final_effect_pending[key]
+            .cancel
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub(crate) fn ai_colorize_display_pending(&self, idx: usize) -> bool {
         self.ai_colorize_entry_candidates(idx)
             .into_iter()

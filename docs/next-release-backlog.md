@@ -222,10 +222,6 @@
 
 - 状態: 予約 (12-22)。§1.1080 段 3-1 の 5 回目の独立レビュー (Astra P2-2) で見つかった。出荷済みの版から起きている (agy も同じ判断、コードの読み)。ZipBack・`zip_nav_enter`・Ctrl+↑↓ で起きる。(1) `finish_main_list_open(ExplicitList)` → `defer_startup_list_adoption()` が、別ウィンドウの `Live.restore_intent` を、どの context の指示かを見ずに上書きする。(2) `install_zip_current_level()` → `prepare_listing_page_identity_index()` が、別ウィンドウの `sidecar_restore` を見て止まる。そのため、移った先の階層のページの識別の索引が作られず、関係のない警告も出る。守る決まり: 一覧・ページの識別の索引・取り込みの指示は、同じ context・同じ items の世代のもの。直し方の案 (Codex Sol 起案、§1.1080 担当の Opus がコードと照合): IndexOnly の準備の依頼と完了の通知を context ごとに分け、`defer_startup_list_adoption()` は同じ context の Live にだけ渡す。ウィンドウごとの所有の問題なので、detached リワーク (docs/detached-rework-plan.md) の凍結の条件で扱う。
 
-### 1.1195 横連結で標準の AI 着色の混ぜ具合をドラッグすると、2 枚目以降のページが「読込中」と交互にちらつく
-
-- 状態: 予約 (12-22)。利用者が v6.5.0 のインストーラ版 (1e336898f) で見たもの。§1.1194 の直し (ブランチ 1c631d2ce) で消えるのは、値が変わるページが 1 枚のときだけの見込み (担当のコードの読み、確かめていない)。標準の補正で複数ページが見えているときは、作り直しの枠 (1 フレーム 1 ページ) を取れないページが `paint_fs_spread_loading` に落ちる。直し方の見当は案 1 (else の枝でも AI 着色の代役を出す) と案 2 (旧い値の完成品を出す)。次の版で直す (利用者決定 12-22)。
-
 ### 1.1193 Everything の結果の根で F5 を押すと、Everything の結果を捨ててアイテム検索に切り替わる — §1.1080 段 3 の確認で分かった (2026-12-22)
 
 - 状態: 起票のみ。出荷版 (e465729f0) から。`reload_top_level_grid` → `refresh_global_search` → `spawn_global_search_with_refresh` の順で Everything の結果を捨て、アイテム検索を走らせる (下書きが空なら空の一覧)。§1.1080 の担当のコードの読みで、実機では未確認。直す向き: Everything の根での F5 は Everything を検索し直す。§1.1080 段 3 の範囲の外。

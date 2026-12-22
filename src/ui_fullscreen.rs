@@ -35121,6 +35121,12 @@ impl App {
                 .map(Into::into)
             })
             .or_else(|| {
+                self.continuous_reading_active_for_idx(idx)
+                    .then(|| self.continuous_waiting_colorize_material(idx))
+                    .flatten()
+                    .map(Into::into)
+            })
+            .or_else(|| {
                 self.fs_thumbnail_resource_for_display(idx)
                     .ok()
                     .map(Into::into)
@@ -54845,7 +54851,8 @@ impl App {
         self.resolve_fs_processed_material(ctx, idx, false)
             .or_else(|| {
                 (self.passthrough_ai_colorize_result(idx).is_some()
-                    && self.colorize_display_requires_final_effect(idx))
+                    && self.colorize_display_requires_final_effect(idx)
+                    && !self.continuous_waiting_material_replaces_proxy(idx))
                 .then(|| self.ensure_passthrough_material(ctx, idx))
                 .flatten()
             })
@@ -55484,9 +55491,11 @@ impl App {
                         ContinuousProcessedAttempt::Unresolved
                     };
                 self.select_continuous_processed_material(page.idx(), processed)
+                    .or_else(|| self.continuous_waiting_colorize_material(page.idx()))
             } else {
                 self.continuous_page_transition_texture(page.idx())
                     .or_else(|| self.resolve_fs_display_material(page.idx(), true))
+                    .or_else(|| self.continuous_waiting_colorize_material(page.idx()))
             };
             let allow_thumbnail = !pass_through_target_page
                 && (original_preview_active
@@ -90869,6 +90878,301 @@ mod tests {
             FsContinuousReadingUnavailableFeature::Erase,
         ));
         assert!(app.fs_boundary_hint.is_none());
+    }
+
+    #[test]
+    fn continuous_colorize_standard_commit_draws_waiting_full_material_and_advances_one_page() {
+        for flow in [ReadingFlow::Horizontal, ReadingFlow::Vertical] {
+            for spread in [SpreadMode::Single, SpreadMode::Ltr] {
+                assert_continuous_colorize_waiting_draw(flow, spread, false);
+            }
+        }
+    }
+
+    #[test]
+    fn continuous_colorize_model_change_does_not_draw_old_full_material() {
+        for flow in [ReadingFlow::Horizontal, ReadingFlow::Vertical] {
+            assert_continuous_colorize_waiting_draw(flow, SpreadMode::Single, true);
+        }
+    }
+
+    #[path = "colorize_waiting_tests.rs"]
+    mod colorize_waiting_tests;
+
+    fn continuous_colorize_fixture(
+        ctx: &egui::Context,
+        flow: ReadingFlow,
+        spread: SpreadMode,
+    ) -> (
+        crate::app::AppTestEnvForTest,
+        crate::adjustment::AdjustParams,
+        Arc<crate::ai::sana_colorize::AiColorizeResult>,
+        Vec<egui::TextureId>,
+    ) {
+        use crate::app::sana_colorize::AiColorizeConditions;
+        use crate::colorize::{ColorizeMethod, ColorizeMode};
+        crate::ui_fonts::configure_fonts(ctx);
+        let mut app = crate::app::final_prepare::tests::app(ctx);
+        app.items.truncate(3);
+        app.image_metas = vec![Some((80, 120)); 3];
+        app.visible_indices = vec![0, 1, 2];
+        app.adjustment_page_params.clear();
+        app.fs_cache.clear();
+        app.edit_result_cache.clear();
+        app.final_composite_cache.clear();
+        app.settings.page_turn_animation_enabled = false;
+        app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+        app.settings.fullscreen_fit_mode = FullscreenFitMode::Original;
+        app.settings.ai_upscale_prefetch_forward = 0;
+        app.settings.ai_upscale_prefetch_back = 0;
+        app.settings.continuous_reading_gap_px = 0;
+        app.fullscreen_idx = Some(0);
+        app.reading_flow = flow;
+        app.spread_mode = spread;
+        let (service, _) = crate::ai::sana_colorize::service::test_ticket_for_test(
+            crate::ai::sana_colorize::service::TicketState::Waiting,
+        );
+        app.install_ai_colorize_service_for_draw_test(service);
+        app.sana_colorize_addon
+            .set_state_for_test(crate::sana_colorize_addon::Snapshot::installed_for_test(1).state);
+        let mut params = crate::adjustment::AdjustParams::default();
+        params.colorize.method = ColorizeMethod::Ai;
+        params.colorize.mode = ColorizeMode::AllImages;
+        app.settings.global_preset = params.clone();
+        let inferred = Arc::new(crate::ai::sana_colorize::AiColorizeResult {
+            w: 1,
+            h: 1,
+            rgb: vec![220, 110, 50],
+        });
+        let mut old_ids = Vec::new();
+        app.thumbnails = vec![ThumbnailState::Pending; 3];
+        for idx in 0..3 {
+            let pixels = Arc::new(egui::ColorImage::filled([80, 120], egui::Color32::GRAY));
+            let thumb = ctx.load_texture(
+                format!("waiting-thumb-{idx}"),
+                pixels.clone(),
+                egui::TextureOptions::LINEAR,
+            );
+            app.bind_display_texture_identity(&thumb, app.item_id(idx));
+            app.thumbnails[idx] = ThumbnailState::loaded_raster(
+                thumb,
+                crate::thumb_loader::ThumbLoadOrigin::SourceGenerated {
+                    evaluated_display_px: 120,
+                },
+                false,
+                120,
+                crate::source_coverage::SourceCoverage::FullSource,
+                Some((80, 120)),
+                None,
+            );
+            app.thumb_pixels.insert(idx, pixels);
+            let old_pixels = Arc::new(egui::ColorImage::filled([80, 120], egui::Color32::RED));
+            let texture = ctx.load_texture(
+                format!("waiting-old-{idx}"),
+                old_pixels.clone(),
+                egui::TextureOptions::LINEAR,
+            );
+            app.bind_display_texture_identity(&texture, app.item_id(idx));
+            old_ids.push(texture.id());
+            let key = app.final_composite_key_for_pixels(
+                app.current_edit_result_key(idx),
+                [80, 120],
+                &params,
+            );
+            let mut entry = crate::app::FinalCompositeEntry::raster(
+                None,
+                [80, 120],
+                old_pixels,
+                texture,
+                egui::TextureOptions::LINEAR,
+                true,
+            );
+            entry.colorize_stats = Some(crate::final_composite::ColorizeStatistics {
+                valid_samples: 1,
+                mean_saturation: Some(170.0),
+                colored_fraction: Some(1.0),
+                midtone_fraction: Some(1.0),
+                method: ColorizeMethod::Ai,
+                ai_state: crate::final_composite::ColorizeAiState::Applied,
+                lut_applied: false,
+            });
+            entry.ai_colorize_conditions = AiColorizeConditions::from_params(&params);
+            entry.ai_colorize =
+                crate::app::sana_colorize::EntryAiColorize::Applied(inferred.clone());
+            app.final_composite_cache.insert(key, entry);
+        }
+        assert!((0..3).all(|idx| app.current_colorize_stats(idx).is_some()));
+        (app, params, inferred, old_ids)
+    }
+
+    fn assert_continuous_colorize_waiting_draw(
+        flow: ReadingFlow,
+        spread: SpreadMode,
+        change_model: bool,
+    ) {
+        use crate::app::sana_colorize::AiColorizeConditions;
+        use crate::colorize::ColorizeMethod;
+        use crate::gpu_lanczos::FullscreenPageMaterialKind;
+        let ctx = egui::Context::default();
+        let (mut app, mut params, inferred, old_ids) =
+            continuous_colorize_fixture(&ctx, flow, spread);
+        params.colorize.ai_mix = 60;
+        if change_model {
+            params.colorize.method = ColorizeMethod::LightV6Chroma;
+        }
+        app.copy_params_to_global(params.clone());
+        if change_model {
+            colorize_waiting_tests::replace_full(&mut app, &ctx, 1);
+            colorize_waiting_tests::replace_full(&mut app, &ctx, 2);
+        }
+        // No full source is resident: the admitted page deterministically uses
+        // the real proxy producer, independent of asynchronous worker timing.
+        let image_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 1200.0));
+        let mut completed = std::collections::HashSet::new();
+        for frame in 0..=3 {
+            let mut drawn = None;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(image_rect),
+                    ..Default::default()
+                },
+                |ui| {
+                    drawn = Some(app.draw_fs_continuous_reading(
+                        ui,
+                        &ctx,
+                        image_rect,
+                        0,
+                        false,
+                        FsPageTurnDecision::normal(),
+                    ));
+                },
+            );
+            let mut lines = Vec::new();
+            for shape in &output.shapes {
+                ai_status_text_lines(&shape.shape, &mut lines);
+            }
+            let drawn = drawn.unwrap();
+            if change_model {
+                assert!(
+                    lines.iter().filter(|text| text.contains("読込中")).count() == 1,
+                    "page 0 waits: {lines:?}"
+                );
+                assert_eq!(drawn.pages.len(), 2);
+                assert!(drawn.pages.iter().any(|p| p.idx() == 1));
+                assert!(drawn.pages.iter().any(|p| p.idx() == 2));
+                assert!(
+                    drawn
+                        .pages
+                        .iter()
+                        .all(|page| !old_ids.contains(&page.resource.source_texture_id()))
+                );
+                assert!(
+                    app.final_composite_cache
+                        .values()
+                        .all(|entry| !entry.colorize_input_only)
+                );
+                output.drop_without_applying_deltas();
+                break;
+            }
+            assert_eq!(drawn.pages.len(), 3, "{flow:?} {spread:?} frame={frame}");
+            assert!(
+                !lines.iter().any(|text| text.contains("読込中")),
+                "{lines:?}"
+            );
+            assert_eq!(app.ai_colorize_display_unit_pages(), vec![0, 1, 2]);
+            let mut admitted = Vec::new();
+            for page in &drawn.pages {
+                let idx = page.idx();
+                if completed.contains(&idx) {
+                    assert!(app.current_final_composite_is_complete(idx));
+                    assert_eq!(
+                        page.resource.source_texture_id(),
+                        app.current_final_composite_material(idx)
+                            .unwrap()
+                            .source_texture_id()
+                    );
+                } else {
+                    assert!(app.current_final_composite_material(idx).is_none());
+                    assert!(!app.current_final_composite_is_complete(idx));
+                    assert!(app.current_colorize_stats(idx).is_none());
+                    assert_eq!(
+                        page.resource.page_material_kind(),
+                        FullscreenPageMaterialKind::Provisional
+                    );
+                    if page.resource.source_texture_id() == old_ids[idx] {
+                        assert!(!app.continuous_page_transitions.contains_key(&idx));
+                    } else {
+                        assert_eq!(
+                            page.resource.source_texture_id(),
+                            app.cached_passthrough_material(idx)
+                                .unwrap()
+                                .source_texture_id()
+                        );
+                        admitted.push(idx);
+                    }
+                }
+            }
+            if frame < 3 {
+                assert_eq!(admitted.len(), 1, "one proxy upload per frame");
+                assert!(
+                    output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+                        <= std::time::Duration::from_millis(16)
+                );
+                let idx = admitted[0];
+                // Deliver a completed recomposition through the production cache
+                // publication boundary; no AI service or GPU worker is required.
+                let mut plan =
+                    crate::final_composite::build_final_composite_plan_without_ai(&params, None);
+                plan.ai_colorize = crate::final_composite::AiColorizeStage::Reuse {
+                    result: inferred.clone(),
+                    mix: params.colorize.ai_mix,
+                    compose: params.colorize.method.ai_compose().expect("AI compose"),
+                };
+                let base = app.thumb_pixels[&idx].clone();
+                let result = crate::final_composite::execute_final_composite(
+                    base,
+                    plan,
+                    &std::sync::atomic::AtomicBool::new(false),
+                );
+                let crate::final_composite::FinalCompositeResult::Ready { pixels, .. } = result
+                else {
+                    panic!("Reuse completes");
+                };
+                let texture = ctx.load_texture(
+                    format!("waiting-new-{idx}"),
+                    pixels.clone(),
+                    egui::TextureOptions::LINEAR,
+                );
+                app.bind_display_texture_identity(&texture, app.item_id(idx));
+                let key = app.final_composite_key_for_pixels(
+                    app.current_edit_result_key(idx),
+                    [80, 120],
+                    &params,
+                );
+                let mut entry = crate::app::FinalCompositeEntry::raster(
+                    None,
+                    [80, 120],
+                    pixels,
+                    texture,
+                    egui::TextureOptions::LINEAR,
+                    true,
+                );
+                entry.ai_colorize_conditions = AiColorizeConditions::from_params(&params);
+                entry.ai_colorize =
+                    crate::app::sana_colorize::EntryAiColorize::Applied(inferred.clone());
+                app.final_composite_cache.insert(key, entry);
+                completed.insert(idx);
+            } else {
+                assert!(admitted.is_empty());
+                assert_eq!(completed.len(), 3);
+                assert!(
+                    app.final_composite_cache
+                        .values()
+                        .all(|entry| !entry.colorize_input_only)
+                );
+            }
+            output.drop_without_applying_deltas();
+        }
     }
 
     #[test]

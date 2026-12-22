@@ -101159,6 +101159,8 @@ impl App {
         let nearest_sampler = plan.needs_nearest_sampler();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
+        #[cfg(test)]
+        let test_registration = final_prepare::tests::attach_worker(&worker_cancel);
         let (tx, rx) = mpsc::channel();
         let thread_name = if prefetch {
             format!("miv-final-effect-prefetch-{}", key.edit_key.idx)
@@ -101185,6 +101187,8 @@ impl App {
         let spawn_result = std::thread::Builder::new()
             .name(thread_name)
             .spawn(move || {
+                #[cfg(test)]
+                let _test_registration = test_registration;
                 let _diagnostic = DiagnosticEffectWorker::new(worker_diagnostic);
                 let result = execute_final_composite(source, plan, &worker_cancel);
                 if finishing && crate::perf::is_enabled() {
@@ -104394,6 +104398,12 @@ impl App {
             None => EditStoreOutcome::Unavailable,
         };
         let committed = self.edit_store_write_succeeded(what, persisted);
+        let transition_params: Vec<_> = self
+            .continuous_page_transitions
+            .keys()
+            .filter(|idx| indices.contains(idx))
+            .map(|&idx| (idx, self.effective_params(idx).clone()))
+            .collect();
         let documents: HashMap<_, _> = writes.into_iter().collect();
         for (&idx, key) in indices.iter().zip(&keys) {
             let document = &documents[key];
@@ -104413,6 +104423,10 @@ impl App {
                     None => sc.remove_adjust(rel),
                 });
             }
+        }
+        for (idx, old) in transition_params {
+            let new = self.effective_params(idx).clone();
+            self.invalidate_continuous_colorize_conditions(idx, &old, &new);
         }
         self.clear_all_color_caches();
         self.clear_ai_caches_for_indices(&ai_changed_indices);
@@ -105517,9 +105531,24 @@ impl App {
     /// per page, including the preparing-upscale suffix used by display keys.
     fn current_normal_final_keys(
         &self,
-        pages: impl IntoIterator<Item = usize>,
+        pages: impl IntoIterator<Item = (usize, Option<sana_colorize::AiColorizeConditions>)>,
     ) -> std::collections::HashSet<FinalCompositeKey> {
-        let identities: HashMap<_, _> = pages
+        // Avoid hashing or interning pages that have no retainable Applied input.
+        let candidates: HashMap<_, _> = pages
+            .into_iter()
+            .filter(|(_, conditions)| conditions.is_some())
+            .collect();
+        let retained_pages: std::collections::HashSet<_> = self
+            .final_composite_cache
+            .iter()
+            .filter_map(|(key, entry)| {
+                let conditions = *candidates.get(&key.edit_key.idx)?;
+                entry
+                    .retains_ai_colorize_input(conditions)
+                    .then_some(key.edit_key.idx)
+            })
+            .collect();
+        let identities: HashMap<_, _> = retained_pages
             .into_iter()
             .map(|idx| {
                 let params = self.effective_params(idx);
@@ -105567,7 +105596,7 @@ impl App {
         idx: usize,
         conditions: Option<sana_colorize::AiColorizeConditions>,
     ) {
-        let current_normal = self.current_normal_final_keys([idx]);
+        let current_normal = self.current_normal_final_keys([(idx, conditions)]);
         self.adjustment_cache.remove(&idx);
         self.invalidate_compare_prepared_for_idx(idx);
         self.cancel_final_effects_for_idx_with_reason(
@@ -105613,12 +105642,26 @@ impl App {
         });
     }
 
+    fn invalidate_continuous_colorize_conditions(
+        &mut self,
+        idx: usize,
+        old: &crate::adjustment::AdjustParams,
+        new: &crate::adjustment::AdjustParams,
+    ) {
+        if sana_colorize::AiColorizeConditions::from_params(old)
+            != sana_colorize::AiColorizeConditions::from_params(new)
+        {
+            self.continuous_page_transitions.remove(&idx);
+        }
+    }
+
     fn invalidate_final_ai_for_param_change(
         &mut self,
         idx: usize,
         old: &crate::adjustment::AdjustParams,
         new: &crate::adjustment::AdjustParams,
     ) {
+        self.invalidate_continuous_colorize_conditions(idx, old, new);
         if !Self::final_ai_configuration_matches(old, new) {
             self.retain_final_ai_for_pages(|other| other != idx);
         }
@@ -105682,6 +105725,7 @@ impl App {
             .chain(self.final_ai_cache.keys().map(|key| key.edit_key.idx))
             .chain(self.final_ai_failed.iter().map(|key| key.edit_key.idx))
             .chain(self.final_ai_pending.keys().map(|key| key.edit_key.idx))
+            .chain(self.continuous_page_transitions.keys().copied())
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .filter(|idx| *idx < self.items.len())
@@ -105699,17 +105743,28 @@ impl App {
                 let new = self.effective_params(idx);
                 let final_only = old.ai_settings_eq(new) && old.differs_only_in_final_stage(new);
                 let ai_same = final_only && Self::final_ai_configuration_matches(old, new);
+                let conditions = sana_colorize::AiColorizeConditions::from_params(new);
                 (
                     idx,
                     (
                         final_only,
-                        sana_colorize::AiColorizeConditions::from_params(new),
+                        conditions,
                         ai_same,
+                        sana_colorize::AiColorizeConditions::from_params(old) != conditions,
                     ),
                 )
             })
             .collect();
-        let current_normal = self.current_normal_final_keys(policies.keys().copied());
+        for (&idx, policy) in &policies {
+            if policy.3 {
+                self.continuous_page_transitions.remove(&idx);
+            }
+        }
+        let current_normal = self.current_normal_final_keys(
+            policies
+                .iter()
+                .filter_map(|(&idx, &(only, conditions, _, _))| only.then_some((idx, conditions))),
+        );
         let keep_ai = |idx: usize| policies.get(&idx).is_some_and(|p| p.2);
         // Preserve the existing thumbnail/compare invalidation contract.
         self.adjustment_cache.clear();
@@ -105724,7 +105779,7 @@ impl App {
             .retain_with_drop_reason("standard_change", |key, entry| {
                 policies
                     .get(&key.edit_key.idx)
-                    .is_some_and(|(only, conditions, _)| {
+                    .is_some_and(|(only, conditions, _, _)| {
                         *only
                             && entry.classify_retained_colorize_input(
                                 key,
