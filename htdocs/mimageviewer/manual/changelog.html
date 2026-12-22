@@ -158,17 +158,34 @@
     <p class="page-desc">mImageViewer のバージョンごとの変更点をまとめています。最新版は<a href="../index.html#download">ダウンロードページ</a>から入手できます。</p>
 
     <div class="ver-tabs" role="tablist" aria-label="メジャー版" hidden>
-      <button type="button" role="tab" class="ver-tab" id="tab-v6" aria-controls="v6" data-major="v6"><span class="ver-tab-name">v6</span><span class="ver-tab-count">5 版</span></button>
+      <button type="button" role="tab" class="ver-tab" id="tab-v6" aria-controls="v6" data-major="v6"><span class="ver-tab-name">v6</span><span class="ver-tab-count">6 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v5" aria-controls="v5" data-major="v5"><span class="ver-tab-name">v5</span><span class="ver-tab-count">21 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v4" aria-controls="v4" data-major="v4"><span class="ver-tab-name">v4</span><span class="ver-tab-count">18 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v3" aria-controls="v3" data-major="v3"><span class="ver-tab-name">v3</span><span class="ver-tab-count">16 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v2" aria-controls="v2" data-major="v2"><span class="ver-tab-name">v2</span><span class="ver-tab-count">16 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v1" aria-controls="v1" data-major="v1"><span class="ver-tab-name">v1</span><span class="ver-tab-count">11 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v0" aria-controls="v0" data-major="v0"><span class="ver-tab-name">v0</span><span class="ver-tab-count">12 版</span></button>
-      <button type="button" role="tab" class="ver-tab" id="tab-all" data-major="all"><span class="ver-tab-name">すべて</span><span class="ver-tab-count">99 版</span></button>
+      <button type="button" role="tab" class="ver-tab" id="tab-all" data-major="all"><span class="ver-tab-name">すべて</span><span class="ver-tab-count">100 版</span></button>
     </div>
 
     <section class="ver-group" id="v6">
+      <h2 id="v6.5.0">v6.5.0 <span class="ver-date">2026-12-22</span></h2>
+
+      <ul>
+        <li><strong>ヘルプメニューに「マニュアルに質問する…」を加えました。</strong> 知りたいことを 200 字までで書いて「質問する」を押すと、関連するマニュアルの場所が 4 件まで出ます。場所を押すと、このサイトの該当ページを開きます。AI 説明文のモデルを導入していて、Vulkan 対応で VRAM 8GB 以上の GPU が使える場合は、マニュアルの抜粋から短い答えも作ります (答えには誤りがあり得るため、表示された場所も確認してください)。質問は端末内で検索し、外部へ送りません。質問の履歴も保存しません。</li>
+        <li><strong>カラー化に、AI 着色の「V6」を 2 方式加えました。</strong> 補正パネルのカラー化の方式を「階調カラー化 (LUT)」「AI 着色 (Sana)」「AI 着色 (V6・色差)」「AI 着色 (V6・RGB)」の 4 つから選べます。V6・色差は原画の線や濃淡を生かして色を加え、V6・RGB は AI が塗った色と陰影を使いつつ、原画の細い線や文字をできるだけ残します。V6 のモデル (約 191 MB) は環境設定の「AI 着色モデル」から追加します。AI 機能が「軽量」でも「高画質」でも動き、DirectML が使えない環境では CPU で処理します。Sana は今までどおり「高画質」のときだけ動きます。</li>
+        <li><strong>一覧で動画のサムネイルにマウスを少し止めると、音声なしで中身を再生するようにしました。</strong> 枠の中で先頭から繰り返し再生し、動画の長さが分かるときは枠の上端の黄色い線で再生位置を示します。マウスを離すと元のサムネイルに戻ります。クリックやダブルクリックの動作は変わりません。環境設定 → 表示 → サムネイルの「動画のサムネイルにマウスを乗せると、音声なしで再生する」で切り替えられます (既定はオン)。</li>
+        <li><strong>本の先頭から、前の本の最後のページへ戻れる設定を足しました。</strong> 環境設定 → 閲覧表示 の「先頭 / 末尾でさらに送ったとき」に「先頭から前、末尾から次のフォルダ・本へ移る」を加えました。先頭でさらに「前」を実行すると、<kbd>Ctrl</kbd>+<kbd>↑</kbd> と同じ順で前のフォルダや本を開き、最後の表示単位から表示します。既存の 3 つの選択肢の動きと既定は変わりません。</li>
+        <li><strong>動画・音楽の A-B リピートの始点・終点・解除を、それぞれ別のキーに割り当てられるようにしました。</strong> 操作カスタマイズで割り当てます (既定のキーはありません)。区間を作り直さずに始点か終点の片方だけを直せます。今までの <kbd>Shift</kbd>+<kbd>L</kbd> と操作バーの A-B の動きは変わりません。</li>
+        <li><strong>音楽のベースと調の解析の負荷を抑え、設定で選べるようにしました。</strong> 環境設定 → パフォーマンス → 並列読み込みの「音楽のベースと調の解析」で、「少なめ (1 スレッド、既定)」「多め (最大 4 スレッド)」「解析しない」を選べます。既定では CPU の使用を抑える代わりに、曲全体の色がそろうまで時間がかかります。「解析しない」ではベース音と調の色は付きません。変更は次に開いた曲から有効です。</li>
+        <li>外部から開いた閲覧の窓 (ブラウザ連携など) の大きさと位置、最大化の状態を、通常の別ウィンドウ (<kbd>F12</kbd>) と同じ保存位置に覚えるようにしました。次に開くときに戻ります。ブラウザ連携の窓は今までどおり覚えません。</li>
+        <li>最小化していた mIV のメインウィンドウを、外部から開いた閲覧の窓を開いている間も最小化のままにしました。閲覧の窓から一覧へ戻るときや、お気に入り・ドライブなどへ移るとき、環境設定などを開くときは、メインウィンドウを前に出します。また、外部から開いた窓で 1 枚の画像を見ているときの <kbd>Backspace</kbd> は、<kbd>×</kbd> や <kbd>Esc</kbd> と同じく元のアプリへ戻ります (本のページや動画では今までどおり mIV の一覧が出ます)。</li>
+        <li>複数ウィンドウで画像の窓を開いている間、何もしなくても毎秒 32 回ほど画面を描き直し続け、GPU を少し使い続けていた問題を修正しました。</li>
+        <li>補正レイヤーの「レンズぼかし」で、ぼけに線や輪のような模様が出る問題を修正しました。保存済みのレンズぼかしも、同じ設定のまま模様のないなめらかなぼけに変わります。処理も軽くなりました。</li>
+        <li>補正レイヤーのレンズぼかしをマスクで背景だけにかけたとき、人物などの輪郭の外側に明るい縁が出る問題を修正しました。保存済みのレンズぼかしは、マスクの縁の近くで見た目が変わります。</li>
+        <li>カラー化で、混ぜ具合のスライダーを動かしている間、「モノクロ系画像だけに適用」をオンにしていると「このページの色味」の行が消え、下の操作が上下に動く問題を修正しました。スライダーの下には常にこの行を表示し、判定前は「未判定」、設定を変えている間は直前の値を表示します。</li>
+      </ul>
+
       <h2 id="v6.4.0">v6.4.0 <span class="ver-date">2026-12-20</span></h2>
 
       <ul>
