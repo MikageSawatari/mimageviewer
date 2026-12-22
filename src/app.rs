@@ -18821,6 +18821,7 @@ pub struct App {
         Option<Box<crate::ui_dialogs::agent_integration::AgentPermissionSaver>>,
     pub(crate) diagnostics_export: crate::diagnostics::ExportOwner,
     previous_run_notice: previous_run_notice::PreviousRunNotice,
+    ai_failure_notice_closed: bool,
     diagnostic_checkpoint: Option<CheckpointPublisher>,
     /// 編集の保存・破棄とは独立した、プロセス内だけの環境設定表示位置。
     pub(crate) preferences_view_position: crate::ui_dialogs::preferences::PreferencesViewPosition,
@@ -23061,6 +23062,7 @@ impl App {
             agent_permission_saver: None,
             diagnostics_export: crate::diagnostics::ExportOwner::Idle,
             previous_run_notice: previous_run_notice::PreviousRunNotice::default(),
+            ai_failure_notice_closed: false,
             diagnostic_checkpoint: None,
             preferences_view_position: Default::default(),
             preferences_right_panel_scroll_sequence: 0,
@@ -113782,6 +113784,7 @@ impl eframe::App for App {
         self.render_update_after_frame(ctx);
         self.render_update_owner_dialogs(ctx);
         self.show_previous_run_notice(ctx);
+        self.show_ai_failure_notice(ctx, crate::ai::failure_notice::report());
         // `update_frame` has several native/fullscreen early returns. Recovery polling belongs
         // outside it so worker completions, writer fences, and the terminal continuation cannot
         // stall behind a presentation path. Running it after the frame also keeps the modal/input

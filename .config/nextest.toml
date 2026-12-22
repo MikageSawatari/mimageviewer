@@ -207,7 +207,7 @@ filter = '''
     | test(=ui_metadata_panel::metadata_info_target_tests::metadata_info_target_selector_snapshot_and_click)
     | test(=ui_music_panels::tests::music_audio_track_selector_open_dark_snapshot)
     | test(/^ui_music_timeline::tests::(timeline_bass_partial_raster_snapshot|timeline_key_states_raster_snapshot)$/)
-    | test(/^ui_previous_run_notice::tests::(previous_run_notice_snapshot_checkpoint_small_light|previous_run_notice_snapshot_observations_small_light|previous_run_notice_snapshot_small_200_dark|previous_run_notice_snapshot_small_light)$/)
+    | test(/^ui_previous_run_notice::tests::(previous_run_notice_snapshot_checkpoint_small_light|previous_run_notice_snapshot_observations_small_light|previous_run_notice_snapshot_small_200_dark|previous_run_notice_snapshot_small_light|ai_1201_notice_snapshot_small_light|ai_1201_notice_snapshot_small_200_dark)$/)
     | test(/^ui_text::tests::(annotation_add_dialog_snapshot_dark|bubble_body_stays_within_panel_width_with_fill_on_or_off)$/)
     | test(=ui_tools_menu::tests::tools_menu_snapshot_dark_and_light)
     | test(/^video::clockless_transcode::tests::(finite_fixture_flushes_final_fragment_and_endlist|finite_source_reaches_end_after_filling_the_live_window_without_a_next_fetch)$/)

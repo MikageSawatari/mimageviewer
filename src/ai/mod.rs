@@ -22,6 +22,7 @@ pub(crate) mod detector_catalog;
 pub(crate) mod diagnostic_observation;
 pub(crate) mod display_probe;
 pub(crate) mod failure;
+pub(crate) mod failure_notice;
 pub mod final_pipeline;
 pub(crate) mod gpu_pressure;
 mod inference_failure;

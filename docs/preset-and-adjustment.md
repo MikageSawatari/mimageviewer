@@ -1115,7 +1115,9 @@ AI のタイル合成は request 内の blender が順に行う。TensorRT は�
 専用 pool の作成失敗はログと一度の通知で知らせ、同じ式を直列で続ける。UI に同期処理・待ちを追加しない。
 blender は blend の直前に、タイルの出力を入力と比べる診断だけの検査 (8×8 セルの平均輝度の差・隣接画素差・NaN) を行い、
 完了の行に結果とセッションの作成番号・実行回数を足す。崩れの疑いがあった要求だけ `ai_output_suspect` の行を出し、
-ローカル DirectML 経路では `GetDeviceRemovedReason` を記録する。結果・セッション・通知は変えない。詳細は [出力の崩れの計装](ai-output-suspect-1128-plan.md)。
+ローカル DirectML 経路では `GetDeviceRemovedReason` を記録する。結果・セッションは変えない。詳細は [出力の崩れの計装](ai-output-suspect-1128-plan.md)。
+組み込みモデルの出力に明らかな崩れが半数以上のタイルで見つかったときは、一覧で「AI 補正の結果について」を起動中に 1 回だけ表示する。
+報告文は環境の照会を別スレッドで行って固定し、利用者が押したときだけコピーする。画像・キャッシュ・セッションは変えない。詳細は [失敗を知らせる設計](ai-failure-notice-1201-plan.md)。
 
 `App::ensure_final_composite_texture(ctx, idx)` が `edit_result_cache` を入力にして:
 

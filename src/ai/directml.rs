@@ -242,28 +242,141 @@ pub fn last_registration_route() -> RegistrationRoute {
     read_route(&LAST_ROUTE)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DeviceQueryApi {
+    CreateDxgiFactory,
+    EnumAdapterByLuid,
+    EnumAdapters,
+    CreateDevice,
+}
+
+impl DeviceQueryApi {
+    fn name(self) -> &'static str {
+        match self {
+            Self::CreateDxgiFactory => "CreateDXGIFactory1",
+            Self::EnumAdapterByLuid => "EnumAdapterByLuid",
+            Self::EnumAdapters => "EnumAdapters1",
+            Self::CreateDevice => "D3D12CreateDevice",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DeviceQuerySkip {
+    TensorRt,
+    Cpu,
+    NoDirectMlTarget,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DeviceQueryResult {
+    Hresult(i32),
+    QueryFailed {
+        api: Option<DeviceQueryApi>,
+        hresult: Option<i32>,
+    },
+    NotQueried(DeviceQuerySkip),
+}
+
+pub(crate) fn selected_adapter_luid_for_notice() -> Option<(u32, i32)> {
+    SELECTED_ADAPTER
+        .get()?
+        .as_ref()
+        .ok()
+        .map(|adapter| (adapter.luid.low, adapter.luid.high))
+}
+
 #[cfg(test)]
 thread_local! {
-    pub(crate) static OUTPUT_CHECK_DEVICE_QUERY: std::cell::RefCell<Option<Box<dyn Fn(RegistrationRoute) -> String>>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static OUTPUT_CHECK_DEVICE_QUERY: std::cell::RefCell<Option<Box<dyn Fn(RegistrationRoute) -> DeviceQueryResult>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Request-end diagnostic only, outside the session lock and off the UI thread.
-pub(crate) fn output_check_device_removed_reason(target: RegistrationRoute) -> String {
+pub(crate) fn output_check_device_query(target: RegistrationRoute) -> (String, DeviceQueryResult) {
     if let Some(reason) = non_directml_query_reason(target) {
-        return reason.into();
+        return (
+            reason.into(),
+            DeviceQueryResult::NotQueried(if target == RegistrationRoute::Cpu {
+                DeviceQuerySkip::Cpu
+            } else {
+                DeviceQuerySkip::NoDirectMlTarget
+            }),
+        );
     }
     #[cfg(test)]
     {
         // CPU fixtures must never accidentally reach a real adapter.
         return OUTPUT_CHECK_DEVICE_QUERY.with(|slot| match slot.borrow().as_ref() {
-            Some(query) => single_line(&query(target)),
-            None => "query_failed(test query not injected)".into(),
+            Some(query) => {
+                let result = query(target);
+                (format_device_query_result(result), result)
+            }
+            None => (
+                "query_failed(test query not injected)".into(),
+                DeviceQueryResult::QueryFailed {
+                    api: None,
+                    hresult: None,
+                },
+            ),
         });
     }
     #[cfg(not(test))]
     match query_device_removed_reason(target) {
-        Ok(code) => format_device_removed_reason(code),
-        Err(reason) => format_query_failure(&reason),
+        Ok(code) => (
+            format_device_removed_reason(code),
+            DeviceQueryResult::Hresult(code),
+        ),
+        Err(failure) => (
+            format_query_failure(&failure.log),
+            DeviceQueryResult::QueryFailed {
+                api: failure.api,
+                hresult: failure.hresult,
+            },
+        ),
+    }
+}
+
+#[cfg(test)]
+fn format_device_query_result(result: DeviceQueryResult) -> String {
+    match result {
+        DeviceQueryResult::Hresult(code) => format_device_removed_reason(code),
+        DeviceQueryResult::QueryFailed {
+            api: Some(api),
+            hresult: Some(code),
+        } => format_query_failure(&query_api_failure(api.name(), code)),
+        DeviceQueryResult::QueryFailed { .. } => "query_failed(unavailable)".into(),
+        DeviceQueryResult::NotQueried(skip) => match skip {
+            DeviceQuerySkip::TensorRt => "not_queried(trt)",
+            DeviceQuerySkip::Cpu => "not_queried(cpu)",
+            DeviceQuerySkip::NoDirectMlTarget => "not_queried(no_directml_target)",
+        }
+        .into(),
+    }
+}
+
+#[cfg(not(test))]
+struct DeviceQueryFailure {
+    log: String,
+    api: Option<DeviceQueryApi>,
+    hresult: Option<i32>,
+}
+
+#[cfg(not(test))]
+impl DeviceQueryFailure {
+    fn unavailable(log: impl Into<String>) -> Self {
+        Self {
+            log: log.into(),
+            api: None,
+            hresult: None,
+        }
+    }
+
+    fn api(api: DeviceQueryApi, code: i32) -> Self {
+        Self {
+            log: query_api_failure(api.name(), code),
+            api: Some(api),
+            hresult: Some(code),
+        }
     }
 }
 
@@ -300,7 +413,7 @@ fn ai_1128_non_directml_targets_have_distinct_reasons() {
         (RegistrationRoute::None, "not_queried(no_directml_target)"),
     ] {
         assert_eq!(non_directml_query_reason(target), Some(reason));
-        assert_eq!(output_check_device_removed_reason(target), reason);
+        assert_eq!(output_check_device_query(target).0, reason);
     }
     assert_eq!(
         non_directml_query_reason(RegistrationRoute::Selected(2)),
@@ -410,45 +523,90 @@ fn ai_1128_device_removed_reason_names() {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn ai_1201_device_query_keeps_typed_hresult_and_existing_log() {
+    for (result, expected) in [
+        (
+            DeviceQueryResult::Hresult(0x887A0006_u32 as i32),
+            "0x887A0006 DXGI_ERROR_DEVICE_HUNG",
+        ),
+        (
+            DeviceQueryResult::QueryFailed {
+                api: Some(DeviceQueryApi::CreateDevice),
+                hresult: Some(0x887A0005_u32 as i32),
+            },
+            "query_failed(D3D12CreateDevice 0x887A0005 DXGI_ERROR_DEVICE_REMOVED)",
+        ),
+    ] {
+        OUTPUT_CHECK_DEVICE_QUERY.with(|slot| {
+            slot.replace(Some(Box::new(move |_| result)));
+        });
+        let (log, typed) = output_check_device_query(RegistrationRoute::OrtDefault);
+        OUTPUT_CHECK_DEVICE_QUERY.with(|slot| {
+            slot.replace(None);
+        });
+        assert_eq!(typed, result);
+        assert_eq!(log, expected);
+    }
+    for (target, skip) in [
+        (RegistrationRoute::Cpu, DeviceQuerySkip::Cpu),
+        (RegistrationRoute::None, DeviceQuerySkip::NoDirectMlTarget),
+    ] {
+        assert_eq!(
+            output_check_device_query(target).1,
+            DeviceQueryResult::NotQueried(skip)
+        );
+    }
+}
+
 #[cfg(all(not(test), not(windows)))]
-fn query_device_removed_reason(_target: RegistrationRoute) -> Result<i32, String> {
-    Err("D3D12 is only available on Windows".into())
+fn query_device_removed_reason(_target: RegistrationRoute) -> Result<i32, DeviceQueryFailure> {
+    Err(DeviceQueryFailure::unavailable(
+        "D3D12 is only available on Windows",
+    ))
 }
 
 #[cfg(all(not(test), windows))]
-fn query_device_removed_reason(target: RegistrationRoute) -> Result<i32, String> {
+fn query_device_removed_reason(target: RegistrationRoute) -> Result<i32, DeviceQueryFailure> {
     use windows::Win32::Foundation::LUID;
     use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
     use windows::Win32::Graphics::Direct3D12::{D3D12CreateDevice, ID3D12Device};
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory4};
     unsafe {
         let factory: IDXGIFactory4 = CreateDXGIFactory1()
-            .map_err(|e| query_api_failure("CreateDXGIFactory1", e.code().0))?;
+            .map_err(|e| DeviceQueryFailure::api(DeviceQueryApi::CreateDxgiFactory, e.code().0))?;
         let adapter: IDXGIAdapter1 = match adapter_for_target(target) {
             OutputCheckAdapter::Selected => {
                 let selected = SELECTED_ADAPTER
                     .get()
-                    .ok_or_else(|| "selected adapter unavailable".to_owned())?
+                    .ok_or_else(|| DeviceQueryFailure::unavailable("selected adapter unavailable"))?
                     .as_ref()
-                    .map_err(Clone::clone)?;
+                    .map_err(|error| DeviceQueryFailure::unavailable(error.clone()))?;
                 factory
                     .EnumAdapterByLuid::<IDXGIAdapter1>(LUID {
                         LowPart: selected.luid.low,
                         HighPart: selected.luid.high,
                     })
-                    .map_err(|e| query_api_failure("EnumAdapterByLuid", e.code().0))
+                    .map_err(|e| {
+                        DeviceQueryFailure::api(DeviceQueryApi::EnumAdapterByLuid, e.code().0)
+                    })
             }
             OutputCheckAdapter::OrtDefault => factory
                 .EnumAdapters1(0)
-                .map_err(|e| query_api_failure("EnumAdapters1", e.code().0)),
+                .map_err(|e| DeviceQueryFailure::api(DeviceQueryApi::EnumAdapters, e.code().0)),
             OutputCheckAdapter::Cpu | OutputCheckAdapter::NoDirectMlTarget => {
-                return Err("session has no DirectML adapter".into());
+                return Err(DeviceQueryFailure::unavailable(
+                    "session has no DirectML adapter",
+                ));
             }
         }?;
         let mut device: Option<ID3D12Device> = None;
         D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device)
-            .map_err(|e| query_api_failure("D3D12CreateDevice", e.code().0))?;
-        let device = device.ok_or_else(|| "D3D12CreateDevice returned no device".to_owned())?;
+            .map_err(|e| DeviceQueryFailure::api(DeviceQueryApi::CreateDevice, e.code().0))?;
+        let device = device.ok_or_else(|| {
+            DeviceQueryFailure::unavailable("D3D12CreateDevice returned no device")
+        })?;
         Ok(match device.GetDeviceRemovedReason() {
             Ok(()) => 0,
             Err(error) => error.code().0,
