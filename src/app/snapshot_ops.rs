@@ -3909,7 +3909,7 @@ mod tests {
         app.activate_snapshot(SnapshotSourceLabel::Mixed);
         drain_snapshot_identity_preparation(&mut app);
         app.fullscreen_idx = Some(0);
-        app.spread_mode = SpreadMode::Single;
+        app.spread_mode = crate::settings::SpreadMode::Single;
         app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
         app.settings.slideshow_end_action = crate::settings::SlideshowEndAction::NextFolder;
         app.begin_slideshow_playback();

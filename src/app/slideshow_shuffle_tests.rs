@@ -177,9 +177,9 @@ fn slideshow_shuffle_prepared_next_unit_and_depth_target_match_actual_advance() 
     app.fullscreen_idx = Some(3);
     app.begin_slideshow_playback();
     let context = app.edit_request_owner_context();
-    app.fs_exclusive_view = crate::fs_exclusive_view::FsExclusiveView::Depth(
+    app.fs_exclusive_view = crate::fs_exclusive_view::FsExclusiveView::Depth(Box::new(
         crate::depth_parallax::DepthViewState::new(context),
-    );
+    ));
     assert!(app.depth_slideshow_prefetch_active());
     let order = app.viewer_sequence_order().to_vec();
     for (position, &current) in order.iter().enumerate() {

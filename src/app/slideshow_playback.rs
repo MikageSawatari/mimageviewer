@@ -33,7 +33,7 @@ pub(super) fn fresh_seed() -> u64 {
         )
     });
     serial
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
         .expect("slideshow seed exhausted")
 }
 impl App {
