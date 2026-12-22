@@ -105421,6 +105421,39 @@ impl App {
         self.cancel_comic_bake_for_idx(idx);
     }
 
+    /// Changes requiring explicit cancellation, independently of final-stage
+    /// classification. Tone-only keys keep their historical cache lifetime.
+    fn final_ai_configuration_matches(
+        old: &crate::adjustment::AdjustParams,
+        new: &crate::adjustment::AdjustParams,
+    ) -> bool {
+        old.ai_settings_eq(new) && old.colorize.method.ai_model() == new.colorize.method.ai_model()
+    }
+
+    fn retain_final_ai_for_pages(&mut self, keep: impl Fn(usize) -> bool) {
+        self.final_ai_cache.retain(|key, _| keep(key.edit_key.idx));
+        self.final_ai_failed.retain(|key| keep(key.edit_key.idx));
+        self.final_ai_pending.retain(|key, pending| {
+            if keep(key.edit_key.idx) {
+                true
+            } else {
+                pending.cancel.store(true, Ordering::Relaxed);
+                false
+            }
+        });
+    }
+
+    fn invalidate_final_ai_for_param_change(
+        &mut self,
+        idx: usize,
+        old: &crate::adjustment::AdjustParams,
+        new: &crate::adjustment::AdjustParams,
+    ) {
+        if !Self::final_ai_configuration_matches(old, new) {
+            self.retain_final_ai_for_pages(|other| other != idx);
+        }
+    }
+
     /// 単ページのパラメータ書き換え後の cache clear を差分内容で振り分ける共通経路。
     /// スライダー / T キー循環 / スロット適用 / 見開きコピーのように old → new が
     /// 分かる場所で使う。
@@ -105434,15 +105467,10 @@ impl App {
         old: &crate::adjustment::AdjustParams,
         new: &crate::adjustment::AdjustParams,
     ) {
+        self.invalidate_final_ai_for_param_change(idx, old, new);
         if !old.ai_settings_eq(new) {
             self.clear_all_adjustment_and_ai_caches(idx);
         } else if old.differs_only_in_final_stage(new) {
-            // Final AI owns the pre-tone model input kind as part of its key.
-            if old.colorize.method.ai_model() != new.colorize.method.ai_model() {
-                self.cancel_final_ai_for_idx(idx);
-                self.final_ai_cache.retain(|key, _| key.edit_key.idx != idx);
-                self.final_ai_failed.retain(|key| key.edit_key.idx != idx);
-            }
             self.clear_final_stage_only_caches(
                 idx,
                 sana_colorize::AiColorizeConditions::from_params(new),
@@ -105500,8 +105528,7 @@ impl App {
             .map(|(&idx, old)| {
                 let new = self.effective_params(idx);
                 let final_only = old.ai_settings_eq(new) && old.differs_only_in_final_stage(new);
-                let ai_same =
-                    final_only && old.colorize.method.ai_model() == new.colorize.method.ai_model();
+                let ai_same = final_only && Self::final_ai_configuration_matches(old, new);
                 (
                     idx,
                     (
@@ -105530,17 +105557,7 @@ impl App {
                         *only && entry.retains_ai_colorize_input(*conditions)
                     })
             });
-        self.final_ai_cache
-            .retain(|key, _| keep_ai(key.edit_key.idx));
-        self.final_ai_failed.retain(|key| keep_ai(key.edit_key.idx));
-        self.final_ai_pending.retain(|key, pending| {
-            if keep_ai(key.edit_key.idx) {
-                true
-            } else {
-                pending.cancel.store(true, Ordering::Relaxed);
-                false
-            }
-        });
+        self.retain_final_ai_for_pages(keep_ai);
         self.comic_cache.clear();
         self.cancel_all_comic_bakes();
         self.advance_all_adjustment_generations();

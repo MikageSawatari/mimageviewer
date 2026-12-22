@@ -1020,3 +1020,56 @@ fn ai_colorize_standard_and_page_model_changes_cancel_final_ai_but_mix_preserves
         }
     }
 }
+
+#[test]
+fn ai_colorize_clear_page_params_cancels_model_change_with_tone_on_non_anchor_page() {
+    for change_model in [false, true] {
+        let ctx = egui::Context::default();
+        let (mut app, _service, _) = fixture(&ctx);
+        app.settings.global_preset.upscale_model = Some("realesr_general_v3".into());
+        let mut individual = app.settings.global_preset.clone();
+        individual.brightness = 25.0;
+        if change_model {
+            individual.colorize.method = ColorizeMethod::LightV6Chroma;
+        }
+        app.set_page_params(1, individual.clone());
+        assert_eq!(app.effective_params(1), &individual);
+        assert_ne!(app.fullscreen_idx, Some(1));
+        let key = app
+            .final_ai_key_for_pixels(app.current_edit_result_key(1), [80, 120], &individual)
+            .unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        app.final_ai_pending.insert(
+            key,
+            FinalAiPending {
+                feedback_request: Default::default(),
+                job_id: 1,
+                cancel: cancel.clone(),
+                retained_key: None,
+                retained_epoch: 0,
+                allow_retained_orphan: false,
+                cancel_on_drop: true,
+            },
+        );
+        app.final_ai_failed.insert(key);
+        app.final_ai_cache.insert(
+            key,
+            FinalAiEntry {
+                diagnostic_metadata: None,
+                sana_input: None,
+                canonical_dims: None,
+                source_size: [80, 120],
+                pixels: Arc::new(egui::ColorImage::filled([80, 120], egui::Color32::GRAY)),
+                used_upscale: true,
+                info: Default::default(),
+            },
+        );
+        app.clear_page_params(1);
+        assert!(!app.adjustment_page_params.contains_key(&1));
+        assert_eq!(app.effective_params(1), &app.settings.global_preset);
+        assert_eq!(cancel.load(Ordering::Relaxed), change_model);
+        assert_eq!(app.final_ai_pending.contains_key(&key), !change_model);
+        assert_eq!(app.final_ai_cache.contains_key(&key), !change_model);
+        assert_eq!(app.final_ai_failed.contains(&key), !change_model);
+    }
+}

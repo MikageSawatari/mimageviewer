@@ -1488,6 +1488,7 @@ Pending／incomplete では消さない。異なるページ・編集世代・co
 | --- | --- |
 | `src/app/depth_progress.rs` | 314, 753 |
 | `src/app/final_ai_status_tests.rs` | 96, 352, 556, 594, 600 |
+| `src/app/final_prepare/tests/lifecycle_tests.rs` | 1243 |
 | `src/app/original_material_tests.rs` | 1021 |
 | `src/app/prepared_edit/tests.rs` | 153 |
 | `src/app/prepared_edit.rs` | 991 |
@@ -1625,6 +1626,36 @@ detached の述語・viewport 配送・viewer context の入れ替え・park・R
 - 既存の `ai_colorize_continuous_draw_candidate_uses_proxy_and_finishes_without_service_lru` は名前の finishes を reuses に変え、段の期待を Reuse に更新する。完成画素・Arc・AI 状態の期待は維持する。
 
 今回も cargo・git の変更操作・製品 exe 起動は行わず、単独の rustfmt と静的照合で確認する。新しい回復機構は追加しない。
+
+#### T1・T2 の追加修正 (3edd768af から、2026-12-22)
+
+対象 3edd768af の関連 652 件成功は設計担当からの報告。以下の追加差分のコンパイル・テスト実行は未実施。
+
+- T1: 明示的な final AI の取消が必要な設定差分を `final_ai_configuration_matches` に集約した。
+  upscale／denoise／overlay 等の `ai_settings_eq` と、カラー化のモデル入力種別の一致を判定する。
+  `invalidate_final_ai_for_param_change` は最終段だけの差分分類より前に呼び、cache／failed／pending の破棄と pending の取消を共通の `retain_final_ai_for_pages` で行う。
+  `clear_caches_for_param_change` と保存反映の `reflect_page_param_plan` の両方から使い、`plan.clear` による個別設定の解除でも適用する。
+  標準変更の S3 の判定・一括破棄も同じ関数を使う。モデルと明るさが同時に変わっても、旧モデルの要求を残さない。
+  色調自体は final AI の hash に入るが、個別設定の解除でモデル・AI 設定が同じなら、その旧 key の cache／pending を保持する従来の契約は維持する。
+  標準変更は従来どおり final 専用差分であることも保持条件とする。
+- T1 の範囲の外: `viewer_context_registry.rs:1904–1912,1936–1939,1970–1984` 付近の別 context への個別設定反映にも、カラー化モデル入力の変更を見落とす同じ問題がある。
+  detached リワークの凍結範囲であり、今回の依頼で明示的に対象外とされたため変更しない。設計担当が別に起票する範囲として記録する。
+- T2: 通常の先読み起動だけを検査する既存テストは維持し、既存の `back_next_pressure_reclaims_two_parked_ready_channel_and_mixed_without_resume` と同じ資源圧迫の構成を追加した。
+  CPU-ready と channel 内の Previous の予約で 2 枠を埋め、Next の混ぜ具合を変えて旧 Applied から Reuse する計画を作る。
+  既存の pressure trace で受付試行が `[1, 1]` (初回の予約不足→Previous 回収後の再受付) であること、Previous の両 owner を訪問して予約を解放したことを検査する。
+  さらに Next の Applied の Arc・カラーの画素・cache 採用と、回収した owner の表示状態が変わらないことを確認する。
+  製品側の圧迫処理・context の切替・park の規則は変更せず、テストだけで既存の分岐を通す。
+
+追加テスト:
+
+- `ai_colorize_clear_page_params_cancels_model_change_with_tone_on_non_anchor_page`: 実際の `set_page_params`／`clear_page_params` で非アンカーページのモデル・明るさを同時に戻し、取消と cache／failed の破棄を確認する。モデルが同じ場合は保持されることも検査する。
+- `ai_colorize_reuse_next_pressure_reclaims_previous_and_readmits_applied`: 上記の実際の予約不足・回収・再受付と Applied の完成・採用を検査する。
+
+後者の反事実の静的確認: 新しい key には Pending がなく、旧 params の Applied だけがあるため、`ai_colorize_finish_matches(new_key, source)` は false。
+Reuse を Finish に戻すと、`spawn_prepared_final_job` の回収後の `finishing` 分岐がこの false を検出し、2 回目の `try_start` より前に return する。
+したがって trace の `[1, 1]` と Next の完成の両期待を満たせない。FinishTag が None という確認だけには依存しない。
+
+既存テストの期待は弱めず、cargo・製品 exe・git の変更操作は行わない。単独の rustfmt と `git diff --check` による静的確認のみ。
 
 ## §1.1055・§1.1056 (2026-12-12)
 
