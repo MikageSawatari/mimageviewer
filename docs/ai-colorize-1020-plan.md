@@ -1458,8 +1458,12 @@ v6.5 へ一度取り込んだが、本体 lib の全件で既存の 9 件が失�
   (推論結果はそれらに依存しない)。カラー化が無効なら None。値は Applied を公開する 2 か所 (通常の worker の採用、編集準備の採用) で、照合済みの params から付ける。
 - **残す entry**: 最終段だけの変更では、complete で Applied かつ条件が**新しい** params と一致する entry だけを残す。ページ個別・標準 (共通・お気に入り) の変更、ドラッグ中・単発入力・
   ドラッグ終了の保存のどれでも同じ。標準の変更はページごとに変更前後の実効値で分類し、分類は final composite / final AI の資源があるページだけ行う。
-  この 2 経路で残した entry だけに `colorize_input_only` を付け、旧 params の full 素材を通常の表示 fallback から除く。通常の生成・公開では false で作る。
-  印は読み手で外さない。ドラッグで元の値へ戻れば印があっても完全一致として使え、再び値を動かしたときも再利用用に残した由来が失われない。
+  `clear_final_stage_only_caches` と `clear_color_caches_for_standard_change` は、変更後の実効値が反映された後に共通の分類を行う。
+  残す entry ごとに `colorize_input_only` を決め直し、今の通常版の key と一致するものは false、違うものは true とする。true の full 素材だけを通常の表示 fallback から除く。
+  元の値への復帰、ドラッグ中に完成した合成の同値保存、標準変更でも個別設定により実効値が変わらないページでは false になる。通常の生成・公開でも false で作る。
+  比較用の params hash はページごとに 1 回だけ計算し、分析・消しゴム・隠す中も `post_filter_bypassed=false` の通常版を基準にする。
+  `upscale_selection_pending` の準備中を区別する hash の付加分、edit_key と入力寸法に応じた bg の照合は通常の key と揃える。
+  印はこの 2 経路の分類だけで更新し、読み手・insert では書き換えない。完全一致に復帰した通常版は、bypass 版の公開でも退去しない。
   世代の更新は `advance_adjustment_generation` / `advance_all_adjustment_generations` に分け、既存の `bump_*` は全消去の契約を保つ。
 - **代役**: `passthrough_ai_colorize_result` は、完全一致の complete な Applied を優先し、無ければ同じ edit_key・同じ条件の complete な Applied の結果を使う
   (候補の選び方は `(params_hash, bg)` の順で決める)。AI の有効性・受付、texture のページ同一性、bg の検査は両方に掛ける。`ai_colorize_entry_candidates` は完全一致のまま。
@@ -1506,6 +1510,7 @@ v6.5 へ一度取り込んだが、本体 lib の全件で既存の 9 件が失�
 
 - `viewer_context_registry.rs` (別 context への個別設定の反映) にも、カラー化のモデル入力の変更で旧 final AI を残す同じ見落としがある。detached のリワーク中で凍結の範囲なので触っていない (別に起票)。
 - LUT のカラー化 (AI でない方式) とリモートは変えていない。LUT は代役に LUT が掛かるので、もともと白黒にはならない (低解像度になるだけ)。
+- 標準のドラッグ中に cache を無効化するページは増やさない。連結読みの今のページ以外が保存まで旧い実効値の絵を表示する動きは v6.5 と同じ。
 
 #### テスト
 
@@ -1521,6 +1526,11 @@ v6.5 へ一度取り込んだが、本体 lib の全件で既存の 9 件が失�
 - final AI: `ai_colorize_standard_and_page_model_changes_cancel_final_ai_but_mix_preserves_it`、`ai_colorize_clear_page_params_cancels_model_change_with_tone_on_non_anchor_page`
 - 印と v6.5 の照会: `ai_colorize_marked_input_is_not_current_but_exact_return_is_current`、`ai_colorize_unmarked_legacy_fallback_and_bypass_pair_survive_publication`、
   `ai_colorize_analysis_and_erase_without_post_filter_keep_normal_final_on_exit`、`ai_colorize_conceal_bypass_publication_keeps_normal_final_before_exit_save`
+- 通常版への再分類: `ai_colorize_returned_mix_and_equal_page_save_keep_normal_through_analysis`、`ai_colorize_standard_returned_mix_keeps_normal_through_analysis`、
+  `ai_colorize_completed_mix_equal_page_and_standard_saves_keep_normal`、`ai_colorize_standard_change_leaves_individual_current_unmarked`。
+  分析中の値の往復も含め、bypass 版の公開後にモードを抜けて `ensure_final_composite_material` を通し、同じ texture と Applied の Arc、再合成要求が空であることを検査する。
+- 標準の直接保存: `ai_colorize_standard_change_marks_old_full_but_reuses_ai_input` は共通・お気に入りの各保存の直後に、旧 full が素材・完成判定の照会から外れ、代役に同じ AI 結果を使うことを検査する。
+- 分類の hash: `ai_colorize_retention_classifies_normal_hash_once_with_upscale_preparing_and_bypass` は多数の旧 entry と bypass・アップスケール選択の準備中でも、ページごとに 1 回の計算と正しい印を検査する。
 - その他: `ai_colorize_exact_material_observers_hash_once_with_many_stale_entries`、`ai_colorize_disabled_mode_retires_applied_input`、世代の更新と保存の経路
 
 まれな失敗は既定の割り切り (回復の仕組みは足さない)。
