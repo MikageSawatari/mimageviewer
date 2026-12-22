@@ -445,10 +445,19 @@ fn draw_discard_changes_confirm(
     id: &'static str,
     title: &str,
     message: &str,
+    escape: bool,
 ) -> Option<bool> {
+    let id = egui::Id::unique(id);
+    let was_open = super::modal_backdrop::confirmation_was_open(ctx, id, true);
+    let escape = super::modal_backdrop::confirmation_escape(
+        ctx,
+        egui::LayerId::new(egui::Order::Foreground, id),
+        was_open,
+        escape,
+    );
     let mut discard = false;
     let mut keep_editing = false;
-    let response = egui::Modal::new(egui::Id::unique(id)).show(ctx, |ui| {
+    let response = egui::Modal::new(id).show(ctx, |ui| {
         ui.set_min_width(420.0);
         ui.heading(title);
         ui.add_space(8.0);
@@ -469,8 +478,10 @@ fn draw_discard_changes_confirm(
     });
 
     if discard {
+        super::modal_backdrop::confirmation_was_open(ctx, id, false);
         Some(true)
-    } else if keep_editing || response.should_close() {
+    } else if keep_editing || response.backdrop_response.clicked() || escape {
+        super::modal_backdrop::confirmation_was_open(ctx, id, false);
         Some(false)
     } else {
         None
@@ -3501,6 +3512,9 @@ impl App {
         if self.preferences_transfer_busy() || self.preferences_transfer_dialog_open() {
             return;
         }
+        if let Some(state) = self.pref_state.as_mut() {
+            state.trt_install_requested = None;
+        }
         if self.preferences_dialog_has_unsaved_changes() {
             self.show_preferences = true;
             self.show_preferences_discard_confirm = true;
@@ -3535,6 +3549,11 @@ impl App {
 
     fn draw_preferences_discard_confirm(&mut self, ctx: &egui::Context) {
         if !self.show_preferences_discard_confirm {
+            super::modal_backdrop::confirmation_was_open(
+                ctx,
+                egui::Id::unique("preferences_discard_changes_confirm"),
+                false,
+            );
             return;
         }
         match draw_discard_changes_confirm(
@@ -3542,6 +3561,7 @@ impl App {
             "preferences_discard_changes_confirm",
             "環境設定の変更を破棄しますか？",
             "OK で適用していない変更があります。",
+            self.dialog_escape_pressed(ctx),
         ) {
             Some(true) => self.discard_preferences_dialog(),
             Some(false) => self.show_preferences_discard_confirm = false,
@@ -3551,6 +3571,11 @@ impl App {
 
     fn draw_operation_customize_discard_confirm(&mut self, ctx: &egui::Context) {
         if !self.show_operation_customize_discard_confirm {
+            super::modal_backdrop::confirmation_was_open(
+                ctx,
+                egui::Id::unique("operation_customize_discard_changes_confirm"),
+                false,
+            );
             return;
         }
         match draw_discard_changes_confirm(
@@ -3558,6 +3583,7 @@ impl App {
             "operation_customize_discard_changes_confirm",
             "操作カスタマイズの変更を破棄しますか？",
             "OK で適用していない割り当て変更があります。",
+            self.dialog_escape_pressed(ctx),
         ) {
             Some(true) => self.discard_operation_customize_dialog(),
             Some(false) => self.show_operation_customize_discard_confirm = false,
@@ -4135,8 +4161,58 @@ impl App {
         self.show_preferences_discard_confirm = false;
     }
 
+    fn preferences_child_blocks_parent(&self, ctx: &egui::Context) -> bool {
+        self.user_upscale_blocks_preferences_keys(ctx)
+            || self.preferences_transfer_dialog_open()
+            || self.agent_registration_dialog_open()
+            || self.vlm_setup.modal_open()
+            || self.tagger_modal_before_draw
+            || self.tagger_setup.modal_open()
+            || self.hq_setup.modal_open()
+            || self
+                .trt_install_state
+                .as_ref()
+                .is_some_and(|state| state.modal_open())
+            || ((!self.viewer_session_blocks_main_window() && !self.viewer_mutation_modal_active())
+                && self
+                    .editing_addon_install_state
+                    .as_ref()
+                    .is_some_and(|state| state.modal_open()))
+            || (self.main_setup_dialogs_visible()
+                && ((self.depth_addon_dialog_on_main() && self.depth_setup.modal_open())
+                    || (self.mangajanai_addon_dialog_on_main()
+                        && self.mangajanai_setup.modal_open())
+                    || (self.sana_colorize_dialog_on_main()
+                        && self.sana_colorize_setup.modal_open())))
+            || self.preferences_asr_confirmation_open()
+            || self.show_preferences_discard_confirm
+            || self.pref_state.as_ref().is_some_and(|state| {
+                state.folder_background_confirmation.is_some()
+                    || state.operation_script_confirmation.is_some()
+                    || state.trt_cache_delete_confirm_open
+                    || state.editing_addon_delete_confirm_open
+                    || state.audio_normalize_clear_confirm_open
+                    || state.favorite_view_state_clear_confirm_open
+            })
+    }
+
+    fn preferences_asr_confirmation_open(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.asr_setup.modal_open()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
     pub(crate) fn show_preferences_dialog(&mut self, ctx: &egui::Context) {
         if !self.show_preferences {
+            // The discard confirmation is a child of this window and only drawn
+            // below. Model downloads close Preferences directly, so a leftover
+            // flag would keep holding all input with nothing on screen.
+            self.show_preferences_discard_confirm = false;
             return;
         }
 
@@ -4219,57 +4295,33 @@ impl App {
                 .collect();
         }
 
-        let registration_dialog_open = self.agent_registration_dialog_open();
-        let user_models_block_keys = self.user_upscale_blocks_preferences_keys(ctx);
-        let vlm_dialog_open = self.vlm_setup.modal_open();
-        let tagger_dialog_open = self.tagger_modal_before_draw || self.tagger_setup.modal_open();
         let mut open = true;
         let mut apply = false;
         let mut cancel = false;
         let mut settings_window = None;
 
         let transfer_dialog_open = self.preferences_transfer_dialog_open();
-        let folder_background_confirm_open = self
-            .pref_state
-            .as_ref()
-            .is_some_and(|state| state.folder_background_confirmation.is_some());
         let collection_reorder_open = self.collection_reorder_open();
         let operation_script_confirm_open = self
             .pref_state
             .as_ref()
             .is_some_and(|state| state.operation_script_confirmation.is_some());
-        let child_blocks_parent = user_models_block_keys
-            || transfer_dialog_open
-            || registration_dialog_open
-            || vlm_dialog_open
-            || tagger_dialog_open
-            || folder_background_confirm_open
-            || operation_script_confirm_open;
-        if child_blocks_parent {
-            // Popups use independent UI layers. Close existing parent popups
-            // before the child modal establishes its input boundary.
+        let child_blocks_parent = self.preferences_child_blocks_parent(ctx);
+        let popup_key = egui::Id::unique("preferences_blocking_child");
+        let first_blocking_pass = ctx.data_mut(|data| {
+            let previous = data.get_temp::<bool>(popup_key).unwrap_or(false);
+            data.insert_temp(popup_key, child_blocks_parent);
+            child_blocks_parent && !previous
+        });
+        if first_blocking_pass {
             egui::Popup::close_all(ctx);
         }
-
+        let child_escape = self.dialog_escape_pressed(ctx);
         let dialog_pos = ctx.content_rect().min + egui::vec2(60.0, 40.0);
         let safe_rect = ctx.content_rect().shrink2(egui::vec2(24.0, 32.0));
         let safe_size = safe_rect.size().max(egui::Vec2::ZERO);
-        let enter_pressed = !transfer_dialog_open
-            && !user_models_block_keys
-            && !operation_script_confirm_open
-            && !folder_background_confirm_open
-            && !registration_dialog_open
-            && !vlm_dialog_open
-            && !tagger_dialog_open
-            && self.dialog_enter_pressed(ctx);
-        let escape_pressed = !transfer_dialog_open
-            && !user_models_block_keys
-            && !operation_script_confirm_open
-            && !folder_background_confirm_open
-            && !registration_dialog_open
-            && !vlm_dialog_open
-            && !tagger_dialog_open
-            && self.dialog_escape_pressed(ctx);
+        let enter_pressed = !child_blocks_parent && self.dialog_enter_pressed(ctx);
+        let escape_pressed = !child_blocks_parent && child_escape;
 
         let dialog_started = crate::perf::is_enabled().then(std::time::Instant::now);
         let mut dialog_page = None;
@@ -4538,6 +4590,11 @@ impl App {
                 });
             });
 
+        let child_blocks_parent = child_blocks_parent || self.preferences_child_blocks_parent(ctx);
+        if let Some(state) = self.pref_state.as_mut() {
+            pages::draw_confirmations(ctx, state, child_escape);
+        }
+
         // A child can be requested after its renderer ran on the previous
         // pass. Discard parent click/close results even before egui's retained
         // modal layer can block an already-held pointer's release.
@@ -4615,25 +4672,18 @@ impl App {
             self.diagnostics_export.submit(ctx);
         }
 
-        // Opening confirmation owns the draft immediately, including the frame
-        // which created it; a title × / Enter / Escape may not close it meanwhile.
-        if self.agent_registration_dialog_open() {
+        self.submit_browser_integration_preferences(ctx);
+        // Existing and newly requested children own the entire pass, including
+        // a child that closes later below. Use the same boundary as the Window.
+        if child_blocks_parent || self.preferences_child_blocks_parent(ctx) {
             apply = false;
             cancel = false;
             open = true;
         }
-        self.submit_browser_integration_preferences(ctx);
-        // The child owns the opening AND closing frame. Parent key decisions
-        // were captured before the checkbox/button could create this modal.
         let script_confirmation = self
             .pref_state
             .as_ref()
             .and_then(|state| state.operation_script_confirmation);
-        if operation_script_confirm_open || script_confirmation.is_some() {
-            apply = false;
-            cancel = false;
-            open = true;
-        }
         if let Some(confirmation) = script_confirmation {
             let enter = self.dialog_enter_pressed(ctx);
             // The initiating frame's Escape belongs to the parent input that
@@ -4872,12 +4922,14 @@ impl App {
             self.operation_customize_state = Some(Box::new(state));
         }
 
+        let child_blocks_parent = self.show_operation_customize_discard_confirm;
         let mut open = true;
         let mut apply = false;
         let mut cancel = false;
         // Foreground IME or a transfer Modal owns these events before assignment capture.
-        let keyboard_capture_blocked =
-            self.ime_input_active(ctx) || self.preferences_transfer_dialog_open();
+        let keyboard_capture_blocked = child_blocks_parent
+            || self.ime_input_active(ctx)
+            || self.preferences_transfer_dialog_open();
         let content_rect = ctx.content_rect();
         let safe_rect = content_rect.shrink2(egui::vec2(24.0, 32.0));
         let safe_size = safe_rect.size().max(egui::vec2(360.0, 300.0));
@@ -4889,15 +4941,20 @@ impl App {
         egui::Window::new("操作カスタマイズ")
             .drag_area(egui::WindowDrag::Anywhere)
             .id(egui::Id::unique("operation_customize_dialog_v2"))
+            .close_button_enabled(!child_blocks_parent)
+            .movable(!child_blocks_parent)
             .open(&mut open)
             .collapsible(false)
-            .resizable(true)
+            .resizable(!child_blocks_parent)
             .default_pos(dialog_rect.min)
             .default_size(dialog_size)
             .min_size(min_dialog_size)
             .max_size(safe_size)
             .constrain_to(safe_rect)
             .show(ctx, |ui| {
+                if child_blocks_parent {
+                    super::modal_backdrop::disable_without_fade(ui);
+                }
                 let state = self.operation_customize_state.as_mut().unwrap();
 
                 draw_operation_customize_tabs(ui, state);
@@ -4983,6 +5040,11 @@ impl App {
             draw_mouse_gesture_recorder_dialog(ctx, state);
         }
 
+        if child_blocks_parent {
+            apply = false;
+            cancel = false;
+            open = true;
+        }
         let mut close_requested_this_frame = false;
         if apply {
             if let Some(state) = self.operation_customize_state.take() {
@@ -15244,3 +15306,11 @@ mod tests {
 #[cfg(test)]
 #[path = "preferences/spread_step_tests.rs"]
 mod spread_step_tests;
+
+#[cfg(test)]
+#[path = "preferences/addon_confirmation_test_support.rs"]
+pub(crate) mod addon_confirmation_test_support;
+
+#[cfg(test)]
+#[path = "preferences/child_confirmation_tests.rs"]
+mod child_confirmation_tests;

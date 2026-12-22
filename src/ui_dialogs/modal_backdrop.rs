@@ -1,4 +1,41 @@
 //! Native modal input boundary for resizable foreground windows.
+/// Remember the opening frame locally to this viewport, including sizing passes.
+/// Call with `active = false` when the confirmation closes or becomes modeless.
+pub(super) fn confirmation_was_open(ctx: &egui::Context, id: egui::Id, active: bool) -> bool {
+    let key = id.with(("confirmation_open_frame", ctx.viewport_id()));
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|data| {
+        if !active {
+            data.remove::<(u64, u64)>(key);
+            return false;
+        }
+        let (opened, seen) = data.get_temp_mut_or_insert_with::<(u64, u64)>(key, || (frame, frame));
+        if *seen != frame && seen.saturating_add(1) != frame {
+            *opened = frame;
+        }
+        *seen = frame;
+        *opened != frame
+    })
+}
+
+pub(super) fn confirmation_escape(
+    ctx: &egui::Context,
+    layer: egui::LayerId,
+    was_open: bool,
+    escape: bool,
+) -> bool {
+    if was_open
+        && escape
+        && ctx.input(|input| input.key_pressed(egui::Key::Escape))
+        && ctx.memory(|memory| memory.top_modal_layer() == Some(layer))
+    {
+        crate::app::App::consume_dialog_key(ctx, egui::Key::Escape);
+        true
+    } else {
+        false
+    }
+}
+
 pub(super) fn disable_without_fade(ui: &mut egui::Ui) {
     ui.visuals_mut().disabled_alpha = 1.0;
     ui.disable();
@@ -46,6 +83,34 @@ impl ModalWindow {
 mod stacking_tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn confirmation_escape_requires_a_retained_modal_layer() {
+        let ctx = egui::Context::default();
+        let layer = egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("confirmation_escape_requires_modal_test"),
+        );
+        let _ = ctx
+            .run_pass(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+                |ctx| {
+                    assert!(ctx.memory(|memory| memory.top_modal_layer().is_none()));
+                    assert!(!confirmation_escape(ctx, layer, true, true));
+                    assert!(ctx.input(|input| input.key_pressed(egui::Key::Escape)));
+                },
+            )
+            .drop_without_applying_deltas();
+    }
 
     #[test]
     fn opaque_disabled_contents_preserves_widget_paint_and_local_style() {

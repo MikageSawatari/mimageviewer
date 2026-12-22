@@ -2066,32 +2066,6 @@ pub(super) fn draw_favorite_view_state_section(ui: &mut egui::Ui, state: &mut Pr
             ui.small(message);
         }
     });
-
-    if state.favorite_view_state_clear_confirm_open {
-        let mut clear = false;
-        let mut cancel = false;
-        let response = egui::Modal::new(egui::Id::unique("favorite_view_state_clear_confirm"))
-            .show(ui.ctx(), |ui| {
-                ui.set_min_width(420.0);
-                ui.heading("お気に入りの表示状態をすべてクリアしますか？");
-                ui.label("お気に入り本体は削除されません。次回入ったときに改めて記憶します。");
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button("すべてクリア").clicked() {
-                        clear = true;
-                    }
-                    if ui.button("キャンセル").clicked() {
-                        cancel = true;
-                    }
-                });
-            });
-        if clear {
-            state.favorite_view_state_clear_requested = true;
-            state.favorite_view_state_clear_confirm_open = false;
-        } else if cancel || response.should_close() {
-            state.favorite_view_state_clear_confirm_open = false;
-        }
-    }
 }
 
 pub(super) fn draw_book_resume_meter_settings(
@@ -9080,55 +9054,6 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 state.trt_cache_delete_confirm_open = true;
             }
             // 確認ダイアログ
-            if state.trt_cache_delete_confirm_open {
-                let mut do_delete = false;
-                let mut do_cancel = false;
-                let mut window_open = state.trt_cache_delete_confirm_open;
-                let pack_total_mib = state.trt_pack_size_mib + state.trt_engine_cache_size_mib;
-                egui::Window::new("TensorRT パック削除の確認")
-                    .drag_area(egui::WindowDrag::Anywhere)
-                    .collapsible(false)
-                    .resizable(false)
-                    .open(&mut window_open)
-                    .show(ui.ctx(), |ui| {
-                        ui.label(format!(
-                            "TensorRT パック ({} MiB) を削除します。",
-                            pack_total_mib
-                        ));
-                        ui.label(
-                            "削除後は同じダイアログで「TensorRT パックをダウンロード」\n\
-                             ボタンが表示されます。再 DL に 5〜15 分かかります。",
-                        );
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("削除する").clicked() {
-                                do_delete = true;
-                            }
-                            if ui.button("キャンセル").clicked() {
-                                do_cancel = true;
-                            }
-                        });
-                    });
-                // 確認ダイアログの × でも閉じれるよう、open フラグを反映する。
-                // (`.open(&mut state.x.clone())` は clone 経由で書き戻しが届かないバグ)
-                state.trt_cache_delete_confirm_open = window_open;
-                if do_delete {
-                    // 実際の削除は App 側に委譲。理由:
-                    // - TRT worker pool が DLL を握ったままだと remove_dir_all が失敗する
-                    //   ため、lifecycle owner が全 request lease と background reaper の
-                    //   child shutdown 完了を待ってから削除する必要がある
-                    // - ai_backend = TensorRT のままだと削除完了後の AI 機能呼び出しで再 start して
-                    //   失敗 (= 削除直後の DLL 不在) → エラーダイアログが出る
-                    // → App 側で「disable → retire barrier → 背景削除 → DirectML 保存」を
-                    //   一括処理する
-                    state.uninstall_trt_pack_requested = true;
-                    // 実行を App/lifecycle owner が受理した後だけ projection を削除済みに
-                    // 更新する。modeless install と競合して拒否された場合は現在値を保つ。
-                    state.trt_cache_delete_confirm_open = false;
-                } else if do_cancel {
-                    state.trt_cache_delete_confirm_open = false;
-                }
-            }
         }
     }
 }
@@ -9402,49 +9327,6 @@ pub(super) fn page_editing_addon(ui: &mut egui::Ui, state: &mut PreferencesState
                 }
 
                 // 削除確認ダイアログ
-                if state.editing_addon_delete_confirm_open {
-                    let mut do_delete = false;
-                    let mut do_cancel = false;
-                    let mut window_open = state.editing_addon_delete_confirm_open;
-                    egui::Window::new("編集用追加ファイル削除の確認")
-                        .drag_area(egui::WindowDrag::Anywhere)
-                        .collapsible(false)
-                        .resizable(false)
-                        .open(&mut window_open)
-                        .show(ui.ctx(), |ui| {
-                            ui.label(format!(
-                                "編集用追加ファイル (約 {} MiB) を削除します。",
-                                state.editing_addon_size_mib
-                            ));
-                            ui.label(
-                                "削除してもユーザー追加フォントや保存済みの編集データは\n\
-                             消えません。再び必要になったらこのページから\n\
-                             再ダウンロードできます。",
-                            );
-                            ui.add_space(8.0);
-                            ui.horizontal(|ui| {
-                                if ui.button("削除する").clicked() {
-                                    do_delete = true;
-                                }
-                                if ui.button("キャンセル").clicked() {
-                                    do_cancel = true;
-                                }
-                            });
-                        });
-                    // × ボタンでも閉じれるよう open フラグを書き戻す。
-                    state.editing_addon_delete_confirm_open = window_open;
-                    if do_delete {
-                        state.uninstall_editing_addon_requested = true;
-                        // 表示も即「未導入」へ同期 (= App 側で実際に削除される)。
-                        state.editing_addon_status = AddonStatus::Missing;
-                        state.editing_addon_size_mib = 0;
-                        state.editing_addon_font_count = 0;
-                        state.editing_addon_subject_model.clear();
-                        state.editing_addon_delete_confirm_open = false;
-                    } else if do_cancel {
-                        state.editing_addon_delete_confirm_open = false;
-                    }
-                }
             }
             AddonStatus::Missing => {
                 ui.colored_label(egui::Color32::from_rgb(200, 160, 80), "未導入です");
@@ -10598,36 +10480,6 @@ fn draw_audio_normalize_cache_controls(ui: &mut egui::Ui, state: &mut Preference
     if let Some(msg) = state.audio_normalize_clear_result.as_deref() {
         ui.add_space(4.0);
         ui.label(egui::RichText::new(msg).small());
-    }
-
-    if state.audio_normalize_clear_confirm_open {
-        let mut open = true;
-        let entry_count = state.audio_normalize_entry_count;
-        egui::Window::new("音量ノーマライズ測定値のクリア")
-            .drag_area(egui::WindowDrag::Anywhere)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .show(ui.ctx(), |ui| {
-                ui.label(format!(
-                    "保存済みの音量ノーマライズ測定値 ({entry_count} 件) をすべて削除しますか？"
-                ));
-                ui.label("次回以降、必要な動画は再スキャンされます。");
-                ui.label("この操作は元に戻せません。");
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("クリア").clicked() {
-                        state.audio_normalize_clear_requested = true;
-                        state.audio_normalize_clear_confirm_open = false;
-                    }
-                    if ui.button("キャンセル").clicked() {
-                        state.audio_normalize_clear_confirm_open = false;
-                    }
-                });
-            });
-        if !open {
-            state.audio_normalize_clear_confirm_open = false;
-        }
     }
 }
 
@@ -18514,5 +18366,244 @@ mod plane_view_lens_tests {
                 crate::os_theme::ResolvedTheme::Dark,
             );
         }
+    }
+}
+
+/// Draw outside the parent contents: children keep their own enabled UI and lifetime.
+pub(super) fn draw_confirmations(ctx: &egui::Context, state: &mut PreferencesState, escape: bool) {
+    use crate::editing_addon::AddonStatus;
+
+    if state.favorite_view_state_clear_confirm_open {
+        let id = egui::Id::unique("favorite_view_state_clear_confirm");
+        let was_open = super::super::modal_backdrop::confirmation_was_open(ctx, id, true);
+        let escape = super::super::modal_backdrop::confirmation_escape(
+            ctx,
+            egui::LayerId::new(egui::Order::Foreground, id),
+            was_open,
+            escape,
+        );
+
+        let mut clear = false;
+        let mut cancel = false;
+        let response = egui::Modal::new(id).show(ctx, |ui| {
+            ui.set_min_width(420.0);
+            ui.heading("お気に入りの表示状態をすべてクリアしますか？");
+            ui.label("お気に入り本体は削除されません。次回入ったときに改めて記憶します。");
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("すべてクリア").clicked() {
+                    clear = true;
+                }
+                if ui.button("キャンセル").clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        if clear {
+            state.favorite_view_state_clear_requested = true;
+            state.favorite_view_state_clear_confirm_open = false;
+        } else if cancel || response.backdrop_response.clicked() || escape {
+            state.favorite_view_state_clear_confirm_open = false;
+        }
+    }
+    if !state.favorite_view_state_clear_confirm_open {
+        super::super::modal_backdrop::confirmation_was_open(
+            ctx,
+            egui::Id::unique("favorite_view_state_clear_confirm"),
+            false,
+        );
+    }
+
+    if state.trt_cache_delete_confirm_open {
+        let id = egui::Id::unique("preferences_trt_cache_delete_confirm_open");
+        let was_open = super::super::modal_backdrop::confirmation_was_open(ctx, id, true);
+        let modal = super::super::modal_backdrop::ModalWindow::new(id);
+        let backdrop_id = id.with("backdrop");
+        let escape = super::super::modal_backdrop::confirmation_escape(
+            ctx,
+            egui::LayerId::new(egui::Order::Foreground, backdrop_id),
+            was_open,
+            escape,
+        );
+        modal.show_backdrop(ctx, backdrop_id);
+
+        let mut do_delete = false;
+        let mut do_cancel = false;
+        let mut window_open = state.trt_cache_delete_confirm_open;
+        let pack_total_mib = state.trt_pack_size_mib + state.trt_engine_cache_size_mib;
+        modal
+            .window("TensorRT パック削除の確認")
+            .drag_area(egui::WindowDrag::Anywhere)
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut window_open)
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "TensorRT パック ({} MiB) を削除します。",
+                    pack_total_mib
+                ));
+                ui.label(
+                    "削除後は同じダイアログで「TensorRT パックをダウンロード」\n\
+                     ボタンが表示されます。再 DL に 5〜15 分かかります。",
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("削除する").clicked() {
+                        do_delete = true;
+                    }
+                    if ui.button("キャンセル").clicked() {
+                        do_cancel = true;
+                    }
+                });
+            });
+        if escape {
+            window_open = false;
+        }
+        // 確認ダイアログの × でも閉じれるよう、open フラグを反映する。
+        // (`.open(&mut state.x.clone())` は clone 経由で書き戻しが届かないバグ)
+        state.trt_cache_delete_confirm_open = window_open;
+        if do_delete {
+            // 実際の削除は App 側に委譲。理由:
+            // - TRT worker pool が DLL を握ったままだと remove_dir_all が失敗する
+            //   ため、lifecycle owner が全 request lease と background reaper の
+            //   child shutdown 完了を待ってから削除する必要がある
+            // - ai_backend = TensorRT のままだと削除完了後の AI 機能呼び出しで再 start して
+            //   失敗 (= 削除直後の DLL 不在) → エラーダイアログが出る
+            // → App 側で「disable → retire barrier → 背景削除 → DirectML 保存」を
+            //   一括処理する
+            state.uninstall_trt_pack_requested = true;
+            // 実行を App/lifecycle owner が受理した後だけ projection を削除済みに
+            // 更新する。modeless install と競合して拒否された場合は現在値を保つ。
+            state.trt_cache_delete_confirm_open = false;
+        } else if do_cancel {
+            state.trt_cache_delete_confirm_open = false;
+        }
+    }
+    if !state.trt_cache_delete_confirm_open {
+        super::super::modal_backdrop::confirmation_was_open(
+            ctx,
+            egui::Id::unique("preferences_trt_cache_delete_confirm_open"),
+            false,
+        );
+    }
+
+    if state.editing_addon_delete_confirm_open {
+        let id = egui::Id::unique("preferences_editing_addon_delete_confirm_open");
+        let was_open = super::super::modal_backdrop::confirmation_was_open(ctx, id, true);
+        let modal = super::super::modal_backdrop::ModalWindow::new(id);
+        let backdrop_id = id.with("backdrop");
+        let escape = super::super::modal_backdrop::confirmation_escape(
+            ctx,
+            egui::LayerId::new(egui::Order::Foreground, backdrop_id),
+            was_open,
+            escape,
+        );
+        modal.show_backdrop(ctx, backdrop_id);
+
+        let mut do_delete = false;
+        let mut do_cancel = false;
+        let mut window_open = state.editing_addon_delete_confirm_open;
+        modal
+            .window("編集用追加ファイル削除の確認")
+            .drag_area(egui::WindowDrag::Anywhere)
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut window_open)
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "編集用追加ファイル (約 {} MiB) を削除します。",
+                    state.editing_addon_size_mib
+                ));
+                ui.label(
+                    "削除してもユーザー追加フォントや保存済みの編集データは\n\
+                 消えません。再び必要になったらこのページから\n\
+                 再ダウンロードできます。",
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("削除する").clicked() {
+                        do_delete = true;
+                    }
+                    if ui.button("キャンセル").clicked() {
+                        do_cancel = true;
+                    }
+                });
+            });
+        if escape {
+            window_open = false;
+        }
+        // × ボタンでも閉じれるよう open フラグを書き戻す。
+        state.editing_addon_delete_confirm_open = window_open;
+        if do_delete {
+            state.uninstall_editing_addon_requested = true;
+            // 表示も即「未導入」へ同期 (= App 側で実際に削除される)。
+            state.editing_addon_status = AddonStatus::Missing;
+            state.editing_addon_size_mib = 0;
+            state.editing_addon_font_count = 0;
+            state.editing_addon_subject_model.clear();
+            state.editing_addon_delete_confirm_open = false;
+        } else if do_cancel {
+            state.editing_addon_delete_confirm_open = false;
+        }
+    }
+    if !state.editing_addon_delete_confirm_open {
+        super::super::modal_backdrop::confirmation_was_open(
+            ctx,
+            egui::Id::unique("preferences_editing_addon_delete_confirm_open"),
+            false,
+        );
+    }
+
+    if state.audio_normalize_clear_confirm_open {
+        let id = egui::Id::unique("preferences_audio_normalize_clear_confirm_open");
+        let was_open = super::super::modal_backdrop::confirmation_was_open(ctx, id, true);
+        let modal = super::super::modal_backdrop::ModalWindow::new(id);
+        let backdrop_id = id.with("backdrop");
+        let escape = super::super::modal_backdrop::confirmation_escape(
+            ctx,
+            egui::LayerId::new(egui::Order::Foreground, backdrop_id),
+            was_open,
+            escape,
+        );
+        modal.show_backdrop(ctx, backdrop_id);
+
+        let mut open = true;
+        let entry_count = state.audio_normalize_entry_count;
+        modal
+            .window("音量ノーマライズ測定値のクリア")
+            .drag_area(egui::WindowDrag::Anywhere)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "保存済みの音量ノーマライズ測定値 ({entry_count} 件) をすべて削除しますか？"
+                ));
+                ui.label("次回以降、必要な動画は再スキャンされます。");
+                ui.label("この操作は元に戻せません。");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("クリア").clicked() {
+                        state.audio_normalize_clear_requested = true;
+                        state.audio_normalize_clear_confirm_open = false;
+                    }
+                    if ui.button("キャンセル").clicked() {
+                        state.audio_normalize_clear_confirm_open = false;
+                    }
+                });
+            });
+        if escape {
+            open = false;
+        }
+        if !open {
+            state.audio_normalize_clear_confirm_open = false;
+        }
+    }
+    if !state.audio_normalize_clear_confirm_open {
+        super::super::modal_backdrop::confirmation_was_open(
+            ctx,
+            egui::Id::unique("preferences_audio_normalize_clear_confirm_open"),
+            false,
+        );
     }
 }

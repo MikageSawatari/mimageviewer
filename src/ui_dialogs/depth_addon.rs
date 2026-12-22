@@ -775,3 +775,43 @@ mod footprint_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod confirmation_input_tests {
+    use super::*;
+
+    #[test]
+    fn addon_confirmation_app_handler_phase_table() {
+        for phase in [
+            Dialog::Confirm,
+            Dialog::RemoveConfirm,
+            Dialog::Checking,
+            Dialog::Running,
+            Dialog::Done,
+            Dialog::Cancelled,
+            Dialog::Error("failure".into()),
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            app.depth_setup.dialog = Some(OwnedDialog::preferences(phase));
+            let blocking = app.depth_setup.modal_open();
+            crate::ui_dialogs::preferences::addon_confirmation_test_support::assert_input_boundary(
+                app,
+                App::show_depth_addon_dialog,
+                |app| app.depth_setup.modal_open(),
+                blocking,
+            );
+        }
+    }
+    #[test]
+    fn addon_confirmation_on_other_display_does_not_block_preferences() {
+        let mut app = crate::app::setup_app_for_test();
+        app.depth_setup.dialog = Some(OwnedDialog::preferences(Dialog::Confirm));
+        app.fullscreen_idx = Some(0);
+        crate::ui_dialogs::preferences::addon_confirmation_test_support::assert_input_boundary(
+            app,
+            |_, _| {},
+            |app| app.depth_setup.modal_open(),
+            false,
+        );
+    }
+}

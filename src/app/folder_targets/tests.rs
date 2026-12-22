@@ -1046,6 +1046,163 @@ fn folder_targets_escape_cancels_only_its_owner_and_does_not_close_later_progres
     }
 }
 
+// Use the production handler order and inspect each individual pass. Previously
+// the child disappeared before preferences read the same Escape/Enter event.
+#[test]
+fn ui66_early_dialog_keys_do_not_apply_or_close_preferences() {
+    use crate::auto_tag_job::{AutoTagActivity, AutoTagRemovalPhase};
+    use crate::ui_dialogs::caption_delete::CaptionDeleteState;
+    use crate::ui_dialogs::transcript_delete::TranscriptDeleteState;
+
+    for dialog in 0..4 {
+        for key in [egui::Key::Escape, egui::Key::Enter] {
+            if dialog != 0 && key == egui::Key::Enter {
+                continue;
+            }
+            for modifiers in [egui::Modifiers::NONE, egui::Modifiers::CTRL] {
+                let mut app = crate::app::setup_app_for_test();
+                app.show_preferences = true;
+                app.show_search_bar = true;
+                app.search_query = "keep search".into();
+                let ctx = egui::Context::default();
+                crate::ui_fonts::configure_fonts(&ctx);
+                crate::ime_focus::install_ime_input_policy(&ctx);
+                ctx.options_mut(|options| options.max_passes = 1.try_into().unwrap());
+                let frame = |app: &mut crate::app::AppTestEnvForTest, events| {
+                    ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(1093.0, 900.0),
+                            )),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            let ctx = ui.ctx();
+                            let mut claim =
+                                super::super::pinned_search::EscapeClaim::for_frame(app);
+                            app.show_caption_delete_dialog(ctx);
+                            app.show_folder_target_dialog(ctx);
+                            app.show_auto_tag_removal_dialog(ctx);
+                            app.show_transcript_delete_dialog(ctx);
+                            app.show_preferences_dialog(ctx);
+                            app.route_search_escape(ctx, None, &mut claim);
+                        },
+                    )
+                    .drop_without_applying_deltas();
+                };
+                frame(&mut app, vec![]);
+                let live = app.settings.gpu_memory_percent;
+                let edited = if live == 25 { 50 } else { 25 };
+                app.pref_state.as_mut().unwrap().settings.gpu_memory_percent = edited;
+                match dialog {
+                    0 => {
+                        app.folder_target_request = Some(confirm(
+                            FolderTargetPurpose::Caption,
+                            vec![PathBuf::from("fixture.png")].into(),
+                        ));
+                    }
+                    1 => {
+                        app.auto_tag = Some(Box::new(AutoTagActivity::Removing {
+                            phase: AutoTagRemovalPhase::Confirm {
+                                keys: vec!["fixture".into()],
+                                count: 1,
+                            },
+                        }));
+                    }
+                    2 => {
+                        app.caption_delete = Some(CaptionDeleteState::Confirm {
+                            keys: vec!["fixture".into()],
+                            ok: 1,
+                            failed: 0,
+                        });
+                    }
+                    _ => {
+                        app.transcript_delete = Some(TranscriptDeleteState::Confirm {
+                            keys: vec!["fixture".into()],
+                            ok: 1,
+                            failed: 0,
+                        });
+                    }
+                }
+                for _ in 0..3 {
+                    frame(&mut app, vec![]);
+                }
+                frame(
+                    &mut app,
+                    vec![egui::Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    }],
+                );
+                assert!(app.show_preferences, "dialog={dialog}, key={key:?}");
+                assert!(!app.show_preferences_discard_confirm);
+                assert_eq!(app.settings.gpu_memory_percent, live);
+                assert_eq!(
+                    app.pref_state.as_ref().unwrap().settings.gpu_memory_percent,
+                    edited,
+                );
+                assert!(app.show_search_bar);
+                assert_eq!(app.search_query, "keep search");
+                assert!(!ctx.input(|input| input.key_pressed(key)));
+                if key == egui::Key::Escape {
+                    assert!(app.folder_target_request.is_none());
+                    assert!(app.auto_tag.is_none());
+                    assert!(app.caption_delete.is_none());
+                    assert!(app.transcript_delete.is_none());
+                } else {
+                    assert!(app.folder_target_request.is_some());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ui66_deleting_handlers_leave_unaccepted_escape_for_its_owner() {
+    use crate::auto_tag_job::{AutoTagActivity, AutoTagRemovalPhase};
+    use crate::ui_dialogs::caption_delete::CaptionDeleteState;
+    use crate::ui_dialogs::transcript_delete::TranscriptDeleteState;
+
+    let mut app = crate::app::setup_app_for_test();
+    app.auto_tag = Some(Box::new(AutoTagActivity::Removing {
+        phase: AutoTagRemovalPhase::Deleting,
+    }));
+    app.caption_delete = Some(CaptionDeleteState::Deleting {
+        rx: mpsc::channel().1,
+    });
+    app.transcript_delete = Some(TranscriptDeleteState::Deleting {
+        rx: mpsc::channel().1,
+    });
+    let ctx = egui::Context::default();
+    ctx.run_ui(
+        egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            }],
+            ..Default::default()
+        },
+        |ui| {
+            app.show_auto_tag_removal_dialog(ui.ctx());
+            app.show_caption_delete_dialog(ui.ctx());
+            app.show_transcript_delete_dialog(ui.ctx());
+            assert!(ui.input(|input| input.key_pressed(egui::Key::Escape)));
+        },
+    )
+    .drop_without_applying_deltas();
+    assert!(app.auto_tag.is_some());
+    assert!(app.caption_delete.is_some());
+    assert!(app.transcript_delete.is_some());
+}
+
 mod gpu_tests {
     use super::*;
     #[test]

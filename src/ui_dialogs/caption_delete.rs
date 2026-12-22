@@ -221,6 +221,9 @@ impl App {
         };
         let escape = !matches!(state, CaptionDeleteState::Deleting { .. })
             && self.dialog_escape_pressed(ctx);
+        if escape {
+            Self::consume_dialog_key(ctx, egui::Key::Escape);
+        }
         match draw_caption_delete_dialog(ctx, state, escape) {
             ConfirmationAction::Delete => self.confirm_caption_deletion(ctx),
             ConfirmationAction::Cancel => self.caption_delete = None,

@@ -38,6 +38,10 @@ impl Default for HqSetup {
 }
 
 impl HqSetup {
+    pub(crate) fn modal_open(&self) -> bool {
+        matches!(self.dialog, Some(Phase::Confirm))
+    }
+
     pub(crate) fn admission(&self) -> hq::Admission {
         self.admission
     }
@@ -770,5 +774,31 @@ mod tests {
         app.poll_hq_model_setup(&ctx);
         assert_eq!(app.feedback_toasts_for_test.len(), 1);
         assert_eq!(app.feedback_toasts_for_test[0].0, hq::VERIFICATION_NOTICE);
+    }
+}
+
+#[cfg(test)]
+mod confirmation_input_tests {
+    use super::*;
+
+    #[test]
+    fn addon_confirmation_app_handler_phase_table() {
+        for phase in [
+            Phase::Confirm,
+            Phase::Running,
+            Phase::Done,
+            Phase::Cancelled,
+            Phase::Error("failure".into()),
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            app.hq_setup.dialog = Some(phase);
+            let blocking = app.hq_setup.modal_open();
+            crate::ui_dialogs::preferences::addon_confirmation_test_support::assert_input_boundary(
+                app,
+                App::show_hq_model_setup,
+                |app| app.hq_setup.modal_open(),
+                blocking,
+            );
+        }
     }
 }

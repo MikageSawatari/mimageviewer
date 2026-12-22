@@ -4016,7 +4016,7 @@ JPEG 圧縮で発生するブロックノイズ・モスキートノイズを AI
 ONNX Runtime + DirectML EP でタイル分割 4x アップスケールを実行。
 環境設定「全体設定」の `ai_feature_mode` で利用範囲を選ぶ:
 
-- `disabled`: 低スペック環境向け。AI アップスケール / AI ノイズ除去を実行しない。
+- `disabled`: 低スペック向け。AI の拡大・ノイズ除去・着色と白黒漫画モデルを使わない。
   表示が重い環境ではこの設定を推奨する
 - `light`: 軽め。自動判別は漫画を `Real-CUGAN 4x conservative`、
   それ以外を `Real-ESR General V3` に振り分ける。手動選択もこの 2 モデルに制限し、

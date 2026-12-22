@@ -3867,7 +3867,7 @@ impl UiFontSettings {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum AiFeatureMode {
-    /// AI アップスケール / AI ノイズ除去を実行しない。
+    /// AI アップスケール・ノイズ除去・白黒漫画モデル・AI 着色を実行しない。
     Disabled,
     /// 高速汎用 + 漫画トーン保持のみ。ノイズ除去は実行しない。
     #[default]
@@ -3888,7 +3888,7 @@ impl AiFeatureMode {
     pub fn description(self) -> &'static str {
         match self {
             Self::Disabled => {
-                "低スペック環境向け。AI アップスケールと AI ノイズ除去を実行しません。"
+                "低スペック向け。AI の拡大・ノイズ除去・着色と白黒漫画モデルを使いません。"
             }
             Self::Light => "軽め。高速汎用・漫画トーン保持モデルと AI 着色 (V6) を使えます。",
             Self::HighQuality => {

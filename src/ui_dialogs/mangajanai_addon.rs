@@ -959,3 +959,59 @@ mod footprint_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod confirmation_input_tests {
+    use super::*;
+
+    #[test]
+    fn addon_confirmation_app_handler_phase_table() {
+        for target in [AddonKind::MangaJaNai, AddonKind::MangaJaNaiTrt] {
+            for phase in [
+                Phase::Checking,
+                Phase::Index {
+                    rx: mpsc::channel().1,
+                    cancel: Arc::new(AtomicBool::new(false)),
+                },
+                Phase::Confirm { bytes: 123 },
+                Phase::ReaddConfirm,
+                Phase::RemoveConfirm,
+                Phase::Running,
+                Phase::Done,
+                Phase::Cancelled,
+                Phase::Error("failure".into()),
+            ] {
+                let mut app = crate::app::setup_app_for_test();
+                app.mangajanai_setup.dialog = Some(Dialog {
+                    owner: None,
+                    target,
+                    phase,
+                });
+                let blocking = app.mangajanai_setup.modal_open();
+                crate::ui_dialogs::preferences::addon_confirmation_test_support::assert_input_boundary(
+                    app,
+                    App::show_mangajanai_addon_dialog,
+                    |app| app.mangajanai_setup.modal_open(),
+                    blocking,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn addon_confirmation_on_other_display_does_not_block_preferences() {
+        let mut app = crate::app::setup_app_for_test();
+        app.mangajanai_setup.dialog = Some(Dialog {
+            owner: None,
+            target: AddonKind::MangaJaNai,
+            phase: Phase::Confirm { bytes: 123 },
+        });
+        app.fullscreen_idx = Some(0);
+        crate::ui_dialogs::preferences::addon_confirmation_test_support::assert_input_boundary(
+            app,
+            |_, _| {},
+            |app| app.mangajanai_setup.modal_open(),
+            false,
+        );
+    }
+}

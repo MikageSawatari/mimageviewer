@@ -72,6 +72,10 @@ pub struct EditingAddonInstallState {
 }
 
 impl EditingAddonInstallState {
+    pub(crate) fn modal_open(&self) -> bool {
+        self.phase == EditingAddonPhase::Confirm
+    }
+
     /// 新規インストールセッションを Confirm フェーズで開始。
     pub fn new() -> Self {
         Self {
@@ -538,6 +542,37 @@ mod footprint_tests {
             harness.run();
             assert!(harness.state().1);
             assert!(harness.state().0.handle.is_none());
+        }
+    }
+}
+
+#[cfg(test)]
+mod confirmation_input_tests {
+    use super::*;
+
+    #[test]
+    fn addon_confirmation_app_handler_phase_table() {
+        for phase in [
+            EditingAddonPhase::Confirm,
+            EditingAddonPhase::Running,
+            EditingAddonPhase::Done,
+            EditingAddonPhase::Error("failure".into()),
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            let mut state = EditingAddonInstallState::new();
+            state.phase = phase;
+            let blocking = state.modal_open();
+            app.editing_addon_install_state = Some(state);
+            crate::ui_dialogs::preferences::addon_confirmation_test_support::assert_input_boundary(
+                app,
+                App::show_editing_addon_dialog,
+                |app| {
+                    app.editing_addon_install_state
+                        .as_ref()
+                        .is_some_and(|state| state.modal_open())
+                },
+                blocking,
+            );
         }
     }
 }

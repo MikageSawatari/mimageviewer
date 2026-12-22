@@ -1812,3 +1812,59 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod confirmation_input_tests {
+    use super::*;
+
+    #[test]
+    fn addon_confirmation_app_handler_phase_table() {
+        for model in [AiColorizeInputKind::Sana, AiColorizeInputKind::LightV6] {
+            for phase in [
+                Phase::Checking,
+                Phase::Index {
+                    rx: mpsc::channel().1,
+                    cancel: Arc::new(AtomicBool::new(false)),
+                },
+                Phase::Confirm { bytes: 123 },
+                Phase::ReaddConfirm,
+                Phase::RemoveConfirm,
+                Phase::Running,
+                Phase::Done,
+                Phase::Cancelled,
+                Phase::Error("failure".into()),
+            ] {
+                let mut app = crate::app::setup_app_for_test();
+                app.sana_colorize_setup.dialog = Some(Dialog {
+                    owner: None,
+                    model,
+                    phase,
+                });
+                let blocking = app.sana_colorize_setup.modal_open();
+                crate::ui_dialogs::preferences::addon_confirmation_test_support::assert_input_boundary(
+                    app,
+                    App::show_sana_colorize_setup,
+                    |app| app.sana_colorize_setup.modal_open(),
+                    blocking,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn addon_confirmation_on_other_display_does_not_block_preferences() {
+        let mut app = crate::app::setup_app_for_test();
+        app.sana_colorize_setup.dialog = Some(Dialog {
+            owner: None,
+            model: AiColorizeInputKind::Sana,
+            phase: Phase::Confirm { bytes: 123 },
+        });
+        app.fullscreen_idx = Some(0);
+        crate::ui_dialogs::preferences::addon_confirmation_test_support::assert_input_boundary(
+            app,
+            |_, _| {},
+            |app| app.sana_colorize_setup.modal_open(),
+            false,
+        );
+    }
+}
