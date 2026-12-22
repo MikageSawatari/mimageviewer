@@ -92,86 +92,131 @@ fn draw_window(
                     action.submit = top && should_submit(input_focused, enter, clicked);
                 });
             });
-            // Reserve the two actual fixed rows below the results.
-            let row = ui
-                .spacing()
-                .interact_size
-                .y
-                .max(ui.text_style_height(&egui::TextStyle::Body));
             let caution = matches!(mode, crate::help_ask::Mode::Chat)
                 && !result.is_some_and(|r| r.status == crate::help_ask::AnswerStatus::QuestionFailed);
-            let caution_text = "答えはマニュアルの抜粋から AI が作ったもので、誤りがあり得ます。";
-            let caution_height = if caution { ui.fonts_mut(|f| f.layout(caution_text.into(), egui::TextStyle::Body.resolve(ui.style()), ui.visuals().weak_text_color(), ui.available_width())).size().y + ui.spacing().item_spacing.y } else { 0.0 };
-            let reserved = row * 2.0 + ui.spacing().item_spacing.y * 3.0 + caution_height;
-            let height = (ui.available_height() - reserved).max(row);
-            egui::ScrollArea::vertical()
-                .id_salt("help_ask_results")
-                .auto_shrink([false, false])
-                .max_height(height)
-                .show(ui, |ui| {
-                    match phase {
-                        HelpAskPhase::Preparing | HelpAskPhase::PreparingWithQuestion { .. } => {
-                            if matches!(mode, crate::help_ask::Mode::Chat) {
-                                ui.label("AI を準備しています… 初めては 1 分ほどかかります");
-                            } else { ui.label("マニュアルを準備しています…"); }
-                        }
-                        HelpAskPhase::Working { .. } => {
-                            if matches!(mode, crate::help_ask::Mode::Chat) {
-                                ui.label("マニュアルから答えを作っています…");
-                            } else { ui.label("マニュアルを探しています…"); }
-                        }
-                        HelpAskPhase::Idle => {}
-                    }
-                    if let Some(result) = result {
-                        let declined = matches!(result.status, crate::help_ask::AnswerStatus::ModelDeclined | crate::help_ask::AnswerStatus::NoCitation | crate::help_ask::AnswerStatus::NoExcerpts);
-                        if let Some(answer) = &result.answer { ui.label(answer); }
-                        if declined {
-                            ui.label("マニュアルに、はっきりした答えが見つかりませんでした。近い場所:");
-                        }
-                        if result.places.is_empty() && !declined {
-                            ui.label("マニュアルに、近い場所が見つかりませんでした");
-                            manual_link(
-                                ui,
-                                "トラブルシューティング",
-                                "troubleshooting.html",
-                                None,
-                                open_url,
-                            );
-                            manual_link(ui, "よくある質問", "faq.html", None, open_url);
-                        } else if !result.places.is_empty() {
-                            ui.heading("マニュアルの場所");
-                            for place in &result.places {
-                                if ui
-                                    .link(format!(
-                                        "{} > {}",
-                                        place.page.title, place.section.heading
-                                    ))
-                                    .clicked()
-                                {
-                                    open_url(&crate::help_ask::place_url(place));
-                                }
-                            }
-                        }
-                        if declined {
-                            manual_link(ui, "トラブルシューティング", "troubleshooting.html", None, open_url);
-                            manual_link(ui, "よくある質問", "faq.html", None, open_url);
-                        }
-                    }
-                });
-            if caution { ui.weak(caution_text); }
-            manual_link(
-                ui,
-                "詳しく知りたいとき: AI アプリと mIV を連携する",
-                "tut-ai-integration.html",
-                None,
-                open_url,
+            // Measure the actual vertical footer at this width, including wrapping.
+            // Its disabled, invisible widgets cannot trigger actions or open links.
+            let footer_height = {
+                let mut measure = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("help_ask_footer_measure")
+                        .max_rect(ui.available_rect_before_wrap())
+                        .layout(egui::Layout::top_down(egui::Align::Min))
+                        .invisible(),
+                );
+                draw_footer(&mut measure, caution, &mut |_| {});
+                measure.min_rect().height()
+            };
+            // Allocate the measured footer from the bottom first. The result area
+            // receives only the remainder, so its content cannot push the footer
+            // down and feed a larger content size back into Window's Resize.
+            // Keep a usable scroll track, strictly longer than its minimum handle.
+            let results_min_height = 64.0_f32.max(
+                ui.spacing().scroll.handle_min_length + ui.spacing().interact_size.y.max(1.0),
             );
-            if ui.button("閉じる").clicked() {
-                action.close = true;
-            }
+            let mut body_size = ui.available_size();
+            body_size.y = body_size.y.max(
+                footer_height + ui.spacing().item_spacing.y + results_min_height,
+            );
+            // This minimum depends only on width/style/content, never on the old
+            // window height. Too-small windows expand once to fit it. If even the
+            // screen/max_height cannot fit, preserve usable controls rather than
+            // overlapping them or creating an unsafe scrollbar (egui permits
+            // content-driven expansion beyond Resize's maximum).
+            ui.allocate_ui_with_layout(
+                body_size,
+                egui::Layout::bottom_up(egui::Align::Min),
+                |ui| {
+                    let (_, footer_rect) =
+                        ui.allocate_space(egui::vec2(ui.available_width(), footer_height));
+                    ui.allocate_ui_with_layout(
+                        ui.available_size(),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("help_ask_results")
+                                .auto_shrink([false, false])
+                                .min_scrolled_height(results_min_height)
+                                .max_height(ui.available_height())
+                                .show(ui, |ui| {
+                                    match phase {
+                                        HelpAskPhase::Preparing | HelpAskPhase::PreparingWithQuestion { .. } => {
+                                            if matches!(mode, crate::help_ask::Mode::Chat) {
+                                                ui.label("AI を準備しています… 初めては 1 分ほどかかります");
+                                            } else { ui.label("マニュアルを準備しています…"); }
+                                        }
+                                        HelpAskPhase::Working { .. } => {
+                                            if matches!(mode, crate::help_ask::Mode::Chat) {
+                                                ui.label("マニュアルから答えを作っています…");
+                                            } else { ui.label("マニュアルを探しています…"); }
+                                        }
+                                        HelpAskPhase::Idle => {}
+                                    }
+                                    if let Some(result) = result {
+                                        let declined = matches!(result.status, crate::help_ask::AnswerStatus::ModelDeclined | crate::help_ask::AnswerStatus::NoCitation | crate::help_ask::AnswerStatus::NoExcerpts);
+                                        if let Some(answer) = &result.answer { ui.label(answer); }
+                                        if declined {
+                                            ui.label("マニュアルに、はっきりした答えが見つかりませんでした。近い場所:");
+                                        }
+                                        if result.places.is_empty() && !declined {
+                                            ui.label("マニュアルに、近い場所が見つかりませんでした");
+                                            manual_link(
+                                                ui,
+                                                "トラブルシューティング",
+                                                "troubleshooting.html",
+                                                None,
+                                                open_url,
+                                            );
+                                            manual_link(ui, "よくある質問", "faq.html", None, open_url);
+                                        } else if !result.places.is_empty() {
+                                            ui.heading("マニュアルの場所");
+                                            for place in &result.places {
+                                                if ui
+                                                    .link(format!(
+                                                        "{} > {}",
+                                                        place.page.title, place.section.heading
+                                                    ))
+                                                    .clicked()
+                                                {
+                                                    open_url(&crate::help_ask::place_url(place));
+                                                }
+                                            }
+                                        }
+                                        if declined {
+                                            manual_link(ui, "トラブルシューティング", "troubleshooting.html", None, open_url);
+                                            manual_link(ui, "よくある質問", "faq.html", None, open_url);
+                                        }
+                                    }
+                                });
+                        },
+                    );
+                    // Keep widget traversal in visual order: results, then footer.
+                    let mut footer = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt("help_ask_footer")
+                            .max_rect(footer_rect)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                    );
+                    action.close |= draw_footer(&mut footer, caution, open_url);
+                },
+            );
         });
     action.close |= !open;
     action
+}
+
+fn draw_footer(ui: &mut egui::Ui, caution: bool, open_url: &mut dyn FnMut(&str)) -> bool {
+    if caution {
+        ui.weak("答えはマニュアルの抜粋から AI が作ったもので、誤りがあり得ます。");
+    }
+    manual_link(
+        ui,
+        "詳しく知りたいとき: AI アプリと mIV を連携する",
+        "tut-ai-integration.html",
+        None,
+        open_url,
+    );
+    ui.button("閉じる").clicked()
 }
 
 fn should_submit(input_focused: bool, enter: bool, clicked: bool) -> bool {
@@ -551,8 +596,451 @@ mod revision_render_tests {
             ..Default::default()
         }
     }
+
     #[test]
-    fn help_question_failed_omits_caution_and_reserved_height() {
+    fn help_window_height_stable_while_pointer_moves() {
+        use crate::help_ask::{AnswerStatus, Mode};
+
+        let window_id = egui::Id::unique("help_ask_window");
+        let mut failures = Vec::new();
+        for size in [egui::vec2(1093.0, 614.0), egui::vec2(1920.0, 1080.0)] {
+            for mode in [
+                Mode::Chat,
+                Mode::SearchOnly(None),
+                Mode::SearchOnly(Some(SearchOnlyReason::ModelMissing)),
+            ] {
+                for phase in [HelpAskPhase::Idle, HelpAskPhase::Preparing] {
+                    for result_kind in ["none", "answer_and_places", "question_failed"] {
+                        let result = match result_kind {
+                            "none" => None,
+                            "answer_and_places" => {
+                                let mut result = result(AnswerStatus::Answer);
+                                result.answer =
+                                    Some("ヘルプメニューからマニュアルを開けます。".into());
+                                Some(result)
+                            }
+                            "question_failed" => Some(result(AnswerStatus::QuestionFailed)),
+                            _ => unreachable!(),
+                        };
+                        // Reproduce the empty question without App/session/worker state.
+                        let mut input = String::new();
+                        let mut h = crate::test_ui::builder()
+                            .with_context_setup(crate::ui_fonts::configure_fonts)
+                            .with_size(size)
+                            .build_ui(|ui| {
+                                draw_window(
+                                    ui.ctx(),
+                                    &mut input,
+                                    &phase,
+                                    result.as_ref(),
+                                    mode,
+                                    false,
+                                    false,
+                                    &mut |_| {},
+                                );
+                            });
+                        // Allow initial sizing/font passes, but do not run until idle:
+                        // waiting for convergence could hide growth up to the screen limit.
+                        h.run_steps(4);
+                        let initial = h
+                            .ctx
+                            .memory(|m| m.area_rect(window_id))
+                            .expect("help window must be present");
+                        let mut heights = vec![initial.height()];
+                        for frame in 0..40 {
+                            // Stay inside the body, away from the title/resize handles.
+                            // One distinct move and one step per observed frame.
+                            let pointer = initial.min
+                                + egui::vec2(120.0 + frame as f32, 120.0 + frame as f32 * 0.5);
+                            assert!(initial.contains(pointer));
+                            h.event(egui::Event::PointerMoved(pointer));
+                            h.run_steps(1);
+                            let rect = h
+                                .ctx
+                                .memory(|m| m.area_rect(window_id))
+                                .expect("pointer movement must not close the help window");
+                            heights.push(rect.height());
+                        }
+                        if heights
+                            .iter()
+                            .any(|height| (height - heights[0]).abs() > 0.5)
+                        {
+                            // Finish the whole matrix so a single run reports all failures.
+                            failures.push(format!(
+                                "screen={size:?}, mode={mode:?}, phase={phase:?}, \
+                                 result={result_kind}: heights (baseline, then 40 moves)={heights:?}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "help window height changed without resizing:\n{}",
+            failures.join("\n")
+        );
+    }
+
+    #[test]
+    fn help_long_results_scroll_without_moving_fixed_controls() {
+        for size in [egui::vec2(1093.0, 614.0), egui::vec2(1920.0, 1080.0)] {
+            for mode in [
+                crate::help_ask::Mode::Chat,
+                crate::help_ask::Mode::SearchOnly(None),
+                crate::help_ask::Mode::SearchOnly(Some(SearchOnlyReason::ModelMissing)),
+            ] {
+                let mut result = result(crate::help_ask::AnswerStatus::Answer);
+                result.answer = Some("マニュアルの長い答えです。\n".repeat(200));
+                let mut input = String::new();
+                let mut h = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(size)
+                    .build_ui(|ui| {
+                        draw_window(
+                            ui.ctx(),
+                            &mut input,
+                            &HelpAskPhase::Idle,
+                            Some(&result),
+                            mode,
+                            false,
+                            false,
+                            &mut |_| {},
+                        );
+                    });
+                h.run_steps(6);
+                let input_rect = h
+                    .get_by_role_and_label(
+                        egui::accesskit::Role::TextInput,
+                        "知りたいことを書いてください",
+                    )
+                    .rect();
+                let labels = [
+                    "質問する",
+                    "詳しく知りたいとき: AI アプリと mIV を連携する",
+                    "閉じる",
+                ];
+                let fixed: Vec<_> = labels
+                    .iter()
+                    .map(|label| h.get_by_label(label).rect())
+                    .collect();
+                let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+                assert!(bounds.contains_rect(input_rect));
+                for rect in &fixed {
+                    assert!(bounds.contains_rect(*rect), "{size:?}, {mode:?}: {rect:?}");
+                }
+                let caution = h
+                    .query_by_label(
+                        "答えはマニュアルの抜粋から AI が作ったもので、誤りがあり得ます。",
+                    )
+                    .map(|node| node.rect());
+                if let Some(rect) = caution {
+                    assert!(bounds.contains_rect(rect));
+                }
+                let footer_top = caution.map_or(fixed[1].top(), |rect| rect.top());
+                let place_before = h.get_by_label("help > basis").rect();
+                h.event(egui::Event::PointerMoved(egui::pos2(
+                    fixed[1].center().x,
+                    (fixed[0].bottom() + footer_top) * 0.5,
+                )));
+                h.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -100000.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                });
+                h.run_steps(32);
+                let place_after = h.get_by_label("help > basis").rect();
+                assert!(place_after.top() < place_before.top());
+                assert!(bounds.contains_rect(place_after));
+                assert!(place_after.bottom() <= footer_top);
+                assert_eq!(
+                    h.get_by_role_and_label(
+                        egui::accesskit::Role::TextInput,
+                        "知りたいことを書いてください",
+                    )
+                    .rect(),
+                    input_rect
+                );
+                for (label, before) in labels.iter().zip(&fixed) {
+                    assert_eq!(
+                        h.get_by_label(label).rect(),
+                        *before,
+                        "{size:?}, {mode:?}: {label}"
+                    );
+                }
+            }
+        }
+    }
+
+    fn drag_help_pointer(h: &mut egui_kittest::Harness<'_, ()>, from: egui::Pos2, to: egui::Pos2) {
+        h.hover_at(from);
+        h.run_steps(2);
+        h.event(egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(1);
+        h.event(egui::Event::PointerMoved(to));
+        h.run_steps(3);
+        h.event(egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(8);
+    }
+
+    fn assert_help_minimum_layout(
+        h: &egui_kittest::Harness<'_, ()>,
+        chat: bool,
+        case: &str,
+    ) -> egui::Rect {
+        let window = h
+            .ctx
+            .memory(|m| m.area_rect(egui::Id::unique("help_ask_window")))
+            .unwrap();
+        let input = h
+            .get_by_role_and_label(
+                egui::accesskit::Role::TextInput,
+                "知りたいことを書いてください",
+            )
+            .rect();
+        let submit = h.get_by_label("質問する").rect();
+        // egui registers the full vertical track as the ScrollBar response.
+        let bar = h.get_by_role(egui::accesskit::Role::ScrollBar).rect();
+        let link = h
+            .get_by_label("詳しく知りたいとき: AI アプリと mIV を連携する")
+            .rect();
+        let close = h.get_by_label("閉じる").rect();
+        let mut footer = vec![link, close];
+        if chat {
+            footer.insert(
+                0,
+                h.get_by_label("答えはマニュアルの抜粋から AI が作ったもので、誤りがあり得ます。")
+                    .rect(),
+            );
+        } else {
+            let settings = h.get_by_label("設定を開く").rect();
+            assert!(
+                settings.bottom() <= input.top(),
+                "{case}: settings={settings:?}, input={input:?}"
+            );
+            assert!(
+                window.contains_rect(settings),
+                "{case}: settings={settings:?}, window={window:?}"
+            );
+        }
+        assert!(
+            input.bottom() <= bar.top() && submit.bottom() <= bar.top(),
+            "{case}: input={input:?}, submit={submit:?}, bar={bar:?}"
+        );
+        assert!(
+            bar.bottom() <= footer[0].top(),
+            "{case}: bar={bar:?}, footer={footer:?}"
+        );
+        assert!(
+            footer
+                .windows(2)
+                .all(|rows| rows[0].bottom() <= rows[1].top()),
+            "{case}: footer rows overlap: {footer:?}"
+        );
+        assert!(
+            bar.height() >= 64.0 - 0.5,
+            "{case}: track too short: {bar:?}"
+        );
+        assert!(
+            bar.height() > h.ctx.global_style().spacing.scroll.handle_min_length,
+            "{case}: track must exceed minimum handle length: {bar:?}"
+        );
+        for rect in [input, submit, bar].into_iter().chain(footer) {
+            assert!(
+                window.contains_rect(rect),
+                "{case}: {rect:?} outside {window:?}"
+            );
+            assert!(
+                h.ctx.content_rect().contains_rect(rect),
+                "{case}: {rect:?} outside screen={:?}",
+                h.ctx.content_rect()
+            );
+        }
+        bar
+    }
+
+    #[test]
+    fn help_resized_minimum_keeps_wrapped_controls_separate_and_scrollbar_usable() {
+        let window_id = egui::Id::unique("help_ask_window");
+        let mut wrapped_chat_cases = Vec::new();
+        let mut wrapping_observations = Vec::new();
+        for ppp in [1.0, 2.0] {
+            for width in [200.0, 240.0, 320.0] {
+                for mode in [
+                    crate::help_ask::Mode::Chat,
+                    crate::help_ask::Mode::SearchOnly(Some(SearchOnlyReason::ModelMissing)),
+                ] {
+                    let chat = matches!(mode, crate::help_ask::Mode::Chat);
+                    let case = format!("ppp={ppp}, requested_width={width}, mode={mode:?}");
+                    let mut result = result(crate::help_ask::AnswerStatus::Answer);
+                    result.answer = Some("長い答えをスクロールします。\n".repeat(200));
+                    let mut input = String::new();
+                    let mut h = crate::test_ui::builder()
+                        .with_context_setup(crate::ui_fonts::configure_fonts)
+                        .with_size(egui::vec2(1093.0, 614.0))
+                        .with_pixels_per_point(ppp)
+                        .build_ui(|ui| {
+                            draw_window(
+                                ui.ctx(),
+                                &mut input,
+                                &HelpAskPhase::Idle,
+                                Some(&result),
+                                mode,
+                                false,
+                                false,
+                                &mut |_| {},
+                            );
+                        });
+                    h.run_steps(6);
+                    assert_eq!(h.ctx.pixels_per_point(), ppp, "{case}");
+                    let wide_link = h
+                        .get_by_label("詳しく知りたいとき: AI アプリと mIV を連携する")
+                        .rect();
+                    let wide_caution = h
+                        .query_by_label(
+                            "答えはマニュアルの抜粋から AI が作ったもので、誤りがあり得ます。",
+                        )
+                        .map(|node| node.rect());
+                    let initial = h.ctx.memory(|m| m.area_rect(window_id)).unwrap();
+                    // Exercise Window's real resize path, including its sizing pass.
+                    drag_help_pointer(
+                        &mut h,
+                        initial.right_bottom(),
+                        initial.min + egui::vec2(width, 80.0),
+                    );
+                    let minimum = h.ctx.memory(|m| m.area_rect(window_id)).unwrap();
+                    let case = format!("{case}, initial={initial:?}, resized={minimum:?}");
+                    assert!(
+                        minimum.width() < initial.width() - 100.0,
+                        "{case}: window did not narrow"
+                    );
+                    assert!(
+                        minimum.height() < initial.height(),
+                        "{case}: window did not shrink vertically"
+                    );
+                    let bar = assert_help_minimum_layout(&h, chat, &case);
+                    assert!(
+                        bar.height() <= 65.0,
+                        "{case}: resize did not reach minimum: {bar:?}"
+                    );
+                    let narrow_link = h
+                        .get_by_label("詳しく知りたいとき: AI アプリと mIV を連携する")
+                        .rect();
+                    let narrow_caution = h
+                        .query_by_label(
+                            "答えはマニュアルの抜粋から AI が作ったもので、誤りがあり得ます。",
+                        )
+                        .map(|node| node.rect());
+                    // A requested width is not proof of wrapping: Window may
+                    // clamp it to the content minimum, and glyph metrics vary
+                    // with DPI. Inspect both actual rows, while checking layout
+                    // and scrollbar behavior for every case, wrapped or not.
+                    let both_wrapped = chat
+                        && narrow_link.height() > wide_link.height() + 0.5
+                        && wide_caution
+                            .zip(narrow_caution)
+                            .is_some_and(|(wide, narrow)| narrow.height() > wide.height() + 0.5);
+                    wrapping_observations.push(format!(
+                        "{case}: link {wide_link:?} -> {narrow_link:?}, \
+                         caution {wide_caution:?} -> {narrow_caution:?}, both_wrapped={both_wrapped}"
+                    ));
+                    if both_wrapped {
+                        wrapped_chat_cases.push(case.clone());
+                    }
+                    let before = h.get_by_label("help > basis").rect();
+                    // Press the track outside the topmost handle, then drag it.
+                    drag_help_pointer(
+                        &mut h,
+                        egui::pos2(bar.center().x, bar.top() + bar.height() * 0.75),
+                        egui::pos2(bar.center().x, bar.bottom() - 1.0),
+                    );
+                    let after = h.get_by_label("help > basis").rect();
+                    assert!(
+                        after.top() < before.top(),
+                        "{case}: scrollbar did not move results: {before:?} -> {after:?}"
+                    );
+                    assert_help_minimum_layout(&h, chat, &case);
+                    // Once the content minimum has been reached, it must not grow.
+                    for frame in 0..40 {
+                        h.event(egui::Event::PointerMoved(
+                            minimum.min + egui::vec2(40.0 + frame as f32, 40.0),
+                        ));
+                        h.run_steps(1);
+                        let now = h.ctx.memory(|m| m.area_rect(window_id)).unwrap();
+                        assert!(
+                            (now.height() - minimum.height()).abs() <= 0.5,
+                            "{case}, frame={frame}: height changed to {now:?}"
+                        );
+                    }
+                }
+            }
+        }
+        // Require genuine wrapped Chat coverage, rather than silently accepting
+        // a matrix in which every footer happened to remain on a single line.
+        assert!(
+            !wrapped_chat_cases.is_empty(),
+            "Chat must wrap BOTH the caution and link in at least one actual resized case \
+             (ppp=1/2, requested_width=200/240/320). Observed combinations:\n{}",
+            wrapping_observations.join("\n")
+        );
+    }
+
+    #[test]
+    fn help_content_minimum_exceeding_screen_height_stops_growing() {
+        for mode in [
+            crate::help_ask::Mode::Chat,
+            crate::help_ask::Mode::SearchOnly(Some(SearchOnlyReason::ModelMissing)),
+        ] {
+            let mut input = String::new();
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(360.0, 180.0))
+                .with_pixels_per_point(2.0)
+                .build_ui(|ui| {
+                    draw_window(
+                        ui.ctx(),
+                        &mut input,
+                        &HelpAskPhase::Idle,
+                        None,
+                        mode,
+                        false,
+                        false,
+                        &mut |_| {},
+                    );
+                });
+            h.run_steps(6);
+            let id = egui::Id::unique("help_ask_window");
+            let minimum = h.ctx.memory(|m| m.area_rect(id)).unwrap();
+            assert!(minimum.height() > h.ctx.content_rect().height());
+            for frame in 0..40 {
+                h.event(egui::Event::PointerMoved(egui::pos2(
+                    100.0 + frame as f32,
+                    100.0,
+                )));
+                h.run_steps(1);
+                let now = h.ctx.memory(|m| m.area_rect(id)).unwrap();
+                assert!(
+                    (now.height() - minimum.height()).abs() <= 0.5,
+                    "{mode:?}: {minimum:?} -> {now:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn help_question_failed_omits_caution_and_keeps_footer_position() {
         let mut close_rows = Vec::new();
         for mode in [
             crate::help_ask::Mode::Chat,
