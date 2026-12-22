@@ -803,7 +803,7 @@ fn ai_colorize_standard_tone_change_discards_old_final_material() {
 }
 
 #[test]
-fn ai_colorize_continuous_draw_candidate_uses_proxy_and_finishes_without_service_lru() {
+fn ai_colorize_continuous_draw_candidate_uses_proxy_and_reuses_without_service_lru() {
     let ctx = egui::Context::default();
     let (mut app, _service, ticket) = fixture(&ctx);
     app.reading_flow = ReadingFlow::Vertical;
@@ -832,7 +832,7 @@ fn ai_colorize_continuous_draw_candidate_uses_proxy_and_finishes_without_service
     );
     assert!(matches!(plan.ai_colorize, AiColorizeStage::Run { .. }));
     app.bind_ai_colorize_wake(&mut plan, &ctx, key);
-    let AiColorizeStage::Finish { result: reused, .. } = &plan.ai_colorize else {
+    let AiColorizeStage::Reuse { result: reused, .. } = &plan.ai_colorize else {
         panic!("retained input must bypass inference admission");
     };
     assert!(Arc::ptr_eq(reused, &inferred));
@@ -875,4 +875,148 @@ fn ai_colorize_continuous_draw_candidate_uses_proxy_and_finishes_without_service
             .values()
             .all(|entry| entry.ai_colorize_fade.is_none())
     );
+}
+
+#[test]
+fn ai_colorize_continuous_reload_preserves_old_color_until_applied() {
+    let ctx = egui::Context::default();
+    let (mut app, _service, ticket) = fixture(&ctx);
+    app.reading_flow = ReadingFlow::Vertical;
+    app.fs_vertical_cache_keep_set.insert(0);
+    install_thumbnail(&mut app, &ctx);
+    let (_, old, _) = install_final(
+        &mut app,
+        &ctx,
+        EntryAiColorize::Applied(result([220, 110, 50])),
+        egui::Color32::RED,
+    );
+    app.capture_final_effect_source_reload_holdover(0);
+    let generation = app.current_edit_result_key(0).source_gen;
+    app.input_generation.insert(0, generation.wrapping_add(1));
+    app.clear_final_pipeline_caches_for_idx(0);
+    app.fs_cache.remove(&0);
+    app.edit_result_cache.clear();
+    assert!(app.passthrough_ai_colorize_result(0).is_none());
+    let candidate = app.continuous_processed_or_colorize_proxy(&ctx, 0);
+    assert!(
+        candidate.is_none(),
+        "no uncolored proxy may enter observation"
+    );
+    assert_eq!(
+        app.select_continuous_processed_material(0, candidate)
+            .unwrap()
+            .source_texture_id(),
+        old.source_texture_id()
+    );
+    install_final(&mut app, &ctx, pending(&ticket), egui::Color32::GRAY);
+    let candidate = app.continuous_processed_or_colorize_proxy(&ctx, 0);
+    if let Some(candidate) = &candidate {
+        app.observe_continuous_page_processed_texture(0, candidate);
+    }
+    assert_eq!(
+        app.select_continuous_processed_material(0, candidate)
+            .unwrap()
+            .source_texture_id(),
+        old.source_texture_id()
+    );
+    let (_, new, _) = install_final(
+        &mut app,
+        &ctx,
+        EntryAiColorize::Applied(result([30, 140, 220])),
+        egui::Color32::BLUE,
+    );
+    let candidate = app.continuous_processed_or_colorize_proxy(&ctx, 0).unwrap();
+    app.observe_continuous_page_processed_texture(0, &candidate);
+    assert_eq!(
+        app.select_continuous_processed_material(0, Some(candidate))
+            .unwrap()
+            .source_texture_id(),
+        new.source_texture_id()
+    );
+}
+
+#[test]
+fn ai_colorize_reuse_prefetch_uses_resident_admission_without_finish_tag() {
+    let ctx = egui::Context::default();
+    let (mut app, _service, _) = fixture(&ctx);
+    install_final(
+        &mut app,
+        &ctx,
+        EntryAiColorize::Applied(result([220, 110, 50])),
+        egui::Color32::RED,
+    );
+    change_final_stage(&mut app, |p| p.colorize.ai_mix = 60);
+    assert!(crate::app::final_prepare::tests::start(&mut app, &ctx, 0));
+    let key = crate::app::final_prepare::tests::wait_ready(&mut app, 0);
+    assert!(app.final_effect_pending[&key].ai_colorize_finish.is_none());
+    assert!(app.final_prepare_pending_is_current(key, &app.final_effect_pending[&key]));
+    assert!(
+        app.final_prepare_plan_from_resident(0)
+            .is_some_and(|(current, ..)| current == key)
+    );
+}
+
+#[test]
+fn ai_colorize_standard_and_page_model_changes_cancel_final_ai_but_mix_preserves_it() {
+    for standard in [true, false] {
+        for change_model in [true, false] {
+            let ctx = egui::Context::default();
+            let (mut app, _service, _) = fixture(&ctx);
+            app.settings.global_preset.upscale_model = Some("realesr_general_v3".into());
+            app.adjustment_page_params.remove(&0);
+            let old = app.effective_params(0).clone();
+            let key = app
+                .final_ai_key_for_pixels(app.current_edit_result_key(0), [80, 120], &old)
+                .unwrap();
+            let cancel = Arc::new(AtomicBool::new(false));
+            app.final_ai_pending.insert(
+                key,
+                FinalAiPending {
+                    feedback_request: Default::default(),
+                    job_id: 1,
+                    cancel: cancel.clone(),
+                    retained_key: None,
+                    retained_epoch: 0,
+                    allow_retained_orphan: false,
+                    cancel_on_drop: true,
+                },
+            );
+            app.final_ai_failed.insert(key);
+            app.final_ai_cache.insert(
+                key,
+                FinalAiEntry {
+                    diagnostic_metadata: None,
+                    sana_input: None,
+                    canonical_dims: None,
+                    source_size: [80, 120],
+                    pixels: Arc::new(egui::ColorImage::filled([80, 120], egui::Color32::GRAY)),
+                    used_upscale: true,
+                    info: Default::default(),
+                },
+            );
+            let snapshot = app.snapshot_standard_resource_params();
+            assert_eq!(
+                snapshot.len(),
+                1,
+                "resource-free pages need no additional snapshot"
+            );
+            assert!(snapshot.contains_key(&0));
+            let mut new = old.clone();
+            if change_model {
+                new.colorize.method = ColorizeMethod::LightV6Chroma;
+            } else {
+                new.colorize.ai_mix = 60;
+            }
+            if standard {
+                app.copy_params_to_global(new);
+            } else {
+                app.adjustment_page_params.insert(0, new.clone());
+                app.clear_caches_for_param_change(0, &old, &new);
+            }
+            assert_eq!(cancel.load(Ordering::Relaxed), change_model);
+            assert_eq!(app.final_ai_pending.contains_key(&key), !change_model);
+            assert_eq!(app.final_ai_cache.contains_key(&key), !change_model);
+            assert_eq!(app.final_ai_failed.contains(&key), !change_model);
+        }
+    }
 }

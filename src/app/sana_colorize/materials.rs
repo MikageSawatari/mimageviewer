@@ -85,7 +85,7 @@ impl App {
         new.or(held)
     }
 
-    pub(in crate::app) fn passthrough_ai_colorize_result(
+    pub(crate) fn passthrough_ai_colorize_result(
         &self,
         idx: usize,
     ) -> Option<Arc<AiColorizeResult>> {

@@ -881,7 +881,7 @@ impl App {
             && plan.colorize == self.effective_params(key.edit_key.idx).colorize
             && let Some(result) = self.passthrough_ai_colorize_result(key.edit_key.idx)
         {
-            plan.ai_colorize = AiColorizeStage::Finish {
+            plan.ai_colorize = AiColorizeStage::Reuse {
                 result,
                 mix: plan.colorize.ai_mix,
                 compose: plan.colorize.method.ai_compose().expect("AI compose"),

@@ -104407,9 +104407,7 @@ impl App {
         if !self.admit_book_append_followup_mutation() {
             return;
         }
-        let effective_before: Vec<_> = (0..self.items.len())
-            .map(|idx| self.effective_params(idx).clone())
-            .collect();
+        let effective_before = self.snapshot_standard_resource_params();
         let default_params_before = self.snapshot_inherited_default_params();
         crate::logger::log(format!(
             "[adjust scope] global <- {}",
@@ -104457,9 +104455,7 @@ impl App {
         favorite_id: uuid::Uuid,
         new_value: Option<crate::adjustment::AdjustParams>,
     ) {
-        let effective_before: Vec<_> = (0..self.items.len())
-            .map(|idx| self.effective_params(idx).clone())
-            .collect();
+        let effective_before = self.snapshot_standard_resource_params();
         let default_params_before = self.snapshot_inherited_default_params();
         crate::logger::log(match &new_value {
             Some(p) => format!(
@@ -105441,6 +105437,12 @@ impl App {
         if !old.ai_settings_eq(new) {
             self.clear_all_adjustment_and_ai_caches(idx);
         } else if old.differs_only_in_final_stage(new) {
+            // Final AI owns the pre-tone model input kind as part of its key.
+            if old.colorize.method.ai_model() != new.colorize.method.ai_model() {
+                self.cancel_final_ai_for_idx(idx);
+                self.final_ai_cache.retain(|key, _| key.edit_key.idx != idx);
+                self.final_ai_failed.retain(|key| key.edit_key.idx != idx);
+            }
             self.clear_final_stage_only_caches(
                 idx,
                 sana_colorize::AiColorizeConditions::from_params(new),
@@ -105475,23 +105477,42 @@ impl App {
         self.invalidate_thumb_adjust_for_page_key(&key);
     }
 
+    fn snapshot_standard_resource_params(&self) -> HashMap<usize, crate::adjustment::AdjustParams> {
+        self.final_composite_cache
+            .keys()
+            .map(|key| key.edit_key.idx)
+            .chain(self.final_ai_cache.keys().map(|key| key.edit_key.idx))
+            .chain(self.final_ai_failed.iter().map(|key| key.edit_key.idx))
+            .chain(self.final_ai_pending.keys().map(|key| key.edit_key.idx))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .filter(|idx| *idx < self.items.len())
+            .map(|idx| (idx, self.effective_params(idx).clone()))
+            .collect()
+    }
+
     fn clear_color_caches_for_standard_change(
         &mut self,
-        before: &[crate::adjustment::AdjustParams],
+        before: &HashMap<usize, crate::adjustment::AdjustParams>,
     ) {
-        let policies: Vec<_> = before
+        let policies: HashMap<_, _> = before
             .iter()
-            .enumerate()
-            .map(|(idx, old)| {
+            .map(|(&idx, old)| {
                 let new = self.effective_params(idx);
                 let final_only = old.ai_settings_eq(new) && old.differs_only_in_final_stage(new);
+                let ai_same =
+                    final_only && old.colorize.method.ai_model() == new.colorize.method.ai_model();
                 (
-                    final_only,
-                    sana_colorize::AiColorizeConditions::from_params(new),
+                    idx,
+                    (
+                        final_only,
+                        sana_colorize::AiColorizeConditions::from_params(new),
+                        ai_same,
+                    ),
                 )
             })
             .collect();
-        let final_only = |idx: usize| policies.get(idx).is_some_and(|p| p.0);
+        let keep_ai = |idx: usize| policies.get(&idx).is_some_and(|p| p.2);
         // Preserve the existing thumbnail/compare invalidation contract.
         self.adjustment_cache.clear();
         self.thumb_adjust_tex.clear();
@@ -105504,17 +105525,16 @@ impl App {
         self.final_composite_cache
             .retain_with_drop_reason("standard_change", |key, entry| {
                 policies
-                    .get(key.edit_key.idx)
-                    .is_some_and(|(only, conditions)| {
+                    .get(&key.edit_key.idx)
+                    .is_some_and(|(only, conditions, _)| {
                         *only && entry.retains_ai_colorize_input(*conditions)
                     })
             });
         self.final_ai_cache
-            .retain(|key, _| final_only(key.edit_key.idx));
-        self.final_ai_failed
-            .retain(|key| final_only(key.edit_key.idx));
+            .retain(|key, _| keep_ai(key.edit_key.idx));
+        self.final_ai_failed.retain(|key| keep_ai(key.edit_key.idx));
         self.final_ai_pending.retain(|key, pending| {
-            if final_only(key.edit_key.idx) {
+            if keep_ai(key.edit_key.idx) {
                 true
             } else {
                 pending.cancel.store(true, Ordering::Relaxed);

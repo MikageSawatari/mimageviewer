@@ -341,10 +341,7 @@ impl App {
             if old.ai_settings_eq(&new) && old.differs_only_in_final_stage(&new) {
                 // Saving a final-stage value (including drag release) must use
                 // the same inference-input retention policy as its live edits.
-                self.clear_final_stage_only_caches(
-                    *idx,
-                    super::sana_colorize::AiColorizeConditions::from_params(&new),
-                );
+                self.clear_caches_for_param_change(*idx, old, &new);
             } else {
                 self.adjustment_cache.remove(idx);
                 self.invalidate_compare_prepared_for_idx(*idx);

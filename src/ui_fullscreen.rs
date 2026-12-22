@@ -54843,7 +54843,7 @@ impl App {
     ) -> Option<FullscreenPaintResource> {
         self.resolve_fs_processed_material(ctx, idx, false)
             .or_else(|| {
-                (self.ai_colorize_applies_to_page(idx)
+                (self.passthrough_ai_colorize_result(idx).is_some()
                     && self.colorize_display_requires_final_effect(idx))
                 .then(|| self.ensure_passthrough_material(ctx, idx))
                 .flatten()

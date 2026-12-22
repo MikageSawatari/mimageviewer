@@ -1589,6 +1589,43 @@ viewer context の入れ替え・detached・park のコードは変更してい�
 単独の rustfmt と `git diff --check` で静的確認を行い、cargo・製品 exe・git の変更操作は行わない。
 detached の述語・viewport 配送・viewer context の入れ替え・park・Remote は変更しない。
 
+#### S1〜S5 の追加修正 (90116fda9 から、2026-12-22)
+
+対象 90116fda9 の関連 593 件成功は設計担当からの報告。以下の追加差分はコンパイル・テスト・実機未確認。
+前節 R3 の「Run を Finish に置き換える」実装は、今回の S1/S4 で置き換える。
+
+- S1: `AiColorizeStage::Reuse { result, mix, compose }` を追加した。
+  `Finish` は既に適用判定を通過した Pending の仕上げであり、従来どおり適用判定をやり直さない。
+  `Reuse` は今回の入力・スマートシャープ後の適用判定を通り、`applies && method.is_ai()` の場合だけ合成する。
+  対象外なら Run と同じ NotApplicable・未着色の画素・統計を返す。推論・待ち・新しい ticket は作らない。
+  `bind_ai_colorize_wake` が保持結果を使うときは Reuse を作り、実際の Pending からの仕上げだけが Finish を作る。
+- S2: 連結読みの代役供給を `passthrough_ai_colorize_result` が Some のときに限定した。
+  ソース再読み込みで source_gen が進み、再利用できる Applied がない間は代役を供給せず、既存の transition を選ぶ。
+  Pending が届いた後の観測・選択は従来のカラー保持規則を使い、Applied の完成後に新しいカラーへ移る。
+  transition の状態や選択述語は増やさず、供給側の条件だけを狭める。detached・viewport・park は変更しない。
+- S3: 標準変更で final composite を保持できるかと、final AI を保持できるかを分けた。
+  final AI の保持は final 専用差分に加え、`old.colorize.method.ai_model() == new.colorize.method.ai_model()` を要求する。
+  前者で色調・upscale/denoise・overlay 等の依存が不変であり、後者で `hash_adjust_color_ai_params` の入力種別の依存も不変になる。
+  混ぜ具合・タグ・許容量・V6 RGB／色差の変更は保持する。Sana／V6／非 AI の切替は該当 idx の pending を取消し、cache／failed も捨てる。
+  ページ個別にも同じ問題があったため `clear_caches_for_param_change` で同じモデル入力種別の切替を処理する。
+  保存反映の `reflect_page_param_plan` もこの共通経路を通す。旧モデルの pending が同じ idx の新要求を妨げる不具合を防ぐための変更である。
+- S4: Reuse は FinishTag・base_ptr の仕上げ照合・`ai_colorize_finish_matches` の対象にしない。
+  先読みの再受付は通常の resident plan の照合を使う。既存の仕上げの bool は Finish だけに一致するまま維持する。
+  Reuse の実行は共通 executor が perf の `ai_colorize/reuse` に適用判定と画素数を記録し、`ai_colorize/finish` と区別する。
+- S5: 標準変更の追加の実効値 snapshot は final composite・final AI cache／failed／pending がある idx の和集合だけで作る。
+  idx を重複排除し、変更後の追加の実効値解決と保持分類もその集合だけを対象にする。
+  資源のないページは分類不要。従来の全ページの AI 設定変更判定 (`snapshot_inherited_default_params` 等) は変更しない。
+
+追加・更新した回帰:
+
+- `ai_colorize_reuse_matches_cached_run_across_applicability_changes`: 許容量 12→5／5→12、AllImages→MonochromeOnly、シャープ有無で、メモリ cache hit の Run と Reuse の完成画素・AI 状態・適用判定・統計を比較する。
+- `ai_colorize_continuous_reload_preserves_old_color_until_applied`: 旧カラー退避→source_gen 更新→entry 未登録→Pending→Applied を、製品の候補取得・観測・選択で検査する。
+- `ai_colorize_standard_and_page_model_changes_cancel_final_ai_but_mix_preserves_it`: 標準／個別のモデル変更と混ぜ具合変更で pending の取消・cache／failed の保持を確認し、追加 snapshot が資源のある idx だけになることも検査する。
+- `ai_colorize_reuse_prefetch_uses_resident_admission_without_finish_tag`: 再利用の先読みを起動し、仕上げ tag がなく通常の現在性・resident plan 照合を通ることを確認する。
+- 既存の `ai_colorize_continuous_draw_candidate_uses_proxy_and_finishes_without_service_lru` は名前の finishes を reuses に変え、段の期待を Reuse に更新する。完成画素・Arc・AI 状態の期待は維持する。
+
+今回も cargo・git の変更操作・製品 exe 起動は行わず、単独の rustfmt と静的照合で確認する。新しい回復機構は追加しない。
+
 ## §1.1055・§1.1056 (2026-12-12)
 
 - 利用者の「取得後も白黒」という報告の原因は未確定。コードで見つかった案内不足と、AI アップスケール・ノイズ除去を使わない場合に着色の状態描画へ到達しない呼び出し条件を修正する。
