@@ -1848,6 +1848,357 @@ fn camera_zoom_retyping_displayed_precision_applies_real_edit() {
     }
 }
 
+struct CameraPanelFixture {
+    doc: std::sync::Arc<LoopAnimDoc>,
+    ui: LoopAnimUiState,
+    history: crate::loop_anim::history::History,
+    records: Vec<crate::ui_helpers::panel_slider::PanelSliderRecord>,
+}
+
+fn camera_panel_fixture() -> egui_kittest::Harness<'static, CameraPanelFixture> {
+    let mut doc = document();
+    doc.layers.clear();
+    doc.work_size = [1200, 800];
+    doc.camera = Some(CameraMotion {
+        aspect: AspectRatio::Source,
+        start: CameraPose::new(1.3, [0.61, 0.39]),
+        middle: CameraPose::new(1.3, [0.61, 0.39]),
+    });
+    let mut ui = state();
+    ui.camera_settings_open = true;
+    crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(500., 1000.))
+        .build_ui_state(
+            |ui, f: &mut CameraPanelFixture| {
+                crate::ui_helpers::panel_slider::begin_panel_slider_recording();
+                let mut next = (*f.doc).clone();
+                if panel_body(ui, &mut next, &mut f.ui, None) {
+                    f.history.record(f.doc.clone(), &next);
+                    f.doc = std::sync::Arc::new(next);
+                }
+                f.records = crate::ui_helpers::panel_slider::take_panel_slider_records();
+            },
+            CameraPanelFixture {
+                doc: std::sync::Arc::new(doc),
+                ui,
+                history: Default::default(),
+                records: Vec::new(),
+            },
+        )
+}
+
+fn camera_panel_pose(f: &CameraPanelFixture, middle: bool) -> CameraPose {
+    let camera = f.doc.camera.unwrap();
+    if middle { camera.middle } else { camera.start }
+}
+
+fn focus_camera_zoom(h: &mut egui_kittest::Harness<'_, CameraPanelFixture>, middle: bool) {
+    use egui_kittest::kittest::Queryable;
+    h.get_all_by_role(egui::accesskit::Role::SpinButton)
+        .nth(if middle { 3 } else { 0 })
+        .unwrap()
+        .click();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+}
+
+fn assert_camera_panel_pose(f: &CameraPanelFixture, middle: bool, expected: CameraPose) {
+    assert_eq!(
+        camera_pose_bits(camera_panel_pose(f, middle)),
+        camera_pose_bits(expected)
+    );
+    for (label, value) in [
+        ("位置 X", expected.center[0]),
+        ("位置 Y", expected.center[1]),
+    ] {
+        let record = f
+            .records
+            .iter()
+            .filter(|r| r.label == label)
+            .nth(usize::from(middle))
+            .unwrap();
+        assert_eq!((record.value as f32).to_bits(), value.to_bits());
+    }
+}
+
+#[test]
+fn camera_zoom_text_preserves_base_center_per_character_in_both_panel_frames() {
+    use egui_kittest::kittest::Queryable;
+    for middle in [false, true] {
+        let mut h = camera_panel_fixture();
+        h.run();
+        focus_camera_zoom(&mut h, middle);
+        for (character, zoom) in [("1", 1.), (".", 1.), ("2", 1.2), ("5", 1.25)] {
+            h.event(egui::Event::Text(character.into()));
+            // Inspect the input frame itself, before any settling/repaint frame
+            // can replace the X/Y knob records with corrected display values.
+            h.step();
+            let expected =
+                CameraPose::new(zoom, [0.61, 0.39]).constrained([1200, 800], AspectRatio::Source);
+            assert_camera_panel_pose(h.state(), middle, expected);
+            assert_eq!(
+                camera_panel_pose(h.state(), !middle),
+                CameraPose::new(1.3, [0.61, 0.39])
+            );
+        }
+        h.key_press(egui::Key::Backspace);
+        h.step();
+        assert_camera_panel_pose(
+            h.state(),
+            middle,
+            CameraPose::new(1.2, [0.61, 0.39]).constrained([1200, 800], AspectRatio::Source),
+        );
+        h.event(egui::Event::Text("5".into()));
+        h.step();
+        let expected = camera_panel_pose(h.state(), middle);
+        // Hide the settings through the real add/selection route, without Enter.
+        h.get_by_label("動かさない範囲を追加").click();
+        h.run_steps(3);
+        assert_eq!(camera_panel_pose(h.state(), middle), expected);
+        h.get_by_label("カメラ").click();
+        h.run();
+        assert_camera_panel_pose(h.state(), middle, expected);
+        focus_camera_zoom(&mut h, middle);
+        h.event(egui::Event::Text("1.3".into()));
+        h.step();
+        assert_camera_panel_pose(h.state(), middle, CameraPose::new(1.3, expected.center));
+    }
+}
+
+#[test]
+fn camera_zoom_text_keeps_base_center_when_a_click_in_the_number_shares_its_pass() {
+    use egui_kittest::kittest::Queryable;
+    for middle in [false, true] {
+        let mut h = camera_panel_fixture();
+        h.run();
+        focus_camera_zoom(&mut h, middle);
+        for character in ["1", "."] {
+            h.event(egui::Event::Text(character.into()));
+            h.step();
+        }
+        let rect = h
+            .get_all_by_role(egui::accesskit::Role::SpinButton)
+            .nth(if middle { 3 } else { 0 })
+            .unwrap()
+            .rect();
+        let end = rect.right_center() - egui::vec2(2., 0.);
+        h.event(egui::Event::PointerMoved(end));
+        h.step();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: end,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // One RawInput: place the text cursor at the end, then type.
+        h.input_mut()
+            .events
+            .extend([button(true), button(false), egui::Event::Text("2".into())]);
+        h.step();
+        assert_camera_panel_pose(
+            h.state(),
+            middle,
+            CameraPose::new(1.2, [0.61, 0.39]).constrained([1200, 800], AspectRatio::Source),
+        );
+    }
+}
+
+#[test]
+fn camera_zoom_text_blur_and_history_change_start_a_new_center_base() {
+    use egui_kittest::kittest::Queryable;
+    for middle in [false, true] {
+        for undo in [false, true] {
+            let mut h = camera_panel_fixture();
+            h.run();
+            focus_camera_zoom(&mut h, middle);
+            h.event(egui::Event::Text("1.25".into()));
+            h.run();
+            if undo {
+                h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+                h.event(egui::Event::Text("1".into()));
+                h.run();
+                // Real document history replacement while the text field stays focused.
+                let f = h.state_mut();
+                assert!(f.history.undo(&mut f.doc));
+                h.run();
+            } else {
+                h.key_press(egui::Key::Enter);
+                h.run();
+                focus_camera_zoom(&mut h, middle);
+            }
+            let base = camera_panel_pose(h.state(), middle).center;
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.event(egui::Event::Text("1.3".into()));
+            h.run();
+            h.run_steps(1);
+            assert_camera_panel_pose(
+                h.state(),
+                middle,
+                CameraPose::new(1.3, base).constrained([1200, 800], AspectRatio::Source),
+            );
+            // Other numeric fields still expose their current constrained values.
+            assert!(h.get_all_by_role(egui::accesskit::Role::SpinButton).count() >= 6);
+        }
+    }
+}
+
+#[test]
+fn camera_zoom_text_does_not_adopt_sibling_writes_as_its_last_written_pose() {
+    use egui::accesskit::{Action, ActionData, ActionRequest, Role};
+    use egui_kittest::kittest::Queryable;
+    for middle in [false, true] {
+        for (field, value) in [(1, 0.45), (2, 0.55)] {
+            let mut h = camera_panel_fixture();
+            h.run();
+            focus_camera_zoom(&mut h, middle);
+            h.event(egui::Event::Text("1.25".into()));
+            h.run();
+            let focused = h.ctx.memory(|memory| memory.focused()).unwrap();
+            let (sibling, sibling_tree) = h
+                .get_all_by_role(Role::SpinButton)
+                .nth(if middle { 3 + field } else { field })
+                .unwrap()
+                .accesskit_node()
+                .locate();
+            // Change zoom and a sibling in the same draw. The accessibility
+            // action does not transfer focus from the zoom text editor.
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.step();
+            // Harness::event queues each event for its own frame. Supply these
+            // two events in one RawInput to exercise the same panel draw.
+            h.input_mut().events.extend([
+                egui::Event::Text("1.3".into()),
+                egui::Event::AccessKitActionRequest(ActionRequest {
+                    action: Action::SetValue,
+                    target_tree: sibling_tree,
+                    target_node: sibling,
+                    data: Some(ActionData::NumericValue(value)),
+                }),
+            ]);
+            h.step();
+            assert_eq!(h.ctx.memory(|memory| memory.focused()), Some(focused));
+            let current = camera_panel_pose(h.state(), middle);
+            assert_camera_panel_pose(h.state(), middle, current);
+            let base = current.center;
+            assert_eq!(base[field - 1].to_bits(), (value as f32).to_bits());
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.event(egui::Event::Text("1.28".into()));
+            h.step();
+            assert_camera_panel_pose(
+                h.state(),
+                middle,
+                CameraPose::new(1.28, base).constrained([1200, 800], AspectRatio::Source),
+            );
+        }
+    }
+}
+
+#[test]
+fn camera_zoom_text_uses_current_aspect_even_when_pose_bits_did_not_change() {
+    for middle in [false, true] {
+        let mut h = camera_panel_fixture();
+        h.run();
+        focus_camera_zoom(&mut h, middle);
+        h.event(egui::Event::Text("1".into()));
+        h.run();
+        let before = camera_panel_pose(h.state(), middle);
+        std::sync::Arc::make_mut(&mut h.state_mut().doc)
+            .camera
+            .as_mut()
+            .unwrap()
+            .aspect = AspectRatio::Square;
+        h.run();
+        assert_eq!(camera_panel_pose(h.state(), middle), before);
+        for c in [".", "2", "5"] {
+            h.event(egui::Event::Text(c.into()));
+            h.run();
+        }
+        h.run_steps(1);
+        assert_camera_panel_pose(
+            h.state(),
+            middle,
+            CameraPose::new(1.25, [0.61, 0.39]).constrained([1200, 800], AspectRatio::Square),
+        );
+    }
+}
+
+#[test]
+fn camera_zoom_rail_and_number_drags_keep_incremental_center_clamping() {
+    use egui_kittest::kittest::Queryable;
+    for middle in [false, true] {
+        for number_drag in [false, true] {
+            let mut h = camera_panel_fixture();
+            h.run();
+            if !number_drag {
+                // A rail press may coincide with the number losing text focus.
+                focus_camera_zoom(&mut h, middle);
+                h.event(egui::Event::Text("1.25".into()));
+                h.run();
+            }
+            let before = camera_panel_pose(h.state(), middle);
+            let rail = h
+                .state()
+                .records
+                .iter()
+                .filter(|r| r.label == "拡大率")
+                .nth(usize::from(middle))
+                .unwrap()
+                .rail_rect;
+            let start = if number_drag {
+                h.get_all_by_role(egui::accesskit::Role::SpinButton)
+                    .nth(if middle { 3 } else { 0 })
+                    .unwrap()
+                    .rect()
+                    .center()
+            } else {
+                rail.center()
+            };
+            h.event(egui::Event::PointerMoved(start));
+            h.event(egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run();
+            if !number_drag {
+                let pose = camera_panel_pose(h.state(), middle);
+                assert_eq!(
+                    pose,
+                    CameraPose::new(pose.zoom, before.center)
+                        .constrained([1200, 800], AspectRatio::Source)
+                );
+            }
+            // First move far enough left to reach minimum zoom, then right again.
+            let left = start - egui::vec2(1000., 0.);
+            h.event(egui::Event::PointerMoved(left));
+            h.run();
+            assert_eq!(camera_panel_pose(h.state(), middle).zoom, 1.);
+            let base = camera_panel_pose(h.state(), middle).center;
+            assert_eq!(base, [0.5, 0.5]);
+            let right = if number_drag {
+                start + egui::vec2(1000., 0.)
+            } else {
+                rail.right_center()
+            };
+            h.event(egui::Event::PointerMoved(right));
+            h.run();
+            h.run_steps(1);
+            let pose = camera_panel_pose(h.state(), middle);
+            assert!(pose.zoom > 1.);
+            assert_camera_panel_pose(h.state(), middle, CameraPose::new(pose.zoom, base));
+            h.event(egui::Event::PointerButton {
+                pos: right,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run();
+        }
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn confirmation_claims_modified_native_enter_only_for_its_viewport() {
