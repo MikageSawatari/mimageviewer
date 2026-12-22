@@ -194,27 +194,10 @@ impl App {
     }
 
     pub(crate) fn show_hq_model_setup(&mut self, ctx: &egui::Context) {
-        let confirmation_id = egui::Id::unique("hq_model_dialog");
-        let was_open = super::modal_backdrop::confirmation_was_open(
-            ctx,
-            confirmation_id,
-            self.hq_setup.modal_open(),
-        );
-        let escape = super::modal_backdrop::confirmation_escape(
-            ctx,
-            egui::LayerId::new(egui::Order::Foreground, confirmation_id),
-            was_open,
-            self.dialog_escape_pressed(ctx),
-        );
-
         let Some(phase) = self.hq_setup.dialog.as_ref() else {
             return;
         };
         let action = draw_dialog(ctx, phase, self.hq_setup.addon.progress());
-        let action = if escape { Action::Close } else { action };
-        if !matches!(action, Action::None) {
-            super::modal_backdrop::confirmation_was_open(ctx, confirmation_id, false);
-        }
         self.apply_hq_model_action(action);
     }
 

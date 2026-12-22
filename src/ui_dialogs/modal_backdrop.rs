@@ -27,10 +27,7 @@ pub(super) fn confirmation_escape(
     if was_open
         && escape
         && ctx.input(|input| input.key_pressed(egui::Key::Escape))
-        && ctx.memory(|memory| {
-            memory.top_modal_layer().is_none_or(|top| top == layer)
-                && memory.allows_interaction(layer)
-        })
+        && ctx.memory(|memory| memory.top_modal_layer() == Some(layer))
     {
         crate::app::App::consume_dialog_key(ctx, egui::Key::Escape);
         true
@@ -86,6 +83,34 @@ impl ModalWindow {
 mod stacking_tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn confirmation_escape_requires_a_retained_modal_layer() {
+        let ctx = egui::Context::default();
+        let layer = egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("confirmation_escape_requires_modal_test"),
+        );
+        let _ = ctx
+            .run_pass(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+                |ctx| {
+                    assert!(ctx.memory(|memory| memory.top_modal_layer().is_none()));
+                    assert!(!confirmation_escape(ctx, layer, true, true));
+                    assert!(ctx.input(|input| input.key_pressed(egui::Key::Escape)));
+                },
+            )
+            .drop_without_applying_deltas();
+    }
 
     #[test]
     fn opaque_disabled_contents_preserves_widget_paint_and_local_style() {

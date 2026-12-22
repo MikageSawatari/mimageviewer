@@ -678,19 +678,6 @@ impl App {
         }
     }
     pub(crate) fn show_mangajanai_addon_dialog(&mut self, ctx: &egui::Context) {
-        let confirmation_id = egui::Id::unique("mangajanai_addon_dialog");
-        let was_open = super::modal_backdrop::confirmation_was_open(
-            ctx,
-            confirmation_id,
-            self.mangajanai_setup.modal_open(),
-        );
-        let escape = super::modal_backdrop::confirmation_escape(
-            ctx,
-            egui::LayerId::new(egui::Order::Foreground, confirmation_id),
-            was_open,
-            self.dialog_escape_pressed(ctx),
-        );
-
         let Some(dialog) = &self.mangajanai_setup.dialog else {
             return;
         };
@@ -715,10 +702,6 @@ impl App {
             },
             dialog.target,
         );
-        let action = if escape { Action::Close } else { action };
-        if !matches!(action, Action::None) {
-            super::modal_backdrop::confirmation_was_open(ctx, confirmation_id, false);
-        }
         match action {
             Action::Download => match if engine {
                 self.mangajanai_addon.start_engine_install()

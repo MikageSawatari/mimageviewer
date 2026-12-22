@@ -305,21 +305,6 @@ impl App {
     }
 
     pub(crate) fn show_trt_install_dialog(&mut self, ctx: &egui::Context) {
-        let confirmation_id = egui::Id::unique("trt_install_dialog");
-        let was_open = super::modal_backdrop::confirmation_was_open(
-            ctx,
-            confirmation_id,
-            self.trt_install_state
-                .as_ref()
-                .is_some_and(|state| state.modal_open()),
-        );
-        let escape = super::modal_backdrop::confirmation_escape(
-            ctx,
-            egui::LayerId::new(egui::Order::Foreground, confirmation_id),
-            was_open,
-            self.dialog_escape_pressed(ctx),
-        );
-
         let Some(mut state) = self.trt_install_state.take() else {
             return;
         };
@@ -341,10 +326,7 @@ impl App {
         if retry {
             state = TrtInstallState::for_operation(state.target_sm_x10, state.operation);
         }
-        if !state.modal_open() || close || !open || escape {
-            super::modal_backdrop::confirmation_was_open(ctx, confirmation_id, false);
-        }
-        if close || !open || escape {
+        if close || !open {
             state.request_close();
         }
         if state.handle.is_some() {

@@ -657,13 +657,24 @@ mod tests {
     /// pass. Pointer motion also causes the ordinary hover/repaint path to run.
     #[test]
     fn restore_footer_and_list_stay_disjoint_and_stable_across_widths_and_dpi() {
+        let mut largest_measured_footer = 0.0_f32;
         for ppp in [1.0, 1.5, 2.0] {
             for screen_size in [egui::vec2(1280.0, 900.0), egui::vec2(540.0, 640.0)] {
                 for (case, row_count, source_count) in
                     [("long", 160, 1), ("short", 2, 1), ("multi-source", 80, 3)]
                 {
-                    let ctx = egui::Context::default();
-                    ctx.set_pixels_per_point(ppp);
+                    let harness = crate::test_ui::builder()
+                        .with_size(screen_size)
+                        .with_pixels_per_point(ppp)
+                        .with_context_setup(|ctx| {
+                            crate::ui_fonts::configure_fonts(ctx);
+                            crate::os_theme::apply_resolved(
+                                ctx,
+                                crate::os_theme::ResolvedTheme::Light,
+                            );
+                        })
+                        .build_ui(|_| {});
+                    let ctx = harness.ctx.clone();
                     let mut rows = (0..row_count)
                         .map(|index| ContentRestoreUiRow {
                             file_name: format!("target-{index}.png"),
@@ -716,8 +727,12 @@ mod tests {
                                 .height();
                             if let Some(settled) = settled_window_height {
                                 assert!(
-                                    (height - settled).abs() <= 1.0,
-                                    "window height drift: {case}, ppp={ppp}, screen={screen_size:?}, frame={frame}, settled={settled}, height={height}"
+                                    height <= settled + 1.0,
+                                    "old available_height - 64 layout feeds the footer-size error back into Window: {case}, ppp={ppp}, screen={screen_size:?}, frame={frame}, settled={settled}, height={height}"
+                                );
+                                assert!(
+                                    height >= settled - 1.0,
+                                    "window shrank: {case}, ppp={ppp}, screen={screen_size:?}, frame={frame}, settled={settled}, height={height}"
                                 );
                             } else {
                                 settled_window_height = Some(height);
@@ -762,6 +777,7 @@ mod tests {
                         };
                         let list = rect("restore_list_rect");
                         let footer = rect("restore_footer_rect");
+                        largest_measured_footer = largest_measured_footer.max(footer.height());
                         let checkbox = rect("restore_checkbox_rect");
                         let buttons = ctx
                             .data(|d| {
@@ -780,7 +796,7 @@ mod tests {
                         for button in buttons {
                             assert!(footer.expand(1.0).contains_rect(button), "{context}");
                             assert!(checkbox.bottom() <= button.top(), "{context}");
-                            let corner = ctx.style().visuals.resize_corner_size;
+                            let corner = ctx.global_style().visuals.resize_corner_size;
                             assert!(button.right() <= footer.right() - corner + 1.0, "{context}");
                         }
                         assert!(!buttons[0].intersects(buttons[1]), "{context}");
@@ -792,7 +808,7 @@ mod tests {
                         }
                         if case == "short" {
                             assert!(list.height() < 150.0, "short lists must shrink: {context}");
-                            let spacing = ctx.style().spacing.item_spacing.y;
+                            let spacing = ctx.global_style().spacing.item_spacing.y;
                             assert!(
                                 footer.top() - list.bottom() <= spacing + 1.0,
                                 "footer must follow the short list immediately: {context}"
@@ -808,5 +824,9 @@ mod tests {
                 }
             }
         }
+        assert!(
+            largest_measured_footer > 64.0,
+            "the product-font fixture must expose the old 64pt under-reservation; largest measured footer={largest_measured_footer}pt"
+        );
     }
 }

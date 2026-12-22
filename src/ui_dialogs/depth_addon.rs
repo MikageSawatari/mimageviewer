@@ -346,19 +346,6 @@ impl App {
         }
     }
     pub(crate) fn show_depth_addon_dialog(&mut self, ctx: &egui::Context) {
-        let confirmation_id = egui::Id::unique("depth_model_dialog");
-        let was_open = super::modal_backdrop::confirmation_was_open(
-            ctx,
-            confirmation_id,
-            self.depth_setup.modal_open(),
-        );
-        let escape = super::modal_backdrop::confirmation_escape(
-            ctx,
-            egui::LayerId::new(egui::Order::Foreground, confirmation_id),
-            was_open,
-            self.dialog_escape_pressed(ctx),
-        );
-
         let Some(mut dialog) = self.depth_setup.dialog.take() else {
             return;
         };
@@ -370,10 +357,6 @@ impl App {
             self.depth_setup.addon.root(),
             &depth_setup_completion_message(&self.keymap),
         );
-        let action = if escape { Action::Close } else { action };
-        if !matches!(action, Action::None) {
-            super::modal_backdrop::confirmation_was_open(ctx, confirmation_id, false);
-        }
         match action {
             Action::Download => match self.depth_setup.addon.start_install() {
                 Ok(()) => dialog.phase = Dialog::Running,

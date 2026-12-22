@@ -296,6 +296,10 @@ enum OperationModal {
 }
 
 impl OperationModal {
+    fn window_id(&self) -> egui::Id {
+        egui::Id::unique(("settings_restore_operation_window", self.title()))
+    }
+
     fn title(&self) -> &'static str {
         match self {
             Self::Export { .. } => "操作カスタマイズを書き出す",
@@ -467,7 +471,7 @@ impl App {
                 #[cfg(test)]
                 ui.ctx().data_mut(|data| {
                     data.insert_temp(
-                        egui::Id::new("settings_restore_parent_paint"),
+                        egui::Id::unique("settings_restore_parent_paint"),
                         (ui.is_enabled(), ui.visuals().disabled_alpha),
                     );
                 });
@@ -505,7 +509,7 @@ impl App {
         let mut confirm_open = true;
         let escape_pressed = was_open
             && restore_confirm_modal(&pending)
-                .is_top_modal(ctx, egui::Id::new("settings_restore_confirm_backdrop"))
+                .is_top_modal(ctx, egui::Id::unique("settings_restore_confirm_backdrop"))
             && self.dialog_escape_pressed(ctx);
         if escape_pressed {
             Self::consume_dialog_key(ctx, egui::Key::Escape);
@@ -1180,8 +1184,8 @@ impl App {
         let Some(mut modal) = self.settings_restore_state.operation_modal.take() else {
             return;
         };
-        let window = super::modal_backdrop::ModalWindow::new(egui::Id::new(modal.title()));
-        let backdrop_id = egui::Id::new("settings_restore_operation_backdrop");
+        let window = super::modal_backdrop::ModalWindow::new(modal.window_id());
+        let backdrop_id = egui::Id::unique("settings_restore_operation_backdrop");
         let accepts_keys = was_open && window.is_top_modal(ctx, backdrop_id);
         let escape_pressed = accepts_keys && self.dialog_escape_pressed(ctx);
         let enter_pressed = accepts_keys
@@ -1453,7 +1457,7 @@ fn operation_export_path(_ctx: &egui::Context) -> Option<PathBuf> {
     // request/keyboard route intact.
     #[cfg(test)]
     {
-        let id = egui::Id::new("settings_restore_test_export_picker");
+        let id = egui::Id::unique("settings_restore_test_export_picker");
         if _ctx.data(|data| data.get_temp::<usize>(id)).is_some() {
             _ctx.data_mut(|data| {
                 let count = data.get_temp::<usize>(id).unwrap();
@@ -2939,7 +2943,7 @@ fn draw_restore_confirm_dialog(
     };
 
     let window = restore_confirm_modal(pending);
-    window.show_backdrop(ctx, egui::Id::new("settings_restore_confirm_backdrop"));
+    window.show_backdrop(ctx, egui::Id::unique("settings_restore_confirm_backdrop"));
     window
         .window(title)
         .drag_area(egui::WindowDrag::Anywhere)
@@ -2980,7 +2984,10 @@ fn restore_confirm_modal(pending: &PendingAction) -> super::modal_backdrop::Moda
         PendingAction::Restore(_) => "設定を復元",
         PendingAction::FullReset => "設定を完全リセット",
     };
-    super::modal_backdrop::ModalWindow::new(egui::Id::new(title))
+    super::modal_backdrop::ModalWindow::new(egui::Id::unique((
+        "settings_restore_confirm_window",
+        title,
+    )))
 }
 
 pub(super) fn draw_restore_confirm_snapshot_fixture(ctx: &egui::Context, reset: bool) {
@@ -3048,7 +3055,7 @@ mod settings_restore_modal_input_tests {
                 crate::ime_focus::install_ime_input_policy(ctx);
                 ctx.data_mut(|data| {
                     data.insert_temp(
-                        egui::Id::new("settings_restore_test_export_picker"),
+                        egui::Id::unique("settings_restore_test_export_picker"),
                         0_usize,
                     );
                 });
@@ -3068,19 +3075,19 @@ mod settings_restore_modal_input_tests {
                 i.key_pressed(egui::Key::Enter),
             )
         });
-        ctx.data_mut(|data| data.insert_temp(egui::Id::new("settings_restore_test_keys"), keys));
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("settings_restore_test_keys"), keys));
     }
 
     fn keys_after_pass(ctx: &egui::Context) -> (bool, bool) {
         ctx.data(|data| {
-            data.get_temp(egui::Id::new("settings_restore_test_keys"))
+            data.get_temp(egui::Id::unique("settings_restore_test_keys"))
                 .unwrap()
         })
     }
 
     fn picker_requests(ctx: &egui::Context) -> usize {
         ctx.data(|data| {
-            data.get_temp(egui::Id::new("settings_restore_test_export_picker"))
+            data.get_temp(egui::Id::unique("settings_restore_test_export_picker"))
                 .unwrap()
         })
     }
@@ -3104,7 +3111,7 @@ mod settings_restore_modal_input_tests {
     }
 
     fn show_higher_modal(ctx: &egui::Context) {
-        let id = egui::Id::new("settings_restore_other_modal");
+        let id = egui::Id::unique("settings_restore_other_modal");
         egui::Modal::new(id)
             .area(egui::Modal::default_area(id).order(egui::Order::Tooltip))
             .show(ctx, |ui| {
@@ -3145,13 +3152,18 @@ mod settings_restore_modal_input_tests {
                 .settings_restore_state
                 .operation_modal
                 .as_ref()
-                .map(|modal| egui::Id::new(modal.title()))
+                .map(OperationModal::window_id)
                 .unwrap_or_else(|| {
-                    egui::Id::new(if variant == 0 {
-                        "設定を復元"
-                    } else {
-                        "設定を完全リセット"
-                    })
+                    restore_confirm_modal(
+                        harness
+                            .state()
+                            .settings_restore_state
+                            .pending
+                            .as_ref()
+                            .unwrap(),
+                    )
+                    .layer()
+                    .id
                 });
             let mut area = egui::AreaState::load(&harness.ctx, child_id).unwrap();
             area.set_left_top_pos(egui::pos2(1000.0, 40.0));
@@ -3172,7 +3184,7 @@ mod settings_restore_modal_input_tests {
             );
             assert_eq!(
                 harness.ctx.data(|data| {
-                    data.get_temp::<(bool, f32)>(egui::Id::new("settings_restore_parent_paint"))
+                    data.get_temp::<(bool, f32)>(egui::Id::unique("settings_restore_parent_paint"))
                 }),
                 Some((false, 1.0)),
             );
@@ -3400,7 +3412,7 @@ mod settings_restore_modal_input_tests {
                                     ctx.memory(|m| m.top_modal_layer()),
                                     Some(egui::LayerId::new(
                                         egui::Order::Tooltip,
-                                        egui::Id::new("settings_restore_other_modal"),
+                                        egui::Id::unique("settings_restore_other_modal"),
                                     )),
                                 );
                             } else if mode == 2 {

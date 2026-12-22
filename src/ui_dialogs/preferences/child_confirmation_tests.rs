@@ -226,7 +226,18 @@ fn preferences_discard_children_restore_title_close_and_ok_without_applying() {
         h.run_steps(12);
         press(&mut h, operation, egui::Key::Escape);
         assert!(!discard_open(h.state(), operation));
-        press(&mut h, operation, egui::Key::Escape);
+        if operation {
+            // Operation customization has no parent Escape-close operation.
+            // Escape only dismisses its discard child; Cancel requests it again.
+            press(&mut h, true, egui::Key::Escape);
+            assert!(!discard_open(h.state(), true));
+            assert_dirty(h.state(), true);
+            h.run_steps(12);
+            let cancel = h.get_by_label("キャンセル").rect().center();
+            click_at(&mut h, cancel);
+        } else {
+            press(&mut h, false, egui::Key::Escape);
+        }
         assert!(discard_open(h.state(), operation));
         assert_dirty(h.state(), operation);
         h.run_steps(12);

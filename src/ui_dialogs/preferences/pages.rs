@@ -18371,6 +18371,8 @@ mod plane_view_lens_tests {
 
 /// Draw outside the parent contents: children keep their own enabled UI and lifetime.
 pub(super) fn draw_confirmations(ctx: &egui::Context, state: &mut PreferencesState, escape: bool) {
+    use crate::editing_addon::AddonStatus;
+
     if state.favorite_view_state_clear_confirm_open {
         let id = egui::Id::unique("favorite_view_state_clear_confirm");
         let was_open = super::super::modal_backdrop::confirmation_was_open(ctx, id, true);

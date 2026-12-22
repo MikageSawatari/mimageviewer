@@ -192,19 +192,6 @@ impl App {
         }
     }
     pub(crate) fn show_asr_addon_dialog(&mut self, ctx: &egui::Context) {
-        let confirmation_id = egui::Id::unique("asr_model_dialog");
-        let was_open = super::modal_backdrop::confirmation_was_open(
-            ctx,
-            confirmation_id,
-            self.asr_setup.modal_open(),
-        );
-        let escape = super::modal_backdrop::confirmation_escape(
-            ctx,
-            egui::LayerId::new(egui::Order::Foreground, confirmation_id),
-            was_open,
-            self.dialog_escape_pressed(ctx),
-        );
-
         let Some(mut dialog) = self.asr_setup.dialog.take() else {
             return;
         };
@@ -214,10 +201,6 @@ impl App {
             self.asr_setup.addon.progress(),
             self.asr_setup.addon.operation(),
         );
-        let action = if escape { Action::Close } else { action };
-        if !matches!(action, Action::None) {
-            super::modal_backdrop::confirmation_was_open(ctx, confirmation_id, false);
-        }
         match action {
             Action::Download => match self.asr_setup.addon.start_install() {
                 Ok(()) => {

@@ -56,8 +56,10 @@ pub(crate) fn assert_input_boundary(
         serde_json::to_value(harness.state().settings.preferences_snapshot()).unwrap(),
         live,
     );
+    // These confirmations retain their button/title-bar cancellation contract.
+    // Escape is excluded from the parent without adding a child key action.
     press(&mut harness, draw, egui::Key::Escape);
-    assert!(!active(harness.state()));
+    assert!(active(harness.state()));
     assert!(harness.state().show_preferences);
     assert!(!harness.state().show_preferences_discard_confirm);
     assert_eq!(
@@ -71,7 +73,13 @@ pub(crate) fn assert_input_boundary(
         !original,
     );
     press(&mut harness, draw, egui::Key::Escape);
-    assert!(harness.state().show_preferences_discard_confirm);
+    assert!(active(harness.state()));
+    assert!(harness.state().show_preferences);
+    assert!(!harness.state().show_preferences_discard_confirm);
+    assert_eq!(
+        serde_json::to_value(harness.state().settings.preferences_snapshot()).unwrap(),
+        live,
+    );
 }
 
 fn press(
@@ -98,4 +106,69 @@ fn press(
             draw(harness.state_mut(), ctx);
         })
         .drop_without_applying_deltas();
+}
+
+#[test]
+fn queued_trt_install_during_uninstall_does_not_block_preferences_close() {
+    use crate::ai::tensorrt_installer::InstallOperation;
+    use crate::ui_dialogs::modal_backdrop::test_support::click_at;
+
+    for title_close in [false, true] {
+        let mut app = crate::app::setup_app_for_test();
+        let permit = app
+            .ai_runtime_init
+            .trt_worker_lifecycle()
+            .begin_pack_uninstall()
+            .unwrap();
+        app.show_preferences = true;
+        app.ensure_preferences_state_for_test();
+        app.pref_state.as_mut().unwrap().trt_install_requested = Some(InstallOperation::Install);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(|ctx| {
+                crate::ui_fonts::configure_fonts(ctx);
+                crate::ime_focus::install_ime_input_policy(ctx);
+            })
+            .with_size(egui::vec2(1500.0, 1000.0))
+            .build_ui_state(
+                |ui, app: &mut AppTestEnvForTest| {
+                    app.update_ime_state(ui.ctx());
+                    app.show_preferences_dialog(ui.ctx());
+                },
+                app,
+            );
+        harness.run_steps(8);
+        assert!(harness.state().trt_install_state.is_none());
+        assert_eq!(
+            harness
+                .state()
+                .pref_state
+                .as_ref()
+                .unwrap()
+                .trt_install_requested,
+            Some(InstallOperation::Install),
+        );
+        assert!(
+            !harness
+                .state()
+                .preferences_child_blocks_parent(&harness.ctx)
+        );
+        assert!(
+            !harness
+                .get_by_label("  OK  ")
+                .accesskit_node()
+                .is_disabled()
+        );
+        let close = harness.get_by_label("Close window");
+        assert!(!close.accesskit_node().is_disabled());
+        if title_close {
+            let pos = close.rect().center();
+            click_at(&mut harness, pos);
+        } else {
+            press(&mut harness, |_, _| {}, egui::Key::Escape);
+        }
+        assert!(!harness.state().show_preferences);
+        assert!(harness.state().pref_state.is_none());
+        assert!(harness.state().trt_install_state.is_none());
+        permit.complete();
+    }
 }

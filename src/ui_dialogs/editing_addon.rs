@@ -261,21 +261,6 @@ impl App {
     /// インストールダイアログ本体。`update()` から毎フレーム呼ぶ。
     /// state が None のときは即 return。
     pub(crate) fn show_editing_addon_dialog(&mut self, ctx: &egui::Context) {
-        let confirmation_id = egui::Id::unique("editing_addon_dialog");
-        let was_open = super::modal_backdrop::confirmation_was_open(
-            ctx,
-            confirmation_id,
-            self.editing_addon_install_state
-                .as_ref()
-                .is_some_and(|state| state.modal_open()),
-        );
-        let escape = super::modal_backdrop::confirmation_escape(
-            ctx,
-            egui::LayerId::new(egui::Order::Foreground, confirmation_id),
-            was_open,
-            self.dialog_escape_pressed(ctx),
-        );
-
         let Some(mut state) = self.editing_addon_install_state.take() else {
             return;
         };
@@ -315,10 +300,7 @@ impl App {
             state.reset_to_confirm();
         }
 
-        if !state.modal_open() || decline || escape || close_dialog {
-            super::modal_backdrop::confirmation_was_open(ctx, confirmation_id, false);
-        }
-        if decline || escape {
+        if decline {
             // 「今はしない」: このセッションでは二度と prompt しない。
             self.editing_addon_declined_session = true;
             // state を保持し直さない = drop = dialog 閉じる (worker は未起動)。

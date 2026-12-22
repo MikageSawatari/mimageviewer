@@ -490,19 +490,6 @@ impl App {
         }
     }
     pub(crate) fn show_sana_colorize_setup(&mut self, ctx: &egui::Context) {
-        let confirmation_id = egui::Id::unique("sana_colorize_addon_dialog");
-        let was_open = super::modal_backdrop::confirmation_was_open(
-            ctx,
-            confirmation_id,
-            self.sana_colorize_setup.modal_open(),
-        );
-        let escape = super::modal_backdrop::confirmation_escape(
-            ctx,
-            egui::LayerId::new(egui::Order::Foreground, confirmation_id),
-            was_open,
-            self.dialog_escape_pressed(ctx),
-        );
-
         let Some(dialog) = &self.sana_colorize_setup.dialog else {
             return;
         };
@@ -527,10 +514,6 @@ impl App {
                 model,
             ),
         };
-        let action = if escape { Action::Close } else { action };
-        if !matches!(action, Action::None) {
-            super::modal_backdrop::confirmation_was_open(ctx, confirmation_id, false);
-        }
         match action {
             Action::Download | Action::Remove => {
                 let result = colorize_addon!(self, model, addon => if matches!(action, Action::Download) {

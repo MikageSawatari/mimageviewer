@@ -4184,23 +4184,7 @@ impl App {
             || self.preferences_asr_confirmation_open()
             || self.show_preferences_discard_confirm
             || self.pref_state.as_ref().is_some_and(|state| {
-                state.hq_model_setup_requested
-                    || state.trt_install_requested.is_some()
-                    || state.start_editing_addon_install_requested
-                    || state.vlm_download_requested
-                    || state.vlm_remove_requested
-                    || state.tagger_download_requested
-                    || state.tagger_remove_requested
-                    || (self.main_setup_dialogs_visible()
-                        && (state.depth_download_requested
-                            || state.depth_remove_requested
-                            || state.manga_download_requested
-                            || state.manga_remove_requested
-                            || state.manga_engine_download_requested
-                            || state.manga_engine_remove_requested
-                            || state.sana_colorize_download_requested.is_some()
-                            || state.sana_colorize_remove_requested.is_some()))
-                    || state.folder_background_confirmation.is_some()
+                state.folder_background_confirmation.is_some()
                     || state.operation_script_confirmation.is_some()
                     || state.trt_cache_delete_confirm_open
                     || state.editing_addon_delete_confirm_open
