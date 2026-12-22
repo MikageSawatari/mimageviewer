@@ -2857,6 +2857,20 @@ impl NativeUiProbeForTest {
             .collect()
     }
 
+    pub(crate) fn drain_raise_requests_for_test(&self) -> usize {
+        self.command_rx
+            .drain()
+            .into_iter()
+            .filter(|command| {
+                matches!(
+                    command,
+                    NativeVideoOutputCommand::RaiseHudToTop { .. }
+                        | NativeVideoOutputCommand::RaisePresenterToFront
+                )
+            })
+            .count()
+    }
+
     pub(crate) fn send_event(&self, event: NativeVideoOutputEvent) {
         self.event_tx.send(0, event);
     }

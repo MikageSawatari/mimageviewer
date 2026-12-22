@@ -1464,6 +1464,13 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-23: §1.1161 音楽 VST シェルからの復帰 (実装済み・独立レビュー ACCEPT・構造的修正に合意)
+
+- 修正2回目: メインの音楽シェルを覆う状態からの `open_fullscreen_from_fs_navigation` で、通常離脱による旧viewportの解放を先に行う。続くopenの即時終了と次の初回描画の既存Visible+Focusをつなぎ、連続再生で旧presenterを捨てる際の入力所有権の空白をなくす。detachedの入口は対象外。状態・時間窓は追加しない。
+- 対象はメイン全画面だけの音楽 VST シェル。音楽 viewport の初回 Focus 発行・観測の既存 hook を音声モードと共通の入口にし、Returning の入力所有権を exact focus acknowledgement で返す。異なる viewport id や main 以外の投影 context の hook は音楽シェルを進めない。
+- 症状パッチではなく、既存の動画→音声モードと同じ handoff への統一。presenter を先に捨ててメインへ入力所有権が戻る遷移自体を変更する。時間窓・retry・追加 repaint・detached 状態/geometry の変更は追加しない。detached の描画先・所有権・音声モード自体の段階遷移は変更しない。
+- 構造的修正へのレビューの合意: Codex (Astra、4 回目で ACCEPT) と設計担当 ClaudeCode が合意。agy も 1 回目で合意 (直した版は見ていない)。実機は未確認。順序の詳細は [music-integration-plan.md](music-integration-plan.md) §5.9。
+
 ### 2026-12-21: §1.1168 `--view` の大きさ・位置の保存 (実装済み・独立レビュー ACCEPT・構造的修正に合意)
 
 - 設計担当 ClaudeCode の [設計](view-placement-1168-plan.md) と実装指示に基づき、生成時の位置指定の有無を enum で seed → runtime → close owner に運ぶ。媒体から静止画への窓交換でも同じ値を引き継ぐ。

@@ -4583,7 +4583,7 @@ impl App {
         //
         // 7e: VST ホスト表示中 (`video_audio_vst` Some) は presenter を un-hide して VST owner に
         // するので、この early-return を通さず下の通常 owner 登録経路へ落とす。
-        if self.video_audio_mode.is_some() && self.video_audio_vst.is_none() {
+        if !self.native_presenter_accepts_vst_owner_and_raise() {
             if self.native_video_front_synced_hwnd != 0 {
                 self.dsp_bridge.unregister_fullscreen_owner();
                 self.dsp_bridge.set_hud_hwnd(0);
@@ -4986,6 +4986,11 @@ impl App {
 
     #[cfg(windows)]
     pub(super) fn native_video_input_owner_blocks_main_focus(&self) -> bool {
+        if self.music_vst_shell_returning()
+            && self.viewer_presentation == ViewerPresentation::Fullscreen
+        {
+            return true;
+        }
         // 音声モードへ入った直後は HWND がまだ可視でも、入力 owner は native presenter から
         // egui music viewport へ移行中である。可視 HWND の有無ではなく、exact owner を持つ
         // typed handoff が未完了かどうかで main-focus close を抑止する。hide が pump で commit
@@ -5089,13 +5094,23 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub(super) fn cancel_video_audio_viewport_handoff_for_external_foreground(&mut self) {
+    pub(super) fn cancel_music_viewport_handoffs(&mut self, reason: &'static str) {
+        if self.projected_viewer_context_id() == self.viewer_context_main()
+            && self.music_vst_shell_returning()
+        {
+            self.finish_music_vst_shell_return();
+        }
+        self.cancel_video_audio_viewport_handoff(reason);
+    }
+
+    #[cfg(windows)]
+    pub(super) fn cancel_music_viewport_handoffs_for_external_foreground(&mut self) {
         let foreground = foreground_observer::foreground_hwnd();
         if super::should_cancel_video_audio_handoff_for_external_foreground(
             foreground,
             foreground_observer::foreground_belongs_to_current_process_strict(),
         ) {
-            self.cancel_video_audio_viewport_handoff("external_foreground");
+            self.cancel_music_viewport_handoffs("external_foreground");
         }
     }
 
@@ -6397,10 +6412,18 @@ impl App {
         {
             use crate::video::NativeVideoOutputEvent as Ev;
             use crate::video::native_window::NativeVideoWindowEvent as WinEv;
+            if self.music_vst_shell_returning()
+                && !matches!(
+                    event,
+                    Ev::CloseFullscreen { .. } | Ev::Window(WinEv::CloseRequested { .. })
+                )
+            {
+                return None;
+            }
             // フルスクリーン / ウィンドウ 切替ボタン: 動画と同じく「ウィンドウモードに切替 +
             // VST モードを抜ける」。シェルを抜けて egui 音楽ビューへ戻り、ウィンドウ表示に切替える。
             if matches!(event, Ev::ToggleWindowMode) {
-                self.exit_music_vst_shell();
+                self.exit_music_vst_shell_immediately();
                 self.toggle_egui_viewer_window_mode_for_input(ctx);
                 ctx.request_repaint();
                 return None;
@@ -6416,7 +6439,7 @@ impl App {
             }
             // VST ボタン: VST モードを抜けて音楽ビューへ戻る (フルスクリーンは維持)。
             if matches!(event, Ev::ToggleVst3Gui) {
-                self.exit_music_vst_shell();
+                self.exit_music_vst_shell(ctx);
                 ctx.request_repaint();
                 return None;
             }
@@ -7514,6 +7537,17 @@ impl App {
                 event,
                 crate::video::native_window::NativeVideoWindowEvent::MouseButton(_)
                     | crate::video::native_window::NativeVideoWindowEvent::MouseWheel(_)
+            )
+        {
+            return None;
+        }
+        if self.music_vst_shell_returning()
+            && self
+                .music_vst_shell
+                .is_some_and(|shell| shell.fs_idx == fs_idx)
+            && !matches!(
+                event,
+                crate::video::native_window::NativeVideoWindowEvent::CloseRequested { .. }
             )
         {
             return None;
@@ -13867,8 +13901,11 @@ impl App {
             .as_ref()
             .is_some_and(|s| s.fs_idx == fs_idx)
         {
+            if self.music_vst_shell_returning() {
+                return NativeVideoKeyOutcome::Blocked(NativeVideoKeyBlockReason::MusicVstShell);
+            }
             if key.virtual_key == 0x1B && !key.repeat && !key.shift && !key.ctrl && !key.alt {
-                self.exit_music_vst_shell();
+                self.exit_music_vst_shell(ctx);
                 self.request_native_video_hud_repaint(ctx);
                 return NativeVideoKeyOutcome::FixedAction(
                     NativeVideoFixedKeyAction::ExitMusicVstShell,
@@ -15130,6 +15167,9 @@ impl App {
 
     #[cfg(windows)]
     pub(super) fn toggle_native_video_vst3_gui(&mut self) {
+        if !self.native_presenter_accepts_vst_owner_and_raise() {
+            return;
+        }
         let opening = !self.show_vst3_manager;
         self.show_vst3_manager = opening;
         if let Some(hwnd) = self.native_video_presenter_hwnd() {
@@ -15266,7 +15306,7 @@ impl App {
                 self.close_music_playback_controls();
                 self.music_vst_shell = Some(super::MusicVstShell {
                     fs_idx,
-                    activated: false,
+                    phase: crate::app::MusicVstShellPhase::Opening,
                 });
                 // audio-only VST shell も同じ native overlay を使うため、動画と同じ
                 // 上下バー表示モードを含む metadata/settings snapshot を直ちに同期する。
@@ -15301,7 +15341,7 @@ impl App {
         let Some(shell) = self.music_vst_shell else {
             return;
         };
-        if shell.activated {
+        if shell.phase != super::MusicVstShellPhase::Opening {
             return;
         }
         if !matches!(self.viewer_presentation, ViewerPresentation::Fullscreen) {
@@ -15332,7 +15372,7 @@ impl App {
             self.settings.save();
         }
         if let Some(s) = self.music_vst_shell.as_mut() {
-            s.activated = true;
+            s.phase = super::MusicVstShellPhase::Active;
         }
         crate::logger::log(format!(
             "[music-vst] activated VST GUIs for fs_idx={} hwnd=0x{:x}",
@@ -15342,14 +15382,47 @@ impl App {
 
     /// 音声 VST シェルを抜けて egui 音楽ビューへ戻る (Inc 6 ②-3)。presenter HWND が生きて
     /// いるうちに VST GUI を main へ re-owner + hide (dying HWND に owner された孤児 window を
-    /// 防ぐ) → owner/HUD 登録を明示クリア → native 出力だけ drop (presenter スレッド
-    /// cancel+join)。音声スレッド・音楽解析状態 (解析/spectrum/bookmark/normalize) には
+    /// 防ぐ) → owner/HUD 登録を明示クリア → music viewport の Focus acknowledgement 後に
+    /// native 出力だけ drop。音声スレッド・音楽解析状態 (解析/spectrum/bookmark/normalize) には
     /// 触れない (無中断・状態保持)。冪等 (シェル未在なら no-op)。
     #[cfg(windows)]
-    pub(crate) fn exit_music_vst_shell(&mut self) {
-        let Some(shell) = self.music_vst_shell.take() else {
+    pub(crate) fn exit_music_vst_shell(&mut self, ctx: &egui::Context) {
+        let Some(shell) = self.music_vst_shell else {
             return;
         };
+        if !shell.covers_music_view() {
+            return;
+        }
+        self.teardown_music_vst_shell_ui();
+        if self.viewer_presentation == ViewerPresentation::Fullscreen {
+            self.hide_native_video_black_backdrop_if_shown(ctx);
+            self.music_vst_shell = Some(super::MusicVstShell {
+                fs_idx: shell.fs_idx,
+                phase: super::MusicVstShellPhase::Returning {
+                    stage: super::VideoAudioViewportHandoffStage::AwaitingPresentation,
+                    viewport_generation: self.fs_viewport_generation,
+                },
+            });
+        } else {
+            self.finish_music_vst_shell_return();
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn exit_music_vst_shell_immediately(&mut self) {
+        let Some(shell) = self.music_vst_shell else {
+            return;
+        };
+        // Returning already put the GUIs away. Hiding them again would replace
+        // the saved GUI z-order with an empty one.
+        if shell.covers_music_view() {
+            self.teardown_music_vst_shell_ui();
+        }
+        self.finish_music_vst_shell_return();
+    }
+
+    #[cfg(windows)]
+    fn teardown_music_vst_shell_ui(&mut self) {
         // close_fullscreen の VST cleanup と同じ順序で GUI を main へ戻して隠す。
         self.dsp_bridge.set_existing_guis_owner_to_main();
         self.dsp_bridge.set_all_guis_visible(false);
@@ -15368,7 +15441,14 @@ impl App {
         self.native_video_front_synced_hwnd = 0;
         self.native_video_front_last_raise = None;
         self.native_video_front_recover_after_external_foreground = false;
-        // native 出力だけ drop (presenter スレッド cancel+join)。音声は不触。
+    }
+
+    #[cfg(windows)]
+    fn finish_music_vst_shell_return(&mut self) {
+        let Some(shell) = self.music_vst_shell.take() else {
+            return;
+        };
+        // Only the native output retires; music playback and analysis retain their owner.
         if matches!(self.fs_cache.get(&shell.fs_idx), Some(FsCacheEntry::Video { player, .. }) if player.native_source_epoch().is_some())
         {
             self.reset_native_video_input_press_state();
@@ -15539,10 +15619,106 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub(crate) fn mark_video_audio_music_viewport_focus_requested(
+    pub(super) fn consume_native_video_hud_raise_pending(&mut self) {
+        let pending = self
+            .hud_raise_pending
+            .swap(false, std::sync::atomic::Ordering::AcqRel);
+        if pending
+            && self
+                .video_presentation_transition
+                .z_order_recovery_permitted()
+            && self.native_presenter_accepts_vst_owner_and_raise()
+            && let Some(idx) = self.fullscreen_idx
+            && let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&idx)
+        {
+            player.request_hud_raise();
+        }
+    }
+
+    /// Whether the current presenter still owns visible VST/HUD interaction.
+    #[cfg(windows)]
+    pub(crate) fn native_presenter_accepts_vst_owner_and_raise(&self) -> bool {
+        !self.music_vst_shell_returning()
+            && (self.video_audio_mode.is_none() || self.video_audio_vst.is_some())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn main_music_vst_shell_covers_view(&self) -> bool {
+        self.projected_viewer_context_id() == self.viewer_context_main()
+            && self
+                .music_vst_shell
+                .is_some_and(|shell| shell.covers_music_view())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn music_vst_shell_returning(&self) -> bool {
+        self.projected_viewer_context_id() == self.viewer_context_main()
+            && self
+                .music_vst_shell
+                .is_some_and(|shell| !shell.covers_music_view())
+    }
+
+    #[cfg(windows)]
+    pub(super) fn cancel_music_vst_shell_return_if_invalid(&mut self) {
+        if self.projected_viewer_context_id() != self.viewer_context_main() {
+            return;
+        }
+        if let Some(super::MusicVstShell {
+            fs_idx,
+            phase:
+                super::MusicVstShellPhase::Returning {
+                    viewport_generation,
+                    ..
+                },
+        }) = self.music_vst_shell
+            && (!self.window_visible
+                || self.viewer_presentation != ViewerPresentation::Fullscreen
+                || self.fs_viewport_generation != viewport_generation
+                || self.fullscreen_idx != Some(fs_idx))
+        {
+            self.finish_music_vst_shell_return();
+        }
+    }
+
+    #[cfg(windows)]
+    fn advance_music_vst_shell_return(
         &mut self,
         viewport_id: egui::ViewportId,
+        event: super::MusicViewportHandoffEvent,
     ) {
+        // Detached paint/loading callbacks do not own the main fullscreen shell.
+        if self.projected_viewer_context_id() != self.viewer_context_main() {
+            return;
+        }
+        self.cancel_music_vst_shell_return_if_invalid();
+        if viewport_id != self.fullscreen_viewport_id() {
+            return;
+        }
+        let Some(shell) = self.music_vst_shell.as_mut() else {
+            return;
+        };
+        let super::MusicVstShellPhase::Returning { stage, .. } = &mut shell.phase else {
+            return;
+        };
+        match (*stage, event) {
+            (
+                super::VideoAudioViewportHandoffStage::AwaitingPresentation,
+                super::MusicViewportHandoffEvent::FocusRequested,
+            ) => *stage = super::VideoAudioViewportHandoffStage::AwaitingFocus,
+            (
+                super::VideoAudioViewportHandoffStage::AwaitingFocus,
+                super::MusicViewportHandoffEvent::FocusObserved(Some(true)),
+            ) => self.finish_music_vst_shell_return(),
+            _ => {}
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn mark_music_viewport_focus_requested(&mut self, viewport_id: egui::ViewportId) {
+        self.advance_music_vst_shell_return(
+            viewport_id,
+            super::MusicViewportHandoffEvent::FocusRequested,
+        );
         let Some(runtime) = self.video_audio_mode_runtime else {
             return;
         };
@@ -15575,11 +15751,15 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub(crate) fn observe_video_audio_music_viewport_focus(
+    pub(crate) fn observe_music_viewport_focus(
         &mut self,
         viewport_id: egui::ViewportId,
         focused: Option<bool>,
     ) {
+        self.advance_music_vst_shell_return(
+            viewport_id,
+            super::MusicViewportHandoffEvent::FocusObserved(focused),
+        );
         let Some(runtime) = self.video_audio_mode_runtime else {
             return;
         };
@@ -15971,6 +16151,7 @@ impl App {
     /// fullscreen viewport focus handoff、presenter hide commit、動画復帰を 1 owner でポーリングする。
     #[cfg(windows)]
     pub(super) fn poll_video_audio_mode_runtime(&mut self, ctx: &egui::Context) {
+        self.cancel_music_vst_shell_return_if_invalid();
         let Some(runtime) = self.video_audio_mode_runtime else {
             return;
         };
@@ -18528,7 +18709,7 @@ mod native_video_display_mode_toggle_tests {
             app.viewer_presentation = ViewerPresentation::Fullscreen;
             app.music_vst_shell = Some(super::super::MusicVstShell {
                 fs_idx: 0,
-                activated: true,
+                phase: crate::app::MusicVstShellPhase::Active,
             });
             app.show_vst3_manager = false;
             app.settings.fullscreen_side_panel_mode = crate::settings::FsSidePanelMode::ClickToShow;
@@ -18553,7 +18734,9 @@ mod native_video_display_mode_toggle_tests {
                 assert!(!app.fs_info_panel.hover_active);
                 assert!(!app.fullscreen_tag_picker_open);
                 assert!(!app.show_vst3_manager);
-                assert!(app.music_vst_shell.is_some_and(|shell| shell.activated));
+                assert!(app.music_vst_shell.is_some_and(|shell| {
+                    shell.phase == crate::app::MusicVstShellPhase::Active
+                }));
             }
         }
     }
@@ -18568,6 +18751,7 @@ mod native_video_display_mode_toggle_tests {
         let ctx = egui::Context::default();
         let path = std::path::PathBuf::from("shell-scan.flac");
         app.fullscreen_idx = Some(0);
+        app.viewer_presentation = ViewerPresentation::Fullscreen;
         let mut player =
             crate::video::VideoPlayer::stream_ready_disconnected_for_test(path.clone());
         player.set_opened_audio_stream_for_test(1, 0);
@@ -18595,7 +18779,7 @@ mod native_video_display_mode_toggle_tests {
         });
         app.music_vst_shell = Some(super::super::MusicVstShell {
             fs_idx: 0,
-            activated: true,
+            phase: crate::app::MusicVstShellPhase::Active,
         });
         assert!(app.normalize_scan_is_modal_for_current_player(0));
         let key = |virtual_key| crate::video::native_window::NativeVideoKeyEvent {
@@ -18631,6 +18815,10 @@ mod native_video_display_mode_toggle_tests {
             app.dispatch_native_video_key_event(&ctx, 0, key(0x1B)),
             NativeVideoKeyOutcome::FixedAction(NativeVideoFixedKeyAction::ExitMusicVstShell)
         );
+        assert!(app.music_vst_shell_returning());
+        let id = app.fullscreen_viewport_id();
+        app.mark_music_viewport_focus_requested(id);
+        app.observe_music_viewport_focus(id, Some(true));
         assert!(app.music_vst_shell.is_none());
         assert!(app.normalize_scan_is_modal_for_current_player(0));
         assert!(
@@ -18943,7 +19131,7 @@ mod configurable_video_seek_dispatch_tests {
         let ctx = egui::Context::default();
         app.music_vst_shell = Some(super::super::MusicVstShell {
             fs_idx: idx,
-            activated: true,
+            phase: crate::app::MusicVstShellPhase::Active,
         });
         app.keymap =
             crate::keymap::Keymap::from_ini_str("[FsVideo]\nVideoAudioEffectsToggle = F16\n");
@@ -20353,7 +20541,11 @@ mod configurable_video_seek_dispatch_tests {
                     0 => None,
                     _ => Some(super::super::MusicVstShell {
                         fs_idx: if shell_case == 3 { idx + 1 } else { idx },
-                        activated: shell_case != 1,
+                        phase: if shell_case == 1 {
+                            crate::app::MusicVstShellPhase::Opening
+                        } else {
+                            crate::app::MusicVstShellPhase::Active
+                        },
                     }),
                 };
                 assert!(app.fs_music_view_active(idx));
@@ -20707,7 +20899,7 @@ mod configurable_video_seek_dispatch_tests {
         assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 1.5);
         app.music_vst_shell = Some(super::super::MusicVstShell {
             fs_idx: idx,
-            activated: true,
+            phase: crate::app::MusicVstShellPhase::Active,
         });
         assert!(matches!(
             app.dispatch_native_video_key_event(&ctx, idx, native_key(0x7F, false, false)),
@@ -22412,7 +22604,7 @@ mod configurable_video_seek_dispatch_tests {
                     "music-vst" => {
                         app.music_vst_shell = Some(super::super::MusicVstShell {
                             fs_idx: idx,
-                            activated: true,
+                            phase: crate::app::MusicVstShellPhase::Active,
                         })
                     }
                     _ => {

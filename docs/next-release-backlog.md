@@ -324,7 +324,8 @@
 
 ### 1.1161 音楽の VST の画面から Esc で抜けると、音楽ビューを通らずに一覧まで戻る (v6.4 の後、前からの動きの見込み) — §1.1142 のサブ PC の確認で見つかった (2026-12-18)
 
-- 状態: **番号の確保のみ**。観測はサブ PC の Claude (master @ c458772b4、§1.1142 の確認の D-6)。報告は `C:\home\mimageviewer-subpc\v640n\1142\results-return\report-1142.md`。
+- 状態: **実装済み (2026-12-23、独立レビュー ACCEPT)。実機は未確認**。直し: 音楽ビューの viewport がフォーカスを受けてから presenter を捨てる (動画→音声モードと同じ handoff)。× は今までどおり一覧へ戻る。連続再生で次の曲へ進むときも同じ順序にした。順序は [music-integration-plan.md](music-integration-plan.md) §5.9。残り (別項目の候補): Esc を長く押し続けると、移った先の音楽ビューでキーリピートの Esc が全画面を閉じ得る (コードの読み。動画→音声モードの VST から戻る経路にもある)。
+- 観測はサブ PC の Claude (master @ c458772b4、§1.1142 の確認の D-6)。報告は `C:\home\mimageviewer-subpc\v640n\1142\results-return\report-1142.md`。
 - 見たこと: 音楽ビューの VST のボタンで VST の画面 (「プラグイン未設定」) を出し、Esc を 1 回押すと、音楽ビューへ戻らずに一覧まで戻った。
 - コードの読み (§1.1142 の担当): 意図は「VST の画面を抜けて音楽ビューへ戻る (全画面は保つ)」。ログでは `[music-vst] exited VST shell` の約 34 ms 後に `fullscreen: main focus guard closing session`。native presenter を外したことでメインの窓に焦点が移り、`reconcile_fullscreen_after_main_focus` が全画面を閉じたと読める。§1.1142 の差分はこの経路に触れていない (古い版で確かめた人はいない)。VST のボタンで抜ける経路も同じ関数を呼ぶ見込み (未確認)。
 

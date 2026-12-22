@@ -1132,16 +1132,40 @@ placement に作り直す経路。headless→native の「presenter 無し→有
   `editor_hwnds_snapshot` 更新 → VST editor/パネルを show/topmost。
 - **exit**: presenter HWND が生きているうちに VST GUI を hide/re-owner → topmost/editor 状態クリア →
   `set_hud_hwnd(0)` → `unregister_fullscreen_owner()` → native front / VST geometry 追跡クリア →
-  **native 出力だけ drop** → **音楽状態は消さず** egui 音楽ビューへ復帰。
-- **close**: native VST モード中の native close イベントは「VST モードを抜ける」意味にする
-  （フルスクリーンを閉じない）。`accept_native_video_close` の generation ガードは、新 attach 出力が
-  独自 generation 列を持つので、旧 presenter の stale 状態と混同しないよう注意。
+  全画面では `MusicVstShellPhase::Returning` に入り、既存 viewport を隠す既存経路へ渡す →
+  音楽ビューの初回描画 → Visible + Focus → 同じ世代の viewport の exact `Some(true)` →
+  **native 出力だけ drop**。**音楽状態は消さない**。段階は既存の動画→音声モードと共用する。
+  Returning は音楽ビューを覆わず、presenter 由来の操作は close を除いて受け付けない。
+  外部アプリの前面化・メインへの明示入力・表示形態/世代の変更では待たずに破棄する。
+  項目削除・ウィンドウ表示への切替・全画面 close・項目移動・host exchange も待たない。
+- **close**: `CloseFullscreen` / `Window(CloseRequested)`（×）は全画面を閉じて一覧へ戻る。
+  音楽ビューへ戻るのは Esc・VST ボタンと、presenter の hard close 検出（`native_closed_idx`）。
+  hard close では死んだ native 出力をその場で破棄し、Returning の入力所有権だけを
+  音楽 viewport の Focus 受領まで保持する。
 - **teardown 非対象**: `clear_music_view_state` / normalize cleanup は **toggle では呼ばない**
   （解析・spectrum・ブックマーク・normalize scan を生かしたまま）。real フルスクリーン close /
   player unload 時のみ。normalize scan は native VST モード中も poll を続け、native overlay の
   normalize コントロールを同一 state に同期する。
 
 **リスク**: 音声途切れ＝低（音声側不触）／ライフサイクル＝中（released presenter の HWND 順序）。
+
+§1.1161 (2026-12-23): 上記 Returning を実装。専用の待機時間や再試行ではなく、既存の
+音声モードと同じ viewport handoff に統一することで状態の組合せを減らす。
+まれな失敗は既定の割り切り (ログ・通知) とし、回復の状態は追加しない。
+実機は未確認。
+
+修正1回目: owner同期・HUD前面化は共通のpresenter現役判定を使いReturningを除外する。
+batchは被覆から非被覆への遷移時だけ打ち切り、復帰中の後続closeを残す。
+メインcontextの明示openで前シェルを即時終了し、トレイ格納でも復帰を中止する。
+hard closeの死んだnative出力はその場で破棄し、ReturningだけをFocus受領まで保持する。
+修正後のコンパイル・テスト・実機確認は未実施。
+
+修正2回目: ctxを持つ `open_fullscreen_from_fs_navigation` は、メインのシェルが
+音楽ビューを覆っていれば通常離脱を先に行う。旧viewportを非表示・解放してから
+`open_fullscreen` がReturningを即時終了し、次の項目の初回描画が既存のVisible+Focusを発行する。
+ctxを持たない入口のため、`open_fullscreen` の即時終了は残す。新しい状態・猶予は追加しない。
+EOFハンドラからの回帰を追加したが、この修正後のコンパイル・テスト・実機は未実施。
+
 **段階化（各段 build＋test＋Codex、動画側バイト等価維持）**:
 - **②-1** ✅: present ループの overlay-only tick（frameless 耐性）＝土台。commit 07bf2644。
   `NativeVideoOutputConfig.audio_only` を新設し、frameless 時に (a) startup で `first_presented`
@@ -1157,19 +1181,22 @@ placement に作り直す経路。headless→native の「presenter 無し→有
   ＝「HWND owner/HUD 一般化」はほぼ無償。`enter_music_vst_shell`（attach のみ、GUI 表示は遅延）/
   `tick_music_vst_shell`（`native_video_front_synced_hwnd==hwnd` で owner 登録済みを待って GUI 表示・
   `show_vst3_manager`、pending 中 repaint）/ `exit_music_vst_shell`（GUI を main へ re-owner+hide →
-  owner/HUD 明示クリア → `take_native_output` drop、音楽状態保持、冪等）。close=離脱: soft
-  （`CloseFullscreen`/`Window(CloseRequested)`/`ToggleVst3Gui`）はイベントで離脱+batch break、hard
-  （`native_closed_idx`）は `music_shell_before` で idempotent 離脱。非 Fullscreen は toast 拒否。
+  owner/HUD 明示クリア → Returning → Focus受領後に `take_native_output` drop、音楽状態保持、冪等）。
+  Esc / `ToggleVst3Gui` は音楽ビューへの離脱開始でbatchを打ち切る。
+  `CloseFullscreen` / `Window(CloseRequested)`（×）は一覧へ戻る。
+  hard close（`native_closed_idx`）は `music_shell_before` で冪等に離脱し、死んだ出力は直ちに破棄する。
+  非 Fullscreen は toast 拒否。
   イベント gate（再生/VST/normalize/Window は通す、`MouseButton`/`MouseWheel`・動画専用・
   bookmark/tag/★/nav・loop/continuous は no-op、Esc=離脱）。呼び出し元は②-4。Codex 設計相談
   ＋コードレビュー2ラウンド（High×3, Medium×4, Low×1 すべて対応、最終 PASS）。
 - **②-4** ✅: UI。音楽下 HUD の右クラスタ（Norm の右）に「VST」ボタンを追加（Norm ボタンと
   同じ rx レイアウト・windows + vst3 有効時のみ・momentary）。クリックで `enter_music_vst_shell`。
-  `draw_fs_music_view` は `music_vst_shell` が Some の間 `show_timeline` / `show_spectrum` を false に
-  して音楽グラフと spectrum worker を止める（native presenter が覆う、§5.9）。
+  `draw_fs_music_view` はシェルが覆う Opening / Active の間 `show_timeline` / `show_spectrum` を false に
+  して音楽グラフと spectrum worker を止める。Returning は覆わず、初回から描く（§5.9）。
 
 **Inc 6 ② 完了** ✅（②-1〜②-4）: 音声 VST native シェルが実機で使える状態。VST ボタン → 動画と同じ
-黒画面 + HUD + プラグイン GUI（音途切れなし）、VST ボタン / Esc / native close で音楽ビューへ復帰。
+黒画面 + HUD + プラグイン GUI（音途切れなし）。現在の終了区分は、VST ボタン / Esc /
+presenter の hard close 検出で音楽ビューへ復帰、`CloseFullscreen` / `CloseRequested`（×）で一覧へ戻る。
 
 **Inc 6 ② 実機検証 OK + 実機 FB 対応完了** ✅（2026-07-04、commit 7f0611c2）:
 - **起動時 VST3 wedge 回帰を修正**: Inc 6 ① で音声が VST チェーンを通るようになり、起動時の自動音声再生が
@@ -1183,7 +1210,8 @@ placement に作り直す経路。headless→native の「presenter 無し→有
   Row +/− 反転（+=ズーム）+ VST との隙間。native シェル上バーは audio_only で Tile/Perf ボタンと 2 行目
   動画情報を非表示。
 - **シェル離脱モデル（動画一致）**: VST ボタン→VST 抜け音楽ビュー（FS 維持）/ フルスクリーン切替→ウィンドウ
-  モード + VST 抜け / ×→close_fullscreen（一覧）/ Esc→音楽ビュー。close は遅延フラグで描画後に close_fs 合流。
+  モード + VST 抜け / ×（`CloseFullscreen` / `CloseRequested`）→close_fullscreen（一覧）/
+  Esc・presenterのhard close検出→音楽ビュー。
 
 **Inc 7 との相乗り**: ②-1 の「native presenter を frameless で回す」capability は Inc 7（動画→音声
 モード）の中核 building block。②で先に入れておくと Inc 7 が楽になる。

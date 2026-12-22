@@ -3010,7 +3010,11 @@ impl App {
         let Some(frame) = self.music_hud_runtime.frame.as_ref() else {
             return false;
         };
-        if self.music_vst_shell.is_some() || self.video_audio_vst_active_for(frame.fs_idx) {
+        if self
+            .music_vst_shell
+            .is_some_and(|shell| shell.covers_music_view())
+            || self.video_audio_vst_active_for(frame.fs_idx)
+        {
             return false;
         }
         frame.pass == ctx.cumulative_pass_nr()

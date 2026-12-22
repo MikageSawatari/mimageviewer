@@ -16020,14 +16020,39 @@ pub(crate) struct VideoAudioExitPending {
 
 /// 音声 VST シェル (music Inc 6 ②-3、B-prime)。音楽ビュー (headless audio player) に
 /// native presenter を live-attach して、動画と同じ黒画面 + HUD + VST パネル + プラグイン
-/// GUI を出すモードの状態。`fs_idx` は attach 対象の fullscreen アイテム。`activated` は
-/// presenter HWND が publish されて fullscreen owner 登録が済み、プラグイン GUI を
-/// 表示済みかどうか (二度出しを防ぐラッチ)。詳細は docs/music-integration-plan.md §5.9。
+/// GUI を出すモードの状態。`fs_idx` は attach 対象の fullscreen アイテム。
+/// `phase` が GUI の起動と音楽 viewport への入力所有権の返却を所有する。
+/// 詳細は docs/music-integration-plan.md §5.9。
 #[cfg(windows)]
 #[derive(Clone, Copy)]
 pub(crate) struct MusicVstShell {
     pub fs_idx: usize,
-    pub activated: bool,
+    pub phase: MusicVstShellPhase,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MusicVstShellPhase {
+    Opening,
+    Active,
+    Returning {
+        stage: VideoAudioViewportHandoffStage,
+        viewport_generation: u64,
+    },
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+pub(crate) enum MusicViewportHandoffEvent {
+    FocusRequested,
+    FocusObserved(Option<bool>),
+}
+
+#[cfg(windows)]
+impl MusicVstShell {
+    pub(crate) fn covers_music_view(self) -> bool {
+        !matches!(self.phase, MusicVstShellPhase::Returning { .. })
+    }
 }
 
 /// 「動画→音声モード」中に VST プラグイン GUI を出すためのサブ状態 (Inc 7 / 7e)。
@@ -54916,7 +54941,7 @@ impl App {
                         shell.fs_idx = ni;
                     }
                 }
-                None => self.exit_music_vst_shell(),
+                None => self.exit_music_vst_shell_immediately(),
             }
         }
         // VST3 起動待ちで保留中のメディア open も追随 (再開側が fullscreen_idx 一致を
@@ -71425,13 +71450,14 @@ impl App {
         }
         #[cfg(windows)]
         {
-            self.cancel_video_audio_viewport_handoff_for_external_foreground();
+            self.cancel_music_vst_shell_return_if_invalid();
+            self.cancel_music_viewport_handoffs_for_external_foreground();
             if should_cancel_video_audio_handoff_for_main_input(
                 main_viewport_focused,
                 main_viewport_explicit_input,
                 fullscreen_root_key_handled,
             ) {
-                self.cancel_video_audio_viewport_handoff("explicit_main_input");
+                self.cancel_music_viewport_handoffs("explicit_main_input");
             }
         }
         #[cfg(windows)]
@@ -73832,7 +73858,7 @@ impl App {
                     && !self
                         .music_vst_shell
                         .as_ref()
-                        .is_some_and(|shell| shell.fs_idx == idx);
+                        .is_some_and(|shell| shell.fs_idx == idx && shell.covers_music_view());
             let video_audio_mode_without_vst = self.video_audio_mode == Some(idx)
                 && !self
                     .video_audio_vst
@@ -79422,6 +79448,10 @@ impl App {
     }
 
     fn restore_fullscreen_focus_from_main(&mut self, ctx: &egui::Context) {
+        #[cfg(windows)]
+        if self.music_vst_shell_returning() {
+            return;
+        }
         let Some(idx) = self.fullscreen_idx else {
             return;
         };
@@ -80509,6 +80539,10 @@ impl App {
         // 別アイテムへナビ / 新規オープンする時点で、前アイテムの「動画→音声モード」(Inc 7) は
         // 終わる。stale index (同 idx が別 item を指す) 事故を避けるため必ずクリアする
         // (Codex 7c 設計)。前アイテムの動画プレイヤーはこの後 evict されるので再 attach は不要。
+        #[cfg(windows)]
+        if self.projected_viewer_context_id() == self.viewer_context_main() {
+            self.exit_music_vst_shell_immediately();
+        }
         self.video_audio_mode = None;
         // 7e: 別アイテムへ open するなら VST ホスト状態も落とす (stale idx 防止)。
         self.video_audio_vst = None;
@@ -103644,7 +103678,9 @@ impl App {
     ) {
         #[cfg(windows)]
         if self.music_vst_shell.is_some_and(|shell| {
-            shell.activated && Some(shell.fs_idx) == fs_idx && self.fullscreen_idx == fs_idx
+            shell.phase == MusicVstShellPhase::Active
+                && Some(shell.fs_idx) == fs_idx
+                && self.fullscreen_idx == fs_idx
         }) {
             self.show_native_video_feedback(
                 text,
@@ -111247,7 +111283,7 @@ impl App {
             // Inc 7 hidden presenter: 音声モード中は presenter を非アクティブ扱いにして
             // VST owner 同期を止める (presenter は hide されていて owner にしない)。
             // ただし 7e の VST ホスト表示中は presenter を un-hide して VST owner にするので許可する。
-            && (self.video_audio_mode.is_none() || self.video_audio_vst.is_some())
+            && self.native_presenter_accepts_vst_owner_and_raise()
             && native_owner_hwnd != 0
             && native_owner_hwnd != self.native_video_owner_synced_hwnd
         {
@@ -111292,7 +111328,9 @@ impl App {
             // 実際に honored されて fullscreen が終了した (Some→None)」ときだけ batch を
             // 打ち切る (Codex P2: terminal を handler の実挙動と一致させる)。
             let was_fullscreen = self.fullscreen_idx.is_some();
-            let shell_before_event = self.music_vst_shell.is_some();
+            let shell_covered_before_event = self
+                .music_vst_shell
+                .is_some_and(|shell| shell.covers_music_view());
             let audio_mode_before_event = self.video_audio_mode.is_none();
             let vst_host_before_event = self.video_audio_vst.is_some();
             #[cfg(feature = "test-script")]
@@ -111316,9 +111354,13 @@ impl App {
                 break;
             }
             // 音声 VST シェルをこのイベントで抜けた (close/ToggleVst3Gui) 場合、以降のイベントは
-            // 既に drop した native 出力由来なので、fullscreen のままでも batch を打ち切る
+            // 退役を始めた native 出力由来なので、fullscreen のままでも batch を打ち切る
             // (Codex High: stale イベントが still-fullscreen の audio に動画操作を当てない)。
-            if shell_before_event && self.music_vst_shell.is_none() {
+            if shell_covered_before_event
+                && !self
+                    .music_vst_shell
+                    .is_some_and(|shell| shell.covers_music_view())
+            {
                 break;
             }
             // 7e: このイベントで VST ホストを抜けた (ToggleVst3Gui / ToggleAudioMode /
@@ -111446,7 +111488,11 @@ impl App {
         if let Some(closed_idx) = native_closed_idx
             && music_shell_before == Some(closed_idx)
         {
-            self.exit_music_vst_shell();
+            self.exit_music_vst_shell(ctx);
+            self.reset_native_video_input_press_state();
+            if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get_mut(&closed_idx) {
+                let _ = player.take_native_output();
+            }
             ctx.request_repaint();
             return close_results;
         }
@@ -112045,28 +112091,7 @@ impl App {
         #[cfg(windows)]
         self.sync_native_video_iconic_thumbnail();
         #[cfg(windows)]
-        {
-            // CP7/Stage 4: `DspBridge::hud_raise_hook` の latest-value latch を consume し、
-            // 1 件以上来ていれば fullscreen 中の VideoPlayer に 1 回だけ raise を要求する。
-            let pending = self
-                .hud_raise_pending
-                .swap(false, std::sync::atomic::Ordering::AcqRel);
-            // Inc 7 hidden presenter: 音声モード中は presenter (+ HUD) が hide されている
-            // ので raise 要求は無視する (HUD teardown 済み)。7e の VST ホスト表示中は presenter を
-            // un-hide して HUD も出しているので raise を許可する。
-            if pending
-                && self
-                    .video_presentation_transition
-                    .z_order_recovery_permitted()
-                && (self.video_audio_mode.is_none() || self.video_audio_vst.is_some())
-            {
-                if let Some(idx) = self.fullscreen_idx {
-                    if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&idx) {
-                        player.request_hud_raise();
-                    }
-                }
-            }
-        }
+        self.consume_native_video_hud_raise_pending();
         let t_fullscreen_viewport = frame_t0.elapsed();
 
         #[cfg(windows)]
