@@ -40,6 +40,10 @@
 
 ## 1. 優先候補
 
+### 1.1197 別ウィンドウがサイドカーを復元している最中に、メインのウィンドウで書庫の階層を移ると、その復元の指示を上書きする
+
+- 状態: 予約 (12-22)。§1.1080 段 3-1 の 5 回目の独立レビュー (Astra P2-2) で見つかった。出荷済みの版から起きている (agy も同じ判断、コードの読み)。ZipBack・`zip_nav_enter`・Ctrl+↑↓ で起きる。(1) `finish_main_list_open(ExplicitList)` → `defer_startup_list_adoption()` が、別ウィンドウの `Live.restore_intent` を、どの context の指示かを見ずに上書きする。(2) `install_zip_current_level()` → `prepare_listing_page_identity_index()` が、別ウィンドウの `sidecar_restore` を見て止まる。そのため、移った先の階層のページの識別の索引が作られず、関係のない警告も出る。守る決まり: 一覧・ページの識別の索引・取り込みの指示は、同じ context・同じ items の世代のもの。直し方の案 (Codex Sol 起案、§1.1080 担当の Opus がコードと照合): IndexOnly の準備の依頼と完了の通知を context ごとに分け、`defer_startup_list_adoption()` は同じ context の Live にだけ渡す。ウィンドウごとの所有の問題なので、detached リワーク (docs/detached-rework-plan.md) の凍結の条件で扱う。
+
 ### 1.1196 「編集内容の復元」の窓が、マウスを動かすたびに少しずつ縦に伸びることがある
 
 - 状態: 予約 (12-22)。利用者の記憶 (「少し前にフォルダを移動したとき、設定を復元するダイアログが大きくなった気がする。いつもではない」)。`content_restore.rs` の一覧の高さが `available_height() - RESTORE_FOOTER_RESERVE (64)` で、下の行の実際の高さ (調査役の手計算で約 66px) と合わず、一覧が上限まで埋まると描き直しごとに約 2px 伸び得る (コードの読み、確かめていない)。v3.3.0 から出荷済み。v6.5 の help_ask の直し (`claude/help-ask-grow-1124`) と同じ構造で直す。次の版。
