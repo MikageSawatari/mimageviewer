@@ -1158,13 +1158,16 @@ placement に作り直す経路。headless→native の「presenter 無し→有
 batchは被覆から非被覆への遷移時だけ打ち切り、復帰中の後続closeを残す。
 メインcontextの明示openで前シェルを即時終了し、トレイ格納でも復帰を中止する。
 hard closeの死んだnative出力はその場で破棄し、ReturningだけをFocus受領まで保持する。
-修正後のコンパイル・テスト・実機確認は未実施。
 
 修正2回目: ctxを持つ `open_fullscreen_from_fs_navigation` は、メインのシェルが
 音楽ビューを覆っていれば通常離脱を先に行う。旧viewportを非表示・解放してから
 `open_fullscreen` がReturningを即時終了し、次の項目の初回描画が既存のVisible+Focusを発行する。
 ctxを持たない入口のため、`open_fullscreen` の即時終了は残す。新しい状態・猶予は追加しない。
-EOFハンドラからの回帰を追加したが、この修正後のコンパイル・テスト・実機は未実施。
+EOFハンドラからの回帰を追加した。
+
+修正3回目: Returningからの即時終了はVST GUIの後始末を繰り返さず、出力だけを破棄する。
+2回隠すと、保存したGUIの重なり順が空で上書きされるため。
+関連テスト769件は成功 (nextest)。直す前の動きに戻すと復帰の検査が落ちる。実機は未確認。
 
 **段階化（各段 build＋test＋Codex、動画側バイト等価維持）**:
 - **②-1** ✅: present ループの overlay-only tick（frameless 耐性）＝土台。commit 07bf2644。
