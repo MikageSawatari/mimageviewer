@@ -119,21 +119,38 @@ fn rects(app: &App) -> Vec<(egui::Rect, egui::Rect)> {
 
 #[test]
 fn continuous_colorize_waiting_layout_keeps_upscaled_basis_and_gaps() {
-    assert_waiting_layout(false);
+    assert_waiting_layout(&[
+        WaitingThumb::Missing,
+        WaitingThumb::UnknownDims { cpu_pixels: false },
+    ]);
 }
 
 #[test]
-fn continuous_colorize_unknown_thumb_proxy_keeps_layout_through_cache_and_completion() {
-    assert_waiting_layout(true);
+fn continuous_colorize_unsized_thumb_keeps_old_full_while_sized_thumb_follows() {
+    assert_waiting_layout(&[
+        WaitingThumb::UnknownDims { cpu_pixels: true },
+        WaitingThumb::KnownDims,
+    ]);
 }
 
-fn assert_waiting_layout(keep_cpu_pixels: bool) {
+/// Every thumbnail is smaller than the page, so a wrong basis moves the layout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum WaitingThumb {
+    Missing,
+    /// A catalog row written before source dimensions were stored.
+    UnknownDims {
+        cpu_pixels: bool,
+    },
+    KnownDims,
+}
+
+fn assert_waiting_layout(cases: &[WaitingThumb]) {
     for flow in [ReadingFlow::Horizontal, ReadingFlow::Vertical] {
         for mode in [
             FullscreenFitMode::Original,
             FullscreenFitMode::SpecifiedScale,
         ] {
-            for unknown_thumb in [false, true] {
+            for &case in cases {
                 let ctx = egui::Context::default();
                 let (mut app, mut params, _, _) =
                     continuous_colorize_fixture(&ctx, flow, SpreadMode::Single);
@@ -153,21 +170,24 @@ fn assert_waiting_layout(keep_cpu_pixels: bool) {
                 frame(&mut app, &ctx);
                 let before = rects(&app);
                 app.continuous_page_transitions.clear();
-                let old = app
-                    .current_final_composite_material(2)
-                    .unwrap()
-                    .source_texture_id();
+                let old: Vec<_> = (0..3)
+                    .map(|idx| {
+                        app.current_final_composite_material(idx)
+                            .unwrap()
+                            .source_texture_id()
+                    })
+                    .collect();
                 app.thumb_pixels.clear();
                 app.thumbnails.fill(ThumbnailState::Pending);
-                if unknown_thumb || keep_cpu_pixels {
+                if case != WaitingThumb::Missing {
                     for idx in 0..3 {
                         let tex = ctx.load_texture(
-                            format!("unknown-thumb-{idx}"),
+                            format!("small-thumb-{idx}"),
                             egui::ColorImage::filled([4, 6], egui::Color32::GRAY),
                             egui::TextureOptions::LINEAR,
                         );
                         app.bind_display_texture_identity(&tex, app.item_id(idx));
-                        if keep_cpu_pixels {
+                        if case != (WaitingThumb::UnknownDims { cpu_pixels: false }) {
                             app.thumb_pixels.insert(
                                 idx,
                                 Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::GRAY)),
@@ -181,7 +201,7 @@ fn assert_waiting_layout(keep_cpu_pixels: bool) {
                             false,
                             6,
                             crate::source_coverage::SourceCoverage::FullSource,
-                            None,
+                            (case == WaitingThumb::KnownDims).then_some((80, 120)),
                             None,
                         );
                     }
@@ -194,25 +214,22 @@ fn assert_waiting_layout(keep_cpu_pixels: bool) {
                     let admitted = app.fullscreen_idx.unwrap();
                     assert_ne!(admitted, 2, "page two must stay waiting");
                     let (sources, text, _) = frame(&mut app, &ctx);
-                    assert_eq!(texture(&sources, 2), old);
-                    if keep_cpu_pixels {
+                    assert_eq!(texture(&sources, 2), old[2]);
+                    if case == WaitingThumb::KnownDims {
                         let proxy = app
                             .cached_passthrough_material(admitted)
                             .expect("admitted proxy");
                         assert_eq!(texture(&sources, admitted), proxy.source_texture_id());
-                        let cached = app.ensure_passthrough_material(&ctx, admitted).unwrap();
-                        assert_eq!(cached.source_texture_id(), proxy.source_texture_id());
-                        assert_eq!(cached.display_basis(), proxy.display_basis());
+                    } else {
+                        assert_eq!(texture(&sources, admitted), old[admitted], "{case:?}");
+                        assert!(!app.continuous_page_transitions.contains_key(&admitted));
+                        assert!(!app.vertical_reading_processed_texture_cached(admitted));
                     }
                     assert!(!text.iter().any(|s| s.contains("読込中")));
-                    assert_eq!(
-                        rects(&app),
-                        before,
-                        "{flow:?} {mode:?} unknown={unknown_thumb}"
-                    );
+                    assert_eq!(rects(&app), before, "{flow:?} {mode:?} {case:?}");
                     assert_eq!(
                         app.fs_fit_payload_for_idx(2).unwrap().source_texture_id(),
-                        old
+                        old[2]
                     );
                 }
                 for idx in 0..3 {
@@ -515,4 +532,87 @@ fn continuous_colorize_align_all_retires_only_changed_proxy_conditions() {
             }
         }
     }
+}
+
+#[test]
+fn continuous_colorize_unsized_thumb_rebuild_recovers_from_cancel_and_replaces_old_full() {
+    let ctx = egui::Context::default();
+    let (mut app, mut params, _, old) =
+        continuous_colorize_fixture(&ctx, ReadingFlow::Vertical, SpreadMode::Single);
+    for thumbnail in &mut app.thumbnails {
+        let ThumbnailState::Loaded { source_dims, .. } = thumbnail else {
+            panic!("fixture thumbnail loaded");
+        };
+        *source_dims = None;
+    }
+    params.colorize.ai_mix = 60;
+    app.copy_params_to_global(params);
+    for idx in 0..3 {
+        assert!(app.continuous_waiting_material_replaces_proxy(idx));
+        install_source(&mut app, &ctx, idx);
+    }
+    let requested = |app: &App| {
+        app.final_effect_pending
+            .keys()
+            .map(|key| key.edit_key.idx)
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    // Cancel the first rebuild while its worker is running.
+    let hold = crate::app::final_prepare::tests::WorkerHold::new();
+    let (sources, text, _) = frame(&mut app, &ctx);
+    hold.entered();
+    assert!(
+        !requested(&app).is_empty(),
+        "product recomposition requested"
+    );
+    for idx in 0..3 {
+        assert_eq!(texture(&sources, idx), old[idx]);
+        app.cancel_final_effects_for_draw_test(idx);
+    }
+    assert!(!text.iter().any(|s| s.contains("読込中")));
+    assert!(requested(&app).is_empty());
+    hold.release();
+
+    // Nothing but drawing drives the rest: every page must ask again in its
+    // turn, and none may keep the old output once the rebuilds are delivered.
+    let mut replaced = std::collections::BTreeSet::new();
+    for _ in 0..8 {
+        let (sources, text, delay) = frame(&mut app, &ctx);
+        assert!(!text.iter().any(|s| s.contains("読込中")));
+        for idx in 0..3 {
+            if texture(&sources, idx) != old[idx] {
+                assert!(app.current_final_composite_is_complete(idx));
+                replaced.insert(idx);
+            } else {
+                assert!(!replaced.contains(&idx), "page {idx} went back");
+            }
+        }
+        if replaced.len() == 3 {
+            break;
+        }
+        assert!(delay <= std::time::Duration::from_millis(16));
+        for idx in requested(&app) {
+            crate::app::final_prepare::tests::wait_ready(&mut app, idx);
+        }
+        app.poll_final_effects(&ctx);
+    }
+    assert_eq!(replaced.len(), 3, "every page replaced: {replaced:?}");
+    for idx in 0..3 {
+        assert!(app.continuous_waiting_colorize_material(idx).is_none());
+        assert!(!app.continuous_waiting_material_replaces_proxy(idx));
+    }
+}
+
+#[test]
+fn continuous_colorize_unsized_thumb_without_old_full_keeps_existing_path() {
+    let ctx = egui::Context::default();
+    let (mut app, _, _, _) =
+        continuous_colorize_fixture(&ctx, ReadingFlow::Vertical, SpreadMode::Single);
+    if let ThumbnailState::Loaded { source_dims, .. } = &mut app.thumbnails[0] {
+        *source_dims = None;
+    }
+    // A current full output is drawn as before; the rule only covers held ones.
+    assert!(!app.continuous_waiting_material_replaces_proxy(0));
+    app.final_composite_cache.clear();
+    assert!(!app.continuous_waiting_material_replaces_proxy(0));
 }

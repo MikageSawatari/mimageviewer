@@ -675,6 +675,11 @@ impl App {
     }
 
     #[cfg(test)]
+    pub(crate) fn cancel_final_effects_for_draw_test(&mut self, idx: usize) {
+        self.cancel_final_effects_for_idx(idx);
+    }
+
+    #[cfg(test)]
     pub(crate) fn final_effect_cancelled_for_draw_test(&self, key: &FinalCompositeKey) -> bool {
         self.final_effect_pending[key]
             .cancel

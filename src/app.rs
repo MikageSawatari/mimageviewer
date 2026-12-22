@@ -108076,36 +108076,29 @@ impl App {
             return Err(PassthroughUnavailable::ThumbnailNotLoaded);
         }
         let source_lookup_t0 = start_passthrough_rendition_perf_span(perf.as_deref());
-        let (
-            catalog_texture,
-            from_edit_preview,
-            source_coverage,
-            source_display_basis,
-            source_dims,
-        ) = match self.thumbnails.get(idx) {
-            Some(crate::grid_item::ThumbnailState::Loaded {
-                tex,
-                from_edit_preview,
-                source_coverage,
-                display_basis,
-                source_dims,
-                ..
-            }) => (
-                tex.clone(),
-                *from_edit_preview,
-                *source_coverage,
-                *display_basis,
-                *source_dims,
-            ),
-            _ => {
-                finish_passthrough_rendition_perf_span(
-                    perf.as_deref_mut(),
-                    PassthroughRenditionPerfSpan::SourceLookup,
-                    source_lookup_t0,
-                );
-                return Err(PassthroughUnavailable::ThumbnailNotLoaded);
-            }
-        };
+        let (catalog_texture, from_edit_preview, source_coverage, source_display_basis) =
+            match self.thumbnails.get(idx) {
+                Some(crate::grid_item::ThumbnailState::Loaded {
+                    tex,
+                    from_edit_preview,
+                    source_coverage,
+                    display_basis,
+                    ..
+                }) => (
+                    tex.clone(),
+                    *from_edit_preview,
+                    *source_coverage,
+                    *display_basis,
+                ),
+                _ => {
+                    finish_passthrough_rendition_perf_span(
+                        perf.as_deref_mut(),
+                        PassthroughRenditionPerfSpan::SourceLookup,
+                        source_lookup_t0,
+                    );
+                    return Err(PassthroughUnavailable::ThumbnailNotLoaded);
+                }
+            };
         self.resolve_preview_coverage_for_display(idx, source_coverage)
             .map_err(PassthroughUnavailable::SourceCoverage)?;
         let source_pixels = match self.thumb_pixels.get(&idx) {
@@ -108276,25 +108269,6 @@ impl App {
             (pixels, texture)
         };
         let cache_insert_t0 = start_passthrough_rendition_perf_span(perf.as_deref());
-        // A catalog thumbnail without source dimensions would lay the page out at
-        // thumbnail size. Resolve it as if the row had stored them, using the
-        // physical original of the Applied entry that supplies the inference
-        // result (never that output's post-filtered aspect), and cache the basis.
-        let source_display_basis = (source_dims.is_none()
-            && ai_colorize_result.is_some()
-            && colorize_applicability.applies)
-            .then(|| self.reusable_ai_colorize_entry(idx))
-            .flatten()
-            .and_then(|entry| entry.display_basis.specified().ok())
-            .map(|basis| {
-                let original = basis.original_size.round();
-                crate::grid_item::ThumbnailState::raster_thumbnail_display_basis(
-                    source_pixels.resolution(),
-                    source_coverage,
-                    Some((original.x as u32, original.y as u32)),
-                )
-            })
-            .unwrap_or(source_display_basis);
         let display_basis = if source_coverage.is_partial() {
             source_display_basis
         } else {

@@ -1553,9 +1553,11 @@ v6.6 向け。利用者は v6.5.0 インストーラ版で、横連結の標準 
   `fs_layout_material_for_idx`、指定倍率の基準、ユニット寸法・計測もこの照会を共有する。
   原寸不明の小さいサムネやサムネなしでも、保持素材の表示基準で配置する。ページ単位表示・Remote・
   current/完了・コピー・書き出しの照会は変えない。
-  原寸不明サムネから Applied を使って代役を作る場合は、同じ entry の物理的な原寸を、原寸の分かるサムネと同じ
-  `raster_thumbnail_display_basis` に渡して表示基準を作る。後処理で変わった full の縦横比は持ち込まない。
-  同じ基準を代役 cache に保存する。原寸既知のサムネと Applied を使わない代役の基準は維持する。
+- 原寸不明のサムネ: 古い版が作ったカタログの行は `source_dims` を持たず、代役がサムネの寸法で配置される。
+  連結読みで旧 full が残っている間は「使える代役が無い」と同じに扱い (`continuous_waiting_material_replaces_proxy`)、
+  枠を取っても作り直しが終わるまで旧 full を描く。旧 full は正しい寸法を持つので、寸法を代役へ引き継ぐ処理は置かない
+  (媒体・大きさごとの場合分けが要り、組み合わせが増えるため不採用)。旧 full が無ければ従来どおり。
+  引き換えに、この行のページだけは連結読みのドラッグ中に代役で値へ追従しない。ページ単位表示は従来どおり追従する。
 - 条件変更: ページ変更・ページ設定の保存は変更前後の `AiColorizeConditions` を共通処理で比較し、
   モデル・タグ・ON/OFF が異なればそのページの transition を捨てる。標準変更も同じ比較を使い、
   変更前の snapshot は transition だけを持つページを含む。条件変化は標準の分類時に一度判定して対象 idx を退去する。
@@ -1579,11 +1581,13 @@ v6.6 向け。利用者は v6.5.0 インストーラ版で、横連結の標準 
   `continuous_colorize_real_request_delayed_completion_preserves_proxy_on_reanchor` (製品の要求・完了配送、
   worker を止めて数フレームと製品の再アンカー処理での現在ページ変更)、
   `continuous_colorize_resolved_page_still_repaints_deferred_pages` を用意する。
-  `continuous_colorize_unknown_thumb_proxy_keeps_layout_through_cache_and_completion`
-  (CPU 画素を残した原寸不明サムネ、枠取得直後・次フレーム・完成後の配置)、
-  `continuous_colorize_align_all_retires_only_changed_proxy_conditions` (両一括操作、実描画した代役からモデル・混ぜ具合を変更)、
-  `ai_colorize_unknown_thumb_proxy_inherits_original_without_full_output_aspect` (後処理の縦横比を継承しない・cache hit) も検査する。
-  headless テストで GPU・製品 exe は起動しない。関連テスト 1,595 件が成功 (2026-12-23)。実機は未確認。
+  `continuous_colorize_unsized_thumb_keeps_old_full_while_sized_thumb_follows`
+  (CPU 画素のある原寸不明サムネは旧 full、原寸の分かる小さいサムネは代役。どちらも配置が動かない)、
+  `continuous_colorize_unsized_thumb_rebuild_recovers_from_cancel_and_replaces_old_full`
+  (作り直しを途中で全部取り消しても、描画だけで 3 ページとも新しい絵に替わり、旧い絵へ戻らない)、
+  `continuous_colorize_unsized_thumb_without_old_full_keeps_existing_path`、
+  `continuous_colorize_align_all_retires_only_changed_proxy_conditions` (両一括操作、実描画した代役からモデル・混ぜ具合を変更) も検査する。
+  headless テストで GPU・製品 exe は起動しない。関連テスト 1,596 件が成功 (2026-12-23)。実機は未確認。
 
 
 ## §1.1055・§1.1056 (2026-12-12)

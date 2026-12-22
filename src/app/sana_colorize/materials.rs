@@ -98,10 +98,7 @@ impl App {
 
     /// Proxy pixels, Reuse and the continuous waiting display share one admission
     /// and identity boundary. This lookup does not make an old full output current.
-    pub(in crate::app) fn reusable_ai_colorize_entry(
-        &self,
-        idx: usize,
-    ) -> Option<&FinalCompositeEntry> {
+    fn reusable_ai_colorize_entry(&self, idx: usize) -> Option<&FinalCompositeEntry> {
         let params = self.effective_params(idx);
         if self.post_filter_bypassed
             || !params.colorize.is_enabled()
@@ -145,6 +142,20 @@ impl App {
                 .map(|(key, entry)| (*key, entry))
         })?;
         Some(entry)
+    }
+
+    /// A catalog row written before source dimensions were stored would lay its
+    /// stand-in out at thumbnail size. While the previous full output is still
+    /// held, treat such a row as having no usable stand-in: that output already
+    /// carries the page size and stays on screen until the rebuild replaces it.
+    pub(crate) fn continuous_waiting_material_replaces_proxy(&self, idx: usize) -> bool {
+        matches!(
+            self.thumbnails.get(idx),
+            Some(ThumbnailState::Loaded {
+                source_dims: None,
+                ..
+            })
+        ) && self.continuous_waiting_colorize_material(idx).is_some()
     }
 
     /// Display only while another continuous page owns the processing slot.
