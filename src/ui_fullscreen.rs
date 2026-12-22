@@ -29280,7 +29280,7 @@ impl App {
                             "ui_fullscreen::detached_loading_shell_visible_commit",
                             "viewport_command=Focus",
                         );
-                        self.mark_video_audio_music_viewport_focus_requested(fs_id);
+                        self.mark_music_viewport_focus_requested(fs_id);
                     }
                 }
                 // This is deliberately after `show_viewport_immediate`: the loading callback is
@@ -30548,10 +30548,7 @@ impl App {
                     // とみなし、アプリ側の処理を抑制する（ページ送り・パン開始など）。
                     let focused_observation = ctx.input(|i| i.viewport().focused);
                     #[cfg(windows)]
-                    self.observe_video_audio_music_viewport_focus(
-                        ctx.viewport_id(),
-                        focused_observation,
-                    );
+                    self.observe_music_viewport_focus(ctx.viewport_id(), focused_observation);
                     let focused_now = focused_observation.unwrap_or(true);
                     if focused_now && !self.fs_prev_focused {
                         self.fs_focus_regained_at = Some(std::time::Instant::now());
@@ -32755,9 +32752,7 @@ impl App {
                                     "ui_fullscreen::initial_visibility_release",
                                     "viewport_command=Focus",
                                 );
-                                self.mark_video_audio_music_viewport_focus_requested(
-                                    ctx.viewport_id(),
-                                );
+                                self.mark_music_viewport_focus_requested(ctx.viewport_id());
                             }
                         } else {
                             ctx.request_repaint();
@@ -48444,6 +48439,12 @@ impl App {
         idx: usize,
         history_trigger: crate::app::HistoryTrigger,
     ) {
+        #[cfg(windows)]
+        if self.main_music_vst_shell_covers_view() {
+            // Retire the old shown viewport before open_fullscreen drops the presenter.
+            // The next item's first paint then owns the existing Visible+Focus path.
+            self.exit_music_vst_shell(ctx);
+        }
         let mut fs_navigation_perf = None;
         self.open_fullscreen_from_fs_navigation_with_contract(
             ctx,
@@ -67843,7 +67844,9 @@ impl App {
         // 音声 VST シェル (Inc 6 ②-4): native presenter が egui ビューを覆うので、音楽グラフ
         // (timeline / spectrum) は描かず spectrum worker も回さない (§5.9)。
         #[cfg(windows)]
-        let music_shell_active = self.music_vst_shell.is_some();
+        let music_shell_active = self
+            .music_vst_shell
+            .is_some_and(|shell| shell.covers_music_view());
         #[cfg(not(windows))]
         let music_shell_active = false;
         let show_spectrum = spectrum_h >= MUSIC_SPECTRUM_MIN_H && !music_shell_active;
@@ -88904,7 +88907,7 @@ mod tests {
         let (mut app, ctx) = media_wheel_seek_fixture(false, 50.0, false);
         app.music_vst_shell = Some(crate::app::MusicVstShell {
             fs_idx: 0,
-            activated: true,
+            phase: crate::app::MusicVstShellPhase::Active,
         });
         let output = ctx.run_ui(
             egui::RawInput {

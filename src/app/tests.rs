@@ -76488,6 +76488,419 @@ mod still_window_mode_key_tests {
     }
 
     #[cfg(windows)]
+    fn setup_music_vst_return() -> (AppTestEnv, usize, egui::Context) {
+        let (mut app, idx, ctx) =
+            setup_fullscreen_video_audio_handoff(r"C:\clips\music-vst-return.flac");
+        let GridItem::Video(path) = app.items[idx].clone() else {
+            unreachable!();
+        };
+        app.items[idx] = GridItem::Audio(path);
+        app.music_vst_shell = Some(MusicVstShell {
+            fs_idx: idx,
+            phase: MusicVstShellPhase::Active,
+        });
+        app.fs_focus_grace_elapsed = true;
+        app.settings.fullscreen_keep_on_app_switch = false;
+        app.music_analysis_version = 1161;
+        app.music_bookmarks = vec![crate::video_bookmarks::VideoBookmarkMeta {
+            id: 1161,
+            pts_secs: 7.0,
+            title: None,
+        }];
+        (app, idx, ctx)
+    }
+
+    #[cfg(windows)]
+    fn music_vst_has_native_output(app: &App, idx: usize) -> bool {
+        matches!(app.fs_cache.get(&idx), Some(FsCacheEntry::Video { player, .. })
+            if player.native_source_epoch().is_some())
+    }
+
+    #[cfg(windows)]
+    fn send_music_vst_escape(app: &mut App, ctx: &egui::Context, idx: usize) {
+        app.handle_native_video_output_event(
+            ctx,
+            idx,
+            0,
+            crate::video::NativeVideoOutputEvent::Window(
+                crate::video::native_window::NativeVideoWindowEvent::KeyDown(
+                    crate::video::native_window::NativeVideoKeyEvent {
+                        receipt: crate::mouse_seek_debug::test_receipt(1161),
+                        virtual_key: 0x1B,
+                        scan_code: 0,
+                        extended: false,
+                        shift: false,
+                        ctrl: false,
+                        alt: false,
+                        repeat: false,
+                    },
+                ),
+            ),
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn music_vst_return_escape_keeps_fullscreen_until_exact_focus_ack() {
+        let _focus = crate::test_native_focus::scoped(1, 1, true);
+        let (mut app, idx, ctx) = setup_music_vst_return();
+        send_music_vst_escape(&mut app, &ctx, idx);
+        // Native event -> main-focus guard -> viewport paint/focus, as in update.
+        app.reconcile_fullscreen_after_main_focus(&ctx, true, false, false);
+        assert_eq!(app.fullscreen_idx, Some(idx));
+        assert!(app.music_vst_shell_returning());
+        assert!(music_vst_has_native_output(&app, idx));
+        assert!(app.fs_viewport_output.is_none());
+        assert!(!app.music_vst_shell.unwrap().covers_music_view());
+        let id = app.fullscreen_viewport_id();
+        app.observe_music_viewport_focus(id, Some(true));
+        assert!(app.music_vst_shell_returning(), "no Focus request yet");
+        app.mark_music_viewport_focus_requested(id);
+        app.observe_music_viewport_focus(id, None);
+        app.observe_music_viewport_focus(id, Some(false));
+        assert!(music_vst_has_native_output(&app, idx));
+        app.observe_music_viewport_focus(id, Some(true));
+        assert!(app.music_vst_shell.is_none());
+        assert!(!music_vst_has_native_output(&app, idx));
+        assert_eq!(app.fullscreen_idx, Some(idx));
+        assert_eq!(app.music_analysis_version, 1161);
+        assert_eq!(app.music_bookmarks[0].id, 1161);
+        assert!(app.fs_music_view_active(idx));
+        app.reconcile_fullscreen_after_main_focus(&ctx, true, false, false);
+        assert!(
+            app.fullscreen_idx.is_none(),
+            "normal focus guard remains effective"
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn music_vst_return_button_hard_close_and_repeated_escape_share_handoff() {
+        for hard_close in [false, true] {
+            let (mut app, idx, ctx) = setup_music_vst_return();
+            if hard_close {
+                let FsCacheEntry::Video { player, .. } = app.fs_cache.get(&idx).unwrap() else {
+                    unreachable!();
+                };
+                player.mark_native_presenter_closed_for_test();
+                app.poll_video(&ctx);
+            } else {
+                app.handle_native_video_output_event(
+                    &ctx,
+                    idx,
+                    0,
+                    crate::video::NativeVideoOutputEvent::ToggleVst3Gui,
+                );
+            }
+            assert!(app.music_vst_shell_returning());
+            let before = app.music_vst_shell.unwrap().phase;
+            send_music_vst_escape(&mut app, &ctx, idx);
+            app.handle_native_video_output_event(
+                &ctx,
+                idx,
+                0,
+                crate::video::NativeVideoOutputEvent::ToggleVst3Gui,
+            );
+            assert_eq!(app.music_vst_shell.unwrap().phase, before);
+            let id = app.fullscreen_viewport_id();
+            app.mark_music_viewport_focus_requested(id);
+            app.observe_music_viewport_focus(id, Some(true));
+            assert!(app.music_vst_shell.is_none());
+            assert!(!music_vst_has_native_output(&app, idx));
+            assert_eq!(app.fullscreen_idx, Some(idx));
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn music_vst_return_cancel_conditions_retire_presenter() {
+        for cause in [
+            "external",
+            "main_input",
+            "presentation",
+            "generation",
+            "tray",
+        ] {
+            let _focus = crate::test_native_focus::scoped(1, 1, cause != "external");
+            let (mut app, idx, ctx) = setup_music_vst_return();
+            app.exit_music_vst_shell(&ctx);
+            assert!(app.music_vst_shell_returning(), "{cause}");
+            assert!(music_vst_has_native_output(&app, idx), "{cause}");
+            match cause {
+                "external" => app.cancel_music_viewport_handoffs_for_external_foreground(),
+                "main_input" => {
+                    app.reconcile_fullscreen_after_main_focus(&ctx, true, true, false);
+                    assert!(app.fullscreen_idx.is_none());
+                }
+                "tray" => {
+                    app.window_visible = false;
+                    app.poll_video_audio_mode_runtime(&ctx);
+                }
+                "presentation" => {
+                    app.viewer_presentation = ViewerPresentation::MainWindow;
+                    app.poll_video_audio_mode_runtime(&ctx);
+                }
+                "generation" => {
+                    app.fs_viewport_generation = app.fs_viewport_generation.wrapping_add(1);
+                    app.poll_video_audio_mode_runtime(&ctx);
+                }
+                _ => unreachable!(),
+            }
+            assert!(app.music_vst_shell.is_none(), "{cause}");
+            assert!(!music_vst_has_native_output(&app, idx), "{cause}");
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn music_vst_return_ignores_other_viewport_and_keep_on_switch_never_raises() {
+        let _focus = crate::test_native_focus::scoped(1, 1, true);
+        let (mut app, idx, ctx) = setup_music_vst_return();
+        app.exit_music_vst_shell(&ctx);
+        let id = app.fullscreen_viewport_id();
+        let other = App::detached_image_window_viewport_id(1161);
+        app.mark_music_viewport_focus_requested(other);
+        app.observe_music_viewport_focus(other, Some(true));
+        assert!(matches!(
+            app.music_vst_shell.unwrap().phase,
+            MusicVstShellPhase::Returning {
+                stage: VideoAudioViewportHandoffStage::AwaitingPresentation,
+                ..
+            }
+        ));
+        app.settings.fullscreen_keep_on_app_switch = true;
+        app.reconcile_fullscreen_after_main_focus(&ctx, true, false, false);
+        app.ensure_native_video_front();
+        app.tick_music_vst_shell(&ctx);
+        assert!(app.fs_last_main_focus_restore_at.is_none());
+        assert_eq!(app.native_video_front_synced_hwnd, 0);
+        assert!(crate::test_native_focus::requests().is_empty());
+        assert!(music_vst_has_native_output(&app, idx));
+        app.mark_music_viewport_focus_requested(id);
+        app.observe_music_viewport_focus(other, Some(true));
+        assert!(app.music_vst_shell_returning());
+        app.observe_music_viewport_focus(id, Some(true));
+        assert!(app.music_vst_shell.is_none());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn music_vst_return_window_mode_and_delete_retire_immediately() {
+        let _focus = crate::test_native_focus::scoped(1, 1, true);
+        let (mut app, idx, ctx) = setup_music_vst_return();
+        app.handle_native_video_output_event(
+            &ctx,
+            idx,
+            0,
+            crate::video::NativeVideoOutputEvent::ToggleWindowMode,
+        );
+        assert!(app.music_vst_shell.is_none());
+        assert!(!music_vst_has_native_output(&app, idx));
+        assert_eq!(app.viewer_presentation, ViewerPresentation::MainWindow);
+        app.fs_focus_grace_elapsed = true;
+        app.reconcile_fullscreen_after_main_focus(&ctx, true, false, false);
+        assert_eq!(app.fullscreen_idx, Some(idx));
+        assert!(app.fullscreen_embedded_still_active());
+        // The test environment holds a process-wide lock until it is dropped.
+        drop(app);
+        let (mut app, idx, ctx) = setup_music_vst_return();
+        app.exit_music_vst_shell(&ctx);
+        // The GUIs were put away once on entering Returning. A second teardown would
+        // save an empty GUI z-order; it also clears this field, which shows a repeat.
+        app.native_video_owner_synced_hwnd = 0x1161;
+        app.remove_items_batch(&[idx]);
+        assert!(app.music_vst_shell.is_none());
+        assert_eq!(app.native_video_owner_synced_hwnd, 0x1161);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn music_vst_return_poll_does_not_reassign_owner_or_raise_hud() {
+        let (mut app, idx, ctx) = setup_music_vst_return();
+        let FsCacheEntry::Video { player, .. } = app.fs_cache.get_mut(&idx).unwrap() else {
+            unreachable!();
+        };
+        let probe = player.install_native_ui_probe_for_test();
+        player.set_native_presenter_hwnd_for_test(0x1161);
+        app.exit_music_vst_shell(&ctx);
+        assert!(app.music_vst_shell_returning());
+        assert!(!app.native_presenter_accepts_vst_owner_and_raise());
+        app.poll_video(&ctx);
+        assert_eq!(app.native_video_owner_synced_hwnd, 0);
+        assert!(app.music_vst_shell_returning());
+        app.hud_raise_pending
+            .store(true, std::sync::atomic::Ordering::Release);
+        app.consume_native_video_hud_raise_pending();
+        app.toggle_native_video_vst3_gui();
+        assert!(
+            !app.hud_raise_pending
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        assert!(!app.show_vst3_manager);
+        assert_eq!(app.native_video_owner_synced_hwnd, 0);
+        assert_eq!(probe.drain_raise_requests_for_test(), 0);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn music_vst_return_batch_ignores_input_but_keeps_later_close() {
+        for first in [
+            crate::video::native_window::NativeVideoWindowEvent::MouseMove(
+                crate::video::native_window::NativeVideoMouseEvent {
+                    x: 10,
+                    y: 20,
+                    shift: false,
+                    ctrl: false,
+                },
+            ),
+            crate::video::native_window::NativeVideoWindowEvent::KeyDown(
+                crate::video::native_window::NativeVideoKeyEvent {
+                    receipt: crate::mouse_seek_debug::test_receipt(1161),
+                    virtual_key: 0x1B,
+                    scan_code: 0,
+                    extended: false,
+                    shift: false,
+                    ctrl: false,
+                    alt: false,
+                    repeat: false,
+                },
+            ),
+        ] {
+            let (mut app, idx, ctx) = setup_music_vst_return();
+            let FsCacheEntry::Video { player, .. } = app.fs_cache.get_mut(&idx).unwrap() else {
+                unreachable!();
+            };
+            let probe = player.install_native_ui_probe_for_test();
+            app.exit_music_vst_shell(&ctx);
+            assert!(app.music_vst_shell_returning());
+            probe.send_event(crate::video::NativeVideoOutputEvent::Window(first));
+            probe.send_event(crate::video::NativeVideoOutputEvent::CloseFullscreen {
+                generation: 0,
+            });
+            app.poll_video(&ctx);
+            assert!(app.fullscreen_idx.is_none());
+            assert!(app.music_vst_shell.is_none());
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn music_vst_return_hard_close_drops_dead_output_before_next_poll() {
+        let (mut app, idx, ctx) = setup_music_vst_return();
+        let FsCacheEntry::Video { player, .. } = app.fs_cache.get(&idx).unwrap() else {
+            unreachable!();
+        };
+        player.mark_native_presenter_closed_for_test();
+        app.poll_video(&ctx);
+        assert!(app.music_vst_shell_returning());
+        assert!(!music_vst_has_native_output(&app, idx));
+        app.video_resume_last_save = None;
+        app.poll_video(&ctx);
+        assert!(app.music_vst_shell_returning());
+        assert!(
+            app.video_resume_last_save.is_some(),
+            "second poll reaches resume saving"
+        );
+        assert_eq!(app.fullscreen_idx, Some(idx));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn music_vst_active_open_next_audio_releases_shell_entry_gate() {
+        let (mut app, idx, _ctx) = setup_music_vst_return();
+        let next_path = app.tmp.path().join("next-song.flac");
+        let next = push_audio(&mut app, next_path.to_str().unwrap());
+        assert!(app.music_vst_shell.unwrap().covers_music_view());
+        assert!(music_vst_has_native_output(&app, idx));
+        app.open_fullscreen(next, HistoryTrigger::UserChosen);
+        assert!(
+            app.music_vst_shell.is_none(),
+            "enter_music_vst_shell's first gate is open"
+        );
+        assert!(!music_vst_has_native_output(&app, idx));
+        assert_eq!(app.fullscreen_idx, Some(next));
+        assert!(app.fs_music_view_active(next));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn music_vst_continuous_eof_retires_shown_viewport_before_dropping_presenter() {
+        let _focus = crate::test_native_focus::scoped(1, 1, true);
+        let (mut app, idx, ctx) = setup_music_vst_return();
+        let next_path = app.tmp.path().join("next-music-eof.flac");
+        let next = push_audio(&mut app, next_path.to_str().unwrap());
+        let (request_rx, result_tx) = install_held_media_navigation_resolver(&mut app);
+        app.video_continuous_mode = crate::video::VideoContinuousMode::Continuous;
+        let FsCacheEntry::Video { player, .. } = app.fs_cache.get(&idx).unwrap() else {
+            unreachable!();
+        };
+        player.mark_eof_for_test(30.0);
+        let serial = player.current_seek_serial();
+        assert!(app.music_vst_shell.unwrap().covers_music_view());
+        assert!(music_vst_has_native_output(&app, idx));
+        assert!(app.fs_viewport_output.is_some());
+
+        // Use the real EOF handler and completion; only candidate lookup is held/faked.
+        app.handle_music_continuous_eof(&ctx, idx, serial);
+        let request = request_rx.try_recv().expect("music EOF queued navigation");
+        result_tx
+            .send(MediaNavigationResolverResponse {
+                request_id: request.request_id,
+                result: MediaNavigationResolveResult {
+                    target_idx: Some(next),
+                    missing: Vec::new(),
+                },
+            })
+            .unwrap();
+        app.poll_media_navigation_pending(&ctx);
+
+        assert_eq!(app.fullscreen_idx, Some(next));
+        assert!(app.music_vst_shell.is_none());
+        assert!(!music_vst_has_native_output(&app, idx));
+        assert!(
+            app.fs_viewport_output.is_none(),
+            "the next render must take need_show and issue Visible+Focus"
+        );
+        assert!(!app.fs_focus_grace_elapsed);
+        app.reconcile_fullscreen_after_main_focus(&ctx, true, false, false);
+        assert_eq!(app.fullscreen_idx, Some(next));
+
+        // The next paint's focus acknowledgement makes main unfocused. No sleep or
+        // live HWND is needed to check the guard after the ordinary opening grace.
+        let id = app.fullscreen_viewport_id();
+        app.mark_music_viewport_focus_requested(id);
+        app.observe_music_viewport_focus(id, Some(true));
+        app.fs_opened_at = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+        app.fs_focus_grace_elapsed = false;
+        app.reconcile_fullscreen_after_main_focus(&ctx, false, false, false);
+        assert!(app.fs_focus_grace_elapsed);
+        assert_eq!(app.fullscreen_idx, Some(next));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn music_vst_return_close_button_still_closes_fullscreen() {
+        for returning in [false, true] {
+            let (mut app, idx, ctx) = setup_music_vst_return();
+            if returning {
+                app.exit_music_vst_shell(&ctx);
+            }
+            app.handle_native_video_output_event(
+                &ctx,
+                idx,
+                0,
+                crate::video::NativeVideoOutputEvent::Window(
+                    crate::video::native_window::NativeVideoWindowEvent::CloseRequested {
+                        generation: 0,
+                    },
+                ),
+            );
+            assert!(app.fullscreen_idx.is_none());
+            assert!(app.music_vst_shell.is_none());
+        }
+    }
+
+    #[cfg(windows)]
     fn setup_fullscreen_video_audio_handoff(path: &str) -> (AppTestEnv, usize, egui::Context) {
         let mut app = setup_app();
         let ctx = egui::Context::default();
@@ -76564,7 +76977,7 @@ mod still_window_mode_key_tests {
         );
         assert!(app.native_video_input_owner_blocks_main_focus());
 
-        app.mark_video_audio_music_viewport_focus_requested(viewport_id);
+        app.mark_music_viewport_focus_requested(viewport_id);
         assert!(matches!(
             video_audio_presenter_phase(&app),
             VideoAudioPresenterPhase::ViewportHandoff {
@@ -76572,9 +76985,9 @@ mod still_window_mode_key_tests {
                 ..
             }
         ));
-        app.mark_video_audio_music_viewport_focus_requested(viewport_id);
-        app.observe_video_audio_music_viewport_focus(viewport_id, None);
-        app.observe_video_audio_music_viewport_focus(viewport_id, Some(false));
+        app.mark_music_viewport_focus_requested(viewport_id);
+        app.observe_music_viewport_focus(viewport_id, None);
+        app.observe_music_viewport_focus(viewport_id, Some(false));
         assert!(matches!(
             video_audio_presenter_phase(&app),
             VideoAudioPresenterPhase::ViewportHandoff {
@@ -76584,7 +76997,7 @@ mod still_window_mode_key_tests {
         ));
         assert!(video_audio_presenter_visibility_requested(&app, video));
 
-        app.observe_video_audio_music_viewport_focus(viewport_id, Some(true));
+        app.observe_music_viewport_focus(viewport_id, Some(true));
         assert!(matches!(
             video_audio_presenter_phase(&app),
             VideoAudioPresenterPhase::HideRequested {
@@ -76628,13 +77041,13 @@ mod still_window_mode_key_tests {
             crate::app::native_video::VideoAudioEnterOutcome::Entered
         );
         let viewport_id = app.fullscreen_viewport_id();
-        app.mark_video_audio_music_viewport_focus_requested(viewport_id);
+        app.mark_music_viewport_focus_requested(viewport_id);
         let FsCacheEntry::Video { player, .. } = app.fs_cache.get(&video).unwrap() else {
             unreachable!()
         };
         player.bump_native_committed_generation(1);
 
-        app.observe_video_audio_music_viewport_focus(viewport_id, Some(true));
+        app.observe_music_viewport_focus(viewport_id, Some(true));
 
         assert!(matches!(
             video_audio_presenter_phase(&app),
@@ -76737,8 +77150,8 @@ mod still_window_mode_key_tests {
             crate::app::native_video::VideoAudioEnterOutcome::Entered
         );
         let viewport_id = app.fullscreen_viewport_id();
-        app.mark_video_audio_music_viewport_focus_requested(viewport_id);
-        app.observe_video_audio_music_viewport_focus(viewport_id, Some(true));
+        app.mark_music_viewport_focus_requested(viewport_id);
+        app.observe_music_viewport_focus(viewport_id, Some(true));
 
         app.exit_video_audio_mode(&ctx, video);
 
@@ -76789,10 +77202,10 @@ mod still_window_mode_key_tests {
         assert!(!app.fs_viewport_output.is_some());
 
         let viewport_id = app.fullscreen_viewport_id();
-        app.mark_video_audio_music_viewport_focus_requested(viewport_id);
-        app.observe_video_audio_music_viewport_focus(viewport_id, Some(false));
+        app.mark_music_viewport_focus_requested(viewport_id);
+        app.observe_music_viewport_focus(viewport_id, Some(false));
         assert!(video_audio_presenter_visibility_requested(&app, video));
-        app.observe_video_audio_music_viewport_focus(viewport_id, Some(true));
+        app.observe_music_viewport_focus(viewport_id, Some(true));
         assert!(!video_audio_presenter_visibility_requested(&app, video));
     }
 
@@ -85019,7 +85432,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         });
         app.music_vst_shell = Some(MusicVstShell {
             fs_idx: video,
-            activated: true,
+            phase: crate::app::MusicVstShellPhase::Active,
         });
         app.vst3_deferred_media_open = Some(DeferredMediaOpen::new(video, FsGridOpenIntent::None));
 
@@ -96282,7 +96695,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
         app.music_vst_shell = Some(MusicVstShell {
             fs_idx: video,
-            activated: true,
+            phase: crate::app::MusicVstShellPhase::Active,
         });
         app.vst3_deferred_media_open = Some(DeferredMediaOpen::new(video, FsGridOpenIntent::None));
         app.normalize_ui_states.insert(
