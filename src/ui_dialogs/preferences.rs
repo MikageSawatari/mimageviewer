@@ -3512,6 +3512,9 @@ impl App {
         if self.preferences_transfer_busy() || self.preferences_transfer_dialog_open() {
             return;
         }
+        if let Some(state) = self.pref_state.as_mut() {
+            state.trt_install_requested = None;
+        }
         if self.preferences_dialog_has_unsaved_changes() {
             self.show_preferences = true;
             self.show_preferences_discard_confirm = true;

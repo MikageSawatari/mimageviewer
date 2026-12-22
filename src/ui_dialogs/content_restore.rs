@@ -218,66 +218,54 @@ fn render_content_restore_contents_with_list_height(
     let spacing = ui.spacing().item_spacing.y;
     let list_min_height =
         64.0_f32.max(ui.spacing().scroll.handle_min_length + ui.spacing().interact_size.y.max(1.0));
-    let mut body_size = ui.available_size();
-    body_size.y = if body_size.y.is_finite() {
-        body_size.y
+    let available_height = ui.available_height();
+    let list_max_height = if available_height.is_finite() {
+        // Round down in physical pixels so ScrollArea rounding cannot reserve
+        // part of the footer's measured space on the next Resize pass.
+        let ppp = ui.ctx().pixels_per_point();
+        ((available_height - spacing - footer_height) * ppp).floor() / ppp
     } else {
-        RESTORE_LIST_FALLBACK_MAX_HEIGHT + spacing + footer_height
+        RESTORE_LIST_FALLBACK_MAX_HEIGHT
     }
-    .max(list_min_height + spacing + footer_height);
+    .max(list_min_height);
     // ScrollArea の中では `available_width` が行の残りしか返さないので、セレクタの幅は
     // 外側の内容幅から決める。
     let selector_width = (ui.max_rect().width() - SOURCE_SELECTOR_MARGIN).max(200.0);
-    let mut action = None;
-    let mut list_height = 0.0;
-    // Reserve the list and footer together once. Only the scroll viewport may
-    // shrink to short content; its natural size must not shrink Window's Resize
-    // allocation and become the next frame's available height.
-    ui.allocate_ui_with_layout(body_size, egui::Layout::bottom_up(egui::Align::Min), |ui| {
-        let (_, footer_rect) = ui.allocate_space(egui::vec2(ui.available_width(), footer_height));
-        let mut footer_top = footer_rect.top();
-        ui.allocate_ui_with_layout(
-            ui.available_size(),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                let list_top = ui.cursor().top();
-                let list = egui::ScrollArea::vertical()
-                    .scroll_source(egui::scroll_area::ScrollSource {
-                        drag: egui::scroll_area::DragScroll::Always,
-                        ..Default::default()
-                    })
-                    .id_salt("content_restore_candidate_list")
-                    .min_scrolled_height(list_min_height)
-                    .max_height(ui.available_height())
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| render_restore_rows(ui, rows, selector_width));
-                list_height = (ui.cursor().top() - list_top).max(0.0);
-                footer_top = ui.cursor().top();
-                #[cfg(test)]
-                ui.ctx().data_mut(|data| {
-                    data.insert_temp(egui::Id::unique("restore_list_rect"), list.inner_rect);
-                });
-                #[cfg(not(test))]
-                let _ = list;
-            },
+    let list_top = ui.cursor().top();
+    egui::ScrollArea::vertical()
+        .scroll_source(egui::scroll_area::ScrollSource {
+            drag: egui::scroll_area::DragScroll::Always,
+            ..Default::default()
+        })
+        .id_salt("content_restore_candidate_list")
+        .min_scrolled_height(list_min_height)
+        .max_height(list_max_height)
+        .auto_shrink([false, true])
+        .show(ui, |ui| render_restore_rows(ui, rows, selector_width));
+    let list_height = (ui.cursor().top() - list_top).max(0.0);
+    #[cfg(test)]
+    let list_bottom = ui.cursor().top() - spacing;
+    // Allocate only the footer's measured height. The list above may shrink,
+    // allowing Window to shrink to the actual contents as well.
+    let (_, footer_rect) = ui.allocate_space(egui::vec2(ui.available_width(), footer_height));
+    let mut footer = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("content_restore_footer")
+            .max_rect(footer_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    let action = render_restore_footer(&mut footer, dont_ask_again);
+    #[cfg(test)]
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(
+            egui::Id::unique("restore_list_rect"),
+            egui::Rect::from_min_max(
+                egui::pos2(footer_rect.left(), list_top),
+                egui::pos2(footer_rect.right(), list_bottom),
+            ),
         );
-        // Follow short content immediately, while the outer reservation
-        // above keeps Resize stable. Draw after the list for tab traversal.
-        let footer_rect = egui::Rect::from_min_size(
-            egui::pos2(footer_rect.left(), footer_top),
-            footer_rect.size(),
-        );
-        let mut footer = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt("content_restore_footer")
-                .max_rect(footer_rect)
-                .layout(egui::Layout::top_down(egui::Align::Min)),
-        );
-        action = render_restore_footer(&mut footer, dont_ask_again);
-        #[cfg(test)]
-        ui.ctx().data_mut(|data| {
-            data.insert_temp(egui::Id::unique("restore_footer_rect"), footer.min_rect());
-        });
+        data.insert_temp(egui::Id::unique("restore_footer_rect"), footer_rect);
+        data.insert_temp(egui::Id::unique("restore_list_max_height"), list_max_height);
     });
     (action, list_height)
 }
@@ -657,7 +645,7 @@ mod tests {
     /// pass. Pointer motion also causes the ordinary hover/repaint path to run.
     #[test]
     fn restore_footer_and_list_stay_disjoint_and_stable_across_widths_and_dpi() {
-        let mut largest_measured_footer = 0.0_f32;
+        let mut largest_full_list_footer_extent = 0.0_f32;
         for ppp in [1.0, 1.5, 2.0] {
             for screen_size in [egui::vec2(1280.0, 900.0), egui::vec2(540.0, 640.0)] {
                 for (case, row_count, source_count) in
@@ -700,6 +688,15 @@ mod tests {
                         let _ = ctx
                             .run_pass(
                                 egui::RawInput {
+                                    viewports: [(
+                                        egui::ViewportId::ROOT,
+                                        egui::ViewportInfo {
+                                            native_pixels_per_point: Some(ppp),
+                                            ..Default::default()
+                                        },
+                                    )]
+                                    .into_iter()
+                                    .collect(),
                                     screen_rect: Some(egui::Rect::from_min_size(
                                         egui::Pos2::ZERO,
                                         screen_size,
@@ -712,6 +709,7 @@ mod tests {
                                     ..Default::default()
                                 },
                                 |ctx| {
+                                    assert_eq!(ctx.pixels_per_point(), ppp);
                                     let _ = render_content_restore_modal(
                                         ctx,
                                         &mut rows,
@@ -745,6 +743,15 @@ mod tests {
                         let _ = ctx
                             .run_pass(
                                 egui::RawInput {
+                                    viewports: [(
+                                        egui::ViewportId::ROOT,
+                                        egui::ViewportInfo {
+                                            native_pixels_per_point: Some(ppp),
+                                            ..Default::default()
+                                        },
+                                    )]
+                                    .into_iter()
+                                    .collect(),
                                     screen_rect: Some(screen),
                                     time: Some((frame + 72) as f64 / 60.0),
                                     events: vec![egui::Event::PointerMoved(egui::pos2(
@@ -754,6 +761,7 @@ mod tests {
                                     ..Default::default()
                                 },
                                 |ctx| {
+                                    assert_eq!(ctx.pixels_per_point(), ppp);
                                     assert_eq!(
                                         render_content_restore_modal(
                                             ctx,
@@ -777,7 +785,6 @@ mod tests {
                         };
                         let list = rect("restore_list_rect");
                         let footer = rect("restore_footer_rect");
-                        largest_measured_footer = largest_measured_footer.max(footer.height());
                         let checkbox = rect("restore_checkbox_rect");
                         let buttons = ctx
                             .data(|d| {
@@ -813,11 +820,31 @@ mod tests {
                                 footer.top() - list.bottom() <= spacing + 1.0,
                                 "footer must follow the short list immediately: {context}"
                             );
+                            let bottom_margin = egui::Frame::window(&ctx.global_style())
+                                .total_margin()
+                                .bottom;
+                            assert!(
+                                window.bottom() - footer.bottom() <= bottom_margin + 2.0 / ppp,
+                                "short window must shrink to its footer plus frame margin: {context}"
+                            );
                         } else {
                             assert!(
                                 list.height() > 180.0,
                                 "long lists must remain usable: {context}"
                             );
+                            let limit = ctx
+                                .data(|data| {
+                                    data.get_temp::<f32>(egui::Id::unique(
+                                        "restore_list_max_height",
+                                    ))
+                                })
+                                .expect("actual list limit must be recorded");
+                            assert!(
+                                (list.height() - limit).abs() <= 1.0 / ppp,
+                                "long list must fill its height limit: {context}, limit={limit}"
+                            );
+                            largest_full_list_footer_extent = largest_full_list_footer_extent
+                                .max(footer.bottom() - list.bottom());
                         }
                     }
                     assert!(!dont_ask_again, "measurement must not change the setting");
@@ -825,8 +852,8 @@ mod tests {
             }
         }
         assert!(
-            largest_measured_footer > 64.0,
-            "the product-font fixture must expose the old 64pt under-reservation; largest measured footer={largest_measured_footer}pt"
+            largest_full_list_footer_extent > 64.0,
+            "the full-list fixture must exceed the old 64pt reservation; largest footer.bottom - list.bottom={largest_full_list_footer_extent}pt"
         );
     }
 }

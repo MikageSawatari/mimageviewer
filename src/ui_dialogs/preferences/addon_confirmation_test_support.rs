@@ -172,3 +172,89 @@ fn queued_trt_install_during_uninstall_does_not_block_preferences_close() {
         permit.complete();
     }
 }
+
+#[test]
+fn dirty_preferences_close_cancels_queued_trt_install_before_discard_confirmation() {
+    use crate::ai::tensorrt_installer::InstallOperation;
+    use crate::ui_dialogs::modal_backdrop::test_support::click_at;
+
+    let mut app = crate::app::setup_app_for_test();
+    let permit = app
+        .ai_runtime_init
+        .trt_worker_lifecycle()
+        .begin_pack_uninstall()
+        .unwrap();
+    app.show_preferences = true;
+    app.ensure_preferences_state_for_test();
+    let live = serde_json::to_value(app.settings.preferences_snapshot()).unwrap();
+    let original = app.settings.thumb_show_resume_meter;
+    let state = app.pref_state.as_mut().unwrap();
+    state.settings.thumb_show_resume_meter = !original;
+    state.trt_install_requested = Some(InstallOperation::Install);
+    let draft = serde_json::to_value(state.settings.preferences_snapshot()).unwrap();
+    let mut harness = crate::test_ui::builder()
+        .with_context_setup(|ctx| {
+            crate::ui_fonts::configure_fonts(ctx);
+            crate::ime_focus::install_ime_input_policy(ctx);
+        })
+        .with_size(egui::vec2(1500.0, 1000.0))
+        .build_ui_state(
+            |ui, app: &mut AppTestEnvForTest| {
+                app.update_ime_state(ui.ctx());
+                app.show_preferences_dialog(ui.ctx());
+            },
+            app,
+        );
+    harness.run_steps(8);
+    assert_eq!(
+        harness
+            .state()
+            .pref_state
+            .as_ref()
+            .unwrap()
+            .trt_install_requested,
+        Some(InstallOperation::Install),
+    );
+    assert!(harness.state().trt_install_state.is_none());
+
+    let assert_preserved = |app: &App, discard_open: bool| {
+        assert!(app.show_preferences);
+        assert_eq!(app.show_preferences_discard_confirm, discard_open);
+        assert!(app.trt_install_state.is_none());
+        let state = app.pref_state.as_ref().unwrap();
+        assert!(state.trt_install_requested.is_none());
+        assert_eq!(
+            serde_json::to_value(state.settings.preferences_snapshot()).unwrap(),
+            draft,
+        );
+        assert_eq!(
+            serde_json::to_value(app.settings.preferences_snapshot()).unwrap(),
+            live,
+        );
+    };
+    press(&mut harness, |_, _| {}, egui::Key::Escape);
+    assert_preserved(harness.state(), true);
+
+    permit.complete();
+    let ctx = harness.ctx.clone();
+    let _ = ctx
+        .run_pass(egui::RawInput::default(), |ctx| {
+            harness.state_mut().update_ime_state(ctx);
+            harness.state_mut().show_preferences_dialog(ctx);
+        })
+        .drop_without_applying_deltas();
+    assert_preserved(harness.state(), true);
+
+    harness.run_steps(8);
+    let pos = harness.get_by_label("編集に戻る").rect().center();
+    click_at(&mut harness, pos);
+    assert_preserved(harness.state(), false);
+    harness.run_steps(2);
+    assert_preserved(harness.state(), false);
+    assert!(
+        !harness
+            .get_by_label("  OK  ")
+            .accesskit_node()
+            .is_disabled()
+    );
+}
