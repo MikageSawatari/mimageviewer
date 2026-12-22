@@ -1428,11 +1428,9 @@ AI の出力は白の部分の多くにも色を付けている (白の画素で
 
 ### 15.8 最終段の値の変更中の代役 (§1.1194、2026-12-22)
 
-v6.6 向けに、1c631d2ce から表示キャッシュの互換性を修正中。master 取り込み版の本体 lib 全件で 9 件が失敗し、v6.5 からは外した。
-設計担当はブランチ単独でも同じ 9 件が失敗することを確認した。以下の追加差分のコンパイル・テストは未実施。
-次の段落は取り込み前の経緯であり、今回差分の検証結果を示すものではない。
-
-実装: ブランチ `claude/colorize-final-stage-holdover-1194` (35eea7aaf〜2d38a814c)。独立レビュー (Astra、agy の第 3 の意見) は 4 回目で ACCEPT。利用者が確認用バイナリで実機確認した (2026-12-22、統括経由、利用者の言葉「AI着色スライダー大丈夫そうです」)。
+実装: ブランチ `claude/colorize-final-stage-holdover-1194` (35eea7aaf から)。v6.6 向け。
+v6.5 へ一度取り込んだが、本体 lib の全件で既存の 9 件が失敗したため外した。下の「lib 全件の 9 件」の直しを足した後は、リリース専用の重い 43 件を除く全件 27,929 件が成功 (2026-12-23)。
+利用者の実機確認 (2026-12-22、統括経由、利用者の言葉「AI着色スライダー大丈夫そうです」) は、この直しより前の 8c72f7858 のビルドに対するもの。直した後の版は実機では未確認。
 
 #### 原因
 
@@ -1493,34 +1491,16 @@ v6.6 向けに、1c631d2ce から表示キャッシュの互換性を修正中�
 | フェード (`take_ai_colorize_fade`) | 同じ key の描画済み Pending が要る。残した Applied では始まらない |
 | `pipeline_debug`・VRAM の会計 | 生きている旧 entry も実際に資源を持つので全件を数える。維持 |
 
-#### lib 全件の 9 件と表示互換性の確認 (1c631d2ce から)
+#### lib 全件の 9 件 (v6.5 から外した原因と直し)
 
-共通 fixture `insert_edit_and_final_cache` の `params_hash: 0x11` と、Filter／分析モード切替で params の hash が変わる経路をコードで確認した。
-以下の 9 件の既存テスト・共有 fixture の前提や期待は書き換えていない。解消する経路は次のとおりで、実行結果は設計担当の runner 待ち。
+1c631d2ce までは、表示の 3 つの読み手を「今の params に完全一致」だけに狭め、insert で同じ edit_key の別 params を全部退去させていた。そのため次の 2 つが起きた。
 
-| 失敗テスト | 今回の照会規則で回復する前提 |
-| --- | --- |
-| `a_texture_from_the_previous_document_is_refused_rather_than_displayed` | hash 0x11 の現ページ entry を fallback で取得し、その先の texture identity の検査で別文書の texture を拒否する |
-| `display_caches_do_not_answer_for_a_page_from_another_list` | 最初の現ページの fixture を取得でき、文書変更後は従来の item ID／一覧世代の照合で拒否する |
-| `fs_cache_reload_generation_holds_current_colorized_texture_during_rebuild` | 印のない既存 final を現在の表示素材として取得し、再読込前のカラーを退避できる |
-| `final_cover_source_reload_captures_the_complete_visible_unit` | 同じ fallback と texture ごとの complete 判定により、表示単位の全ページを退避できる |
-| `continuous_colorize_page_transition_bridges_raw_incomplete_and_complete_states` | 最初のカラー素材が current として取得でき、既存の transition の生成・置換を通る |
-| `continuous_colorize_page_transition_is_dropped_outside_keep_set` | 上記と同様に transition を生成でき、keep_set 外の既存の退去を検査できる |
-| `nav_lock_waits_for_colorize_composite_when_pipeline_is_used` | hash 0x11 の entry の complete を従来の粒度で判定し、incomplete では待ち、complete で解放する |
-| `changed_presentation_view_and_filter_reenter_ordinary_prepare` (Filter) | フィルタ変更前の印のない素材を取得し、新しい presentation の通常 prepare を通せる |
-| `retained_material_entry_initial_conceal_materializers_cancel_on_another_real_entry` | 分析モードで bypass の hash が変わっても、印のない通常版を取得でき、135 行付近の texture 照会が維持される |
+- final の `params_hash` を仮の値で入れる共有 fixture (`insert_edit_and_final_cache`) や、フィルタを直接変えるテストの entry が current でなくなった (8 件)。
+- 分析・消しゴムのモードは `post_filter_bypassed` で params の hash が変わる。後処理フィルタが無しなら cache は消えないのに、通常版が読めなくなり、bypass 版の公開で通常版が退去した。
+  モードを抜けたとき、v6.5 では要らなかった作り直しが要る (`retained_material_entry_…` の 1 件)。
 
-追加回帰は `ai_colorize_marked_input_is_not_current_but_exact_return_is_current`、
-`ai_colorize_unmarked_legacy_fallback_and_bypass_pair_survive_publication`、
-`ai_colorize_analysis_and_erase_without_post_filter_keep_normal_final_on_exit`、
-`ai_colorize_conceal_bypass_publication_keeps_normal_final_before_exit_save`。
-AI 着色あり／なし、印のある旧 params の除外と元の値への復帰、印のない通常版／bypass 版の共存、実際の分析・消しゴムの入退場、隠すへの入場と bypass の公開を検査する。
-既存の hash 計算回数テストの古い候補には、再利用用として残した素材を表す印を fixture で付ける。hash 1 回という期待は変更しない。
-
-隠すの退場には別の前提の食い違いがある。`reset_conceal_mode` は `finish_conceal_edit_for_current` を呼び、保存後に無条件で
-`clear_conceal_caches` → `clear_edit_result_caches_for_idx` → final pipeline の破棄を行う。空マスクでも削除保存からマスク世代が進む。
-これは §1.1194 の bypass 版の退去とは別の既存動作であり、「v6.5 の挙動を保つ」と「隠すを抜けても同じ final を保持する」はこの経路では両立しない。
-そのため今回この保存・無効化の仕様は変更せず、隠すの退場の扱いは利用者の確認待ち。入場と bypass 公開時に通常版を誤って捨てないところまでを独立に検査する。
+特別に扱う entry を「この変更で新しく残すようになったもの」だけに絞り (上の `colorize_input_only`)、ほかは v6.5 の照会と保持に戻した。9 件のテストと共有 fixture は書き換えていない。
+隠すモードを抜けると final pipeline を捨てるのは v6.5 からの挙動 (`reset_conceal_mode` → `clear_conceal_caches`) で、変えていない。
 
 #### 範囲の外
 
@@ -1539,6 +1519,8 @@ AI 着色あり／なし、印のある旧 params の除外と元の値への復
 - Reuse: `ai_colorize_reuse_matches_cached_run_across_applicability_changes`、`ai_colorize_reuse_prefetch_uses_resident_admission_without_finish_tag`、
   `ai_colorize_reuse_next_pressure_reclaims_previous_and_readmits_applied`
 - final AI: `ai_colorize_standard_and_page_model_changes_cancel_final_ai_but_mix_preserves_it`、`ai_colorize_clear_page_params_cancels_model_change_with_tone_on_non_anchor_page`
+- 印と v6.5 の照会: `ai_colorize_marked_input_is_not_current_but_exact_return_is_current`、`ai_colorize_unmarked_legacy_fallback_and_bypass_pair_survive_publication`、
+  `ai_colorize_analysis_and_erase_without_post_filter_keep_normal_final_on_exit`、`ai_colorize_conceal_bypass_publication_keeps_normal_final_before_exit_save`
 - その他: `ai_colorize_exact_material_observers_hash_once_with_many_stale_entries`、`ai_colorize_disabled_mode_retires_applied_input`、世代の更新と保存の経路
 
 まれな失敗は既定の割り切り (回復の仕組みは足さない)。

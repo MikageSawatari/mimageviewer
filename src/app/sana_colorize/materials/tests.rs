@@ -1078,10 +1078,12 @@ fn ai_colorize_clear_page_params_cancels_model_change_with_tone_on_non_anchor_pa
 fn ai_colorize_marked_input_is_not_current_but_exact_return_is_current() {
     let ctx = egui::Context::default();
     let (mut app, _service, _) = fixture(&ctx);
+    let thumbnail = install_thumbnail(&mut app, &ctx);
+    let inferred = result([220, 110, 50]);
     let (key, old, _) = install_final(
         &mut app,
         &ctx,
-        EntryAiColorize::Applied(result([220, 110, 50])),
+        EntryAiColorize::Applied(inferred.clone()),
         egui::Color32::RED,
     );
     change_final_stage(&mut app, |p| p.colorize.ai_mix = 60);
@@ -1089,10 +1091,31 @@ fn ai_colorize_marked_input_is_not_current_but_exact_return_is_current() {
     assert!(app.current_final_composite_material(0).is_none());
     assert!(!app.current_final_composite_is_complete(0));
     assert!(!app.final_composite_texture_is_complete(0, old.source_texture()));
-    assert!(app.passthrough_ai_colorize_result(0).is_some());
+    assert!(Arc::ptr_eq(
+        &app.passthrough_ai_colorize_result(0).unwrap(),
+        &inferred
+    ));
+    assert!(app.colorize_display_requires_final_effect(0));
+    // Exercise the waiting-for-full-material branch deterministically. The
+    // thumbnail is the proxy base; the marked entry supplies its AI input.
+    app.fs_cache.remove(&0);
+    app.edit_result_cache.clear();
+    let proxy = app.continuous_processed_or_colorize_proxy(&ctx, 0).unwrap();
+    assert_eq!(
+        proxy.source_texture_id(),
+        app.cached_passthrough_material(0)
+            .unwrap()
+            .source_texture_id()
+    );
+    let proxy_pixels = app
+        .current_passthrough_rendition_pixels_for_test(0)
+        .unwrap();
+    assert_ne!(proxy_pixels.as_ref(), thumbnail.as_ref());
     assert!(
-        app.continuous_processed_or_colorize_proxy(&ctx, 0)
-            .is_some()
+        proxy_pixels
+            .pixels()
+            .iter()
+            .any(|pixel| pixel.r() != pixel.g())
     );
     // Returning to the original value makes the exact key authoritative again.
     change_final_stage(&mut app, |p| p.colorize.ai_mix = 100);
@@ -1245,7 +1268,38 @@ fn ai_colorize_conceal_bypass_publication_keeps_normal_final_before_exit_save() 
         };
         let (key, normal, _) = install_final(&mut app, &ctx, state, egui::Color32::RED);
         app.enter_conceal_mode(&ctx, 0);
+        // Entry is asynchronous: receive the real materializer result, then
+        // let the product adoption path call complete_conceal_mode_entry.
+        assert!(!app.conceal_mode);
+        let pending = app
+            .local_adjust_pending
+            .get_mut(&0)
+            .expect("conceal entry worker");
+        assert!(matches!(
+            pending.request.kind,
+            EditMaterializeKind::Conceal {
+                purpose: ConcealMaterializePurpose::EnterMode {
+                    requested_fs_idx: 0
+                },
+                ..
+            }
+        ));
+        let ready = pending
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("conceal entry materialization must complete");
+        assert!(matches!(
+            &ready,
+            EditMaterializeResult::Ready {
+                payload: EditMaterializePayload::ConcealEnter { .. },
+                ..
+            }
+        ));
+        pending.ready = Some(ready);
+        app.poll_local_adjust_render(&ctx);
+        assert!(app.local_adjust_pending.is_empty());
         assert!(app.conceal_mode);
+        assert!(app.conceal_base_cache.contains_key(&0));
         assert!(app.post_filter_bypassed);
         assert_eq!(
             app.current_final_composite_material(0)
