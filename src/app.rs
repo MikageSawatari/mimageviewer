@@ -12873,8 +12873,10 @@ impl FinalCompositeCache {
         entry: FinalCompositeEntry,
     ) -> Option<FinalCompositeEntry> {
         if entry.complete && sana_colorize::new_material_supersedes_held(&entry.ai_colorize, true) {
-            self.retain_with_drop_reason("final_material_superseded", |old, _| {
-                old.edit_key != key.edit_key || old.params_hash == key.params_hash
+            self.retain_with_drop_reason("final_material_superseded", |old, held| {
+                !held.colorize_input_only
+                    || old.edit_key != key.edit_key
+                    || old.params_hash == key.params_hash
             });
         }
         self.entries.insert(key, entry)
@@ -13021,6 +13023,9 @@ pub(crate) enum DisplayedFinalAiState {
 }
 
 pub(crate) struct FinalCompositeEntry {
+    /// Retained inference input whose key differs from the current normal
+    /// rendition. Reclassified on every final-stage parameter change/save.
+    pub(crate) colorize_input_only: bool,
     pub(crate) ai_colorize_conditions: Option<sana_colorize::AiColorizeConditions>,
     pub(crate) colorize_applicability: Option<ColorizeApplicability>,
     pub(crate) colorize_stats: Option<crate::final_composite::ColorizeStatistics>,
@@ -13089,6 +13094,19 @@ fn material_sampler_size(pixels: [usize; 2]) -> [usize; 2] {
 }
 
 impl FinalCompositeEntry {
+    fn classify_retained_colorize_input(
+        &mut self,
+        key: &FinalCompositeKey,
+        conditions: Option<sana_colorize::AiColorizeConditions>,
+        current_normal: &std::collections::HashSet<FinalCompositeKey>,
+    ) -> bool {
+        if !self.retains_ai_colorize_input(conditions) {
+            return false;
+        }
+        self.colorize_input_only = !current_normal.contains(key);
+        true
+    }
+
     fn retains_ai_colorize_input(
         &self,
         conditions: Option<sana_colorize::AiColorizeConditions>,
@@ -13113,6 +13131,7 @@ impl FinalCompositeEntry {
         let display_basis =
             normal_raster_material_basis(texture.resolution(), source_size, canonical_dims, true);
         Self {
+            colorize_input_only: false,
             canonical_dims,
             ai_colorize_conditions: None,
             colorize_applicability: None,
@@ -97928,24 +97947,33 @@ impl App {
             .map(|resource| resource.source_texture().clone())
     }
 
-    pub(crate) fn final_ai_key_for_pixels(
+    fn final_ai_background_for_pixels(
         &self,
-        edit_key: EditResultKey,
+        idx: usize,
         size: [usize; 2],
         params: &crate::adjustment::AdjustParams,
-    ) -> Option<FinalAiKey> {
-        self.admit_display_upscale(edit_key.idx, params)?;
+    ) -> Option<u8> {
+        self.admit_display_upscale(idx, params)?;
         let stages = self.final_ai_stages_in_range(params, size);
         let upscale_enabled = stages.upscale;
         let denoise_enabled = stages.denoise;
         if !upscale_enabled && !denoise_enabled {
             return None;
         }
-        let bg = if upscale_enabled && self.fs_transparent_bg_mode == 1 {
+        Some(if upscale_enabled && self.fs_transparent_bg_mode == 1 {
             1
         } else {
             0
-        };
+        })
+    }
+
+    pub(crate) fn final_ai_key_for_pixels(
+        &self,
+        edit_key: EditResultKey,
+        size: [usize; 2],
+        params: &crate::adjustment::AdjustParams,
+    ) -> Option<FinalAiKey> {
+        let bg = self.final_ai_background_for_pixels(edit_key.idx, size, params)?;
         Some(FinalAiKey {
             edit_key,
             color_ai_hash: hash_adjust_color_ai_params(
@@ -99939,7 +99967,20 @@ impl App {
         idx: usize,
         params: &crate::adjustment::AdjustParams,
     ) -> u64 {
-        let base = self.final_composite_params_hash(params);
+        self.final_composite_params_hash_for_page_with_bypass(
+            idx,
+            params,
+            self.post_filter_bypassed,
+        )
+    }
+
+    fn final_composite_params_hash_for_page_with_bypass(
+        &self,
+        idx: usize,
+        params: &crate::adjustment::AdjustParams,
+        bypassed: bool,
+    ) -> u64 {
+        let base = self.final_composite_params_hash_with_bypass(params, bypassed);
         if self.upscale_selection_pending(idx, params) {
             runtime_hash_with(|h| {
                 use std::hash::Hash;
@@ -99952,12 +99993,20 @@ impl App {
     }
 
     fn final_composite_params_hash(&self, params: &crate::adjustment::AdjustParams) -> u64 {
+        self.final_composite_params_hash_with_bypass(params, self.post_filter_bypassed)
+    }
+
+    fn final_composite_params_hash_with_bypass(
+        &self,
+        params: &crate::adjustment::AdjustParams,
+        bypassed: bool,
+    ) -> u64 {
         #[cfg(test)]
         sana_colorize::record_ai_colorize_params_hash_for_test();
         let base = hash_adjust_final_params(
             params,
             self.settings.ai_feature_mode,
-            self.post_filter_bypassed,
+            bypassed,
             &self.mangajanai_addon.snapshot(),
             self.ai_size_limit_key(params),
         );
@@ -100699,6 +100748,7 @@ impl App {
                     self.final_composite_cache.insert(
                         key,
                         FinalCompositeEntry {
+                            colorize_input_only: false,
                             ai_colorize_conditions,
                             colorize_applicability: Some(timing.colorize_applicability),
                             colorize_stats: timing.colorize_stats,
@@ -101287,6 +101337,7 @@ impl App {
         self.final_composite_cache.insert(
             final_key,
             FinalCompositeEntry {
+                colorize_input_only: false,
                 ai_colorize_conditions: None,
                 colorize_applicability: None,
                 colorize_stats: None,
@@ -101641,6 +101692,7 @@ impl App {
         self.final_composite_cache.insert(
             final_key,
             FinalCompositeEntry {
+                colorize_input_only: false,
                 ai_colorize_conditions: None,
                 colorize_applicability: None,
                 colorize_stats: None,
@@ -101866,19 +101918,43 @@ impl App {
         self.exact_complete_final_composite_entry(idx).is_some()
     }
 
+    /// Prefer the current rendition; ordinary unmarked entries retain the
+    /// historical page-based display contract (including bypass renditions).
+    fn display_final_composite_entry(
+        &self,
+        idx: usize,
+        complete: bool,
+        texture: Option<egui::TextureId>,
+    ) -> Option<(FinalCompositeKey, &FinalCompositeEntry)> {
+        let eligible = |entry: &FinalCompositeEntry| {
+            (!complete || entry.complete) && texture.is_none_or(|id| entry.texture.id() == id)
+        };
+        self.current_final_composite_candidates(idx)
+            .into_iter()
+            .flatten()
+            .find(|(_, entry)| eligible(entry))
+            .or_else(|| {
+                self.final_composite_cache.iter().find_map(|(key, entry)| {
+                    (!entry.colorize_input_only
+                        && self.edit_key_describes_current_page(&key.edit_key, idx)
+                        && eligible(entry))
+                    .then_some((*key, entry))
+                })
+            })
+    }
+
     pub(crate) fn final_composite_texture_is_complete(
         &self,
         idx: usize,
         texture: &egui::TextureHandle,
     ) -> bool {
-        self.current_final_composite_candidates(idx)
-            .into_iter()
-            .flatten()
-            .any(|(_, entry)| entry.complete && entry.texture.id() == texture.id())
+        self.display_final_composite_entry(idx, true, Some(texture.id()))
+            .is_some()
     }
 
     pub(crate) fn current_final_composite_is_complete(&self, idx: usize) -> bool {
-        self.exact_complete_final_composite_entry(idx).is_some()
+        self.display_final_composite_entry(idx, true, None)
+            .is_some()
     }
 
     // ── テキスト注釈 (comic) オーバーレイ (Inc 1、最前面 D1) ─────────────
@@ -105387,6 +105463,45 @@ impl App {
         self.compare_view_mode = CompareViewMode::Off;
     }
 
+    /// Classify against the already-updated effective params of the normal
+    /// rendition, even while an editing tool bypasses post filters. Hash once
+    /// per page, including the preparing-upscale suffix used by display keys.
+    fn current_normal_final_keys(
+        &self,
+        pages: impl IntoIterator<Item = usize>,
+    ) -> std::collections::HashSet<FinalCompositeKey> {
+        let identities: HashMap<_, _> = pages
+            .into_iter()
+            .map(|idx| {
+                let params = self.effective_params(idx);
+                (
+                    idx,
+                    (
+                        self.current_edit_result_key(idx),
+                        self.final_composite_params_hash_for_page_with_bypass(idx, params, false),
+                    ),
+                )
+            })
+            .collect();
+        self.final_composite_cache
+            .iter()
+            .filter_map(|(key, entry)| {
+                let &(edit_key, params_hash) = identities.get(&key.edit_key.idx)?;
+                (key.edit_key == edit_key
+                    && key.params_hash == params_hash
+                    && key.bg
+                        == self
+                            .final_ai_background_for_pixels(
+                                key.edit_key.idx,
+                                entry.source_size,
+                                self.effective_params(key.edit_key.idx),
+                            )
+                            .unwrap_or(0))
+                .then_some(*key)
+            })
+            .collect()
+    }
+
     /// final 専用フィールド (post_filter / smart_sharpen) **だけ** が
     /// 変わったときの cache clear。
     ///
@@ -105403,6 +105518,7 @@ impl App {
         idx: usize,
         conditions: Option<sana_colorize::AiColorizeConditions>,
     ) {
+        let current_normal = self.current_normal_final_keys([idx]);
         self.adjustment_cache.remove(&idx);
         self.invalidate_compare_prepared_for_idx(idx);
         self.cancel_final_effects_for_idx_with_reason(
@@ -105411,10 +105527,15 @@ impl App {
         );
         // 360 度パノラマビュー: cache 内容が変わったので世代 bump (§3.6.2.2)。
         self.advance_adjustment_generation(idx);
-        self.final_composite_cache
-            .retain_with_drop_reason("final_stage_invalidate", |key, entry| {
-                key.edit_key.idx != idx || entry.retains_ai_colorize_input(conditions)
-            });
+        self.final_composite_cache.retain_with_drop_reason(
+            "final_stage_invalidate",
+            |key, entry| {
+                if key.edit_key.idx != idx {
+                    return true;
+                }
+                entry.classify_retained_colorize_input(key, conditions, &current_normal)
+            },
+        );
         // comic は final composite を下地にするので連動破棄 + 進行中 bake も cancel
         // (clear_final_pipeline_caches_for_idx と同じ理由)。
         self.comic_cache.remove(&idx);
@@ -105539,6 +105660,7 @@ impl App {
                 )
             })
             .collect();
+        let current_normal = self.current_normal_final_keys(policies.keys().copied());
         let keep_ai = |idx: usize| policies.get(&idx).is_some_and(|p| p.2);
         // Preserve the existing thumbnail/compare invalidation contract.
         self.adjustment_cache.clear();
@@ -105554,7 +105676,12 @@ impl App {
                 policies
                     .get(&key.edit_key.idx)
                     .is_some_and(|(only, conditions, _)| {
-                        *only && entry.retains_ai_colorize_input(*conditions)
+                        *only
+                            && entry.classify_retained_colorize_input(
+                                key,
+                                *conditions,
+                                &current_normal,
+                            )
                     })
             });
         self.retain_final_ai_for_pages(keep_ai);
@@ -119853,11 +119980,10 @@ impl App {
         &self,
         idx: usize,
     ) -> Option<crate::gpu_lanczos::FullscreenPaintResource> {
-        let (_, entry) = self
-            .current_final_composite_candidates(idx)
-            .into_iter()
-            .flatten()
-            .next()?;
+        if self.fs_entry_is_animated(idx) {
+            return None;
+        }
+        let (_, entry) = self.display_final_composite_entry(idx, false, None)?;
         Some(self.fs_resource_for_accepted_texture(
             idx,
             entry.texture.clone(),

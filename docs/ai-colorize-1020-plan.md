@@ -1428,7 +1428,9 @@ AI の出力は白の部分の多くにも色を付けている (白の画素で
 
 ### 15.8 最終段の値の変更中の代役 (§1.1194、2026-12-22)
 
-実装: ブランチ `claude/colorize-final-stage-holdover-1194` (35eea7aaf〜2d38a814c)。独立レビュー (Astra、agy の第 3 の意見) は 4 回目で ACCEPT。利用者が確認用バイナリで実機確認した (2026-12-22、統括経由、利用者の言葉「AI着色スライダー大丈夫そうです」)。
+実装: ブランチ `claude/colorize-final-stage-holdover-1194` (35eea7aaf から)。v6.6 向け。
+v6.5 へ一度取り込んだが、本体 lib の全件で既存の 9 件が失敗したため外した。下の「lib 全件の 9 件」の直しを足した後は、リリース専用の重い 43 件を除く全件 27,929 件が成功 (2026-12-23)。
+利用者の実機確認 (2026-12-22、統括経由、利用者の言葉「AI着色スライダー大丈夫そうです」) は、この直しより前の 8c72f7858 のビルドに対するもの。直した後の版は実機では未確認。
 
 #### 原因
 
@@ -1456,6 +1458,12 @@ AI の出力は白の部分の多くにも色を付けている (白の画素で
   (推論結果はそれらに依存しない)。カラー化が無効なら None。値は Applied を公開する 2 か所 (通常の worker の採用、編集準備の採用) で、照合済みの params から付ける。
 - **残す entry**: 最終段だけの変更では、complete で Applied かつ条件が**新しい** params と一致する entry だけを残す。ページ個別・標準 (共通・お気に入り) の変更、ドラッグ中・単発入力・
   ドラッグ終了の保存のどれでも同じ。標準の変更はページごとに変更前後の実効値で分類し、分類は final composite / final AI の資源があるページだけ行う。
+  `clear_final_stage_only_caches` と `clear_color_caches_for_standard_change` は、変更後の実効値が反映された後に共通の分類を行う。
+  残す entry ごとに `colorize_input_only` を決め直し、今の通常版の key と一致するものは false、違うものは true とする。true の full 素材だけを通常の表示 fallback から除く。
+  元の値への復帰、ドラッグ中に完成した合成の同値保存、標準変更でも個別設定により実効値が変わらないページでは false になる。通常の生成・公開でも false で作る。
+  比較用の params hash はページごとに 1 回だけ計算し、分析・消しゴム・隠す中も `post_filter_bypassed=false` の通常版を基準にする。
+  `upscale_selection_pending` の準備中を区別する hash の付加分、edit_key と入力寸法に応じた bg の照合は通常の key と揃える。
+  印はこの 2 経路の分類だけで更新し、読み手・insert では書き換えない。完全一致に復帰した通常版は、bypass 版の公開でも退去しない。
   世代の更新は `advance_adjustment_generation` / `advance_all_adjustment_generations` に分け、既存の `bump_*` は全消去の契約を保つ。
 - **代役**: `passthrough_ai_colorize_result` は、完全一致の complete な Applied を優先し、無ければ同じ edit_key・同じ条件の complete な Applied の結果を使う
   (候補の選び方は `(params_hash, bg)` の順で決める)。AI の有効性・受付、texture のページ同一性、bg の検査は両方に掛ける。`ai_colorize_entry_candidates` は完全一致のまま。
@@ -1464,10 +1472,13 @@ AI の出力は白の部分の多くにも色を付けている (白の画素で
 - **新しい合成での再利用 (`AiColorizeStage::Reuse`)**: 残した Applied の結果があるとき、計画の `Run` を `Reuse { result, mix, compose }` にし、推論も待ちも作らない
   (サービスの LRU から外れていても Pending の白黒を出さない)。`Reuse` は `Run` と同じ適用判定を通り、対象外なら `Run` と同じ未着色の結果になる。
   Pending の仕上げの `Finish` とは別の段で、FinishTag・`ai_colorize_finish_matches`・先読みの仕上げの照合・perf の `ai_colorize/finish` には乗らない (perf は `ai_colorize/reuse`)。
-- **公開と退去**: `FinalCompositeCache::insert` 1 か所で、complete かつ `new_material_supersedes_held(.., true)` の entry を入れたとき、同じ edit_key の別の params の entry を消す。
-  Pending や incomplete では消さない。製品の公開の入口は app.rs の 3 か所と prepared_edit.rs の 1 か所で、すべてこの insert を通る。
-- **完全一致の照会**: 「ページの任意の entry」を返していた `current_final_composite_material`・`current_final_composite_is_complete`・`final_composite_texture_is_complete` は、
-  残した旧 entry を完成品として出さないよう完全一致に絞った。照会は `current_final_composite_candidates` に共通化し、params の hash は 1 回、bg の 2 候補を直接引く。
+- **公開と退去**: `FinalCompositeCache::insert` 1 か所で、complete かつ `new_material_supersedes_held(.., true)` の entry を入れたとき、同じ edit_key・別 params のうち印の付いた entry だけを消す。
+  Pending や incomplete では消さない。印のない通常版／bypass 版や bg 違いは v6.5 と同じく残す。製品の公開の入口は app.rs の 3 か所と prepared_edit.rs の 1 か所で、すべてこの insert を通る。
+- **表示の照会**: `current_final_composite_material`・`current_final_composite_is_complete`・`final_composite_texture_is_complete` は、まず `current_final_composite_candidates` の完全一致候補を調べる。
+  params の hash は 1 回、bg の 2 候補を直接引く。完全一致は印にかかわらず採用する。
+  候補がなければ v6.5 と同じ `edit_key_describes_current_page` による照会へ戻り、印の付いた entry だけを除外する。
+  素材・complete・指定 texture の各条件は fallback でも維持する。連結読みの cached processed 照会も同じ素材照会を使い、印の付いた旧 params を current と見なさず代役生成へ進む。
+  pixels・コピー／書き出し・統計・AI 候補の既存の完全一致照会は変更しない。
 - **final AI の保持**: final AI の cache / failed / pending を残すかどうかは、最終段の分類と独立に `final_ai_configuration_matches` (アップスケール設定とカラー化のモデル入力) で決める。
   モデルを変えたら (Sana ⇄ V6、LUT ⇄ AI)、個別設定の解除でモデルと色調が同時に変わる場合も含めて、旧モデルの要求を取り消す。
 
@@ -1475,7 +1486,7 @@ AI の出力は白の部分の多くにも色を付けている (白の画素で
 
 | 読み手 | 判断 |
 | --- | --- |
-| `current_final_composite_material`・`current_final_composite_is_complete`・`final_composite_texture_is_complete` | 完全一致に変更 (上記) |
+| `current_final_composite_material`・`current_final_composite_is_complete`・`final_composite_texture_is_complete` | 完全一致を優先し、なければ印のない entry だけ v6.5 のページ単位照会へ戻す。新しく保持した旧 params の表示だけを除く |
 | `exact_complete_final_composite_entry`・pixels 版・コピー / 書き出し | 元から完全一致。pixels は AI の終端も要る。旧 entry は渡らない |
 | `material_ai_colorize_applied` | 指定 texture の由来を見るので、旧 texture でも正しい。維持 |
 | `final_material_supersedes_held`・連結読みの選択 / 解放 | 完全一致の候補だけを見る。維持 |
@@ -1484,10 +1495,22 @@ AI の出力は白の部分の多くにも色を付けている (白の画素で
 | フェード (`take_ai_colorize_fade`) | 同じ key の描画済み Pending が要る。残した Applied では始まらない |
 | `pipeline_debug`・VRAM の会計 | 生きている旧 entry も実際に資源を持つので全件を数える。維持 |
 
+#### lib 全件の 9 件 (v6.5 から外した原因と直し)
+
+1c631d2ce までは、表示の 3 つの読み手を「今の params に完全一致」だけに狭め、insert で同じ edit_key の別 params を全部退去させていた。そのため次の 2 つが起きた。
+
+- final の `params_hash` を仮の値で入れる共有 fixture (`insert_edit_and_final_cache`) や、フィルタを直接変えるテストの entry が current でなくなった (8 件)。
+- 分析・消しゴムのモードは `post_filter_bypassed` で params の hash が変わる。後処理フィルタが無しなら cache は消えないのに、通常版が読めなくなり、bypass 版の公開で通常版が退去した。
+  モードを抜けたとき、v6.5 では要らなかった作り直しが要る (`retained_material_entry_…` の 1 件)。
+
+特別に扱う entry を「この変更で新しく残すようになったもの」だけに絞り (上の `colorize_input_only`)、ほかは v6.5 の照会と保持に戻した。9 件のテストと共有 fixture は書き換えていない。
+隠すモードを抜けると final pipeline を捨てるのは v6.5 からの挙動 (`reset_conceal_mode` → `clear_conceal_caches`) で、変えていない。
+
 #### 範囲の外
 
 - `viewer_context_registry.rs` (別 context への個別設定の反映) にも、カラー化のモデル入力の変更で旧 final AI を残す同じ見落としがある。detached のリワーク中で凍結の範囲なので触っていない (別に起票)。
 - LUT のカラー化 (AI でない方式) とリモートは変えていない。LUT は代役に LUT が掛かるので、もともと白黒にはならない (低解像度になるだけ)。
+- 標準のドラッグ中に cache を無効化するページは増やさない。連結読みの今のページ以外が保存まで旧い実効値の絵を表示する動きは v6.5 と同じ。
 
 #### テスト
 
@@ -1501,6 +1524,13 @@ AI の出力は白の部分の多くにも色を付けている (白の画素で
 - Reuse: `ai_colorize_reuse_matches_cached_run_across_applicability_changes`、`ai_colorize_reuse_prefetch_uses_resident_admission_without_finish_tag`、
   `ai_colorize_reuse_next_pressure_reclaims_previous_and_readmits_applied`
 - final AI: `ai_colorize_standard_and_page_model_changes_cancel_final_ai_but_mix_preserves_it`、`ai_colorize_clear_page_params_cancels_model_change_with_tone_on_non_anchor_page`
+- 印と v6.5 の照会: `ai_colorize_marked_input_is_not_current_but_exact_return_is_current`、`ai_colorize_unmarked_legacy_fallback_and_bypass_pair_survive_publication`、
+  `ai_colorize_analysis_and_erase_without_post_filter_keep_normal_final_on_exit`、`ai_colorize_conceal_bypass_publication_keeps_normal_final_before_exit_save`
+- 通常版への再分類: `ai_colorize_returned_mix_and_equal_page_save_keep_normal_through_analysis`、`ai_colorize_standard_returned_mix_keeps_normal_through_analysis`、
+  `ai_colorize_completed_mix_equal_page_and_standard_saves_keep_normal`、`ai_colorize_standard_change_leaves_individual_current_unmarked`。
+  分析中の値の往復も含め、bypass 版の公開後にモードを抜けて `ensure_final_composite_material` を通し、同じ texture と Applied の Arc、再合成要求が空であることを検査する。
+- 標準の直接保存: `ai_colorize_standard_change_marks_old_full_but_reuses_ai_input` は共通・お気に入りの各保存の直後に、旧 full が素材・完成判定の照会から外れ、代役に同じ AI 結果を使うことを検査する。
+- 分類の hash: `ai_colorize_retention_classifies_normal_hash_once_with_upscale_preparing_and_bypass` は多数の旧 entry と bypass・アップスケール選択の準備中でも、ページごとに 1 回の計算と正しい印を検査する。
 - その他: `ai_colorize_exact_material_observers_hash_once_with_many_stale_entries`、`ai_colorize_disabled_mode_retires_applied_input`、世代の更新と保存の経路
 
 まれな失敗は既定の割り切り (回復の仕組みは足さない)。
