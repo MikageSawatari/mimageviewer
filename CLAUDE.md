@@ -17,7 +17,7 @@
 モデル分担と調整の正本は [AGENTS.md の Model Roles And Coordination](AGENTS.md#model-roles-and-coordination)。
 新規の開発タスク、途中の担当変更、独立レビューではこの節を読む。
 旧ClaudeCode/Codex担当名は同節の役割へ読み替え、過去の合意・検証記録は保持する。
-**2026-09-23決定 (Codex のモデルは 2026-09-30 更新): 管理・設計・作業指示・検収は ClaudeCode Opus 5.5 / high、
+**2026-09-23決定 (Codex のモデルは 2026-09-30、ClaudeCode のモデルは 2026-12-23 更新): 管理・設計・作業指示・検収は ClaudeCode Opus 5.6 / high、
 実装・テストは Codex GPT-6.1 Sol / high、独立レビューは実装者とは別の GPT-6.3 Astra / high (2026-12-16 から)。**
 (2026-09-30 より前は実装・レビューとも GPT-6 Sol / xhigh。GPT-6.1 Sol は high で GPT-6 Sol の最高設定を上回るため実装は high、
 レビューは見落としの手戻りが高くつくので 1 段上の xhigh。利用者決定。
@@ -31,7 +31,7 @@ Claude の枠の節約 (2026-12-19 利用者決定): 指摘の真偽の下調べ
 難しい構造設計、原因未解明の不具合、設計担当とレビュー担当の重要な見解相違に限り、
 GPT-6 Astra / mediumへ論点を絞った追加確認を依頼する。常設の親役や毎回の追加レビューにはしない。
 Opusのhigh超・Astraのmedium超への自動昇格、Fableへの自動切替は行わない。
-公開準備・公開作業は引き続き **ClaudeCode Opus 5.5 / high** が主導する (担当範囲は2026-09-09決定を継続)。
+公開準備・公開作業は引き続き **ClaudeCode Opus 5.6 / high** が主導する (担当範囲は2026-09-09決定を継続)。
 公開時は [リリース手順チェックリスト](docs/release-checklist.md) と [担当・引き継ぎ](docs/release-operations.md#開発と公開の担当・引き継ぎ) に従う。
 明示された別の担当指定を優先する。文書だけではGUIのモデル設定や起動済みの担当は変わらない。
 進行中の担当は安全な区切りで変更し、対象差分・判断根拠・未解決指摘・有効な検証結果を引き継ぐ。
@@ -495,7 +495,7 @@ VST3 bridge、署名、packagingなどrelease構成そのものを確認する�
 
 ## リリース作業
 
-**担当: ClaudeCode Opus 5.5 / high。** リリース作業 (Phase 0〜6) を始めるときは、
+**担当: ClaudeCode Opus 5.6 / high。** リリース作業 (Phase 0〜6) を始めるときは、
 [docs/release-checklist.md](docs/release-checklist.md) を**最初に全部読み、その手順に従う**。
 過去の落とし穴と復旧手順は [docs/release-operations.md](docs/release-operations.md)。
 用語: `mimageviewer.exe` (launcher) は「単体exe版」と呼び、「ポータブル版」は loose-deps の zip だけを指す。

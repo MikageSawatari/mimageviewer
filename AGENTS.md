@@ -31,7 +31,7 @@ detail into linked documents instead of growing it.
 ## Model Roles And Coordination
 
 - Default development roles (2026-09-23 decision, Codex models updated 2026-09-30):
-  ClaudeCode Opus 5.5 / `high` leads overall management, design, task assignment,
+  ClaudeCode Opus 5.6 / `high` leads overall management, design, task assignment,
   and acceptance; Codex `gpt-6.1-sol` / `high` implements and tests; a separate
   `gpt-6.3-astra` / `high` reviewer independently checks design and implementation
   (user decision 2026-12-16 after a 3-case Sol/Astra comparison; before that the
@@ -47,7 +47,7 @@ detail into linked documents instead of growing it.
   relevant code, findings, and evidence. Astra is not a standing coordinator or
   an automatic extra review gate. Do not automatically raise Opus above `high`
   or Astra above `medium`, or substitute Fable, during this usage-saving trial.
-- Release preparation and publishing remain led by ClaudeCode Opus 5.5 / `high`
+- Release preparation and publishing remain led by ClaudeCode Opus 5.6 / `high`
   (the 2026-09-09 split): changelog/version updates through distribution builds,
   signing, GitHub Release, website updates, and distribution-channel submissions.
   See [the release handoff](docs/release-operations.md#開発と公開の担当・引き継ぎ).
