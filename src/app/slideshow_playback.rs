@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[derive(Clone, Debug)]
 pub(crate) struct SlideshowShuffle {
     pub seed: u64,
-    pub first: [Option<Key>; 2],
-    pub last: [Option<Key>; 2],
+    pub first: Option<Key>,
+    pub last: Option<Key>,
     derived: Option<ShuffleDerived>,
     round_cache: std::cell::RefCell<Option<(u64, Vec<usize>, ShuffleRound, Vec<usize>)>>,
     pub collection: Option<collection_navigation::CollectionShuffleCache>,
@@ -37,18 +37,28 @@ pub(super) fn fresh_seed() -> u64 {
         .expect("slideshow seed exhausted")
 }
 impl App {
-    pub(crate) fn slideshow_shuffle_active(&self) -> bool {
+    fn active_slideshow_order(&self) -> Option<&[usize]> {
         self.slideshow_shuffle
+            .as_ref()?
+            .derived
             .as_ref()
-            .and_then(|s| s.derived.as_ref())
-            .is_some_and(|d| d.order.is_some())
+            .filter(|d| self.slideshow_playing && d.generation == self.items_generation)?
+            .order
+            .as_deref()
+    }
+    pub(crate) fn slideshow_shuffle_active(&self) -> bool {
+        self.active_slideshow_order().is_some()
     }
     pub(crate) fn viewer_sequence_order(&self) -> &[usize] {
-        self.slideshow_shuffle
-            .as_ref()
-            .and_then(|s| s.derived.as_ref())
-            .and_then(|d| d.order.as_deref())
+        self.active_slideshow_order()
             .unwrap_or_else(|| self.current_reader_order())
+    }
+    pub(crate) fn viewer_unit_mode(&self) -> crate::settings::SpreadMode {
+        if self.slideshow_shuffle_active() {
+            crate::settings::SpreadMode::Single
+        } else {
+            self.spread_mode
+        }
     }
     pub(crate) fn viewer_navigation_order(&self, source: usize) -> &[usize] {
         if self.items.get(source).is_some_and(GridItem::has_page_data) {
@@ -86,70 +96,9 @@ impl App {
             )
         })
     }
-    fn slideshow_navigation_keys(&mut self) -> [Option<Key>; 2] {
-        let mut keys = [None; 2];
-        let Some(idx) = self.fullscreen_idx else {
-            return keys;
-        };
-        let pages = self.resolve_visible_spread_presentation_in_reading_order(idx);
-        let indices: Vec<_> = pages
-            .map(|pages| {
-                pages
-                    .into_iter()
-                    .filter(|page| page.role == crate::ui_fullscreen::SpreadPageRole::Navigation)
-                    .map(|page| page.idx)
-                    .collect()
-            })
-            .unwrap_or_else(|| vec![idx]);
-        for (slot, idx) in indices.into_iter().take(2).enumerate() {
-            keys[slot] = crate::slideshow_shuffle::key_for_index(
-                &self.items,
-                self.current_reader_order(),
-                idx,
-            );
-        }
-        keys
-    }
-    fn slideshow_start_pins(&mut self, seed: u64) -> [Option<Key>; 2] {
-        let mut first = self.slideshow_navigation_keys();
-        let Some(idx) = self.fullscreen_idx else {
-            return first;
-        };
-        let nav = crate::slideshow_shuffle::ranked_order(
-            &self.items,
-            self.current_reader_order(),
-            seed,
-            first,
-            [None; 2],
-        );
-        let group = self.slideshow_first_navigation_group(&nav);
-        let keys: Vec<_> = group
-            .iter()
-            .filter_map(|&i| {
-                crate::slideshow_shuffle::key_for_index(&self.items, self.current_reader_order(), i)
-            })
-            .collect();
-        if keys.as_slice()
-            != first
-                .iter()
-                .flatten()
-                .copied()
-                .collect::<Vec<_>>()
-                .as_slice()
-        {
-            first = [
-                crate::slideshow_shuffle::key_for_index(
-                    &self.items,
-                    self.current_reader_order(),
-                    idx,
-                ),
-                None,
-            ];
-        }
-        first
-    }
-    pub(crate) fn begin_slideshow_playback(&mut self) -> bool {
+    pub(crate) fn begin_slideshow_playback(&mut self, start_idx: usize) -> bool {
         let revision = self.slideshow_sequence_revision;
+        let previous_mode = self.viewer_unit_mode();
         let random = self.settings.slideshow_order == crate::settings::SlideshowOrder::Random;
         let eligible = random && self.slideshow_random_eligible();
         let previous = (eligible || self.slideshow_shuffle_active())
@@ -158,14 +107,18 @@ impl App {
         self.slideshow_shuffle = if random {
             let seed = fresh_seed();
             let first = if eligible {
-                self.slideshow_start_pins(seed)
+                crate::slideshow_shuffle::key_for_index(
+                    &self.items,
+                    self.current_reader_order(),
+                    start_idx,
+                )
             } else {
-                [None; 2]
+                None
             };
             Some(SlideshowShuffle {
                 seed,
                 first,
-                last: [None; 2],
+                last: None,
                 derived: None,
                 collection: None,
                 round_cache: Default::default(),
@@ -174,18 +127,9 @@ impl App {
             None
         };
         if let Some(previous) = previous {
-            self.rebuild_slideshow_sequence(&previous);
+            self.rebuild_slideshow_sequence(&previous, previous_mode);
         } else if random {
-            let derived = ShuffleDerived {
-                generation: self.items_generation,
-                recipe: self.projection_recipe.clone(),
-                folder: self.current_folder.clone(),
-                book_root: self.settings.book_root.clone(),
-                composed: self.composed_book_layout().is_some(),
-                source_kind: self.current_physical_source_kind(),
-                base: Vec::new(),
-                order: None,
-            };
+            let derived = self.slideshow_derived(Vec::new(), None);
             self.slideshow_shuffle.as_mut().unwrap().derived = Some(derived);
         }
         revision != self.slideshow_sequence_revision
@@ -206,7 +150,15 @@ impl App {
         }
     }
     pub(crate) fn retire_slideshow_playback(&mut self) {
-        self.retire_book_slideshow_continuation();
+        let previous_mode = self.viewer_unit_mode();
+        if self.slideshow_shuffle_active() {
+            self.cancel_collection_shuffle_navigation();
+            self.retire_shuffle_navigation_requests();
+            self.cancel_pending_folder_nav();
+            self.fs_nav_after_pdf_enumerate = None;
+            self.cancel_media_navigation_pending_for_current_context("shuffle_stopped");
+            self.finish_fullscreen_navigation_for_shuffle_stop();
+        }
         let previous = self
             .slideshow_shuffle_active()
             .then(|| self.viewer_sequence_order().to_vec());
@@ -216,10 +168,11 @@ impl App {
         self.continuous_reading_scroll_transition = None;
         self.slideshow_scroll_range_cache = None;
         if let Some(previous) = previous {
-            self.adopt_slideshow_sequence_change(&previous);
+            self.adopt_slideshow_sequence_change(&previous, previous_mode);
         }
     }
     pub(crate) fn refresh_slideshow_sequence(&mut self) {
+        let previous_mode = self.viewer_unit_mode();
         if !self.slideshow_playing {
             return;
         }
@@ -230,7 +183,7 @@ impl App {
                     .then(|| self.viewer_sequence_order().to_vec());
                 self.slideshow_shuffle = None;
                 if let Some(previous) = previous {
-                    self.adopt_slideshow_sequence_change(&previous);
+                    self.adopt_slideshow_sequence_change(&previous, previous_mode);
                 }
             }
             return;
@@ -238,14 +191,20 @@ impl App {
         if self.slideshow_shuffle.is_none() {
             let seed = fresh_seed();
             let first = if self.slideshow_random_eligible() {
-                self.slideshow_start_pins(seed)
+                self.fullscreen_idx.and_then(|idx| {
+                    crate::slideshow_shuffle::key_for_index(
+                        &self.items,
+                        self.current_reader_order(),
+                        idx,
+                    )
+                })
             } else {
-                [None; 2]
+                None
             };
             self.slideshow_shuffle = Some(SlideshowShuffle {
                 seed,
                 first,
-                last: [None; 2],
+                last: None,
                 derived: None,
                 collection: None,
                 round_cache: Default::default(),
@@ -264,25 +223,32 @@ impl App {
             return;
         }
         if !self.slideshow_shuffle_active() && !self.slideshow_random_eligible() {
-            let derived = ShuffleDerived {
-                generation: self.items_generation,
-                recipe: self.projection_recipe.clone(),
-                folder: self.current_folder.clone(),
-                book_root: self.settings.book_root.clone(),
-                composed: self.composed_book_layout().is_some(),
-                source_kind: self.current_physical_source_kind(),
-                base: Vec::new(),
-                order: None,
-            };
+            let derived = self.slideshow_derived(Vec::new(), None);
             self.slideshow_shuffle.as_mut().unwrap().derived = Some(derived);
             return;
         }
         let previous = self.viewer_sequence_order().to_vec();
-        self.rebuild_slideshow_sequence(&previous);
+        self.rebuild_slideshow_sequence(&previous, previous_mode);
     }
-    fn rebuild_slideshow_sequence(&mut self, previous: &[usize]) {
+    fn slideshow_derived(&self, base: Vec<usize>, order: Option<Arc<[usize]>>) -> ShuffleDerived {
+        ShuffleDerived {
+            generation: self.items_generation,
+            recipe: self.projection_recipe.clone(),
+            folder: self.current_folder.clone(),
+            book_root: self.settings.book_root.clone(),
+            composed: self.composed_book_layout().is_some(),
+            source_kind: self.current_physical_source_kind(),
+            base,
+            order,
+        }
+    }
+    fn rebuild_slideshow_sequence(
+        &mut self,
+        previous: &[usize],
+        previous_mode: crate::settings::SpreadMode,
+    ) {
         let Some(shuffle) = self.slideshow_shuffle.as_ref() else {
-            self.adopt_slideshow_sequence_change(previous);
+            self.adopt_slideshow_sequence_change(previous, previous_mode);
             return;
         };
         let eligible = self.slideshow_random_eligible();
@@ -300,27 +266,25 @@ impl App {
                 shuffle.last,
             ))
         });
-        self.slideshow_shuffle.as_mut().unwrap().derived = Some(ShuffleDerived {
-            generation: self.items_generation,
-            recipe: self.projection_recipe.clone(),
-            folder: self.current_folder.clone(),
-            book_root: self.settings.book_root.clone(),
-            composed: self.composed_book_layout().is_some(),
-            source_kind: self.current_physical_source_kind(),
-            base,
-            order,
-        });
-        self.adopt_slideshow_sequence_change(previous);
+        self.slideshow_shuffle.as_mut().unwrap().derived =
+            Some(self.slideshow_derived(base, order));
+        self.adopt_slideshow_sequence_change(previous, previous_mode);
     }
-    fn adopt_slideshow_sequence_change(&mut self, previous: &[usize]) {
-        if previous == self.viewer_sequence_order() {
+    fn adopt_slideshow_sequence_change(
+        &mut self,
+        previous: &[usize],
+        previous_mode: crate::settings::SpreadMode,
+    ) {
+        if previous == self.viewer_sequence_order() && previous_mode == self.viewer_unit_mode() {
             return;
         }
+
         self.slideshow_sequence_revision = self
             .slideshow_sequence_revision
             .checked_add(1)
             .expect("slideshow sequence revision exhausted");
         self.viewer_navigation_caches.invalidate();
+        self.fullscreen_page_layout.clear();
         retire_spread_step(&mut self.spread_step);
         self.close_page_overview();
         self.continuous_reading_scroll_transition = None;
@@ -343,13 +307,8 @@ impl App {
                 }
             }
         }
-        let order = crate::slideshow_shuffle::ranked_order(
-            &self.items,
-            base,
-            round.seed,
-            [None; 2],
-            round.last,
-        );
+        let order =
+            crate::slideshow_shuffle::ranked_order(&self.items, base, round.seed, None, round.last);
         if let Some(shuffle) = self.slideshow_shuffle.as_ref() {
             *shuffle.round_cache.borrow_mut() =
                 Some((self.items_generation, base.to_vec(), round, order.clone()));
@@ -361,14 +320,15 @@ impl App {
         if !self.slideshow_shuffle_active() {
             return None;
         }
-        let previous = self.slideshow_navigation_keys();
+        let previous = self.fullscreen_idx.and_then(|idx| {
+            crate::slideshow_shuffle::key_for_index(&self.items, self.current_reader_order(), idx)
+        });
         let shuffle = self.slideshow_shuffle.as_ref()?;
         let (round, order) = crate::slideshow_shuffle::next_round_keyed_with_order(
             &crate::slideshow_shuffle::keyed_items(&self.items, self.current_reader_order()),
             shuffle.seed,
             fresh_seed(),
             previous,
-            if self.spread_mode.is_spread() { 2 } else { 1 },
         );
         *shuffle.round_cache.borrow_mut() = Some((
             self.items_generation,
@@ -390,11 +350,11 @@ impl App {
         {
             return;
         }
+        let previous_mode = self.viewer_unit_mode();
         let order = self.slideshow_order_for_round(round);
         let previous = self.viewer_sequence_order().to_vec();
         let base = self.current_reader_order().to_vec();
-        let composed = self.composed_book_layout().is_some();
-        let source_kind = self.current_physical_source_kind();
+        let derived = self.slideshow_derived(base, Some(Arc::from(order)));
         let Some(shuffle) = self.slideshow_shuffle.as_mut() else {
             return;
         };
@@ -402,20 +362,11 @@ impl App {
             return;
         }
         shuffle.seed = round.seed;
-        shuffle.first = [None; 2];
+        shuffle.first = None;
         shuffle.last = round.last;
         shuffle.collection = None;
-        shuffle.derived = Some(ShuffleDerived {
-            generation: self.items_generation,
-            recipe: self.projection_recipe.clone(),
-            folder: self.current_folder.clone(),
-            book_root: self.settings.book_root.clone(),
-            composed,
-            source_kind,
-            base,
-            order: Some(Arc::from(order)),
-        });
-        self.adopt_slideshow_sequence_change(&previous);
+        shuffle.derived = Some(derived);
+        self.adopt_slideshow_sequence_change(&previous, previous_mode);
     }
     pub(crate) fn slideshow_folder_entry_candidate(
         &self,
@@ -436,8 +387,8 @@ impl App {
             &self.items,
             self.current_reader_order(),
             fresh_seed(),
-            [None; 2],
-            [None; 2],
+            None,
+            None,
         )
         .first()
         .copied()

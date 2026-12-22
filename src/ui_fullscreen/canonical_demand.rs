@@ -240,7 +240,7 @@ impl App {
     pub(crate) fn record_next_canonical_native_demand(&mut self, ui: &egui::Ui) {
         if !self.settings.page_turn_animation_enabled
             || !self.reading_flow.is_paged()
-            || self.spread_mode.is_split()
+            || self.viewer_unit_mode().is_split()
         {
             return;
         }
@@ -407,7 +407,7 @@ impl App {
             || self.remote_session_blocks_local_control()
             || !self.page_turn_has_output_evidence()
             || !self.page_turn_view_eligible(anchor)
-            || self.spread_mode.is_split()
+            || self.viewer_unit_mode().is_split()
         {
             return Err(Missing::Ineligible);
         }
@@ -434,7 +434,7 @@ impl App {
         {
             return Err(Missing::OutsideBackwardKeep);
         }
-        let occurrences = composition.pages_in_screen_order(self.spread_mode);
+        let occurrences = composition.pages_in_screen_order(self.viewer_unit_mode());
         if occurrences.is_empty()
             || occurrences
                 .iter()

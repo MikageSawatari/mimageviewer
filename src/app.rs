@@ -47599,7 +47599,7 @@ impl App {
             deferred.viewer_adoption,
         );
         if deferred.resume_slideshow {
-            let sequence_changed = self.begin_slideshow_playback();
+            let sequence_changed = self.begin_slideshow_playback(idx);
             self.schedule_next_slideshow_after_begin(sequence_changed);
         }
     }
@@ -69126,7 +69126,7 @@ impl App {
 
             // スライドショー NextFolder の着地: 静止画を開けたのでスライドショーを再開。
             if resume_slideshow {
-                let sequence_changed = self.begin_slideshow_playback();
+                let sequence_changed = self.begin_slideshow_playback(new_idx);
                 self.schedule_next_slideshow_after_begin(sequence_changed);
             }
 
@@ -84747,9 +84747,13 @@ impl App {
         previous_mode: crate::settings::GridViewMode,
         mode: crate::settings::GridViewMode,
     ) {
-        let previous_reader_order = self
-            .spread_step
-            .map(|_| self.viewer_sequence_order().to_vec());
+        let previous_reader_order = self.spread_step.map(|_| {
+            if self.slideshow_shuffle_active() {
+                self.viewer_sequence_order().to_vec()
+            } else {
+                self.reader_order_for_view_mode(previous_mode).to_vec()
+            }
+        });
         self.grid_scroll.renew_session();
         self.details_thumb_suppression_applied = false;
         // A bounded thumbnail request cannot complete the full details request.

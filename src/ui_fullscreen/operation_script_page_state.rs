@@ -178,7 +178,7 @@ impl App {
 
     fn operation_script_manual_boundary(&self, idx: usize, direction: i32) -> Option<bool> {
         self.items.get(idx)?;
-        if self.spread_mode.is_spread() {
+        if self.viewer_unit_mode().is_spread() {
             self.peek_spread_display_composition_for_anchor(idx)?;
             return match Self::spread_page_nav_from_position(
                 &self.spread_display_units_cache.units,
@@ -235,7 +235,7 @@ impl App {
         self.peek_spread_display_composition_for_anchor(idx)
             .map(|composition| {
                 composition
-                    .pages_in_screen_order(self.spread_mode)
+                    .pages_in_screen_order(self.viewer_unit_mode())
                     .iter()
                     .map(|page| page.idx)
                     .collect()

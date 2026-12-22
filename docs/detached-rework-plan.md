@@ -1464,13 +1464,11 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
-### 2026-12-23: §1.1198 ランダム再生の context 所有 (実装中・検証待ち)
+### 2026-12-23: §1.1198 ランダム再生の context 所有
 
-- 修正1: `update_active_viewer_context` の mount 直後、先読み・ゲームパッドより前に再生列の更新を置いた。全画面準備と retained shift の poll にあった通常フレームの重複更新は外した。別途 mount して先読みする activation の begin 更新は維持。viewport 述語・生成・配置は変更していない。コンパイル・テストは未実施。
-
-- 対象は `ViewerContextBundle` の playback 状態の交換・fork・park。`SlideshowShuffle` と列の revision を既存の再生状態と同じ context に置く。兄弟の開始・停止・巡の採用では他方の列・cache・revision を変えない。
-- 設計の判断: 全 viewer 共通の再生状態であり、detached 専用の flag / pending ではない。viewport の生成・geometry・focus・配置・host 判定は変更せず、症状を抑える guard / delay / retry は加えない。設計レビューでの判断は [設計 §3](slideshow-shuffle-plan.md#3-状態と寿命) に記載。
-- 合意: field の追加が §2 に反しない構造の追加であることは、設計レビュー (GPT-6.3 Astra、2026-12-23) と設計担当 (ClaudeCode) が同じ判断。実装の独立レビュー・自動検証・実機確認は未実施。
+- `SlideshowShuffle` と再生列 revision は全 viewer 共通の再生状態として bundle の swap・fork・park に従う。detached 専用 flag・pending は追加しない。停止時は投影中 context の要求・lock だけを取り消す。
+- active viewer の mount 直後、先読み・ゲームパッドより前に列を更新する。`Resume::Context` は `begin_retained_shift_readoption` の先頭で更新される。通常の fullscreen 準備・retained shift poll では重ねて比較しない。
+- 開始入口は開始画像 idx を渡す。シャッフル列の間だけ単ページの組を派生し、保存された見開き・表紙・ずらしの設定を変更しない。viewport の述語・生成・配置・focus・host 判定は変更しない。全 viewer 共通の構造変更であり症状パッチではない。
 
 ### 2026-12-21: §1.1168 `--view` の大きさ・位置の保存 (実装済み・独立レビュー ACCEPT・構造的修正に合意)
 

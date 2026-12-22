@@ -571,8 +571,8 @@ source 切替・OFF・presentation変更・Dropは receiver/cancel と自分の 
 ランダム再生 (§1.1198) の `SlideshowShuffle` は再生中の viewer context が所有する。
 派生列を既存のナビゲーション・先読みへ共有し、独立した worker / queue / 完了待ちは追加しない。
 次の巡の `ShuffleRound` は既存の移動要求に運び、成立時に現セッションの種を照合して採用する。
-停止して再開した後の古い要求は新しい巡を変えない。park / fork / mount の所有契約は
-[設計 §3](slideshow-shuffle-plan.md#3-状態と寿命) に従い、兄弟 context を失効しない。
+並べ替えた列の停止では、未着地の手動・自動・累積要求を既存ownerから取り消す。park / fork / mount の所有契約は
+[設計 §3](slideshow-shuffle-plan.md#3-context-と寿命) に従い、兄弟 context を失効しない。
 
 3Dスライドショーの `DepthNextSlot` も同じcontextの `DepthViewState` が1件だけ所有する。
 現ページの処理と素材照合を済ませてから次の要求を出し、現ページの新しい要求を優先する。

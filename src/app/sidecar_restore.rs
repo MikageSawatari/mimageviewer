@@ -6117,7 +6117,8 @@ mod tests {
                 app.spread_mode = crate::settings::SpreadMode::Single;
                 app.fullscreen_idx = Some(0);
                 app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
-                app.begin_slideshow_playback();
+                let start = app.fullscreen_idx.unwrap();
+                app.begin_slideshow_playback(start);
                 let round = app.next_slideshow_round().unwrap();
                 let target = app.slideshow_order_for_round(round)[0];
                 let expected_order = app.slideshow_order_for_round(round);
@@ -6165,7 +6166,8 @@ mod tests {
                 );
                 let retained_seed = if restart {
                     app.stop_slideshow_playback();
-                    app.begin_slideshow_playback();
+                    let start = app.fullscreen_idx.unwrap();
+                    app.begin_slideshow_playback(start);
                     app.slideshow_shuffle.as_ref().unwrap().seed
                 } else {
                     round.seed
@@ -6178,6 +6180,60 @@ mod tests {
                     assert_eq!(app.fullscreen_idx, Some(target));
                     assert_eq!(app.viewer_sequence_order(), expected_order.as_slice());
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn random_stop_retires_manual_and_auto_sidecar_open_before_restart() {
+        for trigger in [HistoryTrigger::UserChosen, HistoryTrigger::AutoAdvance] {
+            for index_only in [false, true] {
+                let mut app = crate::app::tests::phase_c_support::setup_app();
+                let folder = app.tmp.path().join("cancel-shuffle-sidecar");
+                app.current_folder = Some(folder.clone());
+                app.items = (0..4)
+                    .map(|idx| GridItem::Image(folder.join(format!("{idx}.jpg"))))
+                    .collect();
+                app.visible_indices = (0..4).collect();
+                app.thumbnails = vec![ThumbnailState::Pending; 4];
+                app.image_metas = vec![None; 4];
+                app.fullscreen_idx = Some(0);
+                app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
+                app.begin_slideshow_playback(0);
+                let _rx = app.activate_live_sidecar_restore_for_test(folder.clone());
+                if index_only {
+                    app.sidecar_restore.as_mut().unwrap().common.continuation =
+                        ContinuationOwner::IndexOnly {
+                            cancel: Arc::new(AtomicBool::new(false)),
+                            after_prepare: IndexOnlyAfterPrepare::None,
+                        };
+                }
+                assert!(
+                    app.defer_sidecar_restore_fullscreen_with_adoption_and_landing(
+                        1,
+                        trigger,
+                        FsOpenMaterialization::Eager,
+                        FsPageLoadContract::Sequential,
+                        FsMetadataBoundary::Manual,
+                        None,
+                        super::super::ViewerOpenAdoption::ContextContinuation,
+                        None,
+                    )
+                );
+                app.fs_nav_locked_gen = Some(app.items_generation);
+                app.stop_slideshow_playback();
+                assert!(
+                    app.sidecar_restore
+                        .as_ref()
+                        .unwrap()
+                        .common
+                        .deferred_fullscreen
+                        .is_none()
+                );
+                assert!(app.fs_nav_locked_gen.is_none());
+                app.begin_slideshow_playback(0);
+                app.finish_page_identity_preparation_for_test();
+                assert_eq!(app.fullscreen_idx, Some(0));
             }
         }
     }

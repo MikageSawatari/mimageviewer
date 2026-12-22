@@ -763,7 +763,8 @@ mod shuffle_tests {
                     Some(GridClickSelectionAnchor::new(current, app.items_generation));
                 if random {
                     app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
-                    app.begin_slideshow_playback();
+                    let start = app.fullscreen_idx.unwrap();
+                    app.begin_slideshow_playback(start);
                 }
                 let old = app.capture_rating_membership_for_filter_change();
                 app.visible_indices = if current == 1 { vec![1, 2] } else { vec![0, 2] };
@@ -792,7 +793,8 @@ mod shuffle_tests {
         app.visible_indices = vec![0, 1];
         app.fullscreen_idx = Some(0);
         app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
-        app.begin_slideshow_playback();
+        let start = app.fullscreen_idx.unwrap();
+        app.begin_slideshow_playback(start);
         let old = app.capture_rating_membership_for_filter_change();
         app.visible_indices = vec![1];
         app.adopt_rating_membership(old, RatingAdoptionIntent::Reconcile);
@@ -824,7 +826,8 @@ mod shuffle_tests {
         app.fullscreen_idx = Some(3);
         app.viewer_presentation = ViewerPresentation::Fullscreen;
         app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
-        app.begin_slideshow_playback();
+        let start = app.fullscreen_idx.unwrap();
+        app.begin_slideshow_playback(start);
         let order = app.viewer_sequence_order().to_vec();
         assert_eq!(order[0], 3);
         let expected_keys = app.rating_membership_keys(&order);

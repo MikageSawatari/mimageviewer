@@ -14,7 +14,7 @@ fn slideshow_fix1_list_begin_keeps_caller_timing_and_general_schedule_resets_rea
         },
     );
     let revision = app.slideshow_sequence_revision;
-    assert!(!app.begin_slideshow_playback());
+    assert!(!app.begin_slideshow_playback(0));
     assert_eq!(app.slideshow_next_at, deadline);
     assert_eq!(app.slideshow_anchor_idx, Some(3));
     assert!(app.continuous_reading_scroll_transition.is_some());
@@ -27,34 +27,4 @@ fn slideshow_fix1_list_begin_keeps_caller_timing_and_general_schedule_resets_rea
     assert!(!app.slideshow_playing);
     assert_eq!(app.slideshow_sequence_revision, revision);
     assert!(app.slideshow_anchor_idx.is_none());
-}
-
-#[test]
-fn slideshow_fix1_proposed_round_demand_does_not_replace_visible_units() {
-    let ctx = egui::Context::default();
-    let mut app = super::page_turn_submission_tests::ready_app(&ctx, SpreadMode::Ltr);
-    app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
-    app.begin_slideshow_playback();
-    let current = app.fullscreen_idx.unwrap();
-    app.spread_display_composition_for_anchor(current);
-    let units = app.spread_display_units_cache.units.clone();
-    let nav = app
-        .spread_display_units_cache
-        .token
-        .as_ref()
-        .unwrap()
-        .nav
-        .clone();
-    let round = app.next_slideshow_round().unwrap();
-    let order = app.slideshow_order_for_round(round);
-    app.book_target_presentation_demand_for_round(order[0], round);
-    assert!(Arc::ptr_eq(&units, &app.spread_display_units_cache.units));
-    assert!(Arc::ptr_eq(
-        &nav,
-        &app.spread_display_units_cache.token.as_ref().unwrap().nav
-    ));
-    assert_eq!(
-        app.slideshow_shuffle.as_ref().unwrap().seed,
-        round.from_seed
-    );
 }

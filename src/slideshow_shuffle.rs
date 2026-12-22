@@ -18,7 +18,7 @@ pub struct Key {
 pub struct ShuffleRound {
     pub from_seed: u64,
     pub seed: u64,
-    pub last: [Option<Key>; 2],
+    pub last: Option<Key>,
 }
 
 fn mix(mut value: u64) -> u64 {
@@ -107,65 +107,49 @@ fn rank(seed: u64, key: Key) -> u64 {
 pub fn rank_keyed(
     entries: &[(usize, Key)],
     seed: u64,
-    first: [Option<Key>; 2],
-    last: [Option<Key>; 2],
+    first: Option<Key>,
+    last: Option<Key>,
 ) -> Vec<usize> {
     let mut ranked = entries.to_vec();
     ranked.sort_unstable_by_key(|&(_, key)| {
-        if let Some(pos) = first.iter().position(|anchor| *anchor == Some(key)) {
-            (0u8, pos as u64, key)
-        } else if let Some(pos) = last.iter().position(|anchor| *anchor == Some(key)) {
-            (2, pos as u64, key)
+        if first == Some(key) {
+            (0u8, 0, key)
+        } else if last == Some(key) {
+            (2, 0, key)
         } else {
             (1, rank(seed, key), key)
         }
     });
     ranked.into_iter().map(|(idx, _)| idx).collect()
 }
-
 pub fn ranked_order(
     items: &[GridItem],
     base: &[usize],
     seed: u64,
-    first: [Option<Key>; 2],
-    last: [Option<Key>; 2],
+    first: Option<Key>,
+    last: Option<Key>,
 ) -> Vec<usize> {
     rank_keyed(&keyed_items(items, base), seed, first, last)
-}
-
-pub fn next_round_keyed(
-    entries: &[(usize, Key)],
-    from_seed: u64,
-    seed: u64,
-    previous: [Option<Key>; 2],
-    spread_size: usize,
-) -> ShuffleRound {
-    next_round_keyed_with_order(entries, from_seed, seed, previous, spread_size).0
 }
 pub fn next_round_keyed_with_order(
     entries: &[(usize, Key)],
     from_seed: u64,
     seed: u64,
-    previous: [Option<Key>; 2],
-    spread_size: usize,
+    previous: Option<Key>,
 ) -> (ShuffleRound, Vec<usize>) {
     let mut ranked = entries.to_vec();
     ranked.sort_unstable_by_key(|&(_, key)| (rank(seed, key), key));
-    let mut last = [None; 2];
-    // At most two previous navigation pages exist. Move each offending page once;
-    // for a one-spread list or odd spread overlap the repetition is unavoidable.
-    for slot in 0..last.len() {
-        let Some(pos) = ranked
-            .iter()
-            .take(spread_size.max(1))
-            .position(|(_, key)| previous.contains(&Some(*key)) && !last.contains(&Some(*key)))
-        else {
-            break;
-        };
-        let entry = ranked.remove(pos);
-        last[slot] = Some(entry.1);
+    let last = if ranked.len() > 1
+        && ranked
+            .first()
+            .is_some_and(|(_, key)| Some(*key) == previous)
+    {
+        let entry = ranked.remove(0);
         ranked.push(entry);
-    }
+        previous
+    } else {
+        None
+    };
     (
         ShuffleRound {
             from_seed,
@@ -175,183 +159,86 @@ pub fn next_round_keyed_with_order(
         ranked.into_iter().map(|(idx, _)| idx).collect(),
     )
 }
-
-pub fn next_round(
-    items: &[GridItem],
-    base: &[usize],
-    from_seed: u64,
-    seed: u64,
-    previous: [Option<Key>; 2],
-    spread_size: usize,
-) -> ShuffleRound {
-    next_round_keyed(
-        &keyed_items(items, base),
-        from_seed,
-        seed,
-        previous,
-        spread_size,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn images(count: usize) -> Vec<GridItem> {
-        (0..count)
-            .map(|idx| GridItem::Image(format!("folder/{idx}.jpg").into()))
-            .collect()
-    }
-
     #[test]
-    fn shuffle_fix1_duplicate_row_keys_survive_same_generation_filter() {
-        let items = vec![
-            GridItem::Image("same.jpg".into()),
-            GridItem::Image("other.jpg".into()),
-            GridItem::Image("same.jpg".into()),
-        ];
-        assert_eq!(
-            key_for_index(&items, &[0, 1, 2], 2),
-            key_for_index(&items, &[2, 1], 2)
-        );
-        assert_ne!(
-            key_for_index(&items, &[0, 1, 2], 0),
-            key_for_index(&items, &[0, 1, 2], 2)
-        );
-    }
-
-    #[test]
-    fn slideshow_shuffle_preserves_all_occurrences_and_excludes_media() {
-        let image = GridItem::Image("same.jpg".into());
-        let items = vec![
-            image.clone(),
-            GridItem::Video("v.mp4".into()),
-            image,
-            GridItem::Audio("a.mp3".into()),
-            GridItem::ZipImage {
-                zip_path: "book.zip".into(),
-                entry_name: "p.jpg".into(),
-            },
-            GridItem::PdfPage {
-                pdf_path: "book.pdf".into(),
-                page_num: 3,
-                content_type: None,
-            },
-        ];
-        let base: Vec<_> = (0..items.len()).collect();
-        let entries = keyed_items(&items, &base);
-        assert_ne!(entries[0].1, entries[1].1);
-        let mut order = rank_keyed(&entries, 42, [None; 2], [None; 2]);
-        order.sort_unstable();
-        assert_eq!(order, [0, 2, 4, 5]);
-        assert_eq!(entries, keyed_entries(items.iter().enumerate()));
-    }
-
-    #[test]
-    fn slideshow_shuffle_first_and_last_keep_their_display_order() {
-        let items = images(8);
-        let base: Vec<_> = (0..8).collect();
-        let entries = keyed_items(&items, &base);
-        let first = [Some(entries[5].1), Some(entries[2].1)];
-        let last = [Some(entries[3].1), Some(entries[1].1)];
-        let order = rank_keyed(&entries, 123, first, last);
-        assert_eq!(&order[..2], &[5, 2]);
-        assert_eq!(&order[6..], &[3, 1]);
-        assert_eq!(order, rank_keyed(&entries, 123, first, last));
-        // A stale anchor absent from a rebuilt list must not create a row.
-        assert_eq!(rank_keyed(&entries[..4], 123, first, last).len(), 4);
-    }
-
-    #[test]
-    fn slideshow_shuffle_survivor_order_is_independent_of_indices_and_additions() {
-        let items = images(12);
-        let base: Vec<_> = (0..items.len()).collect();
-        let entries = keyed_items(&items, &base);
-        let original = rank_keyed(&entries, 999, [None; 2], [None; 2]);
-        let reduced: Vec<_> = items
-            .iter()
-            .enumerate()
-            .filter(|(idx, _)| idx % 3 != 0)
-            .map(|(_, item)| item.clone())
-            .collect();
-        let reduced_base: Vec<_> = (0..reduced.len()).collect();
-        let retained: Vec<_> = original
-            .iter()
-            .filter(|&&idx| idx % 3 != 0)
-            .map(|&idx| items[idx].clone())
-            .collect();
-        let rebuilt: Vec<_> = ranked_order(&reduced, &reduced_base, 999, [None; 2], [None; 2])
-            .into_iter()
-            .map(|idx| reduced[idx].clone())
-            .collect();
-        assert_eq!(retained, rebuilt);
-        let mut expanded = reduced.clone();
-        expanded.push(GridItem::Image("new/image.jpg".into()));
-        expanded.push(GridItem::Image("new/other.jpg".into()));
-        let expanded_base: Vec<_> = (0..expanded.len()).collect();
-        let expanded_survivors: Vec<_> =
-            ranked_order(&expanded, &expanded_base, 999, [None; 2], [None; 2])
-                .into_iter()
-                .filter(|idx| *idx < reduced.len())
-                .map(|idx| expanded[idx].clone())
-                .collect();
-        assert_eq!(rebuilt, expanded_survivors);
-    }
-
-    #[test]
-    fn slideshow_shuffle_three_rounds_have_complete_coverage_and_no_boundary_repeat() {
+    fn slideshow_shuffle_scalar_rounds_cover_all_rows_without_boundary_repeat() {
         for count in 0..=12 {
-            for width in 1..=2 {
-                let items = images(count);
-                let base: Vec<_> = (0..count).collect();
-                let entries = keyed_items(&items, &base);
-                let mut seed = 1;
-                let mut order = rank_keyed(&entries, seed, [None; 2], [None; 2]);
-                for next_seed in [2, 3, 4] {
-                    let tail_start = if count == 0 {
-                        0
-                    } else {
-                        ((count - 1) / width) * width
-                    };
-                    let mut previous = [None; 2];
-                    for (slot, &idx) in order[tail_start..].iter().enumerate() {
-                        previous[slot] = Some(entries[idx].1);
-                    }
-                    let round = next_round_keyed(&entries, seed, next_seed, previous, width);
-                    assert_eq!(round.from_seed, seed);
-                    let next = rank_keyed(&entries, round.seed, [None; 2], round.last);
-                    let mut sorted = next.clone();
-                    sorted.sort_unstable();
-                    assert_eq!(sorted, base);
-                    if count >= width + previous.iter().flatten().count() {
-                        for &idx in next.iter().take(width) {
-                            assert!(!previous.contains(&Some(entries[idx].1)));
-                        }
-                    }
-                    seed = round.seed;
-                    order = next;
+            let items: Vec<_> = (0..count)
+                .map(|i| GridItem::Image(format!("{i}.png").into()))
+                .collect();
+            let base: Vec<_> = (0..count).collect();
+            let keyed = keyed_items(&items, &base);
+            let mut order = rank_keyed(&keyed, 1, None, None);
+            let mut seed = 1;
+            for new_seed in 2..=4 {
+                let previous = order
+                    .last()
+                    .and_then(|idx| key_for_index(&items, &base, *idx));
+                let (round, next) = next_round_keyed_with_order(&keyed, seed, new_seed, previous);
+                assert_eq!(next, rank_keyed(&keyed, new_seed, None, round.last));
+                let mut sorted = next.clone();
+                sorted.sort_unstable();
+                assert_eq!(sorted, base);
+                if count > 1 {
+                    assert_ne!(order.last(), next.first());
                 }
+                order = next;
+                seed = new_seed;
             }
         }
     }
-
     #[test]
-    fn slideshow_shuffle_page_and_container_identities_are_distinct() {
-        let a = GridItem::PdfPage {
-            pdf_path: "a.pdf".into(),
-            page_num: 1,
-            content_type: None,
-        };
-        let b = GridItem::PdfPage {
-            pdf_path: "a.pdf".into(),
-            page_num: 2,
-            content_type: None,
-        };
-        let c = GridItem::ZipImage {
-            zip_path: "a.pdf".into(),
-            entry_name: "1".into(),
-        };
-        assert_ne!(identity(&a), identity(&b));
-        assert_ne!(identity(&a), identity(&c));
+    fn slideshow_shuffle_pins_duplicates_and_survivors_are_stable() {
+        let items = vec![
+            GridItem::Image("same.png".into()),
+            GridItem::Video("v.mp4".into()),
+            GridItem::Image("same.png".into()),
+            GridItem::Image("other.png".into()),
+        ];
+        let base = [0, 1, 2, 3];
+        let second = key_for_index(&items, &base, 2);
+        assert_ne!(second, key_for_index(&items, &base, 0));
+        assert_eq!(second, key_for_index(&items, &[2, 3], 2));
+        assert_eq!(ranked_order(&items, &base, 9, second, None)[0], 2);
+        let original = ranked_order(&items, &base, 9, None, None);
+        let filtered = ranked_order(&items, &[2, 3], 9, None, None);
+        assert_eq!(
+            original
+                .into_iter()
+                .filter(|i| [2, 3].contains(i))
+                .collect::<Vec<_>>(),
+            filtered
+        );
+        let pages = vec![
+            GridItem::Image("book.zip".into()),
+            GridItem::ZipImage {
+                zip_path: "book.zip".into(),
+                entry_name: "a.png".into(),
+            },
+            GridItem::ZipImage {
+                zip_path: "book.zip".into(),
+                entry_name: "b.png".into(),
+            },
+            GridItem::PdfPage {
+                pdf_path: "book.zip".into(),
+                page_num: 0,
+                content_type: None,
+            },
+            GridItem::PdfPage {
+                pdf_path: "book.zip".into(),
+                page_num: 1,
+                content_type: None,
+            },
+        ];
+        assert_eq!(
+            keyed_items(&pages, &[0, 1, 2, 3, 4])
+                .iter()
+                .map(|(_, key)| *key)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            5
+        );
     }
 }

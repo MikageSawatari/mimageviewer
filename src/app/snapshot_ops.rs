@@ -2553,7 +2553,7 @@ impl App {
                     self.accept_snapshot_navigation(ctx, false);
                     self.open_fullscreen(idx, history_trigger);
                     if resume_slideshow {
-                        self.begin_slideshow_playback();
+                        self.begin_slideshow_playback(idx);
                     }
                     return SnapshotEntryOpen::OpenedHere;
                 }
@@ -2600,7 +2600,7 @@ impl App {
                     self.accept_snapshot_navigation(ctx, false);
                     self.open_fullscreen(idx, history_trigger);
                     if resume_slideshow {
-                        self.begin_slideshow_playback();
+                        self.begin_slideshow_playback(idx);
                     }
                     return SnapshotEntryOpen::OpenedHere;
                 }
@@ -2639,7 +2639,7 @@ impl App {
                     self.accept_snapshot_navigation(ctx, false);
                     self.open_fullscreen(idx, history_trigger);
                     if resume_slideshow {
-                        self.begin_slideshow_playback();
+                        self.begin_slideshow_playback(idx);
                     }
                     return SnapshotEntryOpen::OpenedHere;
                 }
@@ -2890,7 +2890,7 @@ impl App {
         if let Some(idx) = open_idx {
             self.open_fullscreen(idx, history_trigger);
             if resume_slideshow {
-                self.begin_slideshow_playback();
+                self.begin_slideshow_playback(idx);
             }
             SnapshotEntryOpen::OpenedHere
         } else {
@@ -3655,7 +3655,7 @@ impl App {
                 SnapshotEntryKind::Image | SnapshotEntryKind::ZipImage | SnapshotEntryKind::PdfPage
             )
         };
-        if self.slideshow_shuffle.is_some()
+        if self.slideshow_shuffle_active()
             && let Some(snapshot) = self.snapshot.as_ref()
             && owner
                 .and_then(|index| snapshot.items.get(index))
@@ -3683,7 +3683,6 @@ impl App {
     ///
     /// 戻り値:
     /// - true = 次 entry open or 末尾停止のいずれかで処理完了 (= caller の loop fallback 抑止)
-
     /// - false = snapshot inactive (= caller が通常 fallback)
     pub(crate) fn snapshot_advance_for_slideshow(
         &mut self,
@@ -3719,7 +3718,7 @@ impl App {
         // Random playback already consumed the root's still leaves. Crossing a media
         // leaf would restart that same root sequence instead of advancing outward.
         // Media owners reached by a separate operation retain their released routing.
-        let skip_media = self.slideshow_shuffle.is_some()
+        let skip_media = self.slideshow_shuffle_active()
             && current_owner
                 .and_then(|index| self.snapshot.as_ref()?.items.get(index))
                 .is_some_and(|entry| {
@@ -3873,7 +3872,7 @@ mod tests {
         drain_snapshot_identity_preparation(&mut app);
         app.fullscreen_idx = Some(0);
         app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
-        app.begin_slideshow_playback();
+        app.begin_slideshow_playback(0);
         assert_eq!(app.snapshot_slideshow_outer_anchor(Some(0)), Some(1));
         assert_eq!(app.snapshot_slideshow_outer_anchor(Some(2)), Some(2));
         assert_eq!(app.snapshot_slideshow_outer_anchor(Some(3)), Some(3));
@@ -3882,7 +3881,7 @@ mod tests {
     }
 
     #[test]
-    fn random_snapshot_repeated_advance_passes_media_and_finishes_next_folder() {
+    fn random_snapshot_repeated_advance_visits_all_three_next_folder_pages() {
         let mut app = test_app_with_items(Vec::new());
         let root = app.tmp.path().join("random-snapshot");
         let child = root.join("D");
@@ -3890,8 +3889,8 @@ mod tests {
         let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([80, 90, 100, 255]));
         let a = root.join("A.png");
         let b = root.join("B.png");
-        let d = child.join("D.png");
-        for path in [&a, &b, &d] {
+        let child_pages: Vec<_> = (0..3).map(|n| child.join(format!("D{n}.png"))).collect();
+        for path in [&a, &b].into_iter().chain(child_pages.iter()) {
             image.save(path).unwrap();
         }
         let video = root.join("V.mp4");
@@ -3912,10 +3911,10 @@ mod tests {
         app.spread_mode = crate::settings::SpreadMode::Single;
         app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
         app.settings.slideshow_end_action = crate::settings::SlideshowEndAction::NextFolder;
-        app.begin_slideshow_playback();
+        app.begin_slideshow_playback(0);
         let ctx = egui::Context::default();
         let mut displayed = Vec::new();
-        for _ in 0..8 {
+        for _ in 0..10 {
             if !app.slideshow_playing {
                 break;
             }
@@ -3926,7 +3925,10 @@ mod tests {
             drain_snapshot_identity_preparation(&mut app);
         }
         assert!(!app.slideshow_playing, "outer progression must terminate");
-        assert_eq!(displayed, vec![a, b, d]);
+        assert_eq!(&displayed[..2], &[a, b]);
+        let mut landed_child_pages = displayed[2..].to_vec();
+        landed_child_pages.sort();
+        assert_eq!(landed_child_pages, child_pages);
         assert_eq!(app.current_folder.as_ref(), Some(&child));
     }
 

@@ -22707,11 +22707,11 @@ impl App {
             self.composed_book_layout()
                 .map(|layout| (scope, token, composition_view_direction(layout.direction)))
         });
-        if self.spread_mode.is_spread() {
+        if self.viewer_unit_mode().is_spread() {
             self.refresh_spread_rotation_rechecks(nav);
         }
         let requested_page_alone = self.page_alone_enabled_for_current_book();
-        let needs_page_alone = self.spread_mode.has_cover()
+        let needs_page_alone = self.viewer_unit_mode().has_cover()
             && (requested_page_alone.after_cover || requested_page_alone.last)
             && self.spread_complete_book_context_eligible();
         let complete_proof = needs_page_alone.then(|| {
@@ -22720,14 +22720,14 @@ impl App {
                 .unwrap_or_else(|| self.spread_complete_page_permutation(nav))
         });
         let page_alone = effective_spread_page_alone(
-            self.spread_mode,
+            self.viewer_unit_mode(),
             requested_page_alone,
             complete_proof == Some(true),
         );
         if let Some(units) = self.spread_display_units_cache.get_with_source(
             nav,
             self.items_generation,
-            self.spread_mode,
+            self.viewer_unit_mode(),
             self.spread_shift_anchor_idx(),
             self.spread_step_start_idx(),
             page_alone,
@@ -22742,7 +22742,7 @@ impl App {
         }
 
         // DB 未読の回転は nav 全体で一括取得し、idx cache へ memoize する。
-        let landscape_flags = if self.spread_mode.is_spread() {
+        let landscape_flags = if self.viewer_unit_mode().is_spread() {
             let rotations = self.get_rotations_for_indices(nav);
             nav.iter()
                 .enumerate()
@@ -22772,7 +22772,7 @@ impl App {
             .unwrap_or(&automatic_overrides);
         let units = build_display_unit_topology(
             nav,
-            self.spread_mode,
+            self.viewer_unit_mode(),
             self.spread_shift_anchor_idx(),
             self.spread_step_start_idx(),
             page_alone,
@@ -22784,7 +22784,7 @@ impl App {
         self.spread_display_units_cache.install(
             nav_identity,
             self.items_generation,
-            self.spread_mode,
+            self.viewer_unit_mode(),
             self.spread_shift_anchor_idx(),
             self.spread_step_start_idx(),
             page_alone,
@@ -22805,7 +22805,7 @@ impl App {
             .get_with_source(
                 nav,
                 self.items_generation,
-                self.spread_mode,
+                self.viewer_unit_mode(),
                 self.spread_shift_anchor_idx(),
                 self.spread_step_start_idx(),
                 page_alone,
@@ -22899,7 +22899,7 @@ impl App {
                 let composition = resolve_spread_display_composition(
                     &units,
                     position,
-                    self.spread_mode,
+                    self.viewer_unit_mode(),
                     self.final_cover_spread_enabled_for_current_book(),
                     self.singleton_spread_placement_enabled_for_current_book(),
                     eligible,
@@ -22919,10 +22919,7 @@ impl App {
         &mut self,
         anchor_idx: usize,
     ) -> SpreadDisplayComposition {
-        if let Some(round) = self.qualified_slideshow_round_for_target(anchor_idx) {
-            return self.spread_display_composition_for_round(anchor_idx, round);
-        }
-        if !self.spread_mode.is_spread() {
+        if !self.viewer_unit_mode().is_spread() {
             if self.next_unit_final_prepare_enabled()
                 && is_spread_pairable_item(self.items.get(anchor_idx))
             {
@@ -22964,7 +22961,7 @@ impl App {
         &self,
         anchor_idx: usize,
     ) -> Option<SpreadDisplayComposition> {
-        if !self.spread_mode.is_spread() {
+        if !self.viewer_unit_mode().is_spread() {
             return SpreadDisplayComposition::from_navigation_pages(anchor_idx, &[anchor_idx]);
         }
         let navigation = &self.viewer_navigation_caches;
@@ -22995,7 +22992,7 @@ impl App {
         } else {
             false
         };
-        let page_alone = effective_spread_page_alone(self.spread_mode, alone, eligible);
+        let page_alone = effective_spread_page_alone(self.viewer_unit_mode(), alone, eligible);
         if token.page_alone != page_alone {
             return None;
         }
@@ -23020,7 +23017,7 @@ impl App {
             "{}:{:?}:{:?}:{:?}:{:?}:{:?}",
             self.items_generation,
             self.fullscreen_idx,
-            self.spread_mode,
+            self.viewer_unit_mode(),
             self.reading_flow,
             self.reading_direction,
             composition.pages_in_reading_order()
@@ -23038,7 +23035,7 @@ impl App {
             .unwrap_or_default();
         let units = build_spread_display_units_with_overrides(
             &[idx],
-            self.spread_mode,
+            self.viewer_unit_mode(),
             None,
             self.spread_step_start_idx(),
             crate::settings::PageAloneSettings::default(),
@@ -23068,7 +23065,7 @@ impl App {
         resolve_spread_display_composition(
             std::slice::from_ref(&unit),
             0,
-            self.spread_mode,
+            self.viewer_unit_mode(),
             false,
             self.spread_singleton_display_endpoint_settings(),
             false,
@@ -23088,7 +23085,7 @@ impl App {
         resolve_spread_display_composition(
             units,
             position,
-            self.spread_mode,
+            self.viewer_unit_mode(),
             final_cover,
             placement,
             eligible,
@@ -23124,9 +23121,9 @@ impl App {
     /// Only policies that depend on the whole book need a complete-list proof.
     /// Keep cold composition and resident readers on the same eligibility gate.
     fn spread_display_composition_requires_complete_book(&self) -> bool {
-        self.spread_mode.is_spread()
+        self.viewer_unit_mode().is_spread()
             && spread_composition_requires_complete(
-                self.spread_mode,
+                self.viewer_unit_mode(),
                 self.final_cover_spread_enabled_for_current_book(),
                 self.spread_singleton_display_endpoint_settings(),
                 self.page_alone_enabled_for_current_book(),
@@ -23155,7 +23152,8 @@ impl App {
         back: usize,
     ) -> Option<PagedPrefetchTargets> {
         if !self.reading_flow.is_paged()
-            || crate::page_split::SplitDirection::from_spread_mode(self.spread_mode).is_some()
+            || crate::page_split::SplitDirection::from_spread_mode(self.viewer_unit_mode())
+                .is_some()
             || self.remote_session_blocks_local_control()
             || !is_spread_pairable_item(self.items.get(current_idx))
         {
@@ -23163,7 +23161,7 @@ impl App {
         }
         let nav = self.get_nav_indices();
         let units = self.build_spread_display_units_for_nav(&nav);
-        let (final_cover, placement, eligible) = if self.spread_mode.is_spread() {
+        let (final_cover, placement, eligible) = if self.viewer_unit_mode().is_spread() {
             self.spread_display_composition_policy_for_nav(&nav)
         } else {
             (false, Default::default(), false)
@@ -23254,7 +23252,7 @@ impl App {
                 .map(|layout| (scope, token, composition_view_direction(layout.direction)))
         });
         token.items_generation == self.items_generation
-            && token.spread_mode == self.spread_mode
+            && token.spread_mode == self.viewer_unit_mode()
             && token.shift_anchor_idx == self.spread_shift_anchor_idx()
             && token.exact_start == self.spread_step_start_idx()
             && token.landscape_epoch == cache.landscape_epoch
@@ -23374,7 +23372,7 @@ impl App {
         token: &SpreadDisplayUnitsToken,
     ) -> FinalDemandTopology {
         let visible_nav = token.matches_nav(nav);
-        let complete = self.spread_mode.is_spread()
+        let complete = self.viewer_unit_mode().is_spread()
             && self.spread_complete_book_context_eligible()
             && self.spread_complete_page_permutation(nav);
         let completeness = if complete {
@@ -23382,7 +23380,7 @@ impl App {
         } else {
             FinalDemandCompleteness::Incomplete
         };
-        let page_alone = if complete && self.spread_mode.has_cover() {
+        let page_alone = if complete && self.viewer_unit_mode().has_cover() {
             self.page_alone_enabled_for_current_book()
         } else {
             Default::default()
@@ -23397,7 +23395,7 @@ impl App {
             .unwrap_or(&empty);
         let units = build_display_unit_topology(
             nav,
-            self.spread_mode,
+            self.viewer_unit_mode(),
             token.shift_anchor_idx,
             token.exact_start,
             page_alone,
@@ -23551,7 +23549,7 @@ impl App {
         let cache = &self.spread_display_units_cache;
         let token = cache.token.as_ref()?;
         if token.items_generation != self.items_generation
-            || token.spread_mode != self.spread_mode
+            || token.spread_mode != self.viewer_unit_mode()
             || token.landscape_epoch != cache.landscape_epoch
             || token.shift_anchor_idx != self.spread_shift_anchor_idx()
             || token.exact_start != self.spread_step_start_idx()
@@ -23593,7 +23591,7 @@ impl App {
             false
         };
         let page_alone = effective_spread_page_alone(
-            self.spread_mode,
+            self.viewer_unit_mode(),
             self.page_alone_enabled_for_current_book(),
             eligible,
         );
@@ -23607,7 +23605,7 @@ impl App {
         Some(resolve_spread_display_composition(
             &cache.units,
             position,
-            self.spread_mode,
+            self.viewer_unit_mode(),
             self.final_cover_spread_enabled_for_current_book(),
             self.spread_singleton_display_endpoint_settings(),
             eligible,
@@ -23648,87 +23646,11 @@ impl App {
         Some(resolve_spread_display_composition(
             units,
             position,
-            self.spread_mode,
+            self.viewer_unit_mode(),
             self.final_cover_spread_enabled_for_current_book(),
             self.spread_singleton_display_endpoint_settings(),
             completeness.is_complete(),
         ))
-    }
-
-    fn spread_display_composition_for_round(
-        &mut self,
-        idx: usize,
-        round: crate::slideshow_shuffle::ShuffleRound,
-    ) -> SpreadDisplayComposition {
-        if !self.spread_mode.is_spread() {
-            return SpreadDisplayComposition::from_navigation_pages(idx, &[idx]).unwrap();
-        }
-        let nav = self.slideshow_order_for_round(round);
-        self.slideshow_composition_for_order(&nav, idx)
-    }
-
-    fn slideshow_composition_for_order(
-        &mut self,
-        nav: &[usize],
-        idx: usize,
-    ) -> SpreadDisplayComposition {
-        let rotations = self.get_rotations_for_indices(nav);
-        let page_alone = effective_spread_page_alone(
-            self.spread_mode,
-            self.page_alone_enabled_for_current_book(),
-            self.spread_complete_page_permutation(nav),
-        );
-        let units = build_display_unit_topology(
-            nav,
-            self.spread_mode,
-            None,
-            None,
-            page_alone,
-            &HashMap::new(),
-            |pos, idx| {
-                self.page_is_landscape(
-                    idx,
-                    rotations
-                        .get(pos)
-                        .copied()
-                        .unwrap_or(crate::rotation_db::Rotation::None),
-                )
-            },
-            |idx| is_spread_pairable_item(self.items.get(idx)),
-        );
-        let (cover, placement, eligible) = self.spread_display_composition_policy_for_nav(&nav);
-        units
-            .iter()
-            .position(|unit| unit.contains_idx(idx))
-            .and_then(|position| {
-                self.spread_display_composition_for_cached_unit(
-                    &units, position, idx, cover, placement, eligible,
-                )
-            })
-            .unwrap_or_else(|| {
-                SpreadDisplayComposition::from_navigation_pages(idx, &[idx]).unwrap()
-            })
-    }
-
-    pub(crate) fn slideshow_first_navigation_group(&mut self, nav: &[usize]) -> Vec<usize> {
-        let Some(&idx) = nav.first() else {
-            return Vec::new();
-        };
-        self.slideshow_composition_for_order(nav, idx)
-            .pages_in_reading_order()
-            .iter()
-            .filter(|p| p.role == SpreadPageRole::Navigation)
-            .map(|p| p.idx)
-            .collect()
-    }
-
-    pub(crate) fn book_target_presentation_demand_for_round(
-        &mut self,
-        idx: usize,
-        round: crate::slideshow_shuffle::ShuffleRound,
-    ) -> Vec<crate::book_composition::PresentationOccurrence> {
-        self.spread_display_composition_for_round(idx, round)
-            .presentation_demand(self.spread_mode, crate::page_split::PageSlice::Full)
     }
 
     pub(crate) fn book_target_presentation_demand(
@@ -23736,7 +23658,7 @@ impl App {
         idx: usize,
     ) -> Vec<crate::book_composition::PresentationOccurrence> {
         self.spread_display_composition_for_anchor(idx)
-            .presentation_demand(self.spread_mode, crate::page_split::PageSlice::Full)
+            .presentation_demand(self.viewer_unit_mode(), crate::page_split::PageSlice::Full)
     }
 
     fn fs_navigation_display_demand_for_anchor(
@@ -23788,7 +23710,8 @@ impl App {
     ///
     /// 連結読み中も分割する。同じステップ列から段を組むので、送りと並びが食い違わない。
     pub(crate) fn split_direction_now(&self) -> Option<crate::page_split::SplitDirection> {
-        let direction = crate::page_split::SplitDirection::from_spread_mode(self.spread_mode)?;
+        let direction =
+            crate::page_split::SplitDirection::from_spread_mode(self.viewer_unit_mode())?;
         if self.fs_free_rotation.abs() > TRANSFORM_EPSILON {
             return None;
         }
@@ -23904,7 +23827,7 @@ impl App {
     /// ページ全体を対象にする編集ツールが画面を持っている間は `None`。左右の記憶は消さない
     /// ので、ツールを抜ければ元の半分へ戻る。
     fn active_page_slice_for(&self, idx: usize) -> Option<crate::page_split::PageSlice> {
-        (self.spread_mode.is_split()
+        (self.viewer_unit_mode().is_split()
             && self.fullscreen_idx == Some(idx)
             && self.fullscreen_page_slice.is_half()
             && !self.page_edit_tool_owns_canvas())
@@ -28056,7 +27979,7 @@ impl App {
         continuous: bool,
         units: Option<&[SpreadDisplayUnit]>,
     ) -> Option<String> {
-        let pair = if continuous || !self.spread_mode.is_spread() {
+        let pair = if continuous || !self.viewer_unit_mode().is_spread() {
             SpreadPair::Single
         } else if let Some((left, right)) = self.fullscreen_page_layout.navigation_spread_pair()
             && (page_idx == left || page_idx == right)
@@ -28066,7 +27989,7 @@ impl App {
             units
                 .and_then(|units| find_spread_display_unit(units, page_idx))
                 .map_or(SpreadPair::Single, |(_, unit)| {
-                    unit.spread_pair(self.spread_mode)
+                    unit.spread_pair(self.viewer_unit_mode())
                 })
         };
         let pages = match pair {
@@ -28535,7 +28458,7 @@ impl App {
         // its complete dependency before invoking it, so this overlay cannot reach
         // SQLite indirectly via pairing or page-number labels either. A reload
         // retains the displayed mapping so it cannot swallow a release event.
-        let spread_preparation = if self.spread_mode.is_spread() {
+        let spread_preparation = if self.viewer_unit_mode().is_spread() {
             let nav = self.get_nav_indices();
             if self.rotation_cache.has_rotations_for_nav(&nav) {
                 StillSeekSpreadPreparation::Ready(self.build_spread_display_units_for_nav(&nav))
@@ -28544,7 +28467,7 @@ impl App {
                 .units_during_rotation_reload(
                     &nav,
                     self.items_generation,
-                    self.spread_mode,
+                    self.viewer_unit_mode(),
                     self.spread_shift_anchor_idx(),
                     self.spread_step_start_idx(),
                     if self.spread_complete_book_context_eligible() {
@@ -28570,7 +28493,7 @@ impl App {
             StillSeekSpreadPreparation::Single
         };
         // 連結読みでない見開き中は、毎フレーム組み直した表示ユニット単位でシークする。
-        let spread_seek = if self.spread_mode.is_spread() && !continuous_label_mode {
+        let spread_seek = if self.viewer_unit_mode().is_spread() && !continuous_label_mode {
             let units = Arc::clone(spread_preparation.units().expect("prepared spread"));
             match find_spread_display_unit(&units, fs_idx) {
                 Some((unit_index, _)) => Some((units, unit_index)),
@@ -28583,11 +28506,12 @@ impl App {
         // 連結読みでも見開き設定なら画面には 2 ページ並ぶ
         // (`continuous_reading_units_and_pos` が見開きユニットで段を組む)。シークの粒度は
         // ページのままにしつつ、プレビューの枚数だけはその並びに合わせる。
-        let continuous_preview_units = if continuous_label_mode && self.spread_mode.is_spread() {
-            spread_preparation.units().cloned()
-        } else {
-            None
-        };
+        let continuous_preview_units =
+            if continuous_label_mode && self.viewer_unit_mode().is_spread() {
+                spread_preparation.units().cloned()
+            } else {
+                None
+            };
         let preview_units = spread_units.or_else(|| {
             continuous_preview_units
                 .as_ref()
@@ -28894,8 +28818,8 @@ impl App {
                 .intersect(bar_rect);
             let font = egui::FontId::monospace(13.0 * bar_scale);
             let sample_positions =
-                if !continuous_label_mode && self.spread_mode.is_spread() && total >= 2 {
-                    if self.spread_mode.is_rtl() {
+                if !continuous_label_mode && self.viewer_unit_mode().is_spread() && total >= 2 {
+                    if self.viewer_unit_mode().is_rtl() {
                         vec![total, total - 1]
                     } else {
                         vec![total - 1, total]
@@ -36195,20 +36119,24 @@ impl App {
             self.settings.fullscreen_jump_mode,
             self.settings.fullscreen_jump_percent,
             self.settings.fullscreen_fixed_jump_count,
-            if self.spread_mode.is_spread() { 2 } else { 1 },
+            if self.viewer_unit_mode().is_spread() {
+                2
+            } else {
+                1
+            },
             forward,
         )
     }
 
     /// 現在の見開きモードとインデックスからペア表示を解決する。
     pub(crate) fn resolve_spread_pair(&mut self, idx: usize) -> SpreadPair {
-        if !self.spread_mode.is_spread() {
+        if !self.viewer_unit_mode().is_spread() {
             return SpreadPair::Single;
         }
         if self.composed_book_layout().is_some() {
             return self
                 .spread_display_composition_for_anchor(idx)
-                .spread_pair(self.spread_mode);
+                .spread_pair(self.viewer_unit_mode());
         }
 
         // **連結読みは動画を除いた静止画列で unit を組む** (`still_image_display_indices`)。
@@ -36226,7 +36154,7 @@ impl App {
         };
         let units = self.build_spread_display_units_for_nav(&nav);
         find_spread_display_unit(&units, nav[pos])
-            .map(|(_, unit)| unit.spread_pair(self.spread_mode))
+            .map(|(_, unit)| unit.spread_pair(self.viewer_unit_mode()))
             .unwrap_or(SpreadPair::Single)
     }
 
@@ -36236,14 +36164,14 @@ impl App {
     /// `fullscreen_page_layout` の見開きが現在 idx を含む場合はそちらを正とする。レイアウトが無い
     /// フレームでは通常のペアリング規則へフォールバックする。
     pub(crate) fn resolve_visible_spread_pair(&mut self, idx: usize) -> SpreadPair {
-        if self.spread_mode.is_spread()
+        if self.viewer_unit_mode().is_spread()
             && let Some((left, right)) = self.fullscreen_page_layout.spread_pair()
             && (left == idx || right == idx)
         {
             return SpreadPair::Double { left, right };
         }
         self.spread_display_composition_for_anchor(idx)
-            .spread_pair(self.spread_mode)
+            .spread_pair(self.viewer_unit_mode())
     }
 
     /// Export and capture use navigation pages. A cover supplement occupies a
@@ -36267,7 +36195,7 @@ impl App {
     /// installed topology. Missing display preparation is unknown, never a
     /// request to rebuild topology (which may read the rotation DB).
     pub(crate) fn peek_visible_spread_output_pair(&self, idx: usize) -> Option<SpreadPair> {
-        if !self.spread_mode.is_spread() {
+        if !self.viewer_unit_mode().is_spread() {
             return Some(SpreadPair::Single);
         }
         if let Some([left, right]) = self.fullscreen_page_layout.spread_occurrences()
@@ -36307,7 +36235,7 @@ impl App {
             {
                 SpreadPair::Single
             } else {
-                composition.spread_pair(self.spread_mode)
+                composition.spread_pair(self.viewer_unit_mode())
             },
         )
     }
@@ -36321,7 +36249,7 @@ impl App {
         &mut self,
         idx: usize,
     ) -> Option<Vec<SpreadPageOccurrence>> {
-        if self.spread_mode.is_spread()
+        if self.viewer_unit_mode().is_spread()
             && let Some(mut pages) = self.fullscreen_page_layout.spread_occurrences()
             && pages
                 .iter()
@@ -36332,7 +36260,7 @@ impl App {
                 .any(|page| page.role == SpreadPageRole::FrontCoverSupplement)
             {
                 pages.sort_by_key(|page| page.role != SpreadPageRole::Navigation);
-            } else if self.spread_mode.is_rtl() {
+            } else if self.viewer_unit_mode().is_rtl() {
                 pages.reverse();
             }
             return Some(pages.into_iter().collect());
@@ -36352,7 +36280,7 @@ impl App {
         if dir == 0 {
             return FsPageNav::None;
         }
-        if !self.spread_mode.is_spread() && !self.spread_mode.is_split() {
+        if !self.viewer_unit_mode().is_spread() && !self.viewer_unit_mode().is_split() {
             return FsPageNav::Delta(base_delta);
         }
         let fs_idx = match self.fullscreen_idx {
@@ -36400,7 +36328,7 @@ impl App {
         if let Some(steps) = self.build_presentation_steps_for_nav(nav) {
             return self.split_page_nav(&steps, fs_idx, dir, wrap);
         }
-        if !self.spread_mode.is_spread() {
+        if !self.viewer_unit_mode().is_spread() {
             return FsPageNav::Delta(base_delta);
         }
         let units = self.build_spread_display_units_for_nav(nav);
@@ -37982,13 +37910,21 @@ impl App {
         let music_view_active = fs_idx.is_some_and(|idx| self.fs_music_view_active(idx));
         let continuous_reading =
             fs_idx.is_some_and(|idx| self.continuous_reading_active_for_idx(idx));
-        let order = fs_idx.map_or_else(
-            || self.viewer_sequence_order(),
-            |idx| self.viewer_navigation_order(idx),
-        );
-        let nav = build_nav_indices(&self.items, order);
-        let nav_position =
-            fs_idx.and_then(|idx| nav.iter().position(|candidate| *candidate == idx));
+        let boundary = |direction| {
+            fs_idx.is_some_and(|idx| {
+                crate::ui_helpers::adjacent_page_navigation_idx_wrapping(
+                    &self.items,
+                    self.viewer_navigation_order(idx),
+                    idx,
+                    direction,
+                    false,
+                    false,
+                )
+                .is_some()
+            })
+        };
+        let has_previous_page = boundary(-1);
+        let has_next_page = boundary(1);
         let pending_thumbs = self
             .requested
             .legacy_len()
@@ -38155,8 +38091,8 @@ impl App {
             capture_region_selection: self.capture_region_selection.is_some(),
             // The exact owner is published by handle_fs_key_input in the target viewport pass.
             fullscreen_raw_key_permit: false,
-            has_previous_page: nav_position.is_some_and(|position| position > 0),
-            has_next_page: nav_position.is_some_and(|position| position + 1 < nav.len()),
+            has_previous_page,
+            has_next_page,
             reading_flow: match self.reading_flow {
                 crate::settings::ReadingFlow::Paged => "paged",
                 crate::settings::ReadingFlow::Vertical => "vertical",
@@ -48110,7 +48046,7 @@ impl App {
     /// The installed still-image order shared by Depth prefetch and its gate.
     /// Spread's ordinary two-page step remains owned by `advance_slideshow`.
     pub(crate) fn slideshow_next_target(&self, cur: usize) -> SlideshowNextTarget {
-        if self.spread_mode.is_split()
+        if self.viewer_unit_mode().is_split()
             || matches!(
                 self.navigation_scope,
                 crate::app::ViewerNavigationScope::CollectionRoot
@@ -48153,7 +48089,8 @@ impl App {
         // **自動送りは、読み手が自分で送るのと同じ歩幅にする。**分割を無視すると、
         // スライドショーを始めた瞬間に分割が解除されて画面が大きく変わってしまう
         // (2026-08-26 の実機判断)。
-        let slide_nav = if self.spread_mode.is_spread() || self.spread_mode.is_split() {
+        let slide_nav = if self.viewer_unit_mode().is_spread() || self.viewer_unit_mode().is_split()
+        {
             self.spread_page_nav_for_indices(&image_indices, cur, 1)
         } else {
             FsPageNav::Delta(1)
@@ -48247,13 +48184,19 @@ impl App {
 
     /// 投影中の viewer に属する自動ナビゲーションとタイマーを止める。
     /// App 全体の popup 状態は変更しない。
+    pub(crate) fn finish_fullscreen_navigation_for_shuffle_stop(&mut self) {
+        self.pending_fs_page_turn_ready = None;
+        self.page_turn_presentation.deactivate("shuffle_stopped");
+        self.finish_fs_navigation_sequence(crate::app::FsNavigationSequenceFinish::Superseded);
+    }
+
     pub(crate) fn stop_projected_slideshow_playback(&mut self) -> bool {
         self.cancel_collection_slideshow_navigation_intent();
         self.stop_projected_slideshow_for_presentation_close()
     }
 
-    /// End presentation timing without cancelling an accepted collection open
-    /// that has already transferred to the archive-conversion owner.
+    /// End presentation timing. List playback preserves an accepted Collection
+    /// open; active shuffle playback retires its unlanded navigation owners.
     pub(crate) fn stop_projected_slideshow_for_presentation_close(&mut self) -> bool {
         let was_playing = self.slideshow_playing;
         self.discard_depth_slideshow_prefetch();
@@ -48281,7 +48224,7 @@ impl App {
                 | Some(GridItem::ZipImage { .. })
                 | Some(GridItem::PdfPage { .. })
         ) {
-            let sequence_changed = self.begin_slideshow_playback();
+            let sequence_changed = self.begin_slideshow_playback(fs_idx);
             self.schedule_next_slideshow_after_begin(sequence_changed);
         }
     }
@@ -48347,7 +48290,7 @@ impl App {
             continuation,
             crate::app::book_composition_permission::BookDfsContinuation::Slideshow
         ) {
-            let sequence_changed = self.begin_slideshow_playback();
+            let sequence_changed = self.begin_slideshow_playback(idx);
             self.schedule_next_slideshow_after_begin(sequence_changed);
         }
     }
@@ -53742,8 +53685,8 @@ impl App {
                     ContinuousReadingUnitSpec::pages(step.source_idx, vec![step.source_idx])
                 }
             }));
-        } else if self.spread_mode.is_spread() {
-            let spread_mode = self.spread_mode;
+        } else if self.viewer_unit_mode().is_spread() {
+            let spread_mode = self.viewer_unit_mode();
             let final_cover_enabled = self.final_cover_spread_enabled_for_current_book();
             let singleton_placement_enabled =
                 self.singleton_spread_placement_enabled_for_current_book();
@@ -53776,7 +53719,7 @@ impl App {
             );
         }
 
-        if self.spread_mode.is_spread()
+        if self.viewer_unit_mode().is_spread()
             && self.composed_book_layout().is_some()
             && !image_indices.contains(&idx)
             && self.continuous_reading_supported_idx(idx)
@@ -53788,7 +53731,7 @@ impl App {
                 .unwrap_or(image_units.len());
             image_units.insert(
                 at,
-                ContinuousReadingUnitSpec::composition(composition, self.spread_mode),
+                ContinuousReadingUnitSpec::composition(composition, self.viewer_unit_mode()),
             );
         }
 
@@ -53814,7 +53757,7 @@ impl App {
             // The continuous builder uses one source per unit whenever splitting
             // is active (including unsplit portrait rows). Resolve just this unit;
             // rebuilding every row would also re-enter rotation lookup on the UI.
-            if self.split_direction_now().is_some() || !self.spread_mode.is_spread() {
+            if self.split_direction_now().is_some() || !self.viewer_unit_mode().is_spread() {
                 return HashSet::from([idx]);
             }
             return self
@@ -54187,7 +54130,7 @@ impl App {
         let (width, gap) = continuous_spread_fit_width(
             base.pages.len(),
             base.width,
-            self.spread_mode,
+            self.viewer_unit_mode(),
             flow,
             FullscreenFitMode::SpecifiedScale,
             saved_gap,
@@ -54298,7 +54241,7 @@ impl App {
         let (fit_width, fit_gap_total) = continuous_spread_fit_width(
             base.pages.len(),
             base.width,
-            self.spread_mode,
+            self.viewer_unit_mode(),
             flow,
             fit_mode,
             spread_gap,
@@ -54355,7 +54298,7 @@ impl App {
         let (layout_width, _) = continuous_spread_fit_width(
             base.pages.len(),
             base.width,
-            self.spread_mode,
+            self.viewer_unit_mode(),
             flow,
             fit_mode,
             spread_gap,
@@ -54468,7 +54411,7 @@ impl App {
         };
         let measurement = ContinuousUnitMeasurement {
             items_generation: self.items_generation,
-            mode: self.spread_mode,
+            mode: self.viewer_unit_mode(),
             composed: self.composed_layout_token(),
             identities,
             sources,
@@ -54500,7 +54443,7 @@ impl App {
             .rev()
             .find(|entry| {
                 entry.items_generation == self.items_generation
-                    && entry.mode == self.spread_mode
+                    && entry.mode == self.viewer_unit_mode()
                     && entry.composed == composed
                     && entry.identities == identities
             })
