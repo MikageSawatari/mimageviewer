@@ -443,6 +443,12 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
 9.6. **perf smoke** (正規手順は idle 7ケースと合わせた ReleaseChecks suite。毎リリース実施。
    **2026-11-21 から、公開前にサブ PC で流す**。利用者決定: メイン PC では build 直後に計測が急に始まり、
    その間 PC に触れなくなるため):
+   **順番 (2026-12-22 利用者決定、v6.6.0 から)**: Phase 3 の配布ビルドを**先に**流し、この 9.6 (診断 portable・キット・サブ PC の本番) は
+   利用者がインストーラ版を確かめている間に並行して進める。Phase 4 の公開は、利用者の確認と ReleaseChecks の両方がそろってから。
+   利用者の言葉: 「ReleaseChecksで問題が見つかるより、インストーラ版で動作確認して問題が見つかるケースのほうが多いと感じていますし、リスクの多い方からやるのがよさそうです。」
+   ReleaseChecks で問題が出たら、配布ビルドと診断 portable の両方を作り直す (利用者はこの手戻りを了承済み)。
+   重い処理は 1 本ずつなので、配布ビルド (約 1 時間半) の後に診断 portable (約 25 分) が走る。診断 portable とキットは、配布ビルドの入力と同じコミットで作る。
+   配布ビルドの途中で master にコミットしない (v6.5.0 では文書のコミットを 1 件積み、診断 portable とキットのコミットがずれた。ソースの照合値は一致していた)。
    1. **メイン PC で診断 portable とキットを作る** (計測も起動もしない)。診断 portable は、
       **専用の worktree `C:\miv-relcheck\root`** を配布ビルドの入力と同じコミットに合わせて、その中でビルドする。
       試験用ビルドは「証拠フォルダがビルドした repository root の下にあること」を確かめるので、サブ PC でもキットを
@@ -674,6 +680,8 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
 - 12.6 (VirusTotal) は今の決まり (中身が変わったときだけ) のまま。9.6・9.7 (ReleaseChecks) を省けるのは、利用者が決めたときだけ。
 
 ### Phase 3: ビルド・配布成果物
+
+v6.6.0 から、Phase 3 の配布ビルドは Phase 2 の 9.6 (ReleaseChecks) より先に流す (9.6 の「順番」)。
 
 10. **配布ビルドは `.\scripts\build-dist.ps1` を使う** (1 コマンドで全体テスト → clean → core → remote → EPUB worker → MCP → editor → browser host → launcher → ISCC → portable)。
     - build-dist.ps1 は Rust 全体テストを通してから
