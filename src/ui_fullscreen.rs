@@ -35126,6 +35126,12 @@ impl App {
                 .map(Into::into)
             })
             .or_else(|| {
+                self.continuous_reading_active_for_idx(idx)
+                    .then(|| self.continuous_waiting_colorize_material(idx))
+                    .flatten()
+                    .map(Into::into)
+            })
+            .or_else(|| {
                 self.fs_thumbnail_resource_for_display(idx)
                     .ok()
                     .map(Into::into)
@@ -55483,6 +55489,7 @@ impl App {
                         ContinuousProcessedAttempt::Unresolved
                     };
                 self.select_continuous_processed_material(page.idx(), processed)
+                    .or_else(|| self.continuous_waiting_colorize_material(page.idx()))
             } else {
                 self.continuous_page_transition_texture(page.idx())
                     .or_else(|| self.resolve_fs_display_material(page.idx(), true))
@@ -90885,17 +90892,23 @@ mod tests {
         }
     }
 
-    fn assert_continuous_colorize_waiting_draw(
+    #[path = "colorize_waiting_tests.rs"]
+    mod colorize_waiting_tests;
+
+    fn continuous_colorize_fixture(
+        ctx: &egui::Context,
         flow: ReadingFlow,
         spread: SpreadMode,
-        change_model: bool,
+    ) -> (
+        crate::app::AppTestEnvForTest,
+        crate::adjustment::AdjustParams,
+        Arc<crate::ai::sana_colorize::AiColorizeResult>,
+        Vec<egui::TextureId>,
     ) {
         use crate::app::sana_colorize::AiColorizeConditions;
         use crate::colorize::{ColorizeMethod, ColorizeMode};
-        use crate::gpu_lanczos::FullscreenPageMaterialKind;
-        let ctx = egui::Context::default();
-        crate::ui_fonts::configure_fonts(&ctx);
-        let mut app = crate::app::final_prepare::tests::app(&ctx);
+        crate::ui_fonts::configure_fonts(ctx);
+        let mut app = crate::app::final_prepare::tests::app(ctx);
         app.items.truncate(3);
         app.image_metas = vec![Some((80, 120)); 3];
         app.visible_indices = vec![0, 1, 2];
@@ -90985,11 +90998,29 @@ mod tests {
             app.final_composite_cache.insert(key, entry);
         }
         assert!((0..3).all(|idx| app.current_colorize_stats(idx).is_some()));
+        (app, params, inferred, old_ids)
+    }
+
+    fn assert_continuous_colorize_waiting_draw(
+        flow: ReadingFlow,
+        spread: SpreadMode,
+        change_model: bool,
+    ) {
+        use crate::app::sana_colorize::AiColorizeConditions;
+        use crate::colorize::ColorizeMethod;
+        use crate::gpu_lanczos::FullscreenPageMaterialKind;
+        let ctx = egui::Context::default();
+        let (mut app, mut params, inferred, old_ids) =
+            continuous_colorize_fixture(&ctx, flow, spread);
         params.colorize.ai_mix = 60;
         if change_model {
             params.colorize.method = ColorizeMethod::LightV6Chroma;
         }
         app.copy_params_to_global(params.clone());
+        if change_model {
+            colorize_waiting_tests::replace_full(&mut app, &ctx, 1);
+            colorize_waiting_tests::replace_full(&mut app, &ctx, 2);
+        }
         // No full source is resident: the admitted page deterministically uses
         // the real proxy producer, independent of asynchronous worker timing.
         let image_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 1200.0));
@@ -91018,6 +91049,13 @@ mod tests {
             }
             let drawn = drawn.unwrap();
             if change_model {
+                assert!(
+                    lines.iter().filter(|text| text.contains("読込中")).count() == 1,
+                    "page 0 waits: {lines:?}"
+                );
+                assert_eq!(drawn.pages.len(), 2);
+                assert!(drawn.pages.iter().any(|p| p.idx() == 1));
+                assert!(drawn.pages.iter().any(|p| p.idx() == 2));
                 assert!(
                     drawn
                         .pages

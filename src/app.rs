@@ -101112,6 +101112,8 @@ impl App {
         let nearest_sampler = plan.needs_nearest_sampler();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
+        #[cfg(test)]
+        let test_registration = final_prepare::tests::attach_worker(&worker_cancel);
         let (tx, rx) = mpsc::channel();
         let thread_name = if prefetch {
             format!("miv-final-effect-prefetch-{}", key.edit_key.idx)
@@ -101138,6 +101140,8 @@ impl App {
         let spawn_result = std::thread::Builder::new()
             .name(thread_name)
             .spawn(move || {
+                #[cfg(test)]
+                let _test_registration = test_registration;
                 let _diagnostic = DiagnosticEffectWorker::new(worker_diagnostic);
                 let result = execute_final_composite(source, plan, &worker_cancel);
                 if finishing && crate::perf::is_enabled() {
@@ -105579,12 +105583,26 @@ impl App {
         });
     }
 
+    fn invalidate_continuous_colorize_conditions(
+        &mut self,
+        idx: usize,
+        old: &crate::adjustment::AdjustParams,
+        new: &crate::adjustment::AdjustParams,
+    ) {
+        if sana_colorize::AiColorizeConditions::from_params(old)
+            != sana_colorize::AiColorizeConditions::from_params(new)
+        {
+            self.continuous_page_transitions.remove(&idx);
+        }
+    }
+
     fn invalidate_final_ai_for_param_change(
         &mut self,
         idx: usize,
         old: &crate::adjustment::AdjustParams,
         new: &crate::adjustment::AdjustParams,
     ) {
+        self.invalidate_continuous_colorize_conditions(idx, old, new);
         if !Self::final_ai_configuration_matches(old, new) {
             self.retain_final_ai_for_pages(|other| other != idx);
         }
@@ -105648,6 +105666,7 @@ impl App {
             .chain(self.final_ai_cache.keys().map(|key| key.edit_key.idx))
             .chain(self.final_ai_failed.iter().map(|key| key.edit_key.idx))
             .chain(self.final_ai_pending.keys().map(|key| key.edit_key.idx))
+            .chain(self.continuous_page_transitions.keys().copied())
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .filter(|idx| *idx < self.items.len())
@@ -105659,6 +105678,10 @@ impl App {
         &mut self,
         before: &HashMap<usize, crate::adjustment::AdjustParams>,
     ) {
+        for (&idx, old) in before {
+            let new = self.effective_params(idx).clone();
+            self.invalidate_continuous_colorize_conditions(idx, old, &new);
+        }
         let policies: HashMap<_, _> = before
             .iter()
             .map(|(&idx, old)| {

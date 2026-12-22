@@ -359,6 +359,8 @@ enum EntryAiColorize {
 
 ### 6.4 一度カラーで出したページを白黒に戻さない (R1 #5)
 
+モデル・タグ・ON/OFF の変更では、ページ変更／保存と標準変更の所有境界で該当ページの transition を捨てる (§15.9)。
+
 - 対象は既存の「同じページの旧表示を保持する」2 つの仕組み: ページ単位表示の `FinalEffectSourceReload` holdover と、連結読みの
   `ContinuousPageTransition`。どちらも保持している旧素材に「AI 着色済み」の印 (`ai_applied: bool`) を持たせる。
 - **1 つの述語** `new_material_supersedes_held(new, held) -> bool` を置き、`held.ai_applied && new が AI 着色の Pending` なら `false`、
@@ -1538,31 +1540,43 @@ v6.5 へ一度取り込んだが、本体 lib の全件で既存の 9 件が失�
 
 ### 15.9 連結読みの作り直し待ちの表示 (§1.1195、2026-12-23)
 
-v6.6 向け実装。利用者は v6.5.0 インストーラ版で、横連結の標準 AI 着色の混ぜ具合を
-ドラッグすると画像と「読込中」が交互に出ると報告。コードの読みでは、確定時に全ページの
-旧 Applied が `colorize_input_only` となり、1 フレーム 1 ページの処理枠を取れないページは
-transition と通常素材の照会がともに None、サムネも禁止されるため「読込中」になる。
-修正前は下記の 3 ページ描画テストで、枠外 2 ページの素材数と「読込中」なしの期待が満たされない。
+v6.6 向け。利用者は v6.5.0 インストーラ版で、横連結の標準 AI 着色の混ぜ具合を
+ドラッグすると画像と「読込中」が交互に出ると報告。標準変更の確定時に全ページの旧 Applied が
+`colorize_input_only` となり、1 フレーム 1 ページの処理枠を待つページの表示候補から外れる。
 
-- 規則: 枠外の else の最後だけ、代役・Reuse と共通の `reusable_ai_colorize_entry` が選ぶ
-  保持済み Applied の full 素材を Provisional として描く。受付・条件・edit_key・bg・texture の
-  同一性を共有する。新しい画素や upload、状態・タイマー、transition への観測は追加しない。
-  モデル変更や保持なしの場合は従来どおり。current・完了・コピー・書き出しの照会は変えない。
-- 案の比較: else でも代役を作る案 1 は可視枚数分の合成と upload で処理枠を迂回するため不採用。
-  採用した案 2 は処理枠が回るまで旧 full を描き、枠を取ったページだけ今の値の代役を作る。
-  ドラッグ中に他ページが旧値のままである既存の挙動は変更しない。操作のモーダル化は不要。
-- 進行・記録: 保持素材は processed cache の hit にせず、既存の deferred / unresolved による
-  再描画を維持する。枠は未処理ページへ順に回り、新しい完成品の insert で旧 entry が退去する。
-  trace と painted_sources は実際に描いた texture と Provisional を渡す。優先度公開は素材の照会前の
-  既存経路を保ち、統計は既存の完全一致照会のままで旧値を今の統計にしない。
-- §1.1194 再レビュー P3: `current_normal_final_keys` は保持条件 None と保持候補なしを先に除き、
-  残す候補のあるページだけ edit_key と通常版 hash を計算する。分類の規則は維持する。
-- テスト追加: `continuous_colorize_standard_commit_draws_waiting_full_material_and_advances_one_page`
-  (横・縦、単ページの連結・見開きの連結、3 ページ、実描画と再描画要求、1 枚ずつ代役、
-  Reuse の CPU 合成と cache insert による完了配送、全ページ完成・旧 entry 退去、current/完了は false)、
-  `continuous_colorize_model_change_does_not_draw_old_full_material`、
-  `ai_colorize_retention_without_candidate_skips_key_hashing` (候補なし 0 回、候補ありは重複ページでも 1 回)。
-  GPU・製品 exe は使用しない headless テスト。関連テスト 1,515 件が成功 (2026-12-23)。実機は未確認。
+- 表示: 代役・Reuse と共通の `reusable_ai_colorize_entry` が選ぶ保持済み Applied の full 素材を
+  Provisional として描く。受付・条件・edit_key・bg・texture の同一性を共有する。
+  枠外では transition・通常素材の次、枠内では観測・attempt 判定・select を済ませた結果が None のときだけ
+  最後の候補にする。サムネの texture または CPU 画素がなく代役を作れなくても旧 full を描ける。
+  原画・pass-through 枝には足さず、旧 full は観測・processed cache・Resolved に入れない。
+- 寸法: 連結読みが有効なページだけ `fs_fit_payload_for_idx` に同じ候補をサムネより前に加える。
+  `fs_layout_material_for_idx`、指定倍率の基準、ユニット寸法・計測もこの照会を共有する。
+  原寸不明の小さいサムネやサムネなしでも、保持素材の表示基準で配置する。ページ単位表示・Remote・
+  current/完了・コピー・書き出しの照会は変えない。
+- 条件変更: ページ変更・ページ設定の保存は変更前後の `AiColorizeConditions` を共通処理で比較し、
+  モデル・タグ・ON/OFF が異なればそのページの transition を捨てる。標準変更も同じ比較を使い、
+  変更前の snapshot は transition だけを持つページを含む。混ぜ具合・合成方法など条件不変の変更と
+  source 再読み込みの保持は維持する。新しい状態・保持機構・タイマーは追加しない。
+- 案の比較: 枠外でも代役を作る案 1 は可視枚数分の合成・upload で枠を迂回するため不採用。
+  案 2 は順番を待つ間だけ旧 full を描き、枠を取ったページで代役を作る。操作のモーダル化は不要。
+  ドラッグ中の他ページの旧値表示は従来どおり。既存の deferred / unresolved による再描画を維持し、
+  選択ページが Resolved でも deferred が残れば次フレームを要求する。新しい完成品の insert で旧 entry が退去する。
+  描画記録は実際の texture・Provisional、優先度公開は既存のページ列、統計は完全一致照会のまま。
+- §1.1194 再レビュー P3: 保持条件 None と保持候補なしを先に除き、候補のあるページだけ edit_key と
+  通常版 hash を計算する。分類の規則は維持する。
+- 回帰: `continuous_colorize_standard_commit_draws_waiting_full_material_and_advances_one_page`、
+  `continuous_colorize_model_change_does_not_draw_old_full_material` (待機表示を明示)、
+  `ai_colorize_retention_without_candidate_skips_key_hashing` に加え、
+  `continuous_colorize_admitted_without_proxy_inputs_keeps_full_material`、
+  `continuous_colorize_waiting_layout_keeps_upscaled_basis_and_gaps` (横・縦、Original/SpecifiedScale、
+  基準でないページ、サムネなし・原寸不明サムネ、変更前・待機・完成後の矩形と間隔)、
+  `continuous_colorize_drawn_proxy_conditions_retire_only_changed_transitions` (両モデル受付有効、
+  実描画した代役からモデル・タグ・OFF・混ぜ具合を変更、標準・ページ保存・直接変更)、
+  `continuous_colorize_real_request_delayed_completion_preserves_proxy_on_reanchor` (製品の要求・完了配送、
+  worker を止めて数フレームと現在ページ変更)、
+  `continuous_colorize_resolved_page_still_repaints_deferred_pages` を用意する。
+  headless テストで GPU・製品 exe は起動しない。関連テスト 1,520 件が成功 (2026-12-23)。
+  実機は未確認。
 
 
 ## §1.1055・§1.1056 (2026-12-12)
