@@ -30,6 +30,32 @@ fn run_specs(
     Vec<RegistrationRoute>,
     Vec<String>,
 ) {
+    let (result, queries, logs) = run_specs_result(
+        specs,
+        ModelKind::UpscaleRealEsrganAnime6B.into(),
+        Completion::Success,
+    );
+    let (image, timings) = result.unwrap();
+    (image, timings, queries, logs)
+}
+
+#[derive(Clone, Copy)]
+enum Completion {
+    Success,
+    Cancel,
+    Error,
+    FirstSuspectOnly,
+}
+
+fn run_specs_result(
+    specs: &[TileSpec],
+    model: UpscaleModelRef,
+    completion: Completion,
+) -> (
+    Result<(UpscaledImage, UpscaleTimings), AiError>,
+    Vec<RegistrationRoute>,
+    Vec<String>,
+) {
     let queries = Rc::new(RefCell::new(Vec::new()));
     let counter = queries.clone();
     let caller = std::thread::current().id();
@@ -37,18 +63,19 @@ fn run_specs(
         slot.replace(Some(Box::new(move |target| {
             assert_eq!(std::thread::current().id(), caller);
             counter.borrow_mut().push(target);
-            "0x00000000 S_OK".into()
+            super::super::runtime::directml::DeviceQueryResult::Hresult(0)
         })));
     });
     let _fixture = QueryFixture;
     let input =
         image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(40, 24, image::Rgb([255; 3])));
     let start = std::time::Instant::now();
+    let cancel = Arc::new(AtomicBool::new(false));
     let (result, logs) = crate::logger::capture_for_test(|| {
         run_tiled_pipeline(
             &input,
-            &Arc::new(AtomicBool::new(false)),
-            ModelKind::UpscaleRealEsrganAnime6B,
+            &cancel,
+            model,
             2,
             36,
             None,
@@ -64,8 +91,23 @@ fn run_specs(
             None,
             |_, cw, ch, idx, count, _| {
                 assert_eq!(count, specs.len());
+                if idx + 1 == count {
+                    match completion {
+                        Completion::Success | Completion::FirstSuspectOnly => {}
+                        Completion::Cancel => cancel.store(true, Ordering::Relaxed),
+                        Completion::Error => {
+                            return Err(AiError::ImageProcessing("injected".into()));
+                        }
+                    }
+                }
                 let spec = specs[idx];
-                let value = if spec.corrupt { 0.0 } else { 255.0 };
+                let value = if idx == 0 && matches!(completion, Completion::FirstSuspectOnly) {
+                    200.0
+                } else if spec.corrupt {
+                    0.0
+                } else {
+                    255.0
+                };
                 let message = if spec.route == "trt" {
                     TileMessage::Raw {
                         data: vec![value / 255.0; 3 * cw * ch],
@@ -94,9 +136,8 @@ fn run_specs(
             |_, _| {},
         )
     });
-    let (result, timings) = result.unwrap();
     let targets = queries.borrow().clone();
-    (result, timings, targets, logs)
+    (result, targets, logs)
 }
 
 fn run(
@@ -359,4 +400,147 @@ fn ai_1128_pipeline_mixed_local_targets_query_first_suspect_session() {
             line.contains("[AI] Upscale complete:") && line.contains("session=#8 runs=1..1,")
         }));
     }
+}
+
+struct OfferFixture;
+impl Drop for OfferFixture {
+    fn drop(&mut self) {
+        super::super::failure_notice::TEST_OFFER.with(|slot| {
+            slot.replace(None);
+        });
+    }
+}
+
+#[test]
+fn ai_1201_pipeline_notice_only_first_successful_builtin_failure() {
+    use super::super::failure_notice::{Environment, NoticeState, TEST_OFFER};
+    use crate::ai::model_catalog::UserModelId;
+    let state = Rc::new(NoticeState::default());
+    state.install(&egui::Context::default());
+    let observed = state.clone();
+    let environment_queries = Rc::new(RefCell::new(0));
+    let queries = environment_queries.clone();
+    let provenance = Rc::new(RefCell::new(Vec::new()));
+    let captured = provenance.clone();
+    TEST_OFFER.with(|slot| {
+        slot.replace(Some(Box::new(move |summary, model, scale, w, h| {
+            captured
+                .borrow_mut()
+                .push((summary.first_suspect, summary.device_query));
+            observed.offer_sync(summary, model, scale, w, h, || {
+                *queries.borrow_mut() += 1;
+                Environment::default()
+            });
+        })));
+    });
+    let _fixture = OfferFixture;
+    let tile = TileSpec {
+        route: "dml",
+        corrupt: true,
+        serial: Some(7),
+        run: 41,
+        target: Some(RegistrationRoute::Selected(2)),
+    };
+    let specs = [tile, TileSpec { run: 42, ..tile }];
+    let builtin = ModelKind::UpscaleRealEsrganAnime6B.into();
+    let normal = [TileSpec {
+        corrupt: false,
+        ..tile
+    }; 2];
+    assert!(
+        run_specs_result(&normal, builtin, Completion::Success)
+            .0
+            .is_ok()
+    );
+    assert!(state.report.get().is_none());
+    assert_eq!(*environment_queries.borrow(), 0);
+    for completion in [Completion::Cancel, Completion::Error] {
+        assert!(run_specs_result(&specs, builtin, completion).0.is_err());
+        assert!(state.report.get().is_none());
+    }
+    assert_eq!(
+        provenance.borrow().len(),
+        1,
+        "failed pipeline must never offer"
+    );
+    let user = UpscaleModelRef::User(UserModelId([1; 16]));
+    assert!(
+        run_specs_result(&specs, user, Completion::Success)
+            .0
+            .is_ok()
+    );
+    assert!(state.report.get().is_none());
+    assert_eq!(*environment_queries.borrow(), 0);
+    for expected_queries in [1, 1] {
+        let (result, device_queries, _) = run_specs_result(&specs, builtin, Completion::Success);
+        let (image, timings) = result.unwrap();
+        assert_eq!(device_queries, [RegistrationRoute::Selected(2)]);
+        assert_eq!(timings.output_check.clear_failure_tiles, 2);
+        assert_eq!(image.image, unchecked_reference(0.0));
+        assert_eq!(*environment_queries.borrow(), expected_queries);
+        assert!(state.report.get().is_some());
+    }
+    let last = *provenance.borrow().last().unwrap();
+    assert_eq!(
+        last.0,
+        Some(FirstSuspectProvenance::Local {
+            route: LocalInferenceRoute::DirectMl,
+            serial: Some(7),
+            run: 41,
+            target: RegistrationRoute::Selected(2),
+        })
+    );
+    assert_eq!(
+        last.1,
+        Some(super::super::runtime::directml::DeviceQueryResult::Hresult(
+            0
+        ))
+    );
+}
+
+#[test]
+fn ai_1201_first_suspect_provenance_is_not_first_clear_or_last_session() {
+    use super::super::failure_notice::TEST_OFFER;
+    let captured = Rc::new(RefCell::new(None));
+    let observed = captured.clone();
+    TEST_OFFER.with(|slot| {
+        slot.replace(Some(Box::new(move |summary, _, _, _, _| {
+            observed.replace(Some(summary.clone()));
+        })));
+    });
+    let _fixture = OfferFixture;
+    let first = TileSpec {
+        route: "dml",
+        corrupt: false,
+        serial: Some(7),
+        run: 41,
+        target: Some(RegistrationRoute::Selected(2)),
+    };
+    let second = TileSpec {
+        route: "trt_fallback_dml",
+        corrupt: true,
+        serial: Some(8),
+        run: 1,
+        target: Some(RegistrationRoute::OrtDefault),
+    };
+    let (result, queries, _) = run_specs_result(
+        &[first, second],
+        ModelKind::UpscaleRealEsrganAnime6B.into(),
+        Completion::FirstSuspectOnly,
+    );
+    assert!(result.is_ok());
+    let summary = captured.borrow().clone().unwrap();
+    assert!(summary.is_clear_failure());
+    assert_eq!((summary.suspect, summary.clear_failure_tiles), (2, 1));
+    assert_eq!(summary.session_serial, Some(8));
+    assert_eq!(queries, [RegistrationRoute::Selected(2)]);
+    assert_eq!(
+        summary.first_suspect,
+        Some(FirstSuspectProvenance::Local {
+            route: LocalInferenceRoute::DirectMl,
+            serial: Some(7),
+            run: 41,
+            target: RegistrationRoute::Selected(2),
+        })
+    );
 }

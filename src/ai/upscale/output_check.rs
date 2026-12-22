@@ -1,4 +1,4 @@
-//! Diagnostic only: inspect cropped tiles on the blender, without changing pixels.
+//! Inspect cropped tiles on the blender, without changing pixels.
 use super::super::runtime::directml::RegistrationRoute;
 use super::{TileOutput, TileRect};
 
@@ -7,6 +7,12 @@ const CELL_DIFF_THRESHOLD: f64 = 40.0;
 const ROUGHNESS_THRESHOLD: f64 = 24.0;
 const ROUGHNESS_RATIO: f64 = 2.5;
 const ROUGHNESS_OFFSET: f64 = 4.0;
+const CLEAR_NAN_DENOMINATOR: u64 = 20;
+const CLEAR_CELL_DIFF_THRESHOLD: f64 = 60.0;
+const CLEAR_INPUT_ROUGHNESS_LIMIT: f64 = 40.0;
+const CLEAR_ROUGHNESS_THRESHOLD: f64 = 48.0;
+const CLEAR_ROUGHNESS_RATIO: f64 = 3.0;
+const CLEAR_ROUGHNESS_OFFSET: f64 = 8.0;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct TileCheck {
@@ -14,9 +20,18 @@ pub(super) struct TileCheck {
     out_rough: f64,
     in_rough: f64,
     nan: u64,
+    values: u64,
 }
 
 impl TileCheck {
+    fn clear_failure(self) -> bool {
+        self.nan > self.values / CLEAR_NAN_DENOMINATOR
+            || (self.cell_diff > CLEAR_CELL_DIFF_THRESHOLD
+                && self.in_rough <= CLEAR_INPUT_ROUGHNESS_LIMIT)
+            || (self.out_rough > CLEAR_ROUGHNESS_THRESHOLD
+                && self.out_rough > CLEAR_ROUGHNESS_RATIO * self.in_rough + CLEAR_ROUGHNESS_OFFSET)
+    }
+
     fn suspect(self) -> bool {
         self.nan > 0
             || self.cell_diff > CELL_DIFF_THRESHOLD
@@ -60,6 +75,7 @@ pub(super) fn check(
     }
     let (ow, oh) = (output.width as usize, output.height as usize);
     let plane = ow * oh;
+    result.values = output.data.len() as u64;
     let cell = CELL_SIZE * scale as usize;
     for y in 0..oh {
         let mut previous = 0.0;
@@ -96,10 +112,29 @@ pub(super) fn check(
     result
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LocalInferenceRoute {
+    DirectMl,
+    TrtFallbackDirectMl,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FirstSuspectProvenance {
+    TensorRt,
+    Local {
+        route: LocalInferenceRoute,
+        serial: Option<u64>,
+        run: u64,
+        target: RegistrationRoute,
+    },
+}
+
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct OutputCheckSummary {
     pub tiles: usize,
     pub suspect: usize,
+    pub clear_failure_tiles: usize,
     pub first_tile: Option<usize>,
     pub max_cell_diff: f64,
     pub max_out_rough: f64,
@@ -114,11 +149,20 @@ pub struct OutputCheckSummary {
     pub device_removed_reason: Option<String>,
     #[serde(skip)]
     pub query_target: Option<RegistrationRoute>,
+    #[serde(skip)]
+    pub(crate) first_suspect: Option<FirstSuspectProvenance>,
+    #[serde(skip)]
+    pub(crate) device_query: Option<super::super::runtime::directml::DeviceQueryResult>,
 }
 
 impl OutputCheckSummary {
+    pub(crate) fn is_clear_failure(&self) -> bool {
+        self.tiles > 0 && self.clear_failure_tiles >= self.tiles.div_ceil(2)
+    }
+
     pub(super) fn record(&mut self, index: usize, value: TileCheck) {
         self.tiles += 1;
+        self.clear_failure_tiles += usize::from(value.clear_failure());
         if value.suspect() {
             self.suspect += 1;
             self.first_tile.get_or_insert(index);
@@ -152,6 +196,20 @@ impl OutputCheckSummary {
         // If sessions/targets were mixed, diagnose the session that produced
         // the first suspect tile, never a later session or process-global route.
         let first = &timings[self.first_tile.unwrap()];
+        self.first_suspect = Some(if first.route == "trt" {
+            FirstSuspectProvenance::TensorRt
+        } else {
+            FirstSuspectProvenance::Local {
+                route: match first.route {
+                    "dml" => LocalInferenceRoute::DirectMl,
+                    "trt_fallback_dml" => LocalInferenceRoute::TrtFallbackDirectMl,
+                    _ => LocalInferenceRoute::Unknown,
+                },
+                serial: first.session_serial,
+                run: first.session_run,
+                target: first.session_target.unwrap_or(RegistrationRoute::None),
+            }
+        });
         self.suspect_session = Some(if first.route == "trt" {
             "trt".into()
         } else if let Some(serial) = first.session_serial {
@@ -161,11 +219,25 @@ impl OutputCheckSummary {
         });
         if first.route == "trt" {
             self.device_removed_reason = Some("not_queried(trt)".into());
+            self.device_query = Some(
+                super::super::runtime::directml::DeviceQueryResult::NotQueried(
+                    super::super::runtime::directml::DeviceQuerySkip::TensorRt,
+                ),
+            );
         } else {
             let target = first.session_target.unwrap_or(RegistrationRoute::None);
             if let Some(reason) = super::super::runtime::directml::non_directml_query_reason(target)
             {
                 self.device_removed_reason = Some(reason.into());
+                self.device_query = Some(
+                    super::super::runtime::directml::DeviceQueryResult::NotQueried(
+                        if target == RegistrationRoute::Cpu {
+                            super::super::runtime::directml::DeviceQuerySkip::Cpu
+                        } else {
+                            super::super::runtime::directml::DeviceQuerySkip::NoDirectMlTarget
+                        },
+                    ),
+                );
             } else {
                 self.query_target = Some(target);
                 return true;
@@ -184,12 +256,14 @@ impl OutputCheckSummary {
 
     pub(super) fn complete_line(&self, scale: u32, model: &str) -> String {
         format!(
-            "[AI] Upscale complete: {} tiles, {}x scale, route={}, session={}, output_check: suspect={}/{} max_cell_diff={:.1} max_rough={:.1}/{:.1} nan={} model={}",
+            "[AI] Upscale complete: {} tiles, {}x scale, route={}, session={}, output_check: suspect={}/{} clear={}/{} max_cell_diff={:.1} max_rough={:.1}/{:.1} nan={} model={}",
             self.tiles,
             scale,
             self.route,
             self.session(),
             self.suspect,
+            self.tiles,
+            self.clear_failure_tiles,
             self.tiles,
             self.max_cell_diff,
             self.max_out_rough,
@@ -201,8 +275,9 @@ impl OutputCheckSummary {
 
     pub(super) fn suspect_line(&self, model: &str) -> Option<String> {
         self.device_removed_reason.as_ref().map(|reason| format!(
-            "[AI] ai_output_suspect: model={}, route={}, tiles={}/{} first_tile={}, max_cell_diff={:.1}, max_rough={:.1}/{:.1}, nan={}, session={}, suspect_session={}, device_removed_reason={}",
-            model, self.route, self.suspect, self.tiles, self.first_tile.unwrap_or(0),
+            "[AI] ai_output_suspect: model={}, route={}, tiles={}/{} clear={}/{} first_tile={}, max_cell_diff={:.1}, max_rough={:.1}/{:.1}, nan={}, session={}, suspect_session={}, device_removed_reason={}",
+            model, self.route, self.suspect, self.tiles, self.clear_failure_tiles, self.tiles,
+            self.first_tile.unwrap_or(0),
             self.max_cell_diff, self.max_out_rough, self.paired_in_rough, self.nan,
             self.session(), self.suspect_session.as_deref().unwrap_or("unknown"), reason
         ))
@@ -326,14 +401,16 @@ mod tests {
             suspect_session: Some("#3 run=41".into()),
             device_removed_reason: Some("0x887A0006 DXGI_ERROR_DEVICE_HUNG".into()),
             query_target: None,
+            clear_failure_tiles: 12,
+            ..Default::default()
         };
         assert_eq!(
             summary.complete_line(4, "MangaJaNai"),
-            "[AI] Upscale complete: 12 tiles, 4x scale, route=dml, session=#3 runs=41..52, output_check: suspect=12/12 max_cell_diff=87.3 max_rough=84.0/3.1 nan=0 model=MangaJaNai"
+            "[AI] Upscale complete: 12 tiles, 4x scale, route=dml, session=#3 runs=41..52, output_check: suspect=12/12 clear=12/12 max_cell_diff=87.3 max_rough=84.0/3.1 nan=0 model=MangaJaNai"
         );
         assert_eq!(
             summary.suspect_line("MangaJaNai").unwrap(),
-            "[AI] ai_output_suspect: model=MangaJaNai, route=dml, tiles=12/12 first_tile=0, max_cell_diff=87.3, max_rough=84.0/3.1, nan=0, session=#3 runs=41..52, suspect_session=#3 run=41, device_removed_reason=0x887A0006 DXGI_ERROR_DEVICE_HUNG"
+            "[AI] ai_output_suspect: model=MangaJaNai, route=dml, tiles=12/12 clear=12/12 first_tile=0, max_cell_diff=87.3, max_rough=84.0/3.1, nan=0, session=#3 runs=41..52, suspect_session=#3 run=41, device_removed_reason=0x887A0006 DXGI_ERROR_DEVICE_HUNG"
         );
     }
 
@@ -361,6 +438,178 @@ mod tests {
                     .unwrap()
                     .contains(&format!("model={model},"))
             );
+        }
+    }
+
+    #[test]
+    fn ai_1201_clear_is_subset_of_diagnostic() {
+        let mut seed = 1201_u64;
+        for _ in 0..100_000 {
+            let mut next = || {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed
+            };
+            let value = TileCheck {
+                cell_diff: (next() % 25600) as f64 / 100.0,
+                out_rough: (next() % 25600) as f64 / 100.0,
+                in_rough: (next() % 25600) as f64 / 100.0,
+                nan: next() % 101,
+                values: 100,
+            };
+            assert!(!value.clear_failure() || value.suspect());
+        }
+    }
+
+    #[test]
+    fn ai_1201_clear_boundaries() {
+        let nan = TileCheck {
+            nan: 5,
+            values: 100,
+            ..Default::default()
+        };
+        assert!(!nan.clear_failure());
+        assert!(TileCheck { nan: 6, ..nan }.clear_failure());
+        assert!(
+            !TileCheck {
+                nan: 1,
+                values: 20,
+                ..Default::default()
+            }
+            .clear_failure()
+        );
+        assert!(
+            TileCheck {
+                nan: 1,
+                values: 19,
+                ..Default::default()
+            }
+            .clear_failure()
+        );
+        let cell = TileCheck {
+            cell_diff: 60.0,
+            in_rough: 40.0,
+            ..Default::default()
+        };
+        assert!(!cell.clear_failure());
+        assert!(
+            TileCheck {
+                cell_diff: 60.01,
+                ..cell
+            }
+            .clear_failure()
+        );
+        assert!(
+            !TileCheck {
+                cell_diff: 200.0,
+                in_rough: 40.01,
+                ..cell
+            }
+            .clear_failure()
+        );
+        let rough = TileCheck {
+            out_rough: 48.0,
+            in_rough: 0.0,
+            ..Default::default()
+        };
+        assert!(!rough.clear_failure());
+        assert!(
+            TileCheck {
+                out_rough: 48.01,
+                ..rough
+            }
+            .clear_failure()
+        );
+        assert!(
+            !TileCheck {
+                out_rough: 68.0,
+                in_rough: 20.0,
+                ..rough
+            }
+            .clear_failure()
+        );
+        assert!(
+            TileCheck {
+                out_rough: 68.01,
+                in_rough: 20.0,
+                ..rough
+            }
+            .clear_failure()
+        );
+        let nmkd = TileCheck {
+            cell_diff: 2.3,
+            out_rough: 34.1,
+            in_rough: 6.1,
+            ..Default::default()
+        };
+        assert!(nmkd.suspect());
+        assert!(!nmkd.clear_failure());
+        for (clear, tiles, expected) in [
+            (0, 0, false),
+            (1, 1, true),
+            (1, 2, true),
+            (1, 3, false),
+            (2, 3, true),
+        ] {
+            assert_eq!(
+                OutputCheckSummary {
+                    tiles,
+                    clear_failure_tiles: clear,
+                    ..Default::default()
+                }
+                .is_clear_failure(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn ai_1201_corrupt_outputs_for_white_photo_and_manga() {
+        for input_kind in 0..3 {
+            for output_kind in 0..3 {
+                let (input, tile, mut output) = fixture(64, 48, 4, |x, y| {
+                    let value = match input_kind {
+                        0 => 255,
+                        1 => 90 + ((x + y) / 8) as u8,
+                        _ => {
+                            if x % 32 == 0 || y % 24 == 0 {
+                                30
+                            } else {
+                                220
+                            }
+                        }
+                    };
+                    [value; 3]
+                });
+                let mut seed = 1201_u32;
+                let mut next = || {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    (seed & 255) as f32
+                };
+                let plane = (output.width * output.height) as usize;
+                for i in 0..plane {
+                    let grey = if next() < 128.0 { 0.0 } else { 255.0 };
+                    for c in 0..3 {
+                        output.data[c * plane + i] = match output_kind {
+                            0 => next(),
+                            1 => grey,
+                            _ => 0.0,
+                        };
+                    }
+                }
+                let value = check(&input, &tile, &output, 4, &mut Scratch::default());
+                assert!(
+                    value.clear_failure(),
+                    "input={input_kind} output={output_kind}: {value:?}"
+                );
+                let mut summary = OutputCheckSummary::default();
+                summary.record(0, value);
+                assert_eq!(summary.clear_failure_tiles, 1);
+                assert!(summary.is_clear_failure());
+            }
         }
     }
 

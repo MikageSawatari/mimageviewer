@@ -1,5 +1,5 @@
-//! Modeless presentation of an immutable, already formatted previous-run report.
-//! The diagnostics owner decides when to present it and retains the closed state.
+//! Modeless presentation of immutable, already formatted diagnostic reports.
+//! The owner decides when to present each report and retains its closed state.
 
 const COPY_LABEL: &str = "報告用の文をコピー";
 const CLOSE_LABEL: &str = "閉じる";
@@ -9,7 +9,41 @@ use crate::previous_run_diagnostics::PreviousRunReport;
 /// Returns true only when the user closes this notice. No I/O or live diagnostics
 /// are performed here; copying requires an explicit click and uses the displayed text.
 pub(crate) fn draw(ctx: &egui::Context, report: &PreviousRunReport) -> bool {
-    draw_notice(ctx, report).closed
+    draw_previous_notice(ctx, report).closed
+}
+
+pub(crate) fn draw_ai_failure(
+    ctx: &egui::Context,
+    report: Option<&crate::ai::failure_notice::AiFailureReport>,
+) -> bool {
+    report.is_some_and(|report| draw_ai_failure_notice(ctx, report).closed)
+}
+
+fn draw_previous_notice(ctx: &egui::Context, report: &PreviousRunReport) -> DrawResult {
+    draw_notice(
+        ctx,
+        "前回の終了について",
+        "previous_run",
+        report.summary(),
+        None,
+        report.details(),
+        report.body(),
+    )
+}
+
+fn draw_ai_failure_notice(
+    ctx: &egui::Context,
+    report: &crate::ai::failure_notice::AiFailureReport,
+) -> DrawResult {
+    draw_notice(
+        ctx,
+        "AI 補正の結果について",
+        "ai_failure",
+        crate::ai::failure_notice::DESCRIPTION,
+        Some(&crate::ai::failure_notice::CONTACTS),
+        &report.body,
+        &report.body,
+    )
 }
 
 #[derive(Default)]
@@ -23,9 +57,19 @@ struct DrawResult {
     heading: Option<egui::Response>,
     #[cfg(test)]
     summary: Option<egui::Rect>,
+    #[cfg(test)]
+    contacts: Vec<egui::Response>,
 }
 
-fn draw_notice(ctx: &egui::Context, report: &PreviousRunReport) -> DrawResult {
+fn draw_notice(
+    ctx: &egui::Context,
+    title: &str,
+    id: &str,
+    description: &str,
+    contacts: Option<&[&str; 2]>,
+    details: &str,
+    copy_text: &str,
+) -> DrawResult {
     let viewport = ctx.content_rect();
     let size = egui::vec2(
         600.0_f32.min((viewport.width() - 40.0).max(1.0)),
@@ -35,8 +79,8 @@ fn draw_notice(ctx: &egui::Context, report: &PreviousRunReport) -> DrawResult {
     );
     let mut open = true;
     let mut result = DrawResult::default();
-    egui::Window::new("前回の終了について")
-        .id(egui::Id::unique("previous_run_notice"))
+    egui::Window::new(title)
+        .id(egui::Id::unique(format!("{id}_notice")))
         .order(egui::Order::Foreground)
         .open(&mut open)
         .collapsible(false)
@@ -62,27 +106,39 @@ fn draw_notice(ctx: &egui::Context, report: &PreviousRunReport) -> DrawResult {
             let separator_height = 8.0;
             let footer_height =
                 action_height + separator_height + 2.0 * ui.spacing().item_spacing.y;
-            let summary = ui.add(egui::Label::new(report.summary()).wrap());
+            let summary = ui.add(egui::Label::new(description).wrap());
             #[cfg(test)]
             {
                 result.summary = Some(summary.rect);
             }
             #[cfg(not(test))]
             let _ = summary;
+            if let Some(contacts) = contacts {
+                ui.add(egui::Label::new(crate::ai::failure_notice::REPORT_REQUEST).wrap());
+                for contact in contacts {
+                    let response = ui.add(egui::Label::new(*contact).selectable(true));
+                    #[cfg(test)]
+                    {
+                        result.contacts.push(response);
+                    }
+                    #[cfg(not(test))]
+                    let _ = response;
+                }
+            }
             let header = egui::CollapsingHeader::new(DETAILS_LABEL)
-                .id_salt("previous_run_details")
+                .id_salt(format!("{id}_details"))
                 .default_open(false)
                 .show(ui, |ui| {
                     let body_height = (ui.available_height() - footer_height)
                         .min(viewport.bottom() - 16.0 - ui.cursor().top() - footer_height)
                         .max(1.0);
                     let body = egui::ScrollArea::vertical()
-                        .id_salt("previous_run_report_body")
+                        .id_salt(format!("{id}_report_body"))
                         .max_height(body_height)
                         .min_scrolled_height(0.0)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
-                            ui.add(egui::Label::new(report.details()).wrap());
+                            ui.add(egui::Label::new(details).wrap());
                         });
                     #[cfg(test)]
                     {
@@ -103,7 +159,7 @@ fn draw_notice(ctx: &egui::Context, report: &PreviousRunReport) -> DrawResult {
             ui.horizontal(|ui| {
                 let copy = ui.button(COPY_LABEL);
                 if copy.clicked() {
-                    ctx.copy_text(report.body().to_owned());
+                    ctx.copy_text(copy_text.to_owned());
                 }
                 let close = ui.button(CLOSE_LABEL);
                 result.closed = close.clicked();
@@ -144,6 +200,7 @@ mod tests {
         copied: Vec<String>,
         watched: Option<egui::Id>,
         title_close: Option<egui::Response>,
+        opened_url: bool,
     }
 
     fn harness(
@@ -161,6 +218,17 @@ mod tests {
         scale: f32,
         theme: ResolvedTheme,
         report: PreviousRunReport,
+    ) -> Harness<'static, State> {
+        harness_draw(size, scale, theme, move |ctx| {
+            draw_previous_notice(ctx, &report)
+        })
+    }
+
+    fn harness_draw(
+        size: egui::Vec2,
+        scale: f32,
+        theme: ResolvedTheme,
+        draw: impl Fn(&egui::Context) -> DrawResult + 'static,
     ) -> Harness<'static, State> {
         crate::test_ui::builder()
             .with_size(size / scale)
@@ -180,17 +248,22 @@ mod tests {
                     crate::test_ui::full_viewport_ui(ui, |ui| {
                         egui::CentralPanel::default().show(ui, |_| {});
                     });
-                    state.result = draw_notice(ctx, &report);
+                    state.result = draw(ctx);
                     state.closed |= state.result.closed;
-                    state.copied.extend(ctx.output_mut(|out| {
+                    let copied = ctx.output_mut(|out| {
                         std::mem::take(&mut out.commands)
                             .into_iter()
                             .filter_map(|command| match command {
                                 egui::OutputCommand::CopyText(text) => Some(text),
+                                egui::OutputCommand::OpenUrl(_) => {
+                                    state.opened_url = true;
+                                    None
+                                }
                                 _ => None,
                             })
                             .collect::<Vec<_>>()
-                    }));
+                    });
+                    state.copied.extend(copied);
                     state.title_close = state.watched.and_then(|id| ctx.read_response(id));
                 },
                 State::default(),
@@ -223,6 +296,166 @@ mod tests {
         click(h, pos);
         h.run_steps(24);
         assert!(h.state().result.body.is_some());
+    }
+
+    fn ai_report() -> crate::ai::failure_notice::AiFailureReport {
+        crate::ai::failure_notice::AiFailureReport {
+            body: concat!(
+                "mIV 6.6.0: AI 補正の結果が崩れている可能性\n",
+                "GPU: NVIDIA GeForce RTX 4090 (ドライバ 32.0.16.2147) / DirectML / realesrgan_x4plus (4 倍)\n",
+                "判定: 崩れ 48/48 タイル, cell 114.2, rough 56.8/5.1, nan 0\n",
+                "---\n",
+                "Windows 11 25H2 (26300.1234)\n",
+                "この PC の GPU: NVIDIA GeForce RTX 4090 (32.0.16.2147) [DirectML の処理先], Intel(R) Graphics (32.0.101.7000)\n",
+                "画像の大きさ: 1280x1810 / 疑い 48/48 タイル\n",
+                "最初に疑いが出たタイル: 方式 dml / セッション #3 run=41 / GPU の状態 S_OK\n",
+                "起動からの時間: 2 時間 13 分 / 検出した時刻: 2026-12-23 21:04"
+            )
+            .to_owned(),
+        }
+    }
+
+    fn ai_harness(scale: f32, theme: ResolvedTheme) -> Harness<'static, State> {
+        let report = ai_report();
+        harness_draw(egui::vec2(1093.0, 614.0), scale, theme, move |ctx| {
+            draw_ai_failure_notice(ctx, &report)
+        })
+    }
+
+    #[test]
+    fn ai_1201_notice_small_viewport_expanded_controls_and_explicit_copy() {
+        for scale in [1.0, 2.0] {
+            for theme in [ResolvedTheme::Light, ResolvedTheme::Dark] {
+                let mut h = ai_harness(scale, theme);
+                h.run_steps(12);
+                watch_title_close(&mut h);
+                assert!(h.state().copied.is_empty());
+                assert!(h.state().result.body.is_none());
+                expand(&mut h);
+                let viewport = h.ctx.content_rect();
+                assert!(viewport.contains_rect(h.state().result.summary.unwrap()));
+                assert_eq!(h.state().result.contacts.len(), 2);
+                for contact in &h.state().result.contacts {
+                    assert!(viewport.contains_rect(contact.rect));
+                }
+                assert!(viewport.contains_rect(h.state().result.body.unwrap().inner));
+                for response in h
+                    .state()
+                    .result
+                    .controls
+                    .iter()
+                    .chain(h.state().title_close.iter())
+                {
+                    assert!(viewport.contains_rect(response.rect), "{scale}/{theme:?}");
+                    assert!(response.interact_rect.contains_rect(response.rect));
+                }
+                let copy = h.state().result.controls[0].rect.center();
+                click(&mut h, copy);
+                assert_eq!(h.state().copied, [ai_report().body]);
+                let copied = &h.state().copied[0];
+                assert!(!copied.contains(crate::ai::failure_notice::DESCRIPTION));
+                assert!(!copied.contains(crate::ai::failure_notice::REPORT_REQUEST));
+                for contact in crate::ai::failure_notice::CONTACTS {
+                    assert!(!copied.contains(contact));
+                    assert!(!copied.contains(contact.split_once(": ").unwrap().1));
+                }
+                assert!(!h.state().opened_url);
+                assert!(!h.state().closed);
+                let close = h.state().result.controls[1].rect.center();
+                click(&mut h, close);
+                assert!(h.state().closed);
+
+                let mut h = ai_harness(scale, theme);
+                h.run_steps(12);
+                watch_title_close(&mut h);
+                let close = h.state().title_close.as_ref().unwrap().rect.center();
+                click(&mut h, close);
+                assert!(h.state().closed);
+                assert!(h.state().copied.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn ai_1201_notice_no_report_does_not_draw_or_close() {
+        let mut h = harness_draw(
+            egui::vec2(1093.0, 614.0),
+            1.0,
+            ResolvedTheme::Light,
+            |ctx| {
+                assert!(!draw_ai_failure(ctx, None));
+                DrawResult::default()
+            },
+        );
+        h.run_steps(12);
+        assert!(h.state().copied.is_empty());
+        assert!(!h.state().closed);
+        assert!(h.query_by_label(COPY_LABEL).is_none());
+    }
+
+    #[test]
+    fn ai_1201_notice_contacts_select_and_copy_without_opening_external_app() {
+        for scale in [1.0, 2.0] {
+            for (index, contact) in crate::ai::failure_notice::CONTACTS.into_iter().enumerate() {
+                let mut h = ai_harness(scale, ResolvedTheme::Light);
+                h.run_steps(12);
+                assert_eq!(h.state().result.contacts.len(), 2);
+                let rect = h.state().result.contacts[index].rect;
+                assert!(h.ctx.content_rect().contains_rect(rect));
+                // Each contact has its own single-line selectable label.
+                assert!(
+                    rect.height() < 2.0 * h.ctx.style().text_styles[&egui::TextStyle::Body].size
+                );
+                click(&mut h, rect.center());
+                assert!(!h.state().opened_url);
+                assert!(h.state().copied.is_empty());
+
+                // Select each label independently, then use egui's ordinary
+                // Copy event. No hyperlink action is attached to either row.
+                let start = egui::pos2(rect.left() + 1.0, rect.center().y);
+                let end = egui::pos2(rect.right() + 5.0, rect.center().y);
+                h.hover_at(start);
+                h.run();
+                h.event(egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                h.step();
+                h.event(egui::Event::PointerMoved(end));
+                h.step();
+                h.event(egui::Event::PointerButton {
+                    pos: end,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                h.step();
+                h.event(egui::Event::Copy);
+                h.step();
+                let copied = h.state().copied.last().expect("selected contact is copied");
+                assert_eq!(copied, contact);
+                assert!(!h.state().opened_url);
+                assert!(!h.state().closed);
+            }
+        }
+    }
+
+    #[test]
+    fn ai_1201_notice_snapshot_small_light() {
+        let mut h = ai_harness(1.0, ResolvedTheme::Light);
+        h.run_steps(12);
+        expand(&mut h);
+        h.snapshot("ai_1201_notice_small_light");
+    }
+
+    #[test]
+    fn ai_1201_notice_snapshot_small_200_dark() {
+        let mut h = ai_harness(2.0, ResolvedTheme::Dark);
+        h.run_steps(12);
+        expand(&mut h);
+        h.snapshot("ai_1201_notice_small_200_dark");
     }
 
     #[test]

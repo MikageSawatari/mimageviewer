@@ -76,6 +76,7 @@ fn tensor_element_type(precision: ModelPrecision) -> ort::value::TensorElementTy
 mod output_check;
 mod tensor_contract;
 pub use output_check::OutputCheckSummary;
+pub(crate) use output_check::{FirstSuspectProvenance, LocalInferenceRoute};
 #[cfg(all(test, windows))]
 #[path = "upscale/output_check_pipeline_tests.rs"]
 mod output_check_pipeline_tests;
@@ -1188,11 +1189,10 @@ fn run_tiled_pipeline(
     // The inference callbacks have returned; no session lock is held here.
     let query_device = output_check.finish(&timing_slots.lock().unwrap());
     if query_device {
-        output_check.device_removed_reason = Some(
-            super::runtime::directml::output_check_device_removed_reason(
-                output_check.query_target.unwrap(),
-            ),
-        );
+        let (log, result) =
+            super::runtime::directml::output_check_device_query(output_check.query_target.unwrap());
+        output_check.device_removed_reason = Some(log);
+        output_check.device_query = Some(result);
     }
     crate::logger::log(output_check.complete_line(scale, &model_kind.as_saved()));
     if let Some(line) = output_check.suspect_line(&model_kind.as_saved()) {
@@ -1290,6 +1290,8 @@ fn run_tiled_pipeline(
             ],
         );
     }
+
+    super::failure_notice::offer(&output_check, model_kind, scale, in_w, in_h);
 
     let timings = UpscaleTimings {
         output_check,
