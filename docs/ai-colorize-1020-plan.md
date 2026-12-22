@@ -1587,7 +1587,7 @@ v6.6 向け。利用者は v6.5.0 インストーラ版で、横連結の標準 
   (作り直しを途中で全部取り消しても、描画だけで 3 ページとも新しい絵に替わり、旧い絵へ戻らない)、
   `continuous_colorize_unsized_thumb_without_old_full_keeps_existing_path`、
   `continuous_colorize_align_all_retires_only_changed_proxy_conditions` (両一括操作、実描画した代役からモデル・混ぜ具合を変更) も検査する。
-  headless テストで GPU・製品 exe は起動しない。関連テスト 1,596 件が成功 (2026-12-23)。実機は未確認。
+  headless テストで GPU・製品 exe は起動しない。関連テスト 1,596 件が成功 (2026-12-23)。実機は未確認。独立レビューは Astra / high が 906d8906d を ACCEPT (4 回目、静的レビューのみ)。agy は最初の版 6ee7cb4b4 だけを見て REVISE、直した版は見ていない。同じページが一覧に 2 か所ある場合の代役の退去は §1.1205。
 
 
 ## §1.1055・§1.1056 (2026-12-12)
