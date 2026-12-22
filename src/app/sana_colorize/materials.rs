@@ -98,7 +98,10 @@ impl App {
 
     /// Proxy pixels, Reuse and the continuous waiting display share one admission
     /// and identity boundary. This lookup does not make an old full output current.
-    fn reusable_ai_colorize_entry(&self, idx: usize) -> Option<&FinalCompositeEntry> {
+    pub(in crate::app) fn reusable_ai_colorize_entry(
+        &self,
+        idx: usize,
+    ) -> Option<&FinalCompositeEntry> {
         let params = self.effective_params(idx);
         if self.post_filter_bypassed
             || !params.colorize.is_enabled()

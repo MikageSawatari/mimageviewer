@@ -104349,6 +104349,12 @@ impl App {
             None => EditStoreOutcome::Unavailable,
         };
         let committed = self.edit_store_write_succeeded(what, persisted);
+        let transition_params: Vec<_> = self
+            .continuous_page_transitions
+            .keys()
+            .filter(|idx| indices.contains(idx))
+            .map(|&idx| (idx, self.effective_params(idx).clone()))
+            .collect();
         let documents: HashMap<_, _> = writes.into_iter().collect();
         for (&idx, key) in indices.iter().zip(&keys) {
             let document = &documents[key];
@@ -104368,6 +104374,10 @@ impl App {
                     None => sc.remove_adjust(rel),
                 });
             }
+        }
+        for (idx, old) in transition_params {
+            let new = self.effective_params(idx).clone();
+            self.invalidate_continuous_colorize_conditions(idx, &old, &new);
         }
         self.clear_all_color_caches();
         self.clear_ai_caches_for_indices(&ai_changed_indices);
@@ -105678,30 +105688,33 @@ impl App {
         &mut self,
         before: &HashMap<usize, crate::adjustment::AdjustParams>,
     ) {
-        for (&idx, old) in before {
-            let new = self.effective_params(idx).clone();
-            self.invalidate_continuous_colorize_conditions(idx, old, &new);
-        }
         let policies: HashMap<_, _> = before
             .iter()
             .map(|(&idx, old)| {
                 let new = self.effective_params(idx);
                 let final_only = old.ai_settings_eq(new) && old.differs_only_in_final_stage(new);
                 let ai_same = final_only && Self::final_ai_configuration_matches(old, new);
+                let conditions = sana_colorize::AiColorizeConditions::from_params(new);
                 (
                     idx,
                     (
                         final_only,
-                        sana_colorize::AiColorizeConditions::from_params(new),
+                        conditions,
                         ai_same,
+                        sana_colorize::AiColorizeConditions::from_params(old) != conditions,
                     ),
                 )
             })
             .collect();
+        for (&idx, policy) in &policies {
+            if policy.3 {
+                self.continuous_page_transitions.remove(&idx);
+            }
+        }
         let current_normal = self.current_normal_final_keys(
             policies
                 .iter()
-                .filter_map(|(&idx, &(only, conditions, _))| only.then_some((idx, conditions))),
+                .filter_map(|(&idx, &(only, conditions, _, _))| only.then_some((idx, conditions))),
         );
         let keep_ai = |idx: usize| policies.get(&idx).is_some_and(|p| p.2);
         // Preserve the existing thumbnail/compare invalidation contract.
@@ -105717,7 +105730,7 @@ impl App {
             .retain_with_drop_reason("standard_change", |key, entry| {
                 policies
                     .get(&key.edit_key.idx)
-                    .is_some_and(|(only, conditions, _)| {
+                    .is_some_and(|(only, conditions, _, _)| {
                         *only
                             && entry.classify_retained_colorize_input(
                                 key,
@@ -108063,29 +108076,36 @@ impl App {
             return Err(PassthroughUnavailable::ThumbnailNotLoaded);
         }
         let source_lookup_t0 = start_passthrough_rendition_perf_span(perf.as_deref());
-        let (catalog_texture, from_edit_preview, source_coverage, source_display_basis) =
-            match self.thumbnails.get(idx) {
-                Some(crate::grid_item::ThumbnailState::Loaded {
-                    tex,
-                    from_edit_preview,
-                    source_coverage,
-                    display_basis,
-                    ..
-                }) => (
-                    tex.clone(),
-                    *from_edit_preview,
-                    *source_coverage,
-                    *display_basis,
-                ),
-                _ => {
-                    finish_passthrough_rendition_perf_span(
-                        perf.as_deref_mut(),
-                        PassthroughRenditionPerfSpan::SourceLookup,
-                        source_lookup_t0,
-                    );
-                    return Err(PassthroughUnavailable::ThumbnailNotLoaded);
-                }
-            };
+        let (
+            catalog_texture,
+            from_edit_preview,
+            source_coverage,
+            source_display_basis,
+            source_dims,
+        ) = match self.thumbnails.get(idx) {
+            Some(crate::grid_item::ThumbnailState::Loaded {
+                tex,
+                from_edit_preview,
+                source_coverage,
+                display_basis,
+                source_dims,
+                ..
+            }) => (
+                tex.clone(),
+                *from_edit_preview,
+                *source_coverage,
+                *display_basis,
+                *source_dims,
+            ),
+            _ => {
+                finish_passthrough_rendition_perf_span(
+                    perf.as_deref_mut(),
+                    PassthroughRenditionPerfSpan::SourceLookup,
+                    source_lookup_t0,
+                );
+                return Err(PassthroughUnavailable::ThumbnailNotLoaded);
+            }
+        };
         self.resolve_preview_coverage_for_display(idx, source_coverage)
             .map_err(PassthroughUnavailable::SourceCoverage)?;
         let source_pixels = match self.thumb_pixels.get(&idx) {
@@ -108256,6 +108276,25 @@ impl App {
             (pixels, texture)
         };
         let cache_insert_t0 = start_passthrough_rendition_perf_span(perf.as_deref());
+        // A catalog thumbnail without source dimensions would lay the page out at
+        // thumbnail size. Resolve it as if the row had stored them, using the
+        // physical original of the Applied entry that supplies the inference
+        // result (never that output's post-filtered aspect), and cache the basis.
+        let source_display_basis = (source_dims.is_none()
+            && ai_colorize_result.is_some()
+            && colorize_applicability.applies)
+            .then(|| self.reusable_ai_colorize_entry(idx))
+            .flatten()
+            .and_then(|entry| entry.display_basis.specified().ok())
+            .map(|basis| {
+                let original = basis.original_size.round();
+                crate::grid_item::ThumbnailState::raster_thumbnail_display_basis(
+                    source_pixels.resolution(),
+                    source_coverage,
+                    Some((original.x as u32, original.y as u32)),
+                )
+            })
+            .unwrap_or(source_display_basis);
         let display_basis = if source_coverage.is_partial() {
             source_display_basis
         } else {

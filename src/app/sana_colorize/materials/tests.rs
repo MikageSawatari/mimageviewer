@@ -1649,3 +1649,60 @@ fn ai_colorize_retention_classifies_normal_hash_once_with_upscale_preparing_and_
         }
     }
 }
+
+#[test]
+fn ai_colorize_unknown_thumb_proxy_inherits_original_without_full_output_aspect() {
+    use crate::fullscreen_specified_scale::FullscreenFitBasis;
+    use crate::material_display_basis::{MaterialDisplayBasis, MaterialDisplayView};
+    let ctx = egui::Context::default();
+    let (mut app, _service, _) = fixture(&ctx);
+    install_thumbnail(&mut app, &ctx);
+    if let ThumbnailState::Loaded {
+        source_dims,
+        display_basis,
+        ..
+    } = &mut app.thumbnails[0]
+    {
+        *source_dims = None;
+        *display_basis = MaterialDisplayBasis::from_sampler(
+            [4, 6],
+            crate::source_coverage::SourceCoverage::FullSource,
+        );
+    } else {
+        panic!("thumbnail loaded");
+    }
+    let (key, _, _) = install_final(
+        &mut app,
+        &ctx,
+        EntryAiColorize::Applied(result([220, 110, 50])),
+        egui::Color32::RED,
+    );
+    // Model a full output whose post filter changed aspect; its physical
+    // original still describes the unfiltered page. The proxy has no such filter.
+    let basis = app.final_composite_cache[&key].display_basis;
+    let legacy = basis.legacy(MaterialDisplayView::Continuous);
+    app.final_composite_cache
+        .get_mut(&key)
+        .unwrap()
+        .display_basis = MaterialDisplayBasis::new(
+        legacy,
+        legacy,
+        legacy,
+        Ok(FullscreenFitBasis::new(egui::vec2(120.0, 120.0), egui::vec2(80.0, 120.0)).unwrap()),
+    );
+    change_final_stage(&mut app, |p| p.colorize.ai_mix = 60);
+    let proxy = app.ensure_passthrough_material(&ctx, 0).unwrap();
+    let fit = proxy.display_basis().specified().unwrap();
+    assert_eq!(fit.aspect_size, egui::vec2(80.0, 120.0));
+    assert_eq!(fit.original_size, egui::vec2(80.0, 120.0));
+    let crate::material_display_basis::MaterialLegacyBasis::SourceLayout { basis } = proxy
+        .display_basis()
+        .legacy(MaterialDisplayView::Continuous)
+    else {
+        panic!("continuous proxy keeps source layout units");
+    };
+    assert_eq!(basis.layout_size, egui::vec2(80.0, 120.0));
+    let cached = app.ensure_passthrough_material(&ctx, 0).unwrap();
+    assert_eq!(cached.source_texture_id(), proxy.source_texture_id());
+    assert_eq!(cached.display_basis(), proxy.display_basis());
+}

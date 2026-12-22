@@ -119,6 +119,15 @@ fn rects(app: &App) -> Vec<(egui::Rect, egui::Rect)> {
 
 #[test]
 fn continuous_colorize_waiting_layout_keeps_upscaled_basis_and_gaps() {
+    assert_waiting_layout(false);
+}
+
+#[test]
+fn continuous_colorize_unknown_thumb_proxy_keeps_layout_through_cache_and_completion() {
+    assert_waiting_layout(true);
+}
+
+fn assert_waiting_layout(keep_cpu_pixels: bool) {
     for flow in [ReadingFlow::Horizontal, ReadingFlow::Vertical] {
         for mode in [
             FullscreenFitMode::Original,
@@ -150,7 +159,7 @@ fn continuous_colorize_waiting_layout_keeps_upscaled_basis_and_gaps() {
                     .source_texture_id();
                 app.thumb_pixels.clear();
                 app.thumbnails.fill(ThumbnailState::Pending);
-                if unknown_thumb {
+                if unknown_thumb || keep_cpu_pixels {
                     for idx in 0..3 {
                         let tex = ctx.load_texture(
                             format!("unknown-thumb-{idx}"),
@@ -158,6 +167,12 @@ fn continuous_colorize_waiting_layout_keeps_upscaled_basis_and_gaps() {
                             egui::TextureOptions::LINEAR,
                         );
                         app.bind_display_texture_identity(&tex, app.item_id(idx));
+                        if keep_cpu_pixels {
+                            app.thumb_pixels.insert(
+                                idx,
+                                Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::GRAY)),
+                            );
+                        }
                         app.thumbnails[idx] = ThumbnailState::loaded_raster(
                             tex,
                             crate::thumb_loader::ThumbLoadOrigin::SourceGenerated {
@@ -174,8 +189,21 @@ fn continuous_colorize_waiting_layout_keeps_upscaled_basis_and_gaps() {
                 params.colorize.ai_mix = 60;
                 app.copy_params_to_global(params);
                 for _ in 0..3 {
+                    // Small pages fit together, so drawing may re-anchor to the
+                    // centered page. The current page owns the processing slot.
+                    let admitted = app.fullscreen_idx.unwrap();
+                    assert_ne!(admitted, 2, "page two must stay waiting");
                     let (sources, text, _) = frame(&mut app, &ctx);
                     assert_eq!(texture(&sources, 2), old);
+                    if keep_cpu_pixels {
+                        let proxy = app
+                            .cached_passthrough_material(admitted)
+                            .expect("admitted proxy");
+                        assert_eq!(texture(&sources, admitted), proxy.source_texture_id());
+                        let cached = app.ensure_passthrough_material(&ctx, admitted).unwrap();
+                        assert_eq!(cached.source_texture_id(), proxy.source_texture_id());
+                        assert_eq!(cached.display_basis(), proxy.display_basis());
+                    }
                     assert!(!text.iter().any(|s| s.contains("読込中")));
                     assert_eq!(
                         rects(&app),
@@ -322,6 +350,30 @@ fn install_source(app: &mut App, ctx: &egui::Context, idx: usize) {
     );
 }
 
+fn reanchor(app: &mut App, ctx: &egui::Context, idx: usize) {
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 1200.0));
+    let (units, current) = app
+        .continuous_reading_units_and_pos(app.fullscreen_idx.unwrap())
+        .unwrap();
+    let (_, _, offsets, _) = app
+        .continuous_reading_layout(ctx, rect, &units, current, true)
+        .unwrap();
+    let pos = units
+        .iter()
+        .position(|unit| unit.anchor_idx == idx)
+        .unwrap();
+    let slice = units[pos].slice;
+    app.reanchor_continuous_reading_viewer(
+        ctx,
+        &offsets,
+        pos,
+        idx,
+        slice,
+        crate::app::HistoryTrigger::UserChosen,
+    );
+    assert_eq!(app.fullscreen_idx, Some(idx));
+}
+
 #[test]
 fn continuous_colorize_real_request_delayed_completion_preserves_proxy_on_reanchor() {
     let ctx = egui::Context::default();
@@ -341,7 +393,7 @@ fn continuous_colorize_real_request_delayed_completion_preserves_proxy_on_reanch
     let proxy = texture(&sources, 0);
     assert_ne!(proxy, old[0]);
     for idx in [1, 2, 1] {
-        app.fullscreen_idx = Some(idx);
+        reanchor(&mut app, &ctx, idx);
         let (sources, text, _) = frame(&mut app, &ctx);
         assert_eq!(texture(&sources, 0), proxy);
         assert!(app.final_effect_pending.contains_key(&request_key));
@@ -352,7 +404,7 @@ fn continuous_colorize_real_request_delayed_completion_preserves_proxy_on_reanch
     crate::app::final_prepare::tests::wait_ready(&mut app, 0);
     // Production completion promotion, independently of the fixture insert tests.
     app.poll_final_effects(&ctx);
-    app.fullscreen_idx = Some(0);
+    reanchor(&mut app, &ctx, 0);
     frame(&mut app, &ctx);
     assert!(app.current_final_composite_is_complete(0));
     assert_ne!(
@@ -404,4 +456,63 @@ fn continuous_colorize_resolved_page_still_repaints_deferred_pages() {
         ContinuousProcessedAttempt::Resolved
     ));
     assert!(delay <= std::time::Duration::from_millis(16));
+}
+
+#[test]
+fn continuous_colorize_align_all_retires_only_changed_proxy_conditions() {
+    for clear in [false, true] {
+        for model_change in [false, true] {
+            let ctx = egui::Context::default();
+            let (mut app, mut live, _, _) =
+                continuous_colorize_fixture(&ctx, ReadingFlow::Vertical, SpreadMode::Single);
+            live.colorize.ai_mix = 60;
+            app.set_page_params(0, live.clone());
+            let mut target = live.clone();
+            if model_change {
+                target.colorize.method = ColorizeMethod::LightV6Chroma;
+            } else {
+                target.colorize.ai_mix = 70;
+            }
+            // Establish a different default before drawing the page override.
+            app.settings.global_preset = target.clone();
+            let (service, _) = crate::ai::sana_colorize::service::test_ticket_for_kind_for_test(
+                crate::ai::sana_colorize::service::TicketState::Waiting,
+                crate::ai::sana_colorize::input::AiColorizeInputKind::LightV6,
+            );
+            assert!(app.install_ai_colorize_service_for_kind_for_draw_test(
+                crate::ai::sana_colorize::input::AiColorizeInputKind::LightV6,
+                service
+            ));
+            let (sources, _, _) = frame(&mut app, &ctx);
+            let proxy = texture(&sources, 0);
+            assert_eq!(
+                proxy,
+                app.cached_passthrough_material(0)
+                    .unwrap()
+                    .source_texture_id()
+            );
+            assert!(app.continuous_page_transitions.contains_key(&0));
+            if clear {
+                app.clear_all_page_params();
+            } else {
+                app.apply_params_to_all_pages(target);
+            }
+            assert_eq!(
+                app.continuous_page_transitions.contains_key(&0),
+                !model_change
+            );
+            let (sources, text, _) = frame(&mut app, &ctx);
+            if model_change {
+                assert!(
+                    !sources
+                        .pages
+                        .iter()
+                        .any(|page| page.resource.source_texture_id() == proxy)
+                );
+                assert!(text.iter().any(|s| s.contains("読込中")), "{text:?}");
+            } else {
+                assert_eq!(texture(&sources, 0), proxy);
+            }
+        }
+    }
 }
