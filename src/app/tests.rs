@@ -67519,7 +67519,7 @@ ar{n}.png"
         let idx = push_image(&mut app, "C:/pics/sharpen.jpg");
         let (edit_key, final_key) = insert_edit_and_final_cache(&mut app, &ctx, idx, "sharpen");
 
-        app.clear_final_stage_only_caches(idx, None);
+        app.clear_final_stage_only_caches(idx);
 
         assert!(
             app.final_ai_cache

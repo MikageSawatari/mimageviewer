@@ -991,9 +991,6 @@ impl App {
             self.final_composite_cache.insert(
                 key,
                 FinalCompositeEntry {
-                    ai_colorize_conditions: super::sana_colorize::AiColorizeConditions::from_params(
-                        &input.params,
-                    ),
                     colorize_applicability: Some(out.timing.colorize_applicability),
                     colorize_stats: out.timing.colorize_stats,
                     has_transparency: out.timing.has_transparency,

@@ -5672,7 +5672,6 @@ mod tests {
         app.final_composite_cache.insert(
             key,
             crate::app::FinalCompositeEntry {
-                ai_colorize_conditions: None,
                 colorize_applicability: None,
                 colorize_stats: None,
                 ai_colorize: Default::default(),

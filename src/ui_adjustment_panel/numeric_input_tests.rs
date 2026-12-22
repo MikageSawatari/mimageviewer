@@ -10,22 +10,6 @@ const MIX_LABEL: &str = "AI 着色の混ぜ具合";
 const MONO_LABEL: &str = "このページの色味: 10";
 
 fn panel(with_mono_result: bool) -> egui_kittest::Harness<'static, crate::app::AppTestEnvForTest> {
-    panel_with_color_proxy(with_mono_result, false)
-}
-
-fn panel_with_color_proxy(
-    with_mono_result: bool,
-    color_proxy: bool,
-) -> egui_kittest::Harness<'static, crate::app::AppTestEnvForTest> {
-    panel_with_color_proxy_scope(with_mono_result, color_proxy, None)
-}
-
-fn panel_with_color_proxy_scope(
-    with_mono_result: bool,
-    color_proxy: bool,
-    standard: Option<bool>,
-) -> egui_kittest::Harness<'static, crate::app::AppTestEnvForTest> {
-    let mut initialized = false;
     let mut app = crate::app::setup_app_for_test();
     app.items = vec![crate::grid_item::GridItem::Image(
         app.tmp.path().join("numeric-colorize.png"),
@@ -45,17 +29,7 @@ fn panel_with_color_proxy_scope(
     params.colorize.method = ColorizeMethod::Ai;
     params.colorize.mode = ColorizeMode::MonochromeOnly;
     params.colorize.ai_mix = 100;
-    if let Some(favorite) = standard {
-        app.settings.global_preset = params.clone();
-        if favorite {
-            let root = app.tmp.path().to_path_buf();
-            let favorite = crate::settings::FavoriteEntry::new("colorize-standard".into(), root);
-            app.adjustment_favorite_params.insert(favorite.id, params);
-            app.settings.favorites.push(favorite);
-        }
-    } else {
-        app.set_page_params(0, params);
-    }
+    app.set_page_params(0, params);
     if with_mono_result {
         publish_mono_result(&mut app, 9.9, 12);
     }
@@ -63,11 +37,7 @@ fn panel_with_color_proxy_scope(
         .with_context_setup(crate::ui_fonts::configure_fonts)
         .with_size(egui::vec2(1000.0, 1600.0))
         .build_ui_state(
-            move |root_ui, app| {
-                if color_proxy && !initialized {
-                    install_color_proxy_fixture(app, root_ui.ctx());
-                    initialized = true;
-                }
+            |root_ui, app| {
                 crate::test_ui::full_viewport_ui(root_ui, |ui| {
                     let _ = app.draw_adjustment_panel(
                         ui,
@@ -76,22 +46,6 @@ fn panel_with_color_proxy_scope(
                         Default::default(),
                     );
                 });
-                if color_proxy {
-                    let material = app.ensure_passthrough_material(root_ui.ctx(), 0).unwrap();
-                    let pixels = app
-                        .current_passthrough_rendition_pixels_for_test(0)
-                        .unwrap();
-                    assert!(
-                        pixels.pixels().iter().any(|p| p.r() != p.g()),
-                        "every drag frame must compose AI colour at the current mix"
-                    );
-                    root_ui.painter().image(
-                        material.source_texture_id(),
-                        egui::Rect::from_min_size(egui::pos2(400.0, 0.0), egui::vec2(32.0, 32.0)),
-                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                        egui::Color32::WHITE,
-                    );
-                }
             },
             app,
         )
@@ -370,142 +324,4 @@ fn ai_colorize_panel_page_override_uses_effective_tolerance_with_standard_select
     );
     harness.get_by_label("このページの色味: 13");
     assert!(harness.query_by_label(COLORIZE_MONO_REJECTED).is_none());
-}
-
-fn install_color_proxy_fixture(app: &mut crate::app::AppTestEnvForTest, ctx: &egui::Context) {
-    let pixels = Arc::new(egui::ColorImage::filled([32, 32], egui::Color32::GRAY));
-    let texture = ctx.load_texture(
-        "ai-colorize-drag-source",
-        pixels.clone(),
-        egui::TextureOptions::LINEAR,
-    );
-    app.bind_display_texture_identity(&texture, app.item_id(0));
-    app.thumbnails[0] = crate::grid_item::ThumbnailState::loaded_raster(
-        texture.clone(),
-        crate::thumb_loader::ThumbLoadOrigin::SourceGenerated {
-            evaluated_display_px: 32,
-        },
-        false,
-        32,
-        crate::source_coverage::SourceCoverage::FullSource,
-        Some((32, 32)),
-        None,
-    );
-    app.thumb_pixels.insert(0, pixels.clone());
-    let key = app.final_composite_key_for_pixels(
-        app.current_edit_result_key(0),
-        pixels.resolution(),
-        app.effective_params(0),
-    );
-    let mut entry = FinalCompositeEntry::raster(
-        None,
-        pixels.resolution(),
-        pixels,
-        texture,
-        egui::TextureOptions::LINEAR,
-        true,
-    );
-    entry.ai_colorize_conditions =
-        crate::app::sana_colorize::AiColorizeConditions::from_params(app.effective_params(0));
-    entry.ai_colorize = crate::app::sana_colorize::EntryAiColorize::Applied(Arc::new(
-        crate::ai::sana_colorize::AiColorizeResult {
-            w: 1,
-            h: 1,
-            rgb: vec![220, 110, 50],
-        },
-    ));
-    app.final_composite_cache.insert(key, entry);
-}
-
-#[test]
-fn ai_colorize_panel_mix_drag_draws_colored_passthrough_every_frame() {
-    colorize_mix_drag_in_scope(None);
-}
-
-#[test]
-fn ai_colorize_global_standard_drag_release_keeps_colored_proxy() {
-    colorize_mix_drag_in_scope(Some(false));
-}
-
-#[test]
-fn ai_colorize_favorite_standard_drag_release_keeps_colored_proxy() {
-    colorize_mix_drag_in_scope(Some(true));
-}
-
-fn colorize_mix_drag_in_scope(standard: Option<bool>) {
-    let mut harness = panel_with_color_proxy_scope(false, true, standard);
-    harness.run_steps(3);
-    let slider = harness.get_by_role_and_label(egui::accesskit::Role::Slider, MIX_LABEL);
-    let bounds = slider.accesskit_node().data().bounds().unwrap();
-    let start = egui::pos2(
-        ((bounds.x0 + bounds.x1) * 0.5) as f32,
-        ((bounds.y0 + bounds.y1) * 0.5) as f32,
-    );
-    let end_x = bounds.x0 as f32 + 20.0;
-    harness.event(egui::Event::PointerMoved(start));
-    harness.event(egui::Event::PointerButton {
-        pos: start,
-        button: egui::PointerButton::Primary,
-        pressed: true,
-        modifiers: egui::Modifiers::NONE,
-    });
-    harness.run_steps(1);
-    let mut previous = harness.state().effective_params(0).colorize.ai_mix;
-    let mut previous_pixels = harness
-        .state()
-        .current_passthrough_rendition_pixels_for_test(0)
-        .unwrap();
-    for fraction in [0.2, 0.4, 0.6, 0.8] {
-        harness.event(egui::Event::PointerMoved(egui::pos2(
-            start.x + (end_x - start.x) * fraction,
-            start.y,
-        )));
-        harness.run_steps(1);
-        let mix = harness.state().effective_params(0).colorize.ai_mix;
-        assert_ne!(mix, previous);
-        let pixels = harness
-            .state()
-            .current_passthrough_rendition_pixels_for_test(0)
-            .unwrap();
-        assert_ne!(pixels, previous_pixels);
-        previous = mix;
-        previous_pixels = pixels;
-    }
-    harness.event(egui::Event::PointerButton {
-        pos: egui::pos2(start.x + (end_x - start.x) * 0.8, start.y),
-        button: egui::PointerButton::Primary,
-        pressed: false,
-        modifiers: egui::Modifiers::NONE,
-    });
-    harness.run_steps(1);
-    if let Some(favorite) = standard {
-        assert!(!harness.state().adjustment_page_params.contains_key(&0));
-        let saved = if favorite {
-            harness
-                .state()
-                .adjustment_favorite_params
-                .values()
-                .next()
-                .unwrap()
-        } else {
-            &harness.state().settings.global_preset
-        };
-        assert_eq!(saved.colorize.ai_mix, previous);
-    }
-}
-
-#[test]
-fn ai_colorize_global_standard_numeric_input_keeps_colored_proxy() {
-    let mut harness = panel_with_color_proxy_scope(false, true, Some(false));
-    harness.run_steps(3);
-    assert!(!harness.state().adjustment_page_params.contains_key(&0));
-    harness
-        .get_by_role_and_label(egui::accesskit::Role::SpinButton, MIX_LABEL)
-        .click();
-    harness.run_steps(2);
-    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    harness.event(egui::Event::Text("60".into()));
-    harness.run_steps(2);
-    assert_eq!(harness.state().settings.global_preset.colorize.ai_mix, 60);
-    assert!(!harness.state().adjustment_page_params.contains_key(&0));
 }

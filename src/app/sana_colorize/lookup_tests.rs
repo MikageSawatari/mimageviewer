@@ -193,35 +193,3 @@ fn ai_colorize_status_candidates_reject_stale_keys_and_wrong_page_textures() {
         assert_eq!(hash_calls(), 1, "{stale}");
     }
 }
-
-#[test]
-fn ai_colorize_exact_material_observers_hash_once_with_many_stale_entries() {
-    let ctx = egui::Context::default();
-    let (mut app, _service, key) = fixture(&ctx, 0, true, true);
-    let texture = app.final_composite_cache[&key].texture.clone();
-    let pixels = app.final_composite_cache[&key].pixels.clone();
-    for generation in 1..=512 {
-        let mut stale = key;
-        stale.edit_key.source_gen = stale.edit_key.source_gen.wrapping_add(generation);
-        app.final_composite_cache.insert(
-            stale,
-            FinalCompositeEntry::raster(
-                None,
-                pixels.resolution(),
-                pixels.clone(),
-                texture.clone(),
-                DISPLAY_IMAGE_TEXTURE_OPTIONS,
-                true,
-            ),
-        );
-    }
-    reset_hash_calls();
-    assert!(app.current_final_composite_material(0).is_some());
-    assert_eq!(hash_calls(), 1);
-    reset_hash_calls();
-    assert!(app.final_composite_texture_is_complete(0, &texture));
-    assert_eq!(hash_calls(), 1);
-    reset_hash_calls();
-    assert!(app.exact_complete_final_composite_entry(0).is_some());
-    assert_eq!(hash_calls(), 1);
-}
