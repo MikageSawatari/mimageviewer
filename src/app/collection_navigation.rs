@@ -102,11 +102,19 @@ enum CollectionNavigationAction {
 #[derive(Clone, Debug)]
 pub(in crate::app) struct CollectionShuffleCache {
     prepared: Arc<CollectionPreparedSnapshot>,
+    input: CollectionShuffleInput,
+    keyed: Arc<[(usize, crate::slideshow_shuffle::Key)]>,
+    order: Arc<[usize]>,
+}
+
+/// The accepted manual intent owns its order even if playback stops during preparation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CollectionShuffleInput {
     seed: u64,
     first: [Option<crate::slideshow_shuffle::Key>; 2],
     last: [Option<crate::slideshow_shuffle::Key>; 2],
-    keyed: Arc<[(usize, crate::slideshow_shuffle::Key)]>,
-    order: Arc<[usize]>,
+    /// None is an unmounted root; Some(empty) is a mounted root with no visible rows.
+    visible_entries: Option<Vec<CollectionEntryId>>,
 }
 
 impl CollectionNavigationAction {
@@ -243,6 +251,7 @@ impl CollectionNavigationRequest {
 pub(in crate::app) struct CollectionNavigationRequest {
     origin: CollectionNavigationOrigin,
     action: CollectionNavigationAction,
+    manual_shuffle: Option<CollectionShuffleInput>,
     pub(in crate::app) root_thumbnail_sources: Option<Arc<CollectionGridNavigationSources>>,
     perf_started_at: Option<std::time::Instant>,
     lease: crate::collection_store::CollectionReadLease,
@@ -2201,9 +2210,21 @@ impl App {
             )
             .with_auto_aspect_navigation()
         });
+        let manual_shuffle = match &action {
+            CollectionNavigationAction::Manual { fs_idx, .. }
+                if self
+                    .items
+                    .get(*fs_idx)
+                    .is_some_and(crate::grid_item::GridItem::has_page_data) =>
+            {
+                self.collection_shuffle_input(origin.collection_id)
+            }
+            _ => None,
+        };
         let request = CollectionNavigationRequest {
             origin,
             action,
+            manual_shuffle,
             root_thumbnail_sources: None,
             perf_started_at: crate::perf::is_enabled().then(std::time::Instant::now),
             lease: crate::collection_store::CollectionReadLease::new(
@@ -3272,6 +3293,34 @@ impl App {
             }));
     }
 
+    fn collection_shuffle_input(
+        &self,
+        collection_id: CollectionId,
+    ) -> Option<CollectionShuffleInput> {
+        let shuffle = self.slideshow_shuffle.as_ref()?;
+        let visible_entries = self
+            .top_level_grid_view
+            .collection_session()
+            .filter(|session| {
+                session.identity.collection_id == collection_id
+                    && matches!(session.position, CollectionGridPosition::Root)
+                    && session.installed_items_generation == Some(self.items_generation)
+            })
+            .and_then(|session| session.prepared())
+            .map(|mounted| {
+                self.visible_indices
+                    .iter()
+                    .filter_map(|&index| mounted.entries.get(index).map(|entry| entry.entry_id))
+                    .collect()
+            });
+        Some(CollectionShuffleInput {
+            seed: shuffle.seed,
+            first: shuffle.first,
+            last: shuffle.last,
+            visible_entries,
+        })
+    }
+
     fn collection_navigation_shuffle(
         &mut self,
         prepared: &Arc<CollectionPreparedSnapshot>,
@@ -3279,50 +3328,63 @@ impl App {
         target_kind: CollectionNavigationTargetKind,
     ) -> Option<crate::collection_store::CollectionNavigationShuffle> {
         use crate::slideshow_shuffle::{keyed_entries, rank_keyed};
-        // Media EOF and navigation from a non-still image retain the listing order.
-        if target_kind == CollectionNavigationTargetKind::OuterContainer
-            || (!request.is_slideshow()
-                && !matches!(&request.action,
-                CollectionNavigationAction::Manual { fs_idx, .. }
-                    if self.items.get(*fs_idx).is_some_and(|item| matches!(item,
-                        crate::grid_item::GridItem::Image(_) | crate::grid_item::GridItem::ZipImage { .. } | crate::grid_item::GridItem::PdfPage { .. }))))
-        {
+        if target_kind == CollectionNavigationTargetKind::OuterContainer {
             return None;
         }
-        let shuffle = self.slideshow_shuffle.as_mut()?;
-        if !shuffle.collection.as_ref().is_some_and(|cache| {
-            Arc::ptr_eq(&cache.prepared, prepared)
-                && cache.seed == shuffle.seed
-                && cache.first == shuffle.first
-                && cache.last == shuffle.last
-        }) {
-            let keyed: Arc<[(usize, crate::slideshow_shuffle::Key)]> = Arc::from(keyed_entries(
-                prepared
-                    .entries
-                    .iter()
-                    .enumerate()
-                    .map(|(index, entry)| (index, &entry.item)),
-            ));
-            let order = Arc::from(rank_keyed(
-                &keyed,
-                shuffle.seed,
-                shuffle.first,
-                shuffle.last,
-            ));
-            shuffle.collection = Some(CollectionShuffleCache {
+        let input = match &request.action {
+            CollectionNavigationAction::Manual { .. } => request.manual_shuffle.clone()?,
+            CollectionNavigationAction::Slideshow { .. } => {
+                self.collection_shuffle_input(prepared.collection_id)?
+            }
+            _ => return None,
+        };
+        let cached = self
+            .slideshow_shuffle
+            .as_ref()
+            .and_then(|shuffle| shuffle.collection.as_ref())
+            .filter(|cache| Arc::ptr_eq(&cache.prepared, prepared) && cache.input == input);
+        let cache = cached.cloned().unwrap_or_else(|| {
+            let indices = input.visible_entries.as_ref().map_or_else(
+                || (0..prepared.entries.len()).collect::<Vec<_>>(),
+                |visible| {
+                    let positions = prepared
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .map(|(index, entry)| (entry.entry_id, index))
+                        .collect::<std::collections::HashMap<_, _>>();
+                    visible
+                        .iter()
+                        .filter_map(|id| positions.get(id).copied())
+                        .collect()
+                },
+            );
+            let indices: std::collections::HashSet<_> = indices.into_iter().collect();
+            let keyed: Arc<[(usize, crate::slideshow_shuffle::Key)]> = Arc::from(
+                keyed_entries(
+                    prepared
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .map(|(index, entry)| (index, &entry.item)),
+                )
+                .into_iter()
+                .filter(|(index, _)| indices.contains(index))
+                .collect::<Vec<_>>(),
+            );
+            let order = Arc::from(rank_keyed(&keyed, input.seed, input.first, input.last));
+            CollectionShuffleCache {
                 prepared: Arc::clone(prepared),
-                seed: shuffle.seed,
-                first: shuffle.first,
-                last: shuffle.last,
+                input,
                 keyed,
                 order,
-            });
+            }
+        });
+        let order = Arc::clone(&cache.order);
+        if let Some(shuffle) = self.slideshow_shuffle.as_mut() {
+            shuffle.collection = Some(cache);
         }
-        let cache = shuffle.collection.as_ref().unwrap();
-        Some(crate::collection_store::CollectionNavigationShuffle {
-            order: Arc::clone(&cache.order),
-            next: None,
-        })
+        Some(crate::collection_store::CollectionNavigationShuffle { order, next: None })
     }
 
     fn spawn_collection_navigation_preflight(
@@ -3488,9 +3550,8 @@ impl App {
                     owner.publish_page_edits(Some(((*snapshot).clone(), snapshot.project(&items))));
                 }
                 if let Some((keyed, from_seed, previous, spread_size)) = next_round {
-                    let round = crate::slideshow_shuffle::next_round_keyed(&keyed, from_seed,
+                    let (round, next) = crate::slideshow_shuffle::next_round_keyed_with_order(&keyed, from_seed,
                         super::slideshow_playback::fresh_seed(), previous, spread_size);
-                    let next = crate::slideshow_shuffle::rank_keyed(&keyed, round.seed, [None; 2], round.last);
                     candidates.extend(next.into_iter().filter_map(|index| {
                         let entry = prepared_for_shuffle.entries.get(index)?;
                         let crate::collection_store::CollectionSourcePreparation::Available { kind: CollectionResolvedKind::Image, .. } = entry.availability else { return None; };
@@ -6073,6 +6134,7 @@ mod tests {
                 end_action: app.settings.slideshow_end_action,
                 outer: true,
             },
+            manual_shuffle: None,
             root_thumbnail_sources: None,
             perf_started_at: None,
             lease: navigation_test_lease(),
@@ -6190,6 +6252,292 @@ mod tests {
         assert_eq!(app.fullscreen_idx, Some(0));
         assert!(!app.slideshow_playing);
         assert!(app.slideshow_shuffle.is_none());
+    }
+
+    fn shuffled_collection_fixture(
+        root: &Path,
+    ) -> (
+        AppTestEnvForTest,
+        crate::collection_store::CollectionStoreClient,
+        Arc<CollectionPreparedSnapshot>,
+    ) {
+        let (mut app, client) = start_ready_app(&root.join("shuffle.db"));
+        app.active_quick_folder_slot = None;
+        let created = recv(client.create_collection("shuffle workers".into()).unwrap());
+        let registrations = (0..4)
+            .map(|index| {
+                let path = root.join(format!("{index}.jpg"));
+                image::RgbImage::new(1, 1).save(&path).unwrap();
+                crate::collection_store::CollectionRegistration::from_trusted_path(
+                    &path,
+                    CollectionResolvedKind::Image,
+                )
+                .unwrap()
+            })
+            .collect();
+        let added = recv(
+            client
+                .add_batch(created.collection_id(), created.revision(), registrations)
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !app.collection_catalog_contains(added.snapshot.collection_id()) {
+            assert!(Instant::now() < deadline);
+            app.poll_collection_ui(&egui::Context::default());
+            std::thread::yield_now();
+        }
+        let prepared = prepare_snapshot(&added.snapshot);
+        app.top_level_grid_view.begin(
+            TopLevelGridSurface::Collection(CollectionGridIdentity {
+                collection_id: prepared.collection_id,
+            }),
+            None,
+        );
+        app.apply_collection_grid_prepared(Arc::clone(&prepared), None);
+        let prepared = app
+            .top_level_grid_view
+            .collection_session()
+            .unwrap()
+            .prepared()
+            .unwrap()
+            .clone();
+        app.fullscreen_idx = Some(0);
+        app.visible_indices = vec![0, 1, 2, 3];
+        app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
+        app.begin_slideshow_playback();
+        (app, client, prepared)
+    }
+
+    fn receive_shuffle_worker(
+        app: &mut App,
+    ) -> (
+        CollectionNavigationRequest,
+        CollectionRevisionWatch,
+        Arc<CollectionPreparedSnapshot>,
+        Option<CollectionNavigationPreflightReady>,
+    ) {
+        let pending = app
+            .top_level_grid_view
+            .take_collection_navigation_pending()
+            .unwrap();
+        let CollectionNavigationPending::Preflighting {
+            request,
+            watch,
+            prepared,
+            receiver,
+            ..
+        } = pending
+        else {
+            panic!("expected the real preflight worker");
+        };
+        let ready = receiver
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        (request, watch, prepared, ready)
+    }
+
+    #[test]
+    fn shuffled_collection_visible_membership_matches_viewer_and_reinstalled_ids() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let temp = tempfile::tempdir().unwrap();
+        let (mut app, _, prepared) = shuffled_collection_fixture(temp.path());
+        app.visible_indices = vec![0, 2];
+        app.refresh_slideshow_sequence();
+        let mut request = cancellation_slideshow_request(&app, app.projected_viewer_context_id());
+        request.origin = app.collection_root_navigation_origin(0, false).unwrap();
+        let kind = CollectionNavigationTargetKind::StillImage;
+        let first = app
+            .collection_navigation_shuffle(&prepared, &request, kind)
+            .unwrap();
+        assert_eq!(first.order.as_ref(), app.viewer_sequence_order());
+        let second = app
+            .collection_navigation_shuffle(&prepared, &request, kind)
+            .unwrap();
+        assert!(Arc::ptr_eq(&first.order, &second.order));
+        app.visible_indices = vec![0, 3];
+        let filtered = app
+            .collection_navigation_shuffle(&prepared, &request, kind)
+            .unwrap();
+        assert!(!Arc::ptr_eq(&first.order, &filtered.order));
+        assert!(filtered.order.contains(&3));
+        assert!(!filtered.order.contains(&2));
+        let mut reinstalled = (*prepared).clone();
+        reinstalled.entries = prepared
+            .entries
+            .iter()
+            .rev()
+            .cloned()
+            .collect::<Vec<_>>()
+            .into();
+        let reinstalled = Arc::new(reinstalled);
+        let remapped = app
+            .collection_navigation_shuffle(&reinstalled, &request, kind)
+            .unwrap();
+        assert_eq!(
+            filtered
+                .order
+                .iter()
+                .map(|&i| prepared.entries[i].entry_id)
+                .collect::<Vec<_>>(),
+            remapped
+                .order
+                .iter()
+                .map(|&i| reinstalled.entries[i].entry_id)
+                .collect::<Vec<_>>()
+        );
+        app.top_level_grid_view
+            .collection_session_mut()
+            .unwrap()
+            .installed_items_generation = None;
+        let unmounted = app
+            .collection_navigation_shuffle(&prepared, &request, kind)
+            .unwrap();
+        assert_eq!(unmounted.order.len(), 4);
+        app.shutdown_collection_runtime_for_exit();
+    }
+
+    #[test]
+    fn shuffled_collection_manual_acceptance_survives_stop_before_or_after_preparation() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        for stop_before in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let (mut app, client, prepared) = shuffled_collection_fixture(temp.path());
+            let keyed = crate::slideshow_shuffle::keyed_entries(app.items.iter().enumerate());
+            let first = app.slideshow_shuffle.as_ref().unwrap().first;
+            let seed = (0..1000)
+                .find(|&seed| {
+                    crate::slideshow_shuffle::rank_keyed(&keyed, seed, first, [None; 2])[1] != 1
+                })
+                .unwrap();
+            app.slideshow_shuffle.as_mut().unwrap().seed = seed;
+            app.items_generation += 1;
+            app.top_level_grid_view
+                .collection_session_mut()
+                .unwrap()
+                .installed_items_generation = Some(app.items_generation);
+            app.refresh_slideshow_sequence();
+            let expected = app.viewer_sequence_order()[1];
+            let origin = app.collection_root_navigation_origin(0, false).unwrap();
+            assert!(app.enqueue_collection_navigation(
+                &egui::Context::default(),
+                origin,
+                CollectionNavigationAction::Manual {
+                    fs_idx: 0,
+                    delta: 1,
+                    queued_steps: 0,
+                    display_unit_step: false,
+                    landing: ManualMediaNavigationLanding::Fullscreen,
+                    page_landing: None,
+                    still_only: false,
+                    wrap: false
+                }
+            ));
+            let pending = app
+                .top_level_grid_view
+                .take_collection_navigation_pending()
+                .unwrap();
+            let mut request = pending.request().unwrap().clone();
+            request.root_thumbnail_sources = Some(installed_navigation_sources(&app));
+            assert_eq!(request.manual_shuffle.as_ref().unwrap().seed, seed);
+            drop(pending);
+            if stop_before {
+                app.retire_slideshow_playback();
+            }
+            app.spawn_collection_navigation_preflight(
+                &egui::Context::default(),
+                request,
+                client.subscribe().unwrap(),
+                Arc::clone(&prepared),
+                CollectionNavigationTargetKind::NavigableMedia,
+            );
+            let (request, watch, prepared, ready) = receive_shuffle_worker(&mut app);
+            if !stop_before {
+                app.retire_slideshow_playback();
+            }
+            let ready = ready.unwrap();
+            assert_eq!(ready.target.entry_id, prepared.entries[expected].entry_id);
+            app.commit_collection_navigation(
+                &egui::Context::default(),
+                request,
+                watch,
+                prepared,
+                ready,
+            );
+            assert_eq!(app.fullscreen_idx, Some(expected));
+            assert!(!app.slideshow_playing);
+            assert!(app.slideshow_shuffle.is_none());
+            app.shutdown_collection_runtime_for_exit();
+        }
+    }
+
+    #[test]
+    fn shuffled_collection_real_worker_skips_rejected_ids_and_adopts_only_on_landing() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        for all_missing in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let (mut app, client, prepared) = shuffled_collection_fixture(temp.path());
+            app.visible_indices = vec![0, 2, 3]; // Entry 1 must never reach either round.
+            app.refresh_slideshow_sequence();
+            let current = app.viewer_sequence_order()[1];
+            let remaining = app.viewer_sequence_order()[2];
+            app.fullscreen_idx = Some(current);
+            std::fs::remove_file(&prepared.entries[remaining].source_path).unwrap();
+            if all_missing {
+                std::fs::remove_file(&prepared.entries[current].source_path).unwrap();
+                std::fs::remove_file(&prepared.entries[0].source_path).unwrap();
+            }
+            let old_seed = app.slideshow_shuffle.as_ref().unwrap().seed;
+            let mut request =
+                cancellation_slideshow_request(&app, app.projected_viewer_context_id());
+            request.origin = app
+                .collection_root_navigation_origin(current, false)
+                .unwrap();
+            request.root_thumbnail_sources = Some(installed_navigation_sources(&app));
+            request.action = CollectionNavigationAction::Slideshow {
+                fs_idx: current,
+                end_action: crate::settings::SlideshowEndAction::LoopFolder,
+                outer: false,
+            };
+            app.spawn_collection_navigation_preflight(
+                &egui::Context::default(),
+                request,
+                client.subscribe().unwrap(),
+                Arc::clone(&prepared),
+                CollectionNavigationTargetKind::StillImage,
+            );
+            let (request, watch, prepared, ready) = receive_shuffle_worker(&mut app);
+            assert_eq!(app.slideshow_shuffle.as_ref().unwrap().seed, old_seed);
+            if all_missing {
+                assert!(
+                    ready.is_none(),
+                    "exhaustion must terminate despite the excluded live file"
+                );
+            } else {
+                let ready = ready.unwrap();
+                assert_ne!(ready.target.entry_id, prepared.entries[1].entry_id);
+                assert_eq!(ready.rejected, vec![prepared.entries[remaining].entry_id]);
+                let round = ready
+                    .target
+                    .shuffle_round
+                    .expect("remaining current-round image is unreadable");
+                let landed = prepared
+                    .entries
+                    .iter()
+                    .position(|entry| entry.entry_id == ready.target.entry_id)
+                    .unwrap();
+                app.commit_collection_navigation(
+                    &egui::Context::default(),
+                    request,
+                    watch,
+                    prepared,
+                    ready,
+                );
+                assert_eq!(app.fullscreen_idx, Some(landed));
+                assert_eq!(app.slideshow_shuffle.as_ref().unwrap().seed, round.seed);
+            }
+            app.shutdown_collection_runtime_for_exit();
+        }
     }
 
     fn transferred_archive_for_cancellation(
@@ -8147,6 +8495,7 @@ mod tests {
                 forward: true,
                 queued_steps: 0,
             },
+            manual_shuffle: None,
             root_thumbnail_sources: Some(installed_navigation_sources(&app)),
             perf_started_at: None,
             lease: navigation_test_lease(),
@@ -8201,6 +8550,7 @@ mod tests {
                 forward: true,
                 queued_steps: 0,
             },
+            manual_shuffle: None,
             root_thumbnail_sources: None,
             perf_started_at: None,
             lease: navigation_test_lease(),
@@ -8460,6 +8810,7 @@ mod tests {
                 still_only: false,
                 wrap: false,
             },
+            manual_shuffle: None,
             root_thumbnail_sources: Some(root_thumbnail_sources),
             perf_started_at: None,
             lease: navigation_test_lease(),
@@ -9380,6 +9731,7 @@ mod tests {
                         native_toast: false,
                         queued_steps: 0,
                     },
+                    manual_shuffle: None,
                     root_thumbnail_sources,
                     perf_started_at: None,
                     lease: navigation_test_lease(),
@@ -9728,6 +10080,7 @@ mod tests {
                         native_toast: false,
                         queued_steps: 0,
                     },
+                    manual_shuffle: None,
                     root_thumbnail_sources: None,
                     perf_started_at: None,
                     lease: navigation_test_lease(),
@@ -9858,6 +10211,7 @@ mod tests {
                 forward: true,
                 queued_steps: 0,
             },
+            manual_shuffle: None,
             root_thumbnail_sources: None,
             perf_started_at: None,
             lease: navigation_test_lease(),
@@ -10007,6 +10361,7 @@ mod tests {
             request: CollectionNavigationRequest {
                 origin: origin_at_request.clone(),
                 action: video,
+                manual_shuffle: None,
                 root_thumbnail_sources: None,
                 perf_started_at: None,
                 lease: navigation_test_lease(),
@@ -10168,6 +10523,7 @@ mod tests {
                 still_only: false,
                 wrap: false,
             },
+            manual_shuffle: None,
             root_thumbnail_sources: None,
             perf_started_at: None,
             lease: navigation_test_lease(),
@@ -11164,6 +11520,7 @@ mod tests {
                 native_toast: false,
                 queued_steps: 0,
             },
+            manual_shuffle: None,
             root_thumbnail_sources: None,
             perf_started_at: None,
             lease: navigation_test_lease(),
@@ -11362,6 +11719,7 @@ mod tests {
                 native_toast: false,
                 queued_steps: 0,
             },
+            manual_shuffle: None,
             root_thumbnail_sources: None,
             perf_started_at: None,
             lease: crate::collection_store::CollectionReadLease::new(
@@ -11532,6 +11890,7 @@ mod tests {
                 native_toast: false,
                 queued_steps: 0,
             },
+            manual_shuffle: None,
             root_thumbnail_sources: None,
             perf_started_at: None,
             lease: crate::collection_store::CollectionReadLease::new(
@@ -11649,6 +12008,7 @@ mod tests {
                 native_toast: false,
                 queued_steps: 0,
             },
+            manual_shuffle: None,
             root_thumbnail_sources: None,
             perf_started_at: None,
             lease: navigation_test_lease(),
@@ -12488,6 +12848,7 @@ mod tests {
                         anchor: None,
                     },
                     action,
+                    manual_shuffle: None,
                     root_thumbnail_sources: None,
                     perf_started_at: None,
                     lease: navigation_test_lease(),
@@ -12793,6 +13154,7 @@ mod tests {
                 still_only: false,
                 wrap: false,
             },
+            manual_shuffle: None,
             root_thumbnail_sources: None,
             perf_started_at: None,
             lease: navigation_test_lease(),
@@ -12938,6 +13300,7 @@ mod tests {
                 still_only: false,
                 wrap: false,
             },
+            manual_shuffle: None,
             root_thumbnail_sources: None,
             perf_started_at: None,
             lease: navigation_test_lease(),
@@ -13004,6 +13367,7 @@ mod tests {
                 forward: true,
                 queued_steps: 0,
             },
+            manual_shuffle: None,
             root_thumbnail_sources: None,
             perf_started_at: None,
             lease: navigation_test_lease(),
@@ -13088,6 +13452,7 @@ mod tests {
                 forward: true,
                 queued_steps: 0,
             },
+            manual_shuffle: None,
             root_thumbnail_sources: Some(installed_navigation_sources(&app)),
             perf_started_at: None,
             lease: navigation_test_lease(),
@@ -13175,6 +13540,7 @@ mod tests {
                 forward: true,
                 queued_steps: 0,
             },
+            manual_shuffle: None,
             root_thumbnail_sources: Some(installed_navigation_sources(&app)),
             perf_started_at: None,
             lease: navigation_test_lease(),
@@ -13538,6 +13904,7 @@ mod tests {
                         native_toast: false,
                         queued_steps: 0,
                     },
+                    manual_shuffle: None,
                     root_thumbnail_sources: None,
                     perf_started_at: None,
                     lease: navigation_test_lease(),

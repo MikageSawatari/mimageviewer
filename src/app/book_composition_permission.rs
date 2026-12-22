@@ -1141,6 +1141,12 @@ impl App {
         matches!(&self.book_composition_permission.open, OpenPermission::Checking { intent, .. } | OpenPermission::Ready { intent, .. } | OpenPermission::Resuming { intent, .. } if matches!(&intent.route, BookTargetRoute::Slideshow { .. }))
     }
 
+    pub(crate) fn retire_book_slideshow_continuation(&mut self) {
+        if self.has_book_slideshow_continuation() {
+            self.book_composition_permission.open = OpenPermission::Idle;
+        }
+    }
+
     /// The existing qualified open owns the prospective round until actual landing.
     /// Ordinary open callbacks and animation preparation must use the same pairing.
     pub(crate) fn qualified_slideshow_round_for_target(
@@ -2672,6 +2678,9 @@ impl App {
                             BookTargetPurpose::FirstInBook(Some(round)) => {
                                 self.slideshow_order_for_round(round)
                             }
+                            _ if matches!(intent.route, BookTargetRoute::Slideshow { .. }) => {
+                                self.get_still_image_indices().as_ref().clone()
+                            }
                             _ => self.get_nav_indices().as_ref().clone(),
                         };
                         let target = match self.spread_page_nav_for_indices(&nav, intent.idx, dir) {
@@ -2714,6 +2723,15 @@ impl App {
                             } else {
                                 let demand = self.book_target_presentation_demand(target);
                                 self.begin_qualified_book_unit(intent, demand);
+                            }
+                        } else if matches!(intent.route, BookTargetRoute::Slideshow { .. }) {
+                            // FirstInBook already owns the one permitted wrap. If
+                            // its whole still-image sequence is Hidden, stop rather
+                            // than creating another loop request indefinitely.
+                            if matches!(intent.purpose, BookTargetPurpose::FirstInBook(_)) {
+                                self.stop_slideshow_playback();
+                            } else if let Some(cur) = self.fullscreen_idx {
+                                self.finish_slideshow_at_end(ctx, cur);
                             }
                         } else if matches!(
                             intent.purpose,

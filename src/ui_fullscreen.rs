@@ -23664,7 +23664,38 @@ impl App {
             return SpreadDisplayComposition::from_navigation_pages(idx, &[idx]).unwrap();
         }
         let nav = self.slideshow_order_for_round(round);
-        let units = self.build_spread_display_units_for_nav(&nav);
+        self.slideshow_composition_for_order(&nav, idx)
+    }
+
+    fn slideshow_composition_for_order(
+        &mut self,
+        nav: &[usize],
+        idx: usize,
+    ) -> SpreadDisplayComposition {
+        let rotations = self.get_rotations_for_indices(nav);
+        let page_alone = effective_spread_page_alone(
+            self.spread_mode,
+            self.page_alone_enabled_for_current_book(),
+            self.spread_complete_page_permutation(nav),
+        );
+        let units = build_display_unit_topology(
+            nav,
+            self.spread_mode,
+            None,
+            None,
+            page_alone,
+            &HashMap::new(),
+            |pos, idx| {
+                self.page_is_landscape(
+                    idx,
+                    rotations
+                        .get(pos)
+                        .copied()
+                        .unwrap_or(crate::rotation_db::Rotation::None),
+                )
+            },
+            |idx| is_spread_pairable_item(self.items.get(idx)),
+        );
         let (cover, placement, eligible) = self.spread_display_composition_policy_for_nav(&nav);
         units
             .iter()
@@ -23677,6 +23708,18 @@ impl App {
             .unwrap_or_else(|| {
                 SpreadDisplayComposition::from_navigation_pages(idx, &[idx]).unwrap()
             })
+    }
+
+    pub(crate) fn slideshow_first_navigation_group(&mut self, nav: &[usize]) -> Vec<usize> {
+        let Some(&idx) = nav.first() else {
+            return Vec::new();
+        };
+        self.slideshow_composition_for_order(nav, idx)
+            .pages_in_reading_order()
+            .iter()
+            .filter(|p| p.role == SpreadPageRole::Navigation)
+            .map(|p| p.idx)
+            .collect()
     }
 
     pub(crate) fn book_target_presentation_demand_for_round(
@@ -37939,7 +37982,11 @@ impl App {
         let music_view_active = fs_idx.is_some_and(|idx| self.fs_music_view_active(idx));
         let continuous_reading =
             fs_idx.is_some_and(|idx| self.continuous_reading_active_for_idx(idx));
-        let nav = build_nav_indices(&self.items, self.viewer_sequence_order());
+        let order = fs_idx.map_or_else(
+            || self.viewer_sequence_order(),
+            |idx| self.viewer_navigation_order(idx),
+        );
+        let nav = build_nav_indices(&self.items, order);
         let nav_position =
             fs_idx.and_then(|idx| nav.iter().position(|candidate| *candidate == idx));
         let pending_thumbs = self
@@ -38134,7 +38181,6 @@ impl App {
         fs_idx: usize,
         mut fs_render_perf: Option<&mut FsRenderPerfRecorder>,
     ) -> FsPageTurnDecision {
-        self.refresh_slideshow_sequence();
         self.harvest_page_dims();
         if self.effective_fullscreen_fit_mode() == FullscreenFitMode::SpecifiedScale {
             self.adopt_retained_pdf_page_metadata(fs_idx);
@@ -48166,6 +48212,10 @@ impl App {
             return;
         }
         // 末尾到達: 設定に従う。
+        self.finish_slideshow_at_end(ctx, cur);
+    }
+
+    pub(crate) fn finish_slideshow_at_end(&mut self, ctx: &egui::Context, cur: usize) {
         match self.settings.slideshow_end_action {
             crate::settings::SlideshowEndAction::Stop => {
                 self.stop_slideshow_playback();
@@ -48231,7 +48281,8 @@ impl App {
                 | Some(GridItem::ZipImage { .. })
                 | Some(GridItem::PdfPage { .. })
         ) {
-            self.begin_slideshow_playback();
+            let sequence_changed = self.begin_slideshow_playback();
+            self.schedule_next_slideshow_after_begin(sequence_changed);
         }
     }
 
@@ -48296,7 +48347,8 @@ impl App {
             continuation,
             crate::app::book_composition_permission::BookDfsContinuation::Slideshow
         ) {
-            self.begin_slideshow_playback();
+            let sequence_changed = self.begin_slideshow_playback();
+            self.schedule_next_slideshow_after_begin(sequence_changed);
         }
     }
 
@@ -48473,12 +48525,7 @@ impl App {
         let now = std::time::Instant::now();
         self.slideshow_next_at = now + self.slideshow_current_wait_duration();
         self.slideshow_anchor_idx = self.fullscreen_idx;
-        if !matches!(
-            self.continuous_reading_scroll_transition,
-            Some(crate::app::ContinuousReadingScrollTransition::AwaitingReanchor { .. })
-        ) {
-            self.continuous_reading_scroll_transition = None;
-        }
+        self.continuous_reading_scroll_transition = None;
     }
 
     fn current_slideshow_frame_ready(
@@ -49106,6 +49153,12 @@ impl App {
         if self.settings.page_turn_animation_enabled {
             if slice.is_none_or(|slice| slice == crate::page_split::PageSlice::Full)
                 && let Some(current) = self.fullscreen_idx
+                && !matches!(
+                    purpose,
+                    crate::app::book_composition_permission::BookTargetPurpose::FirstInBook(Some(
+                        _
+                    ))
+                )
                 && let Some(forward) = self.adjacent_page_turn_direction(current, idx)
             {
                 self.offer_page_turn_with_operation(ctx, idx, forward, operation);
@@ -49168,6 +49221,7 @@ impl App {
                 self.set_fullscreen_page_slice_for_display_unit(slice);
             }
         }
+        let previous_revision = self.slideshow_sequence_revision;
         if let crate::app::book_composition_permission::BookTargetPurpose::FirstInBook(Some(
             round,
         )) = purpose
@@ -49183,7 +49237,9 @@ impl App {
             && !self.fs_exclusive_view.is_depth()
             && !self.page_turn_presentation_pending()
         {
-            self.schedule_next_slideshow_from_now();
+            self.schedule_next_slideshow_after_begin(
+                previous_revision != self.slideshow_sequence_revision,
+            );
         }
     }
 
@@ -116109,3 +116165,6 @@ mod archive_modal_timer_1078_tests {
 #[cfg(all(test, windows))]
 #[path = "ui_fullscreen/shown_viewport_output_1165_tests.rs"]
 mod shown_viewport_output_1165_tests;
+
+#[cfg(test)]
+mod slideshow_fix1_tests;

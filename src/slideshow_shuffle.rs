@@ -80,10 +80,15 @@ pub fn keyed_entries<'a>(
 }
 
 pub fn keyed_items(items: &[GridItem], base: &[usize]) -> Vec<(usize, Key)> {
-    keyed_entries(
-        base.iter()
-            .filter_map(|&idx| items.get(idx).map(|item| (idx, item))),
-    )
+    // Canonical row order keeps duplicate identity stable when a same-generation
+    // filter or Details sort changes the visible subset.
+    let mut keys = vec![None; items.len()];
+    for (idx, key) in keyed_entries(items.iter().enumerate()) {
+        keys[idx] = Some(key);
+    }
+    base.iter()
+        .filter_map(|&idx| keys.get(idx).copied().flatten().map(|key| (idx, key)))
+        .collect()
 }
 
 pub fn key_for_index(items: &[GridItem], base: &[usize], idx: usize) -> Option<Key> {
@@ -135,6 +140,15 @@ pub fn next_round_keyed(
     previous: [Option<Key>; 2],
     spread_size: usize,
 ) -> ShuffleRound {
+    next_round_keyed_with_order(entries, from_seed, seed, previous, spread_size).0
+}
+pub fn next_round_keyed_with_order(
+    entries: &[(usize, Key)],
+    from_seed: u64,
+    seed: u64,
+    previous: [Option<Key>; 2],
+    spread_size: usize,
+) -> (ShuffleRound, Vec<usize>) {
     let mut ranked = entries.to_vec();
     ranked.sort_unstable_by_key(|&(_, key)| (rank(seed, key), key));
     let mut last = [None; 2];
@@ -152,11 +166,14 @@ pub fn next_round_keyed(
         last[slot] = Some(entry.1);
         ranked.push(entry);
     }
-    ShuffleRound {
-        from_seed,
-        seed,
-        last,
-    }
+    (
+        ShuffleRound {
+            from_seed,
+            seed,
+            last,
+        },
+        ranked.into_iter().map(|(idx, _)| idx).collect(),
+    )
 }
 
 pub fn next_round(
@@ -184,6 +201,23 @@ mod tests {
         (0..count)
             .map(|idx| GridItem::Image(format!("folder/{idx}.jpg").into()))
             .collect()
+    }
+
+    #[test]
+    fn shuffle_fix1_duplicate_row_keys_survive_same_generation_filter() {
+        let items = vec![
+            GridItem::Image("same.jpg".into()),
+            GridItem::Image("other.jpg".into()),
+            GridItem::Image("same.jpg".into()),
+        ];
+        assert_eq!(
+            key_for_index(&items, &[0, 1, 2], 2),
+            key_for_index(&items, &[2, 1], 2)
+        );
+        assert_ne!(
+            key_for_index(&items, &[0, 1, 2], 0),
+            key_for_index(&items, &[0, 1, 2], 2)
+        );
     }
 
     #[test]

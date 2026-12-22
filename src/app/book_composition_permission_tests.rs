@@ -2,6 +2,163 @@
 
 use super::*;
 
+/// Finish the real worker replies while keeping handler admission deterministic.
+fn settle_shuffle_permission(env: &mut App, ctx: &egui::Context) {
+    for _ in 0..32 {
+        let state = std::mem::take(&mut env.book_composition_permission.open);
+        let state = match state {
+            OpenPermission::Checking {
+                intent,
+                mut candidates,
+            } => {
+                for candidate in &mut candidates {
+                    if let OpenCandidateState::Checking(receiver) = &candidate.state {
+                        let reply = receiver
+                            .recv_timeout(std::time::Duration::from_secs(30))
+                            .unwrap();
+                        let (sender, receiver) = mpsc::channel();
+                        sender.send(reply).unwrap();
+                        candidate.state = OpenCandidateState::Checking(receiver);
+                    }
+                }
+                OpenPermission::Checking { intent, candidates }
+            }
+            OpenPermission::Idle => return,
+            state => state,
+        };
+        env.book_composition_permission.open = state;
+        ctx.run_pass(egui::RawInput::default(), |ctx| {
+            env.poll_book_presentation_permission(ctx)
+        })
+        .drop_without_applying_deltas();
+    }
+    panic!("Hidden slideshow search failed to terminate after a bounded sequence");
+}
+
+#[test]
+fn slideshow_hidden_search_uses_stills_in_list_and_proposed_round_and_stops_all_hidden() {
+    use crate::grid_item::{GridItem, ThumbnailState};
+    use crate::settings::{SlideshowEndAction, SlideshowOrder, SpreadMode};
+    for random in [false, true] {
+        for all_hidden in [false, true] {
+            let mut env = crate::app::tests::phase_c_support::setup_app();
+            let pdf = env.tmp.path().join("hidden.pdf");
+            std::fs::write(&pdf, b"permission fixture").unwrap();
+            env.items = (0..4)
+                .map(|page_num| GridItem::PdfPage {
+                    pdf_path: pdf.clone(),
+                    page_num,
+                    content_type: None,
+                })
+                .collect();
+            env.items
+                .insert(2, GridItem::Video(env.tmp.path().join("skip.mp4")));
+            env.visible_indices = (0..env.items.len()).collect();
+            env.image_metas = vec![None; env.items.len()];
+            env.thumbnails = vec![ThumbnailState::Pending; env.items.len()];
+            env.items_generation += 1;
+            env.projection_recipe =
+                crate::app::book_materialization::ProjectionRecipe::ExtractedResult(
+                    crate::app::book_materialization::ExtractedSurface::Rating,
+                );
+            env.page_identity_index = std::sync::Arc::new(
+                crate::app::file_type_resume::PreparedPageIdentityIndex::prepare(
+                    &env.items,
+                    Some(&pdf),
+                    env.settings.file_type_visibility.clone(),
+                ),
+            );
+            env.spread_mode = SpreadMode::Single;
+            env.fullscreen_idx = Some(0);
+            env.selected = Some(0);
+            env.settings.slideshow_order = if random {
+                SlideshowOrder::Random
+            } else {
+                SlideshowOrder::List
+            };
+            env.settings.slideshow_end_action = SlideshowEndAction::LoopFolder;
+            env.begin_slideshow_playback();
+            let round = random.then(|| env.next_slideshow_round().unwrap());
+            let order = round
+                .map(|r| env.slideshow_order_for_round(r))
+                .unwrap_or_else(|| env.get_still_image_indices().as_ref().clone());
+            let hidden_target = if random { order[0] } else { order[1] };
+            let survivor = order
+                .iter()
+                .copied()
+                .find(|idx| *idx != hidden_target && *idx != 0)
+                .unwrap();
+            // Hide every page except the expected real destination. This also
+            // makes the all-Hidden case cross the ordinary LoopFolder boundary.
+            let pages: Vec<_> = (0..4)
+                .map(crate::book_composition::fixtures::document_page)
+                .collect();
+            let mut record = BookComposition::new(ReadingDirection::Ltr, pages.clone());
+            record.hidden_pages = env
+                .items
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, item)| {
+                    if let GridItem::PdfPage { page_num, .. } = item {
+                        (all_hidden || idx != survivor).then(|| pages[*page_num as usize].clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let (service, owner) =
+                BookCompositionService::spawn_at(env.tmp.path().join("hidden-data"), None).unwrap();
+            service
+                .save(
+                    crate::book_scope::BookScopeKey::document(&pdf).unwrap(),
+                    PageDomain::Document,
+                    record,
+                )
+                .recv()
+                .unwrap()
+                .status
+                .unwrap();
+            env.install_book_composition_runtime(service);
+            let ctx = egui::Context::default();
+            crate::ui_fullscreen::install_fs_navigator_input_tracking(&ctx);
+            ctx.run_pass(egui::RawInput::default(), |ctx| {
+                if random {
+                    env.complete_book_slideshow_target(
+                        ctx,
+                        hidden_target,
+                        None,
+                        BookTargetPurpose::FirstInBook(round),
+                    );
+                } else {
+                    env.advance_slideshow(ctx, 0);
+                }
+            })
+            .drop_without_applying_deltas();
+            settle_shuffle_permission(&mut env, &ctx);
+            assert_ne!(
+                env.fullscreen_idx,
+                Some(2),
+                "automatic navigation must never open the movie"
+            );
+            if all_hidden {
+                assert!(!env.slideshow_playing);
+                assert_eq!(
+                    env.fullscreen_idx,
+                    Some(0),
+                    "end handling preserves fullscreen"
+                );
+            } else {
+                assert_eq!(env.fullscreen_idx, Some(survivor));
+                assert!(env.slideshow_playing);
+                if let Some(round) = round {
+                    assert_eq!(env.slideshow_shuffle.as_ref().unwrap().seed, round.seed);
+                }
+            }
+            owner.shutdown_and_join();
+        }
+    }
+}
+
 #[test]
 fn composition1669_extracted_absence_is_rechecked_after_sibling_save_and_remove() {
     let mut env = crate::app::tests::phase_c_support::setup_app();
@@ -3602,7 +3759,8 @@ fn slideshow_handler_preserves_selection_and_timer_while_hidden_target_is_qualif
         sync::Arc,
         time::{Duration, Instant},
     };
-    for stop_while_checking in [false, true] {
+    for stop_mode in 0..3 {
+        let stop_while_checking = stop_mode != 0;
         let mut env = crate::app::tests::phase_c_support::setup_app();
         let root = env.tmp.path().join("slideshow-permission.pdf");
         std::fs::write(&root, b"fixture: permission precedes page decode").unwrap();
@@ -3698,6 +3856,9 @@ fn slideshow_handler_preserves_selection_and_timer_while_hidden_target_is_qualif
         env.book_composition_permission.open = OpenPermission::Checking { intent, candidates };
         if stop_while_checking {
             assert!(env.stop_slideshow_playback());
+            if stop_mode == 2 {
+                env.begin_slideshow_playback();
+            }
             ctx.run_pass(egui::RawInput::default(), |ctx| {
                 env.poll_book_presentation_permission(ctx)
             })
@@ -3707,11 +3868,11 @@ fn slideshow_handler_preserves_selection_and_timer_while_hidden_target_is_qualif
                 env.book_composition_permission.open,
                 OpenPermission::Idle
             ));
-            assert_eq!(
-                (env.fullscreen_idx, env.selected, env.slideshow_next_at),
-                (Some(0), Some(0), old_timer)
-            );
-            assert!(!env.slideshow_playing);
+            assert_eq!((env.fullscreen_idx, env.selected), (Some(0), Some(0)));
+            if stop_mode == 1 {
+                assert_eq!(env.slideshow_next_at, old_timer);
+            }
+            assert_eq!(env.slideshow_playing, stop_mode == 2);
         } else {
             deliver.send(hidden_reply).unwrap();
             ctx.run_pass(egui::RawInput::default(), |ctx| {

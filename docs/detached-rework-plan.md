@@ -1466,6 +1466,8 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ### 2026-12-23: §1.1198 ランダム再生の context 所有 (実装中・検証待ち)
 
+- 修正1: `update_active_viewer_context` の mount 直後、先読み・ゲームパッドより前に再生列の更新を置いた。全画面準備と retained shift の poll にあった通常フレームの重複更新は外した。別途 mount して先読みする activation の begin 更新は維持。viewport 述語・生成・配置は変更していない。コンパイル・テストは未実施。
+
 - 対象は `ViewerContextBundle` の playback 状態の交換・fork・park。`SlideshowShuffle` と列の revision を既存の再生状態と同じ context に置く。兄弟の開始・停止・巡の採用では他方の列・cache・revision を変えない。
 - 設計の判断: 全 viewer 共通の再生状態であり、detached 専用の flag / pending ではない。viewport の生成・geometry・focus・配置・host 判定は変更せず、症状を抑える guard / delay / retry は加えない。設計レビューでの判断は [設計 §3](slideshow-shuffle-plan.md#3-状態と寿命) に記載。
 - 合意: field の追加が §2 に反しない構造の追加であることは、設計レビュー (GPT-6.3 Astra、2026-12-23) と設計担当 (ClaudeCode) が同じ判断。実装の独立レビュー・自動検証・実機確認は未実施。

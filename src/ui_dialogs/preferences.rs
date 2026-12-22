@@ -3824,6 +3824,7 @@ impl App {
             prepare_preferences_state_settings_for_commit(&mut state, &mut self.settings);
             let cover_auto_crop_changed = cover_auto_crop_changed(&self.settings, &state.settings);
             self.install_preferences_settings(state.settings);
+            self.refresh_slideshow_sequence();
             if old_thumb_container_icon_kinds != self.settings.thumb_container_icon_kinds {
                 let new = self.settings.thumb_container_icon_kinds;
                 let turned_off = crate::grid_item::ContainerIconKinds {

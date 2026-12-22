@@ -757,8 +757,7 @@ impl App {
         .collect();
         let pairing_origins = if surface == ScriptInputSurface::Viewer {
             (
-                self.spread_shift
-                    .anchor_idx()
+                self.spread_shift_anchor_idx()
                     .and_then(|idx| self.items.get(idx))
                     .map(item_identity),
                 self.spread_step
@@ -843,8 +842,7 @@ impl App {
                 .canonical_reading_direction()
                 .unwrap_or(self.reading_direction),
             pairing_origins: (
-                self.spread_shift
-                    .anchor_idx()
+                self.spread_shift_anchor_idx()
                     .and_then(|idx| self.items.get(idx))
                     .map(item_identity),
                 self.spread_step

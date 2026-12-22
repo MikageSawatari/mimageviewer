@@ -383,7 +383,6 @@ impl App {
     }
 
     pub(crate) fn poll_retained_shift_readoption(&mut self, ctx: &egui::Context) {
-        self.refresh_slideshow_sequence();
         let RetainedReadoption::Reading {
             mut restore,
             started_at,

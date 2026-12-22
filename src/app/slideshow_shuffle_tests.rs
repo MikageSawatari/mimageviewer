@@ -17,6 +17,197 @@ fn sequence_items(app: &App) -> Vec<GridItem> {
         .collect()
 }
 
+fn ready_pages(ctx: &egui::Context, count: usize) -> AppTestEnvForTest {
+    let mut app = ready(ctx);
+    app.settings.page_turn_animation_enabled = false;
+    app.items = (0..count)
+        .map(|idx| GridItem::Image(PathBuf::from(format!("c:/page-turn/{idx}.png"))))
+        .collect();
+    app.visible_indices = (0..count).collect();
+    app.bump_items_generation();
+    app.page_identity_index =
+        Arc::new(super::file_type_resume::PreparedPageIdentityIndex::prepare(
+            &app.items,
+            None,
+            Default::default(),
+        ));
+    app.thumbnails = vec![ThumbnailState::Pending; count];
+    app.image_metas = vec![None; count];
+    for idx in 0..count {
+        let pixels = Arc::new(egui::ColorImage::filled([80, 120], egui::Color32::WHITE));
+        let tex = ctx.load_texture(
+            format!("shuffle-page-{idx}"),
+            (*pixels).clone(),
+            Default::default(),
+        );
+        app.fs_cache.insert(
+            idx,
+            FsCacheEntry::Static {
+                pdf_metadata: None,
+                pdf_rerender_failures: Vec::new(),
+                tex,
+                pixels,
+                source_dims: Some([80, 120]),
+                load_seq: 1,
+                animation: crate::fs_animation::StaticAnimationState::Still,
+            },
+        );
+        app.record_page_dims_for_spread(idx, (80, 120));
+    }
+    app
+}
+
+fn current_navigation_pages(app: &mut App) -> Vec<usize> {
+    let current = app.fullscreen_idx.expect("current slideshow page");
+    app.resolve_visible_spread_presentation_in_reading_order(current)
+        .map(|pages| {
+            pages
+                .into_iter()
+                .filter(|page| page.role == crate::ui_fullscreen::SpreadPageRole::Navigation)
+                .map(|page| page.idx)
+                .collect()
+        })
+        .unwrap_or_else(|| vec![current])
+}
+
+#[test]
+fn slideshow_shuffle_actual_spread_advance_from_every_position_visits_all_pages_once() {
+    for count in [2, 3, 5] {
+        for mode in [
+            SpreadMode::Ltr,
+            SpreadMode::Rtl,
+            SpreadMode::LtrCover,
+            SpreadMode::RtlCover,
+        ] {
+            for final_cover in [false, true] {
+                for start in 0..count {
+                    let ctx = egui::Context::default();
+                    let mut app = ready_pages(&ctx, count);
+                    app.spread_mode = mode;
+                    app.settings.final_cover_spread_enabled = final_cover;
+                    app.settings.slideshow_end_action = crate::settings::SlideshowEndAction::Stop;
+                    app.fullscreen_idx = Some(start);
+                    app.begin_slideshow_playback();
+                    assert_eq!(app.fullscreen_idx, Some(start));
+                    let mut displayed = Vec::new();
+                    for _ in 0..count + 1 {
+                        if !app.slideshow_playing {
+                            break;
+                        }
+                        displayed.extend(current_navigation_pages(&mut app));
+                        let current = app.fullscreen_idx.unwrap();
+                        app.advance_slideshow(&ctx, current);
+                    }
+                    assert!(
+                        !app.slideshow_playing,
+                        "count={count} mode={mode:?} start={start} final_cover={final_cover}"
+                    );
+                    displayed.sort_unstable();
+                    assert_eq!(
+                        displayed,
+                        (0..count).collect::<Vec<_>>(),
+                        "mode={mode:?} start={start} final_cover={final_cover}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn slideshow_shuffle_actual_auto_advance_runs_three_complete_rounds() {
+    let ctx = egui::Context::default();
+    let mut app = ready_pages(&ctx, 5);
+    app.settings.slideshow_end_action = crate::settings::SlideshowEndAction::LoopFolder;
+    app.fullscreen_idx = Some(3);
+    app.begin_slideshow_playback();
+    let mut previous_last = None;
+    for _ in 0..3 {
+        let seed = app.slideshow_shuffle.as_ref().unwrap().seed;
+        let order = app.viewer_sequence_order().to_vec();
+        assert_ne!(previous_last, order.first().copied());
+        let mut displayed = Vec::new();
+        for &expected in &order {
+            assert_eq!(app.fullscreen_idx, Some(expected));
+            displayed.push(app.fullscreen_idx.unwrap());
+            app.advance_slideshow(&ctx, expected);
+        }
+        displayed.sort_unstable();
+        assert_eq!(displayed, vec![0, 1, 2, 3, 4]);
+        assert_ne!(app.slideshow_shuffle.as_ref().unwrap().seed, seed);
+        previous_last = order.last().copied();
+        assert!(app.slideshow_playing);
+    }
+}
+
+#[test]
+fn slideshow_shuffle_toggle_then_immediate_arrow_uses_new_sequence_in_handler() {
+    use crate::ui_fullscreen::FsPageNav;
+    for mode in [SpreadMode::Single, SpreadMode::Ltr, SpreadMode::LtrCover] {
+        let ctx = egui::Context::default();
+        let mut app = ready_pages(&ctx, 5);
+        app.spread_mode = mode;
+        app.fullscreen_idx = Some(3);
+        app.toggle_fullscreen_slideshow(3);
+        let order = app.viewer_sequence_order().to_vec();
+        let navigation = app.spread_page_nav_for_indices(&order, 3, 1);
+        let expected = match navigation {
+            FsPageNav::Target(idx) => idx,
+            FsPageNav::Delta(delta) => {
+                crate::ui_helpers::adjacent_idx_in_order(&order, 3, delta).unwrap()
+            }
+            other => panic!("unexpected immediate arrow: {other:?}"),
+        };
+        app.handle_fs_navigation(&ctx, false, false, None, None, None, navigation, None, 3);
+        assert_eq!(app.fullscreen_idx, Some(expected));
+        app.toggle_fullscreen_slideshow(expected);
+        assert!(!app.slideshow_playing);
+        assert_eq!(app.fullscreen_idx, Some(expected));
+        assert_eq!(
+            app.viewer_navigation_order(expected),
+            app.current_reader_order()
+        );
+    }
+}
+
+#[test]
+fn slideshow_shuffle_prepared_next_unit_and_depth_target_match_actual_advance() {
+    let ctx = egui::Context::default();
+    let mut app = ready_pages(&ctx, 5);
+    app.fullscreen_idx = Some(3);
+    app.begin_slideshow_playback();
+    let context = app.edit_request_owner_context();
+    app.fs_exclusive_view = crate::fs_exclusive_view::FsExclusiveView::Depth(
+        crate::depth_parallax::DepthViewState::new(context),
+    );
+    assert!(app.depth_slideshow_prefetch_active());
+    let order = app.viewer_sequence_order().to_vec();
+    for (position, &current) in order.iter().enumerate() {
+        app.paged_display_prefetch_targets(current, 1, 0)
+            .expect("installed prefetch units");
+        app.prepare_final_demand_topologies();
+        let prefetched = app
+            .next_final_prepare_occurrences(current)
+            .map(|pages| pages.into_iter().map(|page| page.idx).collect::<Vec<_>>());
+        if let Some(&next) = order.get(position + 1) {
+            assert_eq!(prefetched, Some(vec![next]));
+            assert_eq!(
+                app.slideshow_next_target(current),
+                SlideshowNextTarget::InItems { idx: next }
+            );
+            assert_eq!(app.depth_next_target(next).idx, next);
+            app.advance_slideshow(&ctx, current);
+            assert_eq!(app.fullscreen_idx, Some(next));
+        } else {
+            assert_eq!(prefetched, None);
+            assert_eq!(
+                app.slideshow_next_target(current),
+                SlideshowNextTarget::Other
+            );
+        }
+    }
+}
+
 #[test]
 fn slideshow_shuffle_folder_entry_preserves_discovery_explicit_leaf_and_book_order() {
     let ctx = egui::Context::default();
@@ -375,6 +566,30 @@ fn slideshow_shuffle_manual_and_timer_share_still_order_media_use_listing() {
     }
 }
 
+#[cfg(all(windows, feature = "test-script"))]
+#[test]
+fn slideshow_shuffle_script_media_boundaries_follow_manual_listing_navigation() {
+    let ctx = egui::Context::default();
+    let mut app = ready(&ctx);
+    app.items
+        .push(GridItem::Video("c:/page-turn/video.mp4".into()));
+    app.items
+        .push(GridItem::Audio("c:/page-turn/audio.mp3".into()));
+    app.visible_indices.extend([4, 5]);
+    app.items_generation += 1;
+    app.begin_slideshow_playback();
+    for (media, has_next) in [(4, true), (5, false)] {
+        app.fullscreen_idx = Some(media);
+        let snapshot = app.test_script_snapshot(&ctx);
+        assert!(snapshot.has_previous_page, "media={media}");
+        assert_eq!(snapshot.has_next_page, has_next, "media={media}");
+        assert_eq!(
+            app.viewer_navigation_order(media),
+            app.current_reader_order()
+        );
+    }
+}
+
 #[test]
 fn slideshow_shuffle_round_adopts_only_current_playback_seed() {
     let ctx = egui::Context::default();
@@ -428,23 +643,32 @@ fn slideshow_shuffle_context_mount_and_stop_do_not_invalidate_sibling() {
     };
     let a = app.build_window_context_for_test(11981, |app| configure(app, 0));
     let b = app.build_window_context_for_test(11982, |app| configure(app, 2));
-    let (seed, order, revision) = app.with_window_context_for_test(b, |app| {
-        (
-            app.slideshow_shuffle.as_ref().unwrap().seed,
-            app.viewer_sequence_order().to_vec(),
-            app.slideshow_sequence_revision,
-        )
-    });
+    let (seed, order, revision, generation, navigation) =
+        app.with_window_context_for_test(b, |app| {
+            (
+                app.slideshow_shuffle.as_ref().unwrap().seed,
+                app.viewer_sequence_order().to_vec(),
+                app.slideshow_sequence_revision,
+                app.items_generation,
+                app.get_nav_indices(),
+            )
+        });
     app.with_window_context_for_test(a, |app| {
         let round = app.next_slideshow_round().unwrap();
         app.adopt_slideshow_round(round);
-        app.retire_slideshow_playback();
+        let current = app.fullscreen_idx;
+        app.pause_mounted_background_work_keep_current_frame();
+        assert!(!app.slideshow_playing);
+        assert!(app.slideshow_shuffle.is_none());
+        assert_eq!(app.fullscreen_idx, current);
     });
     app.with_window_context_for_test(b, |app| {
         assert!(app.slideshow_playing);
         assert_eq!(app.slideshow_shuffle.as_ref().unwrap().seed, seed);
         assert_eq!(app.viewer_sequence_order(), order);
         assert_eq!(app.slideshow_sequence_revision, revision);
+        assert_eq!(app.items_generation, generation);
+        assert!(Arc::ptr_eq(&navigation, &app.get_nav_indices()));
     });
 }
 

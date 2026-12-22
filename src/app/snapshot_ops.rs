@@ -3715,7 +3715,33 @@ impl App {
             });
         // P2-2 fix: 全 entry を対象に巡回 (= Ctrl+↑↓ と同じ semantics)
         let current_owner = self.snapshot_slideshow_outer_anchor(current_owner);
-        let next = self.snapshot_next_arrow_entry(current_owner, forward);
+        let mut next = self.snapshot_next_arrow_entry(current_owner, forward);
+        // Random playback already consumed the root's still leaves. Crossing a media
+        // leaf would restart that same root sequence instead of advancing outward.
+        // Media owners reached by a separate operation retain their released routing.
+        let skip_media = self.slideshow_shuffle.is_some()
+            && current_owner
+                .and_then(|index| self.snapshot.as_ref()?.items.get(index))
+                .is_some_and(|entry| {
+                    !matches!(
+                        entry.kind,
+                        crate::snapshot::SnapshotEntryKind::Video
+                            | crate::snapshot::SnapshotEntryKind::Audio
+                    )
+                });
+        while skip_media
+            && next
+                .and_then(|index| self.snapshot.as_ref()?.items.get(index))
+                .is_some_and(|entry| {
+                    matches!(
+                        entry.kind,
+                        crate::snapshot::SnapshotEntryKind::Video
+                            | crate::snapshot::SnapshotEntryKind::Audio
+                    )
+                })
+        {
+            next = self.snapshot_next_arrow_entry(next, forward);
+        }
         if let Some(idx) = next {
             // スライドショー自動送りも fullscreen から holdover を取って呼ばれるので、直接 open
             // 後は nav lock を解除する (= 手動 Ctrl+↑↓ と共有の wrapper、Codex follow-up)。
@@ -3853,6 +3879,55 @@ mod tests {
         assert_eq!(app.snapshot_slideshow_outer_anchor(Some(3)), Some(3));
         app.retire_slideshow_playback();
         assert_eq!(app.snapshot_slideshow_outer_anchor(Some(0)), Some(0));
+    }
+
+    #[test]
+    fn random_snapshot_repeated_advance_passes_media_and_finishes_next_folder() {
+        let mut app = test_app_with_items(Vec::new());
+        let root = app.tmp.path().join("random-snapshot");
+        let child = root.join("D");
+        std::fs::create_dir_all(&child).unwrap();
+        let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([80, 90, 100, 255]));
+        let a = root.join("A.png");
+        let b = root.join("B.png");
+        let d = child.join("D.png");
+        for path in [&a, &b, &d] {
+            image.save(path).unwrap();
+        }
+        let video = root.join("V.mp4");
+        std::fs::write(&video, []).unwrap();
+        app.items = vec![
+            GridItem::Image(a.clone()),
+            GridItem::Image(b.clone()),
+            GridItem::Video(video),
+            GridItem::Folder(child.clone()),
+        ];
+        app.thumbnails = vec![ThumbnailState::Pending; 4];
+        app.image_metas = vec![None; 4];
+        app.visible_indices = vec![0, 1, 2, 3];
+        app.current_folder = Some(root);
+        app.activate_snapshot(SnapshotSourceLabel::Mixed);
+        drain_snapshot_identity_preparation(&mut app);
+        app.fullscreen_idx = Some(0);
+        app.spread_mode = SpreadMode::Single;
+        app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
+        app.settings.slideshow_end_action = crate::settings::SlideshowEndAction::NextFolder;
+        app.begin_slideshow_playback();
+        let ctx = egui::Context::default();
+        let mut displayed = Vec::new();
+        for _ in 0..8 {
+            if !app.slideshow_playing {
+                break;
+            }
+            displayed.push(app.snapshot_current_fullscreen_path().expect("landed page"));
+            let current = app.fullscreen_idx.unwrap();
+            app.advance_slideshow(&ctx, current);
+            app.finish_snapshot_entry_scan_for_test();
+            drain_snapshot_identity_preparation(&mut app);
+        }
+        assert!(!app.slideshow_playing, "outer progression must terminate");
+        assert_eq!(displayed, vec![a, b, d]);
+        assert_eq!(app.current_folder.as_ref(), Some(&child));
     }
 
     #[test]

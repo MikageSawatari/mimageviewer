@@ -1364,11 +1364,12 @@ mod tests {
             .map(|row| row.key.as_str())
             .collect::<HashSet<_>>();
         assert_eq!(rows.len(), keys.len());
+        assert!(keys.contains("slideshow_order"));
         let (export, issues) = project(capture_export(&settings));
         assert!(issues.is_empty(), "{issues:?}");
-        assert_eq!(export.len(), 200); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one transferable video preference; §1.1141 adds video_speed_cycle; §1.1079 adds thumb_video_hover_preview; §1.1069 adds fullscreen_manual_nav_advance_backward; §1.1162 adds music_bass_analysis.
+        assert_eq!(export.len(), 201); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one transferable video preference; §1.1141 adds video_speed_cycle; §1.1079 adds thumb_video_hover_preview; §1.1069 adds fullscreen_manual_nav_advance_backward; §1.1162 adds music_bass_analysis.
         assert_eq!(STAGE1_MARKED_ANCHORS.len(), 74); // §1.1141 adds video_speed_cycle; §1.1079 marks thumb_video_hover_preview; §1.1069 marks all three manual edge settings; §1.1162 marks music_bass_analysis.
-        assert_eq!(rows.len(), 260); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one writable MCP row; §1.1141 adds video_speed_cycle; §1.1079 adds thumb_video_hover_preview; §1.1069 adds fullscreen_manual_nav_advance_backward; §1.1162 adds music_bass_analysis.
+        assert_eq!(rows.len(), 261); // §1.1132 adds fullscreen_progress_style; §1.1147 adds one writable MCP row; §1.1141 adds video_speed_cycle; §1.1079 adds thumb_video_hover_preview; §1.1069 adds fullscreen_manual_nav_advance_backward; §1.1162 adds music_bass_analysis.
         for key in export.keys() {
             assert!(keys.contains(key.as_str()), "{key}");
         }

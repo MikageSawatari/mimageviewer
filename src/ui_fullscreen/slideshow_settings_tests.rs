@@ -181,7 +181,7 @@ fn slideshow_settings_root_entry_end_choice_and_keyboard_persist_without_resched
     {
         let mut fonts_ready = false;
         let mut harness = crate::test_ui::builder()
-            .with_size(egui::vec2(1093.0, 614.0))
+            .with_size(egui::vec2(1093.0, 740.0))
             .build_ui(|root| {
                 let ctx = root.ctx().clone();
                 if !fonts_ready {
@@ -209,7 +209,7 @@ fn slideshow_settings_root_entry_end_choice_and_keyboard_persist_without_resched
     // A focused slider receives keyboard changes through the same rendering/action boundary.
     let ctx = egui::Context::default();
     crate::ui_fonts::configure_fonts(&ctx);
-    let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0, 614.0));
+    let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0, 740.0));
     for _ in 0..4 {
         frame(&mut app, &ctx, viewport, vec![]);
     }
@@ -337,7 +337,11 @@ fn slideshow_settings_header_and_back_stay_fixed_when_body_scrolls() {
     app.fs_overflow_panel_state = FsOverflowPanelState::Slideshow;
     let ctx = egui::Context::default();
     crate::ui_fonts::configure_fonts(&ctx);
-    for size in [egui::vec2(1093.0, 614.0), egui::vec2(1093.0, 300.0)] {
+    for size in [
+        egui::vec2(1093.0, 740.0),
+        egui::vec2(1093.0, 614.0),
+        egui::vec2(1093.0, 300.0),
+    ] {
         let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
         let panel = fs_overflow_panel_rect(viewport, FsOverflowPanelState::Slideshow).unwrap();
         for _ in 0..4 {
@@ -352,7 +356,7 @@ fn slideshow_settings_header_and_back_stay_fixed_when_body_scrolls() {
         assert!(panel.contains_rect(back));
         assert!(before.inner.top() >= back.bottom());
         before.assert_height(
-            if size.y > 400.0 {
+            if size.y > 700.0 {
                 HeightExpectation::Fits
             } else {
                 HeightExpectation::Scrolls
@@ -378,7 +382,7 @@ fn slideshow_settings_header_and_back_stay_fixed_when_body_scrolls() {
         for _ in 0..35 {
             frame(&mut app, &ctx, viewport, vec![]);
         }
-        if size.y < 400.0 {
+        if size.y < 700.0 {
             layout(&ctx).assert_scrolled_to_end(before, ctx.pixels_per_point());
         }
         assert_eq!(

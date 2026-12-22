@@ -47599,7 +47599,8 @@ impl App {
             deferred.viewer_adoption,
         );
         if deferred.resume_slideshow {
-            self.begin_slideshow_playback();
+            let sequence_changed = self.begin_slideshow_playback();
+            self.schedule_next_slideshow_after_begin(sequence_changed);
         }
     }
 
@@ -51214,7 +51215,6 @@ impl App {
     }
 
     fn close_page_overview_if_reader_order_changed(&mut self) {
-        self.refresh_slideshow_sequence();
         let changed = self.page_overview.session().is_some_and(|session| {
             session.view().projection.reader_order().as_slice()
                 != crate::ui_helpers::still_image_display_indices(
@@ -69126,7 +69126,8 @@ impl App {
 
             // スライドショー NextFolder の着地: 静止画を開けたのでスライドショーを再開。
             if resume_slideshow {
-                self.begin_slideshow_playback();
+                let sequence_changed = self.begin_slideshow_playback();
+                self.schedule_next_slideshow_after_begin(sequence_changed);
             }
 
             self.restore_folder_navigation_video_tile(ctx, new_idx, restore_video_tile);
@@ -76651,6 +76652,7 @@ impl App {
             cleanup_output,
         ) = self
             .with_active_viewer_context(|app| {
+                app.refresh_slideshow_sequence();
                 let mut close_results = close_return::ViewerCloseResults::default();
                 // 閉じる判定に使う識別子は **gamepad を配る前**に取る。Back は viewer を
                 // 閉じ得るので、配った後に読むと閉じた後の値になる。
@@ -83512,6 +83514,7 @@ impl App {
             self.visible_indices = (0..self.items.len()).collect();
             self.details_thumb_suppression_applied = false;
             self.details_order.clear();
+            self.refresh_slideshow_sequence();
             self.close_page_overview_if_reader_order_changed();
             self.viewer_navigation_caches.invalidate();
             self.finish_visible_selection(selection_policy);
@@ -83539,6 +83542,7 @@ impl App {
                 .unwrap_or_default();
             self.details_thumb_suppression_applied = false;
             self.details_order.clear();
+            self.refresh_slideshow_sequence();
             self.close_page_overview_if_reader_order_changed();
             self.viewer_navigation_caches.invalidate();
             if !self.checked.is_empty() {
@@ -83806,6 +83810,11 @@ impl App {
             }
         } else {
             self.details_order.clear();
+        }
+        if self.settings.grid_view_mode != crate::settings::GridViewMode::Details
+            || preserve_rating_details_order
+        {
+            self.refresh_slideshow_sequence();
         }
         self.close_page_overview_if_reader_order_changed();
         self.viewer_navigation_caches.invalidate();
@@ -84740,7 +84749,7 @@ impl App {
     ) {
         let previous_reader_order = self
             .spread_step
-            .map(|_| self.reader_order_for_view_mode(previous_mode).to_vec());
+            .map(|_| self.viewer_sequence_order().to_vec());
         self.grid_scroll.renew_session();
         self.details_thumb_suppression_applied = false;
         // A bounded thumbnail request cannot complete the full details request.
