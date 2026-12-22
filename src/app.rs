@@ -105468,9 +105468,24 @@ impl App {
     /// per page, including the preparing-upscale suffix used by display keys.
     fn current_normal_final_keys(
         &self,
-        pages: impl IntoIterator<Item = usize>,
+        pages: impl IntoIterator<Item = (usize, Option<sana_colorize::AiColorizeConditions>)>,
     ) -> std::collections::HashSet<FinalCompositeKey> {
-        let identities: HashMap<_, _> = pages
+        // Avoid hashing or interning pages that have no retainable Applied input.
+        let candidates: HashMap<_, _> = pages
+            .into_iter()
+            .filter(|(_, conditions)| conditions.is_some())
+            .collect();
+        let retained_pages: std::collections::HashSet<_> = self
+            .final_composite_cache
+            .iter()
+            .filter_map(|(key, entry)| {
+                let conditions = *candidates.get(&key.edit_key.idx)?;
+                entry
+                    .retains_ai_colorize_input(conditions)
+                    .then_some(key.edit_key.idx)
+            })
+            .collect();
+        let identities: HashMap<_, _> = retained_pages
             .into_iter()
             .map(|idx| {
                 let params = self.effective_params(idx);
@@ -105518,7 +105533,7 @@ impl App {
         idx: usize,
         conditions: Option<sana_colorize::AiColorizeConditions>,
     ) {
-        let current_normal = self.current_normal_final_keys([idx]);
+        let current_normal = self.current_normal_final_keys([(idx, conditions)]);
         self.adjustment_cache.remove(&idx);
         self.invalidate_compare_prepared_for_idx(idx);
         self.cancel_final_effects_for_idx_with_reason(
@@ -105660,7 +105675,11 @@ impl App {
                 )
             })
             .collect();
-        let current_normal = self.current_normal_final_keys(policies.keys().copied());
+        let current_normal = self.current_normal_final_keys(
+            policies
+                .iter()
+                .filter_map(|(&idx, &(only, conditions, _))| only.then_some((idx, conditions))),
+        );
         let keep_ai = |idx: usize| policies.get(&idx).is_some_and(|p| p.2);
         // Preserve the existing thumbnail/compare invalidation contract.
         self.adjustment_cache.clear();

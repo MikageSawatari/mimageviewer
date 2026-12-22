@@ -224,3 +224,48 @@ fn ai_colorize_exact_material_observers_hash_once_with_many_stale_entries() {
     assert!(app.exact_complete_final_composite_entry(0).is_some());
     assert_eq!(hash_calls(), 1);
 }
+
+#[test]
+fn ai_colorize_retention_without_candidate_skips_key_hashing() {
+    // None policy, no entry, non-Applied, incomplete and different inference
+    // input must be rejected before hashing or current_edit_result_key.
+    for case in 0..5 {
+        let ctx = egui::Context::default();
+        let (mut app, _service, key) = fixture(&ctx, 0, true, true);
+        let conditions = AiColorizeConditions::from_params(app.effective_params(0));
+        let entry = app.final_composite_cache.get_mut(&key).unwrap();
+        entry.ai_colorize_conditions = conditions;
+        let policy = if case == 0 { None } else { conditions };
+        if case == 2 {
+            entry.ai_colorize = EntryAiColorize::NotApplicable;
+        }
+        if case == 3 {
+            entry.complete = false;
+        }
+        if case == 4 {
+            entry.ai_colorize_conditions = None;
+        }
+        if case == 1 {
+            app.final_composite_cache.remove(&key);
+        }
+        reset_hash_calls();
+        assert!(
+            app.current_normal_final_keys([(0, policy), (usize::MAX, conditions)])
+                .is_empty()
+        );
+        assert_eq!(hash_calls(), 0, "case={case}");
+    }
+    let ctx = egui::Context::default();
+    let (mut app, _service, key) = fixture(&ctx, 0, true, true);
+    let conditions = AiColorizeConditions::from_params(app.effective_params(0));
+    app.final_composite_cache
+        .get_mut(&key)
+        .unwrap()
+        .ai_colorize_conditions = conditions;
+    reset_hash_calls();
+    assert!(
+        app.current_normal_final_keys([(0, conditions), (0, conditions)])
+            .contains(&key)
+    );
+    assert_eq!(hash_calls(), 1, "retainable page hashes once");
+}

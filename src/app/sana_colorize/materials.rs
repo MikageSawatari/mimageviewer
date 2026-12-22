@@ -89,6 +89,16 @@ impl App {
         &self,
         idx: usize,
     ) -> Option<Arc<AiColorizeResult>> {
+        let entry = self.reusable_ai_colorize_entry(idx)?;
+        match &entry.ai_colorize {
+            EntryAiColorize::Applied(result) => Some(Arc::clone(result)),
+            _ => None,
+        }
+    }
+
+    /// Proxy pixels, Reuse and the continuous waiting display share one admission
+    /// and identity boundary. This lookup does not make an old full output current.
+    fn reusable_ai_colorize_entry(&self, idx: usize) -> Option<&FinalCompositeEntry> {
         let params = self.effective_params(idx);
         if self.post_filter_bypassed
             || !params.colorize.is_enabled()
@@ -131,10 +141,31 @@ impl App {
                 .min_by_key(|(key, _)| (key.params_hash, key.bg))
                 .map(|(key, entry)| (*key, entry))
         })?;
-        match &entry.ai_colorize {
-            EntryAiColorize::Applied(result) => Some(Arc::clone(result)),
-            _ => None,
+        Some(entry)
+    }
+
+    /// Display only while another continuous page owns the processing slot.
+    /// Never observe this material as a processed transition or completion.
+    pub(crate) fn continuous_waiting_colorize_material(
+        &self,
+        idx: usize,
+    ) -> Option<crate::gpu_lanczos::FullscreenPaintResource> {
+        if !self.colorize_display_requires_final_effect(idx) {
+            return None;
         }
+        let entry = self.reusable_ai_colorize_entry(idx)?;
+        if !entry.colorize_input_only {
+            return None;
+        }
+        Some(
+            self.fs_resource_for_accepted_texture(
+                idx,
+                entry.texture.clone(),
+                crate::source_coverage::SourceCoverage::FullSource,
+                entry.display_basis,
+            )
+            .with_page_material_kind(crate::gpu_lanczos::FullscreenPageMaterialKind::Provisional),
+        )
     }
 }
 

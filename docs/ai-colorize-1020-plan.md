@@ -1535,6 +1535,36 @@ v6.5 へ一度取り込んだが、本体 lib の全件で既存の 9 件が失�
 
 まれな失敗は既定の割り切り (回復の仕組みは足さない)。
 
+
+### 15.9 連結読みの作り直し待ちの表示 (§1.1195、2026-12-23)
+
+v6.6 向け実装。利用者は v6.5.0 インストーラ版で、横連結の標準 AI 着色の混ぜ具合を
+ドラッグすると画像と「読込中」が交互に出ると報告。コードの読みでは、確定時に全ページの
+旧 Applied が `colorize_input_only` となり、1 フレーム 1 ページの処理枠を取れないページは
+transition と通常素材の照会がともに None、サムネも禁止されるため「読込中」になる。
+修正前は下記の 3 ページ描画テストで、枠外 2 ページの素材数と「読込中」なしの期待が満たされない。
+
+- 規則: 枠外の else の最後だけ、代役・Reuse と共通の `reusable_ai_colorize_entry` が選ぶ
+  保持済み Applied の full 素材を Provisional として描く。受付・条件・edit_key・bg・texture の
+  同一性を共有する。新しい画素や upload、状態・タイマー、transition への観測は追加しない。
+  モデル変更や保持なしの場合は従来どおり。current・完了・コピー・書き出しの照会は変えない。
+- 案の比較: else でも代役を作る案 1 は可視枚数分の合成と upload で処理枠を迂回するため不採用。
+  採用した案 2 は処理枠が回るまで旧 full を描き、枠を取ったページだけ今の値の代役を作る。
+  ドラッグ中に他ページが旧値のままである既存の挙動は変更しない。操作のモーダル化は不要。
+- 進行・記録: 保持素材は processed cache の hit にせず、既存の deferred / unresolved による
+  再描画を維持する。枠は未処理ページへ順に回り、新しい完成品の insert で旧 entry が退去する。
+  trace と painted_sources は実際に描いた texture と Provisional を渡す。優先度公開は素材の照会前の
+  既存経路を保ち、統計は既存の完全一致照会のままで旧値を今の統計にしない。
+- §1.1194 再レビュー P3: `current_normal_final_keys` は保持条件 None と保持候補なしを先に除き、
+  残す候補のあるページだけ edit_key と通常版 hash を計算する。分類の規則は維持する。
+- テスト追加: `continuous_colorize_standard_commit_draws_waiting_full_material_and_advances_one_page`
+  (横・縦、単ページの連結・見開きの連結、3 ページ、実描画と再描画要求、1 枚ずつ代役、
+  Reuse の CPU 合成と cache insert による完了配送、全ページ完成・旧 entry 退去、current/完了は false)、
+  `continuous_colorize_model_change_does_not_draw_old_full_material`、
+  `ai_colorize_retention_without_candidate_skips_key_hashing` (候補なし 0 回、候補ありは重複ページでも 1 回)。
+  GPU・製品 exe は使用しない headless テスト。関連テスト 1,515 件が成功 (2026-12-23)。実機は未確認。
+
+
 ## §1.1055・§1.1056 (2026-12-12)
 
 - 利用者の「取得後も白黒」という報告の原因は未確定。コードで見つかった案内不足と、AI アップスケール・ノイズ除去を使わない場合に着色の状態描画へ到達しない呼び出し条件を修正する。
