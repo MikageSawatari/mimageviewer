@@ -12,6 +12,17 @@
 
 ---
 
+## v6.5.0 (公開作業 2026-12-22)
+
+- **対象**: マニュアルに質問する (§1.1124)・AI 着色 V6 (§1.1156)・先頭から前の本へ戻る (§1.1069)・動画のサムネイルのホバー再生 (§1.1079)・閲覧の窓の間もメインを最小化のまま (§1.1119)・音声の全曲解析の負荷 (§1.1162)・ほか §1.1165〜§1.1169 と「このページの色味」の行の修正 (CHANGELOG の v6.5.0、利用者が 12-22 に承認)。
+- **配布ビルドの入力**: master `1e336898f`。`dc8e49fd0` (版番号 6.5.0・サイトマップ 229 URL・「重要な変更点」の追加とスナップショット 4 枚) の上に、build-dist の警告の検査で止まった「このページの色味」の行のテストの何もしない `drop` 1 件 (`dropping_copy_types`) を消した 1 コミット。製品のコードは `dc8e49fd0` と同じ。
+- **依存**: 上げていない。`check-dependency-updates.ps1` (12-22) で FFmpeg・LibRaw・ONNX Runtime・DirectML・VST3 SDK・Rust は最新。PDFium は chromium/8218 が出ている (手元は 8206)、egui 一式 0.38.1・クレート 32 件・mIV Sound の上流 v0.23.0 とともに公開日には上げず見送り。Cargo.lock は v6.4.0 から差あり (機能追加に伴うもの)。VST3 host は v6.4.0 から変更なし (`git diff v6.4.0 HEAD -- crates/vst3-host` は空)。
+- **panic.log**: `check-panic-log.ps1` は 18 種 55 件すべてに処理が記録済みで OK。
+- **ReleaseChecks (サブ PC の Claude が実行、2026-12-16 の常設の了承)**: キット `relcheck-dc8e49fd0-20261222-014655` (manifest `fb79bd27217e2fc7b48bbce64d9eab0ff82c18b82490085d1e3b1934ef58ff17`)。キットを作る前に、relcheck root の `vendor\vlm-worker\mimageviewer-vlm.exe` が古く `prepare-portable-smoke.ps1` が止まったため、メイン PC の vendor の現行品に入れ替えた。1 回目の事前確認は NOT_READY (サブ PC の Claude の報告: エクスプローラーの「システム トレイ オーバーフロー ウィンドウ」が前面を取り続けた)。利用者がサブ PC で通知を止めて小窓を閉じ、サブ PC の Claude に直接「閉じた。流して」と伝えて 2 回目を流した。事前確認 READY。本番 run `release-checks-20261222-034110-30d9962f` は PASS_WITH_WARNINGS (終了コード 0)、メイン PC の `Receive-ReleaseCheckResult.ps1` で照合済み。perf 以外の 7 ケース PASS (更新の頻度 0/s、トレイを閉じるケースは 0.33/s・0.20/s)。perf の 2 ケースは p95 32.0 ms、100 ms 超の gap は起動直後の最初のフレームの 1 件ずつ (known-startup-first-frame、上限 500 ms 以内)、説明のつかない gap 0。pre_grid の p50/p95/max は cached 0.168 / 0.218 / 10.518 ms、uncached 0.167 / 0.213 / 2.552 ms。警告は drawn <16 ms の比率 0% (これまでと同じ)。cached の pre_grid の最大 10.518 ms は 12-21 の `daf80a15c` (1.2675 ms) より大きい (サブ PC の Claude の報告、p50・p95 は同じくらいで判定には響かない、原因は未調査)。
+- **自動テスト**: test-script 版の lib 全件 (`dc8e49fd0`) 28,132 件成功・160 件 skip (1,464 秒)。`1e336898f` で警告の検査 OK (57 件) と `numeric_input_tests` 6 件成功。配布ビルドの test-full (`1e336898f`) は workspace 30,464 件成功・167 件 skip (1,735 秒)、ほかの群も全成功。1 回目の build-dist は test-full の警告の検査 (増加 1 件) で止まり、上の修正の後に流し直した。
+- **署名・成果物** (`build-dist.ps1 -PreserveRuntime -SkipVst3Bridge`、2026-12-22 16:18 完了、利用者が SimplySign にログイン): 単体 exe と setup.exe は Authenticode の署名が Valid。PE 依存の閉包 (vcrt-pe、portable 36・installer 1) と app icon の検査、vst3-identity の照合も通過。ProductVersion 6.5.0.0。SHA-256: `mimageviewer.exe` `88d344f7f62ef9188f6510fd9888ee1fbf6987814fa6042e2353f76557b36d68` (539,714,136 bytes)、`mImageViewer_setup.exe` `603ca07300661456a122f6c8f5073022cbd43f645fb26fc2d06d0792cbcb908a` (176,193,912)、`mImageViewer_portable_v6.5.0.zip` `a0065c574c452f545dc412cc2e53b7ccddca4447d5dcfb3ad248ea984e7dd7f0` (206,969,550)、`mImageViewer_installer_v6.5.0.zip` (Vector 用、setup.exe + readme.txt) `d158cfbcc25b11672413257ee4c489e064c04d734f95d617ad93cac35fc84375` (175,729,047)。
+- **VirusTotal**: 省略。VST3 host は変更なし (`-SkipVst3Bridge`、vst3-identity の照合を通過)。再署名のみ。
+
 ## v6.4.0 (公開作業 2026-12-20)
 
 - **対象**: ループアニメーション (§1.1094)・音声の出力先と WASAPI 排他・エフェクトの一時解除・A-B リピート・動画の操作行の「…」メニュー・進み具合の表示・クリックで再生の設定・付箋の書き方・標準モデルの TensorRT 化・マニュアルの目次・不具合の修正 12 件 (CHANGELOG の v6.4.0、利用者が 12-20 に承認、TensorRT パックの更新の補足を利用者の指示で追加)。
