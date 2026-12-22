@@ -203,17 +203,16 @@ fn ai_colorize_exact_material_observers_hash_once_with_many_stale_entries() {
     for generation in 1..=512 {
         let mut stale = key;
         stale.edit_key.source_gen = stale.edit_key.source_gen.wrapping_add(generation);
-        app.final_composite_cache.insert(
-            stale,
-            FinalCompositeEntry::raster(
-                None,
-                pixels.resolution(),
-                pixels.clone(),
-                texture.clone(),
-                DISPLAY_IMAGE_TEXTURE_OPTIONS,
-                true,
-            ),
+        let mut entry = FinalCompositeEntry::raster(
+            None,
+            pixels.resolution(),
+            pixels.clone(),
+            texture.clone(),
+            DISPLAY_IMAGE_TEXTURE_OPTIONS,
+            true,
         );
+        entry.colorize_input_only = true;
+        app.final_composite_cache.insert(stale, entry);
     }
     reset_hash_calls();
     assert!(app.current_final_composite_material(0).is_some());

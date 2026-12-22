@@ -1073,3 +1073,196 @@ fn ai_colorize_clear_page_params_cancels_model_change_with_tone_on_non_anchor_pa
         assert_eq!(app.final_ai_failed.contains(&key), !change_model);
     }
 }
+
+#[test]
+fn ai_colorize_marked_input_is_not_current_but_exact_return_is_current() {
+    let ctx = egui::Context::default();
+    let (mut app, _service, _) = fixture(&ctx);
+    let (key, old, _) = install_final(
+        &mut app,
+        &ctx,
+        EntryAiColorize::Applied(result([220, 110, 50])),
+        egui::Color32::RED,
+    );
+    change_final_stage(&mut app, |p| p.colorize.ai_mix = 60);
+    assert!(app.final_composite_cache[&key].colorize_input_only);
+    assert!(app.current_final_composite_material(0).is_none());
+    assert!(!app.current_final_composite_is_complete(0));
+    assert!(!app.final_composite_texture_is_complete(0, old.source_texture()));
+    assert!(app.passthrough_ai_colorize_result(0).is_some());
+    assert!(
+        app.continuous_processed_or_colorize_proxy(&ctx, 0)
+            .is_some()
+    );
+    // Returning to the original value makes the exact key authoritative again.
+    change_final_stage(&mut app, |p| p.colorize.ai_mix = 100);
+    assert_eq!(
+        app.current_final_composite_material(0)
+            .unwrap()
+            .source_texture_id(),
+        old.source_texture_id()
+    );
+    assert!(app.current_final_composite_is_complete(0));
+    assert!(app.final_composite_texture_is_complete(0, old.source_texture()));
+    assert!(
+        app.final_composite_cache[&key].colorize_input_only,
+        "the origin marker stays sticky"
+    );
+}
+
+#[test]
+fn ai_colorize_unmarked_legacy_fallback_and_bypass_pair_survive_publication() {
+    for applied in [false, true] {
+        let ctx = egui::Context::default();
+        let (mut app, _service, _) = fixture(&ctx);
+        let state = if applied {
+            EntryAiColorize::Applied(result([220, 110, 50]))
+        } else {
+            EntryAiColorize::NotApplicable
+        };
+        let (key, normal, _) = install_final(&mut app, &ctx, state, egui::Color32::RED);
+        app.post_filter_bypassed = true;
+        assert_eq!(
+            app.current_final_composite_material(0)
+                .unwrap()
+                .source_texture_id(),
+            normal.source_texture_id()
+        );
+        assert!(app.current_final_composite_is_complete(0));
+        assert!(app.final_composite_texture_is_complete(0, normal.source_texture()));
+        let (bypass_key, bypass, _) = install_final(
+            &mut app,
+            &ctx,
+            EntryAiColorize::NotApplicable,
+            egui::Color32::GRAY,
+        );
+        assert_ne!(key, bypass_key);
+        assert_eq!(
+            app.current_final_composite_material(0)
+                .unwrap()
+                .source_texture_id(),
+            bypass.source_texture_id(),
+            "exact beats legacy fallback"
+        );
+        assert!(app.final_composite_cache.contains_key(&key));
+        app.post_filter_bypassed = false;
+        assert_eq!(
+            app.current_final_composite_material(0)
+                .unwrap()
+                .source_texture_id(),
+            normal.source_texture_id()
+        );
+        assert!(app.final_composite_cache.contains_key(&bypass_key));
+    }
+}
+
+#[test]
+fn ai_colorize_analysis_and_erase_without_post_filter_keep_normal_final_on_exit() {
+    for applied in [false, true] {
+        for analysis in [false, true] {
+            let ctx = egui::Context::default();
+            let (mut app, _service, _) = fixture(&ctx);
+            app.settings.page_turn_animation_enabled = false;
+            app.editing_addon_declined_session = true;
+            let state = if applied {
+                EntryAiColorize::Applied(result([220, 110, 50]))
+            } else {
+                EntryAiColorize::NotApplicable
+            };
+            if !applied {
+                app.adjustment_page_params
+                    .get_mut(&0)
+                    .unwrap()
+                    .colorize
+                    .mode = ColorizeMode::Disabled;
+            }
+            assert_eq!(
+                app.effective_params(0).post_filter,
+                crate::adjustment::PostFilter::None
+            );
+            let (normal_key, normal, _) = install_final(&mut app, &ctx, state, egui::Color32::RED);
+            if analysis {
+                app.toggle_analysis_mode();
+                assert!(app.analysis_mode);
+            } else {
+                app.enter_erase_mode(0);
+                assert!(app.erase_mode);
+            }
+            assert!(app.post_filter_bypassed);
+            assert_eq!(
+                app.current_final_composite_material(0)
+                    .unwrap()
+                    .source_texture_id(),
+                normal.source_texture_id()
+            );
+            // A bypass result may be published by existing display work while
+            // the tool is open. It must not retire the ordinary rendition.
+            install_final(
+                &mut app,
+                &ctx,
+                EntryAiColorize::NotApplicable,
+                egui::Color32::GRAY,
+            );
+            assert!(app.final_composite_cache.contains_key(&normal_key));
+            if analysis {
+                app.toggle_analysis_mode();
+            } else {
+                app.reset_erase_mode();
+            }
+            assert!(!app.post_filter_bypassed);
+            assert_eq!(
+                app.current_final_composite_material(0)
+                    .unwrap()
+                    .source_texture_id(),
+                normal.source_texture_id()
+            );
+            assert!(app.final_composite_cache.contains_key(&normal_key));
+            assert!(
+                app.final_effect_pending.is_empty(),
+                "returning must not start recomposition"
+            );
+        }
+    }
+}
+
+#[test]
+fn ai_colorize_conceal_bypass_publication_keeps_normal_final_before_exit_save() {
+    for applied in [false, true] {
+        let ctx = egui::Context::default();
+        let (mut app, _service, _) = fixture(&ctx);
+        app.settings.page_turn_animation_enabled = false;
+        if !applied {
+            app.adjustment_page_params
+                .get_mut(&0)
+                .unwrap()
+                .colorize
+                .mode = ColorizeMode::Disabled;
+        }
+        let state = if applied {
+            EntryAiColorize::Applied(result([220, 110, 50]))
+        } else {
+            EntryAiColorize::NotApplicable
+        };
+        let (key, normal, _) = install_final(&mut app, &ctx, state, egui::Color32::RED);
+        app.enter_conceal_mode(&ctx, 0);
+        assert!(app.conceal_mode);
+        assert!(app.post_filter_bypassed);
+        assert_eq!(
+            app.current_final_composite_material(0)
+                .unwrap()
+                .source_texture_id(),
+            normal.source_texture_id()
+        );
+        install_final(
+            &mut app,
+            &ctx,
+            EntryAiColorize::NotApplicable,
+            egui::Color32::GRAY,
+        );
+        assert!(app.final_composite_cache.contains_key(&key));
+        assert!(!app.final_composite_cache[&key].colorize_input_only);
+        // Conceal exit additionally commits masks and invalidates the edit
+        // pipeline in the existing product. This test isolates bypass entry
+        // and publication from that separate lifetime boundary.
+    }
+}

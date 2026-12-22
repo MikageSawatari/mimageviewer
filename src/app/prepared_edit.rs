@@ -991,6 +991,7 @@ impl App {
             self.final_composite_cache.insert(
                 key,
                 FinalCompositeEntry {
+                    colorize_input_only: false,
                     ai_colorize_conditions: super::sana_colorize::AiColorizeConditions::from_params(
                         &input.params,
                     ),
