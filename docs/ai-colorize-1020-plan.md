@@ -1494,16 +1494,16 @@ Pending／incomplete では消さない。異なるページ・編集世代・co
 | `src/app/raw_page_store.rs` | 1106, 2265 |
 | `src/app/sana_colorize/fade/tests.rs` | 95, 157 |
 | `src/app/sana_colorize/light_v6_tests.rs` | 510, 608 |
-| `src/app/sana_colorize/lookup_tests.rs` | 66, 124, 168 |
-| `src/app/sana_colorize/materials/tests.rs` | 93, 578, 667 |
+| `src/app/sana_colorize/lookup_tests.rs` | 66, 124, 168, 206 |
+| `src/app/sana_colorize/materials/tests.rs` | 93, 578, 669 |
 | `src/app/sana_colorize/metrics_tests.rs` | 156, 243, 344 |
 | `src/app/sana_colorize/prefetch/tests.rs` | 53 |
 | `src/app/sana_colorize/tests.rs` | 92, 316, 451, 1086 |
 | `src/app/tests.rs` | 58553, 58688, 59579, 59743, 59842, 59920, 65358, 66983, 67220, 67272, 68568 |
-| `src/app.rs` | 100678, 101266, 101620 |
+| `src/app.rs` | 100699, 101287, 101641 |
 | `src/ui_adjustment_panel/colorize_mono_value_tests.rs` | 138 |
 | `src/ui_adjustment_panel/colorize_statistics_tests.rs` | 53, 139, 145 |
-| `src/ui_adjustment_panel/numeric_input_tests.rs` | 106, 400 |
+| `src/ui_adjustment_panel/numeric_input_tests.rs` | 124, 418 |
 | `src/ui_fullscreen/ai_colorize_draw_tests.rs` | 54 |
 | `src/ui_fullscreen/ai_colorize_frozen_tests.rs` | 50 |
 | `src/ui_fullscreen/ai_colorize_priority_tests.rs` | 90 |
@@ -1515,7 +1515,7 @@ Pending／incomplete では消さない。異なるページ・編集世代・co
 | `src/ui_fullscreen/page_turn.rs` | 5672 |
 | `src/ui_fullscreen/pan_bounds/tests.rs` | 527 |
 | `src/ui_fullscreen/plane_view_tests/gpu_tests/additional_coverage.rs` | 115 |
-| `src/ui_fullscreen.rs` | 81883, 105705, 105736, 105803, 105824, 105890, 105984, 106207, 106367 |
+| `src/ui_fullscreen.rs` | 81897, 105719, 105750, 105817, 105838, 105904, 105998, 106221, 106381 |
 
 
 製品の公開は app.rs の 3 入口 (通常 worker、保持 PDF の同期復元、通常の同期合成) と prepared_edit.rs の 1 入口。
@@ -1550,6 +1550,44 @@ metadata key がある場合と無い場合の分岐で重複していた取消�
 世代更新の有無・対象外のカウンタの不変・Applied の保持・従来 API の全削除、および通常のページ値保存と同値の再保存 (ドラッグ終了相当) の回帰を追加した。
 最初の 5 件を含め、既存の画素・Arc・entry 数・毎フレーム描画の期待は弱めていない。
 viewer context の入れ替え・detached・park のコードは変更していない。今回の追加修正も cargo・製品 exe・git の変更操作は行わず、単独の rustfmt と静的照合のみ。
+
+#### R1〜R5 の追加修正 (35eea7aaf から、2026-12-22)
+
+- R1: 共通標準の `copy_params_to_global` とお気に入り標準の `apply_favorite_change` は、書き換え前の全ページの実効値を取得する。
+  書き換え・冗長な個別値の整理後の実効値と比べ、AI 設定が同じで最終段だけの差分 (不変を含む) のページは、個別編集と共通の entry 保持述語を使う。
+  その他のページは従来どおり final composite・final AI の cache／pending／failed を破棄する。
+  全体の世代加算だけを `advance_all_adjustment_generations` に分離した。既存の `bump_all_adjustment_generations` は全消去も引き続き行う。
+  サムネイルの補正 texture・adjustment cache・比較準備／GPU pair・wipe drag・comic の無効化は、元の全体無効化を維持する。
+  分類表を一度作り、cache ごとに一度走査する。各ページで全 cache を走査する形にはしない。
+- R2: 連結読みの `process_indices` 内の通常描画で `continuous_processed_or_colorize_proxy` を使う。
+  processed が未完成で AI 着色の最終段を待つ場合は、単ページと同じ代役を選ぶ。非 AI の LUT 方式はこの追加分岐に入れず、既存の選択を維持する。
+  `process_indices` の算出・可視ページ数・RAW 待ち・upload の既存制約と、対象外ページの選択規則は変更しない。
+  テストはこの製品関数を通し、手で作った代役を選択関数へ渡す方式に依存しない。
+- R3: 新しい段や表示用の保持状態を足さず、既存の `AiColorizeStage::Finish` を利用する。
+  通常表示・先読み・編集準備が共用する `bind_ai_colorize_wake` で、Run 計画が現在の edit_key・カラー化 params と一致し、代役と同じ条件で Applied を取得できるなら Finish に置き換える。
+  現在の mix／compose でその Arc を直接合成するため、サービスの LRU／disk に無くても新しい Pending を作らない。
+  フェード採取は同じ key の描画済み Pending を必要とする既存規則のまま。この再合成は白黒を経由しない。
+- R4: 完全一致照会を `current_final_composite_candidates` に集約した。
+  edit_key・実効 params・params_hash を一度取得し、bg の 2 候補だけを直接 get した後に source_size に応じた bg と texture 同一性を検査する。cache 全件の走査自体をなくす。
+  params_hash の計算は通常の key 作成と共有し、upscale selection の準備中に付く hash も維持する。
+  現在の素材、完成状態、指定 texture の完成判定がこの照会を共用する。
+- R5: `AiColorizeConditions::from_params` はカラー化が無効なら None を返す。
+  AI 方式を保存したまま mode を Disabled にしても、旧 Applied の画素・texture を保持しない。
+
+追加テスト:
+
+- `ai_colorize_global_standard_drag_release_keeps_colored_proxy`
+- `ai_colorize_favorite_standard_drag_release_keeps_colored_proxy`
+- `ai_colorize_global_standard_numeric_input_keeps_colored_proxy`
+- `ai_colorize_standard_tone_change_discards_old_final_material`
+- `ai_colorize_continuous_draw_candidate_uses_proxy_and_finishes_without_service_lru`
+- `ai_colorize_exact_material_observers_hash_once_with_many_stale_entries`
+- `ai_colorize_disabled_mode_retires_applied_input`
+
+標準スコープのパネル fixture は `set_page_params` を使わず、個別補正が作られないことと、ドラッグ終了後の保存値も検査する。
+既存のドラッグ・画素・Arc・entry 数の期待は維持する。今回差分のコンパイルとテスト実行は未実施。
+単独の rustfmt と `git diff --check` で静的確認を行い、cargo・製品 exe・git の変更操作は行わない。
+detached の述語・viewport 配送・viewer context の入れ替え・park・Remote は変更しない。
 
 ## §1.1055・§1.1056 (2026-12-12)
 

@@ -740,3 +740,139 @@ fn ai_colorize_final_stage_page_write_and_same_value_commit_keep_proxy_input() {
         thumbnail.as_ref()
     );
 }
+
+#[test]
+fn ai_colorize_disabled_mode_retires_applied_input() {
+    let ctx = egui::Context::default();
+    let (mut app, _service, _) = fixture(&ctx);
+    install_final(
+        &mut app,
+        &ctx,
+        EntryAiColorize::Applied(result([220, 110, 50])),
+        egui::Color32::RED,
+    );
+    change_final_stage(&mut app, |p| p.colorize.mode = ColorizeMode::Disabled);
+    assert!(AiColorizeConditions::from_params(app.effective_params(0)).is_none());
+    assert!(app.final_composite_cache.is_empty());
+    assert!(app.passthrough_ai_colorize_result(0).is_none());
+}
+
+#[test]
+fn ai_colorize_standard_tone_change_discards_old_final_material() {
+    for favorite in [false, true] {
+        let ctx = egui::Context::default();
+        let (mut app, _service, _) = fixture(&ctx);
+        app.adjustment_page_params.remove(&0);
+        let params = app.settings.global_preset.clone();
+        let favorite_id = if favorite {
+            let item = crate::settings::FavoriteEntry::new(
+                "colorize".into(),
+                match &app.items[0] {
+                    crate::grid_item::GridItem::Image(path) => path.parent().unwrap().to_path_buf(),
+                    _ => unreachable!(),
+                },
+            );
+            app.adjustment_favorite_params
+                .insert(item.id, params.clone());
+            let id = item.id;
+            app.settings.favorites.push(item);
+            Some(id)
+        } else {
+            None
+        };
+        install_final(
+            &mut app,
+            &ctx,
+            EntryAiColorize::Applied(result([220, 110, 50])),
+            egui::Color32::RED,
+        );
+        let mut next = params;
+        next.brightness = 25.0;
+        if let Some(id) = favorite_id {
+            app.set_favorite_default(id, next);
+        } else {
+            app.copy_params_to_global(next);
+        }
+        assert!(
+            app.final_composite_cache
+                .keys()
+                .all(|key| key.edit_key.idx != 0)
+        );
+        assert!(app.passthrough_ai_colorize_result(0).is_none());
+    }
+}
+
+#[test]
+fn ai_colorize_continuous_draw_candidate_uses_proxy_and_finishes_without_service_lru() {
+    let ctx = egui::Context::default();
+    let (mut app, _service, ticket) = fixture(&ctx);
+    app.reading_flow = ReadingFlow::Vertical;
+    let thumbnail = install_thumbnail(&mut app, &ctx);
+    let inferred = result([220, 110, 50]);
+    install_final(
+        &mut app,
+        &ctx,
+        EntryAiColorize::Applied(inferred.clone()),
+        egui::Color32::RED,
+    );
+    change_final_stage(&mut app, |p| p.colorize.ai_mix = 60);
+    let params = app.effective_params(0).clone();
+    let pixels = Arc::new(egui::ColorImage::filled([80, 120], egui::Color32::GRAY));
+    let key = app.final_composite_key_for_pixels(
+        app.current_edit_result_key(0),
+        pixels.resolution(),
+        &params,
+    );
+    let mut plan = crate::final_composite::build_final_composite_plan_without_ai(&params, None);
+    plan.ai_colorize = app.ai_colorize_stage(
+        &params,
+        SanaInputSource::FromEdit(pixels.clone()),
+        Some(&ctx),
+        true,
+    );
+    assert!(matches!(plan.ai_colorize, AiColorizeStage::Run { .. }));
+    app.bind_ai_colorize_wake(&mut plan, &ctx, key);
+    let AiColorizeStage::Finish { result: reused, .. } = &plan.ai_colorize else {
+        panic!("retained input must bypass inference admission");
+    };
+    assert!(Arc::ptr_eq(reused, &inferred));
+    assert!(matches!(ticket.state(), TicketState::Waiting));
+    // Exercise the same candidate owner invoked by process_indices in the
+    // continuous draw loop; the test does not supply a hand-built proxy.
+    // Keep full source material unavailable so this selection deterministically
+    // exercises the proxy branch, independently of worker scheduling speed.
+    app.fs_cache.remove(&0);
+    app.edit_result_cache.clear();
+    let chosen = app.continuous_processed_or_colorize_proxy(&ctx, 0).unwrap();
+    assert!(app.current_final_composite_material(0).is_none());
+    assert_eq!(
+        chosen.source_texture_id(),
+        app.cached_passthrough_material(0)
+            .unwrap()
+            .source_texture_id()
+    );
+    assert_ne!(
+        app.current_passthrough_rendition_pixels_for_test(0)
+            .unwrap()
+            .as_ref(),
+        thumbnail.as_ref()
+    );
+    // CPU completion must be Applied, never complete Pending, with no fade.
+    let out =
+        crate::final_composite::execute_final_composite(pixels, plan, &AtomicBool::new(false));
+    let crate::final_composite::FinalCompositeResult::Ready {
+        ai_colorize: AiColorizeOutcome::Applied(actual),
+        pixels,
+        ..
+    } = out
+    else {
+        panic!("recomposition must finish without a new inference request");
+    };
+    assert!(Arc::ptr_eq(&actual, &inferred));
+    assert!(pixels.pixels().iter().any(|p| p.r() != p.g()));
+    assert!(
+        app.final_composite_cache
+            .values()
+            .all(|entry| entry.ai_colorize_fade.is_none())
+    );
+}

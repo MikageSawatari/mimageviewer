@@ -13088,6 +13088,18 @@ fn material_sampler_size(pixels: [usize; 2]) -> [usize; 2] {
     [w as usize, h as usize]
 }
 
+impl FinalCompositeEntry {
+    fn retains_ai_colorize_input(
+        &self,
+        conditions: Option<sana_colorize::AiColorizeConditions>,
+    ) -> bool {
+        conditions.is_some()
+            && self.complete
+            && matches!(self.ai_colorize, EntryAiColorize::Applied(_))
+            && self.ai_colorize_conditions == conditions
+    }
+}
+
 #[cfg(test)]
 impl FinalCompositeEntry {
     pub(crate) fn raster(
@@ -99915,18 +99927,27 @@ impl App {
     ) -> FinalCompositeKey {
         FinalCompositeKey {
             edit_key,
-            params_hash: if self.upscale_selection_pending(edit_key.idx, params) {
-                runtime_hash_with(|h| {
-                    use std::hash::Hash;
-                    self.final_composite_params_hash(params).hash(h);
-                    "upscale_selection_preparing".hash(h);
-                })
-            } else {
-                self.final_composite_params_hash(params)
-            },
+            params_hash: self.final_composite_params_hash_for_page(edit_key.idx, params),
             bg: self
                 .final_ai_key_for_pixels(edit_key, size, params)
                 .map_or(0, |key| key.bg),
+        }
+    }
+
+    fn final_composite_params_hash_for_page(
+        &self,
+        idx: usize,
+        params: &crate::adjustment::AdjustParams,
+    ) -> u64 {
+        let base = self.final_composite_params_hash(params);
+        if self.upscale_selection_pending(idx, params) {
+            runtime_hash_with(|h| {
+                use std::hash::Hash;
+                base.hash(h);
+                "upscale_selection_preparing".hash(h);
+            })
+        } else {
+            base
         }
     }
 
@@ -101718,24 +101739,47 @@ impl App {
             .map(|(_, entry)| entry.texture.clone())
     }
 
-    /// A completed live composite owns its pixels independently of raw/edit and
-    /// retained CPU caches. Display/loading/D3 use this gate; pixel consumers
-    /// additionally require a terminal AI-colorize state.
+    /// Current parameter identity has at most one entry per background.
+    /// Completion and texture observers apply their own filters to these same
+    /// candidates without rehashing the parameters or scanning unrelated pages.
+    fn current_final_composite_candidates(
+        &self,
+        idx: usize,
+    ) -> [Option<(FinalCompositeKey, &FinalCompositeEntry)>; 2] {
+        let mut candidates = [None; 2];
+        if self.fs_entry_is_animated(idx) {
+            return candidates;
+        }
+        let edit_key = self.current_edit_result_key(idx);
+        let params = self.effective_params(idx);
+        let params_hash = self.final_composite_params_hash_for_page(idx, params);
+        for bg in 0..=1 {
+            let key = FinalCompositeKey {
+                edit_key,
+                params_hash,
+                bg,
+            };
+            if let Some(entry) = self.final_composite_cache.get(&key)
+                && self
+                    .final_ai_key_for_pixels(edit_key, entry.source_size, params)
+                    .map_or(0, |ai| ai.bg)
+                    == bg
+                && self.display_texture_matches_page(&entry.texture, idx)
+            {
+                candidates[usize::from(bg)] = Some((key, entry));
+            }
+        }
+        candidates
+    }
+
     fn exact_complete_final_composite_entry(
         &self,
         idx: usize,
     ) -> Option<(FinalCompositeKey, &FinalCompositeEntry)> {
-        if self.fs_entry_is_animated(idx) {
-            return None;
-        }
-        let edit_key = self.current_edit_result_key(idx);
-        let params = self.effective_params(idx);
-        self.final_composite_cache.iter().find_map(|(key, entry)| {
-            (entry.complete
-                && *key == self.final_composite_key_for_pixels(edit_key, entry.source_size, params)
-                && self.display_texture_matches_page(&entry.texture, idx))
-            .then_some((*key, entry))
-        })
+        self.current_final_composite_candidates(idx)
+            .into_iter()
+            .flatten()
+            .find(|(_, entry)| entry.complete)
     }
 
     /// Pixel consumers wait for Sana's terminal rendition; display keeps its
@@ -101827,14 +101871,10 @@ impl App {
         idx: usize,
         texture: &egui::TextureHandle,
     ) -> bool {
-        self.final_composite_cache.iter().any(|(key, entry)| {
-            *key == self.final_composite_key_for_pixels(
-                self.current_edit_result_key(idx),
-                entry.source_size,
-                self.effective_params(idx),
-            ) && entry.texture.id() == texture.id()
-                && entry.complete
-        })
+        self.current_final_composite_candidates(idx)
+            .into_iter()
+            .flatten()
+            .any(|(_, entry)| entry.complete && entry.texture.id() == texture.id())
     }
 
     pub(crate) fn current_final_composite_is_complete(&self, idx: usize) -> bool {
@@ -104367,6 +104407,9 @@ impl App {
         if !self.admit_book_append_followup_mutation() {
             return;
         }
+        let effective_before: Vec<_> = (0..self.items.len())
+            .map(|idx| self.effective_params(idx).clone())
+            .collect();
         let default_params_before = self.snapshot_inherited_default_params();
         crate::logger::log(format!(
             "[adjust scope] global <- {}",
@@ -104376,7 +104419,7 @@ impl App {
         self.settings.save();
         let ai_changed_indices = self.inherited_default_ai_changed_indices(&default_params_before);
         self.prune_page_params_matching_default();
-        self.clear_all_color_caches();
+        self.clear_color_caches_for_standard_change(&effective_before);
         self.clear_ai_caches_for_indices(&ai_changed_indices);
     }
 
@@ -104414,6 +104457,9 @@ impl App {
         favorite_id: uuid::Uuid,
         new_value: Option<crate::adjustment::AdjustParams>,
     ) {
+        let effective_before: Vec<_> = (0..self.items.len())
+            .map(|idx| self.effective_params(idx).clone())
+            .collect();
         let default_params_before = self.snapshot_inherited_default_params();
         crate::logger::log(match &new_value {
             Some(p) => format!(
@@ -104454,7 +104500,7 @@ impl App {
         // PageOverride スコープに残り、スコープ表示や U/N/P ショートカットの挙動が
         // 想定外になる (Codex P2 指摘)。
         self.prune_page_params_matching_default();
-        self.clear_all_color_caches();
+        self.clear_color_caches_for_standard_change(&effective_before);
         self.clear_ai_caches_for_indices(&ai_changed_indices);
     }
 
@@ -105369,16 +105415,10 @@ impl App {
         );
         // 360 度パノラマビュー: cache 内容が変わったので世代 bump (§3.6.2.2)。
         self.advance_adjustment_generation(idx);
-        self.final_composite_cache.retain_with_drop_reason(
-            "final_stage_invalidate",
-            |key, entry| {
-                key.edit_key.idx != idx
-                    || (conditions.is_some()
-                        && entry.complete
-                        && matches!(entry.ai_colorize, EntryAiColorize::Applied(_))
-                        && entry.ai_colorize_conditions == conditions)
-            },
-        );
+        self.final_composite_cache
+            .retain_with_drop_reason("final_stage_invalidate", |key, entry| {
+                key.edit_key.idx != idx || entry.retains_ai_colorize_input(conditions)
+            });
         // comic は final composite を下地にするので連動破棄 + 進行中 bake も cancel
         // (clear_final_pipeline_caches_for_idx と同じ理由)。
         self.comic_cache.remove(&idx);
@@ -105433,6 +105473,57 @@ impl App {
             return;
         };
         self.invalidate_thumb_adjust_for_page_key(&key);
+    }
+
+    fn clear_color_caches_for_standard_change(
+        &mut self,
+        before: &[crate::adjustment::AdjustParams],
+    ) {
+        let policies: Vec<_> = before
+            .iter()
+            .enumerate()
+            .map(|(idx, old)| {
+                let new = self.effective_params(idx);
+                let final_only = old.ai_settings_eq(new) && old.differs_only_in_final_stage(new);
+                (
+                    final_only,
+                    sana_colorize::AiColorizeConditions::from_params(new),
+                )
+            })
+            .collect();
+        let final_only = |idx: usize| policies.get(idx).is_some_and(|p| p.0);
+        // Preserve the existing thumbnail/compare invalidation contract.
+        self.adjustment_cache.clear();
+        self.thumb_adjust_tex.clear();
+        self.compare_preparation.invalidate();
+        self.clear_compare_gpu_pair();
+        self.compare_view_mode.cancel_wipe_drag();
+        self.cancel_all_final_effects(PreparedEditCancel::PipelineInvalidation(
+            FinalPipelineInvalidation::AdjustmentChanged,
+        ));
+        self.final_composite_cache
+            .retain_with_drop_reason("standard_change", |key, entry| {
+                policies
+                    .get(key.edit_key.idx)
+                    .is_some_and(|(only, conditions)| {
+                        *only && entry.retains_ai_colorize_input(*conditions)
+                    })
+            });
+        self.final_ai_cache
+            .retain(|key, _| final_only(key.edit_key.idx));
+        self.final_ai_failed
+            .retain(|key| final_only(key.edit_key.idx));
+        self.final_ai_pending.retain(|key, pending| {
+            if final_only(key.edit_key.idx) {
+                true
+            } else {
+                pending.cancel.store(true, Ordering::Relaxed);
+                false
+            }
+        });
+        self.comic_cache.clear();
+        self.cancel_all_comic_bakes();
+        self.advance_all_adjustment_generations();
     }
 
     /// フルスクリーン補正キャッシュとサムネ補正テクスチャを同時に全クリアする。
@@ -105688,10 +105779,14 @@ impl App {
     /// `adjustment_generation` の全 entry を +1 する (saturating)。
     /// バルク補正 clear (`adjustment_cache.clear()` 経路) で `ai_upscale_generation`
     /// と同じく全体 bump する。`.clear()` ではない理由は同節 §3.6.2.2。
-    pub(crate) fn bump_all_adjustment_generations(&mut self) {
+    fn advance_all_adjustment_generations(&mut self) {
         for v in self.adjustment_generation.values_mut() {
             *v = v.saturating_add(1);
         }
+    }
+
+    pub(crate) fn bump_all_adjustment_generations(&mut self) {
+        self.advance_all_adjustment_generations();
         self.clear_all_final_pipeline_caches(FinalPipelineInvalidation::AdjustmentChanged);
     }
 
@@ -119721,17 +119816,11 @@ impl App {
         &self,
         idx: usize,
     ) -> Option<crate::gpu_lanczos::FullscreenPaintResource> {
-        if self.fs_entry_is_animated(idx) {
-            return None;
-        }
-        let (_, entry) = self.final_composite_cache.iter().find(|(key, entry)| {
-            **key
-                == self.final_composite_key_for_pixels(
-                    self.current_edit_result_key(idx),
-                    entry.source_size,
-                    self.effective_params(idx),
-                )
-        })?;
+        let (_, entry) = self
+            .current_final_composite_candidates(idx)
+            .into_iter()
+            .flatten()
+            .next()?;
         Some(self.fs_resource_for_accepted_texture(
             idx,
             entry.texture.clone(),

@@ -17,6 +17,14 @@ fn panel_with_color_proxy(
     with_mono_result: bool,
     color_proxy: bool,
 ) -> egui_kittest::Harness<'static, crate::app::AppTestEnvForTest> {
+    panel_with_color_proxy_scope(with_mono_result, color_proxy, None)
+}
+
+fn panel_with_color_proxy_scope(
+    with_mono_result: bool,
+    color_proxy: bool,
+    standard: Option<bool>,
+) -> egui_kittest::Harness<'static, crate::app::AppTestEnvForTest> {
     let mut initialized = false;
     let mut app = crate::app::setup_app_for_test();
     app.items = vec![crate::grid_item::GridItem::Image(
@@ -37,7 +45,17 @@ fn panel_with_color_proxy(
     params.colorize.method = ColorizeMethod::Ai;
     params.colorize.mode = ColorizeMode::MonochromeOnly;
     params.colorize.ai_mix = 100;
-    app.set_page_params(0, params);
+    if let Some(favorite) = standard {
+        app.settings.global_preset = params.clone();
+        if favorite {
+            let root = app.tmp.path().to_path_buf();
+            let favorite = crate::settings::FavoriteEntry::new("colorize-standard".into(), root);
+            app.adjustment_favorite_params.insert(favorite.id, params);
+            app.settings.favorites.push(favorite);
+        }
+    } else {
+        app.set_page_params(0, params);
+    }
     if with_mono_result {
         publish_mono_result(&mut app, 9.9, 12);
     }
@@ -402,7 +420,21 @@ fn install_color_proxy_fixture(app: &mut crate::app::AppTestEnvForTest, ctx: &eg
 
 #[test]
 fn ai_colorize_panel_mix_drag_draws_colored_passthrough_every_frame() {
-    let mut harness = panel_with_color_proxy(false, true);
+    colorize_mix_drag_in_scope(None);
+}
+
+#[test]
+fn ai_colorize_global_standard_drag_release_keeps_colored_proxy() {
+    colorize_mix_drag_in_scope(Some(false));
+}
+
+#[test]
+fn ai_colorize_favorite_standard_drag_release_keeps_colored_proxy() {
+    colorize_mix_drag_in_scope(Some(true));
+}
+
+fn colorize_mix_drag_in_scope(standard: Option<bool>) {
+    let mut harness = panel_with_color_proxy_scope(false, true, standard);
     harness.run_steps(3);
     let slider = harness.get_by_role_and_label(egui::accesskit::Role::Slider, MIX_LABEL);
     let bounds = slider.accesskit_node().data().bounds().unwrap();
@@ -447,4 +479,34 @@ fn ai_colorize_panel_mix_drag_draws_colored_passthrough_every_frame() {
         modifiers: egui::Modifiers::NONE,
     });
     harness.run_steps(1);
+    if let Some(favorite) = standard {
+        assert!(!harness.state().adjustment_page_params.contains_key(&0));
+        let saved = if favorite {
+            harness
+                .state()
+                .adjustment_favorite_params
+                .values()
+                .next()
+                .unwrap()
+        } else {
+            &harness.state().settings.global_preset
+        };
+        assert_eq!(saved.colorize.ai_mix, previous);
+    }
+}
+
+#[test]
+fn ai_colorize_global_standard_numeric_input_keeps_colored_proxy() {
+    let mut harness = panel_with_color_proxy_scope(false, true, Some(false));
+    harness.run_steps(3);
+    assert!(!harness.state().adjustment_page_params.contains_key(&0));
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::SpinButton, MIX_LABEL)
+        .click();
+    harness.run_steps(2);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.event(egui::Event::Text("60".into()));
+    harness.run_steps(2);
+    assert_eq!(harness.state().settings.global_preset.colorize.ai_mix, 60);
+    assert!(!harness.state().adjustment_page_params.contains_key(&0));
 }

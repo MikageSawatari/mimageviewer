@@ -54836,6 +54836,20 @@ impl App {
         self.refresh_continuous_pdf_promotion(displayed_pages);
     }
 
+    pub(crate) fn continuous_processed_or_colorize_proxy(
+        &mut self,
+        ctx: &egui::Context,
+        idx: usize,
+    ) -> Option<FullscreenPaintResource> {
+        self.resolve_fs_processed_material(ctx, idx, false)
+            .or_else(|| {
+                (self.ai_colorize_applies_to_page(idx)
+                    && self.colorize_display_requires_final_effect(idx))
+                .then(|| self.ensure_passthrough_material(ctx, idx))
+                .flatten()
+            })
+    }
+
     /// Gated: continuous reading adopts this result directly rather than through
     /// [`Self::resolve_fs_processed_texture`], and it is where the reported failure - the first
     /// page of the previous document staying on screen - reaches the screen.
@@ -55448,7 +55462,7 @@ impl App {
                     self.conceal_pages.contains(&page.idx()),
                     self.comic_pages.contains(&page.idx()),
                 );
-                let processed = self.resolve_fs_processed_material(ctx, page.idx(), false);
+                let processed = self.continuous_processed_or_colorize_proxy(ctx, page.idx());
                 if let Some(tex) = processed.as_ref() {
                     self.observe_continuous_page_processed_texture(page.idx(), tex);
                 }
