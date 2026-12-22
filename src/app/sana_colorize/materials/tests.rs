@@ -88,6 +88,7 @@ fn install_final(
         DISPLAY_IMAGE_TEXTURE_OPTIONS,
         true,
     );
+    entry.ai_colorize_conditions = AiColorizeConditions::from_params(app.effective_params(0));
     entry.ai_colorize = ai_colorize;
     app.final_composite_cache.insert(key, entry);
     let resource = app.current_final_composite_material(0).unwrap();
@@ -283,7 +284,7 @@ fn ai_colorize_pixel_output_waits_while_display_and_panorama_keep_pending_pixels
 }
 
 #[test]
-fn ai_colorize_proxy_uses_only_exact_applied_result_and_rebuilds_on_result_arc_change() {
+fn ai_colorize_proxy_prefers_exact_applied_result_and_rebuilds_on_result_arc_change() {
     let ctx = egui::Context::default();
     let (mut app, service, ticket) = fixture(&ctx);
     let thumbnail = install_thumbnail(&mut app, &ctx);
@@ -390,6 +391,349 @@ fn ai_colorize_proxy_uses_only_exact_applied_result_and_rebuilds_on_result_arc_c
     assert!(app.cached_passthrough_material(0).is_none());
     app.ensure_passthrough_material(&ctx, 0).unwrap();
     assert_eq!(
+        app.current_passthrough_rendition_pixels_for_test(0)
+            .unwrap()
+            .as_ref(),
+        thumbnail.as_ref()
+    );
+}
+
+fn change_final_stage(app: &mut App, change: impl FnOnce(&mut crate::adjustment::AdjustParams)) {
+    let old = app.effective_params(0).clone();
+    let mut new = old.clone();
+    change(&mut new);
+    app.adjustment_page_params.insert(0, new.clone());
+    app.clear_caches_for_param_change(0, &old, &new);
+}
+
+#[test]
+fn ai_colorize_final_stage_proxy_tracks_mix_and_continuous_material_without_old_full_output() {
+    let ctx = egui::Context::default();
+    let (mut app, _service, _) = fixture(&ctx);
+    app.reading_flow = ReadingFlow::Vertical;
+    let thumbnail = install_thumbnail(&mut app, &ctx);
+    let inferred = result([220, 110, 50]);
+    install_final(
+        &mut app,
+        &ctx,
+        EntryAiColorize::Applied(inferred.clone()),
+        egui::Color32::RED,
+    );
+    let mut previous = None;
+    for mix in [40, 80, 160] {
+        change_final_stage(&mut app, |params| params.colorize.ai_mix = mix);
+        assert!(Arc::ptr_eq(
+            &app.passthrough_ai_colorize_result(0).unwrap(),
+            &inferred
+        ));
+        assert!(app.current_final_composite_material(0).is_none());
+        assert!(!app.current_final_composite_is_complete(0));
+        assert!(app.exact_complete_final_composite_pixels_entry(0).is_none());
+        let proxy = app.ensure_passthrough_material(&ctx, 0).unwrap();
+        let selected = app
+            .select_continuous_processed_material(0, Some(proxy.clone()))
+            .unwrap();
+        assert_eq!(selected.source_texture_id(), proxy.source_texture_id());
+        let pixels = app
+            .current_passthrough_rendition_pixels_for_test(0)
+            .unwrap();
+        assert_ne!(pixels.as_ref(), thumbnail.as_ref());
+        if let Some(previous) = previous {
+            assert_ne!(pixels, previous);
+        }
+        previous = Some(pixels);
+    }
+    for change in [
+        (|p: &mut crate::adjustment::AdjustParams| p.smart_sharpen = 50)
+            as fn(&mut crate::adjustment::AdjustParams),
+        |p| p.post_filter = crate::adjustment::PostFilter::GameBoy,
+        |p| p.colorize.mono_tolerance = 20,
+    ] {
+        change_final_stage(&mut app, change);
+        assert!(Arc::ptr_eq(
+            &app.passthrough_ai_colorize_result(0).unwrap(),
+            &inferred
+        ));
+    }
+    let edit_key = app.current_edit_result_key(0);
+    app.input_generation
+        .insert(0, edit_key.source_gen.wrapping_add(1));
+    assert!(app.passthrough_ai_colorize_result(0).is_none());
+    app.ensure_passthrough_material(&ctx, 0).unwrap();
+    assert_eq!(
+        app.current_passthrough_rendition_pixels_for_test(0)
+            .unwrap()
+            .as_ref(),
+        thumbnail.as_ref()
+    );
+    app.input_generation.insert(0, edit_key.source_gen);
+    change_final_stage(&mut app, |p| p.colorize.ai_tags.mood = 1);
+    assert!(app.passthrough_ai_colorize_result(0).is_none());
+    assert!(app.final_composite_cache.is_empty());
+}
+
+#[test]
+fn ai_colorize_final_stage_model_change_rejects_proxy_even_without_invalidation() {
+    let ctx = egui::Context::default();
+    let (mut app, _service, _) = fixture(&ctx);
+    install_final(
+        &mut app,
+        &ctx,
+        EntryAiColorize::Applied(result([220, 110, 50])),
+        egui::Color32::RED,
+    );
+    let (v6, _) = crate::ai::sana_colorize::service::test_ticket_for_kind_for_test(
+        TicketState::Waiting,
+        AiColorizeInputKind::LightV6,
+    );
+    assert!(
+        app.sana_colorize
+            .install_service_for_kind_for_test(AiColorizeInputKind::LightV6, v6)
+    );
+    let old = app.effective_params(0).clone();
+    app.adjustment_page_params
+        .get_mut(&0)
+        .unwrap()
+        .colorize
+        .method = ColorizeMethod::LightV6Chroma;
+    assert!(app.passthrough_ai_colorize_result(0).is_none());
+    let new = app.effective_params(0).clone();
+    // Final-stage invalidation must remove an entry whose recorded model disagrees.
+    app.clear_caches_for_param_change(0, &old, &new);
+    assert!(app.final_composite_cache.is_empty());
+}
+
+#[test]
+fn ai_colorize_final_stage_compose_reuses_same_model_result() {
+    let ctx = egui::Context::default();
+    let (mut app, _service, _) = fixture(&ctx);
+    app.light_v6_colorize_addon
+        .set_state_for_test(crate::light_v6_colorize_addon::Snapshot::installed_for_test(1).state);
+    let (service, _) = crate::ai::sana_colorize::service::test_ticket_for_kind_for_test(
+        TicketState::Waiting,
+        AiColorizeInputKind::LightV6,
+    );
+    assert!(
+        app.sana_colorize
+            .install_service_for_kind_for_test(AiColorizeInputKind::LightV6, service)
+    );
+    app.adjustment_page_params
+        .get_mut(&0)
+        .unwrap()
+        .colorize
+        .method = ColorizeMethod::LightV6Chroma;
+    let inferred = result([220, 110, 50]);
+    install_thumbnail(&mut app, &ctx);
+    install_final(
+        &mut app,
+        &ctx,
+        EntryAiColorize::Applied(inferred.clone()),
+        egui::Color32::RED,
+    );
+    change_final_stage(&mut app, |p| p.colorize.method = ColorizeMethod::LightV6Rgb);
+    assert!(Arc::ptr_eq(
+        &app.passthrough_ai_colorize_result(0).unwrap(),
+        &inferred
+    ));
+    app.ensure_passthrough_material(&ctx, 0).unwrap();
+    assert!(
+        app.current_passthrough_rendition_pixels_for_test(0)
+            .unwrap()
+            .pixels()
+            .iter()
+            .any(|p| p.r() != p.g())
+    );
+}
+
+#[test]
+fn ai_colorize_final_stage_pending_preserves_old_applied_until_complete_publication() {
+    let ctx = egui::Context::default();
+    let (mut app, _service, ticket) = fixture(&ctx);
+    let inferred = result([220, 110, 50]);
+    let (old, _, _) = install_final(
+        &mut app,
+        &ctx,
+        EntryAiColorize::Applied(inferred.clone()),
+        egui::Color32::RED,
+    );
+    change_final_stage(&mut app, |p| p.colorize.ai_mix = 60);
+    let (current, _, _) = install_final(&mut app, &ctx, pending(&ticket), egui::Color32::GRAY);
+    assert_ne!(old, current);
+    assert_eq!(app.final_composite_cache.len(), 2);
+    assert!(Arc::ptr_eq(
+        &app.passthrough_ai_colorize_result(0).unwrap(),
+        &inferred
+    ));
+    let replacement = result([30, 140, 220]);
+    // Isolate exact-first selection from insert's retirement contract.
+    app.final_composite_cache
+        .get_mut(&current)
+        .unwrap()
+        .ai_colorize = EntryAiColorize::Applied(replacement.clone());
+    assert!(Arc::ptr_eq(
+        &app.passthrough_ai_colorize_result(0).unwrap(),
+        &replacement
+    ));
+    let entry = app.final_composite_cache.remove(&current).unwrap();
+    app.final_composite_cache.insert(current, entry);
+    assert_eq!(app.final_composite_cache.len(), 1);
+    assert!(app.final_composite_cache.contains_key(&current));
+}
+
+#[test]
+fn ai_colorize_passthrough_fallback_is_deterministic_and_checks_material_boundaries() {
+    let ctx = egui::Context::default();
+    let (mut app, _service, _) = fixture(&ctx);
+    let first = result([220, 110, 50]);
+    let second = result([30, 140, 220]);
+    let (key, _, _) = install_final(
+        &mut app,
+        &ctx,
+        EntryAiColorize::Applied(first.clone()),
+        egui::Color32::RED,
+    );
+    change_final_stage(&mut app, |p| p.colorize.ai_mix = 60);
+    let mut other = key;
+    other.params_hash = key.params_hash.wrapping_add(1);
+    let mut entry = app.final_composite_cache.remove(&key).unwrap();
+    entry.ai_colorize = EntryAiColorize::Applied(second.clone());
+    // Publish two legacy candidates without invoking retirement, to exercise
+    // fallback ordering even if a future producer can leave more than one.
+    app.final_composite_cache.entries.insert(other, entry);
+    let mut entry = FinalCompositeEntry::raster(
+        None,
+        [80, 120],
+        Arc::new(egui::ColorImage::filled([80, 120], egui::Color32::RED)),
+        app.final_composite_cache[&other].texture.clone(),
+        DISPLAY_IMAGE_TEXTURE_OPTIONS,
+        true,
+    );
+    entry.ai_colorize_conditions = AiColorizeConditions::from_params(app.effective_params(0));
+    entry.ai_colorize = EntryAiColorize::Applied(first.clone());
+    app.final_composite_cache.entries.insert(key, entry);
+    let expected = if key.params_hash < other.params_hash {
+        &first
+    } else {
+        &second
+    };
+    assert!(Arc::ptr_eq(
+        &app.passthrough_ai_colorize_result(0).unwrap(),
+        expected
+    ));
+    // Both insertion orders yield the same result.
+    let entry = app.final_composite_cache.remove(&other).unwrap();
+    app.final_composite_cache.entries.insert(other, entry);
+    assert!(Arc::ptr_eq(
+        &app.passthrough_ai_colorize_result(0).unwrap(),
+        expected
+    ));
+    app.final_composite_cache.remove(&other);
+    app.final_composite_cache.get_mut(&key).unwrap().complete = false;
+    assert!(app.passthrough_ai_colorize_result(0).is_none());
+    app.final_composite_cache.get_mut(&key).unwrap().complete = true;
+    let entry = app.final_composite_cache.remove(&key).unwrap();
+    let wrong_bg = FinalCompositeKey { bg: 1, ..key };
+    app.final_composite_cache.entries.insert(wrong_bg, entry);
+    assert!(app.passthrough_ai_colorize_result(0).is_none());
+    let mut entry = app.final_composite_cache.remove(&wrong_bg).unwrap();
+    let wrong_texture = ctx.load_texture(
+        "wrong-page-colorize",
+        (*entry.pixels).clone(),
+        DISPLAY_IMAGE_TEXTURE_OPTIONS,
+    );
+    app.bind_display_texture_identity(&wrong_texture, app.item_id(1));
+    entry.texture = wrong_texture;
+    app.final_composite_cache.entries.insert(key, entry);
+    // The wrong-page texture is built on purpose; the identity check reports it.
+    let _expected = crate::item_identity::expect_mismatch();
+    assert!(app.passthrough_ai_colorize_result(0).is_none());
+}
+
+#[test]
+fn ai_colorize_final_stage_generation_advances_without_erasing_retained_input() {
+    for has_source_key in [true, false] {
+        let ctx = egui::Context::default();
+        let (mut app, _service, _) = fixture(&ctx);
+        let inferred = result([220, 110, 50]);
+        let (mut key, _, _) = install_final(
+            &mut app,
+            &ctx,
+            EntryAiColorize::Applied(inferred.clone()),
+            egui::Color32::RED,
+        );
+        // A missing metadata key still invalidates final effects, but cannot
+        // advance a source counter. Exercise that existing branch explicitly.
+        if !has_source_key {
+            let entry = app.final_composite_cache.remove(&key).unwrap();
+            key.edit_key.idx = app.items.len();
+            app.final_composite_cache.insert(key, entry);
+        }
+        let idx = key.edit_key.idx;
+        let source = app.metadata_cache_key(idx);
+        assert_eq!(source.is_some(), has_source_key);
+        app.adjustment_generation
+            .insert("unrelated-source".into(), 77);
+        if let Some(source) = &source {
+            app.adjustment_generation.insert(source.clone(), 7);
+        }
+        let before = app.adjustment_generation.clone();
+        let conditions = AiColorizeConditions::from_params(app.effective_params(0));
+        app.clear_final_stage_only_caches(idx, conditions);
+        let entry = &app.final_composite_cache[&key];
+        let EntryAiColorize::Applied(actual) = &entry.ai_colorize else {
+            panic!("final-stage generation must preserve the applied inference input");
+        };
+        assert!(Arc::ptr_eq(actual, &inferred));
+        let mut expected = before;
+        if let Some(source) = &source {
+            expected.insert(source.clone(), 8);
+        }
+        assert_eq!(app.adjustment_generation, expected);
+        // Other callers of the historical API must still retire every final
+        // composite for this page, including complete Applied entries.
+        app.bump_adjustment_generation(idx);
+        assert!(!app.final_composite_cache.contains_key(&key));
+        if let Some(source) = source {
+            expected.insert(source, 9);
+        }
+        assert_eq!(app.adjustment_generation, expected);
+    }
+}
+
+#[test]
+fn ai_colorize_final_stage_page_write_and_same_value_commit_keep_proxy_input() {
+    let ctx = egui::Context::default();
+    let (mut app, _service, _) = fixture(&ctx);
+    let thumbnail = install_thumbnail(&mut app, &ctx);
+    let inferred = result([220, 110, 50]);
+    let (key, _, _) = install_final(
+        &mut app,
+        &ctx,
+        EntryAiColorize::Applied(inferred.clone()),
+        egui::Color32::RED,
+    );
+    let old = app.effective_params(0).clone();
+    let mut new = old.clone();
+    new.colorize.ai_mix = 60;
+    // This is the panel's single-input route, before its extra differential
+    // invalidation. Checking here catches destruction hidden by the setter.
+    app.set_page_params(0, new.clone());
+    assert_eq!(app.effective_params(0), &new);
+    assert!(app.final_composite_cache.contains_key(&key));
+    assert!(Arc::ptr_eq(
+        &app.passthrough_ai_colorize_result(0).unwrap(),
+        &inferred
+    ));
+    app.clear_caches_for_param_change(0, &old, &new);
+    // During a drag the in-memory params already equal the committed value.
+    app.set_page_params(0, new);
+    assert!(app.final_composite_cache.contains_key(&key));
+    assert!(Arc::ptr_eq(
+        &app.passthrough_ai_colorize_result(0).unwrap(),
+        &inferred
+    ));
+    app.ensure_passthrough_material(&ctx, 0).unwrap();
+    assert_ne!(
         app.current_passthrough_rendition_pixels_for_test(0)
             .unwrap()
             .as_ref(),

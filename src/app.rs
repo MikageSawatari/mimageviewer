@@ -12866,6 +12866,20 @@ pub(crate) struct FinalCompositeCache {
 }
 
 impl FinalCompositeCache {
+    /// Publication is the single owner of retiring prior parameter renditions.
+    pub(crate) fn insert(
+        &mut self,
+        key: FinalCompositeKey,
+        entry: FinalCompositeEntry,
+    ) -> Option<FinalCompositeEntry> {
+        if entry.complete && sana_colorize::new_material_supersedes_held(&entry.ai_colorize, true) {
+            self.retain_with_drop_reason("final_material_superseded", |old, _| {
+                old.edit_key != key.edit_key || old.params_hash == key.params_hash
+            });
+        }
+        self.entries.insert(key, entry)
+    }
+
     fn retain_with_drop_reason(
         &mut self,
         reason: &'static str,
@@ -13007,6 +13021,7 @@ pub(crate) enum DisplayedFinalAiState {
 }
 
 pub(crate) struct FinalCompositeEntry {
+    pub(crate) ai_colorize_conditions: Option<sana_colorize::AiColorizeConditions>,
     pub(crate) colorize_applicability: Option<ColorizeApplicability>,
     pub(crate) colorize_stats: Option<crate::final_composite::ColorizeStatistics>,
     pub(crate) ai_colorize: EntryAiColorize,
@@ -13087,6 +13102,7 @@ impl FinalCompositeEntry {
             normal_raster_material_basis(texture.resolution(), source_size, canonical_dims, true);
         Self {
             canonical_dims,
+            ai_colorize_conditions: None,
             colorize_applicability: None,
             colorize_stats: None,
             source_size,
@@ -100655,9 +100671,14 @@ impl App {
                         &ai_colorize,
                         &texture,
                     );
+                    // validate_final_prepare_pending already checked this exact params key.
+                    let ai_colorize_conditions = sana_colorize::AiColorizeConditions::from_params(
+                        self.effective_params(key.edit_key.idx),
+                    );
                     self.final_composite_cache.insert(
                         key,
                         FinalCompositeEntry {
+                            ai_colorize_conditions,
                             colorize_applicability: Some(timing.colorize_applicability),
                             colorize_stats: timing.colorize_stats,
                             ai_colorize: ai_colorize.into(),
@@ -101245,6 +101266,7 @@ impl App {
         self.final_composite_cache.insert(
             final_key,
             FinalCompositeEntry {
+                ai_colorize_conditions: None,
                 colorize_applicability: None,
                 colorize_stats: None,
                 ai_colorize: Default::default(),
@@ -101598,6 +101620,7 @@ impl App {
         self.final_composite_cache.insert(
             final_key,
             FinalCompositeEntry {
+                ai_colorize_conditions: None,
                 colorize_applicability: None,
                 colorize_stats: None,
                 ai_colorize: Default::default(),
@@ -101805,16 +101828,17 @@ impl App {
         texture: &egui::TextureHandle,
     ) -> bool {
         self.final_composite_cache.iter().any(|(key, entry)| {
-            self.edit_key_describes_current_page(&key.edit_key, idx)
-                && entry.texture.id() == texture.id()
+            *key == self.final_composite_key_for_pixels(
+                self.current_edit_result_key(idx),
+                entry.source_size,
+                self.effective_params(idx),
+            ) && entry.texture.id() == texture.id()
                 && entry.complete
         })
     }
 
     pub(crate) fn current_final_composite_is_complete(&self, idx: usize) -> bool {
-        self.final_composite_cache.iter().any(|(key, entry)| {
-            self.edit_key_describes_current_page(&key.edit_key, idx) && entry.complete
-        })
+        self.exact_complete_final_composite_entry(idx).is_some()
     }
 
     // ── テキスト注釈 (comic) オーバーレイ (Inc 1、最前面 D1) ─────────────
@@ -105332,7 +105356,11 @@ impl App {
     /// `thumb_adjust_tex` もサムネに final 専用項目が乗らないため触らない。
     /// NEAREST/LINEAR サンプラー切替 (needs_nearest_sampler) は final composite の
     /// 再生成時に新テクスチャへ反映されるのでここでの追加処理は不要。
-    pub(crate) fn clear_final_stage_only_caches(&mut self, idx: usize) {
+    pub(crate) fn clear_final_stage_only_caches(
+        &mut self,
+        idx: usize,
+        conditions: Option<sana_colorize::AiColorizeConditions>,
+    ) {
         self.adjustment_cache.remove(&idx);
         self.invalidate_compare_prepared_for_idx(idx);
         self.cancel_final_effects_for_idx_with_reason(
@@ -105340,9 +105368,17 @@ impl App {
             PreparedEditCancel::PipelineInvalidation(FinalPipelineInvalidation::AdjustmentChanged),
         );
         // 360 度パノラマビュー: cache 内容が変わったので世代 bump (§3.6.2.2)。
-        self.bump_adjustment_generation(idx);
-        self.final_composite_cache
-            .retain_with_drop_reason("final_stage_invalidate", |key, _| key.edit_key.idx != idx);
+        self.advance_adjustment_generation(idx);
+        self.final_composite_cache.retain_with_drop_reason(
+            "final_stage_invalidate",
+            |key, entry| {
+                key.edit_key.idx != idx
+                    || (conditions.is_some()
+                        && entry.complete
+                        && matches!(entry.ai_colorize, EntryAiColorize::Applied(_))
+                        && entry.ai_colorize_conditions == conditions)
+            },
+        );
         // comic は final composite を下地にするので連動破棄 + 進行中 bake も cancel
         // (clear_final_pipeline_caches_for_idx と同じ理由)。
         self.comic_cache.remove(&idx);
@@ -105365,7 +105401,10 @@ impl App {
         if !old.ai_settings_eq(new) {
             self.clear_all_adjustment_and_ai_caches(idx);
         } else if old.differs_only_in_final_stage(new) {
-            self.clear_final_stage_only_caches(idx);
+            self.clear_final_stage_only_caches(
+                idx,
+                sana_colorize::AiColorizeConditions::from_params(new),
+            );
         } else {
             self.clear_adjustment_caches(idx);
         }
@@ -105592,6 +105631,16 @@ impl App {
     /// 補正 cache を idx 単位で書き換えるたびに呼ぶ。adjustment_cache の idx 単位
     /// clear 粒度と整合させる (§3.6.2.2)。idx → source_key の解決に失敗するときは
     /// (= 構造アイテム等で対象外) 何もしない。
+    /// Advance only the panorama pixel identity. Each invalidation owner chooses
+    /// which final materials to retire; a final-stage edit may keep AI input.
+    fn advance_adjustment_generation(&mut self, idx: usize) {
+        if let Some(key) = self.metadata_cache_key(idx) {
+            let slot = self.adjustment_generation.entry(key).or_insert(0);
+            *slot = slot.saturating_add(1);
+        }
+    }
+
+    /// Advance the generation and invalidate all final materials for this page.
     pub(crate) fn bump_adjustment_generation(&mut self, idx: usize) {
         // AdjustParams 変更時: **final_composite_cache だけ** 当該 idx で削除し、
         // **final_ai_cache / final_ai_failed は触らない**。
@@ -105612,22 +105661,7 @@ impl App {
         // で完了した `final_ai_cache` エントリまで巻き込んで削除され、次ページ表示時に
         // 毎回 AI を待たされる退行があった (= 「先読み表示は出ているのに次画像で
         // 一瞬アップスケール前が見えて、AI 処理から再表示」のユーザー報告)。
-        let Some(key) = self.metadata_cache_key(idx) else {
-            self.cancel_final_effects_for_idx_with_reason(
-                idx,
-                PreparedEditCancel::PipelineInvalidation(
-                    FinalPipelineInvalidation::AdjustmentChanged,
-                ),
-            );
-            self.final_composite_cache
-                .retain_with_drop_reason("adjustment_generation", |cache_key, _| {
-                    cache_key.edit_key.idx != idx
-                });
-            self.comic_cache.remove(&idx);
-            return;
-        };
-        let slot = self.adjustment_generation.entry(key).or_insert(0);
-        *slot = slot.saturating_add(1);
+        self.advance_adjustment_generation(idx);
         self.cancel_final_effects_for_idx_with_reason(
             idx,
             PreparedEditCancel::PipelineInvalidation(FinalPipelineInvalidation::AdjustmentChanged),
@@ -119690,10 +119724,14 @@ impl App {
         if self.fs_entry_is_animated(idx) {
             return None;
         }
-        let (_, entry) = self
-            .final_composite_cache
-            .iter()
-            .find(|(key, _)| self.edit_key_describes_current_page(&key.edit_key, idx))?;
+        let (_, entry) = self.final_composite_cache.iter().find(|(key, entry)| {
+            **key
+                == self.final_composite_key_for_pixels(
+                    self.current_edit_result_key(idx),
+                    entry.source_size,
+                    self.effective_params(idx),
+                )
+        })?;
         Some(self.fs_resource_for_accepted_texture(
             idx,
             entry.texture.clone(),

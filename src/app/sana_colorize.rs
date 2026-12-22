@@ -100,8 +100,24 @@ pub(crate) fn with_ai_colorize_directml_available_for_test<T>(run: impl FnOnce()
 mod fade;
 pub(crate) use fade::{AiColorizeFade, AiColorizeLastPaint};
 mod materials;
-pub(super) use materials::same_ai_colorize_result;
+pub(super) use materials::{new_material_supersedes_held, same_ai_colorize_result};
 mod prefetch;
+
+/// Inference identity, independent of final-stage mix and composition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AiColorizeConditions {
+    model: AiColorizeInputKind,
+    tags: crate::ai::sana_colorize::tags::AiColorizeTags,
+}
+
+impl AiColorizeConditions {
+    pub(crate) fn from_params(params: &crate::adjustment::AdjustParams) -> Option<Self> {
+        params.colorize.method.ai_model().map(|model| Self {
+            model,
+            tags: params.colorize.ai_tags,
+        })
+    }
+}
 
 #[derive(Clone, Default)]
 pub(crate) enum EntryAiColorize {
