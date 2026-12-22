@@ -177,7 +177,6 @@ fn ai_colorize_panel_mix_drag_keeps_positions_through_classification_changes() {
         let y = ((bounds.y0 + bounds.y1) * 0.5) as f32;
         let start = egui::pos2(((bounds.x0 + bounds.x1) * 0.5) as f32, y);
         let end_x = bounds.x0 as f32 + 8.0;
-        drop(slider);
         harness.event(egui::Event::PointerMoved(start));
         harness.event(egui::Event::PointerButton {
             pos: start,
