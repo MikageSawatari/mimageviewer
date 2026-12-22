@@ -981,6 +981,10 @@ pub(crate) use prepared_edit::{
 mod depth_dialog;
 mod depth_export;
 mod depth_progress;
+mod slideshow_playback;
+#[cfg(test)]
+mod slideshow_shuffle_tests;
+use slideshow_playback::SlideshowShuffle;
 pub(crate) mod depth_view;
 mod plane_view;
 pub(crate) use depth_view::DepthEntryRequest;
@@ -19766,6 +19770,8 @@ pub struct App {
     // ── スライドショー ────────────────────────────────────────────
     /// スライドショー再生中フラグ
     pub(crate) slideshow_playing: bool,
+    pub(crate) slideshow_shuffle: Option<SlideshowShuffle>,
+    pub(crate) slideshow_sequence_revision: u64,
     /// 次の画像に切り替える時刻
     pub(crate) slideshow_next_at: std::time::Instant,
     /// `slideshow_next_at` がどのフルスクリーン item の表示開始から数えているか。
@@ -23391,6 +23397,8 @@ impl App {
             fit_popup_open: false,
             fs_overflow_panel_state: FsOverflowPanelState::Closed,
             slideshow_playing: false,
+            slideshow_shuffle: None,
+            slideshow_sequence_revision: 0,
             slideshow_next_at: std::time::Instant::now(),
             slideshow_anchor_idx: None,
             continuous_reading_scroll_transition: None,
@@ -47508,6 +47516,16 @@ impl App {
                 }
             };
         }
+        if !restored_position
+            && !deferred.position.is_last()
+            && matches!(
+                deferred.target,
+                DeferredFsTarget::First(_) | DeferredFsTarget::RootGridOpen(_)
+            )
+        {
+            new_idx =
+                self.slideshow_folder_entry_candidate(new_idx, deferred.resume_slideshow, false);
+        }
         if deferred.position.is_last() {
             new_idx = new_idx.and_then(|entry_idx| {
                 self.fullscreen_boundary_endpoint_filtered(entry_idx, true, include_video)
@@ -47522,7 +47540,7 @@ impl App {
                     DeferredFsTarget::First(_) | DeferredFsTarget::RootGridOpen(_)
                 ) && !deferred.position.resumes())
             {
-                book_composition_permission::BookTargetPurpose::FirstInBook
+                book_composition_permission::BookTargetPurpose::FirstInBook(None)
             } else {
                 book_composition_permission::BookTargetPurpose::Explicit
             };
@@ -47581,8 +47599,7 @@ impl App {
             deferred.viewer_adoption,
         );
         if deferred.resume_slideshow {
-            self.slideshow_playing = true;
-            self.schedule_next_slideshow_from_now();
+            self.begin_slideshow_playback();
         }
     }
 
@@ -47733,10 +47750,7 @@ impl App {
             }
             DeferredFsOpenOutcome::ArchiveDfsNoPage => {
                 self.release_fs_nav_lock();
-                self.slideshow_playing = false;
-                self.slideshow_anchor_idx = None;
-                self.continuous_reading_scroll_transition = None;
-                self.slideshow_scroll_range_cache = None;
+                self.retire_slideshow_playback();
                 self.close_fullscreen();
             }
             DeferredFsOpenOutcome::ArchiveDfsContinue(continuation) => {
@@ -51200,11 +51214,12 @@ impl App {
     }
 
     fn close_page_overview_if_reader_order_changed(&mut self) {
+        self.refresh_slideshow_sequence();
         let changed = self.page_overview.session().is_some_and(|session| {
             session.view().projection.reader_order().as_slice()
                 != crate::ui_helpers::still_image_display_indices(
                     &self.items,
-                    self.current_reader_order(),
+                    self.viewer_sequence_order(),
                 )
                 .as_slice()
         });
@@ -54506,6 +54521,33 @@ impl App {
         }
     }
 
+    /// Apply ownership and true-close cleanup after choosing a surviving target.
+    fn finish_removed_fullscreen_target(&mut self) {
+        if let Some(idx) = self.fullscreen_idx {
+            match self.try_own_fullscreen_epub_at(idx) {
+                OpenAdmission::Accepted => {}
+                OpenAdmission::NotApplicable => {
+                    self.fullscreen_idx = None;
+                    #[cfg(windows)]
+                    self.publish_effetune_auto_fullscreen();
+                    self.fullscreen_epub_source = None;
+                }
+                OpenAdmission::Refused(reason) => {
+                    self.show_open_admission_refusal(reason);
+                    self.fullscreen_idx = None;
+                    #[cfg(windows)]
+                    self.publish_effetune_auto_fullscreen();
+                    self.fullscreen_epub_source = None;
+                }
+            }
+        } else {
+            self.fullscreen_epub_source = None;
+        }
+        if self.fullscreen_idx.is_none() {
+            self.finish_fullscreen_navigation_for_true_close();
+        }
+    }
+
     /// 複数 idx をまとめて items から取り除く共通ルーチン。
     ///
     /// `sorted_desc_idxs` は降順ソート済み・重複なしの idx 配列を期待する。
@@ -54518,6 +54560,27 @@ impl App {
         if sorted_desc_idxs.is_empty() {
             return;
         }
+        let shuffle_neighbors = if self.slideshow_shuffle_active() {
+            self.fullscreen_idx
+                .filter(|idx| {
+                    sorted_desc_idxs.contains(idx) && self.viewer_sequence_order().contains(idx)
+                })
+                .map(|current| {
+                    let order = self.viewer_sequence_order();
+                    let position = order
+                        .iter()
+                        .position(|idx| *idx == current)
+                        .unwrap_or(order.len());
+                    order
+                        .iter()
+                        .skip(position.saturating_add(1))
+                        .chain(order[..position].iter().rev())
+                        .copied()
+                        .collect::<Vec<_>>()
+                })
+        } else {
+            None
+        };
         self.end_page_edit_tools_before_item_removal(sorted_desc_idxs);
         self.finish_export_crop_drag(crate::ui_crop::OverlayDragEnd::OwnerChanged);
         self.finish_sns_split_drag(crate::ui_crop::OverlayDragEnd::OwnerChanged);
@@ -54737,31 +54800,15 @@ impl App {
                 Some(ni) => Some(ni),
                 None => {
                     let slid = old - sorted_asc.partition_point(|&x| x < old);
-                    fullscreen_neighbor_after_removal(&self.items, slid)
+                    if let Some(neighbors) = shuffle_neighbors.as_ref() {
+                        neighbors.iter().find_map(|idx| shift(*idx))
+                    } else {
+                        fullscreen_neighbor_after_removal(&self.items, slid)
+                    }
                 }
             };
-            if let Some(idx) = self.fullscreen_idx {
-                match self.try_own_fullscreen_epub_at(idx) {
-                    OpenAdmission::Accepted => {}
-                    OpenAdmission::NotApplicable => {
-                        self.fullscreen_idx = None;
-                        #[cfg(windows)]
-                        self.publish_effetune_auto_fullscreen();
-                        self.fullscreen_epub_source = None;
-                    }
-                    OpenAdmission::Refused(reason) => {
-                        self.show_open_admission_refusal(reason);
-                        self.fullscreen_idx = None;
-                        #[cfg(windows)]
-                        self.publish_effetune_auto_fullscreen();
-                        self.fullscreen_epub_source = None;
-                    }
-                }
-            } else {
-                self.fullscreen_epub_source = None;
-            }
-            if self.fullscreen_idx.is_none() {
-                self.finish_fullscreen_navigation_for_true_close();
+            if shuffle_neighbors.is_none() {
+                self.finish_removed_fullscreen_target();
             }
         }
         // 音声モード系の idx-keyed 状態は対象アイテムが残存したときだけ追随し、消えたら畳む
@@ -54994,6 +55041,17 @@ impl App {
         }
 
         self.rebuild_visible_indices();
+        if let Some(neighbors) = shuffle_neighbors {
+            self.refresh_slideshow_sequence();
+            let remaining: std::collections::HashSet<_> =
+                self.viewer_sequence_order().iter().copied().collect();
+            self.fullscreen_idx = neighbors
+                .into_iter()
+                .filter_map(shift)
+                .find(|idx| remaining.contains(idx));
+            self.slideshow_anchor_idx = None;
+            self.finish_removed_fullscreen_target();
+        }
 
         // auto_aspect: invalidate で samples を全クリアしたが、削除後も残存 thumbnails
         // (= 削除されなかった item の Loaded サムネ) がある。Auto モードならそれらから
@@ -59713,6 +59771,7 @@ impl App {
             && self.viewer_navigation_caches.all_items_are_images(
                 self.items_generation,
                 self.reading_flow,
+                self.slideshow_sequence_revision,
                 &self.items,
             );
         let Some(draft) = self
@@ -69057,6 +69116,8 @@ impl App {
             self.complete_deferred_book_composition_open(deferred);
             return "done";
         }
+        let target_idx =
+            self.slideshow_folder_entry_candidate(target_idx, resume_slideshow, position.is_last());
         if let Some(new_idx) = target_idx {
             self.move_grid_cursor(Some(new_idx), crate::app::GridCursorIntent::Automatic);
             self.grid_scroll.set_reveal_requested(true);
@@ -69065,8 +69126,7 @@ impl App {
 
             // スライドショー NextFolder の着地: 静止画を開けたのでスライドショーを再開。
             if resume_slideshow {
-                self.slideshow_playing = true;
-                self.schedule_next_slideshow_from_now();
+                self.begin_slideshow_playback();
             }
 
             self.restore_folder_navigation_video_tile(ctx, new_idx, restore_video_tile);
@@ -69387,10 +69447,7 @@ impl App {
                 FolderNavMode::SlideshowNext => {
                     // 次に静止画フォルダが無い (DFS 末端): スライドショーを停止して
                     // 現在画像に留まる。フルスクリーンは維持。
-                    self.slideshow_playing = false;
-                    self.slideshow_anchor_idx = None;
-                    self.continuous_reading_scroll_transition = None;
-                    self.slideshow_scroll_range_cache = None;
+                    self.retire_slideshow_playback();
                     self.clear_pending_folder_nav_steps();
                     self.release_fs_nav_lock();
                 }
@@ -69406,10 +69463,7 @@ impl App {
         // SlideshowNext で skip_limit 内に静止画フォルダが見つからなかった場合は、
         // フォルダ移動せずスライドショーを停止して現在画像に留まる (カスケード防止)。
         if matches!(result.mode, FolderNavMode::SlideshowNext) && !result.hit_image_folder {
-            self.slideshow_playing = false;
-            self.slideshow_anchor_idx = None;
-            self.continuous_reading_scroll_transition = None;
-            self.slideshow_scroll_range_cache = None;
+            self.retire_slideshow_playback();
             self.clear_pending_folder_nav_steps();
             self.release_fs_nav_lock();
             emit_end(
@@ -70877,7 +70931,10 @@ impl App {
         let Some(key) = self.current_book_resume_key() else {
             return;
         };
-        let indices = self.get_still_image_indices();
+        let indices = crate::ui_helpers::still_image_display_indices(
+            &self.items,
+            self.current_reader_order(),
+        );
         let meter =
             crate::ui_fullscreen::image_reading_position(&indices, idx).and_then(|ordinal| {
                 crate::book_resume_db::ReadingMeterValue::new(ordinal, indices.len())
@@ -80149,7 +80206,7 @@ impl App {
         );
     }
 
-    fn open_fullscreen_with_metadata_boundary_and_adoption_and_landing_with_admission(
+    pub(crate) fn open_fullscreen_with_metadata_boundary_and_adoption_and_landing_with_admission(
         &mut self,
         idx: usize,
         history_trigger: HistoryTrigger,
@@ -84905,7 +84962,7 @@ impl App {
     pub(crate) fn rebuild_details_order(&mut self) {
         let previous_reader_order = self
             .spread_step
-            .map(|_| self.current_reader_order().to_vec());
+            .map(|_| self.viewer_sequence_order().to_vec());
         self.details_order_revision = self.details_order_revision.wrapping_add(1);
         self.viewer_navigation_caches.invalidate();
         if !self.details_sort_key_visible(self.settings.details_sort_key) {
@@ -84945,9 +85002,10 @@ impl App {
     }
 
     fn retire_spread_step_after_reader_order_adoption(&mut self, previous: Option<Vec<usize>>) {
+        self.refresh_slideshow_sequence();
         if previous
             .as_deref()
-            .is_some_and(|order| order != self.current_reader_order())
+            .is_some_and(|order| order != self.viewer_sequence_order())
         {
             retire_spread_step(&mut self.spread_step);
         }
@@ -92192,10 +92250,7 @@ impl App {
                 self.clear_meta_undo();
             }
         }
-        self.slideshow_playing = false;
-        self.slideshow_anchor_idx = None;
-        self.continuous_reading_scroll_transition = None;
-        self.slideshow_scroll_range_cache = None;
+        self.retire_slideshow_playback();
         self.fs_opened_at = None;
         self.fs_focus_grace_elapsed = false;
         self.fs_prev_focused = false;
@@ -111286,6 +111341,7 @@ impl App {
     /// 書庫の ROOT ダイアログは Esc の検索 routing より前に描く必要があるため例外。
     /// 通常の conversion 段か、排他的な早期 return の直前で一度だけ描く。
     fn update_frame(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) -> bool {
+        self.refresh_slideshow_sequence();
         let ctx = &ui.ctx().clone();
         self.poll_agent_changes();
         self.reject_agent_open_requests_during_startup();

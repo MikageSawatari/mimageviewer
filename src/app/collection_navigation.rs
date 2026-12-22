@@ -99,6 +99,16 @@ enum CollectionNavigationAction {
     },
 }
 
+#[derive(Clone, Debug)]
+pub(in crate::app) struct CollectionShuffleCache {
+    prepared: Arc<CollectionPreparedSnapshot>,
+    seed: u64,
+    first: [Option<crate::slideshow_shuffle::Key>; 2],
+    last: [Option<crate::slideshow_shuffle::Key>; 2],
+    keyed: Arc<[(usize, crate::slideshow_shuffle::Key)]>,
+    order: Arc<[usize]>,
+}
+
 impl CollectionNavigationAction {
     fn reopens_fullscreen(&self) -> bool {
         matches!(self, Self::OuterFullscreen { .. } | Self::Slideshow { .. })
@@ -1272,6 +1282,9 @@ fn preflight_candidates(
         for candidate in candidates {
             if cancel.load(Ordering::Acquire) {
                 return Err(CollectionPrepareError::Cancelled);
+            }
+            if rejected.contains(&candidate.target.entry_id) {
+                continue;
             }
             inspected += 1;
             let path = &candidate.target.source_path;
@@ -2613,7 +2626,30 @@ impl App {
         )
     }
 
-    fn promote_collection_slideshow_to_outer(&mut self, request: &mut CollectionNavigationRequest) {
+    fn promote_collection_slideshow_to_outer(
+        &mut self,
+        request: &mut CollectionNavigationRequest,
+        prepared: &CollectionPreparedSnapshot,
+    ) {
+        if self.slideshow_shuffle.is_some()
+            && let Some(entry) = prepared.entries.iter().rev().find(|entry| {
+                matches!(
+                    entry.availability,
+                    crate::collection_store::CollectionSourcePreparation::Available {
+                        kind: CollectionResolvedKind::Image,
+                        ..
+                    }
+                )
+            })
+        {
+            request.origin.anchor = Some(CollectionNavigationAnchor {
+                primary: CollectionNavigationEntryIdentity {
+                    entry_id: entry.entry_id,
+                    source_key: entry.source_key.clone(),
+                },
+                partner: None,
+            });
+        }
         let CollectionNavigationAction::Slideshow { fs_idx, outer, .. } = &mut request.action
         else {
             return;
@@ -2622,10 +2658,7 @@ impl App {
             return;
         }
         self.capture_fs_nav_holdover(*fs_idx);
-        self.slideshow_playing = false;
-        self.slideshow_anchor_idx = None;
-        self.continuous_reading_scroll_transition = None;
-        self.slideshow_scroll_range_cache = None;
+        self.retire_slideshow_playback();
         *outer = true;
     }
 
@@ -3239,6 +3272,59 @@ impl App {
             }));
     }
 
+    fn collection_navigation_shuffle(
+        &mut self,
+        prepared: &Arc<CollectionPreparedSnapshot>,
+        request: &CollectionNavigationRequest,
+        target_kind: CollectionNavigationTargetKind,
+    ) -> Option<crate::collection_store::CollectionNavigationShuffle> {
+        use crate::slideshow_shuffle::{keyed_entries, rank_keyed};
+        // Media EOF and navigation from a non-still image retain the listing order.
+        if target_kind == CollectionNavigationTargetKind::OuterContainer
+            || (!request.is_slideshow()
+                && !matches!(&request.action,
+                CollectionNavigationAction::Manual { fs_idx, .. }
+                    if self.items.get(*fs_idx).is_some_and(|item| matches!(item,
+                        crate::grid_item::GridItem::Image(_) | crate::grid_item::GridItem::ZipImage { .. } | crate::grid_item::GridItem::PdfPage { .. }))))
+        {
+            return None;
+        }
+        let shuffle = self.slideshow_shuffle.as_mut()?;
+        if !shuffle.collection.as_ref().is_some_and(|cache| {
+            Arc::ptr_eq(&cache.prepared, prepared)
+                && cache.seed == shuffle.seed
+                && cache.first == shuffle.first
+                && cache.last == shuffle.last
+        }) {
+            let keyed: Arc<[(usize, crate::slideshow_shuffle::Key)]> = Arc::from(keyed_entries(
+                prepared
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .map(|(index, entry)| (index, &entry.item)),
+            ));
+            let order = Arc::from(rank_keyed(
+                &keyed,
+                shuffle.seed,
+                shuffle.first,
+                shuffle.last,
+            ));
+            shuffle.collection = Some(CollectionShuffleCache {
+                prepared: Arc::clone(prepared),
+                seed: shuffle.seed,
+                first: shuffle.first,
+                last: shuffle.last,
+                keyed,
+                order,
+            });
+        }
+        let cache = shuffle.collection.as_ref().unwrap();
+        Some(crate::collection_store::CollectionNavigationShuffle {
+            order: Arc::clone(&cache.order),
+            next: None,
+        })
+    }
+
     fn spawn_collection_navigation_preflight(
         &mut self,
         ctx: &egui::Context,
@@ -3248,6 +3334,51 @@ impl App {
         target_kind: CollectionNavigationTargetKind,
     ) {
         request.lease.phase_progress(Instant::now(), "preflight");
+        let shuffle = self.collection_navigation_shuffle(&prepared, &request, target_kind);
+        // Only the current-round order is calculated on the UI thread, once per
+        // prepared root and seed. Speculative next-round sorting belongs to the worker.
+        let next_round = if shuffle.is_some()
+            && request.is_slideshow()
+            && request.action.tail() == CollectionNavigationTail::Loop
+        {
+            let playback = self.slideshow_shuffle.as_ref().unwrap();
+            let cache = playback.collection.as_ref().unwrap();
+            let key_for = |identity: &CollectionNavigationEntryIdentity| {
+                let index = prepared
+                    .entries
+                    .iter()
+                    .position(|entry| entry.entry_id == identity.entry_id)
+                    .or_else(|| {
+                        prepared
+                            .entries
+                            .iter()
+                            .position(|entry| entry.source_key == identity.source_key)
+                    })?;
+                cache
+                    .keyed
+                    .iter()
+                    .find_map(|(candidate, key)| (*candidate == index).then_some(*key))
+            };
+            let previous = request
+                .origin
+                .anchor
+                .as_ref()
+                .map_or([None, None], |anchor| {
+                    [
+                        key_for(&anchor.primary),
+                        anchor.partner.as_ref().and_then(key_for),
+                    ]
+                });
+            let spread_size = if self.spread_mode.is_spread() { 2 } else { 1 };
+            Some((
+                Arc::clone(&cache.keyed),
+                playback.seed,
+                previous,
+                spread_size,
+            ))
+        } else {
+            None
+        };
         let resolved = resolve_prepared_collection_navigation(
             &prepared,
             request.origin.anchor.as_ref(),
@@ -3255,8 +3386,9 @@ impl App {
             target_kind,
             request.action.tail(),
             &std::collections::HashSet::new(),
+            shuffle.as_ref(),
         );
-        if resolved.targets.is_empty() {
+        if resolved.targets.is_empty() && next_round.is_none() {
             if matches!(
                 request.action,
                 CollectionNavigationAction::Slideshow {
@@ -3265,7 +3397,7 @@ impl App {
                 }
             ) && target_kind != CollectionNavigationTargetKind::OuterContainer
             {
-                self.promote_collection_slideshow_to_outer(&mut request);
+                self.promote_collection_slideshow_to_outer(&mut request, &prepared);
                 self.spawn_collection_navigation_preflight(
                     ctx,
                     request,
@@ -3286,7 +3418,7 @@ impl App {
                     ..
                 }
         );
-        let candidates = resolved
+        let mut candidates = resolved
             .targets
             .into_iter()
             .map(|target| CollectionNavigationPreflightCandidate {
@@ -3330,6 +3462,7 @@ impl App {
                 )
             })
         });
+        let prepared_for_shuffle = Arc::clone(&prepared);
         let collection_id = request.origin.collection_id;
         let request_sequence = request.origin.intent_sequence;
         let spawn = std::thread::Builder::new()
@@ -3353,6 +3486,19 @@ impl App {
                         .map(|entry| entry.item.clone())
                         .collect::<Vec<_>>();
                     owner.publish_page_edits(Some(((*snapshot).clone(), snapshot.project(&items))));
+                }
+                if let Some((keyed, from_seed, previous, spread_size)) = next_round {
+                    let round = crate::slideshow_shuffle::next_round_keyed(&keyed, from_seed,
+                        super::slideshow_playback::fresh_seed(), previous, spread_size);
+                    let next = crate::slideshow_shuffle::rank_keyed(&keyed, round.seed, [None; 2], round.last);
+                    candidates.extend(next.into_iter().filter_map(|index| {
+                        let entry = prepared_for_shuffle.entries.get(index)?;
+                        let crate::collection_store::CollectionSourcePreparation::Available { kind: CollectionResolvedKind::Image, .. } = entry.availability else { return None; };
+                        Some(CollectionNavigationPreflightCandidate { target: CollectionPreparedNavigationTarget {
+                            shuffle_round: Some(round), entry_id: entry.entry_id, source_key: entry.source_key.clone(),
+                            source_path: entry.source_path.clone(), resolved_kind: CollectionResolvedKind::Image,
+                        }, pdf_password: None, want_direction: false })
+                    }));
                 }
                 let result = preflight_candidates(
                     candidates,
@@ -3625,7 +3771,7 @@ impl App {
                                 )
                             })
                         {
-                            self.promote_collection_slideshow_to_outer(&mut request);
+                            self.promote_collection_slideshow_to_outer(&mut request, &prepared);
                             self.spawn_collection_navigation_preflight(
                                 ctx,
                                 request,
@@ -4512,6 +4658,7 @@ impl App {
                 self.video_continuous_last_eof = Some((new_idx, serial));
             }
         }
+        self.refresh_slideshow_sequence();
         collection_navigation_root_install_event(request, &prepared, false);
         Some(CollectionNavigationRootLanding {
             target_idx,
@@ -5380,7 +5527,11 @@ impl App {
                 }
             }
             CollectionNavigationAction::Slideshow { .. } => {
-                self.open_fullscreen_from_slideshow_navigation(ctx, target_idx);
+                self.open_fullscreen_from_slideshow_navigation_with_round(
+                    ctx,
+                    target_idx,
+                    ready.target.shuffle_round,
+                );
             }
             CollectionNavigationAction::VideoContinuousEof { seek_serial, .. } => {
                 if let Some(origin_idx) = landing.remapped_origin_idx {
@@ -5930,6 +6081,117 @@ mod tests {
         }
     }
 
+    #[test]
+    fn shuffled_collection_odd_tail_excludes_single_previous_page_from_next_spread() {
+        use crate::slideshow_shuffle::{keyed_entries, next_round_keyed, rank_keyed};
+        let items = (0..5)
+            .map(|index| {
+                crate::grid_item::GridItem::Image(PathBuf::from(format!("C:/fixture/{index}.jpg")))
+            })
+            .collect::<Vec<_>>();
+        let keyed = keyed_entries(items.iter().enumerate());
+        // The last unit has one page, while the next round starts with two.
+        let previous = [Some(keyed[4].1), None];
+        let seed = (0..1000)
+            .find(|seed| rank_keyed(&keyed, *seed, [None; 2], [None; 2])[1] == 4)
+            .unwrap();
+        let mut app = crate::app::setup_app_for_test();
+        app.spread_mode = crate::settings::SpreadMode::Ltr;
+        let width = if app.spread_mode.is_spread() { 2 } else { 1 };
+        let round = next_round_keyed(&keyed, 10, seed, previous, width);
+        let next = rank_keyed(&keyed, round.seed, [None; 2], round.last);
+        assert!(!next[..2].contains(&4));
+        assert_eq!(next.last(), Some(&4));
+    }
+
+    #[test]
+    fn shuffled_collection_cache_reuses_rank_and_outer_promotion_keeps_display_cursor() {
+        let mut app = crate::app::setup_app_for_test();
+        let paths = ["C:/fixture/a.jpg", "C:/fixture/b.jpg", "C:/fixture/next"];
+        app.items = paths
+            .iter()
+            .enumerate()
+            .map(|(index, path)| {
+                if index == 2 {
+                    crate::grid_item::GridItem::Folder(PathBuf::from(path))
+                } else {
+                    crate::grid_item::GridItem::Image(PathBuf::from(path))
+                }
+            })
+            .collect();
+        app.visible_indices = vec![0, 1, 2];
+        app.fullscreen_idx = Some(0);
+        app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
+        app.begin_slideshow_playback();
+        let mut request = cancellation_slideshow_request(&app, app.projected_viewer_context_id());
+        request.action = CollectionNavigationAction::Slideshow {
+            fs_idx: 0,
+            end_action: crate::settings::SlideshowEndAction::NextFolder,
+            outer: false,
+        };
+        let prepared = Arc::new(CollectionPreparedSnapshot {
+            collection_id: request.origin.collection_id,
+            collection_revision: 1,
+            collection_name: "shuffle".into(),
+            order_mode: crate::collection_store::CollectionOrderMode::Manual,
+            standard_sort: crate::settings::SortOrder::FileName,
+            auto_aspect_eligible_total: 3,
+            registered_total: 3,
+            removable_missing: Arc::from([]),
+            entries: app
+                .items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| {
+                    let path = PathBuf::from(paths[index]);
+                    let source =
+                        crate::collection_store::CollectionSourcePath::from_trusted(&path).unwrap();
+                    crate::collection_store::PreparedCollectionEntry {
+                        entry_id: CollectionEntryId::new(),
+                        source_key: source.key().clone(),
+                        source_path: path,
+                        availability:
+                            crate::collection_store::CollectionSourcePreparation::Available {
+                                kind: if index == 2 {
+                                    CollectionResolvedKind::Folder
+                                } else {
+                                    CollectionResolvedKind::Image
+                                },
+                                mtime: 0,
+                                file_size: None,
+                            },
+                        item: item.clone(),
+                        display_meta: None,
+                    }
+                })
+                .collect::<Vec<_>>()
+                .into(),
+        });
+        let first = app
+            .collection_navigation_shuffle(
+                &prepared,
+                &request,
+                CollectionNavigationTargetKind::StillImage,
+            )
+            .unwrap();
+        let second = app
+            .collection_navigation_shuffle(
+                &prepared,
+                &request,
+                CollectionNavigationTargetKind::StillImage,
+            )
+            .unwrap();
+        assert!(Arc::ptr_eq(&first.order, &second.order));
+        app.promote_collection_slideshow_to_outer(&mut request, &prepared);
+        assert_eq!(
+            request.origin.anchor.unwrap().primary.entry_id,
+            prepared.entries[1].entry_id
+        );
+        assert_eq!(app.fullscreen_idx, Some(0));
+        assert!(!app.slideshow_playing);
+        assert!(app.slideshow_shuffle.is_none());
+    }
+
     fn transferred_archive_for_cancellation(
         app: &mut App,
         request: CollectionNavigationRequest,
@@ -5977,6 +6239,7 @@ mod tests {
             request,
             watch,
             target: CollectionPreparedNavigationTarget {
+                shuffle_round: None,
                 entry_id: CollectionEntryId::new(),
                 source_key,
                 source_path: path.clone(),
@@ -9369,6 +9632,7 @@ mod tests {
         resolved_kind: CollectionResolvedKind,
     ) -> CollectionPreparedNavigationTarget {
         CollectionPreparedNavigationTarget {
+            shuffle_round: None,
             entry_id: entry.entry_id,
             source_key: entry.source_key.clone(),
             source_path: entry.source_path.clone(),
@@ -9886,6 +10150,7 @@ mod tests {
             .accepted_revision = prepared.collection_revision.saturating_sub(1);
         let target_entry = prepared.entries[0].clone();
         let target = CollectionPreparedNavigationTarget {
+            shuffle_round: None,
             entry_id: target_entry.entry_id,
             source_key: target_entry.source_key,
             source_path: target_entry.source_path,
@@ -10538,6 +10803,7 @@ mod tests {
         let source = crate::collection_store::CollectionSourcePath::from_trusted(&path).unwrap();
         CollectionNavigationPreflightCandidate {
             target: CollectionPreparedNavigationTarget {
+                shuffle_round: None,
                 entry_id: CollectionEntryId::new(),
                 source_key: source.key().clone(),
                 source_path: path,
@@ -10982,6 +11248,7 @@ mod tests {
         let candidates = vec![
             CollectionNavigationPreflightCandidate {
                 target: CollectionPreparedNavigationTarget {
+                    shuffle_round: None,
                     entry_id: missing_id,
                     source_key: crate::collection_store::CollectionSourcePath::from_trusted(
                         temp.path().join("missing.jpg"),
@@ -12536,6 +12803,7 @@ mod tests {
         let expected_action = request.action.clone();
         let target_entry = prepared.entries[1].clone();
         let target = CollectionPreparedNavigationTarget {
+            shuffle_round: None,
             entry_id: target_entry.entry_id,
             source_key: target_entry.source_key,
             source_path: target_entry.source_path,
@@ -12828,6 +13096,7 @@ mod tests {
         };
         let target_entry = &prepared.entries[1];
         let target = CollectionPreparedNavigationTarget {
+            shuffle_round: None,
             entry_id: target_entry.entry_id,
             source_key: target_entry.source_key.clone(),
             source_path: target_entry.source_path.clone(),
@@ -12914,6 +13183,7 @@ mod tests {
         };
         let target_entry = &prepared.entries[1];
         let target = CollectionPreparedNavigationTarget {
+            shuffle_round: None,
             entry_id: target_entry.entry_id,
             source_key: target_entry.source_key.clone(),
             source_path: target_entry.source_path.clone(),

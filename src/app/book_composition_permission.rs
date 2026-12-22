@@ -11,7 +11,7 @@ pub(crate) enum BookTargetPurpose {
     Explicit,
     Next,
     Previous,
-    FirstInBook,
+    FirstInBook(Option<crate::slideshow_shuffle::ShuffleRound>),
     LastInBook,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1140,6 +1140,63 @@ impl App {
     pub(crate) fn has_book_slideshow_continuation(&self) -> bool {
         matches!(&self.book_composition_permission.open, OpenPermission::Checking { intent, .. } | OpenPermission::Ready { intent, .. } | OpenPermission::Resuming { intent, .. } if matches!(&intent.route, BookTargetRoute::Slideshow { .. }))
     }
+
+    /// The existing qualified open owns the prospective round until actual landing.
+    /// Ordinary open callbacks and animation preparation must use the same pairing.
+    pub(crate) fn qualified_slideshow_round_for_target(
+        &self,
+        idx: usize,
+    ) -> Option<crate::slideshow_shuffle::ShuffleRound> {
+        let intent = match &self.book_composition_permission.open {
+            OpenPermission::Ready { intent, .. } | OpenPermission::Resuming { intent, .. } => {
+                intent
+            }
+            _ => return None,
+        };
+        if intent.idx != idx
+            || intent.items_generation != self.items_generation
+            || intent.context_id != self.spread_shift_context_id().serial()
+            || !matches!(intent.route, BookTargetRoute::Slideshow { .. })
+        {
+            return None;
+        }
+        match intent.purpose {
+            BookTargetPurpose::FirstInBook(Some(round)) => Some(round),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn finish_qualified_slideshow_round_open(
+        &mut self,
+        idx: usize,
+        admission: super::ActionAdmission,
+    ) -> bool {
+        if !matches!(&self.book_composition_permission.open,
+            OpenPermission::Resuming { intent, .. }
+            if intent.idx == idx && matches!(intent.route, BookTargetRoute::Slideshow { .. })
+                && matches!(intent.purpose, BookTargetPurpose::FirstInBook(Some(_))))
+        {
+            return false;
+        }
+        let deferred = self.sidecar_restore_deferred_fullscreen_wait_active()
+            || self.book_deferred_open_wait_active();
+        if admission == super::ActionAdmission::Rejected
+            || deferred
+            || self.fullscreen_idx != Some(idx)
+        {
+            // Resuming owns only the synchronous callback. An accepted async
+            // continuation has its own owner; never leave a second parked open.
+            self.book_composition_permission.open = OpenPermission::Idle;
+            return false;
+        }
+        let OpenPermission::Resuming { candidates, .. } =
+            std::mem::take(&mut self.book_composition_permission.open)
+        else {
+            unreachable!();
+        };
+        self.publish_qualified_book_candidates(&candidates);
+        true
+    }
     /// The existing external-open request owns its captured continuation. This
     /// owner qualifies its logical identity before any source or selection change.
     pub(crate) fn qualify_book_identity_permission(
@@ -1377,7 +1434,7 @@ impl App {
             }
             return;
         }
-        if intent.purpose == BookTargetPurpose::FirstInBook {
+        if matches!(intent.purpose, BookTargetPurpose::FirstInBook(_)) {
             let archive_book = matches!(&intent.route, BookTargetRoute::DeferredBook(deferred)
                 if matches!(deferred.target, super::DeferredFsTarget::CurrentArchiveBook(_)));
             if let Some(item_index) = projection
@@ -1876,7 +1933,7 @@ impl App {
             HistoryTrigger::UserChosen,
             FsOpenMaterialization::Eager,
             FsPageLoadContract::Sequential,
-            BookTargetPurpose::FirstInBook,
+            BookTargetPurpose::FirstInBook(None),
             BookTargetRoute::ZipDfs(continuation),
             Vec::new(),
         )
@@ -2091,7 +2148,55 @@ impl App {
         (!candidates.is_empty()).then_some(candidates)
     }
 
+    fn book_intent_presentation_demand(
+        &mut self,
+        intent: &OpenIntent,
+    ) -> Vec<PresentationOccurrence> {
+        let demand = match intent.purpose {
+            BookTargetPurpose::FirstInBook(Some(round)) => {
+                self.book_target_presentation_demand_for_round(intent.idx, round)
+            }
+            _ => self.book_target_presentation_demand(intent.idx),
+        };
+        intent.presentation_demand(demand)
+    }
+
+    /// Ordinary images in a mixed spread are already displayable. Only source
+    /// pages with a composition permission participate in this request's proof.
+    fn book_permission_demand(
+        &mut self,
+        intent: &OpenIntent,
+        demand: Vec<PresentationOccurrence>,
+    ) -> Vec<PresentationOccurrence> {
+        let demand = if matches!(intent.purpose, BookTargetPurpose::FirstInBook(Some(_))) {
+            self.book_intent_presentation_demand(intent)
+        } else {
+            intent.presentation_demand(demand)
+        };
+        self.book_permission_occurrences(demand)
+    }
+    fn book_permission_occurrences(
+        &self,
+        demand: Vec<PresentationOccurrence>,
+    ) -> Vec<PresentationOccurrence> {
+        demand
+            .into_iter()
+            .filter(|occurrence| {
+                self.items.get(occurrence.item_index).is_none()
+                    || self.presentation_candidate(occurrence.item_index).is_some()
+            })
+            .collect()
+    }
+
     fn begin_qualified_book_unit(
+        &mut self,
+        intent: OpenIntent,
+        demand: Vec<PresentationOccurrence>,
+    ) -> super::ActionAdmission {
+        let demand = self.book_permission_demand(&intent, demand);
+        self.begin_qualified_book_unit_with_permission_demand(intent, demand)
+    }
+    fn begin_qualified_book_unit_with_permission_demand(
         &mut self,
         intent: OpenIntent,
         demand: Vec<PresentationOccurrence>,
@@ -2099,7 +2204,6 @@ impl App {
         let Some(service) = self.book_composition_service.clone() else {
             return super::ActionAdmission::Rejected;
         };
-        let demand = intent.presentation_demand(demand);
         let mut candidates = Vec::with_capacity(demand.len());
         for occurrence in demand {
             let Some(candidate) = self.presentation_candidate(occurrence.item_index) else {
@@ -2194,7 +2298,9 @@ impl App {
             self.book_composition_permission.open = OpenPermission::Idle;
             return super::ActionRouteResult::new(true, super::ActionAdmission::Rejected);
         }
-        if self.book_composition_service.is_none() || self.presentation_candidate(idx).is_none() {
+        if self.book_composition_service.is_none()
+            && !matches!(purpose, BookTargetPurpose::FirstInBook(Some(_)))
+        {
             return super::ActionRouteResult::new(false, super::ActionAdmission::Rejected);
         }
         let mut intent = OpenIntent {
@@ -2278,7 +2384,19 @@ impl App {
                 intent = accepted.clone();
             }
         }
-        let demand = intent.presentation_demand(self.book_target_presentation_demand(idx));
+        let demand = self.book_intent_presentation_demand(&intent);
+        let demand = self.book_permission_occurrences(demand);
+        if demand.is_empty() || self.book_composition_service.is_none() {
+            if matches!(intent.purpose, BookTargetPurpose::FirstInBook(Some(_)))
+                && matches!(intent.route, BookTargetRoute::Slideshow { .. })
+            {
+                self.book_composition_permission.open = OpenPermission::Resuming {
+                    intent,
+                    candidates: Vec::new(),
+                };
+            }
+            return super::ActionRouteResult::new(false, super::ActionAdmission::Rejected);
+        }
         if matches!(&self.book_composition_permission.open, OpenPermission::Ready { intent: accepted, candidates } | OpenPermission::Resuming { intent: accepted, candidates } if same_resume_owner(&accepted.route, &intent.route) && accepted.context_id == intent.context_id && accepted.items_generation == intent.items_generation && accepted.idx == intent.idx && accepted.history_trigger == intent.history_trigger && accepted.landing == intent.landing && candidates.iter().map(|candidate| candidate.occurrence()).eq(demand.iter().copied()))
         {
             if self.book_composition.is_pending() {
@@ -2290,21 +2408,25 @@ impl App {
                 .unwrap()
                 .current_candidate_snapshot()
             else {
-                let admission = self.begin_qualified_book_unit(intent, demand);
+                let admission =
+                    self.begin_qualified_book_unit_with_permission_demand(intent, demand);
                 return super::ActionRouteResult::new(true, admission);
             };
             let current = matches!(&self.book_composition_permission.open, OpenPermission::Ready { candidates, .. } | OpenPermission::Resuming { candidates, .. } if candidates.iter().all(|candidate| candidate.is_current(&snapshot)));
             if !current {
-                let admission = self.begin_qualified_book_unit(intent, demand);
+                let admission =
+                    self.begin_qualified_book_unit_with_permission_demand(intent, demand);
                 return super::ActionRouteResult::new(true, admission);
             }
-            if !matches!(
-                route,
-                BookTargetRoute::FullscreenNavigation { .. }
-                    | BookTargetRoute::ZipDfs(_)
-                    | BookTargetRoute::DeferredBook(_)
-                    | BookTargetRoute::Slideshow { .. }
-            ) {
+            if !matches!(intent.purpose, BookTargetPurpose::FirstInBook(Some(_)))
+                && !matches!(
+                    route,
+                    BookTargetRoute::FullscreenNavigation { .. }
+                        | BookTargetRoute::ZipDfs(_)
+                        | BookTargetRoute::DeferredBook(_)
+                        | BookTargetRoute::Slideshow { .. }
+                )
+            {
                 self.book_composition_permission.open = OpenPermission::Idle;
             }
             return super::ActionRouteResult::new(false, super::ActionAdmission::Rejected);
@@ -2320,7 +2442,11 @@ impl App {
             // consumption follows the executing route, as in the receipt-reuse
             // branch above, rather than re-parking the captured continuation.
             self.book_composition_permission.open = match route {
-                BookTargetRoute::FullscreenOpen { .. } => OpenPermission::Idle,
+                BookTargetRoute::FullscreenOpen { .. }
+                    if !matches!(intent.purpose, BookTargetPurpose::FirstInBook(Some(_))) =>
+                {
+                    OpenPermission::Idle
+                }
                 BookTargetRoute::ContinuousSeek { .. } if intent.navigation_origin.is_empty() => {
                     OpenPermission::Idle
                 }
@@ -2328,7 +2454,7 @@ impl App {
             };
             return super::ActionRouteResult::new(false, super::ActionAdmission::Rejected);
         }
-        let admission = self.begin_qualified_book_unit(intent, demand);
+        let admission = self.begin_qualified_book_unit_with_permission_demand(intent, demand);
         super::ActionRouteResult::new(true, admission)
     }
 
@@ -2487,11 +2613,13 @@ impl App {
         {
             intent.idx = last;
         }
-        let target_allowed = candidates.iter().any(|candidate| {
-            candidate.occurrence().item_index == intent.idx
-                && candidate.occurrence().role == PresentationRole::Navigation
-                && candidate.is_allowed()
-        });
+        let target_allowed = self.items.get(intent.idx).is_some()
+            && self.presentation_candidate(intent.idx).is_none()
+            || candidates.iter().any(|candidate| {
+                candidate.occurrence().item_index == intent.idx
+                    && candidate.occurrence().role == PresentationRole::Navigation
+                    && candidate.is_allowed()
+            });
         if !target_allowed {
             let archive_book = matches!(&intent.route, BookTargetRoute::DeferredBook(deferred)
                 if matches!(deferred.target, super::DeferredFsTarget::CurrentArchiveBook(_)));
@@ -2512,20 +2640,23 @@ impl App {
                 }
                 BookTargetPurpose::Next
                 | BookTargetPurpose::Previous
-                | BookTargetPurpose::FirstInBook => {
+                | BookTargetPurpose::FirstInBook(_) => {
                     // A permitted real in this exact unit survives in its original
                     // slot. Supplements never become navigation destinations.
-                    if let Some(survivor) = candidates
+                    let unit_demand = self.book_intent_presentation_demand(&intent);
+                    if let Some(survivor) = unit_demand
                         .iter()
-                        .find(|candidate| {
-                            candidate.occurrence().role == PresentationRole::Navigation
-                                && candidate.is_allowed()
+                        .find(|occurrence| {
+                            occurrence.role == PresentationRole::Navigation
+                                && (self.presentation_candidate(occurrence.item_index).is_none()
+                                    || candidates.iter().any(|candidate| {
+                                        candidate.occurrence() == **occurrence
+                                            && candidate.is_allowed()
+                                    }))
                                 && (!archive_book
-                                    || self
-                                        .visible_indices
-                                        .contains(&candidate.occurrence().item_index))
+                                    || self.visible_indices.contains(&occurrence.item_index))
                         })
-                        .map(|candidate| candidate.occurrence().item_index)
+                        .map(|occurrence| occurrence.item_index)
                     {
                         intent.clear_skipped_source_slice();
                         intent.idx = survivor;
@@ -2537,7 +2668,12 @@ impl App {
                         } else {
                             1
                         };
-                        let nav = self.get_nav_indices();
+                        let nav = match intent.purpose {
+                            BookTargetPurpose::FirstInBook(Some(round)) => {
+                                self.slideshow_order_for_round(round)
+                            }
+                            _ => self.get_nav_indices().as_ref().clone(),
+                        };
                         let target = match self.spread_page_nav_for_indices(&nav, intent.idx, dir) {
                             crate::ui_fullscreen::FsPageNav::Target(target) => Some(target),
                             crate::ui_fullscreen::FsPageNav::Split(step) => {
@@ -2568,6 +2704,7 @@ impl App {
                                 intent.route,
                                 BookTargetRoute::FullscreenNavigation { .. }
                                     | BookTargetRoute::ContinuousSeek { .. }
+                                    | BookTargetRoute::Slideshow { .. }
                             ) && self.items.get(target).is_some()
                                 && self.presentation_candidate(target).is_none()
                             {
@@ -2801,6 +2938,80 @@ impl App {
 mod tests;
 
 #[cfg(test)]
+mod shuffle_round_handoff_tests {
+    use super::*;
+
+    #[test]
+    fn shuffle_round_empty_permission_proof_survives_common_open_and_rejection() {
+        let mut app = crate::app::tests::phase_c_support::setup_app();
+        app.items = (0..8)
+            .map(|idx| crate::grid_item::GridItem::Image(app.tmp.path().join(format!("{idx}.jpg"))))
+            .collect();
+        app.visible_indices = (0..8).collect();
+        app.image_metas = vec![Some((600, 900)); 8];
+        app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending; 8];
+        app.fullscreen_idx = Some(0);
+        app.spread_mode = crate::settings::SpreadMode::Ltr;
+        app.projection_recipe =
+            super::super::book_materialization::ProjectionRecipe::ExtractedResult(
+                super::super::book_materialization::ExtractedSurface::Rating,
+            );
+        app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
+        app.begin_slideshow_playback();
+        let round = app.next_slideshow_round().unwrap();
+        let target = app.slideshow_order_for_round(round)[0];
+        let expected = app.book_target_presentation_demand_for_round(target, round);
+        let old_seed = app.slideshow_shuffle.as_ref().unwrap().seed;
+        let purpose = BookTargetPurpose::FirstInBook(Some(round));
+        let (service, _owner) =
+            BookCompositionService::spawn_at(app.tmp.path().join("round-empty-proof"), None)
+                .unwrap();
+        app.install_book_composition_runtime(service);
+        assert!(!app.defer_book_composition_slideshow_open(target, None, purpose));
+        assert_eq!(
+            app.qualified_slideshow_round_for_target(target),
+            Some(round)
+        );
+        assert_eq!(app.book_target_presentation_demand(target), expected);
+        assert!(!app.defer_book_composition_fullscreen_open(
+            target,
+            HistoryTrigger::AutoAdvance,
+            FsOpenMaterialization::Eager,
+            FsPageLoadContract::Sequential,
+            BookTargetPurpose::Explicit,
+        ));
+        assert_eq!(
+            app.qualified_slideshow_round_for_target(target),
+            Some(round)
+        );
+        assert_eq!(app.book_target_presentation_demand(target), expected);
+        // Same numeric destination is not evidence that a refused open landed.
+        app.fullscreen_idx = Some(target);
+        assert!(!app.finish_qualified_slideshow_round_open(
+            target,
+            super::super::ActionAdmission::Rejected
+        ));
+        assert!(!app.has_book_slideshow_continuation());
+        assert_eq!(app.slideshow_shuffle.as_ref().unwrap().seed, old_seed);
+
+        assert!(!app.defer_book_composition_slideshow_open(target, None, purpose));
+        app.fullscreen_idx = Some((target + 1) % app.items.len());
+        assert!(!app.finish_qualified_slideshow_round_open(
+            target,
+            super::super::ActionAdmission::Accepted
+        ));
+        assert!(!app.has_book_slideshow_continuation());
+        assert!(!app.defer_book_composition_slideshow_open(target, None, purpose));
+        app.fullscreen_idx = Some(target);
+        assert!(app.finish_qualified_slideshow_round_open(
+            target,
+            super::super::ActionAdmission::Accepted
+        ));
+        assert!(!app.has_book_slideshow_continuation());
+    }
+}
+
+#[cfg(test)]
 #[path = "tests/manual_nav_wrap_book.rs"]
 mod manual_nav_wrap_book;
 
@@ -2968,7 +3179,7 @@ mod section1463_terminal_tests {
                         materialization: FsOpenMaterialization::Eager,
                         contract: FsPageLoadContract::Sequential,
                         landing: None,
-                        purpose: BookTargetPurpose::FirstInBook,
+                        purpose: BookTargetPurpose::FirstInBook(None),
                         route,
                         navigation_origin: Vec::new(),
                     },

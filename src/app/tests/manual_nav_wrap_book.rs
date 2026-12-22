@@ -1337,7 +1337,7 @@ fn boundary_advance_1023_hidden_exhaustion_excludes_first_explicit_and_zip_dfs()
             panic!("expected permission before hidden exhaustion");
         };
         match kind {
-            "first" => intent.purpose = BookTargetPurpose::FirstInBook,
+            "first" => intent.purpose = BookTargetPurpose::FirstInBook(None),
             "explicit" => intent.purpose = BookTargetPurpose::Explicit,
             "dfs" => {
                 intent.route =
@@ -1437,7 +1437,7 @@ fn section1069_hidden_first_in_book_never_routes_for_all_settings() {
         else {
             panic!("expected pending permission");
         };
-        intent.purpose = BookTargetPurpose::FirstInBook;
+        intent.purpose = BookTargetPurpose::FirstInBook(None);
         env.settings.fullscreen_manual_nav_wrap = wrap;
         env.settings.fullscreen_manual_nav_advance_folder = advance;
         env.settings.fullscreen_manual_nav_advance_backward = backward;

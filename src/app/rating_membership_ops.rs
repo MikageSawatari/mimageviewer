@@ -297,8 +297,11 @@ impl App {
         let deferred = self.sidecar_restore_rating_deferred_target();
         let endpoint = deferred.or(self.fullscreen_idx);
         let media = endpoint.is_some_and(|idx| self.viewer_item_is_media(idx));
-        let reader = self
-            .current_reader_order()
+        let reader_order = endpoint.map_or_else(
+            || self.viewer_sequence_order(),
+            |index| self.viewer_navigation_order(index),
+        );
+        let reader = reader_order
             .iter()
             .copied()
             .filter(|&idx| {
@@ -337,12 +340,15 @@ impl App {
 
     /// Explicit predicate/settings adoption places previously hidden entrants in the
     /// same canonical/Details order, rather than skipping ahead to old visible survivors.
+    /// A random reader retains its outgoing sequence so surviving pages stay its neighbors.
     pub(crate) fn capture_rating_membership_for_filter_change(
         &mut self,
     ) -> RatingMembershipSnapshot {
         let mut old = self.capture_rating_membership();
         old.grid = self.rating_membership_full_order(None);
-        old.reader = self.rating_membership_full_order(Some(old.media));
+        if old.media || !self.slideshow_shuffle_active() {
+            old.reader = self.rating_membership_full_order(Some(old.media));
+        }
         old
     }
 
@@ -390,8 +396,13 @@ impl App {
         let grid = self.rating_membership_keys(self.current_grid_order());
         let media = old.media
             || matches!(&intent, RatingAdoptionIntent::RestoreOrigin(origin) if origin.viewer_key().and_then(|key| positions.get(key)).is_some_and(|&idx| self.viewer_item_is_media(idx)));
-        let reader_indices = self
-            .current_reader_order()
+        self.refresh_slideshow_sequence();
+        let reader_order = if media {
+            self.current_reader_order()
+        } else {
+            self.viewer_sequence_order()
+        };
+        let reader_indices = reader_order
             .iter()
             .copied()
             .filter(|&idx| {
@@ -637,5 +648,63 @@ impl App {
         }
         self.refresh_smart_folder_rating_navigation_entries();
         self.adopt_rating_membership(old, intent);
+    }
+}
+
+#[cfg(test)]
+mod shuffle_tests {
+    use super::*;
+
+    #[test]
+    fn random_filter_adoption_keeps_old_effective_reader_and_selects_its_survivor() {
+        let mut app = crate::app::tests::phase_c_support::setup_app();
+        let folder = app.tmp.path().join("shuffle-rating");
+        std::fs::create_dir_all(&folder).unwrap();
+        app.items = (0..4)
+            .map(|index| {
+                let path = folder.join(format!("{index}.png"));
+                image::RgbaImage::from_pixel(4, 4, image::Rgba([80, 90, 100, 255]))
+                    .save(&path)
+                    .unwrap();
+                GridItem::Image(path)
+            })
+            .collect();
+        app.thumbnails = vec![ThumbnailState::Pending; 4];
+        app.image_metas = vec![None; 4];
+        app.visible_indices = vec![0, 1, 2, 3];
+        app.current_folder = Some(folder);
+        app.fullscreen_idx = Some(3);
+        app.viewer_presentation = ViewerPresentation::Fullscreen;
+        app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
+        app.begin_slideshow_playback();
+        let order = app.viewer_sequence_order().to_vec();
+        assert_eq!(order[0], 3);
+        let expected_keys = app.rating_membership_keys(&order);
+        let old = app.capture_rating_membership_for_filter_change();
+        assert_eq!(old.reader, expected_keys);
+        assert_eq!(old.grid, app.rating_membership_full_order(None));
+        app.visible_indices = vec![0, 1, 2];
+        app.adopt_rating_membership(old, RatingAdoptionIntent::Reconcile);
+        assert_eq!(
+            app.fullscreen_idx
+                .or(app.sidecar_restore_rating_deferred_target()),
+            Some(order[1])
+        );
+        assert!(!app.viewer_sequence_order().contains(&3));
+    }
+
+    #[test]
+    fn list_filter_capture_keeps_full_reader_basis() {
+        let mut app = crate::app::setup_app_for_test();
+        app.items = (0..3)
+            .map(|index| GridItem::Image(PathBuf::from(format!("C:/fixture/{index}.jpg"))))
+            .collect();
+        app.visible_indices = vec![0, 2];
+        app.fullscreen_idx = Some(2);
+        let full = app.rating_membership_full_order(Some(false));
+        assert_eq!(
+            app.capture_rating_membership_for_filter_change().reader,
+            full
+        );
     }
 }

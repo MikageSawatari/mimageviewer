@@ -579,6 +579,14 @@ impl Stage1Value for SelectionInfoDisplayMode {
         ])
     }
 }
+impl Stage1Value for SlideshowOrder {
+    fn candidates() -> Option<Vec<(Self, String)>> {
+        Some(vec![
+            (Self::List, Self::List.label().into()),
+            (Self::Random, Self::Random.label().into()),
+        ])
+    }
+}
 impl Stage1Value for SlideshowEndAction {
     fn candidates() -> Option<Vec<(Self, String)>> {
         Some(vec![

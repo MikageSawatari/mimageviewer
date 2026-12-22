@@ -595,7 +595,7 @@ impl App {
         let seek_allowed = self.fullscreen_seek_overlay_allowed(idx, false);
         let strip_has_content = if self.settings.still_seek_strip_visible && seek_allowed {
             let navigation = &self.viewer_navigation_caches;
-            if navigation.source != Some((self.items_generation, self.reading_flow)) {
+            if navigation.source != Some(self.viewer_navigation_source()) {
                 return None;
             }
             navigation

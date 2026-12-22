@@ -58,6 +58,74 @@ fn fixture() -> crate::app::AppTestEnvForTest {
 }
 
 #[test]
+fn slideshow_order_preferences_radios_edit_only_draft_and_snapshots() {
+    use crate::settings::SlideshowOrder;
+    for (order, name) in [
+        (
+            SlideshowOrder::List,
+            "preferences_slideshow_order_list_light",
+        ),
+        (
+            SlideshowOrder::Random,
+            "preferences_slideshow_order_random_dark",
+        ),
+    ] {
+        let app = fixture();
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(700.0, 650.0))
+            .build_ui_state(
+                move |root, app: &mut crate::app::AppTestEnvForTest| {
+                    crate::os_theme::apply_resolved(
+                        root.ctx(),
+                        if order == SlideshowOrder::List {
+                            crate::os_theme::ResolvedTheme::Light
+                        } else {
+                            crate::os_theme::ResolvedTheme::Dark
+                        },
+                    );
+                    egui::CentralPanel::default().show(root, |ui| {
+                        page_slideshow(ui, app.pref_state.as_mut().unwrap());
+                    });
+                },
+                app,
+            );
+        harness.run();
+        harness.get_by_label("ランダム").click();
+        harness.run();
+        assert_eq!(
+            harness
+                .state()
+                .pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .slideshow_order,
+            SlideshowOrder::Random
+        );
+        assert_eq!(
+            harness.state().settings.slideshow_order,
+            SlideshowOrder::List
+        );
+        if order == SlideshowOrder::List {
+            harness.get_by_label("一覧順").click();
+            harness.run();
+        }
+        assert_eq!(
+            harness
+                .state()
+                .pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .slideshow_order,
+            order
+        );
+        harness.snapshot(name);
+    }
+}
+
+#[test]
 fn panel_slider_preferences_numeric_inputs_keep_focus_and_draft_with_preceding_rows() {
     for (page, label, input, expected) in [
         (Page::Font, "縦位置の微調整:", "1.25", 1.25),

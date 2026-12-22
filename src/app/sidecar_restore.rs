@@ -3400,7 +3400,7 @@ impl App {
                 }
             }
         }
-        if !keep {
+        if !keep && !self.slideshow_shuffle_active() {
             let nav = self.get_nav_indices();
             self.spread_shift.resolve(&self.page_identity_index, &nav);
         }

@@ -1,5 +1,37 @@
 use super::*;
 
+#[test]
+fn slideshow_order_fullscreen_choices_persist_without_starting_playback() {
+    use crate::settings::SlideshowOrder;
+    use egui_kittest::kittest::Queryable;
+    let mut app = crate::app::setup_app_for_test();
+    app.fs_overflow_panel_state = FsOverflowPanelState::Slideshow;
+    let deadline = app.slideshow_next_at;
+    let generation = crate::settings::save_generation();
+    {
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(1093.0, 900.0))
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui(|root| {
+                let ctx = root.ctx().clone();
+                egui::CentralPanel::default().show(root, |ui| {
+                    app.draw_fs_overflow_panel(ui, &ctx, ctx.content_rect(), false);
+                });
+            });
+        harness.run();
+        harness.get_by_label("ランダム").click();
+        harness.run();
+    }
+    assert_eq!(app.settings.slideshow_order, SlideshowOrder::Random);
+    assert_eq!(crate::settings::save_generation(), generation + 1);
+    assert!(!app.slideshow_playing);
+    assert!(app.slideshow_shuffle.is_none());
+    assert_eq!(app.slideshow_next_at, deadline);
+    let stored = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+    assert_eq!(stored.slideshow_order, SlideshowOrder::Random);
+    assert_eq!(app.fs_overflow_panel_state, FsOverflowPanelState::Slideshow);
+}
+
 fn frame(app: &mut App, ctx: &egui::Context, viewport: egui::Rect, events: Vec<egui::Event>) {
     ctx.run_pass(
         egui::RawInput {

@@ -568,6 +568,12 @@ source 切替・OFF・presentation変更・Dropは receiver/cancel と自分の 
 色・深度・readback buffer は既存 VRAM 会計へ渡す。推論は共有 AI runtime の直列契約を維持する。
 状態・入口・実装レビューと検証結果の正本は [3D 設計 §10](depth-parallax-plan.md#10-実装の段階-codex-への委任単位)。
 
+ランダム再生 (§1.1198) の `SlideshowShuffle` は再生中の viewer context が所有する。
+派生列を既存のナビゲーション・先読みへ共有し、独立した worker / queue / 完了待ちは追加しない。
+次の巡の `ShuffleRound` は既存の移動要求に運び、成立時に現セッションの種を照合して採用する。
+停止して再開した後の古い要求は新しい巡を変えない。park / fork / mount の所有契約は
+[設計 §3](slideshow-shuffle-plan.md#3-状態と寿命) に従い、兄弟 context を失効しない。
+
 3Dスライドショーの `DepthNextSlot` も同じcontextの `DepthViewState` が1件だけ所有する。
 現ページの処理と素材照合を済ませてから次の要求を出し、現ページの新しい要求を優先する。
 完了結果は既存LRUへ入れ、同じ送り先・素材key・未取消の要求だけを着地へ引き継ぐ。

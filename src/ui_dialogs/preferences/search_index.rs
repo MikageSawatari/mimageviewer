@@ -579,6 +579,19 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ["スライドショー", "秒", "interval"]
     ),
     entry!(
+        "slideshow/order",
+        Slideshow,
+        "順番:",
+        [
+            "一覧順",
+            "ランダム",
+            "シャッフル",
+            "スライドショー",
+            "random",
+            "shuffle"
+        ]
+    ),
+    entry!(
         "slideshow/continuous",
         Slideshow,
         "連結読みスライドショー:",
@@ -2952,6 +2965,19 @@ mod tests {
                 .find(|entry| entry.anchor == anchor)
                 .expect("ページ内スクロール設定が検索できる");
             assert_eq!(entry.page, PreferencesPage::SpreadMode);
+        }
+    }
+
+    #[test]
+    fn slideshow_order_is_searchable_with_real_page_anchor() {
+        for query in ["ランダム", "シャッフル", "スライドショー 一覧順", "shuffle"]
+        {
+            let entry = search_preferences(query, test_tree_position)
+                .into_iter()
+                .find(|entry| entry.anchor == "slideshow/order")
+                .expect("スライドショーの順番が検索できる");
+            assert_eq!(entry.page, PreferencesPage::Slideshow);
+            assert!(anchors_in_pages_source(PAGES_SOURCE).contains(&"slideshow/order"));
         }
     }
 

@@ -348,7 +348,9 @@ impl ViewerBookRestore {
 
 impl App {
     pub(crate) fn begin_retained_shift_readoption(&mut self, ctx: &egui::Context) {
-        if self.pairing_edit_availability() != PairingEditAvailability::Automatic
+        self.refresh_slideshow_sequence();
+        if self.slideshow_shuffle_active()
+            || self.pairing_edit_availability() != PairingEditAvailability::Automatic
             || !self.settings.remember_spread_shift_per_book
         {
             return;
@@ -381,6 +383,7 @@ impl App {
     }
 
     pub(crate) fn poll_retained_shift_readoption(&mut self, ctx: &egui::Context) {
+        self.refresh_slideshow_sequence();
         let RetainedReadoption::Reading {
             mut restore,
             started_at,
@@ -410,7 +413,8 @@ impl App {
         &self,
         changed: bool,
     ) -> Option<(BookScopeKey, std::sync::mpsc::Receiver<ShiftReadReply>)> {
-        if self.pairing_edit_availability() != PairingEditAvailability::Automatic
+        if self.slideshow_shuffle_active()
+            || self.pairing_edit_availability() != PairingEditAvailability::Automatic
             || !changed
             || !self.settings.remember_spread_shift_per_book
         {
@@ -423,7 +427,8 @@ impl App {
     }
 
     pub(super) fn adopt_imported_shift_read(&mut self, scope: BookScopeKey, read: ShiftReadReply) {
-        if self.pairing_edit_availability() != PairingEditAvailability::Automatic
+        if self.slideshow_shuffle_active()
+            || self.pairing_edit_availability() != PairingEditAvailability::Automatic
             || !self.settings.remember_spread_shift_per_book
             || self.current_spread_shift_scope().as_ref() != Some(&scope)
         {
@@ -473,7 +478,9 @@ impl App {
     }
 
     pub(crate) fn spread_shift_anchor_idx(&self) -> Option<usize> {
-        if self.pairing_edit_availability() != PairingEditAvailability::Automatic {
+        if self.slideshow_shuffle_active()
+            || self.pairing_edit_availability() != PairingEditAvailability::Automatic
+        {
             return None;
         }
         self.spread_shift.anchor_idx()
@@ -576,7 +583,10 @@ impl App {
             return None;
         }
         let scope = self.current_spread_shift_scope();
-        if !retained && availability == PairingEditAvailability::Automatic {
+        if !self.slideshow_shuffle_active()
+            && !retained
+            && availability == PairingEditAvailability::Automatic
+        {
             self.spread_shift = ViewerSpreadShift {
                 scope: scope.clone(),
                 ..Default::default()
@@ -607,7 +617,9 @@ impl App {
         let memory = self.settings.remember_spread_shift_per_book;
         let reads = RestoreReadDependencies::admit(
             receipt.clone(),
-            (memory && availability == PairingEditAvailability::Automatic)
+            (memory
+                && !self.slideshow_shuffle_active()
+                && availability == PairingEditAvailability::Automatic)
                 .then_some(self.spread_shift_service.as_ref())
                 .flatten(),
             (!retained)
@@ -677,7 +689,8 @@ impl App {
         // Fresh capture already seeded an empty session. Retained capture kept
         // its accepted session. Only a current read may replace either one;
         // an expired recipe is never evidence that the saved row is absent.
-        if availability == PairingEditAvailability::Automatic
+        if !self.slideshow_shuffle_active()
+            && availability == PairingEditAvailability::Automatic
             && (restore.memory == ShiftMemoryPolicy::SessionOnly
                 || matches!(reads.shift, CompletedShiftRead::Captured(_)))
         {
@@ -797,7 +810,9 @@ impl App {
     }
 
     fn persist_live_shift(&mut self, clear: bool) {
-        if self.pairing_edit_availability() != PairingEditAvailability::Automatic {
+        if self.slideshow_shuffle_active()
+            || self.pairing_edit_availability() != PairingEditAvailability::Automatic
+        {
             return;
         }
         let Some(scope) = self.spread_shift.scope.clone() else {
@@ -846,6 +861,10 @@ impl App {
     }
 
     pub(crate) fn set_live_spread_shift(&mut self, anchor_idx: usize) -> bool {
+        if self.slideshow_shuffle_active() {
+            self.show_feedback_toast("ランダム再生中は使えません".into());
+            return false;
+        }
         if self.pairing_edit_availability() != PairingEditAvailability::Automatic
             || self.spread_shift.retained_readoption_pending()
         {
@@ -902,6 +921,9 @@ impl App {
 
     /// Explicit reset after the existing synchronous base setter succeeds (Q3).
     pub(crate) fn reset_live_spread_shift(&mut self, explicit_clear: bool) -> bool {
+        if self.slideshow_shuffle_active() {
+            return false;
+        }
         if self.pairing_edit_availability() != PairingEditAvailability::Automatic {
             return false;
         }
@@ -945,7 +967,7 @@ impl App {
         self.spread_shift_settings_generation =
             self.spread_shift_settings_generation.wrapping_add(1);
         self.settings.remember_spread_shift_per_book = enabled;
-        if availability == PairingEditAvailability::Automatic {
+        if !self.slideshow_shuffle_active() && availability == PairingEditAvailability::Automatic {
             self.spread_shift.session_only();
         }
         if let Some(snapshot) = self.snapshot.as_mut() {
@@ -968,6 +990,10 @@ impl App {
     /// HUD memory changes are pairing actions. The global preferences hook above
     /// remains available without changing this composed book's dormant adjustment.
     pub(crate) fn set_spread_shift_memory_from_pairing(&mut self, enabled: bool) -> bool {
+        if self.slideshow_shuffle_active() {
+            self.show_feedback_toast("ランダム再生中は使えません".into());
+            return false;
+        }
         let availability = self.pairing_edit_availability();
         let rules = self.accepted_spread_shift_rules();
         if let PairingAdmission::Rejected(reason) = admit_pairing_action(

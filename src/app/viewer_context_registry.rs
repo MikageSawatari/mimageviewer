@@ -2869,6 +2869,8 @@ pub(in crate::app) struct ViewerContextBundle {
     reading_flow: crate::settings::ReadingFlow,
     reading_direction: crate::settings::ReadingDirection,
     slideshow_playing: bool,
+    slideshow_shuffle: Option<super::SlideshowShuffle>,
+    slideshow_sequence_revision: u64,
     slideshow_next_at: std::time::Instant,
     slideshow_anchor_idx: Option<usize>,
     continuous_reading_scroll_transition: Option<ContinuousReadingScrollTransition>,
@@ -4321,6 +4323,8 @@ impl ViewerContextBundle {
             reading_flow: crate::settings::ReadingFlow::default(),
             reading_direction: crate::settings::ReadingDirection::default(),
             slideshow_playing: false,
+            slideshow_shuffle: None,
+            slideshow_sequence_revision: 0,
             slideshow_next_at: std::time::Instant::now(),
             slideshow_anchor_idx: None,
             continuous_reading_scroll_transition: None,
@@ -4436,7 +4440,7 @@ impl App {
         for owner in ContextAsyncOwner::ALL {
             owner.terminate_on_park(self);
         }
-        self.slideshow_playing = false;
+        self.retire_slideshow_playback();
         self.continuous_reading_scroll_transition = None;
         self.slideshow_scroll_range_cache = None;
         self.fs_seek_drag_active = false;
@@ -4760,6 +4764,8 @@ impl App {
             reading_flow,
             reading_direction,
             slideshow_playing,
+            slideshow_shuffle,
+            slideshow_sequence_revision,
             slideshow_next_at,
             slideshow_anchor_idx,
             continuous_reading_scroll_transition,
@@ -5102,6 +5108,8 @@ impl App {
         swap_field!(reading_flow);
         swap_field!(reading_direction);
         swap_field!(slideshow_playing);
+        swap_field!(slideshow_shuffle);
+        swap_field!(slideshow_sequence_revision);
         swap_field!(slideshow_next_at);
         swap_field!(slideshow_anchor_idx);
         swap_field!(continuous_reading_scroll_transition);
@@ -5546,6 +5554,8 @@ impl App {
             reading_flow,
             reading_direction,
             slideshow_playing,
+            slideshow_shuffle,
+            slideshow_sequence_revision,
             slideshow_next_at,
             slideshow_anchor_idx,
             continuous_reading_scroll_transition,
@@ -5777,6 +5787,8 @@ impl App {
             analysis_hist_cache,
             analysis_sv_cache,
             slideshow_playing,
+            slideshow_shuffle,
+            slideshow_sequence_revision,
             slideshow_next_at,
             slideshow_anchor_idx,
             continuous_reading_scroll_transition,
@@ -10075,6 +10087,7 @@ mod tests {
             owner.viewer_navigation_caches.all_items_are_images(
                 owner.items_generation,
                 crate::settings::ReadingFlow::Paged,
+                owner.slideshow_sequence_revision,
                 &owner.items,
             );
             owner.fs_cache.insert(0, FsCacheEntry::Failed);

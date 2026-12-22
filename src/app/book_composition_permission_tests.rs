@@ -2180,7 +2180,7 @@ fn all_hidden_zip_level_keeps_dfs_continuation_for_manual_and_slideshow() {
                 materialization: FsOpenMaterialization::Eager,
                 contract: FsPageLoadContract::Sequential,
                 landing: None,
-                purpose: BookTargetPurpose::FirstInBook,
+                purpose: BookTargetPurpose::FirstInBook(None),
                 route: BookTargetRoute::ZipDfs(continuation),
                 navigation_origin: Vec::new(),
             },
@@ -2470,7 +2470,7 @@ fn book_1040_begin_last_permission(env: &mut App, idx: usize, deferred: Deferred
     let purpose = if deferred.position.is_last() {
         BookTargetPurpose::LastInBook
     } else {
-        BookTargetPurpose::FirstInBook
+        BookTargetPurpose::FirstInBook(None)
     };
     let intent = OpenIntent {
         context_id,

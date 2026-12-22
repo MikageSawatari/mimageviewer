@@ -164,6 +164,7 @@ pub(crate) enum CollectionNavigationAnchorResolution {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CollectionPreparedNavigationTarget {
+    pub(crate) shuffle_round: Option<crate::slideshow_shuffle::ShuffleRound>,
     pub(crate) entry_id: CollectionEntryId,
     pub(crate) source_key: super::CollectionSourcePathKey,
     pub(crate) source_path: PathBuf,
@@ -174,6 +175,13 @@ pub(crate) struct CollectionPreparedNavigationTarget {
 pub(crate) struct CollectionPreparedNavigationCandidates {
     pub(crate) anchor_resolution: CollectionNavigationAnchorResolution,
     pub(crate) targets: Vec<CollectionPreparedNavigationTarget>,
+}
+
+/// Derived positions only; the prepared listing remains in its original order.
+#[derive(Clone, Debug)]
+pub(crate) struct CollectionNavigationShuffle {
+    pub(crate) order: Arc<[usize]>,
+    pub(crate) next: Option<(crate::slideshow_shuffle::ShuffleRound, Arc<[usize]>)>,
 }
 
 /// Resolve a collection traversal from one immutable, fully classified snapshot.
@@ -188,18 +196,28 @@ pub(crate) fn resolve_prepared_collection_navigation(
     target_kind: CollectionNavigationTargetKind,
     tail: CollectionNavigationTail,
     tried: &std::collections::HashSet<CollectionEntryId>,
+    shuffle: Option<&CollectionNavigationShuffle>,
 ) -> CollectionPreparedNavigationCandidates {
+    let base_order;
+    let order = if let Some(shuffle) = shuffle {
+        shuffle.order.as_ref()
+    } else {
+        base_order = (0..prepared.entries.len()).collect::<Vec<_>>();
+        &base_order
+    };
     let resolve_identity = |identity: &CollectionNavigationEntryIdentity| {
         prepared
             .entries
             .iter()
             .position(|entry| entry.entry_id == identity.entry_id)
+            .and_then(|index| order.iter().position(|candidate| *candidate == index))
             .map(|position| (position, CollectionNavigationAnchorResolution::EntryId))
             .or_else(|| {
                 prepared
                     .entries
                     .iter()
                     .position(|entry| entry.source_key == identity.source_key)
+                    .and_then(|index| order.iter().position(|candidate| *candidate == index))
                     .map(|position| (position, CollectionNavigationAnchorResolution::SourceKey))
             })
     };
@@ -234,17 +252,19 @@ pub(crate) fn resolve_prepared_collection_navigation(
 
     let (indices, anchor_resolution): (Vec<usize>, _) = match resolved_anchor {
         None => (
-            (0..prepared.entries.len()).collect(),
+            (0..order.len()).collect(),
             CollectionNavigationAnchorResolution::Head,
         ),
         Some((position, resolution, primary, partner)) => {
             let mut indices = match direction {
                 CollectionNavigationDirection::Forward => {
-                    ((position + 1)..prepared.entries.len()).collect::<Vec<_>>()
+                    ((position + 1)..order.len()).collect::<Vec<_>>()
                 }
                 CollectionNavigationDirection::Backward => (0..position).rev().collect::<Vec<_>>(),
             };
-            if tail != CollectionNavigationTail::Stop {
+            if tail != CollectionNavigationTail::Stop
+                && !(shuffle.is_some() && tail == CollectionNavigationTail::Loop)
+            {
                 match direction {
                     CollectionNavigationDirection::Forward => {
                         indices.extend((0..=position).filter(|index| {
@@ -253,12 +273,10 @@ pub(crate) fn resolve_prepared_collection_navigation(
                         }))
                     }
                     CollectionNavigationDirection::Backward => {
-                        indices.extend(((position + 1)..prepared.entries.len()).rev().filter(
-                            |index| {
-                                tail == CollectionNavigationTail::Loop
-                                    || (Some(*index) != primary && Some(*index) != partner)
-                            },
-                        ))
+                        indices.extend(((position + 1)..order.len()).rev().filter(|index| {
+                            tail == CollectionNavigationTail::Loop
+                                || (Some(*index) != primary && Some(*index) != partner)
+                        }))
                     }
                 }
             }
@@ -285,9 +303,18 @@ pub(crate) fn resolve_prepared_collection_navigation(
         ),
     };
 
-    let targets = indices
+    let mut visits = indices
         .into_iter()
-        .filter_map(|index| {
+        .map(|position| (order[position], None))
+        .collect::<Vec<_>>();
+    if tail == CollectionNavigationTail::Loop
+        && let Some((round, next)) = shuffle.and_then(|shuffle| shuffle.next.as_ref())
+    {
+        visits.extend(next.iter().map(|index| (*index, Some(*round))));
+    }
+    let targets = visits
+        .into_iter()
+        .filter_map(|(index, shuffle_round)| {
             let entry = prepared.entries.get(index)?;
             if tried.contains(&entry.entry_id) {
                 return None;
@@ -296,6 +323,7 @@ pub(crate) fn resolve_prepared_collection_navigation(
                 return None;
             };
             matches_target(*kind).then(|| CollectionPreparedNavigationTarget {
+                shuffle_round,
                 entry_id: entry.entry_id,
                 source_key: entry.source_key.clone(),
                 source_path: entry.source_path.clone(),
@@ -1009,6 +1037,117 @@ mod tests {
         }
     }
 
+    #[test]
+    fn shuffled_collection_navigation_uses_positions_and_preserves_listing() {
+        let prepared = navigation_snapshot(
+            (0..5)
+                .map(|index| {
+                    prepared_entry(
+                        &PathBuf::from(format!("C:/shuffle/{index}.jpg")),
+                        if index == 1 {
+                            CollectionResolvedKind::Video
+                        } else {
+                            CollectionResolvedKind::Image
+                        },
+                    )
+                })
+                .collect(),
+        );
+        let anchor = CollectionNavigationAnchor {
+            primary: identity(&prepared.entries[3]),
+            partner: Some(identity(&prepared.entries[0])),
+        };
+        let shuffle = CollectionNavigationShuffle {
+            order: Arc::from([3, 0, 4, 2]),
+            next: None,
+        };
+        for (direction, tail, expected) in [
+            (
+                CollectionNavigationDirection::Forward,
+                CollectionNavigationTail::Stop,
+                vec![4, 2],
+            ),
+            (
+                CollectionNavigationDirection::Backward,
+                CollectionNavigationTail::WrapExcludingCurrent,
+                vec![2, 4],
+            ),
+        ] {
+            let result = resolve_prepared_collection_navigation(
+                &prepared,
+                Some(&anchor),
+                direction,
+                CollectionNavigationTargetKind::NavigableMedia,
+                tail,
+                &HashSet::new(),
+                Some(&shuffle),
+            );
+            assert_eq!(
+                result
+                    .targets
+                    .iter()
+                    .map(|target| target.entry_id)
+                    .collect::<Vec<_>>(),
+                expected
+                    .into_iter()
+                    .map(|index| prepared.entries[index].entry_id)
+                    .collect::<Vec<_>>()
+            );
+        }
+        assert!(prepared.entries[0].source_path.ends_with("0.jpg"));
+    }
+
+    #[test]
+    fn shuffled_collection_loop_carries_round_after_remaining_candidates() {
+        let prepared = navigation_snapshot(
+            (0..4)
+                .map(|index| {
+                    prepared_entry(
+                        &PathBuf::from(format!("C:/shuffle/{index}.jpg")),
+                        CollectionResolvedKind::Image,
+                    )
+                })
+                .collect(),
+        );
+        let anchor = CollectionNavigationAnchor {
+            primary: identity(&prepared.entries[0]),
+            partner: None,
+        };
+        let round = crate::slideshow_shuffle::ShuffleRound {
+            from_seed: 10,
+            seed: 20,
+            last: [None; 2],
+        };
+        let shuffle = CollectionNavigationShuffle {
+            order: Arc::from([3, 0, 2, 1]),
+            next: Some((round, Arc::from([1, 3, 0, 2]))),
+        };
+        let tried = HashSet::from([prepared.entries[2].entry_id]);
+        let result = resolve_prepared_collection_navigation(
+            &prepared,
+            Some(&anchor),
+            CollectionNavigationDirection::Forward,
+            CollectionNavigationTargetKind::StillImage,
+            CollectionNavigationTail::Loop,
+            &tried,
+            Some(&shuffle),
+        );
+        assert_eq!(
+            result
+                .targets
+                .iter()
+                .map(|target| target.entry_id)
+                .collect::<Vec<_>>(),
+            [1, 1, 3, 0].map(|index| prepared.entries[index].entry_id)
+        );
+        assert_eq!(result.targets[0].shuffle_round, None);
+        assert!(
+            result.targets[1..]
+                .iter()
+                .all(|target| target.shuffle_round == Some(round))
+        );
+    }
+
     #[derive(Default)]
     struct MissingSourceIo {
         results: HashMap<(PathBuf, MissingSourceProbe), Result<bool, std::io::ErrorKind>>,
@@ -1449,6 +1588,7 @@ mod tests {
                 CollectionNavigationTargetKind::NavigableMedia,
                 CollectionNavigationTail::WrapExcludingCurrent,
                 &std::collections::HashSet::new(),
+                None,
             );
             assert_eq!(
                 result
@@ -1481,6 +1621,7 @@ mod tests {
                 CollectionNavigationTargetKind::NavigableMedia,
                 CollectionNavigationTail::WrapExcludingCurrent,
                 &std::collections::HashSet::new(),
+                None,
             );
             assert_eq!(
                 result
@@ -1528,6 +1669,7 @@ mod tests {
                     CollectionNavigationTargetKind::NavigableMedia,
                     CollectionNavigationTail::WrapExcludingCurrent,
                     &std::collections::HashSet::new(),
+                    None,
                 );
                 assert!(result.targets.is_empty(), "{kinds:?}, {direction:?}");
             }
@@ -1540,6 +1682,7 @@ mod tests {
                     CollectionNavigationTargetKind::NavigableMedia,
                     CollectionNavigationTail::Loop,
                     &std::collections::HashSet::new(),
+                    None,
                 )
                 .targets
                 .is_empty()
@@ -1581,6 +1724,7 @@ mod tests {
                 CollectionNavigationTargetKind::NavigableMedia,
                 CollectionNavigationTail::WrapExcludingCurrent,
                 &tried,
+                None,
             );
             assert!(result.targets.is_empty());
         }
@@ -1607,6 +1751,7 @@ mod tests {
             CollectionNavigationTargetKind::NavigableMedia,
             CollectionNavigationTail::Stop,
             &tried,
+            None,
         );
         assert_eq!(
             forward
@@ -1624,6 +1769,7 @@ mod tests {
             CollectionNavigationTargetKind::NavigableMedia,
             CollectionNavigationTail::Stop,
             &tried,
+            None,
         );
         assert_eq!(after_failure.targets.len(), 1);
         assert_eq!(
@@ -1643,6 +1789,7 @@ mod tests {
                 CollectionNavigationTargetKind::Audio,
                 CollectionNavigationTail::Stop,
                 &std::collections::HashSet::new(),
+                None,
             )
             .targets
             .is_empty()
@@ -1655,6 +1802,7 @@ mod tests {
                 CollectionNavigationTargetKind::StillImage,
                 CollectionNavigationTail::Loop,
                 &std::collections::HashSet::new(),
+                None,
             )
             .targets[0]
                 .resolved_kind,
@@ -1682,6 +1830,7 @@ mod tests {
             CollectionNavigationTargetKind::StillImage,
             CollectionNavigationTail::Stop,
             &std::collections::HashSet::new(),
+            None,
         );
         assert_eq!(
             forward.anchor_resolution,
@@ -1695,6 +1844,7 @@ mod tests {
             CollectionNavigationTargetKind::StillImage,
             CollectionNavigationTail::Stop,
             &std::collections::HashSet::new(),
+            None,
         );
         assert_eq!(backward.targets[0].entry_id, prepared.entries[0].entry_id);
 
@@ -1711,6 +1861,7 @@ mod tests {
             CollectionNavigationTargetKind::StillImage,
             CollectionNavigationTail::Stop,
             &std::collections::HashSet::new(),
+            None,
         );
         assert_eq!(
             latest_forward.targets[0].entry_id, reordered.entries[2].entry_id,
@@ -1732,6 +1883,7 @@ mod tests {
                 CollectionNavigationTargetKind::StillImage,
                 CollectionNavigationTail::Stop,
                 &std::collections::HashSet::new(),
+                None,
             )
             .anchor_resolution,
             CollectionNavigationAnchorResolution::SourceKey
@@ -1754,6 +1906,7 @@ mod tests {
             CollectionNavigationTargetKind::StillImage,
             CollectionNavigationTail::Stop,
             &std::collections::HashSet::new(),
+            None,
         );
         assert_eq!(
             head.anchor_resolution,

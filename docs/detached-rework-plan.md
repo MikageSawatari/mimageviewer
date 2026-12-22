@@ -1464,6 +1464,12 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-23: §1.1198 ランダム再生の context 所有 (実装中・検証待ち)
+
+- 対象は `ViewerContextBundle` の playback 状態の交換・fork・park。`SlideshowShuffle` と列の revision を既存の再生状態と同じ context に置く。兄弟の開始・停止・巡の採用では他方の列・cache・revision を変えない。
+- 設計の判断: 全 viewer 共通の再生状態であり、detached 専用の flag / pending ではない。viewport の生成・geometry・focus・配置・host 判定は変更せず、症状を抑える guard / delay / retry は加えない。設計レビューでの判断は [設計 §3](slideshow-shuffle-plan.md#3-状態と寿命) に記載。
+- 合意: field の追加が §2 に反しない構造の追加であることは、設計レビュー (GPT-6.3 Astra、2026-12-23) と設計担当 (ClaudeCode) が同じ判断。実装の独立レビュー・自動検証・実機確認は未実施。
+
 ### 2026-12-21: §1.1168 `--view` の大きさ・位置の保存 (実装済み・独立レビュー ACCEPT・構造的修正に合意)
 
 - 設計担当 ClaudeCode の [設計](view-placement-1168-plan.md) と実装指示に基づき、生成時の位置指定の有無を enum で seed → runtime → close owner に運ぶ。媒体から静止画への窓交換でも同じ値を引き継ぐ。
