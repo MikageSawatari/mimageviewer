@@ -258,3 +258,44 @@ fn dirty_preferences_close_cancels_queued_trt_install_before_discard_confirmatio
             .is_disabled()
     );
 }
+
+/// A model download closes Preferences itself. When the same pass also asked to
+/// close a dirty draft, its confirmation must not outlive the window.
+#[test]
+fn download_closing_preferences_with_escape_leaves_no_invisible_discard_confirmation() {
+    let mut app = crate::app::setup_app_for_test();
+    app.show_preferences = true;
+    app.ensure_preferences_state_for_test();
+    let original = app.settings.thumb_show_resume_meter;
+    let state = app.pref_state.as_mut().unwrap();
+    state.settings.thumb_show_resume_meter = !original;
+    let mut harness = crate::test_ui::builder()
+        .with_context_setup(|ctx| {
+            crate::ui_fonts::configure_fonts(ctx);
+            crate::ime_focus::install_ime_input_policy(ctx);
+        })
+        .with_size(egui::vec2(1500.0, 1000.0))
+        .build_ui_state(
+            |ui, app: &mut AppTestEnvForTest| {
+                app.update_ime_state(ui.ctx());
+                app.show_preferences_dialog(ui.ctx());
+            },
+            app,
+        );
+    harness.run_steps(4);
+    // The request as the page button leaves it, handled after the parent's Escape.
+    harness
+        .state_mut()
+        .pref_state
+        .as_mut()
+        .unwrap()
+        .depth_download_requested = true;
+    press(&mut harness, |_, _| {}, egui::Key::Escape);
+    assert!(!harness.state().show_preferences);
+    harness.run_steps(2);
+    assert!(!harness.state().show_preferences_discard_confirm);
+    assert_ne!(
+        harness.state().modal_dialog_block_reason(),
+        Some("preferences_discard_confirm")
+    );
+}

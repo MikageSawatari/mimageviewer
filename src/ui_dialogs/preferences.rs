@@ -4209,6 +4209,10 @@ impl App {
 
     pub(crate) fn show_preferences_dialog(&mut self, ctx: &egui::Context) {
         if !self.show_preferences {
+            // The discard confirmation is a child of this window and only drawn
+            // below. Model downloads close Preferences directly, so a leftover
+            // flag would keep holding all input with nothing on screen.
+            self.show_preferences_discard_confirm = false;
             return;
         }
 
