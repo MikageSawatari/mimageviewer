@@ -25942,6 +25942,19 @@ impl App {
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
     }
 
+    /// Consume a dialog-owned press for this pass, including modified presses.
+    /// The read-only dialog helpers deliberately leave ownership to the caller.
+    pub(crate) fn consume_dialog_key(ctx: &egui::Context, key: egui::Key) {
+        crate::keyboard_input::claim_local_key(ctx, key, false);
+    }
+
+    /// Shared main-display gate for setup windows and their preferences parent.
+    pub(crate) fn main_setup_dialogs_visible(&self) -> bool {
+        !self.viewer_session_blocks_main_window()
+            && !self.viewer_mutation_modal_active()
+            && self.fullscreen_idx.is_none()
+    }
+
     /// いずれかのモーダルダイアログが開いているか。
     /// true の場合、キーボードショートカットやスクロールを無効化する。
     /// テキスト注釈モードの子ダイアログ (吹き出し/注釈/ウィンドウ/スタンプ/オノマトペ/フォント
@@ -111957,22 +111970,13 @@ impl App {
         self.show_hq_model_setup(ctx);
         #[cfg(windows)]
         self.show_asr_addon_dialog(ctx);
-        if !main_viewer_blocked
-            && self.fullscreen_idx.is_none()
-            && self.depth_addon_dialog_on_main()
-        {
+        if self.main_setup_dialogs_visible() && self.depth_addon_dialog_on_main() {
             self.show_depth_addon_dialog(ctx);
         }
-        if !main_viewer_blocked
-            && self.fullscreen_idx.is_none()
-            && self.mangajanai_addon_dialog_on_main()
-        {
+        if self.main_setup_dialogs_visible() && self.mangajanai_addon_dialog_on_main() {
             self.show_mangajanai_addon_dialog(ctx);
         }
-        if !main_viewer_blocked
-            && self.fullscreen_idx.is_none()
-            && self.sana_colorize_dialog_on_main()
-        {
+        if self.main_setup_dialogs_visible() && self.sana_colorize_dialog_on_main() {
             self.show_sana_colorize_setup(ctx);
         }
         // 編集用追加パック (フォント + 被写体分離モデル) のオンライン取得ダイアログ。

@@ -72,6 +72,10 @@ pub struct EditingAddonInstallState {
 }
 
 impl EditingAddonInstallState {
+    pub(crate) fn modal_open(&self) -> bool {
+        self.phase == EditingAddonPhase::Confirm
+    }
+
     /// 新規インストールセッションを Confirm フェーズで開始。
     pub fn new() -> Self {
         Self {
@@ -257,6 +261,21 @@ impl App {
     /// インストールダイアログ本体。`update()` から毎フレーム呼ぶ。
     /// state が None のときは即 return。
     pub(crate) fn show_editing_addon_dialog(&mut self, ctx: &egui::Context) {
+        let confirmation_id = egui::Id::unique("editing_addon_dialog");
+        let was_open = super::modal_backdrop::confirmation_was_open(
+            ctx,
+            confirmation_id,
+            self.editing_addon_install_state
+                .as_ref()
+                .is_some_and(|state| state.modal_open()),
+        );
+        let escape = super::modal_backdrop::confirmation_escape(
+            ctx,
+            egui::LayerId::new(egui::Order::Foreground, confirmation_id),
+            was_open,
+            self.dialog_escape_pressed(ctx),
+        );
+
         let Some(mut state) = self.editing_addon_install_state.take() else {
             return;
         };
@@ -296,7 +315,10 @@ impl App {
             state.reset_to_confirm();
         }
 
-        if decline {
+        if !state.modal_open() || decline || escape || close_dialog {
+            super::modal_backdrop::confirmation_was_open(ctx, confirmation_id, false);
+        }
+        if decline || escape {
             // 「今はしない」: このセッションでは二度と prompt しない。
             self.editing_addon_declined_session = true;
             // state を保持し直さない = drop = dialog 閉じる (worker は未起動)。
@@ -538,6 +560,37 @@ mod footprint_tests {
             harness.run();
             assert!(harness.state().1);
             assert!(harness.state().0.handle.is_none());
+        }
+    }
+}
+
+#[cfg(test)]
+mod confirmation_input_tests {
+    use super::*;
+
+    #[test]
+    fn addon_confirmation_app_handler_phase_table() {
+        for phase in [
+            EditingAddonPhase::Confirm,
+            EditingAddonPhase::Running,
+            EditingAddonPhase::Done,
+            EditingAddonPhase::Error("failure".into()),
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            let mut state = EditingAddonInstallState::new();
+            state.phase = phase;
+            let blocking = state.modal_open();
+            app.editing_addon_install_state = Some(state);
+            crate::ui_dialogs::preferences::addon_confirmation_test_support::assert_input_boundary(
+                app,
+                App::show_editing_addon_dialog,
+                |app| {
+                    app.editing_addon_install_state
+                        .as_ref()
+                        .is_some_and(|state| state.modal_open())
+                },
+                blocking,
+            );
         }
     }
 }

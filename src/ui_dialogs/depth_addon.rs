@@ -346,6 +346,19 @@ impl App {
         }
     }
     pub(crate) fn show_depth_addon_dialog(&mut self, ctx: &egui::Context) {
+        let confirmation_id = egui::Id::unique("depth_model_dialog");
+        let was_open = super::modal_backdrop::confirmation_was_open(
+            ctx,
+            confirmation_id,
+            self.depth_setup.modal_open(),
+        );
+        let escape = super::modal_backdrop::confirmation_escape(
+            ctx,
+            egui::LayerId::new(egui::Order::Foreground, confirmation_id),
+            was_open,
+            self.dialog_escape_pressed(ctx),
+        );
+
         let Some(mut dialog) = self.depth_setup.dialog.take() else {
             return;
         };
@@ -357,6 +370,10 @@ impl App {
             self.depth_setup.addon.root(),
             &depth_setup_completion_message(&self.keymap),
         );
+        let action = if escape { Action::Close } else { action };
+        if !matches!(action, Action::None) {
+            super::modal_backdrop::confirmation_was_open(ctx, confirmation_id, false);
+        }
         match action {
             Action::Download => match self.depth_setup.addon.start_install() {
                 Ok(()) => dialog.phase = Dialog::Running,
@@ -772,6 +789,46 @@ mod footprint_tests {
             |ui| {
                 let _ = draw_preferences(ui, &DepthPreferencesView::default());
             },
+        );
+    }
+}
+
+#[cfg(test)]
+mod confirmation_input_tests {
+    use super::*;
+
+    #[test]
+    fn addon_confirmation_app_handler_phase_table() {
+        for phase in [
+            Dialog::Confirm,
+            Dialog::RemoveConfirm,
+            Dialog::Checking,
+            Dialog::Running,
+            Dialog::Done,
+            Dialog::Cancelled,
+            Dialog::Error("failure".into()),
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            app.depth_setup.dialog = Some(OwnedDialog::preferences(phase));
+            let blocking = app.depth_setup.modal_open();
+            crate::ui_dialogs::preferences::addon_confirmation_test_support::assert_input_boundary(
+                app,
+                App::show_depth_addon_dialog,
+                |app| app.depth_setup.modal_open(),
+                blocking,
+            );
+        }
+    }
+    #[test]
+    fn addon_confirmation_on_other_display_does_not_block_preferences() {
+        let mut app = crate::app::setup_app_for_test();
+        app.depth_setup.dialog = Some(OwnedDialog::preferences(Dialog::Confirm));
+        app.fullscreen_idx = Some(0);
+        crate::ui_dialogs::preferences::addon_confirmation_test_support::assert_input_boundary(
+            app,
+            |_, _| {},
+            |app| app.depth_setup.modal_open(),
+            false,
         );
     }
 }

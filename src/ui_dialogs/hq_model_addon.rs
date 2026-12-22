@@ -38,6 +38,10 @@ impl Default for HqSetup {
 }
 
 impl HqSetup {
+    pub(crate) fn modal_open(&self) -> bool {
+        matches!(self.dialog, Some(Phase::Confirm))
+    }
+
     pub(crate) fn admission(&self) -> hq::Admission {
         self.admission
     }
@@ -190,10 +194,27 @@ impl App {
     }
 
     pub(crate) fn show_hq_model_setup(&mut self, ctx: &egui::Context) {
+        let confirmation_id = egui::Id::unique("hq_model_dialog");
+        let was_open = super::modal_backdrop::confirmation_was_open(
+            ctx,
+            confirmation_id,
+            self.hq_setup.modal_open(),
+        );
+        let escape = super::modal_backdrop::confirmation_escape(
+            ctx,
+            egui::LayerId::new(egui::Order::Foreground, confirmation_id),
+            was_open,
+            self.dialog_escape_pressed(ctx),
+        );
+
         let Some(phase) = self.hq_setup.dialog.as_ref() else {
             return;
         };
         let action = draw_dialog(ctx, phase, self.hq_setup.addon.progress());
+        let action = if escape { Action::Close } else { action };
+        if !matches!(action, Action::None) {
+            super::modal_backdrop::confirmation_was_open(ctx, confirmation_id, false);
+        }
         self.apply_hq_model_action(action);
     }
 
@@ -770,5 +791,31 @@ mod tests {
         app.poll_hq_model_setup(&ctx);
         assert_eq!(app.feedback_toasts_for_test.len(), 1);
         assert_eq!(app.feedback_toasts_for_test[0].0, hq::VERIFICATION_NOTICE);
+    }
+}
+
+#[cfg(test)]
+mod confirmation_input_tests {
+    use super::*;
+
+    #[test]
+    fn addon_confirmation_app_handler_phase_table() {
+        for phase in [
+            Phase::Confirm,
+            Phase::Running,
+            Phase::Done,
+            Phase::Cancelled,
+            Phase::Error("failure".into()),
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            app.hq_setup.dialog = Some(phase);
+            let blocking = app.hq_setup.modal_open();
+            crate::ui_dialogs::preferences::addon_confirmation_test_support::assert_input_boundary(
+                app,
+                App::show_hq_model_setup,
+                |app| app.hq_setup.modal_open(),
+                blocking,
+            );
+        }
     }
 }

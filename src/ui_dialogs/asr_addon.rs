@@ -192,15 +192,33 @@ impl App {
         }
     }
     pub(crate) fn show_asr_addon_dialog(&mut self, ctx: &egui::Context) {
+        let confirmation_id = egui::Id::unique("asr_model_dialog");
+        let was_open = super::modal_backdrop::confirmation_was_open(
+            ctx,
+            confirmation_id,
+            self.asr_setup.modal_open(),
+        );
+        let escape = super::modal_backdrop::confirmation_escape(
+            ctx,
+            egui::LayerId::new(egui::Order::Foreground, confirmation_id),
+            was_open,
+            self.dialog_escape_pressed(ctx),
+        );
+
         let Some(mut dialog) = self.asr_setup.dialog.take() else {
             return;
         };
-        match draw_dialog(
+        let action = draw_dialog(
             ctx,
             &dialog,
             self.asr_setup.addon.progress(),
             self.asr_setup.addon.operation(),
-        ) {
+        );
+        let action = if escape { Action::Close } else { action };
+        if !matches!(action, Action::None) {
+            super::modal_backdrop::confirmation_was_open(ctx, confirmation_id, false);
+        }
+        match action {
             Action::Download => match self.asr_setup.addon.start_install() {
                 Ok(()) => {
                     let targets = match dialog {
@@ -580,5 +598,33 @@ mod help_reserved_completion_tests {
             assert_eq!(target.path, original);
             assert!(commands.try_recv().is_err());
         });
+    }
+}
+
+#[cfg(test)]
+mod confirmation_input_tests {
+    use super::*;
+
+    #[test]
+    fn addon_confirmation_app_handler_phase_table() {
+        for phase in [
+            Dialog::Checking(TranscriptTargets::default()),
+            Dialog::Confirm(TranscriptTargets::default()),
+            Dialog::Unsupported("gpu".into()),
+            Dialog::Downloading(TranscriptTargets::default()),
+            Dialog::Done,
+            Dialog::Cancelled,
+            Dialog::Error("failure".into()),
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            app.asr_setup.dialog = Some(phase);
+            let blocking = app.asr_setup.modal_open();
+            crate::ui_dialogs::preferences::addon_confirmation_test_support::assert_input_boundary(
+                app,
+                App::show_asr_addon_dialog,
+                |app| app.asr_setup.modal_open(),
+                blocking,
+            );
+        }
     }
 }

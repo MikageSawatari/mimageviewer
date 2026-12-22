@@ -82,6 +82,9 @@
   (backdrop と `set_sublayer`) を使う。生の Enter / Escape で確定する子は
   `ModalWindow::is_top_modal` で、自分が最上位の modal のときだけ受ける。
   環境設定の外でも modeless で開く子 (VLM・タグ付け) は、環境設定の上でも全画面の幕を出さず、親は bool で止める (中身・×・結果・キーに加えて移動とリサイズも止める)。
+  親を止める条件は 1 つの述語にまとめ、キー・中身・×・移動・リサイズ・描画後の結果に共用する。
+  親より先に描く窓は、受けたキーの press をその pass で消費し、後ろの窓へ渡さない。
+  一覧の下の操作行は固定の余白を引かず、現在の幅で実測して先に領域を確保する。
 - **背面への wheel / key 伝播防止**: モーダル相当の表示状態は `App::common_modal_dialog_open`
   へ追加し、main / fullscreen で別々の一覧を持たない。`App::process_scroll` は描画済みの
   `Order::Middle` / `Foreground` layer がポインタ直下にある場合も背面グリッドの wheel を

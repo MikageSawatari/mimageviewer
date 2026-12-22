@@ -51,6 +51,10 @@ pub struct TrtInstallState {
 }
 
 impl TrtInstallState {
+    pub(crate) fn modal_open(&self) -> bool {
+        self.phase == TrtInstallPhase::Confirm
+    }
+
     #[cfg(test)]
     pub(crate) fn for_ui_test(
         handle: InstallHandle,
@@ -301,6 +305,21 @@ impl App {
     }
 
     pub(crate) fn show_trt_install_dialog(&mut self, ctx: &egui::Context) {
+        let confirmation_id = egui::Id::unique("trt_install_dialog");
+        let was_open = super::modal_backdrop::confirmation_was_open(
+            ctx,
+            confirmation_id,
+            self.trt_install_state
+                .as_ref()
+                .is_some_and(|state| state.modal_open()),
+        );
+        let escape = super::modal_backdrop::confirmation_escape(
+            ctx,
+            egui::LayerId::new(egui::Order::Foreground, confirmation_id),
+            was_open,
+            self.dialog_escape_pressed(ctx),
+        );
+
         let Some(mut state) = self.trt_install_state.take() else {
             return;
         };
@@ -322,7 +341,10 @@ impl App {
         if retry {
             state = TrtInstallState::for_operation(state.target_sm_x10, state.operation);
         }
-        if close || !open {
+        if !state.modal_open() || close || !open || escape {
+            super::modal_backdrop::confirmation_was_open(ctx, confirmation_id, false);
+        }
+        if close || !open || escape {
             state.request_close();
         }
         if state.handle.is_some() {
@@ -346,7 +368,15 @@ fn draw_install_window(
         InstallOperation::Install => "TensorRT 高速化パックのインストール",
         InstallOperation::Update => "TensorRT 高速化パックの更新",
     };
+    // Preferences cannot be moved while this confirmation blocks it, so a click
+    // on Preferences must not raise it over the confirmation.
+    let order = if state.modal_open() {
+        egui::Order::Foreground
+    } else {
+        egui::Order::Middle
+    };
     egui::Window::new(title)
+        .order(order)
         .drag_area(egui::WindowDrag::Anywhere)
         .id(egui::Id::unique("trt_install_dialog"))
         .default_pos(ctx.content_rect().min + egui::vec2(80.0, 60.0))
@@ -682,6 +712,39 @@ mod trt_stage2c_tests {
                 InstallOperation::Update,
                 TrtInstallPhase::Done,
                 crate::os_theme::ResolvedTheme::Dark,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod confirmation_input_tests {
+    use super::*;
+
+    #[test]
+    fn addon_confirmation_app_handler_phase_table() {
+        for phase in [
+            TrtInstallPhase::Confirm,
+            TrtInstallPhase::Running,
+            TrtInstallPhase::Cancelling,
+            TrtInstallPhase::Done,
+            TrtInstallPhase::Error("failure".into()),
+            TrtInstallPhase::Closed,
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            let mut state = TrtInstallState::new(None);
+            state.phase = phase;
+            let blocking = state.modal_open();
+            app.trt_install_state = Some(state);
+            crate::ui_dialogs::preferences::addon_confirmation_test_support::assert_input_boundary(
+                app,
+                App::show_trt_install_dialog,
+                |app| {
+                    app.trt_install_state
+                        .as_ref()
+                        .is_some_and(|state| state.modal_open())
+                },
+                blocking,
             );
         }
     }

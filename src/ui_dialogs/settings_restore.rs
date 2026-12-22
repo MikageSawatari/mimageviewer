@@ -58,6 +58,16 @@ impl Default for SettingsRestoreState {
     }
 }
 
+impl SettingsRestoreState {
+    fn blocks_parent(&self) -> bool {
+        self.preferences_transfer.is_some()
+            || self.pending.is_some()
+            || self.operation_modal.is_some()
+            || self.result.is_some()
+            || self.family_operation.blocks_close()
+    }
+}
+
 enum SettingsFamilyOperationState {
     Idle,
     Running {
@@ -285,6 +295,17 @@ enum OperationModal {
     ResetConfirm,
 }
 
+impl OperationModal {
+    fn title(&self) -> &'static str {
+        match self {
+            Self::Export { .. } => "操作カスタマイズを書き出す",
+            Self::Diff { .. } => "操作カスタマイズの差分",
+            Self::Import { .. } => "操作カスタマイズを取り込む",
+            Self::ResetConfirm => "操作カスタマイズを初期値に戻す",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum PendingAction {
     Restore(BackupSource),
@@ -409,6 +430,10 @@ impl App {
             return;
         }
 
+        // A child created by polling or a parent click must not accept that
+        // same pass's key press.
+        let confirm_was_open = self.settings_restore_state.pending.is_some();
+        let operation_was_open = self.settings_restore_state.operation_modal.is_some();
         self.poll_operation_share_task(ctx);
         self.service_settings_family_operation(ctx);
         let preferences_transfer_was_open =
@@ -422,37 +447,42 @@ impl App {
         let escape_pressed = self.dialog_escape_pressed(ctx);
         let dialog_pos = ctx.content_rect().min + egui::vec2(60.0, 40.0);
 
-        // 確認ダイアログ / 結果ダイアログを出している間は escape を「メイン閉じる」
-        // に使わない (= 子側のキャンセル扱いにしたい)。結果ダイアログは `egui::Modal`
-        // で背景入力をブロックするので、親側の [x] も内部的にクリックされない
-        // (2026-05-17 Codex P2 round 2 対応)。
-        let confirm_open = self.settings_restore_state.pending.is_some();
-        let result_open = self.settings_restore_state.result.is_some();
-        let operation_modal_open = self.settings_restore_state.operation_modal.is_some();
-        let family_operation_open = self.settings_restore_state.family_operation.blocks_close();
-        let preferences_transfer_open = preferences_transfer_was_open
-            || self.settings_restore_state.preferences_transfer.is_some();
+        let parent_blocked =
+            preferences_transfer_was_open || self.settings_restore_state.blocks_parent();
 
         egui::Window::new("設定の復元")
             .drag_area(egui::WindowDrag::Anywhere)
-            .close_button_enabled(!preferences_transfer_open)
+            .close_button_enabled(!parent_blocked)
             .open(&mut open)
-            .resizable(true)
+            .movable(!parent_blocked)
+            .resizable(!parent_blocked)
             .collapsible(false)
             .default_pos(dialog_pos)
             .default_width(860.0)
             .default_height((ctx.content_rect().height() - 80.0).max(1.0))
             .show(ctx, |ui| {
-                if preferences_transfer_open {
+                if parent_blocked {
                     super::modal_backdrop::disable_without_fade(ui);
                 }
+                #[cfg(test)]
+                ui.ctx().data_mut(|data| {
+                    data.insert_temp(
+                        egui::Id::new("settings_restore_parent_paint"),
+                        (ui.is_enabled(), ui.visuals().disabled_alpha),
+                    );
+                });
                 draw_body(self, ui);
             });
 
-        if (!open || (escape_pressed && !confirm_open && !result_open && !operation_modal_open))
-            && !family_operation_open
-            && !preferences_transfer_open
-        {
+        // Parent buttons may have created a child in this pass. Discard any
+        // simultaneous parent close result at the same ownership boundary.
+        let parent_blocked =
+            preferences_transfer_was_open || self.settings_restore_state.blocks_parent();
+        let close_with_escape = !parent_blocked && escape_pressed;
+        if !parent_blocked && (!open || close_with_escape) {
+            if close_with_escape {
+                Self::consume_dialog_key(ctx, egui::Key::Escape);
+            }
             self.show_settings_restore = false;
             *self.settings_restore_state = SettingsRestoreState::default();
             if self.settings_boot_problem_source.is_some() {
@@ -462,18 +492,24 @@ impl App {
 
         // 確認 / 完了の各ダイアログ。結果ダイアログは `egui::Modal` で背景全部を
         // ブロックするので、Terminal でも Recoverable でも背景 UI 操作は不可能。
-        self.show_settings_restore_confirm_dialog(ctx);
+        self.show_settings_restore_confirm_dialog(ctx, confirm_was_open);
         self.show_settings_family_running_dialog(ctx);
         self.show_settings_restore_result_dialog(ctx);
-        self.show_operation_share_modal(ctx);
+        self.show_operation_share_modal(ctx, operation_was_open);
     }
 
-    fn show_settings_restore_confirm_dialog(&mut self, ctx: &egui::Context) {
+    fn show_settings_restore_confirm_dialog(&mut self, ctx: &egui::Context, was_open: bool) {
         let Some(pending) = self.settings_restore_state.pending.clone() else {
             return;
         };
         let mut confirm_open = true;
-        let escape_pressed = self.dialog_escape_pressed(ctx);
+        let escape_pressed = was_open
+            && restore_confirm_modal(&pending)
+                .is_top_modal(ctx, egui::Id::new("settings_restore_confirm_backdrop"))
+            && self.dialog_escape_pressed(ctx);
+        if escape_pressed {
+            Self::consume_dialog_key(ctx, egui::Key::Escape);
+        }
         let mut cancel = false;
         let mut execute = false;
 
@@ -1140,12 +1176,24 @@ impl App {
         }
     }
 
-    fn show_operation_share_modal(&mut self, ctx: &egui::Context) {
+    fn show_operation_share_modal(&mut self, ctx: &egui::Context, was_open: bool) {
         let Some(mut modal) = self.settings_restore_state.operation_modal.take() else {
             return;
         };
-        let escape_pressed = self.dialog_escape_pressed(ctx);
-        let enter_pressed = self.dialog_enter_pressed(ctx);
+        let window = super::modal_backdrop::ModalWindow::new(egui::Id::new(modal.title()));
+        let backdrop_id = egui::Id::new("settings_restore_operation_backdrop");
+        let accepts_keys = was_open && window.is_top_modal(ctx, backdrop_id);
+        let escape_pressed = accepts_keys && self.dialog_escape_pressed(ctx);
+        let enter_pressed = accepts_keys
+            && matches!(modal, OperationModal::Export { .. })
+            && self.dialog_enter_pressed(ctx);
+        if escape_pressed {
+            Self::consume_dialog_key(ctx, egui::Key::Escape);
+        }
+        if enter_pressed {
+            Self::consume_dialog_key(ctx, egui::Key::Enter);
+        }
+        window.show_backdrop(ctx, backdrop_id);
         let mut keep_open = true;
         let mut apply_request = None;
 
@@ -1157,7 +1205,8 @@ impl App {
             } => {
                 let mut window_open = true;
                 let mut save = false;
-                egui::Window::new("操作カスタマイズを書き出す")
+                window
+                    .window("操作カスタマイズを書き出す")
                     .drag_area(egui::WindowDrag::Anywhere)
                     .open(&mut window_open)
                     .collapsible(false)
@@ -1183,11 +1232,7 @@ impl App {
                 }
                 if save {
                     let export_bundle = bundle.clone().with_label(label.clone());
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("mIV operation customize", &["json"])
-                        .set_file_name("operation-customize.mivkeys.json")
-                        .save_file()
-                    {
+                    if let Some(path) = operation_export_path(ctx) {
                         begin_operation_export(
                             self,
                             ensure_operation_customize_extension(path),
@@ -1207,7 +1252,8 @@ impl App {
             } => {
                 let mut window_open = true;
                 let modal_size = operation_modal_size(ctx.content_rect().size());
-                egui::Window::new("操作カスタマイズの差分")
+                window
+                    .window("操作カスタマイズの差分")
                     .drag_area(egui::WindowDrag::Anywhere)
                     .open(&mut window_open)
                     .collapsible(false)
@@ -1289,7 +1335,8 @@ impl App {
                 let mut window_open = true;
                 let mut apply = false;
                 let modal_size = operation_modal_size(ctx.content_rect().size());
-                egui::Window::new("操作カスタマイズを取り込む")
+                window
+                    .window("操作カスタマイズを取り込む")
                     .drag_area(egui::WindowDrag::Anywhere)
                     .open(&mut window_open)
                     .collapsible(false)
@@ -1351,7 +1398,7 @@ impl App {
             OperationModal::ResetConfirm => {
                 let mut window_open = true;
                 let mut reset = false;
-                egui::Window::new("操作カスタマイズを初期値に戻す").drag_area(egui::WindowDrag::Anywhere)
+                window.window("操作カスタマイズを初期値に戻す").drag_area(egui::WindowDrag::Anywhere)
                     .open(&mut window_open)
                     .collapsible(false)
                     .resizable(false)
@@ -1399,6 +1446,26 @@ enum OperationRowAction {
     Diff,
     Export,
     Import,
+}
+
+fn operation_export_path(_ctx: &egui::Context) -> Option<PathBuf> {
+    // Headless handler tests intercept the native picker, leaving the real
+    // request/keyboard route intact.
+    #[cfg(test)]
+    {
+        let id = egui::Id::new("settings_restore_test_export_picker");
+        if _ctx.data(|data| data.get_temp::<usize>(id)).is_some() {
+            _ctx.data_mut(|data| {
+                let count = data.get_temp::<usize>(id).unwrap();
+                data.insert_temp(id, count + 1);
+            });
+            return None;
+        }
+    }
+    rfd::FileDialog::new()
+        .add_filter("mIV operation customize", &["json"])
+        .set_file_name("operation-customize.mivkeys.json")
+        .save_file()
 }
 
 fn draw_operation_customize_body(app: &mut App, ui: &mut egui::Ui) {
@@ -2387,7 +2454,7 @@ mod tests {
                 .with_context_setup(crate::ui_fonts::configure_fonts)
                 .with_size(egui::vec2(1200.0, 950.0))
                 .build_ui_state(
-                    |root_ui, app| app.show_operation_share_modal(root_ui.ctx()),
+                    |root_ui, app| app.show_operation_share_modal(root_ui.ctx(), true),
                     app,
                 );
             harness.run();
@@ -2871,7 +2938,10 @@ fn draw_restore_confirm_dialog(
         ),
     };
 
-    egui::Window::new(title)
+    let window = restore_confirm_modal(pending);
+    window.show_backdrop(ctx, egui::Id::new("settings_restore_confirm_backdrop"));
+    window
+        .window(title)
         .drag_area(egui::WindowDrag::Anywhere)
         .open(confirm_open)
         .collapsible(false)
@@ -2905,6 +2975,14 @@ fn draw_restore_confirm_dialog(
     (execute, cancel)
 }
 
+fn restore_confirm_modal(pending: &PendingAction) -> super::modal_backdrop::ModalWindow {
+    let title = match pending {
+        PendingAction::Restore(_) => "設定を復元",
+        PendingAction::FullReset => "設定を完全リセット",
+    };
+    super::modal_backdrop::ModalWindow::new(egui::Id::new(title))
+}
+
 pub(super) fn draw_restore_confirm_snapshot_fixture(ctx: &egui::Context, reset: bool) {
     let pending = if reset {
         PendingAction::FullReset
@@ -2912,4 +2990,441 @@ pub(super) fn draw_restore_confirm_snapshot_fixture(ctx: &egui::Context, reset: 
         PendingAction::Restore(BackupSource::Bak(1))
     };
     draw_restore_confirm_dialog(ctx, &pending, &mut true);
+}
+
+#[cfg(test)]
+mod settings_restore_modal_input_tests {
+    use super::*;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    fn set_child(app: &mut App, variant: usize) {
+        let bundle = crate::operation_customize_share::OperationCustomizeBundle::defaults();
+        match variant {
+            0 => {
+                app.settings_restore_state.pending =
+                    Some(PendingAction::Restore(BackupSource::Bak(1)));
+            }
+            1 => app.settings_restore_state.pending = Some(PendingAction::FullReset),
+            _ => {
+                app.settings_restore_state.operation_modal = Some(match variant {
+                    2 => OperationModal::Export {
+                        source_label: "現在".into(),
+                        bundle,
+                        label: String::new(),
+                    },
+                    3 => OperationModal::Diff {
+                        source_label: "現在".into(),
+                        source: BackupSource::Current,
+                        current: bundle.clone(),
+                        bundle,
+                        target: DiffCompareTarget::Standard,
+                        previous: None,
+                    },
+                    4 => OperationModal::Import {
+                        source_label: "ファイル".into(),
+                        bundle,
+                        warnings: vec![],
+                        ignored_items: 0,
+                    },
+                    5 => OperationModal::ResetConfirm,
+                    _ => unreachable!(),
+                });
+            }
+        }
+    }
+
+    fn child_open(app: &App) -> bool {
+        app.settings_restore_state.pending.is_some()
+            || app.settings_restore_state.operation_modal.is_some()
+    }
+
+    fn harness() -> egui_kittest::Harness<'static, crate::app::AppTestEnvForTest> {
+        let mut app = crate::app::setup_app_for_test();
+        app.show_settings_restore = true;
+        crate::test_ui::builder()
+            .with_size(egui::vec2(1800.0, 1100.0))
+            .with_context_setup(|ctx| {
+                crate::ui_fonts::configure_fonts(ctx);
+                crate::ime_focus::install_ime_input_policy(ctx);
+                ctx.data_mut(|data| {
+                    data.insert_temp(
+                        egui::Id::new("settings_restore_test_export_picker"),
+                        0_usize,
+                    );
+                });
+            })
+            .build_ui_state(
+                |ui, app: &mut crate::app::AppTestEnvForTest| draw_pass(app, ui.ctx()),
+                app,
+            )
+    }
+
+    fn draw_pass(app: &mut App, ctx: &egui::Context) {
+        app.update_ime_state(ctx);
+        app.show_settings_restore_dialog(ctx);
+        let keys = ctx.input(|i| {
+            (
+                i.key_pressed(egui::Key::Escape),
+                i.key_pressed(egui::Key::Enter),
+            )
+        });
+        ctx.data_mut(|data| data.insert_temp(egui::Id::new("settings_restore_test_keys"), keys));
+    }
+
+    fn keys_after_pass(ctx: &egui::Context) -> (bool, bool) {
+        ctx.data(|data| {
+            data.get_temp(egui::Id::new("settings_restore_test_keys"))
+                .unwrap()
+        })
+    }
+
+    fn picker_requests(ctx: &egui::Context) -> usize {
+        ctx.data(|data| {
+            data.get_temp(egui::Id::new("settings_restore_test_export_picker"))
+                .unwrap()
+        })
+    }
+
+    fn draw_popup_combo(ctx: &egui::Context) -> egui::Id {
+        egui::Window::new("設定復元のpopupテスト")
+            .default_pos(egui::pos2(1000.0, 40.0))
+            .show(ctx, |ui| {
+                egui::ComboBox::from_id_salt("settings_restore_popup_combo")
+                    .selected_text("popupの選択肢")
+                    .show_ui(ui, |ui| {
+                        ui.label("popup内の項目");
+                    })
+                    .response
+                    .id
+                    .with("popup")
+            })
+            .unwrap()
+            .inner
+            .unwrap()
+    }
+
+    fn show_higher_modal(ctx: &egui::Context) {
+        let id = egui::Id::new("settings_restore_other_modal");
+        egui::Modal::new(id)
+            .area(egui::Modal::default_area(id).order(egui::Order::Tooltip))
+            .show(ctx, |ui| {
+                ui.label("上位ダイアログ");
+            });
+    }
+
+    fn press(
+        harness: &mut egui_kittest::Harness<'_, crate::app::AppTestEnvForTest>,
+        key: egui::Key,
+    ) {
+        let ctx = harness.ctx.clone();
+        let input = egui::RawInput {
+            screen_rect: Some(ctx.content_rect()),
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx
+            .run_pass(input, |ctx| draw_pass(harness.state_mut(), ctx))
+            .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn settings_restore_children_disable_parent_and_escape_restores_it() {
+        for variant in 0..6 {
+            let mut harness = harness();
+            harness.run_steps(12);
+            set_child(harness.state_mut(), variant);
+            harness.run_steps(12);
+            let child_id = harness
+                .state()
+                .settings_restore_state
+                .operation_modal
+                .as_ref()
+                .map(|modal| egui::Id::new(modal.title()))
+                .unwrap_or_else(|| {
+                    egui::Id::new(if variant == 0 {
+                        "設定を復元"
+                    } else {
+                        "設定を完全リセット"
+                    })
+                });
+            let mut area = egui::AreaState::load(&harness.ctx, child_id).unwrap();
+            area.set_left_top_pos(egui::pos2(1000.0, 40.0));
+            harness.ctx.memory_mut(|m| {
+                m.areas_mut()
+                    .set_state(egui::LayerId::new(egui::Order::Foreground, child_id), area);
+            });
+            harness.run_steps(12);
+            super::super::modal_backdrop::test_support::assert_opaque(
+                &harness,
+                super::super::modal_backdrop::test_support::window_layer("設定の復元"),
+            );
+            assert!(
+                harness
+                    .get_by_label("設定を完全リセット…")
+                    .accesskit_node()
+                    .is_disabled()
+            );
+            assert_eq!(
+                harness.ctx.data(|data| {
+                    data.get_temp::<(bool, f32)>(egui::Id::new("settings_restore_parent_paint"))
+                }),
+                Some((false, 1.0)),
+            );
+            assert!(
+                harness
+                    .get_all_by_label("Close window")
+                    .any(|node| node.accesskit_node().is_disabled())
+            );
+            let pos = harness.get_by_label("設定を完全リセット…").rect().center();
+            super::super::modal_backdrop::test_support::click_at(&mut harness, pos);
+            assert!(child_open(harness.state()));
+            if variant >= 2 {
+                assert!(harness.state().settings_restore_state.pending.is_none());
+            }
+            press(&mut harness, egui::Key::Escape);
+            assert!(!child_open(harness.state()), "variant {variant}");
+            assert!(harness.state().show_settings_restore);
+            assert_eq!(keys_after_pass(&harness.ctx), (false, false));
+            harness.run_steps(12);
+            assert!(
+                !harness
+                    .get_by_label("設定を完全リセット…")
+                    .accesskit_node()
+                    .is_disabled()
+            );
+            let pos = harness.get_by_label("設定を完全リセット…").rect().center();
+            super::super::modal_backdrop::test_support::click_at(&mut harness, pos);
+            assert!(matches!(
+                harness.state().settings_restore_state.pending,
+                Some(PendingAction::FullReset)
+            ));
+            harness.run_steps(12);
+            press(&mut harness, egui::Key::Escape);
+            assert!(harness.state().show_settings_restore);
+            // The next pass's distinct Escape belongs to the restored parent,
+            // even while egui still remembers the child backdrop.
+            press(&mut harness, egui::Key::Escape);
+            assert!(!harness.state().show_settings_restore);
+            assert_eq!(keys_after_pass(&harness.ctx), (false, false));
+            harness.state_mut().show_settings_restore = true;
+            harness.run_steps(12);
+            let close = harness.get_by_label("Close window");
+            assert!(!close.accesskit_node().is_disabled());
+            let pos = close.rect().center();
+            super::super::modal_backdrop::test_support::click_at(&mut harness, pos);
+            assert!(!harness.state().show_settings_restore);
+        }
+    }
+
+    #[test]
+    fn settings_restore_enter_only_requests_export_picker_and_is_consumed() {
+        for variant in 0..6 {
+            let mut harness = harness();
+            set_child(harness.state_mut(), variant);
+            harness.run_steps(12);
+            press(&mut harness, egui::Key::Enter);
+            assert!(child_open(harness.state()));
+            assert!(
+                harness
+                    .state()
+                    .settings_restore_state
+                    .operation_task_rx
+                    .is_none()
+            );
+            assert!(
+                !harness
+                    .state()
+                    .settings_restore_state
+                    .family_operation
+                    .blocks_close()
+            );
+            assert_eq!(picker_requests(&harness.ctx), usize::from(variant == 2));
+            assert_eq!(keys_after_pass(&harness.ctx), (false, variant != 2));
+        }
+    }
+
+    #[test]
+    fn settings_restore_new_child_does_not_accept_parent_pass_keys() {
+        for variant in 0..6 {
+            let mut harness = harness();
+            harness.run_steps(12);
+            set_child(harness.state_mut(), variant);
+            // There is no registered child backdrop at the beginning of this pass.
+            press(&mut harness, egui::Key::Escape);
+            assert!(child_open(harness.state()));
+            assert!(harness.state().show_settings_restore);
+        }
+    }
+
+    #[test]
+    fn settings_restore_child_requested_with_escape_preserves_parent_and_child() {
+        for operation in [false, true] {
+            let mut harness = harness();
+            if operation {
+                harness.state_mut().settings_restore_state.tab =
+                    SettingsRestoreTab::OperationCustomize;
+            }
+            harness.run_steps(12);
+            let label = if operation {
+                "操作カスタマイズを初期値に戻す..."
+            } else {
+                "設定を完全リセット…"
+            };
+            let pos = harness.get_by_label(label).rect().center();
+            harness.event(egui::Event::PointerMoved(pos));
+            harness.run_steps(1);
+            harness.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.run_steps(1);
+            assert!(!child_open(harness.state()));
+            let ctx = harness.ctx.clone();
+            let _ = ctx
+                .run_pass(
+                    egui::RawInput {
+                        screen_rect: Some(ctx.content_rect()),
+                        events: vec![
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed: false,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                            egui::Event::Key {
+                                key: egui::Key::Escape,
+                                physical_key: Some(egui::Key::Escape),
+                                pressed: true,
+                                repeat: false,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ctx| draw_pass(harness.state_mut(), ctx),
+                )
+                .drop_without_applying_deltas();
+            assert!(harness.state().show_settings_restore);
+            assert!(child_open(harness.state()));
+            assert_eq!(keys_after_pass(&ctx), (true, false));
+        }
+    }
+
+    #[test]
+    fn settings_restore_child_keys_require_top_modal_and_respect_ime_and_popup() {
+        for variant in 0..6 {
+            for mode in 0..3 {
+                let composing = mode == 1;
+                let mut harness = harness();
+                set_child(harness.state_mut(), variant);
+                harness.run_steps(12);
+                let ctx = harness.ctx.clone();
+                let mut popup_id = None;
+                if mode == 0 {
+                    // Modal ownership is retained from the preceding pass.
+                    // Render a real modal above the child before delivering keys.
+                    for _ in 0..2 {
+                        let _ = ctx
+                            .run_pass(
+                                egui::RawInput {
+                                    screen_rect: Some(ctx.content_rect()),
+                                    ..Default::default()
+                                },
+                                |ctx| {
+                                    draw_pass(harness.state_mut(), ctx);
+                                    show_higher_modal(ctx);
+                                },
+                            )
+                            .drop_without_applying_deltas();
+                    }
+                } else if mode == 2 {
+                    crate::keyboard_input::install_popup_escape_policy(&ctx);
+                    // Render a real ComboBox popup before the key pass. The
+                    // retained owner must protect the child even before the
+                    // ComboBox processes Escape and closes its popup.
+                    for _ in 0..2 {
+                        let _ = ctx
+                            .run_pass(
+                                egui::RawInput {
+                                    screen_rect: Some(ctx.content_rect()),
+                                    ..Default::default()
+                                },
+                                |ctx| {
+                                    draw_pass(harness.state_mut(), ctx);
+                                    let id = draw_popup_combo(ctx);
+                                    egui::Popup::open_id(ctx, id);
+                                    popup_id = Some(id);
+                                },
+                            )
+                            .drop_without_applying_deltas();
+                    }
+                }
+                let mut events = Vec::new();
+                if composing {
+                    events.push(egui::Event::Ime(egui::ImeEvent::Enabled));
+                    events.push(egui::Event::Ime(egui::ImeEvent::Preedit {
+                        text: "設定".into(),
+                        active_range_chars: None,
+                    }));
+                }
+                for key in [egui::Key::Escape, egui::Key::Enter] {
+                    if mode == 2 && key == egui::Key::Enter {
+                        continue;
+                    }
+                    events.push(egui::Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                let _ = ctx
+                    .run_pass(
+                        egui::RawInput {
+                            screen_rect: Some(ctx.content_rect()),
+                            events,
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            if mode == 0 {
+                                assert_eq!(
+                                    ctx.memory(|m| m.top_modal_layer()),
+                                    Some(egui::LayerId::new(
+                                        egui::Order::Tooltip,
+                                        egui::Id::new("settings_restore_other_modal"),
+                                    )),
+                                );
+                            } else if mode == 2 {
+                                assert_eq!(
+                                    crate::keyboard_input::popup_at_pass_start(ctx),
+                                    popup_id,
+                                );
+                                assert!(ctx.input(|i| i.key_pressed(egui::Key::Escape)));
+                                assert!(!crate::keyboard_input::app_escape_allowed(ctx));
+                            }
+                            draw_pass(harness.state_mut(), ctx);
+                            assert!(child_open(harness.state()));
+                            assert_eq!(picker_requests(ctx), 0);
+                            assert_eq!(keys_after_pass(ctx), (true, mode != 2));
+                            if mode == 0 {
+                                show_higher_modal(ctx);
+                            } else if mode == 2 {
+                                assert_eq!(draw_popup_combo(ctx), popup_id.unwrap());
+                                assert!(!egui::Popup::is_id_open(ctx, popup_id.unwrap()));
+                            }
+                        },
+                    )
+                    .drop_without_applying_deltas();
+            }
+        }
+    }
 }
