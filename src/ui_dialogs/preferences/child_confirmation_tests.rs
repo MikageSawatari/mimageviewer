@@ -354,6 +354,7 @@ mod gpu_tests {
 
     #[test]
     fn preferences_page_confirmation_backdrops_light() {
+        let mut snapshots = egui_kittest::SnapshotResults::default();
         for (variant, name) in [
             (0, "preferences_trt_delete_confirmation_light"),
             (3, "preferences_favorite_clear_confirmation_light"),
@@ -363,6 +364,7 @@ mod gpu_tests {
             set_child(h.state_mut(), variant);
             h.run_steps(12);
             h.snapshot(name);
+            snapshots.extend(h.take_snapshot_results());
         }
     }
 }
