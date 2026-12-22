@@ -13,7 +13,10 @@ pub(in crate::app) fn same_ai_colorize_result(
 }
 
 /// A held colour remains visible until the replacement has finished or stopped.
-fn new_material_supersedes_held(new: &EntryAiColorize, held_ai_applied: bool) -> bool {
+pub(in crate::app) fn new_material_supersedes_held(
+    new: &EntryAiColorize,
+    held_ai_applied: bool,
+) -> bool {
     !held_ai_applied || !matches!(new, EntryAiColorize::Pending { .. })
 }
 
@@ -82,7 +85,7 @@ impl App {
         new.or(held)
     }
 
-    pub(in crate::app) fn passthrough_ai_colorize_result(
+    pub(crate) fn passthrough_ai_colorize_result(
         &self,
         idx: usize,
     ) -> Option<Arc<AiColorizeResult>> {
@@ -97,11 +100,37 @@ impl App {
         {
             return None;
         }
-        let (_, entry) = self
+        let conditions = AiColorizeConditions::from_params(params);
+        let applied = |entry: &FinalCompositeEntry| {
+            entry.complete
+                && entry.ai_colorize_conditions == conditions
+                && matches!(entry.ai_colorize, EntryAiColorize::Applied(_))
+        };
+        let exact = self
             .ai_colorize_entry_candidates(idx)
             .into_iter()
             .flatten()
-            .find(|(_, entry)| entry.complete)?;
+            .find(|(_, entry)| applied(entry));
+        let edit_key = self.current_edit_result_key(idx);
+        let (_, entry) = exact.or_else(|| {
+            if !self.ai_colorize_applies_to_page(idx) {
+                return None;
+            }
+            self.final_composite_cache
+                .iter()
+                .filter(|(key, entry)| {
+                    key.edit_key == edit_key
+                        && applied(entry)
+                        && self.display_texture_matches_page(&entry.texture, idx)
+                        && self
+                            .final_ai_key_for_pixels(edit_key, entry.source_size, params)
+                            .map_or(0, |ai| ai.bg)
+                            == key.bg
+                        && key.bg <= u8::from(self.fs_transparent_bg_mode == 1)
+                })
+                .min_by_key(|(key, _)| (key.params_hash, key.bg))
+                .map(|(key, entry)| (*key, entry))
+        })?;
         match &entry.ai_colorize {
             EntryAiColorize::Applied(result) => Some(Arc::clone(result)),
             _ => None,

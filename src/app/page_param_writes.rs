@@ -338,9 +338,21 @@ impl App {
             } else {
                 plan.new_effective.clone()
             };
-            self.adjustment_cache.remove(idx);
-            self.invalidate_compare_prepared_for_idx(*idx);
-            self.bump_adjustment_generation(*idx);
+            // A clear can change model input and tone together; cancellation
+            // must precede and be independent of final-stage classification.
+            self.invalidate_final_ai_for_param_change(*idx, old, &new);
+            if old.ai_settings_eq(&new) && old.differs_only_in_final_stage(&new) {
+                // Saving a final-stage value (including drag release) must use
+                // the same inference-input retention policy as its live edits.
+                self.clear_final_stage_only_caches(
+                    *idx,
+                    super::sana_colorize::AiColorizeConditions::from_params(&new),
+                );
+            } else {
+                self.adjustment_cache.remove(idx);
+                self.invalidate_compare_prepared_for_idx(*idx);
+                self.bump_adjustment_generation(*idx);
+            }
             if !old.color_settings_eq(&new) {
                 self.thumb_adjust_tex.remove(idx);
             }
