@@ -45,6 +45,7 @@ enum Completion {
     Cancel,
     Error,
     FirstSuspectOnly,
+    RoughOnly,
 }
 
 fn run_specs_result(
@@ -93,7 +94,9 @@ fn run_specs_result(
                 assert_eq!(count, specs.len());
                 if idx + 1 == count {
                     match completion {
-                        Completion::Success | Completion::FirstSuspectOnly => {}
+                        Completion::Success
+                        | Completion::FirstSuspectOnly
+                        | Completion::RoughOnly => {}
                         Completion::Cancel => cancel.store(true, Ordering::Relaxed),
                         Completion::Error => {
                             return Err(AiError::ImageProcessing("injected".into()));
@@ -108,16 +111,25 @@ fn run_specs_result(
                 } else {
                     255.0
                 };
+                let data: Vec<f32> = (0..3 * cw * ch)
+                    .map(|i| {
+                        if matches!(completion, Completion::RoughOnly) {
+                            if (i % cw) % 2 == 0 { 255.0 } else { 186.8 }
+                        } else {
+                            value
+                        }
+                    })
+                    .collect();
                 let message = if spec.route == "trt" {
                     TileMessage::Raw {
-                        data: vec![value / 255.0; 3 * cw * ch],
+                        data: data.into_iter().map(|v| v / 255.0).collect(),
                         shape: vec![1, 3, ch as i64, cw as i64],
                         crop_w: cw,
                         crop_h: ch,
                     }
                 } else {
                     TileMessage::Converted(TileOutput {
-                        data: vec![value; 3 * cw * ch],
+                        data,
                         width: cw as u32,
                         height: ch as u32,
                     })
@@ -496,6 +508,83 @@ fn ai_1201_pipeline_notice_only_first_successful_builtin_failure() {
             0
         ))
     );
+}
+
+#[test]
+fn ai_1201_pipeline_mangajanai_rough_only_does_not_create_report() {
+    use super::super::failure_notice::{Environment, NoticeState, TEST_OFFER};
+    use crate::ai::model_catalog::UserModelId;
+    let mut cases = vec![
+        (
+            UpscaleModelRef::Builtin(ModelKind::UpscaleRealEsrganX4Plus),
+            true,
+            true,
+        ),
+        (UpscaleModelRef::User(UserModelId([1; 16])), true, false),
+    ];
+    cases.extend(
+        crate::mangajanai_addon::MODELS
+            .iter()
+            .map(|entry| (UpscaleModelRef::Builtin(entry.kind), false, false)),
+    );
+    let tile = TileSpec {
+        route: "dml",
+        corrupt: false,
+        serial: Some(7),
+        run: 41,
+        target: Some(RegistrationRoute::Selected(2)),
+    };
+    let specs = [tile, TileSpec { run: 42, ..tile }];
+    let mut diagnostic_values = None;
+    let mut pixels = None;
+    for (model, clear, report_expected) in cases {
+        let state = Rc::new(NoticeState::default());
+        state.install(&egui::Context::default());
+        let observed = state.clone();
+        let environment_queries = Rc::new(RefCell::new(0));
+        let queries = environment_queries.clone();
+        TEST_OFFER.with(|slot| {
+            slot.replace(Some(Box::new(move |summary, model, scale, w, h| {
+                observed.offer_sync(summary, model, scale, w, h, || {
+                    *queries.borrow_mut() += 1;
+                    Environment::default()
+                });
+            })));
+        });
+        let _fixture = OfferFixture;
+        let (result, device_queries, logs) = run_specs_result(&specs, model, Completion::RoughOnly);
+        let (image, timings) = result.unwrap();
+        let summary = timings.output_check;
+        assert_eq!(summary.suspect, summary.tiles);
+        assert_eq!(
+            summary.clear_failure_tiles,
+            if clear { summary.tiles } else { 0 },
+            "{model:?}"
+        );
+        assert!(summary.max_cell_diff < 60.0);
+        assert!(summary.max_out_rough > 48.0);
+        assert_eq!(summary.paired_in_rough, 0.0);
+        assert_eq!(state.report.get().is_some(), report_expected, "{model:?}");
+        assert_eq!(*environment_queries.borrow(), usize::from(report_expected));
+        // Suspect diagnostics and the existing device query are model independent.
+        assert_eq!(device_queries, [RegistrationRoute::Selected(2)]);
+        assert_eq!(suspect_lines(&logs), 1);
+        let measured = (
+            summary.suspect,
+            summary.max_cell_diff,
+            summary.max_out_rough,
+            summary.paired_in_rough,
+            summary.nan,
+        );
+        if let Some(expected) = diagnostic_values {
+            assert_eq!(measured, expected);
+        }
+        diagnostic_values = Some(measured);
+        if let Some(expected) = &pixels {
+            assert_eq!(&image.image, expected);
+        }
+        pixels = Some(image.image);
+    }
 }
 
 #[test]

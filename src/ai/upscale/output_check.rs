@@ -9,7 +9,7 @@ const ROUGHNESS_RATIO: f64 = 2.5;
 const ROUGHNESS_OFFSET: f64 = 4.0;
 const CLEAR_NAN_DENOMINATOR: u64 = 20;
 const CLEAR_CELL_DIFF_THRESHOLD: f64 = 60.0;
-const CLEAR_INPUT_ROUGHNESS_LIMIT: f64 = 40.0;
+const CLEAR_INPUT_ROUGHNESS_LIMIT: f64 = 24.0;
 const CLEAR_ROUGHNESS_THRESHOLD: f64 = 48.0;
 const CLEAR_ROUGHNESS_RATIO: f64 = 3.0;
 const CLEAR_ROUGHNESS_OFFSET: f64 = 8.0;
@@ -24,11 +24,12 @@ pub(super) struct TileCheck {
 }
 
 impl TileCheck {
-    fn clear_failure(self) -> bool {
+    fn clear_failure(self, mangajanai: bool) -> bool {
         self.nan > self.values / CLEAR_NAN_DENOMINATOR
             || (self.cell_diff > CLEAR_CELL_DIFF_THRESHOLD
                 && self.in_rough <= CLEAR_INPUT_ROUGHNESS_LIMIT)
-            || (self.out_rough > CLEAR_ROUGHNESS_THRESHOLD
+            || (!mangajanai
+                && self.out_rough > CLEAR_ROUGHNESS_THRESHOLD
                 && self.out_rough > CLEAR_ROUGHNESS_RATIO * self.in_rough + CLEAR_ROUGHNESS_OFFSET)
     }
 
@@ -160,9 +161,9 @@ impl OutputCheckSummary {
         self.tiles > 0 && self.clear_failure_tiles >= self.tiles.div_ceil(2)
     }
 
-    pub(super) fn record(&mut self, index: usize, value: TileCheck) {
+    pub(super) fn record(&mut self, index: usize, value: TileCheck, mangajanai: bool) {
         self.tiles += 1;
-        self.clear_failure_tiles += usize::from(value.clear_failure());
+        self.clear_failure_tiles += usize::from(value.clear_failure(mangajanai));
         if value.suspect() {
             self.suspect += 1;
             self.first_tile.get_or_insert(index);
@@ -372,12 +373,22 @@ mod tests {
             let measured = check(&input, &tile, &output, scale, &mut Scratch::default());
             assert_eq!(measured.values, count as u64);
             assert_eq!(measured.nan, five_percent as u64);
-            assert!(!measured.clear_failure(), "exactly 5%: {measured:?}");
+            for mangajanai in [false, true] {
+                assert!(
+                    !measured.clear_failure(mangajanai),
+                    "exactly 5%: {measured:?}"
+                );
+            }
             output.data[five_percent] = f32::NAN;
             let measured = check(&input, &tile, &output, scale, &mut Scratch::default());
             assert_eq!(measured.values, count as u64);
             assert_eq!(measured.nan, five_percent as u64 + 1);
-            assert!(measured.clear_failure(), "one value over 5%: {measured:?}");
+            for mangajanai in [false, true] {
+                assert!(
+                    measured.clear_failure(mangajanai),
+                    "one value over 5%: {measured:?}"
+                );
+            }
         }
     }
 
@@ -478,7 +489,9 @@ mod tests {
                 nan: next() % 101,
                 values: 100,
             };
-            assert!(!value.clear_failure() || value.suspect());
+            for mangajanai in [false, true] {
+                assert!(!value.clear_failure(mangajanai) || value.suspect());
+            }
         }
     }
 
@@ -489,15 +502,15 @@ mod tests {
             values: 100,
             ..Default::default()
         };
-        assert!(!nan.clear_failure());
-        assert!(TileCheck { nan: 6, ..nan }.clear_failure());
+        assert!(!nan.clear_failure(false));
+        assert!(TileCheck { nan: 6, ..nan }.clear_failure(false));
         assert!(
             !TileCheck {
                 nan: 1,
                 values: 20,
                 ..Default::default()
             }
-            .clear_failure()
+            .clear_failure(false)
         );
         assert!(
             TileCheck {
@@ -505,41 +518,43 @@ mod tests {
                 values: 19,
                 ..Default::default()
             }
-            .clear_failure()
+            .clear_failure(false)
         );
         let cell = TileCheck {
             cell_diff: 60.0,
-            in_rough: 40.0,
+            in_rough: 24.0,
             ..Default::default()
         };
-        assert!(!cell.clear_failure());
-        assert!(
-            TileCheck {
-                cell_diff: 60.01,
-                ..cell
-            }
-            .clear_failure()
-        );
-        assert!(
-            !TileCheck {
-                cell_diff: 200.0,
-                in_rough: 40.01,
-                ..cell
-            }
-            .clear_failure()
-        );
+        for mangajanai in [false, true] {
+            assert!(!cell.clear_failure(mangajanai));
+            assert!(
+                TileCheck {
+                    cell_diff: 60.01,
+                    ..cell
+                }
+                .clear_failure(mangajanai)
+            );
+            assert!(
+                !TileCheck {
+                    cell_diff: 200.0,
+                    in_rough: 24.01,
+                    ..cell
+                }
+                .clear_failure(mangajanai)
+            );
+        }
         let rough = TileCheck {
             out_rough: 48.0,
             in_rough: 0.0,
             ..Default::default()
         };
-        assert!(!rough.clear_failure());
+        assert!(!rough.clear_failure(false));
         assert!(
             TileCheck {
                 out_rough: 48.01,
                 ..rough
             }
-            .clear_failure()
+            .clear_failure(false)
         );
         assert!(
             !TileCheck {
@@ -547,7 +562,7 @@ mod tests {
                 in_rough: 20.0,
                 ..rough
             }
-            .clear_failure()
+            .clear_failure(false)
         );
         assert!(
             TileCheck {
@@ -555,7 +570,7 @@ mod tests {
                 in_rough: 20.0,
                 ..rough
             }
-            .clear_failure()
+            .clear_failure(false)
         );
         let nmkd = TileCheck {
             cell_diff: 2.3,
@@ -564,7 +579,7 @@ mod tests {
             ..Default::default()
         };
         assert!(nmkd.suspect());
-        assert!(!nmkd.clear_failure());
+        assert!(!nmkd.clear_failure(false));
         for (clear, tiles, expected) in [
             (0, 0, false),
             (1, 1, true),
@@ -581,6 +596,60 @@ mod tests {
                 .is_clear_failure(),
                 expected
             );
+        }
+    }
+
+    #[test]
+    fn ai_1201_mangajanai_excludes_only_rough_failure() {
+        let value = TileCheck {
+            cell_diff: 32.2,
+            out_rough: 68.2,
+            in_rough: 0.0,
+            nan: 0,
+            values: 100,
+        };
+        assert!(value.suspect());
+        assert!(value.clear_failure(false));
+        assert!(!value.clear_failure(true));
+        for mangajanai in [false, true] {
+            let mut summary = OutputCheckSummary::default();
+            summary.record(0, value, mangajanai);
+            assert_eq!(summary.clear_failure_tiles, usize::from(!mangajanai));
+            assert_eq!(summary.suspect, 1);
+            assert_eq!(summary.max_cell_diff, 32.2);
+            assert_eq!(summary.max_out_rough, 68.2);
+            assert_eq!(summary.paired_in_rough, 0.0);
+        }
+    }
+
+    #[test]
+    fn ai_1201_mangajanai_white_noise_black_and_nan_still_fail() {
+        for corruption in 0..3 {
+            let (input, tile, mut output) = fixture(16, 16, 4, |_, _| [255; 3]);
+            match corruption {
+                0 => {
+                    let mut seed = 1201_u32;
+                    for value in &mut output.data {
+                        seed ^= seed << 13;
+                        seed ^= seed >> 17;
+                        seed ^= seed << 5;
+                        *value = (seed & 255) as f32;
+                    }
+                }
+                1 => output.data.fill(0.0),
+                _ => {
+                    let nan_count = output.data.len() / 20 + 1;
+                    output.data[..nan_count].fill(f32::NAN);
+                }
+            }
+            let value = check(&input, &tile, &output, 4, &mut Scratch::default());
+            assert!(
+                value.clear_failure(true),
+                "corruption={corruption}: {value:?}"
+            );
+            let mut summary = OutputCheckSummary::default();
+            summary.record(0, value, true);
+            assert!(summary.is_clear_failure());
         }
     }
 
@@ -622,11 +691,11 @@ mod tests {
                 }
                 let value = check(&input, &tile, &output, 4, &mut Scratch::default());
                 assert!(
-                    value.clear_failure(),
+                    value.clear_failure(false),
                     "input={input_kind} output={output_kind}: {value:?}"
                 );
                 let mut summary = OutputCheckSummary::default();
-                summary.record(0, value);
+                summary.record(0, value, false);
                 assert_eq!(summary.clear_failure_tiles, 1);
                 assert!(summary.is_clear_failure());
             }
