@@ -1,5 +1,6 @@
 //! Inspect cropped tiles on the blender, without changing pixels.
 use super::super::runtime::directml::RegistrationRoute;
+use super::super::{ModelKind, model_catalog::UpscaleModelRef};
 use super::{TileOutput, TileRect};
 
 const CELL_SIZE: usize = 8;
@@ -9,10 +10,36 @@ const ROUGHNESS_RATIO: f64 = 2.5;
 const ROUGHNESS_OFFSET: f64 = 4.0;
 const CLEAR_NAN_DENOMINATOR: u64 = 20;
 const CLEAR_CELL_DIFF_THRESHOLD: f64 = 60.0;
-const CLEAR_INPUT_ROUGHNESS_LIMIT: f64 = 24.0;
+const CLEAR_INPUT_ROUGHNESS_LIMIT: f64 = 40.0;
+const CLEAR_ANIME6B_INPUT_ROUGHNESS_LIMIT: f64 = 24.0;
 const CLEAR_ROUGHNESS_THRESHOLD: f64 = 48.0;
 const CLEAR_ROUGHNESS_RATIO: f64 = 3.0;
 const CLEAR_ROUGHNESS_OFFSET: f64 = 8.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ClearFailureRules {
+    input_roughness_limit: f64,
+    use_rough: bool,
+}
+
+impl ClearFailureRules {
+    pub(super) fn for_model(model: UpscaleModelRef) -> Self {
+        match model {
+            UpscaleModelRef::Builtin(ModelKind::UpscaleRealEsrganAnime6B) => Self {
+                input_roughness_limit: CLEAR_ANIME6B_INPUT_ROUGHNESS_LIMIT,
+                use_rough: true,
+            },
+            UpscaleModelRef::Builtin(kind) if kind.is_mangajanai() => Self {
+                input_roughness_limit: CLEAR_INPUT_ROUGHNESS_LIMIT,
+                use_rough: false,
+            },
+            _ => Self {
+                input_roughness_limit: CLEAR_INPUT_ROUGHNESS_LIMIT,
+                use_rough: true,
+            },
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct TileCheck {
@@ -24,11 +51,11 @@ pub(super) struct TileCheck {
 }
 
 impl TileCheck {
-    fn clear_failure(self, mangajanai: bool) -> bool {
+    fn clear_failure(self, rules: ClearFailureRules) -> bool {
         self.nan > self.values / CLEAR_NAN_DENOMINATOR
             || (self.cell_diff > CLEAR_CELL_DIFF_THRESHOLD
-                && self.in_rough <= CLEAR_INPUT_ROUGHNESS_LIMIT)
-            || (!mangajanai
+                && self.in_rough <= rules.input_roughness_limit)
+            || (rules.use_rough
                 && self.out_rough > CLEAR_ROUGHNESS_THRESHOLD
                 && self.out_rough > CLEAR_ROUGHNESS_RATIO * self.in_rough + CLEAR_ROUGHNESS_OFFSET)
     }
@@ -161,9 +188,9 @@ impl OutputCheckSummary {
         self.tiles > 0 && self.clear_failure_tiles >= self.tiles.div_ceil(2)
     }
 
-    pub(super) fn record(&mut self, index: usize, value: TileCheck, mangajanai: bool) {
+    pub(super) fn record(&mut self, index: usize, value: TileCheck, rules: ClearFailureRules) {
         self.tiles += 1;
-        self.clear_failure_tiles += usize::from(value.clear_failure(mangajanai));
+        self.clear_failure_tiles += usize::from(value.clear_failure(rules));
         if value.suspect() {
             self.suspect += 1;
             self.first_tile.get_or_insert(index);
@@ -289,6 +316,65 @@ impl OutputCheckSummary {
 mod tests {
     use super::*;
 
+    fn standard_rules() -> ClearFailureRules {
+        ClearFailureRules::for_model(ModelKind::UpscaleRealEsrganX4Plus.into())
+    }
+
+    fn manga_rules() -> ClearFailureRules {
+        ClearFailureRules::for_model(ModelKind::UpscaleMangaJaNai2x1200p.into())
+    }
+
+    fn all_rules() -> [ClearFailureRules; 3] {
+        [
+            standard_rules(),
+            manga_rules(),
+            ClearFailureRules::for_model(ModelKind::UpscaleRealEsrganAnime6B.into()),
+        ]
+    }
+
+    #[test]
+    fn ai_1201_clear_rules_cover_every_upscale_and_denoise_model() {
+        use crate::ai::model_catalog::{BUILTIN_MODELS, UserModelId};
+        let expected = [
+            (ModelKind::UpscaleRealEsrganX4Plus, 40.0, true),
+            (ModelKind::UpscaleRealEsrganAnime6B, 24.0, true),
+            (ModelKind::UpscaleRealEsrGeneralV3, 40.0, true),
+            (ModelKind::UpscaleRealCugan4x, 40.0, true),
+            (ModelKind::UpscaleNmkdSiax4x, 40.0, true),
+            (ModelKind::UpscaleNomosUni2x, 40.0, true),
+            (ModelKind::DenoiseRealplksr, 40.0, true),
+        ];
+        assert_eq!(expected.len(), BUILTIN_MODELS.len());
+        for entry in BUILTIN_MODELS {
+            assert!(expected.iter().any(|&(kind, _, _)| kind == entry.kind));
+        }
+        for (model, limit, use_rough) in expected {
+            assert_eq!(
+                ClearFailureRules::for_model(model.into()),
+                ClearFailureRules {
+                    input_roughness_limit: limit,
+                    use_rough,
+                },
+                "{model:?}"
+            );
+        }
+        for entry in crate::mangajanai_addon::MODELS {
+            assert_eq!(
+                ClearFailureRules::for_model(entry.kind.into()),
+                ClearFailureRules {
+                    input_roughness_limit: 40.0,
+                    use_rough: false,
+                },
+                "{:?}",
+                entry.kind
+            );
+        }
+        assert_eq!(
+            ClearFailureRules::for_model(UpscaleModelRef::User(UserModelId([1; 16]))),
+            standard_rules()
+        );
+    }
+
     fn fixture(
         w: u32,
         h: u32,
@@ -373,19 +459,16 @@ mod tests {
             let measured = check(&input, &tile, &output, scale, &mut Scratch::default());
             assert_eq!(measured.values, count as u64);
             assert_eq!(measured.nan, five_percent as u64);
-            for mangajanai in [false, true] {
-                assert!(
-                    !measured.clear_failure(mangajanai),
-                    "exactly 5%: {measured:?}"
-                );
+            for rules in all_rules() {
+                assert!(!measured.clear_failure(rules), "exactly 5%: {measured:?}");
             }
             output.data[five_percent] = f32::NAN;
             let measured = check(&input, &tile, &output, scale, &mut Scratch::default());
             assert_eq!(measured.values, count as u64);
             assert_eq!(measured.nan, five_percent as u64 + 1);
-            for mangajanai in [false, true] {
+            for rules in all_rules() {
                 assert!(
-                    measured.clear_failure(mangajanai),
+                    measured.clear_failure(rules),
                     "one value over 5%: {measured:?}"
                 );
             }
@@ -489,8 +572,8 @@ mod tests {
                 nan: next() % 101,
                 values: 100,
             };
-            for mangajanai in [false, true] {
-                assert!(!value.clear_failure(mangajanai) || value.suspect());
+            for rules in all_rules() {
+                assert!(!value.clear_failure(rules) || value.suspect());
             }
         }
     }
@@ -502,15 +585,15 @@ mod tests {
             values: 100,
             ..Default::default()
         };
-        assert!(!nan.clear_failure(false));
-        assert!(TileCheck { nan: 6, ..nan }.clear_failure(false));
+        assert!(!nan.clear_failure(standard_rules()));
+        assert!(TileCheck { nan: 6, ..nan }.clear_failure(standard_rules()));
         assert!(
             !TileCheck {
                 nan: 1,
                 values: 20,
                 ..Default::default()
             }
-            .clear_failure(false)
+            .clear_failure(standard_rules())
         );
         assert!(
             TileCheck {
@@ -518,60 +601,31 @@ mod tests {
                 values: 19,
                 ..Default::default()
             }
-            .clear_failure(false)
+            .clear_failure(standard_rules())
         );
-        let cell = TileCheck {
-            cell_diff: 60.0,
-            in_rough: 24.0,
-            ..Default::default()
-        };
-        for mangajanai in [false, true] {
-            assert!(!cell.clear_failure(mangajanai));
+        for rules in all_rules() {
+            let cell = TileCheck {
+                cell_diff: 60.0,
+                in_rough: rules.input_roughness_limit,
+                ..Default::default()
+            };
+            assert!(!cell.clear_failure(rules));
             assert!(
                 TileCheck {
                     cell_diff: 60.01,
                     ..cell
                 }
-                .clear_failure(mangajanai)
+                .clear_failure(rules)
             );
             assert!(
                 !TileCheck {
                     cell_diff: 200.0,
-                    in_rough: 24.01,
+                    in_rough: rules.input_roughness_limit + 0.01,
                     ..cell
                 }
-                .clear_failure(mangajanai)
+                .clear_failure(rules)
             );
         }
-        let rough = TileCheck {
-            out_rough: 48.0,
-            in_rough: 0.0,
-            ..Default::default()
-        };
-        assert!(!rough.clear_failure(false));
-        assert!(
-            TileCheck {
-                out_rough: 48.01,
-                ..rough
-            }
-            .clear_failure(false)
-        );
-        assert!(
-            !TileCheck {
-                out_rough: 68.0,
-                in_rough: 20.0,
-                ..rough
-            }
-            .clear_failure(false)
-        );
-        assert!(
-            TileCheck {
-                out_rough: 68.01,
-                in_rough: 20.0,
-                ..rough
-            }
-            .clear_failure(false)
-        );
         let nmkd = TileCheck {
             cell_diff: 2.3,
             out_rough: 34.1,
@@ -579,7 +633,7 @@ mod tests {
             ..Default::default()
         };
         assert!(nmkd.suspect());
-        assert!(!nmkd.clear_failure(false));
+        assert!(!nmkd.clear_failure(standard_rules()));
         for (clear, tiles, expected) in [
             (0, 0, false),
             (1, 1, true),
@@ -600,6 +654,92 @@ mod tests {
     }
 
     #[test]
+    fn ai_1201_line_art_corruption_remains_detected_for_manga_and_x4plus() {
+        for scale in [1, 2, 4] {
+            for noise in [false, true] {
+                let (input, tile, mut output) =
+                    fixture(72, 48, scale, |x, _| [if x % 18 == 0 { 0 } else { 255 }; 3]);
+                if noise {
+                    let mut seed = 1201_u32;
+                    for value in &mut output.data {
+                        seed ^= seed << 13;
+                        seed ^= seed >> 17;
+                        seed ^= seed << 5;
+                        *value = (seed & 255) as f32;
+                    }
+                } else {
+                    output.data.fill(0.0);
+                }
+                let measured = check(&input, &tile, &output, scale, &mut Scratch::default());
+                assert!((25.0..=30.0).contains(&measured.in_rough), "{measured:?}");
+                assert!(measured.cell_diff > 60.0, "{measured:?}");
+                for rules in [manga_rules(), standard_rules()] {
+                    assert!(
+                        measured.clear_failure(rules),
+                        "noise={noise}, {rules:?}: {measured:?}"
+                    );
+                    let mut summary = OutputCheckSummary::default();
+                    summary.record(0, measured, rules);
+                    assert!(summary.is_clear_failure());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ai_1201_anime6b_alone_excludes_cell_failure_at_input_roughness_32() {
+        let (input, tile, mut output) =
+            fixture(256, 8, 2, |x, _| [if x % 16 == 0 { 0 } else { 255 }; 3]);
+        output.data.fill(0.0);
+        let measured = check(&input, &tile, &output, 2, &mut Scratch::default());
+        assert!((measured.in_rough - 32.0).abs() < 1e-8, "{measured:?}");
+        assert!(measured.cell_diff > 60.0);
+        assert_eq!(measured.out_rough, 0.0);
+        assert_eq!(measured.nan, 0);
+        assert!(!measured.clear_failure(ClearFailureRules::for_model(
+            ModelKind::UpscaleRealEsrganAnime6B.into()
+        )));
+        assert!(measured.clear_failure(standard_rules()));
+        assert!(measured.clear_failure(manga_rules()));
+    }
+
+    #[test]
+    fn ai_1201_clear_rules_rough_boundaries() {
+        for rules in all_rules() {
+            let rough = TileCheck {
+                out_rough: 48.0,
+                ..Default::default()
+            };
+            assert!(!rough.clear_failure(rules));
+            assert_eq!(
+                TileCheck {
+                    out_rough: 48.01,
+                    ..rough
+                }
+                .clear_failure(rules),
+                rules.use_rough
+            );
+            assert!(
+                !TileCheck {
+                    out_rough: 68.0,
+                    in_rough: 20.0,
+                    ..rough
+                }
+                .clear_failure(rules)
+            );
+            assert_eq!(
+                TileCheck {
+                    out_rough: 68.01,
+                    in_rough: 20.0,
+                    ..rough
+                }
+                .clear_failure(rules),
+                rules.use_rough
+            );
+        }
+    }
+
+    #[test]
     fn ai_1201_mangajanai_excludes_only_rough_failure() {
         let value = TileCheck {
             cell_diff: 32.2,
@@ -609,12 +749,12 @@ mod tests {
             values: 100,
         };
         assert!(value.suspect());
-        assert!(value.clear_failure(false));
-        assert!(!value.clear_failure(true));
-        for mangajanai in [false, true] {
+        assert!(value.clear_failure(standard_rules()));
+        assert!(!value.clear_failure(manga_rules()));
+        for rules in all_rules() {
             let mut summary = OutputCheckSummary::default();
-            summary.record(0, value, mangajanai);
-            assert_eq!(summary.clear_failure_tiles, usize::from(!mangajanai));
+            summary.record(0, value, rules);
+            assert_eq!(summary.clear_failure_tiles, usize::from(rules.use_rough));
             assert_eq!(summary.suspect, 1);
             assert_eq!(summary.max_cell_diff, 32.2);
             assert_eq!(summary.max_out_rough, 68.2);
@@ -644,11 +784,11 @@ mod tests {
             }
             let value = check(&input, &tile, &output, 4, &mut Scratch::default());
             assert!(
-                value.clear_failure(true),
+                value.clear_failure(manga_rules()),
                 "corruption={corruption}: {value:?}"
             );
             let mut summary = OutputCheckSummary::default();
-            summary.record(0, value, true);
+            summary.record(0, value, manga_rules());
             assert!(summary.is_clear_failure());
         }
     }
@@ -691,11 +831,11 @@ mod tests {
                 }
                 let value = check(&input, &tile, &output, 4, &mut Scratch::default());
                 assert!(
-                    value.clear_failure(false),
+                    value.clear_failure(standard_rules()),
                     "input={input_kind} output={output_kind}: {value:?}"
                 );
                 let mut summary = OutputCheckSummary::default();
-                summary.record(0, value, false);
+                summary.record(0, value, standard_rules());
                 assert_eq!(summary.clear_failure_tiles, 1);
                 assert!(summary.is_clear_failure());
             }

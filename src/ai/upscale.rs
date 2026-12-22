@@ -883,7 +883,7 @@ fn run_tiled_pipeline(
     before_blend: impl FnOnce(&'static str, usize),
 ) -> Result<(UpscaledImage, UpscaleTimings), AiError> {
     let model_kind = model_kind.into();
-    let mangajanai = matches!(model_kind, UpscaleModelRef::Builtin(kind) if kind.is_mangajanai());
+    let output_check_rules = output_check::ClearFailureRules::for_model(model_kind);
     let PipelinePrep {
         t_all,
         t_prep,
@@ -1035,7 +1035,7 @@ fn run_tiled_pipeline(
                 output_check.record(
                     idx,
                     output_check::check(rgb_ref, tile, output, scale, &mut check_scratch),
-                    mangajanai,
+                    output_check_rules,
                 );
                 let output_check_ms = t_check.elapsed().as_secs_f64() * 1000.0;
                 let t_blend = std::time::Instant::now();
