@@ -1479,7 +1479,8 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 殻は Esc を直接読んでいたため、窓の中のパスワード欄で IME の変換を取り消す Esc でも、
 開く要求を別ウィンドウごと取り消し得た（PDF password の窓では以前からある経路）。
 判定を共通の1つに揃えるだけで、OS の × と、窓が無いときの Esc の動きは変わらない。
-この追加分の再確認は未受領。
+Astra の再確認（2026-12-24、`8e24512ff`）は、この追加分も含めて AGREE、製品コードへの指摘なし。
+残った指摘はテスト2件（backstop の前提と IME の frame をまたぐ状態）で、テスト側を直した。
 
 触れた viewport 経路は loading shell・holdover・backstop・非 embedded 本文からの
 mounted dialog 呼び出し。`archive_convert_dialog_viewport()` の所有 context 判定、

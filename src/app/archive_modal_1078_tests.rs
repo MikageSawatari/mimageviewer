@@ -128,10 +128,26 @@ mod section1259 {
 
         /// `viewer_updated: false` leaves the detached host to the end-of-frame backstop.
         fn run_frame(&self, app: &mut App, viewer_updated: bool) -> Paint {
+            // Like the native host, keep listing the children that are still open: the IME plugin
+            // drops the composition of a viewport missing from ROOT's input.
+            let viewports = std::iter::once(egui::ViewportId::ROOT)
+                .chain(self.paint.borrow().iter().map(|(id, _)| *id))
+                .map(|id| {
+                    let parent = (id != egui::ViewportId::ROOT).then_some(egui::ViewportId::ROOT);
+                    (
+                        id,
+                        egui::ViewportInfo {
+                            parent,
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect();
             self.paint.borrow_mut().clear();
             app.frame_counter += 1;
             let output = crate::test_ui::headless_paint_output(self.ctx.run_pass(
                 egui::RawInput {
+                    viewports,
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
                         egui::vec2(1093.0, 614.0),
@@ -321,6 +337,8 @@ mod section1259 {
                     App::detached_image_window_viewport_id(owner.lease.window_id),
                 );
                 // The host exists but nothing drew it this frame: the backstop must draw the dialog.
+                app.set_detached_window_host_for_test(owner.lease.window_id, 0x1259);
+                assert!(!app.active_detached_session_waiting_for_first_host());
                 let root = views.run_frame(&mut app, false);
                 views.assert_painted_once(
                     root,
@@ -455,13 +473,18 @@ mod section1259 {
                     views.frame(&mut app);
                     views.frame(&mut app);
                 }
-                views.input.borrow_mut().0 = vec![
-                    egui::Event::Ime(egui::ImeEvent::Preedit {
-                        text: "未確定".into(),
-                        active_range_chars: None,
-                    }),
-                    escape(),
-                ];
+                let preedit = egui::Event::Ime(egui::ImeEvent::Preedit {
+                    text: "未確定".into(),
+                    active_range_chars: None,
+                });
+                if settled {
+                    // The composition started on an earlier frame than its Escape.
+                    views.input.borrow_mut().0 = vec![preedit];
+                    views.frame(&mut app);
+                    views.input.borrow_mut().0 = vec![escape()];
+                } else {
+                    views.input.borrow_mut().0 = vec![preedit, escape()];
+                }
                 views.frame(&mut app);
                 assert!(!views.paint.borrow().is_empty());
                 assert!(app.active_viewer_context_id().is_some(), "{pdf} {settled}");
