@@ -102,7 +102,22 @@ pub(crate) fn recover_video_upscale_queue_for_startup(queue: &mut TaskQueue) {
 }
 
 impl App {
+    pub(crate) fn video_upscale_menu_disabled_reason(&self, path: &Path) -> Option<&'static str> {
+        book_video_upscale_rejection(crate::books::books_root_for_display(&self.settings), path)
+    }
+
+    fn reject_compiled_video_upscale(&mut self, path: &Path) -> bool {
+        if let Some(reason) = book_video_upscale_rejection(&self.book_root_path(), path) {
+            self.show_feedback_warning(reason.to_owned());
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn request_video_upscale(&mut self, source_path: PathBuf) {
+        if self.reject_compiled_video_upscale(&source_path) {
+            return;
+        }
         if self.video_upscale.is_some() {
             return;
         }
@@ -122,6 +137,9 @@ impl App {
     }
 
     pub(crate) fn request_video_upscale_artifact_delete(&mut self, target_path: PathBuf) {
+        if self.reject_compiled_video_upscale(&target_path) {
+            return;
+        }
         // Reject before changing the queue: a different source may publish to
         // this same output while a deletion worker is checking its old sidecar.
         if self.video_upscale_running.as_ref().is_some_and(|running| {
@@ -189,6 +207,7 @@ impl App {
         let mut overwrite = state.options.overwrite;
         let mut scale = state.options.scale;
         let mut quality = state.options.quality;
+        let book_rejection = self.video_upscale_menu_disabled_reason(&state.source_path);
 
         egui::Window::new("AI動画アップスケール登録").drag_area(egui::WindowDrag::Anywhere)
             .id(egui::Id::unique("video_upscale_register_dialog"))
@@ -214,7 +233,11 @@ impl App {
                             render_options(ui, &mut scale, &mut quality, &mut overwrite);
                             ui.add_space(8.0);
                             let (out_w, out_h) = preflight.output_size(scale);
-                            let allowed = preflight.info.output_allowed(scale);
+                            let output_allowed = preflight.info.output_allowed(scale);
+                            let allowed = output_allowed && book_rejection.is_none();
+                            if let Some(reason) = book_rejection {
+                                ui.label(egui::RichText::new(reason).color(ui.visuals().warn_fg_color));
+                            }
                             ui.separator();
                             ui.label(format!(
                                 "出力解像度: {}x{} -> {}x{}",
@@ -244,7 +267,7 @@ impl App {
                                     .and_then(|n| n.to_str())
                                     .unwrap_or("")
                             ));
-                            if !allowed {
+                            if !output_allowed {
                                 ui.add_space(6.0);
                                 ui.label(
                                     egui::RichText::new(
@@ -411,6 +434,7 @@ impl App {
                                 running_task_id,
                                 running_status,
                                 queue_paused,
+                                self.video_upscale_menu_disabled_reason(&task.source_path),
                                 &mut action,
                             );
                             ui.separator();
@@ -503,6 +527,14 @@ impl App {
     }
 
     fn register_current_video_upscale_task(&mut self) {
+        if let Some(source) = self
+            .video_upscale
+            .as_ref()
+            .map(|state| state.source_path.clone())
+            && self.reject_compiled_video_upscale(&source)
+        {
+            return;
+        }
         if self.video_upscale_queue_lock.is_none() {
             if let Some(state) = self.video_upscale.as_mut() {
                 state.phase = VideoUpscalePhase::Error {
@@ -519,6 +551,9 @@ impl App {
             return;
         };
         let options = options.normalized_for_video_export();
+        if self.reject_compiled_video_upscale(&preflight.source_path) {
+            return;
+        }
         if preflight.work_dir_conflict.is_some() {
             return;
         }
@@ -573,6 +608,9 @@ impl App {
             return;
         };
 
+        if self.reject_compiled_video_upscale(&task.source_path) {
+            return;
+        }
         self.ensure_ai_runtime();
         let runtime = match self.ai_runtime_init.snapshot() {
             crate::ai::runtime::AiRuntimeInitSnapshot::Ready(runtime) => runtime,
@@ -780,6 +818,16 @@ impl App {
                 self.save_video_upscale_queue();
             }
             TaskUiAction::Retry(task_id) => {
+                if let Some(source) = self
+                    .video_upscale_queue
+                    .tasks
+                    .iter()
+                    .find(|task| task.task_id == task_id)
+                    .map(|task| task.source_path.clone())
+                    && self.reject_compiled_video_upscale(&source)
+                {
+                    return;
+                }
                 self.video_upscale_queue
                     .mark_state(task_id, TaskState::Queued);
                 self.save_video_upscale_queue();
@@ -814,6 +862,12 @@ impl App {
             .map(crate::app::AfterLoadSelection::Name);
         self.reload_current_folder_preserving_override();
     }
+}
+
+fn book_video_upscale_rejection(root: &Path, path: &Path) -> Option<&'static str> {
+    path.parent()
+        .is_some_and(|parent| crate::books::is_direct_book_folder(root, parent))
+        .then_some("本の中の動画はアップスケールできません")
 }
 
 fn spawn_video_upscale_delete(
@@ -929,6 +983,7 @@ fn render_task_row(
     running_task_id: Option<Uuid>,
     running_status: Option<RunningTaskUiStatus>,
     queue_paused: bool,
+    book_rejection: Option<&str>,
     action: &mut TaskUiAction,
 ) {
     let is_running = running_task_id == Some(task.task_id);
@@ -959,7 +1014,11 @@ fn render_task_row(
                 if ui.button("削除").clicked() {
                     *action = TaskUiAction::Remove(task.task_id);
                 }
-                if ui.button("再試行").clicked() {
+                if ui
+                    .add_enabled(book_rejection.is_none(), egui::Button::new("再試行"))
+                    .on_disabled_hover_text(book_rejection.unwrap_or_default())
+                    .clicked()
+                {
                     *action = TaskUiAction::Retry(task.task_id);
                 }
             } else if matches!(task.state, TaskState::Done | TaskState::Canceling) {
@@ -1268,6 +1327,87 @@ mod tests {
             VideoUpscaleOptions::default(),
         );
         (app, dir, id)
+    }
+
+    fn configured_source(app: &mut App, source: &Path) {
+        let (_tx, rx) = mpsc::channel();
+        app.video_upscale = Some(VideoUpscaleState {
+            source_path: source.to_owned(),
+            options: Default::default(),
+            preflight: Some(VideoUpscalePreflight {
+                source_path: source.to_owned(),
+                output_path: derived_video_path_for(source),
+                sidecar_path: derived_sidecar_path_for(source),
+                info: crate::video::upscale::job::VideoInfo {
+                    width: 32,
+                    height: 32,
+                    fps_num: 24,
+                    fps_den: 1,
+                    source_time_base: crate::video::upscale::manifest::TimeBase { num: 1, den: 24 },
+                    estimated_frames: Some(24),
+                    duration_secs: Some(1.0),
+                },
+                output_exists: false,
+                work_dir_conflict: None,
+            }),
+            phase: VideoUpscalePhase::Configure,
+            rx,
+        });
+    }
+
+    #[test]
+    fn compiled_video_upscale_admission_registration_retry_start_and_delete_preserve_queue() {
+        let (mut app, dir, id) = queued_failure_app();
+        let source = dir.path().join("movie.mkv");
+        let output = derived_video_path_for(&source);
+        std::fs::write(&source, b"original video").unwrap();
+        std::fs::write(&output, b"book page with derivative-looking name").unwrap();
+        app.settings.book_root = Some(dir.path().parent().unwrap().to_owned());
+        let before = app.video_upscale_queue.clone();
+        app.request_video_upscale(source.clone());
+        assert!(app.video_upscale.is_none());
+        assert_eq!(app.video_upscale_queue, before);
+        configured_source(&mut app, &source);
+        app.register_current_video_upscale_task();
+        assert_eq!(app.video_upscale_queue, before);
+        assert!(app.video_upscale.is_some());
+        app.start_next_video_upscale_task();
+        assert_eq!(app.video_upscale_queue, before);
+        assert!(app.video_upscale_running.is_none());
+        app.video_upscale_queue.mark_state(id, TaskState::Failed);
+        let failed = app.video_upscale_queue.clone();
+        app.apply_video_upscale_task_action(TaskUiAction::Retry(id));
+        assert_eq!(app.video_upscale_queue, failed);
+        for path in [&source, &output] {
+            app.request_video_upscale_artifact_delete(path.to_path_buf());
+            assert_eq!(app.video_upscale_queue, failed);
+            assert!(app.video_upscale_delete_pending.is_empty());
+        }
+        assert_eq!(std::fs::read(&source).unwrap(), b"original video");
+        assert_eq!(
+            std::fs::read(&output).unwrap(),
+            b"book page with derivative-looking name"
+        );
+        assert!(!app.video_upscale_queue_path.exists());
+        assert_eq!(
+            app.video_upscale_menu_disabled_reason(&source),
+            Some("本の中の動画はアップスケールできません")
+        );
+    }
+
+    #[test]
+    fn ordinary_video_upscale_registration_and_retry_still_change_queue() {
+        let (mut app, dir, id) = queued_failure_app();
+        app.settings.book_root = Some(dir.path().join("unrelated-books"));
+        let source = dir.path().join("another.mkv");
+        assert_eq!(app.video_upscale_menu_disabled_reason(&source), None);
+        configured_source(&mut app, &source);
+        app.register_current_video_upscale_task();
+        assert_eq!(app.video_upscale_queue.tasks.len(), 2);
+        assert!(app.video_upscale.is_none());
+        app.video_upscale_queue.mark_state(id, TaskState::Failed);
+        app.apply_video_upscale_task_action(TaskUiAction::Retry(id));
+        assert_eq!(app.video_upscale_queue.tasks[0].state, TaskState::Queued);
     }
 
     #[test]

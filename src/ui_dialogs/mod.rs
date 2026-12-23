@@ -12,6 +12,7 @@ mod help_ask;
 #[doc(hidden)]
 pub use help_ask::draw_help_ask_snapshot_fixture;
 pub(crate) mod agent_integration;
+mod book_video_append;
 mod clear_history;
 pub(crate) mod depth_addon;
 pub(crate) mod hq_model_addon;

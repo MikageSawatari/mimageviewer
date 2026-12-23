@@ -5444,11 +5444,21 @@ const FS_POST_FILTER_DIRECT_ACTIONS: &[(KeyAction, PostFilter)] = &[
     (KeyAction::FsPostFilterSharpen, PostFilter::Sharpen),
 ];
 
-const BOOK_GRID_VIDEO_HINT: &str = "動画は再生中に追加操作を行うと、そのフレームを本へ追加できます";
+const BOOK_VIDEO_CONFIRM_BYTES: u64 = 1_000_000_000;
+
+pub(crate) struct BookVideoAppendConfirmation {
+    scope: crate::app::book_shelf::ShelfScope,
+    pub(crate) book_name: String,
+    sources: Vec<crate::books::BookPageSource>,
+    skipped_containers: usize,
+    pub(crate) video_count: usize,
+    pub(crate) video_bytes: u64,
+}
 const BOOK_IMAGE_PROCESSING_HINT: &str = "画像処理中です。処理完了後にもう1度操作してください。";
 const BOOK_ADD_UNSUPPORTED_ITEM_HINT: &str =
-    "画像・ページのみ追加できます。ZIP/PDF は開いて中のページを選択してください";
-const BOOK_ADD_MIXED_UNSUPPORTED_HINT: &str = "画像・ページ以外が選ばれているため追加できません";
+    "画像・動画・ページを追加できます。ZIP/PDF は開いて中のページを選択してください";
+const BOOK_ADD_MIXED_UNSUPPORTED_HINT: &str =
+    "画像・動画・ページ以外が選ばれているため追加できません";
 const BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT: &str =
     "追加先に設定されている本のページは、同じ本に追加できません";
 const BOOK_ADD_CONTAINERS_ONLY_HINT: &str =
@@ -5506,9 +5516,6 @@ fn grid_book_add_rejection_message(errors: &[String], accepted_count: usize) -> 
         .all(|err| err == BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT)
     {
         return BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT.to_string();
-    }
-    if errors.iter().all(|err| err == BOOK_GRID_VIDEO_HINT) {
-        return BOOK_GRID_VIDEO_HINT.to_string();
     }
     if errors.iter().any(|err| is_unsupported_book_add_error(err)) {
         return BOOK_ADD_MIXED_UNSUPPORTED_HINT.to_string();
@@ -64458,20 +64465,23 @@ impl App {
         ctx: &egui::Context,
         book_name: String,
     ) {
-        if self.book_op_pending.is_some() {
+        if self.book_op_pending.is_some() || self.book_video_append_confirmation.is_some() {
             self.show_feedback_warning("製本処理中です".to_string());
             return;
         }
         let indices = self.grid_selection_indices();
         if indices.is_empty() {
-            self.show_feedback_warning("追加する画像・ページを選択してください".to_string());
+            self.show_feedback_warning("追加する画像・動画・ページを選択してください".to_string());
             return;
         }
 
-        let target_folder = crate::books::book_folder(&self.book_root_path(), &book_name);
+        let scope = self.shelf_scope();
+        let target_folder = crate::books::book_folder(&scope.root, &book_name);
         let mut sources = Vec::new();
         let mut errors = Vec::new();
         let mut skipped_containers = 0;
+        let mut video_count = 0;
+        let mut video_bytes = 0u64;
         for idx in indices {
             // 本体はページへ変換しない。エラー文ではなく種類で除外し、画像との混在を許す。
             if self
@@ -64482,13 +64492,23 @@ impl App {
                 skipped_containers += 1;
                 continue;
             }
-            // ファイル名スタックの集約セルは、そのメンバー画像を 1 枚ずつ通常の Grid 追加と同じ規則
-            // (同一本ページ拒否 + 色補正/非破壊回転の焼き込み) で展開する。Stack セルは
+            // ファイル名スタックの集約セルは、画像と動画を通常の Grid 追加と同じ規則
+            // (同一本ページ拒否、画像の編集焼き込み、動画はそのまま) で展開する。Stack セルは
             // book_page_source_for_idx の対象外 (1 idx = N メンバー) なので専用経路で個別変換する。
             // これで「スタックを本へ追加」が「スタック解除 → メンバー全選択 → 本へ追加」と同結果になる。
-            if let Some(member_paths) = self.stack_member_paths(idx) {
-                for member_path in member_paths {
-                    match self.book_page_source_for_stack_member(&member_path, &target_folder) {
+            if let Some(members) = self.stack_members_for_book(idx) {
+                for member in members {
+                    let member_path = member.path;
+                    if member.is_video {
+                        video_count += 1;
+                        video_bytes =
+                            video_bytes.saturating_add(member.size.unwrap_or(0).max(0) as u64);
+                    }
+                    match self.book_page_source_for_stack_member(
+                        &member_path,
+                        member.is_video,
+                        &target_folder,
+                    ) {
                         Ok(source) => sources.push(source),
                         Err(err) => {
                             errors.push(err.clone());
@@ -64500,6 +64520,16 @@ impl App {
                     }
                 }
                 continue;
+            }
+            if matches!(self.items.get(idx), Some(GridItem::Video(_))) {
+                video_count += 1;
+                video_bytes = video_bytes.saturating_add(
+                    self.image_metas
+                        .get(idx)
+                        .copied()
+                        .flatten()
+                        .map_or(0, |(_, size)| size.max(0) as u64),
+                );
             }
             match self.book_page_source_for_idx(ctx, idx, BookAddMode::Grid, &target_folder) {
                 Ok(source) => sources.push(source),
@@ -64522,7 +64552,58 @@ impl App {
             });
             return;
         }
-        self.start_book_append_to_named(ctx, book_name.clone(), sources, skipped_containers);
+        let request = BookVideoAppendConfirmation {
+            scope,
+            book_name,
+            sources,
+            skipped_containers,
+            video_count,
+            video_bytes,
+        };
+        if video_bytes > BOOK_VIDEO_CONFIRM_BYTES {
+            if self.dialog_entry_allowed() {
+                self.book_video_append_confirmation = Some(request);
+            }
+            return;
+        }
+        self.start_grid_book_append(ctx, request);
+    }
+
+    pub(crate) fn resolve_book_video_append_confirmation(
+        &mut self,
+        ctx: &egui::Context,
+        accept: bool,
+    ) {
+        let Some(request) = self.book_video_append_confirmation.take() else {
+            return;
+        };
+        if accept {
+            self.start_grid_book_append(ctx, request);
+        }
+    }
+
+    fn start_grid_book_append(
+        &mut self,
+        ctx: &egui::Context,
+        request: BookVideoAppendConfirmation,
+    ) {
+        let BookVideoAppendConfirmation {
+            scope,
+            book_name,
+            sources,
+            skipped_containers,
+            ..
+        } = request;
+        let count = sources.len();
+        if !self.start_book_append_to_named_with_scope(
+            ctx,
+            scope,
+            book_name.clone(),
+            sources,
+            skipped_containers,
+        ) {
+            return;
+        }
         let mut message = format!("「{book_name}」へ追加中: {count} ページ");
         if skipped_containers > 0 {
             message.push_str(&format!(" (フォルダ・本 {skipped_containers} 件は対象外)"));
@@ -64605,7 +64686,7 @@ impl App {
 
     /// 集約グリッドの `GridItem::Stack` セルが指すスタックのメンバー画像 (実ファイル) のパス列を返す。
     /// Stack セルでない / スタックビューでないときは `None` (= 通常の `book_page_source_for_idx`
-    /// 経路に委ねる)。動画メンバーは本へ追加できないので除外する。
+    /// 経路に委ねる)。画像専用の一括書き出しのため動画メンバーを除外する。
     fn stack_member_paths(&self, idx: usize) -> Option<Vec<std::path::PathBuf>> {
         let GridItem::Stack { key, .. } = self.items.get(idx)? else {
             return None;
@@ -64623,14 +64704,31 @@ impl App {
         )
     }
 
+    fn stack_members_for_book(
+        &self,
+        idx: usize,
+    ) -> Option<Vec<crate::filename_stack::StackMember>> {
+        let GridItem::Stack { key, .. } = self.items.get(idx)? else {
+            return None;
+        };
+        let view = self.stack_view.as_ref()?;
+        Some(
+            view.groups
+                .get(view.group_index_by_key(key)?)?
+                .members
+                .clone(),
+        )
+    }
+
     /// スタックメンバー (集約ビューでは `items` に現れない実ファイル) を、通常の Grid 追加と同じ規則で
-    /// `BookPageSource` へ変換する。`book_page_source_for_idx` の Image + Grid 分岐をパスベースで再現:
+    /// `BookPageSource` へ変換する。動画はそのままコピーし、画像は Image + Grid 分岐を再現:
     /// 同一本ページは拒否し、編集があれば `Composited` に焼き込む。idx を持たないので
     /// params / rotation / edit snapshot は各 DB をパスキーで直接引く
     /// (= スタック解除 → メンバー選択 → 追加と同結果)。
     fn book_page_source_for_stack_member(
         &mut self,
         path: &std::path::Path,
+        is_video: bool,
         target_book_folder: &std::path::Path,
     ) -> Result<crate::books::BookPageSource, String> {
         let original_name = path
@@ -64644,6 +64742,12 @@ impl App {
             if crate::folder_tree::path_eq(&book_folder, target_book_folder) {
                 return Err(BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT.to_string());
             }
+        }
+        if is_video {
+            return Ok(crate::books::BookPageSource::File {
+                src: path.to_path_buf(),
+                original_name,
+            });
         }
         let key = crate::adjustment_db::normalize_path(path);
         let rotation = self
@@ -64980,11 +65084,23 @@ impl App {
             .get(idx)
             .cloned()
             .ok_or_else(|| "このアイテムは追加できません".to_string())?;
-        if matches!(item, GridItem::Video(_)) {
-            return Err(if mode == BookAddMode::Grid {
-                BOOK_GRID_VIDEO_HINT.to_string()
-            } else {
-                "動画は再生中のフレーム追加を使ってください".to_string()
+        if let GridItem::Video(path) = &item {
+            if mode != BookAddMode::Grid {
+                return Err("動画は再生中のフレーム追加を使ってください".to_string());
+            }
+            if path
+                .parent()
+                .is_some_and(|parent| crate::folder_tree::path_eq(parent, target_book_folder))
+            {
+                return Err(BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT.to_string());
+            }
+            return Ok(crate::books::BookPageSource::File {
+                src: path.clone(),
+                original_name: path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("page")
+                    .to_owned(),
             });
         }
         if let GridItem::Image(path) = &item
@@ -95058,16 +95174,24 @@ mod tests {
         let src = app.tmp.path().join("source.jpg");
         let root = app.tmp.path().join("books");
         std::fs::write(&src, b"unchanged page bytes").unwrap();
+        let video = app.tmp.path().join("source.mp4");
+        std::fs::write(&video, b"unchanged video bytes").unwrap();
         app.settings.book_root = Some(root.clone());
         app.items = grid_book_add_container_items(app.tmp.path());
         app.items.push(GridItem::Image(src));
+        app.items.push(GridItem::Video(video));
         app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending; app.items.len()];
         app.checked = (0..app.items.len()).collect();
+        app.image_metas = vec![None; app.items.len()];
         app.rebuild_visible_indices();
         let ctx = egui::Context::default();
 
         app.add_grid_selection_to_named_book(&ctx, "target".into());
 
+        assert!(
+            app.book_video_append_confirmation.is_none(),
+            "unknown cached sizes do not trigger synchronous stat"
+        );
         let pending = app
             .book_op_pending
             .take()
@@ -95081,14 +95205,23 @@ mod tests {
         let crate::books::BookOpResult::Append(summary) = result else {
             panic!("expected append result");
         };
-        assert_eq!(summary.added, 1);
+        assert_eq!(summary.added, 2);
+        let copied_video = std::fs::read_dir(&summary.folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "mp4"))
+            .expect("checked video is copied beside the checked image");
+        assert_eq!(
+            std::fs::read(copied_video).unwrap(),
+            b"unchanged video bytes"
+        );
         assert_eq!(
             std::fs::read(summary.first_path.expect("appended page")).unwrap(),
             b"unchanged page bytes"
         );
         assert_eq!(
             app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
-            Some("「target」へ追加中: 1 ページ (フォルダ・本 4 件は対象外)")
+            Some("「target」へ追加中: 2 ページ (フォルダ・本 4 件は対象外)")
         );
     }
 
@@ -95127,8 +95260,8 @@ mod tests {
         let source_path = app.tmp.path().join("source.jpg");
         let invalid_items = [
             (
-                GridItem::Video(app.tmp.path().join("movie.mp4")),
-                BOOK_ADD_MIXED_UNSUPPORTED_HINT,
+                GridItem::Video(root.join("target/0002_movie.mp4")),
+                BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT,
             ),
             (
                 GridItem::Audio(app.tmp.path().join("sound.mp3")),
@@ -95157,15 +95290,6 @@ mod tests {
             );
             assert!(!root.exists());
         }
-        app.items = vec![GridItem::Video(app.tmp.path().join("movie.mp4"))];
-        app.checked.clear();
-        app.selected = Some(0);
-        app.add_grid_selection_to_named_book(&ctx, "target".into());
-        assert!(app.book_op_pending.is_none());
-        assert_eq!(
-            app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
-            Some(BOOK_GRID_VIDEO_HINT)
-        );
     }
 
     #[test]
@@ -95173,10 +95297,6 @@ mod tests {
         assert_eq!(
             grid_book_add_rejection_message(&[BOOK_ADD_UNSUPPORTED_ITEM_HINT.to_string()], 1),
             BOOK_ADD_MIXED_UNSUPPORTED_HINT
-        );
-        assert_eq!(
-            grid_book_add_rejection_message(&[BOOK_GRID_VIDEO_HINT.to_string()], 0),
-            BOOK_GRID_VIDEO_HINT
         );
         assert_eq!(
             grid_book_add_rejection_message(&[BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT.to_string()], 1),
@@ -95202,6 +95322,152 @@ mod tests {
             ),
             BOOK_IMAGE_PROCESSING_HINT
         );
+    }
+
+    #[test]
+    fn grid_video_source_is_raw_and_fullscreen_still_requires_frame_capture() {
+        let mut app = crate::app::setup_app_for_test();
+        let video = app.tmp.path().join("movie.mp4");
+        app.items = vec![GridItem::Video(video.clone())];
+        let target = app.tmp.path().join("books/target");
+        let ctx = egui::Context::default();
+        let source = app
+            .book_page_source_for_idx(&ctx, 0, BookAddMode::Grid, &target)
+            .unwrap();
+        assert!(matches!(source, crate::books::BookPageSource::File { src, .. } if src == video));
+        assert!(
+            app.book_page_source_for_idx(&ctx, 0, BookAddMode::Fullscreen, &target)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn large_video_confirmation_uses_cached_sizes_and_cancel_starts_nothing() {
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().join("books");
+        app.settings.book_root = Some(root.clone());
+        app.items = vec![
+            GridItem::Video(app.tmp.path().join("not-statted-a.mp4")),
+            GridItem::Video(app.tmp.path().join("not-statted-b.mp4")),
+        ];
+        app.image_metas = vec![Some((0, 600_000_000)), Some((0, 600_000_000))];
+        app.checked = [0, 1].into_iter().collect();
+        app.selected = Some(0);
+        let ctx = egui::Context::default();
+        app.add_grid_selection_to_named_book(&ctx, "target".into());
+        let request = app.book_video_append_confirmation.as_ref().unwrap();
+        assert_eq!(
+            (request.video_count, request.video_bytes),
+            (2, 1_200_000_000)
+        );
+        assert!(app.common_modal_dialog_open());
+        assert!(app.book_op_pending.is_none());
+        app.ensure_book_list_loaded();
+        app.request_book_list_refresh();
+        assert!(
+            app.book_op_pending.is_none(),
+            "same-frame menus cannot start a shelf read behind confirmation"
+        );
+        app.resolve_book_video_append_confirmation(&ctx, false);
+        assert!(app.book_video_append_confirmation.is_none());
+        assert!(app.book_op_pending.is_none());
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn exactly_one_gb_video_starts_without_confirmation() {
+        let mut app = crate::app::setup_app_for_test();
+        let source = app.tmp.path().join("movie.mp4");
+        std::fs::write(&source, b"video").unwrap();
+        app.settings.book_root = Some(app.tmp.path().join("books"));
+        app.items = vec![GridItem::Video(source)];
+        app.image_metas = vec![Some((0, 1_000_000_000))];
+        app.selected = Some(0);
+        app.add_grid_selection_to_named_book(&egui::Context::default(), "target".into());
+        assert!(app.book_video_append_confirmation.is_none());
+        let pending = app
+            .book_op_pending
+            .take()
+            .expect("threshold is strictly greater than one GB");
+        assert!(
+            pending
+                .rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn rejected_confirmed_append_keeps_busy_feedback() {
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.book_root = Some(app.tmp.path().join("books"));
+        app.items = vec![GridItem::Video(app.tmp.path().join("movie.mp4"))];
+        app.image_metas = vec![Some((0, 1_000_000_001))];
+        app.selected = Some(0);
+        let ctx = egui::Context::default();
+        app.add_grid_selection_to_named_book(&ctx, "target".into());
+        let (_tx, rx) = std::sync::mpsc::channel();
+        app.book_op_pending = Some(crate::books::BookOpPending {
+            rx,
+            intent: crate::books::BookOpIntent::List { navigation: None },
+            shelf_scope: None,
+        });
+        app.resolve_book_video_append_confirmation(&ctx, true);
+        assert_eq!(
+            app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
+            Some("製本処理中です")
+        );
+        assert!(matches!(
+            app.book_op_pending.as_ref().unwrap().intent,
+            crate::books::BookOpIntent::List { .. }
+        ));
+    }
+
+    #[test]
+    fn confirmed_video_append_keeps_captured_source_and_target() {
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().join("books");
+        let source = app.tmp.path().join("movie.mp4");
+        std::fs::write(&source, b"raw-video-bytes").unwrap();
+        app.settings.book_root = Some(root.clone());
+        app.items = vec![GridItem::Video(source)];
+        app.image_metas = vec![Some((0, 1_000_000_001))];
+        app.selected = Some(0);
+        let ctx = egui::Context::default();
+        app.add_grid_selection_to_named_book(&ctx, "target".into());
+        app.items.clear();
+        let changed_root = app.tmp.path().join("changed-root");
+        app.settings.book_root = Some(changed_root.clone());
+        app.book_shelf_root_changed();
+        app.resolve_book_video_append_confirmation(&ctx, true);
+        assert!(app.book_op_pending.is_some());
+        assert!(
+            !app.pending_book_shelf_current(),
+            "captured A completion does not belong to the B display epoch"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while app.book_op_pending.is_some() && std::time::Instant::now() < deadline {
+            app.poll_book_op_pending(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(
+            app.book_op_pending.is_none(),
+            "normal completion handler finishes the append"
+        );
+        assert!(
+            app.book_shelf
+                .snapshot
+                .as_ref()
+                .is_none_or(|snapshot| snapshot.root == changed_root)
+        );
+        let copied = std::fs::read_dir(root.join("target"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(std::fs::read(copied).unwrap(), b"raw-video-bytes");
     }
 
     #[test]

@@ -18994,6 +18994,8 @@ pub struct App {
     /// 進行中の Append 元に、ファイルへ未焼き込みの編集が含まれるか。
     /// Append 成功後の警告トーストを 1 回に集約するため、単一 book worker と同じ寿命で保持する。
     pub(crate) show_book_manager: bool,
+    pub(crate) book_video_append_confirmation:
+        Option<crate::ui_fullscreen::BookVideoAppendConfirmation>,
     pub(crate) book_manager_new_name: String,
     pub(crate) book_manager_rename_name: String,
     pub(crate) book_manager_rename_inputs: std::collections::BTreeMap<String, String>,
@@ -23156,6 +23158,7 @@ impl App {
             book_append_undo_revision: 0,
             book_append_operation_sequence: 0,
             show_book_manager: false,
+            book_video_append_confirmation: None,
             book_manager_new_name: String::new(),
             book_manager_rename_name: String::new(),
             book_manager_rename_inputs: std::collections::BTreeMap::new(),
@@ -26371,6 +26374,7 @@ impl App {
             self.show_rotation_reset_confirm => "rotation_reset_confirm",
             self.folder_order_reset_dialog_visible() => "folder_order_reset",
             self.reading_history_clear_dialog_visible() => "reading_history_clear_confirm",
+            self.book_video_append_confirmation.is_some() => "book_video_append_confirm",
             self.pdf_password_dialog_path().is_some() => "pdf_password",
             self.show_about_dialog => "about",
             self.show_update_dialog => "update",
@@ -61351,7 +61355,8 @@ impl App {
     }
 
     pub(crate) fn request_book_list_refresh(&mut self) {
-        if self.book_op_pending.is_some()
+        if self.book_video_append_confirmation.is_some()
+            || self.book_op_pending.is_some()
             || self.book_structural_op.is_some()
             || self.book_order_saving()
         {
@@ -61445,20 +61450,38 @@ impl App {
         sources: Vec<crate::books::BookPageSource>,
         skipped_containers: usize,
     ) {
+        let scope = self.shelf_scope();
+        self.start_book_append_to_named_with_scope(
+            ctx,
+            scope,
+            book_name,
+            sources,
+            skipped_containers,
+        );
+    }
+
+    pub(crate) fn start_book_append_to_named_with_scope(
+        &mut self,
+        ctx: &egui::Context,
+        scope: book_shelf::ShelfScope,
+        book_name: String,
+        sources: Vec<crate::books::BookPageSource>,
+        skipped_containers: usize,
+    ) -> bool {
         if sources.is_empty() {
             self.show_feedback_warning("追加するページがありません".to_string());
-            return;
+            return false;
         }
-        if self.book_op_pending.is_some() {
+        if self.book_op_pending.is_some() || self.book_video_append_confirmation.is_some() {
             self.show_feedback_warning("製本処理中です".into());
-            return;
+            return false;
         }
         if !self.admit_book_append_followup_mutation() {
-            return;
+            return false;
         }
         self.book_append_operation_sequence =
             self.book_append_operation_sequence.wrapping_add(1).max(1);
-        let root = self.book_root_path();
+        let root = scope.root.clone();
         let intent = crate::books::BookOpIntent::Append {
             operation_id: self.book_append_operation_sequence,
             source_context: self.projected_viewer_context_id(),
@@ -61490,7 +61513,7 @@ impl App {
             .local_adjust_write_handle
             .as_ref()
             .map(|handle| handle.enqueue_fence());
-        self.start_book_op(ctx, "book-append", intent, move || {
+        self.start_book_op_with_scope(ctx, "book-append", intent, scope, move || {
             if let Some(fence) = local_adjust_fence {
                 fence
                     .and_then(|fence| fence.recv().map_err(|error| error.to_string()))
@@ -61511,7 +61534,7 @@ impl App {
                 stores,
                 Some(&raw),
             )
-        });
+        })
     }
 
     pub(crate) fn start_book_reorder_flush(
@@ -61723,6 +61746,21 @@ impl App {
                 f,
             );
         }
+        let scope = self.shelf_scope();
+        self.start_book_op_with_scope(ctx, thread_name, intent, scope, f)
+    }
+
+    fn start_book_op_with_scope<F>(
+        &mut self,
+        ctx: &egui::Context,
+        thread_name: &'static str,
+        intent: crate::books::BookOpIntent,
+        scope: book_shelf::ShelfScope,
+        f: F,
+    ) -> bool
+    where
+        F: FnOnce() -> Result<crate::books::BookOpResult, String> + Send + 'static,
+    {
         if self.book_structural_op.is_some() || self.book_order_saving() {
             return false;
         }
@@ -61743,7 +61781,7 @@ impl App {
         self.book_op_pending = Some(crate::books::BookOpPending {
             rx,
             intent,
-            shelf_scope: Some(self.shelf_scope()),
+            shelf_scope: Some(scope),
         });
         match std::thread::Builder::new()
             .name(thread_name.into())
@@ -61895,6 +61933,9 @@ impl App {
                 self.finish_book_order_write(ctx, result)
             }
             Ok(crate::books::BookOpResult::Append(summary)) => {
+                self.apply_content_identity_store_mutations(
+                    summary.metadata_copy.store_mutations.clone(),
+                );
                 if [
                     &summary.metadata_copy.adjusted,
                     &summary.metadata_copy.local_adjusted,
@@ -112566,6 +112607,7 @@ impl App {
         self.show_ref_board_manager(ctx);
         self.show_ref_board_settings(ctx);
         self.show_reading_history_clear_confirm_dialog(ctx);
+        self.show_book_video_append_confirm_dialog(ctx);
         self.show_cover_crop_dialog(ctx);
         let context_nav = self.show_context_menu(ctx);
         self.render_main_dialogs_after_context(ctx, main_viewer_blocked);

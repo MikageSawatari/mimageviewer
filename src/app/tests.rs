@@ -48300,8 +48300,10 @@ mod favorite_adjustment_defaults_tests {
         let root = dir.join("books");
         let p0 = dir.join("post_p0.jpg");
         let p1 = dir.join("post_p1.jpg");
+        let video = dir.join("post_p2.mp4");
         std::fs::write(&p0, b"member-0").expect("write member 0");
         std::fs::write(&p1, b"member-1").expect("write member 1");
+        std::fs::write(&video, b"video-member").unwrap();
         app.settings.book_root = Some(root.clone());
         app.settings.active_book_name = "target".to_string();
 
@@ -48322,7 +48324,7 @@ mod favorite_adjustment_defaults_tests {
                 is_video: false,
             },
         ];
-        let sv = StackView::build(
+        let mut sv = StackView::build(
             dir.clone(),
             Vec::new(),
             Vec::new(),
@@ -48330,6 +48332,14 @@ mod favorite_adjustment_defaults_tests {
             '_',
             crate::settings::SortOrder::FileName,
         );
+        // Exercise a mixed member inventory without relying on grouping policy.
+        sv.groups[0].members.push(StackMember {
+            path: video,
+            mtime: 0,
+            size: Some(12),
+            sort_meta: crate::settings::ListingSortMetadata::new(0, Some(12)),
+            is_video: true,
+        });
         let (items, _metas) = sv.materialize_aggregated();
         assert!(
             matches!(items[0], GridItem::Stack { .. }),
@@ -48351,8 +48361,8 @@ mod favorite_adjustment_defaults_tests {
             .collect::<Vec<_>>();
         assert_eq!(
             outputs.len(),
-            2,
-            "スタックの全メンバー (2 枚) が本へ追加される"
+            3,
+            "スタックの画像と動画の全メンバーが本へ追加される"
         );
     }
 
@@ -48509,7 +48519,7 @@ mod favorite_adjustment_defaults_tests {
         assert!(!root.join("target").exists(), "一部だけ追加してしまわない");
         assert_eq!(
             app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
-            Some("画像・ページ以外が選ばれているため追加できません")
+            Some("画像・動画・ページ以外が選ばれているため追加できません")
         );
     }
 

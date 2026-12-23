@@ -1766,6 +1766,9 @@ fn append_pages_at_with_raw_observed(
             None => (None, None),
         };
         metadata.prepare_destination(&dest, full, semantic)?;
+        // This single raw-file owner covers ordinary exports and full book copies.
+        // Composited outputs only clear stale recipes; they never copy editor drafts.
+        metadata.prepare_recipe_destination(&dest, byte_copy_source.as_deref())?;
         if let Some(copy) = copy {
             let mapping = BookPathMapping {
                 from: copy.path().to_path_buf(),
@@ -7717,6 +7720,89 @@ mod tests {
             )
             .unwrap();
         assert!(removed);
+    }
+
+    #[test]
+    fn append_raw_files_replace_loop_recipes_from_ordinary_and_book_sources() {
+        use crate::loop_anim::store;
+        for book_source in [false, true] {
+            for extension in ["mp4", "gif"] {
+                for has_recipe in [false, true] {
+                    let tmp = tempfile::tempdir().unwrap();
+                    let data = tmp.path().join("data");
+                    let root = tmp.path().join("books");
+                    let source_dir = if book_source {
+                        root.join("source")
+                    } else {
+                        tmp.path().join("ordinary")
+                    };
+                    fs::create_dir_all(&source_dir).unwrap();
+                    let name = format!("clip.{extension}");
+                    let source = source_dir.join(&name);
+                    fs::write(&source, b"copied output bytes").unwrap();
+                    let destination = root.join("target").join(format!("0001_{name}"));
+                    let recipe = store::test_recipe(store::test_doc(&tmp.path().join("input.png")));
+                    let stale = store::test_recipe(store::test_doc(&tmp.path().join("stale.png")));
+                    store::save_recipe(&data, &destination, &stale).unwrap();
+                    if has_recipe {
+                        store::save_recipe(&data, &source, &recipe).unwrap();
+                    }
+                    // A draft belongs to the editor source and must never follow the output.
+                    let doc = store::test_doc(&source);
+                    let draft_key = crate::adjustment_db::normalize_path(&source);
+                    store::save_draft(&data, &draft_key, &doc).unwrap();
+                    let mut checked_before_publication = false;
+                    let result = append_pages_at_with_raw_observed(
+                        data.clone(),
+                        root,
+                        "target".into(),
+                        vec![BookPageSource::File {
+                            src: source.clone(),
+                            original_name: name,
+                        }],
+                        crate::book_append_undo::AppendMetadataStores::existing_at(&data),
+                        None,
+                        |boundary, path| {
+                            if boundary == AppendPageBoundary::BeforeFileCreate {
+                                assert_eq!(path, &destination);
+                                assert!(!destination.exists());
+                                assert_eq!(
+                                    store::read_recipe(&data, &destination).unwrap(),
+                                    has_recipe.then_some(recipe.clone())
+                                );
+                                checked_before_publication = true;
+                            }
+                        },
+                    )
+                    .unwrap();
+                    let BookOpResult::Append(summary) = result else {
+                        panic!("append result")
+                    };
+                    assert!(checked_before_publication);
+                    assert_eq!(fs::read(&destination).unwrap(), b"copied output bytes");
+                    assert_eq!(
+                        store::read_recipe(&data, &source).unwrap(),
+                        has_recipe.then_some(recipe)
+                    );
+                    assert!(
+                        summary
+                            .metadata_copy
+                            .store_mutations
+                            .loop_anim_index_stale()
+                    );
+                    assert_eq!(summary.edit_copies.len(), usize::from(book_source));
+                    assert!(summary.undo_files.is_some());
+                    let connection =
+                        rusqlite::Connection::open(data.join("loop_animation.db")).unwrap();
+                    let drafts: i64 = connection
+                        .query_row("SELECT COUNT(*) FROM loop_anim_drafts", [], |row| {
+                            row.get(0)
+                        })
+                        .unwrap();
+                    assert_eq!(drafts, 1);
+                }
+            }
+        }
     }
 
     #[test]
