@@ -274,12 +274,24 @@ OSによる配置である。アニメーションを0にしているため、�
 
 §1.1172 の直しは master に無いので、まだ試していない。
 
+検査側を直した版 (t1249cm = e49db870a、取り込まない枝 `...-mutation-c`) で、環境設定の下の余白をわざと 36 点へ減らして流した。
+`help_ask`・`content_restore_overflow`・`preferences` の 3 件とも落ちた。環境設定の動きは次のとおり。
+
+| 画面 | 開いた直後の 4 フレームの高さ | その後 |
+|---|---|---|
+| 1600×900 | 538 → 547 → 556 → 565 | 伸び続けて +271 (落ちた) |
+| 1093×614@1.5 | 538 → 547 → 556 → 559 | 上限に着いて止まり、基準を取った時には動かない (**落ちなかった = 検査の穴**) |
+
+- 1 フレームに +9 なので、エラーの文が無い通常の状態で下の行に要る高さは 36 + 9 = 45 点。元の余白 48 点では伸びない、という読みに合う。
+- 穴は、開いた直後の 4 フレームも窓の大きさを比べる規則 `opening` を足して塞いだ (99729840d)。上限で止まる窓の自己テストがある。
+
 ### 6.2 見つかった動き (製品は直していない。直すかは利用者の判断待ち)
 
 | 窓 | 操作 | 動くもの | 量 (1600×900) |
 |---|---|---|---|
-| サブ展開 | 「サイズ」で「範囲指定」 | 押した欄 | 上へ 28 |
-| ファイル整理先 | 「対象の一覧」を開く | 押した見出し | 上へ 14 |
+| サブ展開 | 「サイズ」で「範囲指定」 / 「すべて」へ戻す | 押した欄 | 上へ 28 / 下へ 28 |
+| サブ展開 | 「日付」で「日数を指定」 / 続けて「期間を指定」 / 「すべて」へ戻す | 押した欄 | 上へ 14 / さらに上へ 14 / 下へ 28 |
+| ファイル整理先 | 「対象の一覧」を開く / 閉じる | 押した見出し | 上へ 14 / 下へ 14 |
 | AI でタグを付ける (フォルダ) | 数え終わって確認へ | 窓の上端 / ボタンの行 | 上へ 31 / 下へ 45 |
 | メタ情報をエクスポート | 実行中 → 結果 | 窓の上端 / ボタンの行 | 実行中に下へ 19 / 上へ 5、結果でさらに上へ 37 |
 
@@ -288,3 +300,26 @@ OSによる配置である。アニメーションを0にしているため、�
 ### 6.3 時間
 
 段 1 の追加前の版 (382b06d55) で、関連テスト 187 件の全体が 44 秒 (サブ PC、並列)。追加分だけの時間は未計測。
+
+## 7. master へ入れるとき
+
+入れるのは v6.6 の公開後 (統括の指示、2026-12-24)。
+
+**テスト以外のビルドに何も残らないこと**: 製品側で変えたのは次の 40 ファイル。`src/app/tests.rs` はそれ自体が `#[cfg(test)]` の中にあり、
+残る 39 ファイルは、基点 9df31f43d と d901183a6 の両方から `cfg(test)` の項目を外して字句ごとに比べ、同一だった。最後の版でもう一度比べ、独立レビューの確認項目にも入れる。
+
+- `src/app/`: `book_composition_editor`・`content_identity_restore`・`folder_manual_order`・`folder_targets`・`image_folder_zip_operation`・`mask_detect`・`saved_group_actions`・`sidecar_restore`・`smart_folder`・`tests`
+- `src/`: `auto_tag_job`・`clipboard_capture/fetch`・`edit_bundle_bulk`・`external_tool`・`remote_ipc/ui`・`settings_restore`・`ui_flipbook`・`ui_loop_anim`
+- `src/ui_dialogs/`: `agent_integration`・`asr_addon`・`caption_job`・`clipboard_capture`・`collections`・`cover_crop`・`depth_addon`・`epub_batch_convert`・`epub_convert`・`export_batch`・`image_combine`・`image_combine/reopen`・`mangajanai_addon`・`metadata_transfer`・`preferences`・`sana_colorize_addon`・`settings_restore`・`tagger_addon`・`transcript_job`・`trt_install`・`user_upscale_models`・`vlm_addon`
+
+**同じ頃に入る枝との重なり** (2026-12-24 の各先端。枝は動いているので、入れる直前に調べ直す):
+
+| 枝 (先端) | 重なるファイル | 合流のときにすること |
+|---|---|---|
+| §1.1080 `claude/browse-nav-bundle` (9406ac4ee) | `sidecar_restore`・`smart_folder`・`tests`・`epub_convert`・`preferences` | 両方を残す |
+| §1.1172 `claude/ai-tag-scope-1172-da294f` (81a54d074) | `folder_targets` | 配置が変わるのでケースを合わせる。「AI でタグを付ける (フォルダ)」の動きは消える見込みで、消えたら `known.rs` から外す (外さないと stale で落ちる) |
+| §1.1176 `claude/archive-page-tags-1174-777feb` (5a96785a1) | `smart_folder`・`tests`・`remote_ipc/ui` | 両方を残す |
+| §1.1200 `claude/bookshelf-video-1200-3ea385` (5a1119e53) | `saved_group_actions`・`smart_folder`・`tests`・`remote_ipc/ui` | 新しい `egui::Modal` `book_video_append_confirm` を一覧と作成場所へ登録し、ケースを 1 つ足す |
+| §1.1212 `claude/mouse-assign-1212-2dacdf` (1c3c05b57) | `preferences`・`settings_restore` | 「操作カスタマイズ」の窓の配置が変わる。環境設定の割当のケースと作成場所の数を合わせる |
+
+重なるファイルが無くても、窓を足す・部品の名前を変える枝が先に入れば、この検査は落ちる。それが狙いなので、後から入る側で一覧を合わせる。
