@@ -21241,6 +21241,8 @@ struct FsWheelFrameResult {
     close: bool,
     primary_click_close: bool,
     wheel_navigation_produced: bool,
+    // Denied by default, including every early input return.
+    music_background_click_allowed: bool,
     deferred: Option<FsWheelFrameProposal>,
 }
 
@@ -21499,6 +21501,7 @@ enum FsCanvasClickAction {
     None,
     CloseViewer,
     ResetTransform,
+    // 音楽画面の背景・波形の余白にも使う再生 / 一時停止。
     ToggleVideo(usize),
     DismissOverflow,
     PageSide(i32),
@@ -31288,6 +31291,7 @@ impl App {
                                             paint_idx,
                                             key_action.music_ctrl_wheel_gate_reached && wheel_frame_proposal.is_none(),
                                             music_overflow_input,
+                                            wheel_result.music_background_click_allowed,
                                         );
                                         // 上バーの閉じる× は描画中の直呼びを避け遅延フラグ経由で
                                         // ここで close_fs に合流させる (動画の close_requested と同じ)。
@@ -44582,6 +44586,7 @@ impl App {
         overflow_pointer_input: FsFrontPointerFrameInput,
         overflow_touch_excluded: &[egui::Rect],
     ) -> FsWheelFrameResult {
+        let initial_primary_suppressed = primary_suppression.suppresses_current_frame();
         *navigator_reservation = None;
         if self.retire_changed_drag_zoom(ctx) {
             primary_suppression = FullscreenPrimarySuppressionDecision::Suppress(
@@ -44710,6 +44715,20 @@ impl App {
             .is_some_and(|idx| self.fs_exclusive_view_active(idx).is_some())
             && !self.fs_exclusive_view.is_plane_view();
         let music_view_active = panel_fs_idx.is_some_and(|idx| self.fs_music_view_active(idx));
+        let music_audio_popup_open = music_view_active
+            && panel_fs_idx
+                .and_then(|idx| {
+                    let FsCacheEntry::Video { player, .. } = self.fs_cache.get(&idx)? else {
+                        return None;
+                    };
+                    Some(crate::ui_music_panels::music_audio_track_popup_open(
+                        ctx,
+                        music_view_backing_ui_id(ui.scope_id()),
+                        idx,
+                        player.path(),
+                    ))
+                })
+                .unwrap_or(false);
         let side_panel_chrome_enabled =
             still_side_panel_chrome_enabled(StillSidePanelChromeInputs {
                 is_music_view: music_view_active,
@@ -45835,20 +45854,6 @@ impl App {
             );
             // The music HUD owns Ctrl+wheel after drawing its popups. An already open
             // audio or speed popup also owns plain wheel before this early viewer pass.
-            let music_audio_popup_open = music_view_active
-                && panel_fs_idx
-                    .and_then(|idx| {
-                        let FsCacheEntry::Video { player, .. } = self.fs_cache.get(&idx)? else {
-                            return None;
-                        };
-                        Some(crate::ui_music_panels::music_audio_track_popup_open(
-                            ctx,
-                            music_view_backing_ui_id(ui.scope_id()),
-                            idx,
-                            player.path(),
-                        ))
-                    })
-                    .unwrap_or(false);
             #[cfg(windows)]
             let music_speed_wheel_owned =
                 music_view_active && self.music_speed_owns_wheel(ctx, modifiers);
@@ -46011,13 +46016,30 @@ impl App {
                 &accepted_wheel,
                 plane_cover,
             );
+        let music_background_click_allowed = !initial_primary_suppressed
+            && !primary_suppression.suppresses_current_frame()
+            && !overflow_pointer_input.primary_owned
+            && !music_front_pointer_owned
+            && !music_audio_popup_open
+            && !self.music_playback_popup.is_open()
+            && !self.is_overlay_edit_mode_active()
+            && !self.analysis_mode
+            && self.fs_context_menu_idx.is_none()
+            && !self
+                .fullscreen_idx
+                .is_some_and(|idx| self.is_panorama_mode_active(idx))
+            && !wheel_navigation_produced;
         let canvas_click = self.plan_fs_canvas_click(
             ctx,
             &fs_response,
             full_rect,
             seek_geometry,
             state.is_video,
-            primary_suppression.suppresses_current_frame(),
+            primary_suppression.suppresses_current_frame()
+                || (self
+                    .fullscreen_idx
+                    .is_some_and(|idx| self.fs_music_view_active(idx))
+                    && !music_background_click_allowed),
             continuous_active,
             side_panel_chrome_enabled,
             navigator_exclusion,
@@ -46087,6 +46109,7 @@ impl App {
                 close,
                 primary_click_close,
                 wheel_navigation_produced,
+                music_background_click_allowed,
                 deferred: Some(proposal),
             }
         } else {
@@ -46096,6 +46119,9 @@ impl App {
                 navigation_operation,
                 true,
             );
+            result.music_background_click_allowed = music_background_click_allowed
+                && !result.viewer_replaced
+                && !result.wheel_navigation_produced;
             result.script_slot =
                 self.merge_fs_pointer_script_slots(middle_script_slot, result.script_slot);
             result
@@ -46882,6 +46908,7 @@ impl App {
             close,
             primary_click_close: matches!(canvas_click, FsCanvasClickAction::CloseViewer),
             wheel_navigation_produced,
+            music_background_click_allowed: false,
             deferred: None,
         }
     }
@@ -47377,6 +47404,16 @@ impl App {
         }
         (zoom, pan, navigation, plane.is_some())
     }
+    fn plan_music_background_click(&self, idx: usize) -> FsCanvasClickAction {
+        if self.fs_overflow_panel_state.is_open() {
+            FsCanvasClickAction::DismissOverflow
+        } else if self.settings.video_click_toggles_playback {
+            FsCanvasClickAction::ToggleVideo(idx)
+        } else {
+            FsCanvasClickAction::None
+        }
+    }
+
     fn plan_fs_canvas_click(
         &mut self,
         _ctx: &egui::Context,
@@ -47404,6 +47441,19 @@ impl App {
         if excluded || (primary_suppressed && !close_mode) {
             self.fs_front_pointer.clicks.previous_close_candidate = false;
             return FsCanvasClickAction::None;
+        }
+        if let Some(idx) = self
+            .fullscreen_idx
+            .filter(|idx| self.fs_music_view_active(*idx))
+        {
+            self.fs_front_pointer.clicks.previous_close_candidate = false;
+            if self.fs_context_menu_idx.is_some()
+                || (response.dragged() && response.drag_delta().length() > 3.0)
+                || !response.clicked()
+            {
+                return FsCanvasClickAction::None;
+            }
+            return self.plan_music_background_click(idx);
         }
         let rotation = self.fs_free_rotation;
         let has_transform = plane_active
@@ -67702,6 +67752,7 @@ impl App {
         fs_idx: usize,
         music_ctrl_wheel_key_gate_reached: bool,
         overflow_input: MusicOverflowFrameInput,
+        music_background_click_allowed: bool,
     ) -> MusicViewFrameUiState {
         crate::cvd_sim::publish_indicator_layout(
             ctx,
@@ -67806,6 +67857,11 @@ impl App {
             let mut chrome =
                 self.active_music_chrome_view_state(fs_idx, name, pos, dur, playing, false);
             chrome.restrict_to_error_controls();
+            ui.interact(
+                top_rect,
+                ui.scope_id().with("music_top_click_sink"),
+                egui::Sense::click(),
+            );
             let response =
                 self.draw_music_top_chrome(ui, top_rect, fs_idx, &chrome, fg, accent, true, false);
             if response.close_clicked {
@@ -68009,11 +68065,13 @@ impl App {
                 (pointer, events)
             })
         });
-        let pointer_over_panel = left_hover
-            || right_hover
-            || music_modal_open
-            || audio_track_popup_open
-            || self.music_playback_popup.is_open();
+        let pointer_over_panel = |pos: Option<egui::Pos2>| {
+            (left_hover && pos.is_some_and(|p| left_panel_rect.contains(p)))
+                || (right_hover && pos.is_some_and(|p| right_panel_rect.contains(p)))
+                || music_modal_open
+                || audio_track_popup_open
+                || self.music_playback_popup.is_open()
+        };
 
         let show_timeline = !music_shell_active
             && self
@@ -68034,7 +68092,8 @@ impl App {
         let speed_wheel_pointer = self.music_speed_owns_wheel(ctx, egui::Modifiers::NONE);
         #[cfg(not(windows))]
         let speed_wheel_pointer = false;
-        let mut panel_scroll_input = (pointer_over_panel || speed_wheel_pointer)
+        let mut panel_scroll_input = (pointer_over_panel(ctx.input(|i| i.pointer.latest_pos()))
+            || speed_wheel_pointer)
             .then(|| FsHudPopupWheelInput::take(ctx, FsHudPopupWheelTarget::TopBar));
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
             let status_rect = egui::Rect::from_min_max(
@@ -68049,6 +68108,7 @@ impl App {
                 fg,
             );
         }
+        let popup_click_sink;
         if show_timeline {
             // タイムラインは複数行 (row) になり中央領域より高くなるので ScrollArea で縦スクロール。
             // 子 UI は常に DARK visuals (フルスクリーン内は黒背景ベース統一)。
@@ -68210,12 +68270,26 @@ impl App {
                 self.music_timeline_scroll_cooldown_until = Some(now + SCROLL_COOLDOWN);
             }
             if let Some(s) = outcome.seek_request
-                && !pointer_over_panel
+                && !pointer_over_panel(outcome.seek_pointer_pos)
                 && !pointer_over_scroll_btn
             {
                 // 全 seek を music_seek_to に集約 (ブックマーク区間ループ target 再計算のため)。
                 self.music_seek_to(fs_idx, s);
             }
+            if outcome.background_clicked && music_background_click_allowed {
+                self.apply_fs_canvas_click(
+                    self.plan_music_background_click(fs_idx),
+                    &mut FsPageNavRequest::default(),
+                    &mut None,
+                    None,
+                );
+            }
+            // 波形の後で順番を取り、HUD の開閉確定後に受け皿を有効にする。
+            popup_click_sink = ui.interact(
+                full_rect,
+                ui.scope_id().with("music_popup_click_sink"),
+                egui::Sense::hover(),
+            );
             // ▲▼ ボタンを timeline に重ねて描く (ScrollArea の後 = 前面)。押されたら次フレームの
             // ScrollArea 内 scroll_with_delta に反映する。1 秒間は追従を止めて前後を閲覧できる。
             let page = (timeline_rect.height() * 0.85).max(40.0);
@@ -68230,6 +68304,11 @@ impl App {
                 ctx.request_repaint();
             }
         } else {
+            popup_click_sink = ui.interact(
+                full_rect,
+                ui.scope_id().with("music_popup_click_sink"),
+                egui::Sense::hover(),
+            );
             // 中央: 音楽アイコン + ファイル名 + 状態 (解析中 / エラー)。
             let icon_side = content_rect.width().min(content_rect.height()) * 0.3;
             let icon_rect = egui::Rect::from_center_size(
@@ -68313,6 +68392,11 @@ impl App {
 
         // 上情報バー (常時): ファイル名 (左) + Row ステッパー (中央、timeline 時) +
         // 左右パネル表示モード i。位置/長さ・音量・再生などは下 HUD に集約する。
+        ui.interact(
+            top_rect,
+            ui.scope_id().with("music_top_click_sink"),
+            egui::Sense::click(),
+        );
         let top_response = self.draw_music_top_chrome(
             ui,
             top_rect,
@@ -68371,6 +68455,11 @@ impl App {
         } else {
             crate::ui_music_panels::MusicHudPresentation::Interactive
         };
+        ui.interact(
+            hud_rect,
+            ui.scope_id().with("music_hud_click_sink"),
+            egui::Sense::click(),
+        );
         let navigation_rects = self.draw_music_bottom_hud(
             ui,
             hud_rect,
@@ -68379,6 +68468,17 @@ impl App {
             dark,
             hud_presentation,
         );
+        let audio_track_popup_open = self.fs_video_player(fs_idx).is_some_and(|player| {
+            crate::ui_music_panels::music_audio_track_popup_open(
+                ctx,
+                ui.scope_id(),
+                fs_idx,
+                player.path(),
+            )
+        });
+        if audio_track_popup_open || self.music_playback_popup.is_open() {
+            let _ = popup_click_sink.interact(egui::Sense::click_and_drag());
+        }
         self.handle_music_timeline_ctrl_wheel_after_hud(
             ctx,
             fs_idx,
@@ -68409,6 +68509,8 @@ impl App {
 #[cfg(all(test, windows))]
 mod music_full_width_hud_tests {
     use super::*;
+
+    include!("ui_fullscreen/music_click_1211_tests.rs");
 
     #[test]
     fn playback_overflow_music_real_more_mouse_touch_child_and_resize() {
@@ -68979,6 +69081,7 @@ mod music_full_width_hud_tests {
         nav_above_modal: [bool; 2],
         panel: Option<egui::Rect>,
         panel_clicked: bool,
+        panel_filename_y: Option<f32>,
         content_clip: egui::Rect,
         painted_background: egui::Rect,
         painted_top: egui::Rect,
@@ -68990,6 +69093,27 @@ mod music_full_width_hud_tests {
         ctx: &egui::Context,
         size: egui::Vec2,
         events: Vec<egui::Event>,
+    ) -> Probe {
+        frame_impl(app, ctx, size, events, false)
+    }
+
+    fn frame_impl(
+        app: &mut App,
+        ctx: &egui::Context,
+        size: egui::Vec2,
+        events: Vec<egui::Event>,
+        handle_input: bool,
+    ) -> Probe {
+        frame_impl_with_foreground(app, ctx, size, events, handle_input, 0)
+    }
+
+    fn frame_impl_with_foreground(
+        app: &mut App,
+        ctx: &egui::Context,
+        size: egui::Vec2,
+        events: Vec<egui::Event>,
+        handle_input: bool,
+        previous_foreground: usize,
     ) -> Probe {
         let mut probe = None;
         let output = crate::test_ui::headless_paint_output(ctx.run_pass(
@@ -69004,7 +69128,27 @@ mod music_full_width_hud_tests {
                         .frame(egui::Frame::NONE)
                         .show(root_ui, |ui| {
                             let full = ui.max_rect();
-                            let reserved = if app.resolved_still_chrome().info_locked {
+                            let allowed =
+                                if handle_input {
+                                    let (result, _) =
+                                    super::wheel_frame_tests::collect_actual_merge_with_foreground(
+                                        app, ui, false, previous_foreground,
+                                    );
+                                    assert!(!result.close);
+                                    assert!(result.page_nav.is_none());
+                                    assert!(result.deferred.is_none());
+                                    result.music_background_click_allowed
+                                } else {
+                                    false
+                                };
+                            let reserved = if handle_input {
+                                app.locked_info_panel_reserved_width_effective(
+                                    full,
+                                    0,
+                                    matches!(app.items.get(0), Some(GridItem::Video(_))),
+                                    StillSeekGeometry::bar_only().total_height,
+                                )
+                            } else if app.resolved_still_chrome().info_locked {
                                 crate::ui_music_panels::MUSIC_RIGHT_PANEL_WIDTH
                                     .min(full.width() * 0.5)
                             } else {
@@ -69023,6 +69167,7 @@ mod music_full_width_hud_tests {
                                 0,
                                 false,
                                 MusicOverflowFrameInput::default(),
+                                allowed,
                             );
                             let response = |name| {
                                 ctx.read_response(
@@ -69034,6 +69179,15 @@ mod music_full_width_hud_tests {
                             let panel_response = |name| {
                                 ctx.read_response(scope.with((name, 0usize)).with("overflow_panel"))
                                     .map_or(egui::Rect::NOTHING, |r| r.rect)
+                            };
+                            let error = app.fs_video_player(0).is_some_and(|p| p.error().is_some());
+                            let hud_widget = |name| {
+                                if error {
+                                    assert!(response(name).is_none(), "error view has no HUD");
+                                    egui::Rect::NOTHING
+                                } else {
+                                    response(name).expect("actual HUD widget").rect
+                                }
                             };
                             probe = Some(Probe {
                                 scope,
@@ -69063,14 +69217,14 @@ mod music_full_width_hud_tests {
                                 .filter_map(|name| response(name).map(|r| r.rect))
                                 .collect(),
                                 nav: [
-                                    response("music_hud_prevfile").unwrap().rect,
-                                    response("music_hud_nextfile").unwrap().rect,
+                                    hud_widget("music_hud_prevfile"),
+                                    hud_widget("music_hud_nextfile"),
                                 ],
-                                play: response("music_hud_play").unwrap().rect,
+                                play: hud_widget("music_hud_play"),
                                 close: response("music_top_close")
                                     .expect("actual close button")
                                     .rect,
-                                seek: response("music_hud_seek").expect("actual seek widget").rect,
+                                seek: hud_widget("music_hud_seek"),
                                 volume: response("music_hud_vol")
                                     .map_or(egui::Rect::NOTHING, |r| r.rect),
                                 speed: response("music_hud_speed")
@@ -69082,6 +69236,7 @@ mod music_full_width_hud_tests {
                                 nav_above_modal: [false; 2],
                                 panel: panel.as_ref().map(|r| r.rect),
                                 panel_clicked: panel.is_some_and(|r| r.clicked()),
+                                panel_filename_y: None,
                                 content_clip: egui::Rect::NOTHING,
                                 painted_background: egui::Rect::NOTHING,
                                 painted_top: egui::Rect::NOTHING,
@@ -69141,13 +69296,31 @@ mod music_full_width_hud_tests {
                 }
                 _ => None,
             })
-            .expect("actual central content paint clip");
+            .unwrap_or(egui::Rect::NOTHING);
+        if !handle_input && app.music_analysis.is_none() {
+            assert!(
+                probe.content_clip.is_positive(),
+                "actual central content paint clip"
+            );
+        }
         probe.painted_background = painted(crate::ui_music_timeline::MUSIC_VIEW_BG).unwrap();
         probe.painted_top = painted(egui::Color32::from_rgba_unmultiplied(0, 0, 0, 90)).unwrap();
-        probe.painted_hud = painted(egui::Color32::from_rgba_unmultiplied(0, 0, 0, 150)).unwrap();
+        probe.painted_hud = painted(egui::Color32::from_rgba_unmultiplied(0, 0, 0, 150))
+            .unwrap_or(egui::Rect::NOTHING);
         // read_response can retain a hidden widget from an earlier frame: visibility
         // comes from this frame's actual paint, not the retained response.
         probe.panel = painted(egui::Color32::from_rgba_premultiplied(16, 16, 20, 235));
+        probe.panel_filename_y = probe.panel.and_then(|panel| {
+            let name = app.items.first()?.name();
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::epaint::Shape::Text(text)
+                    if text.galley.text() == name && panel.contains(text.pos) =>
+                {
+                    Some(text.pos.y)
+                }
+                _ => None,
+            })
+        });
         output.drop_without_applying_deltas();
         probe
     }
@@ -113190,6 +113363,51 @@ pub(crate) mod page_turn_submission_tests {
 #[cfg(all(test, windows))]
 mod music_overflow_tests {
     #[test]
+    fn music_click_1211_note_color_menu_dismiss_does_not_toggle_or_seek() {
+        let _input = crate::key_input::lock_test_input();
+        for waveform in [false, true] {
+            let (mut app, ctx) = fixture();
+            open(&mut app, &ctx);
+            assert_eq!(
+                app.fs_overflow_panel_state,
+                FsOverflowPanelState::MusicNoteColor
+            );
+            let player = app.fs_video_player(0).unwrap();
+            let before = (
+                player.intent_playing(),
+                player.user_seek_base_secs_for_test(),
+            );
+            let pos = egui::pos2(150.0, if waveform { 100.0 } else { 430.0 });
+            for pressed in [true, false] {
+                frame(
+                    &mut app,
+                    &ctx,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    egui::Modifiers::NONE,
+                );
+            }
+            let player = app.fs_video_player(0).unwrap();
+            assert_eq!(
+                (
+                    player.intent_playing(),
+                    player.user_seek_base_secs_for_test()
+                ),
+                before
+            );
+            assert_eq!(app.fullscreen_idx, Some(0));
+            assert_eq!(app.fs_overflow_panel_state, FsOverflowPanelState::Closed);
+        }
+    }
+
+    #[test]
     fn realmachine55_music_positionless_release_retires_only_its_button_stream() {
         let owner = crate::app::ViewerContextId::for_test(55);
         let mut stream = MusicOverflowPointerStream::default();
@@ -113560,7 +113778,7 @@ mod music_overflow_tests {
         }
     }
 
-    fn install_fixture_media(app: &mut App, path: std::path::PathBuf) {
+    pub(super) fn install_fixture_media(app: &mut App, path: std::path::PathBuf) {
         app.items = vec![
             if path.extension().is_some_and(|extension| extension == "mp4") {
                 GridItem::Video(path.clone())
@@ -113817,7 +114035,7 @@ mod music_overflow_tests {
                                 );
                                 let input = app.begin_music_overflow_frame_input(ctx, full, 0);
                                 state = Some(app.draw_fs_music_view(
-                                    ui, ctx, full, content, reserved, 0, false, input,
+                                    ui, ctx, full, content, reserved, 0, false, input, false,
                                 ));
                                 app.draw_music_overflow_panel(ui, ctx, full);
                             })

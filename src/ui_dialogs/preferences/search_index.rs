@@ -1930,8 +1930,17 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
     entry!(
         "video/click-play-pause",
         Video,
-        "動画の画面のクリックで再生 / 一時停止する",
-        ["クリック", "再生", "一時停止", "タップ"]
+        "動画・音楽の画面のクリックで再生 / 一時停止する",
+        [
+            "クリック",
+            "再生",
+            "一時停止",
+            "タップ",
+            "音声",
+            "音楽",
+            "鍵盤",
+            "スペクトラム"
+        ]
     ),
     entry!(
         "video/seek-steps",
@@ -2898,9 +2907,17 @@ mod tests {
     }
 
     #[test]
-    fn video_click_1147_search_opens_video_setting() {
-        for query in ["動画 クリック", "動画 再生", "動画 一時停止", "動画 タップ"]
-        {
+    fn music_click_1211_search_opens_video_setting() {
+        for query in [
+            "動画 クリック",
+            "動画 再生",
+            "動画 一時停止",
+            "動画 タップ",
+            "音声",
+            "音楽",
+            "鍵盤",
+            "スペクトラム",
+        ] {
             let result = search_preferences(query, test_tree_position)
                 .into_iter()
                 .find(|entry| entry.anchor == "video/click-play-pause")
@@ -2908,6 +2925,10 @@ mod tests {
             assert_eq!(result.page, PreferencesPage::Video);
         }
         assert!(PAGES_SOURCE.contains("anchored(ui, state, \"video/click-play-pause\""));
+        assert!(PAGES_SOURCE.contains("動画・音楽の画面のクリックで再生 / 一時停止する"));
+        assert!(
+            PAGES_SOURCE.contains("音楽の波形のクリックは、この設定に関係なく再生位置の移動です。")
+        );
     }
 
     #[test]

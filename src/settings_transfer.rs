@@ -612,7 +612,7 @@ preferences_policy! {
         thumb_video_hover_preview: bool => @prefs("動画サムネイルの音声なし再生", "thumbnail/video-hover-preview", |_, _| true, plain, plain);
         music_bass_analysis: MusicBassAnalysis => @prefs("音楽のベースと調の解析", "parallelism/music_bass", |_, _| true, plain, plain);
         video_speed_cycle: Vec<f64> => @prefs("速度の順送り", "video/speed-cycle", |v: &Vec<f64>, _| *v == crate::settings::sanitized_video_speed_cycle(v), plain, plain);
-        video_click_toggles_playback: bool => @prefs("動画の画面のクリックで再生 / 一時停止する", "video/click-play-pause", |_, _| true, plain, plain);
+        video_click_toggles_playback: bool => @prefs("動画・音楽の画面のクリックで再生 / 一時停止する", "video/click-play-pause", |_, _| true, plain, plain);
         auto_tag_threshold_general: f32 => @prefs("一般のしきい値", "ai-tagging/threshold-general", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
         auto_tag_threshold_character: f32 => @prefs("キャラクターのしきい値", "ai-tagging/threshold-character", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
         auto_tag_threshold_copyright: f32 => @prefs("作品名のしきい値", "ai-tagging/threshold-copyright", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
@@ -1613,7 +1613,7 @@ mod tests {
     }
 
     #[test]
-    fn video_click_1147_transfer_roundtrip_missing_and_stage1() {
+    fn music_click_1211_transfer_roundtrip_missing_and_stage1() {
         let source = Settings {
             video_click_toggles_playback: false,
             ..Settings::default()
@@ -1642,6 +1642,7 @@ mod tests {
                 .find(|row| row.key == "video_click_toggles_playback")
                 .unwrap();
             assert_eq!(row.value, json!(!enabled));
+            assert_eq!(row.label, "動画・音楽の画面のクリックで再生 / 一時停止する");
         }
     }
 
