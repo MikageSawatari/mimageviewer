@@ -4,13 +4,13 @@ use super::*;
 fn plain_folder_continuous_rounded_material_aspect_keeps_boundary_page() {
     use crate::material_display_basis::{MaterialDisplayBasis, MaterialLegacyBasis};
     let ctx = egui::Context::default();
-    let (mut app, owner) = folder_fixture(&ctx, SpreadMode::Single, false, true, 4);
+    let (mut app, owner) = folder_fixture(&ctx, SpreadMode::Single, false, true, 7);
     configure_continuous(&mut app, ReadingFlow::Horizontal, FullscreenFitMode::Height);
     install_continuous_thumbnails(&mut app, &ctx, [721, 1200]);
     app.fs_cache.clear();
     if let ThumbnailState::Loaded { display_basis, .. } = &mut app.thumbnails[1] {
         let legacy = MaterialLegacyBasis::Raster {
-            layout_size: egui::vec2(7182.0, 8192.0),
+            layout_size: egui::vec2(7193.0, 8205.0),
             original: crate::page_dims::DisplayOriginalDimensions::new(7182, 8192),
         };
         *display_basis = MaterialDisplayBasis::new(
@@ -18,7 +18,7 @@ fn plain_folder_continuous_rounded_material_aspect_keeps_boundary_page() {
             legacy,
             legacy,
             Ok(
-                FullscreenFitBasis::new(egui::vec2(7193.0, 8205.0), egui::vec2(7182.0, 8192.0))
+                FullscreenFitBasis::new(egui::vec2(7182.0, 8192.0), egui::vec2(7182.0, 8192.0))
                     .unwrap(),
             ),
         );
@@ -34,7 +34,8 @@ fn plain_folder_continuous_rounded_material_aspect_keeps_boundary_page() {
     let (_, _, visible, _, _) = app
         .permitted_continuous_reading_layout(&ctx, rect, &units, current, false)
         .unwrap();
-    assert_eq!(visible, vec![1, 2, 3]);
+    assert_eq!(visible, vec![2, 3, 4]);
+    assert_eq!(app.fs_vertical_scroll, 1276.7);
     owner.shutdown_and_join();
 }
 
@@ -53,11 +54,14 @@ fn plain_folder_continuous_visible_and_retained_extent_matrix() {
                 crate::rotation_db::Rotation::None,
                 crate::rotation_db::Rotation::Cw90,
             ] {
-                for availability in 0..3 {
+                for availability in 0..4 {
+                    if availability == 3 && fit != FullscreenFitMode::SpecifiedScale {
+                        continue;
+                    }
                     let ctx = egui::Context::default();
                     let (mut app, owner) = folder_fixture(&ctx, mode, false, true, 4);
                     configure_continuous(&mut app, ReadingFlow::Horizontal, fit);
-                    if availability != 0 {
+                    if availability == 1 || availability == 2 {
                         app.fs_cache.clear();
                         app.thumbnails.fill(ThumbnailState::Pending);
                     }
@@ -75,9 +79,32 @@ fn plain_folder_continuous_visible_and_retained_extent_matrix() {
                             .unwrap();
                     }
                     let unit = &units[current];
+                    if availability == 3 {
+                        assert!(matches!(
+                            app.fs_continuous_fit_reference,
+                            ContinuousSpecifiedFitReference::Specified { base: Some(_), .. }
+                        ));
+                        for idx in unit.source_indices() {
+                            app.fs_cache.remove(&idx);
+                            app.thumbnails[idx] = ThumbnailState::Pending;
+                            app.thumb_pixels.remove(&idx);
+                        }
+                        app.permitted_continuous_reading_layout(&ctx, rect, &units, current, false)
+                            .unwrap();
+                    }
                     let sources = app.retained_continuous_measurement_sources(unit).unwrap();
+                    if availability == 3 {
+                        assert!(sources.iter().all(|source| source.size.is_none()));
+                        // Reference geometry must work even with no index candidate.
+                        app.spread_display_units_cache
+                            .continuous_measurements
+                            .clear();
+                    }
                     for (no_upscale, no_downscale) in [(false, false), (true, false), (false, true)]
                     {
+                        if availability == 3 && (no_upscale || no_downscale) {
+                            continue;
+                        }
                         app.settings.fullscreen_fit_no_upscale = no_upscale;
                         app.settings.fullscreen_fit_no_downscale = no_downscale;
                         // A second viewport also checks that None uses today's fallback.
@@ -139,7 +166,9 @@ fn plain_folder_continuous_visible_and_retained_extent_matrix() {
                             assert!(retired_layout.0.is_empty());
                         }
                     }
-                    if availability != 0 && fit == FullscreenFitMode::SpecifiedScale {
+                    if (availability == 1 || availability == 2)
+                        && fit == FullscreenFitMode::SpecifiedScale
+                    {
                         assert!(matches!(
                             app.fs_continuous_fit_reference,
                             ContinuousSpecifiedFitReference::Specified { base: None, .. }
@@ -364,18 +393,19 @@ fn synthetic_large_folder(ctx: &egui::Context) -> crate::app::AppTestEnvForTest 
     app.fullscreen_idx = Some(0);
     configure_continuous(&mut app, ReadingFlow::Horizontal, FullscreenFitMode::Height);
     let pixels = Arc::new(egui::ColorImage::filled([80, 113], egui::Color32::GREEN));
-    let tex = ctx.load_texture(
-        "large-folder-source",
-        pixels.clone(),
-        egui::TextureOptions::LINEAR,
-    );
     for idx in 0..40 {
+        let tex = ctx.load_texture(
+            format!("large-folder-source-{idx}"),
+            pixels.clone(),
+            egui::TextureOptions::LINEAR,
+        );
+
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
-                tex: tex.clone(),
+                tex,
                 pixels: pixels.clone(),
                 source_dims: Some([80, 113]),
                 load_seq: 1,

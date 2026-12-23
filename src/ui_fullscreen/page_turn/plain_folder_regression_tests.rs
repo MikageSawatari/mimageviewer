@@ -365,14 +365,15 @@ fn install_continuous_thumbnails(app: &mut App, ctx: &egui::Context, dims: [u32;
     }
     let size = [(dims[0] / a) as usize, (dims[1] / a) as usize];
     let pixels = Arc::new(egui::ColorImage::filled(size, egui::Color32::GREEN));
-    let tex = ctx.load_texture(
-        "continuous-thumbnail",
-        pixels.clone(),
-        egui::TextureOptions::LINEAR,
-    );
     for idx in 0..app.items.len() {
+        let tex = ctx.load_texture(
+            format!("continuous-thumbnail-{idx}"),
+            pixels.clone(),
+            egui::TextureOptions::LINEAR,
+        );
+
         app.thumbnails[idx] = ThumbnailState::loaded_raster(
-            tex.clone(),
+            tex,
             crate::thumb_loader::ThumbLoadOrigin::UpgradeableCache,
             false,
             size[0].max(size[1]) as u32,
@@ -660,6 +661,68 @@ fn plain_folder_continuous_unknown_dims_spread_converges() {
     owner.shutdown_and_join();
 }
 
+fn specified_reference_eviction_case(mode: SpreadMode) {
+    let ctx = egui::Context::default();
+    let spread = mode.is_spread();
+    let dims = if spread { [424, 1200] } else { [849, 1200] };
+    let count = if spread { 18 } else { 9 };
+    let anchor = if spread { 8 } else { 4 };
+    let (mut app, owner) = folder_fixture_with_dims(&ctx, mode, false, true, count, dims);
+    configure_continuous(
+        &mut app,
+        ReadingFlow::Horizontal,
+        FullscreenFitMode::SpecifiedScale,
+    );
+    app.settings.fullscreen_specified_scale = crate::settings::FullscreenSpecifiedScale {
+        width: crate::settings::SpecifiedScaleAxisSetting::disabled(
+            crate::settings::SpecifiedScaleAxis::PercentTenths(1000),
+        ),
+        height: crate::settings::SpecifiedScaleAxisSetting::enabled(
+            crate::settings::SpecifiedScaleAxis::PercentTenths(1000),
+        ),
+    };
+    app.fullscreen_idx = Some(anchor);
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1200.0));
+    let (units, current) = app.continuous_reading_units_and_pos(anchor).unwrap();
+    assert_eq!(current, 4);
+    for _ in 0..2 {
+        app.permitted_continuous_reading_layout(&ctx, rect, &units, current, false)
+            .unwrap();
+    }
+    assert!(matches!(
+        app.fs_continuous_fit_reference,
+        ContinuousSpecifiedFitReference::Specified { base: Some(_), .. }
+    ));
+    // Only the reference's first page loses its material. In Spread its
+    // partner stays resident, so reference recomputation must retain the pair.
+    app.fs_cache.remove(&anchor);
+    app.thumbnails[anchor] = ThumbnailState::Pending;
+    app.thumb_pixels.remove(&anchor);
+    app.fs_vertical_scroll = 1632.0;
+    for _ in 0..2 {
+        let (_, _, visible, _, _) = app
+            .permitted_continuous_reading_layout(&ctx, rect, &units, current, false)
+            .expect("confirmed reference geometry must survive material eviction");
+        assert_eq!(visible, vec![5, 6, 7]);
+        assert_eq!(app.fs_vertical_scroll, 1632.0);
+        assert_eq!(
+            app.book_presentation_allowed(&units[current].presentation_demand()),
+            PresentationDecision::Checking
+        );
+    }
+    owner.shutdown_and_join();
+}
+
+#[test]
+fn plain_folder_continuous_specified_reference_evicted_converges() {
+    specified_reference_eviction_case(SpreadMode::Single);
+}
+
+#[test]
+fn plain_folder_continuous_specified_reference_spread_partner_evicted_converges() {
+    specified_reference_eviction_case(SpreadMode::Ltr);
+}
+
 // Keep this benchmark independent of the fix and its test instrumentation, so
 // the identical function can measure both sides of the production change.
 #[test]
@@ -684,18 +747,19 @@ fn plain_folder_continuous_ten_thousand_layout_median() {
     app.fs_zoom = 1.0;
     app.fs_vertical_scroll = 0.0;
     let pixels = Arc::new(egui::ColorImage::filled([80, 113], egui::Color32::GREEN));
-    let tex = ctx.load_texture(
-        "timing-source",
-        pixels.clone(),
-        egui::TextureOptions::LINEAR,
-    );
     for idx in 0..40 {
+        let tex = ctx.load_texture(
+            format!("timing-source-{idx}"),
+            pixels.clone(),
+            egui::TextureOptions::LINEAR,
+        );
+
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
-                tex: tex.clone(),
+                tex,
                 pixels: pixels.clone(),
                 source_dims: Some([80, 113]),
                 load_seq: 1,

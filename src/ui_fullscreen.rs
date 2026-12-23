@@ -54675,6 +54675,26 @@ impl App {
         )
     }
 
+    fn continuous_confirmed_reference_base(
+        &self,
+        unit: &ContinuousReadingUnitSpec,
+    ) -> Option<ContinuousReadingUnitSize> {
+        match &self.fs_continuous_fit_reference {
+            ContinuousSpecifiedFitReference::Specified {
+                unit: reference,
+                base: Some(base),
+                ..
+            } if self.effective_fullscreen_fit_mode() == FullscreenFitMode::SpecifiedScale
+                && reference.presentation == unit.presentation
+                && reference.slice == unit.slice
+                && reference.singleton_placement == unit.singleton_placement =>
+            {
+                Some(base.resolved.clone())
+            }
+            _ => None,
+        }
+    }
+
     fn continuous_unit_size_for_flow_with_measurement(
         &mut self,
         unit: &ContinuousReadingUnitSpec,
@@ -54702,20 +54722,9 @@ impl App {
         // Fit and the reference unit's placement consume the same geometry,
         // freshly resolved from retained originals and current trim/rotation.
         // The pair already includes height matching.
-        let retained_base = measured_base.or_else(|| match &self.fs_continuous_fit_reference {
-            ContinuousSpecifiedFitReference::Specified {
-                unit: reference,
-                base: Some(base),
-                ..
-            } if fit_mode == FullscreenFitMode::SpecifiedScale
-                && reference.presentation == unit.presentation
-                && reference.slice == unit.slice
-                && reference.singleton_placement == unit.singleton_placement =>
-            {
-                Some(base.resolved.clone())
-            }
-            _ => None,
-        });
+        let retained_base = self
+            .continuous_confirmed_reference_base(unit)
+            .or(measured_base);
         let mut base = retained_base.unwrap_or_else(|| {
             let mut base = self.continuous_unit_base_size(unit, fallback, prefer_processed, None);
             apply_continuous_spread_geometry(&mut base, spread_should_match_page_heights(fit_mode));
@@ -55069,27 +55078,32 @@ impl App {
             sizes.clear();
             for (position, unit) in units.iter().enumerate() {
                 let canonical = canonical_units.get(position).unwrap_or(unit);
-                let measured = if unit.presentation.is_empty()
-                    && canonical
-                        .presentation
-                        .first()
-                        .is_some_and(|page| measurement_indices.contains(&page.idx))
-                {
-                    self.retained_continuous_measurement_sources(canonical)
-                        .map(|sources| {
-                            let mut base = self.continuous_unit_base_size(
-                                canonical,
-                                fallback,
-                                prefer_processed,
-                                Some(&sources),
-                            );
-                            apply_continuous_spread_geometry(
-                                &mut base,
-                                spread_should_match_page_heights(
-                                    self.effective_fullscreen_fit_mode(),
-                                ),
-                            );
-                            base
+                let measured = if unit.presentation.is_empty() {
+                    self.continuous_confirmed_reference_base(canonical)
+                        .or_else(|| {
+                            if !canonical
+                                .presentation
+                                .first()
+                                .is_some_and(|page| measurement_indices.contains(&page.idx))
+                            {
+                                return None;
+                            }
+                            self.retained_continuous_measurement_sources(canonical)
+                                .map(|sources| {
+                                    let mut base = self.continuous_unit_base_size(
+                                        canonical,
+                                        fallback,
+                                        prefer_processed,
+                                        Some(&sources),
+                                    );
+                                    apply_continuous_spread_geometry(
+                                        &mut base,
+                                        spread_should_match_page_heights(
+                                            self.effective_fullscreen_fit_mode(),
+                                        ),
+                                    );
+                                    base
+                                })
                         })
                 } else {
                     None
