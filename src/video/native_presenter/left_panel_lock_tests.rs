@@ -1482,9 +1482,9 @@ fn snapshot_with_preview(
                             );
                             let (_, painter) = native_seek_hud_painters(ui, hud);
                             let thumbnail = thumbnail.get_or_insert_with(|| {
-                                let mut image =
-                                    egui::ColorImage::filled([16, 9], egui::Color32::LIGHT_BLUE);
-                                image.pixels[16 * 6..].fill(egui::Color32::DARK_GREEN);
+                                let mut pixels = vec![egui::Color32::LIGHT_BLUE; 16 * 9];
+                                pixels[16 * 6..].fill(egui::Color32::DARK_GREEN);
+                                let image = egui::ColorImage::new([16, 9], pixels);
                                 ui.ctx().load_texture(
                                     "scrub_1253_snapshot_thumbnail",
                                     image,
