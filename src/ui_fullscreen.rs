@@ -19393,6 +19393,11 @@ fn merge_continuous_hidden_ranges(ranges: &mut Vec<std::ops::Range<usize>>) {
     *ranges = merged;
 }
 
+#[cfg(test)]
+thread_local! {
+    static CONTINUOUS_RETAINED_IDENTITY_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Clone, Debug)]
 struct ContinuousUnitMeasurement {
     items_generation: u64,
@@ -19402,6 +19407,7 @@ struct ContinuousUnitMeasurement {
         crate::book_composition::CompositionToken,
     )>,
     identities: Vec<(
+        usize,
         crate::book_resume_db::PageIdentity,
         crate::book_composition::PresentationRole,
         crate::book_composition::PresentationSlot,
@@ -54831,6 +54837,7 @@ impl App {
         unit: &ContinuousReadingUnitSpec,
     ) -> Option<
         Vec<(
+            usize,
             crate::book_resume_db::PageIdentity,
             crate::book_composition::PresentationRole,
             crate::book_composition::PresentationSlot,
@@ -54840,8 +54847,24 @@ impl App {
         unit.presentation_demand()
             .into_iter()
             .map(|occurrence| {
-                let identity = self.presentation_candidate(occurrence.item_index)?.identity;
-                Some((identity, occurrence.role, occurrence.slot, occurrence.slice))
+                #[cfg(test)]
+                CONTINUOUS_RETAINED_IDENTITY_BUILDS.with(|count| count.set(count.get() + 1));
+                let identity = self
+                    .presentation_candidate(occurrence.item_index)
+                    .map(|candidate| candidate.identity)
+                    .or_else(|| {
+                        crate::book_resume_db::PageIdentity::for_item(
+                            self.items.get(occurrence.item_index)?,
+                            None,
+                        )
+                    })?;
+                Some((
+                    occurrence.item_index,
+                    identity,
+                    occurrence.role,
+                    occurrence.slot,
+                    occurrence.slice,
+                ))
             })
             .collect()
     }
@@ -54906,6 +54929,28 @@ impl App {
         &self,
         unit: &ContinuousReadingUnitSpec,
     ) -> Option<Vec<ContinuousSpecifiedFitReferenceSource>> {
+        let cache = &self.spread_display_units_cache.continuous_measurements;
+        if cache.is_empty() {
+            return None;
+        }
+        // Reject by cheap occurrence coordinates before normalizing any paths.
+        // navigation_anchor belongs to selection, not measurement identity.
+        let demand = unit.presentation_demand();
+        if !cache.iter().any(|entry| {
+            entry.items_generation == self.items_generation
+                && entry.mode == self.spread_mode
+                && entry.identities.len() == demand.len()
+                && entry.identities.iter().zip(&demand).all(
+                    |((idx, _, role, slot, slice), occurrence)| {
+                        *idx == occurrence.item_index
+                            && *role == occurrence.role
+                            && *slot == occurrence.slot
+                            && *slice == occurrence.slice
+                    },
+                )
+        }) {
+            return None;
+        }
         let identities = self.continuous_measurement_identities(unit)?;
         let composed = self.composed_layout_token();
         self.spread_display_units_cache
