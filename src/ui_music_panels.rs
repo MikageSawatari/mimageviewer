@@ -6599,6 +6599,7 @@ fn left_panel_lock_music_normalize_box_uses_content_rect_only() {
             full.max - egui::vec2(right, 100.0),
         );
         let ctx = egui::Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
         crate::ui_fonts::configure_fonts(&ctx);
         let output = ctx.run_pass(
             egui::RawInput {

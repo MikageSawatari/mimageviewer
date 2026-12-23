@@ -32093,7 +32093,7 @@ impl App {
                         // この pass で演出 owner の target unit を描いていれば表示しない。それ以外は
                         // sequence の未 retire 時間で判定する。decode pending の有無には結び付けない。
                         if similar_preview_presentation.is_none() {
-                            paint_fs_page_wait_status(ui, full_rect, self.settings.fullscreen_processing_status_visible,
+                            paint_fs_page_wait_status(ui, content_rect, self.settings.fullscreen_processing_status_visible,
                                 self.fs_navigation_target_presented_by_page_turn(ctx, &navigator_texture_sources),
                                 self.fs_holdover_tex.as_deref(), paint_idx, self.items_generation,
                                 std::time::Instant::now(), progress_presentation, &mut progress_line);

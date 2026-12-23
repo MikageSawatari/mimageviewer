@@ -514,3 +514,92 @@ fn left_panel_lock_still_shared_notices_keep_original_layer() {
     assert!(hint > background);
     crate::egui_output::discard_headless_output(output);
 }
+
+#[test]
+fn left_panel_lock_music_gamepad_and_gesture_guides_use_passive_layer() {
+    let _input = crate::key_input::lock_test_input();
+    for gesture in [false, true] {
+        let (mut app, ctx) = music_click_1211_fixture(false, false);
+        app.fs_info_panel.left_locked = true;
+        let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(807.0, 840.0));
+        if gesture {
+            let mut state = crate::ring_shortcut::MouseGestureState::new(
+                crate::ring_shortcut::RightDragOwner::Root,
+                crate::ring_shortcut::RightDragContext::VideoFullscreen,
+                std::time::Instant::now(), full.center(),
+            );
+            state.armed = true;
+            app.mouse_gesture = Some(state);
+            app.settings.ring_shortcuts.set_right_drag_mode(
+                crate::ring_shortcut::RightDragContext::VideoFullscreen,
+                crate::ring_shortcut::RightDragMode::MouseGesture,
+            );
+            app.settings.ring_shortcuts.mouse_gesture_help_visible = true;
+        } else {
+            app.settings.gamepad_enabled = true;
+            app.gamepad.state.set_button_down(crate::gamepad::PadButton::West, true, std::time::Instant::now());
+        }
+        for pass in 0..3 {
+            let output = ctx.run_pass(egui::RawInput { screen_rect: Some(full), ..Default::default() }, |ctx| {
+                if !gesture { app.dispatch_neutral_gamepad_poll_for_test(ctx); }
+                ctx.root_ui(|root| {
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(root, |ui| {
+                        app.draw_fs_music_view(ui, ctx, full, 0, false, MusicOverflowFrameInput::default(), false);
+                        app.draw_viewer_shared_overlays(ui, full, ctx, FsProgressStyle::Standard, &mut FsProgressLine::Empty, None);
+                        let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("music_passive_viewer_overlays"));
+                        ctx.graphics(|g| assert!(g.get(layer).unwrap().all_entries().any(|s| notice_shape_matches(&s.shape, &|s| {
+                            if gesture { matches!(s, egui::Shape::Text(t) if t.galley.text().starts_with("マウスジェスチャ")) }
+                            else { matches!(s, egui::Shape::Path(p) if p.fill == egui::Color32::from_rgba_unmultiplied(0, 0, 0, 118)) }
+                        }))));
+                    });
+                });
+            });
+            if pass == 2 {
+                let panel = output.shapes.iter().position(|s| notice_shape_matches(&s.shape, &|s| matches!(s, egui::Shape::Rect(r) if r.fill == egui::Color32::from_rgba_premultiplied(16, 16, 20, 235)))).unwrap();
+                let guide = output.shapes.iter().position(|s| notice_shape_matches(&s.shape, &|s| {
+                    if gesture { matches!(s, egui::Shape::Text(t) if t.galley.text().starts_with("マウスジェスチャ")) }
+                    else { matches!(s, egui::Shape::Path(p) if p.fill == egui::Color32::from_rgba_unmultiplied(0, 0, 0, 118)) }
+                })).unwrap();
+                assert!(guide > panel);
+            }
+            crate::egui_output::discard_headless_output(output);
+        }
+    }
+}
+
+#[test]
+fn left_panel_lock_music_normalize_actual_view_uses_content_center() {
+    let _input = crate::key_input::lock_test_input();
+    let (mut app, ctx) = music_click_1211_fixture(false, false);
+    app.fs_info_panel.left_locked = true;
+    let path = if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&0) {
+        player.set_opened_audio_stream_for_test(1, 0);
+        player.path().to_path_buf()
+    } else { panic!("fixture player"); };
+    app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+        owner_context_id: crate::app::ViewerContextId::for_test(0), fs_idx: 0, stream_index: 1,
+        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        progress: std::sync::Arc::new(crate::video::normalize_scanner::NormalizeScanProgress::default()),
+        rx: std::sync::mpsc::channel().1, was_playing: false, file_path: path,
+        target_lufs_milli: -14_000, provisional_applied: false, provisional_result: None,
+        _join: std::thread::spawn(|| {}),
+    });
+    assert!(app.music_normalize_modal_active(0));
+    let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(807.0, 840.0));
+    for pass in 0..3 {
+        let output = ctx.run_pass(egui::RawInput { screen_rect: Some(full), ..Default::default() }, |ctx| ctx.root_ui(|root| {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(root, |ui| {
+                app.draw_fs_music_view(ui, ctx, full, 0, false, MusicOverflowFrameInput::default(), false);
+            });
+        }));
+        if pass == 2 {
+            let content = app.music_side_panel_reserve(full, 0).media_rect(full);
+            let rect = output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == egui::Color32::from_rgba_unmultiplied(20, 20, 24, 236) => Some(r.rect), _ => None,
+            }).expect("actual normalize modal");
+            assert!(content.contains_rect(rect));
+            assert_eq!(rect.center(), egui::pos2(content.center().x, full.center().y));
+        }
+        crate::egui_output::discard_headless_output(output);
+    }
+}

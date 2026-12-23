@@ -3191,6 +3191,7 @@ struct NativeEguiOverlayState {
     /// HUD HWND は `SetWindowRgn` で領域外が物理的に clip されるため、toast も
     /// region に含めないと他 UI の region に重なった部分だけが見える。
     last_drawn_toast_rect: Option<egui::Rect>,
+    last_drawn_center_status_rect: Option<egui::Rect>,
     /// 直近 egui run で描画した playback speed popup の actual rect。
     /// speed ボタンは下 HUD 右側にあるため、中央固定の概算 region だと popup が
     /// SetWindowRgn 外に落ちて見えたり、click hit-test が不安定になったりする。
@@ -12490,6 +12491,7 @@ impl NativeEguiOverlayState {
             last_drawn_vst3_panel_rect: None,
             last_emitted_vst3_panel_pos: None,
             last_drawn_toast_rect: None,
+            last_drawn_center_status_rect: None,
             last_drawn_speed_popup_rect: None,
             last_drawn_seek_strip_menu_rect: None,
             last_drawn_audio_track_menu_rect: None,
@@ -15177,11 +15179,6 @@ impl NativeEguiOverlayState {
             && !navigation_preview_visible
             && self.first_frame_presented
             && self.video_error.is_none();
-        let seek_status_visible =
-            raw_seek_status_visible && self.native_seek_presentation != FsProgressStyle::LineOnly;
-        let status_visible = !tile_overlay_visible
-            && !navigation_preview_visible
-            && (self.video_error.is_some() || !self.first_frame_presented || seek_status_visible);
         // **top_bar_visible_flag / bottom_hud_visible** は描画側 (render_once) と
         // 完全一致させる。ここで hover / 固定 / tile/nav / panel 連動を再計算すると、
         // 描画と HWND の hit-test region / z-order が食い違うため、直前に描画した
@@ -15255,25 +15252,9 @@ impl NativeEguiOverlayState {
             regions.push(rect_to_px(seek_geometry.strip_layout.rect));
         }
 
-        // Center status (error / preparing / slow seek): `draw_native_center_status`
-        // と同じ box サイズを region に含め、HUD HWND の SetWindowRgn でクリップされないようにする。
-        // T28: box サイズ計算は `native_center_status_rect` ヘルパーに集約 (重複式の防止)。
-        if status_visible {
-            let has_body = self.video_error.is_some();
-            let title = if has_body {
-                "動画を再生できません".to_owned()
-            } else if !self.first_frame_presented {
-                crate::video::avio_progress::build_preparing_message(self.preparing_status)
-            } else {
-                "シーク中...".to_owned()
-            };
-            let status_rect = super::overlay_draw::native_center_status_rect(
-                height_points,
-                self.video_content_rect_points(width_points, height_points),
-                &title,
-                self.video_error.as_deref(),
-            );
-            regions.push(rect_to_px(status_rect));
+        // T28: only the rectangle actually adopted by this drawing pass is valid.
+        if let Some(rect) = self.last_drawn_center_status_rect {
+            regions.push(rect_to_px(rect));
         }
 
         // Right panel 表示中: `native_metadata_panel_rect` の実 rect を使う
@@ -16546,6 +16527,7 @@ impl NativeEguiOverlayState {
         let mut last_drawn_vst3_panel_rect: Option<egui::Rect> = None;
         let mut last_drawn_vst_button_rect: Option<egui::Rect> = None;
         let mut last_drawn_toast_rect: Option<egui::Rect> = None;
+        let mut last_drawn_center_status_rect = None;
         let mut last_drawn_speed_popup_rect = self.last_drawn_speed_popup_rect;
         let mut last_drawn_panorama_projection_popup_rect: Option<egui::Rect> = None;
         let mut last_drawn_more_popup_rect: Option<egui::Rect> = None;
@@ -16799,37 +16781,37 @@ impl NativeEguiOverlayState {
                     );
                 }
                 if let Some(error) = video_error.as_deref() {
-                    draw_native_center_status(
+                    last_drawn_center_status_rect = Some(draw_native_center_status(
                         ctx,
                         overlay_height_points,
                         navigation_preview_content_rect,
                         "動画を再生できません",
                         Some(error),
                         true,
-                    );
+                    ));
                 } else if !first_frame_presented {
                     // フェーズ + 累積バイト数で文言を切り替え (Codex P2 への補足対応):
                     // 「メタデータ読込中... NN MB / YY MB」「ストリーム解析中...」など。
                     // moov atom 末尾配置の遅い動画でフリーズと誤認されないようにする。
                     let title =
                         crate::video::avio_progress::build_preparing_message(preparing_status);
-                    draw_native_center_status(
+                    last_drawn_center_status_rect = Some(draw_native_center_status(
                         ctx,
                         overlay_height_points,
                         navigation_preview_content_rect,
                         &title,
                         None,
                         false,
-                    );
+                    ));
                 } else if seek_status_visible {
-                    draw_native_center_status(
+                    last_drawn_center_status_rect = Some(draw_native_center_status(
                         ctx,
                         overlay_height_points,
                         navigation_preview_content_rect,
                         "シーク中...",
                         None,
                         false,
-                    );
+                    ));
                 }
                 if panel_chrome_visible {
                     let more_before = more_popup_open;
@@ -17771,6 +17753,7 @@ impl NativeEguiOverlayState {
                             ctx,
                             overlay_width_points,
                             overlay_height_points,
+                            navigation_preview_content_rect,
                             progress,
                             normalize_file_nav_rects,
                             &mut commands,
@@ -17926,6 +17909,7 @@ impl NativeEguiOverlayState {
         self.vst_button_rect = last_drawn_vst_button_rect;
         self.last_emitted_vst3_panel_pos = last_emitted_vst3_panel_pos;
         self.last_drawn_toast_rect = last_drawn_toast_rect;
+        self.last_drawn_center_status_rect = last_drawn_center_status_rect;
         self.last_drawn_speed_popup_rect = last_drawn_speed_popup_rect;
         self.last_drawn_panorama_projection_popup_rect = last_drawn_panorama_projection_popup_rect;
         self.last_drawn_more_popup_rect = last_drawn_more_popup_rect;
@@ -20537,6 +20521,7 @@ fn draw_native_bottom_snapshot_with_popup(
             &ctx,
             rect.right(),
             rect.bottom(),
+            rect,
             &crate::video::normalize_types::NormalizeProgressSnapshot {
                 pts_processed_ms: 5_000,
                 duration_ms: 30_000,
@@ -24601,13 +24586,8 @@ mod chrome_suppression_interaction_tests {
     ) {
         assert_eq!(overlay.native_seek_presentation, presentation);
         let width = overlay.width as f32 / overlay.pixels_per_point;
-        let height = overlay.height as f32 / overlay.pixels_per_point;
-        let center = crate::video::native_presenter::overlay_draw::native_center_status_rect(
-            height,
-            overlay.video_content_rect_points(width, height),
-            "シーク中...",
-            None,
-        );
+        let center = overlay.last_drawn_center_status_rect;
+        assert_eq!(center.is_some(), box_visible);
         let contains = |predicate: &dyn Fn(&egui::Shape) -> bool| {
             output
                 .full_output
@@ -24624,7 +24604,7 @@ mod chrome_suppression_interaction_tests {
         );
         assert_eq!(
             contains(
-                &|shape| matches!(shape, egui::Shape::Rect(r) if r.rect == center && r.fill.a() > 0)
+                &|shape| matches!(shape, egui::Shape::Rect(r) if Some(r.rect) == center && r.fill.a() > 0)
             ),
             box_visible,
             "seek background: presentation={presentation:?}"
@@ -24641,10 +24621,12 @@ mod chrome_suppression_interaction_tests {
         let regions = overlay.compute_hud_regions();
         let px = |v: f32| (v * overlay.pixels_per_point).round() as i32;
         assert_eq!(
-            regions.iter().any(|r| r.left == px(center.left())
-                && r.top == px(center.top())
-                && r.right == px(center.right())
-                && r.bottom == px(center.bottom())),
+            regions
+                .iter()
+                .any(|r| center.is_some_and(|center| r.left == px(center.left())
+                    && r.top == px(center.top())
+                    && r.right == px(center.right())
+                    && r.bottom == px(center.bottom()))),
             box_visible,
             "seek box region: presentation={presentation:?}"
         );

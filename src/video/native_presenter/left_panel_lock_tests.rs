@@ -2,6 +2,7 @@ use super::*;
 
 fn fixture() -> NativeEguiOverlayState {
     let ctx = egui::Context::default();
+    ctx.global_style_mut(|style| style.animation_time = 0.0);
     crate::ui_fonts::configure_fonts(&ctx);
     let mut overlay = NativeEguiOverlayState::new(
         ctx,
@@ -35,10 +36,7 @@ fn draw(overlay: &mut NativeEguiOverlayState) {
             overlay
                 .compute_hud_regions()
                 .iter()
-                .any(|region| region.left == rect.left().floor() as i32
-                    && region.right == rect.right().ceil() as i32
-                    && region.top == rect.top().floor() as i32
-                    && region.bottom == rect.bottom().ceil() as i32)
+                .any(|region| notice_region_matches(region, rect, overlay.pixels_per_point))
         );
     }
     crate::egui_output::discard_headless_output(output.full_output);
@@ -1130,11 +1128,20 @@ fn notice_shapes<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
     }
 }
 
-fn notice_region_matches(region: &RECT, rect: egui::Rect) -> bool {
-    region.left == rect.left().floor() as i32
-        && region.right == rect.right().ceil() as i32
-        && region.top == rect.top().floor() as i32
-        && region.bottom == rect.bottom().ceil() as i32
+fn notice_region_matches(region: &RECT, rect: egui::Rect, dpi: f32) -> bool {
+    let px = |v: f32| (v * dpi).round() as i32;
+    region.left == px(rect.left())
+        && region.right == px(rect.right())
+        && region.top == px(rect.top())
+        && region.bottom == px(rect.bottom())
+}
+
+fn notice_region_contains(region: &RECT, rect: egui::Rect, dpi: f32) -> bool {
+    let px = |v: f32| (v * dpi).round() as i32;
+    region.left <= px(rect.left())
+        && region.right >= px(rect.right())
+        && region.top <= px(rect.top())
+        && region.bottom >= px(rect.bottom())
 }
 
 #[test]
@@ -1172,11 +1179,13 @@ fn left_panel_lock_native_center_status_uses_video_horizontal_extent_and_shared_
                 .expect("drawn center status box");
             assert!(rect.left() >= content.left() && rect.right() <= content.right());
             assert_eq!(rect.center().y, 360.0);
+            assert_eq!(rect.center().x, content.center().x);
+            assert_eq!(overlay.last_drawn_center_status_rect, Some(rect));
             assert!(
                 overlay
                     .compute_hud_regions()
                     .iter()
-                    .any(|r| notice_region_matches(r, rect))
+                    .any(|r| notice_region_matches(r, rect, overlay.pixels_per_point))
             );
             if let Some(body) = &body {
                 let text = shapes
@@ -1186,7 +1195,7 @@ fn left_panel_lock_native_center_status_uses_video_horizontal_extent_and_shared_
                         _ => None,
                     })
                     .expect("actual wrapped body text");
-                let text_rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+                let text_rect = text.galley.rect.translate(text.pos.to_vec2());
                 assert!(
                     rect.contains_rect(text_rect),
                     "{rect:?} must contain {text_rect:?}"
@@ -1231,7 +1240,7 @@ fn left_panel_lock_native_toast_stays_above_reappearing_and_pressed_panel() {
     assert!(!overlay.jump_panel_visible);
     overlay.hover_preview_target_secs = None;
     for pressed in [false, true, false] {
-        let pos = egui::pos2(100.0, 180.0);
+        let pos = egui::pos2(100.0, 65.0);
         overlay.pointer_pos = Some(pos);
         overlay.pending_events.extend([
             egui::Event::PointerMoved(pos),
@@ -1243,7 +1252,11 @@ fn left_panel_lock_native_toast_stays_above_reappearing_and_pressed_panel() {
             },
         ]);
         overlay.toast.as_mut().unwrap().started_at = Instant::now();
-        let output = overlay.render_logical_once(false, true).unwrap();
+        let mut output = overlay.render_logical_once(false, true).unwrap();
+        if pressed {
+            crate::egui_output::discard_headless_output(output.full_output);
+            output = overlay.render_logical_once(false, true).unwrap();
+        }
         let panel = output.full_output.shapes.iter().position(|s| {
             let mut shapes = Vec::new(); notice_shapes(&s.shape, &mut shapes);
             shapes.iter().any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == egui::Color32::from_rgba_unmultiplied(14, 14, 18, 232)))
@@ -1277,8 +1290,166 @@ fn left_panel_lock_native_toast_stays_above_reappearing_and_pressed_panel() {
         assert!((area.min - rect.min).length() <= 1.0);
         assert!((area.max - rect.max).length() <= 1.0);
         let regions = overlay.compute_hud_regions();
-        assert!(regions.iter().any(|r| notice_region_matches(r, rect)));
-        assert!(regions.iter().any(|r| notice_region_matches(r, area)));
+        if pressed {
+            assert!(
+                overlay
+                    .egui_ctx
+                    .read_response(egui::Id::unique("native_video_jump_panel_bg"))
+                    .is_some_and(|r| r.is_pointer_button_down_on()),
+                "press reached the panel background"
+            );
+            assert_eq!(regions.len(), 1);
+            assert!(notice_region_contains(
+                &regions[0],
+                rect,
+                overlay.pixels_per_point
+            ));
+        } else {
+            assert!(regions.iter().any(|r| notice_region_matches(
+                r,
+                rect,
+                overlay.pixels_per_point
+            )));
+            assert!(regions.iter().any(|r| notice_region_matches(
+                r,
+                area,
+                overlay.pixels_per_point
+            )));
+        }
+        crate::egui_output::discard_headless_output(output.full_output);
+    }
+}
+
+#[test]
+fn left_panel_lock_native_measured_long_title_and_dpi_region() {
+    for dpi in [1.0, 1.5] {
+        let mut overlay = fixture();
+        overlay.width = (640.0 * dpi) as u32;
+        overlay.height = (720.0 * dpi) as u32;
+        overlay.pixels_per_point = dpi;
+        overlay.first_frame_presented = false;
+        overlay.preparing_status = crate::video::avio_progress::PreparingStatus {
+            phase: crate::video::avio_progress::prep_phase::ANALYZING,
+            bytes_read: (123.4 * 1024.0 * 1024.0) as u64,
+            file_size: (12345.6 * 1024.0 * 1024.0) as u64,
+        };
+        for _ in 0..3 {
+            draw(&mut overlay);
+        }
+        let output = overlay.render_logical_once(false, true).unwrap();
+        let rect = overlay
+            .last_drawn_center_status_rect
+            .expect("long preparing title");
+        let content = overlay.video_content_rect_points(640.0, 720.0);
+        assert_eq!(rect.center().x, content.center().x);
+        let mut shapes = Vec::new();
+        for s in &output.full_output.shapes {
+            notice_shapes(&s.shape, &mut shapes);
+        }
+        let title = crate::video::avio_progress::build_preparing_message(overlay.preparing_status);
+        let text = shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Text(t) if t.galley.text() == title => Some(t),
+                _ => None,
+            })
+            .unwrap();
+        assert!(text.galley.rows.len() >= 2);
+        assert!(rect.contains_rect(text.galley.rect.translate(text.pos.to_vec2())));
+        assert!(
+            overlay
+                .compute_hud_regions()
+                .iter()
+                .any(|r| notice_region_matches(r, rect, dpi))
+        );
+        crate::egui_output::discard_headless_output(output.full_output);
+    }
+}
+
+#[test]
+fn left_panel_lock_native_center_status_clears_when_not_drawn() {
+    let mut overlay = fixture();
+    overlay.first_frame_presented = false;
+    draw(&mut overlay);
+    assert!(overlay.last_drawn_center_status_rect.is_some());
+    overlay.tile_overlay = Some(NativeOverlayTileOverlay::preparing());
+    draw(&mut overlay);
+    assert!(overlay.last_drawn_center_status_rect.is_none());
+    overlay.tile_overlay = None;
+    overlay.navigation_preview = Some(NativeOverlayNavigationPreview {
+        file_name: "next.mp4".into(),
+        subtitle: String::new(),
+        thumbnail: None,
+    });
+    draw(&mut overlay);
+    assert!(overlay.last_drawn_center_status_rect.is_none());
+    overlay.navigation_preview = None;
+    overlay.audio_only = true;
+    draw(&mut overlay);
+    assert!(overlay.last_drawn_center_status_rect.is_none());
+    overlay.audio_only = false;
+    overlay.first_frame_presented = true;
+    overlay.video_is_seeking = true;
+    overlay.seek_status_started_at = Some(Instant::now() - Duration::from_secs(1));
+    overlay.seek_status_visible_since = Some(Instant::now() - Duration::from_secs(1));
+    overlay.seek_status_visible = true;
+    draw(&mut overlay);
+    let rect = overlay.last_drawn_center_status_rect.expect("seek status");
+    assert_eq!(
+        rect.center().x,
+        overlay.video_content_rect_points(1280.0, 720.0).center().x
+    );
+    overlay.progress_style = crate::settings::FullscreenProgressStyle::Subtle;
+    overlay.left_panel_locked = false;
+    overlay.pointer_pos = None;
+    draw(&mut overlay);
+    assert!(overlay.last_drawn_center_status_rect.is_none());
+}
+
+#[test]
+fn left_panel_lock_native_normalize_uses_video_horizontal_extent() {
+    for left in [false, true] {
+        let mut overlay = fixture();
+        overlay.left_panel_locked = left;
+        overlay.set_normalize_state(crate::video::normalize_types::NormalizeOverlayState {
+            ui_state: crate::video::normalize_types::NormalizeUiState::Scanning,
+            progress: Some(Default::default()),
+        });
+        for _ in 0..3 {
+            draw(&mut overlay);
+        }
+        let output = overlay.render_logical_once(false, true).unwrap();
+        let content = overlay.video_content_rect_points(1280.0, 720.0);
+        let mut shapes = Vec::new();
+        for s in &output.full_output.shapes {
+            notice_shapes(&s.shape, &mut shapes);
+        }
+        let rect = shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Rect(r)
+                    if r.fill == egui::Color32::from_rgba_unmultiplied(20, 20, 24, 232) =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .expect("normalize panel");
+        assert_eq!(rect.center(), egui::pos2(content.center().x, 360.0));
+        assert!(rect.left() >= content.left() && rect.right() <= content.right());
+        if !left {
+            assert_eq!(
+                rect,
+                egui::Rect::from_center_size(egui::pos2(640.0, 360.0), egui::vec2(420.0, 110.0))
+            );
+        }
+        // Scanning uses a full-screen HUD region rather than a separate box formula.
+        assert!(
+            overlay
+                .compute_hud_regions()
+                .iter()
+                .any(|r| notice_region_contains(r, rect, overlay.pixels_per_point))
+        );
         crate::egui_output::discard_headless_output(output.full_output);
     }
 }

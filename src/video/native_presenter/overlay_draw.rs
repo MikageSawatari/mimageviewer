@@ -3565,44 +3565,6 @@ pub(super) fn draw_native_checkmark(ctx: &egui::Context, overlay_width_points: f
         });
 }
 
-/// `draw_native_center_status` で描画する box の論理 rect を返す共通 helper (T28)。
-///
-/// region 計算 (HUD HWND `SetWindowRgn` 用) と描画関数 (`draw_native_center_status`) の
-/// 両方が同じ式で box サイズを決める必要があり、これまでは 2 箇所重複していて
-/// 片方だけ変えると HUD region < 描画 box でテキスト端が clip されていた
-/// (Codex P2 / T28、2026-05-16)。
-pub(super) fn native_center_status_rect(
-    overlay_height_points: f32,
-    content_rect: egui::Rect,
-    title: &str,
-    body: Option<&str>,
-) -> egui::Rect {
-    let available_w = (content_rect.width() - 48.0).max(120.0);
-    let box_w = if body.is_some() {
-        content_rect.width().clamp(360.0, 720.0).min(available_w)
-    } else {
-        let text_w = title.chars().count() as f32 * 18.0 + 72.0;
-        text_w.clamp(180.0, 420.0).min(available_w)
-    };
-    let box_h = if let Some(body) = body {
-        // Conservatively estimate wrapped 14pt text, including explicit line breaks.
-        let columns = ((box_w - 44.0) / 14.0).floor().max(1.0) as usize;
-        let lines: usize = body
-            .split('\n')
-            .map(|line| line.chars().count().max(1).div_ceil(columns))
-            .sum();
-        (66.0 + lines as f32 * 22.0)
-            .max(132.0)
-            .min((overlay_height_points - 48.0).max(0.0))
-    } else {
-        62.0
-    };
-    egui::Rect::from_center_size(
-        egui::pos2(content_rect.center().x, overlay_height_points * 0.5),
-        egui::vec2(box_w, box_h),
-    )
-}
-
 pub(super) fn draw_native_center_status(
     ctx: &egui::Context,
     overlay_height_points: f32,
@@ -3610,14 +3572,70 @@ pub(super) fn draw_native_center_status(
     title: &str,
     body: Option<&str>,
     is_error: bool,
-) {
+) -> egui::Rect {
     // Passive status only. It must occupy just the box it draws: an `Area` registers a widget
     // at its own rect even with `interactable(false)`, and egui's hit test discards any widget a
     // front widget in another layer fully contains - so a full-screen passive Area makes every
     // HUD button under it unclickable while it shows. Same defect as the toast; see
     // `draw_native_toast`. `interactable(false)` stays: it also keeps the box itself from eating
     // the right-click release that closes a broken video.
-    let rect = native_center_status_rect(overlay_height_points, content_rect, title, body);
+    let available_w = (content_rect.width() - 48.0).max(120.0);
+    let box_w = if body.is_some() {
+        content_rect.width().clamp(360.0, 720.0).min(available_w)
+    } else {
+        (title.chars().count() as f32 * 18.0 + 72.0)
+            .clamp(180.0, 420.0)
+            .min(available_w)
+    };
+    let title_color = if is_error {
+        egui::Color32::from_rgb(255, 120, 120)
+    } else {
+        egui::Color32::from_rgb(238, 238, 238)
+    };
+    let body_color = ctx.style().visuals.text_color();
+    let (title_galley, body_galley) = ctx.fonts_mut(|fonts| {
+        let mut job = egui::text::LayoutJob::simple(
+            title.to_owned(),
+            egui::FontId::proportional(if body.is_some() { 22.0 } else { 20.0 }),
+            title_color,
+            if body.is_some() {
+                f32::INFINITY
+            } else {
+                box_w - 24.0
+            },
+        );
+        job.halign = egui::Align::Center;
+        (
+            fonts.layout_job(job),
+            body.map(|body| {
+                let mut job = egui::text::LayoutJob::simple(
+                    body.to_owned(),
+                    egui::FontId::proportional(14.0),
+                    body_color,
+                    box_w - 44.0,
+                );
+                job.halign = egui::Align::Center;
+                fonts.layout_job(job)
+            }),
+        )
+    });
+    let box_h = if let Some(body) = &body_galley {
+        (body.size().y + 52.0 + 14.0)
+            .max(132.0)
+            .min((overlay_height_points - 48.0).max(132.0))
+    } else {
+        // One or two 20pt rows retain the existing 62pt box.
+        if title_galley.rows.len() <= 2 {
+            62.0
+        } else {
+            title_galley.size().y + 12.0
+        }
+    };
+    // T28: decide once during paint; the HUD region uses this returned rectangle.
+    let rect = egui::Rect::from_center_size(
+        egui::pos2(content_rect.center().x, overlay_height_points * 0.5),
+        egui::vec2(box_w, box_h),
+    );
     let area = egui::Area::new(egui::Id::unique("native_video_center_status"))
         .order(egui::Order::Foreground)
         .fixed_pos(rect.min)
@@ -3631,43 +3649,26 @@ pub(super) fn draw_native_center_status(
                 8.0,
                 egui::Color32::from_rgba_unmultiplied(0, 0, 0, 214),
             );
-            let title_color = if is_error {
-                egui::Color32::from_rgb(255, 120, 120)
+            let title_center = if body.is_some() {
+                egui::pos2(rect.center().x, rect.top() + 26.0)
             } else {
-                egui::Color32::from_rgb(238, 238, 238)
+                rect.center()
             };
-            painter.text(
-                if body.is_some() {
-                    egui::pos2(rect.center().x, rect.min.y + 26.0)
-                } else {
-                    rect.center()
-                },
-                egui::Align2::CENTER_CENTER,
-                title,
-                egui::FontId::proportional(if body.is_some() { 22.0 } else { 20.0 }),
+            painter.galley(
+                title_center - egui::vec2(0.0, title_galley.size().y * 0.5),
+                title_galley.clone(),
                 title_color,
             );
-            if let Some(body) = body {
-                let body_rect = egui::Rect::from_min_max(
-                    rect.min + egui::vec2(22.0, 52.0),
-                    rect.max - egui::vec2(22.0, 14.0),
-                );
-                let mut child = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(body_rect)
-                        .layout(egui::Layout::top_down(egui::Align::Center)),
-                );
-                child.add(
-                    egui::Label::new(
-                        egui::RichText::new(body)
-                            .size(14.0)
-                            .color(ui.visuals().text_color()),
-                    )
-                    .wrap(),
+            if let Some(galley) = &body_galley {
+                painter.galley(
+                    egui::pos2(rect.center().x, rect.top() + 52.0),
+                    galley.clone(),
+                    ui.visuals().text_color(),
                 );
             }
         });
     crate::cvd_sim::add_indicator_obstacle(ctx, area.response.rect);
+    rect
 }
 
 pub(super) fn draw_native_toast(
@@ -4446,6 +4447,7 @@ pub(super) fn draw_native_normalize_progress(
     ctx: &egui::Context,
     overlay_width_points: f32,
     overlay_height_points: f32,
+    content_rect: egui::Rect,
     progress: &crate::video::normalize_types::NormalizeProgressSnapshot,
     file_nav_rects: Option<[egui::Rect; 2]>,
     commands: &mut Vec<NativeOverlayCommand>,
@@ -4455,8 +4457,11 @@ pub(super) fn draw_native_normalize_progress(
         egui::vec2(overlay_width_points, overlay_height_points),
     );
     let panel_rect = egui::Rect::from_center_size(
-        full_rect.center(),
-        egui::vec2(420.0_f32.min((full_rect.width() - 40.0).max(120.0)), 110.0),
+        egui::pos2(content_rect.center().x, full_rect.center().y),
+        egui::vec2(
+            420.0_f32.min((content_rect.width() - 40.0).max(120.0)),
+            110.0,
+        ),
     );
     for (index, shield) in crate::ui_helpers::modal_shield_rects(
         full_rect,
