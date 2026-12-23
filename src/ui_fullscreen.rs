@@ -22434,19 +22434,13 @@ pub fn draw_music_panel_reach_snapshot_fixture(
         left_panel_open,
         right_panel_open,
         false,
-        false,
     );
 }
 
 /// Visual-only music layout fixture sharing production HUD and reserved-band geometry.
 #[doc(hidden)]
 pub fn draw_music_locked_panel_snapshot_fixture(ui: &mut egui::Ui) {
-    draw_music_layout_snapshot_fixture(ui, false, false, true, true, false);
-}
-
-#[doc(hidden)]
-pub fn draw_music_left_lock_snapshot_fixture(ui: &mut egui::Ui, both: bool) {
-    draw_music_layout_snapshot_fixture(ui, false, false, both, both, true);
+    draw_music_layout_snapshot_fixture(ui, false, false, true, true);
 }
 
 fn draw_music_layout_snapshot_fixture(
@@ -22455,18 +22449,15 @@ fn draw_music_layout_snapshot_fixture(
     left_panel_open: bool,
     right_panel_open: bool,
     right_panel_locked: bool,
-    left_panel_locked: bool,
 ) {
     let full_rect = ui.max_rect();
-    let reserve = crate::ui_helpers::side_panel_reserve(
-        full_rect.width(),
-        crate::ui_music_panels::MUSIC_LEFT_PANEL_WIDTH,
-        crate::ui_music_panels::MUSIC_RIGHT_PANEL_WIDTH,
-        [left_panel_locked, right_panel_locked],
-    );
-    let reserved = reserve.right;
-    let content_rect = reserve.media_rect(full_rect);
-    let left_panel_open = left_panel_open || reserve.left > 0.0;
+    let reserved = if right_panel_locked {
+        crate::ui_music_panels::MUSIC_RIGHT_PANEL_WIDTH.min(full_rect.width() * 0.5)
+    } else {
+        0.0
+    };
+    let content_rect =
+        egui::Rect::from_min_max(full_rect.min, full_rect.max - egui::vec2(reserved, 0.0));
     let painter = ui.painter();
     painter.rect_filled(full_rect, 0.0, crate::ui_music_timeline::MUSIC_VIEW_BG);
     let [top_rect, hud_rect] = music_hud_rects(full_rect);
@@ -22497,12 +22488,6 @@ fn draw_music_layout_snapshot_fixture(
             ),
         );
         painter.rect_filled(panel_rect, 0.0, egui::Color32::from_rgb(30, 30, 34));
-        draw_icons::draw_seek_lock_icon(
-            painter,
-            panel_rect.right_top() + egui::vec2(-18.0, 18.0),
-            8.0,
-            left_panel_locked,
-        );
         painter.text(
             panel_rect.left_top() + egui::vec2(16.0, 16.0),
             egui::Align2::LEFT_TOP,
@@ -22512,10 +22497,7 @@ fn draw_music_layout_snapshot_fixture(
         );
     }
     if right_panel_locked {
-        let (_, right, width) = music_right_panel_band(
-            egui::Rect::from_min_max(full_rect.min, full_rect.max - egui::vec2(reserved, 0.0)),
-            reserved,
-        );
+        let (_, right, width) = music_right_panel_band(content_rect, reserved);
         let panel = egui::Rect::from_min_max(
             egui::pos2(right - width, top_rect.bottom()),
             egui::pos2(right, hud_rect.top()),

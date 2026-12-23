@@ -243,76 +243,249 @@ fn left_panel_lock_native_strip_reach_geometry_matches_mouse_touch_and_hud() {
     }
 }
 
-fn snapshot(name: &str, width: f32, right: bool) {
+// Use the production panel/top/callout renderers and the existing bottom-controls
+// fixture. Video, HUD underlay and inline seek-track paint are stand-ins.
+fn snapshot(name: &str, size: egui::Vec2, scale: f32, left: bool, right: bool) {
+    use super::super::overlay_draw::{
+        draw_native_metadata_panel, draw_native_panel_callout, draw_native_top_bar,
+        draw_native_video_left_panel,
+    };
     let mut harness = crate::test_ui::builder()
-        .with_context_setup(crate::ui_fonts::configure_fonts)
-        .with_size(egui::vec2(width, 720.0))
+        .with_context_setup(|ctx| {
+            crate::ui_fonts::configure_fonts(ctx);
+            crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
+        })
+        .with_size(size)
+        .with_pixels_per_point(scale)
         .build_ui(move |ui| {
-            let reserve = crate::ui_helpers::side_panel_reserve(width, 320.0, 430.0, [true, right]);
-            let full = ui.max_rect();
-            ui.painter().rect_filled(full, 0.0, egui::Color32::BLACK);
-            ui.painter().rect_filled(
-                reserve.media_rect(full).shrink(12.0),
-                0.0,
-                egui::Color32::from_gray(45),
-            );
-            if reserve.left > 0.0 {
-                super::super::overlay_draw::draw_native_video_left_panel(
-                    ui.ctx(),
-                    720.0,
-                    HUD_BOTTOM_HEIGHT,
-                    0.0,
-                    &[],
-                    &HashMap::new(),
+            crate::test_ui::assert_logical_viewport(ui.ctx(), size, scale);
+            crate::test_ui::full_viewport_ui(ui, |ui| {
+                let full = ui.max_rect();
+                let reserve = crate::ui_helpers::side_panel_reserve(
+                    full.width(),
+                    crate::ui_helpers::VIDEO_LEFT_PANEL_WIDTH,
+                    crate::ui_helpers::VIDEO_RIGHT_PANEL_WIDTH,
+                    [left, right],
+                );
+                assert_eq!(reserve.left > 0.0, left && !(right && size.x < 1050.0));
+                assert_eq!(reserve.right > 0.0, right);
+                ui.painter().rect_filled(full, 0.0, egui::Color32::BLACK);
+                // A 4:3 generated frame, fitted into the same reserved media band.
+                let available = reserve.media_rect(full);
+                let video_w = available.width().min(available.height() * 4.0 / 3.0);
+                let video = egui::Rect::from_center_size(
+                    available.center(),
+                    egui::vec2(video_w, video_w * 3.0 / 4.0),
+                );
+                let colors = [
+                    egui::Color32::from_rgb(255, 220, 60),
+                    egui::Color32::from_rgb(70, 220, 245),
+                    egui::Color32::from_rgb(255, 125, 180),
+                    egui::Color32::from_rgb(150, 245, 110),
+                ];
+                for y in 0..3 {
+                    for x in 0..4 {
+                        let cell = egui::Rect::from_min_size(
+                            video.min + egui::vec2(x as f32, y as f32) * (video_w / 4.0),
+                            egui::vec2(video_w / 4.0, video_w / 4.0),
+                        );
+                        ui.painter().rect_filled(cell, 0.0, colors[(x + y) % 4]);
+                    }
+                }
+                ui.painter()
+                    .circle_filled(video.center(), video_w * 0.12, egui::Color32::WHITE);
+                ui.painter().text(
+                    video.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "4:3",
+                    egui::FontId::proportional(24.0),
+                    egui::Color32::BLACK,
+                );
+                let hud = egui::Rect::from_min_max(
+                    egui::pos2(full.left(), full.bottom() - HUD_BOTTOM_HEIGHT),
+                    full.max,
+                );
+                let mut metadata = native_hud_multitrack_fixture_metadata();
+                metadata.file_name = "Bright study.mp4".to_owned();
+                metadata.title = Some("Bright study".to_owned());
+                metadata.width = 640;
+                metadata.height = 480;
+                metadata.duration_secs = 30.0;
+                let ctx = ui.ctx();
+                let mut commands = Vec::new();
+                // The unlocked case explicitly opens the left panel. A narrow
+                // locked case keeps the raw lock but does not draw that panel.
+                if !left || reserve.left > 0.0 {
+                    draw_native_video_left_panel(
+                        ctx,
+                        size.y,
+                        HUD_BOTTOM_HEIGHT,
+                        5.0,
+                        &[],
+                        &HashMap::new(),
+                        None,
+                        &mut None,
+                        &mut None,
+                        &mut NativeVideoLeftPanelTab::Adjustment,
+                        &crate::transcript_display::TranscriptSnapshot::default(),
+                        &mut crate::transcript_panel::TranscriptPanelState::default(),
+                        &mut NativeVideoAdjustmentTab::ColorTone,
+                        &mut crate::creative_lut::VideoAdjustments::default(),
+                        &mut crate::settings::VideoScaleFilter::OsDefault,
+                        &mut 0,
+                        None,
+                        &mut crate::video::anime4k_policy::VideoAnime4kBudgetPreset::default(),
+                        &NativeVideoAnime4kStatus::Waiting,
+                        &[],
+                        &[],
+                        &mut commands,
+                        true,
+                        left,
+                        reserve.left > 0.0,
+                        false,
+                        None,
+                    );
+                }
+                if right {
+                    draw_native_metadata_panel(
+                        ctx,
+                        size.x,
+                        size.y,
+                        HUD_BOTTOM_HEIGHT,
+                        &metadata,
+                        &crate::transcript_display::TranscriptSnapshot::default(),
+                        &mut false,
+                        &mut String::new(),
+                        &mut false,
+                        &mut None,
+                        &mut Vec::new(),
+                        &mut false,
+                        false,
+                        false,
+                        &mut commands,
+                        true,
+                        right,
+                        reserve.right > 0.0,
+                        None,
+                    );
+                }
+                draw_native_top_bar(
+                    ctx,
+                    size.x,
+                    size.y,
+                    5.0,
+                    metadata.duration_secs,
+                    Some(&metadata),
                     None,
-                    &mut None,
-                    &mut None,
-                    &mut NativeVideoLeftPanelTab::Jump,
-                    &crate::transcript_display::TranscriptSnapshot::default(),
-                    &mut crate::transcript_panel::TranscriptPanelState::default(),
-                    &mut NativeVideoAdjustmentTab::ColorTone,
-                    &mut crate::creative_lut::VideoAdjustments::default(),
-                    &mut crate::settings::VideoScaleFilter::OsDefault,
-                    &mut 0,
                     None,
-                    &mut crate::video::anime4k_policy::VideoAnime4kBudgetPreset::default(),
-                    &NativeVideoAnime4kStatus::Waiting,
-                    &[],
-                    &[],
-                    &mut Vec::new(),
-                    true,
-                    true,
-                    true,
+                    &mut false,
+                    &mut None,
+                    &mut false,
+                    &mut None,
+                    &metadata.file_name,
                     false,
+                    false,
+                    false,
+                    false,
+                    FsSidePanelMode::ClickToShow,
+                    false,
+                    false,
+                    false,
+                    &mut commands,
+                    #[cfg(feature = "test-script")]
+                    &mut None,
+                    #[cfg(feature = "test-script")]
                     None,
+                    #[cfg(feature = "test-script")]
+                    &mut None,
                 );
-            }
-            if right {
-                ui.painter().rect_filled(
-                    egui::Rect::from_min_max(
-                        egui::pos2(full.right() - reserve.right, 56.0),
-                        full.max - egui::vec2(0.0, HUD_BOTTOM_HEIGHT),
-                    ),
-                    0.0,
-                    egui::Color32::from_gray(28),
-                );
-            }
+                // Keep the production HUD layer/order, including on a short
+                // viewport where the panels' minimum height reaches this band.
+                egui::Area::new(egui::Id::unique("native_video_seek_hud"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(hud.min)
+                    .show(ctx, |ui| {
+                        ui.set_min_size(hud.size());
+                        let mut bottom_ui = ui.new_child(egui::UiBuilder::new().max_rect(hud));
+                        bottom_ui.set_clip_rect(hud);
+                        draw_native_multitrack_bottom_snapshot_fixture(&mut bottom_ui);
+                    });
+                // Show the real invitation bars on the edges without a locked
+                // visible panel; their hover need not depend on a test cursor.
+                for (edge_left, reserved, open) in [
+                    (true, reserve.left > 0.0, !left),
+                    (false, reserve.right > 0.0, false),
+                ] {
+                    if !reserved {
+                        draw_native_panel_callout(ctx, size.x, size.y, None, edge_left, open);
+                    }
+                }
+                assert!(commands.is_empty());
+            });
         });
-    harness.run();
+    harness.run_steps(4);
     harness.snapshot(name);
 }
 
 #[test]
 fn left_panel_lock_native_snapshot_left() {
-    snapshot("left_panel_lock_native_left", 1280.0, false);
+    snapshot(
+        "left_panel_lock_native_left",
+        egui::vec2(1280.0, 720.0),
+        1.0,
+        true,
+        false,
+    );
 }
 #[test]
 fn left_panel_lock_native_snapshot_both() {
-    snapshot("left_panel_lock_native_both", 1280.0, true);
+    snapshot(
+        "left_panel_lock_native_both",
+        egui::vec2(1280.0, 720.0),
+        1.0,
+        true,
+        true,
+    );
 }
 #[test]
 fn left_panel_lock_native_snapshot_narrow() {
-    snapshot("left_panel_lock_native_narrow", 800.0, true);
+    snapshot(
+        "left_panel_lock_native_narrow",
+        egui::vec2(800.0, 720.0),
+        1.0,
+        true,
+        true,
+    );
+}
+#[test]
+fn left_panel_lock_native_snapshot_small_screen() {
+    snapshot(
+        "left_panel_lock_native_small_screen",
+        egui::vec2(1093.0, 614.0),
+        1.0,
+        true,
+        true,
+    );
+}
+#[test]
+fn left_panel_lock_native_snapshot_scale200() {
+    snapshot(
+        "left_panel_lock_native_scale200",
+        egui::vec2(640.0, 360.0),
+        2.0,
+        true,
+        false,
+    );
+}
+#[test]
+fn left_panel_lock_native_snapshot_transient() {
+    snapshot(
+        "left_panel_lock_native_transient",
+        egui::vec2(1280.0, 720.0),
+        1.0,
+        false,
+        false,
+    );
 }
 
 #[test]

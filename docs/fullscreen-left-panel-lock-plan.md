@@ -290,6 +290,23 @@ pub(crate) struct FullscreenInfoPanelState {
 画像・本の実全画面描画の snapshot は `src/ui_fullscreen/left_panel_lock_snapshot_tests.rs` の指定 7 条件
 (左のみ・両側・ブックマーク 4 件・狭幅・小画面・200%・固定なしの一時表示)。基準 PNG の生成と実行は検証担当へ引き継ぐ。
 
+音楽も同ファイルで実際の `draw_fs_music_view` を通す。各テスト 1 枚、暗色で、
+`music_left_lock_only` / `music_left_lock_both` は 1280×720 pt、
+`music_left_lock_narrow_both` は 800×600 pt (左は幅不足で非表示)、
+`music_left_lock_small_screen` は 1093×614 pt・両側、
+`music_left_lock_scale200` は 640×360 pt・200%・左のみ (1280×720 px)、
+`music_left_unlocked_transient` は 1280×720 pt・固定なしのクリック一時表示。
+切断済みプレーヤーと固定の解析結果・曲情報・ブックマークを使い、波形の行画像も製品と同じラスタ関数で準備する。
+旧 `music_left_panel_lock_{only,both,narrow}_dark` と手描きの左固定 fixture は廃止する。
+
+動画は `left_panel_lock_native_snapshot_{left,both,narrow,small_screen,scale200,transient}`。
+順に 1280×720 pt・左のみ、同・両側、800×720 pt・両側 (左は非表示)、1093×614 pt・両側、
+640×360 pt・200%・左のみ、1280×720 pt・固定なしの左一時表示。
+PNG 名は `left_panel_lock_native_{left,both,narrow,small_screen,scale200,transient}`。
+左右欄・上バー・呼び出しバーは本番 renderer、下バーの操作部は本番と共有する既存 fixture を使う。
+映像は明るい 4:3 の色模様で代用する。下バー背景とシークバーの塗りは本体内に直接書かれ単体関数がないため、既存 fixture の矩形描画を使う。
+音楽・動画とも GPU group に登録し、基準 PNG の生成・目視・通常比較は検証担当へ引き継ぐ。
+
 - 切り取りを設定した画像で、左の欄を一時的に開いても固定しても範囲の外が暗いこと。
 - 描く条件と場所を取る条件が一致すること: §4.1 の場面を総当たりし、固定が効くなら必ず描き、描かないなら確保幅が 0。
   場面が変わる 1 フレームと音楽の改名などの画面は、別の期待値で検査する。
@@ -391,8 +408,9 @@ Esc の右幅は場面に依存せず、右固定・F11抑制・情報の有無�
 右だけの固定では音楽のホバー帯幅と呼び出し口の右端を従来どおり保つ。
 左固定を加えたときはホバー帯幅・取っ手幅を中央の余白に収め、左原点は画面の左端とする。
 
-追加テストは `left_panel_lock_native_` / `left_panel_lock_music_`、音楽の snapshot は
-`music_left_panel_lock_`。動画の snapshot は左欄に本番 renderer、映像と右帯に代用の背景を使う。
+追加の状態テストは `left_panel_lock_native_` / `left_panel_lock_music_`。音楽の実描画 snapshot は
+`music_left_lock_` / `music_left_unlocked_transient`、動画は `left_panel_lock_native_snapshot_` (各 6 枚)。
+動画の右帯・上下バー操作部も製品と共有する描画へ替え、代用は映像・下バー背景・シークバーの塗りとした (§9)。
 動画の可視性・予約の frame 境界、禁止場面、タイル・移動プレビュー、幅・DPI・縮小表示、
 呼び出し口、音楽の実 handler の波形クリック・欄内クリック、動画の音声表示、解除・抑制・エラーを対象にした。
 コンパイル・テスト実行・PNG 生成・独立レビュー・実機確認はいずれも未実施。
