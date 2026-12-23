@@ -3376,9 +3376,26 @@ fn deserialize_assignment_screens<'de, D: serde::Deserializer<'de>>(
             if let Some(value) = fields.get("gestures") {
                 if let Some(rows) = value.as_array() {
                     for (index, row) in rows.iter().enumerate() {
-                        if let Some(binding) =
-                            read_assignment_field(name, &format!("gestures[{index}]"), row)
+                        let field = format!("gestures[{index}]");
+                        // Screen overrides must not shorten a malformed pattern into a
+                        // different binding that shadows a later, valid row. The shipped
+                        // common profiles keep their permissive pattern deserializer.
+                        if row
+                            .get("pattern")
+                            .and_then(serde_json::Value::as_array)
+                            .is_some_and(|pattern| {
+                                pattern.iter().any(|direction| {
+                                    direction
+                                        .as_str()
+                                        .and_then(MouseGestureDirection::from_str)
+                                        .is_none()
+                                })
+                            })
                         {
+                            log::warn!("Invalid assignment: {}.{}", name, field);
+                            continue;
+                        }
+                        if let Some(binding) = read_assignment_field(name, &field, row) {
                             screen.gestures.push(binding);
                         }
                     }

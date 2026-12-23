@@ -66,6 +66,7 @@ pub enum Unavailable {
     Unknown,
     EditRing,
     EditCommon,
+    NotForEditing,
 }
 impl Unavailable {
     pub fn message(self) -> String {
@@ -79,6 +80,7 @@ impl Unavailable {
             Self::Unconnected => "キーだけで使えます".into(),
             Self::Unknown => "不明な操作です".into(),
             Self::EditCommon => "編集画面で共通の欄では選べません。画面ごとの欄で選べます".into(),
+            Self::NotForEditing => "編集画面では使えない操作です".into(),
             Self::EditRing => "編集画面ではリングを使えません".into(),
         }
     }
@@ -1606,17 +1608,31 @@ pub(crate) fn edit_common_action(action: RingActionId) -> Result<RingActionId, U
     ) {
         return Err(Unavailable::EditingSafety);
     }
-    if matches!(action, RingActionId::Unknown(_)) {
+    if matches!(action, RingActionId::Unknown(_))
+        || matches!(&action, RingActionId::Key(key) if !key.is_user_facing())
+    {
         return Err(Unavailable::Unknown);
     }
-    if matches!(action, RingActionId::Key(_)) {
-        return Err(Unavailable::EditCommon);
+    if !matches!(action, RingActionId::Key(_))
+        && action.is_valid_for_right_drag_context(RightDragContext::EditMode)
+    {
+        return Ok(action);
     }
-    if action.is_valid_for_right_drag_context(RightDragContext::EditMode) {
-        Ok(action)
+    // Probe all edit screens, independently of the release gate. Unconnected is
+    // an unfinished receiver, not a semantic exclusion from the screen.
+    let edit_screens: Vec<_> = Screen::all().filter(|screen| screen.is_edit()).collect();
+    let available_in_edit = edit_screens.iter().any(|&screen| {
+        let route = assigned_route(&action, screen, AssignmentInput::Gesture, &edit_screens);
+        route.selectable.is_ok()
+            || (route.selectable == Err(Unavailable::Unconnected)
+                && route.retain
+                && route.execution.is_ok())
+    });
+    Err(if available_in_edit {
+        Unavailable::EditCommon
     } else {
-        Err(Unavailable::EditCommon)
-    }
+        Unavailable::NotForEditing
+    })
 }
 pub(crate) fn canonicalize_assignments(settings: &mut RingShortcutSettings, opened: &[Screen]) {
     settings

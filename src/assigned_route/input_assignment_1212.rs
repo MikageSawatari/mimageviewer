@@ -1219,3 +1219,98 @@ fn input_assignment_1212_legacy_pair_exact_match() {
         assert_eq!(parsed["mouse_back_forward_action"], "none");
     }
 }
+
+#[test]
+fn input_assignment_1212_screen_gesture_unknown_direction_does_not_shadow() {
+    let mut settings: RingShortcutSettings = serde_json::from_value(json!({
+        "screens": {"erase": {"gestures": [
+            {"pattern": ["up", "bogus"], "action": "none"},
+            {"pattern": ["up"], "action": "key:EraseUndo"}
+        ]}},
+        "mouse_gestures_edit": {"bindings": [
+            {"pattern": ["up", "bogus"], "action": "none"},
+            {"pattern": ["up"], "action": "image_home"}
+        ]}
+    }))
+    .unwrap();
+    let up = [MouseGestureDirection::Up];
+    assert_eq!(settings.screens["erase"].gestures.len(), 1);
+    assert_eq!(settings.mouse_gestures_edit.bindings.len(), 2);
+    assert_eq!(settings.mouse_gestures_edit.bindings[0].pattern, up);
+    let open = [Screen::Erase];
+    settings.sanitize_with_screens(&open);
+    assert_eq!(
+        resolve(
+            &settings,
+            Screen::Erase,
+            AssignmentSlot::Gesture(&up),
+            &open
+        ),
+        ResolvedAssignment {
+            action: RingActionId::Key(KeyAction::EraseUndo),
+            source: AssignmentSource::Screen,
+        }
+    );
+    // The old common profile still shortens the invalid pattern and keeps
+    // first-match precedence, including its explicit disabled binding.
+    assert_eq!(settings.mouse_gestures_edit.bindings.len(), 2);
+    assert_eq!(
+        settings.mouse_gestures_edit.match_for_pattern(&up),
+        Some(&RingActionId::None)
+    );
+}
+
+#[test]
+fn input_assignment_1212_edit_common_rejection_distinguishes_edit_destination() {
+    for (action, expected) in [
+        (
+            RingActionId::Key(KeyAction::EraseUndo),
+            Unavailable::EditCommon,
+        ),
+        (
+            RingActionId::Key(KeyAction::TextConfirm),
+            Unavailable::EditCommon,
+        ),
+        (
+            RingActionId::Key(KeyAction::GridMoveFirst),
+            Unavailable::NotForEditing,
+        ),
+        (
+            RingActionId::Key(KeyAction::VideoMute),
+            Unavailable::NotForEditing,
+        ),
+        (RingActionId::Key(KeyAction::FsZoomMode), Unavailable::Hold),
+        (
+            RingActionId::Key(KeyAction::FsFitModeCycle),
+            Unavailable::EditingSafety,
+        ),
+        (
+            RingActionId::Unknown("future".to_owned()),
+            Unavailable::Unknown,
+        ),
+    ] {
+        assert_eq!(edit_common_action(action), Err(expected));
+    }
+    assert_eq!(
+        Unavailable::NotForEditing.message(),
+        "編集画面では使えない操作です"
+    );
+    // A1's release gate and its unconnected receivers must not make a valid
+    // edit operation appear to be unavailable in every edit screen.
+    let action = RingActionId::Key(KeyAction::EraseUndo);
+    assert_eq!(
+        assigned_route(&action, Screen::Erase, AssignmentInput::Gesture, &[]).selectable,
+        Err(Unavailable::KeyOnly)
+    );
+    assert_eq!(
+        assigned_route(
+            &action,
+            Screen::Erase,
+            AssignmentInput::Gesture,
+            &[Screen::Erase]
+        )
+        .selectable,
+        Err(Unavailable::Unconnected)
+    );
+    assert_eq!(edit_common_action(action), Err(Unavailable::EditCommon));
+}
