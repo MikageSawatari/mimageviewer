@@ -427,6 +427,8 @@ fn current_script_slots_select_exact_context_through_real_candidates() {
                 h.event(egui::Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Point,
                     delta: egui::vec2(0.0, -180.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
                     modifiers: Default::default(),
                 });
                 h.run();
@@ -2474,6 +2476,8 @@ fn hidden_selection_consumes_reveal_and_leaves_the_list_scrollable() {
     h.event(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
         delta: egui::vec2(0.0, -180.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
         modifiers: Default::default(),
     });
     h.run();
