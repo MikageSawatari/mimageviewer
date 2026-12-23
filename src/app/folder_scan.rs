@@ -7,7 +7,6 @@ use crate::grid_item::GridItem;
 /// compare its revision before/after scanning and against this snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FolderScanPolicy {
-    books_root: Option<PathBuf>,
     include_convertible_archives: bool,
     include_epub: bool,
     show_hidden_files: bool,
@@ -43,7 +42,6 @@ impl FolderScanPolicy {
         duration_cache_dir: PathBuf,
     ) -> Self {
         Self {
-            books_root: settings.book_root.clone(),
             include_convertible_archives: !settings.archive_file_handling_ignores_convertible(),
             include_epub: !settings.epub_file_handling_ignores_epub(),
             show_hidden_files: settings.show_hidden_files,
@@ -67,14 +65,13 @@ impl FolderScanPolicy {
                 "folder scan cancelled",
             ));
         }
-        let mut scan = scan_directory_with_books_root_cancel(
+        let mut scan = scan_directory_with_visibility_cancel(
             path,
             self.include_convertible_archives,
             self.include_epub,
             self.show_hidden_files,
             &self.file_type_visibility,
             cancel,
-            self.books_root.as_deref(),
         )?;
         collect_folder_listing_metadata_facts(
             path,
@@ -99,11 +96,6 @@ mod folder_scan_policy_tests {
             policy,
             FolderScanPolicy::capture(&settings, false, None, PathBuf::from("cache-a"))
         );
-        assert!(policy.books_root.is_none());
-        settings.book_root = Some(PathBuf::from("other-shelf"));
-        let changed = FolderScanPolicy::capture(&settings, false, None, PathBuf::from("cache-a"));
-        assert!(!policy.result_is_current(false, &changed));
-        settings.book_root = None;
         let with_pages =
             FolderScanPolicy::capture(&settings, false, Some(883), PathBuf::from("cache-a"));
         assert_ne!(policy, with_pages);
@@ -1672,14 +1664,13 @@ pub(crate) fn scan_directory_with_settings_cancel(
             "folder scan cancelled",
         ));
     }
-    scan_directory_with_books_root_cancel(
+    scan_directory_with_visibility_cancel(
         path,
         !settings.archive_file_handling_ignores_convertible(),
         !settings.epub_file_handling_ignores_epub(),
         settings.show_hidden_files,
         &settings.file_type_visibility,
         cancel,
-        settings.book_root.as_deref(),
     )
 }
 
@@ -1763,32 +1754,6 @@ pub(crate) fn scan_directory_with_visibility_cancel(
     CALLER_SCAN_COUNT.with(|count| count.set(count.get() + 1));
     scan_directory_entries(
         std::fs::read_dir(path)?,
-        include_convertible_archives,
-        include_epub,
-        show_hidden_files,
-        policy,
-        cancel,
-    )
-}
-
-/// Settings-aware readers share one exclusion before inventory and classification.
-pub(crate) fn scan_directory_with_books_root_cancel(
-    path: &std::path::Path,
-    include_convertible_archives: bool,
-    include_epub: bool,
-    show_hidden_files: bool,
-    policy: &crate::file_type_visibility::FileTypeVisibility,
-    cancel: Option<&std::sync::atomic::AtomicBool>,
-    books_root: Option<&std::path::Path>,
-) -> std::io::Result<ScannedDir> {
-    #[cfg(test)]
-    CALLER_SCAN_COUNT.with(|count| count.set(count.get() + 1));
-    scan_directory_entries(
-        std::fs::read_dir(path)?.filter(|entry| {
-            entry.as_ref().map_or(true, |entry| {
-                !crate::fs_entry::is_book_delete_staging_for_scan(books_root, &entry.path())
-            })
-        }),
         include_convertible_archives,
         include_epub,
         show_hidden_files,
@@ -5639,7 +5604,7 @@ mod book_delete_staging_tests {
         std::fs::create_dir_all(root.join(similar)).unwrap();
         std::fs::create_dir_all(nested.join(staging)).unwrap();
         let settings = crate::settings::Settings {
-            book_root: Some(root.clone()),
+            book_root: None,
             show_hidden_files: true,
             ..Default::default()
         };
@@ -5657,7 +5622,7 @@ mod book_delete_staging_tests {
             );
         }
         let scan = scan_directory_with_settings(&nested, &settings).unwrap();
-        assert_eq!(scan.folders.len(), 1);
+        assert!(scan.folders.is_empty());
         let policy = FolderScanPolicy::capture(&settings, false, None, temp.path().into());
         assert_eq!(policy.scan(&root, None).unwrap().folders.len(), 2);
     }

@@ -117,46 +117,17 @@ SNS へ投稿する素材 (画像と動画) を 1 冊の本にまとめ、並べ
 
 ### 5.3 並べ替え・移動・削除
 
-段階 1a 前半の実装メモ (2026-12-23、コンパイル・テスト実行前):
+段階 1a 前半の実装メモ:
 
-- 共通ページ判定は `books::is_book_page_entry`。画像と動画を含み、内部名・Hidden + System・AppleDouble とファイル以外を除く。
-  列の統合は番号なしも含み、枚数は従来どおり番号付きだけ。変更される動画の排他検査は journal 準備より前。
-- 本の間の移動は従来の最終対応表を計算し、元名から移動先の最終名へ移してから残りを一度だけ番号付けする。
-  `RenameFile` はボリューム番号とファイル ID を記録し、Windows では識別を照合した同じハンドルで改名する。
-  別ボリュームの `MoveFile`、コピーの手順、旧 journal の読み取りは維持する。巻き戻しは最初の逆操作・進捗保存の失敗で止まる。
-  適用中・巻き戻し中の journal が残る本への次の変更は worker が断り、再起動での復旧を案内する。状態の正本は既存の journal のまま。
-  起動時の復旧後も残った診断は通知する。新たな復旧の試行・待機は追加しない。
-- 削除の退避名は `.miv-book-delete-<小文字の標準 UUID>`。本棚直下の厳密な一致を共通述語で除く。
-  退避改名後は物理削除に失敗しても削除として記録を整理し、残った場所を通知する。自動再試行はない。
-- 成功結果で旧パスの動画の窓を閉じてから、再生位置・見終わった印・音声トラックを全件同時に付け替える。
-  本の改名は worker が配下動画の対応表も返す。画像の窓と不変の動画は対象外。コピー先は空の記録から始める。
+- 直下の画像・動画のページ判定を共通化し、変更される動画を journal 準備前に排他検査する。
+- 移動は元名から移動先の最終名へ移し、残りを一度だけ番号付けする。ファイル ID が取得でき、同じボリュームと確認できる場合は
+  識別を記録した直接改名を使い、それ以外は従来の MoveFile を使う。コピーと旧 journal の読み取り手順は維持する。
+- 巻き戻しは最初の逆操作・進捗保存の失敗で止める。既存 journal が復旧待ちの本への変更は断り、再起動での復旧を案内する。
+- 削除は専用一時名への改名を確定点とする。小文字の標準 UUID まで厳密に一致する退避名は、場所を問わず既存の内部名述語で除く。
+  消し残しは場所を通知し、自動再試行は追加しない。
+- 成功後は変更動画の旧窓を閉じてから再生記録を一括移行する。本の改名では worker が動画対応表を返す。
 
-一覧・分類・全画面の動画対応は段階 1a 後半の対象。削除退避先を読み手から除く変更だけは前半に含む。
-利用者の指定で cargo・実機起動は行わない。
-
-削除退避先の読み手: 本一覧 (`books::list_books_name_order`)、本棚順序の読取・保存・競合検査 (`book_order`)、
-MCP (`list_book_paths_while`)、Remote (`list_books`)、製本した本の判定 (`is_direct_book_folder`) は共通述語で除く。
-通常一覧・監視後の再走査と Remote/MCP のフォルダ読取 (`folder_scan`)、フォルダペインの listing/probe、
-フォルダ移動 (`folder_tree`)、再帰表示 (`subfolder_expansion`)、スマートフォルダ、Everything のフォルダ結果も同じ述語を使う。
-索引の走査は従来から本棚全体を除外する。ルートを持たない汎用走査には名前だけの除外を足さず、設定を持つ入口からルートを渡す。
-設定の本棚ルートは `Option<PathBuf>` のまま渡し、既定パスの OS 問い合わせは走査 worker 内で必要になったときだけ行う。
-
-追加・更新テストの主な入口 (すべて実行前):
-
-- `books/video_file_tests.rs`: `video_reorder_and_direct_move_preserve_original_metadata_and_bookmark_maps`、
-  `video_same_basename_swap_keeps_each_files_tags_and_stars`、`video_hidden_slot_survives_image_reorder_and_audio_is_not_a_book_page`、
-  `video_open_handle_rejects_all_changing_operations_before_journaling`、`video_unchanged_open_page_allows_other_images_to_reorder`、
-  `video_delete_directory_rename_failure_preserves_all_files_and_metadata`、`video_delete_leftover_is_committed_and_hidden_from_book_inventory`。
-  コピー・実際の詰め直し先の衝突・復旧待ちの変更拒否も同ファイル。
-- `book_fs_journal.rs`: `direct_rename_checks_source_and_recovery_identity_without_touching_replacements`、
-  `completed_direct_rename_prefix_rejects_replaced_target_before_continuation`、`interrupted_swap_rollback_resumes_only_its_durable_prefix`、
-  `direct_move_and_ordinary_compaction_resume_interrupted_rollback`、`legacy_journal_steps_still_deserialize_and_rename_recovers`。
-  コピーの失敗と入れ替えの巻き戻しの組合せは `swapped_source_copy_failure_resumes_interrupted_rollback_without_swapping_twice`。
-- `app/book_video_completion_tests.rs`: `book_video_completion_reorder_swaps_all_memory_without_mixing_images_or_unchanged_video` など、
-  移動・コピー・本の改名・削除・追加の取り消し・変わる動画の窓だけを閉じる完了処理。
-- 各読み手: `book_delete_staging_*`。Remote/MCP は既存の本棚一覧テストにも実際の退避フォルダを追加。
-- 既存の巻き戻しテストは失敗の集約から最初の失敗で停止する検査へ変更。既存の隠れ属性テストは動画を除外する期待値を変更した。
-  画像だけの本の期待値は変更していない。
+一覧・分類・全画面の動画対応は後半の対象。
 
 **隠れたページは、本の中の元の順番の場所に置いたままにする。** 今は画面に出ているページだけに 1 から番号を付けるので、
 「ファイルの種類の表示」などで隠れたページと番号が重なる (画像だけの本でも起きる)。**画像だけの本は §1.1208 (1) として v6.6 で
@@ -200,8 +171,8 @@ FS 変更の前に、名前が変わる・消える動画を 1 本ずつ排他 (
 
 - **名前の変わらないページは改名しない。** 今は変わらないページも一時名を経由するので、無関係な動画が開かれているだけで失敗する。
 - **本の間の移動は、選んだページを元の名前から直接、移動先の最終名へ移し、その後に残りを 1 回だけ詰める。** 今は
-  「並べた順で確定 → 移動 → 詰め直し」で、途中の番号が一度通常のページ名で現れる。同じボリュームではコピーと削除をやめて
-  `rename_no_replace` にする。大きい動画でもすぐ終わり、元を排他で開き直す段もなくなる。ボリュームが違うときだけ今の手順。
+  「並べた順で確定 → 移動 → 詰め直し」で、途中の番号が一度通常のページ名で現れる。同じボリュームとファイル ID を確認できる場合はコピーと削除をやめて
+  `rename_no_replace` にする。大きい動画でもすぐ終わり、元を排他で開き直す段もなくなる。ボリュームが違う、識別が取れない、または同じボリュームと確認できない場合は今の手順。
 - 途中の一時名は動画の拡張子を持たず、一覧にもサムネイルにも現れないので、失敗して巻き戻すときに読み手とぶつからない。
 - それでも巻き戻せなかったときは、今の journal が次の起動で直す。その場合は「もう一度保存」ではなく「mIV を再起動すると
   元に戻します」と知らせ、並べ替え画面からの保存を止める。
@@ -217,8 +188,9 @@ FS 変更の前に、名前が変わる・消える動画を 1 本ずつ排他 (
   (今のコードは逆操作の失敗の後も残りを続けるので、次の起動で入れ替えをやり直し得る。画像だけの本でも同じ)
 - 本の間の直接移動では、移動対象と復旧対象が同じファイルであることを確認できる情報を journal に残す。起動時の続行・巻き戻しで、
   同名の別ファイルを移動済みのページと見なさない。確認できない場合はそのファイルを変更せず、ログと通知を出す。既存の journal は
-  従来の手順で読み取れるようにする。大きい動画の全体のハッシュは取らない (識別の方法は実装の指示で決める)。
-- 削除用の一時フォルダは、専用の名前形式に厳密に一致するものを本棚直下でのみ内部項目と判断する。本の一覧、本棚の順序の
+  従来の手順で読み取れるようにする。直接改名では全体のハッシュを取らず、ボリューム番号とファイル ID を使う。
+  識別や同じボリュームであることを確認できない場合は、ハッシュによる照合を含む従来の MoveFile を使う。
+- 削除用の一時フォルダは、専用の名前形式 (`.miv-book-delete-` に小文字の標準 UUID が続く形) に厳密に一致するものを、場所を問わず内部項目と判断する。本の一覧、本棚の順序の
   読み書きと競合判定、本棚フォルダの通常走査・監視後の再走査、Remote・MCP、製本した本の判定で同じ除外規則を使う。削除の確定後は、
   物理削除の成否によらず元の本の削除として順序と設定を更新する。
 

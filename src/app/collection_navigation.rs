@@ -1299,7 +1299,7 @@ fn preflight_candidates(
                         )
                     };
                     if qualifies && !cancel.load(Ordering::Acquire) {
-                        super::folder_scan::scan_directory_with_books_root_cancel(
+                        super::folder_scan::scan_directory_with_visibility_cancel(
                             path,
                             tree_options
                                 .archive_policy
@@ -1308,7 +1308,6 @@ fn preflight_candidates(
                             show_hidden_files,
                             &tree_options.file_type_visibility,
                             Some(cancel.flag()),
-                            tree_options.books_root.as_deref(),
                         )
                         .ok()
                         .filter(|scan| {
@@ -1740,7 +1739,7 @@ impl App {
                     };
                     match resolved_kind {
                         CollectionResolvedKind::Folder => {
-                            super::folder_scan::scan_directory_with_books_root_cancel(
+                            super::folder_scan::scan_directory_with_visibility_cancel(
                                 &path,
                                 tree_options
                                     .archive_policy
@@ -1749,7 +1748,6 @@ impl App {
                                 show_hidden_files,
                                 &tree_options.file_type_visibility,
                                 Some(worker_cancel.flag()),
-                                tree_options.books_root.as_deref(),
                             )
                             .map(|mut scan| {
                                 super::folder_scan::collect_folder_listing_metadata_facts(&path, &mut scan, &duration_cache_dir, duration_wanted, page_count_fingerprint);

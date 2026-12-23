@@ -1120,7 +1120,9 @@ pub fn path_is_under_any(path: &Path, roots: &[PathBuf]) -> bool {
 }
 
 pub fn is_direct_book_folder(root: &Path, path: &Path) -> bool {
-    !crate::fs_entry::is_book_delete_staging_path(root, path)
+    !path
+        .file_name()
+        .is_some_and(crate::fs_entry::is_internal_app_entry_name)
         && path
             .parent()
             .is_some_and(|parent| crate::folder_tree::path_eq(parent, root))
@@ -1150,7 +1152,7 @@ pub(crate) fn list_book_paths_while(
             return Err("取り消しました".into());
         }
         let entry = entry.map_err(|_| "本棚を読み取れません")?;
-        if crate::fs_entry::is_book_delete_staging_path(root, &entry.path()) {
+        if crate::fs_entry::is_internal_app_entry_name(&entry.file_name()) {
             continue;
         }
         if entry
@@ -1189,7 +1191,7 @@ pub(crate) fn list_books_name_order(
     {
         let entry = entry.map_err(|e| format!("本棚の項目を読み取れません: {e}"))?;
         let path = entry.path();
-        if crate::fs_entry::is_book_delete_staging_path(root, &path) {
+        if crate::fs_entry::is_internal_app_entry_name(&entry.file_name()) {
             continue;
         }
         if !entry
@@ -1972,7 +1974,16 @@ pub(crate) fn transfer_pages_between_books_at(
         selected_original.iter().zip(&transfer_mappings).enumerate()
     {
         if kind == BookTransferKind::Move {
-            let identity = BookRenameIdentity::read(original)?;
+            let rename_identity = BookRenameIdentity::read(original).ok();
+            // MoveFile also requires a regular source. Keep that rejection
+            // before journaling when identification failed on a link/reparse entry.
+            // Missing or unreadable sources still reach BookFileIdentity below.
+            if rename_identity.is_none()
+                && fs::symlink_metadata(original)
+                    .is_ok_and(|metadata| !metadata.file_type().is_file())
+            {
+                return Err(format!("not a regular file: {}", original.display()));
+            }
             // Both books are direct children of this existing root. A target
             // directory may be a mount point, so use it when it already exists.
             let volume_anchor = if target_folder.exists() {
@@ -1980,7 +1991,9 @@ pub(crate) fn transfer_pages_between_books_at(
             } else {
                 &root
             };
-            if identity.is_same_volume(volume_anchor)? {
+            if let Some(identity) = direct_book_move_identity(rename_identity, |identity| {
+                identity.is_same_volume(volume_anchor)
+            }) {
                 filesystem_steps.push(BookFsStep::RenameFile {
                     from: original.clone(),
                     to: mapping.to.clone(),
@@ -2083,6 +2096,16 @@ pub(crate) fn transfer_pages_between_books_at(
         bookmark_migration_journal_id,
         metadata,
     }))
+}
+
+/// Prefer direct rename only when identification and the volume comparison work.
+/// Unsupported filesystems keep the released MoveFile path below the planner.
+fn direct_book_move_identity(
+    identity: Option<BookRenameIdentity>,
+    same_volume: impl FnOnce(&BookRenameIdentity) -> Result<bool, String>,
+) -> Option<BookRenameIdentity> {
+    let identity = identity?;
+    same_volume(&identity).ok()?.then_some(identity)
 }
 
 /// Called only after the journal's filesystem commit, on the structural worker.
@@ -4023,31 +4046,6 @@ fn page_number_from_name(name: &str) -> Option<usize> {
     (1..=MAX_BOOK_PAGES).contains(&value).then_some(value)
 }
 
-#[cfg(test)]
-fn is_supported_book_image_path(path: &Path) -> bool {
-    if crate::raw_format::is_raw_path(path) {
-        return true;
-    }
-    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-        return false;
-    };
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "jpg"
-            | "jpeg"
-            | "png"
-            | "webp"
-            | "bmp"
-            | "gif"
-            | "heic"
-            | "heif"
-            | "avif"
-            | "jxl"
-            | "tif"
-            | "tiff"
-    )
-}
-
 fn ensure_direct_book_target(root: &Path, path: &Path) -> Result<(), String> {
     if !is_direct_book_folder(root, path) {
         return Err(format!("本棚直下の本ではありません: {}", path.display()));
@@ -4863,10 +4861,13 @@ mod tests {
             Some("dng")
         );
         assert_eq!(fs::read(&pages[0]).unwrap(), fs::read(source).unwrap());
+        let inventory = temp.path().join("raw-extension-inventory");
+        fs::create_dir(&inventory).unwrap();
         for extension in crate::raw_format::RAW_EXTENSIONS {
-            assert!(is_supported_book_image_path(Path::new(&format!(
-                "0001_page.{extension}"
-            ))));
+            fs::write(inventory.join(format!("0001_page.{extension}")), b"raw").unwrap();
+        }
+        for entry in fs::read_dir(&inventory).unwrap() {
+            assert!(is_book_page_entry(&entry.unwrap()).unwrap());
         }
     }
 

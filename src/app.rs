@@ -14660,7 +14660,6 @@ impl ExternalRescanPending {
 /// ?????????????????????????
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ExternalRescanOptions {
-    pub(crate) books_root: Option<PathBuf>,
     pub(crate) file_type_visibility: crate::file_type_visibility::FileTypeVisibility,
     pub(crate) include_convertible_archives: bool,
     pub(crate) include_epub: bool,
@@ -30300,7 +30299,6 @@ impl App {
             return;
         }
         let scan_options = ExternalRescanOptions {
-            books_root: self.settings.book_root.clone(),
             file_type_visibility: self.settings.file_type_visibility.clone(),
             include_convertible_archives: !self
                 .settings
@@ -30388,7 +30386,6 @@ impl App {
         let rating_generation = self.rating_session_write_generation;
         let rating_path = crate::data_dir::get().join("rating.db");
         let ExternalRescanOptions {
-            books_root,
             file_type_visibility,
             include_convertible_archives,
             include_epub,
@@ -30424,14 +30421,13 @@ impl App {
                     );
                     let _ = sender.send(result);
                 }
-                let scan = folder_scan::scan_directory_with_books_root_cancel(
+                let scan = folder_scan::scan_directory_with_visibility_cancel(
                     &worker_folder,
                     include_convertible_archives,
                     include_epub,
                     show_hidden_files,
                     &file_type_visibility,
                     Some(&worker_cancel),
-                    books_root.as_deref(),
                 )
                 .ok()
                 .map(|mut scan| {
@@ -32862,7 +32858,6 @@ impl App {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let worker_path = candidate_source.to_path_buf();
-        let books_root = self.settings.book_root.clone();
         let repaint = self.edit_preview_repaint_ctx.clone();
         let include_convertible = !self.settings.archive_file_handling_ignores_convertible();
         let include_epub = !self.settings.epub_file_handling_ignores_epub();
@@ -32903,14 +32898,13 @@ impl App {
                 } else {
                     std::fs::metadata(&worker_path).and_then(|metadata| {
                         if metadata.is_dir() {
-                            let mut scan = folder_scan::scan_directory_with_books_root_cancel(
+                            let mut scan = folder_scan::scan_directory_with_visibility_cancel(
                                 &worker_path,
                                 include_convertible,
                                 include_epub,
                                 show_hidden,
                                 &file_type_visibility,
                                 Some(&worker_cancel),
-                                books_root.as_deref(),
                             )?;
                             folder_scan::collect_folder_listing_metadata_facts(
                                 &worker_path,
@@ -67050,7 +67044,7 @@ impl App {
             } else if let Some(o) = outcome.as_ref() {
                 if o.path.is_dir() {
                     let scan_t0 = std::time::Instant::now();
-                    let scan = folder_scan::scan_directory_with_books_root_cancel(
+                    let scan = folder_scan::scan_directory_with_visibility_cancel(
                         &o.path,
                         tree_opts
                             .archive_policy
@@ -67059,7 +67053,6 @@ impl App {
                         show_hidden_files,
                         &tree_opts.file_type_visibility,
                         Some(&cancel_w),
-                        tree_opts.books_root.as_deref(),
                     );
                     if crate::perf::is_enabled() {
                         let (folders, media, failed) = match scan.as_ref() {

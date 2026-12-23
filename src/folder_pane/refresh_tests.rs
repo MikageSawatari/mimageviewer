@@ -22,13 +22,10 @@ fn folder_pane_unresolved_drive_arrival_is_a_following_fallback_not_an_open_targ
     state.set_focus_tree_at_active();
     assert!(state.cursor_path().is_none());
     state.apply_drive_list(vec![p(r"C:\"), p(r"G:\")]);
-    state.sync_to_active(None, state.listing_options.clone());
+    state.sync_to_active(None, state.listing_options);
     assert_eq!(state.cursor_path(), Some(Path::new(r"C:\")));
     assert!(state.cursor_nav_target_if_moved().is_none());
-    state.sync_to_active(
-        Some(Path::new(r"G:\late\current")),
-        state.listing_options.clone(),
-    );
+    state.sync_to_active(Some(Path::new(r"G:\late\current")), state.listing_options);
     assert_eq!(state.selected_drive(), Some(Path::new(r"G:\")));
     assert_eq!(state.cursor_path(), Some(Path::new(r"G:\late\current")));
     assert!(state.selection.follows_active());
@@ -43,18 +40,18 @@ fn folder_pane_explicit_cursor_is_preserved_until_grid_navigation_changes_active
     state.active_path = Some(a.clone());
     state.active_key = Some(key_for(&a));
     state.set_cursor(b.clone());
-    state.sync_to_active(Some(&root), state.listing_options.clone());
+    state.sync_to_active(Some(&root), state.listing_options);
     assert_eq!(state.cursor_path(), Some(b.as_path()));
     state.set_focus_grid();
     state.set_focus_grid();
-    state.sync_to_active(Some(&root), state.listing_options.clone());
+    state.sync_to_active(Some(&root), state.listing_options);
     assert_eq!(
         state.cursor_path(),
         Some(b.as_path()),
         "focus loss alone must preserve the shown position"
     );
     assert_eq!(state.cursor_nav_target_if_moved(), Some(b));
-    state.sync_to_active(Some(&a), state.listing_options.clone());
+    state.sync_to_active(Some(&a), state.listing_options);
     assert_eq!(state.cursor_path(), Some(a.as_path()));
 }
 
@@ -64,15 +61,15 @@ fn folder_pane_explicit_drive_is_preserved_and_focus_loss_does_not_split_the_pai
     state.active_path = Some(p(r"C:\a"));
     state.active_key = Some(key_for(Path::new(r"C:\a")));
     state.select_drive(p(r"G:\"));
-    state.sync_to_active(Some(Path::new(r"C:\b")), state.listing_options.clone());
+    state.sync_to_active(Some(Path::new(r"C:\b")), state.listing_options);
     assert_eq!(state.selected_drive(), Some(Path::new(r"G:\")));
     assert_eq!(state.cursor_path(), Some(Path::new(r"G:\")));
     assert_eq!(state.cursor_nav_target_if_moved(), Some(p(r"G:\")));
     state.set_focus_grid();
-    state.sync_to_active(Some(Path::new(r"C:\b")), state.listing_options.clone());
+    state.sync_to_active(Some(Path::new(r"C:\b")), state.listing_options);
     assert_eq!(state.selected_drive(), Some(Path::new(r"G:\")));
     assert_eq!(state.cursor_path(), Some(Path::new(r"G:\")));
-    state.sync_to_active(Some(Path::new(r"C:\c")), state.listing_options.clone());
+    state.sync_to_active(Some(Path::new(r"C:\c")), state.listing_options);
     assert_eq!(state.selected_drive(), Some(Path::new(r"C:\")));
     assert_eq!(state.cursor_path(), Some(Path::new(r"C:\c")));
 }
@@ -91,7 +88,7 @@ fn folder_pane_expand_and_collapse_without_cursor_motion_are_explicit_choices() 
         state.set_focus_tree_at_active();
         state.handle_tree_key(key);
         assert!(!state.selection.follows_active());
-        state.sync_to_active(Some(&child), state.listing_options.clone());
+        state.sync_to_active(Some(&child), state.listing_options);
         assert_eq!(state.cursor_path(), Some(root.as_path()));
     }
 }
@@ -132,12 +129,12 @@ fn folder_pane_passive_cursor_repair_keeps_follow_origin_without_reviving_a_miss
     state.set_focus_tree_at_active();
     let reply = pending(&mut state, &root);
     reply
-        .send(Ok(listing(state.listing_options.clone(), vec![])))
+        .send(Ok(listing(state.listing_options, vec![])))
         .unwrap();
     state.poll_pending();
     assert_eq!(state.cursor_path(), Some(root.as_path()));
     assert!(state.selection.follows_active());
-    state.sync_to_active(Some(&active), state.listing_options.clone());
+    state.sync_to_active(Some(&active), state.listing_options);
     assert_eq!(state.cursor_path(), Some(root.as_path()));
     assert!(!state.nodes.contains_key(&key_for(&active)));
 }
@@ -167,7 +164,7 @@ fn pending(state: &mut FolderPaneState, path: &Path) -> Reply {
         FolderPaneScanPending {
             cancel: cancel.clone(),
             rx,
-            options: state.listing_options.clone(),
+            options: state.listing_options,
             kind: ScanKind::Listing,
         },
         FollowUp::None,
@@ -190,25 +187,16 @@ fn successful_refresh_prunes_only_missing_components_and_rejects_child_late_repl
         let child_tx = pending(&mut state, &aaa);
         if !parent_first {
             child_tx
-                .send(Ok(listing(
-                    state.listing_options.clone(),
-                    vec![aaa.join("late")],
-                )))
+                .send(Ok(listing(state.listing_options, vec![aaa.join("late")])))
                 .unwrap();
             state.poll_pending();
         }
         parent_tx
-            .send(Ok(listing(
-                state.listing_options.clone(),
-                vec![aaa2.clone()],
-            )))
+            .send(Ok(listing(state.listing_options, vec![aaa2.clone()])))
             .unwrap();
         if parent_first {
             child_tx
-                .send(Ok(listing(
-                    state.listing_options.clone(),
-                    vec![aaa.join("late")],
-                )))
+                .send(Ok(listing(state.listing_options, vec![aaa.join("late")])))
                 .unwrap();
         }
         state.poll_pending();
@@ -219,7 +207,7 @@ fn successful_refresh_prunes_only_missing_components_and_rejects_child_late_repl
         assert_eq!(state.cursor_path(), Some(root.as_path()));
         assert!(
             child_tx
-                .send(Ok(listing(state.listing_options.clone(), vec![])))
+                .send(Ok(listing(state.listing_options, vec![])))
                 .is_err()
         );
     }
@@ -231,11 +219,8 @@ fn dirty_after_send_and_repeated_dirty_coalesce_without_adopting_the_old_reply()
     let old = root.join("old");
     let mut state = synthetic_tree(&root, vec![old.clone()]);
     let tx = pending(&mut state, &root);
-    tx.send(Ok(listing(
-        state.listing_options.clone(),
-        vec![root.join("stale")],
-    )))
-    .unwrap();
+    tx.send(Ok(listing(state.listing_options, vec![root.join("stale")])))
+        .unwrap();
     for _ in 0..10 {
         state.observe_accepted_folder(&root);
     }
@@ -363,14 +348,14 @@ fn refresh_failure_disconnect_and_option_changes_keep_cache_and_do_not_retry_per
     let root = p(r"C:\");
     let mut state = synthetic_tree(&root, vec![root.join("old")]);
     let a = pending(&mut state, &root);
-    let mut options = state.listing_options.clone();
+    let mut options = state.listing_options;
     options.sort_order = FolderTreeSortOrder::NameDesc;
-    state.sync_to_active(None, options.clone());
-    assert!(a.send(Ok(listing(options.clone(), vec![]))).is_err());
+    state.sync_to_active(None, options);
+    assert!(a.send(Ok(listing(options, vec![]))).is_err());
     let b = pending(&mut state, &root);
     options.sort_order = FolderTreeSortOrder::NumericDesc;
-    state.sync_to_active(None, options.clone());
-    assert!(b.send(Ok(listing(options.clone(), vec![]))).is_err());
+    state.sync_to_active(None, options);
+    assert!(b.send(Ok(listing(options, vec![]))).is_err());
     let c = pending(&mut state, &root);
     c.send(Ok(listing(options, vec![root.join("latest")])))
         .unwrap();
@@ -390,7 +375,7 @@ fn sort_hidden_refresh_preserves_manual_expansion_cursor_and_cached_rows_until_s
     state.selection.position_mut().cursor = Some(manual.clone());
     state.cursor_scroll = FolderPaneCursorScroll::Idle;
     state.scan_backend = Some(Arc::new(|_, _, _, _| Err("not yet verified".into())));
-    let mut options = state.listing_options.clone();
+    let mut options = state.listing_options;
     options.sort_order = FolderTreeSortOrder::DateDesc;
     options.show_hidden_files = true;
     state.sync_to_active(Some(&active), options);
@@ -418,7 +403,7 @@ fn focus_active_does_not_clear_unrelated_explicit_collapses_and_manual_expansion
     state.set_focus_tree_at_active();
     assert!(state.user_collapsed.contains(&key_for(&b)));
     state.suspend_display();
-    state.sync_to_active(Some(&b), state.listing_options.clone());
+    state.sync_to_active(Some(&b), state.listing_options);
     assert!(state.user_expanded.contains(&key_for(&a)));
     assert!(state.user_expanded.contains(&key_for(&b)));
 }
@@ -474,17 +459,16 @@ fn active_change_rechecks_first_stale_ancestor_once_but_same_location_cannot_rev
     state.active_path = Some(work.clone());
     state.active_key = Some(key_for(&work));
     state.set_focus_tree_at_active();
-    state.sync_to_active(Some(&new), state.listing_options.clone());
+    state.sync_to_active(Some(&new), state.listing_options);
     assert!(matches!(
         state.nodes[&key_for(&data)].scan,
         NodeScan::Running(..)
     ));
     let tx = pending(&mut state, &data);
-    tx.send(Ok(listing(state.listing_options.clone(), vec![])))
-        .unwrap();
+    tx.send(Ok(listing(state.listing_options, vec![]))).unwrap();
     state.poll_pending();
     for _ in 0..10 {
-        state.sync_to_active(Some(&new), state.listing_options.clone());
+        state.sync_to_active(Some(&new), state.listing_options);
     }
     assert!(!state.nodes.contains_key(&key_for(&new)));
     assert!(!state.test_unverified(&data));
@@ -499,13 +483,10 @@ fn active_ancestor_reveal_continues_after_first_contradiction_has_been_rechecked
     let new = data.join("new");
     let mut state = synthetic_tree(&root, vec![data.clone()]);
     state.test_seed_listing(&data, vec![], true);
-    state.sync_to_active(Some(&new), state.listing_options.clone());
+    state.sync_to_active(Some(&new), state.listing_options);
     let tx = pending(&mut state, &data);
-    tx.send(Ok(listing(
-        state.listing_options.clone(),
-        vec![new.clone()],
-    )))
-    .unwrap();
+    tx.send(Ok(listing(state.listing_options, vec![new.clone()])))
+        .unwrap();
     state.poll_pending();
     assert!(
         state
@@ -526,7 +507,7 @@ fn hidden_membership_preserves_cached_branch_but_retires_its_running_scan() {
     tx.send(Ok(CachedListing::new(
         vec![],
         [key_for(&hidden)].into_iter().collect(),
-        state.listing_options.clone(),
+        state.listing_options,
     )))
     .unwrap();
     state.poll_pending();
@@ -535,7 +516,7 @@ fn hidden_membership_preserves_cached_branch_but_retires_its_running_scan() {
     assert!(!state.demand.contains(&key_for(&hidden)));
     assert!(
         child_tx
-            .send(Ok(listing(state.listing_options.clone(), vec![])))
+            .send(Ok(listing(state.listing_options, vec![])))
             .is_err()
     );
 }
@@ -555,8 +536,7 @@ fn collapse_drive_switch_and_suspend_cancel_private_receivers_only_in_the_pane()
             _ => state.suspend_display(),
         }
         assert!(
-            tx.send(Ok(listing(state.listing_options.clone(), vec![])))
-                .is_err(),
+            tx.send(Ok(listing(state.listing_options, vec![]))).is_err(),
             "{route}"
         );
         assert!(state.nodes.contains_key(&key_for(&branch)));
@@ -577,10 +557,7 @@ fn explicitly_collapsed_auto_ancestor_leaves_demand_and_cannot_retry_in_the_back
     state.selection.position_mut().cursor = Some(parent.clone());
     state.collapse_cursor();
     assert!(!state.demand.contains(&key_for(&parent)));
-    assert!(
-        tx.send(Ok(listing(state.listing_options.clone(), vec![])))
-            .is_err()
-    );
+    assert!(tx.send(Ok(listing(state.listing_options, vec![]))).is_err());
     for _ in 0..10 {
         state.reconcile_demand();
         assert!(!state.has_pending());
@@ -616,7 +593,7 @@ fn same_path_replacement_is_retrieved_by_reexpand_redisplay_or_explicit_reload()
                 state.reconcile_demand();
             }
             _ => {
-                state.reload_for_active(None, state.listing_options.clone());
+                state.reload_for_active(None, state.listing_options);
                 state.test_settle();
                 state.selection.position_mut().cursor = Some(root.to_path_buf());
                 state.expand_cursor();
@@ -684,7 +661,7 @@ fn keyboard_navigation_and_manual_reset_contract_are_preserved() {
     );
     state.test_seed_listing(&a, vec![], true);
     state.user_collapsed.insert(key_for(&b));
-    state.reload_for_active(Some(&a), state.listing_options.clone());
+    state.reload_for_active(Some(&a), state.listing_options);
     assert!(state.user_expanded.is_empty());
     assert!(state.user_collapsed.is_empty());
     assert_eq!(state.selection.position().cursor, Some(a));
@@ -705,7 +682,7 @@ fn hundreds_of_expanded_parents_queue_with_a_bounded_start_and_no_idle_work() {
         assert!(!state.has_pending());
     }
     state.scan_backend = Some(Arc::new(|_, options, _, _| {
-        Ok(ScanResult::Listing(listing(options.clone(), vec![])))
+        Ok(ScanResult::Listing(listing(options, vec![])))
     }));
     for branch in &branches {
         state.observe_accepted_folder(branch);
@@ -736,7 +713,7 @@ fn blocked_scan_runs_off_ui_and_cancel_hide_drive_and_other_inputs_return_withou
         tx.send(std::thread::current().id()).unwrap();
         e.wait();
         r.wait();
-        Ok(ScanResult::Listing(listing(options.clone(), vec![])))
+        Ok(ScanResult::Listing(listing(options, vec![])))
     }));
     state.observe_accepted_folder(&root);
     state.start_queued();

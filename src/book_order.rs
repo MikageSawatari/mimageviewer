@@ -420,7 +420,7 @@ fn directory_names(root: &Path) -> Result<(RootPresence, Vec<String>), String> {
     let mut names = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|error| format!("本棚の項目を読み取れません: {error}"))?;
-        if crate::fs_entry::is_book_delete_staging_path(root, &entry.path()) {
+        if crate::fs_entry::is_internal_app_entry_name(&entry.file_name()) {
             continue;
         }
         if entry

@@ -219,7 +219,6 @@ const SUBFOLDER_SORT_PROGRESS_INTERVAL: usize = 16_384;
 
 #[derive(Clone)]
 pub(crate) struct SubfolderExpansionOptions {
-    books_root: Option<PathBuf>,
     pub(crate) file_type_visibility: crate::file_type_visibility::FileTypeVisibility,
     skip_image_if_video_exists: bool,
     skip_duplicate_images: bool,
@@ -236,7 +235,6 @@ pub(crate) struct SubfolderExpansionOptions {
 impl From<&crate::settings::Settings> for SubfolderExpansionOptions {
     fn from(settings: &crate::settings::Settings) -> Self {
         Self {
-            books_root: settings.book_root.clone(),
             file_type_visibility: settings.file_type_visibility.clone(),
             skip_image_if_video_exists: settings.skip_image_if_video_exists,
             skip_duplicate_images: settings.skip_duplicate_images,
@@ -769,12 +767,6 @@ fn classify_snapshot_directory_into(
             }
         };
         if crate::fs_entry::is_internal_app_entry_name(&entry.file_name()) {
-            continue;
-        }
-        if crate::fs_entry::is_book_delete_staging_for_scan(
-            options.books_root.as_deref(),
-            &entry.path(),
-        ) {
             continue;
         }
         let file_type = match entry.file_type() {
@@ -4376,36 +4368,8 @@ mod tests {
         assert_eq!(relative_place_label(&root, Path::new(r"D:\outside")), None);
     }
 
-    #[test]
-    fn book_delete_staging_is_not_expanded_but_similar_user_folders_are() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("books");
-        let staging = ".miv-book-delete-83eba13c-8930-4db5-963f-00853373ead9";
-        let similar = ".miv-book-delete-holiday";
-        for name in [staging, similar] {
-            std::fs::create_dir_all(root.join(name)).unwrap();
-            std::fs::write(root.join(name).join("page.png"), b"image").unwrap();
-        }
-        let mut options = test_scan_options(false);
-        options.books_root = Some(root.clone());
-        let result = scan_test_root(&root, options);
-        assert!(
-            result
-                .entries
-                .iter()
-                .all(|entry| !entry.path.starts_with(root.join(staging)))
-        );
-        assert!(
-            result
-                .entries
-                .iter()
-                .any(|entry| entry.path.starts_with(root.join(similar)))
-        );
-    }
-
     fn test_scan_options(image_folder_books: bool) -> SubfolderExpansionOptions {
         SubfolderExpansionOptions {
-            books_root: None,
             file_type_visibility: Default::default(),
             skip_image_if_video_exists: false,
             skip_duplicate_images: false,
@@ -4872,7 +4836,6 @@ mod tests {
             root.clone(),
             vec![a.clone(), b.clone()],
             SubfolderExpansionOptions {
-                books_root: None,
                 file_type_visibility: Default::default(),
                 skip_image_if_video_exists: false,
                 skip_duplicate_images: false,
@@ -5263,7 +5226,6 @@ mod tests {
             };
         let mut media = vec![entry(a.clone(), 1, 10), entry(b.clone(), 2, 20)];
         let options = SubfolderExpansionOptions {
-            books_root: None,
             file_type_visibility: Default::default(),
             skip_image_if_video_exists: false,
             skip_duplicate_images: true,

@@ -4749,20 +4749,18 @@ impl App {
                     !self.settings.archive_file_handling_ignores_convertible();
                 let include_epub = !self.settings.epub_file_handling_ignores_epub();
                 let show_hidden = self.settings.show_hidden_files;
-                let books_root = self.settings.book_root.clone();
                 let (tx, rx) = mpsc::channel();
                 std::thread::Builder::new()
                     .name("smart-folder-child-scan".into())
                     .spawn(move || {
-                        let result = super::folder_scan::scan_directory_with_books_root_cancel(
-                            &worker_path,
-                            include_convertible,
-                            include_epub,
-                            show_hidden,
-                            &Default::default(),
-                            Some(&worker_cancel),
-                            books_root.as_deref(),
-                        );
+                        let result =
+                            super::folder_scan::scan_directory_with_convertible_archives_cancel(
+                                &worker_path,
+                                include_convertible,
+                                include_epub,
+                                show_hidden,
+                                Some(&worker_cancel),
+                            );
                         if !worker_cancel.load(Ordering::Relaxed) {
                             let _ = tx.send(result);
                         }
@@ -5642,7 +5640,6 @@ struct ActiveRule {
 
 #[derive(Clone)]
 struct SmartFolderScanOptions {
-    books_root: Option<PathBuf>,
     file_type_visibility: crate::file_type_visibility::FileTypeVisibility,
     show_hidden_files: bool,
     include_convertible_archives: bool,
@@ -5659,7 +5656,6 @@ struct SmartFolderScanOptions {
 impl From<&crate::settings::Settings> for SmartFolderScanOptions {
     fn from(settings: &crate::settings::Settings) -> Self {
         Self {
-            books_root: settings.book_root.clone(),
             file_type_visibility: settings.file_type_visibility.clone(),
             show_hidden_files: settings.show_hidden_files,
             include_convertible_archives: !settings.archive_file_handling_ignores_convertible(),
@@ -6032,12 +6028,6 @@ fn scan_one_directory(
             }
         };
         if crate::fs_entry::is_internal_app_entry_name(&entry.file_name()) {
-            continue;
-        }
-        if crate::fs_entry::is_book_delete_staging_for_scan(
-            options.books_root.as_deref(),
-            &entry.path(),
-        ) {
             continue;
         }
         if options
@@ -13522,47 +13512,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn book_delete_staging_is_not_scanned_as_a_smart_folder_child() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("books");
-        let staging = ".miv-book-delete-83eba13c-8930-4db5-963f-00853373ead9";
-        let similar = ".miv-book-delete-holiday";
-        for name in [staging, similar] {
-            std::fs::create_dir_all(root.join(name)).unwrap();
-            std::fs::write(root.join(name).join("page.png"), b"image").unwrap();
-        }
-        let mut definition = crate::settings::SmartFolderDefinition::new("books");
-        definition.rules.push(rule(
-            uuid::Uuid::new_v4(),
-            root.clone(),
-            true,
-            true,
-            Default::default(),
-        ));
-        let mut options = unfiltered_scan_options();
-        options.books_root = Some(root.clone());
-        options.show_hidden_files = true;
-        let result = run_test_scan(definition, options);
-        assert!(
-            result
-                .snapshot
-                .entries
-                .iter()
-                .all(|entry| !entry.path.starts_with(root.join(staging)))
-        );
-        assert!(
-            result
-                .snapshot
-                .entries
-                .iter()
-                .any(|entry| entry.path.starts_with(root.join(similar)))
-        );
-    }
-
     fn unfiltered_scan_options() -> SmartFolderScanOptions {
         SmartFolderScanOptions {
-            books_root: None,
             file_type_visibility: Default::default(),
             show_hidden_files: false,
             include_convertible_archives: true,

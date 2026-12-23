@@ -511,10 +511,6 @@ mod tests {
         let root = crate::data_dir::get();
         let shelf = root.join("shelf");
         std::fs::create_dir_all(shelf.join("Zulu")).unwrap();
-        std::fs::create_dir_all(
-            shelf.join(".miv-book-delete-83eba13c-8930-4db5-963f-00853373ead9"),
-        )
-        .unwrap();
         std::fs::create_dir_all(shelf.join("Alpha").join("nested")).unwrap();
         std::fs::write(shelf.join("Alpha").join("invalid.png"), b"not an image").unwrap();
         let favorite = crate::settings::FavoriteEntry::new("live favorite".into(), shelf.clone());

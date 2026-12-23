@@ -1,6 +1,59 @@
 use super::*;
 use rusqlite::{Connection, OptionalExtension, params};
 
+#[test]
+fn direct_move_requires_identity_and_confirmed_same_volume() {
+    let temp = tempfile::tempdir().unwrap();
+    let page = temp.path().join("page.mp4");
+    fs::write(&page, b"video").unwrap();
+    let identity = BookRenameIdentity::read(&page).unwrap();
+    assert_eq!(
+        direct_book_move_identity(Some(identity.clone()), |_| Ok(true)),
+        Some(identity.clone()),
+    );
+    assert!(direct_book_move_identity(None, |_| panic!("no identity to compare")).is_none());
+    assert!(direct_book_move_identity(Some(identity.clone()), |_| Ok(false)).is_none());
+    assert!(
+        direct_book_move_identity(Some(identity), |_| Err("FileIdInfo unsupported".into()))
+            .is_none()
+    );
+    assert_eq!(fs::read(&page).unwrap(), b"video");
+}
+
+#[cfg(windows)]
+#[test]
+fn move_file_link_is_rejected_before_fallback_journaling() {
+    let f = Fixture::new();
+    let target = f._temp.path().join("original.mp4");
+    fs::write(&target, b"video").unwrap();
+    let source = f.root.join("source");
+    fs::create_dir(&source).unwrap();
+    let link = source.join("0001_clip.mp4");
+    if std::os::windows::fs::symlink_file(&target, &link).is_err() {
+        return; // Creating links may require Developer Mode or elevation.
+    }
+    let error = transfer_pages_between_books_at(
+        &f.data,
+        f.root.clone(),
+        source,
+        vec![link.clone()],
+        vec![link.clone()],
+        "target".into(),
+        BookTransferKind::Move,
+    )
+    .unwrap_err();
+    assert!(error.contains("not a regular file"), "{error}");
+    f.assert_no_journal();
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"video");
+    assert!(!f.root.join("target").exists());
+}
+
 struct Fixture {
     _temp: tempfile::TempDir,
     root: PathBuf,
@@ -611,6 +664,9 @@ fn video_delete_leftover_is_committed_and_hidden_from_book_inventory() {
     );
     assert_eq!(fs::read(staging.join("0001_clip.mp4")).unwrap(), b"video");
     assert!(list_books(&f.root).unwrap().is_empty());
+    let similar = ".miv-book-delete-holiday";
+    fs::create_dir(f.root.join(similar)).unwrap();
+    assert_eq!(list_books(&f.root).unwrap()[0].name, similar);
     f.assert_metadata(&video, None);
     f.assert_bookmark(&video);
 }
