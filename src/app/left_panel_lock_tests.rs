@@ -738,7 +738,8 @@ fn deleted_bookmark_stays_after_navigation_until_tab_departure() {
         assert!(owner.requested.bookmark_retention.is_none());
         assert!(!owner.keep_set.contains(&0));
         assert!(matches!(owner.thumbnails[0], ThumbnailState::Evicted));
-        assert_eq!(owner.still_seek_thumbnail_pages, HashSet::from([2]));
+        // The real viewport draws no seek strip here, so it withdraws the seek pages itself.
+        assert!(owner.still_seek_thumbnail_pages.is_empty());
     });
 }
 

@@ -745,10 +745,10 @@ pub fn draw_music_timeline(
         // 時間ラベルは波形左端 (graph_rect.left) の直左に右寄せで描く。左 gutter が広くても
         // ラベルが波形に隣接して読みやすく、seek 帯 (graph_rect) には食い込まない。
         painter.text(
-            egui::pos2(graph_rect.min.x - 6.0, row_rect.center().y),
+            egui::pos2(graph_rect.min.x - TIMELINE_LABEL_GAP, row_rect.center().y),
             egui::Align2::RIGHT_CENTER,
             format_time(row_start),
-            egui::FontId::monospace(12.0),
+            egui::FontId::monospace(TIMELINE_LABEL_FONT),
             text_color,
         );
         draw_beat_grid(&painter, row_rect, row_start, row_secs, analysis);
@@ -2392,6 +2392,22 @@ fn color_with_alpha(color: egui::Color32, alpha: u8) -> egui::Color32 {
 }
 
 /// タイムライン行ラベル / ホバー用の時刻整形 (h:mm:ss / m:ss)。
+const TIMELINE_LABEL_GAP: f32 = 6.0;
+const TIMELINE_LABEL_FONT: f32 = 12.0;
+
+/// Width that keeps the longest time label of a track inside the left label column.
+pub(crate) fn music_timeline_label_column_width(painter: &egui::Painter, duration: f64) -> f32 {
+    painter
+        .layout_no_wrap(
+            format_time(duration),
+            egui::FontId::monospace(TIMELINE_LABEL_FONT),
+            egui::Color32::WHITE,
+        )
+        .size()
+        .x
+        + TIMELINE_LABEL_GAP * 2.0
+}
+
 fn format_time(secs: f64) -> String {
     if !secs.is_finite() {
         return "--:--".to_string();

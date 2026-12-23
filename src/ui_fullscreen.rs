@@ -68616,6 +68616,27 @@ impl App {
         // ことでその誤爆を防ぐ (トリガ自体は 5% のまま = パネルの開けやすさをウィンドウモードでも
         // 維持)。gutter (= 5%+3% = 8%) は最低 8px。
         let content_gutter = music_visualization_side_margin(content_rect.width());
+        // x 軸幅は player duration を優先。まだ 0 (player 未 open) の間は probe → 解析結果の
+        // duration で全幅を安定させる (Codex P2: progressive ロード中に幅が 0→伸びるのを防ぐ)。
+        let timeline_dur = if dur > 0.0 {
+            dur
+        } else {
+            self.music_probe
+                .as_ref()
+                .map(|p| p.duration_secs)
+                .filter(|d| *d > 0.0)
+                .or_else(|| self.music_analysis.as_ref().map(|a| a.stream.duration_secs))
+                .unwrap_or(0.0)
+        };
+        // 左を固定すると中央の幅と一緒に左 gutter も縮むので、時刻ラベルが入る幅は残す。
+        let left_gutter = if left_locked {
+            content_gutter.max(crate::ui_music_timeline::music_timeline_label_column_width(
+                &painter,
+                timeline_dur,
+            ))
+        } else {
+            content_gutter
+        };
 
         // 中央領域の下端に MIDI 半音 spectrum + ピッチ鍵盤 (Inc 4) の帯を確保する。残りが
         // タイムライン (or 解析中アイコン) の領域。縦窓が短いときに spectrum が timeline を
@@ -68640,10 +68661,7 @@ impl App {
         let music_shell_active = false;
         let show_spectrum = spectrum_h >= MUSIC_SPECTRUM_MIN_H && !music_shell_active;
         let spectrum_rect = egui::Rect::from_min_max(
-            egui::pos2(
-                content_rect.left() + content_gutter,
-                band_bottom - spectrum_h,
-            ),
+            egui::pos2(content_rect.left() + left_gutter, band_bottom - spectrum_h),
             egui::pos2(content_rect.right() - content_gutter, band_bottom),
         );
         let central_bottom = if show_spectrum {
@@ -68653,7 +68671,7 @@ impl App {
         };
         let central_rect = egui::Rect::from_min_max(
             egui::pos2(
-                content_rect.left() + content_gutter,
+                content_rect.left() + left_gutter,
                 (band_top + 20.0).min(central_bottom - 1.0),
             ),
             egui::pos2(content_rect.right() - content_gutter, central_bottom),
@@ -68844,7 +68862,7 @@ impl App {
             // 子 UI は常に DARK visuals (フルスクリーン内は黒背景ベース統一)。
             // 時間ラベル (0:30 等) は左 gutter (パネルトリガ帯 = seek 不要領域) に載せるため、子 UI を
             // **左 gutter ぶん広げる** (右は central_rect のまま)。draw_music_timeline に
-            // label_w=content_gutter を渡すと波形左端が central_rect.left に揃い (spectrum と同じ)、
+            // label_w=left_gutter を渡すと波形左端が central_rect.left に揃い (spectrum と同じ)、
             // 旧 56px ラベル列ぶん波形が広がる (実機 FB 2026-07)。
             let timeline_rect = egui::Rect::from_min_max(
                 egui::pos2(content_rect.left(), central_rect.top()),
@@ -68878,17 +68896,6 @@ impl App {
             let row_secs = self.music_timeline_row_secs;
             let analysis_version = self.music_analysis_version;
             let analysis = self.music_analysis.as_ref().unwrap();
-            // x 軸幅は player duration を優先。まだ 0 (player 未 open) の間は probe → 解析結果の
-            // duration で全幅を安定させる (Codex P2: progressive ロード中に幅が 0→伸びるのを防ぐ)。
-            let timeline_dur = if dur > 0.0 {
-                dur
-            } else {
-                self.music_probe
-                    .as_ref()
-                    .map(|p| p.duration_secs)
-                    .filter(|d| *d > 0.0)
-                    .unwrap_or_else(|| analysis.stream.duration_secs)
-            };
             if self.music_timeline_reanchor_playhead_once {
                 self.music_timeline_reanchor_playhead_once = false;
                 if let Some(target_offset) =
@@ -68961,7 +68968,7 @@ impl App {
                         cache,
                         row_secs,
                         dark,
-                        content_gutter,
+                        left_gutter,
                         self.settings.music_note_color_scheme,
                     );
                 });
