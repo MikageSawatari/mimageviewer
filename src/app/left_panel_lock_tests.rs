@@ -233,6 +233,7 @@ fn bookmark_transient_then_lock_unlock_and_close_button_retires_at_render() {
     use crate::ui_adjustment_panel::left_panel_lock_1148_tests::{click_lock, draw_frame};
     use crate::ui_helpers::LeftPanelPresentation::{Locked, Transient};
     let ctx = egui::Context::default();
+    crate::ui_fullscreen::install_fs_navigator_input_tracking(&ctx);
     crate::ui_fonts::configure_fonts(&ctx);
     let mut app = setup_app();
     install(&mut app);
@@ -286,6 +287,7 @@ fn bookmark_empty_book_and_sibling_tab_change_retire_at_render() {
     use crate::ui_adjustment_panel::left_panel_lock_1148_tests::draw_frame;
     use crate::ui_helpers::LeftPanelPresentation::Locked;
     let ctx = egui::Context::default();
+    crate::ui_fullscreen::install_fs_navigator_input_tracking(&ctx);
     crate::ui_fonts::configure_fonts(&ctx);
     let mut app = setup_app();
     install(&mut app);
@@ -485,6 +487,7 @@ fn detached_locked_bookmark_rows_accumulate_only_within_the_current_book() {
     use crate::ui_adjustment_panel::left_panel_lock_1148_tests::draw_frame;
     use crate::ui_helpers::LeftPanelPresentation::Locked;
     let ctx = egui::Context::default();
+    crate::ui_fullscreen::install_fs_navigator_input_tracking(&ctx);
     crate::ui_fonts::configure_fonts(&ctx);
     let mut app = setup_app();
     install(&mut app);
@@ -691,6 +694,7 @@ fn deleted_bookmark_stays_after_navigation_until_tab_departure() {
     use crate::ui_adjustment_panel::left_panel_lock_1148_tests::draw_frame;
     use crate::ui_helpers::LeftPanelPresentation::Locked;
     let ctx = egui::Context::default();
+    crate::ui_fullscreen::install_fs_navigator_input_tracking(&ctx);
     crate::ui_fonts::configure_fonts(&ctx);
     let mut app = setup_app();
     let (service, _events) =
@@ -745,6 +749,7 @@ fn unlocked_retained_bookmark_addition_survives_detached_seek_until_panel_close(
     use crate::ui_adjustment_panel::left_panel_lock_1148_tests::{click_lock, draw_frame};
     use crate::ui_helpers::LeftPanelPresentation::{Locked, Transient};
     let ctx = egui::Context::default();
+    crate::ui_fullscreen::install_fs_navigator_input_tracking(&ctx);
     crate::ui_fonts::configure_fonts(&ctx);
     let mut app = setup_app();
     let (service, events) =

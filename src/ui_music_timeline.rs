@@ -168,6 +168,57 @@ impl TimelineTextureCacheKey {
 }
 
 impl TimelineTextureCache {
+    /// Seed PNG fixtures with the production row rasterizer after the actual
+    /// view has resolved its cache key. No worker timing or repaint wait is used.
+    #[cfg(all(test, windows))]
+    pub(crate) fn seed_snapshot_rows_for_test(
+        &mut self,
+        ctx: &egui::Context,
+        analysis: &TimelineAnalysis,
+        bass: Option<&TimelineBassTrack>,
+        row_secs: f64,
+        scheme: MusicNoteColorScheme,
+    ) {
+        let key = self
+            .key
+            .expect("actual music timeline must resolve its layout");
+        self.cancel_worker();
+        for row in 0..key.rows {
+            if self.pending[row].is_none() || self.row_is_fresh(row, key) {
+                continue;
+            }
+            let row_start = row as f64 * row_secs;
+            let (start, end) = timeline_bins_window_range(&analysis.bins, row_start, row_secs);
+            let (image, represented_bins, bass_hints) = render_timeline_row_with_hints(
+                row_start,
+                row_secs,
+                &analysis.bins[start..end],
+                bass,
+                None,
+                key.width_px,
+                key.waveform_h_px,
+                key.gap_px,
+                key.metrics_h_px,
+                key.dark,
+                scheme,
+            );
+            assert!(represented_bins > 0, "snapshot waveform must contain data");
+            self.rows[row] = Some(TimelineRowTexture {
+                key,
+                row_version: self.row_versions[row],
+                texture: ctx.load_texture(
+                    format!("music-left-lock-snapshot-row-{row}"),
+                    image,
+                    egui::TextureOptions::LINEAR,
+                ),
+                represented_bins,
+                bass_hints,
+            });
+            self.pending[row] = None;
+        }
+        assert!(self.rows.iter().any(Option::is_some));
+    }
+
     /// キャッシュを丸ごと破棄してワーカーを止める。開くファイルが変わったときに呼ぶ。
     pub fn clear(&mut self) {
         self.cancel_worker();

@@ -41,7 +41,7 @@ fn music_click_1211_button(pos: egui::Pos2, down: bool, touch: bool) -> Vec<egui
     events
 }
 
-fn music_click_1211_fixture(
+pub(super) fn music_click_1211_fixture(
     video_audio: bool,
     locked: bool,
 ) -> (crate::app::AppTestEnvForTest, egui::Context) {

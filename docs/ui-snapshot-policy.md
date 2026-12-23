@@ -1,3 +1,23 @@
+§1.1148 音楽・動画の左右固定 (2026-12-23、PNG生成・比較待ち)
+
+利用者の明示指定により、音楽は App 全体を避ける通常方針の例外とし、
+`src/ui_fullscreen/left_panel_lock_snapshot_tests.rs` で既存の音楽入力テストの App fixture と
+実際の `draw_fs_music_view` を使う。切断済みプレーヤー・架空の曲パス・固定の曲情報・
+ブックマーク・解析結果を渡す。実音源のデコードは起動しない。
+波形は実描画が決めたキャッシュ寸法で本番の行ラスタ関数を使って準備し、
+スペクトラムは合成音から本番の解析関数で作る。worker の完了待ちや追加 repaint は足さない。
+旧 `music_left_panel_lock_{only,both,narrow}_dark` の手描き模型は取り除く。
+
+新しい音楽 PNG は `music_left_lock_{only,both,narrow_both,small_screen,scale200}` と
+`music_left_unlocked_transient`。動画は `left_panel_lock_native_{left,both,narrow,small_screen,scale200,transient}`。
+動画は左右欄・上バー・呼び出しバーの本番 renderer と既存の下バー操作部 fixture を使い、
+映像は明るい 4:3 の模様で代用する。下バー背景とシークバーの塗りは本体内に直接書かれ単体関数がないため、既存 fixture の矩形を使う。
+いずれも暗色、各テスト 1 枚。小画面は 1093×614 pt、200% は 640×360 pt (1280×720 px)。
+条件・テスト名の全一覧は [設計 §9](fullscreen-left-panel-lock-plan.md#9-テスト) を参照。
+音楽は既存の lib snapshot モジュールの規則、動画は `left_panel_lock_native_snapshot_` の規則で GPU group に登録する。
+製品コードの挙動は変更していない。実装担当は cargo・PNG の生成/比較を実施していない。
+検証担当が共有 runner で生成し、配置・鍵・波形とスペクトラム・上下バーを目視して、更新なしの比較を行う。
+
 §1.1124 段 A (2026-12-20、PNG生成・比較待ち)
 
 `tests/ui_snapshot.rs::help_ask_results_small_screen` を追加する。

@@ -139,7 +139,7 @@ fn still_left_lock_real_wheel_changes_scene_and_releases_the_band_next_frame() {
                 events,
                 ..Default::default()
             },
-            |ui| app.render_fullscreen_viewport(ui),
+            |ui| crate::test_ui::full_viewport_ui(ui, |ui| app.render_fullscreen_viewport(ui)),
         )
         .drop_without_applying_deltas();
     };
@@ -151,7 +151,8 @@ fn still_left_lock_real_wheel_changes_scene_and_releases_the_band_next_frame() {
             .transform
             .viewport_rect
             .left()
-            > full.left()
+            > full.left(),
+        "wheel source=Static, left_locked=true: the initial frame must reserve the left band"
     );
     draw(
         &mut app,
@@ -169,7 +170,7 @@ fn still_left_lock_real_wheel_changes_scene_and_releases_the_band_next_frame() {
     assert_eq!(
         app.fullscreen_idx,
         Some(1),
-        "the production wheel handler must change the scene"
+        "wheel source=Static, target=Animated, left_locked=true: the production handler must change the scene"
     );
     draw(&mut app, vec![]);
     assert_eq!(
@@ -179,7 +180,8 @@ fn still_left_lock_real_wheel_changes_scene_and_releases_the_band_next_frame() {
             .transform
             .viewport_rect
             .left(),
-        full.left()
+        full.left(),
+        "wheel target=Animated, left_locked=true: the actual full viewport must release its left band"
     );
 }
 
@@ -1021,10 +1023,38 @@ fn still_left_lock_touch_unlock_on_opposite_edit_page_consumes_outside_page_tap(
     toggle_still_touch_chrome_latch(&ctx, 0, opened);
     draw_frame(&ctx, &mut app, Presentation::Locked, vec![]);
     click_lock(&ctx, &mut app, Presentation::Locked);
-    assert!(!app.fs_info_panel.left_locked);
-    assert_eq!(app.adjustment_mode, Open::ByTouchHandle);
+    assert!(
+        !app.fs_info_panel.left_locked,
+        "touch=true, mode=ClickToShow, edit=Right: unlock"
+    );
+    assert_eq!(
+        app.adjustment_mode,
+        Open::ByTouchHandle,
+        "touch=true, mode=ClickToShow, edit=Right: unlock owner"
+    );
     let pos = egui::pos2(1100.0, 400.0); // PageSide, outside both panels and bars.
     for phase in [egui::TouchPhase::Start, egui::TouchPhase::End] {
+        // Match egui-winit's exact primary-pointer mirror, as in the existing
+        // outside_touch_tap_* regression. Raw Touch alone cannot complete it.
+        let mut events = vec![egui::Event::Touch {
+            device_id: egui::TouchDeviceId(1148),
+            id: egui::TouchId(1),
+            phase,
+            pos,
+            force: None,
+        }];
+        if phase == egui::TouchPhase::Start {
+            events.push(egui::Event::PointerMoved(pos));
+        }
+        events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: phase == egui::TouchPhase::Start,
+            modifiers: egui::Modifiers::NONE,
+        });
+        if phase == egui::TouchPhase::End {
+            events.push(egui::Event::PointerGone);
+        }
         app.frame_counter += 1;
         ctx.run_ui(
             egui::RawInput {
@@ -1032,24 +1062,25 @@ fn still_left_lock_touch_unlock_on_opposite_edit_page_consumes_outside_page_tap(
                     egui::Pos2::ZERO,
                     egui::vec2(1200.0, 800.0),
                 )),
-                events: vec![egui::Event::Touch {
-                    device_id: egui::TouchDeviceId(1148),
-                    id: egui::TouchId(1),
-                    phase,
-                    pos,
-                    force: None,
-                }],
+                events,
                 ..Default::default()
             },
             |ui| app.render_fullscreen_viewport(ui),
         )
         .drop_without_applying_deltas();
     }
-    assert_eq!(app.adjustment_mode, Open::Closed);
+    assert_eq!(
+        app.adjustment_mode,
+        Open::Closed,
+        "touch=true, mode=ClickToShow, edit=Right: outside PageSide tap must dismiss"
+    );
     assert_eq!(
         app.fullscreen_idx,
         Some(0),
-        "the dismissal tap must not turn the spread"
+        "touch=true, mode=ClickToShow, edit=Right: dismissal must not turn the spread"
     );
-    assert!(app.fs_nav_holdover_for_draw().is_none());
+    assert!(
+        app.fs_nav_holdover_for_draw().is_none(),
+        "touch=true, mode=ClickToShow, edit=Right: dismissal must not start navigation"
+    );
 }

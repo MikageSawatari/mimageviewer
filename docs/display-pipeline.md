@@ -1958,7 +1958,9 @@ wheel/click proposal にもその幾何を保持する。右情報パネルの�
 `App::fullscreen_info_panel_visible_for_idx` が有効なロックを反映して
 `FullscreenInfoPanelState::visible` から取得し、ホイールとクリックで共有する。
 ロックだけで表示している右パネルもクリックを受け持ち、左クリックで背面のページを送らない。
-左補正パネルは `adjustment_mode.is_open()` が表示状態の正本で、別のロックはない。
+左パネルは一時表示 (`adjustment_mode.is_open()`) と固定 (`fs_info_panel.left_locked`) の 2 つの理由で見える。
+描画・確保・当たり判定は `App::still_left_panel_presentation_for_rect` の答え (見えない / 一時 / 固定) を読み、
+`adjustment_mode` だけで見えているかを判断しない ([設計](fullscreen-left-panel-lock-plan.md))。
 これ以外の左クリックの除外範囲は維持する。
 右は egui の `released_buttons_with_click_counts` のクリック成立情報を対応する release に結び付け、
 `apply_fs_secondary_input` で確定した ShortTap（コマンドなし）だけをパネルへ渡す。
