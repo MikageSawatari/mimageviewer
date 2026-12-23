@@ -386,6 +386,7 @@ fn left_panel_lock_1148_tab_click_withdraws_the_bookmark_consumer() {
     app.ensure_bookmark_panel_thumbnails(&[0]);
     assert!(app.keep_set.contains(&0));
     let ctx = egui::Context::default();
+    crate::ui_fullscreen::install_fs_navigator_input_tracking(&ctx);
     crate::ui_fonts::configure_fonts(&ctx);
     draw_frame(&ctx, &mut app, LeftPanelPresentation::Locked, vec![]);
     let pos = left_panel_header_layout(
