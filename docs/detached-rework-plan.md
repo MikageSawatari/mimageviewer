@@ -1464,6 +1464,40 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-24: §1.1259 準備中の別ウィンドウの書庫変換窓 (確認待ち)
+
+範囲は `App::service_mounted_document_open_dialogs` に書庫変換の描画を加え、
+本文側の個別呼び出しを削る2行の製品コード変更。mounted context の文書 open の窓
+（書庫変換・EPUB 変換・PDF password）を、本文の有無によらない同じ入口で描く。
+準備中の loading shell / holdover と backstop は既にこの入口を呼ぶが、書庫だけが
+本文の `fullscreen_idx` に依存していたため、所有 viewport に窓が描かれなかった。
+描画責任の欠落を既存の共通境界で直すもので、症状パッチを加える変更ではない。
+構造的修正としての合意は確認待ち。
+
+触れた viewport 経路は loading shell・holdover・backstop・非 embedded 本文からの
+mounted dialog 呼び出し。`archive_convert_dialog_viewport()` の所有 context 判定、
+`fullscreen_idx`・`embedded`・生存/描画済み述語の条件は変更しない。
+ROOT の結果回収 `service_archive_convert` と既存の ROOT 直接描画は維持する。
+書庫変換は App に一つのままで、`ContextAsyncOwner` への登録、新しい状態・bool・
+Option・pending、遅延・再試行・追加 repaint・reset・fallback は加えない。
+既存のモーダル受付で組み合わせを制限し、取消の新しい調停機構も作らない。
+
+静的な呼び出し監査: loading shell / holdover は分岐末尾で return、本文は
+`fullscreen_idx` がある場合の `!embedded` 内、backstop は同 frame 描画済みなら return。
+ROOT は通常の `render_main_conversion_dialogs` または early-return ごとの直接描画。
+`external_view_dialog.rs` の mounted 呼び出し2か所はテストで、直接描画と同 pass に
+重ねていない。描画先の不一致は既存の `archive_convert_dialog_viewport()` で除外する。
+
+`archive_modal_1078_tests.rs::section1259` に immediate viewport の描画先/回数、
+実際の detached open の確認/変換中/password/error、確認・取消ボタン、shell の
+Esc/viewport close と dialog 自身の×、主一覧と履歴の保持、二重終端、主/別窓の受付競合と再受付、
+本文ありの主/別窓 modal の回帰を追加した。worker transport と段階だけを固定し、
+実際の要求 owner と既存の終端を使う。描画回数は Window の source label を数え、
+loading canvas のパス表示では成功しない形にした。
+利用者の指示で cargo（fmt を含む）・製品起動・ビルド・テスト実行は行っていない。
+コンパイル、RED/GREEN、実機、独立レビューは未確認。
+関連 nextest filter は `test(section1259) | test(section1078) | test(section1463) | test(section1936)`。
+
 ### 2026-12-23: §1.1247 動画タッチ中の静止マウス通知 (実機未確認・レビュー待ち)
 
 正本 `video-touch-pointer-1247-plan.md` §3 に従い、共用の動画 overlay の MouseMove 入口と
