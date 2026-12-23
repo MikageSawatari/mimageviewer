@@ -1,8 +1,6 @@
 use super::*;
 use crate::app::{AppTestEnvForTest, setup_app_for_test};
-use egui_kittest::kittest::Queryable;
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use egui_kittest::{Harness, kittest::Queryable};
 use std::time::{Duration, Instant};
 
 fn fixture() -> AppTestEnvForTest {
@@ -43,6 +41,78 @@ fn rating_changed(app: &mut App, ctx: &egui::Context) {
     );
 }
 
+enum FilterBar {
+    Toolbar,
+    Facet,
+}
+
+struct FilterBarState {
+    app: AppTestEnvForTest,
+    passes: usize,
+}
+
+fn filter_bar_harness(
+    mut app: AppTestEnvForTest,
+    bar: FilterBar,
+) -> Harness<'static, FilterBarState> {
+    use crate::settings::ToolbarSectionId as TS;
+    for &section in TS::default_order() {
+        set_toolbar_section_visible(&mut app.settings, section, section == TS::Rating);
+    }
+    app.settings.toolbar_section_order = vec![TS::Rating];
+    app.settings.show_toolbar_facet_filter = true;
+    app.settings.show_facet_sort = false;
+    crate::test_ui::builder()
+        .with_size(egui::vec2(1800.0, 900.0))
+        .with_context_setup(|ctx| {
+            crate::ui_fonts::configure_fonts(ctx);
+            ctx.options_mut(|options| options.max_passes = 1.try_into().unwrap());
+        })
+        .build_ui_state(
+            move |root, state: &mut FilterBarState| {
+                crate::test_ui::full_viewport_ui(root, |root| match bar {
+                    FilterBar::Toolbar => {
+                        state.app.render_toolbar(root);
+                    }
+                    FilterBar::Facet => {
+                        state.app.render_facet_filter_bar(root);
+                    }
+                });
+                state.passes += 1;
+            },
+            FilterBarState { app, passes: 0 },
+        )
+}
+
+fn click_in_single_pass_steps(harness: &mut Harness<'_, FilterBarState>, label: &str) {
+    let pos = harness.get_by_label(label).rect().center();
+    // Node::click queues three events, and Harness::step processes each in its own
+    // frame. Supply each edge ourselves so the release is exactly one UI pass.
+    let events = [
+        egui::Event::PointerMoved(pos),
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ];
+    for event in events {
+        let passes = harness.state().passes;
+        harness.input_mut().events = vec![event];
+        harness.step();
+        assert_eq!(harness.state().passes, passes + 1);
+        assert_eq!(harness.output().platform_output.num_completed_passes, 1);
+    }
+    // Callers inspect the state immediately, without a settling frame or scan poll.
+}
+
 #[test]
 fn toolbar_rating_click_keeps_color_in_same_pass() {
     let mut app = fixture();
@@ -51,24 +121,16 @@ fn toolbar_rating_click_keeps_color_in_same_pass() {
     app.ensure_color_scan_for_current_scope(&ctx);
     finish_scan(&mut app, &ctx);
     assert_eq!(app.visible_indices, vec![0, 2]);
-    let app = Rc::new(RefCell::new(app));
-    let render = Rc::clone(&app);
-    let fonts = Cell::new(false);
-    let mut harness = crate::test_ui::builder()
-        .with_size(egui::vec2(1800.0, 900.0))
-        .build_ui(move |root| {
-            if !fonts.replace(true) {
-                crate::ui_fonts::configure_fonts(root.ctx());
-                root.ctx().request_repaint();
-                return;
-            }
-            render.borrow_mut().render_toolbar(root);
-        });
-    harness.run();
-    harness.get_by_label(&rating_button_label(3)).click();
-    harness.run();
-    assert_eq!(app.borrow().visible_indices, vec![0]);
-    assert!(app.borrow().color_filter.applied_scope_signature.is_some());
+    let mut harness = filter_bar_harness(app, FilterBar::Toolbar);
+    click_in_single_pass_steps(&mut harness, &rating_button_label(3));
+    let app = &harness.state().app;
+    assert_eq!(
+        app.settings.rating_filter,
+        [false, false, false, false, false, true]
+    );
+    assert_eq!(app.visible_indices, vec![0]);
+    assert!(app.color_filter.enabled);
+    assert!(app.color_filter.applied_scope_signature.is_some());
 }
 
 #[test]
@@ -99,9 +161,16 @@ fn suppression_badge_restore_keeps_color_and_rating() {
     app.ensure_color_scan_for_current_scope(&ctx);
     finish_scan(&mut app, &ctx);
     assert_eq!(app.visible_indices, vec![0, 2]);
-    assert!(app.restore_rating_filter_suppression());
-    rating_changed(&mut app, &ctx);
+    let mut harness = filter_bar_harness(app, FilterBar::Toolbar);
+    click_in_single_pass_steps(&mut harness, "★一時解除中");
+    let app = &harness.state().app;
+    assert!(app.rating_filter_suppressed_at.is_none());
+    assert_eq!(
+        app.settings.rating_filter,
+        [false, false, false, false, false, true]
+    );
     assert_eq!(app.visible_indices, vec![0]);
+    assert!(app.color_filter.enabled);
     assert!(app.color_filter.applied_scope_signature.is_some());
 }
 
@@ -112,15 +181,13 @@ fn clear_all_removes_rating_and_color_together() {
     app.settings.rating_filter = [false, false, false, false, false, true];
     rating_changed(&mut app, &ctx);
     finish_scan(&mut app, &ctx);
-    app.settings.rating_filter = crate::settings::default_rating_filter();
-    app.color_filter.clear_filter();
-    app.finish_listing_filter_changes(
-        &ctx,
-        ListingFilterChanges {
-            rating: true,
-            color: true,
-            ..Default::default()
-        },
+    assert_eq!(app.visible_indices, vec![0]);
+    let mut harness = filter_bar_harness(app, FilterBar::Facet);
+    click_in_single_pass_steps(&mut harness, "全解除");
+    let app = &harness.state().app;
+    assert_eq!(
+        app.settings.rating_filter,
+        crate::settings::default_rating_filter()
     );
     assert_eq!(app.visible_indices, vec![0, 1, 2]);
     assert!(!app.color_filter.enabled);
