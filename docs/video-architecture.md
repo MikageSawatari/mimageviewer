@@ -3337,21 +3337,23 @@ reflection を保持するため、4 回転と反転の全 8 orientation を表�
 
 `present()` は毎フレームの先頭でフレーム実寸・SAR・orientation を見て分岐する:
 
-- **解像度不変** (`present_reusing_surface`): 既存の `swap_chain` / `backbuffer` をそのまま
+- **表示面の寸法と種類がともに不変** (`present_reusing_surface`): 既存の `swap_chain` / `backbuffer` をそのまま
   再利用。SAR / orientation だけ変わった場合は `update_video_visual_transform` で transform を
   作り直す (swap chain content は正しいので中間状態は生じない)。
-- **解像度変更** (`present_with_surface_swap`): **新しい video swap chain を別途生成し、
+- **表示面の寸法か種類が変わったとき** (`present_with_surface_swap`): **新しい video swap chain を別途生成し、
   原子的に差し替える**。手順:
   1. `create_video_swap_chain` で新 swap chain + backbuffer を生成 (まだ visual には繋がない)。
   2. 最初の正しいフレームを新 backbuffer へ copy。
-  3. 新 swap chain を `Present` (= 新 swap chain は「正しいフレーム投入済み」状態)。
-  4. `_video_visual.SetContent(新 swap chain)` + `SetTransform2(新 transform)` を
+  3. GPU がそのフレームを**描き終えるのを待つ** (`IDXGIDevice2::EnqueueSetEvent`、上限 300 ms)。
+     待つ間は旧 swap chain が付いたままなので、旧フレームが見え続ける。
+  4. 新 swap chain を `Present`。
+  5. `_video_visual.SetContent(新 swap chain)` + `SetTransform2(新 transform)` を
      **1 回の `Commit`** で適用。DComp は 1 Commit のバッチを原子的に適用するので、
      compositor から見ると「旧 swap chain + 旧 transform (整合)」→「新 swap chain
-     (フレーム投入済み) + 新 transform (整合)」と一気に切り替わる。
-  5. `wait_for_video_transform_commit` (`WaitForCommitCompletion` + `DwmFlush`) で
+     (描き終えたフレームを提出済み) + 新 transform (整合)」と一気に切り替わる。
+  6. `wait_for_video_transform_commit` (`WaitForCommitCompletion` + `DwmFlush`) で
      Commit が DWM 側の表示 tick まで反映されるのを待つ。
-  6. 旧 swap chain を `retired_video_surfaces` (深さ `RETIRED_VIDEO_SURFACE_DEPTH`) へ
+  7. 旧 swap chain を `retired_video_surfaces` (深さ `RETIRED_VIDEO_SURFACE_DEPTH`) へ
      移して遅延破棄。
 
 **なぜ原子的差し替えか**: 旧実装は同一 swap chain に `ResizeBuffers` をかけていたが、
@@ -3365,13 +3367,24 @@ swap chain `Present` は compositor に原子的にラッチされないため�
 新 content が旧 transform で 1 refresh 見えることがあったため、黒フレームを挿入せず
 `DwmFlush` だけを追加して DWM 側の反映まで同期する。
 
+**なぜ描き終えるのを待つか (§1.1257)**: `Present` が返っても、GPU が描き終えたとは限らない。以前は待たずに
+付け替えていた。観測 (2026-12-24、サブ PC2 の録画、一時停止中のシーク): 差し替えの直後に後ろの余白の色が
+1〜3 コマ見えることが 20 回中 20 回あり、待つようにした試験用の版では 20 回中 0 回。
+推定: 描き終えていない新しい面に、付け替えた時点でまだ何も出ていなかった。
+保証するのは描く命令が終わったところまでで、DWM がその絵を採ったことまでは保証しない。
+時間切れ、またはイベントを使えないときは、ログを残して以前と同じ順番で進む (イベントの後始末は下の設計書 §8.4)。
+待った後にデバイスの喪失を確かめ、失われていれば `Present` の失敗と同じ `Err` を返して旧 surface のまま残す。
+待ちの実測は、一時停止中のシークで 30〜122 ms、再生中で 0〜13 ms、多くは 4 ms 以下 (サブ PC2)。
+待つのは動画の描画スレッドだけで、UI スレッドと窓のメッセージの処理は待たない。
+設計と比べの記録は [video-surface-swap-order-1257-plan.md](video-surface-swap-order-1257-plan.md)。
+
 **旧 surface の遅延破棄**: `SetContent` 切替後も DComp/DWM がしばらく旧 content を参照
 しうるため、旧 swap chain を即 drop せず `retired_video_surfaces` に数世代分残す。
 `RetiredVideoSurface` の Drop が swap chain + frame-latency waitable を解放する。
 
 `video_surface_swap` perf イベントに `surface_width/height` / `sar` /
 `rotation_degrees` / `reflected` / `geom_ms` /
-`commit_sync_ms` / `retired_len` を記録する。
+`commit_sync_ms` / `retired_len` / `draw_wait_result` / `draw_wait_ms` を記録する。`geom_ms` は差し替え全体の時間で、描き終えるのを待つ分を含む。
 
 動画→動画 source swap では native presenter HWND / DComp tree を維持するため、
 `App::open_fullscreen` は既存 presenter HWND がある場合にメイン HWND を再 cloak しない。
