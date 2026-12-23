@@ -143,16 +143,25 @@ fn still_left_lock_real_wheel_changes_scene_and_releases_the_band_next_frame() {
         )
         .drop_without_applying_deltas();
     };
-    draw(&mut app, vec![]);
-    assert!(
+    let left = |app: &App| {
         app.fullscreen_page_layout
             .single_page()
             .unwrap()
             .transform
             .viewport_rect
             .left()
-            > full.left(),
-        "wheel source=Static, left_locked=true: the initial frame must reserve the left band"
+    };
+    // Without a native viewport egui hosts the viewer in a framed window, so compare with
+    // the unpinned position instead of the screen edge.
+    app.fs_info_panel.left_locked = false;
+    draw(&mut app, vec![]);
+    let unpinned_left = left(&app);
+    app.fs_info_panel.left_locked = true;
+    draw(&mut app, vec![]);
+    assert_eq!(
+        left(&app),
+        unpinned_left + 292.0,
+        "wheel source=Static, left_locked=true: the pinned frame must reserve the left band"
     );
     draw(
         &mut app,
@@ -174,13 +183,8 @@ fn still_left_lock_real_wheel_changes_scene_and_releases_the_band_next_frame() {
     );
     draw(&mut app, vec![]);
     assert_eq!(
-        app.fullscreen_page_layout
-            .single_page()
-            .unwrap()
-            .transform
-            .viewport_rect
-            .left(),
-        full.left(),
+        left(&app),
+        unpinned_left,
         "wheel target=Animated, left_locked=true: the actual full viewport must release its left band"
     );
 }

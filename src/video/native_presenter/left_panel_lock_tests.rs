@@ -691,6 +691,9 @@ fn left_panel_lock_native_strip_opposite_panel_opens_from_actual_mouse_and_touch
                 // the touch handles already laid out in the fixture above.
                 // Paint its normal pass before starting a new press, just as
                 // the other native widget fixtures prepare their visible Area.
+                // egui swaps its pass buffers at the end, so read_response here sees
+                // the pass before the last one: draw the normal pass twice.
+                draw(&mut overlay);
                 draw(&mut overlay);
                 let hit = egui::Id::unique(if right_fixed {
                     "native_left_panel_callout_hit"
