@@ -77150,6 +77150,35 @@ mod still_window_mode_key_tests {
         );
     }
 
+    /// The real enter / exit owners must not touch the pins, and the audio view must reserve
+    /// the same width after a round trip (observed on a sub PC for the right panel, 2026-12-23).
+    #[test]
+    #[cfg(windows)]
+    fn left_panel_lock_video_audio_enter_exit_keeps_both_pins_and_reservation() {
+        let (mut app, video, ctx) =
+            setup_fullscreen_video_audio_handoff(r"C:\clips\pinned-roundtrip.mp4");
+        app.fs_info_panel.locked = true;
+        app.fs_info_panel.left_locked = true;
+        let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 720.0));
+        for _ in 0..2 {
+            assert_eq!(
+                app.enter_video_audio_mode(
+                    &ctx,
+                    video,
+                    crate::app::native_video::VideoAudioEnterSource::EguiKey,
+                ),
+                crate::app::native_video::VideoAudioEnterOutcome::Entered
+            );
+            assert!(app.fs_music_view_active(video));
+            let reserve = app.music_side_panel_reserve(full, video);
+            assert_eq!([reserve.left, reserve.right], [292.0, 430.0]);
+
+            app.exit_video_audio_mode(&ctx, video);
+            assert!(!app.fs_music_view_active(video));
+            assert!(app.fs_info_panel.locked && app.fs_info_panel.left_locked);
+        }
+    }
+
     #[test]
     #[cfg(windows)]
     fn cancelled_fullscreen_handoff_keeps_presenter_visible_and_ends_focus_guard() {
