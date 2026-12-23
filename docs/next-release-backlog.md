@@ -42,6 +42,7 @@
 
 ### 1.1240 AI 文字起こしが「Multiple Vulkan devices have the requested LUID」で始まらない — 5ch >>243 (2026-12-23)
 
+- 状態: **v6.6 で直す (利用者の決定 12-23)**。
 - 観測者: 5ch の報告者 (RTX 4090、モデルは導入済み、実行するとすぐ失敗)。ログ: `[ASR] job: ASR worker: Worker { code: "model_load", message: "Multiple Vulkan devices have the requested LUID" }`。開発側では未再現。
 - コードで分かったこと: 選んだ GPU の番号 (LUID) と同じ番号の Vulkan の装置が 2 つ以上あると、選べないとして必ず止まる
   (`crates/vlm-worker/src/device_selection.h:20`)。v5.3.0 の出荷時から同じ。LUID は GPU ごとに違うので、CPU 内蔵の GPU があるだけでは起きない。**同じ RTX 4090 が 2 つの Vulkan ドライバから見えている**場合に起きる。
