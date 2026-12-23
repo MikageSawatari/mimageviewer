@@ -866,7 +866,7 @@ mod context_state_tests;
 pub(crate) mod external_open;
 mod help_ask;
 #[cfg(all(test, windows))]
-mod left_panel_lock_tests;
+pub(crate) mod left_panel_lock_tests;
 mod logic_service;
 pub(crate) mod main_drop;
 mod pinned_search;
@@ -7934,7 +7934,6 @@ fn converted_archive_candidate_scope(
 /// worker's ordinary grid/navigation/hover range.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ThumbnailKeepProjection {
-    bookmark_only: HashSet<usize>,
     pages: HashSet<usize>,
     bounded_range: (usize, usize),
     interactive_pages: HashSet<usize>,
@@ -8027,16 +8026,6 @@ fn thumbnail_keep_projection(
         .filter(|idx| *idx < item_count)
         .collect::<HashSet<_>>();
 
-    let bookmark_only = bookmark_pages
-        .iter()
-        .copied()
-        .filter(|idx| {
-            !grid_pages.contains(idx)
-                && !navigation_pages.contains(idx)
-                && details_hover_page != Some(*idx)
-                && !exact_pages.contains(idx)
-        })
-        .collect();
     let mut pages = grid_pages.clone();
     pages.extend(navigation_pages.iter().copied());
     pages.extend(details_hover_page);
@@ -8060,7 +8049,6 @@ fn thumbnail_keep_projection(
     interactive_pages.extend(bookmark_pages);
     interactive_pages.extend(exact_pages);
     ThumbnailKeepProjection {
-        bookmark_only,
         pages,
         bounded_range,
         interactive_pages,
@@ -59820,7 +59808,7 @@ impl App {
     pub(crate) fn still_left_panel_eligible(&self, fs_idx: usize, is_video: bool) -> bool {
         let is_spread_double = self.analysis_mode
             && matches!(
-                self.peek_visible_spread_output_pair(fs_idx),
+                self.peek_display_spread_pair(fs_idx),
                 Some(crate::ui_fullscreen::SpreadPair::Double { .. })
             );
         let analysis_active = self.analysis_mode
@@ -59934,21 +59922,72 @@ impl App {
             })
             .collect()
     }
-    /// Withdraw only this consumer's exclusive references. The request owner is
-    /// swapped with its viewer bundle; sibling texture clones are never visited.
+    /// Check only the installed retention owner at the window's render boundary.
+    /// No bookmark scan, keep projection, or image-folder classification here.
+    pub(crate) fn reconcile_bookmark_thumbnail_retention(&mut self) {
+        let Some(owner) = self.requested.bookmark_retention.as_ref() else {
+            return;
+        };
+        let keep = self.fullscreen_idx.is_some_and(|idx| {
+            let container = match self.items.get(idx) {
+                Some(GridItem::Image(_)) => self.current_folder.as_deref(),
+                Some(GridItem::ZipImage { zip_path, .. }) => Some(
+                    self.archive_source_override
+                        .as_deref()
+                        .unwrap_or(zip_path.as_path()),
+                ),
+                Some(GridItem::PdfPage { pdf_path, .. }) => Some(pdf_path.as_path()),
+                _ => None,
+            };
+            let locked = self.fs_info_panel.left_locked
+                && !(self.viewer_chrome_surface().is_f11_fullscreen()
+                    && self.settings.fullscreen_chrome_suppression.info);
+            (locked || self.adjustment_mode.is_open())
+                && self.settings.fullscreen_left_panel_tab
+                    == crate::settings::FullscreenLeftPanelTab::Bookmarks
+                && self.still_left_panel_eligible(idx, false)
+                && !self.book_bookmark_view_is_synthetic()
+                && owner.generation == self.items_generation
+                && container == Some(owner.container.as_path())
+        });
+        if !keep {
+            self.release_bookmark_thumbnail_retention();
+        }
+    }
+
+    /// Main has its regular projection. Other contexts retire only the retained
+    /// pages no longer used by navigation, hover, seek, or the displayed spread.
     pub(crate) fn release_bookmark_thumbnail_retention(&mut self) {
         let Some(owner) = self.requested.bookmark_retention.take() else {
             return;
         };
-        if owner.generation != self.items_generation {
+        if owner.generation != self.items_generation
+            || self.projected_context_owns_grid_thumbnail_band()
+        {
             return;
         }
         let navigation: HashSet<_> = self
             .current_navigation_thumbnail_pages()
             .into_iter()
             .collect();
-        for idx in owner.only_pages {
-            if navigation.contains(&idx)
+        let displayed = self
+            .fullscreen_idx
+            .map(|idx| (idx, self.peek_display_spread_pair(idx)));
+        let painted_spread = self.fullscreen_page_layout.spread_occurrences();
+        let painted_single = self
+            .fullscreen_page_layout
+            .single_page()
+            .map(|page| page.page_idx());
+        for idx in owner.pages {
+            if painted_single == Some(idx)
+                || painted_spread.is_some_and(|pages| pages.iter().any(|page| page.idx == idx))
+                || displayed.is_some_and(|(anchor, pair)| {
+                    anchor == idx
+                        || matches!(pair,
+                    Some(crate::ui_fullscreen::SpreadPair::Double { left, right })
+                        if idx == left || idx == right)
+                })
+                || navigation.contains(&idx)
                 || self.details_hover_thumb_idx == Some(idx)
                 || self.still_seek_thumbnail_pages.contains(&idx)
             {
@@ -59989,42 +60028,29 @@ impl App {
             .collect::<Vec<_>>();
         valid_indices.sort_unstable();
         valid_indices.dedup();
+        // Only drawing a locked bookmark list creates this owner, even for an
+        // empty list. Transient-only display keeps the released lifecycle.
+        if self.fs_info_panel.left_locked
+            && self.settings.fullscreen_left_panel_tab
+                == crate::settings::FullscreenLeftPanelTab::Bookmarks
+            && let Some((container, _)) = self
+                .fullscreen_idx
+                .and_then(|idx| self.current_book_identity(idx))
+        {
+            let generation = self.items_generation;
+            let owner = self.requested.bookmark_retention.get_or_insert_with(|| {
+                thumbnail_requests::BookmarkThumbnailRetention {
+                    generation,
+                    container,
+                    pages: HashSet::new(),
+                }
+            });
+            owner.pages.extend(valid_indices.iter().copied());
+        }
         let Some((&first, &last)) = valid_indices.first().zip(valid_indices.last()) else {
             return;
         };
 
-        // Classic transient panels retain the released lifecycle. Only a lock
-        // establishes this extra consumer; unlocking keeps it until actual close.
-        if (self.fs_info_panel.left_locked || self.requested.bookmark_retention.is_some())
-            && let Some((path, _)) = self
-                .fullscreen_idx
-                .and_then(|idx| self.current_book_identity(idx))
-        {
-            let container = crate::book_bookmarks::container_key(&path);
-            if self
-                .requested
-                .bookmark_retention
-                .as_ref()
-                .is_some_and(|owner| {
-                    owner.generation != self.items_generation || owner.container != container
-                })
-            {
-                self.release_bookmark_thumbnail_retention();
-            }
-            let owner = self.requested.bookmark_retention.get_or_insert_with(|| {
-                thumbnail_requests::BookmarkThumbnailRetention {
-                    generation: self.items_generation,
-                    container,
-                    only_pages: HashSet::new(),
-                }
-            });
-            owner.only_pages.extend(
-                valid_indices
-                    .iter()
-                    .copied()
-                    .filter(|idx| !self.keep_set.contains(idx)),
-            );
-        }
         self.keep_set.extend(valid_indices.iter().copied());
         let bookmark_range = (first, last.saturating_add(1));
         self.keep_range = if self.keep_range.0 < self.keep_range.1 {
@@ -63800,41 +63826,10 @@ impl App {
         prune_queues: bool,
     ) -> HashSet<usize> {
         let ThumbnailKeepProjection {
-            bookmark_only,
             pages,
             bounded_range,
             interactive_pages,
         } = projection;
-        if !bookmark_only.is_empty() && self.fs_info_panel.left_locked {
-            if let Some((path, _)) = self
-                .fullscreen_idx
-                .and_then(|idx| self.current_book_identity(idx))
-            {
-                let container = crate::book_bookmarks::container_key(&path);
-                if !self
-                    .requested
-                    .bookmark_retention
-                    .as_ref()
-                    .is_some_and(|owner| {
-                        owner.generation == self.items_generation && owner.container == container
-                    })
-                {
-                    self.requested.bookmark_retention =
-                        Some(thumbnail_requests::BookmarkThumbnailRetention {
-                            generation: self.items_generation,
-                            container,
-                            only_pages: HashSet::new(),
-                        });
-                }
-            }
-        }
-        if let Some(owner) = self.requested.bookmark_retention.as_mut() {
-            if owner.generation == self.items_generation {
-                owner.only_pages = bookmark_only;
-            } else {
-                self.requested.bookmark_retention = None;
-            }
-        }
         let previous_keep_set = std::mem::replace(&mut self.keep_set, pages);
         // 通常更新は hydration 中ここへ来ない。詳細 hover などの別 owner から呼ばれても、
         // その期間の集合では採用直後の表示素材を退役させない。
@@ -103478,9 +103473,6 @@ impl App {
             self.persist_pending_view_trim_state();
         }
         self.adjustment_mode = next;
-        if !next.is_open() && !self.fs_info_panel.left_locked {
-            self.release_bookmark_thumbnail_retention();
-        }
     }
 
     pub(crate) fn open_fullscreen_touch_adjustment_panel(&mut self) {
@@ -103500,9 +103492,6 @@ impl App {
             self.persist_pending_view_trim_state();
         }
         self.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::Closed;
-        if !self.fs_info_panel.left_locked {
-            self.release_bookmark_thumbnail_retention();
-        }
     }
 
     pub(crate) fn close_fullscreen_info_panel(&mut self) {

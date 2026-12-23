@@ -8988,7 +8988,7 @@ fn left_panel_tab_text_widths(painter: &egui::Painter, font_size: f32) -> [f32; 
 
 #[cfg(test)]
 #[path = "ui_adjustment_panel/left_panel_lock_1148_tests.rs"]
-mod left_panel_lock_1148_tests;
+pub(crate) mod left_panel_lock_1148_tests;
 
 fn local_adjust_panel_outer_height(full_rect: egui::Rect, panel_pos: egui::Pos2) -> f32 {
     (full_rect.max.y - panel_pos.y - LOCAL_ADJUST_PANEL_BOTTOM_MARGIN)
@@ -16785,7 +16785,9 @@ impl App {
             if raw_locked {
                 // This also seeds the existing hover retention when the cursor reached the
                 // key without passing through the left edge (for example after navigation).
-                self.adjustment_mode = if self.still_panel_touch_chrome_latched(child.ctx(), fs_idx)
+                self.adjustment_mode = if self
+                    .fullscreen_idx
+                    .is_some_and(|idx| self.still_panel_touch_chrome_latched(child.ctx(), idx))
                     || self.adjustment_mode
                         == crate::ui_helpers::MetadataPanelOpenState::ByTouchHandle
                 {
@@ -16829,7 +16831,6 @@ impl App {
             {
                 self.persist_pending_view_trim_state();
             }
-            self.release_bookmark_thumbnail_retention();
             self.settings.fullscreen_left_panel_tab = selected_tab;
             self.settings.save();
             child.ctx().request_repaint();
