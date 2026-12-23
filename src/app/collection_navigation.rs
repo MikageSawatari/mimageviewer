@@ -13275,7 +13275,9 @@ mod tests {
                         native_toast: false,
                         queued_steps: 0,
                     },
-                    root_thumbnail_sources: None,
+                    // Production preparation always supplies this owner before preflight.
+                    root_thumbnail_sources: (!reject_adoption)
+                        .then(|| installed_navigation_sources(&app)),
                     perf_started_at: None,
                     lease: navigation_test_lease(),
                     book_owner: Some(
@@ -13359,11 +13361,11 @@ mod tests {
                             Instant::now() < deadline,
                             "collection adoption did not settle"
                         );
-                        app.poll_collection_navigation(&ctx);
+                        ctx.run_pass(raw.clone(), |ctx| app.poll_collection_navigation(ctx))
+                            .drop_without_applying_deltas();
                         std::thread::yield_now();
                     }
                     app.finish_page_identity_preparation_for_test();
-                    app.poll_pdf_enumerate();
                     // The list is adopted with the typed value, not the stale saved one.
                     assert!(app.pdf_current_password.as_deref() == Some("new-entered"));
                     let expected_saved = save.then_some("new-entered");

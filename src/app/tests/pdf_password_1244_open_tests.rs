@@ -27,6 +27,8 @@ fn open_candidate(app: &mut App, path: &Path, entered: Option<String>) {
 }
 
 fn fail_candidate(app: &mut App, path: &Path) {
+    // A warm open prepares its rows first; verification is polled only after that.
+    app.finish_page_identity_preparation_for_test();
     app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
         crate::pdf_loader::completed_enumerate_result_handle(
             path,
@@ -290,6 +292,7 @@ fn pdf_password_1244_successful_retry_adopts_and_saves_only_after_success() {
         assert_eq!(app.current_folder.as_deref(), Some(b.as_path()));
         assert!(app.pdf_current_password.as_deref() == Some("session-b"));
         assert!(app.pdf_password_request.is_none());
+        app.finish_page_identity_preparation_for_test();
         assert_eq!(app.pdf_passwords.get(&b).is_some(), save);
         let restarted = crate::pdf_passwords::PdfPasswordStore::load();
         if save {

@@ -29926,6 +29926,9 @@ mod phase_c_folder_nav_history_tests {
 
         assert_eq!(app.current_folder.as_deref(), Some(pdf.as_path()));
         assert!(app.pdf_current_password.as_deref() == Some("secret"));
+        // The store changes in the first-display tail, after the adopted rows are prepared.
+        app.finish_page_identity_preparation_for_test();
+        assert!(app.pdf_current_password.as_deref() == Some("secret"));
         assert!(app.pdf_passwords.get(&pdf).is_none());
         assert!(
             crate::pdf_passwords::PdfPasswordStore::load()
@@ -78220,11 +78223,16 @@ mod still_window_mode_key_tests {
         );
         app.with_active_viewer_context(|active| {
             assert!(active.pdf_password_request.is_none());
-            assert!(
-                active.pdf_enumerate_pending.is_some(),
-                "password retry must resume enumeration in the detached bundle"
-            );
-            assert_eq!(active.pdf_current_password.as_deref(), Some("secret"));
+            let pending = active
+                .pdf_enumerate_pending
+                .as_deref()
+                .expect("password retry must resume enumeration in the detached bundle");
+            assert_eq!(pending.0, pdf);
+            // The request owns the input; the bundle takes it only once the PDF opens.
+            let entered = pending.1.as_ref().unwrap();
+            assert!(entered.value == "secret");
+            assert_eq!(entered.origin, PdfPasswordOrigin::Entered { save: false });
+            assert!(active.pdf_current_password.is_none());
         })
         .expect("the detached password owner must remain active while retrying");
     }
