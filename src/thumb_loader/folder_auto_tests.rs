@@ -176,7 +176,7 @@ fn cover_auto_pdf_transposed_page_dimensions_continue_detection_with_same_lease(
         None,
         Some(0),
         read.as_ref(),
-        Some("session password"),
+        &crate::pdf_passwords::PdfCredential::Plain("session password".into()),
         None,
         0,
         &tx,

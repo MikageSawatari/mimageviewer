@@ -551,7 +551,7 @@ fn decode_remote_source(
             None,
             None,
             None,
-            None,
+            &crate::pdf_passwords::PdfCredential::None,
             request.cache_key_override.as_deref(),
             request.idx,
             &tx,
@@ -8877,7 +8877,7 @@ impl ContainerEngine {
                     load_kind.admission(),
                 )?;
                 request.pdf_page = Some(0);
-                request.pdf_password = self.real_pdf_password(&resolved.logical);
+                request.pdf_credential = self.real_pdf_password(&resolved.logical).into();
                 request.cache_key_override = Some(container_thumb_key(
                     crate::thumb_loader::CACHE_KEY_PDF,
                     &resolved.logical,
@@ -8911,7 +8911,7 @@ impl ContainerEngine {
                     load_kind.admission(),
                 )?;
                 request.pdf_page = Some(*page_number);
-                request.pdf_password = self.real_pdf_password(&resolved.logical);
+                request.pdf_credential = self.real_pdf_password(&resolved.logical).into();
                 &resolved.logical
             }
             RemoteSubresource::File if is_image_path(&resolved.logical) => {
@@ -9151,7 +9151,7 @@ impl ContainerEngine {
                 "EPUB ページの読み込み状態が一致しません",
             ));
         }
-        let pdf_password = request.pdf_password.clone();
+        let pdf_password = request.pdf_credential.resolve();
         let cache_decision = if !full_page && request.source_policy.bypasses_cache() {
             // A Remote embedded preview must not replace a PC half-developed catalog row.
             crate::thumb_loader::CacheDecision::without_thumbnail()

@@ -1,4 +1,6 @@
 mod pdf_password_1230_tests;
+mod pdf_password_1244_open_tests;
+mod pdf_password_1244_tests;
 
 #[cfg(windows)]
 mod ab_repeat;
@@ -28947,7 +28949,7 @@ mod phase_c_folder_nav_history_tests {
                 mtime,
                 size,
                 false,
-                app.pdf_current_password.as_deref(),
+                Some(app.pdf_credential_scope()),
                 Some(app.settings.folder_thumb_sort),
                 app.settings.folder_thumb_depth,
                 &app.folder_pin_map,
@@ -29266,7 +29268,7 @@ mod phase_c_folder_nav_history_tests {
                     mtime,
                     size,
                     false,
-                    app.pdf_current_password.as_deref(),
+                    Some(app.pdf_credential_scope()),
                     Some(app.settings.folder_thumb_sort),
                     app.settings.folder_thumb_depth,
                     &app.folder_pin_map,

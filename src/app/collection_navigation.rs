@@ -3793,7 +3793,7 @@ impl App {
                         Ok(Err(error)) if crate::pdf_loader::is_password_required_error(&error) => {
                             let mut request = request;
                             request.lease.pause(Instant::now(), "pdf_password_input");
-                            self.pdf_current_password = None;
+                            // The failed candidate never replaced the mounted PDF.
                             self.pdf_password_pending_save = None;
                             let password_request = match super::PdfPasswordRequest::try_legacy(
                                 target.source_path.clone(),
@@ -13310,7 +13310,10 @@ mod tests {
                 ctx.run_pass(raw.clone(), |ctx| app.poll_collection_navigation(ctx))
                     .drop_without_applying_deltas();
                 assert!(effects.take().is_empty());
+                // Section 1.1242: a rejected candidate must not clear the source session.
+                app.pdf_current_password = Some("mounted-source-session".into());
                 assert!(app.retry_pdf_password_dialog_request("wrong".into(), false));
+                assert!(app.pdf_current_password.as_deref() == Some("mounted-source-session"));
                 pool.take()
                     .fail(crate::pdf_loader::PdfReadError::PasswordRequired);
                 let deadline = Instant::now() + Duration::from_secs(5);
@@ -13329,6 +13332,9 @@ mod tests {
                     "validation {main_state:?}/{dedicated}"
                 );
                 assert_eq!(app.fullscreen_idx, Some(0));
+                assert!(app.pdf_current_password.as_deref() == Some("mounted-source-session"));
+                assert!(app.cancel_pdf_password_dialog_request());
+                assert!(app.pdf_current_password.as_deref() == Some("mounted-source-session"));
             }
         }
     }

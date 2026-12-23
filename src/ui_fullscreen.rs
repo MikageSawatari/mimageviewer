@@ -65787,7 +65787,10 @@ impl App {
                     source: crate::books::CompositeSource::PdfPage {
                         pdf_path,
                         page_num,
-                        password: self.pdf_password_for_grid_item(&self.items[idx]),
+                        password: match &self.items[idx] {
+                            GridItem::PdfPage { pdf_path, .. } => self.pdf_open_password(pdf_path),
+                            _ => None,
+                        },
                     },
                     basename: format!("page_{:04}", page_num + 1),
                     edits,
