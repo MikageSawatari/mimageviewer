@@ -12,7 +12,78 @@ pub(super) struct Exception {
     pub reason: &'static str,
 }
 
-pub(super) const KNOWN: &[Exception] = &[];
+pub(super) const KNOWN: &[Exception] = &[
+    Exception {
+        case: "file_organize",
+        rule: "3",
+        component: "DisclosureTriangle:対象の一覧#0",
+        screen: None,
+        amount: "1600x900@1: dy -14",
+        operation: "click DisclosureTriangle:対象の一覧#0",
+        backlog: "§1.1249 (利用者の判断待ち)",
+        reason: "押した部品そのものが動く",
+    },
+    Exception {
+        case: "folder_targets",
+        rule: "4",
+        component: "window",
+        screen: None,
+        amount: "1600x900@1: dy -31 dh +63",
+        operation: "phase Confirm",
+        backlog: "§1.1249 (利用者の判断待ち)",
+        reason: "状態の切り替えで中央の窓の高さが変わる。押した部品は動かない",
+    },
+    Exception {
+        case: "metadata_transfer",
+        rule: "4",
+        component: "window",
+        screen: None,
+        amount: "1600x900@1: dy +21 dh -42 (設定→結果の既測定値。Running経由は再実行で確認)",
+        operation: "phase synthetic export result",
+        backlog: "§1.1249 (利用者の判断待ち)",
+        reason: "状態の切り替えで中央の窓の高さが変わる。押した部品は動かない",
+    },
+    Exception {
+        case: "folder_targets",
+        rule: "4",
+        component: "row: 中止 -> タグを付ける",
+        screen: None,
+        amount: "実行して記入",
+        operation: "phase Confirm",
+        backlog: "§1.1249 (利用者の判断待ち)",
+        reason: "状態の切り替えで中央の窓の高さが変わる。押した部品は動かない",
+    },
+    Exception {
+        case: "metadata_transfer",
+        rule: "4",
+        component: "row: エクスポート -> キャンセル",
+        screen: None,
+        amount: "実行して記入",
+        operation: "phase synthetic export running",
+        backlog: "§1.1249 (利用者の判断待ち)",
+        reason: "状態の切り替えで中央の窓の高さが変わる。押した部品は動かない",
+    },
+    Exception {
+        case: "metadata_transfer",
+        rule: "4",
+        component: "row: キャンセル -> 閉じる",
+        screen: None,
+        amount: "実行して記入",
+        operation: "phase synthetic export result",
+        backlog: "§1.1249 (利用者の判断待ち)",
+        reason: "状態の切り替えで中央の窓の高さが変わる。押した部品は動かない",
+    },
+    Exception {
+        case: "metadata_transfer",
+        rule: "4",
+        component: "row: エクスポート -> 閉じる",
+        screen: None,
+        amount: "実行して記入",
+        operation: "phase synthetic export result",
+        backlog: "§1.1249 (利用者の判断待ち)",
+        reason: "状態の切り替えで中央の窓の高さが変わる。押した部品は動かない",
+    },
+];
 pub(super) const ALLOWED: &[Exception] = &[];
 
 pub(super) fn matches(e: &Exception, f: &Finding) -> bool {

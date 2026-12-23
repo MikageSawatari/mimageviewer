@@ -11,6 +11,8 @@ mod inventory;
 mod known;
 mod probe;
 mod selftest;
+mod selftest_order;
+mod selftest_probe;
 
 struct Case {
     name: &'static str,
@@ -111,6 +113,7 @@ struct Phase {
 enum Anchor {
     Widget(&'static str),
     Footer(&'static str),
+    Row(&'static str, &'static str),
     None(&'static str),
 }
 fn cases() -> Vec<Case> {
@@ -162,6 +165,7 @@ struct Harness {
     clicked_parts: HashSet<String>,
     opening: Vec<Option<egui::Vec2>>,
     last_click_state: Option<String>,
+    checked_positions: Vec<Vec<(egui::Id, egui::Vec2)>>,
 }
 impl Harness {
     fn new(screen: Screen) -> Self {
@@ -184,6 +188,8 @@ impl Harness {
             snapshot: probe::Snapshot {
                 rect: None,
                 widgets: Vec::new(),
+                invisible: Vec::new(),
+                scroll_positions: Vec::new(),
                 hidden: 0,
             },
             popup_widgets: Vec::new(),
@@ -195,10 +201,12 @@ impl Harness {
             clicked_parts: HashSet::new(),
             opening: Vec::new(),
             last_click_state: None,
+            checked_positions: Vec::new(),
         }
     }
     fn tick(&mut self, case: &Case, events: Vec<egui::Event>, report: &mut probe::Report) {
         self.frame += 1;
+        crate::ui_dialogs::clear_dialog_stability_scroll(&self.ctx);
         let output = self
             .backend
             .update(&mut self.env.app, self.screen.input(events));
@@ -325,8 +333,123 @@ fn pointer(pos: egui::Pos2, pressed: bool) -> egui::Event {
 }
 
 impl Harness {
+    fn scroll_to(&mut self, case: &Case, report: &mut probe::Report, target: &probe::Widget) {
+        let baseline = self.snapshot.clone();
+        self.operation = format!("ScrollIntoView {}", target.name());
+        let event = egui::Event::AccessKitActionRequest(accesskit::ActionRequest {
+            action: accesskit::Action::ScrollIntoView,
+            target_node: target.id.accesskit_id(),
+            target_tree: accesskit::TreeId::ROOT,
+            data: None,
+        });
+        self.tick(case, vec![event], report);
+        for frame in 0..=4 {
+            let changed: Vec<_> = baseline
+                .scroll_positions
+                .iter()
+                .filter_map(|(id, offset)| {
+                    self.snapshot
+                        .scroll_positions
+                        .iter()
+                        .find(|(now_id, _)| now_id == id)
+                        .filter(|(_, now)| now != offset)
+                        .map(|_| *id)
+                })
+                .collect();
+            if changed
+                .iter()
+                .any(|id| !target.scroll_ancestors.contains(id))
+            {
+                self.issue(
+                    case,
+                    report,
+                    "scroll exterior",
+                    "unrelated scroll area moved",
+                );
+            }
+            let moving: Vec<_> = changed
+                .into_iter()
+                .filter(|id| target.scroll_ancestors.contains(id))
+                .collect();
+            let before = outside_scroll(&baseline, &moving);
+            let current = outside_scroll(&self.snapshot, &moving);
+            report.stable(
+                case.name,
+                &self.screen.label(),
+                "scroll exterior",
+                &before,
+                &current,
+                self.frame,
+                &self.operation,
+            );
+            if frame < 4 {
+                self.tick(case, Vec::new(), report);
+            }
+        }
+        if !self
+            .snapshot
+            .widgets
+            .iter()
+            .any(|w| w.name() == target.name())
+        {
+            self.issue(
+                case,
+                report,
+                "choices",
+                &format!("ScrollIntoView did not reveal {}", target.name()),
+            );
+        }
+        self.check_position(case, report);
+    }
+    fn check_position(&mut self, case: &Case, report: &mut probe::Report) {
+        let mut position = self.snapshot.scroll_positions.clone();
+        position.sort_by_key(|(id, _)| id.value());
+        if self.checked_positions.contains(&position) {
+            return;
+        }
+        self.checked_positions.push(position);
+        let baseline = self.snapshot.clone();
+        self.operation = "idle".into();
+        for _ in 0..60 {
+            self.stable_tick(case, report, &baseline, "1", Vec::new());
+        }
+        if let Some(rect) = baseline.rect {
+            let points = (0..7)
+                .flat_map(|x| {
+                    (0..5).map(move |y| {
+                        egui::pos2(
+                            rect.left() + rect.width() * (x as f32 + 0.5) / 7.0,
+                            rect.top() + rect.height() * (y as f32 + 0.5) / 5.0,
+                        )
+                    })
+                })
+                .chain(
+                    baseline
+                        .widgets
+                        .iter()
+                        .filter(|w| w.clickable && w.enabled)
+                        .map(|w| w.interact.center()),
+                )
+                .chain(std::iter::once(egui::pos2(1.0, 1.0)))
+                .collect::<Vec<_>>();
+            for point in points {
+                self.operation = format!("pointer {point:?}");
+                for _ in 0..2 {
+                    self.stable_tick(
+                        case,
+                        report,
+                        &baseline,
+                        "2",
+                        vec![egui::Event::PointerMoved(point)],
+                    );
+                }
+            }
+        }
+    }
     fn choices(&mut self, case: &Case, report: &mut probe::Report) {
         let mut visited = HashSet::new();
+        let mut previous = HashSet::new();
+        let mut attempted_scrolls = HashSet::new();
         loop {
             let mut candidates = Vec::new();
             for widget in &self.snapshot.widgets {
@@ -352,9 +475,32 @@ impl Harness {
                     }
                 }
             }
-            // Exercise another value before returning to initially selected radios.
-            candidates.sort_by_key(|(w, _)| w.selected);
+            let current = candidates.iter().map(|(w, _)| w.name()).collect();
+            prioritize_candidates(&mut candidates, &previous);
+            previous = current;
             let Some((widget, choice)) = candidates.into_iter().next() else {
+                let hidden = self
+                    .snapshot
+                    .invisible
+                    .iter()
+                    .find(|w| {
+                        w.enabled
+                            && !visited.contains(&w.name())
+                            && !attempted_scrolls.contains(&w.name())
+                            && case.choices.iter().any(|c| {
+                                w.matches(c)
+                                    && matches!(
+                                        &c.action,
+                                        ChoiceAction::Click | ChoiceAction::Combo(_)
+                                    )
+                            })
+                    })
+                    .cloned();
+                if let Some(hidden) = hidden {
+                    attempted_scrolls.insert(hidden.name());
+                    self.scroll_to(case, report, &hidden);
+                    continue;
+                }
                 break;
             };
             if widget.selected {
@@ -458,8 +604,11 @@ impl Harness {
         }
     }
     fn phases(&mut self, case: &Case, report: &mut probe::Report) {
+        let mut history = Vec::new();
         for phase in &case.phases {
+            self.checked_positions.clear();
             let baseline = self.snapshot.clone();
+            history.push(baseline.clone());
             self.operation = format!("phase {}", phase.name);
             (phase.apply)(&mut self.env, &self.ctx);
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -495,9 +644,38 @@ impl Harness {
                     self.issue(case, report, "4", "missing window");
                 }
                 for anchor in &phase.anchors {
+                    if let Anchor::Row(before, after) = anchor {
+                        let a = history
+                            .iter()
+                            .rev()
+                            .flat_map(|s| &s.widgets)
+                            .find(|w| w.text == *before);
+                        let b = self.snapshot.widgets.iter().find(|w| w.text == *after);
+                        let name = format!("row: {before} -> {after}");
+                        if let (Some(a), Some(b)) = (a, b) {
+                            let r = b
+                                .rect
+                                .translate(egui::vec2(a.rect.left() - b.rect.left(), 0.0));
+                            report.compare(
+                                case.name,
+                                &self.screen.label(),
+                                "4",
+                                &name,
+                                a.rect,
+                                r,
+                                true,
+                                self.frame,
+                                &self.operation,
+                            );
+                        } else {
+                            self.issue(case, report, "4", &format!("missing {name}"));
+                        }
+                        continue;
+                    }
                     let (text, footer) = match anchor {
                         Anchor::Widget(text) => (*text, false),
                         Anchor::Footer(text) => (*text, true),
+                        Anchor::Row(_, _) => unreachable!(),
                         Anchor::None(reason) => {
                             if reason.is_empty() {
                                 self.issue(case, report, "4", "empty anchor reason");
@@ -529,6 +707,14 @@ impl Harness {
                 }
                 self.tick(case, Vec::new(), report);
             }
+            eprintln!(
+                "phase hit targets {} / {} / {} / frame {}\n{}",
+                case.name,
+                self.screen.label(),
+                phase.name,
+                self.frame,
+                phase_hits(&baseline, &self.snapshot)
+            );
             if phase.exercise_choices {
                 self.choices(case, report);
             }
@@ -571,46 +757,53 @@ impl Harness {
             self.opening.push(self.snapshot.rect.map(|r| r.size()));
             self.tick(case, Vec::new(), report);
         }
-        let baseline = self.snapshot.clone();
-        self.operation = "idle".into();
-        for _ in 0..60 {
-            self.stable_tick(case, report, &baseline, "1", Vec::new());
-        }
-        if let Some(rect) = baseline.rect {
-            let points = (0..7)
-                .flat_map(|x| {
-                    (0..5).map(move |y| {
-                        egui::pos2(
-                            rect.left() + rect.width() * (x as f32 + 0.5) / 7.0,
-                            rect.top() + rect.height() * (y as f32 + 0.5) / 5.0,
-                        )
-                    })
-                })
-                .chain(
-                    baseline
-                        .widgets
-                        .iter()
-                        .filter(|w| w.clickable && w.enabled)
-                        .map(|w| w.interact.center()),
-                )
-                .chain(std::iter::once(egui::pos2(1.0, 1.0)))
-                .collect::<Vec<_>>();
-            for point in points {
-                self.operation = format!("pointer {point:?}");
-                for _ in 0..2 {
-                    self.stable_tick(
-                        case,
-                        report,
-                        &baseline,
-                        "2",
-                        vec![egui::Event::PointerMoved(point)],
-                    );
-                }
-            }
-        }
+        self.check_position(case, report);
         self.choices(case, report);
         self.phases(case, report);
     }
+}
+
+fn prioritize_candidates(candidates: &mut [(probe::Widget, &Choice)], previous: &HashSet<String>) {
+    candidates.sort_by_key(|(widget, _)| (previous.contains(&widget.name()), widget.selected));
+}
+
+fn outside_scroll(snapshot: &probe::Snapshot, moving: &[egui::Id]) -> probe::Snapshot {
+    let mut outside = snapshot.clone();
+    outside
+        .widgets
+        .retain(|w| !w.scroll_ancestors.iter().any(|id| moving.contains(id)));
+    outside
+}
+
+fn phase_hits(before: &probe::Snapshot, after: &probe::Snapshot) -> String {
+    let mut table = String::from(
+        "previous component | previous center | current clickable components\n--- | --- | ---\n",
+    );
+    for old in before
+        .widgets
+        .iter()
+        .filter(|w| w.enabled && w.clickable && !w.text.is_empty())
+    {
+        let center = old.interact.center();
+        let hits = after
+            .widgets
+            .iter()
+            .filter(|w| {
+                w.enabled && w.clickable && !w.text.is_empty() && w.interact.contains(center)
+            })
+            .map(|w| w.name().replace('|', "\\|").replace('\n', "<br>"))
+            .collect::<Vec<_>>();
+        table.push_str(&format!(
+            "{} | {center:?} | {}\n",
+            old.name().replace('|', "\\|").replace('\n', "<br>"),
+            if hits.is_empty() {
+                "(none)".into()
+            } else {
+                hits.join(", ")
+            }
+        ));
+    }
+    table
 }
 
 fn run(name: &str) {

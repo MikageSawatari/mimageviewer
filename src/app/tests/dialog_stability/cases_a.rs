@@ -257,7 +257,7 @@ pub(super) fn cases() -> Vec<Case> {
         // src/ui_dialogs/content_restore.rs:339-354: popup writes only row.source_index.
         choice(
             Role::ComboBox,
-            "source-a.png (コピー元は残っています)",
+            "(unnamed ComboBox)",
             ChoiceAction::Combo(&[
                 "source-b.png (コピー元は残っています)",
                 "source-a.png (コピー元は残っています)",
@@ -266,7 +266,7 @@ pub(super) fn cases() -> Vec<Case> {
         // src/ui_dialogs/content_restore.rs:339-354: second row has the same inert candidates.
         Choice {
             role: Role::ComboBox,
-            text: "source-a.png (コピー元は残っています)",
+            text: "(unnamed ComboBox)",
             occurrence: 1,
             action: ChoiceAction::Combo(&[
                 "source-b.png (コピー元は残っています)",
@@ -288,9 +288,7 @@ pub(super) fn cases() -> Vec<Case> {
         name: "Confirm",
         marker: "既にタグがある画像は飛ばします。動画・音声は対象外です。",
         apply: folder_confirm,
-        anchors: vec![Anchor::None(
-            "Counting has Stop; Confirm has Start/Cancel, so no unchanged footer widget",
-        )],
+        anchors: vec![Anchor::Row("中止", "タグを付ける")],
     }];
 
     let mut caption = case(

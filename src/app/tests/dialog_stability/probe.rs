@@ -19,6 +19,8 @@ pub(super) struct Widget {
     pub state: String,
     pub selection: bool,
     pub selected: bool,
+    /// Scroll-content Uis containing this widget, from nearest to outermost.
+    pub scroll_ancestors: Vec<egui::Id>,
 }
 
 impl Widget {
@@ -34,6 +36,9 @@ impl Widget {
 pub(super) struct Snapshot {
     pub rect: Option<egui::Rect>,
     pub widgets: Vec<Widget>,
+    /// Clipped widgets retain their names for choice auditing, but are not measured.
+    pub invisible: Vec<Widget>,
+    pub scroll_positions: Vec<(egui::Id, egui::Vec2)>,
     pub hidden: usize,
 }
 
@@ -63,7 +68,16 @@ impl Snapshot {
                 .copied()
                 .collect::<Vec<_>>()
         });
+        let parents: HashMap<_, _> = rects.iter().map(|raw| (raw.id, raw.parent_id)).collect();
+        let scroll_records = crate::ui_dialogs::dialog_stability_scroll_records(ctx);
+        let mut scroll_positions: Vec<_> = scroll_records
+            .iter()
+            .filter(|record| parents.contains_key(&record.content_id))
+            .map(|record| (record.state_id, record.offset))
+            .collect();
+        scroll_positions.sort_by_key(|(id, _)| id.value());
         let mut widgets = Vec::new();
+        let mut invisible = Vec::new();
         let mut hidden = 0;
         let mut occurrences = HashMap::new();
         let transform = ctx.layer_transform_to_global(layer);
@@ -80,7 +94,9 @@ impl Snapshot {
             {
                 continue;
             }
-            if !raw.visible || !raw.interact_rect.is_positive() {
+            // Ui::is_visible excludes sizing passes. Clipping does not: AccessKit
+            // still exports those nodes, so assign their occurrences before filtering.
+            if !raw.visible {
                 hidden += 1;
                 continue;
             }
@@ -100,7 +116,7 @@ impl Snapshot {
                         }
                         seen.push(id);
                         if let Some(target) = nodes.get(&id) {
-                            if let Some(label) = target.label() {
+                            if let Some(label) = target.label().or(target.value()) {
                                 labels.push(label);
                             } else {
                                 stack.extend(target.labelled_by());
@@ -108,7 +124,11 @@ impl Snapshot {
                         }
                     }
                     if labels.is_empty() {
-                        n.value().unwrap_or("").to_owned()
+                        if n.role() == accesskit::Role::ComboBox {
+                            "(unnamed ComboBox)".to_owned()
+                        } else {
+                            n.value().unwrap_or("").to_owned()
+                        }
                     } else {
                         labels.reverse();
                         labels.join(" ")
@@ -138,7 +158,7 @@ impl Snapshot {
                     | accesskit::Role::Tab
             );
             let occurrence = occurrences.entry((role, text.clone())).or_insert(0);
-            widgets.push(Widget {
+            let widget = Widget {
                 id: raw.id,
                 layer,
                 rect: raw.rect,
@@ -157,12 +177,38 @@ impl Snapshot {
                 ) && node.is_some_and(|n| {
                     n.is_selected() == Some(true) || n.toggled() == Some(accesskit::Toggled::True)
                 }),
-            });
+                scroll_ancestors: {
+                    let mut ancestors = Vec::new();
+                    let mut seen = Vec::new();
+                    let mut id = raw.id;
+                    while !seen.contains(&id) {
+                        seen.push(id);
+                        if let Some(record) =
+                            scroll_records.iter().find(|record| record.content_id == id)
+                        {
+                            ancestors.push(record.state_id);
+                        }
+                        match parents.get(&id) {
+                            Some(parent) => id = *parent,
+                            None => break,
+                        }
+                    }
+                    ancestors
+                },
+            };
             *occurrence += 1;
+            if raw.interact_rect.is_positive() {
+                widgets.push(widget);
+            } else {
+                hidden += 1;
+                invisible.push(widget);
+            }
         }
         Self {
             rect: area_rect,
             widgets,
+            invisible,
+            scroll_positions,
             hidden,
         }
     }
@@ -395,7 +441,7 @@ impl Report {
             for summary in rows {
                 let f = &summary.first;
                 if f.component != "window" {
-                    if shown >= 5 {
+                    if shown >= 5 && rule != "choices" && rule != "ready" {
                         omitted += 1;
                         continue;
                     }

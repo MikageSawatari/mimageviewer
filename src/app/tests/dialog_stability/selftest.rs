@@ -16,12 +16,37 @@ enum Behavior {
     MovingFooter,
 }
 
+/// Independent of area memory, last-pass widgets, and AccessKit used by the probe.
+#[derive(Clone, Copy, Debug)]
+struct Geometry {
+    window: egui::Rect,
+    checkbox: Option<egui::Rect>,
+    footer: egui::Rect,
+}
+
+struct Observation {
+    snapshot: Snapshot,
+    geometry: Geometry,
+    frame: u64,
+}
+
+impl Geometry {
+    fn widget(self, text: &str) -> egui::Rect {
+        match text {
+            "Expand" => self.checkbox.expect("checkbox response must exist"),
+            "Footer" => self.footer,
+            _ => panic!("no independent response for {text}"),
+        }
+    }
+}
+
 struct WindowFixture {
     ctx: egui::Context,
     behavior: Behavior,
     height: f32,
     expanded: bool,
     frame: u64,
+    geometry: Option<Geometry>,
 }
 
 impl WindowFixture {
@@ -36,6 +61,7 @@ impl WindowFixture {
             height: 150.0,
             expanded: false,
             frame: 0,
+            geometry: None,
         }
     }
 
@@ -50,6 +76,7 @@ impl WindowFixture {
         let behavior = self.behavior;
         let height = &mut self.height;
         let expanded = &mut self.expanded;
+        let mut geometry = None;
         // vendor/egui/src/context.rs:1155 runs one actual pass, with prev_pass widgets
         // subsequently captured exactly as in the App harness (including visible filtering).
         let output = self.ctx.run_pass(input, |ctx| {
@@ -68,30 +95,57 @@ impl WindowFixture {
                 Behavior::CenteredChoice => window
                     .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
                     .auto_sized(),
-                Behavior::MovingFooter => window.default_pos(egui::pos2(60.0, 40.0)).auto_sized(),
-                _ => window
-                    .default_pos(egui::pos2(60.0, 40.0))
-                    .fixed_size(egui::vec2(280.0, *height)),
+                _ => window.default_pos(egui::pos2(60.0, 40.0)).auto_sized(),
             };
-            window.show(ctx, |ui| {
-                ui.set_min_width(240.0);
-                ui.label("Ready");
-                if matches!(behavior, Behavior::CenteredChoice | Behavior::Stable) {
-                    ui.checkbox(expanded, "Expand");
-                }
-                if matches!(behavior, Behavior::Stable) {
-                    // Change content in a reserved line, without changing layout.
-                    ui.label(if *expanded { "Expanded" } else { "Waiting" });
-                } else if *expanded {
-                    ui.add_space(90.0);
-                    ui.label("Expanded");
-                }
-                let _ = ui.button("Footer");
+            let response = window
+                .show(ctx, |ui| {
+                    ui.set_min_width(240.0);
+                    ui.label("Ready");
+                    let checkbox =
+                        if matches!(behavior, Behavior::CenteredChoice | Behavior::Stable) {
+                            Some(ui.checkbox(expanded, "Expand").rect)
+                        } else {
+                            None
+                        };
+                    if matches!(behavior, Behavior::RedrawGrowth | Behavior::PointerGrowth) {
+                        // Resize::end uses the allocated content size on nonresizable axes,
+                        // not Window::fixed_size. Allocate the fault's actual growing body.
+                        ui.allocate_exact_size(egui::vec2(240.0, *height), egui::Sense::hover());
+                    }
+                    if matches!(behavior, Behavior::Stable) {
+                        // Change content in a reserved line, without changing layout.
+                        ui.label(if *expanded { "Expanded" } else { "Waiting" });
+                    } else if *expanded {
+                        ui.add_space(90.0);
+                        ui.label("Expanded");
+                    }
+                    (checkbox, ui.button("Footer").rect)
+                })
+                .expect("selftest window must be shown");
+            let (checkbox, footer) = response.inner.expect("selftest window is not collapsed");
+            geometry = Some(Geometry {
+                window: response.response.rect,
+                checkbox,
+                footer,
             });
         });
+        self.geometry = geometry;
         let snapshot = Snapshot::capture(&self.ctx, &output, egui::Id::unique(AREA));
         output.drop_without_applying_deltas();
         snapshot
+    }
+
+    fn geometry(&self) -> Geometry {
+        self.geometry
+            .expect("a frame must expose response rectangles")
+    }
+
+    fn observe(&mut self, events: Vec<egui::Event>) -> Observation {
+        Observation {
+            snapshot: self.tick(events),
+            geometry: self.geometry(),
+            frame: self.frame,
+        }
     }
 
     fn baseline(&mut self) -> Snapshot {
@@ -120,44 +174,161 @@ fn widget(snapshot: &Snapshot, text: &str) -> Widget {
         .clone()
 }
 
+fn delta(before: egui::Rect, after: egui::Rect) -> [f32; 4] {
+    [
+        after.left() - before.left(),
+        after.top() - before.top(),
+        after.width() - before.width(),
+        after.height() - before.height(),
+    ]
+}
+
+fn assert_delta(actual: [f32; 4], expected: [f32; 4], component: &str) {
+    for (actual, expected) in actual.into_iter().zip(expected) {
+        assert!(
+            actual.is_finite() && expected.is_finite() && (actual - expected).abs() <= 0.5,
+            "{component}: actual {actual}, expected {expected} (response oracle)"
+        );
+    }
+}
+
+fn assert_probe_delta(baseline: &Snapshot, current: &Snapshot, before: Geometry, after: Geometry) {
+    assert_delta(
+        delta(baseline.rect.unwrap(), current.rect.unwrap()),
+        delta(before.window, after.window),
+        "probe window delta",
+    );
+    for text in ["Expand", "Footer"] {
+        if text == "Expand" && before.checkbox.is_none() {
+            continue;
+        }
+        assert_delta(
+            delta(widget(baseline, text).rect, widget(current, text).rect),
+            delta(before.widget(text), after.widget(text)),
+            text,
+        );
+    }
+}
+
+fn assert_unchanged(before: Geometry, after: Geometry) {
+    assert_delta(
+        delta(before.window, after.window),
+        [0.0; 4],
+        "stable window",
+    );
+    assert_delta(
+        delta(before.footer, after.footer),
+        [0.0; 4],
+        "stable footer",
+    );
+    if let Some(checkbox) = before.checkbox {
+        assert_delta(
+            delta(checkbox, after.checkbox.unwrap()),
+            [0.0; 4],
+            "stable checkbox",
+        );
+    }
+}
+
+fn assert_report_deltas(
+    findings: &[super::probe::Finding],
+    baseline: &Snapshot,
+    before: Geometry,
+    after: Geometry,
+) {
+    for finding in findings {
+        if finding.component == "window" {
+            assert_delta(
+                finding.delta,
+                delta(before.window, after.window),
+                "reported window",
+            );
+        }
+        for text in ["Expand", "Footer"] {
+            if text == "Expand" && before.checkbox.is_none() {
+                continue;
+            }
+            if finding.component == widget(baseline, text).name() {
+                assert_delta(
+                    finding.delta,
+                    delta(before.widget(text), after.widget(text)),
+                    text,
+                );
+            }
+        }
+    }
+}
+
 fn stable(
     report: &mut Report,
-    fixture: &WindowFixture,
     baseline: &Snapshot,
-    current: &Snapshot,
+    before: Geometry,
+    current: &Observation,
     rule: &str,
 ) {
+    assert_probe_delta(baseline, &current.snapshot, before, current.geometry);
+    let start = report.findings.len();
     report.stable(
         CASE,
         SCREEN,
         rule,
         baseline,
-        current,
-        fixture.frame,
+        &current.snapshot,
+        current.frame,
         "selftest frame",
+    );
+    assert_report_deltas(
+        &report.findings[start..],
+        baseline,
+        before,
+        current.geometry,
     );
 }
 
 fn position(
     report: &mut Report,
-    fixture: &WindowFixture,
-    baseline: &Widget,
-    current: &Snapshot,
+    baseline: &Snapshot,
+    before: Geometry,
+    current: &Observation,
+    text: &str,
     rule: &str,
 ) {
+    assert_probe_delta(baseline, &current.snapshot, before, current.geometry);
+    let tracked = widget(baseline, text);
     let now = current
-        .find(baseline)
+        .snapshot
+        .find(&tracked)
         .expect("tracked selftest widget must remain visible");
+    let start = report.findings.len();
     report.compare(
         CASE,
         SCREEN,
         rule,
-        &baseline.name(),
-        baseline.rect,
+        &tracked.name(),
+        tracked.rect,
         now.rect,
         true,
-        fixture.frame,
+        current.frame,
         "selftest transition",
+    );
+    assert_report_deltas(
+        &report.findings[start..],
+        baseline,
+        before,
+        current.geometry,
+    );
+}
+
+fn assert_growth(before: Geometry, after: Geometry, growth: f32) {
+    assert_delta(
+        delta(before.window, after.window),
+        [0.0, 0.0, 0.0, growth],
+        "allocated growth window",
+    );
+    assert_delta(
+        delta(before.footer, after.footer),
+        [0.0, growth, 0.0, 0.0],
+        "allocated growth footer",
     );
 }
 
@@ -165,10 +336,16 @@ fn position(
 fn dialog_stability_selftest_redraw_growth_is_detected_against_fixed_baseline() {
     let mut fixture = WindowFixture::new(Behavior::RedrawGrowth);
     let baseline = fixture.baseline();
+    let before = fixture.geometry();
+    let frames: Vec<_> = (0..60).map(|_| fixture.observe(Vec::new())).collect();
+    // Establish the fault with actual response geometry before trusting the probe.
+    for (index, current) in frames.iter().enumerate() {
+        assert_growth(before, current.geometry, (index + 1) as f32 * 0.25);
+    }
+    assert!(frames.last().unwrap().geometry.window.height() > before.window.height() + 14.0);
     let mut report = Report::default();
-    for _ in 0..60 {
-        let current = fixture.tick(Vec::new());
-        stable(&mut report, &fixture, &baseline, &current, "1");
+    for current in &frames {
+        stable(&mut report, &baseline, before, current, "1");
     }
     assert!(
         report
@@ -184,22 +361,31 @@ fn dialog_stability_selftest_redraw_growth_is_detected_against_fixed_baseline() 
 fn dialog_stability_selftest_pointer_growth_is_detected() {
     let mut fixture = WindowFixture::new(Behavior::PointerGrowth);
     let baseline = fixture.baseline();
+    let before = fixture.geometry();
     let mut report = Report::default();
     for _ in 0..60 {
-        let current = fixture.tick(Vec::new());
-        stable(&mut report, &fixture, &baseline, &current, "1");
+        let current = fixture.observe(Vec::new());
+        assert_unchanged(before, current.geometry);
+        stable(&mut report, &baseline, before, &current, "1");
     }
     assert!(
         report.findings.is_empty(),
         "pointer fault must be idle until input: {}",
         report.table()
     );
+    let mut frames = Vec::new();
     for x in 0..7 {
-        let point = baseline.rect.unwrap().center() + egui::vec2(x as f32, 0.0);
+        let point = before.window.center() + egui::vec2(x as f32, 0.0);
         for _ in 0..2 {
-            let current = fixture.tick(vec![egui::Event::PointerMoved(point)]);
-            stable(&mut report, &fixture, &baseline, &current, "2");
+            frames.push(fixture.observe(vec![egui::Event::PointerMoved(point)]));
         }
+    }
+    for (index, current) in frames.iter().enumerate() {
+        assert_growth(before, current.geometry, (index + 1) as f32 * 4.0);
+    }
+    assert!(frames.last().unwrap().geometry.window.height() > before.window.height() + 55.0);
+    for current in &frames {
+        stable(&mut report, &baseline, before, current, "2");
     }
     assert!(
         report
@@ -215,33 +401,60 @@ fn dialog_stability_selftest_pointer_growth_is_detected() {
 fn dialog_stability_selftest_centered_choice_movement_is_detected_after_real_click() {
     let mut fixture = WindowFixture::new(Behavior::CenteredChoice);
     let baseline = fixture.baseline();
+    let before = fixture.geometry();
     let checkbox = widget(&baseline, "Expand");
     assert!(checkbox.selection && checkbox.enabled && checkbox.clickable);
-    let pos = checkbox.interact.center();
+    let pos = before.checkbox.unwrap().center();
     assert_eq!(fixture.ctx.layer_id_at(pos), Some(checkbox.layer));
-    let mut report = Report::default();
+    let mut frames = Vec::new();
     for events in [
         vec![egui::Event::PointerMoved(pos)],
         vec![super::pointer(pos, true)],
         vec![super::pointer(pos, false)],
     ] {
-        let current = fixture.tick(events);
-        position(&mut report, &fixture, &checkbox, &current, "3");
+        frames.push(fixture.observe(events));
     }
     assert!(
         fixture.expanded,
         "pointer press/release must actually toggle the checkbox"
     );
-    let mut saw_marker = false;
+    let settled_start = frames.len();
     for _ in 0..=12 {
-        let current = fixture.tick(Vec::new());
-        saw_marker |= current.marker("Expanded");
-        assert_ne!(
-            widget(&current, "Expand").state,
-            checkbox.state,
-            "AccessKit must confirm the changed selection"
-        );
-        position(&mut report, &fixture, &checkbox, &current, "3");
+        frames.push(fixture.observe(Vec::new()));
+    }
+    let after = frames.last().unwrap().geometry;
+    let growth = after.window.height() - before.window.height();
+    assert!(
+        growth > 90.0,
+        "expanded content must actually increase window height"
+    );
+    assert_delta(
+        delta(before.window, after.window),
+        [0.0, -growth / 2.0, 0.0, growth],
+        "centered window",
+    );
+    assert_delta(
+        delta(before.checkbox.unwrap(), after.checkbox.unwrap()),
+        [0.0, -growth / 2.0, 0.0, 0.0],
+        "centered checkbox",
+    );
+    assert_delta(
+        delta(before.footer, after.footer),
+        [0.0, growth / 2.0, 0.0, 0.0],
+        "centered footer",
+    );
+    let mut report = Report::default();
+    let mut saw_marker = false;
+    for (index, current) in frames.iter().enumerate() {
+        if index >= settled_start {
+            saw_marker |= current.snapshot.marker("Expanded");
+            assert_ne!(
+                widget(&current.snapshot, "Expand").state,
+                checkbox.state,
+                "AccessKit must confirm the changed selection"
+            );
+        }
+        position(&mut report, &baseline, before, current, "Expand", "3");
     }
     assert!(saw_marker, "expanded state must actually have been drawn");
     assert!(
@@ -258,25 +471,29 @@ fn dialog_stability_selftest_centered_choice_movement_is_detected_after_real_cli
 fn dialog_stability_selftest_state_transition_footer_movement_is_detected() {
     let mut fixture = WindowFixture::new(Behavior::MovingFooter);
     let baseline = fixture.baseline();
-    let footer = widget(&baseline, "Footer");
+    let before = fixture.geometry();
     fixture.expanded = true;
+    let frames: Vec<_> = (0..=12).map(|_| fixture.observe(Vec::new())).collect();
+    let after = frames.last().unwrap().geometry;
+    let growth = after.window.height() - before.window.height();
+    assert!(growth > 90.0, "phase change must allocate taller content");
+    assert_growth(before, after, growth);
     let mut report = Report::default();
     let mut saw_marker = false;
-    for _ in 0..=12 {
-        let current = fixture.tick(Vec::new());
-        saw_marker |= current.marker("Expanded");
+    for current in &frames {
+        saw_marker |= current.snapshot.marker("Expanded");
+        position(&mut report, &baseline, before, current, "Footer", "4");
         report.compare(
             CASE,
             SCREEN,
             "4",
             "window",
             baseline.rect.unwrap(),
-            current.rect.unwrap(),
+            current.snapshot.rect.unwrap(),
             true,
-            fixture.frame,
+            current.frame,
             "Waiting -> Expanded",
         );
-        position(&mut report, &fixture, &footer, &current, "4");
     }
     assert!(saw_marker, "new phase must actually have been drawn");
     assert!(
@@ -293,12 +510,14 @@ fn dialog_stability_selftest_state_transition_footer_movement_is_detected() {
 fn dialog_stability_selftest_stable_window_passes_idle_and_pointer_rules() {
     let mut fixture = WindowFixture::new(Behavior::Stable);
     let baseline = fixture.baseline();
+    let before = fixture.geometry();
     let mut report = Report::default();
     for _ in 0..60 {
-        let current = fixture.tick(Vec::new());
-        stable(&mut report, &fixture, &baseline, &current, "1");
+        let current = fixture.observe(Vec::new());
+        assert_unchanged(before, current.geometry);
+        stable(&mut report, &baseline, before, &current, "1");
     }
-    let rect = baseline.rect.unwrap();
+    let rect = before.window;
     let points = (0..7)
         .flat_map(|x| {
             (0..5).map(move |y| {
@@ -318,8 +537,9 @@ fn dialog_stability_selftest_stable_window_passes_idle_and_pointer_rules() {
         .chain(std::iter::once(egui::pos2(1.0, 1.0)));
     for point in points {
         for _ in 0..2 {
-            let current = fixture.tick(vec![egui::Event::PointerMoved(point)]);
-            stable(&mut report, &fixture, &baseline, &current, "2");
+            let current = fixture.observe(vec![egui::Event::PointerMoved(point)]);
+            assert_unchanged(before, current.geometry);
+            stable(&mut report, &baseline, before, &current, "2");
         }
     }
     assert!(report.findings.is_empty(), "{}", report.table());
@@ -329,8 +549,9 @@ fn dialog_stability_selftest_stable_window_passes_idle_and_pointer_rules() {
 fn dialog_stability_selftest_stable_choice_and_state_transition_pass() {
     let mut fixture = WindowFixture::new(Behavior::Stable);
     let baseline = fixture.baseline();
+    let before = fixture.geometry();
     let checkbox = widget(&baseline, "Expand");
-    let pos = checkbox.interact.center();
+    let pos = before.checkbox.unwrap().center();
     assert_eq!(fixture.ctx.layer_id_at(pos), Some(checkbox.layer));
     let mut report = Report::default();
     for events in [
@@ -338,33 +559,43 @@ fn dialog_stability_selftest_stable_choice_and_state_transition_pass() {
         vec![super::pointer(pos, true)],
         vec![super::pointer(pos, false)],
     ] {
-        let current = fixture.tick(events);
-        position(&mut report, &fixture, &checkbox, &current, "3");
+        let current = fixture.observe(events);
+        assert_unchanged(before, current.geometry);
+        position(&mut report, &baseline, before, &current, "Expand", "3");
     }
     assert!(fixture.expanded);
-    let mut before_phase = fixture.tick(Vec::new());
-    assert!(before_phase.marker("Expanded"));
+    let mut before_phase = fixture.observe(Vec::new());
+    assert_unchanged(before, before_phase.geometry);
+    assert!(before_phase.snapshot.marker("Expanded"));
     for _ in 0..12 {
-        before_phase = fixture.tick(Vec::new());
-        position(&mut report, &fixture, &checkbox, &before_phase, "3");
+        before_phase = fixture.observe(Vec::new());
+        assert_unchanged(before, before_phase.geometry);
+        position(&mut report, &baseline, before, &before_phase, "Expand", "3");
     }
-    let footer = widget(&before_phase, "Footer");
     fixture.expanded = false;
     for _ in 0..=12 {
-        let current = fixture.tick(Vec::new());
-        assert!(current.marker("Waiting"));
+        let current = fixture.observe(Vec::new());
+        assert_unchanged(before_phase.geometry, current.geometry);
+        position(
+            &mut report,
+            &before_phase.snapshot,
+            before_phase.geometry,
+            &current,
+            "Footer",
+            "4",
+        );
+        assert!(current.snapshot.marker("Waiting"));
         report.compare(
             CASE,
             SCREEN,
             "4",
             "window",
-            before_phase.rect.unwrap(),
-            current.rect.unwrap(),
+            before_phase.snapshot.rect.unwrap(),
+            current.snapshot.rect.unwrap(),
             true,
-            fixture.frame,
+            current.frame,
             "Expanded -> Waiting",
         );
-        position(&mut report, &fixture, &footer, &current, "4");
     }
     assert!(report.findings.is_empty(), "{}", report.table());
 }
@@ -377,6 +608,11 @@ fn dialog_stability_selftest_subthreshold_steps_accumulate_against_baseline() {
     let mut previous = baseline;
     for frame in 1..=4 {
         let current = baseline.translate(egui::vec2(frame as f32 * 0.25, 0.0));
+        assert_delta(
+            delta(baseline, current),
+            [frame as f32 * 0.25, 0.0, 0.0, 0.0],
+            "synthetic translation",
+        );
         cumulative.compare(
             CASE,
             SCREEN,

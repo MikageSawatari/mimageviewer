@@ -119,6 +119,51 @@ mod vst3_actions;
 mod vst3_manager;
 mod whats_new;
 
+/// Test-only ownership evidence: content Ui ids cannot be recovered from
+/// AccessKit, where ScrollArea currently has the generic-container role.
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub(crate) struct ScrollRecord {
+    pub content_id: eframe::egui::Id,
+    pub state_id: eframe::egui::Id,
+    pub offset: eframe::egui::Vec2,
+}
+
+#[cfg(test)]
+pub(crate) fn clear_dialog_stability_scroll(ctx: &eframe::egui::Context) {
+    ctx.data_mut(|data| {
+        data.remove::<(u64, Vec<ScrollRecord>)>(eframe::egui::Id::unique(
+            "dialog_stability_scroll",
+        ));
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn dialog_stability_scroll_records(ctx: &eframe::egui::Context) -> Vec<ScrollRecord> {
+    ctx.data(|data| {
+        data.get_temp::<(u64, Vec<ScrollRecord>)>(eframe::egui::Id::unique(
+            "dialog_stability_scroll",
+        ))
+        .map_or_else(Vec::new, |(_, records)| records)
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn record_dialog_stability_scroll(ctx: &eframe::egui::Context, record: ScrollRecord) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|data| {
+        let records = data.get_temp_mut_or_default::<(u64, Vec<ScrollRecord>)>(
+            eframe::egui::Id::unique("dialog_stability_scroll"),
+        );
+        // A discarded pass must not contribute stale content ids to the snapshot.
+        if records.0 != pass {
+            *records = (pass, Vec::new());
+        }
+        records.1.retain(|old| old.content_id != record.content_id);
+        records.1.push(record);
+    });
+}
+
 /// 長文ダイアログの縦スクロールバーが本文へ重ならないよう、floating bar の最大幅を
 /// viewport の右側へ予約する。アプリ共通 style は一覧の表示面積を優先して floating の
 /// 予約幅を 0 にしているため、折り返し本文を持つダイアログだけで局所適用する。
@@ -280,6 +325,13 @@ fn startup_dialog_scroll_body_with_axes<R>(
         egui::Layout::top_down(egui::Align::Min),
         |ui| {
             ui.spacing_mut().scroll = non_overlapping_dialog_scroll_style(ui.spacing().scroll);
+            #[cfg(test)]
+            let mut content_id = None;
+            #[cfg(test)]
+            let body = |ui: &mut egui::Ui| {
+                content_id = Some(ui.unique_id());
+                body(ui)
+            };
             let scroll = egui::ScrollArea::new(axes)
                 .scroll_source(egui::scroll_area::ScrollSource {
                     drag: egui::scroll_area::DragScroll::Always,
@@ -290,6 +342,17 @@ fn startup_dialog_scroll_body_with_axes<R>(
                 .min_scrolled_height(0.0)
                 .auto_shrink([false, true])
                 .show(ui, body);
+            #[cfg(test)]
+            if let Some(content_id) = content_id {
+                record_dialog_stability_scroll(
+                    ui.ctx(),
+                    ScrollRecord {
+                        content_id,
+                        state_id: scroll.id,
+                        offset: scroll.state.unclamped_offset(),
+                    },
+                );
+            }
             if ui.rect_contains_pointer(scroll.inner_rect) {
                 ui.ctx().input_mut(|input| {
                     input.smooth_scroll_delta = egui::Vec2::ZERO;

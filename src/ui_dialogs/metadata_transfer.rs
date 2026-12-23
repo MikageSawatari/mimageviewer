@@ -164,6 +164,15 @@ impl MetadataTransferState {
     }
 
     #[cfg(test)]
+    pub(crate) fn dialog_stability_running(&mut self) {
+        // No receiver/handle means polling cannot start or complete a worker. Running
+        // only draws progress and requests a repaint; no action button is pressed.
+        assert!(self.rx.is_none() && self.handle.is_none());
+        assert!(matches!(self.operation, Operation::Export));
+        self.stage = Stage::Running;
+    }
+
+    #[cfg(test)]
     pub(crate) fn dialog_stability_result(&mut self) {
         assert!(self.rx.is_none() && self.handle.is_none());
         self.stage = Stage::Result(ResultState::Export(Err("固定のテスト結果".into())));

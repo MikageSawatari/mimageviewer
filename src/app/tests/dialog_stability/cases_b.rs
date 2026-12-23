@@ -221,7 +221,6 @@ fn metadata_open(app: &mut App, _: &egui::Context) {
 
 fn fav_add_open(app: &mut App, _: &egui::Context) {
     // fav_add.rs:129: direct form state; commit_favorite_add is never called.
-    app.keymap = crate::keymap::Keymap::empty();
     app.fav_add_target = Some(crate::data_dir::get().join("dialog-favorite"));
     app.fav_add_name_input = "安定性テスト".into();
     app.fav_add_dialog.open();
@@ -410,20 +409,53 @@ pub(super) fn cases() -> Vec<Case> {
             Choice::click(Role::CheckBox, "サブフォルダも含める（再帰）"),
         ],
     );
-    metadata.phases = vec![Phase {
-        exercise_choices: true,
-        name: "synthetic export result",
-        marker: "固定のテスト結果",
-        apply: |app, _| {
-            app.metadata_transfer
-                .as_mut()
-                .unwrap()
-                .dialog_stability_result()
+    metadata.phases = vec![
+        Phase {
+            exercise_choices: false,
+            name: "synthetic export running",
+            marker: "準備中…",
+            apply: |app, _| {
+                // The test-only state has neither a worker nor a receiver. Polling
+                // leaves Running intact; StartExport/Cancel are never clicked.
+                app.metadata_transfer
+                    .as_mut()
+                    .unwrap()
+                    .dialog_stability_running()
+            },
+            anchors: vec![Anchor::Row("エクスポート", "キャンセル")],
         },
-        anchors: vec![Anchor::None(
-            "Export options and terminal result have different action rows",
-        )],
-    }];
+        Phase {
+            exercise_choices: false,
+            name: "synthetic export result",
+            marker: "固定のテスト結果",
+            apply: |app, _| {
+                app.metadata_transfer
+                    .as_mut()
+                    .unwrap()
+                    .dialog_stability_result()
+            },
+            anchors: vec![
+                Anchor::Row("キャンセル", "閉じる"),
+                // Keep the original options-to-result reference across Running.
+                Anchor::Row("エクスポート", "閉じる"),
+            ],
+        },
+    ];
+    // fav_add.rs:195..199 uses effective keymap labels, including default chords
+    // when no overrides exist. Mirror its pure label formatting, not a no-key fixture.
+    let keymap = crate::keymap::Keymap::default();
+    let container_index_label = keymap
+        .ui_chord_label(crate::keymap::KeyAction::GlobalFavSearch)
+        .map(|key| format!("コンテナ索引 (フォルダ・ZIP・PDF を {key} で名前検索)"))
+        .unwrap_or_else(|| "コンテナ索引 (フォルダ・ZIP・PDF を名前検索)".to_owned());
+    let item_index_label = keymap
+        .ui_chord_label(crate::keymap::KeyAction::GlobalMetadataSearch)
+        .map(|key| {
+            format!("アイテム索引 (画像・PDF・動画をファイル名 / タグ / EXIF 等で {key} 検索)")
+        })
+        .unwrap_or_else(|| {
+            "アイテム索引 (画像・PDF・動画をファイル名 / タグ / EXIF 等で検索)".to_owned()
+        });
     let fav_add = case(
         "fav_add",
         "次のフォルダをお気に入りに追加します:",
@@ -431,14 +463,8 @@ pub(super) fn cases() -> Vec<Case> {
         fav_add_open,
         vec![
             // fav_add.rs:221,225: only form booleans; Add (the indexing boundary) is never clicked.
-            Choice::click(
-                Role::CheckBox,
-                "コンテナ索引 (フォルダ・ZIP・PDF を名前検索)",
-            ),
-            Choice::click(
-                Role::CheckBox,
-                "アイテム索引 (画像・PDF・動画をファイル名 / タグ / EXIF 等で検索)",
-            ),
+            Choice::click(Role::CheckBox, label(container_index_label)),
+            Choice::click(Role::CheckBox, label(item_index_label)),
             // fav_add.rs:201: the enabled fixture exposes this form flag; Add is never clicked.
             Choice::click(
                 Role::CheckBox,
