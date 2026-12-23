@@ -3110,6 +3110,8 @@ struct NativeEguiOverlayState {
     video_zoom_scale: Option<f32>,
     modifiers: egui::Modifiers,
     pointer_pos: Option<egui::Pos2>,
+    // §1.1247: mouse-only client physical pixels; touch never writes this.
+    last_mouse_client_pos: Option<[i32; 2]>,
     event_count: u64,
     render_count: u64,
     dirty: bool,
@@ -12427,6 +12429,7 @@ impl NativeEguiOverlayState {
             video_zoom_scale: None,
             modifiers: egui::Modifiers::default(),
             pointer_pos: None,
+            last_mouse_client_pos: None,
             event_count: 0,
             render_count: 0,
             dirty: true,
@@ -13343,8 +13346,13 @@ impl NativeEguiOverlayState {
     // §1.1164: polling resolves ownership itself; do not feed a generic leave
     // through the HUD handoff/dimmed filters.
     fn clear_pointer_for_cursor_polling(&mut self) {
+        let cleared = self.speed_wheel_remainder != 0.0 || self.raw_hover_pos.is_some();
         self.speed_wheel_remainder = 0.0;
         self.raw_hover_pos = None;
+        if self.native_touch.is_contact_active() {
+            self.dirty |= cleared;
+            return;
+        }
         self.pointer_pos = None;
         self.pending_events.push(egui::Event::PointerGone);
         self.dirty = true;
@@ -13354,6 +13362,16 @@ impl NativeEguiOverlayState {
         use crate::video::native_window::{
             NativeVideoImeEvent, NativeVideoMouseButton, NativeVideoWindowEvent as NativeEvent,
         };
+
+        // Both native and polling moves use this physical-pixel comparison,
+        // before dimmed-hover and wheel-fraction processing.
+        if let NativeEvent::MouseMove(mouse) = &event {
+            let pos = [mouse.x, mouse.y];
+            if self.native_touch.is_contact_active() && self.last_mouse_client_pos == Some(pos) {
+                return;
+            }
+            self.last_mouse_client_pos = Some(pos);
+        }
 
         // §1.1164: presenter leave must not clear a HUD candidate, including
         // raw hover while dimmed or the speed-wheel remainder.
@@ -27189,7 +27207,7 @@ fn channel_delta(a: u8, b: u8) -> u8 {
 
 // §1.1164: shared by the native polling handler and CPU-only handler tests.
 fn poll_overlay_cursor(
-    overlay: Option<&mut NativeEguiOverlayState>,
+    mut overlay: Option<&mut NativeEguiOverlayState>,
     ownership: crate::video::native_cursor::CursorInputOwnership,
     [x, y]: [i32; 2],
     [width, height]: [u32; 2],
@@ -27197,6 +27215,11 @@ fn poll_overlay_cursor(
     pointer_present_synthetic: &mut bool,
 ) -> bool {
     use crate::video::native_cursor::CursorInputOwnership;
+    if let Some(overlay) = overlay.as_mut() {
+        if !overlay.native_touch.is_contact_active() {
+            overlay.last_mouse_client_pos = Some([x, y]);
+        }
+    }
     let in_range = x >= 0 && y >= 0 && (x as u32) < width && (y as u32) < height;
     match ownership {
         CursorInputOwnership::Owned if !in_range => {

@@ -974,11 +974,17 @@ region 化は passive な source swap 表示なので、カーソルの auto-hid
   カーソルを書かず隠さず、外部 window の `WM_SETCURSOR` に任せる。
   polling は Owned + client rect 内だけ合成の移動と activation zone の前面化を行う。
   Owned + 外側は何もしない。Released + 内側は現ポインタを保ち、合成の移動・前面化・消去を
-  行わない。Released + 外側と Unknown (内外とも) は polling 専用の消去で pointer_pos、
+  行わない。非接触中の Released + 外側と Unknown (内外とも) は polling 専用の消去で pointer_pos、
   raw_hover_pos (暗転 HUD の実座標)、速度ホイールの端数を消し、PointerGone と dirty を発行する。
   HUD がある間の汎用 MouseLeave は Owned / Released なら、暗転処理や端数リセットより前に
   無視する。HUD がない経路と App への汎用 MouseLeave 転送、HUD の leave を egui へ流さない
   規則は維持する。
+- §1.1247: 接触中は、最後に知ったマウスの client 物理 px と完全一致する MouseMove を、
+  暗転処理・端数処理の前で無視する。比較は overlay の入口 1 か所で行い、pointer_pos から復元しない。
+  最後のマウス座標を書くのは MouseMove と非接触中の polling (所有・窓の内外を問わない) だけ。
+  接触の事実は NativeTouchAdapter の recognizer から読み、タッチはマウス座標を書かない。
+  polling の消去は接触中も端数・raw_hover_pos を消すが、pointer_pos を保ち PointerGone を入れず、
+  実際に消したときだけ dirty にする。動いたマウス・ボタン・ホイールと activation zone の戻り値は維持する。
 - 解除時の窓判定にも `WindowFromPoint` / `SendMessage` の同期 hit-test を使わない。
   幾何だけでは同じ rect 上の VST editor を区別できず、同期 hit-test は過去の pump 固まりと
   同時に起きた経緯がある。OS の離脱通知なら region と z 順を OS 自身が判断できる。

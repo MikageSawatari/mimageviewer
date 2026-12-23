@@ -1464,6 +1464,16 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-23: §1.1247 動画タッチ中の静止マウス通知 (実機未確認・レビュー待ち)
+
+正本 `video-touch-pointer-1247-plan.md` §3 に従い、共用の動画 overlay の MouseMove 入口と
+polling 専用消去、NativeTouchAdapter の読み取り専用述語を変更した。
+接触中の静止マウス通知がタッチのポインターを上書きする所有境界を修正するため、
+マウスだけが書く client 物理 px を比較し、接触中の polling はポインターを消さない。
+detached の述語・viewport・窓の寿命・context の取り付け・placement は変更しない。
+時間窓・再試行・追加 repaint・detached 状態による症状回避は追加しない。
+設計の段階で、独立レビュー (GPT-6.3 Astra) と「症状パッチではなく構造的修正」に合意した。実機未確認、実装のレビュー待ち。
+
 ### 2026-12-23: §1.1235 連結読みの配置寸法の記憶 (独立レビュー ACCEPT・構造的修正に合意・実機未確認)
 
 - 範囲: `src/ui_fullscreen.rs` の連結読みの配置 (`permitted_continuous_reading_layout`・`continuous_reading_layout_with_canonical`・

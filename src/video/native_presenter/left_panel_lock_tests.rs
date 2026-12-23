@@ -1,5 +1,367 @@
 use super::*;
 
+use crate::video::native_cursor::CursorInputOwnership;
+use crate::video::native_touch::NativeVideoTouchPhase;
+use crate::video::native_window::{
+    NativeVideoMouseEvent, NativeVideoTouchEvent, NativeVideoWindowEvent, NativeVideoWindowSource,
+};
+
+fn touch_tap_1247_touch(
+    o: &mut NativeEguiOverlayState,
+    id: u32,
+    p: egui::Pos2,
+    phase: NativeVideoTouchPhase,
+) {
+    o.push_native_event(NativeVideoWindowEvent::Touch(NativeVideoTouchEvent {
+        source: NativeVideoWindowSource::Hud,
+        pointer_id: id,
+        x: p.x as i32,
+        y: p.y as i32,
+        phase,
+        suppress_widget_primary: false,
+    }));
+}
+
+fn touch_tap_1247_move([x, y]: [i32; 2]) -> NativeVideoWindowEvent {
+    NativeVideoWindowEvent::MouseMove(NativeVideoMouseEvent {
+        x,
+        y,
+        shift: false,
+        ctrl: false,
+    })
+}
+
+fn touch_tap_1247_poll(
+    o: &mut NativeEguiOverlayState,
+    ownership: CursorInputOwnership,
+    pos: [i32; 2],
+) -> bool {
+    let mut synthetic = false;
+    poll_overlay_cursor(Some(o), ownership, pos, [1280, 720], None, &mut synthetic)
+}
+
+fn touch_tap_1247_frame(o: &mut NativeEguiOverlayState) -> Vec<NativeOverlayCommand> {
+    let out = o
+        .render_logical_once(false, true)
+        .expect("CPU overlay draw");
+    crate::egui_output::discard_headless_output(out.full_output);
+    out.commands
+}
+
+#[test]
+fn touch_tap_1247_controls_survive_poll_and_stationary_mouse_between_frames() {
+    use CursorInputOwnership::{Owned, Released, Unknown};
+    use NativeVideoTouchPhase::{End, Start};
+    for control in ["lock_on", "lock_off", "right_unlock", "handle"] {
+        for poll in [
+            None,
+            Some((Owned, [640, 360])),
+            Some((Owned, [-5, 360])),
+            Some((Released, [-5, 360])),
+            Some((Unknown, [640, 360])),
+        ] {
+            // Poll only, native move only, and the observed poll + move sequence.
+            for interference in 0..3 {
+                let mut o = fixture();
+                o.side_panel_mode = FsSidePanelMode::Hover;
+                o.left_panel_locked = control == "lock_off";
+                o.info_panel_locked = control == "right_unlock";
+                o.adopt_side_panel_frame(o.width);
+                if control == "lock_on" {
+                    o.left_panel_open = crate::ui_helpers::MetadataPanelOpenState::ByTouchHandle;
+                }
+                if control == "handle" {
+                    o.native_touch.show_chrome();
+                }
+                // A moved mouse observed while ownership is Unknown must seed
+                // the next tap before any Owned observation arrives.
+                o.push_native_event(touch_tap_1247_move([600, 340]));
+                touch_tap_1247_poll(&mut o, Unknown, [640, 360]);
+                let mut commands = Vec::new();
+                for _ in 0..3 {
+                    commands.extend(touch_tap_1247_frame(&mut o));
+                }
+                let p = match control {
+                    "handle" => o.touch_panel_handle_rects()[0]
+                        .expect("left handle")
+                        .center(),
+                    "right_unlock" => o
+                        .egui_ctx
+                        .read_response(egui::Id::unique("native_metadata_lock"))
+                        .expect("locked right panel's lock")
+                        .rect
+                        .center(),
+                    _ => o
+                        .egui_ctx
+                        .read_response(egui::Id::unique("native_left_lock"))
+                        .expect("left lock")
+                        .rect
+                        .center(),
+                };
+                touch_tap_1247_touch(&mut o, 77, p, Start);
+                commands.extend(touch_tap_1247_frame(&mut o));
+                if interference != 1 {
+                    if let Some((ownership, pos)) = poll {
+                        touch_tap_1247_poll(&mut o, ownership, pos);
+                    }
+                }
+                if interference != 0 {
+                    o.push_native_event(touch_tap_1247_move([640, 360]));
+                }
+                commands.extend(touch_tap_1247_frame(&mut o));
+                touch_tap_1247_touch(&mut o, 77, p, End);
+                commands.extend(touch_tap_1247_frame(&mut o));
+                commands.extend(touch_tap_1247_frame(&mut o));
+                let left = commands
+                    .iter()
+                    .filter(|c| matches!(c, NativeOverlayCommand::ToggleLeftPanelLock))
+                    .count();
+                let right = commands
+                    .iter()
+                    .filter(|c| matches!(c, NativeOverlayCommand::ToggleInfoPanelLock))
+                    .count();
+                assert_eq!(
+                    (left, right),
+                    match control {
+                        "handle" => (0, 0),
+                        "right_unlock" => (0, 1),
+                        _ => (1, 0),
+                    },
+                    "{control} {poll:?} interference={interference}"
+                );
+                if control == "handle" {
+                    assert!(o.left_panel_open.is_open());
+                    assert!(o.jump_panel_visible());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn touch_tap_1247_physical_mouse_position_has_only_mouse_and_idle_poll_writers() {
+    use CursorInputOwnership::{Owned, Released, Unknown};
+    let mut o = fixture();
+    assert_eq!(o.last_mouse_client_pos, None);
+    // Even an unowned or outside observation seeds the actual physical pixels.
+    for (ownership, pos) in [
+        (Owned, [-5, 360]),
+        (Released, [-6, 360]),
+        (Unknown, [641, 361]),
+    ] {
+        touch_tap_1247_poll(&mut o, ownership, pos);
+        assert_eq!(o.last_mouse_client_pos, Some(pos));
+    }
+    o.pixels_per_point = 1.5;
+    let finger = egui::pos2(90.0, 90.0);
+    touch_tap_1247_touch(&mut o, 1, finger, NativeVideoTouchPhase::Start);
+    let pointer = o.pointer_pos;
+    assert_eq!(o.last_mouse_client_pos, Some([641, 361]));
+    touch_tap_1247_poll(&mut o, Unknown, [700, 400]);
+    assert_eq!(o.last_mouse_client_pos, Some([641, 361]));
+    assert_eq!(o.pointer_pos, pointer);
+    o.pending_events.clear();
+    o.dirty = false;
+    o.speed_wheel_remainder = 90.0;
+    o.hud_dimmed = true;
+    o.raw_hover_pos = Some(egui::pos2(20.0, 30.0));
+    o.push_native_event(touch_tap_1247_move([641, 361]));
+    assert_eq!(o.pointer_pos, pointer);
+    assert_eq!(o.speed_wheel_remainder, 90.0);
+    assert_eq!(o.raw_hover_pos, Some(egui::pos2(20.0, 30.0)));
+    assert!(o.pending_events.is_empty() && !o.dirty);
+    o.hud_dimmed = false;
+    // One physical pixel differs; no logical rounding or pointer reconstruction.
+    o.push_native_event(touch_tap_1247_move([642, 361]));
+    assert_eq!(o.last_mouse_client_pos, Some([642, 361]));
+    assert_eq!(o.pointer_pos, Some(o.native_pos(642, 361)));
+    assert!(
+        o.pending_events
+            .iter()
+            .any(|e| matches!(e, egui::Event::PointerMoved(_)))
+    );
+    // A stranded contact does not disable mouse buttons either.
+    o.pending_events.clear();
+    o.push_native_event(NativeVideoWindowEvent::MouseButton(
+        crate::video::native_window::NativeVideoMouseButtonEvent {
+            receipt: crate::mouse_seek_debug::test_receipt(1),
+            owner: crate::video::native_window::test_mouse_input_owner(),
+            button: crate::video::native_window::NativeVideoMouseButton::Left,
+            down: true,
+            double_click: false,
+            x: 700,
+            y: 410,
+            shift: false,
+            ctrl: false,
+            #[cfg(feature = "test-script")]
+            smoke_metadata: None,
+        },
+    ));
+    assert_eq!(o.pointer_pos, Some(o.native_pos(700, 410)));
+    assert_eq!(o.last_mouse_client_pos, Some([642, 361]));
+    assert!(
+        o.pending_events
+            .iter()
+            .any(|e| matches!(e, egui::Event::PointerButton { pressed: true, .. }))
+    );
+}
+
+#[test]
+fn touch_tap_1247_mouse_latest_value_overwrite_preserves_real_movement() {
+    use crate::video::native_window::{NativeVideoWindowEventSink, native_window_event_route};
+    let faults = Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
+    let (pump, _pump_rx) = native_window_event_route(8, Arc::clone(&faults));
+    let (render, render_rx) = native_window_event_route(8, faults);
+    let sink = NativeVideoWindowEventSink::new(7, 7, NativeVideoWindowSource::Hud, pump, render);
+    let mut o = fixture();
+    o.push_native_event(touch_tap_1247_move([640, 360]));
+    touch_tap_1247_touch(
+        &mut o,
+        1,
+        egui::pos2(90.0, 90.0),
+        NativeVideoTouchPhase::Start,
+    );
+    sink.send(touch_tap_1247_move([700, 400]));
+    sink.send(touch_tap_1247_move([700, 400]));
+    let events = render_rx.drain();
+    assert_eq!(
+        events.len(),
+        1,
+        "actual latest-value slot coalesces the notifications"
+    );
+    for event in events {
+        o.push_native_event(event.event);
+    }
+    assert_eq!(o.pointer_pos, Some(egui::pos2(700.0, 400.0)));
+    assert_eq!(o.last_mouse_client_pos, Some([700, 400]));
+}
+
+#[test]
+fn touch_tap_1247_poll_cleanup_is_idempotent_and_keeps_activation_result() {
+    let mut o = fixture();
+    touch_tap_1247_poll(&mut o, CursorInputOwnership::Unknown, [40, 20]);
+    touch_tap_1247_touch(
+        &mut o,
+        1,
+        egui::pos2(90.0, 90.0),
+        NativeVideoTouchPhase::Start,
+    );
+    let finger = o.pointer_pos;
+    o.pending_events.clear();
+    o.speed_wheel_remainder = 90.0;
+    o.raw_hover_pos = Some(egui::pos2(640.0, 360.0));
+    o.dirty = false;
+    touch_tap_1247_poll(&mut o, CursorInputOwnership::Unknown, [640, 360]);
+    assert_eq!(o.pointer_pos, finger);
+    assert_eq!(o.raw_hover_pos, None);
+    assert_eq!(o.speed_wheel_remainder, 0.0);
+    assert!(o.dirty);
+    assert!(o.pending_events.is_empty(), "no PointerGone during contact");
+    o.dirty = false;
+    touch_tap_1247_poll(&mut o, CursorInputOwnership::Unknown, [640, 360]);
+    assert!(!o.dirty && o.pending_events.is_empty());
+    assert!(touch_tap_1247_poll(
+        &mut o,
+        CursorInputOwnership::Owned,
+        [40, 20]
+    ));
+    assert_eq!(o.pointer_pos, finger);
+}
+
+#[test]
+fn touch_tap_1247_end_cancel_source_swap_and_partial_release_restore_polling() {
+    use CursorInputOwnership::{Owned, Released, Unknown};
+    use NativeVideoTouchPhase::{Cancel, End, Start};
+    for finish in ["end", "cancel", "source_swap"] {
+        for (ownership, pos) in [
+            (Owned, [40, 20]),
+            (Owned, [-5, 360]),
+            (Released, [40, 20]),
+            (Released, [-5, 360]),
+            (Unknown, [40, 20]),
+        ] {
+            let mut o = fixture();
+            touch_tap_1247_poll(&mut o, Unknown, [640, 360]);
+            let finger = egui::pos2(90.0, 90.0);
+            touch_tap_1247_touch(&mut o, 1, finger, Start);
+            touch_tap_1247_touch(&mut o, 2, finger + egui::vec2(20.0, 0.0), Start);
+            touch_tap_1247_touch(&mut o, 1, finger, End);
+            assert!(o.native_touch.is_contact_active());
+            // One remaining contact still prevents a stationary mouse move.
+            let remaining_pointer = o.pointer_pos;
+            o.pending_events.clear();
+            o.push_native_event(touch_tap_1247_move([640, 360]));
+            touch_tap_1247_poll(&mut o, Unknown, [640, 360]);
+            assert_eq!(o.pointer_pos, remaining_pointer);
+            assert!(o.pending_events.is_empty());
+            match finish {
+                "end" => touch_tap_1247_touch(&mut o, 2, finger, End),
+                "cancel" => touch_tap_1247_touch(&mut o, 2, finger, Cancel),
+                _ => o.reset_side_panel_session(),
+            }
+            assert!(!o.native_touch.is_contact_active());
+            let original = egui::pos2(150.0, 202.0);
+            o.pointer_pos = Some(original);
+            o.pending_events.clear();
+            let raise = touch_tap_1247_poll(&mut o, ownership, pos);
+            let clear = ownership == Unknown || (ownership == Released && pos[0] < 0);
+            assert_eq!(
+                o.pointer_pos,
+                if clear {
+                    None
+                } else if ownership == Owned && pos[0] >= 0 {
+                    Some(egui::pos2(40.0, 20.0))
+                } else {
+                    Some(original)
+                }
+            );
+            assert_eq!(
+                o.pending_events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::PointerGone)),
+                clear
+            );
+            assert_eq!(raise, ownership == Owned && pos[0] >= 0);
+            // Outside contact even the same physical mouse position is processed.
+            o.pending_events.clear();
+            o.push_native_event(touch_tap_1247_move(pos));
+            assert!(
+                o.pending_events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::PointerMoved(_)))
+            );
+        }
+    }
+}
+
+#[test]
+fn touch_tap_1247_seek_drag_keeps_finger_position_through_poll_and_mouse() {
+    let mut o = fixture();
+    o.native_touch.show_chrome();
+    touch_tap_1247_poll(&mut o, CursorInputOwnership::Unknown, [640, 360]);
+    for _ in 0..3 {
+        touch_tap_1247_frame(&mut o);
+    }
+    let p = o
+        .egui_ctx
+        .read_response(egui::Id::unique("native_video_seek_hit"))
+        .expect("drawn seek bar")
+        .rect
+        .center();
+    touch_tap_1247_touch(&mut o, 1, p, NativeVideoTouchPhase::Start);
+    touch_tap_1247_frame(&mut o);
+    let moved = p + egui::vec2(35.0, 0.0);
+    touch_tap_1247_touch(&mut o, 1, moved, NativeVideoTouchPhase::Move);
+    touch_tap_1247_frame(&mut o);
+    assert!(o.seek_row_gesture.is_some());
+    let finger = o.pointer_pos;
+    touch_tap_1247_poll(&mut o, CursorInputOwnership::Owned, [640, 360]);
+    o.push_native_event(touch_tap_1247_move([640, 360]));
+    touch_tap_1247_frame(&mut o);
+    assert_eq!(o.pointer_pos, finger);
+    assert!(o.seek_row_gesture.is_some());
+}
+
 fn fixture() -> NativeEguiOverlayState {
     let ctx = egui::Context::default();
     ctx.global_style_mut(|style| style.animation_time = 0.0);
