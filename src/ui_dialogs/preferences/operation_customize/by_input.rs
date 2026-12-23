@@ -113,9 +113,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                             ] {
                                 selector(ui, state, Input::Button(b));
                             }
-                            ui.weak("右ドラッグのリング / パッド X+方向");
+                            ui.weak("リング / パッド X+方向")
+                                .on_hover_text("右ドラッグで使います。用途は動きの設定で選びます");
                             ring_picker(ui, state);
-                            ui.weak("右ドラッグのジェスチャ");
+                            ui.weak("ジェスチャ")
+                                .on_hover_text("右ドラッグで使います。用途は動きの設定で選びます");
                             for p in patterns(state) {
                                 selector(ui, state, Input::Gesture(p));
                             }
@@ -215,7 +217,10 @@ fn selector(ui: &mut egui::Ui, state: &mut PreferencesState, input: Input) {
         &format!("入力を選ぶ: {}", label),
         state.operation_view.input == input,
         false,
-        &[(&label, name_width), (&value, width - name_width)],
+        &[
+            Cell::new(&label, name_width),
+            Cell::new(&value, width - name_width).kind(CellKind::RightWeak),
+        ],
     )
     .on_hover_text(format!("{} / {}", label, value));
     if response.clicked() && state.operation_view.pending.is_none() {
@@ -295,7 +300,7 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
         heading,
         state.operation_view.input_screen.is_none(),
         false,
-        &[(heading, 0.52), (value, 0.48)],
+        &[Cell::new(heading, 0.52), Cell::new(value, 0.48)],
     )
     .clicked()
     {
@@ -317,7 +322,7 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
     egui::CollapsingHeader::new(format!("画面ごとの設定 ({} 画面に設定あり)", primary_count))
         .default_open(common.is_none())
         .show(ui, |ui| {
-            table_header(ui, &[("画面", 0.28), ("この入力の操作", 0.72)]);
+            table_header(ui, &[("画面", 0.28), ("操作", 0.72)]);
             for &s in model::PRIMARY {
                 screen_row(ui, state, s, &input);
             }
@@ -346,6 +351,7 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
         ))
         .default_open(state.operation_view.expanded_screens)
         .show(ui, |ui| {
+            table_header(ui, &[("画面", 0.28), ("操作", 0.72)]);
             for s in extras {
                 screen_row(ui, state, s, &input);
             }
@@ -472,7 +478,7 @@ fn screen_row(ui: &mut egui::Ui, state: &mut PreferencesState, screen: Screen, i
         &format!("{}の{}の設定", screen.label(), input.label()),
         state.operation_view.input_screen == Some(screen),
         false,
-        &[(screen.label(), 0.28), (&text, 0.72)],
+        &[Cell::new(screen.label(), 0.28), Cell::new(&text, 0.72)],
     )
     .on_hover_text(&text);
     if response.clicked() && state.operation_view.pending.is_none() {
@@ -481,7 +487,7 @@ fn screen_row(ui: &mut egui::Ui, state: &mut PreferencesState, screen: Screen, i
     }
 }
 pub fn gesture_profile(ui: &mut egui::Ui, state: &mut PreferencesState, context: RightDragContext) {
-    ui.strong(context.label());
+    ui.strong(drag_context_label(context));
     if ui
         .button(if context == RightDragContext::EditMode {
             "編集画面で共通のジェスチャを既定に戻す"
@@ -543,7 +549,7 @@ pub fn gesture_profile(ui: &mut egui::Ui, state: &mut PreferencesState, context:
                 &remove,
                 format!(
                     "{}のジェスチャ{}を削除: {}",
-                    context.label(),
+                    drag_context_label(context),
                     index + 1,
                     format_mouse_gesture_pattern(&b.pattern)
                 ),

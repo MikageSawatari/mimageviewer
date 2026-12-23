@@ -4527,7 +4527,7 @@ impl KeyAction {
             | GridOpenOperationCustomize
             | FsClose
             | FsToggleWindowMode
-            | VideoCloseFullscreen => "窓",
+            | VideoCloseFullscreen => "ウィンドウ",
             ViewCvdSimToggle
             | ViewCvdSimCycle
             | ViewCvdSimProtan

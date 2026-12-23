@@ -230,7 +230,7 @@ impl Proposal {
                     after,
                 });
             } else {
-                p.unchanged.push((screen, "今の設定と同じです".into()));
+                p.unchanged.push((screen, "同じ操作です".into()));
             }
         }
         if p.changes.iter().any(|c| c.screen == Screen::Image) {

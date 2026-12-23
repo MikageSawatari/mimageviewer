@@ -126,7 +126,7 @@ fn grouped_row_is_a_full_width_selected_hit_target() {
             "まとめる行",
             true,
             false,
-            &[("まとめる行", 0.5), ("今の値", 0.5)],
+            &[Cell::new("まとめる行", 0.5), Cell::new("今の値", 0.5)],
         )
         .rect;
     });
@@ -378,7 +378,7 @@ fn behavior_and_edit_common_controls_remain_reachable_from_real_renderers() {
     assert_eq!(recorder.replace_index, Some(0));
     let name = format!(
         "{}のジェスチャ1を削除: {}",
-        RightDragContext::EditMode.label(),
+        "編集画面",
         crate::ring_shortcut::format_mouse_gesture_pattern(&p)
     );
     h.get_by_label(&name).click();
@@ -629,6 +629,7 @@ fn gesture_duplicate_first_match_and_scoped_reset_preserve_other_inputs() {
 }
 #[test]
 fn clicking_search_add_replace_ok_reloads_db_and_cancel_prompts() {
+    use egui_kittest::kittest::NodeT;
     use egui_kittest::kittest::Queryable;
     let mut app = crate::app::setup_app_for_test();
     app.show_operation_customize = true;
@@ -667,6 +668,19 @@ fn clicking_search_add_replace_ok_reloads_db_and_cancel_prompts() {
             .back,
         RingActionId::CopyFiles
     );
+    assert!(h.get_by_label("  OK  ").accesskit_node().is_disabled());
+    h.get_by_label("  OK  ").click();
+    h.run();
+    assert!(h.state().show_operation_customize);
+    assert!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_view
+            .pending
+            .is_some()
+    );
     h.get_by_label("入れ替える").click();
     h.run();
     h.get_by_label("  OK  ").click();
@@ -697,6 +711,204 @@ fn clicking_search_add_replace_ok_reloads_db_and_cancel_prompts() {
 }
 
 #[test]
+fn filter_combo_galleys_are_complete_and_controls_are_centered() {
+    use egui_kittest::kittest::Queryable;
+    fn texts<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::epaint::TextShape>) {
+        match shape {
+            egui::Shape::Text(t) => out.push(t),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    texts(shape, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    for width in [900.0_f32, 1093.0, 960.0] {
+        let mut s = state();
+        s.assignment_screens = ALL_SCREENS;
+        s.operation_view.category = "本とコレクション".into();
+        s.operation_view.filter_screen = Some(Screen::LocalAdjust);
+        s.operation_view.input_filter = 3;
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width.min(900.0) - 14.0, 300.0),
+            )),
+            ..Default::default()
+        };
+        ctx.run_ui(input.clone(), |ui| by_operation::filters(ui, &mut s))
+            .drop_without_applying_deltas();
+        let output = ctx.run_ui(input, |ui| by_operation::filters(ui, &mut s));
+        let mut drawn = Vec::new();
+        for shape in &output.shapes {
+            texts(&shape.shape, &mut drawn);
+        }
+        for label in [
+            "分類: 本とコレクション",
+            "画面: 補正レイヤー",
+            "入力: ジェスチャあり",
+        ] {
+            let t = drawn
+                .iter()
+                .find(|t| t.galley.text() == label)
+                .unwrap_or_else(|| panic!("{width}: {label}"));
+            let font = egui::TextStyle::Button.resolve(&ctx.style());
+            let expected = ctx.fonts_mut(|fonts| {
+                fonts
+                    .layout_no_wrap(label.into(), font, t.fallback_color)
+                    .size()
+                    .x
+            });
+            assert!(!t.galley.elided, "{width}: {label}");
+            assert!(t.galley.size().x + 0.1 >= expected, "{width}: {label}");
+        }
+        output.drop_without_applying_deltas();
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(width.min(900.0) - 14.0, 200.0))
+            .build_ui_state(by_operation::filters, s);
+        h.run();
+        let labels = [
+            "操作を検索",
+            "キーで絞り込む",
+            "画面で絞り込む",
+            "分類で絞り込む",
+            "入力の種類で絞り込む",
+            "割り当てのあるものだけ",
+            "クリア",
+        ];
+        let center = h.get_by_label(labels[0]).rect().center().y;
+        for label in labels {
+            let rect = h.get_by_label(label).rect();
+            assert!(
+                (rect.center().y - center).abs() <= 0.5,
+                "{width}: {label}: {rect:?}, center={center}"
+            );
+            assert!(h.ctx.content_rect().contains_rect(rect), "{width}: {label}");
+        }
+    }
+}
+
+#[test]
+fn selected_cells_use_selection_foreground_for_suffixes_and_key_frames() {
+    let ctx = egui::Context::default();
+    let keys = vec!["Space".to_owned(), "Enter".to_owned()];
+    let mut expected = egui::Color32::TRANSPARENT;
+    let output = ctx.run_ui(Default::default(), |ui| {
+        expected = ui.visuals().selection.stroke.color;
+        table_row(
+            ui,
+            "selected",
+            "selected",
+            true,
+            false,
+            &[
+                Cell::new("name", 0.5).suffix(Some("suffix")),
+                Cell::new("weak", 0.2).kind(CellKind::RightWeak),
+                Cell::new("", 0.3).kind(CellKind::Keys(&keys)),
+            ],
+        );
+    });
+    let mut text_count = 0;
+    let mut frames = 0;
+    for shape in &output.shapes {
+        match &shape.shape {
+            egui::Shape::Text(t) => {
+                assert_eq!(t.galley.job.sections[0].format.color, expected);
+                text_count += 1;
+            }
+            egui::Shape::Rect(r) if r.stroke.width > 0.0 => {
+                assert_eq!(r.stroke.color, expected);
+                frames += 1;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(text_count, 5);
+    assert_eq!(frames, 2);
+    output.drop_without_applying_deltas();
+}
+
+#[test]
+fn assignment_names_and_inline_conditions_are_literal_and_screen_scoped() {
+    assert_eq!(
+        candidates::assignment_name(Screen::Image, false, "なし"),
+        "画像に割り当てる: なし"
+    );
+    assert_eq!(
+        candidates::assignment_name(Screen::Video, true, "本棚に追加"),
+        "まとめて割り当てる: 本棚に追加"
+    );
+    assert_eq!(
+        route::Condition::VideoOnly.inline_message(),
+        "動画のとき。音楽では使えません"
+    );
+    assert_eq!(KeyAction::GlobalOpenFolder.assignment_category(), "場所");
+    assert!(candidates::CATEGORIES.contains(&"ウィンドウ"));
+    assert_eq!(
+        KeyAction::ToggleDetachedViewerMode.assignment_category(),
+        "ウィンドウ"
+    );
+    assert_eq!(drag_context_label(RightDragContext::EditMode), "編集画面");
+    assert_eq!(RightDragContext::EditMode.label(), "編集モード");
+}
+
+#[test]
+fn pending_input_assignment_disables_ok_without_discarding_draft() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut app = crate::app::setup_app_for_test();
+    app.show_operation_customize = true;
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1093.0, 614.0))
+        .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+    h.run();
+    {
+        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+        s.operation_tab = OperationCustomizeTab::Input;
+        s.operation_view.pending = Some(model::Proposal::new(
+            &s.settings.ring_shortcuts,
+            Input::Button(MouseButtonSlot::Middle),
+            RingActionId::CopyFiles,
+            model::PRIMARY,
+            ALL_SCREENS,
+            true,
+        ));
+    }
+    let before = h.state().settings.ring_shortcuts.clone();
+    h.run();
+    assert!(h.get_by_label("  OK  ").accesskit_node().is_disabled());
+    h.get_by_label("  OK  ").click();
+    h.run();
+    assert!(h.state().show_operation_customize);
+    assert_eq!(h.state().settings.ring_shortcuts, before);
+    assert!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_view
+            .pending
+            .is_some()
+    );
+    h.get_by_label("やめる").click();
+    h.run();
+    assert!(!h.get_by_label("  OK  ").accesskit_node().is_disabled());
+    assert!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_view
+            .pending
+            .is_none()
+    );
+}
+
+#[test]
 fn painted_row_stride_last_row_and_header_alignment() {
     use egui_kittest::kittest::Queryable;
     let mut h = crate::test_ui::builder()
@@ -717,7 +929,7 @@ fn painted_row_stride_last_row_and_header_alignment() {
                                 &format!("row {i}"),
                                 false,
                                 i % 2 == 1,
-                                &[("first", 0.4), ("second", 0.6)],
+                                &[Cell::new("first", 0.4), Cell::new("second", 0.6)],
                             );
                             state.1.push(response.rect);
                             if response.clicked() {
@@ -758,7 +970,7 @@ fn painted_row_stride_last_row_and_header_alignment() {
                         "aligned",
                         false,
                         false,
-                        &[("body-left", 0.4), ("body-right", 0.6)],
+                        &[Cell::new("body-left", 0.4), Cell::new("body-right", 0.6)],
                     );
                 }
             });

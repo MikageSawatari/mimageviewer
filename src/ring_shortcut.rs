@@ -880,7 +880,7 @@ impl RingActionId {
             | Self::QuitApplication
             | Self::CloseFullscreen
             | Self::OpenPreferences
-            | Self::OpenOperationCustomize => "窓",
+            | Self::OpenOperationCustomize => "ウィンドウ",
             Self::ClearRecentFolders
             | Self::ClearSearchInputHistory
             | Self::ClearReadingHistory

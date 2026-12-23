@@ -9,14 +9,45 @@ pub(crate) struct Rows {
     opened: &'static [Screen],
     values: Arc<Vec<Row>>,
 }
+pub struct InputGroup {
+    pub input: Input,
+    pub screens: Vec<Screen>,
+}
+fn input_label(input: &Input) -> String {
+    match input {
+        Input::Ring(d) => d.label().into(),
+        _ => input.label(),
+    }
+}
+fn group_values(groups: &[InputGroup], screen: Option<Screen>) -> String {
+    groups
+        .iter()
+        .filter_map(|g| {
+            if let Some(screen) = screen {
+                g.screens.contains(&screen).then(|| input_label(&g.input))
+            } else {
+                Some(format!(
+                    "{} ({})",
+                    input_label(&g.input),
+                    g.screens
+                        .iter()
+                        .map(|s| s.label())
+                        .collect::<Vec<_>>()
+                        .join("、")
+                ))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("、")
+}
 pub struct Row {
     pub target: Target,
     pub label: String,
     pub category: &'static str,
     pub keys: Vec<String>,
-    pub mouse: Vec<String>,
-    pub gestures: Vec<String>,
-    pub ring: Vec<String>,
+    pub mouse: Vec<InputGroup>,
+    pub gestures: Vec<InputGroup>,
+    pub ring: Vec<InputGroup>,
     pub conflict: bool,
 }
 fn matches(target: &Target, action: &RingActionId, screen: Screen) -> bool {
@@ -103,12 +134,19 @@ fn build(state: &mut PreferencesState) -> Arc<Vec<Row>> {
             }
             let action = route::canonical(assigned.action, s, input.kind());
             if let Some(row) = values.iter_mut().find(|r| matches(&r.target, &action, s)) {
-                let label = format!("{}: {}", s.label(), input.label());
-                match input {
-                    Input::Button(_) => row.mouse.push(label),
-                    Input::Ring(_) => row.ring.push(label),
-                    Input::Gesture(_) => row.gestures.push(label),
-                    _ => {}
+                let groups = match &input {
+                    Input::Button(_) => &mut row.mouse,
+                    Input::Ring(_) => &mut row.ring,
+                    Input::Gesture(_) => &mut row.gestures,
+                    _ => continue,
+                };
+                if let Some(g) = groups.iter_mut().find(|g| g.input == input) {
+                    g.screens.push(s);
+                } else {
+                    groups.push(InputGroup {
+                        input,
+                        screens: vec![s],
+                    });
                 }
             }
         }
@@ -223,15 +261,10 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                     Target::Ring { context, .. } => context.label(),
                 };
                 let name = format!("操作を選ぶ: {} / {}", context, r.label);
-                let operation = if state.operation_view.filter_screen.is_none() {
-                    format!("{}\t{}", r.label, context)
-                } else {
-                    r.label.clone()
-                };
                 let keys = r.keys.join(" / ");
-                let mouse = r.mouse.join(" / ");
-                let gestures = r.gestures.join(" / ");
-                let ring = r.ring.join(" / ");
+                let mouse = group_values(&r.mouse, state.operation_view.filter_screen);
+                let gestures = group_values(&r.gestures, state.operation_view.filter_screen);
+                let ring = group_values(&r.ring, state.operation_view.filter_screen);
                 let response = table_row(
                     ui,
                     ("operation", i),
@@ -239,11 +272,17 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                     state.operation_view.selected.as_ref() == Some(&r.target),
                     i % 2 == 1,
                     &[
-                        (&operation, 0.30),
-                        (&keys, 0.16),
-                        (&mouse, 0.18),
-                        (&gestures, 0.18),
-                        (&ring, 0.18),
+                        Cell::new(&r.label, 0.30).suffix(
+                            state
+                                .operation_view
+                                .filter_screen
+                                .is_none()
+                                .then_some(context),
+                        ),
+                        Cell::new("", 0.16).kind(CellKind::Keys(&r.keys)),
+                        Cell::new(&mouse, 0.18),
+                        Cell::new(&gestures, 0.18),
+                        Cell::new(&ring, 0.18),
                     ],
                 );
                 let clicked = response.clicked();
@@ -258,9 +297,10 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                     if !keys.is_empty() {
                         ui.monospace(&keys);
                     }
-                    for values in [&mouse, &gestures, &ring] {
-                        if !values.is_empty() {
-                            ui.label(values);
+                    for groups in [&r.mouse, &r.gestures, &r.ring] {
+                        let text = group_values(groups, None);
+                        if !text.is_empty() {
+                            ui.label(text);
                         }
                     }
                 });
@@ -272,7 +312,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
             }
         });
     if state.operation_view.pending.is_some() {
-        confirmation(ui, state);
+        egui::Frame::group(ui.style()).show(ui, |ui| confirmation(ui, state));
     } else if let Some(target) = state.operation_view.selected.clone() {
         egui::ScrollArea::vertical()
             .id_salt("operation_inline_editor")
@@ -321,69 +361,8 @@ pub(super) fn select_targets(state: &mut PreferencesState, target: &Target) {
     };
 }
 pub(in crate::ui_dialogs::preferences) fn filters(ui: &mut egui::Ui, state: &mut PreferencesState) {
-    ui.horizontal(|ui| {
-        let width = ui.available_width();
+    ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let text_width = |text: &str| {
-            ui.painter()
-                .layout_no_wrap(text.to_owned(), font.clone(), ui.visuals().text_color())
-                .size()
-                .x
-        };
-        let fixed = text_width("割り当てのあるものだけ")
-            + ui.spacing().icon_width
-            + ui.spacing().icon_spacing
-            + text_width("クリア")
-            + ui.spacing().button_padding.x * 2.0
-            + 90.0
-            + 24.0
-            + 16.0;
-        let flexible = (width - fixed).max(0.0);
-        let r = crate::ime_focus::add_singleline(ui, &mut state.command_filter, None, |e| {
-            e.desired_width(flexible * 0.28).hint_text("検索")
-        });
-        access(&r, "操作を検索");
-        let r = crate::ime_focus::add_singleline(ui, &mut state.command_key_filter, None, |e| {
-            e.desired_width(flexible * 0.16).hint_text("キー")
-        });
-        access(&r, "キーで絞り込む");
-        let combo = ui
-            .allocate_ui_with_layout(
-                egui::vec2(flexible * 0.27, ui.spacing().interact_size.y),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.set_width(flexible * 0.27);
-                    egui::ComboBox::from_id_salt("assignment_screen_filter")
-                        .width(flexible * 0.27)
-                        .truncate()
-                        .selected_text(format!(
-                            "画面: {}",
-                            state
-                                .operation_view
-                                .filter_screen
-                                .map(|s| s.label())
-                                .unwrap_or("すべて")
-                        ))
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut state.operation_view.filter_screen,
-                                None,
-                                "すべて",
-                            );
-                            for s in model::screens(state.assignment_screens) {
-                                ui.selectable_value(
-                                    &mut state.operation_view.filter_screen,
-                                    Some(s),
-                                    s.label(),
-                                );
-                            }
-                        })
-                },
-            )
-            .inner;
-        access(&combo.response, "画面で絞り込む");
-        candidates::category_filter(ui, &mut state.operation_view.category, "operation_category");
         let names = [
             "すべて",
             "キーあり",
@@ -392,32 +371,91 @@ pub(in crate::ui_dialogs::preferences) fn filters(ui: &mut egui::Ui, state: &mut
             "リングあり",
             "重なりあり",
         ];
-        let c = ui
-            .allocate_ui_with_layout(
-                egui::vec2(flexible * 0.29, ui.spacing().interact_size.y),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.set_width(flexible * 0.29);
-                    egui::ComboBox::from_id_salt("assignment_input_filter")
-                        .width(flexible * 0.29)
-                        .truncate()
-                        .selected_text(format!(
-                            "入力: {}",
-                            names[state.operation_view.input_filter]
-                        ))
-                        .show_ui(ui, |ui| {
-                            for (i, n) in names.iter().enumerate() {
-                                ui.selectable_value(&mut state.operation_view.input_filter, i, *n);
-                            }
-                        })
-                },
-            )
-            .inner;
+        let sw = model::screens(state.assignment_screens)
+            .iter()
+            .map(|s| candidates::combo_width(ui, &format!("画面: {}", s.label())))
+            .fold(candidates::combo_width(ui, "画面: すべて"), f32::max);
+        let iw = candidates::combo_width(ui, "入力: ジェスチャあり");
+        let cw = candidates::category_width(ui);
+        let text_width = |text: &str| {
+            ui.painter()
+                .layout_no_wrap(
+                    text.into(),
+                    egui::TextStyle::Body.resolve(ui.style()),
+                    ui.visuals().text_color(),
+                )
+                .size()
+                .x
+        };
+        let aw = text_width("割り当てのあるものだけ")
+            + ui.spacing().icon_width
+            + ui.spacing().icon_spacing
+            + 12.0;
+        let clear_width = text_width("クリア") + ui.spacing().button_padding.x * 2.0 + 8.0;
+        let flexible =
+            (ui.available_width() - sw - iw - cw - aw - clear_width - 24.0 - 16.0).max(0.0);
+        let r = filter_slot(ui, flexible * 0.7, |ui| {
+            crate::ime_focus::add_singleline(ui, &mut state.command_filter, None, |e| {
+                e.desired_width(flexible * 0.7).hint_text("検索")
+            })
+        })
+        .inner;
+        access(&r, "操作を検索");
+        let r = filter_slot(ui, flexible * 0.3, |ui| {
+            crate::ime_focus::add_singleline(ui, &mut state.command_key_filter, None, |e| {
+                e.desired_width(flexible * 0.3).hint_text("キー")
+            })
+        })
+        .inner;
+        access(&r, "キーで絞り込む");
+        let c = filter_slot(ui, sw, |ui| {
+            egui::ComboBox::from_id_salt("assignment_screen_filter")
+                .width(sw)
+                .truncate()
+                .selected_text(format!(
+                    "画面: {}",
+                    state
+                        .operation_view
+                        .filter_screen
+                        .map(|s| s.label())
+                        .unwrap_or("すべて")
+                ))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut state.operation_view.filter_screen, None, "すべて");
+                    for s in model::screens(state.assignment_screens) {
+                        ui.selectable_value(
+                            &mut state.operation_view.filter_screen,
+                            Some(s),
+                            s.label(),
+                        );
+                    }
+                })
+        })
+        .inner;
+        access(&c.response, "画面で絞り込む");
+        candidates::category_filter(ui, &mut state.operation_view.category, "operation_category");
+        let c = filter_slot(ui, iw, |ui| {
+            egui::ComboBox::from_id_salt("assignment_input_filter")
+                .width(iw)
+                .truncate()
+                .selected_text(format!(
+                    "入力: {}",
+                    names[state.operation_view.input_filter]
+                ))
+                .show_ui(ui, |ui| {
+                    for (i, n) in names.iter().enumerate() {
+                        ui.selectable_value(&mut state.operation_view.input_filter, i, *n);
+                    }
+                })
+        })
+        .inner;
         access(&c.response, "入力の種類で絞り込む");
         let mut assigned = state.command_assignment_filter == CommandAssignmentFilter::Assigned;
-        if ui
-            .checkbox(&mut assigned, "割り当てのあるものだけ")
-            .changed()
+        if filter_slot(ui, aw, |ui| {
+            ui.checkbox(&mut assigned, "割り当てのあるものだけ")
+        })
+        .inner
+        .changed()
         {
             state.command_assignment_filter = if assigned {
                 CommandAssignmentFilter::Assigned
@@ -425,7 +463,10 @@ pub(in crate::ui_dialogs::preferences) fn filters(ui: &mut egui::Ui, state: &mut
                 CommandAssignmentFilter::All
             };
         }
-        if ui.button("クリア").clicked() {
+        if filter_slot(ui, clear_width, |ui| ui.button("クリア"))
+            .inner
+            .clicked()
+        {
             state.command_filter.clear();
             state.command_key_filter.clear();
             state.operation_view.filter_screen = None;
@@ -444,12 +485,25 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target, bloc
                 Target::Key(k) => compact_key_action_label(*k),
                 Target::Ring { context, action } => action.label_for_context(*context).into(),
             };
-            let (rect, response) = ui.allocate_exact_size(
-                egui::vec2((width - 300.0).max(100.0), 28.0),
-                egui::Sense::hover(),
+            let title_width = ui
+                .painter()
+                .layout_no_wrap(
+                    title.clone(),
+                    egui::TextStyle::Body.resolve(ui.style()),
+                    ui.visuals().strong_text_color(),
+                )
+                .size()
+                .x
+                .min((width - 300.0).max(100.0));
+            ui.allocate_ui_with_layout(
+                egui::vec2(title_width, 28.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_width(title_width);
+                    ui.add(egui::Label::new(egui::RichText::new(&title).strong()).truncate())
+                        .on_hover_text(&title);
+                },
             );
-            paint_text(ui, rect, &title, false, false, false);
-            response.on_hover_text(&title);
             let place = match target {
                 Target::Key(k) => k.context().description(),
                 Target::Ring { context, .. } => context.label(),
@@ -677,7 +731,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target, bloc
                                 };
                                 let value = format!(
                                     "{}{}{}",
-                                    input.label(),
+                                    input_label(input),
                                     suffix,
                                     if inherited {
                                         if model::resolved(
@@ -879,14 +933,17 @@ fn edit_row(
                 egui::vec2(value_width, 28.0),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
-                    ui.set_max_width(value_width);
+                    ui.set_width(value_width);
                     values(ui);
                 },
             );
             ui.allocate_ui_with_layout(
                 egui::vec2(add_width, 28.0),
                 egui::Layout::top_down(egui::Align::Min),
-                add,
+                |ui| {
+                    ui.set_width(add_width);
+                    add(ui);
+                },
             );
         },
     );
@@ -899,5 +956,30 @@ fn edit_row(
                 ui.visuals().faint_bg_color,
             ),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn input_groups_filter_screens_and_omit_redundant_ring_prefix() {
+        let groups = vec![
+            InputGroup {
+                input: Input::Button(MouseButtonSlot::Back),
+                screens: vec![Screen::Grid, Screen::Image],
+            },
+            InputGroup {
+                input: Input::Button(MouseButtonSlot::Forward),
+                screens: vec![Screen::Video],
+            },
+        ];
+        assert_eq!(
+            group_values(&groups, None),
+            "戻るボタン (一覧、画像)、進むボタン (動画・音声)"
+        );
+        assert_eq!(group_values(&groups, Some(Screen::Image)), "戻るボタン");
+        assert_eq!(group_values(&groups, Some(Screen::Video)), "進むボタン");
+        assert_eq!(input_label(&Input::Ring(RingDirection::Up)), "↑ 上");
     }
 }

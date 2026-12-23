@@ -19,7 +19,7 @@ pub const CATEGORIES: &[&str] = &[
     "タグと評価",
     "本とコレクション",
     "場所",
-    "窓",
+    "ウィンドウ",
     "編集",
     "スクリプト",
 ];
@@ -31,33 +31,45 @@ pub fn category(action: &RingActionId, screen: Screen) -> &'static str {
         .map(|k| k.assignment_category())
         .unwrap_or_else(|| action.assignment_category())
 }
-pub fn category_filter(ui: &mut egui::Ui, value: &mut String, id: &str) {
-    let combo = ui
-        .allocate_ui_with_layout(
-            egui::vec2(90.0, ui.spacing().interact_size.y),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.set_width(90.0);
-                egui::ComboBox::from_id_salt(id)
-                    .width(90.0)
-                    .truncate()
-                    .selected_text(format!(
-                        "分類: {}",
-                        if value.is_empty() {
-                            "すべて"
-                        } else {
-                            value.as_str()
-                        }
-                    ))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(value, String::new(), "すべて");
-                        for &c in CATEGORIES {
-                            ui.selectable_value(value, c.into(), c);
-                        }
-                    })
-            },
+pub(super) fn combo_width(ui: &egui::Ui, text: &str) -> f32 {
+    ui.painter()
+        .layout_no_wrap(
+            text.to_owned(),
+            egui::TextStyle::Button.resolve(ui.style()),
+            ui.visuals().text_color(),
         )
-        .inner;
+        .size()
+        .x
+        + ui.spacing().icon_width
+        + ui.spacing().item_spacing.x
+        + ui.spacing().button_padding.x * 2.0
+        + 8.0
+}
+pub(super) fn category_width(ui: &egui::Ui) -> f32 {
+    combo_width(ui, "分類: 本とコレクション")
+}
+pub fn category_filter(ui: &mut egui::Ui, value: &mut String, id: &str) {
+    let width = category_width(ui);
+    let combo = filter_slot(ui, width, |ui| {
+        egui::ComboBox::from_id_salt(id)
+            .width(width)
+            .truncate()
+            .selected_text(format!(
+                "分類: {}",
+                if value.is_empty() {
+                    "すべて"
+                } else {
+                    value.as_str()
+                }
+            ))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(value, String::new(), "すべて");
+                for &c in CATEGORIES {
+                    ui.selectable_value(value, c.into(), c);
+                }
+            })
+    })
+    .inner;
     crate::ui_helpers::set_accessibility_label_with(&combo.response, || {
         "分類で絞り込む".to_owned()
     });
@@ -91,7 +103,7 @@ pub fn inventory(
         }
         let reason = r.selectable.map(|()| {
             r.execution
-                .map(|r| r.condition.message().to_owned())
+                .map(|r| r.condition.inline_message().to_owned())
                 .unwrap_or_else(|r| r.message())
         });
         result.push((action, reason));
@@ -107,12 +119,15 @@ pub fn draw(
     inherit: Option<String>,
 ) -> Option<Option<RingActionId>> {
     ui.horizontal_wrapped(|ui| {
-        let response = crate::ime_focus::add_singleline(
-            ui,
-            &mut state.operation_view.candidate_search,
-            None,
-            |edit| edit.desired_width(190.0).hint_text("操作の名前で検索"),
-        );
+        let response = filter_slot(ui, 190.0, |ui| {
+            crate::ime_focus::add_singleline(
+                ui,
+                &mut state.operation_view.candidate_search,
+                None,
+                |edit| edit.desired_width(190.0).hint_text("操作の名前で検索"),
+            )
+        })
+        .inner;
         access(&response, "割り当て候補を検索");
         category_filter(
             ui,
@@ -120,20 +135,29 @@ pub fn draw(
             "assignment_candidate_category",
         );
     });
+    let grouped = *input != Input::EditCommon
+        && state.operation_tab == OperationCustomizeTab::Input
+        && state.operation_view.input_screen.is_none();
     let mut selected = None;
     if let Some(label) = inherit {
         if ui.button(format!("元の動作 ({label})")).clicked() {
             selected = Some(None);
         }
     }
-    table_header(
+    table_header_cells(
         ui,
-        &[("    操作", 0.62), ("分類", 0.18), ("今のキー", 0.20)],
+        &[
+            Cell::new("操作", 0.54).inset(16.0),
+            Cell::new("分類", 0.24),
+            Cell::new("今のキー", 0.22),
+        ],
     );
     if candidate_row(
         ui,
         "none",
         current == Some(&RingActionId::None),
+        &assignment_name(screen, grouped, "なし"),
+        None,
         if current == Some(&RingActionId::None) {
             "今の設定: なし"
         } else {
@@ -150,9 +174,6 @@ pub fn draw(
     let query = state.operation_view.candidate_search.trim().to_lowercase();
     let category_query = &state.operation_view.candidate_category;
     let edit_common = *input == Input::EditCommon;
-    let grouped = !edit_common
-        && state.operation_tab == OperationCustomizeTab::Input
-        && state.operation_view.input_screen.is_none();
     let cached = state.operation_view.candidates.as_ref().filter(|c| {
         c.screen == screen
             && c.input == input.kind()
@@ -228,15 +249,6 @@ pub fn draw(
             } else {
                 label.to_owned()
             };
-            let display = if !grouped && !condition.is_empty() {
-                format!(
-                    "{}\t{}",
-                    label,
-                    condition.replace(" (", "。").replace(')', "")
-                )
-            } else {
-                label.clone()
-            };
             let keys = route::row_key(action, screen)
                 .map(|k| keymap.keymap.chord_labels(k).join(" / "))
                 .unwrap_or_default();
@@ -244,7 +256,17 @@ pub fn draw(
                 ui,
                 index,
                 current == Some(action),
-                &display,
+                &assignment_name(
+                    screen,
+                    grouped,
+                    action.label_for_context(route::legacy_context(screen)),
+                ),
+                if grouped || condition.is_empty() {
+                    None
+                } else {
+                    Some(condition.as_str())
+                },
+                &label,
                 category(action, screen),
                 &keys,
             );
@@ -300,12 +322,15 @@ pub fn draw(
 
 pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyAction> {
     ui.horizontal_wrapped(|ui| {
-        let response = crate::ime_focus::add_singleline(
-            ui,
-            &mut state.operation_view.candidate_search,
-            None,
-            |e| e.desired_width(190.0).hint_text("操作の名前で検索"),
-        );
+        let response = filter_slot(ui, 190.0, |ui| {
+            crate::ime_focus::add_singleline(
+                ui,
+                &mut state.operation_view.candidate_search,
+                None,
+                |e| e.desired_width(190.0).hint_text("操作の名前で検索"),
+            )
+        })
+        .inner;
         access(&response, "キーに追加する操作を検索");
         category_filter(
             ui,
@@ -352,15 +377,11 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
         })
         .collect();
     let mut selected = None;
-    table_header(ui, &[("操作", 0.62), ("分類", 0.18), ("今のキー", 0.20)]);
+    table_header(ui, &[("操作", 0.54), ("分類", 0.24), ("今のキー", 0.22)]);
     virtual_rows(ui, actions.len(), row_step(ui), |ui, range| {
         for index in range {
             let a = actions[index];
-            let label = format!(
-                "{}\t{}",
-                crate::keymap::compact_key_action_label(a),
-                a.context().description()
-            );
+            let label = crate::keymap::compact_key_action_label(a);
             let keys = cache.keymap.chord_labels(a).join(" / ");
             let response = table_row(
                 ui,
@@ -373,9 +394,9 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
                 false,
                 index % 2 == 1,
                 &[
-                    (&label, 0.62),
-                    (a.assignment_category(), 0.18),
-                    (&keys, 0.20),
+                    Cell::new(&label, 0.54).suffix(Some(a.context().description())),
+                    Cell::new(a.assignment_category(), 0.24),
+                    Cell::new(&keys, 0.22),
                 ],
             );
             if response.on_hover_text(a.description()).clicked() {
@@ -407,28 +428,42 @@ fn candidate_row(
     ui: &mut egui::Ui,
     id: impl std::hash::Hash + std::fmt::Debug,
     selected: bool,
+    name: &str,
+    suffix: Option<&str>,
     label: &str,
     category: &str,
     keys: &str,
 ) -> egui::Response {
-    let display = format!("    {label}");
     let response = table_row(
         ui,
         id,
-        &format!("候補: {label}"),
+        name,
         selected,
         false,
-        &[(&display, 0.62), (category, 0.18), (keys, 0.20)],
+        &[
+            Cell::new(label, 0.54).suffix(suffix).inset(16.0),
+            Cell::new(category, 0.24),
+            Cell::new(keys, 0.22),
+        ],
     );
     let center = egui::pos2(response.rect.left() + 10.0, response.rect.center().y);
-    ui.painter().circle_stroke(
-        center,
-        4.0,
-        egui::Stroke::new(1.0, ui.visuals().text_color()),
-    );
+    let color = if selected {
+        ui.visuals().selection.stroke.color
+    } else {
+        ui.visuals().text_color()
+    };
+    ui.painter()
+        .circle_stroke(center, 4.0, egui::Stroke::new(1.0, color));
     if selected {
-        ui.painter()
-            .circle_filled(center, 2.0, ui.visuals().text_color());
+        ui.painter().circle_filled(center, 2.0, color);
     }
     response
+}
+
+pub(super) fn assignment_name(screen: Screen, grouped: bool, action: &str) -> String {
+    if grouped {
+        format!("まとめて割り当てる: {action}")
+    } else {
+        format!("{}に割り当てる: {action}", screen.label())
+    }
 }

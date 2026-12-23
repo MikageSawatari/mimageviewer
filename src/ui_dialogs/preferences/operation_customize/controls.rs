@@ -48,7 +48,7 @@ pub(crate) fn page_right_drag_modes(ui: &mut egui::Ui, state: &mut PreferencesSt
             ui.label(egui::RichText::new("右クリック短押し").strong());
             ui.end_row();
             for &context in RightDragContext::all() {
-                ui.label(context.label());
+                ui.label(super::drag_context_label(context));
                 right_drag_mode_combo(ui, settings, context);
                 match context {
                     RightDragContext::ImageFullscreen | RightDragContext::VideoFullscreen => {
@@ -2735,7 +2735,7 @@ pub(crate) fn right_drag_mode_combo(
             } else {
                 ui.add_enabled(false, egui::Label::new(RightDragMode::RingShortcut.label()))
                     .on_hover_text(
-                        "編集モードのリング割り当ては未対応です。ジェスチャを使ってください。",
+                        "編集画面のリング割り当ては未対応です。ジェスチャを使ってください。",
                     );
             }
             ui.selectable_value(
@@ -2746,7 +2746,7 @@ pub(crate) fn right_drag_mode_combo(
         })
         .response;
     crate::ui_helpers::set_accessibility_label_with(&response, || {
-        format!("{} / 右ドラッグ", context.label())
+        format!("{} / 右ドラッグ", super::drag_context_label(context))
     });
     settings.set_right_drag_mode(context, mode);
 }
@@ -2774,7 +2774,7 @@ pub(crate) fn viewer_short_right_click_combo(
         })
         .response;
     crate::ui_helpers::set_accessibility_label_with(&response, || {
-        format!("{} / 右クリック短押し", context.label())
+        format!("{} / 右クリック短押し", super::drag_context_label(context))
     });
     settings.set_viewer_short_right_click_action(context, action);
 }

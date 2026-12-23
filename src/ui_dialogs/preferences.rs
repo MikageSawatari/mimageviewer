@@ -4920,7 +4920,7 @@ impl App {
 
                 operation_customize::footer_separator(ui);
                 ui.horizontal(|ui| {
-                    if ui.button("  OK  ").clicked() {
+                    if operation_customize::apply_button(ui, state).clicked() {
                         apply = true;
                     }
                     if ui.button("キャンセル").clicked() {

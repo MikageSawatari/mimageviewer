@@ -228,7 +228,7 @@ impl OperationCustomizeSnapshot {
                 );
                 footer_separator(ui);
                 ui.horizontal(|ui| {
-                    let _ = ui.button("  OK  ");
+                    let _ = apply_button(ui, &self.state);
                     let _ = ui.button("キャンセル");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         footer(ui, &mut self.state)

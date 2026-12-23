@@ -99,7 +99,7 @@ pub(crate) fn confirmation(ui: &mut egui::Ui, state: &mut PreferencesState) {
     egui::ScrollArea::vertical()
         .id_salt("assignment_confirmation")
         .max_height(height)
-        .auto_shrink([false, false])
+        .auto_shrink([false, true])
         .show(ui, |ui| {
             table_header(ui, &[("画面", 0.18), ("今の操作", 0.41), ("変更後", 0.41)]);
             for (i, c) in p.changes.iter().enumerate() {
@@ -111,15 +111,35 @@ pub(crate) fn confirmation(ui: &mut egui::Ui, state: &mut PreferencesState) {
                     &format!("{}: {} → {}", c.screen.label(), before, after),
                     false,
                     i % 2 == 1,
-                    &[(c.screen.label(), 0.18), (before, 0.41), (after, 0.41)],
+                    &[
+                        Cell::new(c.screen.label(), 0.18),
+                        Cell::new(before, 0.41),
+                        Cell::new(after, 0.41),
+                    ],
                 );
             }
-            for (screen, reason) in &p.unchanged {
-                ui.label(format!(
-                    "変わらない画面: {} / {}。今の割り当てを残します",
-                    screen.label(),
-                    reason
-                ));
+            for (i, (screen, reason)) in p.unchanged.iter().enumerate() {
+                let before = model::resolved(
+                    &state.settings.ring_shortcuts,
+                    *screen,
+                    &p.input,
+                    state.assignment_screens,
+                )
+                .action;
+                let before = before.label_for_context(route::legacy_context(*screen));
+                let unchanged = format!("変わりません ({reason})");
+                table_row(
+                    ui,
+                    ("unchanged", i),
+                    &format!("{}: {} / {}", screen.label(), before, unchanged),
+                    false,
+                    i % 2 == 1,
+                    &[
+                        Cell::new(screen.label(), 0.18),
+                        Cell::new(before, 0.41),
+                        Cell::new(&unchanged, 0.41).kind(CellKind::Weak),
+                    ],
+                );
             }
             if !p.inherited.is_empty() {
                 ui.label(format!(
@@ -197,7 +217,7 @@ impl OperationMouseGestureRecorder {
     }
     pub(crate) fn destination_label(&self) -> &'static str {
         match &self.destination {
-            GestureDestination::Legacy(c) => c.label(),
+            GestureDestination::Legacy(c) => drag_context_label(*c),
             GestureDestination::Screen(s) => s.label(),
             GestureDestination::Assign(_) => "選んだ画面",
         }
@@ -223,12 +243,14 @@ pub(crate) fn row_step(ui: &egui::Ui) -> f32 {
     ROW_HEIGHT + ui.spacing().item_spacing.y
 }
 
-fn paint_text(ui: &egui::Ui, rect: egui::Rect, text: &str, weak: bool, right: bool, mono: bool) {
-    let color = if weak {
-        ui.visuals().weak_text_color()
-    } else {
-        ui.visuals().text_color()
-    };
+fn paint_colored_text(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    text: &str,
+    color: egui::Color32,
+    right: bool,
+    mono: bool,
+) {
     let font = if mono {
         egui::TextStyle::Monospace.resolve(ui.style())
     } else {
@@ -251,105 +273,184 @@ fn paint_text(ui: &egui::Ui, rect: egui::Rect, text: &str, weak: bool, right: bo
             color,
         );
 }
-fn paint_cells(
-    ui: &egui::Ui,
-    rect: egui::Rect,
-    cells: &[(&str, f32)],
-    right_value: bool,
-    key_chips: bool,
-) {
-    let total: f32 = cells.iter().map(|(_, w)| *w).sum();
+#[derive(Clone, Copy)]
+enum CellKind<'a> {
+    Text,
+    Weak,
+    RightWeak,
+    Keys(&'a [String]),
+}
+#[derive(Clone, Copy)]
+struct Cell<'a> {
+    text: &'a str,
+    weight: f32,
+    suffix: Option<&'a str>,
+    kind: CellKind<'a>,
+    inset: f32,
+}
+impl<'a> Cell<'a> {
+    fn new(text: &'a str, weight: f32) -> Self {
+        Self {
+            text,
+            weight,
+            suffix: None,
+            kind: CellKind::Text,
+            inset: 0.0,
+        }
+    }
+    fn suffix(mut self, suffix: Option<&'a str>) -> Self {
+        self.suffix = suffix;
+        self
+    }
+    fn kind(mut self, kind: CellKind<'a>) -> Self {
+        self.kind = kind;
+        self
+    }
+    fn inset(mut self, inset: f32) -> Self {
+        self.inset = inset;
+        self
+    }
+}
+fn paint_cells(ui: &egui::Ui, rect: egui::Rect, cells: &[Cell<'_>], selected: bool, header: bool) {
+    let total: f32 = cells.iter().map(|c| c.weight).sum();
     let mut x = rect.left();
-    for (index, (text, weight)) in cells.iter().enumerate() {
-        let width = rect.width() * weight / total;
-        let cell = egui::Rect::from_min_max(
-            egui::pos2(x + 4.0, rect.top() + 2.0),
+    for c in cells {
+        let width = rect.width() * c.weight / total;
+        let area = egui::Rect::from_min_max(
+            egui::pos2(x + 4.0 + c.inset, rect.top() + 2.0),
             egui::pos2(x + width - 4.0, rect.bottom() - 2.0),
         );
-        if right_value && index == 1 && text.is_empty() {
-            x += width;
-            continue;
-        }
-        if key_chips && cells.len() == 5 && index == 1 && !text.is_empty() {
-            let mut kx = cell.left();
-            for key in text.split(" / ") {
-                let g = ui.painter().layout_no_wrap(
-                    key.to_owned(),
-                    egui::TextStyle::Monospace.resolve(ui.style()),
-                    ui.visuals().text_color(),
-                );
-                let kw = g.size().x + 8.0;
-                if kx + kw > cell.right() {
-                    paint_text(
+        let normal = if selected {
+            ui.visuals().selection.stroke.color
+        } else if header {
+            ui.visuals().strong_text_color()
+        } else {
+            ui.visuals().text_color()
+        };
+        let weak = if selected || header {
+            normal
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        if let CellKind::Keys(keys) = c.kind {
+            let mut kx = area.left();
+            for key in keys {
+                let kw = ui
+                    .painter()
+                    .layout_no_wrap(
+                        key.clone(),
+                        egui::TextStyle::Monospace.resolve(ui.style()),
+                        normal,
+                    )
+                    .size()
+                    .x
+                    + 8.0;
+                if kx + kw > area.right() {
+                    paint_colored_text(
                         ui,
-                        egui::Rect::from_min_max(egui::pos2(kx, cell.top()), cell.max),
+                        egui::Rect::from_min_max(egui::pos2(kx, area.top()), area.max),
                         "…",
-                        true,
+                        weak,
                         false,
                         false,
                     );
                     break;
                 }
                 let chip = egui::Rect::from_min_size(
-                    egui::pos2(kx, cell.top()),
-                    egui::vec2(kw, cell.height()),
+                    egui::pos2(kx, area.top()),
+                    egui::vec2(kw, area.height()),
                 );
-                ui.painter().rect_stroke(
-                    chip,
-                    2.0,
-                    ui.visuals().widgets.noninteractive.bg_stroke,
-                    egui::StrokeKind::Inside,
-                );
-                paint_text(ui, chip.shrink(3.0), key, false, false, true);
+                let stroke = if selected {
+                    egui::Stroke::new(1.0, normal)
+                } else {
+                    ui.visuals().widgets.noninteractive.bg_stroke
+                };
+                ui.painter()
+                    .rect_stroke(chip, 2.0, stroke, egui::StrokeKind::Inside);
+                paint_colored_text(ui, chip.shrink(3.0), key, normal, false, true);
                 kx += kw + 4.0;
             }
-        } else if let Some((name, place)) = text.split_once('\t') {
-            let pw = ui
+            if keys.is_empty() {
+                paint_colored_text(ui, area, "-", weak, false, false);
+            }
+        } else if let Some(suffix) = c.suffix {
+            let suffix_width = ui
                 .painter()
                 .layout_no_wrap(
-                    place.to_owned(),
+                    suffix.to_owned(),
                     egui::TextStyle::Body.resolve(ui.style()),
-                    ui.visuals().weak_text_color(),
+                    weak,
                 )
                 .size()
                 .x
-                .min(cell.width() * 0.45);
-            let split = (cell.right() - pw - 8.0).max(cell.left());
-            paint_text(
+                .min(area.width() * 0.45);
+            let name_width = ui
+                .painter()
+                .layout_no_wrap(
+                    c.text.to_owned(),
+                    egui::TextStyle::Body.resolve(ui.style()),
+                    normal,
+                )
+                .size()
+                .x
+                .min((area.width() - suffix_width - 8.0).max(0.0));
+            let split = area.left() + name_width;
+            paint_colored_text(
                 ui,
-                egui::Rect::from_min_max(cell.min, egui::pos2(split, cell.bottom())),
-                name,
-                false,
+                egui::Rect::from_min_max(area.min, egui::pos2(split, area.bottom())),
+                c.text,
+                normal,
                 false,
                 false,
             );
-            paint_text(
+            paint_colored_text(
                 ui,
-                egui::Rect::from_min_max(egui::pos2(split + 4.0, cell.top()), cell.max),
-                place,
-                true,
+                egui::Rect::from_min_max(egui::pos2(split + 4.0, area.top()), area.max),
+                suffix,
+                weak,
                 false,
                 false,
             );
         } else {
-            paint_text(
-                ui,
-                cell,
-                if text.is_empty() { "-" } else { text },
-                text.is_empty() || (right_value && index == 1),
-                right_value && index == 1,
-                false,
-            );
+            let right = matches!(c.kind, CellKind::RightWeak);
+            let color =
+                if matches!(c.kind, CellKind::Weak | CellKind::RightWeak) || c.text.is_empty() {
+                    weak
+                } else {
+                    normal
+                };
+            if !(right && c.text.is_empty()) {
+                paint_colored_text(
+                    ui,
+                    area,
+                    if c.text.is_empty() { "-" } else { c.text },
+                    color,
+                    right,
+                    false,
+                );
+            }
         }
         x += width;
     }
 }
 fn table_header(ui: &mut egui::Ui, cells: &[(&str, f32)]) {
+    let cells: Vec<_> = cells
+        .iter()
+        .map(|(text, weight)| Cell::new(text, *weight))
+        .collect();
+    table_header_cells(ui, &cells);
+}
+fn table_header_cells(ui: &mut egui::Ui, cells: &[Cell<'_>]) {
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), ROW_HEIGHT),
         egui::Sense::hover(),
     );
-    paint_cells(ui, rect, cells, false, false);
+    paint_cells(ui, rect, cells, false, true);
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom(),
+        ui.visuals().widgets.noninteractive.bg_stroke,
+    );
 }
 fn table_row(
     ui: &mut egui::Ui,
@@ -357,7 +458,7 @@ fn table_row(
     name: &str,
     selected: bool,
     stripe: bool,
-    cells: &[(&str, f32)],
+    cells: &[Cell<'_>],
 ) -> egui::Response {
     let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), ROW_HEIGHT));
     let response = ui.interact(rect, ui.make_persistent_id(id), egui::Sense::click());
@@ -380,7 +481,7 @@ fn table_row(
         egui::Color32::TRANSPARENT
     };
     ui.painter().rect_filled(rect, 2.0, fill);
-    paint_cells(ui, rect, cells, name.starts_with("入力を選ぶ:"), true);
+    paint_cells(ui, rect, cells, selected, false);
     response
 }
 
@@ -426,4 +527,34 @@ pub(crate) fn footer(ui: &mut egui::Ui, state: &mut PreferencesState) {
             );
         }
     }
+}
+
+fn drag_context_label(context: RightDragContext) -> &'static str {
+    if context == RightDragContext::EditMode {
+        "編集画面"
+    } else {
+        context.label()
+    }
+}
+pub(super) fn apply_button(ui: &mut egui::Ui, state: &PreferencesState) -> egui::Response {
+    ui.add_enabled(
+        state.operation_view.pending.is_none(),
+        egui::Button::new("  OK  "),
+    )
+}
+
+fn filter_slot<R>(
+    ui: &mut egui::Ui,
+    width: f32,
+    contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, 32.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_size(egui::vec2(width, 32.0));
+            ui.set_max_width(width);
+            contents(ui)
+        },
+    )
 }
