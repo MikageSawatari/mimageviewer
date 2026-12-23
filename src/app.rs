@@ -60717,6 +60717,9 @@ impl App {
             });
         if let Some(result) = build_result {
             self.bookmark_browser_pending = None;
+            // Completion belongs to the still-mounted bookmark surface, including
+            // unchanged rows and errors. Stale builds were retired above.
+            self.address = "ブックマーク".to_string();
             match result {
                 Ok(prepared) => {
                     if let Some(notice) = prepared.visibility_notice {

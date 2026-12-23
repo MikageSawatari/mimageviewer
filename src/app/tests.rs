@@ -122754,3 +122754,67 @@ mod detached_repaint_1060;
 #[cfg(windows)]
 #[path = "tests/shown_output_transition_1165.rs"]
 mod shown_output_transition_1165;
+
+#[test]
+fn bookmark_completion_restores_address_for_empty_unchanged_and_failed_builds() {
+    for case in 0..3 {
+        let mut app = phase_c_support::setup_app();
+        let rows = if case == 1 {
+            vec![bookmark_grid_test_row(7)]
+        } else {
+            vec![]
+        };
+        app.items = rows.iter().map(|row| row.item.clone()).collect();
+        app.bookmark_browser_rows = rows.clone();
+        app.items_are_bookmark_view = true;
+        app.address = "loading".into();
+        let generation = app.items_generation;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let result = if case == 2 {
+            Err("injected failure".into())
+        } else {
+            Ok(crate::bookmark_browser::BookmarkBrowserBuildResult {
+                visibility_notice: None,
+                registered_total: rows.len(),
+                rows,
+                video_thumb_overrides: app.video_thumb_overrides.clone(),
+            })
+        };
+        tx.send(result).unwrap();
+        app.bookmark_browser_pending = Some(Box::new(BookmarkBrowserBuild {
+            source: app.smart_folder_source_lease().unwrap(),
+            switch_sequence: app.quick_folder_switch_sequence,
+            worker: crate::bookmark_browser::BookmarkBrowserPending {
+                cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                rx,
+            },
+        }));
+        app.poll_bookmark_browser(&egui::Context::default());
+        assert_eq!(app.address, "ブックマーク");
+        assert!(app.bookmark_browser_pending.is_none());
+        assert_eq!(app.items_generation, generation);
+    }
+}
+
+#[test]
+fn stale_bookmark_completion_does_not_replace_folder_address() {
+    let mut app = phase_c_support::setup_app();
+    app.items_are_bookmark_view = true;
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(Err("old failure".into())).unwrap();
+    app.bookmark_browser_pending = Some(Box::new(BookmarkBrowserBuild {
+        source: app.smart_folder_source_lease().unwrap(),
+        switch_sequence: app.quick_folder_switch_sequence,
+        worker: crate::bookmark_browser::BookmarkBrowserPending {
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            rx,
+        },
+    }));
+    app.items_are_bookmark_view = false;
+    app.current_folder = Some(app.tmp.path().join("another-folder"));
+    app.quick_folder_switch_sequence += 1;
+    app.address = "another-folder".into();
+    app.poll_bookmark_browser(&egui::Context::default());
+    assert_eq!(app.address, "another-folder");
+    assert!(app.bookmark_browser_pending.is_none());
+}
