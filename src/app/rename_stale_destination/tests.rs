@@ -29,6 +29,8 @@ fn rename1227_extension_too_long_to_park_leaves_stores_untouched() {
         "20261223-120000",
         false,
         true,
+        false,
+        false,
         |_| Ok(false),
         |_| panic!("must not enumerate"),
         |_| panic!("must not probe drives"),
