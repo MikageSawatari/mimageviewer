@@ -481,31 +481,55 @@ fn edit_action_body_1212_redo_precedes_polygon_vertex_undo() {
 #[test]
 fn edit_action_body_1212_structural_block_leaves_all_five_handlers_input_untouched() {
     let _guard = crate::key_input::lock_test_input();
-    for handler in [
-        App::handle_erase_keys as Handle,
-        App::handle_conceal_keys,
-        App::handle_export_crop_keys,
-        App::handle_sns_split_keys,
-        App::handle_text_keys,
+    for (index, handler, key, modifiers) in [
+        (
+            0,
+            App::handle_erase_keys as Handle,
+            egui::Key::D,
+            egui::Modifiers::NONE,
+        ),
+        (
+            1,
+            App::handle_conceal_keys as Handle,
+            egui::Key::D,
+            egui::Modifiers::NONE,
+        ),
+        (
+            2,
+            App::handle_export_crop_keys as Handle,
+            egui::Key::E,
+            egui::Modifiers::CTRL,
+        ),
+        (
+            3,
+            App::handle_sns_split_keys as Handle,
+            egui::Key::F16,
+            egui::Modifiers::NONE,
+        ),
+        (
+            4,
+            App::handle_text_keys as Handle,
+            egui::Key::T,
+            egui::Modifiers::CTRL,
+        ),
     ] {
-        let mut app = crate::app::setup_app_for_test();
-        let _tx = app.hold_book_structure_for_test();
-        let ctx = egui::Context::default();
-        ctx.begin_pass(egui::RawInput {
-            events: vec![egui::Event::Key {
-                key: egui::Key::D,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-            ..Default::default()
-        });
-        let revision = app.book_append_undo_revision;
-        handler(&mut app, &ctx, 0);
-        assert!(ctx.input(|i| i.key_pressed(egui::Key::D)));
-        assert_eq!(app.book_append_undo_revision, revision);
-        ctx.end_pass().drop_without_applying_deltas();
+        for blocked in [true, false] {
+            let mut app = crate::app::setup_app_for_test();
+            if index == 3 {
+                app.keymap =
+                    crate::keymap::Keymap::from_ini_str("[SnsSplit]\nSnsSplitExecute = F16\n");
+            }
+            let _tx = blocked.then(|| app.hold_book_structure_for_test());
+            let revision = app.book_append_undo_revision;
+            input_checked(&mut app, handler, &[(key, modifiers)], |ctx| {
+                assert_eq!(
+                    ctx.input(|i| i.key_pressed(key)),
+                    blocked,
+                    "handler {index}, blocked={blocked}"
+                );
+            });
+            assert_eq!(app.book_append_undo_revision, revision);
+        }
     }
 }
 

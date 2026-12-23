@@ -119,8 +119,7 @@ fn legacy_try_read(mut value: Value) -> Result<Value, &'static str> {
         .get("mouse_back_forward_action")
         .and_then(Value::as_str)
     {
-        let pair = pair.trim().to_ascii_lowercase();
-        let actions = match pair.as_str() {
+        let actions = match pair {
             "folder_history_prev_next" => Some(("grid_history_back", "grid_history_forward")),
             "tree_folder_prev_next" => Some(("tree_folder_prev", "tree_folder_next")),
             _ => None,
@@ -1026,5 +1025,197 @@ fn input_assignment_1212_own_key_screens_and_new_aliases() {
                 RingActionId::Key(key)
             );
         }
+    }
+}
+
+// Fixed inventory from fullscreen's music gates, handle_video_input and native
+// dispatch. Do not derive the expected set from key_condition or canonical.
+#[test]
+fn input_assignment_1212_complete_condition_inventory() {
+    use KeyAction::*;
+    let video_only = [
+        FsDisplayMirrorToggle,
+        FsPanorama,
+        FsPanoramaProjection,
+        VideoCapture,
+        VideoPin,
+        VideoFrameStepBack,
+        VideoFrameStepForward,
+        VideoTileMode,
+        VideoRotateCw,
+        VideoRotateCcw,
+        VideoSeekStripToggle,
+        VideoScaleFilterNext,
+        VideoAnime4kRemeasure,
+        VideoPerfOverlay,
+        VideoAddToActiveBook,
+        VideoSeekStripCycle,
+        VideoSeekStripNone,
+        VideoSeekStripThumbnails,
+        VideoSeekStripWaveform,
+        VideoAdjustSlot1,
+        VideoAdjustSlot2,
+        VideoAdjustSlot3,
+        VideoAdjustSlot4,
+        VideoAdjustSlot5,
+        VideoAdjustSlot6,
+        VideoAdjustSlot7,
+        VideoAdjustSlot8,
+        VideoAdjustSlot9,
+        VideoAdjustSlot10,
+    ];
+    let mut expected: Vec<_> = video_only
+        .into_iter()
+        .map(|k| (k, Screen::Video, Condition::VideoOnly))
+        .collect();
+    expected.extend([
+        (VideoExternalPlayer, Screen::Video, Condition::VideoFile),
+        (VideoToggleAudioMode, Screen::Video, Condition::VideoFile),
+        (UndoLastAction, Screen::Video, Condition::MusicOnly),
+        (VideoPlayPause, Screen::Image, Condition::Animation),
+    ]);
+    let mut seen = std::collections::HashSet::new();
+    for &key in KeyAction::all() {
+        for screen in Screen::all() {
+            if let Ok(route) = assigned_route(
+                &RingActionId::Key(key),
+                screen,
+                AssignmentInput::Gesture,
+                &opened(),
+            )
+            .execution
+            {
+                let condition = expected
+                    .iter()
+                    .find(|(k, s, _)| *k == key && *s == screen)
+                    .map(|(_, _, c)| *c)
+                    .unwrap_or(Condition::Always);
+                assert_eq!(route.condition, condition, "{key:?} {screen:?}");
+                if condition != Condition::Always {
+                    assert!(seen.insert((key, screen)));
+                }
+            }
+        }
+    }
+    assert_eq!(seen.len(), expected.len());
+    let ids: Vec<String> = serde_json::from_str(IDS).unwrap();
+    let legacy = [
+        (RingActionId::VideoCapture, Condition::VideoOnly),
+        (RingActionId::PinRepresentativeThumb, Condition::VideoOnly),
+        (RingActionId::VideoTileMode, Condition::VideoOnly),
+        (RingActionId::AddToBook, Condition::VideoOnly),
+        (RingActionId::VideoExternalPlayer, Condition::VideoFile),
+    ];
+    let mut seen_legacy = Vec::new();
+    for id in ids {
+        let action = RingActionId::from_str(&id).unwrap();
+        for screen in Screen::all() {
+            for input in AssignmentInput::all() {
+                if let Ok(route) = assigned_route(&action, screen, input, &opened()).execution {
+                    let expected = if screen == Screen::Video {
+                        legacy
+                            .iter()
+                            .find(|(a, _)| *a == action)
+                            .map(|(_, c)| *c)
+                            .unwrap_or(Condition::Always)
+                    } else {
+                        Condition::Always
+                    };
+                    assert_eq!(route.condition, expected, "{action:?} {screen:?} {input:?}");
+                    if expected != Condition::Always && input == AssignmentInput::Ring {
+                        seen_legacy.push(action.clone());
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(seen_legacy.len(), legacy.len());
+}
+#[test]
+fn input_assignment_1212_partial_screen_fields_survive() {
+    let raw = json!({"screens":{
+        "erase":{"back":42,"middle":"none","gestures":[{"pattern":["up"],"action":"key:EraseUndo"},{"pattern":[42],"action":"none"},{"pattern":["down"],"action":"none"}]},
+        "page_overview":{"back":"none","middle":false,"ring":{"up":"image_page_overview","down":42,"left":"none"}},
+        "text":{"gestures":42,"forward":"none"},
+        "crop":{"ring":false,"middle":"none"}
+    }});
+    let parsed: RingShortcutSettings = serde_json::from_value(raw).unwrap();
+    let erase = &parsed.screens["erase"];
+    assert_eq!(erase.back, None);
+    assert_eq!(erase.middle, Some(RingActionId::None));
+    assert_eq!(erase.gestures.len(), 2);
+    assert_eq!(
+        erase.gestures[0].action,
+        RingActionId::Key(KeyAction::EraseUndo)
+    );
+    let page = &parsed.screens["page_overview"];
+    assert_eq!(page.back, Some(RingActionId::None));
+    assert_eq!(page.middle, None);
+    assert_eq!(page.ring.len(), 2);
+    assert_eq!(page.ring["up"], RingActionId::ImagePageOverview);
+    assert_eq!(page.ring["left"], RingActionId::None);
+    assert_eq!(parsed.screens["text"].forward, Some(RingActionId::None));
+    assert_eq!(parsed.screens["crop"].middle, Some(RingActionId::None));
+    let mut closed = parsed;
+    closed.sanitize();
+    assert!(closed.screens.is_empty());
+}
+#[test]
+fn input_assignment_1212_edit_common_reason_precedence() {
+    assert_eq!(
+        edit_common_action(RingActionId::Key(KeyAction::FsZoomMode)),
+        Err(Unavailable::Hold)
+    );
+    assert_eq!(
+        edit_common_action(RingActionId::Key(KeyAction::EraseSpacePan)),
+        Err(Unavailable::Hold)
+    );
+    for action in [
+        RingActionId::QuitApplication,
+        RingActionId::CloseMainWindow,
+        RingActionId::ImageFitModeCycle,
+        RingActionId::Key(KeyAction::FsFitModeCycle),
+    ] {
+        assert_eq!(edit_common_action(action), Err(Unavailable::EditingSafety));
+    }
+    assert_eq!(
+        edit_common_action(RingActionId::Key(KeyAction::TextConfirm)),
+        Err(Unavailable::EditCommon)
+    );
+}
+#[test]
+fn input_assignment_1212_legacy_pair_exact_match() {
+    for (pair, expected) in [
+        (
+            "folder_history_prev_next",
+            Some(("grid_history_back", "grid_history_forward")),
+        ),
+        (
+            "tree_folder_prev_next",
+            Some(("tree_folder_prev", "tree_folder_next")),
+        ),
+        (" TREE_FOLDER_PREV_NEXT ", None),
+        ("TREE_FOLDER_PREV_NEXT", None),
+        (" tree_folder_prev_next ", None),
+        ("future", None),
+        ("none", None),
+    ] {
+        let baseline: Value = serde_json::from_str(SETTINGS).unwrap();
+        let mut value = baseline.clone();
+        value["mouse_back_forward_action"] = json!(pair);
+        let parsed = legacy_try_read(value).unwrap();
+        for profile in [
+            "mouse_buttons_grid",
+            "mouse_buttons_image",
+            "mouse_buttons_video",
+        ] {
+            let expected = if let Some((back, forward)) = expected {
+                json!({"back":back,"forward":forward,"middle":"none"})
+            } else {
+                baseline[profile].clone()
+            };
+            assert_eq!(parsed[profile], expected, "{pair} {profile}");
+        }
+        assert_eq!(parsed["mouse_back_forward_action"], "none");
     }
 }
