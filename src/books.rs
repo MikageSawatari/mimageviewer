@@ -17,6 +17,7 @@ pub const MAX_BOOK_PAGES: usize = 9999;
 
 #[cfg(test)]
 mod structural_tests;
+mod video_cache_invalidation;
 #[cfg(test)]
 mod video_file_tests;
 
@@ -165,6 +166,8 @@ pub(crate) enum BookOpResult {
         name: String,
         /// Exact folder removed by this worker, independent of later settings changes.
         path: PathBuf,
+        video_paths: Vec<PathBuf>,
+        leftover: Option<(PathBuf, String)>,
         metadata: BookStoreSummary,
     },
     Reordered {
@@ -1363,7 +1366,7 @@ pub(crate) fn rename_book_at(
     }
     let videos = all_book_video_paths(&from)?;
     validate_changed_videos(videos.iter())?;
-    let video_moves = videos
+    let video_moves: Vec<BookPathMapping> = videos
         .into_iter()
         .map(|path| {
             let target = to.join(path.strip_prefix(&from).expect("enumerated descendant"));
@@ -1409,7 +1412,17 @@ pub(crate) fn rename_book_at(
     let plan = BookFsOperationPlan::new(steps);
     let migration = PreparedBookmarkMigration::prepare(data_dir, job_id, &edit_moves, &plan)?;
     let bookmark_migration_journal_id = migration.execute(&plan)?;
-    let metadata = maintain_book_paths(data_dir, &edit_moves, &[]);
+    let mut metadata = maintain_book_paths(data_dir, &edit_moves, &[]);
+    let cache_paths = video_moves
+        .iter()
+        .flat_map(|mapping| [mapping.from.clone(), mapping.to.clone()])
+        .collect::<Vec<_>>();
+    metadata
+        .errors
+        .extend(video_cache_invalidation::invalidate_changed_video_paths(
+            data_dir,
+            &cache_paths,
+        ));
     Ok(BookOpResult::Renamed {
         old_name,
         new_name,
@@ -1454,7 +1467,8 @@ fn delete_book_at_with_fs(
     let path = book_folder(root, &name);
     ensure_direct_book_target(root, &path)?;
     ensure_books_recovered(data_dir, &[&path])?;
-    validate_changed_videos(all_book_video_paths(&path)?.iter())?;
+    let video_paths = all_book_video_paths(&path)?;
+    validate_changed_videos(video_paths.iter())?;
     let scopes = [crate::delete_worker::DeleteSourceScope::Tree(path.clone())];
     let guard = crate::rename_key_migration::acquire_delete_epub_guard(data_dir, &scopes)?;
     let staging = root.join(format!(".miv-book-delete-{}", uuid::Uuid::new_v4()));
@@ -1465,17 +1479,22 @@ fn delete_book_at_with_fs(
         &[],
         &guard,
     );
-    if let Err(error) = remove(&staging) {
-        let message = format!(
-            "本は削除しましたが、ファイルが残っています: {}: {error}",
-            staging.display()
-        );
-        crate::logger::log(&message);
-        report.errors.push(message);
-    }
+    report
+        .errors
+        .extend(video_cache_invalidation::invalidate_changed_video_paths(
+            data_dir,
+            &video_paths,
+        ));
+    let leftover = remove(&staging).err().map(|error| {
+        let reason = error.to_string();
+        crate::logger::log(format!("本の消し残し: {}: {reason}", staging.display()));
+        (staging, reason)
+    });
     Ok(BookOpResult::Deleted {
         name,
         path,
+        video_paths,
+        leftover,
         metadata: BookStoreSummary {
             store_mutations: report.store_mutations,
             errors: report.errors,
@@ -1632,6 +1651,7 @@ fn append_pages_at_with_raw_observed(
     }
 
     let mut metadata = crate::book_append_undo::AppendMetadataWriter::open_at(&data_dir, stores)?;
+    let mut cache_errors = Vec::new();
     let mut first_path = None;
     let mut edit_copies = Vec::new();
     let mut semantic_copies = Vec::new();
@@ -1683,6 +1703,12 @@ fn append_pages_at_with_raw_observed(
                 return Err(error);
             }
         }
+        if is_book_video_path(&dest) {
+            cache_errors.extend(video_cache_invalidation::invalidate_changed_video_paths(
+                &data_dir,
+                std::slice::from_ref(&dest),
+            ));
+        }
         observe(AppendPageBoundary::AfterFileCreate, &dest);
         if let Some(builder) = receipt_builder.as_mut()
             && let Err(error) = builder.record(&dest)
@@ -1730,6 +1756,7 @@ fn append_pages_at_with_raw_observed(
         undo_files,
         metadata_copy: metadata.finish(),
     };
+    summary.metadata_copy.errors.extend(cache_errors);
     crate::book_append_undo::finalize_append_receipt(&mut summary);
     crate::logger::log(format!(
         "[book-append-undo] metadata pages={} database_ms={:.3} database_us_per_page={:.3}",
@@ -1772,7 +1799,10 @@ pub(crate) fn flush_reorder_at(
     )?);
     let migration = PreparedBookmarkMigration::prepare(data_dir, job_id, &edit_moves, &plan)?;
     let bookmark_migration_journal_id = migration.execute(&plan)?;
-    let metadata = maintain_book_paths(data_dir, &edit_moves, &[]);
+    let mut metadata = maintain_book_paths(data_dir, &edit_moves, &[]);
+    metadata
+        .errors
+        .extend(invalidate_book_video_mappings(data_dir, &edit_moves, &[]));
     Ok(BookOpResult::Reordered {
         folder,
         count,
@@ -1818,6 +1848,28 @@ pub(crate) fn transfer_pages_between_books_at(
     selected_paths: Vec<PathBuf>,
     target_book_name: String,
     kind: BookTransferKind,
+) -> Result<BookOpResult, String> {
+    transfer_pages_between_books_with_identity(
+        data_dir,
+        root,
+        source_folder,
+        current_order_paths,
+        selected_paths,
+        target_book_name,
+        kind,
+        |path| BookRenameIdentity::read(path).ok(),
+    )
+}
+
+fn transfer_pages_between_books_with_identity(
+    data_dir: &Path,
+    root: PathBuf,
+    source_folder: PathBuf,
+    current_order_paths: Vec<PathBuf>,
+    selected_paths: Vec<PathBuf>,
+    target_book_name: String,
+    kind: BookTransferKind,
+    identify: impl Fn(&Path) -> Option<BookRenameIdentity>,
 ) -> Result<BookOpResult, String> {
     if selected_paths.is_empty() {
         return Err("移動/コピーするページがありません".to_string());
@@ -1974,7 +2026,7 @@ pub(crate) fn transfer_pages_between_books_at(
         selected_original.iter().zip(&transfer_mappings).enumerate()
     {
         if kind == BookTransferKind::Move {
-            let rename_identity = BookRenameIdentity::read(original).ok();
+            let rename_identity = identify(original);
             // MoveFile also requires a regular source. Keep that rejection
             // before journaling when identification failed on a link/reparse entry.
             // Missing or unreadable sources still reach BookFileIdentity below.
@@ -2052,7 +2104,12 @@ pub(crate) fn transfer_pages_between_books_at(
     let plan = BookFsOperationPlan::new(filesystem_steps);
     let migration = PreparedBookmarkMigration::prepare(data_dir, job_id, &edit_moves, &plan)?;
     let bookmark_migration_journal_id = migration.execute(&plan)?;
-    let metadata = maintain_book_paths(data_dir, &edit_moves, &edit_copies);
+    let mut metadata = maintain_book_paths(data_dir, &edit_moves, &edit_copies);
+    metadata.errors.extend(invalidate_book_video_mappings(
+        data_dir,
+        &edit_moves,
+        &edit_copies,
+    ));
 
     let source_after_paths = if kind == BookTransferKind::Move {
         compact_mappings
@@ -2096,6 +2153,71 @@ pub(crate) fn transfer_pages_between_books_at(
         bookmark_migration_journal_id,
         metadata,
     }))
+}
+
+pub(crate) fn invalidate_removed_book_video_paths(
+    data_dir: &Path,
+    paths: &[PathBuf],
+) -> Vec<String> {
+    let paths = paths
+        .iter()
+        .filter(|path| is_book_video_path(path))
+        .cloned()
+        .collect::<Vec<_>>();
+    video_cache_invalidation::invalidate_changed_video_paths(data_dir, &paths)
+}
+
+pub(crate) fn invalidate_recovered_book_video_plan(
+    data_dir: &Path,
+    plan: &BookFsOperationPlan,
+) -> Vec<String> {
+    let mut paths = Vec::new();
+    for step in &plan.steps {
+        let (from, to) = match step {
+            BookFsStep::Rename { from, to }
+            | BookFsStep::RenameFile { from, to, .. }
+            | BookFsStep::MoveFile { from, to, .. } => (from, to),
+            BookFsStep::CopyFile { to, .. } => {
+                paths.push(to.clone());
+                continue;
+            }
+            BookFsStep::CreateDir { .. } => continue,
+        };
+        paths.extend([from.clone(), to.clone()]);
+        // Folder rename journals retain roots rather than every descendant.
+        for root in [from, to] {
+            if fs::symlink_metadata(root)
+                .is_ok_and(|meta| meta.file_type().is_dir() && !meta.file_type().is_symlink())
+            {
+                match all_book_video_paths(root) {
+                    Ok(videos) => {
+                        for video in videos {
+                            if let Ok(relative) = video.strip_prefix(root) {
+                                paths.extend([from.join(relative), to.join(relative)]);
+                            }
+                        }
+                    }
+                    Err(error) => crate::logger::log(error),
+                }
+            }
+        }
+    }
+    invalidate_removed_book_video_paths(data_dir, &paths)
+}
+
+fn invalidate_book_video_mappings(
+    data_dir: &Path,
+    moves: &[BookPathMapping],
+    copies: &[BookPathMapping],
+) -> Vec<String> {
+    let paths = moves
+        .iter()
+        .filter(|mapping| !crate::folder_tree::path_eq(&mapping.from, &mapping.to))
+        .flat_map(|mapping| [mapping.from.clone(), mapping.to.clone()])
+        .chain(copies.iter().map(|mapping| mapping.to.clone()))
+        .filter(|path| is_book_video_path(path))
+        .collect::<Vec<_>>();
+    video_cache_invalidation::invalidate_changed_video_paths(data_dir, &paths)
 }
 
 /// Prefer direct rename only when identification and the volume comparison work.
@@ -3752,6 +3874,14 @@ fn mask_channel_to_u8(value: u32, mask: u32) -> u8 {
 }
 
 fn copy_file_snapshot(src: &Path, dest: &Path) -> Result<(), String> {
+    copy_file_snapshot_with(src, dest, |input, output| std::io::copy(input, output))
+}
+
+fn copy_file_snapshot_with(
+    src: &Path,
+    dest: &Path,
+    write: impl FnOnce(&mut fs::File, &mut fs::File) -> std::io::Result<u64>,
+) -> Result<(), String> {
     let Some(parent) = dest.parent() else {
         return Err(format!("保存先が不正です: {}", dest.display()));
     };
@@ -3765,9 +3895,10 @@ fn copy_file_snapshot(src: &Path, dest: &Path) -> Result<(), String> {
         .create_new(true)
         .open(&staging)
         .map_err(|e| format!("ページを作成できません: {}: {e}", staging.display()))?;
-    let result = std::io::copy(&mut input, &mut output).and_then(|_| output.flush());
+    let result = write(&mut input, &mut output).and_then(|_| output.flush());
     drop(output);
-    let result = result.and_then(|_| crate::book_fs_journal::rename_no_replace(&staging, dest));
+    let result =
+        result.and_then(|_| crate::book_fs_journal::publish_file_no_replace(&staging, dest));
     if result.is_err() {
         if let Err(error) = fs::remove_file(&staging) {
             crate::logger::log(format!(
@@ -3972,9 +4103,11 @@ fn all_book_video_paths(folder: &Path) -> Result<Vec<PathBuf>, String> {
         {
             let entry = entry.map_err(|error| error.to_string())?;
             let kind = entry.file_type().map_err(|error| error.to_string())?;
-            if kind.is_dir() {
+            let classified = crate::fs_entry::try_classify_dir_entry(&entry, &kind)
+                .map_err(|error| error.to_string())?;
+            if classified == crate::fs_entry::DirEntryKind::Directory && !kind.is_symlink() {
                 pending.push(entry.path());
-            } else if kind.is_file() && is_book_video_path(&entry.path()) {
+            } else if classified.is_file() && is_book_video_path(&entry.path()) {
                 videos.push(entry.path());
             }
         }

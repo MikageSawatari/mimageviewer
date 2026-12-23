@@ -61,7 +61,10 @@ struct Fixture {
     tags: Connection,
     rating: Connection,
     bookmarks: Connection,
+    video_bookmarks: Connection,
 }
+
+type VideoBookmarkRow = (i64, f64, String, Vec<u8>, i64);
 
 impl Fixture {
     fn new() -> Self {
@@ -73,9 +76,14 @@ impl Fixture {
         drop(crate::tags_db::TagsDb::open_at(&data.join("tags.db")).unwrap());
         drop(crate::rating_db::RatingDb::open_at(data.join("rating.db")).unwrap());
         crate::book_bookmarks::ensure_schema_at(&data.join("book_bookmarks.db")).unwrap();
+        drop(
+            crate::video_bookmarks::VideoBookmarkDb::open_at(&data.join("video_bookmarks.db"))
+                .unwrap(),
+        );
         let tags = Connection::open(data.join("tags.db")).unwrap();
         let rating = Connection::open(data.join("rating.db")).unwrap();
         let bookmarks = Connection::open(data.join("book_bookmarks.db")).unwrap();
+        let video_bookmarks = Connection::open(data.join("video_bookmarks.db")).unwrap();
         Self {
             _temp: temp,
             root,
@@ -83,6 +91,7 @@ impl Fixture {
             tags,
             rating,
             bookmarks,
+            video_bookmarks,
         }
     }
 
@@ -92,6 +101,46 @@ impl Fixture {
         let path = folder.join(name);
         fs::write(&path, bytes).unwrap();
         path
+    }
+
+    fn seed_video_bookmarks(&self, page: &Path, label: &str) -> Vec<VideoBookmarkRow> {
+        for (position, thumb, created) in [(1.5, vec![1u8, 2], 101), (7.0, vec![3u8, 4], 202)] {
+            self.video_bookmarks
+                .execute(
+                    "INSERT INTO video_bookmarks(path, pts_secs, title, thumb_webp, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        crate::path_key::normalize_keep_drive(page),
+                        position,
+                        label,
+                        thumb,
+                        created
+                    ],
+                )
+                .unwrap();
+        }
+        self.video_bookmark_rows(page)
+    }
+
+    fn video_bookmark_rows(&self, page: &Path) -> Vec<VideoBookmarkRow> {
+        self.video_bookmarks
+            .prepare(
+                "SELECT id, pts_secs, title, thumb_webp, created_at FROM video_bookmarks
+             WHERE path = ?1 ORDER BY id",
+            )
+            .unwrap()
+            .query_map([crate::path_key::normalize_keep_drive(page)], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
     }
 
     fn seed(&self, page: &Path, tag: &str, stars: u8) {
@@ -631,7 +680,12 @@ fn video_delete_leftover_is_committed_and_hidden_from_book_inventory() {
     let video = f.page("source", "0001_clip.mp4", b"video");
     f.seed(&video, "clip", 5);
     f.bookmark(&video);
-    let BookOpResult::Deleted { metadata, .. } = delete_book_at_with_fs(
+    let BookOpResult::Deleted {
+        metadata,
+        video_paths,
+        leftover,
+        ..
+    } = delete_book_at_with_fs(
         &f.data,
         &f.root,
         "source",
@@ -643,11 +697,15 @@ fn video_delete_leftover_is_committed_and_hidden_from_book_inventory() {
             ))
         },
     )
-    .unwrap() else {
+    .unwrap()
+    else {
         panic!("expected committed deletion");
     };
-    assert_eq!(metadata.errors.len(), 1);
-    assert!(metadata.errors[0].contains("injected cleanup failure"));
+    assert!(metadata.errors.is_empty(), "{:?}", metadata.errors);
+    assert_eq!(video_paths, [video.clone()]);
+    let (leftover_path, reason) =
+        leftover.expect("physical cleanup failure is separate from metadata");
+    assert!(reason.contains("injected cleanup failure"));
     assert!(!f.root.join("source").exists());
     let staging = fs::read_dir(&f.root)
         .unwrap()
@@ -655,6 +713,7 @@ fn video_delete_leftover_is_committed_and_hidden_from_book_inventory() {
         .unwrap()
         .unwrap()
         .path();
+    assert_eq!(leftover_path, staging);
     assert!(
         staging
             .file_name()
@@ -669,4 +728,279 @@ fn video_delete_leftover_is_committed_and_hidden_from_book_inventory() {
     assert_eq!(list_books(&f.root).unwrap()[0].name, similar);
     f.assert_metadata(&video, None);
     f.assert_bookmark(&video);
+}
+
+#[test]
+fn video_bookmark_rows_follow_swap_move_rename_and_delete_without_loss() {
+    let f = Fixture::new();
+    let a = f.page("source", "0001_same.mp4", b"a");
+    let b = f.page("source", "0002_same.mp4", b"b");
+    let rows_a = f.seed_video_bookmarks(&a, "first video");
+    let rows_b = f.seed_video_bookmarks(&b, "second video");
+    let BookOpResult::Reordered { metadata, .. } =
+        flush_reorder_at(&f.data, f.root.join("source"), vec![b.clone(), a.clone()]).unwrap()
+    else {
+        panic!("expected reorder");
+    };
+    assert!(metadata.errors.is_empty(), "{:?}", metadata.errors);
+    assert_eq!(f.video_bookmark_rows(&a), rows_b);
+    assert_eq!(f.video_bookmark_rows(&b), rows_a);
+    let BookOpResult::Transfer(summary) = transfer_pages_between_books_at(
+        &f.data,
+        f.root.clone(),
+        f.root.join("source"),
+        vec![a.clone(), b.clone()],
+        vec![a.clone()],
+        "target".into(),
+        BookTransferKind::Move,
+    )
+    .unwrap() else {
+        panic!("expected move");
+    };
+    assert!(
+        summary.metadata.errors.is_empty(),
+        "{:?}",
+        summary.metadata.errors
+    );
+    let target = f.root.join("target/0001_same.mp4");
+    assert_eq!(fs::read(&target).unwrap(), b"b");
+    assert_eq!(fs::read(&a).unwrap(), b"a");
+    assert_eq!(f.video_bookmark_rows(&target), rows_b);
+    assert_eq!(f.video_bookmark_rows(&a), rows_a);
+    assert!(f.video_bookmark_rows(&b).is_empty());
+    let BookOpResult::Renamed { metadata, .. } =
+        rename_book_at(&f.data, &f.root, "target", "renamed").unwrap()
+    else {
+        panic!("expected rename");
+    };
+    assert!(metadata.errors.is_empty(), "{:?}", metadata.errors);
+    let renamed = f.root.join("renamed/0001_same.mp4");
+    assert_eq!(f.video_bookmark_rows(&renamed), rows_b);
+    assert!(f.video_bookmark_rows(&target).is_empty());
+    let BookOpResult::Deleted { metadata, .. } =
+        delete_book_at(&f.data, &f.root, "renamed").unwrap()
+    else {
+        panic!("expected delete");
+    };
+    assert!(metadata.errors.is_empty(), "{:?}", metadata.errors);
+    assert!(f.video_bookmark_rows(&renamed).is_empty());
+    assert_eq!(f.video_bookmark_rows(&a), rows_a);
+    let remaining: usize = f
+        .video_bookmarks
+        .query_row("SELECT COUNT(*) FROM video_bookmarks", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(remaining, 2);
+}
+
+#[test]
+fn video_move_without_rename_identity_executes_journaled_copy_delete_plan() {
+    let f = Fixture::new();
+    let video = f.page("source", "0001_clip.mp4", b"video bytes");
+    let image = f.page("source", "0002_still.jpg", b"image bytes");
+    let BookOpResult::Transfer(summary) = transfer_pages_between_books_with_identity(
+        &f.data,
+        f.root.clone(),
+        f.root.join("source"),
+        vec![video.clone(), image],
+        vec![video.clone()],
+        "target".into(),
+        BookTransferKind::Move,
+        |_| None,
+    )
+    .unwrap() else {
+        panic!("expected fallback move");
+    };
+    assert!(
+        summary.metadata.errors.is_empty(),
+        "{:?}",
+        summary.metadata.errors
+    );
+    let journal = summary
+        .bookmark_migration_journal_id
+        .expect("durable transfer plan");
+    let operation_json: String = f
+        .bookmarks
+        .query_row(
+            "SELECT operation_json FROM book_bookmark_path_migrations WHERE job_id = ?1",
+            [journal],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let plan: BookFsOperationPlan = serde_json::from_str(&operation_json).unwrap();
+    let target = f.root.join("target/0001_clip.mp4");
+    assert!(
+        plan.steps.iter().any(|step| matches!(
+            step, BookFsStep::MoveFile { from, to, .. } if from == &video && to == &target
+        )),
+        "{operation_json}"
+    );
+    assert!(
+        !plan
+            .steps
+            .iter()
+            .any(|step| matches!(step, BookFsStep::RenameFile { .. }))
+    );
+    assert!(!video.exists());
+    assert_eq!(fs::read(&target).unwrap(), b"video bytes");
+    assert_eq!(
+        fs::read(f.root.join("source/0001_still.jpg")).unwrap(),
+        b"image bytes"
+    );
+    assert_eq!(fs::read_dir(f.root.join("source")).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(f.root.join("target")).unwrap().count(), 1);
+}
+
+#[test]
+fn video_snapshot_copy_partial_write_never_publishes_destination() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source.mp4");
+    let destination = temp.path().join("target/0001_clip.mp4");
+    fs::write(&source, b"complete video").unwrap();
+    let error = copy_file_snapshot_with(&source, &destination, |_, output| {
+        output.write_all(b"partial")?;
+        assert!(
+            !destination.exists(),
+            "publication must follow a complete copy"
+        );
+        Err(std::io::Error::other("injected partial write"))
+    })
+    .unwrap_err();
+    assert!(error.contains("injected partial write"), "{error}");
+    assert!(!destination.exists());
+    assert_eq!(fs::read(&source).unwrap(), b"complete video");
+    assert_eq!(
+        fs::read_dir(destination.parent().unwrap()).unwrap().count(),
+        0
+    );
+}
+
+#[test]
+fn video_snapshot_copy_publish_collision_preserves_existing_destination() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source.mp4");
+    let destination = temp.path().join("target/0001_clip.mp4");
+    fs::write(&source, b"new video").unwrap();
+    copy_file_snapshot_with(&source, &destination, |input, output| {
+        let written = std::io::copy(input, output)?;
+        assert!(!destination.exists());
+        fs::write(&destination, b"concurrent existing video")?;
+        Ok(written)
+    })
+    .unwrap_err();
+    assert_eq!(
+        fs::read(&destination).unwrap(),
+        b"concurrent existing video"
+    );
+    assert_eq!(fs::read(&source).unwrap(), b"new video");
+    assert_eq!(
+        fs::read_dir(destination.parent().unwrap()).unwrap().count(),
+        1
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn video_copy_of_open_unchanged_source_succeeds() {
+    let f = Fixture::new();
+    let video = f.page("source", "0001_clip.mp4", b"video");
+    let image = f.page("source", "0002_still.jpg", b"image");
+    let _open = fs::File::open(&video).unwrap();
+    let BookOpResult::Transfer(summary) = transfer_pages_between_books_at(
+        &f.data,
+        f.root.clone(),
+        f.root.join("source"),
+        vec![video.clone(), image],
+        vec![video.clone()],
+        "target".into(),
+        BookTransferKind::Copy,
+    )
+    .unwrap() else {
+        panic!("expected copy of unchanged open video");
+    };
+    assert!(
+        summary.metadata.errors.is_empty(),
+        "{:?}",
+        summary.metadata.errors
+    );
+    assert_eq!(fs::read(&video).unwrap(), b"video");
+    assert_eq!(
+        fs::read(f.root.join("target/0001_clip.mp4")).unwrap(),
+        b"video"
+    );
+    assert!(
+        summary
+            .edit_moves
+            .iter()
+            .all(|mapping| mapping.from == mapping.to)
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn video_ffmpeg_input_blocks_changing_operations_until_closed() {
+    ffmpeg_the_third::init().unwrap();
+    let sample =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/mpeg-keyframe-seek/control.mp4");
+    let bytes = fs::read(&sample).expect("checked-in FFmpeg video fixture");
+    for operation in ["reorder", "move", "copy", "rename", "delete"] {
+        let f = Fixture::new();
+        let video = f.page("source", "0001_clip.mp4", &bytes);
+        let image = f.page("source", "0002_still.jpg", b"image");
+        let invoke = || match operation {
+            "reorder" => flush_reorder_at(
+                &f.data,
+                f.root.join("source"),
+                vec![image.clone(), video.clone()],
+            ),
+            "move" => transfer_pages_between_books_at(
+                &f.data,
+                f.root.clone(),
+                f.root.join("source"),
+                vec![video.clone(), image.clone()],
+                vec![video.clone()],
+                "target".into(),
+                BookTransferKind::Move,
+            ),
+            "copy" => transfer_pages_between_books_at(
+                &f.data,
+                f.root.clone(),
+                f.root.join("source"),
+                vec![image.clone(), video.clone()],
+                vec![image.clone()],
+                "target".into(),
+                BookTransferKind::Copy,
+            ),
+            "rename" => rename_book_at(&f.data, &f.root, "source", "target"),
+            "delete" => delete_book_at(&f.data, &f.root, "source"),
+            _ => unreachable!(),
+        };
+        let input = ffmpeg_the_third::format::input(&video).unwrap();
+        assert!(input.streams().count() > 0);
+        let error = invoke().unwrap_err();
+        assert!(error.contains("開かれています"), "{operation}: {error}");
+        f.assert_no_journal();
+        assert_eq!(fs::read(&video).unwrap(), bytes);
+        assert_eq!(fs::read(&image).unwrap(), b"image");
+        assert!(!f.root.join("target").exists());
+        drop(input);
+        invoke().unwrap();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn book_video_inventory_checks_file_links_but_does_not_enter_folder_links() {
+    let temp = tempfile::tempdir().unwrap();
+    let book = temp.path().join("book");
+    let external = temp.path().join("external");
+    fs::create_dir(&book).unwrap();
+    fs::create_dir(&external).unwrap();
+    let target = external.join("video.mp4");
+    fs::write(&target, b"video").unwrap();
+    let file_link = book.join("0001_link.mp4");
+    if std::os::windows::fs::symlink_file(&target, &file_link).is_err() {
+        return; // Same Developer Mode/elevation requirement as other link tests.
+    }
+    std::os::windows::fs::symlink_dir(&external, book.join("folder-link")).unwrap();
+    assert_eq!(all_book_video_paths(&book).unwrap(), [file_link]);
 }

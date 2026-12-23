@@ -1547,6 +1547,8 @@ mod tests {
         tx.send(Ok(crate::books::BookOpResult::Deleted {
             name: "Book".into(),
             path: root.clone(),
+            video_paths: Vec::new(),
+            leftover: None,
             metadata: Default::default(),
         }))
         .unwrap();
@@ -1597,6 +1599,8 @@ mod tests {
                 tx.send(Ok(crate::books::BookOpResult::Deleted {
                     name: "Book".into(),
                     path: root.clone(),
+                    video_paths: Vec::new(),
+                    leftover: None,
                     metadata: Default::default(),
                 }))
                 .unwrap();

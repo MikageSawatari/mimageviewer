@@ -609,12 +609,12 @@ pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(windows)]
-fn publish_file_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn publish_file_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     rename_no_replace(from, to)
 }
 
 #[cfg(not(windows))]
-fn publish_file_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn publish_file_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     // link(2) is atomic and fails with EEXIST instead of replacing `to`.
     // Removing the journal-owned staging link afterwards completes the move.
     fs::hard_link(from, to)?;

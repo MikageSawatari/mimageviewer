@@ -560,11 +560,17 @@ fn undo_append_with(
         .cloned()
         .map(crate::delete_worker::DeleteSourceScope::Exact)
         .collect::<Vec<_>>();
-    let report = if succeeded_scopes.is_empty() {
+    let mut report = if succeeded_scopes.is_empty() {
         Default::default()
     } else {
         purge(&succeeded_scopes, &guard)
     };
+    report
+        .errors
+        .extend(crate::books::invalidate_removed_book_video_paths(
+            data_dir,
+            &recycled.succeeded,
+        ));
     Ok(BookAppendUndoResult {
         book_name: receipt.files.book_name,
         folder: receipt.files.folder,

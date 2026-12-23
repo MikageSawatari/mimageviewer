@@ -247,6 +247,8 @@ fn book_video_completion_delete_and_undo_purge_successful_paths_only() {
             BookOpResult::Deleted {
                 name: "delete-book".into(),
                 path: folder,
+                video_paths: vec![video.clone()],
+                leftover: None,
                 metadata: BookStoreSummary::default(),
             }
         };
@@ -361,4 +363,145 @@ fn book_video_completion_empty_source_replaces_stale_destination_memory() {
     let mut positions = HashMap::from([("destination".to_owned(), 99)]);
     remap_book_video_memory(&mut positions, &[("source".into(), "destination".into())]);
     assert!(positions.is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn book_video_completion_delete_and_undo_preserve_image_viewers() {
+    for undo in [false, true] {
+        for (mixed, active_video) in [(false, false), (true, false), (true, true)] {
+            let mut app = setup_app_for_test();
+            let ctx = egui::Context::default();
+            let folder = app.tmp.path().join("viewer-book");
+            std::fs::create_dir(&folder).unwrap();
+            let image = folder.join("0001_image.jpg");
+            let video = folder.join("0002_video.mp4");
+            std::fs::write(&image, b"image").unwrap();
+            let mut removed = vec![image.clone()];
+            let mut video_paths = Vec::new();
+            if mixed {
+                std::fs::write(&video, b"video").unwrap();
+                removed.push(video.clone());
+                video_paths.push(video.clone());
+            }
+            app.settings.detached_viewer_enabled = true;
+            let active_item = if active_video {
+                GridItem::Video(video.clone())
+            } else {
+                GridItem::Image(image.clone())
+            };
+            let source = if active_video {
+                DetachedSource::Video
+            } else {
+                DetachedSource::Image
+            };
+            let active = app.build_active_context_for_test(Some(81), source, |viewer| {
+                viewer.items = vec![active_item];
+                viewer.fullscreen_idx = Some(0);
+                viewer.viewer_presentation = ViewerPresentation::DetachedWindow;
+                viewer.detached_viewer_independent_active = true;
+            });
+            let parked_image = app.push_window_context_for_test(&ctx, 82, |viewer| {
+                viewer.items = vec![GridItem::Image(image.clone())];
+                viewer.fullscreen_idx = Some(0);
+                viewer.viewer_presentation = ViewerPresentation::DetachedWindow;
+                viewer.detached_viewer_independent_active = true;
+            });
+            if mixed {
+                app.push_window_context_for_test(&ctx, 83, |viewer| {
+                    viewer.items = vec![GridItem::Video(video.clone())];
+                    viewer.fullscreen_idx = Some(0);
+                    viewer.viewer_presentation = ViewerPresentation::DetachedWindow;
+                    viewer.detached_viewer_independent_active = true;
+                });
+                app.transition_detached_window_state(
+                    83,
+                    DetachedWindowState::ParkedLive,
+                    "test_setup",
+                );
+            }
+            for path in &removed {
+                std::fs::remove_file(path).unwrap();
+            }
+            let result = if undo {
+                BookOpResult::UndoAppend(crate::book_append_undo::BookAppendUndoResult {
+                    book_name: "viewer-book".into(),
+                    folder,
+                    succeeded: removed,
+                    failed: vec![],
+                    purge_errors: vec![],
+                    store_mutations: Default::default(),
+                })
+            } else {
+                std::fs::remove_dir(&folder).unwrap();
+                BookOpResult::Deleted {
+                    name: "viewer-book".into(),
+                    path: folder,
+                    video_paths,
+                    leftover: None,
+                    metadata: BookStoreSummary::default(),
+                }
+            };
+            complete(&mut app, result);
+            assert_eq!(
+                app.active_viewer_context_id(),
+                (!active_video).then_some(active),
+                "undo={undo}, mixed={mixed}, active_video={active_video}",
+            );
+            assert_eq!(
+                app.locate_window_context(82).map(|(id, _)| id),
+                Some(parked_image),
+            );
+            assert_eq!(
+                app.detached_image_windows
+                    .iter()
+                    .map(|window| window.id)
+                    .collect::<Vec<_>>(),
+                [82],
+                "undo={undo}, mixed={mixed}, active_video={active_video}",
+            );
+            assert!(app.locate_window_context(83).is_none());
+        }
+    }
+}
+
+#[test]
+fn book_video_completion_case_only_book_rename_retains_playback_memory() {
+    let mut app = setup_app_for_test();
+    let old_root = app.tmp.path().join("case-book");
+    let new_root = app.tmp.path().join("CASE-BOOK");
+    std::fs::create_dir(&old_root).unwrap();
+    let old_video = old_root.join("0001_clip.mp4");
+    let new_video = new_root.join("0001_clip.mp4");
+    std::fs::write(&old_video, b"video").unwrap();
+    seed(&mut app, &old_video, 18.0, true, 2);
+    assert_eq!(key(&old_video), key(&new_video));
+    #[cfg(windows)]
+    app.video_resume_thumb_last_request
+        .insert(key(&old_video), 10);
+    std::fs::rename(&old_root, &new_root).unwrap();
+    complete(
+        &mut app,
+        BookOpResult::Renamed {
+            old_name: "case-book".into(),
+            new_name: "CASE-BOOK".into(),
+            source_folder: old_root.clone(),
+            target_folder: new_root.clone(),
+            edit_moves: vec![mapping(&old_root, &new_root)],
+            video_moves: vec![mapping(&old_video, &new_video)],
+            bookmark_migration_journal_id: None,
+            metadata: BookStoreSummary::default(),
+        },
+    );
+    assert_eq!(position(&app, &new_video), Some(18.0));
+    assert!(app.settings.video_watched_to_end.contains(&key(&new_video)));
+    assert_eq!(
+        app.settings.video_audio_track_choices[&key(&new_video)].stream_index,
+        2,
+    );
+    #[cfg(windows)]
+    assert_eq!(
+        app.video_resume_thumb_last_request.get(&key(&new_video)),
+        Some(&10),
+    );
 }

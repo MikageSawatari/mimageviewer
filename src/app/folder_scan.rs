@@ -5612,8 +5612,7 @@ mod book_delete_staging_tests {
             let scan = scan_directory_with_settings(&root, &settings).unwrap();
             assert_eq!(scan.folders.len(), 2);
             assert!(
-                !scan
-                    .folder_order_inventory
+                scan.folder_order_inventory
                     .contains(&crate::folder_order::folder_key(&root.join(staging)))
             );
             assert!(

@@ -59340,7 +59340,7 @@ impl App {
                 } => {
                     if !retained_errors.is_empty() {
                         let message = format!(
-                            "本の変更を復元できませんでした。復元用の記録を保持しています。\n{}",
+                            "本の変更を復元できませんでした。残っているファイルを確認してください。\n{}",
                             retained_errors.join("\n")
                         );
                         crate::logger::log(&message);
@@ -61943,9 +61943,18 @@ impl App {
                 }
             }
             Ok(crate::books::BookOpResult::UndoAppend(result)) => {
+                let video_paths: Vec<_> = result
+                    .succeeded
+                    .iter()
+                    .filter(|path| {
+                        crate::folder_tree::SUPPORTED_VIDEO_EXTENSIONS
+                            .contains(&path_extension_lower(path).as_str())
+                    })
+                    .cloned()
+                    .collect();
                 self.release_viewer_surfaces_for_removed_paths(
                     ctx,
-                    &result.succeeded,
+                    &video_paths,
                     "book_append_undo",
                 );
                 self.purge_video_resume_positions_for_removed_paths(&result.succeeded);
@@ -62048,22 +62057,12 @@ impl App {
             Ok(crate::books::BookOpResult::Deleted {
                 name,
                 path,
+                video_paths,
+                leftover,
                 metadata,
             }) => {
-                self.release_viewer_surfaces_for_removed_paths(
-                    ctx,
-                    std::slice::from_ref(&path),
-                    "book_deleted",
-                );
+                self.release_viewer_surfaces_for_removed_paths(ctx, &video_paths, "book_deleted");
                 self.purge_video_resume_positions_for_removed_paths(std::slice::from_ref(&path));
-                let residual_files: Vec<_> = metadata
-                    .errors
-                    .iter()
-                    .filter(|error| {
-                        error.starts_with("本は削除しましたが、ファイルが残っています:")
-                    })
-                    .cloned()
-                    .collect();
                 self.adopt_book_store_summary(metadata);
                 self.purge_shared_metadata_for_removed_paths(std::slice::from_ref(&path), &[]);
                 self.with_owner_viewer_context(self.viewer_context_main(), |app| {
@@ -62103,8 +62102,11 @@ impl App {
                 }
                 self.pending_reload = true;
                 self.show_feedback_toast(format!("本を削除しました: {name}"));
-                if !residual_files.is_empty() {
-                    self.show_feedback_warning(residual_files.join("\n"));
+                if let Some((path, reason)) = leftover {
+                    self.show_feedback_warning(format!(
+                        "本は削除しましたが、ファイルが残っています: {}: {reason}",
+                        path.display()
+                    ));
                 }
             }
             Ok(crate::books::BookOpResult::Reordered {
