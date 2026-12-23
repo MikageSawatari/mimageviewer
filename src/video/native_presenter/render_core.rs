@@ -2968,7 +2968,9 @@ enum VideoSurfaceSwapError {
     Other(String),
 }
 
-const VIDEO_SURFACE_DRAW_WAIT_LIMIT_MS: u32 = 100;
+// 一時停止中のシークでは 35〜103 ms かかる実測がある (§1.1257)。
+// 待つ間は旧面が見え続けるので、早く打ち切る利点が無い。
+const VIDEO_SURFACE_DRAW_WAIT_LIMIT_MS: u32 = 300;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SurfaceDrawWait {
@@ -4323,11 +4325,15 @@ mod surface_draw_wait_tests {
         let function = source
             .split_once("\n    fn present_with_surface_swap(")
             .expect("production surface swap function")
+            .1;
+        // 関数の閉じ括弧は宣言と同じ字下げ。内側のブロックはより深い。
+        let body = function
+            .split_once('{')
+            .expect("surface swap body")
             .1
-            .split_once("\n    fn ")
-            .expect("next production function must delimit surface swap")
+            .split_once("\n    }")
+            .expect("surface swap body closing brace")
             .0;
-        let body = function.split_once('{').expect("surface swap body").1;
         let code: String = body
             .lines()
             .flat_map(|line| line.split_once("//").map_or(line, |(code, _)| code).chars())
@@ -4351,8 +4357,9 @@ mod surface_draw_wait_tests {
             "propagate swap error"
         );
         assert_eq!(arguments.len(), 4, "context, wait, present, attach");
-        assert!(arguments[1].starts_with("|core|{"));
         assert_eq!(arguments[1].matches("wait_for_surface_draw(").count(), 1);
+        assert!(arguments[1].contains("surface_draw_register("));
+        assert!(arguments[1].contains("surface_draw_device_status("));
         assert_eq!(code.matches("wait_for_surface_draw(").count(), 1);
         assert!(arguments[2].contains(".Present("));
         assert!(arguments[3].contains(".Commit()"));
@@ -9990,20 +9997,22 @@ impl NativeRenderCore {
                 self,
                 |core| {
                     let wait_t0 = Instant::now();
-                    let _operation = core.health.begin_render_operation(
-                        NativeRenderOperation::FenceWait,
-                        core.window_epoch,
-                    );
-                    let (result, detail) = wait_for_surface_draw(
-                        |event| surface_draw_register(&core.d3d_device1, event),
-                        VIDEO_SURFACE_DRAW_WAIT_LIMIT_MS,
-                        || surface_draw_device_status(&core.d3d_device1),
-                    )?;
+                    let (result, detail) = {
+                        let _operation = core.health.begin_render_operation(
+                            NativeRenderOperation::FenceWait,
+                            core.window_epoch,
+                        );
+                        wait_for_surface_draw(
+                            |event| surface_draw_register(&core.d3d_device1, event),
+                            VIDEO_SURFACE_DRAW_WAIT_LIMIT_MS,
+                            || surface_draw_device_status(&core.d3d_device1),
+                        )?
+                    };
                     let wait_ms = wait_t0.elapsed().as_secs_f64() * 1000.0;
                     match result {
                         SurfaceDrawWait::Done => {}
                         SurfaceDrawWait::TimedOut => crate::logger::log(format!(
-                            "native-presenter: surface draw wait timed out after 100 ms; attaching {new_w}x{new_h} anyway"
+                            "native-presenter: surface draw wait timed out after {VIDEO_SURFACE_DRAW_WAIT_LIMIT_MS} ms; attaching {new_w}x{new_h} anyway"
                         )),
                         SurfaceDrawWait::Unavailable => crate::logger::log(format!(
                             "native-presenter: surface draw wait unavailable ({}); attaching {new_w}x{new_h} anyway",

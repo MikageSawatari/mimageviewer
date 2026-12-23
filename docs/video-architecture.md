@@ -3340,11 +3340,11 @@ reflection を保持するため、4 回転と反転の全 8 orientation を表�
 - **解像度不変** (`present_reusing_surface`): 既存の `swap_chain` / `backbuffer` をそのまま
   再利用。SAR / orientation だけ変わった場合は `update_video_visual_transform` で transform を
   作り直す (swap chain content は正しいので中間状態は生じない)。
-- **解像度変更** (`present_with_surface_swap`): **新しい video swap chain を別途生成し、
+- **表示面の寸法か種類が変わったとき** (`present_with_surface_swap`): **新しい video swap chain を別途生成し、
   原子的に差し替える**。手順:
   1. `create_video_swap_chain` で新 swap chain + backbuffer を生成 (まだ visual には繋がない)。
   2. 最初の正しいフレームを新 backbuffer へ copy。
-  3. GPU がそのフレームを**描き終えるのを待つ** (`IDXGIDevice2::EnqueueSetEvent`、上限 100 ms)。
+  3. GPU がそのフレームを**描き終えるのを待つ** (`IDXGIDevice2::EnqueueSetEvent`、上限 300 ms)。
      待つ間は旧 swap chain が付いたままなので、旧フレームが見え続ける。
   4. 新 swap chain を `Present`。
   5. `_video_visual.SetContent(新 swap chain)` + `SetTransform2(新 transform)` を
@@ -3368,11 +3368,13 @@ swap chain `Present` は compositor に原子的にラッチされないため�
 `DwmFlush` だけを追加して DWM 側の反映まで同期する。
 
 **なぜ描き終えるのを待つか (§1.1257)**: `Present` が返っても、GPU が描き終えたとは限らない。以前は待たずに
-付け替えていたため、差し替えの直後に新しい面へまだ何も出ておらず、後ろの余白の色が 1〜3 コマ見えることがあった
-(2026-12-24、サブ PC2 の録画で、差し替え 10 回中 10 回。待つようにした試験用の版では 10 回中 0 回)。
+付け替えていた。観測 (2026-12-24、サブ PC2 の録画、一時停止中のシーク): 差し替えの直後に後ろの余白の色が
+1〜3 コマ見えることが 20 回中 20 回あり、待つようにした試験用の版では 20 回中 0 回。
+推定: 描き終えていない新しい面に、付け替えた時点でまだ何も出ていなかった。
 保証するのは描く命令が終わったところまでで、DWM がその絵を採ったことまでは保証しない。
-時間切れ、またはイベントを使えないときは、ログを残して待たずに進む (起き得るのは以前と同じ一瞬の抜けだけ)。
+時間切れ、またはイベントを使えないときは、ログを残して以前と同じ順番で進む (イベントの後始末は下の設計書 §8.4)。
 待った後にデバイスの喪失を確かめ、失われていれば `Present` の失敗と同じ `Err` を返して旧 surface のまま残す。
+待ちの実測は、一時停止中のシークで 35〜92 ms、再生中で 0〜5 ms (サブ PC2)。
 待つのは動画の描画スレッドだけで、UI スレッドと窓のメッセージの処理は待たない。
 設計と比べの記録は [video-surface-swap-order-1257-plan.md](video-surface-swap-order-1257-plan.md)。
 
