@@ -659,7 +659,7 @@ fn reorder_missing_caller_page_rejected_before_journal_preparation() {
         .unwrap_err();
         assert_eq!(
             error,
-            "ページが見つかりません。本を開き直してからやり直してください: 0003_missing.png"
+            "一覧と本の中身が変わっています。並べ替えをやめて、本を開き直してからやり直してください: 0003_missing.png"
         );
         let rows: usize = bookmarks
             .query_row(
@@ -717,15 +717,16 @@ fn book_completion_messages_cover_hidden_and_visible_only_pages() {
 }
 
 #[test]
-fn reorder_existing_nonpage_caller_path_is_retained() {
+fn reorder_existing_nonpage_caller_path_is_rejected() {
     let fixture = Fixture::new();
     let a = fixture.page("source", "0001_a.png", b"a");
     let text = fixture.page("source", "note.txt", b"text");
-    let ordered = vec![text, a];
-    let (merged, hidden) =
-        merge_and_validate_book_pages(&fixture.root.join("source"), ordered.clone()).unwrap();
-    assert_eq!(merged, ordered);
-    assert!(hidden.is_empty());
+    assert!(flush_reorder_at(&fixture.data, fixture.root.join("source"), vec![text, a]).is_err());
+    assert!(!fixture.data.join("book_bookmarks.db").exists());
+    assert_hidden_page_files(
+        &fixture.root.join("source"),
+        &[("0001_a.png", b"a"), ("note.txt", b"text")],
+    );
 }
 
 #[cfg(windows)]
@@ -906,4 +907,127 @@ fn move_hidden_same_name_reuses_selected_old_path_without_stealing_metadata_or_b
         assert_eq!(relative, "0001_same.png");
         assert_eq!(hint, 0);
     }
+}
+
+#[test]
+fn reorder_parent_case_alias_makes_no_filesystem_steps() {
+    let fixture = Fixture::new();
+    fixture.page("source", "0001_a.png", b"a");
+    let folder = fixture.root.join("source");
+    let original = vec![PathBuf::from(folder.to_string_lossy().to_uppercase()).join("0001_a.png")];
+    let mappings = plan_reorder_paths(&folder, &original).unwrap();
+    assert!(
+        plan_reorder_filesystem_steps(&folder, &mappings, "test", "reorder")
+            .unwrap()
+            .is_empty()
+    );
+    validate_reorder_destinations(&mappings, &original).unwrap();
+}
+
+#[test]
+fn move_compact_conflict_rejected_before_any_change_or_journal() {
+    let fixture = Fixture::new();
+    let a = fixture.page("source", "0001_a.png", b"a");
+    fixture.page("source", "0002_b.png", b"hidden");
+    let c = fixture.page("source", "0003_c.png", b"c");
+    let folder = fixture.root.join("source");
+    fs::create_dir(folder.join("0001_b.png")).unwrap();
+    fs::write(folder.join("0001_b.png/keep.txt"), b"conflict").unwrap();
+    let db = fixture.bookmark("source", "0002_b.png");
+    let result = transfer_pages_between_books_at(
+        &fixture.data,
+        fixture.root.clone(),
+        folder.clone(),
+        vec![a.clone(), c],
+        vec![a],
+        "target".into(),
+        BookTransferKind::Move,
+    );
+    assert_eq!(
+        result.unwrap_err(),
+        "「0001_b.png」という別の項目が本の中にあるため、番号を付け直せません。移動するか名前を変えてからやり直してください"
+    );
+    assert!(!fixture.root.join("target").exists());
+    let rows: usize = db
+        .query_row(
+            "SELECT COUNT(*) FROM book_bookmark_path_migrations",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 0);
+    let actual = fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let name = entry.file_name().into_string().unwrap();
+            let bytes = if entry.file_type().unwrap().is_dir() {
+                fs::read(entry.path().join("keep.txt")).unwrap()
+            } else {
+                fs::read(entry.path()).unwrap()
+            };
+            (name, bytes)
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let expected = [
+        ("0001_a.png", b"a".as_slice()),
+        ("0002_b.png", b"hidden"),
+        ("0003_c.png", b"c"),
+        ("0001_b.png", b"conflict"),
+    ]
+    .into_iter()
+    .map(|(name, bytes)| (name.to_owned(), bytes.to_vec()))
+    .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+#[cfg(windows)]
+fn reorder_protected_final_name_rejected_without_journal() {
+    use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM};
+    let fixture = Fixture::new();
+    let protected = fixture.page("source", "0001_a.png", b"protected");
+    let a = fixture.page("source", "0002_a.png", b"a");
+    set_book_test_attributes(&protected, FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
+    assert_eq!(
+        flush_reorder_at(&fixture.data, fixture.root.join("source"), vec![a]).unwrap_err(),
+        "「0001_a.png」という別の項目が本の中にあるため、番号を付け直せません。移動するか名前を変えてからやり直してください"
+    );
+    assert!(!fixture.data.join("book_bookmarks.db").exists());
+    assert_hidden_page_files(
+        &fixture.root.join("source"),
+        &[("0001_a.png", b"protected"), ("0002_a.png", b"a")],
+    );
+}
+
+#[test]
+fn reorder_caller_page_replaced_by_directory_is_rejected() {
+    let fixture = Fixture::new();
+    let a = fixture.page("source", "0001_a.png", b"a");
+    let folder_page = fixture.root.join("source/0002_b.png");
+    fs::create_dir(&folder_page).unwrap();
+    fs::write(folder_page.join("keep.txt"), b"keep").unwrap();
+    assert!(
+        flush_reorder_at(
+            &fixture.data,
+            fixture.root.join("source"),
+            vec![a.clone(), folder_page.clone()],
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(a).unwrap(), b"a");
+    assert_eq!(fs::read(folder_page.join("keep.txt")).unwrap(), b"keep");
+    assert!(!fixture.data.join("book_bookmarks.db").exists());
+}
+
+#[test]
+#[cfg(windows)]
+fn reorder_caller_page_now_protected_is_rejected() {
+    use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM};
+    let fixture = Fixture::new();
+    let a = fixture.page("source", "0001_a.png", b"a");
+    set_book_test_attributes(&a, FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
+    assert!(flush_reorder_at(&fixture.data, fixture.root.join("source"), vec![a]).is_err());
+    assert_hidden_page_files(&fixture.root.join("source"), &[("0001_a.png", b"a")]);
+    assert!(!fixture.data.join("book_bookmarks.db").exists());
 }

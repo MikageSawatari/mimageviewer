@@ -1620,6 +1620,7 @@ pub(crate) fn flush_reorder_at(
     let count = ordered_paths.len();
     let (ordered_paths, hidden_keys) = merge_and_validate_book_pages(&folder, ordered_paths)?;
     let edit_moves = plan_reorder_paths(&folder, &ordered_paths)?;
+    validate_reorder_destinations(&edit_moves, &ordered_paths)?;
     let job_id = crate::book_bookmarks::new_path_migration_job_id();
     let plan = BookFsOperationPlan::new(plan_reorder_filesystem_steps(
         &folder,
@@ -1758,6 +1759,11 @@ pub(crate) fn transfer_pages_between_books_at(
     } else {
         Vec::new()
     };
+    // Both phases are checked against the original disk inventory before any
+    // commit/transfer/compaction step or journal preparation. Original pages
+    // occupying a compaction destination are moved out by those earlier phases.
+    validate_reorder_destinations(&commit_mappings, &current_order_paths)?;
+    validate_reorder_destinations(&compact_mappings, &current_order_paths)?;
     // Move may run commit -> transfer -> compaction in one worker. Collapse those
     // phases into original-key -> final-key mappings before the DB remap layer
     // applies its simultaneous two-pass move.
@@ -1961,7 +1967,7 @@ fn compose_book_path_mapping_phases(phases: &[&[BookPathMapping]]) -> Vec<BookPa
 
 /// Merge on the structural worker before planning any filesystem changes.
 /// Hidden pages keep their slots in the book's Numeric order; visible pages
-/// fill the other slots in the caller's order. Reject missing caller paths
+/// fill the other slots in the caller's order. Reject stale caller paths
 /// before preparing a journal or changing the filesystem.
 fn merge_and_validate_book_pages(
     folder: &Path,
@@ -2004,11 +2010,9 @@ fn merge_and_validate_book_pages(
         .map(|(path, _)| crate::search_index_db::normalize_path(path))
         .collect::<HashSet<_>>();
     for path in &ordered_paths {
-        if !enumerated_keys.contains(&crate::search_index_db::normalize_path(path))
-            && filesystem_path_is_missing(path)?
-        {
+        if !enumerated_keys.contains(&crate::search_index_db::normalize_path(path)) {
             return Err(format!(
-                "ページが見つかりません。本を開き直してからやり直してください: {}",
+                "一覧と本の中身が変わっています。並べ替えをやめて、本を開き直してからやり直してください: {}",
                 path.file_name().unwrap_or_default().to_string_lossy()
             ));
         }
@@ -2034,9 +2038,32 @@ fn merge_and_validate_book_pages(
             merged.push(path);
         }
     }
-    // Existing caller paths outside the image inventory are retained.
-    merged.extend(visible);
     Ok((merged, hidden_keys))
+}
+
+fn validate_reorder_destinations(
+    mappings: &[BookPathMapping],
+    original_paths: &[PathBuf],
+) -> Result<(), String> {
+    // The same identity rule as folder_tree::path_eq, cached once per page.
+    let original_keys = original_paths
+        .iter()
+        .map(|path| crate::path_key::normalize_keep_drive(path))
+        .collect::<HashSet<_>>();
+    for mapping in mappings {
+        if crate::folder_tree::path_eq(&mapping.from, &mapping.to) {
+            continue;
+        }
+        if !filesystem_path_is_missing(&mapping.to)?
+            && !original_keys.contains(&crate::path_key::normalize_keep_drive(&mapping.to))
+        {
+            return Err(format!(
+                "「{}」という別の項目が本の中にあるため、番号を付け直せません。移動するか名前を変えてからやり直してください",
+                mapping.to.file_name().unwrap_or_default().to_string_lossy()
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn plan_reorder_paths(
@@ -2080,7 +2107,7 @@ fn plan_reorder_filesystem_steps(
     let changed = mappings
         .iter()
         .enumerate()
-        .filter(|(_, mapping)| mapping.from != mapping.to)
+        .filter(|(_, mapping)| !crate::folder_tree::path_eq(&mapping.from, &mapping.to))
         .collect::<Vec<_>>();
     let mut temp_paths = Vec::with_capacity(changed.len());
     for (idx, _) in &changed {
@@ -6862,7 +6889,7 @@ mod tests {
     }
 
     #[test]
-    fn flush_reorder_rolls_back_when_final_name_conflicts() {
+    fn flush_reorder_rejects_occupied_final_name_before_journal() {
         let tmp = tempfile::TempDir::new().unwrap();
         let folder = tmp.path().join("books").join("book");
         fs::create_dir_all(&folder).unwrap();
@@ -6874,13 +6901,40 @@ mod tests {
         fs::write(&page_a, b"a").unwrap();
         fs::write(&page_b, b"b").unwrap();
 
+        let db_path = tmp.path().join("data/book_bookmarks.db");
+        fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        crate::book_bookmarks::ensure_schema_at(&db_path).unwrap();
         let result = flush_reorder_at(
             &tmp.path().join("data"),
             folder.clone(),
             vec![page_a.clone(), page_b.clone()],
         );
 
-        assert!(result.is_err());
+        assert_eq!(
+            result.unwrap_err(),
+            "「0001_a.jpg」という別の項目が本の中にあるため、番号を付け直せません。移動するか名前を変えてからやり直してください"
+        );
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        let rows: usize = db
+            .query_row(
+                "SELECT COUNT(*) FROM book_bookmark_path_migrations",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 0);
+        let names = fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<HashSet<_>>();
+        assert_eq!(
+            names,
+            ["0001_a.jpg", "0002_a.jpg", "0003_b.jpg"]
+                .into_iter()
+                .map(std::ffi::OsString::from)
+                .collect()
+        );
+
         assert_eq!(fs::read(conflict.join("keep.txt")).unwrap(), b"conflict");
         assert_eq!(fs::read(&page_a).unwrap(), b"a");
         assert_eq!(fs::read(&page_b).unwrap(), b"b");
