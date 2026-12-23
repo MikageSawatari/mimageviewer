@@ -5933,8 +5933,8 @@ pub struct Settings {
     pub audio_thumbnail_indicator: AudioThumbnailIndicator,
     /// ファイル名 prefix スタック (v2.0.0) のグループ化区切り文字。既定 '_'。
     /// 例: '_' のとき "12345678_p0.jpg" は prefix "12345678" でまとまる
-    /// (docs/filename-stack-plan.md)。スタックモードの ON/OFF 自体は transient で
-    /// 永続化しない (フォルダを出ると自動解除) が、区切り文字はここに保存する。
+    /// (docs/filename-stack-plan.md)。スタックモードの ON/OFF 自体は永続化しない。
+    /// 通常のフォルダ間では維持し、再起動後は引き継がない。区切り文字はここに保存する。
     #[serde(default = "default_stack_separator")]
     pub stack_separator: char,
     /// ファイル名スタックのグループ分けをユーザー定義 Rhai スクリプトで行うか。
@@ -11438,12 +11438,8 @@ impl Settings {
                 crate::ring_shortcut::MouseBackForwardActionId::None
             );
         if mouse_nav_clean_install_defaulted {
-            settings.ring_shortcuts.set_mouse_buttons_from_legacy_pair(
-                crate::ring_shortcut::MouseBackForwardActionId::FolderHistoryPrevNext,
-            );
-            settings.ring_shortcuts.mouse_back_forward_action =
-                crate::ring_shortcut::MouseBackForwardActionId::None;
-            settings.ring_shortcuts.mouse_nav_prompt_done = true;
+            settings.ring_shortcuts =
+                crate::ring_shortcut::RingShortcutSettings::clean_install_defaults();
         }
         let video_volume_sanitized =
             (settings.video_volume - video_volume_before_sanitize).abs() > 1.0e-9;

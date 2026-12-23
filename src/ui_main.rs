@@ -37,6 +37,17 @@ mod context_dialog_tests;
 #[path = "ui_main_folder_order_drag_tests.rs"]
 mod folder_order_drag_tests;
 
+#[cfg(test)]
+mod standard_sort_entry_tests {
+    #[test]
+    fn folder_standard_sort_1206_ui_sort_entry_retains_color_after_scan_adoption() {
+        crate::app::folder_manual_filter_tests::assert_standard_sort_entry_retains_color(|app| {
+            app.settings.sort_order = crate::settings::SortOrder::FileNameDesc;
+            app.apply_sort_control_change();
+        });
+    }
+}
+
 const PHYSICAL_PARENT_BUTTON_WIDTH: f32 = 28.0;
 const PHYSICAL_PARENT_ACTION_LABEL: &str = "実際の親フォルダへ移動";
 
@@ -1979,6 +1990,21 @@ fn is_rating_solo_with_unrated(rf: &[bool; 6], idx: usize) -> bool {
     }
     rf[0] && rf[idx] && (1..6).all(|i| i == idx || !rf[i])
 }
+
+/// Changes collected during one UI pass, not persistent filter state.
+#[derive(Default)]
+struct ListingFilterChanges {
+    rating: bool,
+    facet: bool,
+    name: bool,
+    color: bool,
+    place: bool,
+    non_place: bool,
+}
+
+#[cfg(test)]
+#[path = "ui_main_rating_color_tests.rs"]
+mod rating_color_1206_tests;
 
 /// 修飾キー付きクリックが意味する操作。
 ///
@@ -11536,7 +11562,9 @@ impl App {
     }
 
     fn apply_sort_control_change(&mut self) {
-        self.apply_sort_change_reload();
+        self.apply_sort_change_reload_with_color_policy(
+            crate::app::CurrentViewOrderRefreshColorPolicy::RetainForSort,
+        );
     }
 
     fn reload_from_sort_control(&mut self, ctx: &egui::Context) {
@@ -13377,7 +13405,39 @@ impl App {
                 let busy = self.book_structural_op.is_some();
                 ensure_book_reorder_selection(state);
                 if let Some(err) = &state.error {
-                    ui.colored_label(egui::Color32::from_rgb(210, 80, 80), err);
+                    // Allocate the action first so a long reason wraps in the
+                    // remaining width instead of pushing the escape route out.
+                    ui.horizontal_top(|ui| {
+                        let button =
+                            ui.add_enabled(!busy, egui::Button::new("変更を破棄して閉じる"));
+                        if button.clicked() {
+                            close = true;
+                        }
+                        let reason = ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(err)
+                                    .color(egui::Color32::from_rgb(210, 80, 80)),
+                            )
+                            .wrap(),
+                        );
+                        #[cfg(test)]
+                        ui.ctx().data_mut(|data| {
+                            data.insert_temp(
+                                egui::Id::unique("book_reorder_discard_rect"),
+                                button.rect,
+                            );
+                            data.insert_temp(
+                                egui::Id::unique("book_reorder_error_rect"),
+                                reason.rect,
+                            );
+                            data.insert_temp(
+                                egui::Id::unique("book_reorder_error_row_rect"),
+                                ui.max_rect(),
+                            );
+                        });
+                        #[cfg(not(test))]
+                        let _ = reason;
+                    });
                 }
                 ui.horizontal(|ui| {
                     let selected_indices =
@@ -13933,6 +13993,10 @@ impl App {
                 }
             });
         self.book_reorder = Some(reorder_state);
+        if close {
+            self.book_reorder = None;
+            return;
+        }
         if !window_open
             && save_request.is_none()
             && !close
@@ -15195,8 +15259,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             None => {}
                         }
                     }
-                    // ★フィルタ一時解除中: コンテナ自身の★で開いた結果として filter が
-                    // 全 ON に書き換わっている状態を示すバッジ。クリックで即復元。
+                    // ★フィルタ一時解除中: コンテナ自身の★で開いた間は、保存済みの
+                    // 条件を保持して実効条件だけ全 ON にする。クリックで即復元。
                     if self.rating_filter_suppressed_at.is_some() {
                         let resp = ui
                             .small_button(
@@ -15690,22 +15754,13 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         // selected が filter から外れた場合の処理は `rebuild_visible_indices` が
         // 直近の visible idx にリダイレクト (旧コードは None にクリアしていた)。
         if toolbar_rating_changed {
-            self.finish_rating_picker_before_source_adoption();
-            self.move_grid_cursor(self.selected, crate::app::GridCursorIntent::ExplicitKeep);
-            // ユーザーによる明示的な filter 操作 → suppression anchor を破棄する
-            // (ユーザー意思を尊重して、BS しても以前の filter は復元しない)。
-            self.drop_rating_filter_suppression_on_user_edit();
-            self.settings.save();
-            // Ctrl+G 合成ビュー (drilled / aggregated) ではバッジ件数が
-            // build_drilled_items 側で rating_filter を使って再計算されるので
-            // items 自体を作り直す。実体ビュー (Ctrl+G から開いた PDF/ZIP/Folder)
-            // では合成 items に置き換えてしまわないよう visible_indices だけ
-            // 再計算する (Codex P2)。
-            if self.global_search.active && self.items_are_global_search_view {
-                self.rebuild_items_from_global_search();
-            } else {
-                self.rebuild_visible_indices();
-            }
+            self.finish_listing_filter_changes(
+                ctx,
+                ListingFilterChanges {
+                    rating: true,
+                    ..Default::default()
+                },
+            );
         }
         // ★付与 (右クリックメニュー、§1.1)。apply_rating_to_selection は対象解決・undo・
         // 再描画を自前で行う。コンテナ付与は変更時のみトースト。
@@ -17392,25 +17447,52 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             self.reload_from_sort_control(ctx);
         }
 
-        if rating_changed {
+        self.finish_listing_filter_changes(
+            ctx,
+            ListingFilterChanges {
+                rating: rating_changed,
+                facet: facet_changed,
+                name: facet_name_changed,
+                color: color_changed,
+                place: place_changed,
+                non_place: non_place_facet_changed,
+            },
+        );
+        if content_category_changed {
+            self.settings.save();
+            self.auto_tag_listing_filter_changed();
+        }
+        if bookmark_filter_changed || reading_history_filter_changed {
+            self.move_grid_cursor(self.selected, crate::app::GridCursorIntent::ExplicitKeep);
+            self.rebuild_visible_indices();
+        }
+    }
+
+    /// Finish both toolbar and facet edits before this pass can paint the list.
+    /// Preserve combined edits (especially place counts and clearing color + stars).
+    fn finish_listing_filter_changes(
+        &mut self,
+        ctx: &egui::Context,
+        changes: ListingFilterChanges,
+    ) {
+        if changes.rating {
             self.finish_rating_picker_before_source_adoption();
             self.move_grid_cursor(self.selected, crate::app::GridCursorIntent::ExplicitKeep);
             self.drop_rating_filter_suppression_on_user_edit();
         }
         let color_scope_changed =
-            (facet_changed || facet_name_changed || rating_changed) && self.color_filter.enabled;
+            (changes.facet || changes.name || changes.rating) && self.color_filter.enabled;
         if color_scope_changed {
             self.color_filter.applied_scope_signature = None;
         }
-        if facet_changed || facet_name_changed || rating_changed {
+        if changes.facet || changes.name || changes.rating {
             self.move_grid_cursor(self.selected, crate::app::GridCursorIntent::ExplicitKeep);
-            let preserve_place_counts =
-                place_changed && !non_place_facet_changed && !rating_changed;
+            let preserve_place_counts = changes.place && !changes.non_place && !changes.rating;
             let place_counts_cache = preserve_place_counts
                 .then(|| self.facet_place_counts_cache.clone())
                 .flatten();
             self.settings.save();
-            if rating_changed && self.global_search.active && self.items_are_global_search_view {
+            if changes.rating && self.global_search.active && self.items_are_global_search_view {
                 self.rebuild_items_from_global_search();
             } else {
                 self.rebuild_visible_indices();
@@ -17419,8 +17501,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 self.facet_place_counts_cache = place_counts_cache;
             }
         }
-        if color_changed || color_scope_changed {
-            if color_changed {
+        if changes.color || color_scope_changed {
+            if changes.color {
                 self.move_grid_cursor(self.selected, crate::app::GridCursorIntent::ExplicitKeep);
             }
             if self.color_filter.enabled {
@@ -17428,14 +17510,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             } else {
                 self.rebuild_visible_indices();
             }
-        }
-        if content_category_changed {
-            self.settings.save();
-            self.auto_tag_listing_filter_changed();
-        }
-        if bookmark_filter_changed || reading_history_filter_changed {
-            self.move_grid_cursor(self.selected, crate::app::GridCursorIntent::ExplicitKeep);
-            self.rebuild_visible_indices();
         }
     }
 
@@ -29738,6 +29812,99 @@ mod book_append_target_tests {
 #[cfg(test)]
 mod book_reorder_drag_tests {
     use super::*;
+
+    fn discard_test_frame(
+        app: &mut crate::app::App,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) {
+        ctx.data_mut(|data| {
+            for key in [
+                "book_reorder_discard_rect",
+                "book_reorder_error_rect",
+                "book_reorder_error_row_rect",
+            ] {
+                data.remove::<egui::Rect>(egui::Id::unique(key));
+            }
+        });
+        ctx.run_pass(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(BOOK_REORDER_MIN_WINDOW_W + 32.0, 900.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| app.draw_book_reorder(ctx),
+        )
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn reorder_discard_button_only_on_error_and_closes_without_saving() {
+        let mut app = crate::app::setup_app_for_test();
+        app.book_reorder = Some(Box::new(reorder_state(&[], &[])));
+        app.book_reorder.as_mut().unwrap().dirty = true;
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            discard_test_frame(&mut app, &ctx, vec![]);
+        }
+        let button = || {
+            ctx.data(|data| {
+                data.get_temp::<egui::Rect>(egui::Id::unique("book_reorder_discard_rect"))
+            })
+        };
+        assert!(button().is_none());
+        app.book_reorder.as_mut().unwrap().error = Some("Fixture error".into());
+        for _ in 0..3 {
+            discard_test_frame(&mut app, &ctx, vec![]);
+        }
+        let position = button().unwrap().center();
+        for pressed in [true, false] {
+            discard_test_frame(
+                &mut app,
+                &ctx,
+                vec![
+                    egui::Event::PointerMoved(position),
+                    egui::Event::PointerButton {
+                        pos: position,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert!(app.book_reorder.is_none());
+        assert!(app.book_structural_op.is_none());
+        assert!(!app.book_op_pending.as_ref().is_some_and(|pending| {
+            matches!(pending.intent, crate::books::BookOpIntent::SourceMutation)
+        }));
+    }
+
+    #[test]
+    fn reorder_discard_and_wrapped_error_fit_minimum_width() {
+        let mut app = crate::app::setup_app_for_test();
+        app.book_reorder = Some(Box::new(reorder_state(&[], &[])));
+        app.book_reorder.as_mut().unwrap().error =
+            Some("Long fixture error reason with spaces. ".repeat(12));
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            discard_test_frame(&mut app, &ctx, vec![]);
+        }
+        let rect =
+            |key| ctx.data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(key)).unwrap());
+        let button = rect("book_reorder_discard_rect");
+        let reason = rect("book_reorder_error_rect");
+        let row = rect("book_reorder_error_row_rect");
+        assert!(row.contains_rect(button));
+        assert!(row.contains_rect(reason));
+        assert!(button.right() <= BOOK_REORDER_MIN_WINDOW_W + 32.0);
+        assert!(reason.right() <= BOOK_REORDER_MIN_WINDOW_W + 32.0);
+        assert!(reason.height() > button.height());
+        assert!(button.right() <= reason.left());
+    }
 
     #[test]
     fn panel_slider_g_book_reorder_keeps_each_character_with_error_row_changes() {

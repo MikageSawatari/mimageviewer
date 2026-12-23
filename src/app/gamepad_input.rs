@@ -1,5 +1,19 @@
 mod physical;
 
+#[cfg(test)]
+mod standard_sort_entry_tests {
+    use super::*;
+
+    #[test]
+    fn folder_standard_sort_1206_gamepad_sort_entry_retains_color_after_scan_adoption() {
+        crate::app::folder_manual_filter_tests::assert_standard_sort_entry_retains_color(|app| {
+            app.apply_grid_picker_sort_choice(FolderSortChoice::Standard(
+                crate::settings::SortOrder::FileNameDesc,
+            ));
+        });
+    }
+}
+
 #[cfg(all(test, windows))]
 mod page_edit_920_tests {
     use super::*;
@@ -374,8 +388,9 @@ use eframe::egui;
 #[cfg(windows)]
 use super::ViewerPresentation;
 use super::{
-    App, ContainerRatingTarget, FolderNavMode, FolderSortChoice, GridContainerOpenMode,
-    GridCursorDirection, GridCursorMove, GridScrollIntent, grid_cursor_nav_target_pos,
+    App, ContainerRatingTarget, CurrentViewOrderRefreshColorPolicy, FolderNavMode,
+    FolderSortChoice, GridContainerOpenMode, GridCursorDirection, GridCursorMove, GridScrollIntent,
+    grid_cursor_nav_target_pos,
 };
 use crate::adjustment::{POST_FILTER_GROUPS, PostFilter};
 use crate::folder_pane::{FolderPaneCommand, FolderPaneTreeKey};
@@ -8199,7 +8214,9 @@ impl App {
             if self.settings.sort_order != before_order {
                 self.settings.save();
             }
-            self.apply_sort_change_reload();
+            self.apply_sort_change_reload_with_color_policy(
+                CurrentViewOrderRefreshColorPolicy::RetainForSort,
+            );
             self.grid_scroll.set_reveal_requested(true);
         }
     }

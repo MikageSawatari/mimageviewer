@@ -58,6 +58,40 @@ pub enum BookTransferKind {
     Move,
 }
 
+pub(crate) fn reorder_completion_message(count: usize, hidden_pages: usize) -> String {
+    let mut message = format!("ページ順を保存しました: {count} ページ");
+    if hidden_pages > 0 {
+        message.push_str(&format!(
+            " (一覧に出ていない {hidden_pages} ページは元の順番のままです)"
+        ));
+    }
+    message
+}
+
+pub(crate) fn transfer_completion_message(
+    book_name: &str,
+    pages: usize,
+    kind: BookTransferKind,
+    hidden_pages: usize,
+) -> String {
+    let verb = match kind {
+        BookTransferKind::Move => "移動",
+        BookTransferKind::Copy => "コピー",
+    };
+    let mut message = format!("「{book_name}」へ {pages} ページ{verb}しました");
+    if hidden_pages > 0 {
+        message.push_str(&match kind {
+            BookTransferKind::Move => {
+                format!(" (一覧に出ていない {hidden_pages} ページは元の本に残しました)")
+            }
+            BookTransferKind::Copy => {
+                format!(" (元の本の一覧に出ていない {hidden_pages} ページは元の順番のままです)")
+            }
+        });
+    }
+    message
+}
+
 /// Post-filesystem path-store changes performed by the same structural worker.
 /// Failures are warnings: the filesystem has already committed and is not rolled back.
 #[derive(Debug, Default)]
@@ -72,6 +106,7 @@ pub struct BookTransferSummary {
     pub target_book_name: String,
     pub target_folder: PathBuf,
     pub pages: usize,
+    pub hidden_pages: usize,
     pub kind: BookTransferKind,
     pub source_entries: Vec<BookPageEntry>,
     pub edit_moves: Vec<BookPathMapping>,
@@ -131,6 +166,7 @@ pub(crate) enum BookOpResult {
     Reordered {
         folder: PathBuf,
         count: usize,
+        hidden_pages: usize,
         edit_moves: Vec<BookPathMapping>,
         bookmark_migration_journal_id: Option<String>,
         metadata: BookStoreSummary,
@@ -1576,12 +1612,15 @@ pub(crate) fn flush_reorder(
     flush_reorder_at(&crate::data_dir::get(), folder, ordered_paths)
 }
 
-fn flush_reorder_at(
+pub(crate) fn flush_reorder_at(
     data_dir: &Path,
     folder: PathBuf,
     ordered_paths: Vec<PathBuf>,
 ) -> Result<BookOpResult, String> {
+    let count = ordered_paths.len();
+    let (ordered_paths, hidden_keys) = merge_and_validate_book_pages(&folder, ordered_paths)?;
     let edit_moves = plan_reorder_paths(&folder, &ordered_paths)?;
+    validate_reorder_destinations(&edit_moves, &ordered_paths)?;
     let job_id = crate::book_bookmarks::new_path_migration_job_id();
     let plan = BookFsOperationPlan::new(plan_reorder_filesystem_steps(
         &folder,
@@ -1592,10 +1631,10 @@ fn flush_reorder_at(
     let migration = PreparedBookmarkMigration::prepare(data_dir, job_id, &edit_moves, &plan)?;
     let bookmark_migration_journal_id = migration.execute(&plan)?;
     let metadata = maintain_book_paths(data_dir, &edit_moves, &[]);
-    let count = edit_moves.len();
     Ok(BookOpResult::Reordered {
         folder,
         count,
+        hidden_pages: hidden_keys.len(),
         edit_moves,
         bookmark_migration_journal_id,
         metadata,
@@ -1663,6 +1702,8 @@ pub(crate) fn transfer_pages_between_books_at(
     if !selected_keys.iter().all(|key| current_keys.contains(key)) {
         return Err("選択ページが現在の本に見つかりません".to_string());
     }
+    let (current_order_paths, hidden_keys) =
+        merge_and_validate_book_pages(&source_folder, current_order_paths)?;
     let start = next_page_number(&target_folder)?;
     if start + selected_paths.len() - 1 > MAX_BOOK_PAGES {
         return Err(format!(
@@ -1718,6 +1759,11 @@ pub(crate) fn transfer_pages_between_books_at(
     } else {
         Vec::new()
     };
+    // Both phases are checked against the original disk inventory before any
+    // commit/transfer/compaction step or journal preparation. Original pages
+    // occupying a compaction destination are moved out by those earlier phases.
+    validate_reorder_destinations(&commit_mappings, &current_order_paths)?;
+    validate_reorder_destinations(&compact_mappings, &current_order_paths)?;
     // Move may run commit -> transfer -> compaction in one worker. Collapse those
     // phases into original-key -> final-key mappings before the DB remap layer
     // applies its simultaneous two-pass move.
@@ -1802,9 +1848,18 @@ pub(crate) fn transfer_pages_between_books_at(
     } else {
         committed_paths
     };
-    let source_entries = source_after_paths
-        .into_iter()
-        .map(|path| {
+    // The dialog adopts these entries directly: retain its visible subset, using
+    // original keys before commit/compaction changes the page names.
+    let remaining_original = current_order_paths.iter().filter(|path| {
+        kind == BookTransferKind::Copy
+            || !selected_keys.contains(&crate::search_index_db::normalize_path(path))
+    });
+    let source_entries = remaining_original
+        .zip(source_after_paths)
+        .filter(|(original, _)| {
+            !hidden_keys.contains(&crate::search_index_db::normalize_path(original))
+        })
+        .map(|(_, path)| {
             let display_name = path
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -1819,6 +1874,7 @@ pub(crate) fn transfer_pages_between_books_at(
         target_book_name,
         target_folder,
         pages: selected_committed.len(),
+        hidden_pages: hidden_keys.len(),
         kind,
         source_entries,
         edit_moves,
@@ -1909,6 +1965,132 @@ fn compose_book_path_mapping_phases(phases: &[&[BookPathMapping]]) -> Vec<BookPa
         .collect()
 }
 
+/// Reject names that the shared path-key normalization cannot distinguish.
+/// Names are in directory enumeration order, excluding only mIV internals.
+fn validate_book_entry_names(names: &[std::ffi::OsString]) -> Result<(), String> {
+    let mut keys = HashSet::with_capacity(names.len());
+    for name in names {
+        if !keys.insert(crate::path_key::normalize_keep_drive(Path::new(name))) {
+            return Err(format!(
+                "大文字と小文字だけが違う名前の項目があるため、番号を付け直せません。どちらかの名前を変えてからやり直してください: {}",
+                name.to_string_lossy()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Merge on the structural worker before planning any filesystem changes.
+/// Hidden pages keep their slots in the book's Numeric order; visible pages
+/// fill the other slots in the caller's order. Reject stale caller paths
+/// before preparing a journal or changing the filesystem.
+fn merge_and_validate_book_pages(
+    folder: &Path,
+    ordered_paths: Vec<PathBuf>,
+) -> Result<(Vec<PathBuf>, HashSet<String>), String> {
+    let read_error = |error| format!("本のページを列挙できません: {}: {error}", folder.display());
+    let sort = crate::settings::SortOrder::Numeric;
+    let mut pages = Vec::new();
+    let mut entry_names = Vec::new();
+    for entry in fs::read_dir(folder).map_err(read_error)? {
+        let entry = entry.map_err(read_error)?;
+        let name = entry.file_name();
+        if crate::fs_entry::is_internal_app_entry_name(&name) {
+            continue;
+        }
+        // Include directories, protected files and unsupported media in the
+        // ambiguity check, even though they are not part of the page inventory.
+        entry_names.push(name);
+        if crate::fs_entry::should_hide_fs_entry(&entry, true) {
+            continue;
+        }
+        let file_type = entry.file_type().map_err(read_error)?;
+        let path = entry.path();
+        if !crate::fs_entry::classify_dir_entry(&entry, &file_type).is_file()
+            || crate::folder_tree::is_apple_double(&path)
+            || !path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    crate::folder_tree::is_recognized_image_ext(&ext.to_ascii_lowercase())
+                })
+        {
+            continue;
+        }
+        let key = sort.name_key(
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(""),
+        );
+        pages.push((path, key));
+    }
+    validate_book_entry_names(&entry_names)?;
+    let meta = crate::settings::ListingSortMetadata::new(0, None);
+    pages.sort_by(|(_, left), (_, right)| sort.compare_listing_keys(left, meta, right, meta));
+    let enumerated_keys = pages
+        .iter()
+        .map(|(path, _)| crate::search_index_db::normalize_path(path))
+        .collect::<HashSet<_>>();
+    for path in &ordered_paths {
+        if !enumerated_keys.contains(&crate::search_index_db::normalize_path(path))
+            // A case-only rename in a case-sensitive directory keeps the key.
+            || filesystem_path_is_missing(path)?
+        {
+            return Err(format!(
+                "一覧と本の中身が変わっています。並べ替えをやめて、本を開き直してからやり直してください: {}",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            ));
+        }
+    }
+    let visible_keys = ordered_paths
+        .iter()
+        .map(|path| crate::search_index_db::normalize_path(path))
+        .collect::<HashSet<_>>();
+    let hidden_keys = pages
+        .iter()
+        .map(|(path, _)| crate::search_index_db::normalize_path(path))
+        .filter(|key| !visible_keys.contains(key))
+        .collect::<HashSet<_>>();
+    if hidden_keys.is_empty() {
+        return Ok((ordered_paths, hidden_keys));
+    }
+    let mut visible = ordered_paths.into_iter();
+    let mut merged = Vec::with_capacity(visible.len() + hidden_keys.len());
+    for (path, _) in pages {
+        if hidden_keys.contains(&crate::search_index_db::normalize_path(&path)) {
+            merged.push(path);
+        } else if let Some(path) = visible.next() {
+            merged.push(path);
+        }
+    }
+    Ok((merged, hidden_keys))
+}
+
+fn validate_reorder_destinations(
+    mappings: &[BookPathMapping],
+    original_paths: &[PathBuf],
+) -> Result<(), String> {
+    // The same identity rule as folder_tree::path_eq, cached once per page.
+    let original_keys = original_paths
+        .iter()
+        .map(|path| crate::path_key::normalize_keep_drive(path))
+        .collect::<HashSet<_>>();
+    for mapping in mappings {
+        if crate::folder_tree::path_eq(&mapping.from, &mapping.to) {
+            continue;
+        }
+        if !filesystem_path_is_missing(&mapping.to)?
+            && !original_keys.contains(&crate::path_key::normalize_keep_drive(&mapping.to))
+        {
+            return Err(format!(
+                "「{}」という別の項目が本の中にあるため、番号を付け直せません。移動するか名前を変えてからやり直してください",
+                mapping.to.file_name().unwrap_or_default().to_string_lossy()
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn plan_reorder_paths(
     folder: &Path,
     ordered_paths: &[PathBuf],
@@ -1947,8 +2129,13 @@ fn plan_reorder_filesystem_steps(
     job_id: &str,
     label: &str,
 ) -> Result<Vec<BookFsStep>, String> {
-    let mut temp_paths = Vec::with_capacity(mappings.len());
-    for idx in 0..mappings.len() {
+    let changed = mappings
+        .iter()
+        .enumerate()
+        .filter(|(_, mapping)| !crate::folder_tree::path_eq(&mapping.from, &mapping.to))
+        .collect::<Vec<_>>();
+    let mut temp_paths = Vec::with_capacity(changed.len());
+    for (idx, _) in &changed {
         let temp = folder.join(format!(".miv-book-op-{job_id}-{label}-{idx:04}.tmp"));
         if !filesystem_path_is_missing(&temp)? {
             return Err(format!(
@@ -1958,14 +2145,14 @@ fn plan_reorder_filesystem_steps(
         }
         temp_paths.push(temp);
     }
-    let mut steps = Vec::with_capacity(mappings.len() * 2);
-    for (mapping, temp) in mappings.iter().zip(&temp_paths) {
+    let mut steps = Vec::with_capacity(changed.len() * 2);
+    for ((_, mapping), temp) in changed.iter().zip(&temp_paths) {
         steps.push(BookFsStep::Rename {
             from: mapping.from.clone(),
             to: temp.clone(),
         });
     }
-    for (mapping, temp) in mappings.iter().zip(&temp_paths) {
+    for ((_, mapping), temp) in changed.iter().zip(&temp_paths) {
         steps.push(BookFsStep::Rename {
             from: temp.clone(),
             to: mapping.to.clone(),
@@ -6727,25 +6914,53 @@ mod tests {
     }
 
     #[test]
-    fn flush_reorder_rolls_back_when_final_name_conflicts() {
+    fn flush_reorder_rejects_occupied_final_name_before_journal() {
         let tmp = tempfile::TempDir::new().unwrap();
         let folder = tmp.path().join("books").join("book");
         fs::create_dir_all(&folder).unwrap();
         let conflict = folder.join("0001_a.jpg");
         let page_a = folder.join("0002_a.jpg");
         let page_b = folder.join("0003_b.jpg");
-        fs::write(&conflict, b"conflict").unwrap();
+        fs::create_dir(&conflict).unwrap();
+        fs::write(conflict.join("keep.txt"), b"conflict").unwrap();
         fs::write(&page_a, b"a").unwrap();
         fs::write(&page_b, b"b").unwrap();
 
+        let db_path = tmp.path().join("data/book_bookmarks.db");
+        fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        crate::book_bookmarks::ensure_schema_at(&db_path).unwrap();
         let result = flush_reorder_at(
             &tmp.path().join("data"),
             folder.clone(),
             vec![page_a.clone(), page_b.clone()],
         );
 
-        assert!(result.is_err());
-        assert_eq!(fs::read(&conflict).unwrap(), b"conflict");
+        assert_eq!(
+            result.unwrap_err(),
+            "「0001_a.jpg」という別の項目が本の中にあるため、番号を付け直せません。移動するか名前を変えてからやり直してください"
+        );
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        let rows: usize = db
+            .query_row(
+                "SELECT COUNT(*) FROM book_bookmark_path_migrations",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 0);
+        let names = fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<HashSet<_>>();
+        assert_eq!(
+            names,
+            ["0001_a.jpg", "0002_a.jpg", "0003_b.jpg"]
+                .into_iter()
+                .map(std::ffi::OsString::from)
+                .collect()
+        );
+
+        assert_eq!(fs::read(conflict.join("keep.txt")).unwrap(), b"conflict");
         assert_eq!(fs::read(&page_a).unwrap(), b"a");
         assert_eq!(fs::read(&page_b).unwrap(), b"b");
         let temp_left = fs::read_dir(&folder)
@@ -6755,7 +6970,7 @@ mod tests {
                 entry
                     .file_name()
                     .to_string_lossy()
-                    .starts_with(".miv-book-tmp-")
+                    .starts_with(".miv-book-op-")
             });
         assert!(!temp_left);
     }

@@ -1464,6 +1464,14 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-23: §1.1206 (5) 並べ替え要求の色保持方針の伝搬 (検証・独立レビュー待ち)
+
+`FolderOpenScanPurpose::CurrentViewOrderRefresh` が持つ型付きの色保持方針を、
+`poll_detached_physical_folder_open` の既存の完了分岐でも共通の採用処理へ渡す。
+同じ要求値を渡す機械的な変更であり、detached の述語・owner 照合・viewport・
+状態遷移は変更しない。症状を抑える条件・時間待ち・状態は追加しない。
+利用者の指定により実装担当は独立レビューを呼ばず、統括へ引き継ぐ。
+
 ### 2026-12-23: §1.1161 音楽 VST シェルからの復帰 (実装済み・独立レビュー ACCEPT・構造的修正に合意)
 
 - 修正2回目: メインの音楽シェルを覆う状態からの `open_fullscreen_from_fs_navigation` で、通常離脱による旧viewportの解放を先に行う。続くopenの即時終了と次の初回描画の既存Visible+Focusをつなぎ、連続再生で旧presenterを捨てる際の入力所有権の空白をなくす。detachedの入口は対象外。状態・時間窓は追加しない。

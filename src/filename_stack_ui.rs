@@ -198,7 +198,15 @@ impl StackPreparePending {
     }
 }
 
+/// The request owns empty-result feedback across extraction, grouping and retries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StackGroupingOrigin {
+    ExplicitToggle,
+    ListingRefresh,
+}
+
 struct StackGroupingSource {
+    origin: StackGroupingOrigin,
     hydration_intent: crate::app::StartupListIntent,
     visibility: crate::file_type_visibility::FileTypeVisibility,
     logical_container: Option<PathBuf>,
@@ -927,6 +935,7 @@ impl crate::app::App {
             script_enabled,
             group_per_parent,
             crate::app::StartupListIntent::InternalInstall,
+            StackGroupingOrigin::ListingRefresh,
         );
     }
 
@@ -941,6 +950,7 @@ impl crate::app::App {
         script_enabled: bool,
         group_per_parent: bool,
         hydration_intent: crate::app::StartupListIntent,
+        origin: StackGroupingOrigin,
     ) {
         self.cancel_stack_script_pending();
         debug_assert!(
@@ -952,6 +962,7 @@ impl crate::app::App {
                 )
         );
         let source = StackGroupingSource {
+            origin,
             hydration_intent,
             visibility: self.settings.file_type_visibility.clone(),
             logical_container: self.archive_source_override.clone(),
@@ -1361,6 +1372,7 @@ impl crate::app::App {
             self.settings.stack_script_enabled,
             source.group_per_parent,
             source.hydration_intent.clone(),
+            source.origin,
         );
     }
 
@@ -1490,6 +1502,7 @@ impl crate::app::App {
                 }
             },
             pending.source.hydration_intent.clone(),
+            pending.source.origin,
             pending.existing_keys,
             pending.folder_signature,
             view,
@@ -1508,6 +1521,7 @@ impl crate::app::App {
         folder: PathBuf,
         recipe: crate::app::book_materialization::ProjectionRecipe,
         hydration_intent: crate::app::StartupListIntent,
+        origin: StackGroupingOrigin,
         existing_keys: std::collections::HashSet<String>,
         folder_signature: Option<crate::app::folder_scan::FolderScanSignature>,
         view: Arc<StackView>,
@@ -1564,9 +1578,9 @@ impl crate::app::App {
                 "スタックのスクリプトでエラー。既定ルールで表示します (詳細はヘルプ参照)"
                     .to_owned(),
             )
-        } else if !collapsible {
+        } else if !collapsible && origin == StackGroupingOrigin::ExplicitToggle {
             Some("まとめられるスタックがありませんでした (分類ルールはヘルプ参照)".to_owned())
-        } else if let Some(rule) = rule {
+        } else if let Some(rule) = rule.filter(|_| collapsible) {
             Some(format!("スタック: 「{rule}」でまとめました"))
         } else {
             None
@@ -2039,11 +2053,11 @@ impl crate::app::App {
         };
     }
 
-    /// Outer None means no current subfolder grouping owns a selection request.
-    /// Inner None is that request's deliberate lack of a selection hint.
-    pub(crate) fn pending_subfolder_stack_selection_target(
+    /// Only an unfinished, current grouping owns selection and feedback intent.
+    /// The target's None is that request's deliberate lack of a selection hint.
+    pub(crate) fn pending_subfolder_stack_selection_request(
         &self,
-    ) -> Option<Option<StackSelectionTarget>> {
+    ) -> Option<(Option<StackSelectionTarget>, StackGroupingOrigin)> {
         if !self.items_are_subfolder_expansion_view
             || !self.stack_mode_requested
             || self.stack_showing_flat
@@ -2102,7 +2116,7 @@ impl crate::app::App {
         {
             return None;
         }
-        Some(self.stack_selection_target.clone())
+        Some((self.stack_selection_target.clone(), source.origin))
     }
 
     /// 現在カーソル位置 (selected) のセルの代表画像/動画パス。スタックトグルで被写体を保つため。
@@ -2131,7 +2145,7 @@ impl crate::app::App {
             return;
         }
         self.prepare_stack_mode_for_reload(!self.stack_mode_requested);
-        self.reload_current_folder_preserving_override();
+        self.reload_current_folder_for_stack_toggle();
         self.show_stack_toggle_feedback();
     }
 
@@ -2231,9 +2245,10 @@ impl crate::app::App {
             return;
         }
 
-        self.start_subfolder_stack_grouping(
+        self.start_subfolder_stack_grouping_with_origin(
             target.map(StackSelectionTarget::MemberPath),
             crate::app::StartupListIntent::InternalInstall,
+            StackGroupingOrigin::ExplicitToggle,
         );
     }
 
@@ -2241,6 +2256,19 @@ impl crate::app::App {
         &mut self,
         target: Option<StackSelectionTarget>,
         intent: crate::app::StartupListIntent,
+    ) {
+        self.start_subfolder_stack_grouping_with_origin(
+            target,
+            intent,
+            StackGroupingOrigin::ListingRefresh,
+        );
+    }
+
+    pub(crate) fn start_subfolder_stack_grouping_with_origin(
+        &mut self,
+        target: Option<StackSelectionTarget>,
+        intent: crate::app::StartupListIntent,
+        origin: StackGroupingOrigin,
     ) {
         let Some(snapshot) = self.subfolder_expansion_snapshot.as_ref() else {
             return;
@@ -2265,6 +2293,7 @@ impl crate::app::App {
             self.settings.stack_script_enabled,
             true,
             intent,
+            origin,
         );
     }
 
@@ -2797,6 +2826,292 @@ mod tests {
                 "settings OK and the next stack poll must not scan on this thread"
             );
         }
+    }
+
+    fn settle_stack_1206(app: &mut crate::app::App, ctx: &egui::Context) {
+        // Toggle reloads use staged physical history, in addition to direct navigation.
+        app.finish_physical_navigation_for_test();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            app.poll_main_navigation_without_input_for_test(ctx);
+            app.poll_sidecar_restore(ctx);
+            if !app.sidecar_restore_active() {
+                app.poll_stack_script(ctx);
+            }
+            if app.stack_view.is_some() && !app.sidecar_restore_active() {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "stack did not settle");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    fn single_image_folder_1206(root: &std::path::Path, name: &str) -> PathBuf {
+        let folder = root.join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        image::RgbaImage::new(1, 1)
+            .save(folder.join("solo.png"))
+            .unwrap();
+        folder
+    }
+
+    #[test]
+    fn stack_1206_explicit_on_reports_empty_stack() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let folder = single_image_folder_1206(app.tmp.path(), "explicit");
+        app.load_folder_and_finish_for_test(folder);
+        finish_list_hydration_for_test(&mut app, &ctx);
+        app.fs_feedback_toast = None;
+        app.toggle_stack_mode();
+        settle_stack_1206(&mut app, &ctx);
+        assert!(app.stack_mode_requested);
+        assert!(!app.stack_view.as_ref().unwrap().has_collapsible_stack());
+        assert!(
+            app.fs_feedback_toast
+                .as_ref()
+                .unwrap()
+                .0
+                .contains("まとめられるスタックがありません")
+        );
+    }
+
+    #[test]
+    fn stack_1206_folder_navigation_keeps_on_without_empty_notice() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let first = single_image_folder_1206(app.tmp.path(), "first");
+        let second = single_image_folder_1206(app.tmp.path(), "second");
+        app.load_folder_and_finish_for_test(first);
+        finish_list_hydration_for_test(&mut app, &ctx);
+        app.toggle_stack_mode();
+        settle_stack_1206(&mut app, &ctx);
+        app.fs_feedback_toast = None;
+        app.load_folder_and_finish_for_test(second.clone());
+        settle_stack_1206(&mut app, &ctx);
+        assert_eq!(app.current_folder.as_ref(), Some(&second));
+        assert!(app.stack_mode_requested);
+        assert!(!app.stack_view.as_ref().unwrap().has_collapsible_stack());
+        assert!(app.fs_feedback_toast.is_none());
+    }
+
+    #[test]
+    fn stack_1206_navigation_during_explicit_calculation_retires_notice_owner() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let first = single_image_folder_1206(app.tmp.path(), "calculating");
+        let second = single_image_folder_1206(app.tmp.path(), "destination");
+        app.load_folder_and_finish_for_test(first);
+        finish_list_hydration_for_test(&mut app, &ctx);
+        app.toggle_stack_mode();
+        // Complete listing adoption without polling grouping: extraction must still own ON.
+        app.finish_physical_navigation_for_test();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let cancel = loop {
+            app.poll_main_navigation_without_input_for_test(&ctx);
+            app.poll_sidecar_restore(&ctx);
+            match app.stack_script_pending.as_ref() {
+                Some(StackPreparePending::Extracting(pending)) => {
+                    assert_eq!(pending.source.origin, StackGroupingOrigin::ExplicitToggle);
+                    break Arc::clone(&pending.cancel);
+                }
+                _ => {}
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "extraction did not start"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        app.fs_feedback_toast = None;
+        app.load_folder_and_finish_for_test(second);
+        settle_stack_1206(&mut app, &ctx);
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(app.stack_mode_requested);
+        assert!(app.fs_feedback_toast.is_none());
+    }
+
+    #[test]
+    fn stack_1206_subfolder_explicit_on_reports_empty_stack() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let folder = single_image_folder_1206(app.tmp.path(), "subfolder");
+        app.start_subfolder_expansion_scan_roots(folder.clone(), vec![folder]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app.items_are_subfolder_expansion_view {
+            app.poll_subfolder_expansion(&ctx);
+            app.poll_sidecar_restore(&ctx);
+            assert!(
+                std::time::Instant::now() < deadline,
+                "subfolder scan did not settle"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        finish_list_hydration_for_test(&mut app, &ctx);
+        app.fs_feedback_toast = None;
+        app.toggle_stack_mode();
+        settle_stack_1206(&mut app, &ctx);
+        assert!(app.items_are_subfolder_expansion_view);
+        assert!(
+            app.fs_feedback_toast
+                .as_ref()
+                .unwrap()
+                .0
+                .contains("まとめられるスタックがありません")
+        );
+    }
+
+    fn assert_subfolder_sort_empty_feedback_1206(sort_while_pending: bool) {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let folder = single_image_folder_1206(app.tmp.path(), "subfolder-sort");
+        app.settings.stack_script_enabled = false;
+        app.start_subfolder_expansion_scan_roots(folder.clone(), vec![folder]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app.items_are_subfolder_expansion_view {
+            app.poll_subfolder_expansion(&ctx);
+            app.poll_sidecar_restore(&ctx);
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        finish_list_hydration_for_test(&mut app, &ctx);
+        app.toggle_stack_mode();
+        assert!(app.stack_script_pending.is_some());
+        if !sort_while_pending {
+            settle_stack_1206(&mut app, &ctx);
+        }
+        app.fs_feedback_toast = None;
+        app.settings.sort_order = SortOrder::FileNameDesc;
+        app.apply_sort_change_reload();
+        // Supersede the prepare owner too, before either sort has installed its rows.
+        app.settings.sort_order = SortOrder::FileName;
+        app.apply_sort_change_reload();
+        app.finish_subfolder_expansion_prepare_for_test();
+        assert!(app.stack_view.is_none());
+        assert!(app.fs_feedback_toast.is_none());
+        settle_stack_1206(&mut app, &ctx);
+        assert!(!app.stack_view.as_ref().unwrap().has_collapsible_stack());
+        if sort_while_pending {
+            assert!(
+                app.fs_feedback_toast
+                    .as_ref()
+                    .unwrap()
+                    .0
+                    .contains("まとめられるスタックがありません")
+            );
+        } else {
+            assert!(app.fs_feedback_toast.is_none());
+        }
+    }
+
+    #[test]
+    fn stack_1206_subfolder_pending_on_sort_preserves_empty_notice() {
+        assert_subfolder_sort_empty_feedback_1206(true);
+    }
+
+    #[test]
+    fn stack_1206_subfolder_completed_on_sort_has_no_empty_notice() {
+        assert_subfolder_sort_empty_feedback_1206(false);
+    }
+
+    #[test]
+    fn stack_1206_navigation_still_reports_script_failure() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let folder = single_image_folder_1206(app.tmp.path(), "script-error");
+        let (mut ready, deliver) = hold_stack_grouping_completion(&mut app, &ctx, folder);
+        let Some(StackPreparePending::Grouping(pending)) = app.stack_script_pending.as_ref() else {
+            panic!("held grouping owns the navigation completion");
+        };
+        assert_eq!(pending.source.origin, StackGroupingOrigin::ListingRefresh);
+        // Inject the worker's fallback outcome without touching the user's script file.
+        ready.error = Some("test script error".into());
+        app.fs_feedback_toast = None;
+        deliver.send(Ok(Some(ready))).unwrap();
+        settle_stack_1206(&mut app, &ctx);
+        assert_eq!(app.stack_script_error.as_deref(), Some("test script error"));
+        assert!(
+            app.fs_feedback_toast
+                .as_ref()
+                .unwrap()
+                .0
+                .contains("スクリプトでエラー")
+        );
+    }
+
+    #[test]
+    fn stack_1206_explicit_origin_survives_retry_reextract_and_grouping() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let folder = single_image_folder_1206(app.tmp.path(), "retry-origin");
+        app.current_folder = Some(folder.clone());
+        app.items = vec![GridItem::Image(folder.join("solo.png"))];
+        app.image_metas = vec![Some((0, 1))];
+        app.stack_mode_requested = true;
+        app.settings.stack_script_enabled = false;
+        let separator = app.settings.stack_separator;
+        app.spawn_stack_script_worker_with_intent(
+            folder,
+            StackListingSource::Normal(
+                Arc::new(vec![ListingSortMetadata::new(0, Some(1))]),
+                StackRatingSource::Standard,
+            ),
+            separator,
+            crate::rating_sort::ListingOrderRequest::Standard(SortOrder::FileName),
+            Default::default(),
+            None,
+            false,
+            false,
+            crate::app::StartupListIntent::InternalInstall,
+            StackGroupingOrigin::ExplicitToggle,
+        );
+        let write = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.begin();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            app.poll_stack_script(&ctx);
+            if let Some(StackPreparePending::Retry(pending)) = app.stack_script_pending.as_ref() {
+                let source = match &pending.source {
+                    StackRetrySource::GroupFresh(source, ..)
+                    | StackRetrySource::GroupReady(source, ..) => source,
+                    _ => panic!("initial grouping owns the retry"),
+                };
+                assert_eq!(source.origin, StackGroupingOrigin::ExplicitToggle);
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "retry did not start");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        drop(write);
+        app.settings.stack_separator = '-';
+        if let Some(StackPreparePending::Retry(pending)) = app.stack_script_pending.as_mut() {
+            pending.due = std::time::Instant::now();
+        }
+        app.poll_stack_script(&ctx);
+        let Some(StackPreparePending::Extracting(pending)) = app.stack_script_pending.as_ref()
+        else {
+            panic!("changed configuration must re-extract the retry source");
+        };
+        assert_eq!(pending.source.origin, StackGroupingOrigin::ExplicitToggle);
+        app.poll_stack_script(&ctx);
+        let Some(StackPreparePending::Grouping(pending)) = app.stack_script_pending.as_ref() else {
+            panic!("one image must complete extraction in one slice");
+        };
+        assert_eq!(pending.source.origin, StackGroupingOrigin::ExplicitToggle);
+        settle_stack_1206(&mut app, &ctx);
+        assert!(
+            app.fs_feedback_toast
+                .as_ref()
+                .unwrap()
+                .0
+                .contains("まとめられるスタックがありません")
+        );
     }
 
     fn finish_list_hydration_for_test(app: &mut crate::app::App, ctx: &egui::Context) {
@@ -4105,6 +4420,7 @@ mod tests {
         app.stack_view = None;
         app.stack_mode_requested = true;
         let source = Arc::new(StackGroupingSource {
+            origin: StackGroupingOrigin::ListingRefresh,
             hydration_intent: crate::app::StartupListIntent::InternalInstall,
             visibility: app.settings.file_type_visibility.clone(),
             logical_container: app.archive_source_override.clone(),

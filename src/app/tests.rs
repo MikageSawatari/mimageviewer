@@ -1,6 +1,8 @@
 #[cfg(windows)]
 mod ab_repeat;
 
+mod operation_defaults_1204;
+
 #[cfg(windows)]
 use super::presentation_transition::{DetachedHostLease, DetachedTargetLease, PresentationRequest};
 use super::*;
@@ -3585,12 +3587,19 @@ fn mutation_refresh_resolve_order_scan(app: &mut App, ready: FolderPaneOpenReady
     {
         let FolderOpenScanPurpose::CurrentViewOrderRefresh {
             order,
+            color_policy,
             reload_owner,
         } = ready.purpose
         else {
             panic!("unexpected scan purpose")
         };
-        app.apply_current_view_order_refresh(ready.path, ready.scan.unwrap(), order, *reload_owner);
+        app.apply_current_view_order_refresh(
+            ready.path,
+            ready.scan.unwrap(),
+            order,
+            *reload_owner,
+            color_policy,
+        );
     }
 }
 
@@ -3704,6 +3713,7 @@ fn mutation_refresh_rating_child_stale_sort_owner_keeps_selection_hint() {
     let FolderOpenScanPurpose::CurrentViewOrderRefresh {
         ref order,
         ref reload_owner,
+        ..
     } = ready.purpose
     else {
         panic!("unexpected scan purpose")

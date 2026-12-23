@@ -25,10 +25,17 @@ fn settle_listing(app: &mut App) {
             if let Ok(scan) = ready.scan {
                 if let FolderOpenScanPurpose::CurrentViewOrderRefresh {
                     order,
+                    color_policy,
                     reload_owner,
                 } = ready.purpose
                 {
-                    app.apply_current_view_order_refresh(ready.path, scan, order, *reload_owner);
+                    app.apply_current_view_order_refresh(
+                        ready.path,
+                        scan,
+                        order,
+                        *reload_owner,
+                        color_policy,
+                    );
                 }
             }
         }
