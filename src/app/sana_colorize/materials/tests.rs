@@ -665,7 +665,7 @@ fn ai_colorize_final_stage_generation_advances_without_erasing_retained_input() 
         // advance a source counter. Exercise that existing branch explicitly.
         if !has_source_key {
             let entry = app.final_composite_cache.remove(&key).unwrap();
-            key.edit_key.idx = app.items.len();
+            key.edit_key = app.current_edit_result_key(app.items.len());
             app.final_composite_cache.insert(key, entry);
         }
         let idx = key.edit_key.idx;
@@ -890,7 +890,7 @@ fn ai_colorize_tone_rebuild_reuses_inference_and_retires_old_full() {
     assert!(crate::app::final_prepare::tests::start(&mut app, &ctx, 0));
     let key = crate::app::final_prepare::tests::wait_ready(&mut app, 0);
     assert_ne!(key, old_key);
-    app.ensure_final_composite_texture(&ctx, 0).unwrap();
+    let _ = app.ensure_final_composite_texture(&ctx, 0).unwrap();
     let entry = &app.final_composite_cache[&key];
     assert!(entry.complete);
     assert!(
@@ -968,7 +968,7 @@ fn ai_colorize_tone_change_across_monochrome_target_follows_the_new_tone() {
     change_final_stage(&mut app, |p| p.saturation = 0.0);
     assert!(crate::app::final_prepare::tests::start(&mut app, &ctx, 0));
     let key = crate::app::final_prepare::tests::wait_ready(&mut app, 0);
-    app.ensure_final_composite_texture(&ctx, 0).unwrap();
+    let _ = app.ensure_final_composite_texture(&ctx, 0).unwrap();
     let entry = &app.final_composite_cache[&key];
     assert!(entry.complete);
     assert!(matches!(entry.ai_colorize, EntryAiColorize::NotApplicable));
