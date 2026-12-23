@@ -85,6 +85,74 @@ mod stacking_tests {
     use egui_kittest::kittest::Queryable;
 
     #[test]
+    fn section1202_modal_window_retains_existing_popup_order_across_passes() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let backdrop = egui::Id::unique("section1202_backdrop");
+        let window = ModalWindow::new(egui::Id::unique("section1202_modal_window"));
+        let popup = egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("section1202_popup"),
+        );
+        let other = egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("section1202_other_modal"),
+        );
+        let frame = |show_popup: bool| {
+            ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 900.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::Modal::new(other.id).show(ctx, |ui| {
+                        ui.label("other modal");
+                    });
+                    window.show_backdrop(ctx, backdrop);
+                    window.window("modal window").show(ctx, |ui| {
+                        ui.label("content");
+                    });
+                    if show_popup {
+                        egui::Popup::new(
+                            popup.id,
+                            ctx.clone(),
+                            egui::pos2(700.0, 100.0),
+                            window.layer(),
+                        )
+                        .show(|ui| {
+                            ui.label("independent popup");
+                        });
+                    }
+                },
+            )
+            .drop_without_applying_deltas();
+            ctx.memory(|m| {
+                m.layer_ids()
+                    .filter(|l| [other.id, backdrop, window.layer().id, popup.id].contains(&l.id))
+                    .collect::<Vec<_>>()
+            })
+        };
+        for _ in 0..3 {
+            frame(false);
+        }
+        let backdrop_layer = egui::LayerId::new(egui::Order::Foreground, backdrop);
+        assert_eq!(
+            frame(true),
+            vec![other, backdrop_layer, window.layer(), popup]
+        );
+        // Preserve the existing explicit backdrop raise over an independent popup.
+        for _ in 0..3 {
+            assert_eq!(
+                frame(true),
+                vec![other, popup, backdrop_layer, window.layer()]
+            );
+        }
+    }
+
+    #[test]
     fn confirmation_escape_requires_a_retained_modal_layer() {
         let ctx = egui::Context::default();
         let layer = egui::LayerId::new(

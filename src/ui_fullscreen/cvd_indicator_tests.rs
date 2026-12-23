@@ -546,7 +546,7 @@ fn cvd_indicator_music_plugin_avoids_bottom_hud_and_visible_info_panel() {
                             } else { 0.0 };
                             let content = egui::Rect::from_min_max(full.min, full.max - egui::vec2(reserved, 0.0));
                             app.draw_fs_music_view(ui, &ctx, full, content, reserved, 0, false,
-                                MusicOverflowFrameInput::default());
+                                MusicOverflowFrameInput::default(), false);
                         });
                     }).drop_without_applying_deltas();
                 }

@@ -3141,6 +3141,39 @@ mod settings_restore_modal_input_tests {
     }
 
     #[test]
+    fn section1202_settings_diff_reopens_above_parent_and_accepts_close() {
+        let mut h = harness();
+        h.run_steps(12);
+        for _ in 0..2 {
+            // Same renderer/state as the real "差分を見る…" entry; no file I/O.
+            set_child(h.state_mut(), 3);
+            h.run_steps(12);
+            let child = h
+                .state()
+                .settings_restore_state
+                .operation_modal
+                .as_ref()
+                .unwrap()
+                .window_id();
+            let backdrop = egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("settings_restore_operation_backdrop"),
+            );
+            let layers: Vec<_> = h.ctx.memory(|m| m.layer_ids().collect());
+            let at = layers.iter().position(|l| *l == backdrop).unwrap();
+            assert_eq!(layers[at + 1].id, child);
+            assert_eq!(layers[at + 1].order, egui::Order::Foreground);
+            assert!(h.ctx.memory(|m| m.allows_interaction(layers[at + 1])));
+            press(&mut h, egui::Key::Escape);
+            assert!(!child_open(h.state()));
+            h.run_steps(12);
+            let parent = super::super::modal_backdrop::test_support::window_layer("設定の復元");
+            h.ctx.move_to_top(parent);
+            h.run_steps(1);
+        }
+    }
+
+    #[test]
     fn settings_restore_children_disable_parent_and_escape_restores_it() {
         for variant in 0..6 {
             let mut harness = harness();

@@ -612,7 +612,18 @@ impl Area {
                 || pointer_pressed_on_area(ctx, layer_id)
                 || !ctx.memory(|m| m.areas().visible_last_frame(&layer_id))
             {
-                ctx.memory_mut(|m| m.areas_mut().move_to_top(layer_id));
+                ctx.memory_mut(|m| {
+                    if !visible_last_frame
+                        && matches!(
+                            info.kind,
+                            Some(UiKind::Window | UiKind::Modal | UiKind::Popup | UiKind::Menu)
+                        )
+                    {
+                        m.areas_mut().move_to_top(layer_id);
+                    } else {
+                        m.areas_mut().touch(layer_id);
+                    }
+                });
                 ctx.request_repaint();
             }
 
