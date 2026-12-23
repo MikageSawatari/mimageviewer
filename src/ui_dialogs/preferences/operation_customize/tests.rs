@@ -6,6 +6,179 @@ fn state() -> PreferencesState {
     super::super::tests::preferences_state_for_test(&Settings::default())
 }
 
+fn pending_back_assignment(s: &mut PreferencesState) {
+    s.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
+        KeyAction::GridCopyFiles,
+    ));
+    s.operation_view.targets = vec![Screen::Grid];
+    s.command_filter = crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles);
+    s.operation_view.pending = Some(model::Proposal::new(
+        &s.settings.ring_shortcuts,
+        Input::Button(MouseButtonSlot::Back),
+        RingActionId::CopyFiles,
+        &[Screen::Grid],
+        ALL_SCREENS,
+        false,
+    ));
+}
+
+#[test]
+fn escape_cancels_only_pending_assignment_and_is_inert_without_one() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    for tab in [
+        OperationCustomizeTab::Commands,
+        OperationCustomizeTab::Input,
+    ] {
+        let mut app = crate::app::setup_app_for_test();
+        app.show_operation_customize = true;
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 614.0))
+            .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+        h.run();
+        h.state_mut()
+            .operation_customize_state
+            .as_mut()
+            .unwrap()
+            .operation_tab = tab;
+        let live = serde_json::to_value(&h.state().settings).unwrap();
+        let draft = serde_json::to_value(
+            &h.state()
+                .operation_customize_state
+                .as_ref()
+                .unwrap()
+                .settings,
+        )
+        .unwrap();
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(h.state().show_operation_customize);
+        assert!(!h.state().show_operation_customize_discard_confirm);
+        let s = h.state().operation_customize_state.as_ref().unwrap();
+        assert!(s.operation_view.pending.is_none());
+        assert_eq!(s.operation_tab, tab);
+        assert_eq!(serde_json::to_value(&s.settings).unwrap(), draft);
+        pending_back_assignment(h.state_mut().operation_customize_state.as_mut().unwrap());
+        h.run();
+        assert!(h.get_by_label("  OK  ").accesskit_node().is_disabled());
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(h.state().show_operation_customize);
+        assert!(!h.state().show_operation_customize_discard_confirm);
+        let s = h.state().operation_customize_state.as_ref().unwrap();
+        assert!(s.operation_view.pending.is_none());
+        assert_eq!(serde_json::to_value(&s.settings).unwrap(), draft);
+        assert_eq!(serde_json::to_value(&h.state().settings).unwrap(), live);
+        assert!(!h.get_by_label("  OK  ").accesskit_node().is_disabled());
+    }
+}
+
+#[test]
+fn cancel_pending_assignment_closes_clean_draft_and_preserves_dirty_draft_until_discard() {
+    use egui_kittest::kittest::Queryable;
+    for dirty in [false, true] {
+        let mut app = crate::app::setup_app_for_test();
+        app.show_operation_customize = true;
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 614.0))
+            .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+        h.run();
+        let live = serde_json::to_value(&h.state().settings).unwrap();
+        {
+            let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+            pending_back_assignment(s);
+            if dirty {
+                s.settings.gamepad_enabled = !s.settings.gamepad_enabled;
+            }
+        }
+        h.run();
+        h.get_by_label("キャンセル").click();
+        h.run();
+        assert_eq!(h.state().show_operation_customize, dirty);
+        assert_eq!(h.state().show_operation_customize_discard_confirm, dirty);
+        assert_eq!(serde_json::to_value(&h.state().settings).unwrap(), live);
+        if dirty {
+            assert!(
+                h.state()
+                    .operation_customize_state
+                    .as_ref()
+                    .unwrap()
+                    .operation_view
+                    .pending
+                    .is_some()
+            );
+            h.key_press(egui::Key::Escape);
+            h.run();
+            assert!(h.state().show_operation_customize);
+            assert!(!h.state().show_operation_customize_discard_confirm);
+            assert!(
+                h.state()
+                    .operation_customize_state
+                    .as_ref()
+                    .unwrap()
+                    .operation_view
+                    .pending
+                    .is_some()
+            );
+            assert_eq!(serde_json::to_value(&h.state().settings).unwrap(), live);
+        } else {
+            assert!(h.state().operation_customize_state.is_none());
+        }
+    }
+}
+
+#[test]
+fn escape_does_not_cancel_pending_assignment_behind_restore_or_capture() {
+    for owner in ["restore", "capture", "gesture"] {
+        let mut app = crate::app::setup_app_for_test();
+        app.show_operation_customize = true;
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 614.0))
+            .build_ui_state(
+                |ui, app| {
+                    app.show_operation_customize_dialog(ui.ctx());
+                    app.show_settings_restore_dialog(ui.ctx());
+                },
+                app,
+            );
+        h.run();
+        pending_back_assignment(h.state_mut().operation_customize_state.as_mut().unwrap());
+        match owner {
+            "restore" => h.state_mut().open_settings_restore_dialog(),
+            "capture" => {
+                h.state_mut()
+                    .operation_customize_state
+                    .as_mut()
+                    .unwrap()
+                    .command_capture_slot = Some(0)
+            }
+            "gesture" => by_input::record(
+                h.state_mut().operation_customize_state.as_mut().unwrap(),
+                RingActionId::CopyFiles,
+                None,
+            ),
+            _ => unreachable!(),
+        }
+        h.run();
+        let live = serde_json::to_value(&h.state().settings).unwrap();
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(h.state().show_operation_customize);
+        assert!(
+            h.state()
+                .operation_customize_state
+                .as_ref()
+                .unwrap()
+                .operation_view
+                .pending
+                .is_some()
+        );
+        assert_eq!(serde_json::to_value(&h.state().settings).unwrap(), live);
+    }
+}
+
 #[test]
 fn different_screen_values_have_independent_cross_buttons() {
     use egui_kittest::kittest::Queryable;

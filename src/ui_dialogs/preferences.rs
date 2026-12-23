@@ -4875,6 +4875,17 @@ impl App {
         let keyboard_capture_blocked = child_blocks_parent
             || self.ime_input_active(ctx)
             || self.preferences_transfer_dialog_open();
+        let escape_pressed = self.dialog_escape_pressed(ctx);
+        if escape_pressed
+            && !keyboard_capture_blocked
+            && !self.show_settings_restore
+            && let Some(state) = self.operation_customize_state.as_mut()
+            && state.command_capture_slot.is_none()
+            && state.operation_mouse_gesture_recorder.is_none()
+            && state.operation_view.pending.take().is_some()
+        {
+            Self::consume_dialog_key(ctx, egui::Key::Escape);
+        }
         let content_rect = ctx.content_rect();
         let safe_rect = content_rect.shrink2(egui::vec2(24.0, 32.0));
         let safe_size = safe_rect.size().max(egui::vec2(360.0, 300.0));
