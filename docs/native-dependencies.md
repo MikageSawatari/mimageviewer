@@ -798,7 +798,7 @@ protocol 2 の hello では DB と同じ整数の `prompt_version=1` も照合�
 GPU の一覧は共用し、ASR はソフトウェア以外の Vulkan GPU (内蔵を含む) を使い、VRAM の下限を設けない。
 同じ LUID の行は Dozen 以外を優先し、なお複数なら全行の PCI ID と名前が一致する場合だけ先頭を代表にする。
 LUID 指定では代表を確定できなければ停止し、一覧でも代表以外・確定不能な行は利用不可にする。
-空 LUID は従来の専用メモリ最大を選び、同じ LUID に Dozen 以外があればその先頭を使う。装置・ドライバの詳細は stderr にだけ記録する。
+空 LUID は従来の専用メモリ最大を選び、同じ LUID に Dozen 以外があればその先頭を使う。見つかった装置とドライバは stderr (本体のログ) に 1 行ずつ残し、画面の文言には出さない。
 VLM のGPU選択条件は変えない。初回統合と whisper/llama/ggml の更新では両方の役割を回帰確認する。
 非起動の回帰検査は `powershell -NoProfile -File scripts/test-vlm-worker-identity.ps1`。
 

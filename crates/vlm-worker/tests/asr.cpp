@@ -171,6 +171,36 @@ void devices() {
     const auto ungrouped=mapped(json::array({no_luid,no_luid_duplicate}));
     require(ungrouped[0]["mapping"]=="pci-id" && ungrouped[1]["mapping"]=="pci-id","empty LUID mapping unchanged");
 
+    auto second_gpu=nvidia;second_gpu["luid"]=b;second_gpu["physical_index"]=7;
+    second_gpu["pci_id"]="0000:03:00.0";
+    auto second_dozen=dozen;second_dozen["luid"]=b;second_dozen["physical_index"]=6;
+    auto two_gpu_ggml=ggml;
+    two_gpu_ggml.push_back({{"backend","Vulkan"},{"device_id",second_gpu["pci_id"]},
+        {"description",second_gpu["name"]},{"name","Vulkan3"}});
+    for(auto rows:{json::array({nvidia,second_gpu}),json::array({dozen,second_dozen,nvidia,second_gpu})}) {
+        selects(rows,a,3);selects(rows,b,7);
+        worker_devices::map_inventory_devices(rows,two_gpu_ggml);
+        for(const auto & v:rows) {
+            const bool native=v["physical_index"]==3u || v["physical_index"]==7u;
+            require(v["mapping"]==(native?"pci-id":"ambiguous/unavailable"),"same-name GPUs map independently by LUID and PCI");
+        }
+    }
+    auto first_without_pci=nvidia;first_without_pci.erase("pci_id");
+    auto second_without_pci=second_gpu;second_without_pci.erase("pci_id");
+    auto same_name_without_pci=json::array({first_without_pci,second_without_pci});
+    for(const auto & luid:{a,b}) {
+        bool rejected=false;
+        try { worker_devices::select_inventory_device(same_name_without_pci,luid); }
+        catch(const std::runtime_error & error) {
+            require(std::string(error.what()).find("Cannot verify same-name GPUs")==0,"same-name GPUs without PCI keep identity rejection");
+            rejected=true;
+        }
+        require(rejected,"distinct LUID does not bypass same-name PCI check");
+    }
+    worker_devices::map_inventory_devices(same_name_without_pci,two_gpu_ggml);
+    require(same_name_without_pci[0]["mapping"]=="ambiguous/unavailable" &&
+        same_name_without_pci[1]["mapping"]=="ambiguous/unavailable","same-name GPUs without PCI remain unavailable");
+
     const auto line=worker_devices::inventory_log_line(nvidia);
     require(line.find("vulkan_device ")==0,"inventory log marker");
     const auto details=json::parse(line.substr(std::string("vulkan_device ").size()));
