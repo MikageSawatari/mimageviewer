@@ -79,6 +79,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn video_append_opening_enter_cannot_accept_but_next_fresh_enter_can() {
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().join("books");
+        let source = app.tmp.path().join("movie.mp4");
+        std::fs::write(&source, b"video").unwrap();
+        app.settings.book_root = Some(root);
+        app.items = vec![crate::grid_item::GridItem::Video(source)];
+        app.image_metas = vec![Some((0, 1_000_000_001))];
+        app.selected = Some(0);
+        let ctx = egui::Context::default();
+        let key_input = |pressed| egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let opening = ctx.run_pass(key_input(true), |ctx| {
+            app.add_grid_selection_to_named_book(ctx, "target".into());
+            app.show_book_video_append_confirm_dialog(ctx);
+        });
+        drop(crate::test_ui::headless_paint_output(opening));
+        assert!(app.book_video_append_confirmation.is_some());
+        assert!(app.book_op_pending.is_none());
+        let release = ctx.run_pass(key_input(false), |ctx| {
+            app.show_book_video_append_confirm_dialog(ctx)
+        });
+        drop(crate::test_ui::headless_paint_output(release));
+        let accepting = ctx.run_pass(key_input(true), |ctx| {
+            app.show_book_video_append_confirm_dialog(ctx)
+        });
+        drop(crate::test_ui::headless_paint_output(accepting));
+        assert!(app.book_video_append_confirmation.is_none());
+        let pending = app
+            .book_op_pending
+            .take()
+            .expect("next fresh press accepts the fixed request");
+        assert!(
+            pending
+                .rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap()
+                .is_ok()
+        );
+    }
+
+    #[test]
     fn video_append_confirmation_ignores_enter_repeat_and_escape_cancels() {
         let mut app = crate::app::setup_app_for_test();
         let root = app.tmp.path().join("books");

@@ -153,6 +153,20 @@ impl App {
     /// narrower admission contracts; neither polls completions from a predicate.
     pub(super) fn book_structural_writers_busy(&self) -> bool {
         self.rename_migration_writers_busy()
+            || self.book_reorder.as_ref().is_some_and(|state| {
+                // These keys are normalized physical file paths, bounded by the
+                // existing in-flight thumbnail limit; never rescan every page.
+                state.thumb_pending_keys.iter().any(|key| {
+                    Path::new(key)
+                        .extension()
+                        .and_then(|extension| extension.to_str())
+                        .is_some_and(|extension| {
+                            crate::folder_tree::SUPPORTED_VIDEO_EXTENSIONS
+                                .iter()
+                                .any(|video| extension.eq_ignore_ascii_case(video))
+                        })
+                })
+            })
             || self.has_tag_prewarm_work()
             || self.has_page_edit_producers()
             || self.content_identity_detection_pending.is_some()
@@ -718,6 +732,217 @@ fn replace_key_map<V: Clone>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reorder_entrance_fixture(names: &[&str]) -> AppTestEnvForTest {
+        let mut app = setup_app_for_test();
+        app.rename_migration_journal_admission = RenameMigrationJournalAdmission::Durable;
+        let root = app.tmp.path().join("books");
+        let book = root.join("Book");
+        std::fs::create_dir_all(&book).unwrap();
+        std::fs::create_dir_all(root.join("Target")).unwrap();
+        app.settings.book_root = Some(root);
+        app.current_folder = Some(book.clone());
+        app.items = names
+            .iter()
+            .map(|name| {
+                let path = book.join(name);
+                std::fs::write(&path, name.as_bytes()).unwrap();
+                if name.ends_with(".mp4") {
+                    GridItem::Video(path)
+                } else {
+                    GridItem::Image(path)
+                }
+            })
+            .collect();
+        app.open_book_reorder_from_current();
+        app.wait_for_book_list_for_test(&egui::Context::default());
+        app
+    }
+
+    #[test]
+    fn reorder_actual_entrance_keeps_numeric_mixed_and_video_only_pages_through_save_and_move() {
+        for video_only in [false, true] {
+            for transfer in [false, true] {
+                let names = if video_only {
+                    vec!["0010_last.mp4", "0002_first.mp4"]
+                } else {
+                    vec!["0010_last.png", "0002_middle.mp4", "0001_first.png"]
+                };
+                let mut app = reorder_entrance_fixture(&names);
+                let state = app
+                    .book_reorder
+                    .as_mut()
+                    .expect("actual entrance accepts videos");
+                let original = state
+                    .entries
+                    .iter()
+                    .map(|entry| entry.display_name.clone())
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    original,
+                    if video_only {
+                        vec!["0002_first.mp4", "0010_last.mp4"]
+                    } else {
+                        vec!["0001_first.png", "0002_middle.mp4", "0010_last.png"]
+                    }
+                );
+                state.entries.reverse();
+                state.dirty = true;
+                let folder = state.folder.clone();
+                let paths = state
+                    .entries
+                    .iter()
+                    .map(|entry| entry.path.clone())
+                    .collect::<Vec<_>>();
+                let ctx = egui::Context::default();
+                assert!(if transfer {
+                    app.start_book_transfer(
+                        &ctx,
+                        folder,
+                        paths.clone(),
+                        paths.clone(),
+                        "Target".into(),
+                        crate::books::BookTransferKind::Move,
+                    )
+                } else {
+                    app.start_book_reorder_flush(&ctx, folder, paths.clone())
+                });
+                let op = app.book_structural_op.take().unwrap();
+                let Phase::Requested { work, .. } = op.phase else {
+                    panic!("existing request owner")
+                };
+                // Execute the actual captured worker on the disposable App data directory.
+                let result = std::thread::spawn(work).join().unwrap().unwrap();
+                let result = match result {
+                    crate::books::BookOpResult::ShelfUpdated { result, .. } => *result,
+                    result => result,
+                };
+                let output_folder = if transfer {
+                    let crate::books::BookOpResult::Transfer(summary) = result else {
+                        panic!("transfer")
+                    };
+                    assert_eq!(summary.pages, paths.len());
+                    summary.target_folder
+                } else {
+                    let crate::books::BookOpResult::Reordered { folder, count, .. } = result else {
+                        panic!("reorder")
+                    };
+                    assert_eq!(count, paths.len());
+                    folder
+                };
+                let mut outputs = std::fs::read_dir(output_folder)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+                    .filter(|path| {
+                        path.extension()
+                            .is_some_and(|extension| extension == "mp4" || extension == "png")
+                    })
+                    .collect::<Vec<_>>();
+                outputs.sort();
+                let expected = paths
+                    .iter()
+                    .map(|path| {
+                        path.file_name()
+                            .unwrap()
+                            .to_string_lossy()
+                            .as_bytes()
+                            .to_vec()
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    outputs
+                        .iter()
+                        .map(|path| std::fs::read(path).unwrap())
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn reorder_video_thumbnail_holds_save_move_and_both_close_routes_until_draw_drains() {
+        use egui_kittest::kittest::Queryable;
+        for action in ["save", "move", "window_x", "close_button"] {
+            let mut app = reorder_entrance_fixture(&["0001_clip.mp4"]);
+            let state = app.book_reorder.as_mut().unwrap();
+            state.dirty = true;
+            let folder = state.folder.clone();
+            let path = state.entries[0].path.clone();
+            let key = crate::adjustment_db::normalize_path(&path);
+            state.thumb_pending_keys.insert(key.clone());
+            let (tx, rx) = mpsc::channel();
+            state.thumb_tx = Some(tx.clone());
+            state.thumb_rx = Some(rx);
+            let mut harness = crate::test_ui::builder()
+                .with_size(egui::vec2(1000.0, 800.0))
+                .build_ui_state(
+                    |ui, app: &mut AppTestEnvForTest| app.draw_book_reorder(ui.ctx()),
+                    app,
+                );
+            harness.run_steps(3);
+            match action {
+                "save" => {
+                    let ctx = harness.ctx.clone();
+                    assert!(
+                        harness
+                            .state_mut()
+                            .start_book_reorder_flush(&ctx, folder, vec![path])
+                    );
+                }
+                "move" => harness.get_by_label("移動").click(),
+                "window_x" => harness.get_by_label("Close window").click(),
+                _ => harness.get_by_label("閉じる").click(),
+            }
+            harness.run_steps(2);
+            let ctx = harness.ctx.clone();
+            harness.state_mut().poll_book_structural_op(&ctx);
+            assert!(
+                matches!(
+                    harness
+                        .state()
+                        .book_structural_op
+                        .as_ref()
+                        .map(|op| &op.phase),
+                    Some(Phase::Requested { .. })
+                ),
+                "{action}"
+            );
+            assert!(harness.state().book_structural_writers_busy());
+            tx.send(BookReorderThumbResult { key, image: None })
+                .unwrap();
+            harness.run_steps(1);
+            assert!(!harness.state().book_structural_writers_busy());
+            assert!(
+                harness
+                    .state()
+                    .book_reorder
+                    .as_ref()
+                    .unwrap()
+                    .thumb_pending_keys
+                    .is_empty()
+            );
+            // No FS work runs in this UI lifecycle fixture; the requested owner still exists.
+            assert!(matches!(
+                harness
+                    .state()
+                    .book_structural_op
+                    .as_ref()
+                    .map(|op| &op.phase),
+                Some(Phase::Requested { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn reorder_image_thumbnail_does_not_hold_structural_request() {
+        let mut app = reorder_entrance_fixture(&["0001_page.png"]);
+        let state = app.book_reorder.as_mut().unwrap();
+        state
+            .thumb_pending_keys
+            .insert(crate::adjustment_db::normalize_path(&state.entries[0].path));
+        assert!(!app.book_structural_writers_busy());
+    }
 
     #[test]
     fn book_structure_failed_transfer_keeps_reordered_dialog_and_selection() {

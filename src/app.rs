@@ -912,6 +912,8 @@ pub(crate) use subfolder_expansion::{
 pub(crate) mod book_append_producer_tests;
 pub(crate) mod book_append_refresh;
 mod book_append_undo;
+#[cfg(test)]
+mod book_partial_append_tests;
 pub(crate) mod book_shelf;
 #[cfg(test)]
 mod book_shelf_tests;
@@ -62189,6 +62191,11 @@ impl App {
                 ));
             }
             Err(err) => {
+                // Earlier pages may already be published with copied recipes.
+                // Rebuild the index even though Append has no success summary.
+                if matches!(intent, crate::books::BookOpIntent::Append { .. }) {
+                    self.loop_anim_index_stale = true;
+                }
                 if matches!(intent, crate::books::BookOpIntent::ShelfOrder) {
                     self.finish_book_order_write(
                         ctx,

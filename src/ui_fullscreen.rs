@@ -5462,7 +5462,7 @@ const BOOK_ADD_MIXED_UNSUPPORTED_HINT: &str =
 const BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT: &str =
     "追加先に設定されている本のページは、同じ本に追加できません";
 const BOOK_ADD_CONTAINERS_ONLY_HINT: &str =
-    "フォルダや本はそのままでは本へ追加できません。中の画像を選んでください";
+    "フォルダや本はそのままでは本へ追加できません。中のページを選んでください";
 
 fn grid_book_add_skips_container(item: &GridItem) -> bool {
     matches!(
@@ -64492,23 +64492,13 @@ impl App {
                 skipped_containers += 1;
                 continue;
             }
-            // ファイル名スタックの集約セルは、画像と動画を通常の Grid 追加と同じ規則
-            // (同一本ページ拒否、画像の編集焼き込み、動画はそのまま) で展開する。Stack セルは
+            // Stack セルは画像だけを含む。動画は builder が単独 Video セルにする。
+            // メンバー画像は同一本ページ拒否・編集焼き込みを通常の Grid 追加と共有する。
             // book_page_source_for_idx の対象外 (1 idx = N メンバー) なので専用経路で個別変換する。
             // これで「スタックを本へ追加」が「スタック解除 → メンバー全選択 → 本へ追加」と同結果になる。
-            if let Some(members) = self.stack_members_for_book(idx) {
-                for member in members {
-                    let member_path = member.path;
-                    if member.is_video {
-                        video_count += 1;
-                        video_bytes =
-                            video_bytes.saturating_add(member.size.unwrap_or(0).max(0) as u64);
-                    }
-                    match self.book_page_source_for_stack_member(
-                        &member_path,
-                        member.is_video,
-                        &target_folder,
-                    ) {
+            if let Some(member_paths) = self.stack_member_paths(idx) {
+                for member_path in member_paths {
+                    match self.book_page_source_for_stack_member(&member_path, &target_folder) {
                         Ok(source) => sources.push(source),
                         Err(err) => {
                             errors.push(err.clone());
@@ -64562,6 +64552,8 @@ impl App {
         };
         if video_bytes > BOOK_VIDEO_CONFIRM_BYTES {
             if self.dialog_entry_allowed() {
+                // The press that opened this modal must not also approve it.
+                Self::consume_dialog_key(ctx, egui::Key::Enter);
                 self.book_video_append_confirmation = Some(request);
                 // Retire the calling grid menu, then use the existing modal
                 // transition to close its popup/submenu owners in this pass.
@@ -64694,7 +64686,7 @@ impl App {
 
     /// 集約グリッドの `GridItem::Stack` セルが指すスタックのメンバー画像 (実ファイル) のパス列を返す。
     /// Stack セルでない / スタックビューでないときは `None` (= 通常の `book_page_source_for_idx`
-    /// 経路に委ねる)。画像専用の一括書き出しのため動画メンバーを除外する。
+    /// 経路に委ねる)。Stack セルのメンバーは builder の契約により画像だけ。
     fn stack_member_paths(&self, idx: usize) -> Option<Vec<std::path::PathBuf>> {
         let GridItem::Stack { key, .. } = self.items.get(idx)? else {
             return None;
@@ -64702,41 +64694,17 @@ impl App {
         let sv = self.stack_view.as_ref()?;
         let g = sv.group_index_by_key(key)?;
         let group = sv.groups.get(g)?;
-        Some(
-            group
-                .members
-                .iter()
-                .filter(|m| !m.is_video)
-                .map(|m| m.path.clone())
-                .collect(),
-        )
-    }
-
-    fn stack_members_for_book(
-        &self,
-        idx: usize,
-    ) -> Option<Vec<crate::filename_stack::StackMember>> {
-        let GridItem::Stack { key, .. } = self.items.get(idx)? else {
-            return None;
-        };
-        let view = self.stack_view.as_ref()?;
-        Some(
-            view.groups
-                .get(view.group_index_by_key(key)?)?
-                .members
-                .clone(),
-        )
+        Some(group.members.iter().map(|m| m.path.clone()).collect())
     }
 
     /// スタックメンバー (集約ビューでは `items` に現れない実ファイル) を、通常の Grid 追加と同じ規則で
-    /// `BookPageSource` へ変換する。動画はそのままコピーし、画像は Image + Grid 分岐を再現:
+    /// `BookPageSource` へ変換する。Image + Grid 分岐を再現:
     /// 同一本ページは拒否し、編集があれば `Composited` に焼き込む。idx を持たないので
     /// params / rotation / edit snapshot は各 DB をパスキーで直接引く
     /// (= スタック解除 → メンバー選択 → 追加と同結果)。
     fn book_page_source_for_stack_member(
         &mut self,
         path: &std::path::Path,
-        is_video: bool,
         target_book_folder: &std::path::Path,
     ) -> Result<crate::books::BookPageSource, String> {
         let original_name = path
@@ -64750,12 +64718,6 @@ impl App {
             if crate::folder_tree::path_eq(&book_folder, target_book_folder) {
                 return Err(BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT.to_string());
             }
-        }
-        if is_video {
-            return Ok(crate::books::BookPageSource::File {
-                src: path.to_path_buf(),
-                original_name,
-            });
         }
         let key = crate::adjustment_db::normalize_path(path);
         let rotation = self

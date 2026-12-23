@@ -13055,7 +13055,7 @@ impl App {
             .items
             .iter()
             .filter_map(|item| match item {
-                GridItem::Image(path)
+                GridItem::Image(path) | GridItem::Video(path)
                     if path
                         .parent()
                         .is_some_and(|parent| crate::folder_tree::path_eq(parent, &folder)) =>
@@ -13073,6 +13073,20 @@ impl App {
                 _ => None,
             })
             .collect();
+        let sort = crate::settings::SortOrder::Numeric;
+        let meta = crate::settings::ListingSortMetadata::new(0, None);
+        let mut keyed = entries
+            .into_iter()
+            .map(|entry| {
+                let key = sort.name_key(&entry.display_name);
+                (entry, key)
+            })
+            .collect::<Vec<_>>();
+        keyed.sort_by(|(_, left), (_, right)| sort.compare_listing_keys(left, meta, right, meta));
+        let entries = keyed
+            .into_iter()
+            .map(|(entry, _)| entry)
+            .collect::<Vec<_>>();
         if entries.is_empty() {
             self.show_feedback_warning("並べ替えできるページがありません".to_string());
             return;
@@ -13991,6 +14005,7 @@ impl App {
         }
         if !missing_thumb_requests.is_empty()
             && self.book_structural_op.is_none()
+            && save_request.is_none()
             && transfer_request.is_none()
             && !close
             && let Some(state) = self.book_reorder.as_mut()

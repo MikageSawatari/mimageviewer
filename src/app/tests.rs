@@ -48323,8 +48323,15 @@ mod favorite_adjustment_defaults_tests {
                 sort_meta: crate::settings::ListingSortMetadata::new(0, Some(8)),
                 is_video: false,
             },
+            StackMember {
+                path: video.clone(),
+                mtime: 0,
+                size: Some(12),
+                sort_meta: crate::settings::ListingSortMetadata::new(0, Some(12)),
+                is_video: true,
+            },
         ];
-        let mut sv = StackView::build(
+        let sv = StackView::build(
             dir.clone(),
             Vec::new(),
             Vec::new(),
@@ -48332,24 +48339,26 @@ mod favorite_adjustment_defaults_tests {
             '_',
             crate::settings::SortOrder::FileName,
         );
-        // Exercise a mixed member inventory without relying on grouping policy.
-        sv.groups[0].members.push(StackMember {
-            path: video,
-            mtime: 0,
-            size: Some(12),
-            sort_meta: crate::settings::ListingSortMetadata::new(0, Some(12)),
-            is_video: true,
-        });
-        let (items, _metas) = sv.materialize_aggregated();
+        let (items, metas) = sv.materialize_aggregated();
         assert!(
-            matches!(items[0], GridItem::Stack { .. }),
-            "集約 items[0] はスタックセル"
+            items
+                .iter()
+                .any(|item| matches!(item, GridItem::Stack { .. })),
+            "画像は Stack セルにまとまる"
+        );
+        assert!(
+            items
+                .iter()
+                .any(|item| matches!(item, GridItem::Video(path) if path == &video)),
+            "同じ prefix の動画も単独の Video セルになる"
         );
         app.items = items;
+        app.image_metas = metas;
         app.thumbnails = vec![ThumbnailState::Pending; app.items.len()];
         app.stack_view = Some(std::sync::Arc::new(sv));
         app.stack_showing_flat = false;
         app.selected = Some(0);
+        app.checked = (0..app.items.len()).collect();
         app.rebuild_visible_indices();
         let ctx = egui::Context::default();
         app.add_grid_selection_to_active_book(&ctx);
@@ -48362,8 +48371,13 @@ mod favorite_adjustment_defaults_tests {
         assert_eq!(
             outputs.len(),
             3,
-            "スタックの画像と動画の全メンバーが本へ追加される"
+            "チェックした画像 Stack と単独 Video の全ページが本へ追加される"
         );
+        let copied_video = outputs
+            .iter()
+            .find(|path| path.extension().is_some_and(|ext| ext == "mp4"))
+            .unwrap();
+        assert_eq!(std::fs::read(copied_video).unwrap(), b"video-member");
     }
 
     #[test]

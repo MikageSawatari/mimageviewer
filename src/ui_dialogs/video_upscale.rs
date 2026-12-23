@@ -491,7 +491,7 @@ impl App {
         self.poll_video_upscale_delete_results();
         self.poll_video_upscale_running_result();
         if self.video_upscale_running.is_none() && !self.remote_session_blocks_local_control() {
-            self.start_next_video_upscale_task();
+            self.start_next_video_upscale_task(ctx);
         }
         if self.video_upscale_running.is_some() {
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -586,6 +586,7 @@ impl App {
     /// Resolve a concrete queued task after AI preparation; no worker is started here.
     fn prepare_next_video_upscale_task(
         &mut self,
+        ctx: &egui::Context,
     ) -> Option<(
         crate::video::upscale::queue::VideoUpscaleTask,
         Arc<crate::ai::runtime::AiRuntime>,
@@ -601,12 +602,7 @@ impl App {
             crate::ai::runtime::AiRuntimeInitSnapshot::Failed(err) => {
                 let detail = format!("AI の準備に失敗しました: {err}");
                 crate::logger::log(format!("[VideoUpscale] task failed: {detail}"));
-                self.video_upscale_queue.mark_failed_with_detail(
-                    task.task_id,
-                    FailureReason::Io,
-                    Some(detail),
-                );
-                self.save_video_upscale_queue();
+                self.fail_video_upscale_start(task.task_id, detail, ctx);
                 return None;
             }
             crate::ai::runtime::AiRuntimeInitSnapshot::Dormant
@@ -615,18 +611,29 @@ impl App {
         if let Some(reason) =
             book_video_upscale_rejection(&self.book_root_path(), &task.source_path)
         {
-            self.video_upscale_queue.mark_failed_with_detail(
-                task.task_id,
-                FailureReason::Io,
-                Some(reason.to_owned()),
-            );
-            self.save_video_upscale_queue();
+            self.fail_video_upscale_start(task.task_id, reason.to_owned(), ctx);
             return None;
         }
         Some((task, runtime))
     }
 
-    fn start_next_video_upscale_task(&mut self) {
+    fn fail_video_upscale_start(&mut self, task_id: Uuid, detail: String, ctx: &egui::Context) {
+        self.video_upscale_queue
+            .mark_failed_with_detail(task_id, FailureReason::Io, Some(detail));
+        self.save_video_upscale_queue();
+        // This transition removed the candidate. Wake once so the next queued
+        // task gets an opportunity even when the user supplies no more input.
+        if self
+            .video_upscale_queue
+            .tasks
+            .iter()
+            .any(|task| task.state == TaskState::Queued)
+        {
+            ctx.request_repaint();
+        }
+    }
+
+    fn start_next_video_upscale_task(&mut self, ctx: &egui::Context) {
         if !self.video_upscale_delete_pending.is_empty()
             || self.video_upscale_queue.paused
             || self.video_upscale_queue_lock.is_none()
@@ -639,7 +646,7 @@ impl App {
             return;
         }
         self.ensure_ai_runtime();
-        let Some((task, runtime)) = self.prepare_next_video_upscale_task() else {
+        let Some((task, runtime)) = self.prepare_next_video_upscale_task(ctx) else {
             return;
         };
         let model_manager = self.ai_model_manager.clone();
@@ -1369,6 +1376,74 @@ mod tests {
         });
     }
 
+    fn quiet_repaint_context() -> (egui::Context, Arc<std::sync::atomic::AtomicUsize>) {
+        let ctx = egui::Context::default();
+        let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let received = Arc::clone(&wakes);
+        ctx.set_request_repaint_callback(move |info| {
+            if info.delay.is_zero() {
+                received.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        for _ in 0..2 {
+            ctx.run_pass(Default::default(), |_| {})
+                .drop_without_applying_deltas();
+        }
+        wakes.store(0, Ordering::Relaxed);
+        (ctx, wakes)
+    }
+
+    #[test]
+    fn failed_upscale_start_wakes_next_candidate_once_without_more_input() {
+        for compiled in [false, true] {
+            let (mut app, dir, first_id) = queued_failure_app();
+            app.settings.book_root = Some(dir.path().parent().unwrap().to_owned());
+            let ordinary = dir.path().join("nested").join("ordinary.mkv");
+            let second_id = app.video_upscale_queue.push_task(
+                ordinary.clone(),
+                manifest_path_for(&ordinary),
+                VideoUpscaleOptions::default(),
+            );
+            if compiled {
+                app.ai_runtime_init = crate::ai::runtime::AiRuntimeInitOwner::ready_for_test(
+                    Arc::new(crate::ai::runtime::AiRuntime::empty_for_test()),
+                );
+            }
+            let (ctx, wakes) = quiet_repaint_context();
+            ctx.run_pass(Default::default(), |ctx| {
+                app.start_next_video_upscale_task(ctx)
+            })
+            .drop_without_applying_deltas();
+            assert_eq!(app.video_upscale_queue.tasks[0].task_id, first_id);
+            assert_eq!(app.video_upscale_queue.tasks[0].state, TaskState::Failed);
+            assert_eq!(wakes.load(Ordering::Relaxed), 1);
+            wakes.store(0, Ordering::Relaxed);
+            // Consume the requested opportunity without input or a real AI/decoder worker.
+            ctx.run_pass(Default::default(), |ctx| {
+                let next = app.prepare_next_video_upscale_task(ctx);
+                if compiled {
+                    assert_eq!(next.unwrap().0.task_id, second_id);
+                } else {
+                    assert!(next.is_none());
+                    assert_eq!(app.video_upscale_queue.tasks[1].state, TaskState::Failed);
+                }
+            })
+            .drop_without_applying_deltas();
+            assert_eq!(
+                wakes.load(Ordering::Relaxed),
+                0,
+                "last failure or accepted candidate adds no wake"
+            );
+            if !compiled {
+                ctx.run_pass(Default::default(), |ctx| {
+                    app.start_next_video_upscale_task(ctx);
+                })
+                .drop_without_applying_deltas();
+                assert_eq!(wakes.load(Ordering::Relaxed), 0, "empty queue stays idle");
+            }
+        }
+    }
+
     #[test]
     fn compiled_video_upscale_explicit_registration_retry_and_delete_preserve_queue() {
         let (mut app, dir, id) = queued_failure_app();
@@ -1442,7 +1517,7 @@ mod tests {
         ));
         app.fs_feedback_toast = None;
         crate::app::main_drop::take_books_root_resolutions_for_test();
-        app.start_next_video_upscale_task();
+        app.start_next_video_upscale_task(&egui::Context::default());
         assert_eq!(
             crate::app::main_drop::take_books_root_resolutions_for_test(),
             1
@@ -1469,7 +1544,9 @@ mod tests {
             app.video_upscale_queue
         );
         // Use the exact production preparation boundary, without launching a decoder/AI worker.
-        let (next, _) = app.prepare_next_video_upscale_task().unwrap();
+        let (next, _) = app
+            .prepare_next_video_upscale_task(&egui::Context::default())
+            .unwrap();
         assert_eq!(next.task_id, ordinary_id);
         assert_eq!(next.source_path, ordinary);
         assert_eq!(
@@ -1482,10 +1559,11 @@ mod tests {
     #[test]
     fn video_upscale_start_preparation_does_not_resolve_root_while_ai_is_unready() {
         let (mut app, _dir, _) = queued_failure_app();
+        let (ctx, wakes) = quiet_repaint_context();
         app.ai_runtime_init = crate::ai::runtime::AiRuntimeInitOwner::new();
         crate::app::main_drop::take_books_root_resolutions_for_test();
         for _ in 0..3 {
-            assert!(app.prepare_next_video_upscale_task().is_none());
+            assert!(app.prepare_next_video_upscale_task(&ctx).is_none());
         }
         assert_eq!(
             crate::app::main_drop::take_books_root_resolutions_for_test(),
@@ -1497,15 +1575,20 @@ mod tests {
             Ok(crate::ai::runtime::AiRuntime::empty_for_test())
         }));
         for _ in 0..3 {
-            assert!(app.prepare_next_video_upscale_task().is_none());
+            assert!(app.prepare_next_video_upscale_task(&ctx).is_none());
         }
         assert_eq!(
             crate::app::main_drop::take_books_root_resolutions_for_test(),
             0
         );
         drop(release);
+        assert_eq!(
+            wakes.load(Ordering::Relaxed),
+            0,
+            "AI preparation adds no polling repaint"
+        );
         app.video_upscale_queue.tasks.clear();
-        assert!(app.prepare_next_video_upscale_task().is_none());
+        assert!(app.prepare_next_video_upscale_task(&ctx).is_none());
         assert_eq!(
             crate::app::main_drop::take_books_root_resolutions_for_test(),
             0
@@ -1530,7 +1613,7 @@ mod tests {
     #[test]
     fn ai_initialization_failure_records_original_detail_and_io_reason() {
         let (mut app, _dir, id) = queued_failure_app();
-        app.start_next_video_upscale_task();
+        app.start_next_video_upscale_task(&egui::Context::default());
         let task = app
             .video_upscale_queue
             .tasks
@@ -1899,7 +1982,7 @@ mod tests {
             });
             app.video_upscale_delete_pending.push(rx);
             started.recv_timeout(Duration::from_secs(5)).unwrap();
-            app.start_next_video_upscale_task();
+            app.start_next_video_upscale_task(&egui::Context::default());
             assert_eq!(app.video_upscale_queue.tasks[0].state, TaskState::Queued);
             assert!(work.exists());
             assert!(!app.video_upscale_queue.paused);
@@ -1908,7 +1991,7 @@ mod tests {
                 .recv_timeout(Duration::from_secs(5))
                 .unwrap();
             // Completion without UI receipt is still a barrier.
-            app.start_next_video_upscale_task();
+            app.start_next_video_upscale_task(&egui::Context::default());
             assert_eq!(app.video_upscale_queue.tasks[0].state, TaskState::Queued);
             let (tx, rx) = mpsc::channel();
             tx.send(result).unwrap();

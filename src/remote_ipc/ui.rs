@@ -1195,6 +1195,7 @@ impl crate::app::App {
             self.remote_session_ui.last_acquisition_sequence = snapshot.acquisition_sequence;
             self.close_flipbook(crate::ui_flipbook::FlipbookCloseReason::RemoteAcquired);
             self.close_loop_anim(crate::ui_loop_anim::LoopAnimCloseReason::RemoteAcquired);
+            self.resolve_book_video_append_confirmation(ctx, false);
             let (media, slideshow, animations, continuous) =
                 self.pause_local_progress_for_remote_session();
             crate::logger::log(format!(
@@ -6609,6 +6610,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn remote_acquire_discards_unaccepted_book_video_confirmation() {
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().join("books");
+        app.settings.book_root = Some(root.clone());
+        crate::app::tests::wait_startup_book_io_settled_for_test(&app);
+        let handle = SessionHandle::new();
+        app.set_remote_session_handle(handle.clone());
+        app.items = vec![crate::grid_item::GridItem::Video(
+            app.tmp.path().join("movie.mp4"),
+        )];
+        app.image_metas = vec![Some((0, 1_000_000_001))];
+        app.selected = Some(0);
+        let ctx = egui::Context::default();
+        app.add_grid_selection_to_named_book(&ctx, "target".into());
+        assert!(app.book_video_append_confirmation.is_some());
+        let acquired = handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
+            client_id: "video-confirmation-acquire".into(),
+            peer: mimageviewer_ipc::SessionPeerInfo {
+                connection_kind: SessionConnectionKind::Direct,
+                device_name: None,
+            },
+        });
+        assert_eq!(acquired.status, SessionStatus::Active);
+        app.poll_remote_session(&ctx);
+        assert!(app.book_video_append_confirmation.is_none());
+        assert!(app.book_op_pending.is_none());
+        handle.local_disconnect();
+        app.poll_remote_session(&ctx);
+        app.resolve_book_video_append_confirmation(&ctx, true);
+        assert!(app.book_video_append_confirmation.is_none());
+        assert!(app.book_op_pending.is_none());
+        assert!(!root.exists());
     }
 
     #[test]
