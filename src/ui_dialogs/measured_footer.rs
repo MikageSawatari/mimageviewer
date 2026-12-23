@@ -11,7 +11,7 @@ impl MeasuredFooter {
         #[cfg(test)]
         ui.ctx().data_mut(|data| {
             data.insert_temp(
-                egui::Id::new("measured_footer_bodies"),
+                egui::Id::unique("measured_footer_bodies"),
                 Vec::<egui::Rect>::new(),
             )
         });
@@ -60,7 +60,7 @@ impl MeasuredFooter {
     pub(crate) fn record_body(ui: &egui::Ui, rect: egui::Rect) {
         #[cfg(test)]
         ui.ctx().data_mut(|data| {
-            let id = egui::Id::new("measured_footer_bodies");
+            let id = egui::Id::unique("measured_footer_bodies");
             let mut bodies = data.get_temp::<Vec<egui::Rect>>(id).unwrap_or_default();
             bodies.push(rect);
             data.insert_temp(id, bodies);
@@ -72,7 +72,7 @@ impl MeasuredFooter {
     pub(crate) fn show<R>(self, ui: &mut egui::Ui, draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
         #[cfg(test)]
         let body_bottom = ui.ctx().data(|data| {
-            data.get_temp::<Vec<egui::Rect>>(egui::Id::new("measured_footer_bodies"))
+            data.get_temp::<Vec<egui::Rect>>(egui::Id::unique("measured_footer_bodies"))
                 .unwrap_or_default()
                 .iter()
                 .map(|rect| rect.bottom())
@@ -90,7 +90,7 @@ impl MeasuredFooter {
         #[cfg(test)]
         ui.ctx().data_mut(|data| {
             data.insert_temp(
-                egui::Id::new("measured_footer_geometry"),
+                egui::Id::unique("measured_footer_geometry"),
                 (ui.min_rect(), rect, footer.min_rect(), body_bottom),
             );
         });
@@ -105,8 +105,8 @@ mod tests {
 
     pub(super) fn clear_geometry(ctx: &egui::Context) {
         ctx.data_mut(|data| {
-            data.remove::<Vec<egui::Rect>>(egui::Id::new("measured_footer_bodies"));
-            data.remove::<(egui::Rect, egui::Rect, egui::Rect, f32)>(egui::Id::new(
+            data.remove::<Vec<egui::Rect>>(egui::Id::unique("measured_footer_bodies"));
+            data.remove::<(egui::Rect, egui::Rect, egui::Rect, f32)>(egui::Id::unique(
                 "measured_footer_geometry",
             ));
         });
@@ -115,13 +115,13 @@ mod tests {
     fn assert_geometry(ctx: &egui::Context, settled: &mut Option<egui::Rect>, pass: usize) {
         let (parent, reserved, painted, body_bottom) = ctx
             .data(|data| {
-                data.get_temp::<(egui::Rect, egui::Rect, egui::Rect, f32)>(egui::Id::new(
+                data.get_temp::<(egui::Rect, egui::Rect, egui::Rect, f32)>(egui::Id::unique(
                     "measured_footer_geometry",
                 ))
             })
             .expect("production footer must render");
         let bodies = ctx
-            .data(|d| d.get_temp::<Vec<egui::Rect>>(egui::Id::new("measured_footer_bodies")))
+            .data(|d| d.get_temp::<Vec<egui::Rect>>(egui::Id::unique("measured_footer_bodies")))
             .expect("body observation missing");
         assert!(
             !bodies.is_empty(),
@@ -258,7 +258,7 @@ mod tests {
                                         });
                                     let body_bottom = ui.cursor().top() - ui.spacing().item_spacing.y;
                                     if footer.show(ui, draw) { *clicks += 1; }
-                                    let (_, reserved, painted, _) = ui.ctx().data(|data| data.get_temp::<(egui::Rect, egui::Rect, egui::Rect, f32)>(egui::Id::new("measured_footer_geometry"))).unwrap();
+                                    let (_, reserved, painted, _) = ui.ctx().data(|data| data.get_temp::<(egui::Rect, egui::Rect, egui::Rect, f32)>(egui::Id::unique("measured_footer_geometry"))).unwrap();
                                     assert!(body_bottom <= reserved.top() + 1.0 / scale);
                                     assert!(reserved.expand(1.0 / scale).contains_rect(painted));
                                 });
@@ -273,7 +273,7 @@ mod tests {
                         .ctx
                         .data(|data| {
                             data.get_temp::<(egui::Rect, egui::Rect, egui::Rect, f32)>(
-                                egui::Id::new("measured_footer_geometry"),
+                                egui::Id::unique("measured_footer_geometry"),
                             )
                         })
                         .unwrap()

@@ -15303,7 +15303,10 @@ fn draw_preferences_footer(
         #[cfg(test)]
         if !ui.is_sizing_pass() {
             ui.ctx().data_mut(|data| {
-                data.insert_temp(egui::Id::new("preferences_footer_ok_enabled"), ok.enabled())
+                data.insert_temp(
+                    egui::Id::unique("preferences_footer_ok_enabled"),
+                    ok.enabled(),
+                )
             });
         }
         #[cfg(all(windows, feature = "test-script"))]
@@ -15351,7 +15354,7 @@ fn draw_operation_customize_footer(ui: &mut egui::Ui, state: &PreferencesState) 
     if !ui.is_sizing_pass() {
         ui.ctx().data_mut(|data| {
             data.insert_temp(
-                egui::Id::new("operation_footer_capture_waiting"),
+                egui::Id::unique("operation_footer_capture_waiting"),
                 capture_waiting,
             )
         });

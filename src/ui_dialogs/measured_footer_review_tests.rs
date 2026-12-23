@@ -50,7 +50,7 @@ fn nonwrapping_footer_width_reaches_parent_and_stays_stable_for_forty_passes() {
                             .ctx()
                             .data(|data| {
                                 data.get_temp::<(egui::Rect, egui::Rect, egui::Rect, f32)>(
-                                    egui::Id::new("measured_footer_geometry"),
+                                    egui::Id::unique("measured_footer_geometry"),
                                 )
                             })
                             .unwrap();
