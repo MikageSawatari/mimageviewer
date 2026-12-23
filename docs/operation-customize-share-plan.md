@@ -146,9 +146,14 @@
 `gamepad_enabled` と `fullscreen_primary_click` は、キー表と同じ表に 1 行ずつ「変更前 → 変更後」で出す
 (「ゲームパッドの操作を受け付ける: オン → オフ」「閲覧中の左クリック: クリックでページを送る →
 クリックでは送らず、ダブルクリックで閉じる」)。どちらかだけが違う取り込み元でも「差分はありません」に
-ならない。`apply_to` が書く項目はすべて `diff` が比べることを、bundle の項目を 1 つずつ変えるテスト
+ならない。`apply_to` が書く操作設定を `diff` が比べることを、bundle の項目を 1 つずつ変えるテスト
 (`operation_diff_covers_every_applied_bundle_setting`) で固定している (2026-11-24、§1.471。それまで
 `gamepad_enabled` も比較から漏れていた)。
+
+案内の閲覧記録 `ring_shortcuts.x_picker_hint_shown` は割り当てではないため、
+差分の件数と `settings_eq` から除外する。比較用のコピーだけを揃え、書き出し・
+読み込み・リセットで扱う保存値は変えない。更新者の選択に関わる
+`mouse_nav_prompt_done` は引き続き比較する。
 
 ### 比較対象マトリクス (行/取り込み元ごとに選べる)
 
