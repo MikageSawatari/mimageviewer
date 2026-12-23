@@ -10380,3 +10380,31 @@ vendorでは構造の探索とnative読みを分け、scheduler配線のheadless
 使い、アプリ共通設定の部品をページの ID で包まない。フレーム後の変化は同じ矩形の
 確保幅・表示との比較で判定する。新しい待ち・再試行・一括再構築・viewport の作成や
 切り替え・終了処理の変更は加えていない。
+
+### 2026-12-24: §1.1253 シーク中も固定欄と映像の大きさを保つ (実装のレビュー待ち、実機未確認)
+
+正本: [video-scrub-keeps-panels-1253-plan.md](video-scrub-keeps-panels-1253-plan.md) §2。
+変更は共有動画 overlay の左右の可視判定、既存 HUD / ストリップの前後、固定かつ可視の欄と見本の重なりの入力、ホイールの所有判定に限定した。
+欄の矩形は描画と同じ関数を小さい共有関数で組み立てる。見本の入力判定は左右別 ID で、ピン・しおりより先に置く。
+前面化は実際の見本を描いたフレームだけに集約し、表示中のストリップ、操作バーの順とする。
+しおり名編集・一括しおり・ヘルプ・下部の速度/その他/音声トラック/ストリップ設定・上部の投影/その他・初回案内・VST・輪のメニュー/案内・
+タイル一覧・移動プレビュー・ノーマライズ進捗・egui Popup (補正の ComboBox やコンテキストメニュー) を確認し、それらの間は前面化しない。
+タグ選択は右の欄の中に描く内容なので除外しない (除外すると、タグを付けながらのシークで見本が欄に隠れる)。
+フレーム開始時に開いていたものと、そのフレームで開いたものの両方を除く (ローカルな描画判定のみ)。
+
+detached の述語・viewport・窓の寿命・placement・App の状態には触れない。別の機能の正本に沿う overlay の変更で、
+detached の症状パッチではない。overlay の中に、見本のために層を前へ出したという印 (`preview_raised_over_panels`) を 1 つ持ち、
+見本が消えた後に固定欄を前へ戻す。新しい永続状態、待ち時間、再試行、repaint は追加していない。
+設計は独立レビュー済みだが、今回の実装はレビュー待ち。cargo・git の書き込みを行わない指示に従い、コンパイル・テスト・確認用ビルドは未実施。
+PNG の生成・比較とサブ PC2 の実機確認も未実施。Rust の整形と静的な差分確認のみ。
+
+既存テストの変更 (これ以外の期待は変更しない):
+
+- `left_panel_lock_native_visibility_and_reservation_share_draw_snapshot`: 見本の開始後も左固定の可視・予約を保つ。
+- `left_panel_lock_native_gate_matrix`: 見本を固定欄の抑止条件から外す。他の抑止条件は維持。
+- `left_panel_lock_native_frame_resolves_both_sides_before_resize_dpi_and_preview`: 狭い窓で右固定の可視・予約を見本中も保つ。
+- `left_panel_lock_native_toast_stays_above_reappearing_and_pressed_panel`: 欄の再出現を作る条件を見本からヘルプへ替える。通知の前後とクリックの期待は変えない。
+
+追加テストは `src/video/native_presenter/left_panel_lock_tests.rs` の `scrub_keeps_panels_1253_*`。
+画像は同ファイルの `gpu_tests::scrub_keeps_panels_1253_snapshot_both_locked_preview_over_left` (既存 GPU group の対象)、
+PNG 名は `scrub_keeps_panels_1253_both_locked_preview_over_left`。左右固定で左欄に重なる見本を本番 painter で描く。
