@@ -141,7 +141,7 @@ fn snapshot(name: &str, size: egui::Vec2, scale: f32, left: bool, right: bool, b
                     }
                 }
                 app.frame_counter += 1;
-                app.render_fullscreen_viewport(ui);
+                crate::test_ui::full_viewport_ui(ui, |ui| app.render_fullscreen_viewport(ui));
             },
             app,
         );

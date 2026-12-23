@@ -124,7 +124,7 @@ fn left_panel_lock_music_unlock_preserves_hover_and_touch() {
                 egui::pos2(274.0, MUSIC_TOP_BAR_HEIGHT + 18.0),
                 touch,
             );
-            assert!(!app.fs_info_panel.left_locked);
+            assert!(!app.fs_info_panel.left_locked, "touch={touch}, mode={mode:?}: unlock");
             assert_eq!(
                 app.music_left_panel_open,
                 if touch {
@@ -133,10 +133,11 @@ fn left_panel_lock_music_unlock_preserves_hover_and_touch() {
                     crate::ui_helpers::MetadataPanelOpenState::ByPointer
                 } else {
                     crate::ui_helpers::MetadataPanelOpenState::Closed
-                }
+                },
+                "touch={touch}, mode={mode:?}: unlock must preserve its input owner"
             );
             if !touch && mode == crate::settings::FsSidePanelMode::Hover {
-                assert!(app.music_left_panel_active);
+                assert!(app.music_left_panel_active, "touch={touch}, mode={mode:?}: hover retention");
             }
         }
     }

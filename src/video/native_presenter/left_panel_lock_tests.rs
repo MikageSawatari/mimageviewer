@@ -667,18 +667,56 @@ fn left_panel_lock_native_strip_opposite_panel_opens_from_actual_mouse_and_touch
             for _ in 0..3 {
                 draw(&mut overlay);
             }
-            let band = overlay.side_panel_reach_band().unwrap();
+            let band = overlay.side_panel_reach_band().unwrap_or_else(|| {
+                panic!("touch={touch}, right_fixed={right_fixed}: missing strip reach band")
+            });
             let pos = if touch {
                 let handles = overlay.touch_panel_handle_rects();
                 handles[usize::from(!right_fixed)]
-                    .expect("opposite handle")
+                    .unwrap_or_else(|| {
+                        panic!("touch={touch}, right_fixed={right_fixed}: opposite handle")
+                    })
                     .center()
             } else {
                 egui::pos2(if right_fixed { 2.0 } else { 1278.0 }, band.center().y)
             };
             overlay.pointer_pos = Some(pos);
+            if !touch {
+                overlay.pending_events.push(egui::Event::PointerMoved(pos));
+            }
             draw(&mut overlay);
+            if !touch {
+                // This hover creates the callout Area for the first time. Its
+                // first pass is invisible/disabled sizing (egui::Area), unlike
+                // the touch handles already laid out in the fixture above.
+                // Paint its normal pass before starting a new press, just as
+                // the other native widget fixtures prepare their visible Area.
+                draw(&mut overlay);
+                let hit = egui::Id::unique(if right_fixed {
+                    "native_left_panel_callout_hit"
+                } else {
+                    "native_right_panel_callout_hit"
+                });
+                assert!(
+                    overlay
+                        .egui_ctx
+                        .read_response(hit)
+                        .is_some_and(|r| r.enabled()),
+                    "touch={touch}, right_fixed={right_fixed}: callout must complete sizing before press"
+                );
+            }
+            let side = usize::from(!right_fixed);
+            let drawn_target = if touch {
+                overlay.drawn_panel_reach.handles[side]
+            } else {
+                overlay.drawn_panel_reach.bars[side]
+            };
+            assert!(
+                drawn_target.is_some_and(|rect| rect.contains(pos)),
+                "touch={touch}, right_fixed={right_fixed}, side={side}, pos={pos:?}, band={band:?}, drawn_target={drawn_target:?}: click must hit a painted invitation"
+            );
             let mut right_requested = false;
+            let mut trace = Vec::new();
             for down in [true, false] {
                 if touch {
                     overlay.push_native_touch_event(
@@ -707,6 +745,13 @@ fn left_panel_lock_native_strip_opposite_panel_opens_from_actual_mouse_and_touch
                     ]);
                 }
                 let output = overlay.render_logical_once(false, true).unwrap();
+                trace.push(format!(
+                    "down={down}, callouts={:?}, bars={:?}, handles={:?}, pointer={:?}, preview={:?}, help={}, open={:?}",
+                    overlay.drawn_panel_reach.callouts, overlay.drawn_panel_reach.bars,
+                    overlay.drawn_panel_reach.handles, overlay.pointer_pos,
+                    overlay.hover_preview_target_secs, overlay.native_touch.first_run_help_visible(),
+                    overlay.left_panel_open,
+                ));
                 right_requested |= output.commands.iter().any(|c| {
                     matches!(
                         c,
@@ -717,9 +762,15 @@ fn left_panel_lock_native_strip_opposite_panel_opens_from_actual_mouse_and_touch
                 crate::egui_output::discard_headless_output(output.full_output);
             }
             if right_fixed {
-                assert!(overlay.left_panel_open.is_open());
+                assert!(
+                    overlay.left_panel_open.is_open(),
+                    "touch={touch}, right_fixed={right_fixed}, side={side}, pos={pos:?}, band={band:?}: opposite left panel did not open; {trace:?}"
+                );
             } else {
-                assert!(right_requested);
+                assert!(
+                    right_requested,
+                    "touch={touch}, right_fixed={right_fixed}, side={side}, pos={pos:?}: opposite right request; {trace:?}"
+                );
                 overlay.set_side_panel_state(
                     FsSidePanelMode::ClickToShow,
                     if touch {
@@ -730,7 +781,10 @@ fn left_panel_lock_native_strip_opposite_panel_opens_from_actual_mouse_and_touch
                     false,
                 );
                 draw(&mut overlay);
-                assert!(overlay.side_panel_frame.visible[1]);
+                assert!(
+                    overlay.side_panel_frame.visible[1],
+                    "touch={touch}, right_fixed={right_fixed}: right visible after App policy reply"
+                );
             }
         }
     }

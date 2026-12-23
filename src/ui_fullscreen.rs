@@ -68456,6 +68456,9 @@ impl App {
         overflow_input: MusicOverflowFrameInput,
         music_background_click_allowed: bool,
     ) -> MusicViewFrameUiState {
+        // Keep the provenance transport alive from Start through release, even
+        // when no lock button is clicked (and before menu input is filtered).
+        let _ = crate::touch_correlation::observe_primary_pointer_provenance(ctx);
         let reserve = self.music_side_panel_reserve(full_rect, fs_idx);
         let content_rect = reserve.media_rect(full_rect);
         crate::cvd_sim::publish_indicator_layout(
