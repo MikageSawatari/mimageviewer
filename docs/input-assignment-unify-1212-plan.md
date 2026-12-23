@@ -1,6 +1,6 @@
 # §1.1212 操作の割り当ての見直し (キー・マウス・ジェスチャ・リング・ゲームパッド) — 設計
 
-- 状態: 設計の下書き (2026-12-23、ClaudeCode Opus 5.6、Astra の設計レビュー 2 回 (REVISE) の指摘を反映)。コードは未変更。実装 = Codex GPT-6.1 Sol / high、レビュー = GPT-6.3 Astra / high + agy。
+- 状態: 設計の下書き (2026-12-23、ClaudeCode Opus 5.6、Astra の設計レビュー 3 回目で ACCEPT、利用者の判断待ち §13)。コードは未変更。実装 = Codex GPT-6.1 Sol / high、レビュー = GPT-6.3 Astra / high + agy。
 - 発端: 5ch >>241 の要望 (キーで選べる操作をマウスにも)。
 - 利用者の決定 (12-23、統括経由):
   - 「キーでできる操作はすべてマウスでもできるようにする」。Z キーのような押しっぱなしの操作など、一部の制限はあってよい。
@@ -129,7 +129,7 @@
 ### 5.2 案 F の形
 
 - 新しい module `src/app/assigned_action.rs` に入口を 1 つ置く:
-  `run_assigned_action(ctx, press, phase) -> AssignedOutcome`。`press` は操作・入力の識別 (`ViewerOperationId::Pointer` / `Pad`)・repeat。
+  `run_assigned_action(ctx, press, phase) -> AssignedOutcome`。`press` は操作・入力の識別 (`Option<ViewerOperationId>`、無い入口がある)・repeat。
 - 呼ぶのは、今 `RingActionId` を実行している所だけ (マウスのボタン・リング・ジェスチャ・パッドの X+方向)。既存の ID の実行経路は変えず、
   `Key(..)` だけがここに来る。
 - 実行先 (`Route`) は画面ごとに 1 つ。どれも、今スクリプトかキー処理が使っている本体を広げる:
@@ -139,7 +139,7 @@
 | 一覧 | `execute_grid_key_action` の中身 | 移動先を呼び元へ (今のリングと同じ) |
 | 画像・アニメーション画像・音楽 | `apply_fullscreen_shared_key_action` が `FsKeyAction` を埋める | 描画の前なら `finish_fullscreen_key_action`。描画の途中なら、同じ pass の描画の所有者に返す |
 | 動画 (native) | `execute_video_key_action` の中身。物理キーの解決と、解決済みの操作の実行を分ける | 閉じる結果 (`DetachedCloseOwner`) を呼び元の所有者へ合流 |
-| ショートカットのヘルプ | 割り当ては**開くだけ**。native 動画は presenter に「開く」の指示を 1 つ足す (開けるかの判定は今の `can_open_shortcut_help`) | — |
+| ショートカットのヘルプ | 割り当ては**開くだけ** (マニュアルにも書く)。native 動画は presenter に「開く」の指示を 1 つ足す (開けるかの判定は今の `can_open_shortcut_help`) | — |
 | ページ一覧 (C1) | `execute_page_overview_key_action` | 今のページ一覧と同じ |
 | 編集 6 種 (C2) | 各画面のキー処理から切り出した関数 | 各画面の今の終わり方 |
 
