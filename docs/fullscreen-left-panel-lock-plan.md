@@ -213,6 +213,8 @@ pub(crate) struct FullscreenInfoPanelState {
   この条件を「呼び出し口の矩形をストリップの上端までに縮める」に替え、反応する帯・描く矩形・HUD の入力範囲で同じ結果を使う。残る高さが足りないときだけ出さない。
   ストリップ中は上バーの下からストリップ上端までを共通の矩形とし、取っ手で下バーを二重に引かない。
   ストリップが無いときは従来の座標を保つ。
+  下 HUD とストリップ中は、どちらも予約していなければ従来どおり呼び出し口を出さない。どちらかを予約中だけ帯を縮めて反対側を出し、固定表示中の側は左右ともバー・取っ手を出さない。
+  描いたバー・取っ手・高さ・帯は `NativePanelReachFrame` にまとめ、HUD は描画後に再計算せずその値を使う。
 - シークストリップを出していると、欄の下の端とストリップの左の端が重なる。右の固定と同じ今の作りで、この変更では直さない。
   実装後の画像で見せ、気になれば左右まとめて別の項目にする。
 - 動画の欄の中身は別ファイルへ移っても更新される。`reset_side_panel_session` は `left_panel_open` を閉じるだけで、固定に触れない。
@@ -274,6 +276,7 @@ pub(crate) struct FullscreenInfoPanelState {
    **これは §1.1211 が v6.6 に向けて先に直す** (統括の決定 2026-12-23)。判定は「見えていて、カーソルが欄の矩形の中」で §6 と同じ意味。
    §1.1148 は §1.1211 が入った master に合わせ、左の固定でも効くことをテストで確かめるだけにする。
 2. 動画: 右の欄を固定し、クリック表示とシークストリップを使っていると、左の欄の呼び出し口が出ない。
+   どちらかが予約中のときだけ反対側をストリップ上の帯へ出す。固定なしでは従来どおり隠し、固定表示側には出さない。
 3. 動画の音声モード: 項目が動画なので、右の固定が場所を取らない。
    観測: サブ PC の Claude (2026-12-23、master `bd7347080` の dev 版)。音声モードで右の鍵を押すと絵は閉じた鍵になるが、
    カーソルを離すと欄が消え、波形も狭くならない (2 回とも)。Z で動画へ戻すと欄は固定されて出て、もう一度音声モードにすると出ない。
@@ -350,6 +353,16 @@ pub(crate) struct FullscreenInfoPanelState {
 狭い窓で左を固定すると、画像の上で左側として効く範囲が狭くなる (幅 640 では 28)。
 
 ## 12. 段階 D・E の実装引き継ぎ (2026-12-23)
+
+第2回指摘の修正: 状態変更後の `refresh_video_layout_after_state_change` と描画後の突き合わせを分け、
+V・360 の入り／抜けでは新しい予約と orientation を1回の映像更新へ渡す。
+呼び出し口も描画済み snapshot を HUD と共有し、早期描画分岐では空にする。
+Esc の右幅は場面に依存せず、右固定・F11抑制・情報の有無だけで求める。
+追加テストは `left_panel_lock_native_motion_setters_refresh_reservation_before_draw`、
+`left_panel_lock_native_seek_hover_keeps_drawn_reach_until_next_frame`、
+`left_panel_lock_native_narrow_escape_uses_raw_right_lock_during_preview`、
+`left_panel_lock_native_strip_reach_fixed_side_matrix`、`left_panel_lock_native_early_branches_clear_drawn_reach`。
+コンパイル・テスト実行・PNG 生成は未実施。motion 試験は CPU overlay setter と共通矩形計算までで、GPU core 自体は実行していない。
 
 検収後の設計変更: タイル・移動プレビューでは左右とも予約を保つ。右の可視性・予約は master の分岐非依存に戻し、
 左の可視性だけを分岐で外した。Esc の固定判定は場面非依存。音楽の共通矩形の上下予約を復元し (VST 縮小の設定では右予約を0にしない)、

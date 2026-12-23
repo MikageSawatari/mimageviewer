@@ -3071,6 +3071,15 @@ struct NativeSidePanelFrame {
     reserved: [bool; 2],
 }
 
+#[derive(Clone, Copy, Default)]
+struct NativePanelReachFrame {
+    callouts: [bool; 2],
+    bars: [Option<egui::Rect>; 2],
+    handles: [Option<egui::Rect>; 2],
+    height: f32,
+    band: Option<egui::Rect>,
+}
+
 struct NativeEguiOverlayState {
     display_color_transform: Option<crate::video::NativeDisplayColorSnapshot>,
     #[cfg(feature = "test-script")]
@@ -3277,6 +3286,7 @@ struct NativeEguiOverlayState {
     right_panel_visible: bool,
     /// One decision shared by this logical draw, HUD regions and reservation reconciliation.
     side_panel_frame: NativeSidePanelFrame,
+    drawn_panel_reach: NativePanelReachFrame,
     jump_panel_visible: bool,
     /// App settings から同期される、上部バーと動画下部の固定状態。
     top_bar_locked: bool,
@@ -10419,14 +10429,17 @@ impl NativeRenderCore {
         current_frame: Option<&VideoFrame>,
     ) -> Result<(), String> {
         self.panorama_pose = panorama_pose;
-        self.commit_current_frame_orientation(current_frame)?;
+        let content = current_frame.map_or(self.surface_content, |frame| {
+            self.surface_content
+                .with_legacy_orientation(self.effective_orientation(frame.orientation))
+        });
         if let Some(overlay) = self.egui_overlay.as_mut() {
             overlay.set_panorama_pose(panorama_pose.map(|(pose, _)| pose));
         }
         self.sync_overlay_video_scale_state();
         // 360 / V は左右端を映像操作面として所有する。固定パネルの予約幅も同じ
         // mode snapshot で present 前に解放 / 復帰させ、1 frame の空白帯を残さない。
-        self.reconcile_info_panel_reservation()
+        self.refresh_video_layout_after_state_change(content)
     }
 
     pub fn set_video_zoom_state(
@@ -10438,7 +10451,7 @@ impl NativeRenderCore {
             overlay.set_video_zoom_scale(state.map(|state| state.scale()));
         }
         self.sync_overlay_video_scale_state();
-        self.reconcile_info_panel_reservation()
+        self.refresh_video_layout_after_state_change(self.surface_content)
     }
 
     pub(crate) fn video_scale_shortcut_label(&self) -> Option<String> {
@@ -10862,6 +10875,23 @@ impl NativeRenderCore {
             .map_or([false; 2], |o| o.side_panel_reservations());
     }
 
+    /// State mutation path: resolve current inputs before committing one transform.
+    fn refresh_video_layout_after_state_change(
+        &mut self,
+        content: VideoSurfaceContent,
+    ) -> Result<(), String> {
+        let reserved = self.video_side_panels_reserved;
+        self.resolve_side_panel_reservations(self.width);
+        // A 360 drag sends a pose every frame; commit only when the layout really changes.
+        if self.video_side_panels_reserved == reserved && self.surface_content == content {
+            return Ok(());
+        }
+        self.update_video_visual_transform_for_content(self.width, self.height, content)?;
+        self.surface_content = content;
+        Ok(())
+    }
+
+    /// Post-draw path: consume the exact decision adopted by the logical draw.
     fn reconcile_info_panel_reservation(&mut self) -> Result<(), String> {
         let reserved = self
             .egui_overlay
@@ -12523,6 +12553,7 @@ impl NativeEguiOverlayState {
             top_bar_visible: false,
             right_panel_visible: false,
             side_panel_frame: NativeSidePanelFrame::default(),
+            drawn_panel_reach: NativePanelReachFrame::default(),
             jump_panel_visible: false,
             top_bar_locked: false,
             chrome_projection: (
@@ -13920,6 +13951,7 @@ impl NativeEguiOverlayState {
             .native_touch
             .configure_panorama(self.panorama_pose.is_some());
         self.dirty |= changed || popup_closed || touch_changed;
+        self.adopt_side_panel_frame(self.width);
     }
 
     fn set_video_zoom_scale(&mut self, scale: Option<f32>) {
@@ -13927,6 +13959,7 @@ impl NativeEguiOverlayState {
             return;
         }
         self.video_zoom_scale = scale;
+        self.adopt_side_panel_frame(self.width);
         self.dirty = true;
     }
 
@@ -15138,7 +15171,6 @@ impl NativeEguiOverlayState {
         let top_bar_visible_flag = self.top_bar_drawn_visible;
         let right_panel_visible_flag = self.side_panel_frame.visible[1];
         let jump_panel_visible_flag = self.side_panel_frame.visible[0];
-        let (left_callout_visible, right_callout_visible) = self.side_panel_callout_visibility();
         let panel_chrome_visible = top_bar_visible_flag;
         let raw_seek_status_visible = self.seek_status_visible
             && !tile_overlay_visible
@@ -15265,25 +15297,14 @@ impl NativeEguiOverlayState {
 
         // ClickToShow callout は activation zone ではなく実際にクリックする UI なので、
         // 表示中の細い bar rect だけを HUD HWND region に含める。
-        for rect in native_panel_callout_hud_rects(
-            width_points,
-            self.side_panel_reach_height(),
-            left_callout_visible,
-            right_callout_visible,
-            self.vst3_panel_visible(),
-        )
-        .into_iter()
-        .flatten()
-        {
-            if let Some(rect) = native_reach_rect(rect, self.side_panel_reach_band()) {
-                regions.push(rect_to_px(rect));
-            }
+        for rect in self.drawn_panel_reach.bars.into_iter().flatten() {
+            regions.push(rect_to_px(rect));
         }
 
         // Phase 3 Step 3h: the handle itself is a HUD HWND input region. The
         // OS hit-test therefore routes touch to the HUD-owned widget stream;
         // presenter tap-zone geometry is not used to resolve the handle.
-        for rect in self.touch_panel_handle_rects().into_iter().flatten() {
+        for rect in self.drawn_panel_reach.handles.into_iter().flatten() {
             regions.push(rect_to_px(rect));
         }
 
@@ -15811,7 +15832,7 @@ impl NativeEguiOverlayState {
                 self.left_panel_locked
                     && !(self.chrome_projection.0.is_f11_fullscreen()
                         && self.chrome_projection.1.info),
-                self.right_panel_reserves_space(),
+                self.resolved_chrome().info_locked && self.metadata_available(),
             ],
         )
         .left
@@ -15880,8 +15901,46 @@ impl NativeEguiOverlayState {
         })
     }
 
+    fn strip_blocks_panel_reach(&self) -> bool {
+        self.bottom_hud_visible
+            && self.seek_strip.is_some()
+            && !self
+                .side_panel_frame
+                .reserved
+                .iter()
+                .any(|reserved| *reserved)
+    }
+
+    fn resolve_panel_reach_frame(&self) -> NativePanelReachFrame {
+        let (left, right) = self.side_panel_callout_visibility();
+        let height = self.side_panel_reach_height();
+        let band = self.side_panel_reach_band();
+        let width = self.width as f32 / self.pixels_per_point;
+        NativePanelReachFrame {
+            callouts: [left, right],
+            height,
+            band,
+            bars: native_panel_callout_hud_rects(
+                width,
+                height,
+                left,
+                right,
+                self.vst3_panel_visible(),
+            )
+            .map(|rect| rect.and_then(|rect| native_reach_rect(rect, band))),
+            handles: self.touch_panel_handle_rects(),
+        }
+    }
+
     fn side_panel_reach_band(&self) -> Option<egui::Rect> {
-        if !(self.bottom_hud_visible && self.seek_strip.is_some()) {
+        if !(self.bottom_hud_visible
+            && self.seek_strip.is_some()
+            && self
+                .side_panel_frame
+                .reserved
+                .iter()
+                .any(|reserved| *reserved))
+        {
             return None;
         }
         let size = egui::vec2(
@@ -15907,6 +15966,9 @@ impl NativeEguiOverlayState {
     }
 
     fn touch_panel_handle_rects(&self) -> [Option<egui::Rect>; 2] {
+        if self.strip_blocks_panel_reach() {
+            return [None; 2];
+        }
         let width = self.width as f32 / self.pixels_per_point;
         let height = self.side_panel_reach_height();
         let bottom_bar_height = self
@@ -15934,7 +15996,8 @@ impl NativeEguiOverlayState {
                     || self.navigation_preview.is_some(),
                 left_panel_open: self.left_panel_open.is_open()
                     || (self.side_panel_frame.reserved[0] && self.side_panel_frame.visible[0]),
-                right_panel_open: self.info_panel_open.is_open(),
+                right_panel_open: self.info_panel_open.is_open()
+                    || (self.side_panel_frame.reserved[1] && self.side_panel_frame.visible[1]),
                 right_panel_available: self.metadata_available(),
             },
         );
@@ -15947,7 +16010,9 @@ impl NativeEguiOverlayState {
 
     /// ClickToShow の最端 hover で表示する左右 callout。panel 本体の modal gate と揃える。
     fn side_panel_callout_visibility(&self) -> (bool, bool) {
-        if self.side_panels_suppressed_by_motion_view()
+        if self.audio_only
+            || self.strip_blocks_panel_reach()
+            || self.side_panels_suppressed_by_motion_view()
             || self.side_panel_mode.normalized() != FsSidePanelMode::ClickToShow
             || self.external_drag_in_progress
             || self.shortcut_help_open
@@ -15974,7 +16039,8 @@ impl NativeEguiOverlayState {
                 .unwrap_or(egui::Rect::NOTHING),
                 Some(pointer),
             );
-        let right = height >= 96.0
+        let right = !(self.side_panel_frame.reserved[1] && self.side_panel_frame.visible[1])
+            && height >= 96.0
             && self.metadata_available()
             && crate::ui_helpers::callout_hit(
                 native_reach_rect(
@@ -16299,8 +16365,9 @@ impl NativeEguiOverlayState {
         // Adopt this draw's HUD height before resolving reach geometry. The completed
         // draw and compute_hud_regions must not use different strip clipping heights.
         self.bottom_hud_visible = bar_visibility.bottom_hud_visible;
-        let (left_callout_visible, right_callout_visible) = self.side_panel_callout_visibility();
-        let touch_panel_handle_rects = self.touch_panel_handle_rects();
+        let panel_reach = self.resolve_panel_reach_frame();
+        let [left_callout_visible, right_callout_visible] = panel_reach.callouts;
+        let touch_panel_handle_rects = panel_reach.handles;
         let touch_panel_handles_visible = touch_panel_handle_rects.iter().any(Option::is_some);
         let panel_chrome_visible = bar_visibility.top_bar_visible;
         // normalize scanning 中は HUD/Toast が無くても progress UI を描く必要がある。
@@ -16526,8 +16593,9 @@ impl NativeEguiOverlayState {
         let bottom_front_regions = self.bottom_front_regions();
         let egui_run_t0 = Instant::now();
         let left_lock_effective = self.side_panel_frame.reserved[0];
-        let side_panel_reach_height = self.side_panel_reach_height();
-        let side_panel_reach_band = self.side_panel_reach_band();
+        let side_panel_reach_height = panel_reach.height;
+        let side_panel_reach_band = panel_reach.band;
+        let mut drawn_panel_reach = NativePanelReachFrame::default();
         let full_output = self.egui_ctx.run_ui(raw_input, |root_ui| {
             let ctx = root_ui.ctx();
             ctx.data_mut(|data| {
@@ -16560,6 +16628,7 @@ impl NativeEguiOverlayState {
             // painted afterwards, using the rectangles produced by this same pass.
             (|| {
                 draw_facts = NativeOverlayDrawFacts::default();
+                drawn_panel_reach = NativePanelReachFrame::default();
                 if !overlay_visible {
                     return;
                 }
@@ -16913,6 +16982,9 @@ impl NativeEguiOverlayState {
                     }
                 }
                 // Panel より後に描いて、開いている panel の端でも callout をクリック可能にする。
+                if !audio_only {
+                    drawn_panel_reach = panel_reach;
+                }
                 if left_callout_visible
                     && draw_native_panel_callout(
                         ctx,
@@ -17928,6 +18000,7 @@ impl NativeEguiOverlayState {
         self.top_bar_visible = top_bar_visible || side_panel_visible;
         self.right_panel_visible = right_panel_visible;
         self.jump_panel_visible = jump_panel_visible;
+        self.drawn_panel_reach = drawn_panel_reach;
         if self.left_panel_locked
             && commands
                 .iter()

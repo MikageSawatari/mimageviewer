@@ -190,6 +190,7 @@ fn left_panel_lock_native_opposite_mouse_callout_remains_reachable() {
     overlay.adopt_side_panel_frame(overlay.width);
     assert!(!overlay.side_panel_callout_visibility().0);
     overlay.info_panel_locked = false;
+    overlay.adopt_side_panel_frame(overlay.width);
     overlay.pointer_pos = Some(egui::pos2(1279.0, 300.0));
     assert!(overlay.side_panel_callout_visibility().1);
 }
@@ -476,6 +477,7 @@ fn strip_fixture() -> NativeEguiOverlayState {
         }),
         crate::video::seek_strip::SeekStripMaterialAvailability::Unknown,
     );
+    overlay.adopt_side_panel_frame(overlay.width);
     overlay
 }
 
@@ -679,4 +681,211 @@ fn left_panel_lock_native_escape_ignores_scene_when_lock_is_effective() {
         overlay.transient_left_open(),
         crate::ui_helpers::MetadataPanelOpenState::ByPointer
     );
+}
+
+#[test]
+fn left_panel_lock_native_motion_setters_refresh_reservation_before_draw() {
+    for locks in [[true, false], [false, true], [true, true]] {
+        for panorama in [false, true] {
+            let mut overlay = fixture();
+            overlay.left_panel_locked = locks[0];
+            overlay.info_panel_locked = locks[1];
+            draw(&mut overlay);
+            let normal = overlay.video_content_rect_points(1280.0, 720.0);
+            for active in [true, false] {
+                if panorama {
+                    overlay.set_panorama_pose(active.then_some(PanoPose::new(
+                        0.0,
+                        0.0,
+                        1.2,
+                        crate::panorama::PanoProjection::Perspective,
+                    )));
+                } else {
+                    overlay.set_video_zoom_scale(active.then_some(2.0));
+                }
+                // Exercise the real overlay setter, without another logical draw.
+                let reserved = overlay.side_panel_reservations();
+                assert_eq!(reserved, if active { [false; 2] } else { locks });
+                let mut layout = VideoVisualLayout::from(false);
+                layout.side_panels_reserved = reserved;
+                let target = compute_video_visual_target_rect(1280, 720, layout);
+                let expected = overlay.video_content_rect_points(1280.0, 720.0);
+                assert_eq!(target.x, expected.left());
+                assert_eq!(target.width, expected.width());
+                if !active {
+                    assert_eq!(expected, normal);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn left_panel_lock_native_narrow_escape_uses_raw_right_lock_during_preview() {
+    let mut overlay = fixture();
+    overlay.info_panel_locked = true;
+    overlay.resize_dimensions(800, 600);
+    overlay.left_panel_open = crate::ui_helpers::MetadataPanelOpenState::ByPointer;
+    for preview in [false, true] {
+        overlay.hover_preview_target_secs = preview.then_some(20.0);
+        assert!(!overlay.left_lock_effective());
+        let outcome = reduce_native_click_side_panel_escape(
+            FsSidePanelMode::ClickToShow,
+            false,
+            false,
+            overlay.transient_left_open(),
+            crate::ui_helpers::MetadataPanelOpenState::Closed,
+        )
+        .expect("Esc closes transient left panel");
+        assert_eq!(
+            outcome.left_panel_open,
+            crate::ui_helpers::MetadataPanelOpenState::Closed
+        );
+    }
+}
+
+#[test]
+fn left_panel_lock_native_strip_reach_fixed_side_matrix() {
+    for locks in [[false, false], [false, true], [true, false], [true, true]] {
+        let mut overlay = strip_fixture();
+        overlay.left_panel_locked = locks[0];
+        overlay.info_panel_locked = locks[1];
+        overlay.native_touch.show_chrome();
+        let expected = if locks.iter().any(|x| *x) {
+            [!locks[0], !locks[1]]
+        } else {
+            [false; 2]
+        };
+        for side in 0..2 {
+            overlay.pointer_pos = Some(egui::pos2(if side == 0 { 1.0 } else { 1279.0 }, 300.0));
+            for _ in 0..3 {
+                draw(&mut overlay);
+            }
+            let reach = overlay.drawn_panel_reach;
+            assert_eq!(reach.handles.map(|r| r.is_some()), expected);
+            assert_eq!(reach.bars[side].is_some(), expected[side]);
+            assert!(reach.bars[1 - side].is_none());
+        }
+    }
+}
+
+fn assert_reach_hud_matches_draw(overlay: &NativeEguiOverlayState) {
+    let regions = overlay.compute_hud_regions();
+    for side in 0..2 {
+        let reach = overlay.drawn_panel_reach;
+        let possible = native_reach_rect(
+            native_panel_callout_bar_rect(
+                overlay.width as f32 / overlay.pixels_per_point,
+                reach.height,
+                side == 0,
+            ),
+            reach.band,
+        );
+        if let Some(rect) = possible {
+            let ppp = overlay.pixels_per_point;
+            let claimed = regions.iter().any(|region| {
+                region.left == (rect.left() * ppp).round() as i32
+                    && region.top == (rect.top() * ppp).round() as i32
+                    && region.right == (rect.right() * ppp).round() as i32
+                    && region.bottom == (rect.bottom() * ppp).round() as i32
+            });
+            assert_eq!(
+                claimed,
+                reach.bars[side].is_some(),
+                "HUD callout ownership must match the draw"
+            );
+        }
+    }
+    for rect in overlay
+        .drawn_panel_reach
+        .bars
+        .into_iter()
+        .chain(overlay.drawn_panel_reach.handles)
+        .flatten()
+    {
+        let ppp = overlay.pixels_per_point;
+        assert!(
+            regions
+                .iter()
+                .any(|region| region.left == (rect.left() * ppp).round() as i32
+                    && region.top == (rect.top() * ppp).round() as i32
+                    && region.right == (rect.right() * ppp).round() as i32
+                    && region.bottom == (rect.bottom() * ppp).round() as i32)
+        );
+    }
+}
+
+#[test]
+fn left_panel_lock_native_seek_hover_keeps_drawn_reach_until_next_frame() {
+    let mut overlay = fixture();
+    overlay.left_panel_locked = false;
+    overlay.info_panel_locked = true;
+    overlay.native_touch.show_chrome();
+    for _ in 0..3 {
+        draw(&mut overlay);
+    }
+    let hit = overlay
+        .egui_ctx
+        .read_response(egui::Id::unique("native_video_seek_hit"))
+        .expect("actual seek widget")
+        .rect;
+    let pos = egui::pos2(hit.left() + 1.0, hit.center().y);
+    assert!(pos.x < crate::ui_helpers::PANEL_CALLOUT_HIT_PX);
+    overlay.pointer_pos = Some(pos);
+    overlay.pending_events.push(egui::Event::PointerMoved(pos));
+    let output = overlay.render_logical_once(false, true).unwrap();
+    assert!(
+        overlay.hover_preview_target_secs.is_some(),
+        "seek widget began preview in this draw"
+    );
+    assert!(overlay.drawn_panel_reach.bars[0].is_some());
+    assert!(overlay.drawn_panel_reach.handles[0].is_some());
+    assert_reach_hud_matches_draw(&overlay);
+    crate::egui_output::discard_headless_output(output.full_output);
+    let pos = egui::pos2(1.0, 300.0);
+    overlay.pointer_pos = Some(pos);
+    overlay.pending_events.push(egui::Event::PointerMoved(pos));
+    let output = overlay.render_logical_once(false, true).unwrap();
+    assert!(
+        overlay.hover_preview_target_secs.is_none(),
+        "seek widget ended preview in this draw"
+    );
+    assert_eq!(overlay.drawn_panel_reach.bars, [None; 2]);
+    assert_eq!(overlay.drawn_panel_reach.handles, [None; 2]);
+    assert_reach_hud_matches_draw(&overlay);
+    crate::egui_output::discard_headless_output(output.full_output);
+    draw(&mut overlay);
+    assert!(overlay.drawn_panel_reach.bars[0].is_some());
+    assert!(overlay.drawn_panel_reach.handles[0].is_some());
+    assert_reach_hud_matches_draw(&overlay);
+}
+
+#[test]
+fn left_panel_lock_native_early_branches_clear_drawn_reach() {
+    for branch in 0..3 {
+        let mut overlay = fixture();
+        overlay.left_panel_locked = false;
+        overlay.info_panel_locked = true;
+        overlay.native_touch.show_chrome();
+        overlay.pointer_pos = Some(egui::pos2(1.0, 300.0));
+        for _ in 0..3 {
+            draw(&mut overlay);
+        }
+        assert!(overlay.drawn_panel_reach.bars[0].is_some());
+        match branch {
+            0 => overlay.tile_overlay = Some(NativeOverlayTileOverlay::preparing()),
+            1 => {
+                overlay.navigation_preview = Some(NativeOverlayNavigationPreview {
+                    file_name: "next.mp4".into(),
+                    subtitle: String::new(),
+                    thumbnail: None,
+                })
+            }
+            _ => overlay.audio_only = true,
+        }
+        let output = overlay.render_logical_once(false, true).unwrap();
+        assert_eq!(overlay.drawn_panel_reach.bars, [None; 2]);
+        assert_eq!(overlay.drawn_panel_reach.handles, [None; 2]);
+        crate::egui_output::discard_headless_output(output.full_output);
+    }
 }
