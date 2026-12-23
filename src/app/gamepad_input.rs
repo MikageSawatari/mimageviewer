@@ -1,5 +1,19 @@
 mod physical;
 
+#[cfg(test)]
+mod standard_sort_entry_tests {
+    use super::*;
+
+    #[test]
+    fn folder_standard_sort_1206_gamepad_sort_entry_retains_color_after_scan_adoption() {
+        crate::app::folder_manual_filter_tests::assert_standard_sort_entry_retains_color(|app| {
+            app.apply_grid_picker_sort_choice(FolderSortChoice::Standard(
+                crate::settings::SortOrder::FileNameDesc,
+            ));
+        });
+    }
+}
+
 #[cfg(all(test, windows))]
 mod page_edit_920_tests {
     use super::*;

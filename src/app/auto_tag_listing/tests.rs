@@ -419,7 +419,9 @@ fn listing_refresh_1038_publication_keeps_applied_color_filter_and_confirmed_sco
     );
     assert_eq!(
         app.color_filter_scope_refresh_pending,
-        Some(VisibleSelectionPolicy::MetadataPublication)
+        Some(crate::app::color_filter::ColorFilterScopeRefresh::Fresh(
+            VisibleSelectionPolicy::MetadataPublication,
+        ))
     );
     assert_eq!(app.facet_content_category_counts(), [0, 0, 2, 0, 0]);
     app.auto_tag_listing_filter_changed();
@@ -427,7 +429,9 @@ fn listing_refresh_1038_publication_keeps_applied_color_filter_and_confirmed_sco
     assert!(app.color_filter.confirmed_large_scan_scope.is_none());
     assert_eq!(
         app.color_filter_scope_refresh_pending,
-        Some(VisibleSelectionPolicy::General)
+        Some(crate::app::color_filter::ColorFilterScopeRefresh::Fresh(
+            VisibleSelectionPolicy::General,
+        ))
     );
 }
 
@@ -464,13 +468,17 @@ fn listing_refresh_1038_publication_keeps_confirmation_until_explicit_filter_cha
     );
     assert_eq!(
         app.color_filter_scope_refresh_pending,
-        Some(VisibleSelectionPolicy::MetadataPublication)
+        Some(crate::app::color_filter::ColorFilterScopeRefresh::Fresh(
+            VisibleSelectionPolicy::MetadataPublication,
+        ))
     );
     app.auto_tag_listing_filter_changed();
     assert!(app.color_filter.confirmation.is_none());
     assert_eq!(
         app.color_filter_scope_refresh_pending,
-        Some(VisibleSelectionPolicy::General)
+        Some(crate::app::color_filter::ColorFilterScopeRefresh::Fresh(
+            VisibleSelectionPolicy::General,
+        ))
     );
 }
 
@@ -1288,7 +1296,9 @@ fn adopted_listing_color_followup_preserves_unselected_navigation() {
             app.poll_main_auto_tag_listing(&ctx);
             assert_eq!(
                 app.color_filter_scope_refresh_pending,
-                Some(VisibleSelectionPolicy::MetadataPublication)
+                Some(crate::app::color_filter::ColorFilterScopeRefresh::Fresh(
+                    VisibleSelectionPolicy::MetadataPublication,
+                ))
             );
             assert_eq!(app.current_grid_order(), (0..8).collect::<Vec<_>>());
             assert_eq!(app.selected, None);
@@ -1543,7 +1553,9 @@ fn listing_refresh_1038_explicit_filter_change_and_publication_color_scope() {
     assert!(app.color_filter.applied_scope_signature.is_none());
     assert_eq!(
         app.color_filter_scope_refresh_pending,
-        Some(VisibleSelectionPolicy::General)
+        Some(crate::app::color_filter::ColorFilterScopeRefresh::Fresh(
+            VisibleSelectionPolicy::General,
+        ))
     );
     app.color_filter_scope_refresh_pending = None;
     app.color_filter.applied_scope_signature = Some(18);
@@ -1558,7 +1570,9 @@ fn listing_refresh_1038_explicit_filter_change_and_publication_color_scope() {
     assert_eq!(app.color_filter.applied_scope_signature, Some(18));
     assert_eq!(
         app.color_filter_scope_refresh_pending,
-        Some(VisibleSelectionPolicy::MetadataPublication)
+        Some(crate::app::color_filter::ColorFilterScopeRefresh::Fresh(
+            VisibleSelectionPolicy::MetadataPublication,
+        ))
     );
 }
 
