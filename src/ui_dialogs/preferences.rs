@@ -1064,37 +1064,21 @@ pub(crate) use operation_customize::OperationCustomizeTab;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OperationAssignmentTab {
     Keyboard,
+    #[cfg(test)]
     RingPad,
+    #[cfg(test)]
     MouseButtons,
     MouseGesture,
-}
-
-impl OperationAssignmentTab {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Keyboard => "キー",
-            Self::RingPad => "リング/パッド",
-            Self::MouseButtons => "マウスボタン",
-            Self::MouseGesture => "マウス",
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum OperationAssignmentTarget {
     Key(crate::keymap::KeyAction),
     Chord(crate::keymap::Chord),
+    #[cfg(test)]
     Ring {
         context: RingShortcutContext,
         action: RingActionId,
-    },
-    RingSlot {
-        context: RingShortcutContext,
-        direction: RingDirection,
-    },
-    MouseButton {
-        context: RingShortcutContext,
-        slot: MouseButtonSlot,
     },
     MouseGesture {
         context: RightDragContext,
@@ -1148,6 +1132,7 @@ pub(super) fn operation_keyboard_context_filter_matches(
     context == filter
 }
 
+#[cfg(test)]
 pub(super) fn operation_keyboard_context_filter_for_context(
     context: crate::keymap::KeyContext,
 ) -> Option<crate::keymap::KeyContext> {
@@ -4923,6 +4908,7 @@ impl App {
                     panel_size,
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
+                        ui.set_min_size(panel_size);
                         ui.set_max_size(panel_size);
                         ui.spacing_mut().scroll = pref_panel_scroll_style();
                         draw_operation_customize_page(ui, state, keyboard_capture_blocked);

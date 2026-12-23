@@ -255,7 +255,7 @@ pub fn record(state: &mut PreferencesState, action: RingActionId, index: Option<
 }
 fn right(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
     let input = state.operation_view.input.clone();
-    ui.heading(input.label());
+    ui.heading(input.title());
     match input {
         Input::Fixed => {
             ui.small("固定のボタンは既定動作を使います。X+方向は右ドラッグのリングと共通です。");
@@ -375,8 +375,12 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
     } else {
         "まとめて設定する操作を選ぶ".into()
     });
-    if let Some(value) = candidates::draw(ui, state, screen, &input, Some(&current.action), inherit)
-    {
+    let selected = if state.operation_view.input_screen.is_none() {
+        common.as_ref()
+    } else {
+        Some(&current.action)
+    };
+    if let Some(value) = candidates::draw(ui, state, screen, &input, selected, inherit) {
         if let Some(screen) = state.operation_view.input_screen {
             model::write(&mut state.settings.ring_shortcuts, screen, &input, value);
         } else if let Some(action) = value {

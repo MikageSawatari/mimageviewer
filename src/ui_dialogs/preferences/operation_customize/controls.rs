@@ -75,7 +75,7 @@ pub(crate) fn page_right_drag_modes(ui: &mut egui::Ui, state: &mut PreferencesSt
             "ファイル上で右ドラッグを始めたとき、そのファイルを選択",
         );
     });
-    ui.small("グリッドの空き位置から右ドラッグを始めた場合は、現在の選択を維持します。");
+    ui.small("一覧の空き位置から右ドラッグを始めた場合は、現在の選択を維持します。");
     ui.small("画像または動画で「何もしない」と右ドラッグの「未使用」を組み合わせると、短い右クリックには反応しません。長押しメニューは維持されます。");
 }
 
@@ -576,6 +576,7 @@ pub(crate) fn command_overview_rows_with_overrides(
     rows
 }
 
+#[cfg(test)]
 pub(crate) fn ring_context_matches_key_context(
     context: RingShortcutContext,
     filter: Option<crate::keymap::KeyContext>,
@@ -610,6 +611,7 @@ pub(crate) fn contextual_key_action_label(action: KeyAction) -> String {
     )
 }
 
+#[cfg(test)]
 pub(crate) fn chord_assignment_candidate_label(
     action: KeyAction,
     context_filter: Option<KeyContext>,
@@ -678,12 +680,14 @@ pub(crate) fn ring_action_detail_label(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn ring_binding_for_key_action(
     action: KeyAction,
 ) -> Option<(RingShortcutContext, RingActionId)> {
     ring_bindings_for_key_action(action).into_iter().next()
 }
 
+#[cfg(test)]
 pub(crate) fn ring_action_has_key_action(
     context: RingShortcutContext,
     action: &RingActionId,
@@ -698,6 +702,7 @@ pub(crate) fn ring_action_has_key_action(
         })
 }
 
+#[cfg(test)]
 pub(crate) fn contextual_assignment_labels(
     labels: Vec<String>,
     context: RingShortcutContext,
@@ -1044,6 +1049,7 @@ pub(crate) fn mouse_gesture_duplicate_label(
         })
 }
 
+#[cfg(test)]
 pub(crate) fn operation_assignment_tab_enabled(
     target: &OperationAssignmentTarget,
     tab: OperationAssignmentTab,
@@ -1067,16 +1073,13 @@ pub(crate) fn operation_assignment_tab_enabled(
             }
             OperationAssignmentTab::RingPad | OperationAssignmentTab::MouseGesture => true,
         },
-        OperationAssignmentTarget::RingSlot { .. } => tab != OperationAssignmentTab::Keyboard,
-        OperationAssignmentTarget::MouseButton { .. } => {
-            tab == OperationAssignmentTab::MouseButtons
-        }
         OperationAssignmentTarget::MouseGesture { .. } => {
             tab == OperationAssignmentTab::MouseGesture
         }
     }
 }
 
+#[cfg(test)]
 pub(crate) fn draw_command_context_assignment(
     ui: &mut egui::Ui,
     action: KeyAction,
@@ -1121,6 +1124,7 @@ pub(crate) fn key_assignment_context_filters() -> [Option<KeyContext>; 9] {
     ]
 }
 
+#[cfg(test)]
 pub(crate) fn assign_chord_to_action_editor(
     state: &mut PreferencesState,
     keymap: &Keymap,
@@ -1160,20 +1164,6 @@ pub(crate) fn assign_chord_to_action_editor(
         state.command_chord_inputs[slot]
     ));
     state.command_edit_error = None;
-}
-
-pub(crate) fn operation_assignment_editor_context(
-    target: &OperationAssignmentTarget,
-) -> Option<RingShortcutContext> {
-    match target {
-        OperationAssignmentTarget::Ring { context, .. }
-        | OperationAssignmentTarget::RingSlot { context, .. } => Some(*context),
-        OperationAssignmentTarget::MouseButton { context, .. } => Some(*context),
-        OperationAssignmentTarget::MouseGesture { context, .. } => {
-            Some(context.gesture_action_context())
-        }
-        OperationAssignmentTarget::Key(_) | OperationAssignmentTarget::Chord(_) => None,
-    }
 }
 
 pub(crate) fn open_operation_assignment_editor(
@@ -1847,6 +1837,7 @@ pub(crate) fn open_command_editor_dialog(
     );
 }
 
+#[cfg(test)]
 pub(crate) fn push_unique_label(labels: &mut Vec<String>, label: String) {
     if !labels.contains(&label) {
         labels.push(label);
@@ -1863,6 +1854,7 @@ pub(crate) fn right_drag_context_for_ring_context(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn ring_assignment_labels(
     settings: &RingShortcutSettings,
     context: RingShortcutContext,
@@ -1887,6 +1879,7 @@ pub(crate) fn ring_assignment_labels(
         .collect()
 }
 
+#[cfg(test)]
 pub(crate) fn gamepad_ring_assignment_labels(
     settings: &RingShortcutSettings,
     gamepad_enabled: bool,
@@ -1911,6 +1904,7 @@ pub(crate) fn gamepad_ring_assignment_labels(
         .collect()
 }
 
+#[cfg(test)]
 pub(crate) fn mouse_assignment_labels(
     settings: &RingShortcutSettings,
     context: RingShortcutContext,
@@ -1953,6 +1947,7 @@ pub(crate) fn mouse_assignment_labels(
     labels
 }
 
+#[cfg(test)]
 pub(crate) fn effective_mouse_button_action(
     action: &RingActionId,
     context: RingShortcutContext,
@@ -2437,15 +2432,8 @@ pub(crate) fn set_single_command_chord_input(state: &mut PreferencesState, label
     state.command_edit_error = None;
 }
 
-pub(crate) fn assignment_values(ui: &mut egui::Ui, values: &[String], column_width: f32) {
-    assignment_values_with_measured_width(
-        ui,
-        values,
-        column_width.max(assignment_values_width(ui, values)),
-    );
-}
-
 /// The command list already measured every row to obtain the shared column width.
+#[cfg(test)]
 pub(crate) fn assignment_values_with_measured_width(
     ui: &mut egui::Ui,
     values: &[String],
@@ -2622,6 +2610,7 @@ pub(crate) fn is_win32_modifier_key(virtual_key: u32) -> bool {
     matches!(virtual_key, 0x10 | 0x11 | 0x12 | 0xA0..=0xA5)
 }
 
+#[cfg(test)]
 pub(crate) fn command_action_matches_filter(action: KeyAction, filter: &str) -> bool {
     operation_text_matches_filter(
         &compact_key_action_label(action),
@@ -2638,6 +2627,7 @@ pub(crate) fn command_action_matches_filter(action: KeyAction, filter: &str) -> 
     )
 }
 
+#[cfg(test)]
 pub(crate) fn operation_text_matches_filter(
     label: &str,
     description: &str,
@@ -2653,6 +2643,7 @@ pub(crate) fn operation_text_matches_filter(
         || context.to_ascii_lowercase().contains(&filter)
 }
 
+#[cfg(test)]
 pub(crate) fn command_key_labels_match_filter(labels: &[String], filter: &str) -> bool {
     let filter = filter.trim().to_ascii_lowercase();
     if filter.is_empty() {
@@ -2663,6 +2654,7 @@ pub(crate) fn command_key_labels_match_filter(labels: &[String], filter: &str) -
         .any(|label| label.to_ascii_lowercase().contains(&filter))
 }
 
+#[cfg(test)]
 pub(crate) fn conflicted_actions(conflicts: &[BindingConflict]) -> HashSet<KeyAction> {
     let mut actions = HashSet::new();
     for conflict in conflicts {
@@ -2928,19 +2920,6 @@ pub(crate) fn gamepad_dpad_preview(ui: &mut egui::Ui, context: RingShortcutConte
             gamepad_button_label(ui, "↓", "下", gamepad_direction_tooltip(context, "下"));
             ui.end_row();
         });
-}
-
-pub(crate) fn direction_short_label(direction: RingDirection) -> &'static str {
-    match direction {
-        RingDirection::Up => "↑",
-        RingDirection::UpRight => "↗",
-        RingDirection::Right => "→",
-        RingDirection::DownRight => "↘",
-        RingDirection::Down => "↓",
-        RingDirection::DownLeft => "↙",
-        RingDirection::Left => "←",
-        RingDirection::UpLeft => "↖",
-    }
 }
 
 pub(crate) fn gamepad_direction_tooltip(

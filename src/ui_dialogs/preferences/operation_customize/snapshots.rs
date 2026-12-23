@@ -222,6 +222,7 @@ impl OperationCustomizeSnapshot {
                     panel_size,
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
+                        ui.set_min_size(panel_size);
                         ui.set_max_size(panel_size);
                         draw(ui, &mut self.state, true);
                     },

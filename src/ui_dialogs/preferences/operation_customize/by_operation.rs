@@ -362,6 +362,41 @@ pub(super) fn select_targets(state: &mut PreferencesState, target: &Target) {
 }
 pub(in crate::ui_dialogs::preferences) fn filters(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.horizontal_top(|ui| {
+        let clear_width = candidates::combo_width(ui, "クリア");
+        let key_width = 150.0;
+        let search_width = (ui.available_width()
+            - key_width
+            - clear_width
+            - ui.spacing().item_spacing.x * 2.0
+            - 8.0)
+            .max(40.0);
+        let r = filter_slot(ui, search_width, |ui| {
+            crate::ime_focus::add_singleline(ui, &mut state.command_filter, None, |e| {
+                e.desired_width(search_width).hint_text("操作の名前で検索")
+            })
+        })
+        .inner;
+        access(&r, "操作を検索");
+        let r = filter_slot(ui, key_width, |ui| {
+            crate::ime_focus::add_singleline(ui, &mut state.command_key_filter, None, |e| {
+                e.desired_width(key_width).hint_text("キーで絞り込む")
+            })
+        })
+        .inner;
+        access(&r, "キーで絞り込む");
+        if filter_slot(ui, clear_width, |ui| ui.button("クリア"))
+            .inner
+            .clicked()
+        {
+            state.command_filter.clear();
+            state.command_key_filter.clear();
+            state.operation_view.filter_screen = None;
+            state.operation_view.category.clear();
+            state.operation_view.input_filter = 0;
+            state.command_assignment_filter = CommandAssignmentFilter::All;
+        }
+    });
+    ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let names = [
             "すべて",
@@ -376,7 +411,6 @@ pub(in crate::ui_dialogs::preferences) fn filters(ui: &mut egui::Ui, state: &mut
             .map(|s| candidates::combo_width(ui, &format!("画面: {}", s.label())))
             .fold(candidates::combo_width(ui, "画面: すべて"), f32::max);
         let iw = candidates::combo_width(ui, "入力: ジェスチャあり");
-        let cw = candidates::category_width(ui);
         let text_width = |text: &str| {
             ui.painter()
                 .layout_no_wrap(
@@ -391,23 +425,6 @@ pub(in crate::ui_dialogs::preferences) fn filters(ui: &mut egui::Ui, state: &mut
             + ui.spacing().icon_width
             + ui.spacing().icon_spacing
             + 12.0;
-        let clear_width = text_width("クリア") + ui.spacing().button_padding.x * 2.0 + 8.0;
-        let flexible =
-            (ui.available_width() - sw - iw - cw - aw - clear_width - 24.0 - 16.0).max(0.0);
-        let r = filter_slot(ui, flexible * 0.7, |ui| {
-            crate::ime_focus::add_singleline(ui, &mut state.command_filter, None, |e| {
-                e.desired_width(flexible * 0.7).hint_text("検索")
-            })
-        })
-        .inner;
-        access(&r, "操作を検索");
-        let r = filter_slot(ui, flexible * 0.3, |ui| {
-            crate::ime_focus::add_singleline(ui, &mut state.command_key_filter, None, |e| {
-                e.desired_width(flexible * 0.3).hint_text("キー")
-            })
-        })
-        .inner;
-        access(&r, "キーで絞り込む");
         let c = filter_slot(ui, sw, |ui| {
             egui::ComboBox::from_id_salt("assignment_screen_filter")
                 .width(sw)
@@ -462,17 +479,6 @@ pub(in crate::ui_dialogs::preferences) fn filters(ui: &mut egui::Ui, state: &mut
             } else {
                 CommandAssignmentFilter::All
             };
-        }
-        if filter_slot(ui, clear_width, |ui| ui.button("クリア"))
-            .inner
-            .clicked()
-        {
-            state.command_filter.clear();
-            state.command_key_filter.clear();
-            state.operation_view.filter_screen = None;
-            state.operation_view.category.clear();
-            state.operation_view.input_filter = 0;
-            state.command_assignment_filter = CommandAssignmentFilter::All;
         }
     });
 }

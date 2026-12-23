@@ -88,7 +88,7 @@ pub(crate) fn confirmation(ui: &mut egui::Ui, state: &mut PreferencesState) {
     };
     ui.heading(format!(
         "{}{}",
-        p.input.label(),
+        p.input.title(),
         if p.grouped {
             "をまとめて設定しますか"
         } else {
@@ -101,7 +101,7 @@ pub(crate) fn confirmation(ui: &mut egui::Ui, state: &mut PreferencesState) {
         .max_height(height)
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            table_header(ui, &[("画面", 0.18), ("今の操作", 0.41), ("変更後", 0.41)]);
+            table_header(ui, &[("画面", 0.18), ("今の操作", 0.34), ("変更後", 0.48)]);
             for (i, c) in p.changes.iter().enumerate() {
                 let before = c.before.label_for_context(route::legacy_context(c.screen));
                 let after = c.after.label_for_context(route::legacy_context(c.screen));
@@ -113,8 +113,8 @@ pub(crate) fn confirmation(ui: &mut egui::Ui, state: &mut PreferencesState) {
                     i % 2 == 1,
                     &[
                         Cell::new(c.screen.label(), 0.18),
-                        Cell::new(before, 0.41),
-                        Cell::new(after, 0.41),
+                        Cell::new(before, 0.34),
+                        Cell::new(after, 0.48),
                     ],
                 );
             }
@@ -127,7 +127,7 @@ pub(crate) fn confirmation(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 )
                 .action;
                 let before = before.label_for_context(route::legacy_context(*screen));
-                let unchanged = format!("変わりません ({reason})");
+                let unchanged = format!("変わりません ({})", reason.short());
                 table_row(
                     ui,
                     ("unchanged", i),
@@ -136,10 +136,16 @@ pub(crate) fn confirmation(ui: &mut egui::Ui, state: &mut PreferencesState) {
                     i % 2 == 1,
                     &[
                         Cell::new(screen.label(), 0.18),
-                        Cell::new(before, 0.41),
-                        Cell::new(&unchanged, 0.41).kind(CellKind::Weak),
+                        Cell::new(before, 0.34),
+                        Cell::new(&unchanged, 0.48).kind(CellKind::Weak),
                     ],
-                );
+                )
+                .on_hover_text(format!(
+                    "{}: {} / {}",
+                    screen.label(),
+                    before,
+                    reason.full()
+                ));
             }
             if !p.inherited.is_empty() {
                 ui.label(format!(
@@ -517,7 +523,15 @@ pub(crate) fn footer(ui: &mut egui::Ui, state: &mut PreferencesState) {
     }
     if matches!(input, Input::Button(_) | Input::Ring(_) | Input::Gesture(_)) {
         if ui
-            .button(format!("{}を全部の画面で既定に戻す", input.label()))
+            .button(format!(
+                "{}{}を全部の画面で既定に戻す",
+                input.title(),
+                if matches!(input, Input::Gesture(_)) {
+                    " "
+                } else {
+                    ""
+                }
+            ))
             .clicked()
         {
             model::reset_input(

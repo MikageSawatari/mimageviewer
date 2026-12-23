@@ -337,10 +337,12 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
             &mut state.operation_view.candidate_category,
             "key_candidate_category",
         );
-        let label = ui.label("場所:");
         let combo = egui::ComboBox::from_id_salt("key_candidate_context")
-            .selected_text(operation_keyboard_context_filter_label(
-                state.operation_assignment_keyboard_context,
+            .selected_text(format!(
+                "場所: {}",
+                operation_keyboard_context_filter_label(
+                    state.operation_assignment_keyboard_context
+                )
             ))
             .show_ui(ui, |ui| {
                 for c in controls::key_assignment_context_filters() {
@@ -351,8 +353,7 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
                     );
                 }
             })
-            .response
-            .labelled_by(label.id);
+            .response;
         crate::ui_helpers::set_accessibility_label_with(&combo, || {
             "キーを割り当てる場所".to_owned()
         });

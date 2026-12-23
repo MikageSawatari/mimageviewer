@@ -110,7 +110,7 @@
 
 ## 図に合わせた配置の更新
 
-- 操作側の絞り込みは検索・キー・画面・分類・入力・割り当てあり・クリアの1行。
+- 操作側の絞り込みは1行目が検索・キー・クリア、2行目が画面・分類・入力・割り当てあり。
   キーの保存場所の選択をここから除き、実行できる画面で絞る。保存場所は行のhoverとキー編集に示す。
 - 操作行は全面で選択し、縞と選択色を付ける。編集はキー・ボタン・ジェスチャ・リングの4行。
   追加はキーの編集欄と、ボタン・形・方向の各メニューへ移す。入れ替えの確認中は編集欄を確認表に差し替える。
@@ -142,7 +142,7 @@
 
 ## 残りの配置と名前の調整 (fixB-4)
 
-- 分類欄は「分類: 本とコレクション」のgalleyから幅を取る。操作側の画面・入力も省略しない幅を取り、検索とキー欄が残りを使う。
+- 分類欄は「分類: 本とコレクション」のgalleyから幅を取る。操作側の検索は1行目の残り幅、キーは150、クリアは右端。画面・入力・分類は2行目で省略しない幅を取る。
   絞り込みと候補検索の部品は同じ高さの領域で縦中央にそろえる。
 - セルは文字・弱い文字・右寄せの弱い文字・個別のキー枠を型で指定する。場所や条件も補助文として別に渡す。
   選択中は補助文と枠線もselectionの文字色を使う。見出しはstrongの色と下線で区別する。
@@ -164,3 +164,37 @@
 - このツリーのCargo.lockはegui / egui_kittest 0.38.0、kittest 0.5.0。検査のContextは`global_style()`を使う。
   vendor/egui、vendor/epaintとregistryの該当版で、Context・Ui・Galley・ScrollArea・HarnessBuilder・Harness・Nodeとラベル検索のマクロが持つ定義と引数を照合する。
   APIのソース照合は、未実行のコンパイル・テストの代わりにはしない。
+
+## 現在の画像との差分を直す変更
+
+- 絞り込みは2行。案内は「操作の名前で検索」「キーで絞り込む」。案内と選択値のgalleyが省略されない検査を残す。
+- タブ本文は製品と撮影用の両方で必要な高さを必ず確保する。確認枠は内容の高さを使い、OK・キャンセルは確認の前後で移動しない。両タブ・小さい窓・200%の検査を追加する。
+- まとめる行の候補の現在値はcommonを使う。異なる場合は選択なし、すべてなしの場合は「なし」が現在値。3通りの表示と、画像と同じ候補を選び直した場合の一括適用を検査する。
+- 確認の列比率は0.18 / 0.34 / 0.48。変更しない理由は型で保持し、短い確認専用文と全文hoverを分ける。候補の理由は変更しない。Unavailableの11種類と同じ操作の計12種類について省略を検査する。
+- 右の見出し・確認・既定復帰では「ジェスチャ 形」と表示する。左一覧と操作側の値は形だけ。キー候補の場所は欄の内側に前置きを含め、説明は「一覧の空き位置から」にそろえる。
+
+### 旧コードの調査と保持する検査
+
+指定された関数は3b249d3f7のpages.rs / preferences.rsで定義と呼び出しを照合した。保存形式と割り当ての実行経路は変更しない。
+
+| 対象 | 新画面の移行先・今回の扱い |
+|---|---|
+| operation_assignment_editor_context | Keyの場所はaction.context、入力の場所はView.input_screenから取る。参照がないため削除 |
+| assignment_values | 操作一覧のCellKind::Keysと編集欄の個別キー枠。未使用の入口だけ削除 |
+| direction_short_label | リングの3×3とRingDirection.label。参照がない旧短縮関数を削除 |
+| OperationAssignmentTab.label | 3つの新タブと固定の4入力行。旧labelを削除 |
+| RingSlot / MouseButton | View.inputとinput_screenが編集先を持つ。旧targetの未使用variantを削除 |
+| ring_context_matches_key_context / ring_action_has_key_action / contextual_assignment_labels | 新一覧のrouteによるscreen絞り込み・行統合・画面別の値。旧一覧との比較計算としてcfg(test)へ |
+| ring_assignment_labels / gamepad_ring_assignment_labels / mouse_assignment_labels / effective_mouse_button_action / push_unique_label | by_operationのInputGroupとmodel.resolved。旧比較計算としてcfg(test)へ |
+| command_action_matches_filter / operation_text_matches_filter / command_key_labels_match_filter / conflicted_actions | 新一覧の検索・キー・重なりフィルター。旧計算を使う比較検査のためcfg(test)へ |
+| chord_assignment_candidate_label / operation_keyboard_context_filter_for_context | 新候補の操作名・場所の別セル。複数script場所の既存検査が使うためcfg(test)へ |
+| ring_binding_for_key_action / operation_assignment_tab_enabled | 新編集のassigned_route.selectableによる入力別の可否。旧可否の既存検査のためcfg(test)へ |
+| draw_command_context_assignment / assign_chord_to_action_editor | 新入力側の現在値一覧・候補行・3枠編集。旧文脈表示と選択の既存検査が使うためcfg(test)へ |
+| assignment_values_with_measured_width | 新しい個別キー枠。既存の文字幅検査が旧描画を直接使うためcfg(test)に保持。新描画への完全な書換えは未完了 |
+| RingPad / MouseButtons / Ring | 旧可否検査で構築する値をcfg(test)に保持 |
+| raw_overridden_actions | 新一覧には上書き状態の独立した表示がない。通知の移行先を確かめられないため削除しない |
+| chord_assignment_candidate_status | 新候補には割り当て済み・空き・置換必要の3状態の案内がない。削除しない |
+| command_conflict_summary / open_command_editor_dialog | 個別キーの競合表示は残るが、全競合一覧と相手への移動の移行先がないため削除しない |
+| natural_operation_label_cmp | 新一覧と候補の自然順ソートを確認できないため削除しない |
+
+テストの削除は0件。旧計算と新画面の比較検査は保持し、旧描画だけを直接調べる検査の全移行は未完了。警告を隠すためのallowは追加しない。

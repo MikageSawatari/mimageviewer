@@ -6,6 +6,259 @@ fn state() -> PreferencesState {
     super::super::tests::preferences_state_for_test(&Settings::default())
 }
 
+#[test]
+fn gesture_heading_confirmation_and_reset_identify_input_kind() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.operation_tab = OperationCustomizeTab::Input;
+    s.operation_view.input = Input::Gesture(vec![D::Left, D::Down]);
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1400.0, 1600.0))
+        .build_ui_state(
+            |ui, s| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 1200.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| draw(ui, s, true),
+                );
+                footer(ui, s);
+            },
+            s,
+        );
+    h.run();
+    h.get_by_label("ジェスチャ ←↓");
+    h.get_by_label("ジェスチャ ←↓ を全部の画面で既定に戻す");
+    let s = h.state_mut();
+    s.operation_view.pending = Some(model::Proposal::new(
+        &s.settings.ring_shortcuts,
+        s.operation_view.input.clone(),
+        RingActionId::MinimizeWindow,
+        model::PRIMARY,
+        ALL_SCREENS,
+        true,
+    ));
+    h.run();
+    h.get_by_label("ジェスチャ ←↓をまとめて設定しますか");
+}
+
+#[test]
+fn grouped_candidates_use_common_value_and_assign_image_candidate_to_all_screens() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    for case in 0..3 {
+        let mut s = state();
+        s.operation_tab = OperationCustomizeTab::Input;
+        s.assignment_screens = ALL_SCREENS;
+        s.operation_view.input = Input::Ring(RingDirection::Up);
+        s.operation_view.candidate_search = "最小化".into();
+        for &screen in model::PRIMARY {
+            let action = if case == 2 {
+                RingActionId::None
+            } else if case == 0 && screen == Screen::Grid {
+                RingActionId::None
+            } else if case == 0 && screen == Screen::Video {
+                RingActionId::QuitApplication
+            } else {
+                RingActionId::MinimizeWindow
+            };
+            model::write(
+                &mut s.settings.ring_shortcuts,
+                screen,
+                &Input::Ring(RingDirection::Up),
+                Some(action),
+            );
+        }
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1400.0, 1800.0))
+            .build_ui_state(|ui, s| by_input::draw(ui, s, true), s);
+        h.run();
+        let selected = h
+            .query_all_by_label_contains("まとめて割り当てる:")
+            .filter(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
+            .count();
+        assert_eq!(selected, if case == 0 { 0 } else { 1 });
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, 1800.0),
+                )),
+                ..Default::default()
+            },
+            |ui| by_input::draw(ui, h.state_mut(), true),
+        );
+        let marked: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|s| {
+                if let egui::Shape::Text(t) = &s.shape {
+                    t.galley
+                        .text()
+                        .starts_with("今の設定:")
+                        .then(|| t.galley.text().to_owned())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        match case {
+            0 => assert!(marked.is_empty()),
+            1 => assert_eq!(
+                marked,
+                vec![format!(
+                    "今の設定: {}",
+                    RingActionId::MinimizeWindow
+                        .label_for_context(RingShortcutContext::ImageFullscreen)
+                )]
+            ),
+            _ => assert_eq!(marked, vec!["今の設定: なし"]),
+        }
+        out.drop_without_applying_deltas();
+        if case == 0 {
+            let label = RingActionId::MinimizeWindow
+                .label_for_context(RingShortcutContext::ImageFullscreen);
+            h.get_by_label(&format!("まとめて割り当てる: {label}"))
+                .click();
+            h.run();
+            assert!(h.state().operation_view.pending.is_some());
+            h.get_by_label("変更する").click();
+            h.run();
+            for &screen in model::PRIMARY {
+                assert_eq!(
+                    model::resolved(
+                        &h.state().settings.ring_shortcuts,
+                        screen,
+                        &Input::Ring(RingDirection::Up),
+                        ALL_SCREENS
+                    )
+                    .action,
+                    RingActionId::MinimizeWindow
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn confirmation_does_not_move_dialog_footer_in_either_tab() {
+    use egui_kittest::kittest::Queryable;
+    for tab in [
+        OperationCustomizeTab::Commands,
+        OperationCustomizeTab::Input,
+    ] {
+        for (size, scale) in [
+            (egui::vec2(1093.0, 614.0), 1.0),
+            (egui::vec2(960.0, 540.0), 2.0),
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            app.show_operation_customize = true;
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(size)
+                .with_pixels_per_point(scale)
+                .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+            h.run();
+            {
+                let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+                s.operation_tab = tab;
+                pending_back_assignment(s);
+                s.operation_view.pending = None;
+            }
+            h.run();
+            let before = [
+                h.get_by_label("  OK  ").rect(),
+                h.get_by_label("キャンセル").rect(),
+            ];
+            pending_back_assignment(h.state_mut().operation_customize_state.as_mut().unwrap());
+            h.run();
+            assert_eq!(
+                before,
+                [
+                    h.get_by_label("  OK  ").rect(),
+                    h.get_by_label("キャンセル").rect()
+                ]
+            );
+            h.get_by_label("やめる").click();
+            h.run();
+            assert_eq!(
+                before,
+                [
+                    h.get_by_label("  OK  ").rect(),
+                    h.get_by_label("キャンセル").rect()
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn all_unchanged_reasons_fit_confirmation_column_at_default_width() {
+    use route::Unavailable::*;
+    let reasons = [
+        Hold,
+        WrongScreen(Screen::Video),
+        EditingSafety,
+        Editing,
+        PageOverview,
+        KeyOnly,
+        Unconnected,
+        Unknown,
+        EditRing,
+        EditCommon,
+        NotForEditing,
+    ];
+    let mut s = state();
+    pending_back_assignment(&mut s);
+    let p = s.operation_view.pending.as_mut().unwrap();
+    p.changes.clear();
+    p.unchanged = std::iter::once((Screen::Grid, model::UnchangedReason::Same))
+        .chain(
+            reasons
+                .into_iter()
+                .map(|r| (Screen::Grid, model::UnchangedReason::Unavailable(r))),
+        )
+        .collect();
+    let ctx = egui::Context::default();
+    crate::ui_fonts::configure_fonts(&ctx);
+    let output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(584.0, 1200.0),
+            )),
+            ..Default::default()
+        },
+        |ui| confirmation(ui, &mut s),
+    );
+    let labels: Vec<_> = s
+        .operation_view
+        .pending
+        .as_ref()
+        .unwrap()
+        .unchanged
+        .iter()
+        .map(|(_, r)| format!("変わりません ({})", r.short()))
+        .collect();
+    for label in labels {
+        let t = output
+            .shapes
+            .iter()
+            .find_map(|s| {
+                if let egui::Shape::Text(t) = &s.shape {
+                    (t.galley.text() == label).then_some(t)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        assert!(!t.galley.elided, "{label}");
+    }
+    output.drop_without_applying_deltas();
+}
+
 fn pending_back_assignment(s: &mut PreferencesState) {
     s.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
         KeyAction::GridCopyFiles,
@@ -920,6 +1173,8 @@ fn filter_combo_galleys_are_complete_and_controls_are_centered() {
             texts(&shape.shape, &mut drawn);
         }
         for label in [
+            "操作の名前で検索",
+            "キーで絞り込む",
             "分類: 本とコレクション",
             "画面: 補正レイヤー",
             "入力: ジェスチャあり",
@@ -953,15 +1208,18 @@ fn filter_combo_galleys_are_complete_and_controls_are_centered() {
             "割り当てのあるものだけ",
             "クリア",
         ];
-        let center = h.get_by_label(labels[0]).rect().center().y;
-        for label in labels {
-            let rect = h.get_by_label(label).rect();
-            assert!(
-                (rect.center().y - center).abs() <= 0.5,
-                "{width}: {label}: {rect:?}, center={center}"
-            );
-            assert!(h.ctx.content_rect().contains_rect(rect), "{width}: {label}");
+        for row in [&[labels[0], labels[1], labels[6]][..], &labels[2..6]] {
+            let center = h.get_by_label(row[0]).rect().center().y;
+            for label in row {
+                let rect = h.get_by_label(label).rect();
+                assert!(
+                    (rect.center().y - center).abs() <= 0.5,
+                    "{width}: {label}: {rect:?}, center={center}"
+                );
+                assert!(h.ctx.content_rect().contains_rect(rect), "{width}: {label}");
+            }
         }
+        assert!(h.get_by_label(labels[0]).rect().bottom() < h.get_by_label(labels[2]).rect().top());
     }
 }
 

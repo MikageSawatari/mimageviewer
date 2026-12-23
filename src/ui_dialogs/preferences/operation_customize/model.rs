@@ -35,6 +35,12 @@ impl Input {
             _ => unreachable!("non-assignable input"),
         }
     }
+    pub fn title(&self) -> String {
+        match self {
+            Self::Gesture(_) => format!("ジェスチャ {}", self.label()),
+            _ => self.label(),
+        }
+    }
     pub fn label(&self) -> String {
         match self {
             Self::Button(b) => b.label().into(),
@@ -191,11 +197,37 @@ pub struct Change {
     pub before: RingActionId,
     pub after: RingActionId,
 }
+#[derive(Clone, Copy, Debug)]
+pub enum UnchangedReason {
+    Same,
+    Unavailable(route::Unavailable),
+}
+impl UnchangedReason {
+    pub fn full(self) -> String {
+        match self {
+            Self::Same => "同じ操作です".into(),
+            Self::Unavailable(r) => r.message(),
+        }
+    }
+    pub fn short(self) -> &'static str {
+        use route::Unavailable::*;
+        match self {
+            Self::Same => "同じ操作です",
+            Self::Unavailable(Hold | KeyOnly | Unconnected) => "キーだけで使えます",
+            Self::Unavailable(WrongScreen(_)) => "この画面では使えません",
+            Self::Unavailable(EditingSafety | Editing | NotForEditing) => "編集中は使えません",
+            Self::Unavailable(PageOverview) => "ページ一覧では使えません",
+            Self::Unavailable(Unknown) => "不明な操作です",
+            Self::Unavailable(EditRing) => "リングは使えません",
+            Self::Unavailable(EditCommon) => "画面ごとの欄で設定します",
+        }
+    }
+}
 #[derive(Clone, Debug)]
 pub struct Proposal {
     pub input: Input,
     pub changes: Vec<Change>,
-    pub unchanged: Vec<(Screen, String)>,
+    pub unchanged: Vec<(Screen, UnchangedReason)>,
     pub inherited: Vec<Screen>,
     pub grouped: bool,
 }
@@ -219,7 +251,8 @@ impl Proposal {
             let after = route::canonical(action.clone(), screen, p.input.kind());
             let admission = route::assigned_route(&after, screen, p.input.kind(), opened);
             if let Err(reason) = admission.selectable {
-                p.unchanged.push((screen, reason.message()));
+                p.unchanged
+                    .push((screen, UnchangedReason::Unavailable(reason)));
                 continue;
             }
             let before = resolved(settings, screen, &p.input, opened).action;
@@ -230,7 +263,7 @@ impl Proposal {
                     after,
                 });
             } else {
-                p.unchanged.push((screen, "同じ操作です".into()));
+                p.unchanged.push((screen, UnchangedReason::Same));
             }
         }
         if p.changes.iter().any(|c| c.screen == Screen::Image) {
