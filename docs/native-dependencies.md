@@ -773,6 +773,9 @@ $env:VULKAN_SDK = 'C:\VulkanSDK\1.4.363.0'
 .\scripts\build-vlm-worker.ps1 -Rebuild
 ```
 
+深い worktree ではビルドのパスが 260 文字を超え、FileTracker の FTK1011 で止まる。その場合は
+`cmake -S crates\vlm-worker -B <短いフォルダ> -G 'Visual Studio 18 2026' -A x64 -DVLM_REFERENCE_TOOLS=OFF` の後に
+`cmake --build <短いフォルダ> --config Release --target mimageviewer-vlm` で作る (出力先は同じ)。最後に `-ValidateRepo` を通す。
 出力は `vendor/vlm-worker/mimageviewer-vlm.exe`。通常の build helper は missing / stale のときだけ再ビルドする。
 `-Rebuild` は明示的な再ビルド、`-SkipBuild` は検査のみで、不一致でも再ビルドしない。
 不足時の Cargo build は復旧案内付きで停止する。詳細な固定条件・CTest は
