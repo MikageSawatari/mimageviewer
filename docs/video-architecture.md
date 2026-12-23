@@ -4664,7 +4664,7 @@ source-swap / `fs_cache` evict で旧 `VideoPlayer` を drop するときは、�
 Buffering に残る。既に同じ動画の仮 gain 適用前 scan が進行中に再生 intent が来た場合は、
 `NormalizeScanState.was_playing=true` に更新して playback / preroll を抑止したまま
 scan 完了または仮 gain 適用後に再開する。仮 gain 適用後のバックグラウンド scan は再生 intent
-を再度横取りしない。別動画の scan が残っている場合は現在の再生対象を優先し、古い scan を
+を再度横取りしない。仮 gain で実際に再生を戻した時点で `was_playing` を false にして再開の印を使い切る。別動画の scan が残っている場合は現在の再生対象を優先し、古い scan を
 cancel して旧対象の UI state を `OnUnmeasured` へ戻してから、現在動画の scan を開始する。
 auto-scan 抑止などで deferred scan を開始できない場合だけ、保険として再生 intent と
 preroll suspension を復帰し、未補正でも再生不能にしない。
