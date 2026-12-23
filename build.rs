@@ -3,6 +3,9 @@
 mod app_icon_palette;
 #[path = "crates/launcher/src/build_output_paths.rs"]
 mod build_output_paths;
+#[allow(dead_code)]
+#[path = "src/ai/embedded_model_pins.rs"]
+mod embedded_model_pins;
 #[path = "build/ffmpeg_delay_imports.rs"]
 mod ffmpeg_delay_imports;
 #[path = "config/miv-sound.rs"]
@@ -871,15 +874,15 @@ fn check_vendor_files() {
         // Embedded catalog entries + MI-GAN/YuNet (also loose in portable).
         (
             "vendor/models/realesr_general_x4v3.onnx",
-            "インストール済み環境の %APPDATA%\\mimageviewer\\models\\ からコピー",
+            "bash scripts/bootstrap-vendor.sh (ツリー外バックアップから復旧)",
         ),
         (
             "vendor/models/realcugan_4x_conservative.onnx",
-            "インストール済み環境の %APPDATA%\\mimageviewer\\models\\ からコピー",
+            "bash scripts/bootstrap-vendor.sh (ツリー外バックアップから復旧)",
         ),
         (
             "vendor/models/migan.onnx",
-            "インストール済み環境の %APPDATA%\\mimageviewer\\models\\ からコピー",
+            "bash scripts/bootstrap-vendor.sh (ツリー外バックアップから復旧)",
         ),
         (
             "vendor/models/face_detection_yunet_2026may.onnx",
@@ -929,7 +932,20 @@ fn check_vendor_files() {
         .filter(|(p, _)| !std::path::Path::new(p).exists())
         .collect();
 
-    if missing.is_empty() {
+    // Applies to both embedded and portable loose models. Do not hash in build.rs.
+    println!("cargo:rerun-if-changed=src/ai/embedded_model_pins.rs");
+    let mut invalid_models = Vec::new();
+    for pin in embedded_model_pins::EMBEDDED_MODEL_PINS {
+        let path = format!("vendor/models/{}", pin.filename);
+        println!("cargo:rerun-if-changed={path}");
+        if let Ok(metadata) = std::fs::metadata(&path) {
+            if metadata.len() != pin.bytes {
+                invalid_models.push((path, metadata.len(), pin.bytes));
+            }
+        }
+    }
+
+    if missing.is_empty() && invalid_models.is_empty() {
         // 変更されたら再チェックするよう cargo に通知
         for (p, _) in &required {
             println!("cargo:rerun-if-changed={p}");
@@ -939,11 +955,15 @@ fn check_vendor_files() {
 
     eprintln!();
     eprintln!("================================================================");
-    eprintln!(" vendor ファイルが不足しています (include_bytes! で必要)");
+    eprintln!(" vendor ファイルが不足、またはモデルのサイズが固定値と異なります");
     eprintln!("================================================================");
     for (p, how) in &missing {
         eprintln!("  - {p}");
         eprintln!("      → {how}");
+    }
+    for (path, actual, expected) in &invalid_models {
+        eprintln!("  - {path}: {actual} bytes (expected {expected})");
+        eprintln!("      → bash scripts/bootstrap-vendor.sh");
     }
     eprintln!();
     eprintln!("不足分をまとめて取得する場合:");
