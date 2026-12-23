@@ -19393,21 +19393,35 @@ fn merge_continuous_hidden_ranges(ranges: &mut Vec<std::ops::Range<usize>>) {
     *ranges = merged;
 }
 
+#[cfg(test)]
+thread_local! {
+    static CONTINUOUS_RETAINED_IDENTITY_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Clone, Debug)]
 struct ContinuousUnitMeasurement {
     items_generation: u64,
     mode: SpreadMode,
+    specified_scale: bool,
     composed: Option<(
         crate::book_scope::BookScopeKey,
         crate::book_composition::CompositionToken,
     )>,
     identities: Vec<(
+        usize,
         crate::book_resume_db::PageIdentity,
         crate::book_composition::PresentationRole,
         crate::book_composition::PresentationSlot,
         crate::book_composition::PresentationSlice,
     )>,
-    sources: Vec<ContinuousSpecifiedFitReferenceSource>,
+    sources: Vec<ContinuousPageMeasurementSource>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ContinuousPageMeasurementSource {
+    // None preserves the visible path's unrotated, current viewport fallback.
+    size: Option<egui::Vec2>,
+    auto_content_bbox: Option<egui::Rect>,
 }
 
 impl SpreadDisplayUnitsCache {
@@ -54261,8 +54275,18 @@ impl App {
         prefer_processed: bool,
     ) -> egui::Vec2 {
         let rotation = self.get_rotation(idx);
+        self.continuous_page_layout_source_size(idx, prefer_processed)
+            .map(|size| rotated_display_size(size, rotation))
+            .unwrap_or(fallback)
+    }
+
+    fn continuous_page_layout_source_size(
+        &self,
+        idx: usize,
+        prefer_processed: bool,
+    ) -> Option<egui::Vec2> {
         let selected = self.fs_layout_material_for_idx(idx, prefer_processed);
-        let size = if self.effective_fullscreen_fit_mode() == FullscreenFitMode::SpecifiedScale {
+        if self.effective_fullscreen_fit_mode() == FullscreenFitMode::SpecifiedScale {
             selected
                 .and_then(|resource| resource.display_basis().specified().ok())
                 .map(|basis| basis.normalized_original_size())
@@ -54281,9 +54305,7 @@ impl App {
                     self.known_page_dims_for_idx(idx)
                         .map(|(w, h)| egui::vec2(w as f32, h as f32))
                 })
-        };
-        size.map(|size| rotated_display_size(size, rotation))
-            .unwrap_or(fallback)
+        }
     }
 
     fn continuous_reference_pixel_key(&self, idx: usize) -> Option<(u64, usize)> {
@@ -54304,7 +54326,7 @@ impl App {
         &mut self,
         idx: usize,
         side: Option<crate::view_trim::ViewTrimSpreadSide>,
-        source: &ContinuousSpecifiedFitReferenceSource,
+        source: &ContinuousPageMeasurementSource,
     ) -> Option<egui::Rect> {
         let side = side.or_else(|| self.composed_blank_spread_side(idx));
         if self.effective_view_trim_apply_mode_for_idx(idx)
@@ -54334,7 +54356,7 @@ impl App {
         unit: &ContinuousReadingUnitSpec,
         fallback: egui::Vec2,
         prefer_processed: bool,
-        sources: Option<&[ContinuousSpecifiedFitReferenceSource]>,
+        sources: Option<&[ContinuousPageMeasurementSource]>,
     ) -> ContinuousReadingUnitSize {
         let paired_content_bboxes = if unit.presentation.len() == 2 {
             let left_idx = unit.presentation[0].idx;
@@ -54379,7 +54401,10 @@ impl App {
                 let idx = occurrence.idx;
                 let rotation = self.get_rotation(idx);
                 let base = if let Some(sources) = sources {
-                    rotated_display_size(sources[screen_pos].size, rotation)
+                    sources[screen_pos]
+                        .size
+                        .map(|size| rotated_display_size(size, rotation))
+                        .unwrap_or(fallback)
                 } else {
                     self.vertical_reading_base_size(idx, fallback, prefer_processed)
                 };
@@ -54554,8 +54579,19 @@ impl App {
         let base = sources.map(|mut sources| {
             // Only source facts survive eviction. Current Manual policy, Auto
             // harmonization, rotation and height matching are resolved here.
-            let mut resolved =
-                self.continuous_unit_base_size(&unit, fallback, prefer_processed, Some(&sources));
+            let measurement_sources = sources
+                .iter()
+                .map(|source| ContinuousPageMeasurementSource {
+                    size: Some(source.size),
+                    auto_content_bbox: source.auto_content_bbox,
+                })
+                .collect::<Vec<_>>();
+            let mut resolved = self.continuous_unit_base_size(
+                &unit,
+                fallback,
+                prefer_processed,
+                Some(&measurement_sources),
+            );
             apply_continuous_spread_geometry(&mut resolved, true);
             for (idx, source) in unit.source_indices().zip(&mut sources) {
                 if let Some((seq, ptr)) = self.continuous_reference_pixel_key(idx) {
@@ -54640,6 +54676,26 @@ impl App {
         )
     }
 
+    fn continuous_confirmed_reference_base(
+        &self,
+        unit: &ContinuousReadingUnitSpec,
+    ) -> Option<ContinuousReadingUnitSize> {
+        match &self.fs_continuous_fit_reference {
+            ContinuousSpecifiedFitReference::Specified {
+                unit: reference,
+                base: Some(base),
+                ..
+            } if self.effective_fullscreen_fit_mode() == FullscreenFitMode::SpecifiedScale
+                && reference.presentation == unit.presentation
+                && reference.slice == unit.slice
+                && reference.singleton_placement == unit.singleton_placement =>
+            {
+                Some(base.resolved.clone())
+            }
+            _ => None,
+        }
+    }
+
     fn continuous_unit_size_for_flow_with_measurement(
         &mut self,
         unit: &ContinuousReadingUnitSpec,
@@ -54667,20 +54723,9 @@ impl App {
         // Fit and the reference unit's placement consume the same geometry,
         // freshly resolved from retained originals and current trim/rotation.
         // The pair already includes height matching.
-        let retained_base = measured_base.or_else(|| match &self.fs_continuous_fit_reference {
-            ContinuousSpecifiedFitReference::Specified {
-                unit: reference,
-                base: Some(base),
-                ..
-            } if fit_mode == FullscreenFitMode::SpecifiedScale
-                && reference.presentation == unit.presentation
-                && reference.slice == unit.slice
-                && reference.singleton_placement == unit.singleton_placement =>
-            {
-                Some(base.resolved.clone())
-            }
-            _ => None,
-        });
+        let retained_base = self
+            .continuous_confirmed_reference_base(unit)
+            .or(measured_base);
         let mut base = retained_base.unwrap_or_else(|| {
             let mut base = self.continuous_unit_base_size(unit, fallback, prefer_processed, None);
             apply_continuous_spread_geometry(&mut base, spread_should_match_page_heights(fit_mode));
@@ -54832,6 +54877,7 @@ impl App {
         unit: &ContinuousReadingUnitSpec,
     ) -> Option<
         Vec<(
+            usize,
             crate::book_resume_db::PageIdentity,
             crate::book_composition::PresentationRole,
             crate::book_composition::PresentationSlot,
@@ -54841,8 +54887,24 @@ impl App {
         unit.presentation_demand()
             .into_iter()
             .map(|occurrence| {
-                let identity = self.presentation_candidate(occurrence.item_index)?.identity;
-                Some((identity, occurrence.role, occurrence.slot, occurrence.slice))
+                #[cfg(test)]
+                CONTINUOUS_RETAINED_IDENTITY_BUILDS.with(|count| count.set(count.get() + 1));
+                let identity = self
+                    .presentation_candidate(occurrence.item_index)
+                    .map(|candidate| candidate.identity)
+                    .or_else(|| {
+                        crate::book_resume_db::PageIdentity::for_item(
+                            self.items.get(occurrence.item_index)?,
+                            None,
+                        )
+                    })?;
+                Some((
+                    occurrence.item_index,
+                    identity,
+                    occurrence.role,
+                    occurrence.slot,
+                    occurrence.slice,
+                ))
             })
             .collect()
     }
@@ -54858,32 +54920,27 @@ impl App {
         if identities.is_empty() {
             return;
         }
-        let Some(sources) = unit
+        let sources = unit
             .source_indices()
-            .map(|idx| {
-                Some(ContinuousSpecifiedFitReferenceSource {
-                    size: self
-                        .continuous_specified_fit_basis_for_idx(idx, prefer_processed)?
-                        .normalized_original_size(),
-                    auto_content_bbox: self.continuous_reference_pixel_key(idx).and_then(
-                        |(seq, ptr)| {
-                            self.fs_margin_bbox_cache
-                                .get(&idx)
-                                .filter(|(cached_seq, cached_ptr, _)| {
-                                    *cached_seq == seq && *cached_ptr == ptr
-                                })
-                                .and_then(|(_, _, bbox)| *bbox)
-                        },
-                    ),
-                })
+            .map(|idx| ContinuousPageMeasurementSource {
+                size: self.continuous_page_layout_source_size(idx, prefer_processed),
+                auto_content_bbox: self.continuous_reference_pixel_key(idx).and_then(
+                    |(seq, ptr)| {
+                        self.fs_margin_bbox_cache
+                            .get(&idx)
+                            .filter(|(cached_seq, cached_ptr, _)| {
+                                *cached_seq == seq && *cached_ptr == ptr
+                            })
+                            .and_then(|(_, _, bbox)| *bbox)
+                    },
+                ),
             })
-            .collect::<Option<Vec<_>>>()
-        else {
-            return;
-        };
+            .collect::<Vec<_>>();
         let measurement = ContinuousUnitMeasurement {
             items_generation: self.items_generation,
             mode: self.spread_mode,
+            specified_scale: self.effective_fullscreen_fit_mode()
+                == FullscreenFitMode::SpecifiedScale,
             composed: self.composed_layout_token(),
             identities,
             sources,
@@ -54892,6 +54949,7 @@ impl App {
         if let Some(position) = cache.iter().position(|old| {
             old.items_generation == measurement.items_generation
                 && old.mode == measurement.mode
+                && old.specified_scale == measurement.specified_scale
                 && old.composed == measurement.composed
                 && old.identities == measurement.identities
         }) {
@@ -54906,7 +54964,31 @@ impl App {
     fn retained_continuous_measurement_sources(
         &self,
         unit: &ContinuousReadingUnitSpec,
-    ) -> Option<Vec<ContinuousSpecifiedFitReferenceSource>> {
+    ) -> Option<Vec<ContinuousPageMeasurementSource>> {
+        let cache = &self.spread_display_units_cache.continuous_measurements;
+        if cache.is_empty() {
+            return None;
+        }
+        // Reject by cheap occurrence coordinates before normalizing any paths.
+        // navigation_anchor belongs to selection, not measurement identity.
+        let demand = unit.presentation_demand();
+        if !cache.iter().any(|entry| {
+            entry.items_generation == self.items_generation
+                && entry.mode == self.spread_mode
+                && entry.specified_scale
+                    == (self.effective_fullscreen_fit_mode() == FullscreenFitMode::SpecifiedScale)
+                && entry.identities.len() == demand.len()
+                && entry.identities.iter().zip(&demand).all(
+                    |((idx, _, role, slot, slice), occurrence)| {
+                        *idx == occurrence.item_index
+                            && *role == occurrence.role
+                            && *slot == occurrence.slot
+                            && *slice == occurrence.slice
+                    },
+                )
+        }) {
+            return None;
+        }
         let identities = self.continuous_measurement_identities(unit)?;
         let composed = self.composed_layout_token();
         self.spread_display_units_cache
@@ -54916,6 +54998,9 @@ impl App {
             .find(|entry| {
                 entry.items_generation == self.items_generation
                     && entry.mode == self.spread_mode
+                    && entry.specified_scale
+                        == (self.effective_fullscreen_fit_mode()
+                            == FullscreenFitMode::SpecifiedScale)
                     && entry.composed == composed
                     && entry.identities == identities
             })
@@ -54966,6 +55051,22 @@ impl App {
         let mut visible_positions = Vec::new();
         let mut scroll_range = (0.0, 0.0);
 
+        let composed = self.composed_layout_token();
+        let specified_scale =
+            self.effective_fullscreen_fit_mode() == FullscreenFitMode::SpecifiedScale;
+        let measurement_indices = self
+            .spread_display_units_cache
+            .continuous_measurements
+            .iter()
+            .filter(|entry| {
+                entry.items_generation == self.items_generation
+                    && entry.mode == self.spread_mode
+                    && entry.composed == composed
+                    && entry.specified_scale == specified_scale
+            })
+            .filter_map(|entry| entry.identities.first().map(|identity| identity.0))
+            .collect::<HashSet<_>>();
+
         self.prepare_continuous_specified_reference_with_canonical(
             units,
             canonical_units,
@@ -54979,21 +55080,31 @@ impl App {
             for (position, unit) in units.iter().enumerate() {
                 let canonical = canonical_units.get(position).unwrap_or(unit);
                 let measured = if unit.presentation.is_empty() {
-                    self.retained_continuous_measurement_sources(canonical)
-                        .map(|sources| {
-                            let mut base = self.continuous_unit_base_size(
-                                canonical,
-                                fallback,
-                                prefer_processed,
-                                Some(&sources),
-                            );
-                            apply_continuous_spread_geometry(
-                                &mut base,
-                                spread_should_match_page_heights(
-                                    self.effective_fullscreen_fit_mode(),
-                                ),
-                            );
-                            base
+                    self.continuous_confirmed_reference_base(canonical)
+                        .or_else(|| {
+                            if !canonical
+                                .presentation
+                                .first()
+                                .is_some_and(|page| measurement_indices.contains(&page.idx))
+                            {
+                                return None;
+                            }
+                            self.retained_continuous_measurement_sources(canonical)
+                                .map(|sources| {
+                                    let mut base = self.continuous_unit_base_size(
+                                        canonical,
+                                        fallback,
+                                        prefer_processed,
+                                        Some(&sources),
+                                    );
+                                    apply_continuous_spread_geometry(
+                                        &mut base,
+                                        spread_should_match_page_heights(
+                                            self.effective_fullscreen_fit_mode(),
+                                        ),
+                                    );
+                                    base
+                                })
                         })
                 } else {
                     None
@@ -55011,8 +55122,6 @@ impl App {
                 );
                 if unit.presentation.is_empty() {
                     size.pages.clear();
-                } else {
-                    self.remember_continuous_measurement(unit, prefer_processed);
                 }
                 sizes.push(size);
             }
@@ -55801,6 +55910,13 @@ impl App {
                 current_pos,
                 prefer_processed,
             )?;
+            // Capture only the visible episode held at this pass's entry, before
+            // the demand diff retires exits. Frozen all-unit layouts never write.
+            for unit in &units {
+                if !unit.presentation.is_empty() && active_anchors.contains(&unit.anchor_idx) {
+                    self.remember_continuous_measurement(unit, prefer_processed);
+                }
+            }
             let mut first = visible
                 .iter()
                 .filter_map(|&position| base_positions.get(position))

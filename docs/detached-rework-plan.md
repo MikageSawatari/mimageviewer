@@ -1464,6 +1464,18 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-23: §1.1235 連結読みの配置寸法の記憶 (独立レビュー ACCEPT・構造的修正に合意・実機未確認)
+
+- 範囲: `src/ui_fullscreen.rs` の連結読みの配置 (`permitted_continuous_reading_layout`・`continuous_reading_layout_with_canonical`・
+  測定の記憶と照合)。通常の窓と別ウィンドウが共用する。detached の述語・viewport の生成/配送/寿命・context の mount/swap・registry は変更しない。
+  記憶は従来どおり context ごとの `spread_display_units_cache` にあり、新しい共有状態は無い。
+- 構造的な変更である理由: 測定の identity を画像提示の許可から分け、「同じ unit の配置寸法は許可の有無で変わらない」を、寸法を決める関数と
+  確定済み参照の所有者をそれぞれ 1 つにして成り立たせた。繰り返しの上限・待ち・再描画・前の絵を出す処理は足していない。
+- 凍結用の配置 (`detached_continuous_frozen_pages_for_snapshot`) は全ページを渡すため、記憶を書かないようにした。以前は ZIP・PDF で凍結のたびに
+  全ページ分が記憶を通り、窓の測定記録を入れ替えていた。
+- 合意: 独立レビュー (GPT-6.3 Astra / high、実装者とは別のセッション) が 3 回目 (`8bf2b190a`) で ACCEPT、3 回とも構造的修正であることに合意
+  (1・2 回目は寸法の食い違いが残るため REJECT)。設計担当 (ClaudeCode Opus 5.6) も同意する。別ウィンドウでの実機確認は未実施。
+
 ### 2026-12-23: §1.1148 段階 D・E (構造的修正の合意済み・実機未確認)
 
 動画 policy の左固定と映像の左右予約、共通音楽描画の左原点・左右予約を追加。
