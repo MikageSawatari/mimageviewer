@@ -779,13 +779,6 @@ impl SidecarFile {
         self.dirty
     }
 
-    /// A differently spelled cache owner must not later overwrite the one writer
-    /// selected for a rename, even when this alias had no matching root itself.
-    pub(crate) fn suppress_duplicate_rename_writer(&mut self) {
-        self.dirty = false;
-        self.dirty_since = None;
-    }
-
     /// A read-only import proof may share the parsed tree, never a writable owner state.
     pub(crate) fn clone_clean_import_snapshot(&self) -> Option<Self> {
         if self.dirty || self.disabled {
@@ -1020,7 +1013,8 @@ impl SidecarFile {
     }
 
     /// Park only the former destination's backup. The rename source stays untouched.
-    /// All spelling aliases are updated, but only the selected UI owner may flush.
+    /// All spelling aliases are updated. Only the selected UI owner becomes
+    /// newly dirty; existing unsaved changes in other aliases stay dirty.
     pub(crate) fn rename_stale_root(
         &mut self,
         old_name: &str,
@@ -1055,9 +1049,6 @@ impl SidecarFile {
         }
         if write_owner {
             self.mark_dirty();
-        } else {
-            self.dirty = false;
-            self.dirty_since = None;
         }
         true
     }
@@ -2246,13 +2237,13 @@ mod tests {
     }
 
     #[test]
-    fn rename1227_sidecar_alias_updates_memory_without_becoming_another_writer() {
+    fn rename1227_sidecar_alias_preserves_existing_dirty_changes() {
         let temp = tempfile::tempdir().unwrap();
         let mut sidecar = SidecarFile::new(temp.path().to_path_buf());
         sidecar.set_adjust("b.jpg", sample_params());
         assert!(sidecar.rename_stale_root("b.jpg", "park.jpg", false));
-        assert!(!sidecar.is_dirty());
-        assert!(sidecar.dirty_since().is_none());
+        assert!(sidecar.is_dirty());
+        assert!(sidecar.dirty_since().is_some());
         assert_eq!(
             sidecar.items()["park.jpg"]
                 .adjust

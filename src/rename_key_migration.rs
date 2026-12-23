@@ -96,6 +96,10 @@ pub(crate) struct PathMigrationMapping {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PathMigrationJob {
+    /// Only this session's Shell success has already adopted media/edit memory.
+    /// Recovered journal jobs must perform that adoption at completion.
+    #[serde(skip)]
+    pub(crate) shell_memory_adopted: bool,
     /// The legacy path-keyed stores have not completed yet. Collection-only book moves start
     /// with this false; normal Shell rename starts true.
     pub(crate) generic_pending: bool,
@@ -107,6 +111,7 @@ pub(crate) struct PathMigrationJob {
 impl PathMigrationJob {
     pub(crate) fn shell_rename(old_path: PathBuf, new_path: PathBuf, tree: bool) -> Self {
         Self {
+            shell_memory_adopted: false,
             generic_pending: true,
             converted_archive_rels: Vec::new(),
             mappings: vec![PathMigrationMapping {
@@ -119,6 +124,7 @@ impl PathMigrationJob {
 
     pub(crate) fn collection_only(mappings: Vec<PathMigrationMapping>) -> Option<Self> {
         (!mappings.is_empty()).then_some(Self {
+            shell_memory_adopted: false,
             generic_pending: false,
             converted_archive_rels: Vec::new(),
             mappings,
@@ -2106,7 +2112,9 @@ pub(crate) fn park_stale_destination_at(
     destination: &Path,
     timestamp: &str,
     pending_source: bool,
-    sidecar_has_rows: bool,
+    source_sidecar_has_rows: bool,
+    cache_sidecar_has_rows: bool,
+    media_has_rows: bool,
 ) -> StaleDestinationReport {
     park_stale_destination_with_probes_at(
         data_dir,
@@ -2114,7 +2122,9 @@ pub(crate) fn park_stale_destination_at(
         destination,
         timestamp,
         pending_source,
-        sidecar_has_rows,
+        source_sidecar_has_rows,
+        cache_sidecar_has_rows,
+        media_has_rows,
         |path| path.try_exists(),
         |path| {
             let parent = path
@@ -2138,7 +2148,9 @@ pub(crate) fn park_stale_destination_with_probes_at(
     destination: &Path,
     timestamp: &str,
     pending_source: bool,
-    sidecar_has_rows: bool,
+    source_sidecar_has_rows: bool,
+    cache_sidecar_has_rows: bool,
+    media_has_rows: bool,
     exists: impl FnOnce(&Path) -> std::io::Result<bool>,
     parent_has_same_key: impl FnOnce(&Path) -> std::io::Result<bool>,
     other_drive_has_item: impl FnOnce(&Path) -> std::io::Result<bool>,
@@ -2186,8 +2198,9 @@ pub(crate) fn park_stale_destination_with_probes_at(
     let paths = std::iter::once(destination.to_path_buf())
         .chain(result.cache_pairs.iter().map(|(old, _)| old.clone()))
         .collect::<Vec<_>>();
-    let mut has_rows = sidecar_has_rows;
-    let mut has_shared_rows = sidecar_has_rows && !result.cache_pairs.is_empty();
+    let mut has_rows = source_sidecar_has_rows || cache_sidecar_has_rows || media_has_rows;
+    let mut has_shared_rows = false;
+    let mut has_cache_rows = cache_sidecar_has_rows;
     for descriptor in STORES.iter().filter(|store| {
         (store.rename_generic || store.is_reading_history())
             // Settings memory is authoritative: save_full rewrites this table.
@@ -2201,11 +2214,18 @@ pub(crate) fn park_stale_destination_with_probes_at(
         match stale_store_has_rows(&db, descriptor, &paths) {
             Ok(found) => {
                 has_rows |= found;
-                has_shared_rows |=
-                    found && descriptor.normalization == StoreKeyNormalization::DriveStripped;
+                if found && descriptor.normalization == StoreKeyNormalization::DriveStripped {
+                    match stale_store_has_rows_scoped(&db, descriptor, &paths, false) {
+                        Ok(shared) => has_shared_rows |= shared,
+                        Err(error) => {
+                            result.migration.errors.push(error);
+                            return result;
+                        }
+                    }
+                }
                 if found && paths.len() > 1 {
                     match stale_store_has_rows(&db, descriptor, &paths[1..]) {
-                        Ok(cache_rows) => has_shared_rows |= cache_rows,
+                        Ok(cache_rows) => has_cache_rows |= cache_rows,
                         Err(error) => {
                             result.migration.errors.push(error);
                             return result;
@@ -2221,40 +2241,73 @@ pub(crate) fn park_stale_destination_with_probes_at(
     }
     let bookmark_db = data_dir.join("book_bookmarks.db");
     if bookmark_db.exists() {
-        let probe = (|| -> rusqlite::Result<bool> {
+        let probe = (|| -> rusqlite::Result<(bool, bool)> {
             let conn = rusqlite::Connection::open_with_flags(
                 &bookmark_db,
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
             )?;
             let mut found = false;
-            for path in &paths {
+            let mut cache_found = false;
+            for (index, path) in paths.iter().enumerate() {
                 let key = crate::path_key::normalize_keep_drive(path);
                 let prefix = format!("{key}::");
                 let upper = prefix_upper_bound(&prefix).expect("ASCII delimiter");
-                found |= conn.query_row(
+                let path_found = conn.query_row(
                     "SELECT EXISTS(SELECT 1 FROM book_bookmarks
                     WHERE container_key=?1 OR (container_key>=?2 AND container_key<?3))",
                     rusqlite::params![key, prefix, upper],
                     |row| row.get::<_, bool>(0),
                 )?;
+                found |= path_found;
+                cache_found |= path_found && index > 0;
             }
-            let pages = conn.prepare("SELECT container_path, page_value FROM book_bookmarks WHERE page_kind='relative_path'")?
-                .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            found |= pages.into_iter().any(|(parent, page)| {
+            let mut pages = Vec::new();
+            for parent in paths.iter().filter_map(|path| path.parent()) {
+                let mut statement = conn.prepare(
+                    "SELECT container_path, page_value FROM book_bookmarks
+                    WHERE container_key=?1 AND page_kind='relative_path'",
+                )?;
+                pages.extend(
+                    statement
+                        .query_map([crate::path_key::normalize_keep_drive(parent)], |row| {
+                            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                        })?
+                        .collect::<rusqlite::Result<Vec<_>>>()?,
+                );
+            }
+            found |= pages.iter().any(|(parent, page)| {
                 paths.iter().any(|path| {
                     same_metadata_key(&Path::new(&parent).join(page.replace('\\', "/")), path)
                 })
             });
-            Ok(found)
+            cache_found |= pages.iter().any(|(parent, page)| {
+                paths.iter().skip(1).any(|path| {
+                    same_metadata_key(&Path::new(parent).join(page.replace('\\', "/")), path)
+                })
+            });
+            Ok((found, cache_found))
         })();
         match probe {
-            Ok(found) => has_rows |= found,
+            Ok((found, cache_found)) => {
+                has_rows |= found;
+                has_cache_rows |= cache_found;
+            }
             Err(error) => {
                 result.migration.errors.push(error.to_string());
                 return result;
             }
         }
+    }
+    has_rows |= has_cache_rows;
+    let explicitly_converted = destination
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .and_then(crate::archive_converter::ArchiveFormat::from_extension)
+        .is_some();
+    let converted = explicitly_converted || has_cache_rows;
+    has_shared_rows |= has_cache_rows;
+    if !converted {
+        result.cache_pairs.clear();
     }
     if !has_rows {
         return result;
@@ -2280,7 +2333,7 @@ pub(crate) fn park_stale_destination_with_probes_at(
     } else {
         false
     };
-    if shared_in_use && !result.cache_pairs.is_empty() {
+    if shared_in_use && converted {
         return result;
     }
     result.scope = if shared_in_use {
@@ -2306,10 +2359,93 @@ pub(crate) fn park_stale_destination_with_probes_at(
     result
 }
 
+/// A file's parent can own the only surviving composition/shift reference.
+/// Read that single indexed row; unrelated books are never scanned.
+fn stale_parent_reference_has_rows(
+    conn: &rusqlite::Connection,
+    descriptor: &StoreDescriptor,
+    path: &Path,
+) -> Result<bool, String> {
+    let Some(parent) = path.parent() else {
+        return Ok(false);
+    };
+    let parent_key = descriptor.normalize_path(parent);
+    let matches =
+        |relative: &str| same_metadata_key(&parent.join(relative.replace('\\', "/")), path);
+    if descriptor.table == "book_compositions" {
+        let wire: Option<String> = conn
+            .query_row(
+                "SELECT composition_json FROM book_compositions WHERE book_key=?1",
+                [&parent_key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        let Some(wire) = wire else {
+            return Ok(false);
+        };
+        let row: serde_json::Value =
+            serde_json::from_str(&wire).map_err(|error| error.to_string())?;
+        if row["domain"]["kind"] != "image_folder" {
+            return Ok(false);
+        }
+        let composition: crate::book_composition::BookComposition =
+            serde_json::from_value(row["composition"].clone())
+                .map_err(|error| error.to_string())?;
+        let found = composition
+            .page_order
+            .iter()
+            .chain(composition.hidden_pages.iter())
+            .chain(composition.page_overrides.iter().map(|entry| &entry.page))
+            .any(|page| {
+                if let crate::book_composition::CompositionPageRef::RelativePath { path } = page {
+                    matches(path)
+                } else {
+                    false
+                }
+            });
+        return Ok(found);
+    }
+    if descriptor.table == "spread_shifts" {
+        let wire: Option<String> = conn
+            .query_row(
+                "SELECT anchor_ref FROM spread_shifts WHERE path=?1",
+                [&parent_key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        if let Some(wire) = wire {
+            let reference: crate::spread_shift::SpreadShiftPageRef =
+                serde_json::from_str(&wire).map_err(|error| error.to_string())?;
+            if let crate::spread_shift::SpreadShiftPageRef::RelativePath(relative) = reference {
+                return Ok(matches(&relative));
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn stale_destination_has_archive_chapters(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .and_then(crate::archive_converter::ArchiveFormat::nested_from_extension)
+        .is_some()
+}
+
 fn stale_store_has_rows(
     db: &Path,
     descriptor: &StoreDescriptor,
     paths: &[PathBuf],
+) -> Result<bool, String> {
+    stale_store_has_rows_scoped(db, descriptor, paths, true)
+}
+
+fn stale_store_has_rows_scoped(
+    db: &Path,
+    descriptor: &StoreDescriptor,
+    paths: &[PathBuf],
+    include_namespaces: bool,
 ) -> Result<bool, String> {
     let conn =
         rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -2324,7 +2460,7 @@ fn stale_store_has_rows(
     if !exists && descriptor.optional_legacy_table() {
         return Ok(false);
     }
-    if descriptor.table == "book_resume" {
+    if include_namespaces && descriptor.table == "book_resume" {
         for (_, scope) in archive_resume_rows(&conn).map_err(|error| error.to_string())? {
             if let crate::book_resume_key::BookResumeKey::ArchiveLevel { logical_source, .. } =
                 scope
@@ -2339,7 +2475,29 @@ fn stale_store_has_rows(
         }
     }
     for path in paths {
+        if stale_parent_reference_has_rows(&conn, descriptor, path)? {
+            return Ok(true);
+        }
         let key = descriptor.normalize_path(path);
+        if descriptor.restore_family == StoreRestoreFamily::LogicalBookFamily
+            && stale_destination_has_archive_chapters(path)
+        {
+            let prefix = format!("{key}/");
+            let upper = prefix_upper_bound(&prefix).expect("ASCII delimiter");
+            let found: bool = conn
+                .query_row(
+                    &format!(
+                        "SELECT EXISTS(SELECT 1 FROM {} WHERE {}>=?1 AND {}<?2)",
+                        descriptor.table, descriptor.column, descriptor.column
+                    ),
+                    rusqlite::params![prefix, upper],
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())?;
+            if found {
+                return Ok(true);
+            }
+        }
         let prefix = format!("{key}::");
         let upper = prefix_upper_bound(&prefix).expect("ASCII delimiter");
         let found: bool = conn
@@ -2557,10 +2715,18 @@ fn run_migration_at(
             // memory, which the UI retires along with resume/audio choices.
             && !(parking.is_some() && store.table == "video_watched_to_end")
             && !(parking == Some(StaleDestinationScope::KeepDriveOnly)
-                && store.normalization == StoreKeyNormalization::DriveStripped)
+                && store.normalization == StoreKeyNormalization::DriveStripped
+                && store.table != "book_resume")
     }) {
         if descriptor.table == "book_resume" {
-            migrate_resume_store(data_dir, descriptor, &pairs, parking.is_some(), &mut report);
+            migrate_resume_store(
+                data_dir,
+                descriptor,
+                &pairs,
+                parking.is_some(),
+                parking == Some(StaleDestinationScope::KeepDriveOnly),
+                &mut report,
+            );
             continue;
         }
         let previous_errors = report.errors.len();
@@ -2927,6 +3093,7 @@ fn migrate_resume_store(
     descriptor: &StoreDescriptor,
     pairs: &[(PathBuf, PathBuf)],
     file_only: bool,
+    skip_legacy: bool,
     report: &mut RenameMigrationReport,
 ) {
     let path = data_dir.join(descriptor.file);
@@ -2961,6 +3128,9 @@ fn migrate_resume_store(
         )
         .map_err(|error| error.to_string())?;
         for (index, (old, new)) in pairs.iter().enumerate() {
+            if skip_legacy {
+                continue;
+            }
             let old_key = descriptor.normalize_path(old);
             let new_key = descriptor.normalize_path(new);
             if index > 0 && !roots.contains(&old_key) {
@@ -4030,13 +4200,16 @@ fn migrate_store(
                         &tx, data_dir, descriptor, &columns, &old_key, &new_key,
                     )?;
                 }
+                let file_only_scope = file_only
+                    && !(descriptor.restore_family == StoreRestoreFamily::LogicalBookFamily
+                        && stale_destination_has_archive_chapters(&pairs[index].0));
                 let rows = migrate_store_family_scoped(
                     &tx,
                     descriptor,
                     &old_key,
                     &new_key,
                     PathMigrationCollision::DestinationWins,
-                    file_only,
+                    file_only_scope,
                 )?;
                 if descriptor.table == "ratings" && rows > 0 {
                     tx.execute(
@@ -7207,6 +7380,8 @@ mod tests {
                 "20261223-213045",
                 false,
                 false,
+                false,
+                false,
                 |_| Ok(false),
                 |_| panic!("empty store must not enumerate"),
                 |_| panic!("empty store must not inspect drives"),
@@ -7264,6 +7439,8 @@ mod tests {
                     old,
                     new,
                     "20261223-213045",
+                    false,
+                    false,
                     false,
                     false,
                     |_| Ok(false),
@@ -7334,6 +7511,8 @@ mod tests {
             "20261223-213045",
             false,
             false,
+            false,
+            false,
             |_| Ok(false),
             |_| Ok(false),
             |_| Ok(false),
@@ -7361,6 +7540,11 @@ mod tests {
                 )
                 .unwrap()
             };
+            if descriptor.table == "video_watched_to_end" {
+                assert!(exists(&key));
+                assert!(!exists(&parked_key));
+                continue;
+            }
             assert!(!exists(&key), "{}", descriptor.table);
             assert!(exists(&parked_key), "{}", descriptor.table);
             if descriptor.restore_family == StoreRestoreFamily::LogicalBookFamily {
@@ -7420,6 +7604,8 @@ mod tests {
                 "20261223-213045",
                 reason == 0,
                 false,
+                false,
+                false,
                 |_| {
                     if reason == 1 {
                         Ok(true)
@@ -7476,6 +7662,8 @@ mod tests {
                 old,
                 new,
                 "20261223-213045",
+                false,
+                false,
                 false,
                 false,
                 |_| Ok(false),
@@ -7546,6 +7734,8 @@ mod tests {
                 "20261223-213045",
                 false,
                 false,
+                false,
+                false,
                 |_| Ok(false),
                 |_| Ok(false),
                 |_| Ok(true),
@@ -7611,6 +7801,8 @@ mod tests {
                 "20261223-213045",
                 false,
                 false,
+                false,
+                false,
                 |_| Ok(false),
                 |_| Ok(false),
                 |_| Ok(false),
@@ -7653,6 +7845,8 @@ mod tests {
             old,
             new,
             "20261223-213045",
+            false,
+            false,
             false,
             false,
             |_| Ok(false),
@@ -7707,6 +7901,8 @@ mod tests {
             source,
             destination,
             "20261223-213045",
+            false,
+            false,
             false,
             false,
             |_| Ok(false),
@@ -7781,6 +7977,8 @@ mod tests {
             old,
             new,
             "20261223-213045",
+            false,
+            false,
             false,
             false,
             |_| Ok(false),
@@ -7893,6 +8091,8 @@ mod tests {
                     "20261223-213045",
                     pending_source,
                     false,
+                    false,
+                    false,
                     |_| Ok(false),
                     |_| panic!("no stale destination rows should be parked"),
                     |_| panic!("no drive probe"),
@@ -7933,6 +8133,456 @@ mod tests {
                     .unwrap();
                 assert_eq!(count, 2);
             }
+        }
+    }
+
+    fn rename1227_empty_stores(dir: &Path, destination: &Path) {
+        setup_copy_store_rows(dir, destination);
+        for descriptor in STORES {
+            open(dir, descriptor.file)
+                .execute(&format!("DELETE FROM {}", descriptor.table), [])
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn rename1227_zip_classification_uses_actual_cache_rows_and_separate_sidecars() {
+        for scenario in 0..5 {
+            let temp = tempfile::tempdir().unwrap();
+            let destination = Path::new(if scenario == 1 {
+                "c:/books/b.rar"
+            } else {
+                "c:/books/b.zip"
+            });
+            rename1227_empty_stores(temp.path(), destination);
+            let resume = open(temp.path(), "book_resume.db");
+            resume
+                .execute(
+                    "INSERT INTO book_resume(path,payload) VALUES (?1,'shared')",
+                    [crate::path_key::normalize(destination)],
+                )
+                .unwrap();
+            if scenario == 2 {
+                let parked = stale_destination_parked_path(destination, "20261223-213045");
+                let cache =
+                    converted_archive_cache_pairs(temp.path(), destination, &parked, false, &[]);
+                open(temp.path(), "adjustment.db")
+                    .execute(
+                        "INSERT INTO page_params(page_path,payload) VALUES (?1,'cache edit')",
+                        [format!(
+                            "{}::page.jpg",
+                            crate::path_key::normalize_keep_drive(&cache[0].0)
+                        )],
+                    )
+                    .unwrap();
+            }
+            let result = park_stale_destination_with_probes_at(
+                temp.path(),
+                Path::new("c:/books/a.zip"),
+                destination,
+                "20261223-213045",
+                false,
+                scenario == 3,
+                scenario == 4,
+                false,
+                |_| Ok(false),
+                |_| Ok(false),
+                |_| Ok(true),
+            );
+            assert!(
+                result.migration.errors.is_empty(),
+                "{:?}",
+                result.migration.errors
+            );
+            let converted = matches!(scenario, 1 | 2 | 4);
+            assert_eq!(
+                result.scope,
+                if converted {
+                    StaleDestinationScope::None
+                } else {
+                    StaleDestinationScope::KeepDriveOnly
+                }
+            );
+            assert_eq!(result.cache_pairs.is_empty(), !converted);
+            let value: String = resume
+                .query_row(
+                    "SELECT payload FROM book_resume WHERE path=?1",
+                    [crate::path_key::normalize(destination)],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(value, "shared");
+        }
+    }
+
+    #[test]
+    fn rename1227_keep_drive_only_parks_archive_namespace_but_preserves_legacy_resume() {
+        let temp = tempfile::tempdir().unwrap();
+        let destination = Path::new("c:/books/b.zip");
+        let conn = inner_resume_fixture(temp.path());
+        let old_key = insert_inner_resume(&conn, "c:/books/b.zip", "chapter", 31);
+        conn.execute(
+            "INSERT INTO book_resume(path,page) VALUES (?1,73)",
+            [crate::path_key::normalize(destination)],
+        )
+        .unwrap();
+        let result = park_stale_destination_with_probes_at(
+            temp.path(),
+            Path::new("c:/books/a.zip"),
+            destination,
+            "20261223-213045",
+            false,
+            false,
+            false,
+            false,
+            |_| Ok(false),
+            |_| Ok(false),
+            |_| Ok(true),
+        );
+        assert!(
+            result.migration.errors.is_empty(),
+            "{:?}",
+            result.migration.errors
+        );
+        assert_eq!(result.scope, StaleDestinationScope::KeepDriveOnly);
+        let new_key = crate::book_resume_key::BookResumeKey::archive(
+            &result.parked_path,
+            &["chapter".into()],
+        )
+        .unwrap();
+        let page: i64 = conn
+            .query_row(
+                "SELECT page FROM book_resume WHERE path=?1",
+                [new_key.storage_key()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(page, 31);
+        let legacy: i64 = conn
+            .query_row(
+                "SELECT page FROM book_resume WHERE path=?1",
+                [crate::path_key::normalize(destination)],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(legacy, 73);
+        let count: usize = conn
+            .query_row(
+                "SELECT COUNT(*) FROM book_resume WHERE path=?1",
+                [old_key.storage_key()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn rename1227_parent_composition_order_hidden_and_shift_are_sufficient_to_park() {
+        use crate::book_composition::{
+            BookComposition, CompositionPageRef, PageDomain, ReadingDirection,
+        };
+        for scenario in 0..3 {
+            let temp = tempfile::tempdir().unwrap();
+            let destination = Path::new("c:/books/b.jpg");
+            rename1227_empty_stores(temp.path(), destination);
+            let parent = "c:/books";
+            if scenario < 2 {
+                let page = CompositionPageRef::RelativePath {
+                    path: "b.jpg".into(),
+                };
+                let mut composition = BookComposition::new(ReadingDirection::Ltr, Vec::new());
+                if scenario == 0 {
+                    composition.page_order.push(page);
+                } else {
+                    composition.hidden_pages.push(page);
+                }
+                crate::book_composition::store::replace_row_in(
+                    &open(temp.path(), "book_composition.db"),
+                    "book_compositions",
+                    parent,
+                    &PageDomain::ImageFolder,
+                    &composition,
+                )
+                .unwrap();
+            } else {
+                let reference =
+                    crate::spread_shift::SpreadShiftPageRef::RelativePath("b.jpg".into());
+                open(temp.path(), "spread_shift.db")
+                    .execute(
+                        "INSERT INTO spread_shifts(path,anchor_ref) VALUES (?1,?2)",
+                        rusqlite::params![parent, serde_json::to_string(&reference).unwrap()],
+                    )
+                    .unwrap();
+            }
+            let result = park_stale_destination_with_probes_at(
+                temp.path(),
+                Path::new("c:/books/a.jpg"),
+                destination,
+                "20261223-213045",
+                false,
+                false,
+                false,
+                false,
+                |_| Ok(false),
+                |_| Ok(false),
+                |_| panic!("no shared metadata"),
+            );
+            assert!(
+                result.migration.errors.is_empty(),
+                "{:?}",
+                result.migration.errors
+            );
+            assert_eq!(result.scope, StaleDestinationScope::All);
+            let name = result.parked_path.file_name().unwrap().to_str().unwrap();
+            if scenario < 2 {
+                let json: String = open(temp.path(), "book_composition.db")
+                    .query_row(
+                        "SELECT composition_json FROM book_compositions WHERE book_key=?1",
+                        [parent],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                let wire: serde_json::Value = serde_json::from_str(&json).unwrap();
+                let pages = if scenario == 0 {
+                    "page_order"
+                } else {
+                    "hidden_pages"
+                };
+                assert_eq!(wire["composition"][pages][0]["path"], name);
+            } else {
+                let json: String = open(temp.path(), "spread_shift.db")
+                    .query_row(
+                        "SELECT anchor_ref FROM spread_shifts WHERE path=?1",
+                        [parent],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(
+                    serde_json::from_str::<crate::spread_shift::SpreadShiftPageRef>(&json).unwrap(),
+                    crate::spread_shift::SpreadShiftPageRef::RelativePath(name.into())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rename1227_archive_chapter_composition_and_shift_follow_their_original_owner_and_restore() {
+        use crate::book_composition::{
+            BookComposition, CompositionPageRef, PageDomain, ReadingDirection,
+        };
+        for cache_face in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let source = Path::new(if cache_face {
+                "c:/books/a.rar"
+            } else {
+                "c:/books/a.zip"
+            });
+            let destination = Path::new(if cache_face {
+                "c:/books/b.rar"
+            } else {
+                "c:/books/b.zip"
+            });
+            rename1227_empty_stores(temp.path(), destination);
+            let parked_path = stale_destination_parked_path(destination, "20261223-213045");
+            let old_root = if cache_face {
+                crate::archive_cache::cache_zip_path_for_data_dir(temp.path(), destination)
+            } else {
+                destination.to_path_buf()
+            };
+            let source_root = if cache_face {
+                crate::archive_cache::cache_zip_path_for_data_dir(temp.path(), source)
+            } else {
+                source.to_path_buf()
+            };
+            let parked_root = if cache_face {
+                crate::archive_cache::cache_zip_path_for_data_dir(temp.path(), &parked_path)
+            } else {
+                parked_path.clone()
+            };
+            let ledger = open(temp.path(), "content_identity.db");
+            for (path, owner) in [(source, "a"), (destination, "b")] {
+                ledger.execute(
+                    "INSERT INTO edit_origin(file_key,size,head_hash,hashed_mtime,kind,last_edit_at,payload)
+                     VALUES (?1, 10, ?2, 0, ?3, 1, ?2)",
+                    rusqlite::params![crate::path_key::normalize_keep_drive(path), owner,
+                        if cache_face { "convertible" } else { "zip" }],
+                ).unwrap();
+            }
+            let compositions = open(temp.path(), "book_composition.db");
+            let shifts = open(temp.path(), "spread_shift.db");
+            for (root, page) in [
+                (&source_root, "chapter/a.jpg"),
+                (&old_root, "chapter/b.jpg"),
+            ] {
+                let key = format!("{}/chapter", crate::path_key::normalize_keep_drive(root));
+                let composition = BookComposition::new(
+                    ReadingDirection::Ltr,
+                    vec![CompositionPageRef::ArchiveEntry {
+                        entry_name: page.into(),
+                    }],
+                );
+                crate::book_composition::store::replace_row_in(
+                    &compositions,
+                    "book_compositions",
+                    &key,
+                    &PageDomain::ArchiveLevel {
+                        prefix: "chapter".into(),
+                    },
+                    &composition,
+                )
+                .unwrap();
+                let anchor = crate::spread_shift::SpreadShiftPageRef::ArchiveEntry(page.into());
+                shifts
+                    .execute(
+                        "INSERT INTO spread_shifts(path,anchor_ref) VALUES (?1,?2)",
+                        rusqlite::params![key, serde_json::to_string(&anchor).unwrap()],
+                    )
+                    .unwrap();
+            }
+            let read_composition = |root: &Path| {
+                compositions
+                    .query_row(
+                        "SELECT composition_json FROM book_compositions WHERE book_key=?1",
+                        [format!(
+                            "{}/chapter",
+                            crate::path_key::normalize_keep_drive(root)
+                        )],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .unwrap()
+            };
+            let read_shift = |root: &Path| {
+                shifts
+                    .query_row(
+                        "SELECT anchor_ref FROM spread_shifts WHERE path=?1",
+                        [format!(
+                            "{}/chapter",
+                            crate::path_key::normalize_keep_drive(root)
+                        )],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .unwrap()
+            };
+            let a = read_composition(&source_root);
+            let b = read_composition(&old_root);
+            let b_shift = read_shift(&old_root);
+            let result = park_stale_destination_with_probes_at(
+                temp.path(),
+                source,
+                destination,
+                "20261223-213045",
+                false,
+                false,
+                false,
+                false,
+                |_| Ok(false),
+                |_| Ok(false),
+                |_| Ok(false),
+            );
+            assert!(
+                result.migration.errors.is_empty(),
+                "{:?}",
+                result.migration.errors
+            );
+            assert_eq!(result.scope, StaleDestinationScope::All);
+            assert_eq!(read_composition(&parked_root), b);
+            assert_eq!(read_shift(&parked_root), b_shift);
+            assert_eq!(read_composition(&source_root), a);
+            let renamed = run_at(temp.path(), source, destination);
+            assert!(renamed.errors.is_empty(), "{:?}", renamed.errors);
+            assert_eq!(read_composition(&old_root), a);
+            let origin: String = ledger
+                .query_row(
+                    "SELECT file_key FROM edit_origin WHERE payload='b'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(origin, crate::path_key::normalize_keep_drive(&parked_path));
+            let current_owner: String = ledger
+                .query_row(
+                    "SELECT payload FROM edit_origin WHERE file_key=?1",
+                    [crate::path_key::normalize_keep_drive(destination)],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(current_owner, "a");
+            let origin_path = PathBuf::from(origin);
+            let restored_source = if cache_face {
+                crate::archive_cache::cache_zip_path_for_data_dir(temp.path(), &origin_path)
+            } else {
+                origin_path
+            };
+            assert_eq!(restored_source, parked_root);
+            let restored = temp.path().join("restored.zip");
+            let probe = ledger_keys_with_restorable_rows_at(
+                temp.path(),
+                &[crate::path_key::normalize_keep_drive(&parked_root)],
+            );
+            assert!(probe.contains(&crate::path_key::normalize_keep_drive(&parked_root)));
+            let copied = copy_stores_at(
+                temp.path(),
+                &[StoreCopyPathMapping::exact(&restored_source, &restored)],
+            );
+            assert!(copied.errors.is_empty(), "{:?}", copied.errors);
+            assert_eq!(read_composition(&restored), b);
+            assert_eq!(read_shift(&restored), b_shift);
+        }
+    }
+
+    #[test]
+    fn rename1227_cache_bookmark_only_rows_protect_other_fixed_drive() {
+        for other_drive in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let destination = Path::new("c:/books/b.zip");
+            let parked = stale_destination_parked_path(destination, "20261223-213045");
+            let cache =
+                converted_archive_cache_pairs(temp.path(), destination, &parked, false, &[]);
+            let db = temp.path().join("book_bookmarks.db");
+            crate::book_bookmarks::ensure_schema_at(&db).unwrap();
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            let key = crate::path_key::normalize_keep_drive(&cache[0].0);
+            conn.execute("INSERT INTO book_bookmarks(container_key,container_path,container_kind,page_kind,page_value,page_key,created_at_ms)
+                VALUES (?1,?1,'zip','archive_entry','page.jpg','page.jpg',42)", [&key]).unwrap();
+            let result = park_stale_destination_with_probes_at(
+                temp.path(),
+                Path::new("c:/books/a.zip"),
+                destination,
+                "20261223-213045",
+                false,
+                false,
+                false,
+                false,
+                |_| Ok(false),
+                |_| Ok(false),
+                |_| Ok(other_drive),
+            );
+            assert!(
+                result.migration.errors.is_empty(),
+                "{:?}",
+                result.migration.errors
+            );
+            assert_eq!(
+                result.scope,
+                if other_drive {
+                    StaleDestinationScope::None
+                } else {
+                    StaleDestinationScope::All
+                }
+            );
+            let expected = if other_drive {
+                key
+            } else {
+                crate::path_key::normalize_keep_drive(&cache[0].1)
+            };
+            let row: (String, String, i64) = conn
+                .query_row(
+                    "SELECT container_key,page_value,created_at_ms FROM book_bookmarks",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(row, (expected, "page.jpg".into(), 42));
         }
     }
 

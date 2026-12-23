@@ -14,22 +14,14 @@ impl App {
         let data_dir = self.rename_migration_data_dir();
         let timestamp = parking_timestamp();
         let parked = rename_key_migration::stale_destination_parked_path(&destination, &timestamp);
-        let pairs = std::iter::once((destination.clone(), parked.clone()))
-            .chain(rename_key_migration::converted_archive_cache_pairs(
-                &data_dir,
-                &destination,
-                &parked,
-                false,
-                &[],
-            ))
-            .collect::<Vec<_>>();
+        let pairs = sidecar_probe_pairs(&data_dir, &destination, &parked);
         let backup =
             self.settings.sidecar_backup_enabled || self.settings.tag_sidecar_backup_enabled;
         let mut parents: Vec<PathBuf> = Vec::new();
         let mut unread: Vec<PathBuf> = Vec::new();
-        let mut loaded_has_rows = false;
+        let mut loaded_sidecar_rows = [false; 2];
         if backup {
-            for (path, _) in &pairs {
+            for (index, (path, _)) in pairs.iter().enumerate() {
                 let Some(parent) = path.parent() else {
                     continue;
                 };
@@ -56,7 +48,7 @@ impl App {
                         unread.push(parent.to_path_buf());
                     }
                 } else {
-                    loaded_has_rows |= aliases
+                    loaded_sidecar_rows[index.min(1)] |= aliases
                         .iter()
                         .any(|sidecar| sidecar.has_stale_root(file_name));
                 }
@@ -121,7 +113,7 @@ impl App {
                     pending_source,
                     pending_exact,
                     backup,
-                    loaded_has_rows,
+                    loaded_sidecar_rows,
                     unread,
                     media_has_rows,
                 );
@@ -148,21 +140,13 @@ fn run_parking(
     pending_source: bool,
     pending_exact: bool,
     backup: bool,
-    loaded_has_rows: bool,
+    loaded_sidecar_rows: [bool; 2],
     unread: Vec<PathBuf>,
     media_has_rows: bool,
 ) -> ParkingResult {
     let started = std::time::Instant::now();
     let parked = rename_key_migration::stale_destination_parked_path(destination, timestamp);
-    let pairs = std::iter::once((destination.to_path_buf(), parked.clone()))
-        .chain(rename_key_migration::converted_archive_cache_pairs(
-            data_dir,
-            destination,
-            &parked,
-            false,
-            &[],
-        ))
-        .collect::<Vec<_>>();
+    let pairs = sidecar_probe_pairs(data_dir, destination, &parked);
     let mut sidecars = Vec::new();
     let mut errors = Vec::new();
     let safe_destination = !rename_key_migration::same_metadata_key(target, destination)
@@ -187,46 +171,63 @@ fn run_parking(
             sidecars.push(loaded.into_sidecar());
         }
     }
-    let sidecar_has_rows = backup
-        && (loaded_has_rows
-            || sidecars.iter().any(|sidecar| {
-                pairs.iter().any(|(path, _)| {
-                    path.parent().is_some_and(|parent| {
-                        crate::path_key::eq_keep_drive(parent, sidecar.folder())
-                    }) && path
+    let mut sidecar_rows = [false; 2];
+    if backup {
+        sidecar_rows = loaded_sidecar_rows;
+        for (index, (path, _)) in pairs.iter().enumerate() {
+            sidecar_rows[index.min(1)] |= sidecars.iter().any(|sidecar| {
+                path.parent()
+                    .is_some_and(|parent| crate::path_key::eq_keep_drive(parent, sidecar.folder()))
+                    && path
                         .file_name()
                         .and_then(|name| name.to_str())
                         .is_some_and(|name| sidecar.has_stale_root(name))
-                })
-            }));
+            });
+        }
+    }
     let mut report = rename_key_migration::park_stale_destination_at(
         data_dir,
         target,
         destination,
         timestamp,
         pending_source,
-        sidecar_has_rows || media_has_rows,
+        sidecar_rows[0],
+        sidecar_rows[1],
+        media_has_rows,
     );
     // A queued exact source owns its DB rows but its old backup must still be
     // parked. Other skip reasons must leave both DB and backups untouched.
     let valid_parked_name = parked
         .file_name()
         .is_some_and(|name| name.to_string_lossy().encode_utf16().count() <= 255);
-    let pending_backup =
-        if backup && pending_exact && safe_destination && sidecar_has_rows && valid_parked_name {
-            match pending_sidecar_destination_is_free(destination) {
-                Ok(free) => free,
-                Err(error) => {
-                    report.migration.errors.push(error.to_string());
-                    false
-                }
+    let pending_backup = if backup
+        && pending_exact
+        && safe_destination
+        && sidecar_rows.iter().any(|rows| *rows)
+        && valid_parked_name
+    {
+        match pending_sidecar_destination_is_free(destination) {
+            Ok(free) => free,
+            Err(error) => {
+                report.migration.errors.push(error.to_string());
+                false
             }
-        } else {
-            false
-        };
+        }
+    } else {
+        false
+    };
     let sidecar_pairs = if backup && (report.scope != StaleDestinationScope::None || pending_backup)
     {
         pairs
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, pair)| {
+                (index == 0
+                    || report.cache_pairs.contains(&pair)
+                    || (pending_backup && sidecar_rows[1]))
+                    .then_some(pair)
+            })
+            .collect()
     } else {
         Vec::new()
     };
@@ -250,6 +251,22 @@ fn run_parking(
         sidecars,
         sidecar_pairs,
     }
+}
+
+fn sidecar_probe_pairs(
+    data_dir: &Path,
+    destination: &Path,
+    parked: &Path,
+) -> Vec<(PathBuf, PathBuf)> {
+    let mut pairs = vec![(destination.to_path_buf(), parked.to_path_buf())];
+    pairs.extend(rename_key_migration::converted_archive_cache_pairs(
+        data_dir,
+        destination,
+        parked,
+        false,
+        &[],
+    ));
+    pairs
 }
 
 fn pending_sidecar_destination_is_free(destination: &Path) -> std::io::Result<bool> {
@@ -276,6 +293,79 @@ fn parking_timestamp() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rename1227_worker_distinguishes_original_and_predicted_cache_sidecar_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("books");
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        let target = folder.join("a.zip");
+        let destination = folder.join("b.zip");
+        let mut source = SidecarFile::new(folder.clone());
+        source.set_tags("b.zip", ["source backup"]);
+        assert!(source.flush_blocking());
+        let original_only = run_parking(
+            &data,
+            &target,
+            &destination,
+            "20261223-213045",
+            false,
+            false,
+            true,
+            [false; 2],
+            vec![folder.clone()],
+            false,
+        );
+        assert_eq!(original_only.report.scope, StaleDestinationScope::All);
+        assert!(original_only.report.cache_pairs.is_empty());
+        assert_eq!(original_only.sidecar_pairs.len(), 1);
+
+        let cache = crate::archive_cache::cache_zip_path_for_data_dir(&data, &destination);
+        let cache_parent = cache.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cache_parent).unwrap();
+        let cache_name = cache.file_name().unwrap().to_string_lossy().to_lowercase();
+        let mut cached = SidecarFile::new(cache_parent.clone());
+        cached.set_adjust(
+            &format!("{cache_name}::001.jpg"),
+            crate::adjustment::AdjustParams {
+                brightness: 31.0,
+                ..Default::default()
+            },
+        );
+        assert!(cached.flush_blocking());
+        let sidecar_path = cache_parent.join(crate::sidecar::SIDECAR_FILENAME);
+        let bytes = std::fs::read(&sidecar_path).unwrap();
+        let with_cache = run_parking(
+            &data,
+            &target,
+            &destination,
+            "20261223-213045",
+            false,
+            false,
+            true,
+            [false; 2],
+            vec![folder, cache_parent],
+            false,
+        );
+        assert_eq!(with_cache.report.scope, StaleDestinationScope::All);
+        assert_eq!(with_cache.report.cache_pairs.len(), 1);
+        assert_eq!(with_cache.sidecar_pairs.len(), 2);
+        assert_eq!(std::fs::read(&sidecar_path).unwrap(), bytes);
+        assert_eq!(
+            with_cache
+                .sidecars
+                .iter()
+                .find_map(|sidecar| sidecar.items().get(&format!("{cache_name}::001.jpg")))
+                .unwrap()
+                .adjust
+                .as_ref()
+                .unwrap()
+                .brightness,
+            31.0
+        );
+    }
 
     #[test]
     fn rename1227_parking_worker_reads_sidecar_only_rows_without_writing_them() {
@@ -305,7 +395,7 @@ mod tests {
             false,
             false,
             true,
-            false,
+            [false; 2],
             vec![folder.clone()],
             false,
         );
@@ -329,7 +419,7 @@ mod tests {
             false,
             false,
             false,
-            false,
+            [false; 2],
             vec![folder.clone()],
             false,
         );
@@ -346,7 +436,7 @@ mod tests {
             true,
             true,
             true,
-            false,
+            [false; 2],
             vec![folder.clone()],
             false,
         );
@@ -362,7 +452,7 @@ mod tests {
             true,
             false,
             true,
-            false,
+            [false; 2],
             vec![folder.clone()],
             false,
         );
@@ -378,7 +468,7 @@ mod tests {
             true,
             true,
             true,
-            true,
+            [true, false],
             vec![folder.clone()],
             false,
         );
@@ -393,7 +483,7 @@ mod tests {
             true,
             true,
             true,
-            true,
+            [true, false],
             vec![folder],
             false,
         );

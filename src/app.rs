@@ -604,6 +604,8 @@ mod detached_activation;
 pub(crate) mod detached_activation_gesture;
 #[cfg(windows)]
 mod detached_close;
+#[cfg(test)]
+mod rename_memory_tests;
 pub(crate) mod rename_stale_destination;
 mod rename_tags;
 #[cfg(windows)]
@@ -55392,12 +55394,14 @@ impl App {
         if removed.is_empty() {
             return;
         }
-        if include_shared {
-            if file_only {
+        if file_only {
+            if include_shared {
                 self.book_resume_meters.remove_file_scopes(removed);
             } else {
-                self.book_resume_meters.remove_scopes(removed);
+                self.book_resume_meters.remove_archive_file_scopes(removed);
             }
+        } else if include_shared {
+            self.book_resume_meters.remove_scopes(removed);
         }
         let tree_matches = removed_path_key_matcher(removed);
         let roots: Vec<_> = removed
@@ -55545,19 +55549,23 @@ impl App {
             .collect::<Vec<_>>();
         self.update_rotation_page_owner(removed_rotations);
 
-        if include_shared
-            && self
-                .last_book_resume
-                .as_ref()
-                .is_some_and(|(key, _, _, _)| {
-                    removed.iter().any(|path| {
+        if self
+            .last_book_resume
+            .as_ref()
+            .is_some_and(|(key, _, _, _)| {
+                (include_shared
+                    || matches!(
+                        key,
+                        crate::book_resume_key::BookResumeKey::ArchiveLevel { .. }
+                    ))
+                    && removed.iter().any(|path| {
                         if file_only {
                             key.matches_file_family(path)
                         } else {
                             key.matches_source_family(path, true)
                         }
                     })
-                })
+            })
         {
             self.last_book_resume = None;
         }
@@ -57538,6 +57546,23 @@ impl App {
         scope: crate::collection_store::CollectionSourceMigrationScope,
         converted_archive_rels: Vec<std::path::PathBuf>,
     ) {
+        self.spawn_rename_key_migration_with_memory_adoption(
+            old_path,
+            new_path,
+            scope,
+            converted_archive_rels,
+            false,
+        );
+    }
+
+    pub(crate) fn spawn_rename_key_migration_with_memory_adoption(
+        &mut self,
+        old_path: PathBuf,
+        new_path: PathBuf,
+        scope: crate::collection_store::CollectionSourceMigrationScope,
+        converted_archive_rels: Vec<PathBuf>,
+        shell_memory_adopted: bool,
+    ) {
         self.ensure_rename_migration_journal_loaded();
         let mut job = crate::rename_key_migration::PathMigrationJob::shell_rename(
             old_path,
@@ -57545,6 +57570,7 @@ impl App {
             scope == crate::collection_store::CollectionSourceMigrationScope::Tree,
         );
         job.converted_archive_rels = converted_archive_rels;
+        job.shell_memory_adopted = shell_memory_adopted;
         self.rename_migration_queue.push_back(job);
         self.persist_rename_migration_journal();
         self.try_start_next_rename_migration();
@@ -57849,14 +57875,16 @@ impl App {
                         // presence set / resume キーを引き直す。通常経路では rename 成功時に
                         // 書換済みで no-op だが、ジャーナル回復ジョブ (起動後に走る) では
                         // 起動時ロードが旧キーを読んでいるためここでの書換が本番になる。
-                        self.rewrite_page_edit_presence_for_rename(
-                            &mapping.old_path,
-                            &mapping.new_path,
-                        );
-                        self.migrate_video_resume_positions_for_renamed_path(
-                            &mapping.old_path,
-                            &mapping.new_path,
-                        );
+                        if !job.shell_memory_adopted {
+                            self.rewrite_page_edit_presence_for_rename(
+                                &mapping.old_path,
+                                &mapping.new_path,
+                            );
+                            self.migrate_video_resume_positions_for_renamed_path(
+                                &mapping.old_path,
+                                &mapping.new_path,
+                            );
+                        }
                         let old_rating_key =
                             crate::adjustment_db::normalize_path(&mapping.old_path);
                         let new_rating_key =
@@ -57869,10 +57897,11 @@ impl App {
                         // ★ / タグの path-keyed 表示キャッシュはグローバルに引き直す (安全)。
                         self.rating_cache.clear();
                         self.invalidate_rating_counts_cache();
-                        self.refresh_tags_cache_after_rename(Some(&[
-                            mapping.old_path.clone(),
-                            mapping.new_path.clone(),
-                        ]));
+                        self.refresh_rename_tags_for_contexts(
+                            &mapping.old_path,
+                            &mapping.new_path,
+                            &report.converted_cache_pairs,
+                        );
                         // rename 直後の folder reload が DB migration より先に完了すると、
                         // 新 key で preview miss した raw thumbnail が Loaded のまま残る。
                         // 移行対象の preview identity を持つセルだけ Evicted に戻し、移行済み
@@ -58015,7 +58044,7 @@ impl App {
             {
                 self.rename_rehydrate_main_deferred = true;
             } else {
-                self.rehydrate_mounted_context_after_rename_scoped(Some(&removed));
+                self.rehydrate_mounted_context_after_rename();
             }
         }
 
@@ -58031,7 +58060,7 @@ impl App {
             });
             if active_matches {
                 self.with_active_viewer_context(|app| {
-                    app.rehydrate_mounted_context_after_rename_scoped(Some(&removed));
+                    app.rehydrate_mounted_context_after_rename();
                 });
             }
             let window_ids: Vec<u64> = self
@@ -58052,7 +58081,7 @@ impl App {
                 .collect();
             for window_id in window_ids {
                 self.with_window_viewer_context(window_id, |app| {
-                    app.rehydrate_mounted_context_after_rename_scoped(Some(&removed));
+                    app.rehydrate_mounted_context_after_rename();
                 })
                 .unwrap_or_else(|error| {
                     panic!("rename rehydrate context {window_id} failed to mount: {error:?}")
@@ -58065,11 +58094,6 @@ impl App {
     /// 再構築する。`rehydrate_page_edit_state_for_current_items` は移行後の DB を読むので
     /// 値は正しくなる。
     fn rehydrate_mounted_context_after_rename(&mut self) {
-        self.rehydrate_mounted_context_after_rename_scoped(None);
-    }
-
-    fn rehydrate_mounted_context_after_rename_scoped(&mut self, scopes: Option<&[PathBuf]>) {
-        self.refresh_tags_cache_after_rename(scopes);
         let Some(folder) = self.current_folder.clone() else {
             return;
         };

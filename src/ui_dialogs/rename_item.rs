@@ -293,11 +293,12 @@ impl App {
                 self.remove_paths_from_smart_folder_snapshots(std::slice::from_ref(
                     &outcome.target,
                 ));
-                self.spawn_rename_key_migration_with_converted_archives(
+                self.spawn_rename_key_migration_with_memory_adoption(
                     outcome.target.clone(),
                     outcome.new_path.clone(),
                     pending.collection_scope,
                     outcome.converted_archive_rels,
+                    true,
                 );
                 let current_matches_parent = outcome.target.parent().is_some_and(|parent| {
                     self.current_folder

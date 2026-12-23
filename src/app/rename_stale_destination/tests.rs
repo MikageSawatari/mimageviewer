@@ -593,15 +593,21 @@ fn rename1227_sidecar_adoption_prefers_loaded_values_and_writes_one_alias() {
     let alias = env.tmp.path().join("parent");
     let alias_without_root = env.tmp.path().join("PARENT");
     std::fs::create_dir_all(&parent).unwrap();
+    std::fs::create_dir_all(&alias).unwrap();
+    std::fs::create_dir_all(&alias_without_root).unwrap();
     let destination = parent.join("destination.jpg");
     let mut exact = crate::sidecar::SidecarFile::new(parent.clone());
     exact.set_tags("destination.jpg", ["loaded"]);
     exact.set_tags("during.jpg", ["during"]);
+    assert!(exact.flush_blocking());
     let mut other = crate::sidecar::SidecarFile::new(alias.clone());
     other.set_tags("destination.jpg", ["alias"]);
+    assert!(other.flush_blocking());
     env.sidecars.insert(parent.clone(), exact);
     env.sidecars.insert(alias.clone(), other);
     let mut third = crate::sidecar::SidecarFile::new(alias_without_root.clone());
+    third.set_tags("destination.jpg", ["loaded"]);
+    third.set_tags("during.jpg", ["during"]);
     third.set_tags("unrelated.jpg", ["third"]);
     env.sidecars.insert(alias_without_root.clone(), third);
     let mut worker = crate::sidecar::SidecarFile::new(parent.clone());
@@ -662,7 +668,7 @@ fn rename1227_sidecar_adoption_prefers_loaded_values_and_writes_one_alias() {
         Some(vec!["#third".to_owned()])
     );
     crate::sidecar::wait_for_pending_writes();
-    let reloaded = crate::sidecar::SidecarFile::load(&parent);
+    let reloaded = crate::sidecar::SidecarFile::load(&alias_without_root);
     assert_eq!(
         reloaded
             .items()
@@ -672,6 +678,10 @@ fn rename1227_sidecar_adoption_prefers_loaded_values_and_writes_one_alias() {
             .as_ref()
             .unwrap(),
         &vec!["#loaded".to_owned()]
+    );
+    assert_eq!(
+        reloaded.items()["unrelated.jpg"].tags,
+        Some(vec!["#third".to_owned()])
     );
 }
 

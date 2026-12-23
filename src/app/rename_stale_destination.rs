@@ -66,12 +66,8 @@ impl App {
             owners.sort();
             let writer = owners
                 .iter()
-                .find(|folder| folder.as_path() == parent)
-                .or_else(|| {
-                    owners
-                        .iter()
-                        .find(|folder| self.sidecars[*folder].is_dirty())
-                })
+                .find(|folder| self.sidecars[*folder].is_dirty())
+                .or_else(|| owners.iter().find(|folder| folder.as_path() == parent))
                 .or_else(|| owners.first())
                 .cloned();
             for folder in owners {
@@ -82,9 +78,6 @@ impl App {
                     &new_name.to_string_lossy(),
                     write_owner,
                 );
-                if !write_owner {
-                    sidecar.suppress_duplicate_rename_writer();
-                }
             }
         }
         self.apply_content_identity_store_mutations(result.report.migration.store_mutations);

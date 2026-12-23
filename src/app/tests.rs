@@ -86570,6 +86570,74 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
     }
 
     #[test]
+    fn rename1227_completion_refreshes_each_context_once_without_rehydrate_or_converted_rereads() {
+        let mut env = setup_app();
+        let data = env.tmp.path().to_path_buf();
+        let app = &mut env.app;
+        let old = data.join("before.jpg");
+        let new = data.join("after.jpg");
+        let old_cache = data.join("before-cache.jpg");
+        let new_cache = data.join("after-cache.jpg");
+        let sibling = data.join("sibling.jpg");
+        let new_key = crate::tags_db::item_key_for_path(&new);
+        let cache_key = crate::tags_db::item_key_for_path(&new_cache);
+        let sibling_key = crate::tags_db::item_key_for_path(&sibling);
+        for (key, tag) in [
+            (&new_key, "renamed"),
+            (&cache_key, "cache"),
+            (&sibling_key, "database-sibling"),
+        ] {
+            app.tags_db
+                .as_mut()
+                .unwrap()
+                .set_item_tags(key, [tag], crate::tags_db::source::EDIT)
+                .unwrap();
+        }
+        let install = |owner: &mut App| {
+            owner.current_folder = None;
+            owner.items = vec![
+                GridItem::Image(new.clone()),
+                GridItem::Image(new_cache.clone()),
+                GridItem::Image(sibling.clone()),
+            ];
+            owner.set_tags_cache_entry(new_key.clone(), vec!["#old".to_owned()]);
+            owner.set_tags_cache_entry(cache_key.clone(), vec!["#old-cache".to_owned()]);
+            owner.set_tags_cache_entry(sibling_key.clone(), vec!["#kept-local".to_owned()]);
+        };
+        install(app);
+        app.build_window_context_for_test(1227, install);
+        let pairs = [(old_cache, new_cache.clone())];
+        let before = crate::tags_db::read_operations_for_test();
+        app.refresh_rename_tags_for_contexts(&old, &new, &pairs);
+        assert_eq!(crate::tags_db::read_operations_for_test() - before, 2);
+        let assert_tags = |owner: &mut App| {
+            assert_eq!(
+                owner.tags_cache.get(&new_key),
+                Some(&vec!["#renamed".to_owned()])
+            );
+            assert_eq!(
+                owner.tags_cache.get(&cache_key),
+                Some(&vec!["#cache".to_owned()])
+            );
+            assert_eq!(
+                owner.tags_cache.get(&sibling_key),
+                Some(&vec!["#kept-local".to_owned()])
+            );
+        };
+        assert_tags(app);
+        app.with_window_viewer_context_state(1227, assert_tags)
+            .unwrap();
+        // These paths also run after completion and after a drag's deferred rebuild.
+        // They must not invalidate tags again, including unrelated local cache values.
+        app.rehydrate_mounted_context_after_rename();
+        app.apply_converted_archive_rename_completion(&pairs);
+        assert_eq!(crate::tags_db::read_operations_for_test() - before, 2);
+        assert_tags(app);
+        app.with_window_viewer_context_state(1227, assert_tags)
+            .unwrap();
+    }
+
+    #[test]
     fn rename1227_scoped_tag_refresh_preserves_siblings_and_delimiter_boundaries() {
         let mut app = setup_app();
         let root = PathBuf::from(r"D:\pics\book.zip");
@@ -86590,7 +86658,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 .unwrap();
             app.set_tags_cache_entry(key, vec![format!("#old{index}")]);
         }
-        app.refresh_tags_cache_after_rename(Some(std::slice::from_ref(&root)));
+        app.refresh_tags_cache_after_rename(std::slice::from_ref(&root));
         for (index, path) in paths.iter().enumerate() {
             assert_eq!(
                 app.tags_cache.get(&crate::tags_db::item_key_for_path(path)),

@@ -3019,10 +3019,7 @@ mod tests {
             let edits =
                 crate::adjustment_db::AdjustmentDb::open_at(&dir.path().join("adjustment.db"))
                     .unwrap();
-            let old_page = format!(
-                "{}::001.jpg",
-                crate::path_key::normalize(Path::new(&cache_key))
-            );
+            let old_page = crate::adjustment_db::zip_entry_key(Path::new(&cache_key), "001.jpg");
             let mut params = crate::adjustment::AdjustParams::default();
             params.brightness = 27.0;
             edits.set_page_params(&old_page, &params).unwrap();
@@ -3042,7 +3039,7 @@ mod tests {
                 ],
             );
             assert!(copied.errors.is_empty(), "{:?}", copied.errors);
-            let new_page = format!("{}::001.jpg", crate::path_key::normalize(&target_cache));
+            let new_page = crate::adjustment_db::zip_entry_key(&target_cache, "001.jpg");
             assert_eq!(edits.get_page_params(&new_page).unwrap().brightness, 27.0);
         }
     }
