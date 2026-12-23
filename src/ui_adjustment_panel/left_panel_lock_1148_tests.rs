@@ -348,27 +348,7 @@ fn left_panel_lock_1148_held_book_trim_slider_keeps_its_book_owner() {
 
 #[test]
 fn left_panel_lock_1148_touch_unlock_closes_and_consumes_the_outside_tap() {
-    let mut app = crate::app::setup_app_for_test();
-    app.items = vec![crate::grid_item::GridItem::Image(
-        app.tmp.path().join("touch.png"),
-    )];
-    app.visible_indices = vec![0];
-    app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending];
-    app.fullscreen_idx = Some(0);
-    app.fs_info_panel.left_locked = true;
-    app.adjustment_mode = MetadataPanelOpenState::ByTouchHandle;
-    let ctx = egui::Context::default();
-    crate::ui_fonts::configure_fonts(&ctx);
-    draw_frame(&ctx, &mut app, LeftPanelPresentation::Locked, vec![]);
-    click_lock(&ctx, &mut app, LeftPanelPresentation::Locked);
-    assert!(!app.fs_info_panel.left_locked);
-    assert_eq!(app.adjustment_mode, MetadataPanelOpenState::ByTouchHandle);
-    assert!(
-        app.close_touch_owned_side_panels_with_left_transient(true),
-        "the tap is consumed"
-    );
-    assert_eq!(app.adjustment_mode, MetadataPanelOpenState::Closed);
-    assert_eq!(app.fullscreen_idx, Some(0), "closing must not navigate");
+    crate::ui_fullscreen::left_panel_lock_tests::real_still_unlock_after_navigation(false);
 }
 
 #[test]

@@ -16789,16 +16789,10 @@ impl App {
             if raw_locked {
                 // This also seeds the existing hover retention when the cursor reached the
                 // key without passing through the left edge (for example after navigation).
-                self.adjustment_mode = if self
-                    .fullscreen_idx
-                    .is_some_and(|idx| self.still_panel_touch_chrome_latched(child.ctx(), idx))
-                    || self.adjustment_mode
-                        == crate::ui_helpers::MetadataPanelOpenState::ByTouchHandle
-                {
-                    crate::ui_helpers::MetadataPanelOpenState::ByTouchHandle
-                } else {
-                    crate::ui_helpers::MetadataPanelOpenState::ByPointer
-                };
+                let touch = crate::touch_correlation::observed_still_touch_frame(child.ctx())
+                    .correlated_primary_release_positions()
+                    .any(|pos| header.lock.contains(pos));
+                self.unlock_still_left_panel(child.ctx(), touch);
             }
             child.ctx().request_repaint();
         }

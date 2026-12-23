@@ -27796,8 +27796,22 @@ impl App {
             .unwrap_or(0.0)
     }
 
-    pub(crate) fn still_panel_touch_chrome_latched(&self, ctx: &egui::Context, idx: usize) -> bool {
-        still_touch_chrome_latched(ctx, idx, self.fullscreen_opened_at())
+    pub(crate) fn unlock_still_left_panel(&mut self, ctx: &egui::Context, touch: bool) {
+        if touch {
+            if let Some(fs_idx) = self.fullscreen_idx {
+                set_still_touch_chrome_latch(
+                    ctx,
+                    StillTouchChromeLatch {
+                        fs_idx,
+                        session_started_at: self.fullscreen_opened_at(),
+                    },
+                    true,
+                );
+            }
+            self.open_still_side_panel_by_touch(StillSidePanelAction::OpenAdjustment);
+        } else {
+            self.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::ByPointer;
+        }
     }
 
     pub(crate) fn still_left_panel_presentation_for_rect(
@@ -117163,7 +117177,7 @@ mod shown_viewport_output_1165_tests;
 
 #[cfg(test)]
 #[path = "ui_fullscreen/left_panel_lock_tests.rs"]
-mod left_panel_lock_tests;
+pub(crate) mod left_panel_lock_tests;
 
 #[cfg(test)]
 #[path = "ui_fullscreen/left_panel_lock_snapshot_tests.rs"]

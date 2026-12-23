@@ -88,6 +88,13 @@ pub(crate) struct FullscreenInfoPanelState {
 
 ## 4. 画像・本
 
+鍵の解除 owner は、その鍵の `clicked()` に対応する実際の解放入力だけで決める。
+静止画の既存 touch frame の照合済み primary release を読み、表示用 latch や以前の open から推測しない。
+タッチなら取っ手と同じ `ByTouchHandle` と現在ページの touch chrome latch をそろえ、
+数フレーム後も残し、欄の外のタップは閉じるために消費する。マウスなら latch が残っていても
+`ByPointer` とし、その後は固定していないときの今までの決まりに任せる
+(touch chrome latch が出ている間はホバーで閉じない)。右欄の保持・解除条件は変更しない。
+
 ### 4.1 固定が効く条件
 
 `fullscreen_adjustment_panel_draw_reachable` (`src/app.rs:59753` 付近) が持つ描く条件から `adjustment_mode.is_open()` を外し、
@@ -416,4 +423,5 @@ Esc の右幅は場面に依存せず、右固定・F11抑制・情報の有無�
 動画の可視性・予約の frame 境界、禁止場面、タイル・移動プレビュー、幅・DPI・縮小表示、
 呼び出し口、音楽の実 handler の波形クリック・欄内クリック、動画の音声表示、解除・抑制・エラーを対象にした。
 コンパイル・テスト実行・PNG 生成・独立レビュー・実機確認はいずれも未実施。
-保持管理 (`bookmark_retention` / `still_left_panel_eligible` / 静止画の解除時タッチ照合) は対象外。
+保持管理 (`bookmark_retention` / `still_left_panel_eligible`) は対象外。
+静止画の解除時タッチ照合は追補として §4 の規則へ修正した。

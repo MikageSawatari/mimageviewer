@@ -997,90 +997,213 @@ fn still_left_lock_analysis_counts_the_final_cover_as_a_displayed_page() {
     output.drop_without_applying_deltas();
 }
 
-#[test]
-fn still_left_lock_touch_unlock_on_opposite_edit_page_consumes_outside_page_tap() {
+// Shared with the adjustment-panel regression: use the real viewport/input owner.
+pub(crate) fn real_still_unlock_after_navigation(opposite_edit: bool) {
     #[cfg(windows)]
     let _input = crate::key_input::lock_test_input();
-    use crate::ui_adjustment_panel::left_panel_lock_1148_tests::{click_lock, draw_frame};
-    let ctx = egui::Context::default();
-    crate::ui_fonts::configure_fonts(&ctx);
-    page_turn::install(&ctx);
-    install_fs_navigator_input_tracking(&ctx);
-    let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::Ltr);
-    app.settings.touch_still_chrome_learned = true;
-    app.settings.still_seek_strip_visible = false;
-    app.settings.fullscreen_side_panel_mode = crate::settings::FsSidePanelMode::ClickToShow;
-    app.fs_info_panel.left_locked = true;
-    app.adjustment_mode = Open::Closed;
-    app.adjust_spread_target = Some(crate::app::AdjustSpreadTarget::Right);
-    #[cfg(windows)]
-    {
-        app.native_video_in_window_active = true;
-    }
-    let pages = app.resolve_visible_spread_edit_pages(0).unwrap();
-    assert_ne!(pages.target_idx(crate::app::AdjustSpreadTarget::Right), 0);
-    let opened = app.fullscreen_opened_at();
-    toggle_still_touch_chrome_latch(&ctx, 0, opened);
-    draw_frame(&ctx, &mut app, Presentation::Locked, vec![]);
-    click_lock(&ctx, &mut app, Presentation::Locked);
-    assert!(
-        !app.fs_info_panel.left_locked,
-        "touch=true, mode=ClickToShow, edit=Right: unlock"
-    );
-    assert_eq!(
-        app.adjustment_mode,
-        Open::ByTouchHandle,
-        "touch=true, mode=ClickToShow, edit=Right: unlock owner"
-    );
-    let pos = egui::pos2(1100.0, 400.0); // PageSide, outside both panels and bars.
-    for phase in [egui::TouchPhase::Start, egui::TouchPhase::End] {
-        // Match egui-winit's exact primary-pointer mirror, as in the existing
-        // outside_touch_tap_* regression. Raw Touch alone cannot complete it.
-        let mut events = vec![egui::Event::Touch {
-            device_id: egui::TouchDeviceId(1148),
-            id: egui::TouchId(1),
-            phase,
-            pos,
-            force: None,
-        }];
-        if phase == egui::TouchPhase::Start {
-            events.push(egui::Event::PointerMoved(pos));
+    for mode in [
+        crate::settings::FsSidePanelMode::Hover,
+        crate::settings::FsSidePanelMode::ClickToShow,
+    ] {
+        for (touch, mouse_latched) in [(true, false), (false, false), (false, true)] {
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            page_turn::install(&ctx);
+            install_fs_navigator_input_tracking(&ctx);
+            let mut app = page_turn_submission_tests::ready_app(
+                &ctx,
+                if opposite_edit {
+                    SpreadMode::Ltr
+                } else {
+                    SpreadMode::Single
+                },
+            );
+            app.settings.touch_still_chrome_learned = true;
+            app.settings.still_seek_strip_visible = false;
+            app.settings.fullscreen_navigator_visible = false;
+            app.settings.page_turn_animation_enabled = false;
+            app.settings.fullscreen_wheel_action = crate::settings::FullscreenWheelAction::PageTurn;
+            app.settings.fullscreen_side_panel_mode = mode;
+            app.settings.fullscreen_left_panel_tab =
+                crate::settings::FullscreenLeftPanelTab::Adjustment;
+            app.fs_info_panel.left_locked = true;
+            app.adjustment_mode = Open::ByTouchHandle;
+            #[cfg(windows)]
+            {
+                app.native_video_in_window_active = true;
+            }
+            let frame = |app: &mut App, events| {
+                app.frame_counter += 1;
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1200.0, 800.0),
+                        )),
+                        focused: true,
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        crate::test_ui::full_viewport_ui(ui, |ui| {
+                            app.render_fullscreen_viewport(ui)
+                        })
+                    },
+                )
+                .drop_without_applying_deltas();
+            };
+            let button = |pos, down, touch, id| {
+                let mut events = Vec::new();
+                if touch {
+                    events.push(egui::Event::Touch {
+                        device_id: egui::TouchDeviceId(1148),
+                        id: egui::TouchId(id),
+                        phase: if down {
+                            egui::TouchPhase::Start
+                        } else {
+                            egui::TouchPhase::End
+                        },
+                        pos,
+                        force: None,
+                    });
+                }
+                if down || !touch {
+                    events.push(egui::Event::PointerMoved(pos));
+                }
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: down,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                if touch && !down {
+                    events.push(egui::Event::PointerGone);
+                }
+                events
+            };
+            toggle_still_touch_chrome_latch(&ctx, 0, app.fullscreen_opened_at());
+            for _ in 0..3 {
+                frame(&mut app, vec![]);
+            }
+            frame(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(egui::pos2(800.0, 400.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Line,
+                        delta: egui::vec2(0.0, -1.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    },
+                ],
+            );
+            let idx = app.fullscreen_idx.unwrap();
+            let case = format!(
+                "mode={mode:?}, touch={touch}, mouse_latched={mouse_latched}, opposite_edit={opposite_edit}, idx={idx}"
+            );
+            assert_ne!(idx, 0, "{case}: real wheel must navigate");
+            assert!(
+                app.fs_info_panel.left_locked,
+                "{case}: raw lock survives navigation"
+            );
+            assert_eq!(
+                app.adjustment_mode,
+                Open::Closed,
+                "{case}: new file clears open"
+            );
+            assert!(
+                !app.still_touch_chrome_is_latched(&ctx),
+                "{case}: new file clears latch scope"
+            );
+            if opposite_edit {
+                app.adjust_spread_target = Some(crate::app::AdjustSpreadTarget::Right);
+            }
+            if mouse_latched {
+                toggle_still_touch_chrome_latch(&ctx, idx, app.fullscreen_opened_at());
+            }
+            for _ in 0..3 {
+                frame(&mut app, vec![]);
+            }
+            if opposite_edit {
+                let pages = app.resolve_visible_spread_edit_pages(idx).unwrap();
+                assert_ne!(
+                    pages.target_idx(crate::app::AdjustSpreadTarget::Right),
+                    idx,
+                    "{case}: edit opposite page"
+                );
+            }
+            let lock = ctx
+                .read_response(egui::Id::unique("left_panel_lock"))
+                .expect("actual lock Response")
+                .rect
+                .center();
+            for down in [true, false] {
+                frame(&mut app, button(lock, down, touch, 1));
+            }
+            let expected = if touch {
+                Open::ByTouchHandle
+            } else {
+                Open::ByPointer
+            };
+            assert!(!app.fs_info_panel.left_locked, "{case}: unlock");
+            assert_eq!(
+                app.adjustment_mode, expected,
+                "{case}: release provenance owns panel"
+            );
+            for _ in 0..4 {
+                frame(&mut app, vec![]);
+                assert_eq!(
+                    app.adjustment_mode, expected,
+                    "{case}: retained after release"
+                );
+            }
+            assert_eq!(
+                app.fullscreen_idx,
+                Some(idx),
+                "{case}: unlock must not navigate"
+            );
+            let outside = egui::pos2(1100.0, 400.0);
+            if touch {
+                assert!(
+                    app.still_touch_chrome_is_latched(&ctx),
+                    "{case}: same latch as touch handle"
+                );
+                for down in [true, false] {
+                    frame(&mut app, button(outside, down, true, 2));
+                }
+                assert_eq!(
+                    app.adjustment_mode,
+                    Open::Closed,
+                    "{case}: outside touch dismisses"
+                );
+                assert_eq!(
+                    app.fullscreen_idx,
+                    Some(idx),
+                    "{case}: outside tap must not turn page"
+                );
+                assert!(
+                    app.fs_nav_holdover_for_draw().is_none(),
+                    "{case}: no pending page turn"
+                );
+            } else {
+                frame(&mut app, vec![egui::Event::PointerMoved(outside)]);
+                assert_eq!(
+                    app.adjustment_mode,
+                    // The shared touch chrome keeps an open panel, pinned or not, as before.
+                    if mode == crate::settings::FsSidePanelMode::Hover && !mouse_latched {
+                        Open::Closed
+                    } else {
+                        Open::ByPointer
+                    },
+                    "{case}: mouse follows the ordinary unpinned policy"
+                );
+            }
         }
-        events.push(egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed: phase == egui::TouchPhase::Start,
-            modifiers: egui::Modifiers::NONE,
-        });
-        if phase == egui::TouchPhase::End {
-            events.push(egui::Event::PointerGone);
-        }
-        app.frame_counter += 1;
-        ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1200.0, 800.0),
-                )),
-                events,
-                ..Default::default()
-            },
-            |ui| app.render_fullscreen_viewport(ui),
-        )
-        .drop_without_applying_deltas();
     }
-    assert_eq!(
-        app.adjustment_mode,
-        Open::Closed,
-        "touch=true, mode=ClickToShow, edit=Right: outside PageSide tap must dismiss"
-    );
-    assert_eq!(
-        app.fullscreen_idx,
-        Some(0),
-        "touch=true, mode=ClickToShow, edit=Right: dismissal must not turn the spread"
-    );
-    assert!(
-        app.fs_nav_holdover_for_draw().is_none(),
-        "touch=true, mode=ClickToShow, edit=Right: dismissal must not start navigation"
-    );
+}
+
+#[test]
+fn still_left_lock_touch_unlock_on_opposite_edit_page_consumes_outside_page_tap() {
+    real_still_unlock_after_navigation(true);
 }
