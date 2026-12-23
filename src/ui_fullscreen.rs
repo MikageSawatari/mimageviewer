@@ -65787,7 +65787,7 @@ impl App {
                     source: crate::books::CompositeSource::PdfPage {
                         pdf_path,
                         page_num,
-                        password: self.pdf_current_password.clone(),
+                        password: self.pdf_password_for_grid_item(&self.items[idx]),
                     },
                     basename: format!("page_{:04}", page_num + 1),
                     edits,
@@ -65885,7 +65885,7 @@ impl App {
         })
     }
 
-    /// All materialized outputs use the same source mapping, including the current PDF password.
+    /// All materialized outputs use the same source mapping, including each source PDF's password.
     fn composite_source_for_idx(&self, idx: usize) -> Option<crate::books::CompositeSource> {
         match self.items.get(idx)? {
             GridItem::Image(path) => {
@@ -65903,7 +65903,7 @@ impl App {
             } => Some(crate::books::CompositeSource::PdfPage {
                 pdf_path: pdf_path.clone(),
                 page_num: *page_num,
-                password: self.pdf_current_password.clone(),
+                password: self.pdf_open_password(pdf_path),
             }),
             _ => None,
         }

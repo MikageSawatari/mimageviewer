@@ -928,7 +928,7 @@ impl App {
         Some((key, mtime, file_size))
     }
 
-    fn color_work_identity_for_idx_with_crop_scope(
+    pub(super) fn color_work_identity_for_idx_with_crop_scope(
         &self,
         idx: usize,
         crop_scope: &crate::cover_auto_crop::CoverAutoCropScope,
@@ -945,7 +945,7 @@ impl App {
             mtime,
             file_size,
             false,
-            self.pdf_current_password.as_deref(),
+            self.pdf_password_for_grid_item(item).as_deref(),
             Some(self.settings.folder_thumb_sort),
             self.settings.folder_thumb_depth,
             if color_filter_representative_supported(item) {

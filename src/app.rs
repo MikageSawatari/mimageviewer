@@ -25199,7 +25199,8 @@ impl App {
                     mtime,
                     file_size,
                     false,
-                    self.pdf_current_password.as_deref(),
+                    // This request only supplies cache identity/stamps; it is never decoded.
+                    None,
                     Some(self.settings.folder_thumb_sort),
                     self.settings.folder_thumb_depth,
                     &self.folder_pin_map,
@@ -46522,6 +46523,14 @@ impl App {
         true
     }
 
+    /// Page rows carry their own document; other tiles retain the session policy.
+    pub(crate) fn pdf_password_for_grid_item(&self, item: &GridItem) -> Option<String> {
+        match item {
+            GridItem::PdfPage { pdf_path, .. } => self.pdf_open_password(pdf_path),
+            _ => self.pdf_current_password.clone(),
+        }
+    }
+
     /// PDF ファイルを仮想フォルダとして開く (非同期)。
     ///
     /// ワーカーにページ列挙リクエストを送り、即座に return する。
@@ -46890,6 +46899,7 @@ impl App {
         path: &Path,
         owner: &OpenRequestOwner,
         source: &crate::pdf_loader::LeasedEpubPath,
+        password: Option<String>,
         adoption: Option<Box<DirectPdfAdoption>>,
         items: Vec<GridItem>,
         image_metas: Vec<Option<(i64, i64)>>,
@@ -46979,6 +46989,7 @@ impl App {
                 app.begin_bookmark_page_wait(owner);
             }
             app.prepare_pdf_visible_adoption(source, boundary);
+            app.pdf_current_password = password;
             let mut hydration = app.install_loading_items_inner(
                 path.to_path_buf(),
                 items,
@@ -47365,6 +47376,7 @@ impl App {
                 &pdf_path,
                 &owner,
                 &candidate_source,
+                password.clone(),
                 adoption,
                 items,
                 image_metas,
@@ -48417,6 +48429,7 @@ impl App {
                         &pdf_path,
                         &owner,
                         &candidate_source,
+                        password.clone(),
                         adoption,
                         items,
                         image_metas,
@@ -64323,7 +64336,7 @@ impl App {
                     mtime,
                     file_size,
                     false,
-                    self.pdf_current_password.as_deref(),
+                    self.pdf_password_for_grid_item(item).as_deref(),
                     Some(self.settings.folder_thumb_sort),
                     self.settings.folder_thumb_depth,
                     &self.folder_pin_map,
@@ -64745,7 +64758,7 @@ impl App {
                         mtime,
                         file_size,
                         false,
-                        self.pdf_current_password.as_deref(),
+                        self.pdf_password_for_grid_item(item).as_deref(),
                         Some(self.settings.folder_thumb_sort),
                         self.settings.folder_thumb_depth,
                         &self.folder_pin_map,
@@ -65427,7 +65440,7 @@ impl App {
                     mtime,
                     file_size,
                     true,
-                    self.pdf_current_password.as_deref(),
+                    self.pdf_password_for_grid_item(item).as_deref(),
                     Some(self.settings.folder_thumb_sort),
                     self.settings.folder_thumb_depth,
                     &self.folder_pin_map,
@@ -90061,7 +90074,7 @@ impl App {
                 pdf_path.clone(),
                 None,
                 Some(*page_num),
-                self.pdf_current_password.clone(),
+                self.pdf_open_password(pdf_path),
             ),
             _ => return,
         };
@@ -91193,7 +91206,7 @@ impl App {
             }) => (
                 pdf_path.clone(),
                 *page_num,
-                self.pdf_current_password.clone(),
+                self.pdf_open_password(pdf_path),
             ),
             _ => return,
         };
@@ -114975,7 +114988,7 @@ impl App {
             mtime,
             file_size,
             false,
-            self.pdf_current_password.as_deref(),
+            self.pdf_password_for_grid_item(item).as_deref(),
             Some(self.settings.folder_thumb_sort),
             self.settings.folder_thumb_depth,
             &self.folder_pin_map,

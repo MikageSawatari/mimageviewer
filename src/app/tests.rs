@@ -1,3 +1,5 @@
+mod pdf_password_1230_tests;
+
 #[cfg(windows)]
 mod ab_repeat;
 

@@ -725,6 +725,7 @@ fn search_nav_boundary_direct_pdf_preserves_search_before_destination_presentati
             &path,
             &OpenRequestOwner::Navigation,
             &source,
+            None,
             Some(adoption),
             vec![GridItem::PdfPage {
                 pdf_path: path.clone(),
