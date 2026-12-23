@@ -1786,7 +1786,7 @@ pub struct LoadRequest {
     /// `path` が PDF ファイル、`page_num` が 0-indexed ページ番号。
     pub pdf_page: Option<u32>,
     /// PDF パスワード (パスワード付き PDF 用)
-    pub pdf_password: Option<String>,
+    pub pdf_credential: crate::pdf_passwords::PdfCredential,
     /// フォルダ一覧の ZipFile/PdfFile 用: カタログキーを上書き。
     /// None の場合はファイル名 / エントリ名 / ページキーから自動生成。
     pub cache_key_override: Option<String>,
@@ -4055,7 +4055,7 @@ fn process_load_request_with_provider(
             None,
             req.pdf_page,
             None,
-            req.pdf_password.as_deref(),
+            &req.pdf_credential,
             req.cache_key_override.as_deref(),
             req.idx,
             tx,
@@ -4998,7 +4998,7 @@ fn process_load_request_with_provider(
         verified_source_bytes,
         req.pdf_page,
         epub_read,
-        req.pdf_password.as_deref(),
+        &req.pdf_credential,
         req.cache_key_override.as_deref(),
         req.idx,
         tx,
@@ -5100,6 +5100,7 @@ enum CatchupJobKind {
         catalog: Arc<crate::catalog::CatalogDb>,
         thumb_px: u32,
         thumb_quality: u8,
+        pdf_credential: crate::pdf_passwords::PdfCredential,
     },
 }
 
@@ -5273,12 +5274,14 @@ fn catchup_worker_loop(queue: Arc<CatchupQueue>) {
                     catalog,
                     thumb_px,
                     thumb_quality,
+                    pdf_credential,
                 } => process_neighbor_prefetch(
                     &path_for_job,
                     &catalog,
                     thumb_px,
                     thumb_quality,
                     &cancel_for_job,
+                    &pdf_credential,
                 ),
             }));
         if let Err(payload) = panic_result {
@@ -5444,6 +5447,7 @@ fn process_neighbor_prefetch(
     thumb_px: u32,
     thumb_quality: u8,
     cancel: &Arc<AtomicBool>,
+    pdf_credential: &crate::pdf_passwords::PdfCredential,
 ) {
     if cancel.load(Ordering::Relaxed) {
         return;
@@ -5465,7 +5469,7 @@ fn process_neighbor_prefetch(
     // None で render しても失敗確定。thumb がまだ無くても retry しない。
     // これを忘れると thumb_present=false で毎回 render_page → 同じ password エラーで
     // IPC を浪費する loop に陥る。
-    if let Some((_, true)) = meta {
+    if matches!(meta, Some((_, true))) && !pdf_credential.is_saved() {
         return;
     }
     let folder_key = format!("{}{}", CACHE_KEY_PDF, filename);
@@ -5488,30 +5492,18 @@ fn process_neighbor_prefetch(
     // 抜けて Normal 枠を即座に解放する。
     // neighbor prefetch は background なので Unscoped (UI nav の bump で巻き込まれない)
     // + AbortOnCancel (background は cancel=フォルダ移動意図、harvest 不要)
-    let render = if let Some(read) = epub_read.as_ref() {
-        crate::pdf_loader::render_page_with_read_target(
-            path,
-            read,
-            0,
-            thumb_px,
-            None,
-            Some(Arc::clone(cancel)),
-            crate::pdf_loader::JobPriority::Normal,
-            crate::pdf_loader::PdfRenderValidity::Unscoped,
-            crate::pdf_loader::CancelWaitPolicy::AbortOnCancel,
-        )
-    } else {
-        crate::pdf_loader::render_page(
-            path,
-            0,
-            thumb_px,
-            None,
-            Some(Arc::clone(cancel)),
-            crate::pdf_loader::JobPriority::Normal,
-            crate::pdf_loader::PdfRenderValidity::Unscoped,
-            crate::pdf_loader::CancelWaitPolicy::AbortOnCancel,
-        )
-    };
+    let password = pdf_credential.resolve();
+    let render = render_cover_pdf(
+        path,
+        epub_read.as_ref(),
+        0,
+        thumb_px,
+        password.as_deref(),
+        Some(cancel),
+        crate::pdf_loader::JobPriority::Normal,
+        crate::pdf_loader::PdfRenderValidity::Unscoped,
+        crate::pdf_loader::CancelWaitPolicy::AbortOnCancel,
+    );
     let res = match render {
         Ok(r) => r,
         Err(e) => {
@@ -5531,10 +5523,14 @@ fn process_neighbor_prefetch(
         }
     };
 
-    if !meta_present {
-        if let Err(e) =
-            parent_catalog.set_pdf_meta(filename, mtime, file_size, res.page_count, false)
-        {
+    if !meta_present || pdf_credential.is_saved() {
+        if let Err(e) = parent_catalog.set_pdf_meta(
+            filename,
+            mtime,
+            file_size,
+            res.page_count,
+            pdf_credential.is_saved(),
+        ) {
             crate::logger::log(format!(
                 "pdf-neighbor-prefetch: set_pdf_meta failed for {filename}: {e}"
             ));
@@ -5684,6 +5680,7 @@ pub fn spawn_pdf_neighbor_prefetch(
     parent_catalog: Arc<crate::catalog::CatalogDb>,
     thumb_px: u32,
     thumb_quality: u8,
+    pdf_credential: crate::pdf_passwords::PdfCredential,
 ) {
     let queue = catchup_queue();
     let mut state = queue.state.lock().unwrap();
@@ -5707,6 +5704,7 @@ pub fn spawn_pdf_neighbor_prefetch(
                         catalog: parent_catalog,
                         thumb_px,
                         thumb_quality,
+                        pdf_credential,
                     },
                     cancel,
                 });
@@ -5733,6 +5731,7 @@ pub fn spawn_pdf_neighbor_prefetch(
             catalog: parent_catalog,
             thumb_px,
             thumb_quality,
+            pdf_credential,
         },
         cancel,
     });
@@ -7082,7 +7081,7 @@ pub(crate) fn load_one_cached(
     verified_source_bytes: Option<Vec<u8>>,
     pdf_page: Option<u32>,
     epub_read: Option<&crate::pdf_loader::ReadTarget>,
-    pdf_password: Option<&str>,
+    pdf_credential: &crate::pdf_passwords::PdfCredential,
     cache_key_override: Option<&str>,
     idx: usize,
     tx: &mpsc::Sender<ThumbMsg>,
@@ -7219,6 +7218,7 @@ pub(crate) fn load_one_cached(
         )),
         _ => None,
     };
+    let mut resolved_password = None;
     let img_result = if let LoadRequestSource::FolderComposite(raster) = raw_source {
         decoded_orientation = crate::image_decode::Orientation::Applied;
         raw_decode_ms = Some(raster.decode_ms + raster.compose_ms);
@@ -7406,6 +7406,9 @@ pub(crate) fn load_one_cached(
             }
         })
     } else if let Some(page_num) = pdf_page {
+        // All memory/catalog cache hits have returned before this source boundary.
+        resolved_password = pdf_credential.resolve();
+        let pdf_password = resolved_password.as_deref();
         // サムネイル用 PDF レンダ: 可視セル (priority=true) は HighNormal、
         // 先読みは Normal。プールの予約ワーカーはフルスクリーン現在ページ
         // (Critical) 用に空けておく。cancel_policy は caller (process_load_request)
@@ -7698,6 +7701,7 @@ pub(crate) fn load_one_cached(
     if matches!(raw_handoff_control, RawHandoffControl::Deferred) {
         return;
     }
+    let pdf_password = resolved_password.as_deref();
     let img = match img_result {
         Ok(i) => i,
         Err(e) => {
@@ -8599,6 +8603,7 @@ mod tests {
     include!("thumb_loader/folder_auto_tests.rs");
     include!("thumb_loader/saved_rotation_sample_tests.rs");
     include!("thumb_loader/converted_source_tests.rs");
+    include!("thumb_loader/pdf_credentials_tests.rs");
     use super::*;
     use crate::settings::{CachePolicy, Settings, SortOrder};
     use std::collections::HashMap;
@@ -11445,7 +11450,7 @@ mod tests {
             None,
             None,
             None,
-            None,
+            &crate::pdf_passwords::PdfCredential::None,
             None,
             0,
             &tx,
@@ -12109,7 +12114,7 @@ mod tests {
             None,
             Some(0),
             read.as_ref(),
-            Some("session password"),
+            &crate::pdf_passwords::PdfCredential::Plain("session password".into()),
             None,
             0,
             &tx,
@@ -12285,7 +12290,7 @@ mod tests {
                     None,
                     Some(1),
                     read.as_ref(),
-                    Some("session password"),
+                    &crate::pdf_passwords::PdfCredential::Plain("session password".into()),
                     None,
                     0,
                     &tx,

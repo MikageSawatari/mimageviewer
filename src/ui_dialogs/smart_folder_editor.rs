@@ -653,9 +653,22 @@ impl App {
             .show(ctx, |ui| {
                 // 一覧部分だけが可変高を所有する。ScrollArea に高さ上限を渡さないと、
                 // 内容高が Window の最小高になり、縦方向へ縮められなくなる。
-                let footer_height = 42.0;
-                let body_height = (ui.available_height() - footer_height).max(180.0);
-                ui.horizontal(|ui| {
+                let draw_footer = |ui: &mut egui::Ui| {
+                    let mut close_requested = false;
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui.button("閉じる").clicked() {
+                            close_requested = true;
+                        }
+                        ui.label(
+                            egui::RichText::new("開く／更新時に実フォルダを再走査します").weak(),
+                        );
+                    });
+                    close_requested
+                };
+                let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
+                let body_height = footer.body_height_at_least(ui, 180.0);
+                let body = ui.horizontal(|ui| {
                     ui.allocate_ui_with_layout(
                         egui::vec2(220.0, body_height),
                         egui::Layout::top_down(egui::Align::Min),
@@ -863,15 +876,9 @@ impl App {
                     );
                 });
 
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button("閉じる").clicked() {
-                        close_requested = true;
-                    }
-                    ui.label(
-                        egui::RichText::new("開く／更新時に実フォルダを再走査します").weak(),
-                    );
-                });
+                super::measured_footer::MeasuredFooter::record_body(ui, body.response.rect);
+
+                close_requested = footer.show(ui, draw_footer);
             });
 
         let mut dirty = false;

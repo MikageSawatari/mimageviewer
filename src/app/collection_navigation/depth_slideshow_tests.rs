@@ -305,6 +305,7 @@ fn collection_depth_slideshow_rejected_or_unprepared_outer_owner_keeps_depth_wit
                     &root,
                     &target,
                     PhysicalHistoryPreflightPayload::Folder(scan),
+                    None,
                     restore_intent,
                 )
                 .is_none(),

@@ -451,7 +451,7 @@ mod tests {
                 bottom_bar_height: HUD_BOTTOM_HEIGHT,
                 seek_strip_visible_points: 0.0,
                 fixed_bar_gap_px,
-                info_panel_reserved: false,
+                side_panels_reserved: [false; 2],
             };
             let VideoSurfaceSizeDecision::DisplayResolution { height, .. } =
                 decide_video_surface_size(case)

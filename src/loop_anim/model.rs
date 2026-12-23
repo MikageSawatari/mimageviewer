@@ -342,12 +342,20 @@ impl CameraPose {
             .size()
             .map(|edge| (edge / self.zoom).clamp(0., 1.) * 0.5)
     }
+    pub fn center_ranges(
+        self,
+        size: [u32; 2],
+        aspect: AspectRatio,
+    ) -> [std::ops::RangeInclusive<f32>; 2] {
+        self.half_size(size, aspect).map(|half| half..=1. - half)
+    }
     pub fn constrained(mut self, size: [u32; 2], aspect: AspectRatio) -> Self {
         self.zoom = self
             .zoom
             .clamp(limits::CAMERA_ZOOM.min, limits::CAMERA_ZOOM.max);
-        let half = self.half_size(size, aspect);
-        self.center = std::array::from_fn(|i| self.center[i].clamp(half[i], 1. - half[i]));
+        let ranges = self.center_ranges(size, aspect);
+        self.center =
+            std::array::from_fn(|i| self.center[i].clamp(*ranges[i].start(), *ranges[i].end()));
         self
     }
 }

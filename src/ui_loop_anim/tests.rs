@@ -2199,6 +2199,249 @@ fn camera_zoom_rail_and_number_drags_keep_incremental_center_clamping() {
     }
 }
 
+fn focus_camera_position(
+    h: &mut egui_kittest::Harness<'_, CameraPanelFixture>,
+    middle: bool,
+    axis: usize,
+) {
+    use egui_kittest::kittest::Queryable;
+    h.get_all_by_role(egui::accesskit::Role::SpinButton)
+        .nth(usize::from(middle) * 3 + 1 + axis)
+        .unwrap()
+        .click();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run();
+}
+
+fn camera_position_display(
+    h: &egui_kittest::Harness<'_, CameraPanelFixture>,
+    middle: bool,
+    axis: usize,
+) -> String {
+    use egui_kittest::kittest::Queryable;
+    h.get_all_by_role(egui::accesskit::Role::SpinButton)
+        .nth(usize::from(middle) * 3 + 1 + axis)
+        .unwrap()
+        .accesskit_node()
+        .value()
+        .unwrap()
+}
+
+fn assert_camera_position_committed(
+    h: &egui_kittest::Harness<'_, CameraPanelFixture>,
+    middle: bool,
+    axis: usize,
+    expected: CameraPose,
+) {
+    assert_camera_panel_pose(h.state(), middle, expected);
+    let displayed: f32 = camera_position_display(h, middle, axis).parse().unwrap();
+    // The normal auto-decimal display may round the stored f32.
+    assert!((displayed - expected.center[axis]).abs() <= 0.0001);
+}
+
+#[test]
+fn camera_position_text_preserves_each_character_and_commits_on_enter_or_blur() {
+    use egui_kittest::kittest::Queryable;
+    for middle in [false, true] {
+        for axis in 0..2 {
+            for blur in [false, true] {
+                let mut h = camera_panel_fixture();
+                h.run();
+                let original = camera_panel_pose(h.state(), middle);
+                focus_camera_position(&mut h, middle, axis);
+                for (character, text, value) in [("0", "0", 0.), (".", "0.", 0.), ("7", "0.7", 0.7)]
+                {
+                    h.event(egui::Event::Text(character.into()));
+                    let mut expected = original;
+                    expected.center[axis] = value;
+                    let expected = expected.constrained([1200, 800], AspectRatio::Source);
+                    // Both the input pass and the following pass must retain raw text.
+                    for _ in 0..2 {
+                        h.step();
+                        assert_eq!(camera_position_display(&h, middle, axis), text);
+                        assert_camera_panel_pose(h.state(), middle, expected);
+                        assert_eq!(camera_panel_pose(h.state(), !middle), original);
+                    }
+                }
+                let expected = camera_panel_pose(h.state(), middle);
+                if blur {
+                    h.get_all_by_role(egui::accesskit::Role::SpinButton)
+                        .nth(usize::from(middle) * 3 + 2 - axis)
+                        .unwrap()
+                        .click();
+                } else {
+                    h.key_press(egui::Key::Enter);
+                }
+                h.run_steps(3);
+                assert_camera_position_committed(&h, middle, axis, expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn camera_position_text_accepts_in_range_values_and_backspace_retyping() {
+    for middle in [false, true] {
+        for axis in 0..2 {
+            for target in ["0.5", "0.45"] {
+                let mut h = camera_panel_fixture();
+                h.run();
+                let original = camera_panel_pose(h.state(), middle);
+                focus_camera_position(&mut h, middle, axis);
+                let mut text = String::new();
+                for character in target.chars() {
+                    text.push(character);
+                    h.event(egui::Event::Text(character.to_string()));
+                    let mut expected = original;
+                    expected.center[axis] = text.parse().unwrap();
+                    let expected = expected.constrained([1200, 800], AspectRatio::Source);
+                    for _ in 0..2 {
+                        h.step();
+                        assert_eq!(camera_position_display(&h, middle, axis), text);
+                        assert_camera_panel_pose(h.state(), middle, expected);
+                    }
+                }
+                for _ in 0..target.len() {
+                    h.key_press(egui::Key::Backspace);
+                    text.pop();
+                    for _ in 0..2 {
+                        h.step();
+                        assert_eq!(camera_position_display(&h, middle, axis), text);
+                        let pose = camera_panel_pose(h.state(), middle);
+                        assert_eq!(pose, pose.constrained([1200, 800], AspectRatio::Source));
+                    }
+                }
+                for character in target.chars() {
+                    text.push(character);
+                    h.event(egui::Event::Text(character.to_string()));
+                    let mut expected = original;
+                    expected.center[axis] = text.parse().unwrap();
+                    let expected = expected.constrained([1200, 800], AspectRatio::Source);
+                    for _ in 0..2 {
+                        h.step();
+                        assert_eq!(camera_position_display(&h, middle, axis), text);
+                        assert_camera_panel_pose(h.state(), middle, expected);
+                    }
+                }
+                let mut expected = original;
+                expected.center[axis] = target.parse().unwrap();
+                h.key_press(egui::Key::Enter);
+                h.run_steps(3);
+                assert_camera_position_committed(&h, middle, axis, expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn camera_position_text_external_undo_or_aspect_change_replaces_stale_text() {
+    for middle in [false, true] {
+        for axis in 0..2 {
+            for undo in [false, true] {
+                let mut h = camera_panel_fixture();
+                if !undo {
+                    let camera = std::sync::Arc::make_mut(&mut h.state_mut().doc)
+                        .camera
+                        .as_mut()
+                        .unwrap();
+                    camera.aspect = if axis == 0 {
+                        AspectRatio::Square
+                    } else {
+                        AspectRatio::Wide
+                    };
+                }
+                h.run();
+                focus_camera_position(&mut h, middle, axis);
+                h.event(egui::Event::Text("0.7".into()));
+                h.run();
+                assert_eq!(camera_position_display(&h, middle, axis), "0.7");
+                let before = camera_panel_pose(h.state(), middle);
+                if undo {
+                    let f = h.state_mut();
+                    assert!(f.history.undo(&mut f.doc));
+                } else {
+                    // Same document replacement as the aspect choice owner: the
+                    // new aspect constrains both poses before the panel draws.
+                    let doc = std::sync::Arc::make_mut(&mut h.state_mut().doc);
+                    let camera = doc.camera.as_mut().unwrap();
+                    camera.aspect = AspectRatio::Source;
+                    camera.start = camera.start.constrained(doc.work_size, camera.aspect);
+                    camera.middle = camera.middle.constrained(doc.work_size, camera.aspect);
+                }
+                let expected = camera_panel_pose(h.state(), middle);
+                assert_ne!(
+                    before.center[axis].to_bits(),
+                    expected.center[axis].to_bits()
+                );
+                for _ in 0..2 {
+                    h.step();
+                    assert_ne!(camera_position_display(&h, middle, axis), "0.7");
+                    assert_camera_position_committed(&h, middle, axis, expected);
+                }
+                h.key_press(egui::Key::Enter);
+                h.run_steps(3);
+                assert_camera_position_committed(&h, middle, axis, expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn camera_position_text_rail_and_number_drags_stop_at_center_bounds() {
+    use egui_kittest::kittest::Queryable;
+    for middle in [false, true] {
+        for axis in 0..2 {
+            for number_drag in [false, true] {
+                let mut h = camera_panel_fixture();
+                h.run();
+                let original = camera_panel_pose(h.state(), middle);
+                let range = original.center_ranges([1200, 800], AspectRatio::Source)[axis].clone();
+                let rail = h
+                    .state()
+                    .records
+                    .iter()
+                    .filter(|r| r.label == if axis == 0 { "位置 X" } else { "位置 Y" })
+                    .nth(usize::from(middle))
+                    .unwrap()
+                    .rail_rect;
+                let start = if number_drag {
+                    h.get_all_by_role(egui::accesskit::Role::SpinButton)
+                        .nth(usize::from(middle) * 3 + 1 + axis)
+                        .unwrap()
+                        .rect()
+                        .center()
+                } else {
+                    rail.center()
+                };
+                h.event(egui::Event::PointerMoved(start));
+                h.event(egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                h.run();
+                for (offset, bound) in [(-1000., *range.start()), (1000., *range.end())] {
+                    h.event(egui::Event::PointerMoved(start + egui::vec2(offset, 0.)));
+                    h.run();
+                    let mut expected = original;
+                    expected.center[axis] = bound;
+                    assert_camera_panel_pose(h.state(), middle, expected);
+                    assert_eq!(camera_panel_pose(h.state(), !middle), original);
+                }
+                h.event(egui::Event::PointerButton {
+                    pos: start + egui::vec2(1000., 0.),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                h.run();
+            }
+        }
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn confirmation_claims_modified_native_enter_only_for_its_viewport() {

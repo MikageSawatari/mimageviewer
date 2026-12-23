@@ -183,6 +183,22 @@ impl App {
             .or_else(|| self.items.get(index).map(GridItem::perf_key))
     }
 
+    fn rating_membership_keep_index(
+        &self,
+        current: Option<usize>,
+        key: &str,
+        positions: &HashMap<String, usize>,
+    ) -> Option<usize> {
+        // Duplicate bookmark paths must keep their visible row. With unique keys, a
+        // matching index is already positions[key], even immediately after an items swap.
+        current
+            .filter(|&idx| {
+                self.visible_indices.contains(&idx)
+                    && self.rating_membership_key(idx).as_deref() == Some(key)
+            })
+            .or_else(|| positions.get(key).copied())
+    }
+
     fn rating_membership_keys(&self, order: &[usize]) -> Vec<String> {
         order
             .iter()
@@ -471,7 +487,9 @@ impl App {
                 }
             }
             Some(RatingNeighborDecision::Keep(key)) => {
-                let target = positions[key];
+                let target = self
+                    .rating_membership_keep_index(self.fullscreen_idx, key, &positions)
+                    .unwrap_or_else(|| positions[key]);
                 if old.page_origin == RatingPageOrigin::Deferred {
                     // A replacement generation may have a new preparation owner. Rebind the
                     // already chosen endpoint there; never expose an unmaterialized index.
@@ -490,11 +508,19 @@ impl App {
         }
         match &cursor {
             Some(RatingNeighborDecision::Keep(key)) => {
-                self.selected = positions.get(key).copied();
+                self.selected = self.rating_membership_keep_index(self.selected, key, &positions);
                 self.grid_click_selection_anchor = old
                     .shift_anchor
                     .as_ref()
-                    .and_then(|key| positions.get(key).copied())
+                    .and_then(|key| {
+                        self.rating_membership_keep_index(
+                            self.grid_click_selection_anchor.and_then(|anchor| {
+                                anchor.index_for_generation(self.items_generation)
+                            }),
+                            key,
+                            &positions,
+                        )
+                    })
                     .filter(|idx| self.visible_indices.contains(idx))
                     .map(|index| GridClickSelectionAnchor::new(index, self.items_generation));
             }

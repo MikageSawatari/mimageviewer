@@ -1846,11 +1846,18 @@ impl App {
                         (
                             FolderOpenScanPurpose::CurrentViewOrderRefresh {
                                 order,
+                                color_policy,
                                 reload_owner,
                             },
                             Ok(scan),
                         ) => {
-                            self.apply_current_view_order_refresh(path, scan, order, *reload_owner);
+                            self.apply_current_view_order_refresh(
+                                path,
+                                scan,
+                                order,
+                                *reload_owner,
+                                color_policy,
+                            );
                             None
                         }
                         (

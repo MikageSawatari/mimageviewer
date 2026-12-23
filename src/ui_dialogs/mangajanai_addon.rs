@@ -779,39 +779,46 @@ fn draw_dialog_for_kind(
         .default_height((screen.height() - 64.0).min(490.0))
         .max_height((screen.height() - 64.0).max(120.0))
         .show(ctx, |ui| {
-            let footer = ui.spacing().interact_size.y + ui.spacing().item_spacing.y + 12.0;
-            let body_height = (ui.available_height() - footer).max(20.0);
+            let draw_footer = |ui: &mut egui::Ui| {
+                let mut action = Action::None;
+                ui.separator();
+                ui.horizontal_wrapped(|ui| match phase {
+                    Phase::Confirm { .. } => { if ui.button("ダウンロード").clicked() { action = Action::Download; } if ui.button("今はしない").clicked() { action = Action::Close; } },
+                    Phase::ReaddConfirm => { if ui.button("追加する").clicked() { action = Action::Download; } if ui.button("今はしない").clicked() { action = Action::Close; } },
+                    Phase::RemoveConfirm => { if ui.button("削除する").clicked() { action = Action::Remove; } if ui.button("今はしない").clicked() { action = Action::Close; } },
+                    Phase::Running => { if super::model_addon::draw_download_cancel(ui, operation) { action = Action::Cancel; } },
+                    _ => { if ui.button("閉じる").clicked() { action = Action::Close; } },
+                });
+                action
+            };
+            let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
+            let body_height = footer.body_height_at_least(ui, 20.0);
             ui.style_mut().spacing.scroll = super::non_overlapping_dialog_scroll_style(ui.style().spacing.scroll);
-            egui::ScrollArea::vertical().max_height(body_height).auto_shrink([false, true]).show(ui, |ui| {
-                match phase {
-                    Phase::Checking => { ui.label(if engine { "エンジンを確認中..." } else { "モデルを確認中..." }); },
-                    Phase::Index { .. } => { ui.label("配布一覧を取得中..."); },
-                    Phase::Confirm { bytes } => {
-                        ui.label(if engine { "白黒漫画モデル用の TensorRT エンジンを追加します。" } else { "漫画向けの高画質化モデル MangaJaNai を追加します。" });
-                        ui.label(format!("大きさ: {:.2} GB", *bytes as f64 / 1e9));
-                        if !engine { crate::ai::model_footprint::draw_addon(ui, crate::ai::model_footprint::AddonKind::MangaJaNai); }
-                        ui.label("このモデルは mImageViewer とは別のライセンスで提供されています。");
-                        if engine { crate::ui_mangajanai::draw_trt_credits(ui); } else { crate::ui_mangajanai::draw_credits(ui); }
-                        ui.label("取得元: mImageViewer の GitHub Releases");
-                    },
-                    Phase::RemoveConfirm => { ui.label(if engine { "TensorRT 用のエンジンを削除しますか？" } else { "白黒漫画モデルを削除しますか？" }); ui.label("次回起動時に削除します。再起動するまでディスクの空きは戻りません。"); if !engine { ui.label("TensorRT 用のエンジンも次回起動時に削除します。"); } },
-                    Phase::ReaddConfirm => { ui.label(if engine { "削除予約を取り消して、既存のエンジンを確認し直します。再ダウンロードは行いません。" } else { "削除予約を取り消して、既存の白黒漫画モデルを確認し直します。モデルの再ダウンロードは行いません。" }); },
-                    Phase::Running => super::model_addon::draw_download_status(ui, progress, operation),
-                    Phase::Done => { ui.label(if engine { "TensorRT 用のエンジンを追加しました。次の処理から使えます。" } else { COMPLETED }); },
-                    Phase::Cancelled => super::model_addon::draw_download_cancelled(ui),
-                    Phase::Error(error) => { ui.colored_label(ui.visuals().error_fg_color, "モデルの処理に失敗しました。もう一度追加してください。"); ui.label(error); },
-                }
-                ui.add_space(8.0);
-                ui.label(format!("保存先: {}", root.display()));
+            super::measured_footer::MeasuredFooter::observe(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(body_height).auto_shrink([false, true]).show(ui, |ui| {
+                    match phase {
+                        Phase::Checking => { ui.label(if engine { "エンジンを確認中..." } else { "モデルを確認中..." }); },
+                        Phase::Index { .. } => { ui.label("配布一覧を取得中..."); },
+                        Phase::Confirm { bytes } => {
+                            ui.label(if engine { "白黒漫画モデル用の TensorRT エンジンを追加します。" } else { "漫画向けの高画質化モデル MangaJaNai を追加します。" });
+                            ui.label(format!("大きさ: {:.2} GB", *bytes as f64 / 1e9));
+                            if !engine { crate::ai::model_footprint::draw_addon(ui, crate::ai::model_footprint::AddonKind::MangaJaNai); }
+                            ui.label("このモデルは mImageViewer とは別のライセンスで提供されています。");
+                            if engine { crate::ui_mangajanai::draw_trt_credits(ui); } else { crate::ui_mangajanai::draw_credits(ui); }
+                            ui.label("取得元: mImageViewer の GitHub Releases");
+                        },
+                        Phase::RemoveConfirm => { ui.label(if engine { "TensorRT 用のエンジンを削除しますか？" } else { "白黒漫画モデルを削除しますか？" }); ui.label("次回起動時に削除します。再起動するまでディスクの空きは戻りません。"); if !engine { ui.label("TensorRT 用のエンジンも次回起動時に削除します。"); } },
+                        Phase::ReaddConfirm => { ui.label(if engine { "削除予約を取り消して、既存のエンジンを確認し直します。再ダウンロードは行いません。" } else { "削除予約を取り消して、既存の白黒漫画モデルを確認し直します。モデルの再ダウンロードは行いません。" }); },
+                        Phase::Running => super::model_addon::draw_download_status(ui, progress, operation),
+                        Phase::Done => { ui.label(if engine { "TensorRT 用のエンジンを追加しました。次の処理から使えます。" } else { COMPLETED }); },
+                        Phase::Cancelled => super::model_addon::draw_download_cancelled(ui),
+                        Phase::Error(error) => { ui.colored_label(ui.visuals().error_fg_color, "モデルの処理に失敗しました。もう一度追加してください。"); ui.label(error); },
+                    }
+                    ui.add_space(8.0);
+                    ui.label(format!("保存先: {}", root.display()));
+                })
             });
-            ui.separator();
-            ui.horizontal_wrapped(|ui| match phase {
-                Phase::Confirm { .. } => { if ui.button("ダウンロード").clicked() { action = Action::Download; } if ui.button("今はしない").clicked() { action = Action::Close; } },
-                Phase::ReaddConfirm => { if ui.button("追加する").clicked() { action = Action::Download; } if ui.button("今はしない").clicked() { action = Action::Close; } },
-                Phase::RemoveConfirm => { if ui.button("削除する").clicked() { action = Action::Remove; } if ui.button("今はしない").clicked() { action = Action::Close; } },
-                Phase::Running => { if super::model_addon::draw_download_cancel(ui, operation) { action = Action::Cancel; } },
-                _ => { if ui.button("閉じる").clicked() { action = Action::Close; } },
-            });
+            action = footer.show(ui, draw_footer);
         });
     if !open {
         action = Action::Close;
@@ -1014,4 +1021,15 @@ mod confirmation_input_tests {
             false,
         );
     }
+}
+
+#[cfg(test)]
+pub(super) fn draw_footer_regression_fixture(ctx: &egui::Context) {
+    let _ = draw_dialog(
+        ctx,
+        &Phase::Error("Long error message. ".repeat(200)),
+        &InstallProgress::Idle,
+        AddonOperation::None,
+        Path::new("model"),
+    );
 }

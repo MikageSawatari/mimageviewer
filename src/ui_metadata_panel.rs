@@ -1047,17 +1047,17 @@ fn load_similar_thumbnail(job: SimilarThumbJob) -> Option<egui::ColorImage> {
     if job.cancel.load(Ordering::Relaxed) {
         return None;
     }
-    let pdf_password = pdf_page.and_then(|_| {
-        job.pdf_passwords
-            .as_ref()
-            .and_then(|passwords| passwords.get(&path))
-    });
+    let pdf_credential = pdf_page
+        .and(job.pdf_passwords.as_ref())
+        .map_or(crate::pdf_passwords::PdfCredential::None, |passwords| {
+            passwords.saved_credential(&path)
+        });
     let (tx, rx) = std::sync::mpsc::channel();
     let mut request = crate::thumb_loader::LoadRequest {
         path,
         zip_entry,
         pdf_page,
-        pdf_password,
+        pdf_credential,
         mtime: job.mtime,
         file_size: job.file_size,
         source_policy: crate::thumb_loader::LoadSourcePolicy::SourceOnly,
@@ -2195,6 +2195,7 @@ impl App {
         );
     }
 
+    #[cfg(test)]
     pub(crate) fn draw_metadata_panel(
         &mut self,
         ui: &mut egui::Ui,
@@ -2204,6 +2205,27 @@ impl App {
         seek_height: f32,
         overflow_pointer_input: crate::ui_fullscreen::FsFrontPointerFrameInput,
     ) -> MetadataPanelOutput {
+        self.draw_metadata_panel_with_layout(
+            ui,
+            ctx,
+            full_rect,
+            lock_effective,
+            seek_height,
+            overflow_pointer_input,
+            None,
+        )
+    }
+
+    pub(crate) fn draw_metadata_panel_with_layout(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        full_rect: egui::Rect,
+        lock_effective: bool,
+        seek_height: f32,
+        overflow_pointer_input: crate::ui_fullscreen::FsFrontPointerFrameInput,
+        frame_layout: Option<crate::ui_fullscreen::SidePanelLayout>,
+    ) -> MetadataPanelOutput {
         self.draw_metadata_panel_inner(
             ui,
             ctx,
@@ -2211,6 +2233,7 @@ impl App {
             lock_effective,
             seek_height,
             overflow_pointer_input,
+            frame_layout,
         )
     }
 
@@ -2456,8 +2479,10 @@ impl App {
         lock_effective: bool,
         seek_height: f32,
         overflow_pointer_input: crate::ui_fullscreen::FsFrontPointerFrameInput,
+        frame_layout: Option<crate::ui_fullscreen::SidePanelLayout>,
     ) -> MetadataPanelOutput {
-        let navigator_exclusion = self.fullscreen_navigator_edge_exclusion(ctx, full_rect);
+        let navigator_exclusion =
+            self.fullscreen_navigator_edge_exclusion_with_layout(ctx, full_rect, frame_layout);
         let tag_picker_open = self.fullscreen_tag_picker_open;
         let Some(content_rect) = self.begin_metadata_panel_frame(
             ui,

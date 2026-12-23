@@ -479,10 +479,14 @@ fn ai_1128_query_failures_include_api_hresult_and_stay_single_line() {
         )),
         "query_failed(D3D12CreateDevice 0x887A0005 DXGI_ERROR_DEVICE_REMOVED)"
     );
-    for api in ["CreateDXGIFactory1", "EnumAdapterByLuid", "EnumAdapters1"] {
+    for (api, name) in [
+        (DeviceQueryApi::CreateDxgiFactory, "CreateDXGIFactory1"),
+        (DeviceQueryApi::EnumAdapterByLuid, "EnumAdapterByLuid"),
+        (DeviceQueryApi::EnumAdapters, "EnumAdapters1"),
+    ] {
         assert_eq!(
-            query_api_failure(api, 0x80004005_u32 as i32),
-            format!("{api} 0x80004005 UNKNOWN")
+            query_api_failure(api.name(), 0x80004005_u32 as i32),
+            format!("{name} 0x80004005 UNKNOWN")
         );
     }
     assert_eq!(

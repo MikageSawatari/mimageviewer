@@ -604,6 +604,10 @@ mod detached_activation;
 pub(crate) mod detached_activation_gesture;
 #[cfg(windows)]
 mod detached_close;
+#[cfg(test)]
+mod rename_memory_tests;
+pub(crate) mod rename_stale_destination;
+mod rename_tags;
 #[cfg(windows)]
 use browser_presentation::DetachedWindowSeed;
 #[cfg(all(test, windows))]
@@ -685,7 +689,7 @@ use book_preferred_rating::{ContainerRatingTarget, ContainerRatingToast};
 #[cfg(test)]
 mod book_preferred_rating_tests;
 #[cfg(test)]
-mod folder_manual_filter_tests;
+pub(crate) mod folder_manual_filter_tests;
 mod folder_manual_order;
 mod folder_order_drag;
 pub(crate) use folder_manual_order::FolderSortChoice;
@@ -865,6 +869,8 @@ pub(crate) mod ask_ai;
 mod context_state_tests;
 pub(crate) mod external_open;
 mod help_ask;
+#[cfg(all(test, windows))]
+pub(crate) mod left_panel_lock_tests;
 mod logic_service;
 pub(crate) mod main_drop;
 mod pinned_search;
@@ -1216,7 +1222,7 @@ enum CollectionHistoryPhase {
         prepared: top_level_grid_view::CollectionGridPreparedInstall,
         target: collection_grid::CollectionHistoryChildTarget,
         preflight: collection_navigation::PhysicalHistoryPreflight,
-        pdf_password_submission: Option<(String, bool)>,
+        pdf_password_submission: Option<PdfOpenPassword>,
     },
     ChildPdfPassword {
         prepared: top_level_grid_view::CollectionGridPreparedInstall,
@@ -1397,7 +1403,7 @@ enum MainListAfterHydration {
 enum PhysicalHistoryPhase {
     Preflighting {
         preflight: collection_navigation::PhysicalHistoryPreflight,
-        pdf_password_submission: Option<(String, bool)>,
+        pdf_password_submission: Option<PdfOpenPassword>,
     },
     PdfPassword,
     EpubConverting,
@@ -1483,7 +1489,7 @@ enum ClassifiedScanSource {
         root_grid_authority: Option<Box<archive_root_list_fallback::RootListAuthority>>,
     },
     Pdf {
-        password_override: Option<String>,
+        password_override: Option<PdfOpenPassword>,
         restore_override: Option<crate::ui_dialogs::epub_convert::EpubOpenRestore>,
     },
 }
@@ -2422,9 +2428,54 @@ pub(crate) struct GridVirtualOpenIntent {
     effects: GridVirtualOpenEffects,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PdfPasswordOrigin {
+    Entered { save: bool },
+    Saved,
+    Session,
+}
+
+impl PdfPasswordOrigin {
+    fn reports_invalid(self) -> bool {
+        matches!(self, Self::Entered { .. } | Self::Saved)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct PdfOpenPassword {
+    value: String,
+    origin: PdfPasswordOrigin,
+}
+
+impl PdfOpenPassword {
+    fn entered(value: String, save: bool) -> Self {
+        Self {
+            value,
+            origin: PdfPasswordOrigin::Entered { save },
+        }
+    }
+}
+
+impl std::fmt::Debug for PdfOpenPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PdfOpenPassword")
+            .field("value", &"[REDACTED]")
+            .field("origin", &self.origin)
+            .finish()
+    }
+}
+
+impl std::ops::Deref for PdfOpenPassword {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.value
+    }
+}
+
 pub(crate) type PdfEnumeratePending = (
     PathBuf,
-    Option<String>,
+    Option<PdfOpenPassword>,
     crate::pdf_loader::PdfEnumerateHandle,
     Box<OpenRequestOwner>,
     Option<crate::ui_dialogs::epub_convert::EpubOpenRestore>,
@@ -5305,7 +5356,7 @@ enum PreparedPhysicalListing {
         image_metas: Vec<Option<(i64, i64)>>,
         existing_keys: HashSet<String>,
         pages: crate::pdf_loader::PdfEnumerateResult,
-        password: Option<String>,
+        password: Option<PdfOpenPassword>,
     },
 }
 
@@ -7560,6 +7611,14 @@ pub(crate) struct FolderOpenScanResult {
     policy_mixed: bool,
 }
 
+/// Retention is granted at the order-editing entry point, never inferred from
+/// the shared listing reload used by preferences and conversion completion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CurrentViewOrderRefreshColorPolicy {
+    Clear,
+    RetainForSort,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FolderOpenScanAdmission {
     Accepted,
@@ -7604,6 +7663,7 @@ pub(crate) enum FolderOpenScanPurpose {
     /// path・並び設定の snapshot・typed reload owner が一致する context だけが完了を適用する。
     CurrentViewOrderRefresh {
         order: CurrentViewOrderSnapshot,
+        color_policy: CurrentViewOrderRefreshColorPolicy,
         reload_owner: Box<OpenRequestOwner>,
     },
 }
@@ -13027,6 +13087,11 @@ pub(crate) enum DisplayedFinalAiState {
     NotApplied(NotAppliedReason),
 }
 
+struct RetainedColorizeInput {
+    key: FinalCompositeKey,
+    current: bool,
+}
+
 pub(crate) struct FinalCompositeEntry {
     /// Retained inference input whose key differs from the current normal
     /// rendition. Reclassified on every final-stage parameter change/save.
@@ -13099,19 +13164,6 @@ fn material_sampler_size(pixels: [usize; 2]) -> [usize; 2] {
 }
 
 impl FinalCompositeEntry {
-    fn classify_retained_colorize_input(
-        &mut self,
-        key: &FinalCompositeKey,
-        conditions: Option<sana_colorize::AiColorizeConditions>,
-        current_normal: &std::collections::HashSet<FinalCompositeKey>,
-    ) -> bool {
-        if !self.retains_ai_colorize_input(conditions) {
-            return false;
-        }
-        self.colorize_input_only = !current_normal.contains(key);
-        true
-    }
-
     fn retains_ai_colorize_input(
         &self,
         conditions: Option<sana_colorize::AiColorizeConditions>,
@@ -13826,6 +13878,7 @@ pub(crate) struct FsNavigationStillChromeInputs {
     pub(crate) seek_eligible: bool,
     pub(crate) strip_has_content: bool,
     pub(crate) info_panel_eligible: bool,
+    pub(crate) left_panel_eligible: bool,
 }
 
 impl FsNavigationSequence {
@@ -14920,6 +14973,16 @@ pub(crate) fn reading_history_synthetic_path() -> PathBuf {
 
 /// ブックマーク一覧ビューで current_folder に設定する合成パス。
 /// `%APPDATA%/mimageviewer/__bookmarks__` (実在させない、カタログキーとしてのみ使用)。
+const BOOKMARK_LOADING_ADDRESS: &str = "ブックマークを読み込み中…";
+
+fn bookmark_address_after_completion(address: &str, was_bookmark_view: bool) -> String {
+    if !was_bookmark_view || address == BOOKMARK_LOADING_ADDRESS {
+        "ブックマーク".to_string()
+    } else {
+        address.to_string()
+    }
+}
+
 pub(crate) fn bookmark_view_synthetic_path() -> PathBuf {
     crate::data_dir::get().join("__bookmarks__")
 }
@@ -19437,7 +19500,7 @@ pub struct App {
     pub(crate) color_filter: crate::color_search::ColorFilterState,
     /// `egui::Context` を持たない軽量 items 差し替え経路で、次フレームに色スキャンを
     /// 起動し、その可視集合の公開まで選択方針を運ぶ one-shot 要求。
-    pub(crate) color_filter_scope_refresh_pending: Option<VisibleSelectionPolicy>,
+    pub(crate) color_filter_scope_refresh_pending: Option<color_filter::ColorFilterScopeRefresh>,
 
     // ── スクロール体感ロギング (--log 時) ──────────────────────────
     /// 直近のフレームで計算した可視範囲 (raw idx)。
@@ -20164,11 +20227,6 @@ pub struct App {
     pub(crate) pdf_password_request: Option<PdfPasswordRequest>,
     /// 現在開いている PDF のパスワード (セッション中キャッシュ)
     pub(crate) pdf_current_password: Option<String>,
-    /// 非同期 enumerate 成功時に DPAPI 保存するための一時記録 (path, password)。
-    /// パスワードダイアログで「保存する」を ON にして OK した時にセットされ、
-    /// `poll_pdf_enumerate` の成功経路で消費される (path 一致時のみ save)。
-    pub(crate) pdf_password_pending_save: Option<(PathBuf, String)>,
-
     // ── ZIP 非同期ロード ────────────────────────────────────────
     /// ZIP (特にネスト ZIP) の中央ディレクトリ列挙を UI スレッドから外すための pending。
     /// `load_zip_as_folder` が worker を spawn して即 return し、`poll_zip_enumerate` が
@@ -20192,8 +20250,8 @@ pub struct App {
     pub(crate) pending_rating_view_zipdir_open: Option<PendingRatingViewZipDirOpen>,
 
     // ── ファイル名 prefix スタック (v2.0.0、`docs/filename-stack-plan.md`) ──
-    /// ユーザーのスタックモード ON 意図。トグルで切り替え、別フォルダへ移動すると
-    /// 自動解除 (= `load_folder_with_scan` の folder_changes 時に false)。同一フォルダの
+    /// ユーザーのスタックモード ON 意図。通常のフォルダ移動でも維持し、特殊な一覧では
+    /// 解除する。同一フォルダの
     /// 再読込 (ソート変更・外部更新) では維持して再グループ化する。
     pub(crate) stack_mode_requested: bool,
     /// 集約ビューの実体 (groups + passthrough)。`stack_mode_requested` && 通常フォルダのとき
@@ -23619,7 +23677,6 @@ impl App {
             pdf_password_save: false,
             pdf_password_error: None,
             pdf_password_request: None,
-            pdf_password_pending_save: None,
             pdf_current_password: None,
             pdf_enumerate_pending: None,
             zip_enumerate_pending: None,
@@ -25216,7 +25273,8 @@ impl App {
                     mtime,
                     file_size,
                     false,
-                    self.pdf_current_password.as_deref(),
+                    // This request only supplies cache identity/stamps; it is never decoded.
+                    None,
                     Some(self.settings.folder_thumb_sort),
                     self.settings.folder_thumb_depth,
                     &self.folder_pin_map,
@@ -31060,6 +31118,14 @@ impl App {
         self.reload_current_view_in_place(CurrentViewRefresh::Full);
     }
 
+    pub(crate) fn reload_current_folder_for_stack_toggle(&mut self) {
+        let mut intent = self.current_list_refresh_intent();
+        if let StartupListIntent::RefreshList { stack_origin, .. } = &mut intent {
+            *stack_origin = crate::filename_stack_ui::StackGroupingOrigin::ExplicitToggle;
+        }
+        self.reload_current_folder_preserving_override_with_intent(intent);
+    }
+
     fn reload_current_view_in_place(&mut self, refresh: CurrentViewRefresh) {
         self.reload_current_view_in_place_with_intent(refresh, None);
     }
@@ -31558,6 +31624,13 @@ impl App {
     }
 
     pub(crate) fn apply_sort_change_reload(&mut self) {
+        self.apply_sort_change_reload_with_color_policy(CurrentViewOrderRefreshColorPolicy::Clear);
+    }
+
+    pub(crate) fn apply_sort_change_reload_with_color_policy(
+        &mut self,
+        color_policy: CurrentViewOrderRefreshColorPolicy,
+    ) {
         if self.collection_grid_root_order().is_some() {
             return;
         }
@@ -31640,6 +31713,7 @@ impl App {
                 path,
                 FolderOpenScanPurpose::CurrentViewOrderRefresh {
                     order,
+                    color_policy,
                     reload_owner,
                 },
             );
@@ -32378,6 +32452,7 @@ impl App {
         self.requested.clear();
         self.keep_range = (0, 0);
         self.keep_set.clear();
+        self.requested.bookmark_retention = None;
         self.clear_still_seek_thumbnail_requests();
         self.keep_start_shared.store(0, Ordering::Relaxed);
         self.keep_end_shared.store(0, Ordering::Relaxed);
@@ -36490,15 +36565,19 @@ impl App {
         // The common installer retires the old stack presentation. The accepted
         // request's stack policy still owns this new physical projection's key.
         let requested_stack = self.stack_mode_requested;
+        let retain_manual_filters = folder_order.applies_to_physical_listing(
+            &self.settings,
+            &path,
+            &items,
+        ) && matches!(restore_intent.materialization_intent(), StartupListIntent::RefreshList {
+                    target: crate::settings::StartupListTarget::PhysicalList { logical_path, zip_prefix: None }, ..
+                } if crate::folder_tree::path_eq(logical_path, &path));
         let filter_policy = if !requested_stack
-            && folder_order.applies_to_physical_listing(&self.settings, &path, &items)
             && self
                 .current_folder
                 .as_deref()
                 .is_some_and(|current| crate::folder_tree::path_eq(current, &path))
-            && matches!(restore_intent.materialization_intent(), StartupListIntent::RefreshList {
-                target: crate::settings::StartupListTarget::PhysicalList { logical_path, zip_prefix: None }, ..
-            } if crate::folder_tree::path_eq(logical_path, &path))
+            && (restore_intent.is_physical_order_refresh() || retain_manual_filters)
         {
             MainListFilterPolicy::RetainCurrentPhysicalFolder
         } else {
@@ -36619,6 +36698,10 @@ impl App {
                         *search_draft = None;
                     }
                     StartupListIntent::InternalHydration(Box::new(policy))
+                },
+                match restore_intent.materialization_intent() {
+                    StartupListIntent::RefreshList { stack_origin, .. } => *stack_origin,
+                    _ => crate::filename_stack_ui::StackGroupingOrigin::ListingRefresh,
                 },
             );
         }
@@ -42026,33 +42109,15 @@ impl App {
                         if self.sidecar_restore_active() {
                             return;
                         }
-                        let prior_pdf_password = if matches!(
-                            &payload,
-                            collection_navigation::PhysicalHistoryPreflightPayload::PdfPages(_)
-                        ) {
-                            self.prepare_staged_pdf_password_for_adoption(
-                                &target.visible_path,
-                                pdf_password_submission.as_ref(),
-                            )
-                        } else {
-                            None
-                        };
-                        if self.adopt_collection_history_child_with_backing(
+                        self.adopt_collection_history_child_with_backing(
                             &target,
                             prepared,
                             payload,
                             request.return_to.take(),
                             cached_backing,
-                            pdf_password_submission
-                                .as_ref()
-                                .map(|(password, _)| password.clone()),
+                            pdf_password_submission,
                             request.navigation,
-                        ) {
-                        } else {
-                            self.restore_staged_pdf_password_after_failed_adoption(
-                                prior_pdf_password,
-                            );
-                        }
+                        );
                     }
                 }
             }
@@ -42667,7 +42732,7 @@ impl App {
                 };
                 request.phase = PhysicalHistoryPhase::Preflighting {
                     preflight,
-                    pdf_password_submission: Some((password, save)),
+                    pdf_password_submission: Some(PdfOpenPassword::entered(password, save)),
                 };
                 true
             }
@@ -42702,7 +42767,7 @@ impl App {
                         prepared,
                         target,
                         preflight,
-                        pdf_password_submission: Some((password, save)),
+                        pdf_password_submission: Some(PdfOpenPassword::entered(password, save)),
                     };
                     true
                 }
@@ -42755,7 +42820,7 @@ impl App {
         ctx: &egui::Context,
         request: PhysicalHistoryTransition,
         payload: collection_navigation::PhysicalHistoryPreflightPayload,
-        pdf_password_submission: Option<(String, bool)>,
+        pdf_password_submission: Option<PdfOpenPassword>,
         backing_path: Option<PathBuf>,
     ) {
         let fs_navigation_owner = request.fs_navigation_lock_owner();
@@ -42844,9 +42909,7 @@ impl App {
             _ => request.restore_intent.clone().for_book(),
         });
         let full_path = use_full_path_cache_keys_for_folder(&request.path);
-        let password = pdf_password_submission
-            .as_ref()
-            .map(|(password, _)| password.clone());
+        let password = pdf_password_submission;
         let sort_surface = self.physical_duration_sort_surface(
             &request.path,
             Some(&owner),
@@ -43048,10 +43111,6 @@ impl App {
                 app.notify_depth_slideshow_folder_nav_exit(resume_slideshow);
                 app.close_fullscreen_for_folder_nav_reopen();
             }
-            if let Some((password, save)) = pdf_password_submission {
-                app.pdf_current_password = Some(password.clone());
-                app.pdf_password_pending_save = save.then(|| (path.clone(), password));
-            }
             if let Some(native) = collection_navigation.as_mut() {
                 // Readiness was checked before main-list adoption; this same owned
                 // request and immutable root have not changed in the interval.
@@ -43130,7 +43189,7 @@ impl App {
         path: PathBuf,
         payload: collection_navigation::PhysicalHistoryPreflightPayload,
         backing_path: Option<&Path>,
-        password_override: Option<String>,
+        password_override: Option<PdfOpenPassword>,
         restore_intent: StartupListIntent,
         auto_fullscreen: bool,
         full_path_cache_keys: bool,
@@ -43190,7 +43249,7 @@ impl App {
                     image_metas,
                     existing_keys,
                     pages,
-                    password: password_override.or_else(|| self.pdf_open_password(&path)),
+                    password: self.pdf_open_password_attempt(&path, password_override),
                 }
             }
             _ => return None,
@@ -43227,7 +43286,11 @@ impl App {
                 pages,
                 password,
             } => {
-                self.prepare_pdf_visible_adoption(&source, token.install_boundary);
+                self.prepare_pdf_visible_adoption(
+                    &source,
+                    password.as_ref().map(|password| password.value.clone()),
+                    token.install_boundary,
+                );
                 let mut hydration = self.install_loading_items_inner(
                     path,
                     items,
@@ -43581,33 +43644,6 @@ impl App {
             );
         } else {
             self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
-        }
-    }
-
-    fn prepare_staged_pdf_password_for_adoption(
-        &mut self,
-        path: &Path,
-        submission: Option<&(String, bool)>,
-    ) -> Option<(Option<String>, Option<(PathBuf, String)>)> {
-        let Some((password, save)) = submission else {
-            return None;
-        };
-        let previous = (
-            self.pdf_current_password.clone(),
-            self.pdf_password_pending_save.clone(),
-        );
-        self.pdf_current_password = Some(password.clone());
-        self.pdf_password_pending_save = save.then(|| (path.to_path_buf(), password.clone()));
-        Some(previous)
-    }
-
-    fn restore_staged_pdf_password_after_failed_adoption(
-        &mut self,
-        previous: Option<(Option<String>, Option<(PathBuf, String)>)>,
-    ) {
-        if let Some((password, pending_save)) = previous {
-            self.pdf_current_password = password;
-            self.pdf_password_pending_save = pending_save;
         }
     }
 
@@ -46120,7 +46156,9 @@ impl App {
             self.color_filter.applied_scope_signature = None;
             self.color_filter.confirmation = None;
             self.color_filter.confirmed_large_scan_scope = None;
-            self.color_filter_scope_refresh_pending = Some(VisibleSelectionPolicy::General);
+            self.color_filter_scope_refresh_pending = Some(
+                color_filter::ColorFilterScopeRefresh::Fresh(VisibleSelectionPolicy::General),
+            );
         }
         // ZIP 内の階層ごとに Shift+F のコンテナ★キーが変わるため、アドレスバー★の
         // メモ化値も階層切替ごとに捨てる。
@@ -46521,6 +46559,15 @@ impl App {
         true
     }
 
+    /// Capture encrypted credentials without decrypting on the UI thread.
+    pub(crate) fn pdf_credential_scope(&self) -> crate::pdf_passwords::PdfCredentialScope<'_> {
+        crate::pdf_passwords::PdfCredentialScope {
+            store: &self.pdf_passwords,
+            current_pdf: self.current_folder.as_deref(),
+            current_password: self.pdf_current_password.as_deref(),
+        }
+    }
+
     /// PDF ファイルを仮想フォルダとして開く (非同期)。
     ///
     /// ワーカーにページ列挙リクエストを送り、即座に return する。
@@ -46539,6 +46586,24 @@ impl App {
             self.pdf_current_password.as_deref(),
             pdf_path,
         )
+    }
+
+    /// Resolve once, retaining why the attempted credential was chosen.
+    fn pdf_open_password_attempt(
+        &self,
+        path: &Path,
+        entered: Option<PdfOpenPassword>,
+    ) -> Option<PdfOpenPassword> {
+        if entered.is_some() {
+            return entered;
+        }
+        let value = self.pdf_open_password(path)?;
+        let origin = if self.pdf_passwords.get(path).as_deref() == Some(value.as_str()) {
+            PdfPasswordOrigin::Saved
+        } else {
+            PdfPasswordOrigin::Session
+        };
+        Some(PdfOpenPassword { value, origin })
     }
 
     #[cfg(test)]
@@ -46765,7 +46830,7 @@ impl App {
             self.record_document_open_modal_refusal("load_pdf");
             return FolderOpenOutcome::Ignored;
         }
-        self.load_pdf_as_folder_owned_with_source_kind(pdf_path, owner, restore_intent, None)
+        self.load_pdf_as_folder_owned_with_source_kind(pdf_path, owner, restore_intent, None, None)
     }
 
     fn load_pdf_as_folder_owned_with_source_kind(
@@ -46774,6 +46839,7 @@ impl App {
         owner: OpenRequestOwner,
         restore_intent: StartupListIntent,
         source_kind: Option<OpenPathKind>,
+        password_override: Option<PdfOpenPassword>,
     ) -> FolderOpenOutcome {
         if self.document_open_modal_admission_blocked() {
             return FolderOpenOutcome::Ignored;
@@ -46783,7 +46849,7 @@ impl App {
             pdf_path,
             None,
             owner,
-            None,
+            password_override,
             None,
             restore_intent.clone(),
             source_kind,
@@ -46795,14 +46861,14 @@ impl App {
         pdf_path: PathBuf,
         pages: crate::pdf_loader::PdfEnumerateResult,
         owner: OpenRequestOwner,
-
+        password: Option<PdfOpenPassword>,
         restore_intent: crate::app::StartupListIntent,
     ) -> FolderOpenOutcome {
         self.load_pdf_as_folder_with_prepared_pages(
             pdf_path,
             Some(pages),
             owner,
-            None,
+            password,
             None,
             restore_intent.clone(),
             Some(OpenPathKind::File),
@@ -46814,6 +46880,7 @@ impl App {
     fn prepare_pdf_visible_adoption(
         &mut self,
         logical_location: &crate::pdf_loader::LeasedEpubPath,
+        password: Option<String>,
         boundary: MainListInstallBoundary,
     ) {
         if !self.smart_folder_session_owns_load(logical_location.as_path()) {
@@ -46822,6 +46889,7 @@ impl App {
         if boundary.uses_installer_boundary() {
             self.change_main_context_for_visible_grid(false);
         }
+        self.pdf_current_password = password;
         crate::zip_loader::clear_nested_cache();
         self.zip_nav = None;
         self.cancel_token.store(true, Ordering::Relaxed);
@@ -46889,6 +46957,7 @@ impl App {
         path: &Path,
         owner: &OpenRequestOwner,
         source: &crate::pdf_loader::LeasedEpubPath,
+        password: Option<String>,
         adoption: Option<Box<DirectPdfAdoption>>,
         items: Vec<GridItem>,
         image_metas: Vec<Option<(i64, i64)>>,
@@ -46977,7 +47046,7 @@ impl App {
             if let OpenRequestOwner::Bookmark(owner) = owner {
                 app.begin_bookmark_page_wait(owner);
             }
-            app.prepare_pdf_visible_adoption(source, boundary);
+            app.prepare_pdf_visible_adoption(source, password, boundary);
             let mut hydration = app.install_loading_items_inner(
                 path.to_path_buf(),
                 items,
@@ -47032,7 +47101,7 @@ impl App {
         pdf_path: PathBuf,
         prepared_pages: Option<crate::pdf_loader::PdfEnumerateResult>,
         owner: OpenRequestOwner,
-        password_override: Option<String>,
+        password_override: Option<PdfOpenPassword>,
         navigation: Option<MainListNavigation>,
         restore_intent: StartupListIntent,
         source_kind: Option<OpenPathKind>,
@@ -47073,7 +47142,7 @@ impl App {
         pdf_path: PathBuf,
         prepared_pages: Option<crate::pdf_loader::PdfEnumerateResult>,
         owner: OpenRequestOwner,
-        password_override: Option<String>,
+        password_override: Option<PdfOpenPassword>,
         navigation: Option<MainListNavigation>,
 
         restore_intent: crate::app::StartupListIntent,
@@ -47245,9 +47314,35 @@ impl App {
             "=== load_pdf_as_folder: {} ===",
             pdf_path.display()
         ));
+        // Opening the same PDF again while a typed password is still being checked keeps that
+        // input and its save choice. A cancelled request or another PDF never lends its value.
+        let password_override = password_override.or_else(|| {
+            if prepared_pages.is_some() {
+                return None;
+            }
+            [
+                previous_pdf_enumerate.as_deref(),
+                retained_source.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|pending| {
+                crate::path_key::eq_keep_drive(&pending.0, &pdf_path)
+                    && !pending.2.cancel.load(Ordering::Relaxed)
+            })
+            .find_map(|pending| {
+                pending
+                    .1
+                    .clone()
+                    .filter(|password| matches!(password.origin, PdfPasswordOrigin::Entered { .. }))
+            })
+        });
+        // Resolve once against the departing session, before adoption can replace its context.
+        let password = self.pdf_open_password_attempt(&pdf_path, password_override);
         if prepared_pages.is_some() {
             self.prepare_pdf_visible_adoption(
                 &candidate_source,
+                password.as_ref().map(|password| password.value.clone()),
                 MainListInstallBoundary::UseInstallerBoundary,
             );
         }
@@ -47292,13 +47387,11 @@ impl App {
             });
         }
 
-        // Password resolution stays on the existing per-book/session path; the result remains
-        // unadopted until enumeration succeeds.
-        let password: Option<String> =
-            password_override.or_else(|| self.pdf_open_password(&pdf_path));
         if previous_pdf_enumerate
             .as_deref()
-            .is_some_and(|(_, previous_password, _, _, _, _, _)| previous_password != &password)
+            .is_some_and(|(_, previous_password, _, _, _, _, _)| {
+                previous_password.as_deref() != password.as_deref()
+            })
         {
             // 同じ path でも password が違えば別 request。旧 source はここで cancel する。
             previous_pdf_enumerate = None;
@@ -47364,6 +47457,7 @@ impl App {
                 &pdf_path,
                 &owner,
                 &candidate_source,
+                password.as_ref().map(|password| password.value.clone()),
                 adoption,
                 items,
                 image_metas,
@@ -47488,11 +47582,13 @@ impl App {
             let Some(parent_catalog) = self.catalog_cache.get(&parent).cloned() else {
                 continue;
             };
+            let credential = self.pdf_passwords.saved_credential(&neighbor);
             crate::thumb_loader::spawn_pdf_neighbor_prefetch(
                 neighbor,
                 parent_catalog,
                 thumb_px,
                 thumb_quality,
+                credential,
             );
         }
     }
@@ -48014,7 +48110,7 @@ impl App {
     fn finish_pdf_enumerate_success(
         &mut self,
         pdf_path: PathBuf,
-        password: Option<String>,
+        password: Option<PdfOpenPassword>,
         pages: crate::pdf_loader::PdfEnumerateResult,
 
         restore_intent: crate::app::StartupListIntent,
@@ -48032,7 +48128,7 @@ impl App {
     fn finish_pdf_enumerate_success_with_cause(
         &mut self,
         pdf_path: PathBuf,
-        password: Option<String>,
+        password: Option<PdfOpenPassword>,
         pages: crate::pdf_loader::PdfEnumerateResult,
         restore_intent: StartupListIntent,
         cause: AutoAspectResetCause,
@@ -48050,7 +48146,7 @@ impl App {
     fn finish_pdf_enumerate_success_inner(
         &mut self,
         pdf_path: PathBuf,
-        password: Option<String>,
+        password: Option<PdfOpenPassword>,
         pages: crate::pdf_loader::PdfEnumerateResult,
 
         restore_intent: crate::app::StartupListIntent,
@@ -48059,22 +48155,39 @@ impl App {
     ) -> Result<(), OpenAdmissionRefusal> {
         let actual_count = pages.pages.len() as u32;
         crate::logger::log(format!("  pdf: {actual_count} pages"));
-        self.pdf_current_password = password.clone();
+        self.pdf_current_password = password.as_ref().map(|password| password.value.clone());
 
         // ── パスワード保存 (placeholder hit/miss 共通の tail 処理) ──
-        // パスワードダイアログで「保存する」を ON にして OK した場合、
-        // enumerate 成功時点で DPAPI に保存する。
+        // ダイアログ入力の後始末を保存指定に関係なく成功時に消化する。
+        // 「保存する」は入力値を保存し、「保存しない」はその入力で開けた場合だけ
+        // 異なる保存値を除く。入力のない成功では保存値を変更しない。
         //
         // **pdf_meta の書き込みより先**に実行 (Codex P1 follow-up 対応):
         // 後だと、ダイアログ入力直後の retry で `pdf_passwords` に新パスワードが
         // 入る前に password_required=false で書かれてしまい、次回起動時に
         // cache hit & placeholder 表示でページ数が露出する。
-        if let Some((save_path, pw)) = self.pdf_password_pending_save.take() {
-            if save_path == pdf_path {
-                self.pdf_passwords.set(&save_path, &pw);
+        if let Some(PdfOpenPassword {
+            value,
+            origin: PdfPasswordOrigin::Entered { save },
+        }) = password.as_ref()
+        {
+            let changed = if *save {
+                self.pdf_passwords.set(&pdf_path, value);
+                true
+            } else if self
+                .pdf_passwords
+                .get(&pdf_path)
+                .is_some_and(|saved| saved != *value)
+            {
+                self.pdf_passwords.remove(&pdf_path);
+                true
+            } else {
+                false
+            };
+            if changed {
                 self.pdf_passwords.save();
                 self.refresh_similar_index_password_config();
-                self.invalidate_details_pdf_page_count(&save_path);
+                self.invalidate_details_pdf_page_count(&pdf_path);
             }
         }
 
@@ -48082,7 +48195,7 @@ impl App {
         // 確定 page_count を親フォルダ catalog DB に保存。`password_required`
         // 列の決定ルール (Codex P1/P2 follow-up 対応):
         //
-        //   1. **保存パスワード有 (この PDF 固有、上の pending_save 消化済み含む)**
+        //   1. **保存パスワード有 (この PDF 固有、上の Entered の保存済み含む)**
         //      → `set_pdf_meta` で true 書く (saved password が必要だった = 確信)
         //   2. **password=None で enumerate 成功**
         //      → `set_pdf_meta` で false 書く (パスワード不要 = 確信)
@@ -48416,6 +48529,7 @@ impl App {
                         &pdf_path,
                         &owner,
                         &candidate_source,
+                        password.as_ref().map(|password| password.value.clone()),
                         adoption,
                         items,
                         image_metas,
@@ -48501,16 +48615,11 @@ impl App {
                             crate::folder_tree::is_pdf_extension(&ext.to_ascii_lowercase())
                         })
                 {
-                    // 誤ったパスワードを DPAPI/セッションキャッシュに保存していた場合は破棄し、
-                    // ユーザーに再入力してもらう。DPAPI も破棄しないと、次の load_pdf_as_folder が
-                    // また stale を拾って無限ループになる。
-                    self.pdf_password_pending_save = None;
-                    if password.is_some() {
+                    // 入力値は再試行の override として明示して渡すので、保存値を残しても
+                    // 自動的に同じ値を試すループにはならない。失敗では保存値を変更しない。
+                    // A cold candidate never owns the mounted document's credential.
+                    if matches!(phase, PdfOpenPhase::CommittedVerification { .. }) {
                         self.pdf_current_password = None;
-                        self.pdf_passwords.remove(&pdf_path);
-                        self.pdf_passwords.save();
-                        self.refresh_similar_index_password_config();
-                        self.invalidate_details_pdf_page_count(&pdf_path);
                     }
                     self.prepare_deferred_reopen_for_pdf_password_prompt();
                     // PDF メタキャッシュで placeholder grid を立てていた場合、レンダ
@@ -48552,7 +48661,10 @@ impl App {
                     };
                     self.pdf_password_input.clear();
                     // password が渡されていた = 入力済みのパスワードが誤っていた
-                    self.pdf_password_error = if password.is_some() {
+                    self.pdf_password_error = if password
+                        .as_ref()
+                        .is_some_and(|password| password.origin.reports_invalid())
+                    {
                         Some("パスワードが正しくありません".to_string())
                     } else {
                         None
@@ -48665,6 +48777,7 @@ impl App {
     }
 
     pub(crate) fn service_mounted_document_open_dialogs(&mut self, ctx: &egui::Context) {
+        self.show_archive_convert_dialog(ctx);
         #[cfg(windows)]
         {
             for owner in [
@@ -48758,15 +48871,16 @@ impl App {
                     self.restore_epub_open(continuation.restore);
                     return false;
                 }
-                self.pdf_current_password = Some(password.clone());
-                self.pdf_password_pending_save =
-                    save.then(|| (request.path.to_path_buf(), password));
                 self.resume_fs_navigation_sequence_after_password();
-                let outcome = self.load_pdf_as_folder_owned_with_restore(
+                let outcome = self.load_pdf_as_folder_with_prepared_pages_and_restore(
                     request.path.to_path_buf(),
+                    None,
                     continuation.open_owner,
+                    Some(PdfOpenPassword::entered(password, save)),
+                    None,
                     continuation.restore_intent,
                     Some(continuation.restore),
+                    Some(OpenPathKind::File),
                 );
                 if matches!(
                     outcome,
@@ -48775,7 +48889,6 @@ impl App {
                     self.foreground_consumed_external_view_terminal(viewer_adoption);
                 }
                 if !matches!(outcome, FolderOpenOutcome::Loaded) {
-                    self.pdf_password_pending_save = None;
                     return false;
                 }
                 return true;
@@ -48790,7 +48903,6 @@ impl App {
             // navigation state should be committed for a refused retry.
             let outcome = self.report_pdf_open_refusal(&request.path, reason);
             debug_assert!(matches!(outcome, FolderOpenOutcome::Refused(_)));
-            self.pdf_password_pending_save = None;
             self.fs_nav_after_pdf_enumerate = None;
             self.finish_visible_container_fs_nav_failed();
             self.restore_rating_filter_suppression();
@@ -48798,21 +48910,19 @@ impl App {
             self.terminate_active_detached_open_before_viewport("pdf_password_retry_refused");
             return false;
         }
-        self.pdf_current_password = Some(password.clone());
-        self.pdf_password_pending_save = save.then(|| (request.path.to_path_buf(), password));
         self.resume_fs_navigation_sequence_after_password();
-        // A Legacy prompt was produced by enumeration of this file.
+        // Keep modal admission and scanned-directory classification on Legacy retries.
         match self.load_pdf_as_folder_owned_with_source_kind(
             request.path.to_path_buf(),
             OpenRequestOwner::Navigation,
             restore_intent,
             Some(OpenPathKind::File),
+            Some(PdfOpenPassword::entered(password, save)),
         ) {
             FolderOpenOutcome::Loaded
             | FolderOpenOutcome::Classifying
             | FolderOpenOutcome::ConversionDialogOpened => true,
             FolderOpenOutcome::Ignored | FolderOpenOutcome::Refused(_) => {
-                self.pdf_password_pending_save = None;
                 self.fs_nav_after_pdf_enumerate = None;
                 self.finish_visible_container_fs_nav_failed();
                 self.restore_rating_filter_suppression();
@@ -48887,14 +48997,12 @@ impl App {
             }
             PdfPasswordRequestOwner::Legacy(_) => {
                 if self.cancel_collection_pdf_password_request() {
-                    self.pdf_password_pending_save = None;
                     return true;
                 }
                 // Legacy verification already adopted this PDF (or its empty shell).
                 self.restore_rating_filter_suppression();
             }
         }
-        self.pdf_password_pending_save = None;
         self.fs_nav_after_pdf_enumerate = None;
         self.finish_visible_container_fs_nav_failed();
         #[cfg(windows)]
@@ -49917,7 +50025,7 @@ impl App {
             && (self.settings.sidecar_backup_enabled || self.settings.tag_sidecar_backup_enabled);
         if !detached_physical && !sidecar_restore_candidate {
             self.flush_all_sidecars();
-            self.sidecars.clear();
+            self.retain_rename_sidecars();
         }
         if crate::perf::is_enabled() {
             crate::perf::event(
@@ -50217,6 +50325,7 @@ impl App {
         self.requested.clear();
         self.keep_range = (0, 0);
         self.keep_set.clear();
+        self.requested.bookmark_retention = None;
         self.clear_still_seek_thumbnail_requests();
         self.details_hover_thumb_idx = None;
         self.metadata_cache.clear();
@@ -53666,6 +53775,7 @@ impl App {
         self.checked.clear();
         self.keep_range = (0, 0);
         self.keep_set.clear();
+        self.requested.bookmark_retention = None;
         self.clear_still_seek_thumbnail_requests();
         self.details_hover_thumb_idx = None;
         self.keep_start_shared.store(0, Ordering::Relaxed);
@@ -55367,11 +55477,52 @@ impl App {
         &mut self,
         removed: &[std::path::PathBuf],
     ) {
+        self.purge_video_resume_positions_for_rename_scope(removed, true, false);
+    }
+
+    fn purge_video_resume_positions_for_rename_destination(
+        &mut self,
+        removed: &[PathBuf],
+        include_shared: bool,
+    ) {
+        self.purge_video_resume_positions_for_rename_scope(removed, include_shared, true);
+    }
+
+    fn purge_video_resume_positions_for_rename_scope(
+        &mut self,
+        removed: &[PathBuf],
+        include_shared: bool,
+        file_only: bool,
+    ) {
         if removed.is_empty() {
             return;
         }
-        self.book_resume_meters.remove_scopes(removed);
-        let matches_key = removed_path_key_matcher(removed);
+        if file_only {
+            if include_shared {
+                self.book_resume_meters.remove_file_scopes(removed);
+            } else {
+                self.book_resume_meters.remove_archive_file_scopes(removed);
+            }
+        } else if include_shared {
+            self.book_resume_meters.remove_scopes(removed);
+        }
+        let tree_matches = removed_path_key_matcher(removed);
+        let roots: Vec<_> = removed
+            .iter()
+            .map(|path| crate::adjustment_db::normalize_path(path))
+            .collect();
+        let matches_key = |key: &str| {
+            if file_only {
+                roots.iter().any(|root| {
+                    key == root
+                        || key
+                            .strip_prefix(root)
+                            .is_some_and(|tail| tail.starts_with("::"))
+                })
+            } else {
+                tree_matches(key)
+            }
+        };
         self.settings
             .video_resume_positions
             .retain(|key, _| !matches_key(key));
@@ -55433,7 +55584,50 @@ impl App {
         removed: &[std::path::PathBuf],
         purged_pdf_password_paths: &[std::path::PathBuf],
     ) {
-        let matches_key = removed_path_key_matcher(removed);
+        self.purge_shared_metadata_for_rename_scope(
+            removed,
+            purged_pdf_password_paths,
+            true,
+            true,
+            false,
+        );
+    }
+
+    fn purge_shared_metadata_for_rename_destination(
+        &mut self,
+        removed: &[PathBuf],
+        include_shared: bool,
+    ) {
+        // Exact and virtual sidecar roots were parked before this boundary. Never purge
+        // slash descendants belonging to an older directory with the same name.
+        self.purge_shared_metadata_for_rename_scope(removed, &[], include_shared, false, true);
+    }
+
+    fn purge_shared_metadata_for_rename_scope(
+        &mut self,
+        removed: &[PathBuf],
+        purged_pdf_password_paths: &[PathBuf],
+        include_shared: bool,
+        sidecars: bool,
+        file_only: bool,
+    ) {
+        let tree_matches = removed_path_key_matcher(removed);
+        let roots: Vec<_> = removed
+            .iter()
+            .map(|path| crate::adjustment_db::normalize_path(path))
+            .collect();
+        let matches_key = |key: &str| {
+            if file_only {
+                roots.iter().any(|root| {
+                    key == root
+                        || key
+                            .strip_prefix(root)
+                            .is_some_and(|tail| tail.starts_with("::"))
+                })
+            } else {
+                tree_matches(key)
+            }
+        };
         self.invalidate_rating_counts_cache();
         self.reset_folder_rating_counts();
         self.rating_session_writes
@@ -55465,9 +55659,18 @@ impl App {
             .last_book_resume
             .as_ref()
             .is_some_and(|(key, _, _, _)| {
-                removed
-                    .iter()
-                    .any(|path| key.matches_source_family(path, true))
+                (include_shared
+                    || matches!(
+                        key,
+                        crate::book_resume_key::BookResumeKey::ArchiveLevel { .. }
+                    ))
+                    && removed.iter().any(|path| {
+                        if file_only {
+                            key.matches_file_family(path)
+                        } else {
+                            key.matches_source_family(path, true)
+                        }
+                    })
             })
         {
             self.last_book_resume = None;
@@ -55485,9 +55688,13 @@ impl App {
             self.pdf_passwords.remove(path);
         }
         self.refresh_similar_index_password_config();
-        self.purge_loaded_sidecar_roots(removed);
-        self.sidecars
-            .retain(|folder, _| !matches_key(&crate::adjustment_db::normalize_path(folder)));
+        if sidecars {
+            self.purge_loaded_sidecar_roots(removed);
+        }
+        if !file_only {
+            self.sidecars
+                .retain(|folder, _| !matches_key(&crate::adjustment_db::normalize_path(folder)));
+        }
         self.invalidate_tag_apply_suggestions();
     }
 
@@ -57430,20 +57637,22 @@ impl App {
         new_path: std::path::PathBuf,
         scope: crate::collection_store::CollectionSourceMigrationScope,
     ) {
-        self.spawn_rename_key_migration_with_converted_archives(
+        self.spawn_rename_key_migration_with_memory_adoption(
             old_path,
             new_path,
             scope,
             Vec::new(),
+            false,
         );
     }
 
-    pub(crate) fn spawn_rename_key_migration_with_converted_archives(
+    pub(crate) fn spawn_rename_key_migration_with_memory_adoption(
         &mut self,
-        old_path: std::path::PathBuf,
-        new_path: std::path::PathBuf,
+        old_path: PathBuf,
+        new_path: PathBuf,
         scope: crate::collection_store::CollectionSourceMigrationScope,
-        converted_archive_rels: Vec<std::path::PathBuf>,
+        converted_archive_rels: Vec<PathBuf>,
+        shell_memory_adopted: bool,
     ) {
         self.ensure_rename_migration_journal_loaded();
         let mut job = crate::rename_key_migration::PathMigrationJob::shell_rename(
@@ -57452,6 +57661,7 @@ impl App {
             scope == crate::collection_store::CollectionSourceMigrationScope::Tree,
         );
         job.converted_archive_rels = converted_archive_rels;
+        job.shell_memory_adopted = shell_memory_adopted;
         self.rename_migration_queue.push_back(job);
         self.persist_rename_migration_journal();
         self.try_start_next_rename_migration();
@@ -57756,14 +57966,16 @@ impl App {
                         // presence set / resume キーを引き直す。通常経路では rename 成功時に
                         // 書換済みで no-op だが、ジャーナル回復ジョブ (起動後に走る) では
                         // 起動時ロードが旧キーを読んでいるためここでの書換が本番になる。
-                        self.rewrite_page_edit_presence_for_rename(
-                            &mapping.old_path,
-                            &mapping.new_path,
-                        );
-                        self.migrate_video_resume_positions_for_renamed_path(
-                            &mapping.old_path,
-                            &mapping.new_path,
-                        );
+                        if !job.shell_memory_adopted {
+                            self.rewrite_page_edit_presence_for_rename(
+                                &mapping.old_path,
+                                &mapping.new_path,
+                            );
+                            self.migrate_video_resume_positions_for_renamed_path(
+                                &mapping.old_path,
+                                &mapping.new_path,
+                            );
+                        }
                         let old_rating_key =
                             crate::adjustment_db::normalize_path(&mapping.old_path);
                         let new_rating_key =
@@ -57776,7 +57988,11 @@ impl App {
                         // ★ / タグの path-keyed 表示キャッシュはグローバルに引き直す (安全)。
                         self.rating_cache.clear();
                         self.invalidate_rating_counts_cache();
-                        self.clear_tags_cache();
+                        self.refresh_rename_tags_for_contexts(
+                            &mapping.old_path,
+                            &mapping.new_path,
+                            &report.converted_cache_pairs,
+                        );
                         // rename 直後の folder reload が DB migration より先に完了すると、
                         // 新 key で preview miss した raw thumbnail が Loaded のまま残る。
                         // 移行対象の preview identity を持つセルだけ Evicted に戻し、移行済み
@@ -57797,8 +58013,9 @@ impl App {
                             &mapping.old_path,
                             &mapping.new_path,
                         );
-                        self.apply_converted_archive_rename_completion(
+                        self.apply_converted_archive_rename_completion_with_memory_adoption(
                             &report.converted_cache_pairs,
+                            job.shell_memory_adopted,
                         );
                         self.book_resume_meters
                             .remove_scopes(&[mapping.old_path.clone(), mapping.new_path.clone()]);
@@ -57979,7 +58196,6 @@ impl App {
         }
         self.rating_cache.clear();
         self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
-        self.clear_tags_cache();
     }
 
     /// rename DB migration より先に raw thumbnail が着地した場合の対象限定 refresh。
@@ -59102,31 +59318,69 @@ impl App {
             && self.settings.auto_fullscreen_image_folders_enabled()
     }
 
+    fn current_book_identity_with_image_classification(
+        &self,
+        idx: usize,
+        all_images: bool,
+    ) -> Option<(PathBuf, crate::book_bookmarks::BookContainerKind)> {
+        use crate::book_bookmarks::BookContainerKind as Kind;
+        if self.book_bookmark_view_is_synthetic() {
+            return None;
+        }
+        match self.items.get(idx)? {
+            GridItem::Image(_) => {
+                let kind = if self.current_folder_is_book_folder() {
+                    Kind::CompiledBook
+                } else if self.settings.auto_fullscreen_image_folders_enabled() && all_images {
+                    Kind::ImageFolder
+                } else {
+                    return None;
+                };
+                Some((self.current_folder.clone()?, kind))
+            }
+            GridItem::ZipImage { zip_path, .. } => {
+                let path = self
+                    .archive_source_override
+                    .as_ref()
+                    .unwrap_or(zip_path)
+                    .clone();
+                let kind = if crate::folder_tree::is_zip_extension(&path_extension_lower(&path)) {
+                    Kind::Zip
+                } else {
+                    Kind::OtherArchive
+                };
+                Some((path, kind))
+            }
+            GridItem::PdfPage { pdf_path, .. } => Some((pdf_path.clone(), Kind::Pdf)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn current_book_identity(
+        &mut self,
+        idx: usize,
+    ) -> Option<(PathBuf, crate::book_bookmarks::BookContainerKind)> {
+        let all_images = self.current_book_bookmark_needs_image_folder_classification(idx)
+            && self.viewer_navigation_caches.all_items_are_images(
+                self.items_generation,
+                self.reading_flow,
+                &self.items,
+            );
+        self.current_book_identity_with_image_classification(idx, all_images)
+    }
+
     fn current_book_bookmark_draft_with_image_classification(
         &self,
         idx: usize,
         all_items_are_images: bool,
     ) -> Option<crate::book_bookmarks::NewBookBookmark> {
-        use crate::book_bookmarks::{BookContainerKind, NewBookBookmark, PageIdentity};
-
-        if self.book_bookmark_view_is_synthetic() {
-            return None;
-        }
-        let item = self.items.get(idx)?;
-        let (container_path, container_kind, page_identity) = match item {
+        use crate::book_bookmarks::{NewBookBookmark, PageIdentity};
+        let (container_path, container_kind) =
+            self.current_book_identity_with_image_classification(idx, all_items_are_images)?;
+        let page_identity = match self.items.get(idx)? {
             GridItem::Image(path) => {
-                let folder = self.current_folder.as_ref()?;
-                let kind = if self.current_folder_is_book_folder() {
-                    BookContainerKind::CompiledBook
-                } else if self.settings.auto_fullscreen_image_folders_enabled()
-                    && all_items_are_images
-                {
-                    BookContainerKind::ImageFolder
-                } else {
-                    return None;
-                };
                 let relative = path
-                    .strip_prefix(folder)
+                    .strip_prefix(&container_path)
                     .ok()
                     .filter(|relative| !relative.as_os_str().is_empty())
                     .map(|relative| relative.to_string_lossy().into_owned())
@@ -59134,35 +59388,10 @@ impl App {
                         path.file_name()
                             .map(|name| name.to_string_lossy().into_owned())
                     })?;
-                (folder.clone(), kind, PageIdentity::RelativePath(relative))
+                PageIdentity::RelativePath(relative)
             }
-            GridItem::ZipImage {
-                zip_path,
-                entry_name,
-            } => {
-                let container = self
-                    .archive_source_override
-                    .clone()
-                    .unwrap_or_else(|| zip_path.clone());
-                let ext = path_extension_lower(&container);
-                let kind = if crate::folder_tree::is_zip_extension(&ext) {
-                    BookContainerKind::Zip
-                } else {
-                    BookContainerKind::OtherArchive
-                };
-                (
-                    container,
-                    kind,
-                    PageIdentity::ArchiveEntry(entry_name.clone()),
-                )
-            }
-            GridItem::PdfPage {
-                pdf_path, page_num, ..
-            } => (
-                pdf_path.clone(),
-                BookContainerKind::Pdf,
-                PageIdentity::PdfPage(*page_num),
-            ),
+            GridItem::ZipImage { entry_name, .. } => PageIdentity::ArchiveEntry(entry_name.clone()),
+            GridItem::PdfPage { page_num, .. } => PageIdentity::PdfPage(*page_num),
             _ => return None,
         };
         Some(NewBookBookmark {
@@ -59876,46 +60105,83 @@ impl App {
         true
     }
 
-    pub(crate) fn fullscreen_adjustment_panel_draw_reachable(
-        &self,
-        fs_idx: usize,
-        is_video: bool,
-        is_spread_double: bool,
-    ) -> bool {
-        let base_active = self.adjustment_mode.is_open()
-            && !matches!(self.compare_view_mode, CompareViewMode::Wipe { .. })
-            && !self.fs_exclusive_view_active(fs_idx).is_some()
-            && !self.fs_zoom_mode_effective();
+    /// Scene eligibility is independent of the transient open state and the lock.
+    pub(crate) fn still_left_panel_eligible(&self, fs_idx: usize, is_video: bool) -> bool {
+        let is_spread_double = self.analysis_mode
+            && matches!(
+                self.peek_display_spread_pair(fs_idx),
+                Some(crate::ui_fullscreen::SpreadPair::Double { .. })
+            );
         let analysis_active = self.analysis_mode
             && !is_spread_double
-            && !self.fs_exclusive_view_active(fs_idx).is_some();
-        base_active
-            && !self.fs_music_view_active(fs_idx)
-            && !analysis_active
+            && self.fs_exclusive_view_active(fs_idx).is_none();
+        self.items.get(fs_idx).is_some_and(GridItem::has_page_data)
+            && self.page_overview.session().is_none()
             && !is_video
+            && !self.fs_music_view_active(fs_idx)
+            && !self.fs_entry_is_animated(fs_idx)
+            && !matches!(self.compare_view_mode, CompareViewMode::Wipe { .. })
+            && self.fs_exclusive_view_active(fs_idx).is_none()
+            && !self.fs_zoom_mode_effective()
+            && !analysis_active
+            && !self.is_overlay_edit_mode_active()
             && !self.local_adjust_mode
             && self.sns_split.is_none()
             && !self.export_crop_mode
             && !(self.view_trim_mode && self.reading_flow.is_paged())
     }
 
+    /// Non-geometric actions deliberately ignore the narrow-window fallback.
+    /// A stale open state in an ineligible scene is not an adjustment operation.
+    pub(crate) fn still_adjustment_blocks_actions(&self) -> bool {
+        self.adjustment_dragging || self.still_adjustment_is_transient()
+    }
+
+    pub(crate) fn still_adjustment_is_transient(&self) -> bool {
+        self.fullscreen_idx.is_some_and(|idx| {
+            crate::ui_helpers::resolve_left_panel_presentation(
+                self.still_left_panel_eligible(
+                    idx,
+                    matches!(self.items.get(idx), Some(GridItem::Video(_))),
+                ),
+                self.fs_info_panel.left_locked,
+                self.viewer_chrome_surface().is_f11_fullscreen()
+                    && self.settings.fullscreen_chrome_suppression.info,
+                true,
+                self.adjustment_mode.is_open(),
+            ) == crate::ui_helpers::LeftPanelPresentation::Transient
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fullscreen_adjustment_panel_draw_reachable(
+        &self,
+        fs_idx: usize,
+        is_video: bool,
+        _is_spread_double: bool,
+    ) -> bool {
+        self.still_left_panel_eligible(fs_idx, is_video)
+            && (self.adjustment_mode.is_open()
+                || (self.fs_info_panel.left_locked
+                    && !(self.viewer_chrome_surface().is_f11_fullscreen()
+                        && self.settings.fullscreen_chrome_suppression.info)))
+    }
+
     fn current_bookmark_panel_thumbnail_pages(&mut self) -> Vec<usize> {
-        // An inactive consumer owns no demand; resolving its spread can read cold rotations.
-        if !self.adjustment_mode.is_open()
-            || self.settings.fullscreen_left_panel_tab
-                != crate::settings::FullscreenLeftPanelTab::Bookmarks
-        {
-            return Vec::new();
-        }
         let Some(fs_idx) = self.fullscreen_idx else {
             return Vec::new();
         };
-        let is_video = matches!(self.items.get(fs_idx), Some(GridItem::Video(_)));
-        let is_spread_double = matches!(
-            self.resolve_visible_spread_pair(fs_idx),
-            crate::ui_fullscreen::SpreadPair::Double { .. }
-        );
-        if !self.fullscreen_adjustment_panel_draw_reachable(fs_idx, is_video, is_spread_double) {
+        let locked = self.fs_info_panel.left_locked
+            && !(self.viewer_chrome_surface().is_f11_fullscreen()
+                && self.settings.fullscreen_chrome_suppression.info);
+        if (!locked && !self.adjustment_mode.is_open())
+            || self.settings.fullscreen_left_panel_tab
+                != crate::settings::FullscreenLeftPanelTab::Bookmarks
+            || !self.still_left_panel_eligible(
+                fs_idx,
+                matches!(self.items.get(fs_idx), Some(GridItem::Video(_))),
+            )
+        {
             return Vec::new();
         }
         // Image-folder eligibility scans every materialized item. Repeating that scan in the
@@ -59928,12 +60194,20 @@ impl App {
                 self.reading_flow,
                 &self.items,
             );
-        let Some(draft) = self
-            .current_book_bookmark_draft_with_image_classification(fs_idx, all_items_are_images)
+        let Some((container_path, _)) =
+            self.current_book_identity_with_image_classification(fs_idx, all_items_are_images)
         else {
             return Vec::new();
         };
-        let container_key = crate::book_bookmarks::container_key(&draft.container_path);
+        // A pinned consumer owns its accumulated pages until the render boundary
+        // withdraws it, independently of bookmark-list invalidation or reload.
+        if let Some(owner) = self.requested.bookmark_retention.as_ref()
+            && owner.generation == self.items_generation
+            && owner.container == container_path
+        {
+            return owner.pages.iter().copied().collect();
+        }
+        let container_key = crate::book_bookmarks::container_key(&container_path);
         if !self.current_book_bookmarks_key.as_ref().is_some_and(|key| {
             key.container_key == container_key
                 && key.context_id == self.virtual_list_context_id()
@@ -59957,6 +60231,99 @@ impl App {
             })
             .collect()
     }
+    /// Check only the installed retention owner at the window's render boundary.
+    /// No bookmark scan, keep projection, or image-folder classification here.
+    pub(crate) fn reconcile_bookmark_thumbnail_retention(&mut self) {
+        let Some(owner) = self.requested.bookmark_retention.as_ref() else {
+            return;
+        };
+        let keep = self.fullscreen_idx.is_some_and(|idx| {
+            let container = match self.items.get(idx) {
+                Some(GridItem::Image(_)) => self.current_folder.as_deref(),
+                Some(GridItem::ZipImage { zip_path, .. }) => Some(
+                    self.archive_source_override
+                        .as_deref()
+                        .unwrap_or(zip_path.as_path()),
+                ),
+                Some(GridItem::PdfPage { pdf_path, .. }) => Some(pdf_path.as_path()),
+                _ => None,
+            };
+            let locked = self.fs_info_panel.left_locked
+                && !(self.viewer_chrome_surface().is_f11_fullscreen()
+                    && self.settings.fullscreen_chrome_suppression.info);
+            (locked || self.adjustment_mode.is_open())
+                && self.settings.fullscreen_left_panel_tab
+                    == crate::settings::FullscreenLeftPanelTab::Bookmarks
+                && self.still_left_panel_eligible(idx, false)
+                && !self.book_bookmark_view_is_synthetic()
+                && owner.generation == self.items_generation
+                && container == Some(owner.container.as_path())
+        });
+        if !keep {
+            self.release_bookmark_thumbnail_retention();
+        }
+    }
+
+    /// Main has its regular projection. Other contexts retire only the retained
+    /// pages no longer used by navigation, hover, seek, or the displayed layout.
+    pub(crate) fn release_bookmark_thumbnail_retention(&mut self) {
+        let Some(owner) = self.requested.bookmark_retention.take() else {
+            return;
+        };
+        if owner.generation != self.items_generation {
+            return;
+        }
+        if self.projected_context_owns_grid_thumbnail_band() {
+            return;
+        }
+        let navigation: HashSet<_> = self
+            .current_navigation_thumbnail_pages()
+            .into_iter()
+            .collect();
+        let displayed = self
+            .fullscreen_idx
+            .map(|idx| (idx, self.peek_display_spread_pair(idx)));
+        let painted: HashSet<_> = self.fullscreen_page_layout.page_indices().collect();
+        for idx in owner.pages {
+            if painted.contains(&idx)
+                || displayed.is_some_and(|(anchor, pair)| {
+                    anchor == idx
+                        || matches!(pair,
+                    Some(crate::ui_fullscreen::SpreadPair::Double { left, right })
+                        if idx == left || idx == right)
+                })
+                || navigation.contains(&idx)
+                || self.details_hover_thumb_idx == Some(idx)
+                || self.still_seek_thumbnail_pages.contains(&idx)
+            {
+                continue;
+            }
+            self.keep_set.remove(&idx);
+            self.thumb_pixels.remove(&idx);
+            self.thumb_edit_preview_layers.remove(&idx);
+            self.thumb_adjust_tex.remove(&idx);
+            self.evict_grid_thumbnail(idx);
+        }
+        // Narrow only the former bounded range. Sparse seek pages outside it
+        // keep their existing exact-demand path rather than widening the band.
+        let old_range = self.keep_range.0..self.keep_range.1;
+        self.keep_range = self
+            .keep_set
+            .iter()
+            .copied()
+            .filter(|idx| old_range.contains(idx))
+            .fold(None::<(usize, usize)>, |range, idx| {
+                Some(match range {
+                    Some((start, end)) => (start.min(idx), end.max(idx.saturating_add(1))),
+                    None => (idx, idx.saturating_add(1)),
+                })
+            })
+            .unwrap_or((0, 0));
+        self.keep_start_shared
+            .store(self.keep_range.0, Ordering::Relaxed);
+        self.keep_end_shared
+            .store(self.keep_range.1, Ordering::Relaxed);
+    }
 
     pub(crate) fn ensure_bookmark_panel_thumbnails(&mut self, indices: &[usize]) {
         let mut valid_indices = indices
@@ -59966,6 +60333,39 @@ impl App {
             .collect::<Vec<_>>();
         valid_indices.sort_unstable();
         valid_indices.dedup();
+        // Only drawing a locked bookmark list creates this owner, even for an
+        // empty list. Transient-only display keeps the released lifecycle.
+        if self.settings.fullscreen_left_panel_tab
+            == crate::settings::FullscreenLeftPanelTab::Bookmarks
+            && let Some((container, _)) = self
+                .fullscreen_idx
+                .and_then(|idx| self.current_book_identity(idx))
+        {
+            let generation = self.items_generation;
+            let retained = self
+                .requested
+                .bookmark_retention
+                .as_ref()
+                .is_some_and(|owner| {
+                    owner.generation == generation && owner.container == container
+                });
+            // Unlocking leaves this consumer alive until its transient panel closes.
+            // Only a raw lock may create an owner; a matching owner may grow.
+            if self.fs_info_panel.left_locked || retained {
+                let owner = self.requested.bookmark_retention.get_or_insert_with(|| {
+                    thumbnail_requests::BookmarkThumbnailRetention {
+                        generation,
+                        container,
+                        pages: HashSet::new(),
+                    }
+                });
+                for &idx in &valid_indices {
+                    if !owner.pages.contains(&idx) {
+                        owner.pages.insert(idx);
+                    }
+                }
+            }
+        }
         let Some((&first, &last)) = valid_indices.first().zip(valid_indices.last()) else {
             return;
         };
@@ -60213,7 +60613,7 @@ impl App {
         self.items_are_bookmark_view = true;
         self.top_level_grid_view
             .replace_surface(top_level_grid_view::TopLevelGridSurface::Bookmarks);
-        self.address = "ブックマークを読み込み中…".to_string();
+        self.address = BOOKMARK_LOADING_ADDRESS.to_string();
         self.refresh_bookmark_browser();
         hydration
     }
@@ -60311,6 +60711,8 @@ impl App {
         if self.projected_viewer_context_id() != self.viewer_context_main() {
             return false;
         }
+        let address =
+            bookmark_address_after_completion(&self.address, self.items_are_bookmark_view);
         let (items, image_metas) =
             crate::bookmark_browser::sort_and_materialize_rows_with_visibility(
                 &mut rows,
@@ -60386,7 +60788,7 @@ impl App {
             pending.source = source;
             self.bookmark_browser_pending = Some(pending);
         }
-        self.address = "ブックマーク".to_string();
+        self.address = address;
         for (idx, image) in self
             .bookmark_browser_rows
             .iter()
@@ -60810,6 +61212,9 @@ impl App {
             });
         if let Some(result) = build_result {
             self.bookmark_browser_pending = None;
+            // Completion belongs to the still-mounted bookmark surface, including
+            // unchanged rows and errors. Stale builds were retired above.
+            self.address = bookmark_address_after_completion(&self.address, true);
             match result {
                 Ok(prepared) => {
                     if let Some(notice) = prepared.visibility_notice {
@@ -61702,7 +62107,6 @@ impl App {
     fn finish_book_page_edit_mapping_after_idx_refresh(&mut self, op: &str, errors: Vec<String>) {
         self.rating_cache.clear();
         self.invalidate_rating_counts_cache();
-        self.clear_tags_cache();
         self.report_book_page_edit_mapping_errors(op, errors);
     }
 
@@ -64281,7 +64685,7 @@ impl App {
                     mtime,
                     file_size,
                     false,
-                    self.pdf_current_password.as_deref(),
+                    Some(self.pdf_credential_scope()),
                     Some(self.settings.folder_thumb_sort),
                     self.settings.folder_thumb_depth,
                     &self.folder_pin_map,
@@ -64432,6 +64836,7 @@ impl App {
             // 古い enqueue 済みリクエストが in-range 判定で処理されてしまう。
             self.keep_range = (0, 0);
             self.keep_set.clear();
+            self.requested.bookmark_retention = None;
             self.thumbnail_standins.clear();
             self.clear_still_seek_thumbnail_requests();
             self.keep_start_shared.store(0, Ordering::Relaxed);
@@ -64702,7 +65107,7 @@ impl App {
                         mtime,
                         file_size,
                         false,
-                        self.pdf_current_password.as_deref(),
+                        Some(self.pdf_credential_scope()),
                         Some(self.settings.folder_thumb_sort),
                         self.settings.folder_thumb_depth,
                         &self.folder_pin_map,
@@ -65384,7 +65789,7 @@ impl App {
                     mtime,
                     file_size,
                     true,
-                    self.pdf_current_password.as_deref(),
+                    Some(self.pdf_credential_scope()),
                     Some(self.settings.folder_thumb_sort),
                     self.settings.folder_thumb_depth,
                     &self.folder_pin_map,
@@ -68034,6 +68439,7 @@ impl App {
                 StartupListIntent::RefreshList { .. } => "refresh_list",
                 StartupListIntent::RestoreList { .. } => "restore_list",
                 StartupListIntent::ResumeList { .. } => "resume_list",
+                StartupListIntent::PhysicalOrderRefresh => "physical_order_refresh",
             };
             Some((
                 owner,
@@ -68621,9 +69027,16 @@ impl App {
             }
             FolderOpenScanPurpose::CurrentViewOrderRefresh {
                 order,
+                color_policy,
                 reload_owner,
             } => {
-                self.apply_current_view_order_refresh(ready.path, scan, order, *reload_owner);
+                self.apply_current_view_order_refresh(
+                    ready.path,
+                    scan,
+                    order,
+                    *reload_owner,
+                    color_policy,
+                );
                 None
             }
         }
@@ -68635,6 +69048,7 @@ impl App {
         scan: ScannedDir,
         order: CurrentViewOrderSnapshot,
         owner: OpenRequestOwner,
+        color_policy: CurrentViewOrderRefreshColorPolicy,
     ) -> bool {
         if order.order_revision != self.folder_order.order_revision
             && self
@@ -68643,7 +69057,7 @@ impl App {
                 .is_some_and(|current| crate::folder_tree::path_eq(current, &path))
             && self.open_request_owner_is_current(&path, &owner)
         {
-            self.apply_sort_change_reload();
+            self.apply_sort_change_reload_with_color_policy(color_policy);
             return false;
         }
         if !self
@@ -68669,12 +69083,19 @@ impl App {
             .and_then(|index| self.items.get(index))
             .and_then(folder_manual_order::selection_key);
         // A manual permutation is still the same filtered physical list. Use
-        // the existing typed search replay; ordinary sort changes keep their
-        // released PreservePresentation behavior.
+        // the existing typed search replay. Only an explicit order edit grants
+        // ordinary sort color retention; other listing reloads keep clearing it.
         let intent = if self.folder_manual_order_applied() {
             self.current_list_refresh_intent()
         } else {
-            StartupListIntent::PreservePresentation
+            match color_policy {
+                CurrentViewOrderRefreshColorPolicy::Clear => {
+                    StartupListIntent::PreservePresentation
+                }
+                CurrentViewOrderRefreshColorPolicy::RetainForSort => {
+                    StartupListIntent::PhysicalOrderRefresh
+                }
+            }
         };
         let accepted = if self.epub_batch_convert.is_some() {
             // The batch modal owns this same-location listing refresh. It is a completion of
@@ -68858,9 +69279,16 @@ impl App {
             }
             FolderOpenScanPurpose::CurrentViewOrderRefresh {
                 order,
+                color_policy,
                 reload_owner,
             } => {
-                if self.apply_current_view_order_refresh(ready.path, scan, order, *reload_owner) {
+                if self.apply_current_view_order_refresh(
+                    ready.path,
+                    scan,
+                    order,
+                    *reload_owner,
+                    color_policy,
+                ) {
                     DetachedPhysicalFolderOpenPoll::Applied
                 } else {
                     DetachedPhysicalFolderOpenPoll::Failed
@@ -75588,6 +76016,7 @@ impl App {
                     OpenRequestOwner::Navigation,
                     crate::app::StartupListIntent::ExplicitList,
                     Some(OpenPathKind::File),
+                    None,
                 ),
             ViewerContextDescriptor::BookFolder { path } => {
                 self.start_detached_folder_open(path);
@@ -89613,7 +90042,7 @@ impl App {
                 Some(GridItem::Video(_) | GridItem::Audio(_))
             )
             || self.analysis_mode
-            || self.adjustment_mode.is_open()
+            || self.still_adjustment_blocks_actions()
             || !self.page_edit_tool_entry_allowed(entry_tool)
         {
             return;
@@ -90039,7 +90468,7 @@ impl App {
                 pdf_path.clone(),
                 None,
                 Some(*page_num),
-                self.pdf_current_password.clone(),
+                self.pdf_open_password(pdf_path),
             ),
             _ => return,
         };
@@ -91171,7 +91600,7 @@ impl App {
             }) => (
                 pdf_path.clone(),
                 *page_num,
-                self.pdf_current_password.clone(),
+                self.pdf_open_password(pdf_path),
             ),
             _ => return,
         };
@@ -92403,6 +92832,7 @@ impl App {
         // (実機報告 2026-09-02)。Esc 等で DFS 中に抜けた場合は、この行に来る前に
         // `release_fs_nav_lock()` が走って None になるので、本当の終了として扱われる。
         if !closing_for_folder_nav_reopen {
+            self.release_bookmark_thumbnail_retention();
             self.fs_info_panel.on_fullscreen_exit();
             if cf_was_open {
                 self.similar_panel.withdraw_book_query();
@@ -103427,12 +103857,14 @@ impl App {
 
     /// モード依存の左右パネルと hover latch を閉じる。
     pub(crate) fn reset_fs_side_panel_runtime_for_mode_change(&mut self) {
+        self.finish_adjustment_drag_context_boundary();
         self.persist_pending_view_trim_state();
         self.close_fs_side_panel_runtime();
     }
 
     /// 明示 open の左右パネルを現在ファイルの境界で閉じる。
     pub(crate) fn reset_fs_side_panel_runtime_for_file_change(&mut self) {
+        self.finish_adjustment_drag_context_boundary();
         // 表示トリムの保存責務はパネルが現在見えているかではなく、編集対象ファイルが
         // 変わるこの境界が持つ。Hover パネル外で mouse-up した場合や、同フレームに
         // ナビゲーションした場合も旧ページの dirty 値を確定してから idx を切り替える。
@@ -103495,6 +103927,7 @@ impl App {
     }
 
     pub(crate) fn close_fullscreen_adjustment_panel(&mut self) {
+        self.finish_adjustment_drag_context_boundary();
         if self.adjustment_mode.is_open() {
             self.persist_pending_view_trim_state();
         }
@@ -103510,9 +103943,17 @@ impl App {
     /// A canvas tap outside the open panel group closes every touch-owned side
     /// panel together and is consumed by the caller. Pointer-owned panels are
     /// deliberately untouched, including when only one side is touch-owned.
+    #[cfg(test)]
     pub(crate) fn close_touch_owned_side_panels(&mut self) -> bool {
-        let close_left =
-            self.adjustment_mode == crate::ui_helpers::MetadataPanelOpenState::ByTouchHandle;
+        self.close_touch_owned_side_panels_with_left_transient(self.still_adjustment_is_transient())
+    }
+
+    pub(crate) fn close_touch_owned_side_panels_with_left_transient(
+        &mut self,
+        left_transient: bool,
+    ) -> bool {
+        let close_left = left_transient
+            && self.adjustment_mode == crate::ui_helpers::MetadataPanelOpenState::ByTouchHandle;
         let close_right =
             self.fs_info_panel.open == crate::ui_helpers::MetadataPanelOpenState::ByTouchHandle;
         if close_left {
@@ -103535,7 +103976,22 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn close_click_side_panels(&mut self) -> bool {
+        let music_transient = !(self.fs_info_panel.left_locked
+            && !(self.viewer_chrome_surface().is_f11_fullscreen()
+                && self.settings.fullscreen_chrome_suppression.info));
+        self.close_click_side_panels_with_presentations(
+            self.still_adjustment_is_transient(),
+            music_transient,
+        )
+    }
+
+    pub(crate) fn close_click_side_panels_with_presentations(
+        &mut self,
+        left_transient: bool,
+        music_transient: bool,
+    ) -> bool {
         if self.settings.fullscreen_side_panel_mode.normalized()
             != crate::settings::FsSidePanelMode::ClickToShow
         {
@@ -103545,12 +104001,13 @@ impl App {
         let close_music_left = self
             .fullscreen_idx
             .is_some_and(|idx| self.fs_music_view_active(idx))
+            && music_transient
             && self.music_left_panel_open.is_open();
-        let closed = self.adjustment_mode.is_open() || close_music_left || close_right;
-        if self.adjustment_mode.is_open() {
-            self.persist_pending_view_trim_state();
+        let close_left = left_transient && self.adjustment_mode.is_open();
+        let closed = close_left || close_music_left || close_right;
+        if close_left {
+            self.close_fullscreen_adjustment_panel();
         }
-        self.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::Closed;
         self.music_left_panel_open = crate::ui_helpers::MetadataPanelOpenState::Closed;
         self.fs_info_panel.open = crate::ui_helpers::MetadataPanelOpenState::Closed;
         closed
@@ -104120,6 +104577,18 @@ impl App {
         if let Some(msg) = combined {
             self.show_feedback_warning(msg);
         }
+    }
+
+    pub(crate) fn show_combined_output_feedback(&mut self, text: String) {
+        self.publish_feedback_toast(
+            text,
+            None,
+            crate::feedback::FeedbackKind::Info,
+            crate::feedback::FeedbackTiming::SurfaceSeconds {
+                egui: 4.0,
+                native: 4.0,
+            },
+        );
     }
 
     pub(crate) fn show_saved_output_feedback(&mut self, text: String) {
@@ -105772,58 +106241,56 @@ impl App {
         self.compare_view_mode = CompareViewMode::Off;
     }
 
-    /// Classify against the already-updated effective params of the normal
-    /// rendition, even while an editing tool bypasses post filters. Hash once
-    /// per page, including the preparing-upscale suffix used by display keys.
-    fn current_normal_final_keys(
+    /// Select one usable Applied input per page against normal (non-bypass)
+    /// params: exact, first unmarked display fallback, then minimum marked key.
+    fn select_retained_colorize_inputs(
         &self,
         pages: impl IntoIterator<Item = (usize, Option<sana_colorize::AiColorizeConditions>)>,
-    ) -> std::collections::HashSet<FinalCompositeKey> {
-        // Avoid hashing or interning pages that have no retainable Applied input.
-        let candidates: HashMap<_, _> = pages
-            .into_iter()
-            .filter(|(_, conditions)| conditions.is_some())
-            .collect();
-        let retained_pages: std::collections::HashSet<_> = self
-            .final_composite_cache
-            .iter()
-            .filter_map(|(key, entry)| {
-                let conditions = *candidates.get(&key.edit_key.idx)?;
-                entry
-                    .retains_ai_colorize_input(conditions)
-                    .then_some(key.edit_key.idx)
-            })
-            .collect();
-        let identities: HashMap<_, _> = retained_pages
-            .into_iter()
-            .map(|idx| {
-                let params = self.effective_params(idx);
-                (
-                    idx,
-                    (
-                        self.current_edit_result_key(idx),
-                        self.final_composite_params_hash_for_page_with_bypass(idx, params, false),
-                    ),
-                )
-            })
-            .collect();
-        self.final_composite_cache
-            .iter()
-            .filter_map(|(key, entry)| {
-                let &(edit_key, params_hash) = identities.get(&key.edit_key.idx)?;
-                (key.edit_key == edit_key
-                    && key.params_hash == params_hash
-                    && key.bg
-                        == self
-                            .final_ai_background_for_pixels(
-                                key.edit_key.idx,
-                                entry.source_size,
-                                self.effective_params(key.edit_key.idx),
-                            )
-                            .unwrap_or(0))
-                .then_some(*key)
-            })
-            .collect()
+    ) -> HashMap<usize, RetainedColorizeInput> {
+        let conditions: HashMap<_, _> = pages.into_iter().collect();
+        let mut hashes = HashMap::new();
+        let mut selected: HashMap<usize, RetainedColorizeInput> = HashMap::new();
+        // No cache mutation occurs between this scan and retain, preserving the
+        // iteration order used by the display fallback for unmarked candidates.
+        for (key, entry) in self.final_composite_cache.iter() {
+            let idx = key.edit_key.idx;
+            let Some(&conditions) = conditions.get(&idx) else {
+                continue;
+            };
+            if !entry.retains_ai_colorize_input(conditions) {
+                continue;
+            }
+            let params = self.effective_params(idx);
+            if key.edit_key != self.current_edit_result_key(idx)
+                || key.bg > u8::from(self.fs_transparent_bg_mode == 1)
+                || key.bg
+                    != self
+                        .final_ai_background_for_pixels(idx, entry.source_size, params)
+                        .unwrap_or(0)
+                || !self.display_texture_matches_page(&entry.texture, idx)
+            {
+                continue;
+            }
+            let normal_hash = *hashes.entry(idx).or_insert_with(|| {
+                self.final_composite_params_hash_for_page_with_bypass(idx, params, false)
+            });
+            let current = key.params_hash == normal_hash;
+            let replace = selected.get(&idx).is_none_or(|held| {
+                if current != held.current {
+                    return current;
+                }
+                let held_entry = &self.final_composite_cache[&held.key];
+                if entry.colorize_input_only != held_entry.colorize_input_only {
+                    return !entry.colorize_input_only;
+                }
+                entry.colorize_input_only
+                    && (key.params_hash, key.bg) < (held.key.params_hash, held.key.bg)
+            });
+            if replace {
+                selected.insert(idx, RetainedColorizeInput { key: *key, current });
+            }
+        }
+        selected
     }
 
     /// final 専用フィールド (post_filter / smart_sharpen) **だけ** が
@@ -105837,12 +106304,15 @@ impl App {
     /// `thumb_adjust_tex` もサムネに final 専用項目が乗らないため触らない。
     /// NEAREST/LINEAR サンプラー切替 (needs_nearest_sampler) は final composite の
     /// 再生成時に新テクスチャへ反映されるのでここでの追加処理は不要。
+    ///
+    /// 色調の変更でも final composite の clear に使う (§1.1222)。色調は final AI の
+    /// 入力なので、ドラッグ中の経路では呼び出し側が final AI とサムネ補正も落とす。
     pub(crate) fn clear_final_stage_only_caches(
         &mut self,
         idx: usize,
         conditions: Option<sana_colorize::AiColorizeConditions>,
     ) {
-        let current_normal = self.current_normal_final_keys([(idx, conditions)]);
+        let retained = self.select_retained_colorize_inputs([(idx, conditions)]);
         self.adjustment_cache.remove(&idx);
         self.invalidate_compare_prepared_for_idx(idx);
         self.cancel_final_effects_for_idx_with_reason(
@@ -105857,7 +106327,13 @@ impl App {
                 if key.edit_key.idx != idx {
                     return true;
                 }
-                entry.classify_retained_colorize_input(key, conditions, &current_normal)
+                retained.get(&idx).is_some_and(|selected| {
+                    if selected.key != *key {
+                        return false;
+                    }
+                    entry.colorize_input_only = !selected.current;
+                    true
+                })
             },
         );
         // comic は final composite を下地にするので連動破棄 + 進行中 bake も cancel
@@ -105919,7 +106395,10 @@ impl App {
     /// - AI 設定が変わった → `clear_all_adjustment_and_ai_caches`
     /// - final 専用項目 (post_filter / シャープ化) だけ変わった →
     ///   `clear_final_stage_only_caches` (final AI 保持)
-    /// - それ以外 (色調) → `clear_adjustment_caches`
+    /// - 色調 (+ final 専用) だけ変わった → 同じ clear に加え、色調を入力に含む
+    ///   final AI とサムネ補正も落とす。着色済みの entry は推論入力の供給元として残る
+    ///   (AI 着色でないページでは条件が None なので全部消える)
+    /// - それ以外 → `clear_adjustment_caches`
     pub(crate) fn clear_caches_for_param_change(
         &mut self,
         idx: usize,
@@ -105934,6 +106413,14 @@ impl App {
                 idx,
                 sana_colorize::AiColorizeConditions::from_params(new),
             );
+        } else if old.differs_only_after_colorize_input(new) {
+            self.clear_final_stage_only_caches(
+                idx,
+                sana_colorize::AiColorizeConditions::from_params(new),
+            );
+            self.thumb_adjust_tex.remove(&idx);
+            self.retain_final_ai_for_pages(|other| other != idx);
+            self.clear_retained_final_ai_for_idx(idx);
         } else {
             self.clear_adjustment_caches(idx);
         }
@@ -105993,7 +106480,7 @@ impl App {
                 (
                     idx,
                     (
-                        final_only,
+                        old.differs_only_after_colorize_input(new),
                         conditions,
                         ai_same,
                         sana_colorize::AiColorizeConditions::from_params(old) != conditions,
@@ -106006,7 +106493,7 @@ impl App {
                 self.continuous_page_transitions.remove(&idx);
             }
         }
-        let current_normal = self.current_normal_final_keys(
+        let retained = self.select_retained_colorize_inputs(
             policies
                 .iter()
                 .filter_map(|(&idx, &(only, conditions, _, _))| only.then_some((idx, conditions))),
@@ -106023,16 +106510,13 @@ impl App {
         ));
         self.final_composite_cache
             .retain_with_drop_reason("standard_change", |key, entry| {
-                policies
-                    .get(&key.edit_key.idx)
-                    .is_some_and(|(only, conditions, _, _)| {
-                        *only
-                            && entry.classify_retained_colorize_input(
-                                key,
-                                *conditions,
-                                &current_normal,
-                            )
-                    })
+                retained.get(&key.edit_key.idx).is_some_and(|selected| {
+                    if selected.key != *key {
+                        return false;
+                    }
+                    entry.colorize_input_only = !selected.current;
+                    true
+                })
             });
         self.retain_final_ai_for_pages(keep_ai);
         self.comic_cache.clear();
@@ -114811,7 +115295,7 @@ fn make_load_request(
     mtime: i64,
     file_size: i64,
     bypass_cache: bool,
-    pdf_password: Option<&str>,
+    pdf_credential_scope: Option<crate::pdf_passwords::PdfCredentialScope<'_>>,
     folder_thumb_sort: Option<crate::settings::SortOrder>,
     folder_thumb_depth: u32,
     pin_map: &std::collections::HashMap<String, crate::folder_thumb_pins::FolderPin>,
@@ -114833,7 +115317,7 @@ fn make_load_request(
         mtime,
         file_size,
         bypass_cache,
-        pdf_password,
+        pdf_credential_scope,
         folder_thumb_sort,
         folder_thumb_depth,
         pin_map,
@@ -114900,7 +115384,7 @@ impl App {
             mtime,
             file_size,
             false,
-            self.pdf_current_password.as_deref(),
+            Some(self.pdf_credential_scope()),
             Some(self.settings.folder_thumb_sort),
             self.settings.folder_thumb_depth,
             &self.folder_pin_map,
@@ -114991,7 +115475,7 @@ fn make_load_request_with_crop_scope(
     mtime: i64,
     file_size: i64,
     bypass_cache: bool,
-    pdf_password: Option<&str>,
+    pdf_credential_scope: Option<crate::pdf_passwords::PdfCredentialScope<'_>>,
     folder_thumb_sort: Option<crate::settings::SortOrder>,
     folder_thumb_depth: u32,
     pin_map: &HashMap<String, crate::folder_thumb_pins::FolderPin>,
@@ -115011,7 +115495,7 @@ fn make_load_request_with_crop_scope(
         mtime,
         file_size,
         bypass_cache,
-        pdf_password,
+        pdf_credential_scope,
         folder_thumb_sort,
         folder_thumb_depth,
         pin_map,
@@ -115035,7 +115519,7 @@ fn make_load_request_with_layout(
     mtime: i64,
     file_size: i64,
     bypass_cache: bool,
-    pdf_password: Option<&str>,
+    pdf_credential_scope: Option<crate::pdf_passwords::PdfCredentialScope<'_>>,
     folder_thumb_sort: Option<crate::settings::SortOrder>,
     folder_thumb_depth: u32,
     pin_map: &HashMap<String, crate::folder_thumb_pins::FolderPin>,
@@ -115057,7 +115541,7 @@ fn make_load_request_with_layout(
         mtime,
         file_size,
         bypass_cache,
-        pdf_password,
+        pdf_credential_scope,
         folder_thumb_sort,
         folder_thumb_depth,
         pin_map,
@@ -115105,7 +115589,7 @@ fn make_load_request_with_auto_crop(
     mtime: i64,
     file_size: i64,
     bypass_cache: bool,
-    pdf_password: Option<&str>,
+    pdf_credential_scope: Option<crate::pdf_passwords::PdfCredentialScope<'_>>,
     folder_thumb_sort: Option<crate::settings::SortOrder>,
     folder_thumb_depth: u32,
     pin_map: &HashMap<String, crate::folder_thumb_pins::FolderPin>,
@@ -115124,7 +115608,7 @@ fn make_load_request_with_auto_crop(
         mtime,
         file_size,
         bypass_cache,
-        pdf_password,
+        pdf_credential_scope,
         folder_thumb_sort,
         folder_thumb_depth,
         pin_map,
@@ -115187,7 +115671,7 @@ fn make_load_request_with_visibility(
     mtime: i64,
     file_size: i64,
     bypass_cache: bool,
-    pdf_password: Option<&str>,
+    pdf_credential_scope: Option<crate::pdf_passwords::PdfCredentialScope<'_>>,
     folder_thumb_sort: Option<crate::settings::SortOrder>,
     folder_thumb_depth: u32,
     pin_map: &std::collections::HashMap<String, crate::folder_thumb_pins::FolderPin>,
@@ -115459,7 +115943,9 @@ fn make_load_request_with_visibility(
             path: pdf_path.clone(),
             pdf_page: Some(*page_num),
             pdf_stamp_policy: pdf_stamp_policy_for_path(pdf_path),
-            pdf_password: pdf_password.map(String::from),
+            pdf_credential: pdf_credential_scope
+                .map(|scope| scope.for_path(pdf_path))
+                .unwrap_or_default(),
             ..base
         }),
         GridItem::ConvertibleArchive { path, format } => {
@@ -115500,7 +115986,7 @@ fn make_load_request_with_visibility(
                 converted_archive_cache_paths,
                 pin_db,
                 video_pin_db,
-                pdf_password,
+                pdf_credential_scope,
             ))
         }
         GridItem::ZipFile(p) => {
@@ -115531,7 +116017,7 @@ fn make_load_request_with_visibility(
                 converted_archive_cache_paths,
                 pin_db,
                 video_pin_db,
-                pdf_password,
+                pdf_credential_scope,
             ))
         }
         GridItem::PdfFile(p) => {
@@ -115553,7 +116039,9 @@ fn make_load_request_with_visibility(
                 } else {
                     crate::thumb_loader::EpubCoverRequest::Disabled
                 },
-                pdf_password: pdf_password.map(String::from),
+                pdf_credential: pdf_credential_scope
+                    .map(|scope| scope.for_path(p))
+                    .unwrap_or_default(),
                 cache_key_override: Some(base_key.clone()),
                 folder_thumb_sort,
                 folder_thumb_depth,
@@ -115569,7 +116057,7 @@ fn make_load_request_with_visibility(
                 converted_archive_cache_paths,
                 pin_db,
                 video_pin_db,
-                pdf_password,
+                pdf_credential_scope,
             ))
         }
         GridItem::Folder(p) => {
@@ -115597,7 +116085,7 @@ fn make_load_request_with_visibility(
                 converted_archive_cache_paths,
                 pin_db,
                 video_pin_db,
-                pdf_password,
+                pdf_credential_scope,
             ))
         }
         GridItem::SearchContainer {
@@ -115621,7 +116109,11 @@ fn make_load_request_with_visibility(
                 path: rep.path.clone(),
                 zip_entry: rep.zip_entry.clone(),
                 pdf_page: rep.pdf_page,
-                pdf_password: pdf_password.map(String::from),
+                pdf_credential: rep
+                    .pdf_page
+                    .and_then(|_| pdf_credential_scope)
+                    .map(|scope| scope.for_path(&rep.path))
+                    .unwrap_or_default(),
                 cache_key_override: Some(key),
                 ..base
             })
@@ -116144,7 +116636,7 @@ fn apply_folder_thumb_pin(
     // (Codex post-merge P2: dead video pin が pinned_key 下に auto-pick を再生成し
     //  続ける churn を防ぐ)。
     video_pin_db: Option<&crate::video_pins::VideoPinDb>,
-    pdf_password: Option<&str>,
+    pdf_credential_scope: Option<crate::pdf_passwords::PdfCredentialScope<'_>>,
 ) -> LoadRequest {
     let container_key = crate::path_key::normalize_keep_drive(container);
     let Some(source) = pin_map.get(&container_key) else {
@@ -116297,7 +116789,7 @@ fn apply_folder_thumb_pin(
             pdf_page: None,
             pdf_stamp_policy: crate::thumb_loader::PdfStampPolicy::CallerFileAttributes,
             epub_cover: crate::thumb_loader::EpubCoverRequest::Disabled,
-            pdf_password: pdf_password.map(String::from),
+            pdf_credential: Default::default(),
             cache_key_override: Some(pinned_key),
             // mtime/size は target 動画のもの。seed_folder_video_pin_thumbs が同じ
             // 値で catalog 行を書いているので、worker の cache_hit 比較が成立する。
@@ -116479,7 +116971,10 @@ fn apply_folder_thumb_pin(
             crate::thumb_loader::PdfStampPolicy::CallerFileAttributes
         },
         epub_cover: crate::thumb_loader::EpubCoverRequest::Disabled,
-        pdf_password: pdf_password.map(String::from),
+        pdf_credential: pdf_page
+            .and_then(|_| pdf_credential_scope)
+            .map(|scope| scope.for_path(&resolved.abs_path))
+            .unwrap_or_default(),
         cache_key_override: Some(pinned_key),
         mtime: resolved.mtime,
         file_size: resolved.file_size,
@@ -118668,6 +119163,7 @@ mod favorite_view_state_tests {
                     match ready.purpose {
                         FolderOpenScanPurpose::CurrentViewOrderRefresh {
                             order,
+                            color_policy,
                             reload_owner,
                         } => {
                             assert!(app.apply_current_view_order_refresh(
@@ -118675,6 +119171,7 @@ mod favorite_view_state_tests {
                                 scan,
                                 order,
                                 *reload_owner,
+                                color_policy,
                             ));
                         }
                         _ => panic!("unexpected folder scan purpose"),

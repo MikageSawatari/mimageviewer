@@ -204,6 +204,7 @@ impl App {
         self.tq.b_quality = (self.settings.thumb_quality as u32 + 10).min(95) as u8;
 
         // 最後に選択した有効な画像サンプルを取得
+        self.update_last_selected_image();
         let Some(source) = self.last_selected_thumb_sample.clone() else {
             // None のままダイアログを開く (メッセージだけ出る)
             self.tq.show = true;

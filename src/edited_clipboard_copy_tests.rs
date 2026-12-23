@@ -242,8 +242,27 @@ fn edited_clipboard_fullscreen_edit_gates_do_not_reject_the_grid_request() {
             crate::ui_helpers::MetadataPanelOpenState::Closed
         };
         app.analysis_mode = mode == 2;
+        // The fullscreen menu only runs while a viewer page is mounted.
+        app.fullscreen_idx = Some(0);
         assert!(app.prepare_edited_clipboard_pages(0, true).is_err());
+        app.fullscreen_idx = None;
         assert!(app.prepare_edited_clipboard_pages(0, false).is_ok());
+    }
+}
+
+#[test]
+fn edited_clipboard_fullscreen_copy_is_allowed_while_the_left_panel_is_pinned() {
+    let mut app = crate::app::setup_app_for_test();
+    let path = app.tmp.path().join("page.png");
+    install_image(&mut app, path);
+    app.fullscreen_idx = Some(0);
+    app.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::ByPointer;
+    for left_locked in [false, true] {
+        app.fs_info_panel.left_locked = left_locked;
+        assert_eq!(
+            app.prepare_edited_clipboard_pages(0, true).is_ok(),
+            left_locked
+        );
     }
 }
 

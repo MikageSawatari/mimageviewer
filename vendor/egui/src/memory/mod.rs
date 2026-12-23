@@ -1302,6 +1302,10 @@ pub struct Areas {
     /// results in them being sent to the top and keeping their previous internal order.
     wants_to_be_on_top: ahash::HashSet<LayerId>,
 
+    /// Interaction and reappearing generic areas rank below explicit raises and new windows.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    touched: ahash::HashSet<LayerId>,
+
     /// The sublayers that each layer has.
     ///
     /// The parent sublayer is moved directly above the child sublayers in the ordering.
@@ -1429,6 +1433,15 @@ impl Areas {
         }
     }
 
+    /// Raise an interacted area, preserving the priority of newly opened windows.
+    pub(crate) fn touch(&mut self, layer_id: LayerId) {
+        self.visible_areas_current_frame.insert(layer_id);
+        self.touched.insert(layer_id);
+        if !self.order.contains(&layer_id) {
+            self.order.push(layer_id);
+        }
+    }
+
     /// Mark the `child` layer as a sublayer of `parent`.
     ///
     /// Sublayers are moved directly above the parent layer at the end of the frame. This is mainly
@@ -1490,6 +1503,7 @@ impl Areas {
             visible_areas_current_frame,
             order,
             wants_to_be_on_top,
+            touched,
             sublayers,
             ..
         } = self;
@@ -1497,8 +1511,18 @@ impl Areas {
         core::mem::swap(visible_areas_last_frame, visible_areas_current_frame);
         visible_areas_current_frame.clear();
 
-        order.sort_by_key(|layer| (layer.order, wants_to_be_on_top.contains(layer)));
+        order.sort_by_key(|layer| {
+            let rank = if wants_to_be_on_top.contains(layer) {
+                2
+            } else if touched.contains(layer) {
+                1
+            } else {
+                0
+            };
+            (layer.order, rank)
+        });
         wants_to_be_on_top.clear();
+        touched.clear();
 
         // For all layers with sublayers, put the sublayers directly after the parent layer:
         // (it doesn't matter in which order we replace parents with their children)
@@ -1530,6 +1554,9 @@ impl Areas {
 }
 
 // ----------------------------------------------------------------------------
+
+#[cfg(test)]
+mod section1202_tests;
 
 // Compile-time check that `Memory` is `Send + Sync` on every target.
 // Deliberately not a `#[test]`: tests never run on wasm, but `cargo check` does.

@@ -419,23 +419,54 @@ fn install_color_proxy_fixture(app: &mut crate::app::AppTestEnvForTest, ctx: &eg
 
 #[test]
 fn ai_colorize_panel_mix_drag_draws_colored_passthrough_every_frame() {
-    colorize_mix_drag_in_scope(None);
+    colorize_drag_in_scope(None, DragControl::Mix);
 }
 
 #[test]
 fn ai_colorize_global_standard_drag_release_keeps_colored_proxy() {
-    colorize_mix_drag_in_scope(Some(false));
+    colorize_drag_in_scope(Some(false), DragControl::Mix);
 }
 
 #[test]
 fn ai_colorize_favorite_standard_drag_release_keeps_colored_proxy() {
-    colorize_mix_drag_in_scope(Some(true));
+    colorize_drag_in_scope(Some(true), DragControl::Mix);
 }
 
-fn colorize_mix_drag_in_scope(standard: Option<bool>) {
+#[test]
+fn ai_colorize_brightness_drag_release_keeps_colored_proxy_in_every_scope() {
+    for standard in [None, Some(false), Some(true)] {
+        colorize_drag_in_scope(standard, DragControl::Brightness);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum DragControl {
+    Mix,
+    Brightness,
+}
+
+impl DragControl {
+    fn value(self, params: &AdjustParams) -> f32 {
+        match self {
+            Self::Mix => f32::from(params.colorize.ai_mix),
+            Self::Brightness => params.brightness,
+        }
+    }
+}
+
+/// `panel_with_color_proxy_scope` asserts colour on every drawn frame.
+fn colorize_drag_in_scope(standard: Option<bool>, control: DragControl) {
     let mut harness = panel_with_color_proxy_scope(false, true, standard);
+    let label = match control {
+        DragControl::Mix => MIX_LABEL,
+        DragControl::Brightness => {
+            harness.state_mut().settings.adjustment_settings_tab =
+                crate::settings::AdjustmentSettingsTab::ColorTone;
+            "明るさ"
+        }
+    };
     harness.run_steps(3);
-    let slider = harness.get_by_role_and_label(egui::accesskit::Role::Slider, MIX_LABEL);
+    let slider = harness.get_by_role_and_label(egui::accesskit::Role::Slider, label);
     let bounds = slider.accesskit_node().data().bounds().unwrap();
     let start = egui::pos2(
         ((bounds.x0 + bounds.x1) * 0.5) as f32,
@@ -450,7 +481,7 @@ fn colorize_mix_drag_in_scope(standard: Option<bool>) {
         modifiers: egui::Modifiers::NONE,
     });
     harness.run_steps(1);
-    let mut previous = harness.state().effective_params(0).colorize.ai_mix;
+    let mut previous = control.value(harness.state().effective_params(0));
     let mut previous_pixels = harness
         .state()
         .current_passthrough_rendition_pixels_for_test(0)
@@ -461,14 +492,14 @@ fn colorize_mix_drag_in_scope(standard: Option<bool>) {
             start.y,
         )));
         harness.run_steps(1);
-        let mix = harness.state().effective_params(0).colorize.ai_mix;
-        assert_ne!(mix, previous);
+        let value = control.value(harness.state().effective_params(0));
+        assert_ne!(value, previous);
         let pixels = harness
             .state()
             .current_passthrough_rendition_pixels_for_test(0)
             .unwrap();
         assert_ne!(pixels, previous_pixels);
-        previous = mix;
+        previous = value;
         previous_pixels = pixels;
     }
     harness.event(egui::Event::PointerButton {
@@ -490,8 +521,13 @@ fn colorize_mix_drag_in_scope(standard: Option<bool>) {
         } else {
             &harness.state().settings.global_preset
         };
-        assert_eq!(saved.colorize.ai_mix, previous);
+        assert_eq!(control.value(saved), previous);
+    } else {
+        let saved = &harness.state().adjustment_page_params[&0];
+        assert_eq!(control.value(saved), previous);
     }
+    // The saved value is drawn too, not only the frame of the release.
+    harness.run_steps(2);
 }
 
 #[test]

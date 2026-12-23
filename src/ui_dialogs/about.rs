@@ -19,6 +19,7 @@ const EVERYTHING_IPC_NOTICE: &str = include_str!("../../EVERYTHING-IPC-NOTICE.tx
 const LIBJPEG_TURBO_LICENSE: &str = include_str!("../../LIBJPEG-TURBO-LICENSE.txt");
 const VLM_WORKER_LICENSE: &str = include_str!("../../VLM-WORKER-LICENSE.txt");
 const YUNET_LICENSE: &str = include_str!("../../YUNET-LICENSE.txt");
+const AI_MODELS_LICENSE: &str = include_str!("../../AI-MODELS-LICENSE.txt");
 const DIRECTML_LICENSE: &str = include_str!("../../vendor/ort/DirectML-LICENSE.txt");
 const DIRECTML_NOTICES: &str = include_str!("../../vendor/ort/DirectML-ThirdPartyNotices.txt");
 // HarmNet の推論と重みは core に埋め込むため、portable を含む全構成で表示する。
@@ -293,7 +294,7 @@ impl App {
                         ui.end_row();
 
                         ui.label("Real-CUGAN");
-                        ui.label("MIT — bilibili");
+                        ui.label("MIT — Copyright (c) 2022 bilibili (改変版)");
                         ui.end_row();
 
                         ui.label("NVIDIA Image Scaling");
@@ -323,7 +324,7 @@ impl App {
                         ui.end_row();
 
                         ui.label("MI-GAN");
-                        ui.label("MIT");
+                        ui.label("MIT — Copyright (c) 2024 Picsart AI Research (PAIR) (改変版)");
                         ui.end_row();
 
                         ui.label("YuNet face detector");
@@ -436,6 +437,12 @@ impl App {
                     "YuNet face detector — MIT License 全文",
                     "about_yunet_license",
                     YUNET_LICENSE,
+                );
+                draw_license_text(
+                    ui,
+                    "同梱の AI モデル (Real-ESRGAN / Real-CUGAN / MI-GAN) のライセンス・著作権表記 全文",
+                    "about_ai_models_license",
+                    AI_MODELS_LICENSE,
                 );
 
                 ui.add_space(6.0);
@@ -662,6 +669,102 @@ mod tests {
     };
 
     #[test]
+    fn embedded_ai_model_licenses_and_package_entries_match() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let text = super::AI_MODELS_LICENSE;
+        assert_eq!(
+            text,
+            std::fs::read_to_string(root.join("AI-MODELS-LICENSE.txt")).unwrap()
+        );
+        for copyright in [
+            "Copyright (c) 2021, Xintao Wang",
+            "Copyright (c) 2022 bilibili",
+        ] {
+            assert!(text.contains(copyright), "{copyright}");
+        }
+        let bsd = text.split_once("BSD 3-Clause License").unwrap().1;
+        let bsd = format!(
+            "BSD 3-Clause License{}",
+            bsd.split("========================================================================")
+                .next()
+                .unwrap()
+        );
+        let upstream =
+            std::fs::read_to_string(root.join("tools/hq_model/realesrgan-LICENSE.txt")).unwrap();
+        assert_eq!(bsd.trim_end(), upstream.trim_end());
+        let mit_body = concat!(
+            "Permission is hereby granted, free of charge, to any person obtaining a copy\n",
+            "of this software and associated documentation files (the \"Software\"), to deal\n",
+            "in the Software without restriction, including without limitation the rights\n",
+            "to use, copy, modify, merge, publish, distribute, sublicense, and/or sell\n",
+            "copies of the Software, and to permit persons to whom the Software is\n",
+            "furnished to do so, subject to the following conditions:\n\n",
+            "The above copyright notice and this permission notice shall be included in all\n",
+            "copies or substantial portions of the Software.\n\n",
+            "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\n",
+            "IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\n",
+            "FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\n",
+            "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\n",
+            "LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\n",
+            "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\n",
+            "SOFTWARE."
+        );
+        for copyright in [
+            "Copyright (c) 2022 bilibili",
+            "Copyright (c) 2024 Picsart AI Research (PAIR)",
+        ] {
+            let expected = format!("MIT License\n\n{copyright}\n\n{mit_body}");
+            assert!(
+                text.contains(&expected),
+                "complete MIT text missing: {copyright}"
+            );
+        }
+
+        let installer = std::fs::read_to_string(root.join("installer/mimageviewer.iss")).unwrap();
+        let portable = std::fs::read_to_string(root.join("scripts/build-portable.ps1")).unwrap();
+        let files = installer
+            .split_once("[Files]")
+            .unwrap()
+            .1
+            .split("\n[")
+            .next()
+            .unwrap();
+        let copies = portable
+            .split_once("$copies = @(")
+            .unwrap()
+            .1
+            .split("\n)")
+            .next()
+            .unwrap();
+        // Ignore PowerShell block comments as well as line comments. Only actual
+        // Source / hashtable entries in the two package lists satisfy the check.
+        let mut active_copies = String::new();
+        let mut rest = copies;
+        while let Some((active, comment)) = rest.split_once("<#") {
+            active_copies.push_str(active);
+            rest = comment.split_once("#>").unwrap().1;
+        }
+        active_copies.push_str(rest);
+        for file in ["AI-MODELS-LICENSE.txt", "YUNET-LICENSE.txt"] {
+            assert!(root.join(file).is_file(), "{file}");
+            let source = format!("Source: \"..\\{file}\"");
+            assert!(
+                files.lines().any(|line| {
+                    let mut fields = line.trim().split(';').map(str::trim);
+                    fields.next() == Some(source.as_str())
+                        && fields.any(|field| field == r#"DestDir: "{app}""#)
+                }),
+                "installer [Files] must carry {file}"
+            );
+            let copy = format!("@{{ src = '{file}'; dst = '{file}' }}");
+            assert!(
+                active_copies.lines().any(|line| line.trim() == copy),
+                "portable $copies must carry {file}"
+            );
+        }
+    }
+
+    #[test]
     fn detect_yunet_license_matches_bundled_notice() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         assert_eq!(
@@ -876,6 +979,10 @@ mod tests {
             (
                 "EffeTune Note Spectrogram (HarmNet L) — MIT License 全文",
                 super::HARMNET_NOTICE.2,
+            ),
+            (
+                "同梱の AI モデル (Real-ESRGAN / Real-CUGAN / MI-GAN) のライセンス・著作権表記 全文",
+                super::AI_MODELS_LICENSE,
             ),
         ] {
             assert!(

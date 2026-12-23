@@ -12,6 +12,7 @@
 #include <vector>
 
 using json = nlohmann::json;
+static_assert(worker_devices::kMesaDozenDriverId == VK_DRIVER_ID_MESA_DOZEN);
 namespace {
 std::string luid_string(const void * bytes) {
     LUID luid;
@@ -63,11 +64,14 @@ struct Inventory {
                 if (vkEnumeratePhysicalDevices(instance, &count, devices.data()) != VK_SUCCESS) throw std::runtime_error("Vulkan enumeration failed");
                 for (uint32_t i = 0; i < count; ++i) {
                     VkPhysicalDeviceIDProperties id{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+                    VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+                    id.pNext = &driver;
                     VkPhysicalDeviceProperties2 p{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
                     p.pNext = &id;
                     vkGetPhysicalDeviceProperties2(devices[i], &p);
                     json row{{"physical_index", i}, {"name", p.properties.deviceName}, {"luid_valid", bool(id.deviceLUIDValid)},
-                        {"luid", id.deviceLUIDValid ? luid_string(id.deviceLUID) : ""}};
+                        {"luid", id.deviceLUIDValid ? luid_string(id.deviceLUID) : ""},
+                        {"driver_id", static_cast<int>(driver.driverID)}, {"driver_name", driver.driverName}};
                     uint32_t n_ext = 0;
                     if (vkEnumerateDeviceExtensionProperties(devices[i], nullptr, &n_ext, nullptr) != VK_SUCCESS)
                         throw std::runtime_error("Vulkan extension enumeration failed");
@@ -84,6 +88,7 @@ struct Inventory {
                     }
                     for (auto & d : dxgi) if (id.deviceLUIDValid && d["luid"] == row["luid"]) row["dxgi"] = d;
                     vulkan.push_back(row);
+                    std::fprintf(stderr, "%s\n", worker_devices::inventory_log_line(row).c_str());
                 }
             } catch (...) { vkDestroyInstance(instance, nullptr); throw; }
             vkDestroyInstance(instance, nullptr);
@@ -115,16 +120,7 @@ json list_devices() {
     if (!SetEnvironmentVariableA("GGML_VK_VISIBLE_DEVICES", nullptr)) throw std::runtime_error("Cannot clear Vulkan filter");
     if (_putenv_s("GGML_VK_VISIBLE_DEVICES", "") != 0) throw std::runtime_error("Cannot clear CRT Vulkan filter");
     json ggml = inventory.vulkan.empty() ? json::array() : ggml_inventory();
-    for (auto & v : inventory.vulkan) {
-        json matches = json::array();
-        for (auto & g : ggml) if (g["backend"] == "Vulkan" &&
-            (v.contains("pci_id") ? g["device_id"] == v["pci_id"] : g["description"] == v["name"])) matches.push_back(g["name"]);
-        size_t same_name = 0;
-        for (auto & other : inventory.vulkan) if (other["name"] == v["name"]) ++same_name;
-        v["ggml_name_candidates"] = matches;
-        v["mapping"] = matches.size() == 1 && (v.contains("pci_id") || same_name == 1)
-            ? (v.contains("pci_id") ? "pci-id" : "unique-description") : "ambiguous/unavailable";
-    }
+    worker_devices::map_inventory_devices(inventory.vulkan, ggml);
     return {{"dxgi", inventory.dxgi}, {"vulkan", inventory.vulkan}, {"ggml", ggml},
         {"vulkan_available", !inventory.vulkan.empty()}, {"vulkan_error", inventory.vulkan_error},
         {"selection_method", "DXGI LUID -> Vulkan physical index -> GGML_VK_VISIBLE_DEVICES before backend initialization -> sole Vulkan0"}};
@@ -134,6 +130,7 @@ DeviceSelection select_device(const std::string & requested) {
     Inventory inventory;
     json selected = worker_devices::select_inventory_device(inventory.vulkan, requested);
     std::string index = std::to_string(selected["physical_index"].get<uint32_t>());
+    std::fprintf(stderr, "vulkan_selected physical_index=%s\n", index.c_str());
     if (!SetEnvironmentVariableA("GGML_VK_VISIBLE_DEVICES", index.c_str())) throw std::runtime_error("Cannot pin Vulkan physical device");
     // ggml uses the CRT getenv(), so update its environment as well.
     if (_putenv_s("GGML_VK_VISIBLE_DEVICES", index.c_str()) != 0) throw std::runtime_error("Cannot pin CRT Vulkan device");

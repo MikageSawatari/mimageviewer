@@ -37,6 +37,17 @@ mod context_dialog_tests;
 #[path = "ui_main_folder_order_drag_tests.rs"]
 mod folder_order_drag_tests;
 
+#[cfg(test)]
+mod standard_sort_entry_tests {
+    #[test]
+    fn folder_standard_sort_1206_ui_sort_entry_retains_color_after_scan_adoption() {
+        crate::app::folder_manual_filter_tests::assert_standard_sort_entry_retains_color(|app| {
+            app.settings.sort_order = crate::settings::SortOrder::FileNameDesc;
+            app.apply_sort_control_change();
+        });
+    }
+}
+
 const PHYSICAL_PARENT_BUTTON_WIDTH: f32 = 28.0;
 const PHYSICAL_PARENT_ACTION_LABEL: &str = "実際の親フォルダへ移動";
 
@@ -1980,6 +1991,21 @@ fn is_rating_solo_with_unrated(rf: &[bool; 6], idx: usize) -> bool {
     rf[0] && rf[idx] && (1..6).all(|i| i == idx || !rf[i])
 }
 
+/// Changes collected during one UI pass, not persistent filter state.
+#[derive(Default)]
+struct ListingFilterChanges {
+    rating: bool,
+    facet: bool,
+    name: bool,
+    color: bool,
+    place: bool,
+    non_place: bool,
+}
+
+#[cfg(test)]
+#[path = "ui_main_rating_color_tests.rs"]
+mod rating_color_1206_tests;
+
 /// 修飾キー付きクリックが意味する操作。
 ///
 /// ★ツールバーと絞り込みバーの ★ プルダウンが**同じ答えを使う**ための 1 か所。
@@ -2275,6 +2301,10 @@ enum FacetFilterBarPresentation {
     Configured(Vec<crate::settings::ToolbarFacetFilterItem>),
 }
 
+fn content_category_filter_active(settings: &crate::settings::Settings, available: bool) -> bool {
+    available && settings.content_category_filter.iter().any(|on| !on)
+}
+
 /// Own both bar visibility and item forcing. A saved category predicate needs a
 /// way to clear it only where it can apply, without changing the saved toolbar.
 fn facet_filter_bar_presentation(
@@ -2288,11 +2318,8 @@ fn facet_filter_bar_presentation(
     if items_empty || drive_list {
         return FacetFilterBarPresentation::Hidden;
     }
-    let force_content_category = content_category_available
-        && settings
-            .content_category_filter
-            .iter()
-            .any(|enabled| !enabled);
+    let force_content_category =
+        content_category_filter_active(settings, content_category_available);
     if !settings.show_toolbar_facet_filter {
         return if force_content_category {
             FacetFilterBarPresentation::ContentCategoryOnly
@@ -11536,7 +11563,9 @@ impl App {
     }
 
     fn apply_sort_control_change(&mut self) {
-        self.apply_sort_change_reload();
+        self.apply_sort_change_reload_with_color_policy(
+            crate::app::CurrentViewOrderRefreshColorPolicy::RetainForSort,
+        );
     }
 
     fn reload_from_sort_control(&mut self, ctx: &egui::Context) {
@@ -15270,8 +15299,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             None => {}
                         }
                     }
-                    // ★フィルタ一時解除中: コンテナ自身の★で開いた結果として filter が
-                    // 全 ON に書き換わっている状態を示すバッジ。クリックで即復元。
+                    // ★フィルタ一時解除中: コンテナ自身の★で開いた間は、保存済みの
+                    // 条件を保持して実効条件だけ全 ON にする。クリックで即復元。
                     if self.rating_filter_suppressed_at.is_some() {
                         let resp = ui
                             .small_button(
@@ -15765,22 +15794,13 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         // selected が filter から外れた場合の処理は `rebuild_visible_indices` が
         // 直近の visible idx にリダイレクト (旧コードは None にクリアしていた)。
         if toolbar_rating_changed {
-            self.finish_rating_picker_before_source_adoption();
-            self.move_grid_cursor(self.selected, crate::app::GridCursorIntent::ExplicitKeep);
-            // ユーザーによる明示的な filter 操作 → suppression anchor を破棄する
-            // (ユーザー意思を尊重して、BS しても以前の filter は復元しない)。
-            self.drop_rating_filter_suppression_on_user_edit();
-            self.settings.save();
-            // Ctrl+G 合成ビュー (drilled / aggregated) ではバッジ件数が
-            // build_drilled_items 側で rating_filter を使って再計算されるので
-            // items 自体を作り直す。実体ビュー (Ctrl+G から開いた PDF/ZIP/Folder)
-            // では合成 items に置き換えてしまわないよう visible_indices だけ
-            // 再計算する (Codex P2)。
-            if self.global_search.active && self.items_are_global_search_view {
-                self.rebuild_items_from_global_search();
-            } else {
-                self.rebuild_visible_indices();
-            }
+            self.finish_listing_filter_changes(
+                ctx,
+                ListingFilterChanges {
+                    rating: true,
+                    ..Default::default()
+                },
+            );
         }
         // ★付与 (右クリックメニュー、§1.1)。apply_rating_to_selection は対象解決・undo・
         // 再描画を自前で行う。コンテナ付与は変更時のみトースト。
@@ -17369,6 +17389,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 }
 
                 let rating_filter_visible = self.rating_filter_active() && !self.items_are_rating_view;
+                let content_category_active = content_category_filter_active(
+                    &self.settings,
+                    self.auto_tag_listing_available(),
+                );
                 let bookmark_filter_active = self.items_are_bookmark_view
                     && (self.bookmark_media_filter
                         != crate::bookmark_browser::MediaFilter::All
@@ -17381,6 +17405,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             != crate::bookmark_browser::BookKindFilter::All);
                 if self.facet_filter_active()
                     || rating_filter_visible
+                    || content_category_active
                     || self.color_filter.enabled
                     || bookmark_filter_active
                     || reading_history_filter_active
@@ -17397,6 +17422,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         if rating_filter_visible {
                             self.settings.rating_filter = crate::settings::default_rating_filter();
                             rating_changed = true;
+                        }
+                        if content_category_active {
+                            self.settings.content_category_filter =
+                                crate::settings::default_content_category_filter();
+                            content_category_changed = true;
                         }
                         if self.color_filter.enabled {
                             self.color_filter.clear_filter();
@@ -17467,25 +17497,52 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             self.reload_from_sort_control(ctx);
         }
 
-        if rating_changed {
+        self.finish_listing_filter_changes(
+            ctx,
+            ListingFilterChanges {
+                rating: rating_changed,
+                facet: facet_changed,
+                name: facet_name_changed,
+                color: color_changed,
+                place: place_changed,
+                non_place: non_place_facet_changed,
+            },
+        );
+        if content_category_changed {
+            self.settings.save();
+            self.auto_tag_listing_filter_changed();
+        }
+        if bookmark_filter_changed || reading_history_filter_changed {
+            self.move_grid_cursor(self.selected, crate::app::GridCursorIntent::ExplicitKeep);
+            self.rebuild_visible_indices();
+        }
+    }
+
+    /// Finish both toolbar and facet edits before this pass can paint the list.
+    /// Preserve combined edits (especially place counts and clearing color + stars).
+    fn finish_listing_filter_changes(
+        &mut self,
+        ctx: &egui::Context,
+        changes: ListingFilterChanges,
+    ) {
+        if changes.rating {
             self.finish_rating_picker_before_source_adoption();
             self.move_grid_cursor(self.selected, crate::app::GridCursorIntent::ExplicitKeep);
             self.drop_rating_filter_suppression_on_user_edit();
         }
         let color_scope_changed =
-            (facet_changed || facet_name_changed || rating_changed) && self.color_filter.enabled;
+            (changes.facet || changes.name || changes.rating) && self.color_filter.enabled;
         if color_scope_changed {
             self.color_filter.applied_scope_signature = None;
         }
-        if facet_changed || facet_name_changed || rating_changed {
+        if changes.facet || changes.name || changes.rating {
             self.move_grid_cursor(self.selected, crate::app::GridCursorIntent::ExplicitKeep);
-            let preserve_place_counts =
-                place_changed && !non_place_facet_changed && !rating_changed;
+            let preserve_place_counts = changes.place && !changes.non_place && !changes.rating;
             let place_counts_cache = preserve_place_counts
                 .then(|| self.facet_place_counts_cache.clone())
                 .flatten();
             self.settings.save();
-            if rating_changed && self.global_search.active && self.items_are_global_search_view {
+            if changes.rating && self.global_search.active && self.items_are_global_search_view {
                 self.rebuild_items_from_global_search();
             } else {
                 self.rebuild_visible_indices();
@@ -17494,8 +17551,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 self.facet_place_counts_cache = place_counts_cache;
             }
         }
-        if color_changed || color_scope_changed {
-            if color_changed {
+        if changes.color || color_scope_changed {
+            if changes.color {
                 self.move_grid_cursor(self.selected, crate::app::GridCursorIntent::ExplicitKeep);
             }
             if self.color_filter.enabled {
@@ -17503,14 +17560,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             } else {
                 self.rebuild_visible_indices();
             }
-        }
-        if content_category_changed {
-            self.settings.save();
-            self.auto_tag_listing_filter_changed();
-        }
-        if bookmark_filter_changed || reading_history_filter_changed {
-            self.move_grid_cursor(self.selected, crate::app::GridCursorIntent::ExplicitKeep);
-            self.rebuild_visible_indices();
         }
     }
 
@@ -19072,6 +19121,16 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 .collect::<Vec<_>>()
                 .join(",");
             facet_chip(ui, format!("★:{values}"));
+        }
+        if content_category_filter_active(&self.settings, self.auto_tag_listing_available()) {
+            let values = crate::content_category_filter::CATEGORY_LABELS
+                .iter()
+                .enumerate()
+                .filter(|&(idx, _)| self.settings.content_category_filter[idx])
+                .map(|(_, label)| *label)
+                .collect::<Vec<_>>()
+                .join(",");
+            facet_chip(ui, format!("区分:{values}"));
         }
         if !filter.tags.is_empty() || !filter.auto_tags.is_empty() || filter.include_untagged {
             let display_names: std::collections::BTreeMap<&str, &str> = self

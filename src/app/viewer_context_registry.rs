@@ -2875,7 +2875,6 @@ pub(in crate::app) struct ViewerContextBundle {
     slideshow_scroll_range_cache: Option<(usize, f32, f32)>,
     pdf_password_request: Option<PdfPasswordRequest>,
     pdf_current_password: Option<String>,
-    pdf_password_pending_save: Option<(PathBuf, String)>,
     pdf_enumerate_pending: Option<Box<super::PdfEnumeratePending>>,
     epub_convert: Option<Box<crate::ui_dialogs::epub_convert::EpubConvertState>>,
     zip_enumerate_pending: Option<Box<ZipEnumeratePending>>,
@@ -4327,7 +4326,6 @@ impl ViewerContextBundle {
             slideshow_scroll_range_cache: None,
             pdf_password_request: None,
             pdf_current_password: None,
-            pdf_password_pending_save: None,
             pdf_enumerate_pending: None,
             epub_convert: None,
             zip_enumerate_pending: None,
@@ -4766,7 +4764,6 @@ impl App {
             slideshow_scroll_range_cache,
             pdf_password_request,
             pdf_current_password,
-            pdf_password_pending_save,
             pdf_enumerate_pending,
             epub_convert,
             zip_enumerate_pending,
@@ -5108,7 +5105,6 @@ impl App {
         swap_field!(slideshow_scroll_range_cache);
         swap_field!(pdf_password_request);
         swap_field!(pdf_current_password);
-        swap_field!(pdf_password_pending_save);
         swap_field!(pdf_enumerate_pending);
         swap_field!(epub_convert);
         swap_field!(zip_enumerate_pending);
@@ -5556,7 +5552,6 @@ impl App {
             fs_nav_after_pdf_enumerate,
             pdf_password_request,
             pdf_current_password,
-            pdf_password_pending_save,
             pending_auto_fs_open,
             pending_return_to_parent,
             pdf_placeholder_count,
@@ -5790,7 +5785,6 @@ impl App {
             fs_boundary_hint,
             pdf_password_request,
             pdf_current_password,
-            pdf_password_pending_save,
             normalize_ui_states,
             normalize_auto_scan_suppressed,
             music_bookmarks,

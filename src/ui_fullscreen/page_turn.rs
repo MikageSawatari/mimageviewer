@@ -2076,7 +2076,7 @@ impl App {
             && !self.fs_exclusive_view_active(page_idx).is_some()
             && !self.is_overlay_edit_mode_active()
             && !self.analysis_mode
-            && !self.adjustment_mode.is_open()
+            && !self.still_adjustment_blocks_actions()
             && !self.fs_zoom_mode_effective()
             && self.fs_zoom_pan().is_none()
             && self.fs_free_rotation.abs() <= TRANSFORM_EPSILON

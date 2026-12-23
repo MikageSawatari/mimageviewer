@@ -2,9 +2,9 @@
 //!
 //! `<data_dir>/settings.db` と世代バックアップ (`settings.db.bak1` ..
 //! `settings.db.bak10`) を一覧化し、選択した世代の内容で本体を入れ替える。
-//! 完全リセット (= 家族全削除) もここから実行する。どちらの操作も成功直後に
-//! アプリを終了する (= 復元後の in-memory `Settings` 経由 save で `settings.db`
-//! を踏み潰す事故を防ぐ)。
+//! 完全リセット (= 家族全削除) もここから実行する。どちらの操作も成功後は
+//! 完了ダイアログの「アプリを終了」で終了する。完了後の通常操作と保存は抑止する
+//! (= 復元後の in-memory `Settings` 経由 save で `settings.db` を踏み潰す事故を防ぐ)。
 //!
 //! バックエンドは [`crate::settings_restore`]、UI 状態は
 //! [`SettingsRestoreState`]。
@@ -2801,7 +2801,7 @@ fn draw_restore_backup_controls(
 fn draw_restore_intro(ui: &mut egui::Ui) {
     ui.label(
         "現在の設定または過去のバックアップから設定を復元できます。\n\
-         復元すると現在の設定は上書きされ、アプリは自動で終了します。",
+         復元すると現在の設定は上書きされます。完了画面の「アプリを終了」を押し、再起動してください。",
     );
     ui.add_space(8.0);
 }
@@ -2929,16 +2929,16 @@ fn draw_restore_confirm_dialog(
             "設定を復元",
             format!("「{}」の内容で現在の設定を上書きします。", source.label()),
             "現在の設定一式は別名でバックアップしてから書き換えます。\n\
-                 復元完了後、アプリを自動で終了します。次回起動時に内容が反映されます。",
-            "復元して終了",
+                 復元完了後、完了画面の「アプリを終了」を押してください。次回起動時に内容が反映されます。",
+            "復元する",
         ),
         PendingAction::FullReset => (
             "設定を完全リセット",
             "settings.db / bak1〜bak10 を含む設定ファイル一式を削除し、本の構成を解除します。"
                 .to_string(),
             "現在の設定一式と本の構成は別名でバックアップしてから削除・解除します。\n\
-                 完了後、アプリを自動で終了します。次回起動時は初期状態になります。",
-            "リセットして終了",
+                 完了後、完了画面の「アプリを終了」を押してください。次回起動時は初期状態になります。",
+            "リセットする",
         ),
     };
 
@@ -3141,6 +3141,39 @@ mod settings_restore_modal_input_tests {
     }
 
     #[test]
+    fn section1202_settings_diff_reopens_above_parent_and_accepts_close() {
+        let mut h = harness();
+        h.run_steps(12);
+        for _ in 0..2 {
+            // Same renderer/state as the real "差分を見る…" entry; no file I/O.
+            set_child(h.state_mut(), 3);
+            h.run_steps(12);
+            let child = h
+                .state()
+                .settings_restore_state
+                .operation_modal
+                .as_ref()
+                .unwrap()
+                .window_id();
+            let backdrop = egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("settings_restore_operation_backdrop"),
+            );
+            let layers: Vec<_> = h.ctx.memory(|m| m.layer_ids().collect());
+            let at = layers.iter().position(|l| *l == backdrop).unwrap();
+            assert_eq!(layers[at + 1].id, child);
+            assert_eq!(layers[at + 1].order, egui::Order::Foreground);
+            assert!(h.ctx.memory(|m| m.allows_interaction(layers[at + 1])));
+            press(&mut h, egui::Key::Escape);
+            assert!(!child_open(h.state()));
+            h.run_steps(12);
+            let parent = super::super::modal_backdrop::test_support::window_layer("設定の復元");
+            h.ctx.move_to_top(parent);
+            h.run_steps(1);
+        }
+    }
+
+    #[test]
     fn settings_restore_children_disable_parent_and_escape_restores_it() {
         for variant in 0..6 {
             let mut harness = harness();
@@ -3331,6 +3364,10 @@ mod settings_restore_modal_input_tests {
     }
 
     #[test]
+    #[expect(
+        deprecated,
+        reason = "egui-winit still emits ImeEvent::Enabled/Disabled; tests mirror real input"
+    )]
     fn settings_restore_child_keys_require_top_modal_and_respect_ime_and_popup() {
         for variant in 0..6 {
             for mode in 0..3 {

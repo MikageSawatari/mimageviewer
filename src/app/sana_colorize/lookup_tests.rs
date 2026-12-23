@@ -250,7 +250,7 @@ fn ai_colorize_retention_without_candidate_skips_key_hashing() {
         }
         reset_hash_calls();
         assert!(
-            app.current_normal_final_keys([(0, policy), (usize::MAX, conditions)])
+            app.select_retained_colorize_inputs([(0, policy), (usize::MAX, conditions)])
                 .is_empty()
         );
         assert_eq!(hash_calls(), 0, "case={case}");
@@ -263,9 +263,67 @@ fn ai_colorize_retention_without_candidate_skips_key_hashing() {
         .unwrap()
         .ai_colorize_conditions = conditions;
     reset_hash_calls();
-    assert!(
-        app.current_normal_final_keys([(0, conditions), (0, conditions)])
-            .contains(&key)
-    );
+    let selected = app.select_retained_colorize_inputs([(0, conditions), (0, conditions)]);
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[&0].key, key);
+    assert!(selected[&0].current);
     assert_eq!(hash_calls(), 1, "retainable page hashes once");
+}
+
+#[test]
+fn ai_colorize_retention_rejects_unusable_exact_before_selecting_old_input() {
+    for stale in ["edit", "background", "texture"] {
+        let ctx = egui::Context::default();
+        let (mut app, _service, key) = fixture(&ctx, 0, true, true);
+        let conditions = AiColorizeConditions::from_params(app.effective_params(0));
+        let mut exact = app.final_composite_cache.remove(&key).unwrap();
+        exact.ai_colorize_conditions = conditions;
+        let mut reusable = FinalCompositeEntry::raster(
+            None,
+            exact.source_size,
+            exact.pixels.clone(),
+            exact.texture.clone(),
+            DISPLAY_IMAGE_TEXTURE_OPTIONS,
+            true,
+        );
+        reusable.ai_colorize_conditions = conditions;
+        let EntryAiColorize::Applied(result) = &exact.ai_colorize else {
+            unreachable!()
+        };
+        reusable.ai_colorize = EntryAiColorize::Applied(result.clone());
+        let reusable_key = FinalCompositeKey {
+            params_hash: key.params_hash.wrapping_add(1),
+            ..key
+        };
+        app.final_composite_cache.insert(reusable_key, reusable);
+        let mut unusable_key = key;
+        match stale {
+            "edit" => {
+                unusable_key.edit_key.source_gen = unusable_key.edit_key.source_gen.wrapping_add(1)
+            }
+            "background" => unusable_key.bg = 1,
+            "texture" => {
+                let texture = ctx.load_texture(
+                    "wrong-retained-page",
+                    exact.pixels.clone(),
+                    DISPLAY_IMAGE_TEXTURE_OPTIONS,
+                );
+                app.bind_display_texture_identity(&texture, app.item_id(1));
+                exact.texture = texture;
+            }
+            _ => unreachable!(),
+        }
+        app.final_composite_cache.insert(unusable_key, exact);
+        let _expected = (stale == "texture").then(crate::item_identity::expect_mismatch);
+        reset_hash_calls();
+        let selected = app.select_retained_colorize_inputs([(0, conditions)]);
+        assert_eq!(hash_calls(), 1, "{stale}");
+        assert_eq!(selected.len(), 1, "{stale}");
+        assert_eq!(selected[&0].key, reusable_key, "{stale}");
+        assert!(!selected[&0].current, "{stale}");
+        app.clear_final_stage_only_caches(0, conditions);
+        assert_eq!(app.final_composite_cache.len(), 1, "{stale}");
+        assert!(app.final_composite_cache[&reusable_key].colorize_input_only);
+        assert!(app.passthrough_ai_colorize_result(0).is_some(), "{stale}");
+    }
 }

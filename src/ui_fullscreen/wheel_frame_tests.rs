@@ -34,6 +34,15 @@ pub(super) fn collect_actual_merge(
     ui: &mut egui::Ui,
     suppress_navigation: bool,
 ) -> (FsWheelFrameResult, Option<ViewerOperationId>) {
+    collect_actual_merge_with_foreground(app, ui, suppress_navigation, 0)
+}
+
+pub(super) fn collect_actual_merge_with_foreground(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    suppress_navigation: bool,
+    previous_foreground: usize,
+) -> (FsWheelFrameResult, Option<ViewerOperationId>) {
     let ctx = ui.ctx().clone();
     let cursor_active = ctx.input(fullscreen_cursor_active);
     // Exact operation identities are a contract of the enabled presentation
@@ -55,7 +64,7 @@ pub(super) fn collect_actual_merge(
         &state,
         StillSeekGeometry::bar_only(),
         false,
-        0,
+        previous_foreground,
         &mut None,
         None,
         primary_suppression,

@@ -70,7 +70,7 @@ placement / HUD / 固定バー、[右パネル設計](fullscreen-side-panel-mode
 | 下 HUD と strip | `BottomBarLock`。**一組の対象として選ぶ案を推奨（Q2）** | 実効値を `None` にして下端自動表示へ。静止画ページ列と native 動画場面 / 波形の表示選択は維持 |
 | 右情報パネル | context-local lock。対象候補 | 固定の force と右予約を外す。Hover / ClickToShow、touch handle、tag 編集による一時表示は残す |
 | ナビゲータ | `fullscreen_navigator_visible`。**含めるか Q3** | 含めるなら fixed の force だけ外す。hold / interaction は維持。隠れている間の navigator rect と edge exclusion は登録しない |
-| 左補正・ジャンプ・ブックマーク panel | 明示 open / hover で、上記と同じ lock はない | 対象に追加しない。右だけの召喚で左を開かない既存分離を維持 |
+| 左補正・ジャンプ・ブックマーク panel | §1.1148 で context-local lock を追加。右と一つの対象「左右のパネル」(利用者決定 2026-12-23) | 固定の force と左予約を外す。Hover / ClickToShow・touch handle の一時表示は残す。右だけの召喚で左を開かない既存分離を維持 |
 | ルーペ固定、crop / view trim、VST、分析・編集 panel | 操作モード / 別 window の owner | クローム lock と同一視しない。既存の編集・IME・focus / modal 優先を維持 |
 | 音楽ビューの上下 UI | 常時描画で、静止画 / native 動画の HUD lock とは違う | 常時 UI の削除は別仕様。右 lock のみ適用する案を Q5 で質問 |
 | ページ番号 overlay / グリッド・ツリー等 | lock 対象ではない | 本機能の対象外 |

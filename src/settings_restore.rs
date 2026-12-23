@@ -491,10 +491,19 @@ pub fn list_backups(data_dir: &Path) -> Vec<BackupSummary> {
 }
 
 fn read_summary(source: BackupSource, path: &Path) -> BackupSummary {
-    let (mtime, size) = match std::fs::metadata(path) {
+    let (mut mtime, size) = match std::fs::metadata(path) {
         Ok(meta) => (meta.modified().ok(), meta.len()),
         Err(_) => (None, 0),
     };
+    // Live settings may still be in WAL; backups use only their own file time.
+    if source.is_current() {
+        let mut wal = path.as_os_str().to_os_string();
+        wal.push("-wal");
+        let wal_mtime = std::fs::metadata(Path::new(&wal))
+            .and_then(|meta| meta.modified())
+            .ok();
+        mtime = mtime.max(wal_mtime);
+    }
     let mut summary = BackupSummary {
         source,
         mtime,
@@ -1091,6 +1100,31 @@ fn unix_seconds_now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn current_summary_time_includes_wal_but_backups_keep_their_own_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("settings.db");
+        let wal = tmp.path().join("settings.db-wal");
+        let base = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let later = base + std::time::Duration::from_secs(120);
+        let file = std::fs::File::create(&db).unwrap();
+        file.set_times(std::fs::FileTimes::new().set_modified(base))
+            .unwrap();
+        drop(file);
+        assert_eq!(read_summary(BackupSource::Current, &db).mtime, Some(base));
+        let file = std::fs::File::create(&wal).unwrap();
+        file.set_times(std::fs::FileTimes::new().set_modified(later))
+            .unwrap();
+        assert_eq!(read_summary(BackupSource::Current, &db).mtime, Some(later));
+        assert_eq!(read_summary(BackupSource::Bak(1), &db).mtime, Some(base));
+        file.set_times(
+            std::fs::FileTimes::new().set_modified(base - std::time::Duration::from_secs(120)),
+        )
+        .unwrap();
+        assert_eq!(read_summary(BackupSource::Current, &db).mtime, Some(base));
+    }
+
     use crate::settings::Settings;
     use crate::settings_db::{DataDirOverrideGuard, SettingsDb};
 

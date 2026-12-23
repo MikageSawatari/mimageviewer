@@ -2816,7 +2816,7 @@ impl crate::app::App {
         use crate::ui_fullscreen::SpreadPair;
         if fullscreen
             && (self.is_overlay_edit_mode_active()
-                || self.adjustment_mode.is_open()
+                || self.still_adjustment_blocks_actions()
                 || self.analysis_mode)
         {
             return Err("編集モードや補正・解析パネルを閉じてから付箋にしてください".into());

@@ -1513,7 +1513,7 @@ fn unit_mask_edit_range(
     (start <= end).then_some(start..=end)
 }
 
-fn mask_pair_knob(
+fn bounded_knob(
     ui: &mut egui::Ui,
     label: &str,
     value: &mut f32,
@@ -1909,20 +1909,20 @@ fn mask_controls_with_actions(
             changed |= knob(ui, "中心 Y", &mut p.center[1], limits::UNIT);
             use local_adjust_core::{PairEndpoint, radial_mask_edit_range};
             let range = radial_mask_edit_range(p.outer_radius, PairEndpoint::Lower);
-            changed |= mask_pair_knob(ui, "内側の横半径", &mut p.inner_radius, range);
+            changed |= bounded_knob(ui, "内側の横半径", &mut p.inner_radius, range);
             let range = radial_mask_edit_range(p.outer_radius_y, PairEndpoint::Lower);
-            changed |= mask_pair_knob(ui, "内側の縦半径", &mut p.inner_radius_y, range);
+            changed |= bounded_knob(ui, "内側の縦半径", &mut p.inner_radius_y, range);
             let range = radial_mask_edit_range(p.inner_radius, PairEndpoint::Upper);
-            changed |= mask_pair_knob(ui, "外側の横半径", &mut p.outer_radius, range);
+            changed |= bounded_knob(ui, "外側の横半径", &mut p.outer_radius, range);
             let range = radial_mask_edit_range(p.inner_radius_y, PairEndpoint::Upper);
-            changed |= mask_pair_knob(ui, "外側の縦半径", &mut p.outer_radius_y, range);
+            changed |= bounded_knob(ui, "外側の縦半径", &mut p.outer_radius_y, range);
         }
         LocalMask::LumaRange(p) => {
             use local_adjust_core::{PairEndpoint, luma_range_edit_range};
             let range = luma_range_edit_range(p.max, PairEndpoint::Lower);
-            changed |= mask_pair_knob(ui, "明るさの下限", &mut p.min, range);
+            changed |= bounded_knob(ui, "明るさの下限", &mut p.min, range);
             let range = luma_range_edit_range(p.min, PairEndpoint::Upper);
-            changed |= mask_pair_knob(ui, "明るさの上限", &mut p.max, range);
+            changed |= bounded_knob(ui, "明るさの上限", &mut p.max, range);
             changed |= knob(ui, "明るさの幅のぼかし", &mut p.feather, limits::UNIT);
         }
         LocalMask::ColorRange(p) => {
@@ -2030,8 +2030,9 @@ fn camera_frame_controls(
         // same draw must differ next pass and establish its own center base.
         edit.last_written = next;
     }
-    changed |= knob(ui, "位置 X", &mut next.center[0], limits::UNIT);
-    changed |= knob(ui, "位置 Y", &mut next.center[1], limits::UNIT);
+    let [x_range, y_range] = next.center_ranges(size, aspect);
+    changed |= bounded_knob(ui, "位置 X", &mut next.center[0], Some(x_range));
+    changed |= bounded_knob(ui, "位置 Y", &mut next.center[1], Some(y_range));
     if changed {
         *pose = next.constrained(size, aspect);
     }
