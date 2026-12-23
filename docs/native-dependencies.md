@@ -135,8 +135,9 @@ python scripts/patch_realcugan_onnx.py --check-pads vendor/models/*.onnx
 固定値更新前には必ず `--check-pads <file>` で計算された Pad 幅を CPU 評価する。
 旧インストールのモデルはサイズが異なるため、既存の展開処理で置き換わる。
 TensorRT の既存エンジンの計測はプロセス内経路だけで、worker 経路は未確認 (§1.1210 担当)。
-`build_trt_pack` は埋め込み ONNX のハッシュを記録するため、今後 Real-CUGAN を含むパックを
-作り直す際は新モデルからエンジンを再作成し、`trt_engine_table` も更新する。
+公開済みの Real-CUGAN のエンジンは `trt_engine_table` の固定値で検証されるので、そのまま再梱包できる。
+今後エンジンを作り直すときは新モデルから作り、`trt_engine_table` も更新する。旧モデルで作った
+build-summary は、`build_trt_pack` が埋め込み ONNX と照合して不一致にする。
 
 ### 前提環境変数 / ツール
 
