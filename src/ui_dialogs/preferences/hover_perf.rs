@@ -736,26 +736,6 @@ fn headless_preferences_hover_measurement() {
             }
         }
     }
-    for overrides in [false, true] {
-        let result = pages::hover_measurement::breakdown(&mut state(overrides), WARMUP, MEASURED);
-        println!("HOVER_PERF {}", serde_json::to_string(&result).unwrap());
-        cases.push(result);
-    }
-    for commands in [false, true] {
-        for overrides in [false, true] {
-            for accessible in [false, true] {
-                let result = pages::hover_measurement::phase_breakdown(
-                    &mut state(overrides),
-                    WARMUP,
-                    MEASURED,
-                    commands,
-                    accessible,
-                );
-                println!("HOVER_PERF {}", serde_json::to_string(&result).unwrap());
-                cases.push(result);
-            }
-        }
-    }
     assert!(
         !guard.path().join("settings.db").exists(),
         "measurement must never save settings"

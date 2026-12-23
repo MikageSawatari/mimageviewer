@@ -84,6 +84,7 @@ operation_customize_shot!(operation_customize_input_different_200,"different",96
 operation_customize_shot!(operation_customize_operation_unassigned_light,"unassigned",1400.0,900.0,1.0,true);
 operation_customize_shot!(operation_customize_input_back_light,"back",1400.0,900.0,1.0,true);
 operation_customize_shot!(operation_customize_operation_closed_dark,"closed",1400.0,900.0,1.0,false);
+operation_customize_shot!(operation_customize_operation_conflict_dark,"conflict",1400.0,900.0,1.0,false);
 
 #[test]
 fn help_ask_results_small_screen() {

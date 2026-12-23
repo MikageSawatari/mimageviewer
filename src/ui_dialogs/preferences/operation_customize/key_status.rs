@@ -1,0 +1,100 @@
+use super::*;
+use crate::keymap::{BindingConflict, BindingConflictKind, Chord, Keymap};
+pub(super) struct Notice {
+    pub chord: Chord,
+    pub kind: BindingConflictKind,
+    pub peer: Option<KeyAction>,
+    pub label: String,
+}
+pub(super) fn notices(conflicts: &[BindingConflict], action: KeyAction) -> Vec<Notice> {
+    conflicts
+        .iter()
+        .filter(|c| c.action == action || c.other_action == Some(action))
+        .map(|c| {
+            let peer = if c.action == action {
+                c.other_action
+            } else {
+                Some(c.action)
+            };
+            let label = peer
+                .map(controls::contextual_key_action_label)
+                .unwrap_or_else(|| c.reserved_kind.map_or("固定キー", |r| r.label()).to_owned());
+            Notice {
+                chord: c.chord,
+                kind: c.kind,
+                peer,
+                label,
+            }
+        })
+        .collect()
+}
+pub(super) fn description(notices: &[Notice]) -> String {
+    notices
+        .iter()
+        .map(|n| format!("重なり: {}", n.label))
+        .collect::<Vec<_>>()
+        .join("、")
+}
+pub(super) fn clear_filters(s: &mut PreferencesState) {
+    s.command_filter.clear();
+    s.command_key_filter.clear();
+    s.operation_view.filter_screen = None;
+    s.operation_view.category.clear();
+    s.operation_view.input_filter = 0;
+    s.command_assignment_filter = CommandAssignmentFilter::All;
+}
+pub(super) fn open_peer(s: &mut PreferencesState, action: KeyAction) {
+    change_tab(s, OperationCustomizeTab::Commands);
+    cancel_capture(s);
+    clear_filters(s);
+    s.command_edit_loaded_for = None;
+    s.operation_assignment_editor = None;
+    let target = controls::OperationOverviewTarget::Key(action);
+    by_operation::select_targets(s, &target);
+    s.operation_view.selected = Some(target);
+    s.operation_view.key_editor_open = true;
+    s.operation_view.reveal_selected = true;
+}
+pub(super) fn draw_notices(
+    ui: &mut egui::Ui,
+    s: &mut PreferencesState,
+    conflicts: &[BindingConflict],
+    action: KeyAction,
+) {
+    for n in notices(conflicts, action) {
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!(
+                    "{}: {} {}",
+                    n.chord.display_name(),
+                    controls::binding_conflict_kind_label(n.kind),
+                    n.label
+                ),
+            )
+            .on_hover_text(controls::binding_conflict_kind_help(n.kind));
+            if let Some(peer) = n.peer {
+                let r = ui.button("相手を開く");
+                access(&r, format!("相手を開く: {}", n.label));
+                if r.clicked() {
+                    open_peer(s, peer);
+                }
+            }
+        });
+    }
+}
+pub(super) fn candidate_state(
+    keymap: &Keymap,
+    action: KeyAction,
+    chord: Option<Chord>,
+) -> Option<&'static str> {
+    let chord = chord?;
+    let values = keymap.effective_chords(action);
+    if values.contains(&chord) {
+        Some("割り当て済み")
+    } else if values.len() >= 3 {
+        Some("置き換えが必要")
+    } else {
+        None
+    }
+}

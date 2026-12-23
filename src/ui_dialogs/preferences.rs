@@ -1064,10 +1064,6 @@ pub(crate) use operation_customize::OperationCustomizeTab;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OperationAssignmentTab {
     Keyboard,
-    #[cfg(test)]
-    RingPad,
-    #[cfg(test)]
-    MouseButtons,
     MouseGesture,
 }
 
@@ -1075,11 +1071,6 @@ pub(crate) enum OperationAssignmentTab {
 pub(crate) enum OperationAssignmentTarget {
     Key(crate::keymap::KeyAction),
     Chord(crate::keymap::Chord),
-    #[cfg(test)]
-    Ring {
-        context: RingShortcutContext,
-        action: RingActionId,
-    },
     MouseGesture {
         context: RightDragContext,
         index: usize,
@@ -1130,22 +1121,6 @@ pub(super) fn operation_keyboard_context_filter_matches(
         );
     }
     context == filter
-}
-
-#[cfg(test)]
-pub(super) fn operation_keyboard_context_filter_for_context(
-    context: crate::keymap::KeyContext,
-) -> Option<crate::keymap::KeyContext> {
-    use crate::keymap::KeyContext;
-    Some(match context {
-        KeyContext::Erase
-        | KeyContext::Conceal
-        | KeyContext::Crop
-        | KeyContext::SnsSplit
-        | KeyContext::Text
-        | KeyContext::LocalAdjust => KeyContext::Erase,
-        context => context,
-    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1649,10 +1624,6 @@ pub(crate) struct PreferencesState {
     pub startup_folder_path_input: String,
     pub exif_add_tag_input: String,
     command_keymap_cache: Option<Arc<CommandKeymapCache>>,
-    #[cfg(test)]
-    command_overview_cache: Option<pages::CommandRowsCache>,
-    #[cfg(test)]
-    command_list_cache: Option<pages::CommandRowsCache>,
     keyboard_tooltip_cache: Option<pages::KeyboardTooltipCache>,
     pub command_filter: String,
     pub command_key_filter: String,
@@ -2288,10 +2259,6 @@ impl PreferencesState {
             command_key_filter: String::new(),
             command_assignment_filter: CommandAssignmentFilter::All,
             command_keymap_cache: None,
-            #[cfg(test)]
-            command_overview_cache: None,
-            #[cfg(test)]
-            command_list_cache: None,
             keyboard_tooltip_cache: None,
             command_edit_loaded_for: None,
             command_chord_inputs: std::array::from_fn(|_| String::new()),

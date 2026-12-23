@@ -7,6 +7,7 @@ mod by_input;
 pub(in crate::ui_dialogs::preferences) mod by_operation;
 mod candidates;
 pub(crate) mod controls;
+mod key_status;
 pub mod model;
 pub(crate) mod snapshots;
 #[cfg(test)]
@@ -35,6 +36,7 @@ pub(crate) struct View {
     pub input_screen: Option<Screen>,
     pub key_input: String,
     pub key_editor_open: bool,
+    pub reveal_selected: bool,
     pub reset_confirm: bool,
     pub category: String,
     pub candidate_search: String,
@@ -285,6 +287,7 @@ enum CellKind<'a> {
     Weak,
     RightWeak,
     Keys(&'a [String]),
+    WarningKeys(&'a [String], &'a [String]),
 }
 #[derive(Clone, Copy)]
 struct Cell<'a> {
@@ -338,9 +341,16 @@ fn paint_cells(ui: &egui::Ui, rect: egui::Rect, cells: &[Cell<'_>], selected: bo
         } else {
             ui.visuals().weak_text_color()
         };
-        if let CellKind::Keys(keys) = c.kind {
+        if let CellKind::Keys(keys) | CellKind::WarningKeys(keys, _) = c.kind {
             let mut kx = area.left();
             for key in keys {
+                let warning =
+                    matches!(c.kind,CellKind::WarningKeys(_,warnings) if warnings.contains(key));
+                let key_color = if warning && !selected {
+                    ui.visuals().warn_fg_color
+                } else {
+                    normal
+                };
                 let kw = ui
                     .painter()
                     .layout_no_wrap(
@@ -356,7 +366,7 @@ fn paint_cells(ui: &egui::Ui, rect: egui::Rect, cells: &[Cell<'_>], selected: bo
                         ui,
                         egui::Rect::from_min_max(egui::pos2(kx, area.top()), area.max),
                         "…",
-                        weak,
+                        if warning { key_color } else { weak },
                         false,
                         false,
                     );
@@ -366,14 +376,16 @@ fn paint_cells(ui: &egui::Ui, rect: egui::Rect, cells: &[Cell<'_>], selected: bo
                     egui::pos2(kx, area.top()),
                     egui::vec2(kw, area.height()),
                 );
-                let stroke = if selected {
+                let stroke = if warning {
+                    egui::Stroke::new(1.0, ui.visuals().warn_fg_color)
+                } else if selected {
                     egui::Stroke::new(1.0, normal)
                 } else {
                     ui.visuals().widgets.noninteractive.bg_stroke
                 };
                 ui.painter()
                     .rect_stroke(chip, 2.0, stroke, egui::StrokeKind::Inside);
-                paint_colored_text(ui, chip.shrink(3.0), key, normal, false, true);
+                paint_colored_text(ui, chip.shrink(3.0), key, key_color, false, true);
                 kx += kw + 4.0;
             }
             if keys.is_empty() {
@@ -389,7 +401,7 @@ fn paint_cells(ui: &egui::Ui, rect: egui::Rect, cells: &[Cell<'_>], selected: bo
                 )
                 .size()
                 .x
-                .min(area.width() * 0.45);
+                .min(area.width() * 0.60);
             let name_width = ui
                 .painter()
                 .layout_no_wrap(

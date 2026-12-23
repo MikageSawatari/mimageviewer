@@ -384,23 +384,40 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
             let a = actions[index];
             let label = crate::keymap::compact_key_action_label(a);
             let keys = cache.keymap.chord_labels(a).join(" / ");
+            let chord = crate::keymap::parse_chord_for_action(
+                KeyAction::GlobalOpenFolder,
+                &state.operation_view.key_input,
+            )
+            .ok()
+            .flatten();
+            let status = key_status::candidate_state(&cache.keymap, a, chord);
+            let suffix = format!(
+                "{}{}",
+                a.context().description(),
+                status.map(|s| format!(" / {s}")).unwrap_or_default()
+            );
             let response = table_row(
                 ui,
                 index,
                 &format!(
-                    "キーに追加: {} / {}",
+                    "キーに追加: {} / {}{}",
                     a.context().description(),
-                    crate::keymap::compact_key_action_label(a)
+                    crate::keymap::compact_key_action_label(a),
+                    status.map(|s| format!(" / {s}")).unwrap_or_default()
                 ),
                 false,
                 index % 2 == 1,
                 &[
-                    Cell::new(&label, 0.54).suffix(Some(a.context().description())),
+                    Cell::new(&label, 0.54).suffix(Some(&suffix)),
                     Cell::new(a.assignment_category(), 0.24),
                     Cell::new(&keys, 0.22),
                 ],
             );
-            if response.on_hover_text(a.description()).clicked() {
+            if response
+                .on_hover_text(format!("{} / {}", a.description(), status.unwrap_or("")))
+                .clicked()
+                && status != Some("割り当て済み")
+            {
                 selected = Some(a);
             }
         }

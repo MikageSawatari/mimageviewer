@@ -65,7 +65,7 @@ fn matches(target: &Target, action: &RingActionId, screen: Screen) -> bool {
         }
     }
 }
-fn build(state: &mut PreferencesState) -> Arc<Vec<Row>> {
+pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) -> Arc<Vec<Row>> {
     if let Some(rows) = &state.operation_view.rows {
         if rows.ring == state.settings.ring_shortcuts
             && rows.keys == state.settings.keymap
@@ -133,7 +133,7 @@ fn build(state: &mut PreferencesState) -> Arc<Vec<Row>> {
                 continue;
             }
             let action = route::canonical(assigned.action, s, input.kind());
-            if let Some(row) = values.iter_mut().find(|r| matches(&r.target, &action, s)) {
+            for row in values.iter_mut().filter(|r| matches(&r.target, &action, s)) {
                 let groups = match &input {
                     Input::Button(_) => &mut row.mouse,
                     Input::Ring(_) => &mut row.ring,
@@ -144,7 +144,7 @@ fn build(state: &mut PreferencesState) -> Arc<Vec<Row>> {
                     g.screens.push(s);
                 } else {
                     groups.push(InputGroup {
-                        input,
+                        input: input.clone(),
                         screens: vec![s],
                     });
                 }
@@ -162,6 +162,20 @@ fn build(state: &mut PreferencesState) -> Arc<Vec<Row>> {
 }
 pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
     filters(ui, state);
+    let cache = state.command_keymap();
+    let overridden = controls::raw_overridden_actions(&state.settings.keymap);
+    if !cache.conflicts.is_empty() {
+        ui.horizontal(|ui| {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!("キーの重なりが {} 件あります", cache.conflicts.len()),
+            );
+            if ui.button("重なりだけ表示").clicked() {
+                key_status::clear_filters(state);
+                state.operation_view.input_filter = 5;
+            }
+        });
+    }
     let rows = build(state);
     let query = state.command_filter.to_lowercase();
     let visible: Vec<_> = rows
@@ -175,6 +189,9 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                 || match &r.target {
                     Target::Key(k) => {
                         k.description().to_lowercase().contains(&query)
+                            || controls::key_action_detail_label(*k)
+                                .to_lowercase()
+                                .contains(&query)
                             || k.context().description().to_lowercase().contains(&query)
                     }
                     Target::Ring { context, action } => {
@@ -199,6 +216,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                     3 => !r.gestures.is_empty(),
                     4 => !r.ring.is_empty(),
                     5 => r.conflict,
+                    6 => matches!(r.target,Target::Key(k) if overridden.contains(&k)),
                     _ => true,
                 }
                 && state
@@ -241,7 +259,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
             )
         },
     );
-    egui::ScrollArea::vertical()
+    let scroll = egui::ScrollArea::vertical()
         .id_salt("operation_virtual_rows")
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
         .max_height(
@@ -252,65 +270,103 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                     0.0
                 })
             .max(56.0),
+        );
+    let scroll = if state.operation_view.reveal_selected {
+        scroll.vertical_scroll_offset(
+            visible
+                .iter()
+                .position(|r| state.operation_view.selected.as_ref() == Some(&r.target))
+                .unwrap_or(0) as f32
+                * row_step(ui),
         )
-        .show_rows(ui, ROW_HEIGHT, visible.len(), |ui, range| {
-            for i in range {
-                let r = visible[i];
-                let context = match &r.target {
-                    Target::Key(k) => k.context().description(),
-                    Target::Ring { context, .. } => context.label(),
-                };
-                let name = format!("操作を選ぶ: {} / {}", context, r.label);
-                let keys = r.keys.join(" / ");
-                let mouse = group_values(&r.mouse, state.operation_view.filter_screen);
-                let gestures = group_values(&r.gestures, state.operation_view.filter_screen);
-                let ring = group_values(&r.ring, state.operation_view.filter_screen);
-                let response = table_row(
-                    ui,
-                    ("operation", i),
-                    &name,
-                    state.operation_view.selected.as_ref() == Some(&r.target),
-                    i % 2 == 1,
-                    &[
-                        Cell::new(&r.label, 0.30).suffix(
-                            state
-                                .operation_view
-                                .filter_screen
-                                .is_none()
-                                .then_some(context),
-                        ),
-                        Cell::new("", 0.16).kind(CellKind::Keys(&r.keys)),
-                        Cell::new(&mouse, 0.18),
-                        Cell::new(&gestures, 0.18),
-                        Cell::new(&ring, 0.18),
-                    ],
-                );
-                let clicked = response.clicked();
-                let hover = match &r.target {
-                    Target::Key(k) => controls::key_action_detail_label(*k),
-                    Target::Ring { context, action } => {
-                        controls::ring_action_detail_label(action, *context)
-                    }
-                };
-                controls::command_row_tooltip(response, hover).on_hover_ui(|ui| {
-                    ui.label(context);
-                    if !keys.is_empty() {
-                        ui.monospace(&keys);
-                    }
-                    for groups in [&r.mouse, &r.gestures, &r.ring] {
-                        let text = group_values(groups, None);
-                        if !text.is_empty() {
-                            ui.label(text);
-                        }
-                    }
-                });
-                if clicked && state.operation_view.pending.is_none() {
-                    cancel_capture(state);
-                    state.operation_view.selected = Some(r.target.clone());
-                    select_targets(state, &r.target);
+    } else {
+        scroll
+    };
+    scroll.show_rows(ui, ROW_HEIGHT, visible.len(), |ui, range| {
+        for i in range {
+            let r = visible[i];
+            let context = match &r.target {
+                Target::Key(k) => k.context().description(),
+                Target::Ring { context, .. } => context.label(),
+            };
+            let notices = match r.target {
+                Target::Key(k) => key_status::notices(&cache.conflicts, k),
+                _ => vec![],
+            };
+            let warning_keys: Vec<_> = notices.iter().map(|n| n.chord.display_name()).collect();
+            let warning = key_status::description(&notices);
+            let name = format!(
+                "操作を選ぶ: {} / {}{}",
+                context,
+                r.label,
+                if warning.is_empty() {
+                    String::new()
+                } else {
+                    format!(" / {warning}")
                 }
+            );
+            let keys = r.keys.join(" / ");
+            let mouse = group_values(&r.mouse, state.operation_view.filter_screen);
+            let gestures = group_values(&r.gestures, state.operation_view.filter_screen);
+            let ring = group_values(&r.ring, state.operation_view.filter_screen);
+            let response = table_row(
+                ui,
+                ("operation", i),
+                &name,
+                state.operation_view.selected.as_ref() == Some(&r.target),
+                i % 2 == 1,
+                &[
+                    Cell::new(&r.label, 0.30).suffix(
+                        state
+                            .operation_view
+                            .filter_screen
+                            .is_none()
+                            .then_some(context),
+                    ),
+                    Cell::new("", 0.16).kind(CellKind::WarningKeys(&r.keys, &warning_keys)),
+                    Cell::new(&mouse, 0.18),
+                    Cell::new(&gestures, 0.18),
+                    Cell::new(&ring, 0.18),
+                ],
+            );
+            if state.operation_view.reveal_selected
+                && state.operation_view.selected.as_ref() == Some(&r.target)
+            {
+                response.scroll_to_me(Some(egui::Align::Center));
+                state.operation_view.reveal_selected = false;
             }
-        });
+            let clicked = response.clicked();
+            let hover = match &r.target {
+                Target::Key(k) => controls::key_action_detail_label(*k),
+                Target::Ring { context, action } => {
+                    controls::ring_action_detail_label(action, *context)
+                }
+            };
+            controls::command_row_tooltip(response, hover).on_hover_ui(|ui| {
+                ui.label(context);
+                if !warning.is_empty() {
+                    ui.label(&warning);
+                }
+                if matches!(r.target,Target::Key(k) if overridden.contains(&k)) {
+                    ui.label("キーを既定から変更しています");
+                }
+                if !keys.is_empty() {
+                    ui.monospace(&keys);
+                }
+                for groups in [&r.mouse, &r.gestures, &r.ring] {
+                    let text = group_values(groups, None);
+                    if !text.is_empty() {
+                        ui.label(text);
+                    }
+                }
+            });
+            if clicked && state.operation_view.pending.is_none() {
+                cancel_capture(state);
+                state.operation_view.selected = Some(r.target.clone());
+                select_targets(state, &r.target);
+            }
+        }
+    });
     if state.operation_view.pending.is_some() {
         egui::Frame::group(ui.style()).show(ui, |ui| confirmation(ui, state));
     } else if let Some(target) = state.operation_view.selected.clone() {
@@ -405,6 +461,7 @@ pub(in crate::ui_dialogs::preferences) fn filters(ui: &mut egui::Ui, state: &mut
             "ジェスチャあり",
             "リングあり",
             "重なりあり",
+            "キーを変更済み",
         ];
         let sw = model::screens(state.assignment_screens)
             .iter()
@@ -518,7 +575,11 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target, bloc
             if let Target::Key(k) = target {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
-                        .button("この操作のキーを既定に戻す")
+                        .add_enabled(
+                            state.settings.keymap.override_chord_labels(*k).is_some(),
+                            egui::Button::new("この操作のキーを既定に戻す"),
+                        )
+                        .on_disabled_hover_text("既定のままです")
                         .on_hover_text("マウス・ジェスチャ・リングは戻しません")
                         .clicked()
                     {
@@ -611,6 +672,10 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target, bloc
             if !state.operation_view.key_editor_open {
                 cancel_capture(state);
             }
+        }
+        if let Target::Key(k) = target {
+            let cache = state.command_keymap();
+            key_status::draw_notices(ui, state, &cache.conflicts, *k);
         }
         for (title, kind, inputs, menu) in [
             (

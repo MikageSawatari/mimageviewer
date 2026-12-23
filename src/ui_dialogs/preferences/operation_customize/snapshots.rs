@@ -100,6 +100,17 @@ impl OperationCustomizeSnapshot {
                     false,
                 ));
             }
+            "conflict" => {
+                state.operation_view.input_filter = 5;
+                state
+                    .settings
+                    .keymap
+                    .set_override_chords(KeyAction::GridCopyFiles, vec![Chord::key(KeyName::F13)]);
+                state
+                    .settings
+                    .keymap
+                    .set_override_chords(KeyAction::GridCopyPath, vec![Chord::key(KeyName::F13)]);
+            }
             "behavior" => {
                 state.operation_tab = OperationCustomizeTab::Settings;
             }

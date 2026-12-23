@@ -664,6 +664,20 @@ fn keyboard(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
     };
     ui.strong("このキーに入っている操作 (すべて)");
     for action in controls::actions_for_chord(&cache.keymap, chord, None) {
+        for n in key_status::notices(&cache.conflicts, action)
+            .into_iter()
+            .filter(|n| n.chord == chord)
+        {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!(
+                    "重なり: {} {}",
+                    controls::binding_conflict_kind_label(n.kind),
+                    n.label
+                ),
+            )
+            .on_hover_text(controls::binding_conflict_kind_help(n.kind));
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label(format!(
                 "{} / {}",
@@ -692,7 +706,10 @@ fn keyboard(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
     ui.strong("キーに追加する操作");
     if let Some(action) = candidates::draw_keys(ui, state) {
         let mut chords = cache.keymap.effective_chords(action);
-        if !chords.contains(&chord) && chords.len() < 3 {
+        // Trigger-specific restrictions are checked by the live editor rather
+        // than writing an invalid override from the candidate list.
+        let valid = crate::keymap::parse_chord_for_action(action, &chord.display_name()).is_ok();
+        if !chords.contains(&chord) && chords.len() < 3 && valid {
             chords.push(chord);
             state.settings.keymap.set_override_chords(action, chords);
         } else if !chords.contains(&chord) {
