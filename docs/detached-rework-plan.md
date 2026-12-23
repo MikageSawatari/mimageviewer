@@ -1464,6 +1464,80 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-24: §1.1259 準備中の別ウィンドウの書庫変換窓 (構造的修正に合意、テスト・実機確認済み。パスワードの窓の実機は未確認)
+
+範囲は殻の Esc の判定（後述）と、`App::service_mounted_document_open_dialogs` に書庫変換の描画を加え、
+本文側の個別呼び出しを削る2行の製品コード変更。mounted context の文書 open の窓
+（書庫変換・EPUB 変換・PDF password）を、本文の有無によらない同じ入口で描く。
+準備中の loading shell / holdover と backstop は既にこの入口を呼ぶが、書庫だけが
+本文の `fullscreen_idx` に依存していたため、所有 viewport に窓が描かれなかった。
+描画責任の欠落を既存の共通境界で直すもので、症状パッチを加える変更ではない。
+構造的修正であることに、設計担当 (ClaudeCode) と Astra の独立レビューが合意した
+（2026-12-24、`1dce4d4ae` の差分に対する AGREE。agy の第3の意見も ACCEPT）。
+
+レビューの指摘で、loading shell と holdover の Esc の判定を `dialog_escape_pressed` に揃えた。
+殻は Esc を直接読んでいたため、窓の中のパスワード欄で IME の変換を取り消す Esc でも、
+開く要求を別ウィンドウごと取り消し得た（PDF password の窓では以前からある経路）。
+判定を共通の1つに揃えるだけで、OS の × と、窓が無いときの Esc の動きは変わらない。
+Astra の再確認（2026-12-24、`8e24512ff`）は、この追加分も含めて AGREE、製品コードへの指摘なし。
+残った指摘はテスト2件（backstop の前提と IME の frame をまたぐ状態）で、テスト側を直した。
+
+触れた viewport 経路は loading shell・holdover・backstop・非 embedded 本文からの
+mounted dialog 呼び出し。`archive_convert_dialog_viewport()` の所有 context 判定、
+`fullscreen_idx`・`embedded`・生存/描画済み述語の条件は変更しない。
+ROOT の結果回収 `service_archive_convert` と既存の ROOT 直接描画は維持する。
+書庫変換は App に一つのままで、`ContextAsyncOwner` への登録、新しい状態・bool・
+Option・pending、遅延・再試行・追加 repaint・reset・fallback は加えない。
+既存のモーダル受付で組み合わせを制限し、取消の新しい調停機構も作らない。
+
+静的な呼び出し監査: loading shell / holdover は分岐末尾で return、本文は
+`fullscreen_idx` がある場合の `!embedded` 内、backstop は同 frame 描画済みなら return。
+ROOT は通常の `render_main_conversion_dialogs` または early-return ごとの直接描画。
+`external_view_dialog.rs` の mounted 呼び出し2か所はテストで、直接描画と同 pass に
+重ねていない。描画先の不一致は既存の `archive_convert_dialog_viewport()` で除外する。
+
+`archive_modal_1078_tests.rs::section1259` に immediate viewport の描画先/回数、
+実際の detached open の確認/変換中/password/error、確認・取消ボタン、shell の
+Esc/viewport close と dialog 自身の×、主一覧と履歴の保持、二重終端、主/別窓の受付競合と再受付、
+本文ありの主/別窓 modal の回帰を追加した。worker transport と段階だけを固定し、
+実際の要求 owner と既存の終端を使う。描画回数は Window の source label を数え、
+loading canvas のパス表示では成功しない形にした。
+メインの入力の持ち主も検査する。変換の窓が描かれる viewport と `modal_dialog_block_reason()` の
+`archive_convert` が同時に成り立ち、終わると両方なくなること、別ウィンドウが書庫・EPUB・PDF password の
+どの窓を持つときも、メインの矢印キー・ダブルクリックで開く操作・新しい open が同じように止まることを見る。
+メインの入力の規則は変えていない。
+
+直す前の版の実機の観測（サブ PC2、2026-12-24、master `2e8a711ad` の exe）: 「複数ウィンドウ」で
+未変換の 7z を開くと、確認・変換中・エラーの窓は別ウィンドウにもメインにも出ず「読込中...」のまま。
+Esc と × で閉じられた。その間もメインの1回クリックの選択は効き、ダブルクリックと矢印キーは効かなかった。
+ログは `all keyboard input is now held by a dialog: archive_convert`。パスワードの窓は試していない。
+
+直した版の実機の観測（サブ PC2、2026-12-24、`c16f43d2e` の exe、v660-m）: 「複数ウィンドウ」で未変換の 7z を開くと、
+確認・変換中・エラーの窓が別ウィンドウの中に1つ出て、メインには出なかった。確認の窓の「キャンセル」、Esc、別ウィンドウの ×、
+「変換して開く」、エラーの「閉じる」がどれも効き、変換後は同じ別ウィンドウで本が開いた。閉じた後の6回とも、メインの
+クリックの選択と矢印キーが効いた。窓が出ている間のメインは、1回クリックで選べ、ダブルクリックでは何も開かない（前回と同じ）。
+見ていないこと: 変換中の「キャンセル」、「次回から表示しない」、別ウィンドウを複数開いた場合、フル機能ウィンドウ、
+窓が出ている間のメインの矢印キー、パスワードの窓（IME の変換を取り消す Esc を含む）。
+
+テスト（2026-12-24）: 下の filter 1,477 件（GPU 以外、`f33bd7366`）は 1,475 件成功、残る2件は検査側の前提の不備
+（本文の入力記録の登録漏れ、ページも holdover も無い窓を backstop に描かせていた）で、直した `fff058695` で
+`section1259` の6件がすべて成功。GPU の22件も成功。製品コードは `722722bce` から同じ。
+変異はサブ PC で2本。描画を本文だけに戻すと描画の4件が「最初の frame に窓が無い」で落ち、殻の Esc を直接読みに
+戻すと IME の Esc の検査が落ちる。
+backstop は、ページも holdover も無い窓では何も描かずに戻る（既存の仕様、変更なし）。準備中の窓に変換の窓を
+描くのは loading shell / holdover である。
+関連 nextest filter は `test(section1259) | test(section1078) | test(section1463) | test(section1936)`。
+
+更新履歴の案（v6.6 に入る場合。文面は公開前に利用者が確認する）:
+
+- 「ビューワモード」が「複数ウィンドウ」のとき、7z・LZH・ソリッド圧縮の RAR など変換が必要な書庫を開くと、変換の確認・進み具合・パスワード入力・エラーの画面が出ず、別ウィンドウが「読込中...」のままになることがあった問題を修正しました。どの画面も、開いた別ウィンドウの中に表示します。
+- 複数ウィンドウで開く途中のパスワード入力欄（書庫・PDF）で、日本語入力の変換を <kbd>Esc</kbd> で取り消すと、別ウィンドウごと閉じることがある問題を修正しました。
+
+マニュアルの直しは不要と判断した。`books.html`「書庫の中の本を読む」と `tut-archive.html` は、変換中の進み具合と
+取消、パスワードとエラーの確認を表示すると既に書いており、直した動きがその説明に合う。変換の画面が出る場所を
+ウィンドウの種類で分けた説明や、この問題を書いた `known-issues.html` の項目は無い。
+パスワード欄の件はコードの読みとレビューの指摘で、実機で起きたという報告は無い。
+
 ### 2026-12-23: §1.1247 動画タッチ中の静止マウス通知 (実機未確認・レビュー待ち)
 
 正本 `video-touch-pointer-1247-plan.md` §3 に従い、共用の動画 overlay の MouseMove 入口と

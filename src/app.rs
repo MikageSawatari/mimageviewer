@@ -48729,6 +48729,7 @@ impl App {
     }
 
     pub(crate) fn service_mounted_document_open_dialogs(&mut self, ctx: &egui::Context) {
+        self.show_archive_convert_dialog(ctx);
         #[cfg(windows)]
         {
             for owner in [

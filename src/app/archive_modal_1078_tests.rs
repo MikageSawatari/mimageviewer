@@ -8,6 +8,738 @@ use crate::ui_dialogs::archive_convert::{
     ArchiveConvertMsg, ArchiveConvertProgressShared, ArchiveScanOutcome,
 };
 
+#[cfg(windows)]
+mod section1259 {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    type Paint = Vec<(String, egui::Pos2)>;
+
+    fn text(shapes: &[egui::epaint::ClippedShape]) -> Paint {
+        fn visit(shape: &egui::Shape, out: &mut Paint) {
+            match shape {
+                egui::Shape::Text(s) => {
+                    out.push((s.galley.text().to_owned(), s.pos + s.galley.size() * 0.5))
+                }
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        visit(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for shape in shapes {
+            visit(&shape.shape, &mut out);
+        }
+        out
+    }
+
+    fn close_icon(shape: &egui::Shape, window: egui::Rect) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| close_icon(s, window)),
+            egui::Shape::LineSegment { points, .. } => {
+                let delta = points[1] - points[0];
+                let center = points[0] + delta * 0.5;
+                // Locate the actual diagonal painted by egui's title-bar close button.
+                // Do not guess a click position from a fixed window size.
+                (delta.x > 4.0
+                    && (delta.x - delta.y).abs() < 0.1
+                    && center.x > window.right() - 40.0
+                    && center.y < window.top() + 40.0
+                    && window.contains(center))
+                .then_some(center)
+            }
+            _ => None,
+        }
+    }
+
+    struct Viewports {
+        ctx: egui::Context,
+        input: Rc<RefCell<(Vec<egui::Event>, bool)>>,
+        paint: Rc<RefCell<Vec<(egui::ViewportId, Paint)>>>,
+    }
+
+    impl Viewports {
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            ctx.set_embed_viewports(false);
+            ctx.options_mut(|options| options.max_passes = 1.try_into().unwrap());
+            crate::ui_fonts::configure_fonts(&ctx);
+            crate::ime_focus::install_ime_input_policy(&ctx);
+            crate::ui_fullscreen::install_fs_navigator_input_tracking(&ctx);
+            let input = Rc::new(RefCell::new((Vec::new(), false)));
+            let paint = Rc::new(RefCell::new(Vec::new()));
+            let events = input.clone();
+            let capture = paint.clone();
+            egui::Context::set_immediate_viewport_renderer(move |ctx, mut child| {
+                let (events, close) = events.borrow().clone();
+                let mut raw = egui::RawInput {
+                    viewport_id: child.ids.this,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1093.0, 614.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                raw.viewports.insert(
+                    child.ids.this,
+                    egui::ViewportInfo {
+                        parent: Some(egui::ViewportId::ROOT),
+                        events: if close {
+                            vec![egui::ViewportEvent::Close]
+                        } else {
+                            vec![]
+                        },
+                        ..Default::default()
+                    },
+                );
+                // Areas belong to the viewport being run: read the dialog before the pass ends
+                // and egui restores the parent viewport.
+                let mut window = None;
+                let output = crate::test_ui::headless_paint_output(ctx.run_ui(raw, |ui| {
+                    (child.viewport_ui_cb)(ui);
+                    window = ui
+                        .ctx()
+                        .memory(|m| m.area_rect(egui::Id::unique("archive_convert_dialog")));
+                }));
+                let mut painted = text(&output.shapes);
+                if let Some(window) = window {
+                    painted.push(("dialog-window".into(), window.min));
+                    if let Some(pos) = output
+                        .shapes
+                        .iter()
+                        .find_map(|s| close_icon(&s.shape, window))
+                    {
+                        painted.push(("dialog-x".into(), pos));
+                    }
+                }
+                capture.borrow_mut().push((child.ids.this, painted));
+                output.drop_without_applying_deltas();
+            });
+            Self { ctx, input, paint }
+        }
+
+        fn frame(&self, app: &mut App) -> Paint {
+            self.run_frame(app, true)
+        }
+
+        /// `viewer_updated: false` leaves the detached host to the end-of-frame backstop.
+        fn run_frame(&self, app: &mut App, viewer_updated: bool) -> Paint {
+            // Like the native host, keep listing the children that are still open: the IME plugin
+            // drops the composition of a viewport missing from ROOT's input.
+            let viewports = std::iter::once(egui::ViewportId::ROOT)
+                .chain(self.paint.borrow().iter().map(|(id, _)| *id))
+                .map(|id| {
+                    let parent = (id != egui::ViewportId::ROOT).then_some(egui::ViewportId::ROOT);
+                    (
+                        id,
+                        egui::ViewportInfo {
+                            parent,
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect();
+            self.paint.borrow_mut().clear();
+            app.frame_counter += 1;
+            let output = crate::test_ui::headless_paint_output(self.ctx.run_pass(
+                egui::RawInput {
+                    viewports,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1093.0, 614.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    // ROOT remains responsible for servicing workers, not this mounted draw.
+                    if viewer_updated {
+                        ctx.root_ui(|ui| {
+                            app.update_active_viewer_context(ui, None);
+                        });
+                    }
+                    app.render_active_detached_viewport_backstop(ctx);
+                    app.show_archive_convert_dialog(ctx);
+                },
+            ));
+            let root = text(&output.shapes);
+            output.drop_without_applying_deltas();
+            root
+        }
+
+        fn assert_owner(&self, app: &mut App, owner: egui::ViewportId) {
+            self.frame(app); // establish Window geometry
+            // egui hides a new Window during its sizing pass, so the first frame (the loading
+            // shell) is checked by the Window itself instead of its text.
+            for (id, paint) in self.paint.borrow().iter() {
+                assert_eq!(
+                    paint.iter().any(|(s, _)| s == "dialog-window"),
+                    *id == owner,
+                    "first frame {id:?}"
+                );
+            }
+            let root = self.frame(app);
+            self.assert_painted_once(root, owner);
+            // The dialog that holds the keyboard must be the one painted in `owner`.
+            assert_eq!(app.modal_dialog_block_reason(), Some("archive_convert"));
+        }
+
+        fn assert_painted_once(&self, root: Paint, owner: egui::ViewportId) {
+            // The loading canvas also displays the full path. Count only the dialog's
+            // source label, so a placeholder cannot make the pre-fix code pass.
+            let count = |paint: &Paint| {
+                paint
+                    .iter()
+                    .filter(|(s, _)| {
+                        matches!(
+                            s.as_str(),
+                            "section1259.7z" | "ファイル: section1259.7z" | "入力: section1259.7z"
+                        )
+                    })
+                    .count()
+            };
+            assert_eq!(count(&root), usize::from(owner == egui::ViewportId::ROOT));
+            let paints = self.paint.borrow();
+            assert!(!paints.is_empty(), "exercise the actual immediate viewport");
+            for (id, paint) in paints.iter() {
+                assert_eq!(count(paint), usize::from(*id == owner), "{id:?}: {paint:?}");
+            }
+            assert_eq!(
+                paints.iter().filter(|(id, _)| *id == owner).count(),
+                usize::from(owner != egui::ViewportId::ROOT)
+            );
+        }
+
+        fn click(&self, app: &mut App, label: &str) {
+            self.frame(app);
+            let pos = self
+                .paint
+                .borrow()
+                .iter()
+                .flat_map(|(_, p)| p)
+                .find(|(s, _)| s.trim() == label)
+                .unwrap_or_else(|| panic!("missing {label}"))
+                .1;
+            for pressed in [true, false] {
+                self.input.borrow_mut().0 = vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ];
+                self.frame(app);
+            }
+            self.input.borrow_mut().0.clear();
+        }
+    }
+
+    fn escape() -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn phase(name: &str) -> ArchiveConvertPhase {
+        match name {
+            "confirm" => ArchiveConvertPhase::Confirm {
+                summary: crate::archive_converter::ArchiveImageSummary {
+                    image_count: 1,
+                    total_uncompressed_bytes: 1,
+                    nested_archive_count: 0,
+                },
+            },
+            "converting" => ArchiveConvertPhase::Converting {
+                progress: Arc::new(ArchiveConvertProgressShared::new()),
+            },
+            "password" => ArchiveConvertPhase::PasswordRequired {
+                message: None,
+                resume: crate::ui_dialogs::archive_convert::ArchivePasswordResume::Scan,
+            },
+            "error" => ArchiveConvertPhase::Error {
+                message: "fixture error".into(),
+            },
+            _ => unreachable!(),
+        }
+    }
+
+    fn grid(app: &mut App, source: PathBuf) {
+        app.items = vec![GridItem::ConvertibleArchive {
+            path: source,
+            format: ArchiveFormat::SevenZ,
+        }];
+        app.visible_indices = vec![0];
+        app.thumbnails = vec![ThumbnailState::Pending];
+        app.image_metas = vec![None];
+        app.selected = Some(0);
+        app.settings.detached_viewer_open_images_in_window = true;
+    }
+
+    fn open(app: &mut App, ctx: &egui::Context) -> DetachedGridArchiveOpenRequestOwner {
+        assert!(app.open_grid_item_in_detached_book_context_with_auto_fullscreen(ctx, 0, false));
+        app.settle_open_path_classification_for_test();
+        let state = app
+            .archive_convert
+            .as_mut()
+            .expect("real detached open starts conversion");
+        // Keep the actual completion/request; replace only the worker transport.
+        state.cancel.store(true, Ordering::Relaxed);
+        state.cancel = Arc::new(AtomicBool::new(false));
+        let (_tx, rx) = mpsc::channel();
+        state.rx = rx;
+        state.allow_direct_read = false;
+        state.suppress_confirm = false;
+        state.phase = phase("confirm");
+        let owner = state
+            .completion
+            .detached_grid_archive_owner()
+            .unwrap()
+            .clone();
+        app.with_active_viewer_context(|viewer| assert!(viewer.fullscreen_idx.is_none()))
+            .unwrap();
+        owner
+    }
+
+    fn body(app: &mut App, ctx: &egui::Context) {
+        app.with_active_viewer_context(|viewer| {
+            viewer.items = vec![GridItem::Image(PathBuf::from("C:/section1259-page.jpg"))];
+            viewer.visible_indices = vec![0];
+            viewer.thumbnails = vec![ThumbnailState::Failed];
+            viewer.image_metas = vec![None];
+            viewer.fullscreen_idx = Some(0);
+            crate::app::source_texture_test_support::seed(viewer, ctx, 0);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn section1259_preparing_detached_draws_each_archive_phase_once_only_in_owner() {
+        std::thread::spawn(|| {
+            for name in ["confirm", "converting", "password", "error"] {
+                let mut app = setup_app_for_test();
+                let views = Viewports::new();
+                let source = app.tmp.path().join("section1259.7z");
+                std::fs::write(&source, b"7z fixture").unwrap();
+                grid(&mut app, source);
+                let owner = open(&mut app, &views.ctx);
+                app.archive_convert.as_mut().unwrap().phase = phase(name);
+                views.assert_owner(
+                    &mut app,
+                    App::detached_image_window_viewport_id(owner.lease.window_id),
+                );
+                app.with_active_viewer_context(|v| assert!(v.fullscreen_idx.is_none()))
+                    .unwrap();
+                // The backstop only keeps an existing host with content alive. Once a page is
+                // mounted and nothing drew the host this frame, it must draw the dialog too.
+                body(&mut app, &views.ctx);
+                app.set_detached_window_host_for_test(owner.lease.window_id, 0x1259);
+                assert!(!app.active_detached_session_waiting_for_first_host());
+                let root = views.run_frame(&mut app, false);
+                views.assert_painted_once(
+                    root,
+                    App::detached_image_window_viewport_id(owner.lease.window_id),
+                );
+            }
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn section1259_preparing_buttons_and_shell_escape_close_finish_once_preserving_main() {
+        std::thread::spawn(|| {
+            for (name, action) in [
+                ("confirm", "キャンセル"),
+                ("password", "キャンセル"),
+                ("error", "閉じる"),
+                ("confirm", "escape"),
+                ("password", "escape"),
+                ("converting", "escape"),
+                ("error", "escape"),
+                ("confirm", "x"),
+                ("password", "x"),
+                ("converting", "x"),
+                ("error", "x"),
+                ("confirm", "dialog-x"),
+                ("password", "dialog-x"),
+                ("converting", "dialog-x"),
+                ("error", "dialog-x"),
+            ] {
+                let mut app = setup_app_for_test();
+                let views = Viewports::new();
+                let source = app.tmp.path().join("section1259.7z");
+                std::fs::write(&source, b"7z fixture").unwrap();
+                grid(&mut app, source);
+                let before = (
+                    app.items.clone(),
+                    app.selected,
+                    app.items_generation,
+                    app.address.clone(),
+                );
+                let history = app.folder_nav_history_snapshot();
+                let owner = open(&mut app, &views.ctx);
+                app.archive_convert.as_mut().unwrap().phase = phase(name);
+                let cancel = app.archive_convert.as_ref().unwrap().cancel.clone();
+                views.assert_owner(
+                    &mut app,
+                    App::detached_image_window_viewport_id(owner.lease.window_id),
+                );
+                match action {
+                    "escape" => {
+                        views.input.borrow_mut().0 = vec![escape()];
+                        views.frame(&mut app);
+                    }
+                    "x" => {
+                        views.input.borrow_mut().1 = true;
+                        views.frame(&mut app);
+                    }
+                    label => views.click(&mut app, label),
+                }
+                assert!(cancel.load(Ordering::Relaxed));
+                assert!(app.archive_convert.is_none());
+                assert!(!app.document_open_modal_admission_blocked());
+                assert_eq!(app.modal_dialog_block_reason(), None);
+                assert!(app.grid_open_from_click_allowed());
+                assert!(app.active_viewer_context_id().is_none());
+                assert!(app.active_detached_session.is_none());
+                assert!(!app.detached_grid_archive_open_owner_is_current(&owner));
+                assert!(
+                    app.detached_window_manager
+                        .take_initial_open_terminal(owner.lease)
+                        .is_none()
+                );
+                let seq = app.detached_grid_archive_open_request_seq;
+                assert_eq!(seq, owner.request_id + 1, "one request terminal only");
+                assert!(!app.cancel_archive_convert_for_navigation("section1259_second_terminal"));
+                assert_eq!(app.detached_grid_archive_open_request_seq, seq);
+                assert_eq!(
+                    (
+                        app.items.clone(),
+                        app.selected,
+                        app.items_generation,
+                        app.address.clone()
+                    ),
+                    before
+                );
+                assert_eq!(app.folder_nav_back_stack, history.back_stack);
+                assert_eq!(app.folder_nav_forward_stack, history.forward_stack);
+            }
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// Escape that cancels an IME composition belongs to the text field, not to the window.
+    #[test]
+    fn section1259_preparing_shell_leaves_composing_escape_to_the_password_field() {
+        std::thread::spawn(|| {
+            // `settled` covers the holdover; the first frame of the host is the loading shell.
+            for (pdf, settled) in [(false, false), (false, true), (true, false), (true, true)] {
+                let mut app = setup_app_for_test();
+                let views = Viewports::new();
+                let source = app.tmp.path().join("section1259.7z");
+                std::fs::write(&source, b"7z fixture").unwrap();
+                grid(&mut app, source.clone());
+                if pdf {
+                    app.start_active_detached_loading_context(
+                        &views.ctx,
+                        None,
+                        DetachedSource::Book,
+                        source.clone(),
+                        |viewer, _| {
+                            viewer.pdf_password_request =
+                                Some(PdfPasswordRequest::legacy(source.with_extension("pdf")));
+                            DetachedLoadingContextInit::Continue
+                        },
+                    )
+                    .unwrap();
+                } else {
+                    open(&mut app, &views.ctx);
+                    app.archive_convert.as_mut().unwrap().phase = phase("password");
+                }
+                let reason = Some(if pdf {
+                    "pdf_password"
+                } else {
+                    "archive_convert"
+                });
+                if settled {
+                    views.frame(&mut app);
+                    views.frame(&mut app);
+                }
+                let preedit = egui::Event::Ime(egui::ImeEvent::Preedit {
+                    text: "未確定".into(),
+                    active_range_chars: None,
+                });
+                if settled {
+                    // The composition started on an earlier frame than its Escape.
+                    views.input.borrow_mut().0 = vec![preedit];
+                    views.frame(&mut app);
+                    views.input.borrow_mut().0 = vec![escape()];
+                } else {
+                    views.input.borrow_mut().0 = vec![preedit, escape()];
+                }
+                views.frame(&mut app);
+                assert!(!views.paint.borrow().is_empty());
+                assert!(app.active_viewer_context_id().is_some(), "{pdf} {settled}");
+                assert_eq!(app.modal_dialog_block_reason(), reason, "{pdf} {settled}");
+
+                views.input.borrow_mut().0 =
+                    vec![egui::Event::Ime(egui::ImeEvent::Commit(String::new()))];
+                views.frame(&mut app);
+                assert_eq!(app.modal_dialog_block_reason(), reason, "{pdf} {settled}");
+                views.input.borrow_mut().0 = vec![escape()];
+                views.frame(&mut app);
+                assert!(app.active_viewer_context_id().is_none(), "{pdf} {settled}");
+                assert_eq!(app.modal_dialog_block_reason(), None, "{pdf} {settled}");
+            }
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn section1259_preparing_confirm_button_starts_conversion() {
+        std::thread::spawn(|| {
+            let mut app = setup_app_for_test();
+            let views = Viewports::new();
+            let source = app.tmp.path().join("section1259.7z");
+            std::fs::write(&source, b"7z fixture").unwrap();
+            grid(&mut app, source);
+            let owner = open(&mut app, &views.ctx);
+            views.assert_owner(
+                &mut app,
+                App::detached_image_window_viewport_id(owner.lease.window_id),
+            );
+            views.click(&mut app, "変換して開く");
+            assert!(matches!(
+                app.archive_convert.as_ref().unwrap().phase,
+                ArchiveConvertPhase::Converting { .. }
+            ));
+            assert!(app.detached_grid_archive_open_owner_is_current(&owner));
+            assert!(app.document_open_modal_admission_blocked());
+            app.cancel_archive_convert_for_navigation("section1259_cleanup");
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// One ArrowRight through the ordinary main-grid handler, starting from the first item.
+    fn main_right_arrow_moves(app: &mut App) -> bool {
+        app.selected = Some(0);
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::ArrowRight,
+                physical_key: Some(egui::Key::ArrowRight),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        raw.viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .focused = Some(true);
+        ctx.begin_pass(raw);
+        assert!(app.handle_keyboard(&ctx).is_none());
+        ctx.end_pass().drop_without_applying_deltas();
+        app.selected != Some(0)
+    }
+
+    /// The main list must react the same way whichever document dialog a detached window owns.
+    #[test]
+    fn section1259_main_input_matches_epub_and_pdf_dialogs_in_a_detached_window() {
+        std::thread::spawn(|| {
+            for reason in ["archive_convert", "epub_convert", "pdf_password"] {
+                let _input_guard = crate::key_input::lock_test_input();
+                let mut app = setup_app_for_test();
+                let source = app.tmp.path().join("section1259.7z");
+                std::fs::write(&source, b"7z fixture").unwrap();
+                let other = app.tmp.path().join("section1259-other.7z");
+                std::fs::write(&other, b"7z fixture").unwrap();
+                grid(&mut app, source.clone());
+                app.items.push(GridItem::ConvertibleArchive {
+                    path: other,
+                    format: ArchiveFormat::SevenZ,
+                });
+                app.visible_indices = vec![0, 1];
+                app.thumbnails.push(ThumbnailState::Pending);
+                app.image_metas.push(None);
+                // Control: the same key moves the selection while no dialog is open.
+                assert_eq!(app.modal_dialog_block_reason(), None);
+                assert!(app.grid_open_from_click_allowed());
+                assert!(main_right_arrow_moves(&mut app), "{reason}: control");
+                app.selected = Some(0);
+
+                if reason == "archive_convert" {
+                    open(&mut app, &egui::Context::default());
+                } else {
+                    app.build_active_context_for_test(
+                        Some(1259),
+                        DetachedSource::Book,
+                        |viewer| {
+                            viewer.viewer_presentation = ViewerPresentation::DetachedWindow;
+                            if reason == "epub_convert" {
+                                let mut state =
+                                    crate::ui_dialogs::epub_convert::EpubConvertState::completed_for_test(
+                                        source.with_extension("epub"),
+                                        OpenRequestOwner::Navigation,
+                                        crate::epub_cache::PublishOutcome::Published,
+                                        viewer.top_level_grid_view.generation(),
+                                        viewer.smart_folder_transition_sequence,
+                                        StartupListIntent::ExplicitList,
+                                    );
+                                state.phase =
+                                    crate::ui_dialogs::epub_convert::EpubConvertPhase::Error(
+                                        "fixture error".into(),
+                                    );
+                                viewer.epub_convert = Some(state);
+                            } else {
+                                viewer.pdf_password_request = Some(PdfPasswordRequest::legacy(
+                                    source.with_extension("pdf"),
+                                ));
+                            }
+                        },
+                    );
+                    // The owner is the detached window, not the main list.
+                    assert!(app.epub_convert.is_none() && app.pdf_password_request.is_none());
+                }
+
+                assert_eq!(app.modal_dialog_block_reason(), Some(reason));
+                app.note_modal_block_transition();
+                assert_eq!(app.modal_block_reason_logged, Some(reason));
+                // A double click opens nothing, a new open is refused, and the arrow is held.
+                assert!(!app.grid_open_from_click_allowed(), "{reason}");
+                assert!(app.document_open_modal_admission_blocked(), "{reason}");
+                assert!(!main_right_arrow_moves(&mut app), "{reason}");
+
+                match reason {
+                    "archive_convert" => {
+                        app.cancel_archive_convert_for_navigation("section1259_release_input");
+                    }
+                    "epub_convert" => {
+                        app.with_active_viewer_context(|viewer| viewer.epub_convert = None)
+                            .unwrap();
+                    }
+                    _ => assert!(app.cancel_pdf_password_dialog_request()),
+                }
+                app.note_modal_block_transition();
+                assert_eq!(app.modal_block_reason_logged, None);
+                assert!(app.grid_open_from_click_allowed(), "{reason}");
+                assert!(main_right_arrow_moves(&mut app), "{reason}: released");
+            }
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn section1259_main_and_detached_modal_admission_and_body_routing() {
+        std::thread::spawn(|| {
+            for main_first in [false, true] {
+                let mut app = setup_app_for_test();
+                let views = Viewports::new();
+                let source = app.tmp.path().join("section1259.7z");
+                std::fs::write(&source, b"7z fixture").unwrap();
+                grid(&mut app, source.clone());
+                let window_id = if main_first {
+                    // An unrelated preparing viewer must not steal main's conversion modal.
+                    let window_id = app
+                        .start_active_detached_loading_context(
+                            &views.ctx,
+                            None,
+                            DetachedSource::Book,
+                            source.clone(),
+                            |_, _| DetachedLoadingContextInit::Continue,
+                        )
+                        .unwrap();
+                    assert!(app.request_archive_convert(
+                        source.clone(),
+                        ArchiveFormat::SevenZ,
+                        false,
+                        StartupListIntent::ExplicitList
+                    ));
+                    let state = app.archive_convert.as_mut().unwrap();
+                    state.cancel.store(true, Ordering::Relaxed);
+                    state.cancel = Arc::new(AtomicBool::new(false));
+                    let (_tx, rx) = mpsc::channel();
+                    state.rx = rx;
+                    state.phase = phase("confirm");
+                    window_id
+                } else {
+                    open(&mut app, &views.ctx).lease.window_id
+                };
+                let destination = if main_first {
+                    egui::ViewportId::ROOT
+                } else {
+                    App::detached_image_window_viewport_id(window_id)
+                };
+                views.assert_owner(&mut app, destination);
+                let seq = app.detached_grid_archive_open_request_seq;
+                assert_eq!(
+                    app.open_grid_item_in_detached_book_context_with_admission(
+                        &views.ctx, 0, false
+                    )
+                    .admission,
+                    ActionAdmission::Rejected
+                );
+                assert_eq!(app.detached_grid_archive_open_request_seq, seq);
+                let context = app.archive_convert.as_ref().unwrap().completion.context();
+                let cancel = app.archive_convert.as_ref().unwrap().cancel.clone();
+                assert!(!app.request_archive_convert(
+                    source.clone(),
+                    ArchiveFormat::SevenZ,
+                    false,
+                    StartupListIntent::ExplicitList
+                ));
+                assert_eq!(
+                    app.archive_convert.as_ref().unwrap().completion.context(),
+                    context
+                );
+                assert!(Arc::ptr_eq(
+                    &cancel,
+                    &app.archive_convert.as_ref().unwrap().cancel
+                ));
+                assert!(!cancel.load(Ordering::Relaxed));
+                body(&mut app, &views.ctx);
+                for name in ["confirm", "converting", "password", "error"] {
+                    app.archive_convert.as_mut().unwrap().phase = phase(name);
+                    views.assert_owner(&mut app, destination);
+                }
+                app.cancel_archive_convert_for_navigation("section1259_release_modal");
+                assert!(!app.document_open_modal_admission_blocked());
+                // Both previously refused entry points can be used once the modal releases.
+                assert!(app.request_archive_convert(
+                    source,
+                    ArchiveFormat::SevenZ,
+                    false,
+                    StartupListIntent::ExplicitList
+                ));
+                app.cancel_archive_convert_for_navigation("section1259_release_main");
+                let reopened = open(&mut app, &views.ctx);
+                views.assert_owner(
+                    &mut app,
+                    App::detached_image_window_viewport_id(reopened.lease.window_id),
+                );
+                app.cancel_archive_convert_for_navigation("section1259_cleanup_reopened");
+            }
+        })
+        .join()
+        .unwrap();
+    }
+}
+
 pub(super) fn visible_archive_for_refusal_diagnostics(app: &mut App) -> Arc<AtomicBool> {
     let cancel = hidden_rar_scan(app);
     app.archive_convert.as_mut().unwrap().phase = ArchiveConvertPhase::Converting {
