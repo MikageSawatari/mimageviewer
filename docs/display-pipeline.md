@@ -245,6 +245,14 @@ Blankはsource/readinessを持たず、補助はNavigation/resume/exportの実�
 表示済みepisodeの許可を新規要求へ流用せず、UIのI/Oや別許可ownerは増やさない（紙めくり計画§26.18）。
 Checking/Hiddenはcached processed/raw/thumbnail/holdoverからもtexture選択・paint・transform/hit・読了traceへ渡さない。
 連結の測定extentと画像許可を分離し、bounded cacheの既知寸法だけで未許可画像を復活させない。
+同じunitの配置寸法は許可の有無で変えない (§1.1235)。回転・トリム・フィット前の寸法は
+`continuous_page_layout_source_size` だけが決め、可視時の配置と、退出後に使う記憶の両方がこれを使う。
+寸法不明も不明のまま記憶し、使う時点のfallbackで置く。許可の要らない画像フォルダのページも
+`PageIdentity` で記憶する。指定倍率で測った記憶はほかのフィットと混ぜず、確定済みの指定倍率参照は
+可視・不可視とも `continuous_confirmed_reference_base` から引く。寸法が食い違うと可視集合が
+往復して決まらず、描く前に戻り続けて全面が黒くなる。
+記憶を書くのは `permitted_continuous_reading_layout` の可視要求だけで、別ウィンドウの凍結用配置は書かない。
+画面外unitの照合は先頭indexの小集合で飛ばし、全ページのパスを毎フレーム正規化しない。
 scroll/reanchor/resizeで探索を更新しても、画面に残るoccurrenceの許可とChecking要求は保持する。
 測定された可視要求との差分だけで退出を破棄・新入場を照合し、cached画像も継続描画する。
 類似候補の長押しプレビューは、Single/Spread/連結それぞれの許可済み表示を一時的に置き換える。
