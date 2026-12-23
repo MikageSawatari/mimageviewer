@@ -3135,11 +3135,66 @@ fn deserialize_assignment_screens<'de, D: serde::Deserializer<'de>>(
         .flatten()
         .filter_map(|(name, value)| {
             crate::keymap::OperationScreenId::from_name(name)?;
-            serde_json::from_value(value.clone())
-                .ok()
-                .map(|screen| (name.clone(), screen))
+            let Some(fields) = value.as_object() else {
+                log::warn!("Invalid assignment: {}.screen", name);
+                return None;
+            };
+            let mut screen = crate::assigned_route::ScreenAssignments::default();
+            for (field, target) in [
+                ("back", &mut screen.back),
+                ("forward", &mut screen.forward),
+                ("middle", &mut screen.middle),
+            ] {
+                if let Some(value) = fields.get(field) {
+                    *target =
+                        read_assignment_field::<Option<RingActionId>>(name, field, value).flatten();
+                }
+            }
+            if let Some(value) = fields.get("gestures") {
+                if let Some(rows) = value.as_array() {
+                    for (index, row) in rows.iter().enumerate() {
+                        if let Some(binding) =
+                            read_assignment_field(name, &format!("gestures[{index}]"), row)
+                        {
+                            screen.gestures.push(binding);
+                        }
+                    }
+                } else {
+                    log::warn!("Invalid assignment: {}.gestures", name);
+                }
+            }
+            if let Some(value) = fields.get("ring") {
+                if let Some(directions) = value.as_object() {
+                    for &direction in RingDirection::all() {
+                        let field = crate::assigned_route::direction_name(direction);
+                        if let Some(value) = directions.get(field) {
+                            if let Some(action) =
+                                read_assignment_field(name, &format!("ring.{field}"), value)
+                            {
+                                screen.ring.insert(field.to_owned(), action);
+                            }
+                        }
+                    }
+                } else {
+                    log::warn!("Invalid assignment: {}.ring", name);
+                }
+            }
+            (!screen.is_empty()).then_some((name.clone(), screen))
         })
         .collect())
+}
+fn read_assignment_field<T: serde::de::DeserializeOwned>(
+    screen: &str,
+    field: &str,
+    value: &serde_json::Value,
+) -> Option<T> {
+    match serde_json::from_value(value.clone()) {
+        Ok(parsed) => Some(parsed),
+        Err(_) => {
+            log::warn!("Invalid assignment: {}.{}", screen, field);
+            None
+        }
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RingShortcutSettings {

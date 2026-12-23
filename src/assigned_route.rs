@@ -40,6 +40,7 @@ pub enum Condition {
     Always,
     Animation,
     VideoOnly,
+    VideoFile,
     MusicOnly,
 }
 impl Condition {
@@ -49,6 +50,7 @@ impl Condition {
             Self::Animation => "アニメーション画像のとき",
             Self::MusicOnly => "音楽のとき (動画では使えません)",
             Self::VideoOnly => "動画のとき (音楽では使えません)",
+            Self::VideoFile => "動画ファイルのとき",
         }
     }
 }
@@ -989,14 +991,17 @@ fn route_for(
         Ok(Route {
             kind,
             connection: connection(screen, input, kind),
-            condition: if screen == Screen::Video
+            condition: if screen == Screen::Video && action == &RingActionId::VideoExternalPlayer {
+                Condition::VideoFile
+            } else if screen == Screen::Video
                 && matches!(
                     action,
                     RingActionId::VideoCapture
                         | RingActionId::PinRepresentativeThumb
                         | RingActionId::VideoTileMode
                         | RingActionId::AddToBook
-                ) {
+                )
+            {
                 Condition::VideoOnly
             } else {
                 Condition::Always
@@ -1049,6 +1054,13 @@ fn route_for(
 fn key_condition(key: KeyAction, screen: Screen) -> Condition {
     if screen == Screen::Video && key == KeyAction::UndoLastAction {
         Condition::MusicOnly
+    } else if screen == Screen::Video
+        && matches!(
+            key,
+            KeyAction::VideoExternalPlayer | KeyAction::VideoToggleAudioMode
+        )
+    {
+        Condition::VideoFile
     } else if screen == Screen::Image && matches!(key, KeyAction::VideoPlayPause) {
         Condition::Animation
     } else if screen == Screen::Video
@@ -1070,6 +1082,19 @@ fn key_condition(key: KeyAction, screen: Screen) -> Condition {
                 | KeyAction::VideoSeekStripNone
                 | KeyAction::VideoSeekStripThumbnails
                 | KeyAction::VideoSeekStripWaveform
+                | KeyAction::FsDisplayMirrorToggle
+                | KeyAction::FsPanorama
+                | KeyAction::FsPanoramaProjection
+                | KeyAction::VideoAdjustSlot1
+                | KeyAction::VideoAdjustSlot2
+                | KeyAction::VideoAdjustSlot3
+                | KeyAction::VideoAdjustSlot4
+                | KeyAction::VideoAdjustSlot5
+                | KeyAction::VideoAdjustSlot6
+                | KeyAction::VideoAdjustSlot7
+                | KeyAction::VideoAdjustSlot8
+                | KeyAction::VideoAdjustSlot9
+                | KeyAction::VideoAdjustSlot10
         )
     {
         Condition::VideoOnly
@@ -1567,14 +1592,30 @@ pub fn resolve(
     ResolvedAssignment { action, source }
 }
 pub(crate) fn edit_common_action(action: RingActionId) -> Result<RingActionId, Unavailable> {
+    if let RingActionId::Key(key) = &action {
+        if key.trigger() != KeyTrigger::Press {
+            return Err(Unavailable::Hold);
+        }
+    }
     let action = canonical(action, Screen::Image, AssignmentInput::Gesture);
+    if matches!(
+        action,
+        RingActionId::QuitApplication
+            | RingActionId::CloseMainWindow
+            | RingActionId::ImageFitModeCycle
+    ) {
+        return Err(Unavailable::EditingSafety);
+    }
+    if matches!(action, RingActionId::Unknown(_)) {
+        return Err(Unavailable::Unknown);
+    }
     if matches!(action, RingActionId::Key(_)) {
         return Err(Unavailable::EditCommon);
     }
     if action.is_valid_for_right_drag_context(RightDragContext::EditMode) {
         Ok(action)
     } else {
-        Err(Unavailable::WrongScreen(Screen::Erase))
+        Err(Unavailable::EditCommon)
     }
 }
 pub(crate) fn canonicalize_assignments(settings: &mut RingShortcutSettings, opened: &[Screen]) {

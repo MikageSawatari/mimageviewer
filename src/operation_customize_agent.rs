@@ -1155,6 +1155,21 @@ fn get_operations_with_screens(
                     let inputs = Slot::all_with_screens(opened)
                         .into_iter()
                         .filter(|slot| {
+                            if matches!(slot, Slot::Gesture(RightDragContext::EditMode))
+                                && opened.iter().any(|s| s.is_edit())
+                            {
+                                return assigned_route::edit_common_action(RingActionId::Key(
+                                    action,
+                                ))
+                                .is_ok_and(|canonical| {
+                                    bundle
+                                        .ring_shortcuts
+                                        .mouse_gestures_edit
+                                        .bindings
+                                        .iter()
+                                        .any(|b| b.action == canonical)
+                                });
+                            }
                             if let Some((s, i)) = slot.assignment()
                                 && opened.contains(&s)
                             {
@@ -1348,6 +1363,39 @@ mod tests;
 #[cfg(test)]
 mod input_assignment_1212_agent {
     use super::*;
+    #[test]
+    fn input_assignment_1212_edit_common_reverse_lookup() {
+        let open = [OperationScreenId::Text];
+        let before = OperationCustomizeBundle::defaults();
+        let edit: OperationEdits = serde_json::from_value(
+            json!({"inputs":{"gesture.edit":[{"pattern":"U","action":"key:FsJumpFirst"}]}}),
+        )
+        .unwrap();
+        let (mut after, _) = prepare_edits_with_screens(&before, &edit, &open).unwrap();
+        assert_eq!(
+            after.ring_shortcuts.mouse_gestures_edit.bindings[0].action,
+            RingActionId::ImageHome
+        );
+        let inputs =
+            |bundle: &OperationCustomizeBundle, key: &str, opened: &[OperationScreenId]| {
+                let query: OperationsQuery =
+                    serde_json::from_value(json!({"view":"keys","actions":[key]})).unwrap();
+                get_operations_with_screens(bundle, &query, opened)
+                    .unwrap()
+                    .items
+                    .into_iter()
+                    .find_map(|row| match row {
+                        PageRow::Value(OperationRow::Key(row)) => Some(row.inputs),
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+        assert!(inputs(&after, "FsJumpFirst", &open).contains(&"gesture.edit".to_string()));
+        assert!(!inputs(&after, "FsJumpFirst", &[]).contains(&"gesture.edit".to_string()));
+        after.ring_shortcuts.mouse_gestures_edit.bindings[0].action = RingActionId::ImageZoomMode;
+        assert!(!inputs(&after, "FsZoomMode", &open).contains(&"gesture.edit".to_string()));
+        assert!(inputs(&after, "FsZoomMode", &[]).contains(&"gesture.edit".to_string()));
+    }
     #[test]
     fn input_assignment_1212_ai_end_to_end() {
         let b = OperationCustomizeBundle::defaults();
