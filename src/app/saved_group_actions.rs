@@ -252,6 +252,8 @@ impl App {
         let include_convertible = !self.settings.archive_file_handling_ignores_convertible();
         let include_epub = !self.settings.epub_file_handling_ignores_epub();
         let show_hidden = self.settings.show_hidden_files;
+        let books_root = self.settings.book_root.clone();
+        let file_type_visibility = self.settings.file_type_visibility.clone();
         let (sender, receiver) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
@@ -259,11 +261,16 @@ impl App {
         std::thread::Builder::new()
             .name("saved-book-open-scan".into())
             .spawn(move || {
-                let result = super::folder_scan::scan_directory_with_convertible_archives_cancel(
+                let result = super::folder_scan::scan_directory_with_filename_policy_cancel(
                     &worker_path,
                     include_convertible,
                     include_epub,
                     show_hidden,
+                    &file_type_visibility,
+                    super::folder_scan::FolderFilenamePolicy::with_root(
+                        &worker_path,
+                        &books_root.unwrap_or_else(crate::books::default_books_root),
+                    ),
                     Some(&worker_cancel),
                 );
                 let _ = sender.send(result);

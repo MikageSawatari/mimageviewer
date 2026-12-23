@@ -46871,7 +46871,7 @@ mod favorite_adjustment_defaults_tests {
     }
 
     #[test]
-    fn compiled_book_folder_ignores_non_images_and_keeps_numeric_order() {
+    fn compiled_book_folder_keeps_image_video_pages_in_numeric_order() {
         use crate::grid_item::GridItem;
 
         let mut app = setup_app();
@@ -46880,27 +46880,145 @@ mod favorite_adjustment_defaults_tests {
         std::fs::create_dir_all(book.join("subdir")).expect("create test book dirs");
         std::fs::write(book.join("10_page.jpg"), b"jpg").expect("write image 10");
         std::fs::write(book.join("2_page.jpg"), b"jpg").expect("write image 2");
-        std::fs::write(book.join("bonus.mp4"), b"video").expect("write video");
-        std::fs::write(book.join("archive.zip"), b"zip").expect("write zip");
-        std::fs::write(book.join("scan.pdf"), b"pdf").expect("write pdf");
         app.settings.book_root = Some(root);
         app.settings.sort_order = crate::settings::SortOrder::DateDesc;
+        app.load_folder_and_finish_for_test(book.clone());
+        let image_book_recipe = app.projection_recipe.clone();
+        assert!(!app.auto_tag_listing_available());
+        std::fs::write(book.join("bonus.mp4"), b"video").expect("write video");
+        std::fs::write(book.join("3_page.miv.mkv"), b"video").expect("write video page");
+        std::fs::write(book.join("3_page.jpg"), b"jpg").expect("write companion image page");
+        std::fs::write(book.join("audio.mp3"), b"audio").expect("write excluded audio");
+        std::fs::write(book.join("archive.zip"), b"zip").expect("write zip");
+        std::fs::write(book.join("scan.pdf"), b"pdf").expect("write pdf");
 
-        app.load_folder_and_finish_for_test(book);
+        app.load_folder_and_finish_for_test(book.clone());
+        assert_eq!(app.projection_recipe, image_book_recipe);
+        assert!(!app.auto_tag_listing_available());
 
         let names: Vec<String> = app
             .items
             .iter()
             .map(|item| match item {
-                GridItem::Image(path) => path
+                GridItem::Image(path) | GridItem::Video(path) => path
                     .file_name()
                     .and_then(|name| name.to_str())
                     .unwrap_or_default()
                     .to_string(),
-                _ => panic!("本棚内では画像以外を表示しない"),
+                _ => panic!("本棚内では画像と動画のページだけを表示する"),
             })
             .collect();
-        assert_eq!(names, vec!["2_page.jpg", "10_page.jpg"]);
+        assert_eq!(
+            names,
+            vec![
+                "2_page.jpg",
+                "3_page.jpg",
+                "3_page.miv.mkv",
+                "10_page.jpg",
+                "bonus.mp4"
+            ]
+        );
+        app.select_after_load = Some("3_page.miv.mkv".into());
+        app.load_folder_and_finish_for_test(book);
+        assert_eq!(
+            app.selected,
+            Some(2),
+            "cursor resolves in the same mixed numeric page list"
+        );
+    }
+
+    #[test]
+    fn compiled_video_uses_page_adjustments_and_db_only_tags_but_can_rotate() {
+        let mut app = setup_app();
+        let root = app.tmp.path().join("books");
+        let book = root.join("sample");
+        std::fs::create_dir_all(&book).unwrap();
+        let image = book.join("1.jpg");
+        let video = book.join("2.mp4");
+        app.settings.book_root = Some(root);
+        app.current_folder = Some(book);
+        app.items = vec![GridItem::Image(image), GridItem::Video(video)];
+        app.thumbnails = vec![ThumbnailState::Pending, ThumbnailState::Pending];
+        assert!(app.idx_is_compiled_book_page(0));
+        assert!(app.idx_is_compiled_book_page(1));
+        assert_eq!(
+            app.adjustment_standard_for_idx(1),
+            AdjustmentStandard::BookPageFixed
+        );
+        assert!(matches!(
+            app.resolve_adjust_scope(1),
+            crate::ui_fullscreen::AdjustScope::PageOverride
+        ));
+        assert!(app.adjust_container_path_for_idx(1).is_none());
+        assert!(
+            app.tag_target_for_index(1, false)
+                .unwrap()
+                .tag_sidecar
+                .is_none()
+        );
+        // Native video edits retain their separate persistence route.
+        assert!(app.page_adjustment_target_for_idx(1).is_none());
+        assert!(
+            app.set_image_rotation(0, crate::rotation_db::Rotation::Cw90)
+                .is_err()
+        );
+        assert!(
+            app.set_image_rotation(1, crate::rotation_db::Rotation::Cw90)
+                .is_ok()
+        );
+        assert_eq!(app.get_rotation(1), crate::rotation_db::Rotation::Cw90);
+        app.rotate_image_ccw(1);
+        assert_eq!(app.get_rotation(1), crate::rotation_db::Rotation::None);
+        app.rotate_image_cw(1);
+        assert_eq!(app.get_rotation(1), crate::rotation_db::Rotation::Cw90);
+    }
+
+    #[test]
+    fn compiled_video_barriers_prevent_remote_image_spreads_across_video_pages() {
+        let items = vec![
+            GridItem::Image("1.jpg".into()),
+            GridItem::Video("2.mp4".into()),
+            GridItem::Image("3.jpg".into()),
+        ];
+        let groups = crate::ui_fullscreen::build_remote_spread_page_groups_with_media_boundaries(
+            &items,
+            crate::settings::SpreadMode::Rtl,
+            &[false; 3],
+            false,
+            false,
+            Default::default(),
+            true,
+            None,
+            &HashMap::new(),
+            true,
+        );
+        assert!(groups.iter().all(|group| group.indices.len() == 1));
+        assert_eq!(
+            groups
+                .iter()
+                .flat_map(|group| group.indices.iter().copied())
+                .collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
+    }
+
+    #[test]
+    fn compiled_mixed_image_book_exit_predicate_preserves_ordinary_folder_boundary() {
+        let mut app = setup_app();
+        let root = app.tmp.path().join("books");
+        let book = root.join("sample");
+        app.settings.book_root = Some(root);
+        app.current_folder = Some(book.clone());
+        app.items = vec![
+            GridItem::Image(book.join("1.jpg")),
+            GridItem::Video(book.join("2.mp4")),
+        ];
+        assert!(app.items_are_image_only_folder_pages());
+        app.items = vec![GridItem::Video(book.join("2.mp4"))];
+        assert!(!app.items_are_image_only_folder_pages());
+        app.items.push(GridItem::Image(book.join("1.jpg")));
+        app.current_folder = Some(app.tmp.path().join("ordinary"));
+        assert!(!app.items_are_image_only_folder_pages());
     }
 
     fn wait_for_book_op(app: &mut App, ctx: &egui::Context) {

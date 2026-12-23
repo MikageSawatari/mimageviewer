@@ -442,6 +442,7 @@ impl App {
         ctx: &egui::Context,
         summary: crate::books::BookAppendSummary,
     ) {
+        let books_root = self.settings.book_root.clone();
         let visibility = self.settings.file_type_visibility.clone();
         let archives = !self.settings.archive_file_handling_ignores_convertible();
         let epub = !self.settings.epub_file_handling_ignores_epub();
@@ -475,12 +476,18 @@ impl App {
                 let result = (|| {
                     let before =
                         crate::book_append_undo::capture_book_composition(&summary.folder)?;
-                    let scan = folder_scan::scan_directory_with_visibility_cancel(
+                    let scan = folder_scan::scan_directory_with_filename_policy_cancel(
                         &summary.folder,
                         archives,
                         epub,
                         hidden,
                         &visibility,
+                        folder_scan::FolderFilenamePolicy::with_root(
+                            &summary.folder,
+                            &books_root
+                                .clone()
+                                .unwrap_or_else(crate::books::default_books_root),
+                        ),
                         None,
                     )
                     .map_err(|error| error.to_string())?;
@@ -1356,12 +1363,13 @@ mod tests {
             .file_type_visibility
             .excluded_categories
             .insert(crate::file_type_visibility::FileTypeCategory::Image);
-        let scan = folder_scan::scan_directory_with_visibility_cancel(
+        let scan = folder_scan::scan_directory_with_filename_policy_cancel(
             &receipt.files.folder,
             true,
             true,
             false,
             &app.settings.file_type_visibility,
+            folder_scan::FolderFilenamePolicy::for_path(&receipt.files.folder, &app.settings),
             None,
         )
         .unwrap();

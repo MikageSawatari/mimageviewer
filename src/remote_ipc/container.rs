@@ -3262,9 +3262,12 @@ impl ContainerEngine {
                 };
                 &loaded_settings
             };
-            logical_path.parent().is_some_and(|parent| {
-                crate::books::is_direct_book_folder(&settings.books_root_path(), parent)
-            })
+            // This compositor has already resolved an image page source.
+            crate::books::is_compiled_book_page(
+                &settings.books_root_path(),
+                &logical_path,
+                crate::file_type_visibility::FileTypeCategory::Image,
+            )
         } else {
             false
         };
@@ -4718,16 +4721,21 @@ impl ContainerEngine {
             })?;
         let scan_ms = scan_started.elapsed().as_secs_f64() * 1000.0;
         let compiled = crate::books::is_direct_book_folder(&settings.books_root_path(), folder);
-        let image_only = if compiled {
-            scan.all_media
-                .iter()
-                .any(|entry| entry.kind == crate::app::folder_scan::ScanMediaKind::Image)
-        } else {
-            crate::app::folder_scan::is_image_only_book_contents(
-                !scan.folders.is_empty(),
-                &scan.all_media,
-            )
-        };
+        let image_only = crate::books::folder_is_image_book(
+            compiled,
+            !scan.folders.is_empty(),
+            scan.all_media.iter().map(|entry| match entry.kind {
+                crate::app::folder_scan::ScanMediaKind::Image => {
+                    crate::file_type_visibility::FileTypeCategory::Image
+                }
+                crate::app::folder_scan::ScanMediaKind::Video => {
+                    crate::file_type_visibility::FileTypeCategory::Video
+                }
+                crate::app::folder_scan::ScanMediaKind::Audio => {
+                    crate::file_type_visibility::FileTypeCategory::Audio
+                }
+            }),
+        );
         let materialize_started = Instant::now();
         let folder_order = self.read_folder_order(folder);
         let manual_notice = folder_order.error().map(|error| {
@@ -6973,11 +6981,18 @@ impl ContainerEngine {
         let mut items = Vec::new();
         let mut entries = Vec::new();
         let mut byte_truncated = false;
-        for item in source_items
-            .iter()
-            .filter(|item| matches!(item, crate::grid_item::GridItem::Image(_)))
-            .take(CONTAINER_ENTRY_LIMIT)
-        {
+        let compiled =
+            crate::books::is_direct_book_folder(&settings.books_root_path(), &resolved.logical);
+        for item in &source_items {
+            if entries.len() == CONTAINER_ENTRY_LIMIT {
+                break;
+            }
+            if !matches!(item, crate::grid_item::GridItem::Image(_)) {
+                if compiled && matches!(item, crate::grid_item::GridItem::Video(_)) {
+                    items.push(item.clone());
+                }
+                continue;
+            }
             let Some(entry_address) = grid_item_address(&address, item) else {
                 continue;
             };
@@ -6994,10 +7009,7 @@ impl ContainerEngine {
             items.push(item.clone());
             entries.push(entry);
         }
-        let canonical_image_book = !source_items.is_empty()
-            && source_items
-                .iter()
-                .all(|item| matches!(item, crate::grid_item::GridItem::Image(_)));
+        let canonical_image_book = listing.image_only;
         let complete_book_eligible =
             canonical_image_book && entries.len() == total && !byte_truncated;
         let shift_scope = listing
@@ -7804,17 +7816,25 @@ impl ContainerEngine {
                     .collect::<HashMap<_, _>>()
             })
             .unwrap_or_default();
-        let index_groups = crate::ui_fullscreen::build_remote_spread_page_groups_with_overrides(
-            items,
-            core_spread_mode(effective),
-            &landscape,
-            final_cover_enabled,
-            singleton_placement_enabled,
-            page_alone_enabled,
-            complete_book_eligible,
-            shift_anchor,
-            &overrides,
-        );
+        let index_groups =
+            crate::ui_fullscreen::build_remote_spread_page_groups_with_media_boundaries(
+                items,
+                core_spread_mode(effective),
+                &landscape,
+                final_cover_enabled,
+                singleton_placement_enabled,
+                page_alone_enabled,
+                complete_book_eligible,
+                shift_anchor,
+                &overrides,
+                matches!(
+                    default_source,
+                    SpreadDefaultSource::Directory {
+                        book_locked: true,
+                        ..
+                    }
+                ),
+            );
         let container_address = page_identity_from_resolved(resolved, &request.address.subresource);
         let groups = index_groups
             .into_iter()
@@ -7822,7 +7842,15 @@ impl ContainerEngine {
                 let pages = group
                     .indices
                     .iter()
-                    .filter_map(|&index| grid_item_address(&container_address, items.get(index)?))
+                    .filter_map(|&index| {
+                        let item = items.get(index)?;
+                        if matches!(default_source, SpreadDefaultSource::Directory { .. })
+                            && !matches!(item, crate::grid_item::GridItem::Image(_))
+                        {
+                            return None;
+                        }
+                        grid_item_address(&container_address, item)
+                    })
                     .collect::<Vec<_>>();
                 let anchor = if effective.is_rtl() && pages.len() == 2 {
                     pages.get(1).cloned()
@@ -20249,6 +20277,45 @@ pub(super) mod tests {
         let without_high =
             remote_edit_fingerprint(None, 64, None, None, &preset, &[], None).unwrap();
         assert_eq!(without_low, without_high);
+    }
+
+    #[test]
+    fn compiled_mixed_folder_remote_container_keeps_defaults_and_video_spread_barriers() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let root = data.path().join("custom-books");
+        let book = root.join("one");
+        std::fs::create_dir_all(&book).unwrap();
+        for name in ["1.png", "3.png"] {
+            std::fs::write(
+                book.join(name),
+                include_bytes!("../../testdata/rating-sort/01-one.png"),
+            )
+            .unwrap();
+        }
+        std::fs::write(book.join("2.mp4"), b"video").unwrap();
+        let engine = ContainerEngine::new(crate::settings::Settings {
+            book_root: Some(root),
+            default_spread_mode: crate::settings::SpreadMode::Rtl,
+            ..Default::default()
+        });
+        let ContainerResponse::Success(payload) = engine.container(ContainerRequest {
+            address: RemoteAddress::file(book.to_string_lossy().into_owned()),
+            spread_mode: None,
+            reading_direction: None,
+            force_single_page: false,
+        }) else {
+            panic!("compiled image container failed")
+        };
+        assert_eq!(payload.configured_spread_mode, RemoteSpreadMode::Rtl);
+        assert_eq!(payload.entries.len(), 2);
+        assert_eq!((payload.image_count, payload.video_count), (2, 1));
+        assert_eq!(payload.page_groups.len(), 2);
+        assert!(
+            payload
+                .page_groups
+                .iter()
+                .all(|group| group.pages.len() == 1)
+        );
     }
 
     #[test]

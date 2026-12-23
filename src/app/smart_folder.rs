@@ -4749,18 +4749,24 @@ impl App {
                     !self.settings.archive_file_handling_ignores_convertible();
                 let include_epub = !self.settings.epub_file_handling_ignores_epub();
                 let show_hidden = self.settings.show_hidden_files;
+                let books_root = self.settings.book_root.clone();
+                let file_type_visibility = self.settings.file_type_visibility.clone();
                 let (tx, rx) = mpsc::channel();
                 std::thread::Builder::new()
                     .name("smart-folder-child-scan".into())
                     .spawn(move || {
-                        let result =
-                            super::folder_scan::scan_directory_with_convertible_archives_cancel(
+                        let result = super::folder_scan::scan_directory_with_filename_policy_cancel(
+                            &worker_path,
+                            include_convertible,
+                            include_epub,
+                            show_hidden,
+                            &file_type_visibility,
+                            super::folder_scan::FolderFilenamePolicy::with_root(
                                 &worker_path,
-                                include_convertible,
-                                include_epub,
-                                show_hidden,
-                                Some(&worker_cancel),
-                            );
+                                &books_root.unwrap_or_else(crate::books::default_books_root),
+                            ),
+                            Some(&worker_cancel),
+                        );
                         if !worker_cancel.load(Ordering::Relaxed) {
                             let _ = tx.send(result);
                         }
@@ -5640,6 +5646,7 @@ struct ActiveRule {
 
 #[derive(Clone)]
 struct SmartFolderScanOptions {
+    books_root: Option<PathBuf>,
     file_type_visibility: crate::file_type_visibility::FileTypeVisibility,
     show_hidden_files: bool,
     include_convertible_archives: bool,
@@ -5656,6 +5663,7 @@ struct SmartFolderScanOptions {
 impl From<&crate::settings::Settings> for SmartFolderScanOptions {
     fn from(settings: &crate::settings::Settings) -> Self {
         Self {
+            books_root: settings.book_root.clone(),
             file_type_visibility: settings.file_type_visibility.clone(),
             show_hidden_files: settings.show_hidden_files,
             include_convertible_archives: !settings.archive_file_handling_ignores_convertible(),
@@ -5882,17 +5890,28 @@ fn normalize_smart_folder_candidates(
             })
         })
         .collect::<Vec<_>>();
-    let preserved_sidecars =
-        if options.skip_image_if_video_exists && options.video_thumb_use_sidecar_image {
-            super::folder_scan::AuxiliaryMediaCandidates::capture(
-                &raw_media,
-                &options.file_type_visibility,
-                entry_file_names_ci,
-            )
-            .sidecars()
-        } else {
-            Vec::new()
-        };
+    let books_root = options
+        .books_root
+        .clone()
+        .unwrap_or_else(crate::books::default_books_root);
+    let filename_conventions = raw_media
+        .first()
+        .and_then(|entry| entry.path.parent())
+        .map(|parent| super::folder_scan::FolderFilenamePolicy::with_root(parent, &books_root))
+        .is_none_or(|policy| policy.allow_upscale_derivatives());
+    let preserved_sidecars = if filename_conventions
+        && options.skip_image_if_video_exists
+        && options.video_thumb_use_sidecar_image
+    {
+        super::folder_scan::AuxiliaryMediaCandidates::capture(
+            &raw_media,
+            &options.file_type_visibility,
+            entry_file_names_ci,
+        )
+        .sidecars()
+    } else {
+        Vec::new()
+    };
     candidates.retain(|candidate| {
         candidate.kind == SmartFolderEntryKind::Folder
             || options
@@ -5920,13 +5939,15 @@ fn normalize_smart_folder_candidates(
             })
         })
         .collect::<Vec<_>>();
-    super::folder_scan::filter_upscaled_video_pairs_fast(&mut media, entry_file_names_ci);
+    if filename_conventions {
+        super::folder_scan::filter_upscaled_video_pairs_fast(&mut media, entry_file_names_ci);
+    }
     let mut video_thumb_overrides = preserved_sidecars
         .into_iter()
         .filter(|(video, _)| options.file_type_visibility.allows_physical_file(video))
         .map(|(video, image)| (crate::path_key::normalize_keep_drive(&video), image))
         .collect::<HashMap<_, _>>();
-    if options.skip_image_if_video_exists {
+    if filename_conventions && options.skip_image_if_video_exists {
         super::folder_scan::filter_video_image_duplicates(&mut media, false);
     }
     let surviving_sources = media
@@ -6169,6 +6190,10 @@ fn scan_smart_folder(
     io_sem: &crate::io_semaphore::GlobalIoSemaphore,
     tx: &mpsc::Sender<SmartFolderScanEvent>,
 ) -> Option<SmartFolderScanResult> {
+    let mut options = options;
+    if options.books_root.is_none() {
+        options.books_root = Some(crate::books::default_books_root());
+    }
     let rules = active_rules(&definition);
     let roots = unique_rule_roots(&rules);
     let mut entries = Vec::new();
@@ -13514,6 +13539,7 @@ mod tests {
 
     fn unfiltered_scan_options() -> SmartFolderScanOptions {
         SmartFolderScanOptions {
+            books_root: None,
             file_type_visibility: Default::default(),
             show_hidden_files: false,
             include_convertible_archives: true,
@@ -15305,6 +15331,43 @@ mod tests {
             &keys[0].relative_parent,
             &keys[1].relative_parent
         ));
+    }
+
+    #[test]
+    fn compiled_smart_candidates_preserve_video_names_and_disable_sidecars() {
+        let shelf = tempfile::tempdir().unwrap();
+        let book = shelf.path().join("Book");
+        let fixture = || {
+            [
+                ("page.jpg", SmartFolderEntryKind::Image),
+                ("page.mp4", SmartFolderEntryKind::Video),
+                ("page.miv.mkv", SmartFolderEntryKind::Video),
+            ]
+            .into_iter()
+            .map(|(name, kind)| SmartFolderCandidate {
+                path: book.join(name),
+                kind,
+                mtime: 1,
+                file_size: Some(1),
+            })
+            .collect::<Vec<_>>()
+        };
+        let names = ["page.jpg", "page.mp4", "page.miv.mkv", "page.miv.json"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let mut options = unfiltered_scan_options();
+        options.books_root = Some(shelf.path().to_path_buf());
+        options.skip_image_if_video_exists = true;
+        let mut candidates = fixture();
+        let sidecars = normalize_smart_folder_candidates(&mut candidates, &names, &options);
+        assert_eq!(candidates.len(), 3);
+        assert!(sidecars.is_empty());
+        options.books_root = Some(shelf.path().join("elsewhere"));
+        let mut candidates = fixture();
+        normalize_smart_folder_candidates(&mut candidates, &names, &options);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].path, book.join("page.miv.mkv"));
     }
 
     #[test]

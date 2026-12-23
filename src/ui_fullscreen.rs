@@ -20173,9 +20173,40 @@ pub(crate) fn build_remote_spread_page_groups_with_overrides(
     shift_anchor_idx: Option<usize>,
     overrides: &HashMap<usize, crate::book_composition::PageOverride>,
 ) -> Vec<RemotePageGroupSpec> {
+    build_remote_spread_page_groups_with_media_boundaries(
+        items,
+        spread_mode,
+        is_landscape,
+        final_cover_enabled,
+        singleton_placement_enabled,
+        page_alone,
+        complete_book_eligible,
+        shift_anchor_idx,
+        overrides,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_remote_spread_page_groups_with_media_boundaries(
+    items: &[GridItem],
+    spread_mode: SpreadMode,
+    is_landscape: &[bool],
+    final_cover_enabled: bool,
+    singleton_placement_enabled: impl Into<crate::settings::SingletonSpreadEndpointSettings>,
+    page_alone: crate::settings::PageAloneSettings,
+    complete_book_eligible: bool,
+    shift_anchor_idx: Option<usize>,
+    overrides: &HashMap<usize, crate::book_composition::PageOverride>,
+    preserve_video_boundaries: bool,
+) -> Vec<RemotePageGroupSpec> {
     let singleton_placement_enabled = singleton_placement_enabled.into();
     let visible = (0..items.len()).collect::<Vec<_>>();
-    let nav = build_image_reading_indices(items, &visible);
+    let nav = if preserve_video_boundaries {
+        build_nav_indices(items, &visible)
+    } else {
+        build_image_reading_indices(items, &visible)
+    };
     // 分割は本体と**同じステップ列**から作る。並べ替えの規則を 2 か所に持たない。
     if let Some(direction) = crate::page_split::SplitDirection::from_spread_mode(spread_mode) {
         return crate::page_split::presentation_steps(&nav, direction, |_, idx| {
@@ -65355,7 +65386,17 @@ impl App {
 
     pub(crate) fn idx_is_compiled_book_page(&self, idx: usize) -> bool {
         match self.items.get(idx) {
-            Some(GridItem::Image(path)) => self.compiled_book_page_folder(path).is_some(),
+            Some(GridItem::Image(path) | GridItem::Video(path)) => {
+                crate::books::is_compiled_book_page(
+                    &self.book_root_path(),
+                    path,
+                    if matches!(self.items.get(idx), Some(GridItem::Video(_))) {
+                        crate::file_type_visibility::FileTypeCategory::Video
+                    } else {
+                        crate::file_type_visibility::FileTypeCategory::Image
+                    },
+                )
+            }
             _ => false,
         }
     }

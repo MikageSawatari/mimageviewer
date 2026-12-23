@@ -1131,6 +1131,38 @@ pub fn is_direct_book_folder(root: &Path, path: &Path) -> bool {
             .is_some_and(|parent| crate::folder_tree::path_eq(parent, root))
 }
 
+/// Membership depends on the physical source, independently of list filters or numbering.
+pub(crate) fn is_compiled_book_page(
+    root: &Path,
+    path: &Path,
+    kind: crate::file_type_visibility::FileTypeCategory,
+) -> bool {
+    use crate::file_type_visibility::FileTypeCategory;
+    matches!(
+        kind,
+        FileTypeCategory::Image | FileTypeCategory::Raw | FileTypeCategory::Video
+    ) && path
+        .parent()
+        .is_some_and(|parent| is_direct_book_folder(root, parent))
+}
+
+/// Entry, exit and restoration share this boundary. Compiled books need an image;
+/// ordinary folders must contain only images. Callers supply their adopted inventory.
+pub(crate) fn folder_is_image_book(
+    compiled: bool,
+    has_container: bool,
+    media: impl IntoIterator<Item = crate::file_type_visibility::FileTypeCategory>,
+) -> bool {
+    use crate::file_type_visibility::FileTypeCategory;
+    if compiled {
+        media
+            .into_iter()
+            .any(|kind| matches!(kind, FileTypeCategory::Image | FileTypeCategory::Raw))
+    } else {
+        crate::file_type_visibility::is_image_only_book_contents(has_container, media)
+    }
+}
+
 pub fn containing_book_folder(root: &Path, path: &Path) -> Option<PathBuf> {
     let parent = if path.is_dir() { path } else { path.parent()? };
     if is_direct_book_folder(root, parent) {

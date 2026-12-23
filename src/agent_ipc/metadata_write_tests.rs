@@ -413,6 +413,34 @@ fn metadata_write_tags_normalize_and_preserve_compiled_book_sidecar_policy() {
 }
 
 #[test]
+fn compiled_video_metadata_stays_db_only_while_ordinary_video_keeps_sidecar() {
+    let temp = tempfile::tempdir().unwrap();
+    let books = temp.path().join("custom-books");
+    let book = books.join("one");
+    std::fs::create_dir_all(&book).unwrap();
+    let video = book.join("2.mp4");
+    let ordinary = temp.path().join("2.mp4");
+    for path in [&video, &ordinary] {
+        std::fs::write(path, b"video").unwrap();
+    }
+    assert!(
+        prepare_tag(&item(&video, None), &books)
+            .unwrap()
+            .tag_sidecar
+            .is_none()
+    );
+    assert!(
+        prepare_tag(&item(&ordinary, None), &books)
+            .unwrap()
+            .tag_sidecar
+            .is_some()
+    );
+    let meta = RatingMeta::new(RatingItemKind::Video);
+    assert!(compiled_page(&video, &meta, &books));
+    assert!(!compiled_page(&ordinary, &meta, &books));
+}
+
+#[test]
 fn metadata_write_zip_preparation_is_bounded_and_keeps_both_keys_without_migration() {
     let fixture = Fixture::new();
     let ctx = context(&fixture);

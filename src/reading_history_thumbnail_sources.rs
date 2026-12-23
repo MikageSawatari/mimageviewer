@@ -24,8 +24,9 @@ impl Owner {
 }
 
 /// Only the flags consumed by the canonical folder scan and sidecar selection.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct DiscoverySettings {
+    book_root: Option<PathBuf>,
     skip_image_if_video_exists: bool,
     video_thumb_use_sidecar_image: bool,
     show_hidden_files: bool,
@@ -36,6 +37,7 @@ pub(crate) struct DiscoverySettings {
 impl DiscoverySettings {
     pub(crate) fn from_settings(settings: &crate::settings::Settings) -> Self {
         Self {
+            book_root: settings.book_root.clone(),
             skip_image_if_video_exists: settings.skip_image_if_video_exists,
             video_thumb_use_sidecar_image: settings.video_thumb_use_sidecar_image,
             show_hidden_files: settings.show_hidden_files,
@@ -46,6 +48,7 @@ impl DiscoverySettings {
 
     fn worker_settings(self) -> crate::settings::Settings {
         crate::settings::Settings {
+            book_root: self.book_root,
             skip_image_if_video_exists: self.skip_image_if_video_exists,
             video_thumb_use_sidecar_image: self.video_thumb_use_sidecar_image,
             show_hidden_files: self.show_hidden_files,
@@ -186,6 +189,29 @@ mod tests {
                 .get(&crate::path_key::normalize_keep_drive(&audio)),
             Some(&image)
         );
+    }
+
+    #[test]
+    fn custom_bookshelf_history_never_uses_video_companion_images() {
+        let temp = tempfile::tempdir().unwrap();
+        let book = temp.path().join("Book");
+        std::fs::create_dir(&book).unwrap();
+        let video = book.join("page.mp4");
+        std::fs::write(&video, b"video").unwrap();
+        std::fs::write(book.join("page.jpg"), b"image").unwrap();
+        let settings = crate::settings::Settings {
+            book_root: Some(temp.path().to_path_buf()),
+            skip_image_if_video_exists: true,
+            video_thumb_use_sidecar_image: true,
+            ..Default::default()
+        };
+        let prepared = prepare(
+            vec![entry(video, ReadingHistoryKind::Video)],
+            DiscoverySettings::from_settings(&settings),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(prepared.sidecars.is_empty());
     }
 
     #[test]

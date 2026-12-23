@@ -225,10 +225,16 @@ fn physical(input: &ItemRef) -> Result<(PathBuf, RatingMeta), MetadataSkipReason
 }
 
 fn compiled_page(path: &Path, meta: &RatingMeta, books_root: &Path) -> bool {
-    meta.kind == RatingItemKind::Image
-        && path
-            .parent()
-            .is_some_and(|parent| crate::books::is_direct_book_folder(books_root, parent))
+    matches!(meta.kind, RatingItemKind::Image | RatingItemKind::Video)
+        && crate::books::is_compiled_book_page(
+            books_root,
+            path,
+            if meta.kind == RatingItemKind::Video {
+                crate::file_type_visibility::FileTypeCategory::Video
+            } else {
+                crate::file_type_visibility::FileTypeCategory::Image
+            },
+        )
 }
 
 fn prepare_tag(input: &ItemRef, books_root: &Path) -> Result<TagTarget, MetadataSkipReason> {

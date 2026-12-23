@@ -1041,7 +1041,8 @@ pub(crate) use grid_paint::{
     ThumbnailHitAreas, draw_cell, draw_cell_with_display_image_and_video_preview,
     draw_cell_with_hit_areas, draw_cell_with_hit_areas_and_display_image_and_video_preview,
     draw_cut_badge, draw_drop_hover_snapshot_cells, draw_grid_drop_target, draw_spread_pair_cursor,
-    grid_tag_badge_hit_rect, layout_cell_overlays, primary_grid_tag_for_badge, tq_draw_preview,
+    grid_tag_badge_hit_rect, layout_cell_overlays, layout_cell_overlays_with_books_root,
+    overlay_books_root_for_item, primary_grid_tag_for_badge, tq_draw_preview,
 };
 pub(crate) use grid_paint::{audio_thumbnail_indicator_parts, paint_audio_thumbnail_indicator};
 use metadata_ops::{
@@ -30421,12 +30422,13 @@ impl App {
                     );
                     let _ = sender.send(result);
                 }
-                let scan = folder_scan::scan_directory_with_visibility_cancel(
+                let scan = folder_scan::scan_directory_with_filename_policy_cancel(
                     &worker_folder,
                     include_convertible_archives,
                     include_epub,
                     show_hidden_files,
                     &file_type_visibility,
+                    folder_scan::FolderFilenamePolicy::for_path(&worker_folder, &listing_settings),
                     Some(&worker_cancel),
                 )
                 .ok()
@@ -32858,6 +32860,7 @@ impl App {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let worker_path = candidate_source.to_path_buf();
+        let filename_books_root = self.settings.book_root.clone();
         let repaint = self.edit_preview_repaint_ctx.clone();
         let include_convertible = !self.settings.archive_file_handling_ignores_convertible();
         let include_epub = !self.settings.epub_file_handling_ignores_epub();
@@ -32898,12 +32901,18 @@ impl App {
                 } else {
                     std::fs::metadata(&worker_path).and_then(|metadata| {
                         if metadata.is_dir() {
-                            let mut scan = folder_scan::scan_directory_with_visibility_cancel(
+                            let mut scan = folder_scan::scan_directory_with_filename_policy_cancel(
                                 &worker_path,
                                 include_convertible,
                                 include_epub,
                                 show_hidden,
                                 &file_type_visibility,
+                                folder_scan::FolderFilenamePolicy::with_root(
+                                    &worker_path,
+                                    &filename_books_root
+                                        .clone()
+                                        .unwrap_or_else(crate::books::default_books_root),
+                                ),
                                 Some(&worker_cancel),
                             )?;
                             folder_scan::collect_folder_listing_metadata_facts(
@@ -66826,6 +66835,7 @@ impl App {
     /// 次のユーザー操作で即座に古い探索を畳めるようにする。
     fn spawn_folder_nav(&mut self, current: PathBuf, forward: bool, mode: FolderNavMode) {
         let skip_limit = self.settings.folder_skip_limit;
+        let filename_books_root = self.settings.book_root.clone();
         // Phase 4 (spec §8): `folder_tree::*_dfs` は内部で `Settings::load()` を呼ばず
         // 呼び出し側から `FolderTreeOptions` を受ける形に変更済み。ここで一度だけ
         // 値をスナップショットして worker thread に move する。
@@ -67045,7 +67055,7 @@ impl App {
             } else if let Some(o) = outcome.as_ref() {
                 if o.path.is_dir() {
                     let scan_t0 = std::time::Instant::now();
-                    let scan = folder_scan::scan_directory_with_visibility_cancel(
+                    let scan = folder_scan::scan_directory_with_filename_policy_cancel(
                         &o.path,
                         tree_opts
                             .archive_policy
@@ -67053,6 +67063,12 @@ impl App {
                         tree_opts.include_epub,
                         show_hidden_files,
                         &tree_opts.file_type_visibility,
+                        folder_scan::FolderFilenamePolicy::with_root(
+                            &o.path,
+                            &filename_books_root
+                                .clone()
+                                .unwrap_or_else(crate::books::default_books_root),
+                        ),
                         Some(&cancel_w),
                     );
                     if crate::perf::is_enabled() {
@@ -68941,8 +68957,27 @@ impl App {
         }
     }
 
-    fn grid_items_are_image_only_folder_pages(items: &[GridItem]) -> bool {
-        !items.is_empty() && items.iter().all(|item| matches!(item, GridItem::Image(_)))
+    fn grid_items_are_image_only_folder_pages(&self, items: &[GridItem]) -> bool {
+        use crate::file_type_visibility::FileTypeCategory;
+        let compiled = self
+            .current_folder
+            .as_deref()
+            .is_some_and(|path| crate::books::is_direct_book_folder(&self.book_root_path(), path));
+        crate::books::folder_is_image_book(
+            compiled,
+            items.iter().any(|item| {
+                !matches!(
+                    item,
+                    GridItem::Image(_) | GridItem::Video(_) | GridItem::Audio(_)
+                )
+            }),
+            items.iter().filter_map(|item| match item {
+                GridItem::Image(_) => Some(FileTypeCategory::Image),
+                GridItem::Video(_) => Some(FileTypeCategory::Video),
+                GridItem::Audio(_) => Some(FileTypeCategory::Audio),
+                _ => None,
+            }),
+        )
     }
 
     /// Classify a completed physical directory scan with the same boundary used by
@@ -68950,23 +68985,23 @@ impl App {
     ///
     /// Unsupported files are absent from `ScannedDir` and therefore retain the historical
     /// behavior. Recognized child containers, video, or audio make an ordinary folder mixed.
-    /// A direct compiled-book folder intentionally ignores non-image entries during load, so
-    /// the classifier mirrors that exception as well.
+    /// A direct compiled-book folder remains an image book with at least one image,
+    /// irrespective of its video/audio inventory.
     fn scanned_folder_is_image_book(&self, path: &Path, scan: &ScannedDir) -> bool {
-        if crate::books::is_direct_book_folder(&self.book_root_path(), path) {
-            return scan
-                .all_media
-                .iter()
-                .any(|entry| entry.kind == crate::app::folder_scan::ScanMediaKind::Image);
-        }
-        crate::app::folder_scan::is_image_only_book_contents(
+        use crate::file_type_visibility::FileTypeCategory;
+        crate::books::folder_is_image_book(
+            crate::books::is_direct_book_folder(&self.book_root_path(), path),
             !scan.folders.is_empty(),
-            &scan.all_media,
+            scan.all_media.iter().map(|entry| match entry.kind {
+                folder_scan::ScanMediaKind::Image => FileTypeCategory::Image,
+                folder_scan::ScanMediaKind::Video => FileTypeCategory::Video,
+                folder_scan::ScanMediaKind::Audio => FileTypeCategory::Audio,
+            }),
         )
     }
 
     fn items_are_image_only_folder_pages(&self) -> bool {
-        Self::grid_items_are_image_only_folder_pages(&self.items)
+        self.grid_items_are_image_only_folder_pages(&self.items)
     }
 
     /// ZIP/PDF コンテナ内、または opt-in の画像のみ通常フォルダ内のフルスクリーンで、
@@ -86094,7 +86129,9 @@ impl App {
 
     /// 指定 idx の画像を時計回りに 90° 回転する。
     pub(crate) fn rotate_image_cw(&mut self, idx: usize) {
-        if self.idx_is_compiled_book_page(idx) {
+        if matches!(self.items.get(idx), Some(GridItem::Image(_)))
+            && self.idx_is_compiled_book_page(idx)
+        {
             self.show_feedback_warning("本のページは回転できません".to_string());
             return;
         }
@@ -86106,7 +86143,9 @@ impl App {
 
     /// 指定 idx の画像を反時計回りに 90° 回転する。
     pub(crate) fn rotate_image_ccw(&mut self, idx: usize) {
-        if self.idx_is_compiled_book_page(idx) {
+        if matches!(self.items.get(idx), Some(GridItem::Image(_)))
+            && self.idx_is_compiled_book_page(idx)
+        {
             self.show_feedback_warning("本のページは回転できません".to_string());
             return;
         }
@@ -86122,7 +86161,9 @@ impl App {
         idx: usize,
         rotation: crate::rotation_db::Rotation,
     ) -> Result<(), String> {
-        if self.idx_is_compiled_book_page(idx) {
+        if matches!(self.items.get(idx), Some(GridItem::Image(_)))
+            && self.idx_is_compiled_book_page(idx)
+        {
             self.show_feedback_warning("本のページは回転できません".to_string());
             return Err("本のページは回転できません".to_string());
         }
