@@ -18,7 +18,7 @@ use crate::seek_strip_menu::{
 };
 
 use serde_json::Value;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, RECT, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, RECT, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
 };
@@ -40,10 +40,10 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::Win32::Graphics::Dxgi::{
     DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
     DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_FLIP_DISCARD,
-    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter, IDXGIAdapter1, IDXGIDevice, IDXGIFactory2,
-    IDXGIKeyedMutex, IDXGIOutput, IDXGISwapChain1, IDXGISwapChain2,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter, IDXGIAdapter1, IDXGIDevice, IDXGIDevice2,
+    IDXGIFactory2, IDXGIKeyedMutex, IDXGIOutput, IDXGISwapChain1, IDXGISwapChain2,
 };
-use windows::Win32::System::Threading::WaitForSingleObject;
+use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::Interface;
 use windows_numerics::Matrix3x2;
 
@@ -2966,6 +2966,123 @@ enum VideoSurfaceSwapError {
     Other(String),
 }
 
+const VIDEO_SURFACE_DRAW_WAIT_LIMIT_MS: u32 = 100;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SurfaceDrawWait {
+    Done,
+    TimedOut,
+    Unavailable,
+}
+
+impl SurfaceDrawWait {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::TimedOut => "timed_out",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+enum SurfaceDrawEventState {
+    Unregistered,
+    Registered,
+    Signaled,
+}
+
+struct SurfaceDrawEvent {
+    handle: HANDLE,
+    state: SurfaceDrawEventState,
+}
+
+impl Drop for SurfaceDrawEvent {
+    fn drop(&mut self) {
+        if matches!(self.state, SurfaceDrawEventState::Registered)
+            && unsafe { WaitForSingleObject(self.handle, 0) } != WAIT_OBJECT_0
+        {
+            // 未通知の登録済みイベントは、安全に閉じられる保証がないため残す。
+            return;
+        }
+        unsafe {
+            let _ = CloseHandle(self.handle);
+        }
+    }
+}
+
+fn wait_for_surface_draw(
+    register: impl FnOnce(HANDLE) -> Result<(), String>,
+    limit_ms: u32,
+    check_device: impl FnOnce() -> Result<(), String>,
+) -> Result<(SurfaceDrawWait, Option<String>), String> {
+    let wait = (|| {
+        let handle = match unsafe { CreateEventW(None, true, false, None) } {
+            Ok(handle) => handle,
+            Err(error) => {
+                return (
+                    SurfaceDrawWait::Unavailable,
+                    Some(format!("CreateEventW: {error:?}")),
+                );
+            }
+        };
+        let mut event = SurfaceDrawEvent {
+            handle,
+            state: SurfaceDrawEventState::Unregistered,
+        };
+        if let Err(error) = register(handle) {
+            return (
+                SurfaceDrawWait::Unavailable,
+                Some(format!("EnqueueSetEvent: {error}")),
+            );
+        }
+        event.state = SurfaceDrawEventState::Registered;
+        match unsafe { WaitForSingleObject(handle, limit_ms) } {
+            WAIT_OBJECT_0 => {
+                event.state = SurfaceDrawEventState::Signaled;
+                (SurfaceDrawWait::Done, None)
+            }
+            WAIT_TIMEOUT => (SurfaceDrawWait::TimedOut, None),
+            result => (
+                SurfaceDrawWait::Unavailable,
+                Some(format!(
+                    "WaitForSingleObject: {result:?}, {:?}",
+                    windows::core::Error::from_win32()
+                )),
+            ),
+        }
+    })();
+    check_device()?;
+    Ok(wait)
+}
+
+fn surface_draw_device_status(device: &ID3D11Device) -> Result<(), String> {
+    unsafe { device.GetDeviceRemovedReason() }.map_err(|error| {
+        format!(
+            "surface draw wait device removed: {:?} ({error:?})",
+            error.code()
+        )
+    })
+}
+
+fn surface_draw_register(device: &ID3D11Device, event: HANDLE) -> Result<(), String> {
+    let dxgi: IDXGIDevice2 = device
+        .cast()
+        .map_err(|error| format!("IDXGIDevice2: {error:?}"))?;
+    unsafe { dxgi.EnqueueSetEvent(event) }.map_err(|error| format!("{error:?}"))
+}
+
+fn run_surface_swap<C, W, P, A>(
+    context: &mut C,
+    wait: impl FnOnce(&mut C) -> Result<W, String>,
+    present: impl FnOnce(&mut C) -> Result<P, String>,
+    attach: impl FnOnce(&mut C) -> Result<A, String>,
+) -> Result<(W, P, A), String> {
+    let waited = wait(context)?;
+    let presented = present(context)?;
+    let attached = attach(context)?;
+    Ok((waited, presented, attached))
+}
+
 fn effective_video_scale_filter(
     filter: VideoScaleFilter,
     video_zoom_active: bool,
@@ -4064,6 +4181,167 @@ fn finish_native_frame_display(
 }
 
 #[cfg(test)]
+mod surface_draw_wait_tests {
+    use super::*;
+    use std::cell::Cell;
+    use windows::Win32::System::Threading::SetEvent;
+
+    #[test]
+    fn surface_swap_wait_present_attach_order_and_results() {
+        for expected in [
+            SurfaceDrawWait::Done,
+            SurfaceDrawWait::TimedOut,
+            SurfaceDrawWait::Unavailable,
+        ] {
+            let mut calls = Vec::new();
+            let result = run_surface_swap(
+                &mut calls,
+                |calls| {
+                    calls.push("wait");
+                    Ok(expected)
+                },
+                |calls| {
+                    calls.push("present");
+                    Ok(17)
+                },
+                |calls| {
+                    calls.push("attach");
+                    Ok(23)
+                },
+            )
+            .unwrap();
+            assert_eq!(calls, ["wait", "present", "attach"]);
+            assert_eq!(result, (expected, 17, 23));
+        }
+    }
+
+    #[test]
+    fn surface_swap_stops_at_each_error() {
+        for failed in ["wait", "present", "attach"] {
+            let mut calls = Vec::new();
+            let result = run_surface_swap(
+                &mut calls,
+                |calls| {
+                    calls.push("wait");
+                    if failed == "wait" {
+                        Err("device lost".to_string())
+                    } else {
+                        Ok(())
+                    }
+                },
+                |calls| {
+                    calls.push("present");
+                    if failed == "present" {
+                        Err("present failed".to_string())
+                    } else {
+                        Ok(())
+                    }
+                },
+                |calls| {
+                    calls.push("attach");
+                    Err::<(), _>("commit failed".to_string())
+                },
+            );
+            let (expected_calls, error): (&[&str], &str) = match failed {
+                "wait" => (&["wait"], "device lost"),
+                "present" => (&["wait", "present"], "present failed"),
+                _ => (&["wait", "present", "attach"], "commit failed"),
+            };
+            assert_eq!(calls, expected_calls);
+            assert_eq!(result.unwrap_err(), error);
+        }
+    }
+
+    // 短い待ちの実 Win32 イベントを使い、GPU は作らない。
+    fn exercise_wait(expected: SurfaceDrawWait, device_lost: bool) {
+        let checks = Cell::new(0);
+        let registered = Cell::new(false);
+        let retained = Cell::new(HANDLE::default());
+        let result = wait_for_surface_draw(
+            |event| {
+                assert_eq!(
+                    checks.get(),
+                    0,
+                    "device check must follow registration/wait"
+                );
+                registered.set(true);
+                match expected {
+                    SurfaceDrawWait::Done => {
+                        unsafe { SetEvent(event) }.expect("signal registered event");
+                        Ok(())
+                    }
+                    SurfaceDrawWait::TimedOut => {
+                        retained.set(event);
+                        Ok(())
+                    }
+                    SurfaceDrawWait::Unavailable => Err("injected registration failure".into()),
+                }
+            },
+            1,
+            || {
+                checks.set(checks.get() + 1);
+                assert!(registered.get());
+                if device_lost {
+                    Err("device removed 0x887A0005".into())
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        // 失敗の assertion より先に残ったイベントを通知・回収する。
+        if expected == SurfaceDrawWait::TimedOut {
+            let event = retained.get();
+            unsafe {
+                SetEvent(event).expect("timed-out registered event must remain open");
+                CloseHandle(event).expect("close retained event after signaling");
+            }
+        }
+        assert_eq!(checks.get(), 1);
+        if device_lost {
+            assert_eq!(result.unwrap_err(), "device removed 0x887A0005");
+        } else {
+            let (actual, detail) = result.unwrap();
+            assert_eq!(actual, expected);
+            if expected == SurfaceDrawWait::Unavailable {
+                assert!(
+                    detail
+                        .unwrap()
+                        .contains("EnqueueSetEvent: injected registration failure")
+                );
+            } else {
+                assert!(detail.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn surface_draw_wait_signaled_is_done() {
+        exercise_wait(SurfaceDrawWait::Done, false);
+    }
+
+    #[test]
+    fn surface_draw_wait_timeout_retains_event() {
+        exercise_wait(SurfaceDrawWait::TimedOut, false);
+    }
+
+    #[test]
+    fn surface_draw_wait_registration_failure_is_unavailable() {
+        exercise_wait(SurfaceDrawWait::Unavailable, false);
+    }
+
+    #[test]
+    fn surface_draw_wait_device_loss_overrides_every_result_once() {
+        for expected in [
+            SurfaceDrawWait::Done,
+            SurfaceDrawWait::TimedOut,
+            SurfaceDrawWait::Unavailable,
+        ] {
+            exercise_wait(expected, true);
+        }
+    }
+}
+
+#[cfg(test)]
 mod gpu_tests {
     use super::*;
     use crate::cvd_sim::{CvdSimKind, simulate_background_srgb8, transform};
@@ -4079,6 +4357,22 @@ mod gpu_tests {
     const SOURCE_HEIGHT: u32 = 8;
     // §1.1075 より前の製品の値。容量変更後も毎 frame miss の再現対照として残す。
     const PRE_1075_SHARED_TEXTURE_CACHE_CAPACITY: usize = 8;
+
+    #[test]
+    fn surface_draw_wait_real_device_finishes_texture_clear() {
+        crate::test_gpu_group::assert_gpu_test_group();
+        let (device, context) = create_present_d3d11_device().expect("surface draw device");
+        let device1: ID3D11Device1 = device.cast().expect("surface draw Device1");
+        let target = texture(&device1, 4, 4, D3D11_BIND_RENDER_TARGET.0 as u32, false);
+        clear(&device1, &context, &target, [0.25, 0.5, 0.75, 1.0]);
+        let (result, detail) = wait_for_surface_draw(
+            |event| surface_draw_register(&device, event),
+            VIDEO_SURFACE_DRAW_WAIT_LIMIT_MS,
+            || surface_draw_device_status(&device),
+        )
+        .expect("surface draw device remains available");
+        assert_eq!(result, SurfaceDrawWait::Done, "{detail:?}");
+    }
 
     struct DiagnosticSharedSlot {
         texture: ID3D11Texture2D,
@@ -9507,84 +9801,120 @@ impl NativeRenderCore {
             self.copy_frame_into_backbuffer(frame, &new_backbuffer, new_content, new_w, new_h)?;
         let copy_ms = copy_t0.elapsed().as_secs_f64() * 1000.0;
 
-        // 3. 新 swap chain を Present (= 新 swap chain は「正しいフレーム投入済み」状態)。
-        let present_t0 = Instant::now();
-        {
-            let _operation = self
-                .health
-                .begin_render_operation(NativeRenderOperation::Present, self.window_epoch);
-            native_gpu_operation(&self.diagnostics, "Present", "new_video_surface", || {
-                unsafe { new_swap_chain.Present(sync_interval, Default::default()) }
-                    .ok()
-                    .map_err(|e| format!("IDXGISwapChain::Present (new surface): {e:?}"))
-            })?;
-        }
-        let present_call_ms = present_t0.elapsed().as_secs_f64() * 1000.0;
+        // 3. 描画命令の完了を待って Present (時間切れ・利用不能時は続行)。
+        //    DWM がその絵を採ったことは保証しない。
+        let ((draw_wait, draw_wait_ms), present_call_ms, (new_surface_revision, commit_sync_ms)) =
+            run_surface_swap(
+                self,
+                |core| {
+                    let wait_t0 = Instant::now();
+                    let _operation = core.health.begin_render_operation(
+                        NativeRenderOperation::FenceWait,
+                        core.window_epoch,
+                    );
+                    let (result, detail) = wait_for_surface_draw(
+                        |event| surface_draw_register(&core.d3d_device1, event),
+                        VIDEO_SURFACE_DRAW_WAIT_LIMIT_MS,
+                        || surface_draw_device_status(&core.d3d_device1),
+                    )?;
+                    let wait_ms = wait_t0.elapsed().as_secs_f64() * 1000.0;
+                    match result {
+                        SurfaceDrawWait::Done => {}
+                        SurfaceDrawWait::TimedOut => crate::logger::log(format!(
+                            "native-presenter: surface draw wait timed out after 100 ms; attaching {new_w}x{new_h} anyway"
+                        )),
+                        SurfaceDrawWait::Unavailable => crate::logger::log(format!(
+                            "native-presenter: surface draw wait unavailable ({}); attaching {new_w}x{new_h} anyway",
+                            detail.as_deref().unwrap_or("unknown")
+                        )),
+                    }
+                    Ok((result, wait_ms))
+                },
+                |core| {
+                    let present_t0 = Instant::now();
+                    {
+                        let _operation = core.health.begin_render_operation(
+                            NativeRenderOperation::Present,
+                            core.window_epoch,
+                        );
+                        native_gpu_operation(
+                            &core.diagnostics,
+                            "Present",
+                            "new_video_surface",
+                            || {
+                                unsafe { new_swap_chain.Present(sync_interval, Default::default()) }
+                                    .ok()
+                                    .map_err(|e| {
+                                        format!("IDXGISwapChain::Present (new surface): {e:?}")
+                                    })
+                            },
+                        )?;
+                    }
+                    let present_call_ms = present_t0.elapsed().as_secs_f64() * 1000.0;
+                    Ok(present_call_ms)
+                },
+                |core| {
+                    // 4. content + transform を一度に Commit。self.* は手順 6 まで旧面のまま。
+                    let (transform_sar_num, transform_sar_den, transform_orientation) =
+                        transform_geometry_for_surface(new_content, new_sar_num, new_sar_den);
+                    let new_surface_revision = core.surface_swap_count.saturating_add(1);
+                    let geometry = VideoVisualTransformGeometry {
+                        viewport: [core.width, core.height],
+                        surface: [new_w, new_h],
+                        surface_revision: new_surface_revision,
+                        sar: [transform_sar_num, transform_sar_den],
+                        orientation: transform_orientation,
+                        layout: core.video_visual_layout(),
+                        panorama_resolved: new_content == VideoSurfaceContent::PanoramaResolved,
+                    };
+                    let commit_operation = core.health.begin_render_operation(
+                        NativeRenderOperation::DCompCommit,
+                        core.window_epoch,
+                    );
+                    commit_video_visual_transform(&core.diagnostics, geometry, |transform| {
+                        unsafe {
+                            native_gpu_operation(
+                                &core.diagnostics,
+                                "SetContent",
+                                "video_surface_swap",
+                                || {
+                                    core._video_visual.SetContent(&new_swap_chain).map_err(|e| {
+                                        format!(
+                                            "IDCompositionVisual::SetContent (surface swap): {e:?}"
+                                        )
+                                    })
+                                },
+                            )?;
+                            native_gpu_operation(
+                                &core.diagnostics,
+                                "SetTransform2",
+                                "video_surface_swap",
+                                || {
+                                    core._video_visual.SetTransform2(transform).map_err(|e| {
+                                        format!("IDCompositionVisual::SetTransform2 (surface swap): {e:?}")
+                                    })
+                                },
+                            )?;
+                            native_gpu_operation(
+                                &core.diagnostics,
+                                "Commit",
+                                "video_surface_or_transform",
+                                || {
+                                    core._dcomp_device.Commit().map_err(|e| {
+                                        format!("IDCompositionDevice::Commit (surface swap): {e:?}")
+                                    })
+                                },
+                            )?;
+                        }
+                        Ok(())
+                    })?;
 
-        // 4. content + transform を 1 回の Commit で原子的に差し替える。旧 swap chain は
-        //    この Commit が反映されるまで visual に繋がったまま (= 正しい映像のまま)。
-        //
-        //    ⚠️ transform はローカル値 (new_*) から計算し、`self.*` はまだ touch しない。
-        //    `SetContent` / `SetTransform2` / `Commit` のいずれかが失敗して `?` で早期
-        //    return しても、presenter の状態 (`surface_width/height`, `sar_num/den`,
-        //    `swap_chain`, `backbuffer`) は旧 surface のまま完全に一貫している。さもないと
-        //    「`surface_*` だけ新サイズに進み swap_chain は旧のまま」という不整合に陥り、
-        //    次回以降の `present` が `present_reusing_surface` 経路へ誤って入って固着する
-        //    (Codex P2)。`self.*` の更新は Commit 成功後 (手順 6) に一括で行う。
-        let (transform_sar_num, transform_sar_den, transform_orientation) =
-            transform_geometry_for_surface(new_content, new_sar_num, new_sar_den);
-        let new_surface_revision = self.surface_swap_count.saturating_add(1);
-        let geometry = VideoVisualTransformGeometry {
-            viewport: [self.width, self.height],
-            surface: [new_w, new_h],
-            surface_revision: new_surface_revision,
-            sar: [transform_sar_num, transform_sar_den],
-            orientation: transform_orientation,
-            layout: self.video_visual_layout(),
-            panorama_resolved: new_content == VideoSurfaceContent::PanoramaResolved,
-        };
-        let commit_operation = self
-            .health
-            .begin_render_operation(NativeRenderOperation::DCompCommit, self.window_epoch);
-        commit_video_visual_transform(&self.diagnostics, geometry, |transform| {
-            unsafe {
-                native_gpu_operation(
-                    &self.diagnostics,
-                    "SetContent",
-                    "video_surface_swap",
-                    || {
-                        self._video_visual.SetContent(&new_swap_chain).map_err(|e| {
-                            format!("IDCompositionVisual::SetContent (surface swap): {e:?}")
-                        })
-                    },
-                )?;
-                native_gpu_operation(
-                    &self.diagnostics,
-                    "SetTransform2",
-                    "video_surface_swap",
-                    || {
-                        self._video_visual.SetTransform2(transform).map_err(|e| {
-                            format!("IDCompositionVisual::SetTransform2 (surface swap): {e:?}")
-                        })
-                    },
-                )?;
-                native_gpu_operation(
-                    &self.diagnostics,
-                    "Commit",
-                    "video_surface_or_transform",
-                    || {
-                        self._dcomp_device.Commit().map_err(|e| {
-                            format!("IDCompositionDevice::Commit (surface swap): {e:?}")
-                        })
-                    },
-                )?;
-            }
-            Ok(())
-        })?;
-
-        // 5. Commit が DWM の compositor tick まで反映され切るまで待つ。
-        let commit_sync_ms = self.wait_for_video_transform_commit();
-        drop(commit_operation);
+                    // 5. Commit の反映を待つ。
+                    let commit_sync_ms = core.wait_for_video_transform_commit();
+                    drop(commit_operation);
+                    Ok((new_surface_revision, commit_sync_ms))
+                },
+            )?;
 
         // 6. Commit 成功。ここで初めて `self.*` を新 surface へ確定する (一括更新)。
         self.sar_num = new_sar_num;
@@ -9618,8 +9948,13 @@ impl NativeRenderCore {
         let geom_ms = geom_t0.elapsed().as_secs_f64() * 1000.0;
         crate::logger::log(format!(
             "native-presenter: video surface swapped to {new_w}x{new_h} content={new_content:?} \
-             sar={}/{} orientation={:?} count={} geom_ms={geom_ms:.2} commit_sync_ms={commit_sync_ms:.2}",
-            self.sar_num, self.sar_den, self.stream_orientation, self.surface_swap_count
+             sar={}/{} orientation={:?} count={} geom_ms={geom_ms:.2} commit_sync_ms={commit_sync_ms:.2} \
+             draw_wait={} draw_wait_ms={draw_wait_ms:.2}",
+            self.sar_num,
+            self.sar_den,
+            self.stream_orientation,
+            self.surface_swap_count,
+            draw_wait.name()
         ));
         log_event(
             "video_surface_swap",
@@ -9659,6 +9994,8 @@ impl NativeRenderCore {
                 ),
                 ("geom_ms", Value::from(geom_ms)),
                 ("commit_sync_ms", Value::from(commit_sync_ms)),
+                ("draw_wait_result", Value::from(draw_wait.name())),
+                ("draw_wait_ms", Value::from(draw_wait_ms)),
                 (
                     "retired_len",
                     Value::from(self.retired_video_surfaces.len() as i64),

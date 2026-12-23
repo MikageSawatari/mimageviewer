@@ -3344,14 +3344,16 @@ reflection を保持するため、4 回転と反転の全 8 orientation を表�
   原子的に差し替える**。手順:
   1. `create_video_swap_chain` で新 swap chain + backbuffer を生成 (まだ visual には繋がない)。
   2. 最初の正しいフレームを新 backbuffer へ copy。
-  3. 新 swap chain を `Present` (= 新 swap chain は「正しいフレーム投入済み」状態)。
-  4. `_video_visual.SetContent(新 swap chain)` + `SetTransform2(新 transform)` を
+  3. GPU がそのフレームを**描き終えるのを待つ** (`IDXGIDevice2::EnqueueSetEvent`、上限 100 ms)。
+     待つ間は旧 swap chain が付いたままなので、旧フレームが見え続ける。
+  4. 新 swap chain を `Present`。
+  5. `_video_visual.SetContent(新 swap chain)` + `SetTransform2(新 transform)` を
      **1 回の `Commit`** で適用。DComp は 1 Commit のバッチを原子的に適用するので、
      compositor から見ると「旧 swap chain + 旧 transform (整合)」→「新 swap chain
-     (フレーム投入済み) + 新 transform (整合)」と一気に切り替わる。
-  5. `wait_for_video_transform_commit` (`WaitForCommitCompletion` + `DwmFlush`) で
+     (描き終えたフレームを提出済み) + 新 transform (整合)」と一気に切り替わる。
+  6. `wait_for_video_transform_commit` (`WaitForCommitCompletion` + `DwmFlush`) で
      Commit が DWM 側の表示 tick まで反映されるのを待つ。
-  6. 旧 swap chain を `retired_video_surfaces` (深さ `RETIRED_VIDEO_SURFACE_DEPTH`) へ
+  7. 旧 swap chain を `retired_video_surfaces` (深さ `RETIRED_VIDEO_SURFACE_DEPTH`) へ
      移して遅延破棄。
 
 **なぜ原子的差し替えか**: 旧実装は同一 swap chain に `ResizeBuffers` をかけていたが、
@@ -3365,13 +3367,22 @@ swap chain `Present` は compositor に原子的にラッチされないため�
 新 content が旧 transform で 1 refresh 見えることがあったため、黒フレームを挿入せず
 `DwmFlush` だけを追加して DWM 側の反映まで同期する。
 
+**なぜ描き終えるのを待つか (§1.1257)**: `Present` が返っても、GPU が描き終えたとは限らない。以前は待たずに
+付け替えていたため、差し替えの直後に新しい面へまだ何も出ておらず、後ろの余白の色が 1〜3 コマ見えることがあった
+(2026-12-24、サブ PC2 の録画で、差し替え 10 回中 10 回。待つようにした試験用の版では 10 回中 0 回)。
+保証するのは描く命令が終わったところまでで、DWM がその絵を採ったことまでは保証しない。
+時間切れ、またはイベントを使えないときは、ログを残して待たずに進む (起き得るのは以前と同じ一瞬の抜けだけ)。
+待った後にデバイスの喪失を確かめ、失われていれば `Present` の失敗と同じ `Err` を返して旧 surface のまま残す。
+待つのは動画の描画スレッドだけで、UI スレッドと窓のメッセージの処理は待たない。
+設計と比べの記録は [video-surface-swap-order-1257-plan.md](video-surface-swap-order-1257-plan.md)。
+
 **旧 surface の遅延破棄**: `SetContent` 切替後も DComp/DWM がしばらく旧 content を参照
 しうるため、旧 swap chain を即 drop せず `retired_video_surfaces` に数世代分残す。
 `RetiredVideoSurface` の Drop が swap chain + frame-latency waitable を解放する。
 
 `video_surface_swap` perf イベントに `surface_width/height` / `sar` /
 `rotation_degrees` / `reflected` / `geom_ms` /
-`commit_sync_ms` / `retired_len` を記録する。
+`commit_sync_ms` / `retired_len` / `draw_wait_result` / `draw_wait_ms` を記録する。`geom_ms` は差し替え全体の時間で、描き終えるのを待つ分を含む。
 
 動画→動画 source swap では native presenter HWND / DComp tree を維持するため、
 `App::open_fullscreen` は既存 presenter HWND がある場合にメイン HWND を再 cloak しない。
