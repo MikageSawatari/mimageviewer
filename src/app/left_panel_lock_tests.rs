@@ -201,7 +201,8 @@ fn bookmark_departure_removes_only_its_exclusive_pages() {
     let mut app = setup_app();
     install(&mut app);
     install_bookmarks(&mut app);
-    app.items.resize(5, app.items[0].clone());
+    let item = app.items[0].clone();
+    app.items.resize(5, item);
     app.visible_indices = (0..5).collect();
     app.thumbnails = vec![ThumbnailState::Pending; 5];
     app.ensure_bookmark_panel_thumbnails(&[0, 1, 2, 3, 4]);
