@@ -2432,6 +2432,14 @@ impl PdfPasswordOrigin {
     }
 }
 
+/// Entered credential awaiting the existing success/cancel terminal.
+#[derive(Clone)]
+pub(crate) struct PdfPasswordSubmission {
+    path: PathBuf,
+    password: String,
+    save: bool,
+}
+
 #[derive(Clone)]
 pub(crate) struct PdfOpenPassword {
     value: String,
@@ -20184,10 +20192,10 @@ pub struct App {
     pub(crate) pdf_password_request: Option<PdfPasswordRequest>,
     /// 現在開いている PDF のパスワード (セッション中キャッシュ)
     pub(crate) pdf_current_password: Option<String>,
-    /// 非同期 enumerate 成功時に DPAPI 保存するための一時記録 (path, password)。
-    /// パスワードダイアログで「保存する」を ON にして OK した時にセットされ、
-    /// `poll_pdf_enumerate` の成功経路で消費される (path 一致時のみ save)。
-    pub(crate) pdf_password_pending_save: Option<(PathBuf, String)>,
+    /// パスワードダイアログで入力された値の後始末 (path・値・保存指定)。
+    /// OK した時に保存指定に関係なくセットされ、列挙成功の共通処理で消費される
+    /// (path 一致時のみ)。失敗・取り消し・別の一覧への切り替えでは捨てる。
+    pub(crate) pdf_password_submission_pending: Option<PdfPasswordSubmission>,
 
     // ── ZIP 非同期ロード ────────────────────────────────────────
     /// ZIP (特にネスト ZIP) の中央ディレクトリ列挙を UI スレッドから外すための pending。
@@ -23638,7 +23646,7 @@ impl App {
             pdf_password_save: false,
             pdf_password_error: None,
             pdf_password_request: None,
-            pdf_password_pending_save: None,
+            pdf_password_submission_pending: None,
             pdf_current_password: None,
             pdf_enumerate_pending: None,
             zip_enumerate_pending: None,
@@ -32459,6 +32467,7 @@ impl App {
         }
         self.pdf_enumerate_pending = None;
         self.zip_enumerate_pending = None;
+        self.pdf_password_submission_pending = None;
         self.fs_nav_after_pdf_enumerate = None;
         self.virtual_folder_parent = None;
         self.retire_book_deferred_open();
@@ -43086,7 +43095,7 @@ impl App {
             }
             if let Some((password, save)) = pdf_password_submission {
                 app.pdf_current_password = Some(password.clone());
-                app.pdf_password_pending_save = save.then(|| (path.clone(), password));
+                app.pdf_password_submission_pending = Some(PdfPasswordSubmission { path: path.clone(), password, save });
             }
             if let Some(native) = collection_navigation.as_mut() {
                 // Readiness was checked before main-list adoption; this same owned
@@ -43628,26 +43637,30 @@ impl App {
         &mut self,
         path: &Path,
         submission: Option<&(String, bool)>,
-    ) -> Option<(Option<String>, Option<(PathBuf, String)>)> {
+    ) -> Option<(Option<String>, Option<PdfPasswordSubmission>)> {
         let Some((password, save)) = submission else {
             return None;
         };
         let previous = (
             self.pdf_current_password.clone(),
-            self.pdf_password_pending_save.clone(),
+            self.pdf_password_submission_pending.clone(),
         );
         self.pdf_current_password = Some(password.clone());
-        self.pdf_password_pending_save = save.then(|| (path.to_path_buf(), password.clone()));
+        self.pdf_password_submission_pending = Some(PdfPasswordSubmission {
+            path: path.to_path_buf(),
+            password: password.clone(),
+            save: *save,
+        });
         Some(previous)
     }
 
     fn restore_staged_pdf_password_after_failed_adoption(
         &mut self,
-        previous: Option<(Option<String>, Option<(PathBuf, String)>)>,
+        previous: Option<(Option<String>, Option<PdfPasswordSubmission>)>,
     ) {
-        if let Some((password, pending_save)) = previous {
+        if let Some((password, submission)) = previous {
             self.pdf_current_password = password;
-            self.pdf_password_pending_save = pending_save;
+            self.pdf_password_submission_pending = submission;
         }
     }
 
@@ -44941,6 +44954,7 @@ impl App {
         // fullscreen が勝手に開いてしまう (Codex P2)。
         self.zip_enumerate_pending = None;
         self.pdf_enumerate_pending = None;
+        self.pdf_password_submission_pending = None;
         self.fs_nav_after_pdf_enumerate = None;
         self.retire_book_deferred_open();
         self.archive_auto_fs_paint_trace = None;
@@ -48142,34 +48156,35 @@ impl App {
         self.pdf_current_password = password.clone();
 
         // ── パスワード保存 (placeholder hit/miss 共通の tail 処理) ──
-        // パスワードダイアログで「保存する」を ON にして OK した場合、
-        // enumerate 成功時点で DPAPI に保存する。
+        // ダイアログ入力の後始末を保存指定に関係なく成功時に消化する。
+        // 「保存する」は入力値を保存し、「保存しない」はその入力で開けた場合だけ
+        // 異なる保存値を除く。入力のない成功では保存値を変更しない。
         //
         // **pdf_meta の書き込みより先**に実行 (Codex P1 follow-up 対応):
         // 後だと、ダイアログ入力直後の retry で `pdf_passwords` に新パスワードが
         // 入る前に password_required=false で書かれてしまい、次回起動時に
         // cache hit & placeholder 表示でページ数が露出する。
-        if let Some((save_path, pw)) = self.pdf_password_pending_save.take() {
-            if save_path == pdf_path {
-                self.pdf_passwords.set(&save_path, &pw);
+        if let Some(submission) = self.pdf_password_submission_pending.take()
+            && submission.path == pdf_path
+        {
+            if submission.save {
+                self.pdf_passwords.set(&pdf_path, &submission.password);
                 self.pdf_passwords.save();
                 self.refresh_similar_index_password_config();
-                self.invalidate_details_pdf_page_count(&save_path);
+                self.invalidate_details_pdf_page_count(&pdf_path);
+            } else if password.as_deref() == Some(submission.password.as_str())
+                && self
+                    .pdf_passwords
+                    .get(&pdf_path)
+                    .is_some_and(|saved| saved != submission.password)
+            {
+                // Only an explicitly entered value confirmed by this open can retire
+                // a different saved value. Session-only and late successes cannot.
+                self.pdf_passwords.remove(&pdf_path);
+                self.pdf_passwords.save();
+                self.refresh_similar_index_password_config();
+                self.invalidate_details_pdf_page_count(&pdf_path);
             }
-        }
-
-        // A successful open with a different value proves the saved value stale.
-        // A newly saved value above is already equal and must remain untouched.
-        if let Some(used) = password.as_deref()
-            && self
-                .pdf_passwords
-                .get(&pdf_path)
-                .is_some_and(|saved| saved != used)
-        {
-            self.pdf_passwords.remove(&pdf_path);
-            self.pdf_passwords.save();
-            self.refresh_similar_index_password_config();
-            self.invalidate_details_pdf_page_count(&pdf_path);
         }
 
         // ── PDF メタキャッシュ (v1.0.0) への書き込み ──
@@ -48394,6 +48409,7 @@ impl App {
         // 追加されても古い結果を適用しないための念押し。
         if handle.cancel.load(Ordering::Relaxed) {
             let mut pending = self.pdf_enumerate_pending.take().unwrap();
+            self.pdf_password_submission_pending = None;
             let restore = pending.4.take();
             let phase = pending.5;
             if let Some(restore) = restore {
@@ -48436,6 +48452,7 @@ impl App {
                 let path = pdf_path.clone();
                 self.foreground_consumed_external_view_terminal(viewer_adoption);
                 let mut pending = self.pdf_enumerate_pending.take().unwrap();
+                self.pdf_password_submission_pending = None;
                 let restore = pending.4.take();
                 let phase = pending.5;
                 let preserve_source = restore.is_some();
@@ -48541,6 +48558,7 @@ impl App {
                 }
             },
             Err(e) => {
+                self.pdf_password_submission_pending = None;
                 let failure = PdfOpenFailure::from(e.clone());
                 let needs_modal = matches!(
                     failure,
@@ -48601,7 +48619,7 @@ impl App {
                 {
                     // 入力値は再試行の override として明示して渡すので、保存値を残しても
                     // 自動的に同じ値を試すループにはならない。失敗では保存値を変更しない。
-                    self.pdf_password_pending_save = None;
+                    self.pdf_password_submission_pending = None;
                     // A cold candidate never owns the mounted document's credential.
                     if matches!(phase, PdfOpenPhase::CommittedVerification { .. }) {
                         self.pdf_current_password = None;
@@ -48850,13 +48868,17 @@ impl App {
                     .map(|adoption| adoption.navigation.viewer_adoption())
                     .unwrap_or(ViewerOpenAdoption::ContextContinuation);
                 if let Some(reason) = self.pdf_open_refusal(&request.path) {
+                    self.pdf_password_submission_pending = None;
                     self.foreground_consumed_external_view_terminal(viewer_adoption);
                     self.show_pdf_open_refusal(reason);
                     self.restore_epub_open(continuation.restore);
                     return false;
                 }
-                self.pdf_password_pending_save =
-                    save.then(|| (request.path.to_path_buf(), password.clone()));
+                self.pdf_password_submission_pending = Some(PdfPasswordSubmission {
+                    path: request.path.to_path_buf(),
+                    password: password.clone(),
+                    save,
+                });
                 self.resume_fs_navigation_sequence_after_password();
                 let outcome = self.load_pdf_as_folder_with_prepared_pages_and_restore(
                     request.path.to_path_buf(),
@@ -48875,7 +48897,7 @@ impl App {
                     self.foreground_consumed_external_view_terminal(viewer_adoption);
                 }
                 if !matches!(outcome, FolderOpenOutcome::Loaded) {
-                    self.pdf_password_pending_save = None;
+                    self.pdf_password_submission_pending = None;
                     return false;
                 }
                 return true;
@@ -48890,7 +48912,7 @@ impl App {
             // navigation state should be committed for a refused retry.
             let outcome = self.report_pdf_open_refusal(&request.path, reason);
             debug_assert!(matches!(outcome, FolderOpenOutcome::Refused(_)));
-            self.pdf_password_pending_save = None;
+            self.pdf_password_submission_pending = None;
             self.fs_nav_after_pdf_enumerate = None;
             self.finish_visible_container_fs_nav_failed();
             self.restore_rating_filter_suppression();
@@ -48898,8 +48920,11 @@ impl App {
             self.terminate_active_detached_open_before_viewport("pdf_password_retry_refused");
             return false;
         }
-        self.pdf_password_pending_save =
-            save.then(|| (request.path.to_path_buf(), password.clone()));
+        self.pdf_password_submission_pending = Some(PdfPasswordSubmission {
+            path: request.path.to_path_buf(),
+            password: password.clone(),
+            save,
+        });
         self.resume_fs_navigation_sequence_after_password();
         // Keep modal admission and scanned-directory classification on Legacy retries.
         match self.load_pdf_as_folder_owned_with_source_kind(
@@ -48913,7 +48938,7 @@ impl App {
             | FolderOpenOutcome::Classifying
             | FolderOpenOutcome::ConversionDialogOpened => true,
             FolderOpenOutcome::Ignored | FolderOpenOutcome::Refused(_) => {
-                self.pdf_password_pending_save = None;
+                self.pdf_password_submission_pending = None;
                 self.fs_nav_after_pdf_enumerate = None;
                 self.finish_visible_container_fs_nav_failed();
                 self.restore_rating_filter_suppression();
@@ -48988,14 +49013,14 @@ impl App {
             }
             PdfPasswordRequestOwner::Legacy(_) => {
                 if self.cancel_collection_pdf_password_request() {
-                    self.pdf_password_pending_save = None;
+                    self.pdf_password_submission_pending = None;
                     return true;
                 }
                 // Legacy verification already adopted this PDF (or its empty shell).
                 self.restore_rating_filter_suppression();
             }
         }
-        self.pdf_password_pending_save = None;
+        self.pdf_password_submission_pending = None;
         self.fs_nav_after_pdf_enumerate = None;
         self.finish_visible_container_fs_nav_failed();
         #[cfg(windows)]
@@ -49935,6 +49960,14 @@ impl App {
             if let Some(pending) = self.rating_view_pending.take() {
                 pending.cancel();
             }
+        }
+        // A different installed source retires the previous input's terminal work.
+        if self
+            .pdf_password_submission_pending
+            .as_ref()
+            .is_some_and(|submission| submission.path != source_path)
+        {
+            self.pdf_password_submission_pending = None;
         }
         let previous_folder = self.current_folder.clone();
         let previous_archive_source_override = self.archive_source_override.clone();
@@ -72375,6 +72408,7 @@ impl App {
         }
         self.pdf_enumerate_pending = None;
         self.zip_enumerate_pending = None;
+        self.pdf_password_submission_pending = None;
         self.cancel_sidecar_restore_fullscreen_reopen();
         self.fs_nav_after_pdf_enumerate = None;
         self.retire_book_presentation_permission();
@@ -74461,6 +74495,7 @@ impl App {
         self.cancel_pending_folder_nav();
         self.pdf_enumerate_pending = None;
         self.zip_enumerate_pending = None;
+        self.pdf_password_submission_pending = None;
         if let Some(request_id) = self
             .bookmark_open_pending
             .as_deref()

@@ -4404,6 +4404,7 @@ impl App {
         // path equality is not an ownership stamp. This also clears the old fullscreen defer
         // before the new request publishes its own reservation below.
         self.pdf_enumerate_pending = None;
+        self.pdf_password_submission_pending = None;
         self.zip_enumerate_pending = None;
         self.fs_nav_after_pdf_enumerate = None;
         self.pdf_placeholder_count = None;
@@ -4464,8 +4465,14 @@ impl App {
                 password,
                 save_password,
             } => {
-                if save_password && let Some(password) = password.as_ref() {
-                    self.pdf_password_pending_save = Some((path.clone(), password.value.clone()));
+                if let Some(password) = password.as_ref()
+                    && password.origin == super::PdfPasswordOrigin::Entered
+                {
+                    self.pdf_password_submission_pending = Some(super::PdfPasswordSubmission {
+                        path: path.clone(),
+                        password: password.value.clone(),
+                        save: save_password,
+                    });
                 }
                 let page_count = pages.len() as u32;
                 let (items, image_metas, existing_keys) = rows.expect("prepared PDF page rows");
@@ -4533,8 +4540,14 @@ impl App {
                 save_password,
                 handle,
             } => {
-                if save_password && let Some(password) = password.as_ref() {
-                    self.pdf_password_pending_save = Some((path.clone(), password.value.clone()));
+                if let Some(password) = password.as_ref()
+                    && password.origin == super::PdfPasswordOrigin::Entered
+                {
+                    self.pdf_password_submission_pending = Some(super::PdfPasswordSubmission {
+                        path: path.clone(),
+                        password: password.value.clone(),
+                        save: save_password,
+                    });
                 }
                 let (items, image_metas, existing_keys) =
                     rows.expect("prepared PDF placeholder rows");
@@ -9318,6 +9331,7 @@ impl App {
         self.bump_full_context_for_load();
         self.cancel_pending_folder_nav();
         self.pdf_enumerate_pending = None;
+        self.pdf_password_submission_pending = None;
         self.zip_enumerate_pending = None;
         self.fs_nav_after_pdf_enumerate = None;
         self.pdf_placeholder_count = None;

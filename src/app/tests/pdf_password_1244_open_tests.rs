@@ -146,7 +146,7 @@ fn pdf_password_1244_direct_retry_defers_password_and_save_until_adoption() {
         ));
         assert!(app.retry_pdf_password_dialog_request("entered-b".into(), save));
         assert!(app.pdf_current_password.as_deref() == Some("mounted-session"));
-        assert_eq!(app.pdf_password_pending_save.is_some(), save);
+        assert!(app.pdf_password_submission_pending.is_some());
         assert!(app.top_level_grid_view.open_path_classification().is_none());
         assert_eq!(
             app.pdf_enumerate_pending
@@ -160,7 +160,7 @@ fn pdf_password_1244_direct_retry_defers_password_and_save_until_adoption() {
         );
         fail_candidate(&mut app, &b);
         assert!(app.pdf_password_error.is_some());
-        assert!(app.pdf_password_pending_save.is_none());
+        assert!(app.pdf_password_submission_pending.is_none());
         assert!(app.pdf_current_password.as_deref() == Some("mounted-session"));
         assert!(app.cancel_pdf_password_dialog_request());
         assert_eq!(app.current_folder.as_deref(), Some(a.as_path()));
@@ -286,7 +286,7 @@ fn pdf_password_1244_successful_retry_adopts_and_saves_only_after_success() {
         assert_eq!(app.current_folder.as_deref(), Some(b.as_path()));
         assert!(app.pdf_current_password.as_deref() == Some("session-b"));
         assert!(app.pdf_password_request.is_none());
-        assert!(app.pdf_password_pending_save.is_none());
+        assert!(app.pdf_password_submission_pending.is_none());
         assert_eq!(app.pdf_passwords.get(&b).is_some(), save);
         let restarted = crate::pdf_passwords::PdfPasswordStore::load();
         if save {
@@ -417,7 +417,49 @@ fn pdf_password_1244_legacy_retry_keeps_modal_admission_and_discards_save() {
         ),
     );
     assert!(!app.retry_pdf_password_dialog_request("entered".into(), true));
-    assert!(app.pdf_password_pending_save.is_none());
+    assert!(app.pdf_password_submission_pending.is_none());
     assert!(app.pdf_enumerate_pending.is_none());
     assert!(app.epub_convert.is_some());
+}
+
+#[cfg(windows)]
+#[test]
+fn pdf_password_1244_session_reload_and_late_success_keep_saved_values() {
+    for late in [false, true] {
+        let mut app = phase_c_support::setup_app();
+        let path = app.tmp.path().join("success.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let _pool = crate::pdf_loader::TestPdfEnumeratePool::new(&path);
+        app.pdf_passwords.set(&path, "saved-first");
+        if !late {
+            app.current_folder = Some(path.clone());
+            app.pdf_current_password = Some("valid-session".into());
+        }
+        open_candidate(&mut app, &path, None);
+        assert!(app.pdf_password_submission_pending.is_none());
+        if late {
+            app.pdf_passwords.set(&path, "saved-later");
+        }
+        app.pdf_passwords.save();
+        app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
+            crate::pdf_loader::completed_enumerate_handle_for_test(
+                &path,
+                Ok(vec![crate::pdf_loader::PdfPageEntry {
+                    page_num: 0,
+                    mtime: 1,
+                    file_size: 10,
+                }]),
+            );
+        app.poll_pdf_enumerate();
+        app.finish_page_identity_preparation_for_test();
+        let expected = if late { "saved-later" } else { "saved-first" };
+        assert!(app.pdf_passwords.get(&path).as_deref() == Some(expected));
+        assert!(
+            crate::pdf_passwords::PdfPasswordStore::load()
+                .get(&path)
+                .as_deref()
+                == Some(expected)
+        );
+        assert!(app.pdf_password_submission_pending.is_none());
+    }
 }

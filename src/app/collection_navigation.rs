@@ -1952,7 +1952,7 @@ impl App {
         };
         if pending.is_pdf_password() {
             self.pdf_password_request = None;
-            self.pdf_password_pending_save = None;
+            self.pdf_password_submission_pending = None;
         }
         pending.cancel();
         if pending.owns_fs_navigation_lock() {
@@ -3093,6 +3093,7 @@ impl App {
         ctx: &egui::Context,
         mut request: CollectionNavigationRequest,
     ) {
+        self.pdf_password_submission_pending = None;
         request.root_thumbnail_sources = None;
         request.book_owner = None;
         request.origin.surface_generation = self.top_level_grid_view.generation();
@@ -3393,7 +3394,7 @@ impl App {
                 .collection_navigation_owns_pdf_password()
         {
             self.pdf_password_request = None;
-            self.pdf_password_pending_save = None;
+            self.pdf_password_submission_pending = None;
         }
         if self
             .top_level_grid_view
@@ -3770,8 +3771,12 @@ impl App {
                     match receiver.try_recv() {
                         Ok(Ok(pages)) if !pages.pages.is_empty() => {
                             self.pdf_current_password = Some(password.clone());
-                            self.pdf_password_pending_save =
-                                save.then(|| (target.source_path.clone(), password));
+                            self.pdf_password_submission_pending =
+                                Some(super::PdfPasswordSubmission {
+                                    path: target.source_path.clone(),
+                                    password,
+                                    save,
+                                });
                             let owner = request
                                 .book_owner
                                 .as_ref()
@@ -3794,7 +3799,7 @@ impl App {
                             let mut request = request;
                             request.lease.pause(Instant::now(), "pdf_password_input");
                             // The failed candidate never replaced the mounted PDF.
-                            self.pdf_password_pending_save = None;
+                            self.pdf_password_submission_pending = None;
                             let password_request = match super::PdfPasswordRequest::try_legacy(
                                 target.source_path.clone(),
                             ) {
@@ -5524,6 +5529,7 @@ impl App {
         ctx: &egui::Context,
         action: &CollectionNavigationAction,
     ) {
+        self.pdf_password_submission_pending = None;
         match action {
             CollectionNavigationAction::Manual { delta, landing, .. } => {
                 #[cfg(windows)]
@@ -13203,8 +13209,7 @@ mod tests {
     }
 
     #[cfg(windows)]
-    #[test]
-    fn section1463_collection_pdf_navigation_and_validation_reentry_foreground_once() {
+    fn assert_collection_pdf_password_reentry(save_success: bool) {
         use crate::app::external_open::MainReturn;
         use crate::app::external_view_dialog::test_effects::Scope;
         for main_state in [MainReturn::Tray, MainReturn::Minimize, MainReturn::Keep] {
@@ -13279,7 +13284,7 @@ mod tests {
                 let target = prepared_target(&prepared.entries[0], CollectionResolvedKind::Pdf);
                 let ready = CollectionNavigationPreflightReady {
                     target,
-                    owner: crate::pdf_loader::LeasedEpubPath::try_new(path).unwrap(),
+                    owner: crate::pdf_loader::LeasedEpubPath::try_new(path.clone()).unwrap(),
                     payload: CollectionNavigationPreflightPayload::PdfPasswordRequired,
                     rejected: Vec::new(),
                 };
@@ -13310,6 +13315,34 @@ mod tests {
                 ctx.run_pass(raw.clone(), |ctx| app.poll_collection_navigation(ctx))
                     .drop_without_applying_deltas();
                 assert!(effects.take().is_empty());
+                if save_success {
+                    assert!(crate::data_dir::get().as_path() == app.tmp.path());
+                    app.pdf_passwords.set(&path, "stale-saved");
+                    app.current_folder = Some(temp.path().join("source-a.pdf"));
+                    app.pdf_current_password = Some("source-session".into());
+                    assert!(app.retry_pdf_password_dialog_request("new-entered".into(), true));
+                    pool.take().complete(1);
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while app.current_folder.as_deref() != Some(path.as_path()) {
+                        assert!(
+                            Instant::now() < deadline,
+                            "collection adoption did not settle"
+                        );
+                        app.poll_collection_navigation(&ctx);
+                        std::thread::yield_now();
+                    }
+                    app.finish_page_identity_preparation_for_test();
+                    app.poll_pdf_enumerate();
+                    assert!(app.pdf_password_submission_pending.is_none());
+                    assert!(app.pdf_passwords.get(&path).as_deref() == Some("new-entered"));
+                    assert!(
+                        crate::pdf_passwords::PdfPasswordStore::load()
+                            .get(&path)
+                            .as_deref()
+                            == Some("new-entered")
+                    );
+                    continue;
+                }
                 // Section 1.1242: a rejected candidate must not clear the source session.
                 app.pdf_current_password = Some("mounted-source-session".into());
                 assert!(app.retry_pdf_password_dialog_request("wrong".into(), false));
@@ -13337,6 +13370,18 @@ mod tests {
                 assert!(app.pdf_current_password.as_deref() == Some("mounted-source-session"));
             }
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn section1463_collection_pdf_navigation_and_validation_reentry_foreground_once() {
+        assert_collection_pdf_password_reentry(false);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pdf_password_1244_collection_retry_save_survives_adoption_and_store_reload() {
+        assert_collection_pdf_password_reentry(true);
     }
 
     #[cfg(windows)]
