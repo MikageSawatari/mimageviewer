@@ -2062,6 +2062,118 @@ mod tests {
     }
 
     #[test]
+    fn image_folder_zip_1224_app_outside_click_then_cancel_and_close() {
+        use egui_kittest::kittest::Queryable;
+
+        for batched in [false, true] {
+            for outside in [egui::pos2(750.0, 500.0), egui::pos2(750.0, 5.0)] {
+                let mut app = setup_app_for_test();
+                let source = app.tmp.path().join("photos");
+                app.current_folder = Some(source.clone());
+                app.items = vec![GridItem::Image(source.join("a.jpg"))];
+                app.fullscreen_idx = None;
+                app.selected = Some(0);
+                let scroll_before = app.grid_scroll.offset();
+                assert!(app.start_image_folder_zip(&egui::Context::default(), source, true));
+                let (commands, _requests) = mpsc::channel();
+                let (_events_tx, events) = mpsc::channel();
+                let op = app.image_folder_zip_operation.as_mut().unwrap();
+                let control = op.control.clone();
+                op.phase = Phase::Worker {
+                    worker: job::Worker {
+                        commands,
+                        events,
+                        resources: Arc::new(Mutex::new(job::Resources::new(
+                            Default::default(),
+                            None,
+                        ))),
+                    },
+                    view: WorkerView::Copying(1, 2, 50),
+                    trims: vec![],
+                };
+                let held = std::rc::Rc::new(std::cell::RefCell::new(app));
+                let render = held.clone();
+                let mut h = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(1093.0, 614.0))
+                    .build_ui(move |root_ui| {
+                        let ctx = &root_ui.ctx().clone();
+                        let mut app = render.borrow_mut();
+                        egui::Area::new(egui::Id::unique("zip_1224_app_list"))
+                            .fixed_pos(egui::Pos2::ZERO)
+                            .movable(false)
+                            .show(ctx, |ui| {
+                                if ui
+                                    .allocate_response(
+                                        egui::vec2(1093.0, 614.0),
+                                        egui::Sense::click(),
+                                    )
+                                    .clicked()
+                                {
+                                    app.selected = None;
+                                }
+                            });
+                        let _ = app.handle_keyboard(ctx);
+                        app.show_image_folder_zip(ctx);
+                        app.process_scroll(ctx);
+                    });
+                h.run();
+                for result in [false, true] {
+                    if result {
+                        held.borrow_mut()
+                            .image_folder_zip_operation
+                            .as_mut()
+                            .unwrap()
+                            .phase = Phase::Result {
+                            message: "取り消しました。".into(),
+                            success: false,
+                        };
+                        h.run();
+                    }
+                    if batched {
+                        h.input_mut()
+                            .events
+                            .push(egui::Event::PointerMoved(outside));
+                        for pressed in [true, false] {
+                            h.input_mut().events.push(egui::Event::PointerButton {
+                                pos: outside,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            });
+                        }
+                        h.step();
+                    } else {
+                        h.hover_at(outside);
+                        for pressed in [true, false] {
+                            h.event(egui::Event::PointerButton {
+                                pos: outside,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            });
+                            h.step();
+                        }
+                    }
+                    h.run();
+                    h.get_by_label(if result { "閉じる" } else { "取消" })
+                        .click();
+                    h.run();
+                    let app = held.borrow();
+                    if result {
+                        assert!(app.image_folder_zip_operation.is_none());
+                    } else {
+                        assert!(control.is_cancelled());
+                        assert!(app.image_folder_zip_operation.is_some());
+                    }
+                    assert_eq!(app.selected, Some(0));
+                    assert_eq!(app.grid_scroll.offset(), scroll_before);
+                }
+            }
+        }
+    }
+
+    #[test]
     #[expect(
         deprecated,
         reason = "Exercise retained IME compatibility notifications and cancellation ordering"

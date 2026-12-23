@@ -27,13 +27,16 @@ pub(crate) enum Action {
     Close,
 }
 
+fn input_barrier() -> egui::Modal {
+    egui::Modal::new(egui::Id::unique("image_folder_zip_input_barrier"))
+        .frame(egui::Frame::NONE)
+        .backdrop_color(egui::Color32::TRANSPARENT)
+}
+
 /// The same process modal blocks pointer/focus in every displayed viewport,
 /// including a sibling that does not own the conversion's dialog.
 pub(crate) fn block_background(ctx: &egui::Context) {
-    let _ = egui::Modal::new(egui::Id::unique("image_folder_zip_input_barrier"))
-        .frame(egui::Frame::NONE)
-        .backdrop_color(egui::Color32::TRANSPARENT)
-        .show(ctx, |_| {});
+    let _ = input_barrier().show(ctx, |_| {});
 }
 
 pub(crate) fn draw(
@@ -44,7 +47,18 @@ pub(crate) fn draw(
     can_cancel: bool,
     escape: bool,
 ) -> Option<Action> {
-    block_background(ctx);
+    let barrier = input_barrier();
+    let barrier_layer = barrier.area.layer();
+    let window_id = egui::Id::unique("image_folder_zip_modal");
+    // Keep the Window directly above its own barrier, as in ui_depth_export.
+    // Pressing outside raises the pressed layer, so the unbound barrier used to
+    // cover the Window and leave every control in the app unreachable (1.1224).
+    ctx.set_sublayer(
+        barrier_layer,
+        egui::LayerId::new(egui::Order::Foreground, window_id),
+    );
+    ctx.move_to_top(barrier_layer);
+    let _ = barrier.show(ctx, |_| {});
     let rect = ctx.content_rect();
     let width = 600.0_f32.min((rect.width() - 40.0).max(180.0));
     let height = 400.0_f32.min((rect.height() - 70.0).max(120.0));
@@ -53,7 +67,7 @@ pub(crate) fn draw(
     let result = matches!(phase, Phase::Result { .. });
     let notice = matches!(phase, Phase::GuideConfirm(_));
     egui::Window::new("画像フォルダを ZIP に変換").drag_area(egui::WindowDrag::Anywhere)
-        .id(egui::Id::unique("image_folder_zip_modal"))
+        .id(window_id)
         .order(egui::Order::Foreground)
         .open(&mut open).collapsible(false).resizable(true)
         .default_pos(rect.min+egui::vec2(20.0,20.0))
@@ -123,6 +137,10 @@ pub(crate) fn draw(
     }
     action
 }
+
+#[cfg(test)]
+#[path = "ui_image_folder_zip_tests.rs"]
+mod tests;
 
 #[doc(hidden)]
 pub fn draw_snapshot(ctx: &egui::Context, phase: &str) {
