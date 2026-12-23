@@ -129,9 +129,21 @@ pub(super) fn bounded_drag_pan(layout: &FullscreenPageLayout, cur: Vec2, propose
 }
 
 impl App {
+    #[cfg(test)]
     pub(crate) fn fs_bounded_drag_pan_surface(&self, layout_matches: bool) -> bool {
+        self.fs_bounded_drag_pan_surface_with_left_transient(
+            layout_matches,
+            self.still_adjustment_is_transient(),
+        )
+    }
+
+    pub(crate) fn fs_bounded_drag_pan_surface_with_left_transient(
+        &self,
+        layout_matches: bool,
+        left_transient: bool,
+    ) -> bool {
         self.fs_in_page_scroll_surface()
-            && !(self.adjustment_mode.is_open()
+            && !((left_transient || self.adjustment_dragging)
                 && self.settings.fullscreen_left_panel_tab
                     != crate::settings::FullscreenLeftPanelTab::Bookmarks)
             // A stale receipt must wait for a matching paint, not fall through
@@ -144,17 +156,41 @@ impl App {
     }
 
     /// Only a matched position may rebase the owning canvas drag's origin.
+    #[cfg(test)]
     pub(crate) fn apply_fs_bounded_drag_pan(
         &mut self,
         ctx: &egui::Context,
         proposed: Vec2,
     ) -> FsBoundedDragPanOutcome {
+        self.apply_fs_bounded_drag_pan_with_layout(ctx, proposed, None)
+    }
+
+    pub(crate) fn apply_fs_bounded_drag_pan_with_layout(
+        &mut self,
+        ctx: &egui::Context,
+        proposed: Vec2,
+        frame_layout: Option<SidePanelLayout>,
+    ) -> FsBoundedDragPanOutcome {
+        let transient = frame_layout.map_or_else(
+            || {
+                self.fullscreen_idx.is_some_and(|idx| {
+                    self.still_left_panel_presentation_for_rect(
+                        ctx.viewport_rect(),
+                        idx,
+                        false,
+                        false,
+                        0.0,
+                    ) == crate::ui_helpers::LeftPanelPresentation::Transient
+                })
+            },
+            SidePanelLayout::left_transient,
+        );
         // Check the static domain before building the geometry key.
-        if !self.fs_bounded_drag_pan_surface(false) {
+        if !self.fs_bounded_drag_pan_surface_with_left_transient(false, transient) {
             return FsBoundedDragPanOutcome::OutsideSurface;
         }
         let layout_matches = self.fs_scroll_layout_matches(ctx);
-        if !self.fs_bounded_drag_pan_surface(layout_matches) {
+        if !self.fs_bounded_drag_pan_surface_with_left_transient(layout_matches, transient) {
             return FsBoundedDragPanOutcome::OutsideSurface;
         }
         self.clear_fs_initial_placement_request();

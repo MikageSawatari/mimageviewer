@@ -474,6 +474,9 @@ mod transcript_tab_tests {
                         &[],
                         &mut Vec::new(),
                         true,
+                        false,
+                        false,
+                        false,
                         None,
                     );
                 },
@@ -521,8 +524,12 @@ pub(super) fn draw_native_video_left_panel(
     creative_luts: &[crate::creative_lut::CreativeLutChoice],
     commands: &mut Vec<NativeOverlayCommand>,
     click_to_show: bool,
+    raw_locked: bool,
+    effective_locked: bool,
+    suppressed: bool,
     painted_rect_out: Option<&mut Option<egui::Rect>>,
 ) -> bool {
+    let click_to_show = click_to_show && !effective_locked;
     let panel_rect = native_jump_panel_rect(overlay_height_points, bottom_bar_height);
     let mut close_clicked = false;
 
@@ -551,10 +558,10 @@ pub(super) fn draw_native_video_left_panel(
                 ),
             );
             let tab_y = panel_rect.min.y + 6.0;
-            let close_reserved = if click_to_show { 32.0 } else { 0.0 };
+            let close_reserved = if click_to_show { 60.0 } else { 28.0 };
             let tab_gap = 4.0;
             let tab_width =
-                ((panel_rect.width() - 20.0 - close_reserved - tab_gap * 2.0) / 3.0).max(70.0);
+                ((panel_rect.width() - 20.0 - close_reserved - tab_gap * 2.0) / 3.0).max(1.0);
             for (index, (tab, label)) in [
                 (NativeVideoLeftPanelTab::Jump, "ジャンプ"),
                 (NativeVideoLeftPanelTab::Transcript, "文字起こし"),
@@ -594,6 +601,34 @@ pub(super) fn draw_native_video_left_panel(
                     }
                     *panel_tab = tab;
                 }
+            }
+
+            let lock_rect = egui::Rect::from_min_size(
+                panel_rect.right_top() + egui::vec2(if click_to_show { -58.0 } else { -30.0 }, 6.0),
+                egui::vec2(24.0, 24.0),
+            );
+            let response = ui.interact(
+                lock_rect,
+                egui::Id::unique("native_left_lock"),
+                egui::Sense::click(),
+            );
+            draw_overlay_button_bg(ui.painter(), lock_rect, response.hovered(), raw_locked);
+            crate::ui_fullscreen::draw_icons::draw_seek_lock_icon(
+                ui.painter(),
+                lock_rect.center(),
+                8.0,
+                raw_locked,
+            );
+            if response
+                .on_hover_text(crate::ui_helpers::media_left_panel_lock_hint(
+                    raw_locked,
+                    suppressed,
+                    effective_locked,
+                    true,
+                ))
+                .clicked()
+            {
+                commands.push(NativeOverlayCommand::ToggleLeftPanelLock);
             }
 
             let content_rect =
@@ -2932,14 +2967,38 @@ pub(super) fn native_panel_callout_arrow_direction(left: bool, open: bool) -> f3
     if open { -inward } else { inward }
 }
 
+/// Fit the painted widget and its activation/HWND region to the same band.
+pub(super) fn native_reach_rect(rect: egui::Rect, band: Option<egui::Rect>) -> Option<egui::Rect> {
+    let Some(band) = band else {
+        return Some(rect);
+    };
+    if band.height() < 96.0 {
+        return None;
+    }
+    let height = rect.height().min(band.height());
+    Some(egui::Rect::from_min_size(
+        egui::pos2(
+            rect.left(),
+            rect.top().clamp(band.top(), band.bottom() - height),
+        ),
+        egui::vec2(rect.width(), height),
+    ))
+}
+
 pub(super) fn draw_native_panel_callout(
     ctx: &egui::Context,
     overlay_width_points: f32,
     overlay_height_points: f32,
+    band: Option<egui::Rect>,
     left: bool,
     open: bool,
 ) -> bool {
-    let bar = native_panel_callout_bar_rect(overlay_width_points, overlay_height_points, left);
+    let Some(bar) = native_reach_rect(
+        native_panel_callout_bar_rect(overlay_width_points, overlay_height_points, left),
+        band,
+    ) else {
+        return false;
+    };
     let mut clicked = false;
     egui::Area::new(egui::Id::unique(if left {
         "native_left_panel_callout"
@@ -7325,11 +7384,11 @@ pub(super) fn fit_rect_in_rect(content_size: egui::Vec2, outer: egui::Rect) -> e
 }
 
 pub(super) fn native_jump_panel_width() -> f32 {
-    320.0
+    crate::ui_helpers::VIDEO_LEFT_PANEL_WIDTH
 }
 
 pub(super) fn native_metadata_panel_width() -> f32 {
-    430.0
+    crate::ui_helpers::VIDEO_RIGHT_PANEL_WIDTH
 }
 
 pub(super) fn native_panel_top() -> f32 {
@@ -9085,7 +9144,7 @@ pub(crate) mod tests {
                         &mut NativeVideoLeftPanelTab::Transcript,&snapshot,state,&mut NativeVideoAdjustmentTab::ColorTone,
                         &mut crate::creative_lut::VideoAdjustments::default(),&mut crate::settings::VideoScaleFilter::OsDefault,
                         &mut 0,None,&mut crate::video::anime4k_policy::VideoAnime4kBudgetPreset::default(),
-                        &super::super::NativeVideoAnime4kStatus::Waiting,&[],&[],&mut Vec::new(),true,None);
+                        &super::super::NativeVideoAnime4kStatus::Waiting,&[],&[],&mut Vec::new(),true, false, false, false,None);
                     draw_native_metadata_panel(&ctx,640.0,650.0,64.0,&metadata,&snapshot,&mut false,&mut String::new(),
                         &mut false,&mut None,&mut Vec::new(),&mut false,false,false,&mut Vec::new(),true,false,false,None);
                 });
@@ -10031,6 +10090,9 @@ pub(crate) mod tests {
                         &creative_luts,
                         &mut commands,
                         false,
+                        false,
+                        false,
+                        false,
                         None,
                     );
                 });
@@ -10337,7 +10399,7 @@ pub(crate) mod tests {
                 seek_strip_visible_points: crate::video::seek_strip_layout::SeekStripHeight::Large
                     .points(),
                 fixed_bar_gap_px: 0,
-                info_panel_reserved: false,
+                side_panels_reserved: [false; 2],
             },
             overlay_h,
         );

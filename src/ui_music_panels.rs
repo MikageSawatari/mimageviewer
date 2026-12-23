@@ -1691,6 +1691,7 @@ impl App {
         _full_rect: egui::Rect,
         _fs_idx: usize,
         _show_panel: bool,
+        _left_locked: bool,
     ) {
     }
 
@@ -1702,6 +1703,7 @@ impl App {
         full_rect: egui::Rect,
         fs_idx: usize,
         show_panel: bool,
+        left_locked: bool,
     ) {
         let Some(path) = self.fs_music_source_for_idx(fs_idx) else {
             return;
@@ -1730,10 +1732,11 @@ impl App {
         let mut title_edit = self.music_bookmark_title_edit.take();
         let mut bulk = self.music_bulk_bookmark_dialog.take();
         let mut commands: Vec<NativeOverlayCommand> = Vec::new();
-        let explicit_open = music_side_panel_close_visible(
-            self.settings.fullscreen_side_panel_mode,
-            self.music_left_panel_open,
-        );
+        let explicit_open = !left_locked
+            && music_side_panel_close_visible(
+                self.settings.fullscreen_side_panel_mode,
+                self.music_left_panel_open,
+            );
         let mut close_left_requested = false;
         // 音楽ビューではサムネを出さないので空の texture マップを渡す
         // (show_thumbnails=false で未参照)。
@@ -1756,8 +1759,71 @@ impl App {
                     ui.painter().rect_filled(panel_rect, 0.0, PANEL_BG);
                     let header = egui::Rect::from_min_max(
                         panel_rect.min + egui::vec2(8.0, 4.0),
-                        egui::pos2(panel_rect.right() - 32.0, panel_rect.top() + 30.0),
+                        egui::pos2(
+                            panel_rect.right() - if explicit_open { 60.0 } else { 32.0 },
+                            panel_rect.top() + 30.0,
+                        ),
                     );
+                    let lock_rect = egui::Rect::from_min_size(
+                        panel_rect.right_top()
+                            + egui::vec2(if explicit_open { -58.0 } else { -30.0 }, 6.0),
+                        egui::vec2(24.0, 24.0),
+                    );
+                    let lock_response = ui.interact(
+                        lock_rect,
+                        ui.scope_id().with("music_left_lock"),
+                        egui::Sense::click(),
+                    );
+                    if self.fs_info_panel.left_locked || lock_response.hovered() {
+                        ui.painter().rect_filled(
+                            lock_rect,
+                            4.0,
+                            if self.fs_info_panel.left_locked {
+                                egui::Color32::from_rgba_unmultiplied(90, 110, 150, 220)
+                            } else {
+                                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 28)
+                            },
+                        );
+                    }
+                    crate::ui_fullscreen::draw_icons::draw_seek_lock_icon(
+                        ui.painter(),
+                        lock_rect.center(),
+                        8.0,
+                        self.fs_info_panel.left_locked,
+                    );
+                    if lock_response
+                        .hover_tip_dark(crate::ui_helpers::media_left_panel_lock_hint(
+                            self.fs_info_panel.left_locked,
+                            self.viewer_chrome_surface().is_f11_fullscreen()
+                                && self.settings.fullscreen_chrome_suppression.info,
+                            left_locked,
+                            false,
+                        ))
+                        .clicked()
+                    {
+                        self.fs_info_panel.left_locked = !self.fs_info_panel.left_locked;
+                        if !self.fs_info_panel.left_locked {
+                            let touch =
+                                crate::touch_correlation::observe_primary_pointer_provenance(ctx);
+                            self.music_left_panel_open = if touch
+                                .correlated_primary_release_positions()
+                                .any(|p| lock_rect.contains(p))
+                            {
+                                crate::ui_helpers::MetadataPanelOpenState::ByTouchHandle
+                            } else if self.settings.fullscreen_side_panel_mode.normalized()
+                                == crate::settings::FsSidePanelMode::ClickToShow
+                            {
+                                crate::ui_helpers::MetadataPanelOpenState::ByPointer
+                            } else {
+                                crate::ui_helpers::MetadataPanelOpenState::Closed
+                            };
+                            self.music_left_panel_active = ctx.input(|i| {
+                                i.pointer
+                                    .latest_pos()
+                                    .is_some_and(|p| panel_rect.contains(p))
+                            });
+                        }
+                    }
                     draw_music_left_panel_tabs(ui, header, &mut panel_session);
                     let body_rect = egui::Rect::from_min_max(
                         panel_rect.min + egui::vec2(0.0, 34.0),

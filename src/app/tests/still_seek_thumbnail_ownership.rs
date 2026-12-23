@@ -844,8 +844,8 @@ fn bookmark_panel_reachability_matches_fullscreen_priority_branches() {
     app.analysis_mode = true;
     assert!(!app.fullscreen_adjustment_panel_draw_reachable(1, false, false));
     assert!(
-        app.fullscreen_adjustment_panel_draw_reachable(1, false, true),
-        "double spread suppresses the single-page analysis branch"
+        !app.fullscreen_adjustment_panel_draw_reachable(1, false, true),
+        "a caller-supplied flag must not override the installed spread"
     );
     app.analysis_mode = false;
 

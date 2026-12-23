@@ -8907,6 +8907,93 @@ fn draw_left_panel_close_button(ui: &mut egui::Ui, rect: egui::Rect) -> egui::Re
     response.on_hover_text("閉じる")
 }
 
+/// The frame's resolved presentation owns the close button, while the glyph shows the raw lock.
+pub(crate) fn left_panel_lock_hint(
+    raw_locked: bool,
+    suppressed: bool,
+    lock_effective: bool,
+) -> String {
+    let hint = if raw_locked {
+        "固定を解除 (画像へ重ねる一時表示に戻す)"
+    } else {
+        "パネルを固定 (画像に重ねず、前後へ移動しても表示したまま)"
+    };
+    if raw_locked && suppressed {
+        crate::ui_helpers::chrome_lock_hint(hint, true)
+    } else if raw_locked && !lock_effective {
+        format!("{hint}\n幅が足りないため自動表示にしています")
+    } else {
+        hint.to_owned()
+    }
+}
+
+struct LeftPanelHeaderLayout {
+    tabs: [egui::Rect; 3],
+    lock: egui::Rect,
+    close: Option<egui::Rect>,
+}
+
+fn left_panel_header_layout(
+    header_rect: egui::Rect,
+    click_to_show: bool,
+    presentation: crate::ui_helpers::LeftPanelPresentation,
+    text_widths: [f32; 3],
+) -> LeftPanelHeaderLayout {
+    const BUTTON_SIZE: f32 = 24.0;
+    const GAP: f32 = 4.0;
+    let close_visible =
+        click_to_show && presentation != crate::ui_helpers::LeftPanelPresentation::Locked;
+    let controls_reserved = (BUTTON_SIZE + GAP) * if close_visible { 2.0 } else { 1.0 };
+    let available =
+        header_rect.width() - BODY_PAD_LEFT - BODY_PAD_RIGHT - GAP * 2.0 - controls_reserved;
+    let total_text = text_widths.iter().sum::<f32>();
+    let padding = (available - total_text).max(0.0) / 3.0;
+    let scale = (available / total_text.max(1.0)).min(1.0);
+    let tab_y = header_rect.top() + 6.0;
+    let mut tab_x = header_rect.left() + BODY_PAD_LEFT;
+    let tabs = std::array::from_fn(|index| {
+        let width = text_widths[index] * scale + padding;
+        let rect =
+            egui::Rect::from_min_size(egui::pos2(tab_x, tab_y), egui::vec2(width, TAB_ROW_H));
+        tab_x = rect.right() + GAP;
+        rect
+    });
+    let lock = egui::Rect::from_min_size(
+        egui::pos2(tabs[2].right() + GAP, tab_y),
+        egui::vec2(BUTTON_SIZE, BUTTON_SIZE),
+    );
+    let close = close_visible.then(|| {
+        egui::Rect::from_min_size(
+            egui::pos2(lock.right() + GAP, tab_y),
+            egui::vec2(BUTTON_SIZE, BUTTON_SIZE),
+        )
+    });
+    LeftPanelHeaderLayout { tabs, lock, close }
+}
+
+fn left_panel_tab_text_widths(painter: &egui::Painter, font_size: f32) -> [f32; 3] {
+    use crate::settings::FullscreenLeftPanelTab;
+    [
+        FullscreenLeftPanelTab::Adjustment,
+        FullscreenLeftPanelTab::ViewTrim,
+        FullscreenLeftPanelTab::Bookmarks,
+    ]
+    .map(|tab| {
+        painter
+            .layout_no_wrap(
+                tab.label().to_owned(),
+                egui::FontId::proportional(font_size),
+                egui::Color32::WHITE,
+            )
+            .size()
+            .x
+    })
+}
+
+#[cfg(test)]
+#[path = "ui_adjustment_panel/left_panel_lock_1148_tests.rs"]
+pub(crate) mod left_panel_lock_1148_tests;
+
 fn local_adjust_panel_outer_height(full_rect: egui::Rect, panel_pos: egui::Pos2) -> f32 {
     (full_rect.max.y - panel_pos.y - LOCAL_ADJUST_PANEL_BOTTOM_MARGIN)
         .max(LOCAL_ADJUST_PANEL_MIN_BODY_H + 40.0)
@@ -9828,6 +9915,7 @@ fn draw_cvd_sim_controls(
 
 /// スライダー UI (純関数)。ai_denoise_disabled_limit / ai_upscale_disabled_limit が
 /// Some なら画像サイズ上限により AI 機能が無効になる旨を表示する。
+#[cfg(test)]
 fn draw_sliders(
     keymap: &crate::keymap::Keymap,
     ui: &mut egui::Ui,
@@ -9857,6 +9945,68 @@ fn draw_sliders(
     mono_status: ColorizeMonoStatus,
     colorize_stats: Option<crate::final_composite::ColorizeStatistics>,
 ) -> (bool, bool, bool) {
+    draw_sliders_for_owner(
+        keymap,
+        ui,
+        params,
+        read_only_params,
+        settings_tab,
+        colorize_slots,
+        creative_luts,
+        creative_lut_library,
+        downscale_smoothing_percent,
+        cvd_sim_enabled,
+        cvd_sim_kind,
+        cvd_sim_severity_percent,
+        ai_feature_mode,
+        upscale_select_slots,
+        upscale_user_models,
+        model_management_requested,
+        ai_denoise_disabled_limit,
+        ai_upscale_disabled_limit,
+        anime_upscale_disabled_limit,
+        manga_request,
+        manga_result,
+        manga_engine_hint,
+        manga_engine_preferences_requested,
+        ai_colorize_availability,
+        sana_setup_requested,
+        mono_status,
+        colorize_stats,
+        egui::Id::unique("test_slider_owner"),
+    )
+}
+
+fn draw_sliders_for_owner(
+    keymap: &crate::keymap::Keymap,
+    ui: &mut egui::Ui,
+    params: &mut AdjustParams,
+    read_only_params: bool,
+    settings_tab: &mut crate::settings::AdjustmentSettingsTab,
+    colorize_slots: &mut crate::colorize::ColorizePresetSlots,
+    creative_luts: &[crate::creative_lut::CreativeLutEntry],
+    creative_lut_library: &crate::creative_lut::CreativeLutLibrary,
+    downscale_smoothing_percent: &mut u32,
+    cvd_sim_enabled: &mut bool,
+    cvd_sim_kind: &mut crate::cvd_sim::CvdSimKind,
+    cvd_sim_severity_percent: &mut u8,
+    ai_feature_mode: crate::settings::AiFeatureMode,
+    upscale_select_slots: &crate::ai::upscale_slots::UpscaleSelectSlots,
+    upscale_user_models: &[(String, String, bool)],
+    model_management_requested: &mut bool,
+    ai_denoise_disabled_limit: Option<crate::ai::upscale::AiProcessSizeLimit>,
+    ai_upscale_disabled_limit: Option<crate::ai::upscale::AiProcessSizeLimit>,
+    anime_upscale_disabled_limit: Option<([u32; 2], u32)>,
+    manga_request: &mut Option<Option<crate::ai::upscale_selection::MangaOverlay>>,
+    manga_result: Option<crate::ai::upscale_selection::AiResultInfo>,
+    manga_engine_hint: bool,
+    manga_engine_preferences_requested: &mut bool,
+    ai_colorize_availability: &crate::ui_sana_colorize::AiColorizePanelAvailability,
+    sana_setup_requested: &mut Option<crate::ai::sana_colorize::input::AiColorizeInputKind>,
+    mono_status: ColorizeMonoStatus,
+    colorize_stats: Option<crate::final_composite::ColorizeStatistics>,
+    control_owner: egui::Id,
+) -> (bool, bool, bool) {
     let mut changed = false;
     let mut dragging = false;
     let mut settings_changed = false;
@@ -9878,6 +10028,15 @@ fn draw_sliders(
     ui.add_space(4.0);
     ui.separator();
     ui.add_space(6.0);
+
+    let mut controls = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(control_owner)
+            .max_rect(ui.available_rect_before_wrap())
+            .layout(*ui.layout()),
+    );
+    let parent_ui = ui;
+    let ui = &mut controls;
 
     if *settings_tab == crate::settings::AdjustmentSettingsTab::ColorTone {
         ui.add_enabled_ui(!read_only_params, |ui| {
@@ -10370,55 +10529,66 @@ fn draw_sliders(
             ui.separator();
             ui.add_space(4.0);
         });
-        settings_changed |=
-            draw_cvd_sim_controls(ui, cvd_sim_enabled, cvd_sim_kind, cvd_sim_severity_percent);
-        // Proofing never owns an image-adjustment drag or undo boundary.
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(4.0);
+        let mut common = parent_ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("common_panel_controls")
+                .max_rect(ui.available_rect_before_wrap())
+                .layout(*ui.layout()),
+        );
+        let common_bottom = {
+            let ui = &mut common;
+            settings_changed |=
+                draw_cvd_sim_controls(ui, cvd_sim_enabled, cvd_sim_kind, cvd_sim_severity_percent);
+            // Proofing never owns an image-adjustment drag or undo boundary.
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(4.0);
 
-        // ── 縮小表示とポストフィルタ (レトロ系 + 写真系エフェクト) ──
-        ui.horizontal(|ui| {
-            ui.label("縮小時のなめらかさ");
-            if *downscale_smoothing_percent != crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MIN
-                && ui
-                    .small_button("↩")
-                    .on_hover_text("既定の 0% に戻す")
-                    .clicked()
+            // ── 縮小表示とポストフィルタ (レトロ系 + 写真系エフェクト) ──
+            ui.horizontal(|ui| {
+                ui.label("縮小時のなめらかさ");
+                if *downscale_smoothing_percent != crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MIN
+                    && ui
+                        .small_button("↩")
+                        .on_hover_text("既定の 0% に戻す")
+                        .clicked()
+                {
+                    *downscale_smoothing_percent = crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MIN;
+                    settings_changed = true;
+                }
+            });
+            let smoothing_response = ui
+                .add(
+                    PanelSlider::new(
+                        downscale_smoothing_percent,
+                        crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MIN
+                            ..=crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MAX,
+                    )
+                    .reset_to(crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MIN)
+                    .accessibility_label("縮小時のなめらかさ")
+                    .step_by(crate::settings::DOWNSCALE_SMOOTHING_PERCENT_STEP as f64)
+                    .suffix("%"),
+                )
+                .on_hover_text(
+                    "縮小表示で網点やトーンのちらつきが気になるときに上げます。\n\
+                 上げるほど細部は柔らかくなります",
+                );
+            crate::ui_helpers::set_accessibility_label(&smoothing_response, "縮小時のなめらかさ");
+            if smoothing_response.dragged() {
+                dragging = true;
+            }
+            if smoothing_response.drag_stopped()
+                || (smoothing_response.changed() && !smoothing_response.dragged())
             {
-                *downscale_smoothing_percent = crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MIN;
                 settings_changed = true;
             }
-        });
-        let smoothing_response = ui
-            .add(
-                PanelSlider::new(
-                    downscale_smoothing_percent,
-                    crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MIN
-                        ..=crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MAX,
-                )
-                .reset_to(crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MIN)
-                .accessibility_label("縮小時のなめらかさ")
-                .step_by(crate::settings::DOWNSCALE_SMOOTHING_PERCENT_STEP as f64)
-                .suffix("%"),
-            )
-            .on_hover_text(
-                "縮小表示で網点やトーンのちらつきが気になるときに上げます。\n\
-                 上げるほど細部は柔らかくなります",
-            );
-        crate::ui_helpers::set_accessibility_label(&smoothing_response, "縮小時のなめらかさ");
-        if smoothing_response.dragged() {
-            dragging = true;
-        }
-        if smoothing_response.drag_stopped()
-            || (smoothing_response.changed() && !smoothing_response.dragged())
-        {
-            settings_changed = true;
-        }
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(4.0);
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(4.0);
 
+            ui.min_rect()
+        };
+        ui.advance_cursor_after_rect(common_bottom);
         ui.add_enabled_ui(!read_only_params, |ui| {
             ui.label(
                 egui::RichText::new(keymap.ui_cycle_label(
@@ -10677,6 +10847,7 @@ fn draw_sliders(
         });
     }
 
+    parent_ui.advance_cursor_after_rect(ui.min_rect());
     (changed, dragging, settings_changed)
 }
 
@@ -15975,7 +16146,7 @@ impl App {
         body_height: f32,
         overflow_pointer_input: crate::ui_fullscreen::FsFrontPointerFrameInput,
     ) {
-        if self.current_book_bookmark_draft(fs_idx).is_none() {
+        if self.current_book_identity(fs_idx).is_none() {
             ui.add_space(12.0);
             ui.label("この画像は本のブックマーク対象ではありません。");
             ui.add_space(4.0);
@@ -16445,12 +16616,75 @@ impl App {
     }
 
     /// 左パネルの画像補正パネルを描画する。
+    pub(crate) fn still_panel_control_owner(&self, idx: usize) -> egui::Id {
+        egui::Id::unique((
+            "still_panel_controls",
+            self.edit_request_owner_context(),
+            self.page_path_key(idx),
+        ))
+    }
+
+    /// Navigation continuation paints the reserved shell without retaining page editors.
+    pub(crate) fn draw_adjustment_panel_navigation_shell(&self, ui: &egui::Ui, rect: egui::Rect) {
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(
+            rect,
+            0.0,
+            egui::Color32::from_rgba_unmultiplied(20, 20, 20, 230),
+        );
+        let header = left_panel_header_layout(
+            egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), HEADER_H)),
+            false,
+            crate::ui_helpers::LeftPanelPresentation::Locked,
+            left_panel_tab_text_widths(&painter, 11.0),
+        );
+        let tabs = [
+            crate::settings::FullscreenLeftPanelTab::Adjustment,
+            crate::settings::FullscreenLeftPanelTab::ViewTrim,
+            crate::settings::FullscreenLeftPanelTab::Bookmarks,
+        ];
+        for (tab, tab_rect) in tabs.iter().zip(header.tabs) {
+            painter.text(
+                tab_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                tab.label(),
+                egui::FontId::proportional(11.0),
+                egui::Color32::from_gray(200),
+            );
+        }
+        crate::ui_fullscreen::draw_icons::draw_seek_lock_icon(
+            &painter,
+            header.lock.center(),
+            header.lock.width() * 0.34,
+            self.fs_info_panel.left_locked,
+        );
+    }
+
+    #[cfg(test)]
     pub(crate) fn draw_adjustment_panel(
         &mut self,
         ui: &mut egui::Ui,
         panel_rect: egui::Rect,
         image_dims: Option<(u32, u32)>,
         overflow_pointer_input: crate::ui_fullscreen::FsFrontPointerFrameInput,
+    ) -> MainWindowDialogOpen {
+        self.draw_adjustment_panel_with_presentation(
+            ui,
+            panel_rect,
+            image_dims,
+            overflow_pointer_input,
+            crate::ui_helpers::LeftPanelPresentation::Transient,
+        )
+    }
+
+    /// Use the same frame presentation that reserved the image area and routed pointer input.
+    pub(crate) fn draw_adjustment_panel_with_presentation(
+        &mut self,
+        ui: &mut egui::Ui,
+        panel_rect: egui::Rect,
+        image_dims: Option<(u32, u32)>,
+        overflow_pointer_input: crate::ui_fullscreen::FsFrontPointerFrameInput,
+        presentation: crate::ui_helpers::LeftPanelPresentation,
     ) -> MainWindowDialogOpen {
         let cvd_sim_before = (
             self.cvd_sim.enabled,
@@ -16510,44 +16744,62 @@ impl App {
         const HEADER_BTN_SIZE: f32 = 28.0;
         const HEADER_BTN_GAP: f32 = 4.0;
         const HEADER_RIGHT_PAD: f32 = 8.0;
-        const CLOSE_BTN_SIZE: f32 = 24.0;
         let mut selected_tab = self.settings.fullscreen_left_panel_tab;
         let click_to_show = self.settings.fullscreen_side_panel_mode.normalized()
             == crate::settings::FsSidePanelMode::ClickToShow;
-        let tab_gap = 4.0;
-        let close_reserved = if click_to_show {
-            CLOSE_BTN_SIZE + tab_gap
+        let header = left_panel_header_layout(
+            header_rect,
+            click_to_show,
+            presentation,
+            left_panel_tab_text_widths(child.painter(), 13.0),
+        );
+        let [adjustment_tab_rect, view_trim_tab_rect, bookmarks_tab_rect] = header.tabs;
+        let raw_locked = self.fs_info_panel.left_locked;
+        let lock_resp = child.interact(
+            header.lock,
+            egui::Id::unique("left_panel_lock"),
+            egui::Sense::click(),
+        );
+        let lock_bg = if raw_locked {
+            egui::Color32::from_rgba_unmultiplied(90, 110, 150, 220)
+        } else if lock_resp.hovered() {
+            egui::Color32::from_rgba_unmultiplied(100, 100, 100, 200)
         } else {
-            0.0
+            egui::Color32::TRANSPARENT
         };
-        let tab_w = ((header_rect.width()
-            - BODY_PAD_LEFT
-            - BODY_PAD_RIGHT
-            - tab_gap * 2.0
-            - close_reserved)
-            / 3.0)
-            .max(62.0);
-        let tab_y = header_rect.min.y + 6.0;
-        let tab_x = header_rect.min.x + BODY_PAD_LEFT;
-        let adjustment_tab_rect =
-            egui::Rect::from_min_size(egui::pos2(tab_x, tab_y), egui::vec2(tab_w, TAB_ROW_H));
-        let view_trim_tab_rect = egui::Rect::from_min_size(
-            egui::pos2(tab_x + tab_w + tab_gap, tab_y),
-            egui::vec2(tab_w, TAB_ROW_H),
+        child.painter().rect_filled(header.lock, 3.0, lock_bg);
+        crate::ui_fullscreen::draw_icons::draw_seek_lock_icon(
+            child.painter(),
+            header.lock.center(),
+            header.lock.width() * 0.34,
+            raw_locked,
         );
-        let bookmarks_tab_rect = egui::Rect::from_min_size(
-            egui::pos2(tab_x + (tab_w + tab_gap) * 2.0, tab_y),
-            egui::vec2(tab_w, TAB_ROW_H),
-        );
-        let close_clicked = click_to_show
-            && draw_left_panel_close_button(
-                &mut child,
-                egui::Rect::from_min_size(
-                    egui::pos2(bookmarks_tab_rect.right() + tab_gap, tab_y),
-                    egui::vec2(CLOSE_BTN_SIZE, CLOSE_BTN_SIZE),
-                ),
-            )
-            .clicked();
+        let suppressed = self.viewer_chrome_surface().is_f11_fullscreen()
+            && self.settings.fullscreen_chrome_suppression.info;
+        if lock_resp
+            .on_hover_text(left_panel_lock_hint(
+                raw_locked,
+                suppressed,
+                presentation == crate::ui_helpers::LeftPanelPresentation::Locked,
+            ))
+            .clicked()
+            && !overflow_pointer_input.owns_release(egui::PointerButton::Primary)
+        {
+            self.fs_info_panel.left_locked = !raw_locked;
+            if raw_locked {
+                // This also seeds the existing hover retention when the cursor reached the
+                // key without passing through the left edge (for example after navigation).
+                let touch = crate::touch_correlation::observed_still_touch_frame(child.ctx())
+                    .correlated_primary_release_positions()
+                    .any(|pos| header.lock.contains(pos));
+                self.unlock_still_left_panel(child.ctx(), touch);
+            }
+            child.ctx().request_repaint();
+        }
+        let close_clicked = header.close.is_some_and(|rect| {
+            draw_left_panel_close_button(&mut child, rect).clicked()
+                && !overflow_pointer_input.owns_release(egui::PointerButton::Primary)
+        });
         let adjustment_tab_changed = draw_left_panel_tab_button(
             &mut child,
             adjustment_tab_rect,
@@ -17054,6 +17306,7 @@ impl App {
                 self.displayed_final_ai_state(fs_idx, self.fs_display_stage(fs_idx, false)),
             )
             .map(|stages| stages.info);
+        let control_owner = self.still_panel_control_owner(fs_idx);
         let scroll_output = body_child.allocate_ui_with_layout(
             egui::vec2(body_width, body_height),
             egui::Layout::top_down(egui::Align::LEFT),
@@ -17197,7 +17450,7 @@ impl App {
                         if read_only_standard {
                             ui.label(BOOK_PAGE_STANDARD_EXPLANATION);
                         }
-                        let mut slider_result = draw_sliders(
+                        let mut slider_result = draw_sliders_for_owner(
                             &self.keymap,
                             ui,
                             &mut edit_params,
@@ -17225,6 +17478,7 @@ impl App {
                             &mut sana_setup_requested,
                             colorize_mono_status,
                             colorize_stats,
+                            control_owner,
                         );
 
                         // ── 全タブ共通操作 ──

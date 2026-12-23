@@ -168,6 +168,57 @@ impl TimelineTextureCacheKey {
 }
 
 impl TimelineTextureCache {
+    /// Seed PNG fixtures with the production row rasterizer after the actual
+    /// view has resolved its cache key. No worker timing or repaint wait is used.
+    #[cfg(all(test, windows))]
+    pub(crate) fn seed_snapshot_rows_for_test(
+        &mut self,
+        ctx: &egui::Context,
+        analysis: &TimelineAnalysis,
+        bass: Option<&TimelineBassTrack>,
+        row_secs: f64,
+        scheme: MusicNoteColorScheme,
+    ) {
+        let key = self
+            .key
+            .expect("actual music timeline must resolve its layout");
+        self.cancel_worker();
+        for row in 0..key.rows {
+            if self.pending[row].is_none() || self.row_is_fresh(row, key) {
+                continue;
+            }
+            let row_start = row as f64 * row_secs;
+            let (start, end) = timeline_bins_window_range(&analysis.bins, row_start, row_secs);
+            let (image, represented_bins, bass_hints) = render_timeline_row_with_hints(
+                row_start,
+                row_secs,
+                &analysis.bins[start..end],
+                bass,
+                None,
+                key.width_px,
+                key.waveform_h_px,
+                key.gap_px,
+                key.metrics_h_px,
+                key.dark,
+                scheme,
+            );
+            assert!(represented_bins > 0, "snapshot waveform must contain data");
+            self.rows[row] = Some(TimelineRowTexture {
+                key,
+                row_version: self.row_versions[row],
+                texture: ctx.load_texture(
+                    format!("music-left-lock-snapshot-row-{row}"),
+                    image,
+                    egui::TextureOptions::LINEAR,
+                ),
+                represented_bins,
+                bass_hints,
+            });
+            self.pending[row] = None;
+        }
+        assert!(self.rows.iter().any(Option::is_some));
+    }
+
     /// キャッシュを丸ごと破棄してワーカーを止める。開くファイルが変わったときに呼ぶ。
     pub fn clear(&mut self) {
         self.cancel_worker();
@@ -694,10 +745,10 @@ pub fn draw_music_timeline(
         // 時間ラベルは波形左端 (graph_rect.left) の直左に右寄せで描く。左 gutter が広くても
         // ラベルが波形に隣接して読みやすく、seek 帯 (graph_rect) には食い込まない。
         painter.text(
-            egui::pos2(graph_rect.min.x - 6.0, row_rect.center().y),
+            egui::pos2(graph_rect.min.x - TIMELINE_LABEL_GAP, row_rect.center().y),
             egui::Align2::RIGHT_CENTER,
             format_time(row_start),
-            egui::FontId::monospace(12.0),
+            egui::FontId::monospace(TIMELINE_LABEL_FONT),
             text_color,
         );
         draw_beat_grid(&painter, row_rect, row_start, row_secs, analysis);
@@ -2338,6 +2389,22 @@ fn brighten_color(color: egui::Color32, scale: f32) -> egui::Color32 {
 
 fn color_with_alpha(color: egui::Color32, alpha: u8) -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
+}
+
+const TIMELINE_LABEL_GAP: f32 = 6.0;
+const TIMELINE_LABEL_FONT: f32 = 12.0;
+
+/// Width that keeps the longest time label of a track inside the left label column.
+pub(crate) fn music_timeline_label_column_width(painter: &egui::Painter, duration: f64) -> f32 {
+    painter
+        .layout_no_wrap(
+            format_time(duration),
+            egui::FontId::monospace(TIMELINE_LABEL_FONT),
+            egui::Color32::WHITE,
+        )
+        .size()
+        .x
+        + TIMELINE_LABEL_GAP * 2.0
 }
 
 /// タイムライン行ラベル / ホバー用の時刻整形 (h:mm:ss / m:ss)。

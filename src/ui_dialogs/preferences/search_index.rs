@@ -1250,7 +1250,9 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
             "上部バー",
             "下部バー",
             "ストリップ",
+            "左右のパネル",
             "右情報パネル",
+            "左パネル",
             "ナビゲータ"
         ]
     ),

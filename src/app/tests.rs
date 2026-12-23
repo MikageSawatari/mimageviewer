@@ -54661,15 +54661,42 @@ mod favorite_adjustment_defaults_tests {
     /// ロックだけを context 所有にして open を global に残す案は、この点で成立しない
     /// (Codex の 2026-09-02 レビュー指摘 2)。
     #[test]
+    fn left_panel_lock_media_changes_keep_context_lock_until_exit() {
+        let mut app = setup_app();
+        app.fs_info_panel.left_locked = true;
+        app.fs_info_panel.locked = true;
+        for item in [
+            GridItem::Image(PathBuf::from("a.png")),
+            GridItem::Video(PathBuf::from("a.mp4")),
+            GridItem::Audio(PathBuf::from("a.flac")),
+            GridItem::Image(PathBuf::from("b.png")),
+        ] {
+            app.items = vec![item];
+            app.fullscreen_idx = Some(0);
+            app.reset_fs_side_panel_runtime_for_file_change();
+            assert!(app.fs_info_panel.left_locked && app.fs_info_panel.locked);
+            #[cfg(windows)]
+            {
+                let snapshot = app.native_chrome_snapshot(0);
+                assert!(snapshot.policy.left_locked && snapshot.policy.info_locked);
+            }
+        }
+        app.fs_info_panel.on_fullscreen_exit();
+        assert!(!app.fs_info_panel.left_locked && !app.fs_info_panel.locked);
+    }
+
+    #[test]
     fn the_info_panel_lock_and_open_belong_to_one_viewer_context_each() {
         let mut app = setup_app();
         app.fs_info_panel.locked = true;
+        app.fs_info_panel.left_locked = true;
         app.fs_info_panel.open = crate::ui_helpers::MetadataPanelOpenState::ByPointer;
 
         let original = app.stash_mounted_and_start_fresh("test_info_panel_context");
 
         // 新しい context は素の状態から始まる。
         assert!(!app.fs_info_panel.locked);
+        assert!(!app.fs_info_panel.left_locked);
         assert_eq!(
             app.fs_info_panel.open,
             crate::ui_helpers::MetadataPanelOpenState::Closed
@@ -54680,6 +54707,7 @@ mod favorite_adjustment_defaults_tests {
         app.fs_info_panel.hover_active = true;
 
         app.with_viewer_context(original, |mounted| {
+            assert!(mounted.fs_info_panel.left_locked);
             assert!(
                 mounted.fs_info_panel.locked,
                 "他方の窓の操作でロックが落ちた"
@@ -77120,6 +77148,35 @@ mod still_window_mode_key_tests {
             video_audio_presenter_visibility_requested(&app, video),
             "no hide was issued, so exit must not manufacture a hide/show receipt"
         );
+    }
+
+    /// The real enter / exit owners must not touch the pins, and the audio view must reserve
+    /// the same width after a round trip (observed on a sub PC for the right panel, 2026-12-23).
+    #[test]
+    #[cfg(windows)]
+    fn left_panel_lock_video_audio_enter_exit_keeps_both_pins_and_reservation() {
+        let (mut app, video, ctx) =
+            setup_fullscreen_video_audio_handoff(r"C:\clips\pinned-roundtrip.mp4");
+        app.fs_info_panel.locked = true;
+        app.fs_info_panel.left_locked = true;
+        let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 720.0));
+        for _ in 0..2 {
+            assert_eq!(
+                app.enter_video_audio_mode(
+                    &ctx,
+                    video,
+                    crate::app::native_video::VideoAudioEnterSource::EguiKey,
+                ),
+                crate::app::native_video::VideoAudioEnterOutcome::Entered
+            );
+            assert!(app.fs_music_view_active(video));
+            let reserve = app.music_side_panel_reserve(full, video);
+            assert_eq!([reserve.left, reserve.right], [292.0, 430.0]);
+
+            app.exit_video_audio_mode(&ctx, video);
+            assert!(!app.fs_music_view_active(video));
+            assert!(app.fs_info_panel.locked && app.fs_info_panel.left_locked);
+        }
     }
 
     #[test]

@@ -208,6 +208,23 @@ Remote の音声 decoder は対象3 demuxerの開始時だけ、`InvalidData` �
 
 ## 採用アーキテクチャ: native presenter (独立 HWND + D3D11 swap chain) 必須
 
+§1.1148 の左欄固定は `NativeChromePolicy.left_locked` を viewer context から投影し、
+`ToggleLeftPanelLock` の往復で変更する。左欄の一時表示は presenter が所有し、解除時だけ
+操作元に応じて復元する。幅は `ui_helpers::side_panel_reserve` を共有し、
+`VideoVisualLayout.side_panels_reserved` から映像・入力・プレビューの左原点と幅へ反映する。
+`resolve_side_panel_frame` は今の入力と指定幅から左右の可視・予約を一括して求める。
+V・360 の状態変更後は新しい入力から予約を解決して1回の映像更新へ渡す。
+描画後の予約突き合わせとは入口を分ける。呼び出し口は `NativePanelReachFrame` の描画済み矩形を HUD と共有し、描画後に可否を読み直さない。
+タイル・移動プレビューでも左右の予約は保つ。右の可視・予約は従来の条件のまま、左の可視性だけを描画分岐で外す。
+移動プレビューの初回から同じ映像矩形を使う。Esc の固定判定は場面に依存しない。
+描画・移動プレビュー・HUD 入力範囲・映像予約は同じフレーム値を使う。
+resize・DPI・初期適用・policy 更新もこの関数を使い、resize の描画後の答えを採用して映像を 1 回更新する。
+子 overlay の resize 失敗時も映像更新を1回試してから元のエラーを返し、従来の更新位置を保つ。
+タッチ解除の owner は native_touch の widget release から求め、Touch イベントの有無では判定しない。
+シークストリップ中の呼び出し口は上バーの下〜ストリップ上端の共通矩形に収め、取っ手・バー・発火帯・HUD に同じ制約を使う。
+音楽の中央領域も左右予約に対応し、動画の音声モードを動画の予約禁止より先に判定する。
+実装に対する自動検証・実機確認は未実施。正本は [左欄固定の設計](fullscreen-left-panel-lock-plan.md) §5・6・12。
+
 §1.1046 (実装済み・統括のテストとレビュー待ち): 次の書庫の直接読み判定・変換結果は、
 `render_update_before_frame` の `service_archive_convert` で回収・採用し、native backdrop の
 早期 return に依存させない。EPUB/PDF の文書ダイアログは静止画全画面 callback に描く既存経路があるが、

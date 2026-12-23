@@ -375,6 +375,8 @@ transient とする。`Settings.fullscreen_click_info_open` は未リリース�
 - **正本は `ViewerContextBundle` が持つ** (`App::fs_info_panel` はマウント中 context への投影)。
   App-global な bool にしない。**窓ごとに独立**で、片方の窓のロックが他方のパネルを開閉しない。
   回帰テストは `the_info_panel_lock_and_open_belong_to_one_viewer_context_each`。
+- 左の欄の固定 (§1.1148) は同じ所有者の `left_locked`。見え方・幅・3 面の規則は
+  [左の欄の固定の設計](fullscreen-left-panel-lock-plan.md) が正本で、ここへ写さない。
 
 ### 「描くか」と「場所を取るか」は 1 か所ずつ
 
