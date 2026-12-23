@@ -20522,7 +20522,8 @@ fn draw_native_bottom_snapshot_with_popup(
             &ctx,
             rect.right(),
             rect.bottom(),
-            rect,
+            // The presenter surface starts at zero; `rect` keeps the fixture margin.
+            egui::Rect::from_min_max(egui::Pos2::ZERO, rect.max),
             &crate::video::normalize_types::NormalizeProgressSnapshot {
                 pts_processed_ms: 5_000,
                 duration_ms: 30_000,
