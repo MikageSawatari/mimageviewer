@@ -87900,6 +87900,7 @@ impl App {
     /// アイドルフレームを早期終了していたが、フィルタ変更で bbox 不変 × 内部構成変化 の
     /// ケースを取り逃す不具合があり廃止した)。
     pub(crate) fn enqueue_visible_tag_prewarms(&mut self) {
+        let books_root = std::cell::OnceCell::new();
         if self.book_structural_op.is_some() {
             return;
         }
@@ -87953,16 +87954,6 @@ impl App {
                     continue;
                 }
             };
-            // This read-only display hydration can use the process-cached default.
-            // Mutation eligibility continues through idx_is_compiled_book_page.
-            if crate::books::is_compiled_book_page(
-                crate::books::books_root_for_display(&self.settings),
-                p,
-                crate::file_type_visibility::FileTypeCategory::Image,
-            ) {
-                self.tag_prewarm_queued.insert(idx);
-                continue;
-            }
             if !crate::xmp_writer::is_writable_format(p) {
                 self.tag_prewarm_queued.insert(idx);
                 continue;
@@ -87972,6 +87963,16 @@ impl App {
             let read_rating = self.settings.write_rating_to_xmp
                 && self.rating_cache.get(&idx).copied().unwrap_or(0) == 0;
             if !read_rating {
+                self.tag_prewarm_queued.insert(idx);
+                continue;
+            }
+            // XMP ratings may be imported into the DB. Resolve the current root
+            // only for eligible reads, at most once for this enqueue call.
+            if crate::books::is_compiled_book_page(
+                books_root.get_or_init(|| self.book_root_path()),
+                p,
+                crate::file_type_visibility::FileTypeCategory::Image,
+            ) {
                 self.tag_prewarm_queued.insert(idx);
                 continue;
             }

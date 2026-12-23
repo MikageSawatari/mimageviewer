@@ -4750,21 +4750,29 @@ impl App {
                 let include_epub = !self.settings.epub_file_handling_ignores_epub();
                 let show_hidden = self.settings.show_hidden_files;
                 let books_root = self.settings.book_root.clone();
+                let user_visibility = self.settings.file_type_visibility.clone();
                 let (tx, rx) = mpsc::channel();
                 std::thread::Builder::new()
                     .name("smart-folder-child-scan".into())
                     .spawn(move || {
+                        let filename_policy = super::folder_scan::FolderFilenamePolicy::with_root(
+                            &worker_path,
+                            &books_root.unwrap_or_else(crate::books::default_books_root),
+                        );
+                        // Compiled entry eligibility follows visible pages. Ordinary entry
+                        // inventory keeps the released order of visibility projection.
+                        let visibility = if filename_policy.is_compiled() {
+                            user_visibility
+                        } else {
+                            Default::default()
+                        };
                         let result = super::folder_scan::scan_directory_with_filename_policy_cancel(
                             &worker_path,
                             include_convertible,
                             include_epub,
                             show_hidden,
-                            // Preserve the legacy entrance inventory; display visibility is applied later.
-                            &Default::default(),
-                            super::folder_scan::FolderFilenamePolicy::with_root(
-                                &worker_path,
-                                &books_root.unwrap_or_else(crate::books::default_books_root),
-                            ),
+                            &visibility,
+                            filename_policy,
                             Some(&worker_cancel),
                         );
                         if !worker_cancel.load(Ordering::Relaxed) {
@@ -15367,6 +15375,42 @@ mod tests {
             crate::folder_order::FolderOrderListingInput::from_read(Ok(None)),
         );
         assert_eq!(listing.items, [GridItem::Image(image)]);
+    }
+
+    #[test]
+    fn compiled_smart_child_worker_excludes_hidden_image_before_entrance() {
+        let mut app = crate::app::setup_app_for_test();
+        let folder = app.tmp.path().join("books").join("Book");
+        std::fs::create_dir_all(&folder).unwrap();
+        let image = folder.join("page.png");
+        std::fs::write(&image, b"image").unwrap();
+        std::fs::write(folder.join("clip.mp4"), b"video").unwrap();
+        app.settings.book_root = Some(app.tmp.path().join("books"));
+        app.settings
+            .file_type_visibility
+            .excluded_extensions
+            .insert("png".into());
+        let source = SmartChildSource::try_new(folder.clone(), folder.clone()).unwrap();
+        let pending = app
+            .begin_smart_child_preflight_with_source_kind(
+                &source,
+                SmartChildKind::Folder,
+                Some(super::super::OpenPathKind::Directory),
+            )
+            .unwrap();
+        let SmartPhysicalPreflight::Folder { rx, .. } = &pending else {
+            panic!("folder worker")
+        };
+        let scan = rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        assert_eq!(scan.all_media.len(), 1);
+        assert!(!app.scanned_folder_is_image_book(&folder, &scan));
+        let listing = super::super::folder_scan::materialize_local_folder_listing(
+            &folder,
+            scan,
+            &app.settings,
+            crate::folder_order::FolderOrderListingInput::from_read(Ok(None)),
+        );
+        assert_eq!(listing.items, [GridItem::Video(folder.join("clip.mp4"))]);
     }
 
     #[test]
