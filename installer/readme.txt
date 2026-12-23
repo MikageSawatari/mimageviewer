@@ -257,6 +257,10 @@ https://mikage.to/mimageviewer/privacy.html
   - ONNX Runtime (MIT): Microsoft
   - YuNet face detector — MIT License, Copyright (c) 2020 Shiqi Yu
     ライセンス全文と著作権表記: YUNET-LICENSE.txt
+  - Real-ESRGAN realesr-general-x4v3 — BSD-3-Clause, Copyright (c) 2021, Xintao Wang
+  - Real-CUGAN — MIT, Copyright (c) 2022 bilibili (改変版)
+    上記 2 モデルのライセンス全文と著作権表記: AI-MODELS-LICENSE.txt
+    アプリの「バージョン情報」からも全文を確認できます。
   - DirectML (Microsoft の再頒布ライセンス): Microsoft
     ライセンス全文と著作権表記:
     DirectML-LICENSE.txt / DirectML-ThirdPartyNotices.txt

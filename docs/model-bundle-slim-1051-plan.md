@@ -549,7 +549,8 @@ NMKD 62,126,219 / DeJPG 27,386,678 / MI-GAN 24,542,959 / 高速汎用 2,948,774�
 
 - 同梱しているモデルの LICENSE の全文 (Real-ESRGAN の BSD-3-Clause 等) が配布物に無く、About に名前とライセンス名だけを表示している。
   本件で取得に移すモデルは Release の資産で全文を持つが、同梱に残る Real-CUGAN (MIT)・高速汎用 (BSD-3-Clause)・MI-GAN (MIT) の
-  表記の見直しは別件。
+  表記の見直しは別件。§1.1214 で高速汎用 (realesr-general-x4v3) と Real-CUGAN の全文を
+  `AI-MODELS-LICENSE.txt` にまとめ、配布物への同梱と About での全文表示に対応する。MI-GAN は利用者の判断待ち。
 - `ensure_models_extracted` は大きさだけで一致を判断する (内容が壊れていても同じ大きさなら書き直さない)。本件では変えない。
 
 ---

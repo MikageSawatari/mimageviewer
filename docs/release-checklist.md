@@ -407,6 +407,10 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
     `vendor/libavif/VERSION` と静的ライブラリの組合せを照合し、AVIF fixture gate を確認する。
     installer / portable に `LIBAVIF-LICENSE.txt` / `DAV1D-LICENSE.txt` /
     `LIBYUV-LICENSE.txt` の全文が入ることを確認する。
+10.3. 同梱 AI モデルのライセンス全文・著作権表記を確認する。
+    Real-ESRGAN realesr-general-x4v3 (BSD-3-Clause) / Real-CUGAN (MIT、改変版) の
+    `AI-MODELS-LICENSE.txt` と YuNet の `YUNET-LICENSE.txt` が installer / portable に入り、
+    アプリの「バージョン情報」からも全文を開けることを確認する (§1.1214)。
 11. VST3 host bridge の確認 (v0.9.0+):
     - `vendor/vst3sdk/` が配置済み (`bash scripts/setup-vst3-sdk.sh`)
     - `vendor/vst3-host/mimageviewer-vst3-host.exe` が最新の C++ ソースでビルド済み

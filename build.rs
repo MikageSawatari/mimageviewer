@@ -892,6 +892,10 @@ fn check_vendor_files() {
             "YUNET-LICENSE.txt",
             "リポジトリの YuNet MIT ライセンス本文を復元",
         ),
+        (
+            "AI-MODELS-LICENSE.txt",
+            "リポジトリの Real-ESRGAN / Real-CUGAN ライセンス本文を復元",
+        ),
     ];
 
     // HQ weights are development inputs, never embedded or packaged. Tests and

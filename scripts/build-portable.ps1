@@ -534,6 +534,7 @@ $copies = @(
     @{ src = 'UNRAR-LICENSE.txt';                     dst = 'UNRAR-LICENSE.txt' }
     @{ src = 'LIBRAW-LICENSE.txt';                    dst = 'LIBRAW-LICENSE.txt' }
     @{ src = 'YUNET-LICENSE.txt'; dst = 'YUNET-LICENSE.txt' }
+    @{ src = 'AI-MODELS-LICENSE.txt'; dst = 'AI-MODELS-LICENSE.txt' }
     @{ src = 'PDFIUM-LICENSE.txt'; dst = 'PDFIUM-LICENSE.txt' }
     @{ src = 'LIBAVIF-LICENSE.txt'; dst = 'LIBAVIF-LICENSE.txt' }
     @{ src = 'DAV1D-LICENSE.txt'; dst = 'DAV1D-LICENSE.txt' }

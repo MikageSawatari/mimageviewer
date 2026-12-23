@@ -4002,7 +4002,9 @@ Ctrl+F / Ctrl+G の全文検索にも投影しない。旧Tantivy STORED tagsの
 | mi-gan-512 | 消しゴムツール inpainting | MI-GAN | — | MIT |
 | 1xDeJPG_realplksr_otf | JPEG ノイズ除去（高品質） | RealPLKSR | ~28MB | CC-BY-4.0 |
 
-すべてのモデルは exe に `include_bytes!` で埋め込まれ、初回起動時に `%APPDATA%/mimageviewer/models/` に展開される（サイズ一致ならスキップ）。
+高速汎用 (realesr-general-x4v3)・Real-CUGAN・MI-GAN は exe に `include_bytes!` で埋め込み、データフォルダの `models/` に展開する（サイズ一致ならスキップ）。高画質用モデルは §1.1051 から追加取得方式で、`addons/hq-models/` に保存する。検証済みの手元のモデルも利用できる（[設計](model-bundle-slim-1051-plan.md)）。データフォルダの通常版の既定は `%APPDATA%/mimageviewer/`、ポータブル版の既定は exe の隣の `data/`。`--data-dir` を優先する。
+
+同梱の Real-ESRGAN realesr-general-x4v3 と Real-CUGAN のライセンス全文・著作権表記は `AI-MODELS-LICENSE.txt` を installer / portable に同梱し、アプリの「バージョン情報」にも埋め込む (§1.1214)。MI-GAN の全文同梱は利用者の判断待ち。
 
 ### 10.2 JPEG ノイズ除去
 
