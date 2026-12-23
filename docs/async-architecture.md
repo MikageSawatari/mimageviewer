@@ -3507,7 +3507,7 @@ Appサイズ上限と通常stackでのcapture回帰を維持し、poll／context
 ### 書庫変換のモーダルと viewer context（§1.1078 段1・§1.1065）
 
 `service_mounted_document_open_dialogs` は mounted context の書庫変換・EPUB 変換・
-PDF password の窓を描く（§1.1259、実装・検証待ち）。別ウィンドウの loading shell /
+PDF password の窓を描く（§1.1259、実機は確認待ち）。別ウィンドウの loading shell /
 holdover / backstop / 本文で同じ入口を使い、書庫の描画先は既存の
 `archive_convert_dialog_viewport()` に任せる。書庫は App に一つであり、
 `ContextAsyncOwner` には登録しない。worker の結果回収は ROOT の
