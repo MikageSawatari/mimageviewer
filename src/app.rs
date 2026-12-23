@@ -59339,9 +59339,8 @@ impl App {
                     retained_errors,
                 } => {
                     if !retained_errors.is_empty() {
-                        let message = format!(
-                            "本の変更を復元できませんでした。残っているファイルを確認してください。\n{}",
-                            retained_errors.join("\n")
+                        let message = crate::book_bookmarks::format_abandoned_recovery_notices(
+                            &retained_errors,
                         );
                         crate::logger::log(&message);
                         self.show_feedback_warning(message);

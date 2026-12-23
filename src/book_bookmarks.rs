@@ -53,6 +53,68 @@ struct PathMigrationJournalEntry {
     next_step: usize,
 }
 
+fn format_abandoned_recovery_notice(folders: &[PathBuf], remaining_paths: &[PathBuf]) -> String {
+    let mut folders = folders.to_vec();
+    folders.sort();
+    folders.dedup();
+    let mut message = if folders.is_empty() {
+        "本のフォルダを確認できませんでした。詳しくはログを確認してください。".to_string()
+    } else {
+        let mut text = format!(
+            "本のフォルダ:\n{}",
+            folders
+                .iter()
+                .take(2)
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        if folders.len() > 2 {
+            text.push_str(&format!("\nほか {} 件", folders.len() - 2));
+        }
+        text
+    };
+    let mut temporary = remaining_paths
+        .iter()
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(".miv-book-op-") && name.ends_with(".tmp"))
+        })
+        .collect::<Vec<_>>();
+    temporary.sort();
+    temporary.dedup();
+    if !temporary.is_empty() {
+        message.push_str("\n途中の名前で残っているファイル:");
+        for path in temporary.iter().take(3) {
+            message.push_str(&format!("\n{}", path.display()));
+        }
+        if temporary.len() > 3 {
+            message.push_str(&format!("\nほか {} 件", temporary.len() - 3));
+        }
+    }
+    message
+}
+
+pub(crate) fn format_abandoned_recovery_notices(notices: &[String]) -> String {
+    if notices.is_empty() {
+        return String::new();
+    }
+    let mut message = format!(
+        "本の変更を復元できませんでした。以下のフォルダを確認してください。\n{}",
+        notices
+            .iter()
+            .take(2)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    );
+    if notices.len() > 2 {
+        message.push_str(&format!("\nほか {} 件", notices.len() - 2));
+    }
+    message
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BookContainerKind {
     CompiledBook,
@@ -1187,19 +1249,23 @@ impl BookBookmarkDb {
         let remaining_paths = paths
             .into_iter()
             .filter(|path| std::fs::symlink_metadata(path).is_ok())
-            .map(|path| path.display().to_string())
+            .cloned()
             .collect::<Vec<_>>();
-        let message = format!(
+        let log_message = format!(
             "{}: {diagnostic}\n残っている場所:\n{}",
             entry.job_id,
             if remaining_paths.is_empty() {
                 "確認できた場所はありません".to_string()
             } else {
-                remaining_paths.join("\n")
+                remaining_paths
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n")
             }
         );
         crate::logger::log(format!(
-            "book bookmark migration startup recovery abandoned: {message}; operation={:?}; mappings={}",
+            "book bookmark migration startup recovery abandoned: {log_message}; operation={:?}; mappings={}",
             entry.operation_json, entry.mappings_json
         ));
         if let Err(error) = self.conn.execute(
@@ -1211,7 +1277,42 @@ impl BookBookmarkDb {
                 entry.job_id
             ));
         }
-        message
+        let mappings = serde_json::from_str::<Vec<(PathBuf, PathBuf)>>(&entry.mappings_json)
+            .unwrap_or_default();
+        // Root renames contain directory paths rather than page paths. A page
+        // operation can also have a destination directory blocking its rename,
+        // so retain the file evidence before treating mappings as roots.
+        let root_rename = plan.is_some_and(|plan| {
+            plan.steps
+                .iter()
+                .all(|step| matches!(step, BookFsStep::Rename { .. }))
+        }) && !remaining_paths.iter().any(|path| path.is_file())
+            && remaining_paths.iter().any(|path| path.is_dir());
+        let folders = if root_rename {
+            remaining_paths
+                .iter()
+                .filter(|path| path.is_dir())
+                .cloned()
+                .collect::<Vec<_>>()
+        } else if mappings.is_empty() {
+            remaining_paths
+                .iter()
+                .filter_map(|path| {
+                    if path.is_dir() {
+                        Some(path.clone())
+                    } else {
+                        path.parent().map(Path::to_path_buf)
+                    }
+                })
+                .collect::<Vec<_>>()
+        } else {
+            mappings
+                .iter()
+                .flat_map(|(from, to)| [from, to])
+                .filter_map(|path| path.parent().map(Path::to_path_buf))
+                .collect::<Vec<_>>()
+        };
+        format_abandoned_recovery_notice(&folders, &remaining_paths)
     }
 
     fn update_journal_progress(
@@ -3129,9 +3230,10 @@ mod tests {
         assert_eq!(affected, 0);
         assert_eq!(journal_count(&retrying.conn), 0);
         assert_eq!(diagnostics.len(), 1);
-        assert!(diagnostics[0].contains(job_id));
-        assert!(diagnostics[0].contains(&old_page.display().to_string()));
-        assert!(diagnostics[0].contains(&new_page.display().to_string()));
+        assert!(!diagnostics[0].contains(job_id));
+        assert!(diagnostics[0].contains(&book.display().to_string()));
+        assert!(!diagnostics[0].contains(&old_page.display().to_string()));
+        assert!(!diagnostics[0].contains(&new_page.display().to_string()));
         assert_eq!(std::fs::read(&old_page).unwrap(), b"rollback-conflict");
         assert_eq!(std::fs::read(&new_page).unwrap(), b"operation-page");
         assert_eq!(
@@ -3200,20 +3302,12 @@ mod tests {
         let (affected, errors) = db.recover_path_migration_journal_report();
         assert_eq!(affected, 0);
         assert_eq!(errors.len(), 1);
-        let reported_paths = errors[0].split("残っている場所:\n").nth(1).unwrap();
-        for path in [&staging, &destination, &untouched] {
-            assert!(
-                reported_paths
-                    .lines()
-                    .any(|line| line == path.display().to_string())
-            );
-        }
-        for path in [&from, &later] {
-            assert!(
-                !reported_paths
-                    .lines()
-                    .any(|line| line == path.display().to_string())
-            );
+        assert!(errors[0].contains(&temp.path().display().to_string()));
+        assert!(errors[0].contains(&staging.display().to_string()));
+        assert!(!errors[0].contains("apply-once"));
+        assert!(!errors[0].contains("filesystem"));
+        for path in [&destination, &untouched, &from, &later] {
+            assert!(!errors[0].contains(&path.display().to_string()));
         }
         assert_eq!(std::fs::read(&staging).unwrap(), b"operation-page");
         assert_eq!(std::fs::read(&destination).unwrap(), b"conflict");
@@ -3318,16 +3412,105 @@ mod tests {
             next_step: 1,
         };
         let message = db.abandon_failed_recovery(&entry, Some(&plan), "injected failure");
-        let paths = message.split("残っている場所:\n").nth(1).unwrap();
-        assert_eq!(paths.lines().count(), 4);
-        for path in [temp.path(), &from, &staging, &rollback_staging] {
-            assert!(paths.lines().any(|line| line == path.display().to_string()));
+        assert!(message.contains(&temp.path().display().to_string()));
+        for path in [&staging, &rollback_staging] {
+            assert!(message.contains(&path.display().to_string()));
         }
-        assert!(!paths.lines().any(|line| line == to.display().to_string()));
+        for path in [&from, &to] {
+            assert!(!message.contains(&path.display().to_string()));
+        }
+        assert!(!message.contains("staging-paths"));
+        assert!(!message.contains("injected failure"));
         assert_eq!(journal_count(&db.conn), 0);
         for path in [&from, &staging, &rollback_staging] {
             assert_eq!(std::fs::read(path).unwrap(), b"page");
         }
+    }
+
+    #[test]
+    fn abandoned_root_rename_notice_reports_current_book_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let from = temp.path().join("old-book");
+        let to = temp.path().join("new-book");
+        std::fs::create_dir(&to).unwrap();
+        let db_path = temp.path().join("book_bookmarks.db");
+        let plan = single_rename_plan(&from, &to);
+        let mappings = vec![(from.clone(), to.clone())];
+        prepare_path_migration_at(&db_path, "internal-job", &mappings, &plan).unwrap();
+        let db = BookBookmarkDb::open_at(&db_path).unwrap();
+        let entry = PathMigrationJournalEntry {
+            job_id: "internal-job".into(),
+            mappings_json: serde_json::to_string(&mappings).unwrap(),
+            operation_json: Some(serde_json::to_string(&plan).unwrap()),
+            phase: MIGRATION_PHASE_APPLYING.into(),
+            next_step: 1,
+        };
+        let notice = db.abandon_failed_recovery(&entry, Some(&plan), "internal failure");
+        assert_eq!(notice, format!("本のフォルダ:\n{}", to.display()));
+        assert!(to.is_dir());
+    }
+
+    #[test]
+    fn abandoned_notice_without_temporary_files_lists_only_book_folder() {
+        let folders = vec![PathBuf::from("books/story")];
+        let message = format_abandoned_recovery_notice(
+            &folders,
+            &[PathBuf::from("books/story/0001_page.mp4")],
+        );
+        assert_eq!(message, "本のフォルダ:\nbooks/story");
+    }
+
+    #[test]
+    fn abandoned_notice_lists_three_temporary_files_without_overflow() {
+        let temporary = (0..3)
+            .map(|i| PathBuf::from(format!("books/story/.miv-book-op-{i:02}.tmp")))
+            .collect::<Vec<_>>();
+        let message = format_abandoned_recovery_notice(&[PathBuf::from("books/story")], &temporary);
+        assert_eq!(message.matches(".miv-book-op-").count(), 3);
+        assert!(!message.contains("ほか"));
+        for path in temporary {
+            assert!(message.contains(&path.display().to_string()));
+        }
+    }
+
+    #[test]
+    fn abandoned_notice_limits_and_deduplicates_many_temporary_files() {
+        let mut temporary = (0..8)
+            .map(|i| PathBuf::from(format!("books/story/.miv-book-op-{i:02}.tmp")))
+            .collect::<Vec<_>>();
+        temporary.push(temporary[0].clone());
+        temporary.push(PathBuf::from("books/story/.miv-book-op-wrong.mp4"));
+        let message = format_abandoned_recovery_notice(
+            &[PathBuf::from("books/story"), PathBuf::from("books/story")],
+            &temporary,
+        );
+        assert_eq!(message.matches(".miv-book-op-").count(), 3);
+        assert!(message.contains("ほか 5 件"));
+        assert!(!message.contains(".miv-book-op-03.tmp"));
+        assert!(!message.contains("wrong.mp4"));
+    }
+
+    #[test]
+    fn abandoned_notices_limit_multiple_operations_to_two() {
+        assert!(format_abandoned_recovery_notices(&[]).is_empty());
+        let notices = (0..5)
+            .map(|i| {
+                format_abandoned_recovery_notice(
+                    &[
+                        PathBuf::from(format!("books/source{i}")),
+                        PathBuf::from(format!("books/target{i}")),
+                    ],
+                    &[],
+                )
+            })
+            .collect::<Vec<_>>();
+        let two = format_abandoned_recovery_notices(&notices[..2]);
+        assert!(two.contains("books/source0") && two.contains("books/target1"));
+        assert!(!two.contains("ほか"));
+        let message = format_abandoned_recovery_notices(&notices);
+        assert!(message.contains("books/source0") && message.contains("books/target1"));
+        assert!(!message.contains("books/source2"));
+        assert!(message.ends_with("ほか 3 件"));
     }
 
     #[test]
