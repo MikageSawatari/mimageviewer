@@ -255,15 +255,21 @@ fn folder_manual_reorder_preserves_intersected_color_and_ctrl_f_filters_after_re
 }
 
 #[test]
-fn folder_standard_sort_refresh_retains_existing_filter_clear_contract() {
+fn folder_standard_sort_1206_retains_color_and_clears_ctrl_f() {
     let (mut app, folder) = fixture(false);
     apply_filters(&mut app, true, true);
     assert_eq!(visible_keys(&app).len(), 2);
     app.settings.sort_order = crate::settings::SortOrder::FileNameDesc;
     app.apply_sort_change_reload();
     finish_refresh(&mut app);
-    assert!(!app.color_filter.enabled);
-    assert!(app.color_filter.palettes.map.is_empty());
+    assert!(app.color_filter.enabled);
+    assert_eq!(app.color_filter.query_rgb, [255, 0, 0]);
+    assert_eq!(
+        app.color_filter.tolerance,
+        crate::color_search::MIN_TOLERANCE
+    );
+    let scope = app.color_current_scope_signature();
+    assert_eq!(app.color_filter.applied_scope_signature, scope);
     assert!(app.search_filter.is_none());
     let expected = NAMES
         .into_iter()
@@ -271,7 +277,14 @@ fn folder_standard_sort_refresh_retains_existing_filter_clear_contract() {
         .map(|name| folder_key(&folder.join(name)))
         .collect::<Vec<_>>();
     assert_eq!(keys(&app), expected);
-    assert_eq!(visible_keys(&app), expected);
+    assert_eq!(
+        visible_keys(&app),
+        vec![
+            expected[0].clone(),
+            expected[1].clone(),
+            expected[3].clone()
+        ]
+    );
 }
 
 #[test]
@@ -379,4 +392,217 @@ fn folder_manual_reorder_color_and_ctrl_f_palette_reuse_preserves_absent_cursor(
 #[test]
 fn folder_manual_reorder_color_and_ctrl_f_worker_publication_preserves_absent_cursor() {
     intersected_reorder_preserves_absent_cursor(true);
+}
+
+#[test]
+fn folder_standard_sort_1206_reuses_palettes_and_publishes_current_scope() {
+    let (mut app, folder) = fixture(false);
+    apply_filters(&mut app, true, false);
+    let [a, _, c, d] = NAMES.map(|name| folder_key(&folder.join(name)));
+    assert_eq!(visible_keys(&app), vec![a.clone(), c.clone(), d.clone()]);
+    let scan_id = app.color_filter.palettes.active_scan_id;
+    let palette_keys = app
+        .color_filter
+        .palettes
+        .map
+        .keys()
+        .cloned()
+        .collect::<HashSet<_>>();
+    let generation = app.items_generation;
+    app.settings.sort_order = crate::settings::SortOrder::FileNameDesc;
+    app.apply_sort_change_reload();
+    finish_refresh(&mut app);
+    assert!(app.items_generation > generation);
+    assert!(app.color_filter.enabled);
+    assert_eq!(app.color_filter.query_rgb, [255, 0, 0]);
+    assert_eq!(
+        app.color_filter.tolerance,
+        crate::color_search::MIN_TOLERANCE
+    );
+    assert_eq!(visible_keys(&app), vec![d, c, a]);
+    assert!(app.color_filter.applied_scope_signature.is_some());
+    let scope = app.color_current_scope_signature();
+    assert_eq!(app.color_filter.applied_scope_signature, scope);
+    assert_eq!(app.color_filter.palettes.active_scan_id, scan_id);
+    assert_eq!(
+        app.color_filter
+            .palettes
+            .map
+            .keys()
+            .cloned()
+            .collect::<HashSet<_>>(),
+        palette_keys
+    );
+}
+
+#[test]
+fn folder_standard_sort_1206_keeps_rating_and_color_intersection() {
+    let (mut app, folder) = fixture(false);
+    for index in 0..app.items.len() {
+        let rating = if index == 2 { 3 } else { 5 };
+        let key = app.rating_path_key(index).unwrap();
+        app.rating_db.as_ref().unwrap().set(&key, rating).unwrap();
+        app.rating_cache.insert(index, rating);
+    }
+    app.settings.rating_filter = [false, false, false, false, false, true];
+    apply_filters(&mut app, true, false);
+    let [a, _, _, d] = NAMES.map(|name| folder_key(&folder.join(name)));
+    assert_eq!(visible_keys(&app), vec![a.clone(), d.clone()]);
+    let scan_id = app.color_filter.palettes.active_scan_id;
+    app.settings.sort_order = crate::settings::SortOrder::FileNameDesc;
+    app.apply_sort_change_reload();
+    finish_refresh(&mut app);
+    assert_eq!(visible_keys(&app), vec![d, a]);
+    assert_eq!(
+        app.settings.rating_filter,
+        [false, false, false, false, false, true]
+    );
+    assert!(app.color_filter.enabled);
+    let scope = app.color_current_scope_signature();
+    assert_eq!(app.color_filter.applied_scope_signature, scope);
+    assert_eq!(app.color_filter.palettes.active_scan_id, scan_id);
+}
+
+fn other_folder_1206(app: &AppTestEnvForTest) -> PathBuf {
+    let path = app.tmp.path().join("other-color-scope");
+    std::fs::create_dir(&path).unwrap();
+    image::RgbImage::from_pixel(8, 8, image::Rgb([0, 0, 255]))
+        .save(path.join("blue.png"))
+        .unwrap();
+    path
+}
+
+#[test]
+fn folder_standard_sort_1206_navigation_clears_color() {
+    let (mut app, _) = fixture(false);
+    let destination = other_folder_1206(&app);
+    apply_filters(&mut app, true, false);
+    app.load_folder_and_finish_for_test(destination.clone());
+    finish_filters(&mut app);
+    assert_eq!(app.current_folder.as_ref(), Some(&destination));
+    assert!(!app.color_filter.enabled);
+    assert!(app.color_filter.palettes.map.is_empty());
+    assert_eq!(visible_keys(&app).len(), 1);
+}
+
+#[test]
+fn folder_standard_sort_1206_stale_order_result_cannot_retain_destination_color() {
+    let (mut app, _) = fixture(false);
+    let destination = other_folder_1206(&app);
+    apply_filters(&mut app, true, false);
+    app.settings.sort_order = crate::settings::SortOrder::FileNameDesc;
+    app.apply_sort_change_reload();
+    // Take the real worker result, then navigate before its adoption boundary.
+    let ctx = egui::Context::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let ready = loop {
+        if let Some(ready) = app.poll_folder_pane_open(&ctx) {
+            break ready;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    };
+    let FolderOpenScanPurpose::CurrentViewOrderRefresh {
+        order,
+        reload_owner,
+    } = ready.purpose
+    else {
+        panic!("expected order refresh");
+    };
+    app.load_folder_and_finish_for_test(destination.clone());
+    assert!(!app.apply_current_view_order_refresh(
+        ready.path,
+        ready.scan.unwrap(),
+        order,
+        *reload_owner
+    ));
+    finish_filters(&mut app);
+    assert_eq!(app.current_folder.as_ref(), Some(&destination));
+    assert!(!app.color_filter.enabled);
+    assert!(app.color_filter.palettes.map.is_empty());
+    assert_eq!(visible_keys(&app).len(), 1);
+}
+
+#[test]
+fn folder_standard_sort_1206_f5_still_clears_color() {
+    let (mut app, _) = fixture(false);
+    apply_filters(&mut app, true, false);
+    let generation = app.items_generation;
+    let ctx = egui::Context::default();
+    app.reload_top_level_grid(&ctx);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while app.items_generation == generation {
+        app.poll_main_navigation_without_input_for_test(&ctx);
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    app.finish_page_identity_preparation_for_test();
+    finish_filters(&mut app);
+    assert!(!app.color_filter.enabled);
+    assert!(app.color_filter.palettes.map.is_empty());
+    assert_eq!(visible_keys(&app).len(), NAMES.len());
+}
+
+#[test]
+fn folder_standard_sort_1206_stack_sort_still_clears_color() {
+    let (mut app, _) = fixture(false);
+    finish_filters(&mut app);
+    let ctx = egui::Context::default();
+    app.toggle_stack_mode();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while app.stack_view.is_none() {
+        app.poll_main_navigation_without_input_for_test(&ctx);
+        app.poll_sidecar_restore(&ctx);
+        if !app.sidecar_restore_active() {
+            app.poll_stack_script(&ctx);
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    apply_filters(&mut app, true, false);
+    assert!(app.stack_mode_requested);
+    app.settings.sort_order = crate::settings::SortOrder::FileNameDesc;
+    app.apply_sort_change_reload();
+    finish_refresh(&mut app);
+    assert!(!app.color_filter.enabled);
+    assert!(app.color_filter.palettes.map.is_empty());
+}
+
+#[test]
+fn folder_standard_sort_1206_intent_preserves_presentation_semantics() {
+    let ordinary = StartupListIntent::PreservePresentation;
+    let sort = StartupListIntent::PhysicalOrderRefresh;
+    assert_eq!(sort.materialization_intent(), &ordinary);
+    assert!(!ordinary.is_physical_order_refresh());
+    assert!(sort.is_physical_order_refresh());
+    assert_eq!(sort.enters_folder_list(), ordinary.enters_folder_list());
+    assert_eq!(sort.imports_sidecars(), ordinary.imports_sidecars());
+    assert_eq!(
+        sort.replaces_deferred_startup_open(),
+        ordinary.replaces_deferred_startup_open()
+    );
+    assert_eq!(
+        sort.captures_list_departure(),
+        ordinary.captures_list_departure()
+    );
+    let wrapped = StartupListIntent::InternalHydration(Box::new(sort));
+    assert_eq!(wrapped.materialization_intent(), &ordinary);
+    assert!(wrapped.is_physical_order_refresh());
+}
+
+#[test]
+fn folder_standard_sort_1206_plain_preserve_presentation_still_clears_color() {
+    let (mut app, folder) = fixture(false);
+    apply_filters(&mut app, true, false);
+    let scan = app.folder_scan_policy().scan(&folder, None).unwrap();
+    let owner = app.current_folder_reload_owner(&folder);
+    assert!(app.load_folder_with_scan_owned_and_finish_for_test(
+        folder,
+        Some(scan),
+        owner,
+        StartupListIntent::PreservePresentation,
+    ));
+    finish_filters(&mut app);
+    assert!(!app.color_filter.enabled);
+    assert!(app.color_filter.palettes.map.is_empty());
 }

@@ -541,3 +541,24 @@ Eagle はサムネ/プレビュー下に**抽出済みパレットをスウォ�
 - 抽出は量子化 + **知覚マージ + 再割当**（ビン割れ対策、Codex P2）、照合は CIELAB ΔE76 +
   ratio_floor（主要色ゲート＝Eagle の「多く使われている色」挙動）。
 - 重い処理はすべて worker、UI スレッドは止めない。
+
+## 14. 通常フォルダの並べ替え (§1.1206 (5))
+
+同じ実フォルダを通常の並び順変更で再採用するときは、既存の
+`RetainCurrentPhysicalFolder` で画像色の条件・パレットを保持し、新しい一覧の scope に
+再適用する。`CurrentViewOrderRefresh` の完了が owner・フォルダ・並び順 revision を
+照合した後に `StartupListIntent::PhysicalOrderRefresh` を作り、通常の読み込み要求へ渡す。
+この起点は `materialization_intent` では `PreservePresentation` として扱うため、
+Ctrl+F の解除など従来の採用処理は変えない。色の保持判定だけが専用の起点を読み、
+同じフォルダかつスタック OFF のときだけ既存の保持処理を選ぶ。
+新しい待機・再読込方式・App の一回限りの状態は追加しない。
+
+通常の `PreservePresentation`、F5、別フォルダへの移動、スタック中の並べ替えは
+この保持対象にしない。手動順の既存 `RefreshList` 判定と、ZIP・サブ展開・
+スマートフォルダ・検索結果等の専用の並べ替え経路も維持する。
+マニュアルの `grid.html` と `tut-color-search.html` は別フォルダへの移動時の破棄を
+説明しており、この変更とは矛盾しないため修正しない。
+
+回帰は `app::folder_manual_filter_tests::folder_standard_sort_1206_*`。
+色・許容幅・新 scope・パレット再利用、★との積、Ctrl+F の解除、移動・F5・スタック、
+移動後の古い要求の棄却と通常の `PreservePresentation` を対象とする。

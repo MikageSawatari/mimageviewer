@@ -36450,15 +36450,19 @@ impl App {
         // The common installer retires the old stack presentation. The accepted
         // request's stack policy still owns this new physical projection's key.
         let requested_stack = self.stack_mode_requested;
+        let retain_manual_filters = folder_order.applies_to_physical_listing(
+            &self.settings,
+            &path,
+            &items,
+        ) && matches!(restore_intent.materialization_intent(), StartupListIntent::RefreshList {
+                    target: crate::settings::StartupListTarget::PhysicalList { logical_path, zip_prefix: None }, ..
+                } if crate::folder_tree::path_eq(logical_path, &path));
         let filter_policy = if !requested_stack
-            && folder_order.applies_to_physical_listing(&self.settings, &path, &items)
             && self
                 .current_folder
                 .as_deref()
                 .is_some_and(|current| crate::folder_tree::path_eq(current, &path))
-            && matches!(restore_intent.materialization_intent(), StartupListIntent::RefreshList {
-                target: crate::settings::StartupListTarget::PhysicalList { logical_path, zip_prefix: None }, ..
-            } if crate::folder_tree::path_eq(logical_path, &path))
+            && (restore_intent.is_physical_order_refresh() || retain_manual_filters)
         {
             MainListFilterPolicy::RetainCurrentPhysicalFolder
         } else {
@@ -67839,6 +67843,7 @@ impl App {
                 StartupListIntent::RefreshList { .. } => "refresh_list",
                 StartupListIntent::RestoreList { .. } => "restore_list",
                 StartupListIntent::ResumeList { .. } => "resume_list",
+                StartupListIntent::PhysicalOrderRefresh => "physical_order_refresh",
             };
             Some((
                 owner,
@@ -68475,11 +68480,11 @@ impl App {
             .and_then(folder_manual_order::selection_key);
         // A manual permutation is still the same filtered physical list. Use
         // the existing typed search replay; ordinary sort changes keep their
-        // released PreservePresentation behavior.
+        // released PreservePresentation behavior, with a typed color-retention origin.
         let intent = if self.folder_manual_order_applied() {
             self.current_list_refresh_intent()
         } else {
-            StartupListIntent::PreservePresentation
+            StartupListIntent::PhysicalOrderRefresh
         };
         let accepted = if self.epub_batch_convert.is_some() {
             // The batch modal owns this same-location listing refresh. It is a completion of
