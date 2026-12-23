@@ -96,6 +96,8 @@ fn folder_pane_expand_and_collapse_without_cursor_motion_are_explicit_choices() 
 #[test]
 fn folder_pane_drive_disappearance_repairs_both_fields_and_keeps_origin() {
     let mut state = synthetic_tree(Path::new(r"G:\"), vec![]);
+    // The default list comes from this PC. With only C: there, the change below would be no change.
+    state.test_set_drive_choices(vec![p(r"G:\")]);
     state.set_cursor(p(r"G:\manual"));
     state.apply_drive_list(vec![p(r"C:\")]);
     assert_eq!(state.selected_drive(), Some(Path::new(r"C:\")));
