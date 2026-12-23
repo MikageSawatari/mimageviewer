@@ -28019,9 +28019,12 @@ impl App {
         seek_geometry: StillSeekGeometry,
     ) -> egui::Rect {
         if self.fs_music_view_active(fs_idx) {
-            return self
-                .music_side_panel_reserve(full_rect, fs_idx)
-                .media_rect(full_rect);
+            let reserve = self.music_side_panel_reserve(full_rect, fs_idx);
+            return if is_video {
+                reserve.media_rect(full_rect)
+            } else {
+                seek_geometry.media_rect_with_side_panels(full_rect, reserve)
+            };
         }
         let right_panel_width =
             if !is_video && self.items.get(fs_idx).is_some_and(GridItem::has_page_data) {
@@ -31529,14 +31532,10 @@ impl App {
                                     if self.fs_music_view_active(paint_idx) {
                                         // 音声: egui 音楽ビュー (D3、Inc 3)。通常の画像/ズーム/
                                         // 比較/回転経路はスキップする。
-                                        // These modes construct image_rect without a panel band.
-                                        let reserved_panel_width = self.music_side_panel_reserve(full_rect, paint_idx).right;
                                         music_view_frame_ui = self.draw_fs_music_view(
                                             ui,
                                             ctx,
                                             full_rect,
-                                            image_rect,
-                                            reserved_panel_width,
                                             paint_idx,
                                             key_action.music_ctrl_wheel_gate_reached && wheel_frame_proposal.is_none(),
                                             music_overflow_input,
@@ -68433,10 +68432,16 @@ impl App {
         }) {
             return crate::ui_helpers::SidePanelReserve::default();
         }
-        let right = if self.still_info_panel_lock_effective_for_idx(
-            fs_idx,
-            matches!(self.items.get(fs_idx), Some(GridItem::Video(_))),
-        ) {
+        let compact_video = cfg!(windows)
+            && matches!(self.items.get(fs_idx), Some(GridItem::Video(_)))
+            && self.settings.vst3_enabled
+            && self.settings.vst3_gui_visible
+            && self.settings.vst3_video_compact;
+        let right = if !compact_video
+            && self.still_info_panel_lock_effective_for_idx(
+                fs_idx,
+                matches!(self.items.get(fs_idx), Some(GridItem::Video(_))),
+            ) {
             crate::ui_music_panels::MUSIC_RIGHT_PANEL_WIDTH.min(full.width() * 0.5)
         } else {
             0.0
@@ -68470,8 +68475,6 @@ impl App {
         ui: &mut egui::Ui,
         ctx: &egui::Context,
         full_rect: egui::Rect,
-        _content_rect: egui::Rect,
-        _reserved_info_panel_w: f32,
         fs_idx: usize,
         music_ctrl_wheel_key_gate_reached: bool,
         overflow_input: MusicOverflowFrameInput,
@@ -69885,29 +69888,10 @@ mod music_full_width_hud_tests {
                                 } else {
                                     false
                                 };
-                            let reserved = if handle_input {
-                                app.locked_info_panel_reserved_width_effective(
-                                    full,
-                                    0,
-                                    matches!(app.items.get(0), Some(GridItem::Video(_))),
-                                    StillSeekGeometry::bar_only().total_height,
-                                )
-                            } else if app.resolved_still_chrome().info_locked {
-                                crate::ui_music_panels::MUSIC_RIGHT_PANEL_WIDTH
-                                    .min(full.width() * 0.5)
-                            } else {
-                                0.0
-                            };
-                            let content = egui::Rect::from_min_max(
-                                full.min,
-                                full.max - egui::vec2(reserved, 0.0),
-                            );
                             app.draw_fs_music_view(
                                 ui,
                                 ctx,
                                 full,
-                                content,
-                                reserved,
                                 0,
                                 false,
                                 MusicOverflowFrameInput::default(),
@@ -114778,20 +114762,10 @@ mod music_overflow_tests {
                             .frame(egui::Frame::NONE)
                             .show(root_ui, |ui| {
                                 let full = ui.max_rect();
-                                let reserved = if app.resolved_still_chrome().info_locked {
-                                    crate::ui_music_panels::MUSIC_RIGHT_PANEL_WIDTH
-                                        .min(full.width() * 0.5)
-                                } else {
-                                    0.0
-                                };
-                                let content = egui::Rect::from_min_max(
-                                    full.min,
-                                    full.max - egui::vec2(reserved, 0.0),
-                                );
                                 let input = app.begin_music_overflow_frame_input(ctx, full, 0);
-                                state = Some(app.draw_fs_music_view(
-                                    ui, ctx, full, content, reserved, 0, false, input, false,
-                                ));
+                                state = Some(
+                                    app.draw_fs_music_view(ui, ctx, full, 0, false, input, false),
+                                );
                                 app.draw_music_overflow_panel(ui, ctx, full);
                             })
                     });

@@ -195,14 +195,14 @@ fn left_panel_lock_native_opposite_mouse_callout_remains_reachable() {
 }
 
 #[test]
-fn left_panel_lock_native_tile_and_navigation_hide_input_and_reservation() {
+fn left_panel_lock_native_tile_and_navigation_hide_input_but_keep_reservation() {
     let mut overlay = fixture();
     for _ in 0..3 {
         draw(&mut overlay);
     }
     overlay.tile_overlay = Some(NativeOverlayTileOverlay::preparing());
     draw(&mut overlay);
-    assert!(!overlay.jump_panel_visible && !overlay.side_panel_reservations()[0]);
+    assert!(!overlay.jump_panel_visible && overlay.side_panel_reservations()[0]);
     assert!(!overlay.pointer_over_scroll_panel(egui::pos2(100.0, 200.0)));
     overlay.tile_overlay = None;
     overlay.navigation_preview = Some(NativeOverlayNavigationPreview {
@@ -211,7 +211,7 @@ fn left_panel_lock_native_tile_and_navigation_hide_input_and_reservation() {
         thumbnail: None,
     });
     draw(&mut overlay);
-    assert!(!overlay.jump_panel_visible && !overlay.side_panel_reservations()[0]);
+    assert!(!overlay.jump_panel_visible && overlay.side_panel_reservations()[0]);
     assert!(!overlay.pointer_over_scroll_panel(egui::pos2(100.0, 200.0)));
 }
 
@@ -418,11 +418,11 @@ fn left_panel_lock_native_frame_resolves_both_sides_before_resize_dpi_and_previe
         thumbnail: None,
     });
     let output = overlay.render_logical_once(false, true).unwrap();
-    assert_eq!(overlay.side_panel_reservations(), [false, false]);
+    assert_eq!(overlay.side_panel_reservations(), [true, true]);
     assert!(output.draw_facts.left_rect.is_none() && output.draw_facts.right_rect.is_none());
     let media = overlay.video_content_rect_points(1280.0, 720.0);
-    assert_eq!(media.left(), 0.0);
-    assert_eq!(media.right(), 1280.0);
+    assert_eq!(media.left(), 320.0);
+    assert_eq!(media.right(), 850.0);
     crate::egui_output::discard_headless_output(output.full_output);
 }
 
@@ -581,4 +581,102 @@ fn left_panel_lock_native_reach_band_excludes_top_bar_and_hides_short_bands() {
             }
         }
     }
+}
+
+#[test]
+fn left_panel_lock_native_navigation_preview_keeps_first_and_second_frame_position() {
+    for locks in [[false, true], [true, false], [true, true]] {
+        let mut overlay = fixture();
+        overlay.left_panel_locked = locks[0];
+        overlay.info_panel_locked = locks[1];
+        draw(&mut overlay);
+        let before = overlay.video_content_rect_points(1280.0, 720.0);
+        let texture = overlay.egui_ctx.load_texture(
+            "navigation-position",
+            egui::ColorImage::filled([2, 2], egui::Color32::WHITE),
+            egui::TextureOptions::LINEAR,
+        );
+        let texture_id = texture.id();
+        overlay.navigation_preview_texture = Some((0, texture));
+        overlay.navigation_preview = Some(NativeOverlayNavigationPreview {
+            file_name: "next.mp4".into(),
+            subtitle: String::new(),
+            thumbnail: Some(NativeOverlayTileThumbnail {
+                target_secs: 0.0,
+                width: 2,
+                height: 2,
+                rgba: Arc::new(vec![255; 16]),
+            }),
+        });
+        for _ in 0..2 {
+            let output = overlay.render_logical_once(false, true).unwrap();
+            assert_eq!(overlay.video_content_rect_points(1280.0, 720.0), before);
+            let painted = output
+                .full_output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Mesh(mesh) if mesh.texture_id == texture_id => Some(
+                        mesh.vertices
+                            .iter()
+                            .fold(egui::Rect::NOTHING, |bounds, vertex| {
+                                bounds.union(egui::Rect::from_min_max(vertex.pos, vertex.pos))
+                            }),
+                    ),
+                    _ => None,
+                });
+            // A newly created Area may perform an invisible sizing pass. Its actual
+            // renderer argument must already be correct in that very first pass.
+            assert_eq!(output.draw_facts.navigation_content_rect, Some(before));
+            if let Some(painted) = painted {
+                let expected = navigation_preview_image_rect(before, 2, 2);
+                assert!(
+                    (painted.min - expected.min).length() < 1.0
+                        && (painted.max - expected.max).length() < 1.0
+                );
+            }
+            assert_eq!(overlay.side_panel_reservations(), locks);
+            assert!(!overlay.side_panel_frame.visible[0]);
+            assert!(output.draw_facts.left_rect.is_none());
+            assert!(!overlay.pointer_over_scroll_panel(egui::pos2(100.0, 200.0)));
+            crate::egui_output::discard_headless_output(output.full_output);
+        }
+        overlay.navigation_preview = None;
+        draw(&mut overlay);
+        assert_eq!(overlay.video_content_rect_points(1280.0, 720.0), before);
+    }
+}
+
+#[test]
+fn left_panel_lock_native_escape_ignores_scene_when_lock_is_effective() {
+    let mut overlay = fixture();
+    overlay.left_panel_open = crate::ui_helpers::MetadataPanelOpenState::ByPointer;
+    for preview in [false, true] {
+        overlay.hover_preview_target_secs = preview.then_some(20.0);
+        assert_eq!(
+            overlay.transient_left_open(),
+            crate::ui_helpers::MetadataPanelOpenState::Closed
+        );
+        assert!(
+            reduce_native_click_side_panel_escape(
+                FsSidePanelMode::ClickToShow,
+                false,
+                false,
+                overlay.transient_left_open(),
+                crate::ui_helpers::MetadataPanelOpenState::Closed
+            )
+            .is_none()
+        );
+    }
+    overlay.left_panel_locked = false;
+    assert_eq!(
+        overlay.transient_left_open(),
+        crate::ui_helpers::MetadataPanelOpenState::ByPointer
+    );
+    overlay.left_panel_locked = true;
+    overlay.resize_dimensions(600, 600);
+    assert_eq!(
+        overlay.transient_left_open(),
+        crate::ui_helpers::MetadataPanelOpenState::ByPointer
+    );
 }

@@ -5843,6 +5843,8 @@ struct NativeOverlayDrawFacts {
     left_rect: Option<egui::Rect>,
     right_rect: Option<egui::Rect>,
     strip_rect: Option<egui::Rect>,
+    #[cfg(test)]
+    navigation_content_rect: Option<egui::Rect>,
 }
 
 /// Final logical output, independent of the pump's drag-expanded hit region.
@@ -7997,9 +7999,8 @@ impl NativeRenderCore {
     ) -> Result<Vec<NativeWindowIntent>, String> {
         let width = width.max(1);
         let height = height.max(1);
-        let mut window_intents = Vec::new();
         if self.width == width && self.height == height {
-            return Ok(window_intents);
+            return Ok(Vec::new());
         }
         // T26 (Codex P2 2026-05-16): self.width/height は **inner resize がすべて成功した後** に
         // 更新する。途中で失敗すると self.width だけ更新されて size 一致になり、次回同 size
@@ -8012,25 +8013,16 @@ impl NativeRenderCore {
         // 末尾で初めて更新されるため、ここで `self.width` を読むと 1 resize 前のサイズで
         // transform を計算してしまう。
         self.resolve_side_panel_reservations(width);
-        if let Some(overlay) = self.test_overlay.as_mut() {
-            overlay.resize(
-                &self.d3d_device1,
-                &self.d3d_context,
-                &self.d3d_context1,
-                width,
-                height,
-            )?;
-        }
-        if let Some(overlay) = self.egui_overlay.as_mut() {
-            window_intents = overlay.resize(width, height)?;
-        }
+        let resize_result = self.resize_overlays(width, height);
         // 全 inner resize 成功で初めて self.width/height を進める。
         // Reconcile the answer actually drawn by overlay.resize, including paused video.
         self.video_side_panels_reserved = self
             .egui_overlay
             .as_ref()
             .map_or([false; 2], |overlay| overlay.side_panel_reservations());
-        self.update_video_visual_transform(width, height)?;
+        let transform_result = self.update_video_visual_transform(width, height);
+        let window_intents = resize_result?;
+        transform_result?;
         self.width = width;
         self.height = height;
         self.resize_settle = VideoResizeSettleState::Waiting {
@@ -8051,6 +8043,26 @@ impl NativeRenderCore {
             ],
         );
         Ok(window_intents)
+    }
+
+    fn resize_overlays(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<NativeWindowIntent>, String> {
+        if let Some(overlay) = self.test_overlay.as_mut() {
+            overlay.resize(
+                &self.d3d_device1,
+                &self.d3d_context,
+                &self.d3d_context1,
+                width,
+                height,
+            )?;
+        }
+        if let Some(overlay) = self.egui_overlay.as_mut() {
+            return overlay.resize(width, height);
+        }
+        Ok(Vec::new())
     }
 
     /// True once the latest geometry event has remained unchanged for the
@@ -15791,7 +15803,19 @@ impl NativeEguiOverlayState {
     }
 
     fn left_lock_effective(&self) -> bool {
-        self.resolve_side_panel_frame(self.width).reserved[0]
+        crate::ui_helpers::side_panel_reserve(
+            self.width as f32 / self.pixels_per_point,
+            crate::ui_helpers::VIDEO_LEFT_PANEL_WIDTH,
+            crate::ui_helpers::VIDEO_RIGHT_PANEL_WIDTH,
+            [
+                self.left_panel_locked
+                    && !(self.chrome_projection.0.is_f11_fullscreen()
+                        && self.chrome_projection.1.info),
+                self.right_panel_reserves_space(),
+            ],
+        )
+        .left
+            > 0.0
     }
 
     fn transient_left_open(&self) -> crate::ui_helpers::MetadataPanelOpenState {
@@ -15805,10 +15829,8 @@ impl NativeEguiOverlayState {
     fn resolve_side_panel_frame(&self, width: u32) -> NativeSidePanelFrame {
         let branch = self.tile_overlay.is_none() && self.navigation_preview.is_none();
         let right_input = self.right_panel_visibility_inputs();
-        let right_visible =
-            branch && right_input.is_some_and(native_right_panel_visible_from_inputs);
-        let right_reserved =
-            branch && right_input.is_some_and(native_right_panel_reserves_space_from_inputs);
+        let right_visible = right_input.is_some_and(native_right_panel_visible_from_inputs);
+        let right_reserved = right_input.is_some_and(native_right_panel_reserves_space_from_inputs);
         let reserve = crate::ui_helpers::side_panel_reserve(
             width as f32 / self.pixels_per_point,
             crate::ui_helpers::VIDEO_LEFT_PANEL_WIDTH,
@@ -15820,21 +15842,20 @@ impl NativeEguiOverlayState {
                 right_reserved,
             ],
         );
-        let left_visible = branch
-            && native_jump_panel_visible_from_inputs(NativeJumpPanelVisibilityInputs {
-                shortcut_help_open: self.shortcut_help_open,
-                vst3_panel_visible: self.vst3_panel_visible(),
-                video_speed_popup_open: self.playback_popup.is_open(),
-                hover_preview_active: self.hover_preview_target_secs.is_some(),
-                pointer_in_hover_rect: self.jump_panel_hover_latched,
-                motion_view_active: self.side_panels_suppressed_by_motion_view(),
-                side_panel_mode: self.side_panel_mode,
-                left_panel_open: self.left_panel_open,
-                left_panel_locked: reserve.left > 0.0,
-            });
+        let left_allowed = native_jump_panel_visible_from_inputs(NativeJumpPanelVisibilityInputs {
+            shortcut_help_open: self.shortcut_help_open,
+            vst3_panel_visible: self.vst3_panel_visible(),
+            video_speed_popup_open: self.playback_popup.is_open(),
+            hover_preview_active: self.hover_preview_target_secs.is_some(),
+            pointer_in_hover_rect: self.jump_panel_hover_latched,
+            motion_view_active: self.side_panels_suppressed_by_motion_view(),
+            side_panel_mode: self.side_panel_mode,
+            left_panel_open: self.left_panel_open,
+            left_panel_locked: reserve.left > 0.0,
+        });
         NativeSidePanelFrame {
-            visible: [left_visible, right_visible],
-            reserved: [left_visible && reserve.left > 0.0, right_reserved],
+            visible: [branch && left_allowed, right_visible],
+            reserved: [left_allowed && reserve.left > 0.0, right_reserved],
         }
     }
 
@@ -16634,6 +16655,10 @@ impl NativeEguiOverlayState {
                     return;
                 }
                 if let Some(preview) = navigation_preview.as_ref() {
+                    #[cfg(test)]
+                    {
+                        draw_facts.navigation_content_rect = Some(navigation_preview_content_rect);
+                    }
                     let top_layout = draw_native_navigation_preview(
                         ctx,
                         overlay_width_points,

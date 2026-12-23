@@ -714,8 +714,6 @@ fn music_click_1211_wheel_navigation_blocks_background_and_margin() {
                                     ui,
                                     ctx,
                                     full,
-                                    full,
-                                    0.0,
                                     0,
                                     false,
                                     MusicOverflowFrameInput::default(),

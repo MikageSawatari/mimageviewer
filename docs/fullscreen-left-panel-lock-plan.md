@@ -192,19 +192,21 @@ pub(crate) struct FullscreenInfoPanelState {
   大きさを変える途中でも、古い幅で決めた可否を新しい大きさに使わない。
 - 決める順は、場面の可否 → 右の確保幅 → 左の固定が幅で効くか → 左が見えるか。
 - **描画の始めに左右の可視性と予約を `NativeSidePanelFrame` にまとめて決め、その描画の映像の確保と HUD の入力範囲にも渡す**。
-  `resolve_side_panel_frame` は今の入力と渡された幅を使い、タイル・移動プレビューの描画分岐も含める。
+  `resolve_side_panel_frame` は今の入力と渡された幅を使う。左の可視性だけにタイル・移動プレビューの描画分岐を含め、予約はその分岐を見ない。
+  右の可視性・予約は従来どおり分岐を見ない。
   前回の `jump_panel_visible` から予約を求めない。resize・DPI・policy・初回適用も同じ関数を通す。
   resize は overlay の描画後の答えも採用してから映像を 1 回更新する。
   描画の途中でシークのプレビューなどが始まると、今の作りでは描いた後に可否を読み直し、入力範囲と映像だけが先に変わる。
-- `native_jump_panel_visible_from_inputs` に `left_panel_locked` を足す。「場所を取るか」は右と同じく「固定かつ見える」だけで決める。
-  ヘルプ・360 度・V 拡大・VST・速度の一覧・プレビュー中は見えないので、場所も取らない。
+- `native_jump_panel_visible_from_inputs` に `left_panel_locked` を足す。「場所を取るか」は右と同じく「固定が効き、通常の可視条件が許す」で決める。
+  ヘルプ・360 度・V 拡大・VST・速度の一覧・シークプレビュー中は場所も取らない。
 - `VideoVisualLayout` の `info_panel_reserved: bool` を左右の組にする。変えるのは映像の幅だけでなく**左の原点**も。
   `compute_video_visual_target_rect` は今 x が 0 (縮小表示では幅の半分)、`video_content_rect_points` も左端が 0 と決めている。
   入力の範囲・描画先の大きさ・DComp の変換はこの共通の矩形を通るので、ここを直せば追従する。
   `reconcile_info_panel_reservation`・最初の適用・`set_overlay_chrome_snapshot` の 3 か所は、左右をまとめて突き合わせる。映像の作り直しは 1 回で済む。
-- タイル一覧と前後の動画へ移る途中の表示は、可視の関数に入力が無く、描く分岐の側で欄を出さない。
-  左右の可視性と確保は**実際に描く分岐まで含めた条件**で決める。通常場面の右固定の規則は保つ。
-- タイル・前後のプレビュー中は、確保だけでなく欄の当たり判定・ホイール・HUD の入力範囲も一緒に外す。
+- タイル一覧と前後の動画へ移る途中は、**場所は右と同じく保ち、欄だけ描かない**。
+  左欄の当たり判定・ホイール・HUD の入力範囲は可視性を見て外す。
+  移動プレビューの最初と2回目のフレームも、移る前後の映像と同じ矩形を使う。
+- Esc の左固定判定は場面の可否を見ず、固定あり・F11 抑制なし・幅が足りることだけで決める。
 - 固定で見えている間は、左の取っ手と呼び出しバーを出さない (`left_panel_open` だけを見ると残る)。
 - **反対側の欄を呼べるようにする**。欄が見えると下の HUD も出続け、シークストリップを使っていると
   「HUD が見えていてストリップがある」で左右の呼び出しバーと取っ手が両方消える (`side_panel_callout_visibility`、`touch_panel_handle_rects`)。
@@ -219,6 +221,8 @@ pub(crate) struct FullscreenInfoPanelState {
 ## 6. 音楽
 
 - 上下のバーは全幅のまま (§1.352)。狭めるのは中央の波形とスペクトラムだけ。
+  共通の `fullscreen_media_rect` 系を読む側には、音声項目の既存の上下予約も保つ。
+  右予約は分析中と、動画項目の VST 縮小表示中は従来どおり0。音声項目に VST の設定があるだけでは縮小動画と扱わない。
 - `draw_fs_music_view` は `content_rect.left()` を画面の左端とみなして欄・ホバーの帯・取っ手・呼び出しバーを置いている。
   左を空けたら、これらは画面全体の矩形から置く。縮んだ矩形の左端に置くと、画面の左に空白の帯が残る。
 - `MusicViewFrameUiState::from_panel_inputs` に左の固定を足し、描画とカーソルの判定をそろえる。
@@ -341,6 +345,14 @@ pub(crate) struct FullscreenInfoPanelState {
 狭い窓で左を固定すると、画像の上で左側として効く範囲が狭くなる (幅 640 では 28)。
 
 ## 12. 段階 D・E の実装引き継ぎ (2026-12-23)
+
+検収後の設計変更: タイル・移動プレビューでは左右とも予約を保つ。右の可視性・予約は master の分岐非依存に戻し、
+左の可視性だけを分岐で外した。Esc の固定判定は場面非依存。音楽の VST 縮小時の右予約0と共通矩形の上下予約を復元し、
+`draw_fs_music_view` の未使用引数を削除。resize は子 overlay が失敗しても映像更新を1回試し、元の resize エラーを返す。
+追加・更新テストは `left_panel_lock_native_navigation_preview_keeps_first_and_second_frame_position`、
+`left_panel_lock_native_escape_ignores_scene_when_lock_is_effective`、
+`left_panel_lock_music_vst_compact_and_analysis_keep_legacy_right_reservation`、
+`left_panel_lock_music_shared_rect_preserves_legacy_vertical_geometry`。実行・PNG 生成は未実施。
 
 レビュー修正: 左右の可視・予約をフレーム値に統合。解除の owner はクリック表示で ByPointer、
 ホバーで Closed＋保持、タッチで ByTouchHandle とした。動画は native_touch が出した widget release、
