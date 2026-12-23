@@ -170,9 +170,12 @@ python scripts/extract_migan_core.py "${MIV_MODEL_BACKUP:-C:/home/mimageviewer_v
 python scripts/patch_realcugan_onnx.py --check-pads "${MIV_MODEL_BACKUP:-C:/home/mimageviewer_vendor_backup/models}/migan.onnx"
 ```
 
-Git LFS の `models/migan.onnx` は引き続き旧版であり、`vendor/` へコピーしてはいけない。
+Git LFS の `models/migan.onnx` は作者の変換物 (上表の入力、`593eba0b…`) で、`extract_migan_core.py` の INPUT に使える。
+同梱するのは抽出版なので、そのまま `vendor/` へコピーしてはいけない (サイズが違い、pin の照合で止まる)。
+2026-12-24 より前の履歴の `models/migan.onnx` は旧同梱版 (lxfater)。履歴は書き換えない。
 通常版の展開済みモデルはサイズが違うため既存の展開処理で置き換わる。portable は新しい同梱ファイルを使う。
-管理者の CPU 比較は合成入力 36 件で bit-identical。DirectML 比較は計測待ち。
+旧同梱版と抽出版の比較 (管理者が合成入力 36 件で実施、onnxruntime 1.24.4): CPU・DirectML とも出力差 0、非有限値なし。
+時間の中央値は DirectML で旧 17.2 ms / 新 17.7 ms (RTX 4090、2026-12-24)。製品の画面での確認ではない。
 MI-GAN は TensorRT 設定でも本体プロセスの DirectML で実行し、worker は拒否するため、エンジンの再作成・再取得は不要。
 realesr-general-x4v3 (BSD-3-Clause)・Real-CUGAN (MIT)・MI-GAN (MIT) の全文・著作権表記と変更内容はルートの `AI-MODELS-LICENSE.txt` に収録し、
 配布物とアプリの「バージョン情報」から確認できる。

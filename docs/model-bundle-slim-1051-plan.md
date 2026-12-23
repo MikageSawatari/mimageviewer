@@ -552,7 +552,7 @@ NMKD 62,126,219 / DeJPG 27,386,678 / MI-GAN 24,542,959 / 高速汎用 2,948,774�
   表記の見直しは別件。§1.1214 で高速汎用 (realesr-general-x4v3)・Real-CUGAN・MI-GAN の全文を
   `AI-MODELS-LICENSE.txt` にまとめ、配布物への同梱と About での全文表示に対応する。
   §1.1214 のブランチは MI-GAN を作者の ONNX 変換物から抽出した generator に切り替える pin と再作成スクリプトを用意する
-  ([統合・再作成手順](native-dependencies.md#mi-gan-の抽出版-11214))。管理者の CPU 比較は合成入力 36 件で bit-identical、DirectML 比較は計測待ち。
+  ([統合・再作成手順](native-dependencies.md#mi-gan-の抽出版-11214))。旧同梱版との比較 (管理者が合成入力 36 件で実施) は CPU・DirectML とも出力差 0。
   MI-GAN は TensorRT 設定でも本体プロセスの DirectML で動き、worker は拒否するため、エンジンの再作成・再取得は不要。
 - `ensure_models_extracted` は大きさだけで一致を判断する (内容が壊れていても同じ大きさなら書き直さない)。本件では変えない。
 
