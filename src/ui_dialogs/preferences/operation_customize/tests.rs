@@ -118,7 +118,7 @@ fn grouped_row_is_a_full_width_selected_hit_target() {
     assert_eq!(h.state().operation_view.input_screen, None);
     let ctx = egui::Context::default();
     let mut rect = egui::Rect::NOTHING;
-    let color = ctx.style().visuals.selection.bg_fill;
+    let color = ctx.global_style().visuals.selection.bg_fill;
     let output = ctx.run_ui(Default::default(), |ui| {
         rect = table_row(
             ui,
@@ -755,7 +755,7 @@ fn filter_combo_galleys_are_complete_and_controls_are_centered() {
                 .iter()
                 .find(|t| t.galley.text() == label)
                 .unwrap_or_else(|| panic!("{width}: {label}"));
-            let font = egui::TextStyle::Button.resolve(&ctx.style());
+            let font = egui::TextStyle::Button.resolve(&ctx.global_style());
             let expected = ctx.fonts_mut(|fonts| {
                 fonts
                     .layout_no_wrap(label.into(), font, t.fallback_color)
