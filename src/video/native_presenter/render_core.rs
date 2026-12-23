@@ -2968,8 +2968,8 @@ enum VideoSurfaceSwapError {
     Other(String),
 }
 
-// 一時停止中のシークでは 35〜103 ms かかる実測がある (§1.1257)。
-// 待つ間は旧面が見え続けるので、早く打ち切る利点が無い。
+// 失敗時の打ち切り。描き終えればすぐ戻る。一時停止中のシークで 35〜92 ms の実測がある (§1.1257)。
+// 短くすると応答は早いが、時間切れで映像の消えが戻る。消えを避けるほうを取り、余裕を持たせた。
 const VIDEO_SURFACE_DRAW_WAIT_LIMIT_MS: u32 = 300;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

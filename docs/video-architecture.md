@@ -3337,7 +3337,7 @@ reflection を保持するため、4 回転と反転の全 8 orientation を表�
 
 `present()` は毎フレームの先頭でフレーム実寸・SAR・orientation を見て分岐する:
 
-- **解像度不変** (`present_reusing_surface`): 既存の `swap_chain` / `backbuffer` をそのまま
+- **表示面の寸法と種類がともに不変** (`present_reusing_surface`): 既存の `swap_chain` / `backbuffer` をそのまま
   再利用。SAR / orientation だけ変わった場合は `update_video_visual_transform` で transform を
   作り直す (swap chain content は正しいので中間状態は生じない)。
 - **表示面の寸法か種類が変わったとき** (`present_with_surface_swap`): **新しい video swap chain を別途生成し、
