@@ -2474,6 +2474,32 @@ fn native_bottom_popup_open(popup: PlaybackPopup, audio: bool, strip: bool) -> b
     popup.is_open() || audio || strip
 }
 
+// Share the painted panel geometry between preview interception and wheel routing.
+fn native_scroll_panel_rects(size: egui::Vec2, bottom_bar_height: f32) -> [egui::Rect; 2] {
+    [
+        native_jump_panel_rect(size.y, bottom_bar_height),
+        native_metadata_panel_rect(size.x, size.y, bottom_bar_height),
+    ]
+}
+
+fn native_preview_overlap_hits(
+    ui: &mut egui::Ui,
+    preview: egui::Rect,
+    panels: [egui::Rect; 2],
+    frame: NativeSidePanelFrame,
+) {
+    for (side, panel) in panels.into_iter().enumerate() {
+        let overlap = preview.intersect(panel);
+        if frame.reserved[side] && frame.visible[side] && overlap.is_positive() {
+            ui.interact(
+                overlap,
+                egui::Id::unique(("native_video_preview_panel_overlap", side)),
+                egui::Sense::click_and_drag(),
+            );
+        }
+    }
+}
+
 fn native_front_regions_for_pass(ctx: &egui::Context) -> NativeBottomFrontRegions {
     ctx.data(|data| data.get_temp(egui::Id::unique("native_bottom_front_regions")))
         .unwrap_or_default()
@@ -6604,7 +6630,7 @@ fn native_right_panel_visible_from_inputs(input: NativeRightPanelVisibilityInput
     if !input.metadata_available {
         return false;
     }
-    if input.video_speed_popup_open || input.hover_preview_active {
+    if input.video_speed_popup_open || (input.hover_preview_active && !input.info_panel_locked) {
         return false;
     }
     let explicit = crate::ui_helpers::metadata_panel_explicit_shown(
@@ -6643,7 +6669,7 @@ fn native_jump_panel_visible_from_inputs(input: NativeJumpPanelVisibilityInputs)
         || input.motion_view_active
         || input.vst3_panel_visible
         || input.video_speed_popup_open
-        || input.hover_preview_active);
+        || (input.hover_preview_active && !input.left_panel_locked));
     let transient = match input.side_panel_mode.normalized() {
         FsSidePanelMode::Hover => {
             input.pointer_in_hover_rect
@@ -16054,21 +16080,30 @@ impl NativeEguiOverlayState {
     }
 
     fn pointer_over_scroll_panel(&self, pos: egui::Pos2) -> bool {
+        if self
+            .last_drawn_preview_rect
+            .is_some_and(|rect| rect.contains(pos))
+            || self.egui_ctx.layer_id_at(pos)
+                == Some(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::unique("native_video_seek_strip"),
+                ))
+        {
+            return false;
+        }
         let frame = self.resolve_side_panel_frame(self.width);
         let overlay_width_points = self.width as f32 / self.pixels_per_point;
         let overlay_height_points = self.height as f32 / self.pixels_per_point;
         let bottom_bar_height = self
             .seek_geometry(egui::vec2(overlay_width_points, overlay_height_points))
             .normal_bar_height;
-        (frame.visible[0]
-            && native_jump_panel_rect(overlay_height_points, bottom_bar_height).contains(pos))
-            || (frame.visible[1]
-                && native_metadata_panel_rect(
-                    overlay_width_points,
-                    overlay_height_points,
-                    bottom_bar_height,
-                )
-                .contains(pos))
+        native_scroll_panel_rects(
+            egui::vec2(overlay_width_points, overlay_height_points),
+            bottom_bar_height,
+        )
+        .into_iter()
+        .enumerate()
+        .any(|(side, rect)| frame.visible[side] && rect.contains(pos))
     }
 }
 
@@ -16351,6 +16386,19 @@ impl NativeEguiOverlayState {
         let bulk_bookmark_dialog_visible = bulk_bookmark_dialog.is_some();
         let ring_picker_visible = ring_picker_overlay.is_some();
         let ring_guide_visible = ring_guide_overlay.is_some() && !ring_picker_visible;
+        let preview_front_blocked_before_draw = bookmark_title_edit_visible
+            || bulk_bookmark_dialog_visible
+            || shortcut_help_open
+            || self.bottom_popup_open()
+            || self.panorama_projection_popup_open
+            || self.more_popup_open
+            || touch_first_run_help_visible
+            || vst3_panel_visible
+            || ring_picker_visible
+            || ring_guide_visible
+            || tile_overlay_visible
+            || navigation_preview_visible
+            || egui::Popup::is_any_open(&self.egui_ctx);
         let side_panel_visible = !tile_overlay_visible
             && !navigation_preview_visible
             && (jump_panel_visible || right_panel_visible);
@@ -16594,6 +16642,11 @@ impl NativeEguiOverlayState {
         let bottom_front_regions = self.bottom_front_regions();
         let egui_run_t0 = Instant::now();
         let left_lock_effective = self.side_panel_frame.reserved[0];
+        let side_panel_frame = self.side_panel_frame;
+        let scroll_panel_rects = native_scroll_panel_rects(
+            egui::vec2(overlay_width_points, overlay_height_points),
+            bottom_bar_height,
+        );
         let side_panel_reach_height = panel_reach.height;
         let side_panel_reach_band = panel_reach.band;
         let mut drawn_panel_reach = NativePanelReachFrame::default();
@@ -17609,6 +17662,12 @@ impl NativeEguiOverlayState {
                                             });
                                         let [pin_rect, bookmark_rect] =
                                             native_seek_preview_action_rects(action_rect);
+                                        native_preview_overlap_hits(
+                                            ui,
+                                            preview_rect,
+                                            scroll_panel_rects,
+                                            side_panel_frame,
+                                        );
                                         let pin_resp = ui.interact(
                                             pin_rect,
                                             egui::Id::unique("native_video_hover_pin"),
@@ -17798,6 +17857,43 @@ impl NativeEguiOverlayState {
                     );
                 }
             })();
+            // Use this pass's actual preview, including its first visible frame.
+            // Keep every dialog/list/menu above the HUD; do not reorder a hidden strip.
+            // The tag picker is drawn inside the right panel, so the preview still covers it.
+            if last_drawn_preview_rect.is_some()
+                && !preview_front_blocked_before_draw
+                && (0..2)
+                    .any(|side| side_panel_frame.reserved[side] && side_panel_frame.visible[side])
+                && bookmark_title_edit.is_none()
+                && bulk_bookmark_dialog.is_none()
+                && !shortcut_help_open
+                && !native_bottom_popup_open(
+                    playback_popup,
+                    audio_track_menu_open,
+                    seek_strip_menu_open,
+                )
+                && !panorama_projection_popup_open
+                && !more_popup_open
+                && !touch_first_run_help_visible
+                && !vst3_panel_visible
+                && !ring_picker_visible
+                && !ring_guide_visible
+                && !tile_overlay_visible
+                && !navigation_preview_visible
+                && !normalize_scanning
+                && !egui::Popup::is_any_open(ctx)
+            {
+                if seek_strip_visible {
+                    ctx.move_to_top(egui::LayerId::new(
+                        egui::Order::Foreground,
+                        egui::Id::unique("native_video_seek_strip"),
+                    ));
+                }
+                ctx.move_to_top(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::unique("native_video_seek_hud"),
+                ));
+            }
             if let Some(snapshot) = &display_color_snapshot {
                 let mut free = full_rect;
                 if tile_overlay_visible {
