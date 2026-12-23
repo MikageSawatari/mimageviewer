@@ -28468,6 +28468,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     fn draw_fullscreen_seek_overlay_with_geometry(
         &mut self,
         ui: &mut egui::Ui,
@@ -32093,7 +32094,7 @@ impl App {
                         // この pass で演出 owner の target unit を描いていれば表示しない。それ以外は
                         // sequence の未 retire 時間で判定する。decode pending の有無には結び付けない。
                         if similar_preview_presentation.is_none() {
-                            paint_fs_page_wait_status(ui, full_rect, self.settings.fullscreen_processing_status_visible,
+                            paint_fs_page_wait_status(ui, content_rect, self.settings.fullscreen_processing_status_visible,
                                 self.fs_navigation_target_presented_by_page_turn(ctx, &navigator_texture_sources),
                                 self.fs_holdover_tex.as_deref(), paint_idx, self.items_generation,
                                 std::time::Instant::now(), progress_presentation, &mut progress_line);
@@ -69237,7 +69238,14 @@ impl App {
         // 上の music_modal_open で背後操作は抑止済み。
         #[cfg(windows)]
         if self.music_normalize_modal_active(fs_idx) {
-            self.draw_music_normalize_modal(ui, ctx, full_rect, fs_idx, navigation_rects);
+            self.draw_music_normalize_modal(
+                ui,
+                ctx,
+                full_rect,
+                fs_idx,
+                navigation_rects,
+                content_rect,
+            );
         }
 
         // 再生中は毎フレーム再描画して位置/シークバーを更新する。

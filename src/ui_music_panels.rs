@@ -2428,6 +2428,7 @@ impl App {
         rect: egui::Rect,
         fs_idx: usize,
         navigation_rects: [egui::Rect; 2],
+        content_rect: egui::Rect,
     ) {
         use crate::video::normalize_types::NormalizeProgressSnapshot;
         use std::sync::atomic::Ordering;
@@ -2445,7 +2446,15 @@ impl App {
             })
             .unwrap_or_default();
 
-        if draw_music_normalize_progress(ui, ctx, rect, fs_idx, navigation_rects, &progress) {
+        if draw_music_normalize_progress(
+            ui,
+            ctx,
+            rect,
+            content_rect,
+            fs_idx,
+            navigation_rects,
+            &progress,
+        ) {
             self.handle_cancel_normalize_scan(ctx, fs_idx);
         } else if !self.music_bookmark_modal_open() {
             let prev = self
@@ -3967,10 +3976,20 @@ fn draw_music_falling_control(
 }
 
 #[cfg(windows)]
+fn music_normalize_panel_rect(rect: egui::Rect, content_rect: egui::Rect) -> egui::Rect {
+    let width = 420.0_f32.min((content_rect.width() - 40.0).max(120.0));
+    egui::Rect::from_center_size(
+        egui::pos2(content_rect.center().x, rect.center().y),
+        egui::vec2(width, 110.0),
+    )
+}
+
+#[cfg(windows)]
 fn draw_music_normalize_progress(
     ui: &mut egui::Ui,
     ctx: &egui::Context,
     rect: egui::Rect,
+    content_rect: egui::Rect,
     fs_idx: usize,
     navigation_rects: [egui::Rect; 2],
     progress: &crate::video::normalize_types::NormalizeProgressSnapshot,
@@ -3995,9 +4014,7 @@ fn draw_music_normalize_progress(
     );
 
     // 中央パネル
-    let panel_w = 420.0_f32.min((rect.width() - 40.0).max(120.0));
-    let panel_h = 110.0_f32;
-    let panel_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(panel_w, panel_h));
+    let panel_rect = music_normalize_panel_rect(rect, content_rect);
     painter.rect_filled(
         panel_rect,
         10.0,
@@ -4296,6 +4313,7 @@ pub fn draw_music_normalize_snapshot_fixture(ui: &mut egui::Ui) {
     let _ = draw_music_normalize_progress(
         ui,
         &ctx,
+        rect,
         rect,
         0,
         nav,
@@ -6568,5 +6586,68 @@ mod playback_overflow_tests {
                 assert!((remainder - expected_remainder).abs() < 1e-5);
             }
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn left_panel_lock_music_normalize_box_uses_content_rect_only() {
+    let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0));
+    for (left, right) in [(0.0, 0.0), (292.0, 0.0), (0.0, 430.0), (292.0, 430.0)] {
+        let content = egui::Rect::from_min_max(
+            full.min + egui::vec2(left, 60.0),
+            full.max - egui::vec2(right, 100.0),
+        );
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        crate::ui_fonts::configure_fonts(&ctx);
+        let output = ctx.run_pass(
+            egui::RawInput {
+                screen_rect: Some(full),
+                ..Default::default()
+            },
+            |ctx| {
+                ctx.root_ui(|root| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(root, |ui| {
+                            draw_music_normalize_progress(
+                                ui,
+                                ctx,
+                                full,
+                                content,
+                                0,
+                                [egui::Rect::NOTHING; 2],
+                                &Default::default(),
+                            );
+                        });
+                })
+            },
+        );
+        let panel = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(r)
+                    if r.fill == egui::Color32::from_rgba_unmultiplied(20, 20, 24, 236) =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .expect("actual modal box");
+        assert!(content.contains_rect(panel));
+        assert_eq!(
+            panel.center(),
+            egui::pos2(content.center().x, full.center().y)
+        );
+        if left == 0.0 && right == 0.0 {
+            assert_eq!(
+                panel,
+                egui::Rect::from_center_size(full.center(), egui::vec2(420.0, 110.0))
+            );
+        }
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.rect == full && r.fill == egui::Color32::from_rgba_unmultiplied(0, 0, 0, 120))));
+        crate::egui_output::discard_headless_output(output);
     }
 }

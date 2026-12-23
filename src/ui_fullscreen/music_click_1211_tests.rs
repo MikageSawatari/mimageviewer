@@ -46,6 +46,7 @@ pub(super) fn music_click_1211_fixture(
     locked: bool,
 ) -> (crate::app::AppTestEnvForTest, egui::Context) {
     let (mut app, ctx) = fixture();
+    ctx.global_style_mut(|style| style.animation_time = 0.0);
     let path = app.tmp.path().join(if video_audio {
         "click.mp4"
     } else {

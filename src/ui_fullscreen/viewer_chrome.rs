@@ -519,9 +519,16 @@ impl App {
         {
             self.sync_native_video_ring_guide_overlay_for_context(ctx, ring_surface_context);
         }
-        self.draw_mouse_ring_flick_overlay(ui, full_rect, ring_surface_context);
-        self.draw_mouse_gesture_overlay(ui, full_rect, self.current_right_drag_context());
-        self.draw_gamepad_ring_overlay(ui, full_rect, crate::app::ActionSurface::Viewer);
+        let mut passive_ui = viewer_passive_overlay_ui(
+            ui,
+            full_rect,
+            self.fullscreen_idx
+                .is_some_and(|idx| self.fs_music_view_active(idx)),
+        );
+        let passive = passive_ui.as_mut().unwrap_or(&mut *ui);
+        self.draw_mouse_ring_flick_overlay(passive, full_rect, ring_surface_context);
+        self.draw_mouse_gesture_overlay(passive, full_rect, self.current_right_drag_context());
+        self.draw_gamepad_ring_overlay(passive, full_rect, crate::app::ActionSurface::Viewer);
         self.draw_gamepad_picker_overlay(ui, full_rect, crate::app::ActionSurface::Viewer);
         self.draw_gamepad_favorite_picker_overlay(ui, full_rect, crate::app::ActionSurface::Viewer);
         self.draw_gamepad_video_marker_picker_overlay(
@@ -552,7 +559,7 @@ impl App {
         // eframe ビューポートからは描画しない。
 
         // ── 中央の先頭 / 末尾ヒント ──
-        self.draw_boundary_hint(ui, full_rect, ctx);
+        self.draw_boundary_hint(passive_ui.as_mut().unwrap_or(&mut *ui), full_rect, ctx);
     }
 
     pub(super) fn draw_viewer_shared_dialogs(&mut self, ctx: &egui::Context) {
@@ -581,4 +588,23 @@ pub(crate) fn assert_prepared_viewer_frame_idx(ctx: &egui::Context, idx: usize) 
         sample.idx, idx,
         "post-overview consumers must use the landed page frame"
     );
+}
+
+// The music panel is a Foreground Area. Put passive guides above it;
+// keep pickers on their original layer so their backdrop stays below their Area.
+fn viewer_passive_overlay_ui(
+    ui: &mut egui::Ui,
+    full_rect: egui::Rect,
+    music: bool,
+) -> Option<egui::Ui> {
+    music.then(|| {
+        ui.new_child(
+            egui::UiBuilder::new()
+                .layer_id(egui::LayerId::new(
+                    egui::Order::Tooltip,
+                    egui::Id::unique("music_passive_viewer_overlays"),
+                ))
+                .max_rect(full_rect),
+        )
+    })
 }
