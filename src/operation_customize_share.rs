@@ -80,7 +80,7 @@ impl OperationCustomizeBundle {
             exported_at: utc_now_iso8601(),
             label: Some("??".to_string()),
             keymap: KeymapSettings::default(),
-            ring_shortcuts: RingShortcutSettings::default(),
+            ring_shortcuts: RingShortcutSettings::clean_install_defaults(),
             menu_layout: MenuLayoutSettings::default(),
             context_menu_layout: ContextMenuLayoutSettings::default(),
             gamepad_enabled: default_gamepad_enabled(),
@@ -872,6 +872,51 @@ mod tests {
     }
 
     #[test]
+    fn legacy_bundle_mouse_navigation_defaults_and_explicit_assignments_are_preserved() {
+        let mut wire = serde_json::to_value(OperationCustomizeBundle::defaults()).unwrap();
+        wire.as_object_mut().unwrap().remove("ring_shortcuts");
+        let missing = parse_json(&serde_json::to_string(&wire).unwrap()).unwrap();
+        assert_eq!(
+            missing.bundle.ring_shortcuts,
+            RingShortcutSettings::default()
+        );
+        assert!(!missing.bundle.ring_shortcuts.mouse_nav_prompt_done);
+        let standard = OperationCustomizeBundle::defaults();
+        assert!(standard.ring_shortcuts.mouse_nav_prompt_done);
+        let missing_changes = diff(&standard, &missing.bundle);
+        assert_eq!(missing_changes.ring_change_count, 1);
+        assert!(missing_changes.key_changes.is_empty());
+        assert_eq!(missing_changes.menu_change_count, 0);
+        assert_eq!(missing_changes.gamepad_enabled_change, None);
+        assert_eq!(missing_changes.fullscreen_primary_click_change, None);
+        // The legacy acknowledgement is the only ring difference. Metadata
+        // and normalization must not hide it from either comparison API.
+        assert!(!standard.settings_eq(&missing.bundle));
+        let mut acknowledged = missing.bundle.clone();
+        acknowledged.ring_shortcuts.mouse_nav_prompt_done = true;
+        assert!(diff(&standard, &acknowledged).is_empty());
+        assert!(standard.settings_eq(&acknowledged));
+
+        let mut customized = OperationCustomizeBundle::defaults();
+        customized.ring_shortcuts.mouse_nav_prompt_done = false;
+        customized.ring_shortcuts.mouse_buttons_grid.back = RingActionId::GridParentFolder;
+        customized.ring_shortcuts.mouse_buttons_image.forward = RingActionId::ImageHome;
+        customized.ring_shortcuts.mouse_buttons_video.middle = RingActionId::VideoMute;
+        let parsed = parse_json(&serde_json::to_string(&customized).unwrap()).unwrap();
+        assert_eq!(parsed.bundle.ring_shortcuts, customized.ring_shortcuts);
+        let mut settings = Settings::default();
+        parsed.bundle.apply_to(&mut settings);
+        assert_eq!(settings.ring_shortcuts, customized.ring_shortcuts);
+        let changes = diff(&OperationCustomizeBundle::defaults(), &parsed.bundle);
+        assert!(changes.ring_change_count > 0);
+        assert!(
+            !parsed
+                .bundle
+                .settings_eq(&OperationCustomizeBundle::defaults())
+        );
+    }
+
+    #[test]
     fn bundle_settings_eq_ignores_metadata_and_ring_normalization() {
         let original = OperationCustomizeBundle::defaults();
         let mut other = original.clone();
@@ -1232,11 +1277,14 @@ mod tests {
 
     #[test]
     fn older_bundle_primary_click_reset_is_a_diff() {
-        let mut current = OperationCustomizeBundle::defaults();
-        current.fullscreen_primary_click = FullscreenPrimaryClickMode::DoubleClickClose;
         let imported =
             parse_json(r#"{"format":"mimageviewer.operation-customize","format_version":1}"#)
                 .unwrap();
+        // Compare with the same legacy ring baseline to isolate the click
+        // reset. Missing ring acknowledgement versus the new-install standard
+        // is a separate difference covered by the legacy bundle test.
+        let mut current = imported.bundle.clone();
+        current.fullscreen_primary_click = FullscreenPrimaryClickMode::DoubleClickClose;
         let changes = diff(&current, &imported.bundle);
         assert!(!changes.is_empty());
         assert_eq!(
@@ -1352,6 +1400,10 @@ mod tests {
         let mut settings = Settings::default();
         settings.fullscreen_primary_click = FullscreenPrimaryClickMode::DoubleClickClose;
         settings.keymap.overrides = vec![binding("GridPin", &["Q"])];
+        settings.ring_shortcuts.mouse_buttons_grid.back = RingActionId::GridParentFolder;
+        settings.ring_shortcuts.mouse_buttons_image.forward = RingActionId::ImageHome;
+        settings.ring_shortcuts.mouse_buttons_video.middle = RingActionId::VideoMute;
+        settings.ring_shortcuts.mouse_nav_prompt_done = false;
         settings.ring_shortcuts.mouse_ring_help_visible =
             !RingShortcutSettings::default().mouse_ring_help_visible;
         settings.menu_layout.hidden_commands = vec![
@@ -1370,7 +1422,24 @@ mod tests {
             settings.fullscreen_primary_click,
             FullscreenPrimaryClickMode::PageTurn
         );
-        assert_eq!(settings.ring_shortcuts, RingShortcutSettings::default());
+        assert_eq!(
+            settings.ring_shortcuts,
+            RingShortcutSettings::clean_install_defaults()
+        );
+        assert!(settings.ring_shortcuts.mouse_nav_prompt_done);
+        for &context in crate::ring_shortcut::RingShortcutContext::all() {
+            let buttons = settings.ring_shortcuts.mouse_button_profile(context);
+            assert_eq!(buttons.back, RingActionId::GridHistoryBack);
+            assert_eq!(buttons.forward, RingActionId::GridHistoryForward);
+            assert_eq!(buttons.middle, RingActionId::None);
+        }
+        assert!(
+            diff(
+                &OperationCustomizeBundle::defaults(),
+                &OperationCustomizeBundle::from_settings(&settings)
+            )
+            .is_empty()
+        );
         assert_eq!(settings.menu_layout, MenuLayoutSettings::default());
         assert_eq!(
             settings.context_menu_layout,

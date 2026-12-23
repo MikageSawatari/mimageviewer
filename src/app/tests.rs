@@ -1,6 +1,8 @@
 #[cfg(windows)]
 mod ab_repeat;
 
+mod operation_defaults_1204;
+
 #[cfg(windows)]
 use super::presentation_transition::{DetachedHostLease, DetachedTargetLease, PresentationRequest};
 use super::*;
