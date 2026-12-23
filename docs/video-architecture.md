@@ -3695,6 +3695,12 @@ TS/PSはO_eff基準、正の開始時刻を持つMKVも再生側と同じ原点0
 (波形 / スペクトラム / 各種パネル) に差し替える。ユーザー視点の画面構成は
 [spec.md](spec.md) § 4.3、解析ワーカーは [async-architecture.md](async-architecture.md) を参照。
 
+egui の音楽ビューの背景クリックは、音声ファイルと動画→音声モードで同じ枝 (`plan_fs_canvas_click` の
+`fs_music_view_active`) が `ToggleVideo` に変える。`is_video` では分けない。上下のバー・表示中の左右パネル・
+開いているポップアップは、`FsFrontPointerOwnership` が押した時点で左ボタンとタップを所有し、離すまで
+背景へ渡さない。ポップアップは押した時点で閉じるので、離した時点の開閉状態を見て判定してはならない。
+設計は [music-click-1211-plan.md](music-click-1211-plan.md)。
+
 `VideoToggleAudioMode` の意味は `App::toggle_video_audio_mode` が単独で所有する。native key、
 native HUD event、egui 動画入力、egui 音楽ビューの各入口はこの helper へ合流し、現在状態から
 「音声 VST 表示を畳む → 音声モードから動画へ戻す → 通常動画から音声モードへ入る」の優先順で
