@@ -8816,7 +8816,56 @@ pub(crate) fn actions_can_overlap(first: KeyAction, second: KeyAction) -> bool {
 
 /// One owner for screen identity, labels and simultaneously active scopes.
 /// This describes potential shortcuts, not runtime viewport admission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum OperationScreenId {
+    Grid,
+    Image,
+    Video,
+    PageOverview,
+    Erase,
+    Conceal,
+    Crop,
+    SnsSplit,
+    Text,
+    LocalAdjust,
+}
+impl OperationScreenId {
+    pub fn name(self) -> &'static str {
+        OPERATION_SCREENS
+            .iter()
+            .find(|s| s.id == self)
+            .unwrap()
+            .name
+    }
+    pub fn label(self) -> &'static str {
+        OPERATION_SCREENS
+            .iter()
+            .find(|s| s.id == self)
+            .unwrap()
+            .label
+    }
+    pub fn from_name(name: &str) -> Option<Self> {
+        OPERATION_SCREENS
+            .iter()
+            .find(|s| s.name == name)
+            .map(|s| s.id)
+    }
+    pub fn all() -> impl Iterator<Item = Self> {
+        OPERATION_SCREENS.iter().map(|s| s.id)
+    }
+    pub fn is_edit(self) -> bool {
+        !matches!(
+            self,
+            Self::Grid | Self::Image | Self::Video | Self::PageOverview
+        )
+    }
+    /// Screens without a shipped mouse/ring field of their own (stored in `screens`).
+    pub fn is_added(self) -> bool {
+        !matches!(self, Self::Grid | Self::Image | Self::Video)
+    }
+}
 pub(crate) struct OperationScreen {
+    pub(crate) id: OperationScreenId,
     pub(crate) name: &'static str,
     pub(crate) label: &'static str,
     pub(crate) scopes: &'static [CommandScope],
@@ -8824,51 +8873,61 @@ pub(crate) struct OperationScreen {
 
 pub(crate) const OPERATION_SCREENS: &[OperationScreen] = &[
     OperationScreen {
+        id: OperationScreenId::Grid,
         name: "grid",
         label: "サムネイル一覧",
         scopes: GRID_ACTIVE_SCOPES,
     },
     OperationScreen {
+        id: OperationScreenId::Image,
         name: "image_fullscreen",
         label: "画像フルスクリーン",
         scopes: FS_IMAGE_ACTIVE_SCOPES,
     },
     OperationScreen {
+        id: OperationScreenId::Video,
         name: "video_fullscreen",
         label: "動画フルスクリーン",
         scopes: FS_VIDEO_ACTIVE_SCOPES,
     },
     OperationScreen {
+        id: OperationScreenId::PageOverview,
         name: "page_overview",
         label: "ページ一覧",
         scopes: FS_PAGE_OVERVIEW_ACTIVE_SCOPES,
     },
     OperationScreen {
+        id: OperationScreenId::Erase,
         name: "erase",
         label: "消しゴム",
         scopes: &[KeyContext::Erase],
     },
     OperationScreen {
+        id: OperationScreenId::Conceal,
         name: "conceal",
         label: "隠蔽加工",
         scopes: &[KeyContext::Conceal],
     },
     OperationScreen {
+        id: OperationScreenId::Crop,
         name: "crop",
         label: "切り抜き",
         scopes: &[KeyContext::Crop],
     },
     OperationScreen {
+        id: OperationScreenId::SnsSplit,
         name: "sns_split",
         label: "SNS 分割",
         scopes: &[KeyContext::SnsSplit],
     },
     OperationScreen {
+        id: OperationScreenId::Text,
         name: "text",
         label: "テキスト",
         scopes: &[KeyContext::Text],
     },
     OperationScreen {
+        id: OperationScreenId::LocalAdjust,
         name: "local_adjust",
         label: "補正レイヤー",
         scopes: &[KeyContext::LocalAdjust],
@@ -13865,6 +13924,19 @@ mod tests {
         let mut ring_actions = ring_action_enum_names_from_source();
         ring_actions.remove("None");
         ring_actions.remove("Unknown");
+        ring_actions.remove("Key");
+        for &action in KeyAction::all() {
+            for screen in OperationScreenId::all() {
+                for input in crate::assigned_route::AssignmentInput::all() {
+                    let _ = crate::assigned_route::assigned_route(
+                        &crate::ring_shortcut::RingActionId::Key(action),
+                        screen,
+                        input,
+                        &[],
+                    );
+                }
+            }
+        }
 
         assert_eq!(
             ring_actions, classified,

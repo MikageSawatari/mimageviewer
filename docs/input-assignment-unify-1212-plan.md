@@ -396,3 +396,15 @@
 
 相談しないで決めたこと: 削除・切り取りなど取り消しにくい操作も選べるようにする (「キーでできる操作はすべて」の範囲。既定では割り当てず、確認の画面はキーと同じ)。
 補正レイヤーの右クリックでの確定は変えない。
+
+## 14. 実装の記録 — A1
+
+- 画面の型は `OperationScreenId`。保存名は `OPERATION_SCREENS.name` を参照する。
+- 保存 ID は `RingActionId::Key(KeyAction)` / `key:<ini 名>`。`canonical` が同義の既存 ID へ揃える。`ImageZoomMode` は保持キーと別項目。
+- 実行先の表は `assigned_route`。`AssignmentInput`、`RouteKind`、`Connection`、`Condition`、`Unavailable` で保存可否・選択可否・実行先を返す。`NEW_ASSIGNMENT_SCREENS` は空。
+- 任意の `screens[画面名]` は `ScreenAssignments`。`back` / `forward` / `middle`、`gestures`、`ring[方向名]`。欄なしは引き継ぎ、`none` は明示的な無効。
+- AI の追加 slot は `mouse.screen.<画面名>.<back|forward|middle>`、`gesture.screen.<画面名>`、`ring.screen.<画面名>.<方向名>`。元の動作に戻す値は `inherit` (ジェスチャーはその画面の並びを消す)。既存 3 画面の slot 名はそのまま。
+- `resolve` は値と `AssignmentSource` を返す。ジェスチャーの一致なしは `match_for_pattern` の `None`、明示無効は `Some(RingActionId::None)`。
+- 固定の保存 ID は `None` 込み 215 件。未知文字列の互換性は別に検査する。
+- `assigned_route` は自分の欄、`inherited_route` は既存・継承の値を判定する (`AssignmentScope`)。接続の印は `connection(画面, 入力, RouteKind)` に集約。
+- 追加 slot はページ一覧 12、編集 6 画面は各 4。編集リングは保存からも捨てる。`canonical` はその画面・入力で残せて実行先がある ID にだけ揃える。
