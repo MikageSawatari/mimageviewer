@@ -153,12 +153,13 @@ fn paused_shift_service(
 }
 
 fn root_start_scenario(start: RestoreStart, after_gate: bool) {
-    let (mut app, ctx, _, a, _) = reclick_stage2::reclick_stage2_fixture();
+    let (mut app, ctx, frame, a, _) = reclick_stage2::reclick_stage2_fixture();
+    let t = tree_input_time_after(frame);
     let pos = visible_label_click_rect(&ctx, &a).center();
     sidecar_tree_frame(
         &mut app,
         &ctx,
-        10.0,
+        t,
         vec![
             egui::Event::PointerMoved(pos),
             primary_event(pos, true),
@@ -179,7 +180,7 @@ fn root_start_scenario(start: RestoreStart, after_gate: bool) {
                 egui::Pos2::ZERO,
                 egui::vec2(1600.0, 600.0),
             )),
-            time: Some(10.04),
+            time: Some(t + 0.04),
             events: starting_pass_events(pos),
             ..Default::default()
         },
@@ -256,13 +257,15 @@ fn folder_pane_restore_starts_in_child_viewport_sanitize_immediately() {
         RestoreStart::PageIndex,
         RestoreStart::RetainedShift,
     ] {
-        let (mut app, ctx, _, _, _) = reclick_stage2::reclick_stage2_fixture();
+        let (mut app, ctx, frame, _, _) = reclick_stage2::reclick_stage2_fixture();
+        let t = tree_input_time_after(frame);
         let data = app.tmp.path().join("child-input-gate-shift");
         let shift = matches!(start, RestoreStart::RetainedShift)
             .then(|| paused_shift_service(&mut app, data));
         let child = egui::ViewportId::from_hash_of("restore-start-child");
         let mut input = egui::RawInput {
             viewport_id: child,
+            time: Some(t),
             events: starting_pass_events(egui::pos2(20.0, 20.0)),
             ..Default::default()
         };
@@ -304,12 +307,14 @@ fn folder_pane_restore_starts_outside_pass_sanitize_immediately() {
         RestoreStart::PageIndex,
         RestoreStart::RetainedShift,
     ] {
-        let (mut app, ctx, _, _, _) = reclick_stage2::reclick_stage2_fixture();
+        let (mut app, ctx, frame, _, _) = reclick_stage2::reclick_stage2_fixture();
+        let t = tree_input_time_after(frame);
         let data = app.tmp.path().join("outside-input-gate-shift");
         let shift = matches!(start, RestoreStart::RetainedShift)
             .then(|| paused_shift_service(&mut app, data));
         ctx.run_pass(
             egui::RawInput {
+                time: Some(t),
                 events: starting_pass_events(egui::pos2(20.0, 20.0)),
                 ..Default::default()
             },
@@ -319,12 +324,18 @@ fn folder_pane_restore_starts_outside_pass_sanitize_immediately() {
             },
         )
         .drop_without_applying_deltas();
-        let _output = ctx.run_logic(&egui::RawInput::default(), |ctx| {
-            app.edit_preview_repaint_ctx = Some(ctx.clone());
-            assert_starting_pass_input_present(ctx);
-            start.begin(&mut app, ctx);
-            assert_starting_pass_input_removed(ctx);
-        });
+        let _output = ctx.run_logic(
+            &egui::RawInput {
+                time: Some(t + 1.0 / 60.0),
+                ..Default::default()
+            },
+            |ctx| {
+                app.edit_preview_repaint_ctx = Some(ctx.clone());
+                assert_starting_pass_input_present(ctx);
+                start.begin(&mut app, ctx);
+                assert_starting_pass_input_removed(ctx);
+            },
+        );
         if let Some((owner, pause)) = shift {
             pause.send(()).unwrap();
             app.finish_page_identity_preparation_for_test();
@@ -337,10 +348,12 @@ fn folder_pane_restore_starts_outside_pass_sanitize_immediately() {
 
 #[test]
 fn folder_pane_started_restore_input_request_is_not_replayed_in_a_later_pass() {
-    let (mut app, ctx, _, _, _) = reclick_stage2::reclick_stage2_fixture();
+    let (mut app, ctx, frame, _, _) = reclick_stage2::reclick_stage2_fixture();
+    let t = tree_input_time_after(frame);
     let events = || starting_pass_events(egui::pos2(20.0, 20.0));
     ctx.run_pass(
         egui::RawInput {
+            time: Some(t),
             events: events(),
             ..Default::default()
         },
@@ -358,6 +371,7 @@ fn folder_pane_started_restore_input_request_is_not_replayed_in_a_later_pass() {
     assert!(!app.sidecar_restore_blocks_projected_context());
     ctx.run_pass(
         egui::RawInput {
+            time: Some(t + 1.0 / 60.0),
             events: events(),
             ..Default::default()
         },
