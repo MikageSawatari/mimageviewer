@@ -3598,13 +3598,13 @@ pub(super) fn draw_native_center_status(
             title.to_owned(),
             egui::FontId::proportional(if body.is_some() { 22.0 } else { 20.0 }),
             title_color,
-            if body.is_some() {
-                f32::INFINITY
-            } else {
-                box_w - 24.0
-            },
+            box_w - 24.0,
         );
         job.halign = egui::Align::Center;
+        if body.is_some() {
+            job.wrap.max_rows = 1;
+            job.wrap.break_anywhere = true;
+        }
         (
             fonts.layout_job(job),
             body.map(|body| {
@@ -3615,7 +3615,20 @@ pub(super) fn draw_native_center_status(
                     box_w - 44.0,
                 );
                 job.halign = egui::Align::Center;
-                fonts.layout_job(job)
+                let galley = fonts.layout_job(job.clone());
+                let max_body_height = (overlay_height_points - 48.0).max(132.0) - 52.0 - 14.0;
+                if galley.size().y <= max_body_height {
+                    galley
+                } else {
+                    // Use actual row bounds so fallback fonts and explicit newlines
+                    // obey the same height limit as the box and HUD region.
+                    job.wrap.max_rows = galley
+                        .rows
+                        .iter()
+                        .take_while(|row| row.rect().bottom() <= max_body_height)
+                        .count();
+                    fonts.layout_job(job)
+                }
             }),
         )
     });

@@ -238,7 +238,7 @@ fn left_panel_lock_music_decode_error_draws_at_full_viewport_center() {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show(root, |ui| {
-                        app.draw_fs_music_view(
+                        let _ = app.draw_fs_music_view(
                             ui,
                             ctx,
                             full,
@@ -460,7 +460,7 @@ fn left_panel_lock_music_passive_notices_paint_above_panel() {
             let output = ctx.run_pass(egui::RawInput { screen_rect: Some(full), ..Default::default() }, |ctx| {
                 ctx.root_ui(|root| {
                     egui::CentralPanel::default().frame(egui::Frame::NONE).show(root, |ui| {
-                        app.draw_fs_music_view(ui, ctx, full, 0, false, MusicOverflowFrameInput::default(), false);
+                        let _ = app.draw_fs_music_view(ui, ctx, full, 0, false, MusicOverflowFrameInput::default(), false);
                         app.draw_viewer_shared_overlays(ui, full, ctx, FsProgressStyle::Standard, &mut FsProgressLine::Empty, None);
                         let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("music_passive_viewer_overlays"));
                         ctx.graphics(|g| {
@@ -500,7 +500,7 @@ fn left_panel_lock_still_shared_notices_keep_original_layer() {
     let output = ctx.run_pass(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(807.0, 840.0))), ..Default::default() }, |ctx| ctx.root_ui(|root| {
         egui::CentralPanel::default().show(root, |ui| {
             let full = ui.max_rect();
-            app.draw_adjustment_panel_with_presentation(
+            let _ = app.draw_adjustment_panel_with_presentation(
                 ui, egui::Rect::from_min_size(full.min, egui::vec2(292.0, 600.0)),
                 Some((320, 240)), FsFrontPointerFrameInput::default(),
                 crate::ui_helpers::LeftPanelPresentation::Locked,
@@ -541,10 +541,10 @@ fn left_panel_lock_music_gamepad_and_gesture_guides_use_passive_layer() {
         }
         for pass in 0..3 {
             let output = ctx.run_pass(egui::RawInput { screen_rect: Some(full), ..Default::default() }, |ctx| {
-                if !gesture { app.dispatch_neutral_gamepad_poll_for_test(ctx); }
+                if !gesture { let _ = app.dispatch_neutral_gamepad_poll_for_test(ctx); }
                 ctx.root_ui(|root| {
                     egui::CentralPanel::default().frame(egui::Frame::NONE).show(root, |ui| {
-                        app.draw_fs_music_view(ui, ctx, full, 0, false, MusicOverflowFrameInput::default(), false);
+                        let _ = app.draw_fs_music_view(ui, ctx, full, 0, false, MusicOverflowFrameInput::default(), false);
                         app.draw_viewer_shared_overlays(ui, full, ctx, FsProgressStyle::Standard, &mut FsProgressLine::Empty, None);
                         let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("music_passive_viewer_overlays"));
                         ctx.graphics(|g| assert!(g.get(layer).unwrap().all_entries().any(|s| notice_shape_matches(&s.shape, &|s| {
@@ -589,7 +589,7 @@ fn left_panel_lock_music_normalize_actual_view_uses_content_center() {
     for pass in 0..3 {
         let output = ctx.run_pass(egui::RawInput { screen_rect: Some(full), ..Default::default() }, |ctx| ctx.root_ui(|root| {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(root, |ui| {
-                app.draw_fs_music_view(ui, ctx, full, 0, false, MusicOverflowFrameInput::default(), false);
+                let _ = app.draw_fs_music_view(ui, ctx, full, 0, false, MusicOverflowFrameInput::default(), false);
             });
         }));
         if pass == 2 {
