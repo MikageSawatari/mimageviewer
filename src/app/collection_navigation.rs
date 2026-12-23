@@ -501,7 +501,10 @@ enum CollectionNavigationPreflightPayload {
     Media,
     Folder(ScannedDir),
     Zip(crate::zip_loader::PreparedZipEnumeration),
-    PdfPages(crate::pdf_loader::PdfEnumerateResult),
+    PdfPages(
+        crate::pdf_loader::PdfEnumerateResult,
+        Option<super::PdfOpenPassword>,
+    ),
     PdfPasswordRequired,
     PdfOpenFailure(super::PdfOpenFailure),
     ConvertibleArchive(crate::archive_converter::ArchiveImageSummary),
@@ -1370,7 +1373,7 @@ fn preflight_candidates(
                             },
                         ) {
                             Ok(pages) if !pages.pages.is_empty() => {
-                                Some(CollectionNavigationPreflightPayload::PdfPages(pages))
+                                Some(CollectionNavigationPreflightPayload::PdfPages(pages, None))
                             }
                             Err(error) if crate::pdf_loader::is_password_required_error(&error) => {
                                 Some(CollectionNavigationPreflightPayload::PdfPasswordRequired)
@@ -1952,7 +1955,6 @@ impl App {
         };
         if pending.is_pdf_password() {
             self.pdf_password_request = None;
-            self.pdf_password_submission_pending = None;
         }
         pending.cancel();
         if pending.owns_fs_navigation_lock() {
@@ -3093,7 +3095,6 @@ impl App {
         ctx: &egui::Context,
         mut request: CollectionNavigationRequest,
     ) {
-        self.pdf_password_submission_pending = None;
         request.root_thumbnail_sources = None;
         request.book_owner = None;
         request.origin.surface_generation = self.top_level_grid_view.generation();
@@ -3394,7 +3395,6 @@ impl App {
                 .collection_navigation_owns_pdf_password()
         {
             self.pdf_password_request = None;
-            self.pdf_password_submission_pending = None;
         }
         if self
             .top_level_grid_view
@@ -3770,13 +3770,6 @@ impl App {
                 } else {
                     match receiver.try_recv() {
                         Ok(Ok(pages)) if !pages.pages.is_empty() => {
-                            self.pdf_current_password = Some(password.clone());
-                            self.pdf_password_submission_pending =
-                                Some(super::PdfPasswordSubmission {
-                                    path: target.source_path.clone(),
-                                    password,
-                                    save,
-                                });
                             let owner = request
                                 .book_owner
                                 .as_ref()
@@ -3790,7 +3783,10 @@ impl App {
                                 CollectionNavigationPreflightReady {
                                     target,
                                     owner,
-                                    payload: CollectionNavigationPreflightPayload::PdfPages(pages),
+                                    payload: CollectionNavigationPreflightPayload::PdfPages(
+                                        pages,
+                                        Some(super::PdfOpenPassword::entered(password, save)),
+                                    ),
                                     rejected: Vec::new(),
                                 },
                             );
@@ -3799,7 +3795,6 @@ impl App {
                             let mut request = request;
                             request.lease.pause(Instant::now(), "pdf_password_input");
                             // The failed candidate never replaced the mounted PDF.
-                            self.pdf_password_submission_pending = None;
                             let password_request = match super::PdfPasswordRequest::try_legacy(
                                 target.source_path.clone(),
                             ) {
@@ -4549,6 +4544,7 @@ impl App {
         root: &Arc<CollectionPreparedSnapshot>,
         target: &CollectionPreparedNavigationTarget,
         payload: PhysicalHistoryPreflightPayload,
+        entered: Option<super::PdfOpenPassword>,
         restore_intent: super::StartupListIntent,
     ) -> Option<PreparedCollectionOuterAdoption> {
         #[cfg(all(windows, feature = "test-script"))]
@@ -4568,7 +4564,7 @@ impl App {
             target.source_path.clone(),
             payload,
             None,
-            None,
+            entered,
             restore_intent,
             false,
             super::use_full_path_cache_keys_for_folder(&target.source_path),
@@ -4918,7 +4914,7 @@ impl App {
             CollectionNavigationPreflightPayload::Zip(enumeration) => {
                 format!("zip:{}", enumeration.entries.len())
             }
-            CollectionNavigationPreflightPayload::PdfPages(pages) => {
+            CollectionNavigationPreflightPayload::PdfPages(pages, _) => {
                 format!("pdf:{}", pages.pages.len())
             }
             CollectionNavigationPreflightPayload::PdfPasswordRequired => "pdf-password".into(),
@@ -5085,13 +5081,17 @@ impl App {
             self.finish_collection_navigation_without_target(ctx, &action);
             return;
         }
+        let entered = match &ready.payload {
+            CollectionNavigationPreflightPayload::PdfPages(_, entered) => entered.clone(),
+            _ => None,
+        };
         let common_outer = is_outer_target
             && request.navigation.is_some()
             && matches!(
                 ready.payload,
                 CollectionNavigationPreflightPayload::Folder(_)
                     | CollectionNavigationPreflightPayload::Zip(_)
-                    | CollectionNavigationPreflightPayload::PdfPages(_)
+                    | CollectionNavigationPreflightPayload::PdfPages(..)
             );
         let prepared_outer = if common_outer {
             let payload = std::mem::replace(
@@ -5105,7 +5105,7 @@ impl App {
                 CollectionNavigationPreflightPayload::Zip(enumeration) => {
                     PhysicalHistoryPreflightPayload::Zip(enumeration)
                 }
-                CollectionNavigationPreflightPayload::PdfPages(pages) => {
+                CollectionNavigationPreflightPayload::PdfPages(pages, _) => {
                     PhysicalHistoryPreflightPayload::PdfPages(pages)
                 }
                 _ => unreachable!("only prepared physical payloads enter the outer adopter"),
@@ -5115,6 +5115,7 @@ impl App {
                 &prepared,
                 &ready.target,
                 payload,
+                entered.clone(),
                 restore_intent.clone(),
             ) else {
                 self.finish_collection_navigation_without_target(ctx, &action);
@@ -5217,17 +5218,18 @@ impl App {
                         );
                         FolderOpenOutcome::Loaded
                     }
-                    CollectionNavigationPreflightPayload::PdfPages(pages) => {
+                    CollectionNavigationPreflightPayload::PdfPages(pages, _) => {
                         let path = ready.target.source_path.clone();
                         let owner = self
                             .collection_grid_physical_load_owner(target_idx, &path)
                             .map(super::OpenRequestOwner::CollectionGridPhysical);
                         if let Some(owner) = owner {
                             // The completed typed handle keeps direction and pages together.
-                            self.load_pdf_as_folder_prepared(
+                            self.load_pdf_as_folder_prepared_with_password(
                                 path,
                                 pages,
                                 owner,
+                                entered,
                                 super::StartupListIntent::InternalHydration(Box::new(
                                     restore_intent.clone(),
                                 )),
@@ -5529,7 +5531,6 @@ impl App {
         ctx: &egui::Context,
         action: &CollectionNavigationAction,
     ) {
-        self.pdf_password_submission_pending = None;
         match action {
             CollectionNavigationAction::Manual { delta, landing, .. } => {
                 #[cfg(windows)]
@@ -6949,6 +6950,7 @@ mod tests {
                 &root,
                 &ready.target,
                 PhysicalHistoryPreflightPayload::Zip(zip),
+                None,
                 super::super::StartupListIntent::ExplicitList,
             )
             .expect("the current physical owner is accepted");
@@ -13209,7 +13211,7 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn assert_collection_pdf_password_reentry(save_success: bool) {
+    fn assert_collection_pdf_password_reentry(success: Option<bool>, reject_adoption: bool) {
         use crate::app::external_open::MainReturn;
         use crate::app::external_view_dialog::test_effects::Scope;
         for main_state in [MainReturn::Tray, MainReturn::Minimize, MainReturn::Keep] {
@@ -13288,6 +13290,35 @@ mod tests {
                     payload: CollectionNavigationPreflightPayload::PdfPasswordRequired,
                     rejected: Vec::new(),
                 };
+                if reject_adoption {
+                    app.pdf_current_password = Some("source-session".into());
+                    let mut request = request;
+                    // This request has no prepared root-thumbnail owner, so admission refuses it.
+                    let rejected = app.prepare_collection_outer_physical_adoption(
+                        &mut request,
+                        &prepared,
+                        &ready.target,
+                        PhysicalHistoryPreflightPayload::PdfPages(
+                            vec![crate::pdf_loader::PdfPageEntry {
+                                page_num: 0,
+                                mtime: 1,
+                                file_size: 10,
+                            }]
+                            .into(),
+                        ),
+                        Some(super::super::PdfOpenPassword::entered(
+                            "new-entered".into(),
+                            false,
+                        )),
+                        super::super::StartupListIntent::ExplicitList,
+                    );
+                    assert!(rejected.is_none());
+                    assert!(
+                        app.pdf_current_password.as_deref() == Some("source-session"),
+                        "source credential changed on refusal"
+                    );
+                    continue;
+                }
                 let ctx = egui::Context::default();
                 let mut raw = egui::RawInput::default();
                 raw.viewports
@@ -13315,12 +13346,12 @@ mod tests {
                 ctx.run_pass(raw.clone(), |ctx| app.poll_collection_navigation(ctx))
                     .drop_without_applying_deltas();
                 assert!(effects.take().is_empty());
-                if save_success {
+                if let Some(save) = success {
                     assert!(crate::data_dir::get().as_path() == app.tmp.path());
                     app.pdf_passwords.set(&path, "stale-saved");
                     app.current_folder = Some(temp.path().join("source-a.pdf"));
                     app.pdf_current_password = Some("source-session".into());
-                    assert!(app.retry_pdf_password_dialog_request("new-entered".into(), true));
+                    assert!(app.retry_pdf_password_dialog_request("new-entered".into(), save));
                     pool.take().complete(1);
                     let deadline = Instant::now() + Duration::from_secs(5);
                     while app.current_folder.as_deref() != Some(path.as_path()) {
@@ -13333,13 +13364,15 @@ mod tests {
                     }
                     app.finish_page_identity_preparation_for_test();
                     app.poll_pdf_enumerate();
-                    assert!(app.pdf_password_submission_pending.is_none());
-                    assert!(app.pdf_passwords.get(&path).as_deref() == Some("new-entered"));
+                    // The list is adopted with the typed value, not the stale saved one.
+                    assert!(app.pdf_current_password.as_deref() == Some("new-entered"));
+                    let expected_saved = save.then_some("new-entered");
+                    assert!(app.pdf_passwords.get(&path).as_deref() == expected_saved);
                     assert!(
                         crate::pdf_passwords::PdfPasswordStore::load()
                             .get(&path)
                             .as_deref()
-                            == Some("new-entered")
+                            == expected_saved
                     );
                     continue;
                 }
@@ -13375,13 +13408,25 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn section1463_collection_pdf_navigation_and_validation_reentry_foreground_once() {
-        assert_collection_pdf_password_reentry(false);
+        assert_collection_pdf_password_reentry(None, false);
     }
 
     #[cfg(windows)]
     #[test]
     fn pdf_password_1244_collection_retry_save_survives_adoption_and_store_reload() {
-        assert_collection_pdf_password_reentry(true);
+        assert_collection_pdf_password_reentry(Some(true), false);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pdf_password_1244_collection_retry_without_save_adopts_input_and_removes_stale_value() {
+        assert_collection_pdf_password_reentry(Some(false), false);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pdf_password_1244_collection_adoption_refusal_preserves_source_password() {
+        assert_collection_pdf_password_reentry(None, true);
     }
 
     #[cfg(windows)]

@@ -289,7 +289,7 @@ fn drive(
     assert!(matches!(
         (&ready.payload, document),
         (
-            CollectionNavigationPreflightPayload::PdfPages(_),
+            CollectionNavigationPreflightPayload::PdfPages(..),
             Document::Pdf | Document::CachedEpub
         ) | (
             CollectionNavigationPreflightPayload::PdfOpenFailure(
@@ -1662,7 +1662,7 @@ fn legacy_pdf_admission_refusal(action: PdfAdmissionRefusalAction) {
                         assert_eq!(ready.target.resolved_kind, CollectionResolvedKind::Pdf);
                         assert!(matches!(
                             ready.payload,
-                            CollectionNavigationPreflightPayload::PdfPages(_)
+                            CollectionNavigationPreflightPayload::PdfPages(..)
                         ));
                         let (sender, receiver) = std::sync::mpsc::channel();
                         sender.send(Ok(Some(ready))).unwrap();

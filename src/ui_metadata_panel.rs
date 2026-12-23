@@ -1047,17 +1047,17 @@ fn load_similar_thumbnail(job: SimilarThumbJob) -> Option<egui::ColorImage> {
     if job.cancel.load(Ordering::Relaxed) {
         return None;
     }
-    let pdf_password = pdf_page.and_then(|_| {
-        job.pdf_passwords
-            .as_ref()
-            .and_then(|passwords| passwords.get(&path))
-    });
+    let pdf_credential = pdf_page
+        .and(job.pdf_passwords.as_ref())
+        .map_or(crate::pdf_passwords::PdfCredential::None, |passwords| {
+            passwords.saved_credential(&path)
+        });
     let (tx, rx) = std::sync::mpsc::channel();
     let mut request = crate::thumb_loader::LoadRequest {
         path,
         zip_entry,
         pdf_page,
-        pdf_password,
+        pdf_credential,
         mtime: job.mtime,
         file_size: job.file_size,
         source_policy: crate::thumb_loader::LoadSourcePolicy::SourceOnly,
