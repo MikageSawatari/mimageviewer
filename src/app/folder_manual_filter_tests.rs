@@ -530,6 +530,7 @@ fn folder_standard_sort_1206_f5_still_clears_color() {
     let generation = app.items_generation;
     let ctx = egui::Context::default();
     app.reload_top_level_grid(&ctx);
+    app.finish_physical_navigation_for_test();
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while app.items_generation == generation {
         app.poll_main_navigation_without_input_for_test(&ctx);
@@ -549,6 +550,7 @@ fn folder_standard_sort_1206_stack_sort_still_clears_color() {
     finish_filters(&mut app);
     let ctx = egui::Context::default();
     app.toggle_stack_mode();
+    app.finish_physical_navigation_for_test();
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while app.stack_view.is_none() {
         app.poll_main_navigation_without_input_for_test(&ctx);
