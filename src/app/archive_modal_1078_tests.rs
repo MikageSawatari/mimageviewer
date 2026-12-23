@@ -68,6 +68,7 @@ mod section1259 {
             ctx.set_embed_viewports(false);
             ctx.options_mut(|options| options.max_passes = 1.try_into().unwrap());
             crate::ui_fonts::configure_fonts(&ctx);
+            crate::ime_focus::install_ime_input_policy(&ctx);
             let input = Rc::new(RefCell::new((Vec::new(), false)));
             let paint = Rc::new(RefCell::new(Vec::new()));
             let events = input.clone();
@@ -95,13 +96,18 @@ mod section1259 {
                         ..Default::default()
                     },
                 );
-                let output = crate::test_ui::headless_paint_output(
-                    ctx.run_ui(raw, |ui| (child.viewport_ui_cb)(ui)),
-                );
+                // Areas belong to the viewport being run: read the dialog before the pass ends
+                // and egui restores the parent viewport.
+                let mut window = None;
+                let output = crate::test_ui::headless_paint_output(ctx.run_ui(raw, |ui| {
+                    (child.viewport_ui_cb)(ui);
+                    window = ui
+                        .ctx()
+                        .memory(|m| m.area_rect(egui::Id::unique("archive_convert_dialog")));
+                }));
                 let mut painted = text(&output.shapes);
-                if let Some(window) =
-                    ctx.memory(|m| m.area_rect(egui::Id::unique("archive_convert_dialog")))
-                {
+                if let Some(window) = window {
+                    painted.push(("dialog-window".into(), window.min));
                     if let Some(pos) = output
                         .shapes
                         .iter()
@@ -117,6 +123,11 @@ mod section1259 {
         }
 
         fn frame(&self, app: &mut App) -> Paint {
+            self.run_frame(app, true)
+        }
+
+        /// `viewer_updated: false` leaves the detached host to the end-of-frame backstop.
+        fn run_frame(&self, app: &mut App, viewer_updated: bool) -> Paint {
             self.paint.borrow_mut().clear();
             app.frame_counter += 1;
             let output = crate::test_ui::headless_paint_output(self.ctx.run_pass(
@@ -129,9 +140,11 @@ mod section1259 {
                 },
                 |ctx| {
                     // ROOT remains responsible for servicing workers, not this mounted draw.
-                    ctx.root_ui(|ui| {
-                        app.update_active_viewer_context(ui, None);
-                    });
+                    if viewer_updated {
+                        ctx.root_ui(|ui| {
+                            app.update_active_viewer_context(ui, None);
+                        });
+                    }
                     app.render_active_detached_viewport_backstop(ctx);
                     app.show_archive_convert_dialog(ctx);
                 },
@@ -143,9 +156,22 @@ mod section1259 {
 
         fn assert_owner(&self, app: &mut App, owner: egui::ViewportId) {
             self.frame(app); // establish Window geometry
+            // egui hides a new Window during its sizing pass, so the first frame (the loading
+            // shell) is checked by the Window itself instead of its text.
+            for (id, paint) in self.paint.borrow().iter() {
+                assert_eq!(
+                    paint.iter().any(|(s, _)| s == "dialog-window"),
+                    *id == owner,
+                    "first frame {id:?}"
+                );
+            }
             let root = self.frame(app);
-            // The dialog that holds the keyboard must be the one painted in `owner` below.
+            self.assert_painted_once(root, owner);
+            // The dialog that holds the keyboard must be the one painted in `owner`.
             assert_eq!(app.modal_dialog_block_reason(), Some("archive_convert"));
+        }
+
+        fn assert_painted_once(&self, root: Paint, owner: egui::ViewportId) {
             // The loading canvas also displays the full path. Count only the dialog's
             // source label, so a placeholder cannot make the pre-fix code pass.
             let count = |paint: &Paint| {
@@ -194,6 +220,16 @@ mod section1259 {
                 self.frame(app);
             }
             self.input.borrow_mut().0.clear();
+        }
+    }
+
+    fn escape() -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
         }
     }
 
@@ -284,6 +320,12 @@ mod section1259 {
                     &mut app,
                     App::detached_image_window_viewport_id(owner.lease.window_id),
                 );
+                // The host exists but nothing drew it this frame: the backstop must draw the dialog.
+                let root = views.run_frame(&mut app, false);
+                views.assert_painted_once(
+                    root,
+                    App::detached_image_window_viewport_id(owner.lease.window_id),
+                );
                 app.with_active_viewer_context(|v| assert!(v.fullscreen_idx.is_none()))
                     .unwrap();
             }
@@ -333,13 +375,7 @@ mod section1259 {
                 );
                 match action {
                     "escape" => {
-                        views.input.borrow_mut().0 = vec![egui::Event::Key {
-                            key: egui::Key::Escape,
-                            physical_key: Some(egui::Key::Escape),
-                            pressed: true,
-                            repeat: false,
-                            modifiers: egui::Modifiers::NONE,
-                        }];
+                        views.input.borrow_mut().0 = vec![escape()];
                         views.frame(&mut app);
                     }
                     "x" => {
@@ -376,6 +412,69 @@ mod section1259 {
                 );
                 assert_eq!(app.folder_nav_back_stack, history.back_stack);
                 assert_eq!(app.folder_nav_forward_stack, history.forward_stack);
+            }
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// Escape that cancels an IME composition belongs to the text field, not to the window.
+    #[test]
+    fn section1259_preparing_shell_leaves_composing_escape_to_the_password_field() {
+        std::thread::spawn(|| {
+            // `settled` covers the holdover; the first frame of the host is the loading shell.
+            for (pdf, settled) in [(false, false), (false, true), (true, false), (true, true)] {
+                let mut app = setup_app_for_test();
+                let views = Viewports::new();
+                let source = app.tmp.path().join("section1259.7z");
+                std::fs::write(&source, b"7z fixture").unwrap();
+                grid(&mut app, source.clone());
+                if pdf {
+                    app.start_active_detached_loading_context(
+                        &views.ctx,
+                        None,
+                        DetachedSource::Book,
+                        source.clone(),
+                        |viewer, _| {
+                            viewer.pdf_password_request =
+                                Some(PdfPasswordRequest::legacy(source.with_extension("pdf")));
+                            DetachedLoadingContextInit::Continue
+                        },
+                    )
+                    .unwrap();
+                } else {
+                    open(&mut app, &views.ctx);
+                    app.archive_convert.as_mut().unwrap().phase = phase("password");
+                }
+                let reason = Some(if pdf {
+                    "pdf_password"
+                } else {
+                    "archive_convert"
+                });
+                if settled {
+                    views.frame(&mut app);
+                    views.frame(&mut app);
+                }
+                views.input.borrow_mut().0 = vec![
+                    egui::Event::Ime(egui::ImeEvent::Preedit {
+                        text: "未確定".into(),
+                        active_range_chars: None,
+                    }),
+                    escape(),
+                ];
+                views.frame(&mut app);
+                assert!(!views.paint.borrow().is_empty());
+                assert!(app.active_viewer_context_id().is_some(), "{pdf} {settled}");
+                assert_eq!(app.modal_dialog_block_reason(), reason, "{pdf} {settled}");
+
+                views.input.borrow_mut().0 =
+                    vec![egui::Event::Ime(egui::ImeEvent::Commit(String::new()))];
+                views.frame(&mut app);
+                assert_eq!(app.modal_dialog_block_reason(), reason, "{pdf} {settled}");
+                views.input.borrow_mut().0 = vec![escape()];
+                views.frame(&mut app);
+                assert!(app.active_viewer_context_id().is_none(), "{pdf} {settled}");
+                assert_eq!(app.modal_dialog_block_reason(), None, "{pdf} {settled}");
             }
         })
         .join()

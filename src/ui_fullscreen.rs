@@ -29458,9 +29458,9 @@ impl App {
                 self.capture_current_detached_viewport_registration(vp_ctx);
                 if self.sidecar_restore_blocks_projected_context() {
                     Self::consume_sidecar_restore_viewport_input(vp_ctx);
-                } else if vp_ctx.input(|input| {
-                    input.viewport().close_requested() || input.key_pressed(egui::Key::Escape)
-                }) {
+                } else if vp_ctx.input(|input| input.viewport().close_requested())
+                    || self.dialog_escape_pressed(vp_ctx)
+                {
                     cancel = true;
                 }
                 egui::CentralPanel::default()
@@ -29582,7 +29582,7 @@ impl App {
                 // クローズ要求を受け付けて保留中の遷移をキャンセルする。
                 if !self.sidecar_restore_blocks_projected_context()
                     && (ctx.input(|i| i.viewport().close_requested())
-                        || ctx.input(|i| i.key_pressed(egui::Key::Escape)))
+                        || self.dialog_escape_pressed(ctx))
                 {
                     cancel = true;
                 }

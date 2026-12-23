@@ -1464,15 +1464,22 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
-### 2026-12-24: §1.1259 準備中の別ウィンドウの書庫変換窓 (確認待ち)
+### 2026-12-24: §1.1259 準備中の別ウィンドウの書庫変換窓 (構造的修正に合意、テスト・実機は確認待ち)
 
-範囲は `App::service_mounted_document_open_dialogs` に書庫変換の描画を加え、
+範囲は殻の Esc の判定（後述）と、`App::service_mounted_document_open_dialogs` に書庫変換の描画を加え、
 本文側の個別呼び出しを削る2行の製品コード変更。mounted context の文書 open の窓
 （書庫変換・EPUB 変換・PDF password）を、本文の有無によらない同じ入口で描く。
 準備中の loading shell / holdover と backstop は既にこの入口を呼ぶが、書庫だけが
 本文の `fullscreen_idx` に依存していたため、所有 viewport に窓が描かれなかった。
 描画責任の欠落を既存の共通境界で直すもので、症状パッチを加える変更ではない。
-構造的修正としての合意は確認待ち。
+構造的修正であることに、設計担当 (ClaudeCode) と Astra の独立レビューが合意した
+（2026-12-24、`1dce4d4ae` の差分に対する AGREE。agy の第3の意見も ACCEPT）。
+
+レビューの指摘で、loading shell と holdover の Esc の判定を `dialog_escape_pressed` に揃えた。
+殻は Esc を直接読んでいたため、窓の中のパスワード欄で IME の変換を取り消す Esc でも、
+開く要求を別ウィンドウごと取り消し得た（PDF password の窓では以前からある経路）。
+判定を共通の1つに揃えるだけで、OS の × と、窓が無いときの Esc の動きは変わらない。
+この追加分の再確認は未受領。
 
 触れた viewport 経路は loading shell・holdover・backstop・非 embedded 本文からの
 mounted dialog 呼び出し。`archive_convert_dialog_viewport()` の所有 context 判定、
@@ -1503,7 +1510,7 @@ loading canvas のパス表示では成功しない形にした。
 未変換の 7z を開くと、確認・変換中・エラーの窓は別ウィンドウにもメインにも出ず「読込中...」のまま。
 Esc と × で閉じられた。その間もメインの1回クリックの選択は効き、ダブルクリックと矢印キーは効かなかった。
 ログは `all keyboard input is now held by a dialog: archive_convert`。パスワードの窓は試していない。
-直した版のテスト・実機・独立レビューは未確認。
+直した版のテストと実機は未確認。
 関連 nextest filter は `test(section1259) | test(section1078) | test(section1463) | test(section1936)`。
 
 ### 2026-12-23: §1.1247 動画タッチ中の静止マウス通知 (実機未確認・レビュー待ち)
