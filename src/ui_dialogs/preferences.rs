@@ -4479,13 +4479,7 @@ impl App {
                 if let Some(scroll_y) = restore_scroll_y {
                     scroll = scroll.vertical_scroll_offset(scroll_y);
                 }
-                #[cfg(test)]
-                let mut dialog_stability_content_id = None;
                 let output = scroll.show(&mut right_ui, |ui| {
-                    #[cfg(test)]
-                    if rendered_page == PreferencesPage::General {
-                        dialog_stability_content_id = Some(ui.unique_id());
-                    }
                     ui.set_width(ui.available_width());
                     #[cfg(test)]
                     footer_state_tests::body_input(ui, state, false);
@@ -4505,17 +4499,6 @@ impl App {
                         draw_page(ui, state, enter_pressed);
                     }
                 });
-                #[cfg(test)]
-                if let Some(content_id) = dialog_stability_content_id {
-                    super::record_dialog_stability_scroll(
-                        ctx,
-                        super::ScrollRecord {
-                            content_id,
-                            state_id: output.id,
-                            offset: output.state.unclamped_offset(),
-                        },
-                    );
-                }
                 #[cfg(test)]
                 ctx.data_mut(|data| {
                     data.insert_temp(

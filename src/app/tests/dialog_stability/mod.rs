@@ -11,6 +11,8 @@ mod inventory;
 mod known;
 mod probe;
 mod selftest;
+mod selftest_footer;
+mod selftest_identity;
 mod selftest_order;
 mod selftest_probe;
 
@@ -109,6 +111,8 @@ struct Phase {
     apply: fn(&mut App, &egui::Context),
     anchors: Vec<Anchor>,
     exercise_choices: bool,
+    idle_frames: usize,
+    expect_disabled: Option<&'static str>,
 }
 enum Anchor {
     Widget(&'static str),
@@ -157,6 +161,7 @@ struct Harness {
     operation: String,
     snapshot: probe::Snapshot,
     popup_widgets: Vec<probe::Widget>,
+    popup_snapshots: Vec<(egui::LayerId, probe::Snapshot)>,
     measured: HashSet<egui::Id>,
     seen: HashSet<String>,
     activated: HashSet<String>,
@@ -189,10 +194,10 @@ impl Harness {
                 rect: None,
                 widgets: Vec::new(),
                 invisible: Vec::new(),
-                scroll_positions: Vec::new(),
                 hidden: 0,
             },
             popup_widgets: Vec::new(),
+            popup_snapshots: Vec::new(),
             measured: HashSet::new(),
             seen: HashSet::new(),
             activated: HashSet::new(),
@@ -206,12 +211,12 @@ impl Harness {
     }
     fn tick(&mut self, case: &Case, events: Vec<egui::Event>, report: &mut probe::Report) {
         self.frame += 1;
-        crate::ui_dialogs::clear_dialog_stability_scroll(&self.ctx);
         let output = self
             .backend
             .update(&mut self.env.app, self.screen.input(events));
         self.snapshot = probe::Snapshot::capture(&self.ctx, &output, (case.area)());
         self.popup_widgets.clear();
+        self.popup_snapshots.clear();
         let layers = self
             .ctx
             .viewport(|v| v.prev_pass.widgets.layer_ids().collect::<Vec<_>>());
@@ -219,8 +224,9 @@ impl Harness {
             .into_iter()
             .filter(|l| l.order == egui::Order::Foreground)
         {
-            self.popup_widgets
-                .extend(probe::Snapshot::capture_layer(&self.ctx, &output, layer).widgets);
+            let snapshot = probe::Snapshot::capture_layer(&self.ctx, &output, layer);
+            self.popup_widgets.extend(snapshot.widgets.iter().cloned());
+            self.popup_snapshots.push((layer, snapshot));
         }
         output.drop_without_applying_deltas();
         if (self.ctx.pixels_per_point() - self.screen.scale).abs() > 0.001 {
@@ -333,6 +339,59 @@ fn pointer(pos: egui::Pos2, pressed: bool) -> egui::Event {
 }
 
 impl Harness {
+    fn scroll_popup_to(
+        &mut self,
+        case: &Case,
+        report: &mut probe::Report,
+        target: &probe::Widget,
+        body: &probe::Widget,
+    ) {
+        let window = self.snapshot.clone();
+        let Some(popup) = self
+            .popup_snapshots
+            .iter()
+            .find(|(layer, _)| *layer == target.layer)
+            .map(|(_, s)| s.clone())
+        else {
+            self.issue(case, report, "choices", "missing popup for ScrollIntoView");
+            return;
+        };
+        self.operation = format!("popup ScrollIntoView {}", target.name());
+        self.tick(case, vec![scroll_event(target.id)], report);
+        for frame in 0..=4 {
+            report.stable(
+                case.name,
+                &self.screen.label(),
+                "popup scroll exterior",
+                &window,
+                &self.snapshot,
+                self.frame,
+                &self.operation,
+            );
+            self.clicked_position(case, report, body);
+            if let Some((_, current)) = self
+                .popup_snapshots
+                .iter()
+                .find(|(layer, _)| *layer == target.layer)
+            {
+                let roots = popup.moving_roots(current, target);
+                report.stable(
+                    case.name,
+                    &self.screen.label(),
+                    "popup scroll exterior",
+                    &outside_scroll(&popup, &roots),
+                    &outside_scroll(current, &roots),
+                    self.frame,
+                    &self.operation,
+                );
+            } else {
+                self.issue(case, report, "choices", "popup disappeared while scrolling");
+            }
+            if frame < 4 {
+                self.tick(case, Vec::new(), report);
+            }
+        }
+    }
     fn scroll_to(&mut self, case: &Case, report: &mut probe::Report, target: &probe::Widget) {
         let baseline = self.snapshot.clone();
         self.operation = format!("ScrollIntoView {}", target.name());
@@ -344,33 +403,7 @@ impl Harness {
         });
         self.tick(case, vec![event], report);
         for frame in 0..=4 {
-            let changed: Vec<_> = baseline
-                .scroll_positions
-                .iter()
-                .filter_map(|(id, offset)| {
-                    self.snapshot
-                        .scroll_positions
-                        .iter()
-                        .find(|(now_id, _)| now_id == id)
-                        .filter(|(_, now)| now != offset)
-                        .map(|_| *id)
-                })
-                .collect();
-            if changed
-                .iter()
-                .any(|id| !target.scroll_ancestors.contains(id))
-            {
-                self.issue(
-                    case,
-                    report,
-                    "scroll exterior",
-                    "unrelated scroll area moved",
-                );
-            }
-            let moving: Vec<_> = changed
-                .into_iter()
-                .filter(|id| target.scroll_ancestors.contains(id))
-                .collect();
+            let moving = baseline.moving_roots(&self.snapshot, target);
             let before = outside_scroll(&baseline, &moving);
             let current = outside_scroll(&self.snapshot, &moving);
             report.stable(
@@ -402,9 +435,12 @@ impl Harness {
         self.check_position(case, report);
     }
     fn check_position(&mut self, case: &Case, report: &mut probe::Report) {
-        let mut position = self.snapshot.scroll_positions.clone();
-        position.sort_by_key(|(id, _)| id.value());
-        if self.checked_positions.contains(&position) {
+        let position = self.snapshot.position_key();
+        if self
+            .checked_positions
+            .iter()
+            .any(|old| same_position(old, &position))
+        {
             return;
         }
         self.checked_positions.push(position);
@@ -470,7 +506,7 @@ impl Harness {
                             self.issue(case, report, "choices", "empty skip reason");
                         }
                         visited.insert(widget.name());
-                    } else if widget.enabled && !visited.contains(&widget.name()) {
+                    } else if widget.enabled && !visited.contains(&action_key(widget)) {
                         candidates.push((widget.clone(), choice));
                     }
                 }
@@ -478,15 +514,16 @@ impl Harness {
             let current = candidates.iter().map(|(w, _)| w.name()).collect();
             prioritize_candidates(&mut candidates, &previous);
             previous = current;
-            let Some((widget, choice)) = candidates.into_iter().next() else {
+            if candidates.first().is_none_or(|(w, _)| w.selected) {
                 let hidden = self
                     .snapshot
                     .invisible
                     .iter()
                     .find(|w| {
                         w.enabled
-                            && !visited.contains(&w.name())
-                            && !attempted_scrolls.contains(&w.name())
+                            && !w.selected
+                            && !visited.contains(&action_key(w))
+                            && !attempted_scrolls.contains(&(action_key(w), self.pressed))
                             && case.choices.iter().any(|c| {
                                 w.matches(c)
                                     && matches!(
@@ -497,23 +534,29 @@ impl Harness {
                     })
                     .cloned();
                 if let Some(hidden) = hidden {
-                    attempted_scrolls.insert(hidden.name());
+                    attempted_scrolls.insert((action_key(&hidden), self.pressed));
                     self.scroll_to(case, report, &hidden);
                     continue;
                 }
+            }
+            let Some((widget, choice)) = candidates.into_iter().next() else {
                 break;
             };
             if widget.selected {
+                if self.activated.contains(&choice.name()) {
+                    visited.insert(action_key(&widget));
+                    continue;
+                }
                 self.issue(
                     case,
                     report,
                     "3",
                     &format!("no alternative before selected {}", widget.name()),
                 );
-                visited.insert(widget.name());
+                visited.insert(action_key(&widget));
                 continue;
             }
-            visited.insert(widget.name());
+            visited.insert(action_key(&widget));
             match &choice.action {
                 ChoiceAction::Click => {
                     if self.click(case, report, &widget, &widget) {
@@ -559,13 +602,39 @@ impl Harness {
                         }
                         // combo_box.rs:331 derives exactly this popup Area from its button.
                         let popup_id = body.id.with("popup");
-                        let option = self
+                        let mut option = self
                             .popup_widgets
                             .iter()
                             .find(|w| {
                                 w.layer.id == popup_id && w.text == item && w.enabled && w.clickable
                             })
                             .cloned();
+                        if option.is_none() {
+                            let clipped = self
+                                .popup_snapshots
+                                .iter()
+                                .find(|(layer, _)| layer.id == popup_id)
+                                .and_then(|(_, snapshot)| {
+                                    snapshot
+                                        .invisible
+                                        .iter()
+                                        .find(|w| w.text == item && w.enabled && w.clickable)
+                                })
+                                .cloned();
+                            if let Some(clipped) = clipped {
+                                self.scroll_popup_to(case, report, &clipped, &body);
+                                option = self
+                                    .popup_widgets
+                                    .iter()
+                                    .find(|w| {
+                                        w.layer.id == popup_id
+                                            && w.text == item
+                                            && w.enabled
+                                            && w.clickable
+                                    })
+                                    .cloned();
+                            }
+                        }
                         if let Some(option) = option {
                             let clicked = self.click(case, report, &option, &body);
                             if self
@@ -596,7 +665,7 @@ impl Harness {
                         }
                     }
                     if let Some(now) = self.snapshot.find(&widget) {
-                        visited.insert(now.name());
+                        visited.insert(action_key(now));
                     }
                 }
                 ChoiceAction::Skip(_) | ChoiceAction::NotShown(_) => {}
@@ -628,6 +697,16 @@ impl Harness {
                 }
             }
             for _ in 0..=12 {
+                if let Some(text) = phase.expect_disabled {
+                    if !self
+                        .snapshot
+                        .widgets
+                        .iter()
+                        .any(|w| w.text == text && !w.enabled)
+                    {
+                        self.issue(case, report, "4", &format!("expected disabled {text}"));
+                    }
+                }
                 if let (Some(a), Some(b)) = (baseline.rect, self.snapshot.rect) {
                     report.compare(
                         case.name,
@@ -707,6 +786,23 @@ impl Harness {
                 }
                 self.tick(case, Vec::new(), report);
             }
+            if phase.idle_frames != 0 {
+                let baseline = self.snapshot.clone();
+                self.operation = format!("phase {} idle", phase.name);
+                for _ in 0..phase.idle_frames {
+                    self.stable_tick(case, report, &baseline, "1", Vec::new());
+                    if let Some(text) = phase.expect_disabled {
+                        if !self
+                            .snapshot
+                            .widgets
+                            .iter()
+                            .any(|w| w.text == text && !w.enabled)
+                        {
+                            self.issue(case, report, "4", &format!("expected disabled {text}"));
+                        }
+                    }
+                }
+            }
             eprintln!(
                 "phase hit targets {} / {} / {} / frame {}\n{}",
                 case.name,
@@ -763,15 +859,45 @@ impl Harness {
     }
 }
 
+fn action_key(widget: &probe::Widget) -> String {
+    format!("{} / {}", widget.name(), widget.state)
+}
+
+fn same_position(before: &[(egui::Id, egui::Vec2)], after: &[(egui::Id, egui::Vec2)]) -> bool {
+    if before.is_empty() || after.is_empty() {
+        return before.is_empty() && after.is_empty();
+    }
+    let shared: Vec<_> = before
+        .iter()
+        .filter_map(|(id, pos)| {
+            after
+                .iter()
+                .find(|(now_id, _)| now_id == id)
+                .map(|(_, now)| (pos, now))
+        })
+        .collect();
+    // Added or removed clipped rows do not create a new scroll position.
+    !shared.is_empty() && shared.iter().all(|(old, now)| old == now)
+}
+
+fn scroll_event(id: egui::Id) -> egui::Event {
+    egui::Event::AccessKitActionRequest(accesskit::ActionRequest {
+        action: accesskit::Action::ScrollIntoView,
+        target_node: id.accesskit_id(),
+        target_tree: accesskit::TreeId::ROOT,
+        data: None,
+    })
+}
+
 fn prioritize_candidates(candidates: &mut [(probe::Widget, &Choice)], previous: &HashSet<String>) {
-    candidates.sort_by_key(|(widget, _)| (previous.contains(&widget.name()), widget.selected));
+    candidates.sort_by_key(|(widget, _)| (widget.selected, previous.contains(&widget.name())));
 }
 
 fn outside_scroll(snapshot: &probe::Snapshot, moving: &[egui::Id]) -> probe::Snapshot {
     let mut outside = snapshot.clone();
     outside
         .widgets
-        .retain(|w| !w.scroll_ancestors.iter().any(|id| moving.contains(id)));
+        .retain(|w| !w.ancestors.iter().any(|id| moving.contains(id)));
     outside
 }
 

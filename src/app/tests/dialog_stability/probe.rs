@@ -19,8 +19,9 @@ pub(super) struct Widget {
     pub state: String,
     pub selection: bool,
     pub selected: bool,
-    /// Scroll-content Uis containing this widget, from nearest to outermost.
-    pub scroll_ancestors: Vec<egui::Id>,
+    /// Raw widget/Ui ancestry, including self, from nearest to outermost.
+    pub ancestors: Vec<egui::Id>,
+    pub clipped: bool,
 }
 
 impl Widget {
@@ -38,7 +39,6 @@ pub(super) struct Snapshot {
     pub widgets: Vec<Widget>,
     /// Clipped widgets retain their names for choice auditing, but are not measured.
     pub invisible: Vec<Widget>,
-    pub scroll_positions: Vec<(egui::Id, egui::Vec2)>,
     pub hidden: usize,
 }
 
@@ -69,13 +69,6 @@ impl Snapshot {
                 .collect::<Vec<_>>()
         });
         let parents: HashMap<_, _> = rects.iter().map(|raw| (raw.id, raw.parent_id)).collect();
-        let scroll_records = crate::ui_dialogs::dialog_stability_scroll_records(ctx);
-        let mut scroll_positions: Vec<_> = scroll_records
-            .iter()
-            .filter(|record| parents.contains_key(&record.content_id))
-            .map(|record| (record.state_id, record.offset))
-            .collect();
-        scroll_positions.sort_by_key(|(id, _)| id.value());
         let mut widgets = Vec::new();
         let mut invisible = Vec::new();
         let mut hidden = 0;
@@ -104,8 +97,10 @@ impl Snapshot {
             let role = node.map_or(accesskit::Role::GenericContainer, |n| n.role());
             let text = node
                 .map(|n| {
-                    if let Some(label) = n.label() {
-                        return label.to_owned();
+                    if n.role() != accesskit::Role::ComboBox {
+                        if let Some(label) = n.label() {
+                            return label.to_owned();
+                        }
                     }
                     let mut labels = Vec::new();
                     let mut stack = n.labelled_by().to_vec();
@@ -125,7 +120,10 @@ impl Snapshot {
                     }
                     if labels.is_empty() {
                         if n.role() == accesskit::Role::ComboBox {
-                            "(unnamed ComboBox)".to_owned()
+                            n.label()
+                                .filter(|label| Some(*label) != n.value())
+                                .unwrap_or("(unnamed ComboBox)")
+                                .to_owned()
                         } else {
                             n.value().unwrap_or("").to_owned()
                         }
@@ -177,17 +175,13 @@ impl Snapshot {
                 ) && node.is_some_and(|n| {
                     n.is_selected() == Some(true) || n.toggled() == Some(accesskit::Toggled::True)
                 }),
-                scroll_ancestors: {
+                ancestors: {
                     let mut ancestors = Vec::new();
                     let mut seen = Vec::new();
                     let mut id = raw.id;
                     while !seen.contains(&id) {
                         seen.push(id);
-                        if let Some(record) =
-                            scroll_records.iter().find(|record| record.content_id == id)
-                        {
-                            ancestors.push(record.state_id);
-                        }
+                        ancestors.push(id);
                         match parents.get(&id) {
                             Some(parent) => id = *parent,
                             None => break,
@@ -195,6 +189,10 @@ impl Snapshot {
                     }
                     ancestors
                 },
+                clipped: raw.rect.left() < raw.interact_rect.left() - EPSILON
+                    || raw.rect.top() < raw.interact_rect.top() - EPSILON
+                    || raw.rect.right() > raw.interact_rect.right() + EPSILON
+                    || raw.rect.bottom() > raw.interact_rect.bottom() + EPSILON,
             };
             *occurrence += 1;
             if raw.interact_rect.is_positive() {
@@ -208,7 +206,6 @@ impl Snapshot {
             rect: area_rect,
             widgets,
             invisible,
-            scroll_positions,
             hidden,
         }
     }
@@ -219,7 +216,7 @@ impl Snapshot {
     pub fn find(&self, previous: &Widget) -> Option<&Widget> {
         self.widgets
             .iter()
-            .find(|w| w.id == previous.id)
+            .find(|w| w.id == previous.id && w.role == previous.role && w.text == previous.text)
             .or_else(|| {
                 self.widgets.iter().find(|w| {
                     w.role == previous.role
@@ -227,6 +224,64 @@ impl Snapshot {
                         && w.occurrence == previous.occurrence
                 })
             })
+            .or_else(|| {
+                // A positional id can be reused by a sibling. Only permit a
+                // changed name when the original name is absent even offscreen.
+                if self
+                    .widgets
+                    .iter()
+                    .chain(&self.invisible)
+                    .any(|w| w.role == previous.role && w.text == previous.text)
+                {
+                    return None;
+                }
+                self.widgets
+                    .iter()
+                    .find(|w| w.id == previous.id && w.role == previous.role)
+            })
+    }
+
+    fn clipped_containers(&self) -> impl Iterator<Item = &Widget> {
+        self.widgets
+            .iter()
+            .chain(&self.invisible)
+            .filter(|container| {
+                container.clipped
+                    && container.role == accesskit::Role::GenericContainer
+                    && self.widgets.iter().chain(&self.invisible).any(|child| {
+                        child.id != container.id && child.ancestors.contains(&container.id)
+                    })
+            })
+    }
+
+    /// Observed content positions, independent of scroll implementation/state.
+    pub fn position_key(&self) -> Vec<(egui::Id, egui::Vec2)> {
+        let origin = self.rect.map_or(egui::Pos2::ZERO, |rect| rect.min);
+        let mut key: Vec<_> = self
+            .clipped_containers()
+            .map(|container| (container.id, container.rect.min - origin))
+            .collect();
+        key.sort_by_key(|(id, _)| id.value());
+        key
+    }
+
+    /// Only moving, clipped entries on the requested widget's raw chain
+    /// may be excluded from exterior comparisons.
+    pub fn moving_roots(&self, after: &Self, target: &Widget) -> Vec<egui::Id> {
+        self.widgets
+            .iter()
+            .chain(&self.invisible)
+            .filter(|container| target.ancestors.contains(&container.id))
+            .filter(|container| {
+                after.widgets.iter().chain(&after.invisible).any(|now| {
+                    now.id == container.id
+                        && (container.clipped || now.clipped)
+                        && ((now.rect.min.x - container.rect.min.x).abs() > EPSILON
+                            || (now.rect.min.y - container.rect.min.y).abs() > EPSILON)
+                })
+            })
+            .map(|container| container.id)
+            .collect()
     }
 }
 

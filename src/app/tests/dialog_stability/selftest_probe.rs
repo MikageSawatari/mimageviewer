@@ -167,8 +167,61 @@ fn dialog_stability_selftest_audit_findings_are_not_truncated() {
     assert!(!table.contains("ほか"));
 }
 
-fn scroll_snapshot(ctx: &egui::Context, offset: Option<f32>, events: Vec<egui::Event>) -> Snapshot {
-    crate::ui_dialogs::clear_dialog_stability_scroll(ctx);
+#[derive(Clone, Copy, Default)]
+struct ScrollSetup {
+    nested: bool,
+    second: bool,
+    inner_offset: Option<f32>,
+    second_offset: f32,
+    exterior_shift: f32,
+    sibling_shift: f32,
+}
+
+struct ScrollFrame {
+    snapshot: Snapshot,
+    inner_offset: egui::Vec2,
+    outer_offset: egui::Vec2,
+    second_offset: egui::Vec2,
+    inner_content: egui::Id,
+    outer_content: Option<egui::Id>,
+    exterior_rect: egui::Rect,
+    sibling_rect: Option<egui::Rect>,
+}
+
+fn inner_scroll(ui: &mut egui::Ui, offset: Option<f32>) -> (egui::Vec2, egui::Id) {
+    let mut scroll = egui::ScrollArea::vertical()
+        .id_salt("inner")
+        .max_height(75.0)
+        .auto_shrink([false, false]);
+    if let Some(offset) = offset {
+        scroll = scroll.vertical_scroll_offset(offset);
+    }
+    let scroll = scroll.show(ui, |ui| {
+        let content = ui.unique_id();
+        for _ in 0..12 {
+            ui.horizontal(|ui| {
+                ui.label("Inside");
+                ui.checkbox(&mut false, "Duplicate");
+            });
+        }
+        content
+    });
+    (scroll.state.unclamped_offset(), scroll.inner)
+}
+
+fn scroll_snapshot(
+    ctx: &egui::Context,
+    setup: ScrollSetup,
+    events: Vec<egui::Event>,
+) -> ScrollFrame {
+    // Response offsets are independent fixture evidence only: the probe derives
+    // ownership and movement from the real last-pass widget geometry.
+    let mut inner = (egui::Vec2::ZERO, egui::Id::NULL);
+    let mut outer_offset = egui::Vec2::ZERO;
+    let mut second_offset = egui::Vec2::ZERO;
+    let mut outer_content = None;
+    let mut exterior_rect = egui::Rect::NOTHING;
+    let mut sibling_rect = None;
     let output = ctx.run_pass(
         Screen {
             size: [1000.0, 700.0],
@@ -179,61 +232,133 @@ fn scroll_snapshot(ctx: &egui::Context, offset: Option<f32>, events: Vec<egui::E
             egui::Window::new("Scroll probe")
                 .id(egui::Id::unique("scroll_probe_selftest"))
                 .default_pos(egui::pos2(60.0, 40.0))
-                .fixed_size(egui::vec2(340.0, 240.0))
+                .fixed_size(egui::vec2(420.0, 420.0))
                 .collapsible(false)
                 .resizable(false)
                 .show(ctx, |ui| {
-                    ui.label("Outside");
-                    let mut content_id = None;
-                    let mut scroll = egui::ScrollArea::vertical()
-                        .max_height(75.0)
-                        .auto_shrink([false, false]);
-                    if let Some(offset) = offset {
-                        scroll = scroll.vertical_scroll_offset(offset);
-                    }
-                    let scroll = scroll.show(ui, |ui| {
-                        content_id = Some(ui.unique_id());
-                        for _ in 0..12 {
-                            ui.horizontal(|ui| {
-                                ui.label("Inside");
-                                ui.checkbox(&mut false, "Duplicate");
-                            });
-                        }
+                    ui.horizontal(|ui| {
+                        ui.add_space(setup.exterior_shift);
+                        exterior_rect = ui.label("Outside").rect;
                     });
-                    crate::ui_dialogs::record_dialog_stability_scroll(
-                        ctx,
-                        crate::ui_dialogs::ScrollRecord {
-                            content_id: content_id.unwrap(),
-                            state_id: scroll.id,
-                            offset: scroll.state.unclamped_offset(),
-                        },
-                    );
+                    if setup.nested {
+                        let outer = egui::ScrollArea::vertical()
+                            .id_salt("outer")
+                            .max_height(160.0)
+                            .auto_shrink([false, false])
+                            .vertical_scroll_offset(0.0)
+                            .show(ui, |ui| {
+                                outer_content = Some(ui.unique_id());
+                                ui.horizontal(|ui| {
+                                    ui.add_space(setup.sibling_shift);
+                                    sibling_rect = Some(ui.label("Outer sibling").rect);
+                                });
+                                inner = inner_scroll(ui, setup.inner_offset);
+                                for _ in 0..18 {
+                                    ui.label("Outer tail");
+                                }
+                            });
+                        outer_offset = outer.state.unclamped_offset();
+                    } else {
+                        inner = inner_scroll(ui, setup.inner_offset);
+                    }
+                    if setup.second {
+                        let second = egui::ScrollArea::vertical()
+                            .id_salt("independent")
+                            .max_height(75.0)
+                            .auto_shrink([false, false])
+                            .vertical_scroll_offset(setup.second_offset)
+                            .show(ui, |ui| {
+                                for _ in 0..12 {
+                                    ui.label("Independent row");
+                                }
+                            });
+                        second_offset = second.state.unclamped_offset();
+                    }
                     ui.label("Footer");
                 });
         },
     );
     let snapshot = Snapshot::capture(ctx, &output, egui::Id::unique("scroll_probe_selftest"));
     output.drop_without_applying_deltas();
+    ScrollFrame {
+        snapshot,
+        inner_offset: inner.0,
+        outer_offset,
+        second_offset,
+        inner_content: inner.1,
+        outer_content,
+        exterior_rect,
+        sibling_rect,
+    }
+}
+
+fn scroll_context() -> egui::Context {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    ctx
+}
+
+fn settled_scroll(ctx: &egui::Context, setup: ScrollSetup) -> ScrollFrame {
+    for _ in 0..4 {
+        scroll_snapshot(ctx, setup, Vec::new());
+    }
+    scroll_snapshot(ctx, setup, Vec::new())
+}
+
+fn last_duplicate(snapshot: &Snapshot) -> Widget {
     snapshot
+        .invisible
+        .iter()
+        .find(|w| {
+            w.role == accesskit::Role::CheckBox && w.text == "Duplicate" && w.occurrence == 11
+        })
+        .expect("last duplicate must initially be clipped")
+        .clone()
+}
+
+fn scroll_exterior_report(before: &Snapshot, after: &Snapshot, target: &Widget) -> Report {
+    let roots = before.moving_roots(after, target);
+    let mut report = Report::default();
+    report.stable(
+        "probe",
+        "screen",
+        "scroll exterior",
+        &super::outside_scroll(before, &roots),
+        &super::outside_scroll(after, &roots),
+        0,
+        "scroll",
+    );
+    report
 }
 
 #[test]
 fn dialog_stability_selftest_clipped_occurrences_and_scroll_ownership_survive_scrolling() {
-    let ctx = egui::Context::default();
-    ctx.enable_accesskit();
-    ctx.all_styles_mut(|style| style.animation_time = 0.0);
-    for _ in 0..4 {
-        scroll_snapshot(&ctx, Some(0.0), Vec::new());
-    }
-    let before = scroll_snapshot(&ctx, Some(0.0), Vec::new());
-    assert_eq!(before.scroll_positions.len(), 1);
-    assert_eq!(before.scroll_positions[0].1.y, 0.0);
-    for _ in 0..4 {
-        scroll_snapshot(&ctx, Some(180.0), Vec::new());
-    }
-    let after = scroll_snapshot(&ctx, Some(180.0), Vec::new());
-    assert!(after.scroll_positions[0].1.y > 0.0);
-    let all: Vec<_> = after.widgets.iter().chain(&after.invisible).collect();
+    let ctx = scroll_context();
+    let before = settled_scroll(&ctx, ScrollSetup::default());
+    let after = settled_scroll(
+        &ctx,
+        ScrollSetup {
+            inner_offset: Some(180.0),
+            ..ScrollSetup::default()
+        },
+    );
+    assert_eq!(before.inner_offset.y, 0.0);
+    assert!(after.inner_offset.y > 0.0);
+    assert_ne!(
+        before.snapshot.position_key(),
+        after.snapshot.position_key()
+    );
+    let roots = before
+        .snapshot
+        .moving_roots(&after.snapshot, &last_duplicate(&before.snapshot));
+    assert!(roots.contains(&before.inner_content));
+    let all: Vec<_> = after
+        .snapshot
+        .widgets
+        .iter()
+        .chain(&after.snapshot.invisible)
+        .collect();
     let duplicates: Vec<_> = all.iter().filter(|w| w.text == "Duplicate").collect();
     assert_eq!(
         duplicates.len(),
@@ -245,20 +370,22 @@ fn dialog_stability_selftest_clipped_occurrences_and_scroll_ownership_survive_sc
     assert_eq!(occurrences, (0..12).collect::<Vec<_>>());
     assert!(
         after
+            .snapshot
             .invisible
             .iter()
-            .any(|w| w.text == "Duplicate" && w.occurrence == 0)
+            .any(|w| w.text == "Duplicate" && w.occurrence == 0 && w.clipped)
     );
     assert!(
         after
+            .snapshot
             .widgets
             .iter()
             .any(|w| w.text == "Duplicate" && w.occurrence > 0)
     );
     for widget in all {
         match widget.text.as_str() {
-            "Inside" | "Duplicate" => assert_eq!(widget.scroll_ancestors.len(), 1),
-            "Outside" | "Footer" => assert!(widget.scroll_ancestors.is_empty()),
+            "Inside" | "Duplicate" => assert!(widget.ancestors.contains(&after.inner_content)),
+            "Outside" | "Footer" => assert!(!widget.ancestors.contains(&after.inner_content)),
             _ => {}
         }
     }
@@ -266,25 +393,9 @@ fn dialog_stability_selftest_clipped_occurrences_and_scroll_ownership_survive_sc
 
 #[test]
 fn dialog_stability_selftest_scroll_into_view_reveals_clipped_choice_and_keeps_exterior_stable() {
-    let ctx = egui::Context::default();
-    ctx.enable_accesskit();
-    ctx.all_styles_mut(|style| style.animation_time = 0.0);
-    for _ in 0..4 {
-        scroll_snapshot(&ctx, Some(0.0), Vec::new());
-    }
-    let before = scroll_snapshot(&ctx, None, Vec::new());
-    let target = before
-        .invisible
-        .iter()
-        .find(|w| {
-            w.role == accesskit::Role::CheckBox && w.text == "Duplicate" && w.occurrence == 11
-        })
-        .expect("last duplicate must initially be clipped")
-        .clone();
-    assert_eq!(target.scroll_ancestors.len(), 1);
-    let exterior = super::outside_scroll(&before, &target.scroll_ancestors);
-    assert!(exterior.widgets.iter().any(|w| w.text == "Outside"));
-    assert!(exterior.widgets.iter().any(|w| w.text == "Footer"));
+    let ctx = scroll_context();
+    let before = settled_scroll(&ctx, ScrollSetup::default());
+    let target = last_duplicate(&before.snapshot);
     let event = egui::Event::AccessKitActionRequest(accesskit::ActionRequest {
         action: accesskit::Action::ScrollIntoView,
         target_node: target.id.accesskit_id(),
@@ -293,34 +404,149 @@ fn dialog_stability_selftest_scroll_into_view_reveals_clipped_choice_and_keeps_e
     });
     // Only the accessibility request moves the content. Subsequent passes use
     // persisted egui scroll state, without injecting a forced offset.
-    let mut current = scroll_snapshot(&ctx, None, vec![event]);
-    let mut report = Report::default();
+    let mut current = scroll_snapshot(&ctx, ScrollSetup::default(), vec![event]);
     for frame in 0..=4 {
-        let now = super::outside_scroll(&current, &target.scroll_ancestors);
-        report.stable(
-            "probe",
-            "screen",
-            "scroll exterior",
-            &exterior,
-            &now,
-            frame,
-            "ScrollIntoView",
+        let report = scroll_exterior_report(&before.snapshot, &current.snapshot, &target);
+        assert!(
+            report.findings.is_empty(),
+            "frame {frame}: {}",
+            report.table()
         );
         if frame < 4 {
-            current = scroll_snapshot(&ctx, None, Vec::new());
+            current = scroll_snapshot(&ctx, ScrollSetup::default(), Vec::new());
         }
     }
-    assert!(report.findings.is_empty(), "{}", report.table());
     let revealed = current
+        .snapshot
         .widgets
         .iter()
         .find(|w| w.name() == target.name())
         .expect("ScrollIntoView must reveal Duplicate#11 after four settling frames");
     assert_eq!(revealed.id, target.id);
     assert!((revealed.rect.top() - target.rect.top()).abs() > super::probe::EPSILON);
-    assert_eq!(before.scroll_positions.len(), 1);
-    assert_eq!(current.scroll_positions.len(), 1);
-    assert_eq!(current.scroll_positions[0].0, before.scroll_positions[0].0);
-    assert!(current.scroll_positions[0].1.y > before.scroll_positions[0].1.y);
-    assert_ne!(current.scroll_positions, before.scroll_positions);
+    assert!(current.inner_offset.y > before.inner_offset.y);
+    assert_ne!(
+        current.snapshot.position_key(),
+        before.snapshot.position_key()
+    );
+    let roots = before.snapshot.moving_roots(&current.snapshot, &target);
+    assert!(roots.contains(&before.inner_content));
+    let exterior = super::outside_scroll(&before.snapshot, &roots);
+    assert!(exterior.widgets.iter().any(|w| w.text == "Outside"));
+    assert!(exterior.widgets.iter().any(|w| w.text == "Footer"));
+}
+
+#[test]
+fn dialog_stability_selftest_scroll_detects_moving_exterior_widget() {
+    let ctx = scroll_context();
+    let before = settled_scroll(&ctx, ScrollSetup::default());
+    let target = last_duplicate(&before.snapshot);
+    let after = settled_scroll(
+        &ctx,
+        ScrollSetup {
+            inner_offset: Some(180.0),
+            exterior_shift: 12.0,
+            ..ScrollSetup::default()
+        },
+    );
+    assert!(after.inner_offset.y > before.inner_offset.y);
+    assert_eq!(
+        after.exterior_rect.left() - before.exterior_rect.left(),
+        12.0
+    );
+    let roots = before.snapshot.moving_roots(&after.snapshot, &target);
+    assert!(roots.contains(&before.inner_content));
+    let report = scroll_exterior_report(&before.snapshot, &after.snapshot, &target);
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.component.contains("Outside")),
+        "{}",
+        report.table()
+    );
+}
+
+#[test]
+fn dialog_stability_selftest_scroll_detects_unrelated_scroll_area_movement() {
+    let ctx = scroll_context();
+    let setup = ScrollSetup {
+        second: true,
+        ..ScrollSetup::default()
+    };
+    let before = settled_scroll(&ctx, setup);
+    let target = last_duplicate(&before.snapshot);
+    let after = settled_scroll(
+        &ctx,
+        ScrollSetup {
+            inner_offset: Some(180.0),
+            second_offset: 40.0,
+            ..setup
+        },
+    );
+    assert!(after.inner_offset.y > before.inner_offset.y);
+    assert!(after.second_offset.y > before.second_offset.y);
+    let roots = before.snapshot.moving_roots(&after.snapshot, &target);
+    assert!(roots.contains(&before.inner_content));
+    let exterior = super::outside_scroll(&before.snapshot, &roots);
+    assert!(exterior.widgets.iter().any(|w| w.text == "Independent row"));
+    let report = scroll_exterior_report(&before.snapshot, &after.snapshot, &target);
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.component.contains("Independent row")),
+        "{}",
+        report.table()
+    );
+}
+
+#[test]
+fn dialog_stability_selftest_nested_inner_scroll_preserves_stationary_outer_siblings() {
+    let ctx = scroll_context();
+    let setup = ScrollSetup {
+        nested: true,
+        ..ScrollSetup::default()
+    };
+    let before = settled_scroll(&ctx, setup);
+    let target = last_duplicate(&before.snapshot);
+    let after = settled_scroll(
+        &ctx,
+        ScrollSetup {
+            inner_offset: Some(180.0),
+            ..setup
+        },
+    );
+    assert!(after.inner_offset.y > before.inner_offset.y);
+    assert_eq!(after.outer_offset, before.outer_offset);
+    let roots = before.snapshot.moving_roots(&after.snapshot, &target);
+    assert!(roots.contains(&before.inner_content));
+    assert!(!roots.contains(&before.outer_content.unwrap()));
+    let exterior = super::outside_scroll(&before.snapshot, &roots);
+    assert!(exterior.widgets.iter().any(|w| w.text == "Outer sibling"));
+    let report = scroll_exterior_report(&before.snapshot, &after.snapshot, &target);
+    assert!(report.findings.is_empty(), "{}", report.table());
+
+    let moved = settled_scroll(
+        &ctx,
+        ScrollSetup {
+            inner_offset: Some(180.0),
+            sibling_shift: 12.0,
+            ..setup
+        },
+    );
+    assert_eq!(moved.outer_offset, before.outer_offset);
+    assert_eq!(
+        moved.sibling_rect.unwrap().left() - before.sibling_rect.unwrap().left(),
+        12.0
+    );
+    let report = scroll_exterior_report(&before.snapshot, &moved.snapshot, &target);
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.component.contains("Outer sibling")),
+        "{}",
+        report.table()
+    );
 }

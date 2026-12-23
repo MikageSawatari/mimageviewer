@@ -168,6 +168,45 @@ fn preferences_choices() -> Vec<Choice> {
     choices
 }
 
+fn preferences_invalid_destination(app: &mut App, ctx: &egui::Context) {
+    let state = app.pref_state.as_mut().expect("preferences draft");
+    let original = state.settings.file_organize_destinations.clone();
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            egui::Id::unique("dialog_stability_original_destinations"),
+            original,
+        )
+    });
+    // settings.rs:validate_file_organize_destinations is lexical; no filesystem or commit.
+    state.settings.file_organize_destinations = vec![crate::settings::FileOrganizeDestination {
+        name: "検証用".into(),
+        path: PathBuf::from("relative-destination"),
+    }];
+    assert!(
+        crate::settings::validate_file_organize_destinations(
+            &state.settings.file_organize_destinations
+        )
+        .is_err()
+    );
+}
+
+fn preferences_restore_destinations(app: &mut App, ctx: &egui::Context) {
+    let original = ctx.data_mut(|data| {
+        let id = egui::Id::unique("dialog_stability_original_destinations");
+        let original = data
+            .get_temp::<Vec<crate::settings::FileOrganizeDestination>>(id)
+            .expect("saved draft destinations");
+        data.remove::<Vec<crate::settings::FileOrganizeDestination>>(id);
+        original
+    });
+    // Restore only the draft field; never invoke OK, Cancel, save, or apply.
+    app.pref_state
+        .as_mut()
+        .unwrap()
+        .settings
+        .file_organize_destinations = original;
+}
+
 fn favorites_open(app: &mut App, ctx: &egui::Context) {
     // favorites_editor.rs:457..479: inert live receiver blocks refresh worker creation even after 5s.
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -237,6 +276,8 @@ pub(super) fn cases() -> Vec<Case> {
     // preferences/pages.rs:7959: Parallelism rendering is draft-only, no probes; never ExplorerIntegration.
     preferences.phases = vec![
         Phase {
+            idle_frames: 0,
+            expect_disabled: None,
             name: "read-only parallelism page",
             exercise_choices: false,
             marker: "PDF の同時処理数",
@@ -244,11 +285,31 @@ pub(super) fn cases() -> Vec<Case> {
             anchors: vec![Anchor::Footer("キャンセル")],
         },
         Phase {
+            idle_frames: 0,
+            expect_disabled: None,
             name: "return to first page",
             exercise_choices: false,
             marker: "文字のコントラスト",
             apply: |app, _| app.open_preferences_page(PreferencesPage::General),
             anchors: vec![Anchor::Footer("キャンセル")],
+        },
+        Phase {
+            name: "invalid relative destination footer",
+            marker: "ファイル整理先 1: フォルダの絶対パスを入力してください。",
+            apply: preferences_invalid_destination,
+            anchors: vec![Anchor::Widget("  OK  "), Anchor::Widget("キャンセル")],
+            exercise_choices: false,
+            idle_frames: 60,
+            expect_disabled: Some("  OK  "),
+        },
+        Phase {
+            name: "restore original destination draft",
+            marker: "文字のコントラスト",
+            apply: preferences_restore_destinations,
+            anchors: vec![Anchor::Widget("  OK  "), Anchor::Widget("キャンセル")],
+            exercise_choices: false,
+            idle_frames: 60,
+            expect_disabled: None,
         },
     ];
 
@@ -411,6 +472,8 @@ pub(super) fn cases() -> Vec<Case> {
     );
     metadata.phases = vec![
         Phase {
+            idle_frames: 0,
+            expect_disabled: None,
             exercise_choices: false,
             name: "synthetic export running",
             marker: "準備中…",
@@ -425,6 +488,8 @@ pub(super) fn cases() -> Vec<Case> {
             anchors: vec![Anchor::Row("エクスポート", "キャンセル")],
         },
         Phase {
+            idle_frames: 0,
+            expect_disabled: None,
             exercise_choices: false,
             name: "synthetic export result",
             marker: "固定のテスト結果",

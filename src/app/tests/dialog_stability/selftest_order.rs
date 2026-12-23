@@ -2,6 +2,24 @@
 use super::*;
 
 #[test]
+fn dialog_stability_selftest_scroll_position_ignores_added_clipped_rows() {
+    let root = egui::Id::unique("position-root");
+    let row = egui::Id::unique("position-row");
+    let other = egui::Id::unique("position-other");
+    let before = [(root, egui::vec2(0.0, -20.0))];
+    let with_row = [
+        (root, egui::vec2(0.0, -20.0)),
+        (row, egui::vec2(0.0, 400.0)),
+    ];
+    assert!(same_position(&before, &with_row));
+    assert!(same_position(&with_row, &before));
+    assert!(!same_position(&before, &[(root, egui::vec2(0.0, -21.0))]));
+    assert!(!same_position(&before, &[(other, egui::vec2(0.0, -20.0))]));
+    assert!(same_position(&[], &[]));
+    assert!(!same_position(&before, &[]));
+}
+
+#[test]
 fn dialog_stability_selftest_newly_enabled_choice_has_priority() {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
@@ -59,6 +77,13 @@ fn dialog_stability_selftest_newly_enabled_choice_has_priority() {
     tick(vec![pointer(point, true)]);
     tick(vec![pointer(point, false)]);
     let changed = tick(Vec::new());
+    let old_list = initial.widgets.iter().find(|w| w.text == "List").unwrap();
+    let new_list = changed.widgets.iter().find(|w| w.text == "List").unwrap();
+    assert_ne!(
+        action_key(old_list),
+        action_key(new_list),
+        "changed selection must be eligible for another examination"
+    );
     let mut next = candidates(&changed);
     assert!(next.iter().any(|(w, _)| w.text == "List" && !w.selected));
     prioritize_candidates(&mut next, &previous);
