@@ -773,6 +773,9 @@ $env:VULKAN_SDK = 'C:\VulkanSDK\1.4.363.0'
 .\scripts\build-vlm-worker.ps1 -Rebuild
 ```
 
+深い worktree ではビルドのパスが 260 文字を超え、FileTracker の FTK1011 で止まる。その場合は
+`cmake -S crates\vlm-worker -B <短いフォルダ> -G 'Visual Studio 18 2026' -A x64 -DVLM_REFERENCE_TOOLS=OFF` の後に
+`cmake --build <短いフォルダ> --config Release --target mimageviewer-vlm` で作る (出力先は同じ)。最後に `-ValidateRepo` を通す。
 出力は `vendor/vlm-worker/mimageviewer-vlm.exe`。通常の build helper は missing / stale のときだけ再ビルドする。
 `-Rebuild` は明示的な再ビルド、`-SkipBuild` は検査のみで、不一致でも再ビルドしない。
 不足時の Cargo build は復旧案内付きで停止する。詳細な固定条件・CTest は
@@ -796,6 +799,9 @@ build-release / build-portable は内包・コピー前に build helper を呼�
 protocol 2 の hello では DB と同じ整数の `prompt_version=1` も照合し、実行時には source identity を比較しない。
 文字起こしは同じ exe の `--asr-serve`、protocol 1、`settings_version=1` で独立に起動する。
 GPU の一覧は共用し、ASR はソフトウェア以外の Vulkan GPU (内蔵を含む) を使い、VRAM の下限を設けない。
+同じ LUID の行は Dozen 以外を優先し、なお複数なら全行の PCI ID と名前が一致する場合だけ先頭を代表にする。
+LUID 指定では代表を確定できなければ停止し、一覧でも代表以外・確定不能な行は利用不可にする。
+空 LUID は従来の専用メモリ最大を選び、同じ LUID に Dozen 以外があればその先頭を使う。見つかった装置とドライバは stderr (本体のログ) に 1 行ずつ残し、画面の文言には出さない。
 VLM のGPU選択条件は変えない。初回統合と whisper/llama/ggml の更新では両方の役割を回帰確認する。
 非起動の回帰検査は `powershell -NoProfile -File scripts/test-vlm-worker-identity.ps1`。
 

@@ -72,9 +72,16 @@ void whitespace() {
 void devices() {
     using json=nlohmann::json;
     const std::string a="00000000:0000000A", b="00000000:0000000B";
-    auto row=[](const std::string & luid,const std::string & name,uint32_t index,uint64_t memory,bool software=false) {
-        return json{{"luid",luid},{"name",name},{"physical_index",index},{"pci_id",name},
+    auto row=[](const std::string & luid,const std::string & name,uint32_t index,uint64_t memory,
+                bool software=false,bool pci=true,int driver_id=-1) {
+        json result{{"luid",luid},{"name",name},{"physical_index",index},
             {"dxgi",{{"software",software},{"dedicated_bytes",memory}}}};
+        if(pci)result["pci_id"]=name;
+        if(driver_id>=0) {
+            result["driver_id"]=driver_id;
+            result["driver_name"]=driver_id==worker_devices::kMesaDozenDriverId?"Dozen":"NVIDIA";
+        }
+        return result;
     };
     const auto initial=json::array({row(a,"A",0,8u),row(b,"B",1,0u)});
     const auto reordered=json::array({row(b,"B",0,0u),row(a,"A",1,8u)});
@@ -86,6 +93,125 @@ void devices() {
     rejects([&]{worker_devices::select_inventory_device(json::array({row(a,"A",0,8u,true)}),a);});
     rejects([&]{worker_devices::select_inventory_device(reordered,"00000000:0000000C");});
     rejects([&]{worker_devices::select_inventory_device(json::array({row(a,"A",0,8u),row(a,"B",1,8u)}),a);});
+
+    auto nvidia=row(a,"NVIDIA GeForce RTX 4090",3,24u,false,true,4);
+    nvidia["pci_id"]="0000:02:00.0";
+    auto duplicate=nvidia;duplicate["physical_index"]=7;
+    auto dozen=row(a,"Microsoft Direct3D12 (NVIDIA GeForce RTX 4090)",5,24u,false,false,23);
+    auto integrated=row(b,"Intel integrated GPU",1,1u,false,false);
+    auto integrated_dozen=row(b,"Microsoft Direct3D12 (Intel integrated GPU)",2,1u,false,false,23);
+    auto selects=[&](const json & rows,const std::string & luid,uint32_t index) {
+        require(worker_devices::select_inventory_device(rows,luid)["physical_index"]==index,"representative physical index");
+    };
+    for(const auto & rows:{json::array({nvidia,dozen}),json::array({dozen,nvidia}),
+            json::array({nvidia,duplicate}),json::array({nvidia,duplicate,dozen}),
+            json::array({dozen,nvidia,duplicate})}) {
+        selects(rows,a,3);selects(rows,"",3);
+    }
+    selects(json::array({duplicate,nvidia}),a,7);
+    selects(json::array({duplicate,nvidia}),"",7);
+    // driver_id が無い行も名前では Dozen と判定しない。
+    auto legacy=nvidia;legacy.erase("driver_id");
+    selects(json::array({dozen,legacy}),a,3);
+    auto misleading=dozen;misleading.erase("driver_id");
+    rejects([&]{worker_devices::select_inventory_device(json::array({misleading,nvidia}),a);});
+
+    auto rejects_duplicate=[&](const json & first,const json & second) {
+        try { worker_devices::select_inventory_device(json::array({first,second}),a); }
+        catch(const std::runtime_error & error) {
+            require(std::string(error.what())=="Multiple Vulkan devices have the requested LUID","duplicate error stays detail-free");
+            return;
+        }
+        throw std::runtime_error("Expected duplicate rejection");
+    };
+    auto other=duplicate;other["pci_id"]="0000:03:00.0";
+    rejects_duplicate(nvidia,other);
+    selects(json::array({nvidia,other}),"",3);
+    other=duplicate;other["name"]="different name";
+    rejects_duplicate(nvidia,other);
+    other=duplicate;other.erase("pci_id");
+    rejects_duplicate(nvidia,other);rejects_duplicate(other,nvidia);
+    auto no_pci=nvidia;no_pci.erase("pci_id");
+    rejects_duplicate(no_pci,other);
+    rejects([&]{worker_devices::select_inventory_device(json::array({no_pci,other}),"");});
+    const auto mixed=json::array({integrated_dozen,dozen,integrated,nvidia});
+    selects(mixed,a,3);selects(mixed,b,1);selects(mixed,"",3);
+    selects(json::array({dozen}),a,5);selects(json::array({dozen}),"",5);
+    auto dozen_duplicate=dozen;dozen_duplicate["physical_index"]=6;
+    rejects_duplicate(dozen,dozen_duplicate);
+    // 空LUIDでは重複自体は拒否しないが、既存の同名・PCIなし検査は残る。
+    rejects([&]{worker_devices::select_inventory_device(json::array({dozen,dozen_duplicate}),"");});
+    auto pci_dozen=dozen;pci_dozen["pci_id"]="0000:02:00.0";
+    dozen_duplicate["pci_id"]=pci_dozen["pci_id"];
+    selects(json::array({pci_dozen,dozen_duplicate}),a,5);
+    selects(json::array({pci_dozen,dozen_duplicate}),"",5);
+    auto larger_dozen=dozen;larger_dozen["physical_index"]=8;
+    larger_dozen["name"]="another Dozen name";larger_dozen["dxgi"]["dedicated_bytes"]=32u;
+    selects(json::array({dozen,larger_dozen}),"",8);
+
+    const auto ggml=json::array({
+        {{"backend","Vulkan"},{"device_id","0000:02:00.0"},{"description",nvidia["name"]},{"name","Vulkan0"}},
+        {{"backend","Vulkan"},{"device_id",""},{"description",integrated["name"]},{"name","Vulkan1"}},
+        {{"backend","Vulkan"},{"device_id",""},{"description",dozen["name"]},{"name","Vulkan2"}}});
+    auto mapped=[&](json rows) { worker_devices::map_inventory_devices(rows,ggml);return rows; };
+    for(const auto & rows:{json::array({nvidia,dozen}),json::array({nvidia,duplicate})}) {
+        const auto result=mapped(rows);
+        require(result[0]["mapping"]=="pci-id" && result[1]["mapping"]=="ambiguous/unavailable","only representative has PCI mapping");
+        require(result[0]["ggml_name_candidates"]==json::array({"Vulkan0"}),"mapping candidates preserved");
+    }
+    const auto reverse=mapped(json::array({dozen,nvidia}));
+    require(reverse[0]["mapping"]=="ambiguous/unavailable" && reverse[1]["mapping"]=="pci-id","mapping independent of Dozen order");
+    other=duplicate;other["pci_id"]="0000:03:00.0";
+    const auto ambiguous=mapped(json::array({nvidia,other}));
+    require(ambiguous[0]["mapping"]=="ambiguous/unavailable" && ambiguous[1]["mapping"]=="ambiguous/unavailable","conflicting PCI mappings unavailable");
+    require(mapped(mixed)[2]["mapping"]=="unique-description","integrated mapping survives Dozen");
+    require(mapped(json::array({dozen}))[0]["mapping"]=="unique-description","sole Dozen mapping unchanged");
+    auto no_luid=nvidia;no_luid["luid"]="";
+    auto no_luid_duplicate=duplicate;no_luid_duplicate["luid"]="";
+    const auto ungrouped=mapped(json::array({no_luid,no_luid_duplicate}));
+    require(ungrouped[0]["mapping"]=="pci-id" && ungrouped[1]["mapping"]=="pci-id","empty LUID mapping unchanged");
+
+    auto second_gpu=nvidia;second_gpu["luid"]=b;second_gpu["physical_index"]=7;
+    second_gpu["pci_id"]="0000:03:00.0";
+    auto second_dozen=dozen;second_dozen["luid"]=b;second_dozen["physical_index"]=6;
+    auto two_gpu_ggml=ggml;
+    two_gpu_ggml.push_back({{"backend","Vulkan"},{"device_id",second_gpu["pci_id"]},
+        {"description",second_gpu["name"]},{"name","Vulkan3"}});
+    for(auto rows:{json::array({nvidia,second_gpu}),json::array({dozen,second_dozen,nvidia,second_gpu})}) {
+        selects(rows,a,3);selects(rows,b,7);
+        worker_devices::map_inventory_devices(rows,two_gpu_ggml);
+        for(const auto & v:rows) {
+            const bool native=v["physical_index"]==3u || v["physical_index"]==7u;
+            require(v["mapping"]==(native?"pci-id":"ambiguous/unavailable"),"same-name GPUs map independently by LUID and PCI");
+        }
+    }
+    auto first_without_pci=nvidia;first_without_pci.erase("pci_id");
+    auto second_without_pci=second_gpu;second_without_pci.erase("pci_id");
+    auto same_name_without_pci=json::array({first_without_pci,second_without_pci});
+    for(const auto & luid:{a,b}) {
+        bool rejected=false;
+        try { worker_devices::select_inventory_device(same_name_without_pci,luid); }
+        catch(const std::runtime_error & error) {
+            require(std::string(error.what()).find("Cannot verify same-name GPUs")==0,"same-name GPUs without PCI keep identity rejection");
+            rejected=true;
+        }
+        require(rejected,"distinct LUID does not bypass same-name PCI check");
+    }
+    worker_devices::map_inventory_devices(same_name_without_pci,two_gpu_ggml);
+    require(same_name_without_pci[0]["mapping"]=="ambiguous/unavailable" &&
+        same_name_without_pci[1]["mapping"]=="ambiguous/unavailable","same-name GPUs without PCI remain unavailable");
+
+    const auto line=worker_devices::inventory_log_line(nvidia);
+    require(line.find("vulkan_device ")==0,"inventory log marker");
+    const auto details=json::parse(line.substr(std::string("vulkan_device ").size()));
+    for(const auto key:{"physical_index","name","driver_id","driver_name","luid","pci_id"})
+        require(details[key]==nvidia[key],"inventory log identity fields");
+    auto invalid=dozen;invalid["name"]=std::string("bad\r\n\xff");invalid["driver_name"]=std::string("driver\n\x80");
+    const auto repaired=worker_devices::inventory_log_line(invalid);
+    require(repaired.find_first_of("\r\n")==std::string::npos,"invalid UTF-8 and newline stay on one log line");
+    const auto repaired_details=json::parse(repaired.substr(std::string("vulkan_device ").size()));
+    require(repaired_details["pci_id"].is_null(),"missing PCI explicit in log");
+    require(repaired_details["name"].get<std::string>().find("\xef\xbf\xbd")!=std::string::npos,"invalid UTF-8 replaced");
 }
 void protocol() {
     using namespace asr_protocol;
