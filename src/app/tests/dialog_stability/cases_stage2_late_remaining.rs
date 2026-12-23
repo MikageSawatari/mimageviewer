@@ -1,5 +1,5 @@
 //! Fixed confirmations and navigation snapshots.
-use super::cases_stage2_late::{case, phase, window};
+use super::cases_stage2_late::{case, phase};
 use super::*;
 use egui::accesskit::Role;
 

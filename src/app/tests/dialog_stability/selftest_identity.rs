@@ -48,7 +48,8 @@ fn dialog_stability_selftest_custom_header_text_is_selection_state() {
                 egui::Window::new("Header state")
                     .id(egui::Id::unique("header_state"))
                     .show(ctx, |ui| {
-                        ui.selectable_label(false, if expanded { "v Group" } else { "> Group" });
+                        let _ = ui
+                            .selectable_label(false, if expanded { "v Group" } else { "> Group" });
                     });
             },
         );

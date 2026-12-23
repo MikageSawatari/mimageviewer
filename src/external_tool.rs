@@ -7326,7 +7326,7 @@ mod tests {
 impl crate::app::App {
     pub(crate) fn dialog_stability_external(&mut self, ctx: &egui::Context, kind: usize) {
         self.external_tool_modal_viewport = ctx.viewport_id();
-        let owner = self.projected_viewer_context_id();
+        let owner = self.projected_viewer_context_id_for_test();
         *self.external_tool_operation = match kind {
             0 => ExternalOperation::Preparing(ExternalPreparing {
                 owner,

@@ -87,7 +87,7 @@ fn seed_item(app: &mut App) {
     app.items = vec![crate::grid_item::GridItem::Image(
         crate::data_dir::get().join("fixture.png"),
     )];
-    app.display_order = vec![0];
+    app.visible_indices = vec![0];
     app.selected = Some(0);
 }
 fn sidecar(app: &mut App, ctx: &egui::Context) {

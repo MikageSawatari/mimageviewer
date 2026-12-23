@@ -86,18 +86,6 @@ fn choices(gif: bool) -> Vec<Choice> {
     }
     out
 }
-pub(super) const COVERAGE: &[(&str, &[&str])] = &[];
-// Construction inventory consumes these independently of the reason inventory (whose parents are NotWindow).
-pub(super) const UNAVAILABLE: &[(&str, &str)] = &[
-    (
-        "loop_anim_export",
-        "src/ui_loop_anim.rs:81 ExportDialog requires Editing; :120..126 requires Arc<LoopAnimGpuSet>/LoopAnimPreview; src/loop_anim/render.rs:242..249 stores concrete wgpu Texture/View resources and :253 requires Device/Queue",
-    ),
-    (
-        "loop_anim_reset_confirmation",
-        "src/ui_loop_anim.rs:80 ConfirmReset holds Editing; :120..126 requires GPU resources, src/loop_anim/render.rs:242..257 requires a real wgpu Device/Queue. The ChooseDraft confirmation is covered separately.",
-    ),
-];
 #[test]
 fn dialog_stability_flipbook_export() {
     super::run("flipbook_export");

@@ -122,7 +122,7 @@ pub(super) fn for_page(page: PreferencesPage) -> Vec<Choice> {
         }
         PreferencesPage::Cache => {
             // pages.rs:9578: archive handling radios edit only the pending settings.
-            for handling in crate::settings::ArchiveFileHandling::all() {
+            for handling in crate::settings::ArchiveFileHandling::all_user_visible() {
                 result.push(Choice::click(Role::RadioButton, handling.label()));
             }
             // pages.rs:9394: passed as a function pointer to anchored(), draft only.
