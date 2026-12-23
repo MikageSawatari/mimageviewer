@@ -13,12 +13,11 @@ fn bright_image(page: usize) -> egui::ColorImage {
     let mut image = egui::ColorImage::filled([320, 240], colors[4]);
     for y in 0..240 {
         for x in 0..320 {
-            image.pixels[y * 320 + x] =
-                if (x as i32 - 160).pow(2) + (y as i32 - 120).pow(2) < 55 * 55 {
-                    colors[4]
-                } else {
-                    colors[(x / 64 + y / 60 + page) % 4]
-                };
+            image[(x, y)] = if (x as i32 - 160).pow(2) + (y as i32 - 120).pow(2) < 55 * 55 {
+                colors[4]
+            } else {
+                colors[(x / 64 + y / 60 + page) % 4]
+            };
         }
     }
     image
