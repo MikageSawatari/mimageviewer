@@ -2433,6 +2433,89 @@ fn stale_destination_has_archive_chapters(path: &Path) -> bool {
         .is_some()
 }
 
+/// Parking alone distinguishes archive chapters from a previously existing
+/// folder's child books. Both the read-only probe and writer use these exact rows.
+fn stale_archive_chapter_keys(
+    conn: &rusqlite::Connection,
+    descriptor: &StoreDescriptor,
+    root: &str,
+) -> Result<Vec<String>, String> {
+    if descriptor.restore_family != StoreRestoreFamily::LogicalBookFamily
+        || !stale_destination_has_archive_chapters(Path::new(root))
+    {
+        return Ok(Vec::new());
+    }
+    let payload_column = match descriptor.table {
+        "book_compositions" => "composition_json",
+        "spread_shifts" => "anchor_ref",
+        _ => return Ok(Vec::new()),
+    };
+    let prefix = format!("{root}/");
+    let upper = prefix_upper_bound(&prefix).expect("ASCII delimiter");
+    let mut statement = conn
+        .prepare(&format!(
+            "SELECT {}, {payload_column} FROM {} WHERE {} >= ?1 AND {} < ?2",
+            descriptor.column, descriptor.table, descriptor.column, descriptor.column,
+        ))
+        .map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map(rusqlite::params![prefix, upper], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|error| error.to_string())?;
+    let mut chapters = Vec::new();
+    for row in rows {
+        let (key, payload) = row.map_err(|error| error.to_string())?;
+        if stale_archive_chapter_row_matches(descriptor.table, root, &key, &payload)? {
+            chapters.push(key);
+        }
+    }
+    Ok(chapters)
+}
+
+fn stale_archive_chapter_row_matches(
+    table: &str,
+    root: &str,
+    key: &str,
+    payload: &str,
+) -> Result<bool, String> {
+    let Some(remainder) = key
+        .strip_prefix(root)
+        .and_then(|suffix| suffix.strip_prefix('/'))
+    else {
+        return Ok(false);
+    };
+    if remainder.is_empty() {
+        return Ok(false);
+    }
+    match table {
+        "book_compositions" => {
+            let row: serde_json::Value =
+                serde_json::from_str(payload).map_err(|error| error.to_string())?;
+            if row["domain"]["kind"] != "archive_level" {
+                return Ok(false);
+            }
+            let Some(prefix) = row["domain"]["prefix"].as_str() else {
+                return Ok(false);
+            };
+            let prefix = crate::book_scope::normalize_level_prefix(prefix)?;
+            Ok(!prefix.is_empty() && key == format!("{root}/{prefix}"))
+        }
+        "spread_shifts" => {
+            let reference: crate::spread_shift::SpreadShiftPageRef =
+                serde_json::from_str(payload).map_err(|error| error.to_string())?;
+            let crate::spread_shift::SpreadShiftPageRef::ArchiveEntry(entry) = reference else {
+                return Ok(false);
+            };
+            // Persisted ArchiveEntry is the complete outer entry chain, including
+            // nested archive names (SpreadShiftPageRef::from_identity).
+            let entry = crate::book_scope::normalize_relative_reference(&entry)?;
+            Ok(entry.starts_with(&format!("{remainder}/")))
+        }
+        _ => Ok(false),
+    }
+}
+
 fn stale_store_has_rows(
     db: &Path,
     descriptor: &StoreDescriptor,
@@ -2479,24 +2562,8 @@ fn stale_store_has_rows_scoped(
             return Ok(true);
         }
         let key = descriptor.normalize_path(path);
-        if descriptor.restore_family == StoreRestoreFamily::LogicalBookFamily
-            && stale_destination_has_archive_chapters(path)
-        {
-            let prefix = format!("{key}/");
-            let upper = prefix_upper_bound(&prefix).expect("ASCII delimiter");
-            let found: bool = conn
-                .query_row(
-                    &format!(
-                        "SELECT EXISTS(SELECT 1 FROM {} WHERE {}>=?1 AND {}<?2)",
-                        descriptor.table, descriptor.column, descriptor.column
-                    ),
-                    rusqlite::params![prefix, upper],
-                    |row| row.get(0),
-                )
-                .map_err(|error| error.to_string())?;
-            if found {
-                return Ok(true);
-            }
+        if !stale_archive_chapter_keys(&conn, descriptor, &key)?.is_empty() {
+            return Ok(true);
         }
         let prefix = format!("{key}::");
         let upper = prefix_upper_bound(&prefix).expect("ASCII delimiter");
@@ -4200,17 +4267,30 @@ fn migrate_store(
                         &tx, data_dir, descriptor, &columns, &old_key, &new_key,
                     )?;
                 }
-                let file_only_scope = file_only
-                    && !(descriptor.restore_family == StoreRestoreFamily::LogicalBookFamily
-                        && stale_destination_has_archive_chapters(&pairs[index].0));
-                let rows = migrate_store_family_scoped(
+                let mut rows = migrate_store_family_scoped(
                     &tx,
                     descriptor,
                     &old_key,
                     &new_key,
                     PathMigrationCollision::DestinationWins,
-                    file_only_scope,
+                    file_only,
                 )?;
+                if file_only {
+                    for chapter in stale_archive_chapter_keys(&tx, descriptor, &old_key)
+                        .map_err(std::io::Error::other)?
+                    {
+                        let destination = format!("{new_key}{}", &chapter[old_key.len()..]);
+                        rows += move_exact_with_collision(
+                            &tx,
+                            descriptor.table,
+                            descriptor.column,
+                            descriptor.unique,
+                            &chapter,
+                            &destination,
+                            PathMigrationCollision::DestinationWins,
+                        )?;
+                    }
+                }
                 if descriptor.table == "ratings" && rows > 0 {
                     tx.execute(
                         &format!("{RATING_SOURCE_PATH_UPDATE} WHERE path = ?1"),
@@ -8291,9 +8371,9 @@ mod tests {
                     path: "b.jpg".into(),
                 };
                 let mut composition = BookComposition::new(ReadingDirection::Ltr, Vec::new());
-                if scenario == 0 {
-                    composition.page_order.push(page);
-                } else {
+                composition.page_order.push(page.clone());
+                if scenario == 1 {
+                    // Hidden pages are always a subset of the registered order.
                     composition.hidden_pages.push(page);
                 }
                 crate::book_composition::store::replace_row_in(
@@ -8583,6 +8663,226 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(row, (expected, "page.jpg".into(), 42));
+        }
+    }
+
+    fn rename1227_insert_archive_family_qualification_fixture(
+        dir: &Path,
+        root: &Path,
+        table: &str,
+        include_outer_chapters: bool,
+    ) {
+        use crate::book_composition::{
+            BookComposition, CompositionPageRef, PageDomain, ReadingDirection,
+        };
+        let mut rows = vec![
+            ("child.zip/chapter", "chapter", "chapter/child.jpg"),
+            ("folder-book", "", "folder.jpg"),
+        ];
+        if include_outer_chapters {
+            rows.extend([
+                ("chapter", "chapter", "chapter/outer.jpg"),
+                (
+                    "inner.zip/chapter",
+                    "inner.zip/chapter",
+                    "inner.zip/chapter/nested.jpg",
+                ),
+            ]);
+        }
+        let descriptor = STORES.iter().find(|store| store.table == table).unwrap();
+        let connection = open(dir, descriptor.file);
+        for (suffix, prefix, page) in rows {
+            let key = format!("{}/{suffix}", crate::path_key::normalize_keep_drive(root));
+            if table == "book_compositions" {
+                let (domain, page) = if prefix.is_empty() {
+                    (
+                        PageDomain::ImageFolder,
+                        CompositionPageRef::RelativePath { path: page.into() },
+                    )
+                } else {
+                    (
+                        PageDomain::ArchiveLevel {
+                            prefix: prefix.into(),
+                        },
+                        CompositionPageRef::ArchiveEntry {
+                            entry_name: page.into(),
+                        },
+                    )
+                };
+                let composition = BookComposition::new(ReadingDirection::Ltr, vec![page]);
+                crate::book_composition::store::replace_row_in(
+                    &connection,
+                    table,
+                    &key,
+                    &domain,
+                    &composition,
+                )
+                .unwrap();
+            } else {
+                let reference = if prefix.is_empty() {
+                    crate::spread_shift::SpreadShiftPageRef::RelativePath(page.into())
+                } else {
+                    crate::spread_shift::SpreadShiftPageRef::ArchiveEntry(page.into())
+                };
+                connection
+                    .execute(
+                        "INSERT INTO spread_shifts(path,anchor_ref) VALUES (?1,?2)",
+                        rusqlite::params![key, serde_json::to_string(&reference).unwrap()],
+                    )
+                    .unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn rename1227_archive_parking_qualifies_mixed_chapters_and_preserves_child_books() {
+        for table in ["book_compositions", "spread_shifts"] {
+            for cache_face in [false, true] {
+                let temp = tempfile::tempdir().unwrap();
+                let destination = Path::new(if cache_face {
+                    "c:/books/b.rar"
+                } else {
+                    "c:/books/b.zip"
+                });
+                rename1227_empty_stores(temp.path(), destination);
+                let root = if cache_face {
+                    crate::archive_cache::cache_zip_path_for_data_dir(temp.path(), destination)
+                } else {
+                    destination.to_path_buf()
+                };
+                rename1227_insert_archive_family_qualification_fixture(
+                    temp.path(),
+                    &root,
+                    table,
+                    true,
+                );
+                let descriptor = STORES.iter().find(|store| store.table == table).unwrap();
+                let conn = open(temp.path(), descriptor.file);
+                let payload_column = if table == "book_compositions" {
+                    "composition_json"
+                } else {
+                    "anchor_ref"
+                };
+                let read = || {
+                    conn.prepare(&format!(
+                        "SELECT {},{payload_column} FROM {table} ORDER BY {}",
+                        descriptor.column, descriptor.column
+                    ))
+                    .unwrap()
+                    .query_map([], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })
+                    .unwrap()
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .unwrap()
+                };
+                let before = read();
+                let result = park_stale_destination_with_probes_at(
+                    temp.path(),
+                    Path::new("c:/books/a.zip"),
+                    destination,
+                    "20261223-213045",
+                    false,
+                    false,
+                    false,
+                    false,
+                    |_| Ok(false),
+                    |_| Ok(false),
+                    |_| Ok(false),
+                );
+                assert!(
+                    result.migration.errors.is_empty(),
+                    "{:?}",
+                    result.migration.errors
+                );
+                assert_eq!(result.scope, StaleDestinationScope::All);
+                let parked_root = if cache_face {
+                    crate::archive_cache::cache_zip_path_for_data_dir(
+                        temp.path(),
+                        &result.parked_path,
+                    )
+                } else {
+                    result.parked_path.clone()
+                };
+                let root_key = crate::path_key::normalize_keep_drive(&root);
+                let parked_key = crate::path_key::normalize_keep_drive(&parked_root);
+                let mut expected = before
+                    .into_iter()
+                    .map(|(key, payload)| {
+                        let suffix = key.strip_prefix(&format!("{root_key}/")).unwrap();
+                        if matches!(suffix, "chapter" | "inner.zip/chapter") {
+                            (format!("{parked_key}/{suffix}"), payload)
+                        } else {
+                            (key, payload)
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                expected.sort();
+                assert_eq!(read(), expected, "{table} cache={cache_face}");
+            }
+        }
+    }
+
+    #[test]
+    fn rename1227_archive_child_books_only_and_nonarchive_chapters_do_not_trigger_parking() {
+        for table in ["book_compositions", "spread_shifts"] {
+            for archive in [false, true] {
+                let temp = tempfile::tempdir().unwrap();
+                let destination = Path::new(if archive {
+                    "c:/books/b.zip"
+                } else {
+                    "c:/books/b.jpg"
+                });
+                rename1227_empty_stores(temp.path(), destination);
+                rename1227_insert_archive_family_qualification_fixture(
+                    temp.path(),
+                    destination,
+                    table,
+                    !archive,
+                );
+                let descriptor = STORES.iter().find(|store| store.table == table).unwrap();
+                let conn = open(temp.path(), descriptor.file);
+                let payload_column = if table == "book_compositions" {
+                    "composition_json"
+                } else {
+                    "anchor_ref"
+                };
+                let read = || {
+                    conn.prepare(&format!(
+                        "SELECT {},{payload_column} FROM {table} ORDER BY {}",
+                        descriptor.column, descriptor.column
+                    ))
+                    .unwrap()
+                    .query_map([], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })
+                    .unwrap()
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .unwrap()
+                };
+                let before = read();
+                let result = park_stale_destination_with_probes_at(
+                    temp.path(),
+                    Path::new("c:/books/a.jpg"),
+                    destination,
+                    "20261223-213045",
+                    false,
+                    false,
+                    false,
+                    false,
+                    |_| Ok(false),
+                    |_| panic!("no eligible rows; no directory enumeration"),
+                    |_| panic!("no shared rows"),
+                );
+                assert!(
+                    result.migration.errors.is_empty(),
+                    "{:?}",
+                    result.migration.errors
+                );
+                assert_eq!(result.scope, StaleDestinationScope::None);
+                assert_eq!(result.migration.rows, 0);
+                assert_eq!(read(), before);
+            }
         }
     }
 

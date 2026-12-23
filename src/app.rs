@@ -57922,8 +57922,9 @@ impl App {
                             &mapping.old_path,
                             &mapping.new_path,
                         );
-                        self.apply_converted_archive_rename_completion(
+                        self.apply_converted_archive_rename_completion_with_memory_adoption(
                             &report.converted_cache_pairs,
+                            job.shell_memory_adopted,
                         );
                         self.book_resume_meters
                             .remove_scopes(&[mapping.old_path.clone(), mapping.new_path.clone()]);

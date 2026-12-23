@@ -86658,7 +86658,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 .unwrap();
             app.set_tags_cache_entry(key, vec![format!("#old{index}")]);
         }
-        app.refresh_tags_cache_after_rename(std::slice::from_ref(&root));
+        app.refresh_rename_tags_for_contexts(&root, &root, &[]);
         for (index, path) in paths.iter().enumerate() {
             assert_eq!(
                 app.tags_cache.get(&crate::tags_db::item_key_for_path(path)),

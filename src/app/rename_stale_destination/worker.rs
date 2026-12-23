@@ -304,7 +304,7 @@ mod tests {
         let target = folder.join("a.zip");
         let destination = folder.join("b.zip");
         let mut source = SidecarFile::new(folder.clone());
-        source.set_tags("b.zip", ["source backup"]);
+        source.set_tags("b.zip", ["source"]);
         assert!(source.flush_blocking());
         let original_only = run_parking(
             &data,

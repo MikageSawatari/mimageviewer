@@ -33,11 +33,19 @@ fn adopt_shell_success(app: &mut App, old: &Path, new: &Path) {
 }
 
 fn adopt_migration_completion(app: &mut App, job: PathMigrationJob) {
+    adopt_migration_completion_with_cache_pairs(app, job, Vec::new());
+}
+
+fn adopt_migration_completion_with_cache_pairs(
+    app: &mut App,
+    job: PathMigrationJob,
+    pairs: Vec<(PathBuf, PathBuf)>,
+) {
     let (tx, rx) = mpsc::channel();
     app.rename_migration_in_flight = Some(RenameMigrationInFlight::Generic { job, rx });
     assert!(
         tx.send(RenameMigrationReport {
-            converted_cache_pairs: Vec::new(),
+            converted_cache_pairs: pairs,
             rows: 0,
             errors: Vec::new(),
             store_mutations: Default::default(),
@@ -192,4 +200,83 @@ fn rename1227_keep_drive_only_retires_archive_last_resume_and_preserves_legacy()
     env.last_book_resume = Some((archive, 9, None, None));
     env.purge_shared_metadata_for_rename_destination(std::slice::from_ref(&destination), false);
     assert!(env.last_book_resume.is_none());
+}
+#[test]
+fn rename1227_rar_shell_swap_keeps_cache_presence_after_later_completions() {
+    let mut env = setup_app();
+    let data = env.tmp.path().to_path_buf();
+    let app = &mut env.app;
+    app.rename_migration_data_dir_override = Some(data.clone());
+    app.rename_migration_journal_admission = RenameMigrationJournalAdmission::Durable;
+    let a = data.join("a.rar");
+    let b = data.join("b.rar");
+    let temporary = data.join("temporary.rar");
+    let page = |path: &Path| {
+        crate::adjustment_db::zip_entry_key(
+            &crate::archive_cache::cache_zip_path_for_data_dir(&data, path),
+            "page.jpg",
+        )
+    };
+    let ak = page(&a);
+    let bk = page(&b);
+    let tk = page(&temporary);
+    app.adjusted_page_keys.insert(ak.clone());
+    app.mask_page_keys.insert(bk.clone());
+    let (_hold_tx, hold_rx) = mpsc::channel();
+    app.rename_migration_in_flight = Some(RenameMigrationInFlight::Generic {
+        job: PathMigrationJob::shell_rename(data.join("hold-old"), data.join("hold-new"), false),
+        rx: hold_rx,
+    });
+    adopt_shell_success(app, &a, &temporary);
+    adopt_shell_success(app, &b, &a);
+    adopt_shell_success(app, &temporary, &b);
+    let jobs = std::mem::take(&mut app.rename_migration_queue);
+    assert_eq!(jobs.len(), 3);
+    app.rename_migration_in_flight = None;
+    let assert_swapped = |app: &App| {
+        assert!(app.adjusted_page_keys.contains(&bk));
+        assert!(!app.adjusted_page_keys.contains(&ak));
+        assert!(app.mask_page_keys.contains(&ak));
+        assert!(!app.mask_page_keys.contains(&bk));
+        assert!(!app.adjusted_page_keys.contains(&tk));
+        assert!(!app.mask_page_keys.contains(&tk));
+    };
+    assert_swapped(app);
+    for job in jobs {
+        assert!(job.shell_memory_adopted);
+        let mapping = &job.mappings[0];
+        let pairs = crate::rename_key_migration::converted_archive_cache_pairs(
+            &data,
+            &mapping.old_path,
+            &mapping.new_path,
+            false,
+            &[],
+        );
+        assert!(!pairs.is_empty());
+        adopt_migration_completion_with_cache_pairs(app, job, pairs);
+        assert_swapped(app);
+    }
+}
+
+#[test]
+fn rename1227_unadopted_rar_job_still_moves_cache_presence_at_completion() {
+    let mut env = setup_app();
+    let data = env.tmp.path().to_path_buf();
+    env.rename_migration_data_dir_override = Some(data.clone());
+    env.rename_migration_journal_admission = RenameMigrationJournalAdmission::Durable;
+    let old = data.join("old.rar");
+    let new = data.join("new.rar");
+    let pairs =
+        crate::rename_key_migration::converted_archive_cache_pairs(&data, &old, &new, false, &[]);
+    let old_page = crate::adjustment_db::zip_entry_key(&pairs[0].0, "page.jpg");
+    let new_page = crate::adjustment_db::zip_entry_key(&pairs[0].1, "page.jpg");
+    env.adjusted_page_keys.insert(old_page.clone());
+    env.mask_page_keys.insert(old_page.clone());
+    let job = PathMigrationJob::shell_rename(old, new, false);
+    assert!(!job.shell_memory_adopted);
+    adopt_migration_completion_with_cache_pairs(&mut env, job, pairs);
+    assert!(!env.adjusted_page_keys.contains(&old_page));
+    assert!(!env.mask_page_keys.contains(&old_page));
+    assert!(env.adjusted_page_keys.contains(&new_page));
+    assert!(env.mask_page_keys.contains(&new_page));
 }

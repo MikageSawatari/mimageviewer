@@ -1608,6 +1608,11 @@ struct EmptyOriginCleanup {
     restored: Vec<String>,
 }
 
+/// Cache faces belong only to a restore between two converted archives.
+fn restore_copies_converted_cache(source_kind: ContentKind, target_kind: ContentKind) -> bool {
+    source_kind == ContentKind::Convertible && target_kind == ContentKind::Convertible
+}
+
 /// store probe を差し替えられる本体。競合は「probe の途中で行が書かれる」ことなので、
 /// probe を閉包にしないと再現できない (`detect_target_with_opener` と同じ形)。
 fn drop_sources_with_nothing_to_restore_with_probe(
@@ -1629,12 +1634,15 @@ fn drop_sources_with_nothing_to_restore_with_probe(
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
-    // Probe the same converted faces that restore_copy_mappings copies. Return
-    // ledger keys, never cache keys, to both the CAS cleanup and candidate filter.
+    // Probe only cache faces that restore_copy_mappings copies. The CAS cleanup
+    // works per ledger key; candidate filtering still checks each target kind.
     let cache_keys = candidates
         .iter()
-        .flat_map(|candidate| candidate.sources.iter())
-        .filter(|source| source.kind == ContentKind::Convertible)
+        .flat_map(|candidate| {
+            candidate.sources.iter().filter(move |source| {
+                restore_copies_converted_cache(source.kind, candidate.target_kind)
+            })
+        })
         .map(|source| {
             let cache = crate::archive_cache::cache_zip_path_for_data_dir(data_dir, &source.path);
             (
@@ -1647,7 +1655,8 @@ fn drop_sources_with_nothing_to_restore_with_probe(
         let mut faces = keys.to_vec();
         faces.extend(keys.iter().filter_map(|key| cache_keys.get(key)).cloned());
         let found = probe(&faces);
-        keys.iter()
+        let backed = keys
+            .iter()
             .filter(|key| {
                 found.contains(*key)
                     || cache_keys
@@ -1655,7 +1664,8 @@ fn drop_sources_with_nothing_to_restore_with_probe(
                         .is_some_and(|cache| found.contains(cache))
             })
             .cloned()
-            .collect::<std::collections::BTreeSet<_>>()
+            .collect::<std::collections::BTreeSet<_>>();
+        (backed, found)
     };
     // CAS の期待値は **probe より前** に読む。probe は store を何本も開くので、その間に
     // UI スレッドが編集を記録し得る。probe の後に読むと、期待値が既にその編集の
@@ -1673,10 +1683,7 @@ fn drop_sources_with_nothing_to_restore_with_probe(
             }
         })
         .collect::<std::collections::BTreeMap<_, _>>();
-    let backed = probe_ledger(&file_keys);
-    if backed.len() == file_keys.len() {
-        return outcome;
-    }
+    let (backed, found) = probe_ledger(&file_keys);
     let unbacked = file_keys
         .iter()
         .filter(|key| !backed.contains(*key))
@@ -1704,7 +1711,11 @@ fn drop_sources_with_nothing_to_restore_with_probe(
     // timestamp ではなく **行の有無** を見るので、編集経路を通らずに行を足す書き手
     // (サイドカー取り込みなど、`record` を呼ばないもの) も拾える。候補を残すか消すかも、
     // この後の観測で決める。
-    let re_backed = probe_ledger(&unbacked);
+    let (re_backed, re_found) = if unbacked.is_empty() {
+        Default::default()
+    } else {
+        probe_ledger(&unbacked)
+    };
     // 戻すのは **自分が下ろした** key だけ。CAS が拒んだ key は flag が 1 のままなので
     // 触る必要が無い。
     for file_key in outcome
@@ -1722,8 +1733,14 @@ fn drop_sources_with_nothing_to_restore_with_probe(
         }
     }
     for candidate in candidates.iter_mut() {
+        let target_kind = candidate.target_kind;
         candidate.sources.retain(|source| {
-            backed.contains(&source.file_key) || re_backed.contains(&source.file_key)
+            found.contains(&source.file_key)
+                || re_found.contains(&source.file_key)
+                || (restore_copies_converted_cache(source.kind, target_kind)
+                    && cache_keys
+                        .get(&source.file_key)
+                        .is_some_and(|cache| found.contains(cache) || re_found.contains(cache)))
         });
     }
     candidates.retain(|candidate| !candidate.sources.is_empty());
@@ -2945,6 +2962,99 @@ mod tests {
             candidates.is_empty(),
             "実データが無い復元元が候補に残っている: {candidates:?}"
         );
+    }
+
+    #[test]
+    fn rename1227_converted_to_zip_ignores_cache_only_rows_per_target_kind() {
+        let _serial = lock_record_sequence();
+        let dir = tempfile::tempdir().unwrap();
+        let db = ContentIdentityDb::open_at(&dir.path().join("content_identity.db")).unwrap();
+        let source_path = dir.path().join("former.rar");
+        let file_key = crate::path_key::normalize_keep_drive(&source_path);
+        db.upsert(
+            &ContentIdentitySource::new(&source_path, ContentKind::Convertible),
+            &RecordedFileState {
+                file_key: file_key.clone(),
+                size: 10,
+                hashed_mtime: 1,
+            },
+            "head",
+            "full",
+            100,
+            ObservationRole::RestorableContent,
+        )
+        .unwrap();
+        let cache = crate::archive_cache::cache_zip_path_for_data_dir(dir.path(), &source_path);
+        let cache_key = crate::path_key::normalize_keep_drive(&cache);
+        let page_key = crate::adjustment_db::zip_entry_key(&cache, "001.jpg");
+        let edits =
+            crate::adjustment_db::AdjustmentDb::open_at(&dir.path().join("adjustment.db")).unwrap();
+        edits
+            .set_page_params(
+                &page_key,
+                &crate::adjustment::AdjustParams {
+                    brightness: 37.0,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        for kinds in [
+            vec![ContentKind::Zip],
+            vec![ContentKind::Convertible, ContentKind::Zip],
+            vec![ContentKind::Zip, ContentKind::Convertible],
+        ] {
+            db.mark_restorable(&file_key, ContentKind::Convertible, Some(100))
+                .unwrap();
+            let has_converted_target = kinds.contains(&ContentKind::Convertible);
+            let mut candidates = kinds
+                .into_iter()
+                .map(|target_kind| RestoreCandidate {
+                    target_key: format!("{target_kind:?}"),
+                    target_path: dir.path().join(if target_kind == ContentKind::Zip {
+                        "moved.zip"
+                    } else {
+                        "moved.rar"
+                    }),
+                    target_kind,
+                    full_hash: "full".into(),
+                    epub_source_state: None,
+                    sources: vec![RestoreSourceCandidate {
+                        file_key: file_key.clone(),
+                        path: source_path.clone(),
+                        kind: ContentKind::Convertible,
+                        last_edit_at: 100,
+                        source_exists: false,
+                    }],
+                })
+                .collect::<Vec<_>>();
+            let outcome = drop_sources_with_nothing_to_restore_with_probe(
+                &db,
+                dir.path(),
+                &mut candidates,
+                |keys| {
+                    assert_eq!(keys.contains(&cache_key), has_converted_target);
+                    crate::rename_key_migration::ledger_keys_with_restorable_rows_at(
+                        dir.path(),
+                        keys,
+                    )
+                },
+            );
+            let entry = db.ledger_entry(&file_key).unwrap().unwrap();
+            assert_eq!(entry.has_restorable_content, has_converted_target);
+            assert_eq!(entry.last_edit_at, 100);
+            assert_eq!(entry.kind, ContentKind::Convertible);
+            assert_eq!(candidates.len(), usize::from(has_converted_target));
+            if has_converted_target {
+                assert_eq!(candidates[0].target_kind, ContentKind::Convertible);
+                assert_eq!(candidates[0].sources[0].file_key, file_key);
+                assert_eq!(outcome, EmptyOriginCleanup::default());
+            } else {
+                assert_eq!(outcome.cleared, vec![file_key.clone()]);
+                assert!(outcome.restored.is_empty());
+            }
+            assert_eq!(edits.get_page_params(&page_key).unwrap().brightness, 37.0);
+        }
     }
 
     #[test]
