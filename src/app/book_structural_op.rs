@@ -471,11 +471,11 @@ impl App {
         self.complete_book_op_result(ctx, result, &op.intent, op.shelf_scope.as_ref());
         if (matches!(op.completion, Completion::ReorderFlush) && success)
             || (matches!(op.completion, Completion::ReorderTransfer)
-                && (!success
-                    || self
-                        .book_reorder
-                        .as_ref()
-                        .is_some_and(|s| s.entries.is_empty())))
+                && success
+                && self
+                    .book_reorder
+                    .as_ref()
+                    .is_some_and(|s| s.entries.is_empty()))
         {
             self.book_reorder = None;
         }
@@ -718,6 +718,68 @@ fn replace_key_map<V: Clone>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn book_structure_failed_transfer_keeps_reordered_dialog_and_selection() {
+        let mut app = setup_app_for_test();
+        let folder = app.tmp.path().join("reordered-book");
+        let paths = [folder.join("0002_b.mp4"), folder.join("0001_a.jpg")];
+        let selected_key = crate::adjustment_db::normalize_path(&paths[0]);
+        app.book_reorder = Some(Box::new(BookReorderState {
+            folder,
+            entries: paths
+                .iter()
+                .map(|path| crate::books::BookPageEntry {
+                    path: path.clone(),
+                    display_name: path.file_name().unwrap().to_string_lossy().into_owned(),
+                })
+                .collect(),
+            selected: Some(0),
+            selected_keys: HashSet::from([selected_key.clone()]),
+            selection_anchor: Some(0),
+            dragging: None,
+            drag_auto_scroll_enabled: false,
+            scroll_offset_y: 12.0,
+            thumb_textures: Default::default(),
+            thumb_failed: Default::default(),
+            thumb_pending_keys: Default::default(),
+            thumb_upload_backlog: Default::default(),
+            thumb_tx: None,
+            thumb_rx: None,
+            dirty: true,
+            drag_insert_index: None,
+            thumb_tile_px: 80.0,
+            transfer_target_book: "destination".into(),
+            error: None,
+        }));
+        let (tx, rx) = mpsc::channel();
+        tx.send(Err("動画が開かれています".into())).unwrap();
+        app.book_structural_op = Some(BookStructuralOp::running_for_test(
+            rx,
+            crate::books::BookOpIntent::SourceMutation,
+            Completion::ReorderTransfer,
+        ));
+        app.poll_book_structural_op(&egui::Context::default());
+        let state = app
+            .book_reorder
+            .as_ref()
+            .expect("failed transfer retains dialog");
+        assert_eq!(
+            state
+                .entries
+                .iter()
+                .map(|entry| &entry.path)
+                .collect::<Vec<_>>(),
+            paths.iter().collect::<Vec<_>>()
+        );
+        assert!(state.dirty);
+        assert_eq!(state.selected, Some(0));
+        assert_eq!(state.selected_keys, HashSet::from([selected_key]));
+        assert_eq!(state.transfer_target_book, "destination");
+        assert_eq!(state.scroll_offset_y, 12.0);
+        assert_eq!(state.error.as_deref(), Some("動画が開かれています"));
+        assert!(app.book_structural_op.is_none());
+    }
 
     #[test]
     fn rotation_owner_structural_swap_preserves_angles_and_empty_source_replaces_destination() {

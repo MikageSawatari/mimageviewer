@@ -44,6 +44,103 @@ impl BookFileIdentity {
     }
 }
 
+/// Stable namespace identity, without reading the contents of a large video.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct BookRenameIdentity {
+    volume_serial: u64,
+    file_id: [u8; 16],
+}
+
+impl BookRenameIdentity {
+    pub(crate) fn read(path: &Path) -> Result<Self, String> {
+        if !fs::symlink_metadata(path)
+            .map_err(|error| error.to_string())?
+            .file_type()
+            .is_file()
+        {
+            return Err(format!("not a regular file: {}", path.display()));
+        }
+        let file = open_identity_handle(path)?;
+        if !file
+            .metadata()
+            .map_err(|error| error.to_string())?
+            .is_file()
+        {
+            return Err(format!("not a regular file: {}", path.display()));
+        }
+        rename_identity_from_handle(&file).map_err(|error| format!("{}: {error}", path.display()))
+    }
+
+    /// Use an existing directory: drive letters do not account for mount points.
+    pub(crate) fn is_same_volume(&self, directory: &Path) -> Result<bool, String> {
+        let file = open_identity_handle(directory)?;
+        let actual = rename_identity_from_handle(&file)
+            .map_err(|error| format!("{}: {error}", directory.display()))?;
+        Ok(self.volume_serial == actual.volume_serial)
+    }
+}
+
+#[cfg(windows)]
+fn open_identity_handle(path: &Path) -> Result<fs::File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES};
+    OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(path)
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+#[cfg(windows)]
+fn rename_identity_from_handle(file: &fs::File) -> std::io::Result<BookRenameIdentity> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
+    let mut info = FILE_ID_INFO::default();
+    unsafe {
+        GetFileInformationByHandleEx(
+            HANDLE(file.as_raw_handle()),
+            FileIdInfo,
+            std::ptr::from_mut(&mut info).cast(),
+            std::mem::size_of_val(&info) as u32,
+        )
+    }
+    .map_err(|error| std::io::Error::other(error.to_string()))?;
+    if info.FileId.Identifier.iter().all(|byte| *byte == 0) {
+        return Err(std::io::Error::other(
+            "filesystem did not supply a stable file ID",
+        ));
+    }
+    Ok(BookRenameIdentity {
+        volume_serial: info.VolumeSerialNumber,
+        file_id: info.FileId.Identifier,
+    })
+}
+
+#[cfg(not(windows))]
+fn open_identity_handle(path: &Path) -> Result<fs::File, String> {
+    fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+#[cfg(unix)]
+fn rename_identity_from_handle(file: &fs::File) -> std::io::Result<BookRenameIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = file.metadata()?;
+    let mut file_id = [0; 16];
+    file_id[..8].copy_from_slice(&metadata.ino().to_le_bytes());
+    Ok(BookRenameIdentity {
+        volume_serial: metadata.dev(),
+        file_id,
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
+fn rename_identity_from_handle(_file: &fs::File) -> std::io::Result<BookRenameIdentity> {
+    Err(std::io::Error::other("file object identity is unsupported"))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum BookFsStep {
     /// The directory did not exist when the plan was prepared, so rollback may
@@ -52,6 +149,13 @@ pub(crate) enum BookFsStep {
     /// Rename a file or a directory. Unique persisted temporary names make
     /// swap/cycle operations unambiguous after a crash.
     Rename { from: PathBuf, to: PathBuf },
+    /// Direct same-volume move with identity checks on execution and recovery.
+    /// Legacy Rename retains its original serialization and semantics.
+    RenameFile {
+        from: PathBuf,
+        to: PathBuf,
+        identity: BookRenameIdentity,
+    },
     /// Copy a page while retaining the source.
     CopyFile {
         from: PathBuf,
@@ -149,6 +253,10 @@ fn execute_forward_with<O: BookFileOps>(
             ),
         });
     }
+    verify_completed_direct_renames(ops, plan, next_step).map_err(|message| BookFsRunError {
+        affected_steps: next_step,
+        message,
+    })?;
     for (idx, step) in plan.steps.iter().enumerate().skip(next_step) {
         if let Err(error) = apply_step(ops, step) {
             // Every step can fail after its namespace mutation while flushing
@@ -171,6 +279,55 @@ fn execute_forward_with<O: BookFileOps>(
     Ok(())
 }
 
+/// Durable progress does not prove that a file still belongs to the journal.
+/// Follow subsequent namespace moves in the completed prefix before checking,
+/// since swaps may have moved the same object more than once.
+fn verify_completed_direct_renames<O: BookFileOps>(
+    ops: &O,
+    plan: &BookFsOperationPlan,
+    next_step: usize,
+) -> Result<(), String> {
+    let moved_destination = |step: &BookFsStep, path: &Path| match step {
+        BookFsStep::Rename { from, to }
+        | BookFsStep::RenameFile { from, to, .. }
+        | BookFsStep::MoveFile { from, to, .. }
+            if from == path =>
+        {
+            Some(to.clone())
+        }
+        _ => None,
+    };
+    for (index, step) in plan.steps.iter().enumerate().take(next_step) {
+        let BookFsStep::RenameFile { to, identity, .. } = step else {
+            continue;
+        };
+        let mut current = to.clone();
+        for later in &plan.steps[index + 1..next_step] {
+            if let Some(destination) = moved_destination(later, &current) {
+                current = destination;
+            }
+        }
+        // A crash may have applied the next step without recording progress.
+        // Accept that step's destination only after proving the same identity.
+        if ops.state(&current)? == PathState::Missing {
+            if let Some(destination) = plan
+                .steps
+                .get(next_step)
+                .and_then(|step| moved_destination(step, &current))
+            {
+                current = destination;
+            }
+        }
+        if ops.state(&current)? != PathState::File || ops.rename_identity(&current)? != *identity {
+            return Err(format!(
+                "completed rename file identity changed: {}",
+                current.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn execute_rollback_with<O: BookFileOps>(
     ops: &O,
     plan: &BookFsOperationPlan,
@@ -186,40 +343,25 @@ fn execute_rollback_with<O: BookFileOps>(
             ),
         });
     }
-    let mut failures = Vec::new();
-    let mut progress_blocked = false;
     let mut durable_remaining = remaining_steps;
     for idx in (0..remaining_steps).rev() {
-        match rollback_step(ops, &plan.steps[idx]) {
-            Ok(()) if !progress_blocked => match record_progress(idx) {
-                Ok(()) => durable_remaining = idx,
-                Err(error) => {
-                    failures.push(format!("progress {idx}: {error}"));
-                    progress_blocked = true;
-                }
-            },
-            Ok(()) => {
-                // Keep trying lower inverse steps to restore as much as
-                // possible, but do not move the contiguous durable marker past
-                // an earlier failure. Recovery rechecks those steps idempotently.
-            }
-            Err(error) => {
-                failures.push(format!("step {idx}: {error}"));
-                progress_blocked = true;
-            }
+        // Never cross a failed inverse or progress write: lower steps may reuse
+        // names belonging to the failed step (especially swaps).
+        if let Err(error) = rollback_step(ops, &plan.steps[idx]) {
+            return Err(BookFsRunError {
+                affected_steps: durable_remaining,
+                message: format!("filesystem journal rollback failed: step {idx}: {error}"),
+            });
         }
+        if let Err(error) = record_progress(idx) {
+            return Err(BookFsRunError {
+                affected_steps: durable_remaining,
+                message: format!("filesystem journal rollback failed: progress {idx}: {error}"),
+            });
+        }
+        durable_remaining = idx;
     }
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(BookFsRunError {
-            affected_steps: durable_remaining,
-            message: format!(
-                "filesystem journal rollback failed: {}",
-                failures.join("; ")
-            ),
-        })
-    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,6 +373,17 @@ enum PathState {
 }
 
 trait BookFileOps {
+    fn rename_identity(&self, path: &Path) -> Result<BookRenameIdentity, String> {
+        BookRenameIdentity::read(path)
+    }
+    fn rename_file_if_identity(
+        &self,
+        from: &Path,
+        to: &Path,
+        identity: &BookRenameIdentity,
+    ) -> Result<(), String> {
+        rename_file_if_identity(from, to, identity)
+    }
     fn state(&self, path: &Path) -> Result<PathState, String>;
     fn create_dir(&self, path: &Path) -> Result<(), String>;
     fn rename_no_replace(&self, from: &Path, to: &Path) -> Result<(), std::io::Error>;
@@ -426,7 +579,7 @@ fn sync_directory(path: &Path) -> std::io::Result<()> {
 /// disk before returning; parent-directory sync below remains the common
 /// commit barrier for create/rename/delete recovery.
 #[cfg(windows)]
-fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
     use windows::core::PCWSTR;
@@ -448,7 +601,7 @@ fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(not(windows))]
-fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     // The shipping platform uses the atomic Windows implementation above.
     // Preserve the pre-existing POSIX behavior for directory rename steps;
     // final file publication uses the no-clobber hard-link path below.
@@ -466,6 +619,116 @@ fn publish_file_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     // Removing the journal-owned staging link afterwards completes the move.
     fs::hard_link(from, to)?;
     fs::remove_file(from)
+}
+
+/// Verification and rename use the same handle. Denying delete sharing keeps
+/// another process from replacing the checked pathname before this call ends;
+/// read/write sharing still permits compatible readers of the page.
+#[cfg(windows)]
+fn rename_file_if_identity(
+    from: &Path,
+    to: &Path,
+    identity: &BookRenameIdentity,
+) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        DELETE, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FileRenameInfo, SetFileInformationByHandle,
+    };
+    let file = OpenOptions::new()
+        .access_mode(DELETE.0 | FILE_READ_ATTRIBUTES.0)
+        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+        .open(from)
+        .map_err(|error| format!("{}: {error}", from.display()))?;
+    if rename_identity_from_handle(&file).as_ref().ok() != Some(identity) {
+        return Err(format!(
+            "file identity changed; refusing to move unrelated file: {}",
+            from.display()
+        ));
+    }
+    let absolute = if to.is_absolute() {
+        to.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|error| error.to_string())?
+            .join(to)
+    };
+    let mut name: Vec<u16> = absolute.as_os_str().encode_wide().collect();
+    if name.is_empty() || name.contains(&0) {
+        return Err("invalid journal rename destination".into());
+    }
+    let name_bytes = name
+        .len()
+        .checked_mul(2)
+        .and_then(|bytes| u32::try_from(bytes).ok())
+        .ok_or_else(|| "journal rename destination is too long".to_string())?;
+    name.push(0);
+    let bytes = (std::mem::offset_of!(FILE_RENAME_INFO, FileName) + name.len() * 2)
+        .max(std::mem::size_of::<FILE_RENAME_INFO>());
+    let mut storage = vec![0usize; bytes.div_ceil(std::mem::size_of::<usize>())];
+    let info = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    unsafe {
+        (*info).Anonymous.ReplaceIfExists = false;
+        (*info).RootDirectory = HANDLE::default();
+        (*info).FileNameLength = name_bytes;
+        std::ptr::copy_nonoverlapping(
+            name.as_ptr(),
+            std::ptr::addr_of_mut!((*info).FileName).cast::<u16>(),
+            name.len(),
+        );
+        SetFileInformationByHandle(
+            HANDLE(file.as_raw_handle()),
+            FileRenameInfo,
+            info.cast(),
+            bytes as u32,
+        )
+    }
+    .map_err(|error| format!("{} -> {}: {error}", from.display(), to.display()))
+}
+
+#[cfg(not(windows))]
+fn rename_file_if_identity(
+    from: &Path,
+    to: &Path,
+    identity: &BookRenameIdentity,
+) -> Result<(), String> {
+    if BookRenameIdentity::read(from).as_ref().ok() != Some(identity) {
+        return Err(format!("file identity changed: {}", from.display()));
+    }
+    publish_file_no_replace(from, to)
+        .map_err(|error| format!("{} -> {}: {error}", from.display(), to.display()))
+}
+
+fn apply_identity_rename<O: BookFileOps>(
+    ops: &O,
+    from: &Path,
+    to: &Path,
+    identity: &BookRenameIdentity,
+) -> Result<(), String> {
+    match (ops.state(from)?, ops.state(to)?) {
+        (PathState::File, PathState::Missing) => {
+            ops.rename_file_if_identity(from, to, identity)?;
+        }
+        (PathState::Missing, PathState::File) => {
+            if ops.rename_identity(to)? != *identity {
+                return Err(format!(
+                    "file identity changed; refusing to move unrelated file: {}",
+                    to.display()
+                ));
+            }
+        }
+        _ => {
+            return Err(format!(
+                "identity rename requires exactly one regular file: {} -> {}",
+                from.display(),
+                to.display()
+            ));
+        }
+    }
+    sync_rename_parents(ops, from, to)
 }
 
 fn apply_step<O: BookFileOps>(ops: &O, step: &BookFsStep) -> Result<(), String> {
@@ -499,6 +762,9 @@ fn apply_step<O: BookFileOps>(ops: &O, step: &BookFsStep) -> Result<(), String> 
                 to.display()
             )),
         },
+        BookFsStep::RenameFile { from, to, identity } => {
+            apply_identity_rename(ops, from, to, identity)
+        }
         BookFsStep::CopyFile {
             from,
             to,
@@ -553,6 +819,9 @@ fn rollback_step<O: BookFileOps>(ops: &O, step: &BookFsStep) -> Result<(), Strin
                 to.display()
             )),
         },
+        BookFsStep::RenameFile { from, to, identity } => {
+            apply_identity_rename(ops, to, from, identity)
+        }
         BookFsStep::CopyFile {
             from,
             to,
@@ -932,6 +1201,19 @@ mod tests {
             }
         }
 
+        fn rename_file_if_identity(
+            &self,
+            from: &Path,
+            to: &Path,
+            identity: &BookRenameIdentity,
+        ) -> Result<(), String> {
+            if matches!(self.fault, Fault::Rename) {
+                Err(self.fail("injected rename failure"))
+            } else {
+                RealBookFileOps.rename_file_if_identity(from, to, identity)
+            }
+        }
+
         fn publish_file_no_replace(&self, from: &Path, to: &Path) -> Result<(), std::io::Error> {
             self.rename_no_replace(from, to)
         }
@@ -1207,7 +1489,392 @@ mod tests {
     }
 
     #[test]
-    fn reorder_rollback_aggregates_failures_and_keeps_persisted_temp_names() {
+    fn direct_rename_checks_source_and_recovery_identity_without_touching_replacements() {
+        for forward_applied in [false, true] {
+            for rollback in [false, true] {
+                let temp = tempfile::tempdir().unwrap();
+                let from = temp.path().join("from.mp4");
+                let to = temp.path().join("to.mp4");
+                fs::write(&from, b"original").unwrap();
+                let identity = BookRenameIdentity::read(&from).unwrap();
+                assert!(identity.is_same_volume(temp.path()).unwrap());
+                let plan = BookFsOperationPlan::new(vec![BookFsStep::RenameFile {
+                    from: from.clone(),
+                    to: to.clone(),
+                    identity,
+                }]);
+                if forward_applied {
+                    execute_forward(&plan, 0, |_| Ok(())).unwrap();
+                }
+                let occupied = if forward_applied { &to } else { &from };
+                // Keep the original object alive so the filesystem cannot
+                // immediately recycle its ID for the replacement.
+                let displaced = temp.path().join("displaced");
+                fs::rename(occupied, &displaced).unwrap();
+                fs::write(occupied, b"replacement").unwrap();
+                let result = if rollback {
+                    execute_rollback(&plan, 1, |_| Ok(()))
+                } else {
+                    execute_forward(&plan, 0, |_| Ok(()))
+                };
+                assert!(result.unwrap_err().message.contains("identity changed"));
+                assert_eq!(fs::read(occupied).unwrap(), b"replacement");
+                assert_eq!(fs::read(&displaced).unwrap(), b"original");
+                assert_eq!(from.exists(), !forward_applied);
+                assert_eq!(to.exists(), forward_applied);
+            }
+        }
+    }
+
+    #[test]
+    fn direct_rename_is_idempotent_and_does_not_replace_destination() {
+        let temp = tempfile::tempdir().unwrap();
+        let from = temp.path().join("from.mp4");
+        let to = temp.path().join("to.mp4");
+        fs::write(&from, b"video").unwrap();
+        let identity = BookRenameIdentity::read(&from).unwrap();
+        let plan = BookFsOperationPlan::new(vec![BookFsStep::RenameFile {
+            from: from.clone(),
+            to: to.clone(),
+            identity: identity.clone(),
+        }]);
+        fs::write(&to, b"external").unwrap();
+        assert!(execute_forward(&plan, 0, |_| Ok(())).is_err());
+        assert_eq!(fs::read(&from).unwrap(), b"video");
+        assert_eq!(fs::read(&to).unwrap(), b"external");
+        fs::remove_file(&to).unwrap();
+        let serialized = serde_json::to_string(&plan).unwrap();
+        let plan: BookFsOperationPlan = serde_json::from_str(&serialized).unwrap();
+        execute_forward(&plan, 0, |_| Ok(())).unwrap();
+        execute_forward(&plan, 0, |_| Ok(())).unwrap();
+        assert_eq!(BookRenameIdentity::read(&to).unwrap(), identity);
+        execute_rollback(&plan, 1, |_| Ok(())).unwrap();
+        execute_rollback(&plan, 1, |_| Ok(())).unwrap();
+        assert_eq!(BookRenameIdentity::read(&from).unwrap(), identity);
+    }
+
+    #[test]
+    fn completed_direct_rename_prefix_rejects_replaced_target_before_continuation() {
+        let temp = tempfile::tempdir().unwrap();
+        let from = temp.path().join("from.mp4");
+        let to = temp.path().join("to.mp4");
+        let later = temp.path().join("later");
+        fs::write(&from, b"video").unwrap();
+        let plan = BookFsOperationPlan::new(vec![
+            BookFsStep::RenameFile {
+                from: from.clone(),
+                to: to.clone(),
+                identity: BookRenameIdentity::read(&from).unwrap(),
+            },
+            BookFsStep::CreateDir {
+                path: later.clone(),
+            },
+        ]);
+        execute_forward(
+            &BookFsOperationPlan::new(plan.steps[..1].to_vec()),
+            0,
+            |_| Ok(()),
+        )
+        .unwrap();
+        fs::rename(&to, temp.path().join("displaced")).unwrap();
+        fs::write(&to, b"unrelated").unwrap();
+        for pending in [1, 2] {
+            let mut progress = Vec::new();
+            let error = execute_forward(&plan, pending, |next| {
+                progress.push(next);
+                Ok(())
+            })
+            .unwrap_err();
+            assert!(error.message.contains("identity changed"));
+            assert!(progress.is_empty());
+            assert!(!from.exists() && !later.exists());
+            assert_eq!(fs::read(&to).unwrap(), b"unrelated");
+        }
+    }
+
+    #[test]
+    fn interrupted_swap_rollback_resumes_only_its_durable_prefix() {
+        for progress_failure in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let a = temp.path().join("a.mp4");
+            let b = temp.path().join("b.mp4");
+            let ta = temp.path().join(".a.tmp");
+            let tb = temp.path().join(".b.tmp");
+            fs::write(&a, b"a").unwrap();
+            fs::write(&b, b"b").unwrap();
+            let ia = BookRenameIdentity::read(&a).unwrap();
+            let ib = BookRenameIdentity::read(&b).unwrap();
+            let plan = BookFsOperationPlan::new(vec![
+                BookFsStep::RenameFile {
+                    from: a.clone(),
+                    to: ta.clone(),
+                    identity: ia.clone(),
+                },
+                BookFsStep::RenameFile {
+                    from: b.clone(),
+                    to: tb.clone(),
+                    identity: ib.clone(),
+                },
+                BookFsStep::RenameFile {
+                    from: ta.clone(),
+                    to: b.clone(),
+                    identity: ia,
+                },
+                BookFsStep::RenameFile {
+                    from: tb.clone(),
+                    to: a.clone(),
+                    identity: ib,
+                },
+            ]);
+            execute_forward(&plan, 0, |_| Ok(())).unwrap();
+            // Resolve completed identities through later moves of the swap,
+            // including a last move whose progress write was interrupted.
+            execute_forward(&plan, 3, |_| Ok(())).unwrap();
+            execute_forward(&plan, 4, |_| Ok(())).unwrap();
+            let mut durable = 4;
+            let mut progress = Vec::new();
+            if progress_failure {
+                // The second inverse succeeds but its DB progress write fails.
+                let error = execute_rollback(&plan, 4, |remaining| {
+                    if remaining == 2 {
+                        return Err("injected DB failure".into());
+                    }
+                    durable = remaining;
+                    progress.push(remaining);
+                    Ok(())
+                })
+                .unwrap_err();
+                assert_eq!(error.affected_steps, 3);
+                assert_eq!(durable, 3);
+                assert_eq!(progress, vec![3]);
+                assert!(!a.exists() && !b.exists());
+                assert_eq!(fs::read(&ta).unwrap(), b"a");
+                assert_eq!(fs::read(&tb).unwrap(), b"b");
+            } else {
+                // Persist one inverse then simulate the next rename failing.
+                rollback_step(&RealBookFileOps, &plan.steps[3]).unwrap();
+                durable = 3;
+                let ops = FaultOps::new(Fault::Rename);
+                let error = execute_rollback_with(&ops, &plan, durable, &mut |_| {
+                    panic!("no progress may be recorded after the failed inverse")
+                })
+                .unwrap_err();
+                assert_eq!(error.affected_steps, 3);
+                assert_eq!(ops.failures.get(), 1);
+                assert_eq!(fs::read(&b).unwrap(), b"a");
+                assert_eq!(fs::read(&tb).unwrap(), b"b");
+                assert!(!a.exists() && !ta.exists());
+            }
+            // Startup recovery reloads the same plan and last durable marker.
+            let plan: BookFsOperationPlan =
+                serde_json::from_str(&serde_json::to_string(&plan).unwrap()).unwrap();
+            execute_rollback(&plan, durable, |_| Ok(())).unwrap();
+            assert_eq!(fs::read(&a).unwrap(), b"a");
+            assert_eq!(fs::read(&b).unwrap(), b"b");
+            assert!(!ta.exists() && !tb.exists());
+        }
+    }
+
+    #[test]
+    fn direct_move_and_ordinary_compaction_resume_interrupted_rollback() {
+        for progress_failure in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let source = temp.path().join("source");
+            let target = temp.path().join("target");
+            fs::create_dir(&source).unwrap();
+            fs::create_dir(&target).unwrap();
+            let a = source.join("0001_A.jpg");
+            let video = source.join("0002_B.mp4");
+            let c = source.join("0003_C.jpg");
+            let destination = target.join("0001_B.mp4");
+            let ta = source.join(".a.tmp");
+            let tc = source.join(".c.tmp");
+            let final_a = source.join("0002_A.jpg");
+            let final_c = source.join("0001_C.jpg");
+            fs::write(&a, b"a").unwrap();
+            fs::write(&video, b"video").unwrap();
+            fs::write(&c, b"c").unwrap();
+            let plan = BookFsOperationPlan::new(vec![
+                BookFsStep::RenameFile {
+                    from: video.clone(),
+                    to: destination.clone(),
+                    identity: BookRenameIdentity::read(&video).unwrap(),
+                },
+                BookFsStep::Rename {
+                    from: a.clone(),
+                    to: ta.clone(),
+                },
+                BookFsStep::Rename {
+                    from: c.clone(),
+                    to: tc.clone(),
+                },
+                BookFsStep::Rename {
+                    from: ta.clone(),
+                    to: final_a.clone(),
+                },
+                BookFsStep::Rename {
+                    from: tc.clone(),
+                    to: final_c.clone(),
+                },
+            ]);
+            execute_forward(&plan, 0, |_| Ok(())).unwrap();
+            let durable;
+            if progress_failure {
+                let mut marker = 5;
+                let error = execute_rollback(&plan, 5, |remaining| {
+                    if remaining == 3 {
+                        return Err("injected DB failure".into());
+                    }
+                    marker = remaining;
+                    Ok(())
+                })
+                .unwrap_err();
+                assert_eq!(error.affected_steps, 4);
+                durable = marker;
+                assert!(!final_a.exists());
+                assert_eq!(fs::read(&ta).unwrap(), b"a");
+            } else {
+                rollback_step(&RealBookFileOps, &plan.steps[4]).unwrap();
+                durable = 4;
+                let fault = FaultOps::new(Fault::Rename);
+                let error = execute_rollback_with(&fault, &plan, durable, &mut |_| {
+                    panic!("failed inverse must not record progress")
+                })
+                .unwrap_err();
+                assert_eq!(error.affected_steps, 4);
+                assert_eq!(fault.failures.get(), 1);
+                assert_eq!(fs::read(&final_a).unwrap(), b"a");
+            }
+            assert!(!video.exists());
+            assert_eq!(fs::read(&destination).unwrap(), b"video");
+            assert_eq!(fs::read(&tc).unwrap(), b"c");
+            let restarted: BookFsOperationPlan =
+                serde_json::from_str(&serde_json::to_string(&plan).unwrap()).unwrap();
+            execute_rollback(&restarted, durable, |_| Ok(())).unwrap();
+            assert_eq!(fs::read(&a).unwrap(), b"a");
+            assert_eq!(fs::read(&video).unwrap(), b"video");
+            assert_eq!(fs::read(&c).unwrap(), b"c");
+            assert!(!destination.exists() && !ta.exists() && !tc.exists());
+        }
+    }
+
+    #[test]
+    fn swapped_source_copy_failure_resumes_interrupted_rollback_without_swapping_twice() {
+        for failed_progress in [4, 3] {
+            let temp = tempfile::tempdir().unwrap();
+            let a = temp.path().join("0001_same.mp4");
+            let b = temp.path().join("0002_same.mp4");
+            let ta = temp.path().join(".swap-a.tmp");
+            let tb = temp.path().join(".swap-b.tmp");
+            let destination = temp.path().join("copy.mp4");
+            let staging = temp.path().join(".miv-book-op-copy-forward.tmp");
+            fs::write(&a, b"original-a").unwrap();
+            fs::write(&b, b"original-b").unwrap();
+            let identity = BookFileIdentity::read(&b).unwrap();
+            let plan = BookFsOperationPlan::new(vec![
+                BookFsStep::Rename {
+                    from: a.clone(),
+                    to: ta.clone(),
+                },
+                BookFsStep::Rename {
+                    from: b.clone(),
+                    to: tb.clone(),
+                },
+                BookFsStep::Rename {
+                    from: ta.clone(),
+                    to: b.clone(),
+                },
+                BookFsStep::Rename {
+                    from: tb.clone(),
+                    to: a.clone(),
+                },
+                BookFsStep::CopyFile {
+                    from: a.clone(),
+                    to: destination.clone(),
+                    staging: Some(staging.clone()),
+                    identity,
+                },
+            ]);
+            let copy_fault = FaultOps::new(Fault::Copy);
+            let mut forward_marker = 0;
+            let forward = execute_forward_with(&copy_fault, &plan, 0, &mut |next| {
+                forward_marker = next;
+                Ok(())
+            })
+            .unwrap_err();
+            assert!(forward.message.contains("injected copy failure"));
+            assert_eq!(forward_marker, 4);
+            assert_eq!(forward.affected_steps, 5);
+            assert_eq!(fs::read(&a).unwrap(), b"original-b");
+            assert_eq!(fs::read(&b).unwrap(), b"original-a");
+            // A real failed copy may leave partial journal-owned staging data.
+            fs::write(&staging, b"partial-copy").unwrap();
+            let mut durable = forward.affected_steps;
+            let rollback = execute_rollback(&plan, durable, |remaining| {
+                if remaining == failed_progress {
+                    return Err("injected rollback progress failure".into());
+                }
+                durable = remaining;
+                Ok(())
+            })
+            .unwrap_err();
+            assert_eq!(rollback.affected_steps, durable);
+            assert_eq!(durable, failed_progress + 1);
+            assert!(!destination.exists() && !staging.exists() && !ta.exists());
+            assert_eq!(fs::read(&b).unwrap(), b"original-a");
+            if failed_progress == 4 {
+                assert_eq!(fs::read(&a).unwrap(), b"original-b");
+                assert!(!tb.exists());
+            } else {
+                assert!(!a.exists());
+                assert_eq!(fs::read(&tb).unwrap(), b"original-b");
+            }
+            // Reload the durable plan and marker exactly as startup recovery does.
+            let restarted: BookFsOperationPlan =
+                serde_json::from_str(&serde_json::to_string(&plan).unwrap()).unwrap();
+            execute_rollback(&restarted, durable, |_| Ok(())).unwrap();
+            assert_eq!(fs::read(&a).unwrap(), b"original-a");
+            assert_eq!(fs::read(&b).unwrap(), b"original-b");
+            assert!(!destination.exists() && !staging.exists() && !ta.exists() && !tb.exists());
+        }
+    }
+
+    #[test]
+    fn legacy_journal_steps_still_deserialize_and_rename_recovers() {
+        let temp = tempfile::tempdir().unwrap();
+        let from = temp.path().join("old.jpg");
+        let to = temp.path().join("new.jpg");
+        let json = serde_json::json!({ "steps": [
+            { "Rename": { "from": from, "to": to } },
+            { "CopyFile": { "from": "x", "to": "y", "identity": {
+                "len": 0, "sha256": vec![0; 32]
+            } } },
+            { "MoveFile": { "from": "x", "to": "y", "identity": {
+                "len": 0, "sha256": vec![0; 32]
+            } } }
+        ] });
+        let legacy: BookFsOperationPlan = serde_json::from_value(json).unwrap();
+        assert!(matches!(
+            legacy.steps[1],
+            BookFsStep::CopyFile { staging: None, .. }
+        ));
+        assert!(matches!(
+            legacy.steps[2],
+            BookFsStep::MoveFile {
+                staging: None,
+                rollback_staging: None,
+                ..
+            }
+        ));
+        let plan = BookFsOperationPlan::new(vec![legacy.steps[0].clone()]);
+        fs::write(&from, b"legacy").unwrap();
+        execute_forward(&plan, 0, |_| Ok(())).unwrap();
+        execute_rollback(&plan, 1, |_| Ok(())).unwrap();
+        assert_eq!(fs::read(from).unwrap(), b"legacy");
+    }
+
+    #[test]
+    fn reorder_rollback_stops_at_first_failure_and_keeps_persisted_temp_names() {
         for applied_steps in [2usize, 4usize] {
             let temp = tempfile::tempdir().unwrap();
             let a = temp.path().join("a.jpg");
@@ -1240,11 +1907,9 @@ mod tests {
             let fault_ops = FaultOps::new(Fault::Rename);
             let error = execute_rollback_with(&fault_ops, &plan, applied_steps, &mut |_| Ok(()))
                 .expect_err("injected reorder rollback must fail");
-            assert!(
-                fault_ops.failures.get() >= 2,
-                "all inverse steps should be attempted and aggregated"
-            );
-            assert!(error.message.matches("step ").count() >= 2);
+            assert_eq!(fault_ops.failures.get(), 1, "stop at the failed inverse");
+            assert_eq!(error.affected_steps, applied_steps);
+            assert_eq!(error.message.matches("step ").count(), 1);
             let json = serde_json::to_string(&plan).unwrap();
             assert!(json.contains(".persisted-a.tmp"));
             assert!(json.contains(".persisted-b.tmp"));

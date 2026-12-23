@@ -11,8 +11,9 @@ use std::sync::{Arc, mpsc};
 
 use crate::settings::{FolderTreeSortOrder, Settings};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FolderPaneListingOptions {
+    pub(crate) books_root: Option<PathBuf>,
     pub(crate) sort_order: FolderTreeSortOrder,
     pub(crate) show_hidden_files: bool,
 }
@@ -20,6 +21,7 @@ pub(crate) struct FolderPaneListingOptions {
 impl FolderPaneListingOptions {
     pub(crate) fn from_settings(settings: &Settings) -> Self {
         Self {
+            books_root: settings.book_root.clone(),
             sort_order: settings.folder_tree_sort_order,
             show_hidden_files: settings.show_hidden_files,
         }
@@ -29,6 +31,7 @@ impl FolderPaneListingOptions {
 impl Default for FolderPaneListingOptions {
     fn default() -> Self {
         Self {
+            books_root: None,
             sort_order: FolderTreeSortOrder::default(),
             show_hidden_files: false,
         }
@@ -1212,7 +1215,7 @@ impl FolderPaneState {
         self.auto_expanded.clear();
         self.user_collapsed.clear();
         self.active_key = None;
-        self.listing_options = options;
+        self.listing_options = options.clone();
         self.selection.follow_next_active_change();
         self.sync_to_active(active, options);
         self.resolve_follow_position();
@@ -1411,7 +1414,7 @@ impl FolderPaneState {
             let node = self.nodes.get_mut(&key).unwrap();
             if !self.demand.contains(&key)
                 || matches!(node.scan, NodeScan::Unverified)
-                || matches!(node.scan, NodeScan::Settled { options, .. } if options != self.listing_options)
+                || matches!(&node.scan, NodeScan::Settled { options, .. } if options != &self.listing_options)
             {
                 node.scan = NodeScan::Queued;
             }
@@ -1462,7 +1465,7 @@ impl FolderPaneState {
             self.ensure_node(rows[row_indices[key]].path.clone());
             let node = self.nodes.get_mut(key).unwrap();
             if matches!(node.scan, NodeScan::Unverified)
-                || matches!(node.scan, NodeScan::Settled { options, .. } if options != self.listing_options)
+                || matches!(&node.scan, NodeScan::Settled { options, .. } if options != &self.listing_options)
             {
                 node.scan = NodeScan::Queued;
                 queued = true;
@@ -1513,7 +1516,8 @@ impl FolderPaneState {
 
     fn start_scan(&mut self, key: &str, kind: ScanKind) {
         let path = self.nodes[key].path.clone();
-        let options = self.listing_options;
+        let options = self.listing_options.clone();
+        let worker_options = options.clone();
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_w = cancel.clone();
@@ -1534,12 +1538,12 @@ impl FolderPaneState {
                 let mut stats = FolderPaneScanStats::default();
                 #[cfg(test)]
                 let result = if let Some(backend) = backend {
-                    backend(&scan_path, options, &cancel_w, kind)
+                    backend(&scan_path, worker_options, &cancel_w, kind)
                 } else {
-                    run_scan(&scan_path, options, &cancel_w, kind, &mut stats)
+                    run_scan(&scan_path, worker_options, &cancel_w, kind, &mut stats)
                 };
                 #[cfg(not(test))]
-                let result = run_scan(&scan_path, options, &cancel_w, kind, &mut stats);
+                let result = run_scan(&scan_path, worker_options, &cancel_w, kind, &mut stats);
                 if !cancel_w.load(Ordering::Relaxed) {
                     let _ = tx.send(ScanCompletion {
                         result,
@@ -1979,6 +1983,7 @@ pub(crate) fn scan_real_subfolders(
     scan_complete_listing(
         path,
         FolderPaneListingOptions {
+            books_root: None,
             sort_order,
             show_hidden_files,
         },
@@ -1998,6 +2003,7 @@ fn scan_complete_listing(
         path,
         options.sort_order,
         options.show_hidden_files,
+        options.books_root.as_deref(),
         cancel,
         &mut stats,
     );
@@ -2056,6 +2062,12 @@ fn scan_probe_subfolders_inner(
         if crate::fs_entry::is_internal_app_entry_name(&entry.file_name()) {
             continue;
         }
+        if crate::fs_entry::is_book_delete_staging_for_scan(
+            options.books_root.as_deref(),
+            &entry.path(),
+        ) {
+            continue;
+        }
         let file_type = match entry.file_type() {
             Ok(file_type) => file_type,
             Err(err) => {
@@ -2103,6 +2115,7 @@ fn scan_real_subfolders_inner(
     path: &Path,
     sort_order: FolderTreeSortOrder,
     show_hidden_files: bool,
+    books_root: Option<&Path>,
     cancel: Option<&AtomicBool>,
     stats: &mut FolderPaneScanStats,
 ) -> std::io::Result<CachedListing> {
@@ -2124,6 +2137,9 @@ fn scan_real_subfolders_inner(
             }
         };
         if crate::fs_entry::is_internal_app_entry_name(&entry.file_name()) {
+            continue;
+        }
+        if crate::fs_entry::is_book_delete_staging_for_scan(books_root, &entry.path()) {
             continue;
         }
         let file_type = match entry.file_type() {
@@ -2177,6 +2193,7 @@ fn scan_real_subfolders_inner(
         keyed_dirs.into_iter().map(|(path, _, _)| path).collect(),
         membership,
         FolderPaneListingOptions {
+            books_root: books_root.map(Path::to_path_buf),
             sort_order,
             show_hidden_files,
         },
@@ -2407,14 +2424,14 @@ impl FolderPaneState {
     ) {
         let key = key_for(path);
         let membership = children.iter().map(|child| key_for(child)).collect();
-        let cache = CachedListing::new(children, membership, self.listing_options);
+        let cache = CachedListing::new(children, membership, self.listing_options.clone());
         self.nodes.insert(
             key.clone(),
             FolderPaneNode {
                 path: path.to_path_buf(),
                 cache: Some(cache),
                 scan: NodeScan::Settled {
-                    options: self.listing_options,
+                    options: self.listing_options.clone(),
                     error: None,
                 },
             },
@@ -3436,7 +3453,7 @@ mod tests {
         state.nodes.get_mut(&key_for(&root)).unwrap().cache = Some(CachedListing::new(
             vec![],
             [key_for(&hidden)].into_iter().collect(),
-            state.listing_options,
+            state.listing_options.clone(),
         ));
         state.active_path = Some(active);
         state.reveal_active(false);
@@ -3560,5 +3577,58 @@ mod tests {
             scan_real_subfolders(tmp.path(), FolderTreeSortOrder::NameAsc, false, None).unwrap();
         let labels: Vec<_> = dirs.iter().map(|path| folder_label(path)).collect();
         assert_eq!(labels, vec!["link", "target"]);
+    }
+}
+
+#[cfg(test)]
+mod book_delete_staging_tests {
+    use super::*;
+
+    #[test]
+    fn book_delete_staging_is_absent_from_pane_listing_and_probe() {
+        assert!(
+            FolderPaneListingOptions::from_settings(&Settings::default())
+                .books_root
+                .is_none()
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("books");
+        let staging = ".miv-book-delete-83eba13c-8930-4db5-963f-00853373ead9";
+        std::fs::create_dir_all(root.join(staging)).unwrap();
+        let settings = Settings {
+            book_root: Some(root.clone()),
+            show_hidden_files: true,
+            ..Default::default()
+        };
+        let options = FolderPaneListingOptions::from_settings(&settings);
+        let cache = scan_complete_listing(&root, options.clone(), None).unwrap();
+        assert!(cache.children.is_empty());
+        assert!(cache.membership.is_empty());
+        let probe = scan_probe_subfolders_inner(
+            &root,
+            options.clone(),
+            None,
+            100,
+            &mut FolderPaneScanStats::default(),
+        )
+        .unwrap();
+        assert!(matches!(probe, ScanResult::Listing(cache) if cache.membership.is_empty()));
+        let user = root.join(".miv-book-delete-holiday");
+        std::fs::create_dir(&user).unwrap();
+        assert_eq!(
+            scan_complete_listing(&root, options.clone(), None)
+                .unwrap()
+                .children,
+            [user]
+        );
+        let other = temp.path().join("photos");
+        std::fs::create_dir_all(other.join(staging)).unwrap();
+        assert_eq!(
+            scan_complete_listing(&other, options, None)
+                .unwrap()
+                .children
+                .len(),
+            1
+        );
     }
 }

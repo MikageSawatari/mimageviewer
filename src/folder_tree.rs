@@ -33,6 +33,7 @@ impl NavigationArchivePolicy {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FolderTreeOptions {
+    pub books_root: Option<PathBuf>,
     pub file_type_visibility: crate::file_type_visibility::FileTypeVisibility,
     /// Qualifies same-name contenders only; Ctrl navigation still reaches hidden entries.
     pub show_hidden_files: bool,
@@ -54,6 +55,7 @@ impl FolderTreeOptions {
     /// `Settings` から関連フィールドだけ抜き出す convenience。
     pub fn from_settings(settings: &crate::settings::Settings) -> Self {
         Self {
+            books_root: settings.book_root.clone(),
             file_type_visibility: settings.file_type_visibility.clone(),
             show_hidden_files: settings.show_hidden_files,
             same_name_folder_book: settings.same_name_folder_book,
@@ -73,6 +75,7 @@ impl FolderTreeOptions {
 impl Default for FolderTreeOptions {
     fn default() -> Self {
         Self {
+            books_root: None,
             file_type_visibility: crate::file_type_visibility::FileTypeVisibility::default(),
             show_hidden_files: false,
             same_name_folder_book: Default::default(),
@@ -1234,6 +1237,12 @@ fn scan_sorted_nav_candidates(
                 return Ok(None);
             }
             if crate::fs_entry::is_internal_app_entry_name(&e.file_name()) {
+                continue;
+            }
+            if crate::fs_entry::is_book_delete_staging_for_scan(
+                opts.books_root.as_deref(),
+                &e.path(),
+            ) {
                 continue;
             }
             // Windows: `DirEntry::file_type()` は FindFirstFile のキャッシュ読み
@@ -3528,5 +3537,29 @@ mod breadcrumb_listing_tests {
             sorted_nav_candidates_listing(temp.path(), FolderTreeOptions::default(), false, None)
                 .unwrap();
         assert_eq!(listing, vec![(link, true), (target, true)]);
+    }
+}
+
+#[cfg(test)]
+mod book_delete_staging_tests {
+    use super::*;
+
+    #[test]
+    fn book_delete_staging_is_not_a_navigation_candidate() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("books");
+        let staging = ".miv-book-delete-83eba13c-8930-4db5-963f-00853373ead9";
+        let similar = ".miv-book-delete-holiday";
+        std::fs::create_dir_all(root.join(staging)).unwrap();
+        std::fs::create_dir_all(root.join(similar)).unwrap();
+        let opts = FolderTreeOptions {
+            books_root: Some(root.clone()),
+            show_hidden_files: true,
+            ..Default::default()
+        };
+        assert_eq!(sorted_subdirs(&root, opts.clone()), [root.join(similar)]);
+        let other = temp.path().join("photos");
+        std::fs::create_dir_all(other.join(staging)).unwrap();
+        assert_eq!(sorted_subdirs(&other, opts), [other.join(staging)]);
     }
 }

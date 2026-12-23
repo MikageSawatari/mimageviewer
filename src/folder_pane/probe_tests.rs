@@ -43,7 +43,7 @@ fn pending(state: &mut FolderPaneState, path: &Path, kind: ScanKind) -> Reply {
         FolderPaneScanPending {
             cancel: cancel.clone(),
             rx,
-            options: state.listing_options,
+            options: state.listing_options.clone(),
             kind,
         },
         FollowUp::None,
@@ -106,14 +106,14 @@ fn probe_active_change_rechecks_resident_leaf_once_without_expanding_it() {
     state.set_probe_window(vec![key_for(&leaf)]);
     assert!(!row(&state, &leaf).has_children_or_unknown);
     let scans = hold_scans(&mut state);
-    state.sync_to_active(Some(&leaf), state.listing_options);
+    state.sync_to_active(Some(&leaf), state.listing_options.clone());
     let scan = receive(&scans);
     assert_eq!(scan.path, leaf);
     assert_eq!(scan.kind, ScanKind::Probe);
     assert!(!row(&state, &leaf).expanded);
     assert!(!row(&state, &leaf).has_children_or_unknown);
     for _ in 0..3 {
-        state.sync_to_active(Some(&leaf), state.listing_options);
+        state.sync_to_active(Some(&leaf), state.listing_options.clone());
         assert!(matches!(
             state.nodes[&key_for(&leaf)].scan,
             NodeScan::Running(_, FollowUp::None)
@@ -123,7 +123,7 @@ fn probe_active_change_rechecks_resident_leaf_once_without_expanding_it() {
     state.test_settle();
     assert!(row(&state, &leaf).has_children_or_unknown);
     for _ in 0..3 {
-        state.sync_to_active(Some(&leaf), state.listing_options);
+        state.sync_to_active(Some(&leaf), state.listing_options.clone());
     }
     assert!(!state.has_pending());
     assert!(scans.try_recv().is_err());
@@ -137,14 +137,14 @@ fn probe_active_change_to_demanded_branch_keeps_settled_without_spinner() {
         let mut state = tree(&root, vec![branch.clone()]);
         state.test_seed_listing(&branch, children, true);
         let scans = hold_scans(&mut state);
-        state.sync_to_active(Some(&root), state.listing_options);
+        state.sync_to_active(Some(&root), state.listing_options.clone());
         assert!(state.demand.contains(&key_for(&branch)));
         assert!(matches!(
             state.nodes[&key_for(&branch)].scan,
             NodeScan::Settled { error: None, .. }
         ));
 
-        state.sync_to_active(Some(&branch), state.listing_options);
+        state.sync_to_active(Some(&branch), state.listing_options.clone());
 
         assert_eq!(state.active_path(), Some(branch.as_path()));
         assert!(state.demand.contains(&key_for(&branch)));
@@ -177,7 +177,7 @@ fn probe_active_change_without_resident_node_does_not_create_or_scan_it() {
             .insert(key_for(&active));
         let scans = hold_scans(&mut state);
         let before: HashSet<_> = state.nodes.keys().cloned().collect();
-        state.sync_to_active(Some(&active), state.listing_options);
+        state.sync_to_active(Some(&active), state.listing_options.clone());
         assert_eq!(state.active_path(), Some(active.as_path()));
         assert_eq!(state.nodes.keys().cloned().collect::<HashSet<_>>(), before);
         assert!(!state.nodes.contains_key(&key_for(&active)));
@@ -242,7 +242,7 @@ fn probe_arrow_is_derived_from_cache_options_and_scan_outcome() {
         ] {
             let mut state = tree(&root, vec![leaf.clone()]);
             state.ensure_node(leaf.clone());
-            let mut options = state.listing_options;
+            let mut options = state.listing_options.clone();
             if cache_kind == "old-options" {
                 options.show_hidden_files = !options.show_hidden_files;
             }
@@ -271,7 +271,7 @@ fn probe_arrow_is_derived_from_cache_options_and_scan_outcome() {
                         "unverified" => NodeScan::Unverified,
                         "queued" => NodeScan::Queued,
                         _ => NodeScan::Settled {
-                            options: state.listing_options,
+                            options: state.listing_options.clone(),
                             error: (scan_kind == "failure").then(|| "unreadable".into()),
                         },
                     };
@@ -413,7 +413,8 @@ fn probe_hidden_directory_is_membership_when_hidden_and_visible_child_when_shown
             ..Default::default()
         };
         let mut stats = FolderPaneScanStats::default();
-        let result = scan_probe_subfolders_inner(tmp.path(), options, None, 1, &mut stats).unwrap();
+        let result =
+            scan_probe_subfolders_inner(tmp.path(), options.clone(), None, 1, &mut stats).unwrap();
         if show_hidden_files {
             assert!(matches!(result, ScanResult::VisibleChildSeen));
         } else {
@@ -448,7 +449,7 @@ fn probe_child_seen_keeps_complete_cache_membership_and_never_prunes_or_repairs_
             } else {
                 vec![]
             };
-            let mut cache = listing(state.listing_options, children);
+            let mut cache = listing(state.listing_options.clone(), children);
             cache.membership.insert(key_for(&hidden));
             state.nodes.get_mut(&key_for(&branch)).unwrap().cache = Some(cache);
         }
@@ -569,7 +570,7 @@ fn probe_failure_keeps_old_cache_and_complete_empty_success_clears_child_seen() 
         );
         let reply = pending(&mut state, &leaf, ScanKind::Probe);
         assert!(reply.send(Ok(ScanResult::Listing(listing(
-            state.listing_options,
+            state.listing_options.clone(),
             vec![]
         )))));
         state.poll_pending();
@@ -602,7 +603,7 @@ fn probe_empty_adoption_prunes_before_same_name_recreation_can_reuse_old_descend
     state.selection.position_mut().cursor = Some(old.clone());
     let reply = pending(&mut state, &parent, ScanKind::Probe);
     assert!(reply.send(Ok(ScanResult::Listing(listing(
-        state.listing_options,
+        state.listing_options.clone(),
         vec![]
     )))));
     state.poll_pending();
@@ -617,7 +618,7 @@ fn probe_empty_adoption_prunes_before_same_name_recreation_can_reuse_old_descend
     state.expand_cursor();
     let reply = pending(&mut state, &parent, ScanKind::Listing);
     assert!(reply.send(Ok(ScanResult::Listing(listing(
-        state.listing_options,
+        state.listing_options.clone(),
         vec![child.clone()]
     )))));
     state.poll_pending();
@@ -633,7 +634,7 @@ fn probe_empty_adoption_prunes_before_same_name_recreation_can_reuse_old_descend
     state.expand_cursor();
     let reply = pending(&mut state, &child, ScanKind::Listing);
     assert!(reply.send(Ok(ScanResult::Listing(listing(
-        state.listing_options,
+        state.listing_options.clone(),
         vec![new.clone()]
     )))));
     state.poll_pending();
@@ -655,7 +656,7 @@ fn probe_complete_prune_respects_sibling_component_boundaries_and_drive_root_sep
     state.set_probe_window(vec![key_for(&aaa)]);
     let reply = pending(&mut state, &aaa, ScanKind::Probe);
     assert!(reply.send(Ok(ScanResult::Listing(listing(
-        state.listing_options,
+        state.listing_options.clone(),
         vec![]
     )))));
     state.poll_pending();
@@ -664,7 +665,7 @@ fn probe_complete_prune_respects_sibling_component_boundaries_and_drive_root_sep
     assert!(state.user_expanded.contains(&key_for(&aaa2)));
     let reply = pending(&mut state, &root, ScanKind::Listing);
     assert!(reply.send(Ok(ScanResult::Listing(listing(
-        state.listing_options,
+        state.listing_options.clone(),
         vec![aaa.clone()]
     )))));
     state.poll_pending();
@@ -716,12 +717,12 @@ fn probe_old_window_is_disqualified_by_automatic_drive_follow_and_prune() {
         let reply = pending(&mut state, &leaf, ScanKind::Probe);
         if route == "follow" {
             state.test_set_default_drive(Some(root.clone()));
-            state.sync_to_active(Some(Path::new(r"D:\active")), state.listing_options);
+            state.sync_to_active(Some(Path::new(r"D:\active")), state.listing_options.clone());
             assert_eq!(state.selected_drive(), Some(Path::new(r"D:\")));
         } else {
             let parent = pending(&mut state, &root, ScanKind::Listing);
             assert!(parent.send(Ok(ScanResult::Listing(listing(
-                state.listing_options,
+                state.listing_options.clone(),
                 vec![]
             )))));
             state.poll_pending();
@@ -772,7 +773,7 @@ fn probe_waits_for_demand_and_upgrade_does_not_cancel_the_new_listing() {
     assert!(matches!(listing_scan.kind, ScanKind::Listing));
     probe.complete(Ok(ScanResult::VisibleChildSeen));
     listing_scan.complete(Ok(ScanResult::Listing(listing(
-        state.listing_options,
+        state.listing_options.clone(),
         vec![leaf.join("new")],
     ))));
     state.test_settle();
@@ -888,21 +889,21 @@ fn probe_parent_adoption_rechecks_settled_queued_and_running_children_in_every_c
                 && let Some(child) = &child
             {
                 assert!(child.send(Ok(ScanResult::Listing(listing(
-                    state.listing_options,
+                    state.listing_options.clone(),
                     vec![]
                 )))));
                 state.poll_pending();
                 assert!(!row(&state, &leaf).has_children_or_unknown);
             }
             assert!(parent.send(Ok(ScanResult::Listing(listing(
-                state.listing_options,
+                state.listing_options.clone(),
                 vec![leaf.clone()]
             )))));
             if order == "same-poll"
                 && let Some(child) = &child
             {
                 assert!(child.send(Ok(ScanResult::Listing(listing(
-                    state.listing_options,
+                    state.listing_options.clone(),
                     vec![]
                 )))));
             }
@@ -915,7 +916,7 @@ fn probe_parent_adoption_rechecks_settled_queued_and_running_children_in_every_c
                     NodeScan::Running(_, FollowUp::Recheck)
                 ));
                 assert!(child.send(Ok(ScanResult::Listing(listing(
-                    state.listing_options,
+                    state.listing_options.clone(),
                     vec![]
                 )))));
             }
@@ -956,7 +957,7 @@ fn probe_failures_limits_disconnect_and_cancel_never_claim_empty_or_retry_each_f
                 state.set_probe_window(vec![]);
                 assert!(reply.cancel.load(Ordering::Relaxed));
                 assert!(!reply.send(Ok(ScanResult::Listing(listing(
-                    state.listing_options,
+                    state.listing_options.clone(),
                     vec![]
                 )))));
             }
@@ -989,7 +990,7 @@ fn probe_display_stop_drive_selection_reload_and_drive_removal_clear_window_and_
         match route {
             "suspend" => state.suspend_display(),
             "drive" => state.select_drive(p(r"D:\")),
-            "reload" => state.reload_for_active(None, state.listing_options),
+            "reload" => state.reload_for_active(None, state.listing_options.clone()),
             _ => state.apply_drive_list(vec![p(r"D:\")]),
         }
         assert!(state.probe_window.is_empty(), "{route}");
@@ -1019,7 +1020,7 @@ fn probe_empty_adoption_timing_with_ten_thousand_resident_nodes() {
         state.set_probe_window(vec![key_for(&parent)]);
         let reply = pending(&mut state, &parent, ScanKind::Probe);
         assert!(reply.send(Ok(ScanResult::Listing(listing(
-            state.listing_options,
+            state.listing_options.clone(),
             vec![]
         )))));
         let before = state.nodes.len();

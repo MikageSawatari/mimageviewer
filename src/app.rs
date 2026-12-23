@@ -916,6 +916,8 @@ pub(crate) mod book_shelf;
 #[cfg(test)]
 mod book_shelf_tests;
 mod book_structural_op;
+#[cfg(test)]
+mod book_video_completion_tests;
 use book_structural_op::BookStructuralOp;
 mod startup_list_restore;
 pub(crate) mod top_level_grid_view;
@@ -14658,6 +14660,7 @@ impl ExternalRescanPending {
 /// ?????????????????????????
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ExternalRescanOptions {
+    pub(crate) books_root: Option<PathBuf>,
     pub(crate) file_type_visibility: crate::file_type_visibility::FileTypeVisibility,
     pub(crate) include_convertible_archives: bool,
     pub(crate) include_epub: bool,
@@ -16961,6 +16964,37 @@ fn migrate_media_memory_for_rename<T>(
             watched.insert(destination);
         }
     }
+}
+
+/// Filesystem page swaps must read every source before replacing any destination.
+/// Empty sources also replace stale destination records: memory describes the new file.
+fn remap_book_video_memory<V>(values: &mut HashMap<String, V>, mappings: &[(String, String)]) {
+    let captured: Vec<_> = mappings
+        .iter()
+        .map(|(from, to)| (to.clone(), values.remove(from)))
+        .collect();
+    for (to, _) in &captured {
+        values.remove(to);
+    }
+    for (to, value) in captured {
+        if let Some(value) = value {
+            values.insert(to, value);
+        }
+    }
+}
+
+fn book_video_path_mappings(
+    mappings: &[crate::books::BookPathMapping],
+) -> Vec<crate::books::BookPathMapping> {
+    mappings
+        .iter()
+        .filter(|mapping| {
+            !crate::folder_tree::path_eq(&mapping.from, &mapping.to)
+                && crate::folder_tree::SUPPORTED_VIDEO_EXTENSIONS
+                    .contains(&path_extension_lower(&mapping.from).as_str())
+        })
+        .cloned()
+        .collect()
 }
 
 /// bundle が削除 / リネーム対象 path を「表示中 / 再生中」か。判定対象は現在表示
@@ -30266,6 +30300,7 @@ impl App {
             return;
         }
         let scan_options = ExternalRescanOptions {
+            books_root: self.settings.book_root.clone(),
             file_type_visibility: self.settings.file_type_visibility.clone(),
             include_convertible_archives: !self
                 .settings
@@ -30353,6 +30388,7 @@ impl App {
         let rating_generation = self.rating_session_write_generation;
         let rating_path = crate::data_dir::get().join("rating.db");
         let ExternalRescanOptions {
+            books_root,
             file_type_visibility,
             include_convertible_archives,
             include_epub,
@@ -30388,13 +30424,14 @@ impl App {
                     );
                     let _ = sender.send(result);
                 }
-                let scan = folder_scan::scan_directory_with_visibility_cancel(
+                let scan = folder_scan::scan_directory_with_books_root_cancel(
                     &worker_folder,
                     include_convertible_archives,
                     include_epub,
                     show_hidden_files,
                     &file_type_visibility,
                     Some(&worker_cancel),
+                    books_root.as_deref(),
                 )
                 .ok()
                 .map(|mut scan| {
@@ -32825,6 +32862,7 @@ impl App {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let worker_path = candidate_source.to_path_buf();
+        let books_root = self.settings.book_root.clone();
         let repaint = self.edit_preview_repaint_ctx.clone();
         let include_convertible = !self.settings.archive_file_handling_ignores_convertible();
         let include_epub = !self.settings.epub_file_handling_ignores_epub();
@@ -32865,13 +32903,14 @@ impl App {
                 } else {
                     std::fs::metadata(&worker_path).and_then(|metadata| {
                         if metadata.is_dir() {
-                            let mut scan = folder_scan::scan_directory_with_visibility_cancel(
+                            let mut scan = folder_scan::scan_directory_with_books_root_cancel(
                                 &worker_path,
                                 include_convertible,
                                 include_epub,
                                 show_hidden,
                                 &file_type_visibility,
                                 Some(&worker_cancel),
+                                books_root.as_deref(),
                             )?;
                             folder_scan::collect_folder_listing_metadata_facts(
                                 &worker_path,
@@ -55336,6 +55375,9 @@ impl App {
         #[cfg(windows)]
         self.video_resume_thumb_last_request
             .retain(|key, _| !matches_key(key));
+        #[cfg(windows)]
+        self.video_resume_preview_cache
+            .retain(|entry| !matches_key(&entry.path_key));
     }
 
     /// delete worker が hard purge 済みの path に合わせて、DB を再読込せず App-global の
@@ -58009,6 +58051,74 @@ impl App {
         migrate_key_map_for_rename(&mut self.video_resume_thumb_last_request, &old_k, &new_k);
     }
 
+    /// Close old video surfaces before adopting their final saved playback state.
+    /// The worker supplies original-to-final paths, including swaps as one batch.
+    fn complete_book_video_moves(
+        &mut self,
+        ctx: &egui::Context,
+        mappings: &[crate::books::BookPathMapping],
+    ) {
+        let videos = book_video_path_mappings(mappings);
+        self.complete_changed_book_video_moves(ctx, &videos);
+    }
+
+    /// A folder rename supplies its exact affected videos, including case-only
+    /// folder renames that normalize to the same playback key.
+    fn complete_changed_book_video_moves(
+        &mut self,
+        ctx: &egui::Context,
+        videos: &[crate::books::BookPathMapping],
+    ) {
+        let old_paths: Vec<_> = videos.iter().map(|mapping| mapping.from.clone()).collect();
+        self.release_viewer_surfaces_for_removed_paths(ctx, &old_paths, "book_video_paths_changed");
+        let keys: Vec<_> = videos
+            .iter()
+            .map(|mapping| {
+                (
+                    crate::adjustment_db::normalize_path(&mapping.from),
+                    crate::adjustment_db::normalize_path(&mapping.to),
+                )
+            })
+            .filter(|(from, to)| from != to)
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        remap_book_video_memory(&mut self.settings.video_resume_positions, &keys);
+        let mut watched: HashMap<_, _> = self
+            .settings
+            .video_watched_to_end
+            .drain()
+            .map(|key| (key, ()))
+            .collect();
+        remap_book_video_memory(&mut watched, &keys);
+        self.settings.video_watched_to_end = watched.into_keys().collect();
+        remap_book_video_memory(&mut self.settings.video_audio_track_choices, &keys);
+        #[cfg(windows)]
+        {
+            let affected: HashSet<_> = keys
+                .iter()
+                .flat_map(|(from, to)| [from.as_str(), to.as_str()])
+                .collect();
+            self.video_resume_thumb_last_request
+                .retain(|key, _| !affected.contains(key.as_str()));
+            self.video_resume_preview_cache
+                .retain(|entry| !affected.contains(entry.path_key.as_str()));
+        }
+    }
+
+    fn clear_book_video_copy_destinations(&mut self, mappings: &[crate::books::BookPathMapping]) {
+        let paths: Vec<_> = mappings
+            .iter()
+            .filter(|mapping| {
+                crate::folder_tree::SUPPORTED_VIDEO_EXTENSIONS
+                    .contains(&path_extension_lower(&mapping.to).as_str())
+            })
+            .map(|mapping| mapping.to.clone())
+            .collect();
+        self.purge_video_resume_positions_for_removed_paths(&paths);
+    }
+
     /// 起動時と後続 idle 時に delete purge journal を worker で再実行する。
     /// journal の path は「Shell 削除成功済み」の証跡だが、再作成された同名ファイルの
     /// 新メタを消さないよう、孤児整理と同じ親到達可能 + path 不在の条件も再確認する。
@@ -59232,8 +59342,16 @@ impl App {
             match event {
                 crate::book_bookmarks::BookBookmarkEvent::MigrationJournalRecovered {
                     affected_operations,
+                    retained_errors,
                 } => {
-                    if affected_operations > 0 {
+                    if !retained_errors.is_empty() {
+                        let message = format!(
+                            "本の変更を復元できませんでした。復元用の記録を保持しています。\n{}",
+                            retained_errors.join("\n")
+                        );
+                        crate::logger::log(&message);
+                        self.show_feedback_warning(message);
+                    } else if affected_operations > 0 {
                         crate::logger::log(format!(
                             "book structural journal recovered: {affected_operations}"
                         ));
@@ -61831,9 +61949,17 @@ impl App {
                 }
             }
             Ok(crate::books::BookOpResult::UndoAppend(result)) => {
+                self.release_viewer_surfaces_for_removed_paths(
+                    ctx,
+                    &result.succeeded,
+                    "book_append_undo",
+                );
+                self.purge_video_resume_positions_for_removed_paths(&result.succeeded);
                 self.finish_book_append_undo(result);
             }
             Ok(crate::books::BookOpResult::Transfer(summary)) => {
+                self.complete_book_video_moves(ctx, &summary.edit_moves);
+                self.clear_book_video_copy_destinations(&summary.edit_copies);
                 self.apply_book_page_edit_moves_with_journal(
                     &summary.edit_moves,
                     summary.bookmark_migration_journal_id.as_deref(),
@@ -61887,9 +62013,11 @@ impl App {
                 source_folder,
                 target_folder,
                 edit_moves,
+                video_moves,
                 bookmark_migration_journal_id,
                 metadata,
             }) => {
+                self.complete_changed_book_video_moves(ctx, &video_moves);
                 self.adopt_book_store_summary(metadata);
                 self.apply_book_page_edit_moves_with_journal(
                     &edit_moves,
@@ -61928,6 +62056,20 @@ impl App {
                 path,
                 metadata,
             }) => {
+                self.release_viewer_surfaces_for_removed_paths(
+                    ctx,
+                    std::slice::from_ref(&path),
+                    "book_deleted",
+                );
+                self.purge_video_resume_positions_for_removed_paths(std::slice::from_ref(&path));
+                let residual_files: Vec<_> = metadata
+                    .errors
+                    .iter()
+                    .filter(|error| {
+                        error.starts_with("本は削除しましたが、ファイルが残っています:")
+                    })
+                    .cloned()
+                    .collect();
                 self.adopt_book_store_summary(metadata);
                 self.purge_shared_metadata_for_removed_paths(std::slice::from_ref(&path), &[]);
                 self.with_owner_viewer_context(self.viewer_context_main(), |app| {
@@ -61967,6 +62109,9 @@ impl App {
                 }
                 self.pending_reload = true;
                 self.show_feedback_toast(format!("本を削除しました: {name}"));
+                if !residual_files.is_empty() {
+                    self.show_feedback_warning(residual_files.join("\n"));
+                }
             }
             Ok(crate::books::BookOpResult::Reordered {
                 folder,
@@ -61976,6 +62121,7 @@ impl App {
                 bookmark_migration_journal_id,
                 metadata,
             }) => {
+                self.complete_book_video_moves(ctx, &edit_moves);
                 self.adopt_book_store_summary(metadata);
                 self.apply_book_page_edit_moves_with_journal(
                     &edit_moves,
@@ -66904,7 +67050,7 @@ impl App {
             } else if let Some(o) = outcome.as_ref() {
                 if o.path.is_dir() {
                     let scan_t0 = std::time::Instant::now();
-                    let scan = folder_scan::scan_directory_with_visibility_cancel(
+                    let scan = folder_scan::scan_directory_with_books_root_cancel(
                         &o.path,
                         tree_opts
                             .archive_policy
@@ -66913,6 +67059,7 @@ impl App {
                         show_hidden_files,
                         &tree_opts.file_type_visibility,
                         Some(&cancel_w),
+                        tree_opts.books_root.as_deref(),
                     );
                     if crate::perf::is_enabled() {
                         let (folders, media, failed) = match scan.as_ref() {

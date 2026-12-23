@@ -12,6 +12,31 @@ use std::path::Path;
 
 pub const PORTABLE_METADATA_BUNDLE_DIRNAME: &str = "mimageviewer.meta.miv";
 
+/// A committed book deletion is hidden only at the configured bookshelf root.
+/// Keep this lexical: readers must not probe the filesystem to recognize staging.
+pub fn is_book_delete_staging_path(root: &Path, path: &Path) -> bool {
+    is_book_delete_staging_for_scan(Some(root), path)
+}
+
+/// Scan workers receive the unmodified setting. Resolving the default may call
+/// SHGetKnownFolderPath, so defer it until the worker encounters a staging name.
+pub(crate) fn is_book_delete_staging_for_scan(root: Option<&Path>, path: &Path) -> bool {
+    let Some(token) = path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .and_then(|name| name.strip_prefix(".miv-book-delete-"))
+    else {
+        return false;
+    };
+    if !uuid::Uuid::parse_str(token).is_ok_and(|id| id.hyphenated().to_string() == token) {
+        return false;
+    }
+    path.parent().is_some_and(|parent| match root {
+        Some(root) => crate::folder_tree::path_eq(parent, root),
+        None => crate::folder_tree::path_eq(parent, &crate::books::default_books_root()),
+    })
+}
+
 /// mIV自身が作る持ち運び用bundleは、Hidden属性や「隠しファイルを表示」の設定に
 /// 依存せず、通常一覧・再帰ビュー・フォルダナビから常に除外する。
 pub fn is_internal_app_entry_name(name: &OsStr) -> bool {
@@ -163,6 +188,38 @@ pub fn mark_directory_visited(path: &Path, visited: &mut HashSet<String>) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn book_delete_staging_requires_exact_uuid_and_bookshelf_parent() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("books");
+        let other = temp.path().join("photos");
+        let name = ".miv-book-delete-83eba13c-8930-4db5-963f-00853373ead9";
+        for parent in [&root, &other, &root.join("nested")] {
+            std::fs::create_dir_all(parent.join(name)).unwrap();
+        }
+        assert!(is_book_delete_staging_path(&root, &root.join(name)));
+        assert!(!is_book_delete_staging_path(&root, &other.join(name)));
+        assert!(!is_book_delete_staging_path(
+            &root,
+            &root.join("nested").join(name)
+        ));
+        assert!(!is_book_delete_staging_path(
+            &root,
+            &root.join(name).join("page.png")
+        ));
+        for similar in [
+            ".miv-book-delete-holiday",
+            ".miv-book-delete-83eba13c89304db5963f00853373ead9",
+            ".miv-book-delete-{83eba13c-8930-4db5-963f-00853373ead9}",
+            ".miv-book-delete-83EBA13C-8930-4DB5-963F-00853373EAD9",
+            ".miv-book-delete-83eba13c-8930-4db5-963f-00853373ead9-more",
+            ".MIV-book-delete-83eba13c-8930-4db5-963f-00853373ead9",
+        ] {
+            std::fs::create_dir_all(root.join(similar)).unwrap();
+            assert!(!is_book_delete_staging_path(&root, &root.join(similar)));
+        }
+    }
 
     fn classify_child(root: &Path, name: &str) -> Option<DirEntryKind> {
         for entry in std::fs::read_dir(root).ok()?.flatten() {

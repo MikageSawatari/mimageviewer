@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use eframe::egui;
 
 use crate::book_fs_journal::{
-    BookFileIdentity, BookFsOperationPlan, BookFsStep, execute_forward, execute_rollback,
+    BookFileIdentity, BookFsOperationPlan, BookFsStep, BookRenameIdentity, execute_forward,
+    execute_rollback,
 };
 
 pub const DEFAULT_BOOK_NAME: &str = "名前なし";
@@ -16,6 +17,8 @@ pub const MAX_BOOK_PAGES: usize = 9999;
 
 #[cfg(test)]
 mod structural_tests;
+#[cfg(test)]
+mod video_file_tests;
 
 #[derive(Clone, Debug)]
 pub struct BookInfo {
@@ -154,6 +157,7 @@ pub(crate) enum BookOpResult {
         source_folder: PathBuf,
         target_folder: PathBuf,
         edit_moves: Vec<BookPathMapping>,
+        video_moves: Vec<BookPathMapping>,
         bookmark_migration_journal_id: Option<String>,
         metadata: BookStoreSummary,
     },
@@ -241,28 +245,28 @@ impl PreparedBookmarkMigration {
             // filesystem in reverse. If this write fails, Applying is retained
             // and startup recovery safely completes forward instead.
             if let Err(phase_error) = journal.begin_rollback(error.affected_steps, &error.message) {
-                return Err(format!(
+                return Err(book_recovery_required(format!(
                     "{} / rollback 開始を記録できないため recovery に保持しました: {phase_error}",
                     error.message
-                ));
+                )));
             }
             match execute_rollback(plan, error.affected_steps, |next_step| {
                 journal.record_progress(true, next_step)
             }) {
                 Ok(()) => {
                     journal.discard_rolled_back().map_err(|discard_error| {
-                            format!(
+                            book_recovery_required(format!(
                                 "{} / rollback は完了しましたが journal を破棄できません: {discard_error}",
                                 error.message
-                            )
+                            ))
                         })?;
                     return Err(error.message);
                 }
                 Err(rollback_error) => {
-                    return Err(format!(
+                    return Err(book_recovery_required(format!(
                         "{} / rollback も失敗したため journal を保持しました: {}",
                         error.message, rollback_error.message
-                    ));
+                    )));
                 }
             }
         }
@@ -270,7 +274,9 @@ impl PreparedBookmarkMigration {
         journal
             .mark_filesystem_committed(plan.len())
             .map_err(|error| {
-                format!("filesystem commit 済み状態を記録できません（journal を保持）: {error}")
+                book_recovery_required(format!(
+                    "filesystem commit 済み状態を記録できません（journal を保持）: {error}"
+                ))
             })?;
         self.discard_if_prepared = false;
         Ok(Some(journal.into_job_id()))
@@ -292,6 +298,70 @@ impl Drop for PreparedBookmarkMigration {
             ));
         }
     }
+}
+
+fn book_recovery_required(detail: impl std::fmt::Display) -> String {
+    format!("本の変更の復旧が必要です。mIV を再起動して復旧してからやり直してください: {detail}")
+}
+
+/// Filesystem recovery owns both ends of every persisted step until it finishes.
+/// Inspect the durable journal on the worker; do not create a DB or cache a
+/// second pending-state flag when no journal exists.
+fn ensure_books_recovered(data_dir: &Path, folders: &[&Path]) -> Result<(), String> {
+    let path = data_dir.join("book_bookmarks.db");
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(book_recovery_required(error)),
+        Ok(_) => {}
+    }
+    let inspect = || -> Result<(), String> {
+        use rusqlite::OptionalExtension;
+        let db = rusqlite::Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(|error| error.to_string())?;
+        let table: Option<String> = db.query_row(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'book_bookmark_path_migrations'",
+            [], |row| row.get(0),
+        ).optional().map_err(|error| error.to_string())?;
+        if table.is_none() {
+            return Ok(());
+        }
+        let mut statement = db.prepare(
+            "SELECT job_id, operation_json FROM book_bookmark_path_migrations WHERE phase IN ('applying', 'rolling_back')"
+        ).map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })
+            .map_err(|error| error.to_string())?;
+        for row in rows {
+            let (job, json) = row.map_err(|error| error.to_string())?;
+            let json = json.ok_or_else(|| format!("復旧手順がありません: {job}"))?;
+            let plan: BookFsOperationPlan = serde_json::from_str(&json)
+                .map_err(|error| format!("復旧手順を読み取れません: {job}: {error}"))?;
+            let overlaps = |path: &Path| {
+                folders.iter().any(|folder| {
+                    path_is_under_or_equal(path, folder) || path_is_under_or_equal(folder, path)
+                })
+            };
+            for step in &plan.steps {
+                let affected = match step {
+                    BookFsStep::CreateDir { path } => overlaps(path),
+                    BookFsStep::Rename { from, to }
+                    | BookFsStep::RenameFile { from, to, .. }
+                    | BookFsStep::CopyFile { from, to, .. }
+                    | BookFsStep::MoveFile { from, to, .. } => overlaps(from) || overlaps(to),
+                };
+                if affected {
+                    return Err(format!("復旧が終わっていない本があります: {job}"));
+                }
+            }
+        }
+        Ok(())
+    };
+    inspect().map_err(book_recovery_required)
 }
 
 pub struct BookOpPending {
@@ -1050,8 +1120,10 @@ pub fn path_is_under_any(path: &Path, roots: &[PathBuf]) -> bool {
 }
 
 pub fn is_direct_book_folder(root: &Path, path: &Path) -> bool {
-    path.parent()
-        .is_some_and(|parent| crate::folder_tree::path_eq(parent, root))
+    !crate::fs_entry::is_book_delete_staging_path(root, path)
+        && path
+            .parent()
+            .is_some_and(|parent| crate::folder_tree::path_eq(parent, root))
 }
 
 pub fn containing_book_folder(root: &Path, path: &Path) -> Option<PathBuf> {
@@ -1078,6 +1150,9 @@ pub(crate) fn list_book_paths_while(
             return Err("取り消しました".into());
         }
         let entry = entry.map_err(|_| "本棚を読み取れません")?;
+        if crate::fs_entry::is_book_delete_staging_path(root, &entry.path()) {
+            continue;
+        }
         if entry
             .file_type()
             .map_err(|_| "本棚を読み取れません")?
@@ -1114,6 +1189,9 @@ pub(crate) fn list_books_name_order(
     {
         let entry = entry.map_err(|e| format!("本棚の項目を読み取れません: {e}"))?;
         let path = entry.path();
+        if crate::fs_entry::is_book_delete_staging_path(root, &path) {
+            continue;
+        }
         if !entry
             .file_type()
             .map_err(|e| format!("本棚の項目種別を読み取れません: {}: {e}", path.display()))?
@@ -1211,8 +1289,18 @@ pub(crate) fn create_book(root: &Path, name: &str) -> Result<BookOpResult, Strin
 }
 
 fn create_book_unordered(root: &Path, name: &str) -> Result<BookOpResult, String> {
+    create_book_unordered_at(&crate::data_dir::get(), root, name)
+}
+
+fn create_book_unordered_at(
+    data_dir: &Path,
+    root: &Path,
+    name: &str,
+) -> Result<BookOpResult, String> {
     let name = normalize_book_name(name);
     let path = book_folder(root, &name);
+    ensure_direct_book_target(root, &path)?;
+    ensure_books_recovered(data_dir, &[&path])?;
     if path.exists() {
         return Err(format!("同名の本が既にあります: {name}"));
     }
@@ -1249,6 +1337,9 @@ pub(crate) fn rename_book_at(
 ) -> Result<BookOpResult, String> {
     let old_name = normalize_book_name(old_name);
     let new_name = normalize_book_name(new_name);
+    let from = book_folder(root, &old_name);
+    let to = book_folder(root, &new_name);
+    ensure_books_recovered(data_dir, &[&from, &to])?;
     if old_name == new_name {
         let folder = book_folder(root, &old_name);
         return Ok(BookOpResult::Renamed {
@@ -1257,17 +1348,29 @@ pub(crate) fn rename_book_at(
             source_folder: folder.clone(),
             target_folder: folder,
             edit_moves: Vec::new(),
+            video_moves: Vec::new(),
             bookmark_migration_journal_id: None,
             metadata: BookStoreSummary::default(),
         });
     }
-    let from = book_folder(root, &old_name);
-    let to = book_folder(root, &new_name);
     ensure_direct_book_target(root, &from)?;
+    ensure_direct_book_target(root, &to)?;
     let case_only = crate::folder_tree::path_eq(&from, &to);
     if to.exists() && !case_only {
         return Err(format!("同名の本が既にあります: {new_name}"));
     }
+    let videos = all_book_video_paths(&from)?;
+    validate_changed_videos(videos.iter())?;
+    let video_moves = videos
+        .into_iter()
+        .map(|path| {
+            let target = to.join(path.strip_prefix(&from).expect("enumerated descendant"));
+            BookPathMapping {
+                from: path,
+                to: target,
+            }
+        })
+        .collect();
     // Keep missing bookmarks and folder-scoped settings in the same mapping as
     // existing pages, including startup journal recovery.
     let edit_moves = vec![BookPathMapping {
@@ -1311,6 +1414,7 @@ pub(crate) fn rename_book_at(
         source_folder: from,
         target_folder: to,
         edit_moves,
+        video_moves,
         bookmark_migration_journal_id,
         metadata,
     })
@@ -1328,19 +1432,45 @@ pub(crate) fn delete_book_at(
     root: &Path,
     name: &str,
 ) -> Result<BookOpResult, String> {
+    delete_book_at_with_fs(
+        data_dir,
+        root,
+        name,
+        crate::book_fs_journal::rename_no_replace,
+        |path| fs::remove_dir_all(path),
+    )
+}
+
+fn delete_book_at_with_fs(
+    data_dir: &Path,
+    root: &Path,
+    name: &str,
+    rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    remove: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<BookOpResult, String> {
     let name = normalize_book_name(name);
     let path = book_folder(root, &name);
     ensure_direct_book_target(root, &path)?;
+    ensure_books_recovered(data_dir, &[&path])?;
+    validate_changed_videos(all_book_video_paths(&path)?.iter())?;
     let scopes = [crate::delete_worker::DeleteSourceScope::Tree(path.clone())];
     let guard = crate::rename_key_migration::acquire_delete_epub_guard(data_dir, &scopes)?;
-    fs::remove_dir_all(&path)
-        .map_err(|e| format!("本を削除できません: {}: {e}", path.display()))?;
-    let report = crate::rename_key_migration::purge_removed_scopes_guarded_at(
+    let staging = root.join(format!(".miv-book-delete-{}", uuid::Uuid::new_v4()));
+    rename(&path, &staging).map_err(|e| format!("本を削除できません: {}: {e}", path.display()))?;
+    let mut report = crate::rename_key_migration::purge_removed_scopes_guarded_at(
         data_dir,
         &scopes,
         &[],
         &guard,
     );
+    if let Err(error) = remove(&staging) {
+        let message = format!(
+            "本は削除しましたが、ファイルが残っています: {}: {error}",
+            staging.display()
+        );
+        crate::logger::log(&message);
+        report.errors.push(message);
+    }
     Ok(BookOpResult::Deleted {
         name,
         path,
@@ -1454,6 +1584,9 @@ fn append_pages_at_with_raw_observed(
     if sources.is_empty() {
         return Err("追加するページがありません".to_string());
     }
+    let pending_folder = book_folder(&root, &normalize_book_name(&book_name));
+    ensure_direct_book_target(&root, &pending_folder)?;
+    ensure_books_recovered(&data_dir, &[&pending_folder])?;
     // Resolve every selected source before creating/mutating the destination.
     // This is output admission, separate from result membership/thumbnail ordering.
     let mut accepted = Vec::with_capacity(sources.len());
@@ -1617,10 +1750,17 @@ pub(crate) fn flush_reorder_at(
     folder: PathBuf,
     ordered_paths: Vec<PathBuf>,
 ) -> Result<BookOpResult, String> {
+    ensure_books_recovered(data_dir, &[&folder])?;
     let count = ordered_paths.len();
     let (ordered_paths, hidden_keys) = merge_and_validate_book_pages(&folder, ordered_paths)?;
     let edit_moves = plan_reorder_paths(&folder, &ordered_paths)?;
     validate_reorder_destinations(&edit_moves, &ordered_paths)?;
+    validate_changed_videos(
+        edit_moves
+            .iter()
+            .filter(|mapping| !crate::folder_tree::path_eq(&mapping.from, &mapping.to))
+            .map(|mapping| &mapping.from),
+    )?;
     let job_id = crate::book_bookmarks::new_path_migration_job_id();
     let plan = BookFsOperationPlan::new(plan_reorder_filesystem_steps(
         &folder,
@@ -1687,6 +1827,7 @@ pub(crate) fn transfer_pages_between_books_at(
     let target_book_name = normalize_book_name(&target_book_name);
     let target_folder = book_folder(&root, &target_book_name);
     ensure_direct_book_target(&root, &target_folder)?;
+    ensure_books_recovered(data_dir, &[&source_folder, &target_folder])?;
     if crate::folder_tree::path_eq(&source_folder, &target_folder) {
         return Err("同じ本への移動/コピーはまだ対応していません".to_string());
     }
@@ -1714,8 +1855,8 @@ pub(crate) fn transfer_pages_between_books_at(
         ));
     }
 
-    // commit / transfer / compaction の最終 mapping を、最初の filesystem 変更前に確定する。
-    // 一時ファイル名は journal に含めない。
+    // Compute the released final mapping before any filesystem mutation. The
+    // metadata mapping excludes temporary names; the filesystem journal owns them.
     let commit_mappings = plan_reorder_paths(&source_folder, &current_order_paths)?;
     let committed_paths = commit_mappings
         .iter()
@@ -1759,19 +1900,59 @@ pub(crate) fn transfer_pages_between_books_at(
     } else {
         Vec::new()
     };
-    // Both phases are checked against the original disk inventory before any
-    // commit/transfer/compaction step or journal preparation. Original pages
-    // occupying a compaction destination are moved out by those earlier phases.
-    validate_reorder_destinations(&commit_mappings, &current_order_paths)?;
-    validate_reorder_destinations(&compact_mappings, &current_order_paths)?;
-    // Move may run commit -> transfer -> compaction in one worker. Collapse those
-    // phases into original-key -> final-key mappings before the DB remap layer
-    // applies its simultaneous two-pass move.
+    // Copy still commits the source order before copying. Move validates its
+    // actual compaction mapping below, after removing synthetic commit paths.
+    if kind == BookTransferKind::Copy {
+        validate_reorder_destinations(&commit_mappings, &current_order_paths)?;
+    }
+    // Compose the old phases only to calculate the same original→final mapping
+    // for the simultaneous DB remap; Move no longer executes the commit phase.
     let edit_moves = if kind == BookTransferKind::Move {
         compose_book_path_mapping_phases(&[&commit_mappings, &transfer_mappings, &compact_mappings])
     } else {
         commit_mappings.clone()
     };
+    validate_changed_videos(
+        edit_moves
+            .iter()
+            .filter(|mapping| !crate::folder_tree::path_eq(&mapping.from, &mapping.to))
+            .map(|mapping| &mapping.from),
+    )?;
+    // Copy keeps commit→copy. Move uses only original→final paths; the old
+    // phase composition above defines the same bookmarks/metadata outcome.
+    let (transfer_mappings, compact_mappings) = if kind == BookTransferKind::Move {
+        let final_by_source = edit_moves
+            .iter()
+            .map(|mapping| {
+                (
+                    crate::search_index_db::normalize_path(&mapping.from),
+                    mapping.to.clone(),
+                )
+            })
+            .collect::<HashMap<_, _>>();
+        let direct = selected_original
+            .iter()
+            .map(|original| BookPathMapping {
+                from: original.clone(),
+                to: final_by_source[&crate::search_index_db::normalize_path(original)].clone(),
+            })
+            .collect::<Vec<_>>();
+        let remaining = current_order_paths
+            .iter()
+            .filter(|path| !selected_keys.contains(&crate::search_index_db::normalize_path(path)))
+            .zip(compact_mappings.iter())
+            .map(|(original, final_mapping)| BookPathMapping {
+                from: original.clone(),
+                to: final_mapping.to.clone(),
+            })
+            .collect::<Vec<_>>();
+        (direct, remaining)
+    } else {
+        (transfer_mappings, compact_mappings)
+    };
+    // Validate actual original→final paths. Synthetic committed→final paths
+    // can look unchanged even when an occupied destination blocks compaction.
+    validate_reorder_destinations(&compact_mappings, &current_order_paths)?;
     let job_id = crate::book_bookmarks::new_path_migration_job_id();
     let mut filesystem_steps = Vec::new();
     if filesystem_path_is_missing(&target_folder)? {
@@ -1779,15 +1960,35 @@ pub(crate) fn transfer_pages_between_books_at(
             path: target_folder.clone(),
         });
     }
-    filesystem_steps.extend(plan_reorder_filesystem_steps(
-        &source_folder,
-        &commit_mappings,
-        &job_id,
-        "commit",
-    )?);
+    if kind == BookTransferKind::Copy {
+        filesystem_steps.extend(plan_reorder_filesystem_steps(
+            &source_folder,
+            &commit_mappings,
+            &job_id,
+            "commit",
+        )?);
+    }
     for (transfer_idx, (original, mapping)) in
         selected_original.iter().zip(&transfer_mappings).enumerate()
     {
+        if kind == BookTransferKind::Move {
+            let identity = BookRenameIdentity::read(original)?;
+            // Both books are direct children of this existing root. A target
+            // directory may be a mount point, so use it when it already exists.
+            let volume_anchor = if target_folder.exists() {
+                &target_folder
+            } else {
+                &root
+            };
+            if identity.is_same_volume(volume_anchor)? {
+                filesystem_steps.push(BookFsStep::RenameFile {
+                    from: original.clone(),
+                    to: mapping.to.clone(),
+                    identity,
+                });
+                continue;
+            }
+        }
         let identity = BookFileIdentity::read(original)
             .map_err(|error| format!("移動元ページの identity を読み取れません: {error}"))?;
         let staging = journal_transfer_staging_path(&mapping.to, &job_id, transfer_idx, "forward")?;
@@ -2001,20 +2202,8 @@ fn merge_and_validate_book_pages(
         // Include directories, protected files and unsupported media in the
         // ambiguity check, even though they are not part of the page inventory.
         entry_names.push(name);
-        if crate::fs_entry::should_hide_fs_entry(&entry, true) {
-            continue;
-        }
-        let file_type = entry.file_type().map_err(read_error)?;
         let path = entry.path();
-        if !crate::fs_entry::classify_dir_entry(&entry, &file_type).is_file()
-            || crate::folder_tree::is_apple_double(&path)
-            || !path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| {
-                    crate::folder_tree::is_recognized_image_ext(&ext.to_ascii_lowercase())
-                })
-        {
+        if !is_book_page_entry(&entry).map_err(read_error)? {
             continue;
         }
         let key = sort.name_key(
@@ -3546,17 +3735,25 @@ fn copy_file_snapshot(src: &Path, dest: &Path) -> Result<(), String> {
     fs::create_dir_all(parent)
         .map_err(|e| format!("本フォルダを作成できません: {}: {e}", parent.display()))?;
     let mut input =
-        fs::File::open(src).map_err(|e| format!("画像を開けません: {}: {e}", src.display()))?;
+        fs::File::open(src).map_err(|e| format!("ページを開けません: {}: {e}", src.display()))?;
+    let staging = parent.join(format!(".miv-book-op-{}.tmp", uuid::Uuid::new_v4()));
     let mut output = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(dest)
-        .map_err(|e| format!("ページを作成できません: {}: {e}", dest.display()))?;
-    std::io::copy(&mut input, &mut output)
-        .map_err(|e| format!("ページを書き込めません: {}: {e}", dest.display()))?;
-    output
-        .flush()
-        .map_err(|e| format!("ページを flush できません: {}: {e}", dest.display()))
+        .open(&staging)
+        .map_err(|e| format!("ページを作成できません: {}: {e}", staging.display()))?;
+    let result = std::io::copy(&mut input, &mut output).and_then(|_| output.flush());
+    drop(output);
+    let result = result.and_then(|_| crate::book_fs_journal::rename_no_replace(&staging, dest));
+    if result.is_err() {
+        if let Err(error) = fs::remove_file(&staging) {
+            crate::logger::log(format!(
+                "本のコピー用一時ファイルが残っています: {}: {error}",
+                staging.display()
+            ));
+        }
+    }
+    result.map_err(|e| format!("ページを保存できません: {}: {e}", dest.display()))
 }
 
 fn write_bytes_create_new(dest: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -3710,6 +3907,82 @@ impl Drop for PageEnumerationTrace {
     }
 }
 
+/// Shared direct-entry inventory rule; numbered-only counts are a caller policy.
+fn is_book_page_entry(entry: &fs::DirEntry) -> std::io::Result<bool> {
+    let path = entry.path();
+    if crate::fs_entry::is_internal_app_entry_name(&entry.file_name())
+        || crate::fs_entry::should_hide_fs_entry(entry, true)
+        || crate::folder_tree::is_apple_double(&path)
+    {
+        return Ok(false);
+    }
+    let kind = entry.file_type()?;
+    Ok(
+        crate::fs_entry::try_classify_dir_entry(entry, &kind)?.is_file()
+            && path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    let ext = ext.to_ascii_lowercase();
+                    crate::folder_tree::is_recognized_image_ext(&ext)
+                        || crate::folder_tree::SUPPORTED_VIDEO_EXTENSIONS.contains(&ext.as_str())
+                }),
+    )
+}
+
+fn is_book_video_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            crate::folder_tree::SUPPORTED_VIDEO_EXTENSIONS
+                .contains(&ext.to_ascii_lowercase().as_str())
+        })
+}
+
+/// Folder rename/delete changes even videos that are not numbered pages.
+fn all_book_video_paths(folder: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut pending = vec![folder.to_path_buf()];
+    let mut videos = Vec::new();
+    while let Some(folder) = pending.pop() {
+        for entry in fs::read_dir(&folder)
+            .map_err(|error| format!("本を読み取れません: {}: {error}", folder.display()))?
+        {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let kind = entry.file_type().map_err(|error| error.to_string())?;
+            if kind.is_dir() {
+                pending.push(entry.path());
+            } else if kind.is_file() && is_book_video_path(&entry.path()) {
+                videos.push(entry.path());
+            }
+        }
+    }
+    Ok(videos)
+}
+
+/// Probe only: no retained handles, waiting, retry, or journal preparation.
+fn validate_changed_videos<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) -> Result<(), String> {
+    for path in paths.into_iter().filter(|path| is_book_video_path(path)) {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(0);
+        }
+        if let Err(error) = options.open(path) {
+            #[cfg(windows)]
+            if error.raw_os_error() == Some(32) {
+                return Err(format!(
+                    "動画「{}」が開かれています。表示しているウィンドウを閉じるか、読み込みが終わってからやり直してください",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                ));
+            }
+            return Err(format!("動画を開けません: {}: {error}", path.display()));
+        }
+    }
+    Ok(())
+}
+
 fn book_page_paths(folder: &Path) -> Result<Vec<PathBuf>, String> {
     #[cfg(test)]
     record_page_enumeration(folder);
@@ -3720,7 +3993,11 @@ fn book_page_paths(folder: &Path) -> Result<Vec<PathBuf>, String> {
         let entry = entry.map_err(|e| format!("本フォルダの項目を読み取れません: {e}"))?;
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        if page_number_from_name(&name).is_some() && is_supported_book_image_path(&path) {
+        if page_number_from_name(&name).is_some()
+            && is_book_page_entry(&entry).map_err(|error| {
+                format!("本のページを判定できません: {}: {error}", path.display())
+            })?
+        {
             paths.push(path);
         }
     }
@@ -3746,6 +4023,7 @@ fn page_number_from_name(name: &str) -> Option<usize> {
     (1..=MAX_BOOK_PAGES).contains(&value).then_some(value)
 }
 
+#[cfg(test)]
 fn is_supported_book_image_path(path: &Path) -> bool {
     if crate::raw_format::is_raw_path(path) {
         return true;

@@ -155,6 +155,7 @@ impl App {
     }
     pub(super) fn current_external_scan_options(&self) -> ExternalRescanOptions {
         ExternalRescanOptions {
+            books_root: self.settings.book_root.clone(),
             file_type_visibility: self.settings.file_type_visibility.clone(),
             include_convertible_archives: !self
                 .settings
@@ -1162,6 +1163,7 @@ mod tests {
             mtime: std::time::SystemTime::UNIX_EPOCH,
             items_generation: app.items_generation,
             scan_options: ExternalRescanOptions {
+                books_root: app.settings.book_root.clone(),
                 file_type_visibility: app.settings.file_type_visibility.clone(),
                 include_convertible_archives: true,
                 include_epub: true,

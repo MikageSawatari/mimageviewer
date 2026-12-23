@@ -117,6 +117,47 @@ SNS へ投稿する素材 (画像と動画) を 1 冊の本にまとめ、並べ
 
 ### 5.3 並べ替え・移動・削除
 
+段階 1a 前半の実装メモ (2026-12-23、コンパイル・テスト実行前):
+
+- 共通ページ判定は `books::is_book_page_entry`。画像と動画を含み、内部名・Hidden + System・AppleDouble とファイル以外を除く。
+  列の統合は番号なしも含み、枚数は従来どおり番号付きだけ。変更される動画の排他検査は journal 準備より前。
+- 本の間の移動は従来の最終対応表を計算し、元名から移動先の最終名へ移してから残りを一度だけ番号付けする。
+  `RenameFile` はボリューム番号とファイル ID を記録し、Windows では識別を照合した同じハンドルで改名する。
+  別ボリュームの `MoveFile`、コピーの手順、旧 journal の読み取りは維持する。巻き戻しは最初の逆操作・進捗保存の失敗で止まる。
+  適用中・巻き戻し中の journal が残る本への次の変更は worker が断り、再起動での復旧を案内する。状態の正本は既存の journal のまま。
+  起動時の復旧後も残った診断は通知する。新たな復旧の試行・待機は追加しない。
+- 削除の退避名は `.miv-book-delete-<小文字の標準 UUID>`。本棚直下の厳密な一致を共通述語で除く。
+  退避改名後は物理削除に失敗しても削除として記録を整理し、残った場所を通知する。自動再試行はない。
+- 成功結果で旧パスの動画の窓を閉じてから、再生位置・見終わった印・音声トラックを全件同時に付け替える。
+  本の改名は worker が配下動画の対応表も返す。画像の窓と不変の動画は対象外。コピー先は空の記録から始める。
+
+一覧・分類・全画面の動画対応は段階 1a 後半の対象。削除退避先を読み手から除く変更だけは前半に含む。
+利用者の指定で cargo・実機起動は行わない。
+
+削除退避先の読み手: 本一覧 (`books::list_books_name_order`)、本棚順序の読取・保存・競合検査 (`book_order`)、
+MCP (`list_book_paths_while`)、Remote (`list_books`)、製本した本の判定 (`is_direct_book_folder`) は共通述語で除く。
+通常一覧・監視後の再走査と Remote/MCP のフォルダ読取 (`folder_scan`)、フォルダペインの listing/probe、
+フォルダ移動 (`folder_tree`)、再帰表示 (`subfolder_expansion`)、スマートフォルダ、Everything のフォルダ結果も同じ述語を使う。
+索引の走査は従来から本棚全体を除外する。ルートを持たない汎用走査には名前だけの除外を足さず、設定を持つ入口からルートを渡す。
+設定の本棚ルートは `Option<PathBuf>` のまま渡し、既定パスの OS 問い合わせは走査 worker 内で必要になったときだけ行う。
+
+追加・更新テストの主な入口 (すべて実行前):
+
+- `books/video_file_tests.rs`: `video_reorder_and_direct_move_preserve_original_metadata_and_bookmark_maps`、
+  `video_same_basename_swap_keeps_each_files_tags_and_stars`、`video_hidden_slot_survives_image_reorder_and_audio_is_not_a_book_page`、
+  `video_open_handle_rejects_all_changing_operations_before_journaling`、`video_unchanged_open_page_allows_other_images_to_reorder`、
+  `video_delete_directory_rename_failure_preserves_all_files_and_metadata`、`video_delete_leftover_is_committed_and_hidden_from_book_inventory`。
+  コピー・実際の詰め直し先の衝突・復旧待ちの変更拒否も同ファイル。
+- `book_fs_journal.rs`: `direct_rename_checks_source_and_recovery_identity_without_touching_replacements`、
+  `completed_direct_rename_prefix_rejects_replaced_target_before_continuation`、`interrupted_swap_rollback_resumes_only_its_durable_prefix`、
+  `direct_move_and_ordinary_compaction_resume_interrupted_rollback`、`legacy_journal_steps_still_deserialize_and_rename_recovers`。
+  コピーの失敗と入れ替えの巻き戻しの組合せは `swapped_source_copy_failure_resumes_interrupted_rollback_without_swapping_twice`。
+- `app/book_video_completion_tests.rs`: `book_video_completion_reorder_swaps_all_memory_without_mixing_images_or_unchanged_video` など、
+  移動・コピー・本の改名・削除・追加の取り消し・変わる動画の窓だけを閉じる完了処理。
+- 各読み手: `book_delete_staging_*`。Remote/MCP は既存の本棚一覧テストにも実際の退避フォルダを追加。
+- 既存の巻き戻しテストは失敗の集約から最初の失敗で停止する検査へ変更。既存の隠れ属性テストは動画を除外する期待値を変更した。
+  画像だけの本の期待値は変更していない。
+
 **隠れたページは、本の中の元の順番の場所に置いたままにする。** 今は画面に出ているページだけに 1 から番号を付けるので、
 「ファイルの種類の表示」などで隠れたページと番号が重なる (画像だけの本でも起きる)。**画像だけの本は §1.1208 (1) として v6.6 で
 先に直し**、段階1 は同じ関数の対象に動画を足す。

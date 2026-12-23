@@ -161,6 +161,7 @@ pub struct BookBookmark {
 pub enum BookBookmarkEvent {
     MigrationJournalRecovered {
         affected_operations: usize,
+        retained_errors: Vec<String>,
     },
     Added {
         request_id: u64,
@@ -331,9 +332,15 @@ impl BookBookmarkService {
                     }
                 };
                 let affected_operations = db.recover_path_migration_journal();
-                if affected_operations > 0 {
+                let retained_errors =
+                    db.retained_path_migration_diagnostics()
+                        .unwrap_or_else(|error| {
+                            vec![format!("復元用の記録を確認できませんでした: {error}")]
+                        });
+                if affected_operations > 0 || !retained_errors.is_empty() {
                     let _ = event_tx.send(BookBookmarkEvent::MigrationJournalRecovered {
                         affected_operations,
+                        retained_errors,
                     });
                 }
                 while let Ok(request) = request_rx.recv() {
@@ -1088,6 +1095,36 @@ impl BookBookmarkDb {
             ));
         }
         affected_operations
+    }
+
+    /// Startup notification uses the durable rows that recovery could not retire.
+    /// A live operation in this process is owned by its worker, not startup recovery.
+    fn retained_path_migration_diagnostics(&self) -> Result<Vec<String>, String> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT job_id, diagnostic FROM book_bookmark_path_migrations
+              ORDER BY created_at_ms ASC, job_id ASC",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })
+            .map_err(|error| error.to_string())?;
+        let mut errors = Vec::new();
+        for row in rows {
+            let (job_id, diagnostic) = row.map_err(|error| error.to_string())?;
+            if !path_migration_is_active(&job_id) {
+                errors.push(format!(
+                    "{job_id}: {}",
+                    diagnostic
+                        .as_deref()
+                        .unwrap_or("復元用の記録が残っています")
+                ));
+            }
+        }
+        Ok(errors)
     }
 
     fn parse_filesystem_plan(
@@ -2821,6 +2858,7 @@ mod tests {
         let mut db = BookBookmarkDb::open_at(&db_path).unwrap();
         db.recover_path_migration_journal();
         assert_eq!(journal_count(&db.conn), 1);
+        assert!(db.retained_path_migration_diagnostics().unwrap().is_empty());
         assert!(from.exists());
         assert!(!to.exists());
 
@@ -3016,6 +3054,10 @@ mod tests {
             .unwrap();
         retrying.recover_path_migration_journal();
         assert_eq!(journal_count(&retrying.conn), 1);
+        let diagnostics = retrying.retained_path_migration_diagnostics().unwrap();
+        assert_eq!(diagnostics.len(), 1);
+        assert!(diagnostics[0].contains(job_id));
+        assert!(!diagnostics[0].ends_with("復元用の記録が残っています"));
         assert_eq!(
             retrying.list_all().unwrap()[0].page_identity,
             PageIdentity::RelativePath("0001_old.jpg".to_string())
@@ -3026,6 +3068,12 @@ mod tests {
         std::fs::remove_file(&old_page).unwrap();
         retrying.recover_path_migration_journal();
         assert_eq!(journal_count(&retrying.conn), 0);
+        assert!(
+            retrying
+                .retained_path_migration_diagnostics()
+                .unwrap()
+                .is_empty()
+        );
         assert!(old_page.exists());
         assert!(!new_page.exists());
         assert_eq!(

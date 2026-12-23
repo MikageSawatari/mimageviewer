@@ -2177,6 +2177,7 @@ mod folder_mtime_rescan_tests {
                 mtime: std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(2),
                 items_generation: app.items_generation + u64::from(case == "stale"),
                 scan_options: ExternalRescanOptions {
+                    books_root: app.settings.book_root.clone(),
                     file_type_visibility: Default::default(),
                     include_convertible_archives: true,
                     include_epub: true,

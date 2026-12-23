@@ -21,6 +21,7 @@ use crate::settings::{ListingSortMetadata, Settings};
 /// Susie pool initialization can wait, and a nonblocking pool lookup would lose startup formats.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EverythingPolicy {
+    books_root: Option<PathBuf>,
     pub(crate) visibility: FileTypeVisibility,
     pub(crate) include_epub: bool,
     pub(crate) include_convertible: bool,
@@ -35,6 +36,7 @@ impl EverythingPolicy {
             .chain(crate::susie_loader::get_pool().extensions())
             .collect();
         Self {
+            books_root: settings.book_root.clone(),
             visibility: settings.file_type_visibility.clone(),
             include_epub: !settings.epub_file_handling_ignores_epub(),
             include_convertible: !settings.archive_file_handling_ignores_convertible(),
@@ -180,7 +182,10 @@ fn project_with(
         let classification = match kind {
             CandidateKind::File => classify(&path, policy).map(|(item, kind)| (item, Some(kind))),
             CandidateKind::Folder => {
-                if crate::video::upscale::paths::has_work_dir_suffix(&path)
+                if crate::fs_entry::is_book_delete_staging_for_scan(
+                    policy.books_root.as_deref(),
+                    &path,
+                ) || crate::video::upscale::paths::has_work_dir_suffix(&path)
                     || path
                         .file_name()
                         .is_some_and(crate::fs_entry::is_internal_app_entry_name)
@@ -322,8 +327,47 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
+    #[test]
+    fn book_delete_staging_is_excluded_from_everything_folder_hits_before_stat() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("books");
+        let staging = ".miv-book-delete-83eba13c-8930-4db5-963f-00853373ead9";
+        let paths = [
+            root.join(staging),
+            root.join(".miv-book-delete-holiday"),
+            temp.path().join("photos").join(staging),
+        ];
+        for path in &paths {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        let mut policy = policy();
+        policy.books_root = Some(root);
+        let stats = Cell::new(0);
+        let result = project_with(
+            3,
+            3,
+            paths.iter().map(|path| {
+                (
+                    path.to_string_lossy().into_owned(),
+                    Some(CandidateKind::Folder),
+                )
+            }),
+            &policy,
+            || false,
+            |path, kind| {
+                stats.set(stats.get() + 1);
+                Some(stat_candidate(path, kind))
+            },
+        )
+        .unwrap();
+        assert_eq!(result.rows.len(), 2);
+        assert_eq!(result.stats.excluded, 1);
+        assert_eq!(stats.get(), 2);
+    }
+
     fn policy() -> EverythingPolicy {
         EverythingPolicy {
+            books_root: None,
             visibility: FileTypeVisibility::default(),
             include_epub: true,
             include_convertible: true,

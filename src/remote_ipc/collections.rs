@@ -2084,6 +2084,8 @@ mod tests {
         for name in ["A", "B", "C"] {
             std::fs::create_dir_all(root.join(name)).unwrap();
         }
+        std::fs::create_dir_all(root.join(".miv-book-delete-83eba13c-8930-4db5-963f-00853373ead9"))
+            .unwrap();
         let settings = Settings {
             book_root: Some(root.clone()),
             ..Default::default()
