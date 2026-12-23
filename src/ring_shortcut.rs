@@ -457,6 +457,12 @@ impl MouseGestureProfile {
         self.bindings = sanitized;
     }
 
+    pub fn match_for_pattern(&self, pattern: &[MouseGestureDirection]) -> Option<&RingActionId> {
+        self.bindings
+            .iter()
+            .find(|b| b.pattern == pattern)
+            .map(|b| &b.action)
+    }
     pub fn action_for_pattern(&self, pattern: &[MouseGestureDirection]) -> RingActionId {
         self.bindings
             .iter()
@@ -535,6 +541,7 @@ impl RingDirection {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RingActionId {
+    Key(crate::keymap::KeyAction),
     None,
     ScriptSlot1,
     ScriptSlot2,
@@ -754,6 +761,14 @@ pub enum RingActionId {
 }
 
 impl RingActionId {
+    pub fn canonical(
+        action: Self,
+        screen: crate::keymap::OperationScreenId,
+        input: crate::assigned_route::AssignmentInput,
+    ) -> Self {
+        crate::assigned_route::canonical(action, screen, input)
+    }
+
     /// Only actions whose existing viewer meaning belongs to overview's executable set.
     /// ImageHome/End, slideshow, close, editing and other saved slots are never reinterpreted.
     pub fn page_overview_key_action(&self) -> Option<crate::keymap::KeyAction> {
@@ -1369,7 +1384,7 @@ impl RingActionId {
         }
     }
 
-    fn is_location_navigation_action(&self) -> bool {
+    pub(crate) fn is_location_navigation_action(&self) -> bool {
         self.favorite_slot_number().is_some()
             || self.saved_group_key_action().is_some()
             || self.drive_letter().is_some()
@@ -1423,6 +1438,21 @@ impl RingActionId {
             return Self::DRIVE_STRINGS[(letter as u8 - b'C') as usize];
         }
         match self {
+            Self::Key(action) => {
+                static NAMES: std::sync::OnceLock<
+                    std::collections::HashMap<crate::keymap::KeyAction, String>,
+                > = std::sync::OnceLock::new();
+                NAMES
+                    .get_or_init(|| {
+                        crate::keymap::KeyAction::all()
+                            .iter()
+                            .map(|&a| (a, format!("key:{}", a.ini_name())))
+                            .collect()
+                    })
+                    .get(action)
+                    .unwrap()
+                    .as_str()
+            }
             Self::None => "none",
             Self::AddToBook => "add_to_book",
             Self::AddToCollection => "add_to_collection",
@@ -1643,6 +1673,9 @@ impl RingActionId {
     }
 
     pub fn from_str(s: &str) -> Option<Self> {
+        if let Some(name) = s.trim().strip_prefix("key:") {
+            return crate::keymap::KeyAction::parse_ini_name(name).map(Self::Key);
+        }
         let key = s.trim().to_ascii_lowercase();
         if let Some(entry) = Self::SCRIPT_SLOTS
             .iter()
@@ -2034,6 +2067,7 @@ impl RingActionId {
             Self::VideoSeekForwardMedium => "中シークで進める",
             Self::VideoSeekBackLarge => "大シークで戻す",
             Self::VideoSeekForwardLarge => "大シークで進める",
+            Self::Key(action) => action.description(),
             Self::Unknown(_) => "不明なアクション",
         }
     }
@@ -3092,6 +3126,8 @@ impl Default for RingShortcutProfile {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RingShortcutSettings {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub screens: std::collections::BTreeMap<String, crate::assigned_route::ScreenAssignments>,
     // Compatibility only: old builds used this as a global right-drag ring toggle.
     // Missing per-context modes inherit this value; new UI writes right_drag_*.
     #[serde(default)]
@@ -3309,6 +3345,10 @@ impl RingShortcutSettings {
     }
 
     pub fn sanitize(&mut self) {
+        self.sanitize_with_screens(crate::assigned_route::NEW_ASSIGNMENT_SCREENS);
+    }
+    pub fn sanitize_with_screens(&mut self, opened: &[crate::keymap::OperationScreenId]) {
+        let mut original = self.clone();
         self.gamepad_ring_enabled = true;
         Self::sanitize_right_drag_mode(&mut self.right_drag_grid);
         Self::sanitize_right_drag_mode(&mut self.right_drag_image);
@@ -3347,6 +3387,8 @@ impl RingShortcutSettings {
             MouseBackForwardActionId::FolderHistoryPrevNext
             | MouseBackForwardActionId::TreeFolderPrevNext => {
                 self.set_mouse_buttons_from_legacy_pair(self.mouse_back_forward_action.clone());
+                original
+                    .set_mouse_buttons_from_legacy_pair(original.mouse_back_forward_action.clone());
                 self.mouse_back_forward_action = MouseBackForwardActionId::None;
                 self.mouse_nav_prompt_done = true;
             }
@@ -3355,12 +3397,14 @@ impl RingShortcutSettings {
             }
             MouseBackForwardActionId::None => {}
         }
+        crate::assigned_route::sanitize_open_assignments(self, &original, opened);
     }
 }
 
 impl Default for RingShortcutSettings {
     fn default() -> Self {
         Self {
+            screens: Default::default(),
             mouse_flick_enabled: false,
             right_drag_grid: None,
             right_drag_image: None,
