@@ -394,7 +394,9 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
             let suffix = format!(
                 "{}{}",
                 a.context().description(),
-                status.map(|s| format!(" / {s}")).unwrap_or_default()
+                status
+                    .map(|s| format!(" / {}", s.label()))
+                    .unwrap_or_default()
             );
             let response = table_row(
                 ui,
@@ -403,7 +405,9 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
                     "キーに追加: {} / {}{}",
                     a.context().description(),
                     crate::keymap::compact_key_action_label(a),
-                    status.map(|s| format!(" / {s}")).unwrap_or_default()
+                    status
+                        .map(|s| format!(" / {}", s.label()))
+                        .unwrap_or_default()
                 ),
                 false,
                 index % 2 == 1,
@@ -414,9 +418,13 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
                 ],
             );
             if response
-                .on_hover_text(format!("{} / {}", a.description(), status.unwrap_or("")))
+                .on_hover_text(format!(
+                    "{} / {}",
+                    a.description(),
+                    status.map_or("", |s| s.label())
+                ))
                 .clicked()
-                && status != Some("割り当て済み")
+                && status != Some(key_status::CandidateState::Assigned)
             {
                 selected = Some(a);
             }

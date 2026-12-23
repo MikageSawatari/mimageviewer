@@ -673,12 +673,6 @@ const FIXED_LITERALS: &[(&str, &str, &str, usize)] = &[
     ),
     (
         "src/ui_dialogs/preferences/operation_customize/controls.rs",
-        r####""例: F11 / Numpad9""####,
-        "割り当て文法の設定例",
-        1,
-    ),
-    (
-        "src/ui_dialogs/preferences/operation_customize/controls.rs",
         r####""PageUp""####,
         "キーボード図のキー寸法分類用の名前。操作案内ではない",
         1,

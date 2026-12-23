@@ -1581,6 +1581,7 @@ pub(crate) fn right_drag_mode_combo(
     if context.ring_context().is_none() && mode == RightDragMode::RingShortcut {
         mode = RightDragMode::Disabled;
     }
+    let displayed_mode = mode.clone();
     let response = egui::ComboBox::from_id_salt(("right_drag_mode", context))
         .width(220.0)
         .selected_text(mode.label())
@@ -1612,7 +1613,9 @@ pub(crate) fn right_drag_mode_combo(
     crate::ui_helpers::set_accessibility_label_with(&response, || {
         format!("{} / 右ドラッグ", super::drag_context_label(context))
     });
-    settings.set_right_drag_mode(context, mode);
+    if mode != displayed_mode {
+        settings.set_right_drag_mode(context, mode);
+    }
 }
 
 pub(crate) fn viewer_short_right_click_combo(
@@ -1623,6 +1626,7 @@ pub(crate) fn viewer_short_right_click_combo(
     let Some(mut action) = settings.viewer_short_right_click_action(context) else {
         return;
     };
+    let displayed_action = action.clone();
     let response = egui::ComboBox::from_id_salt(("viewer_short_right_click", context))
         .width(230.0)
         .selected_text(action.label())
@@ -1640,7 +1644,9 @@ pub(crate) fn viewer_short_right_click_combo(
     crate::ui_helpers::set_accessibility_label_with(&response, || {
         format!("{} / 右クリック短押し", super::drag_context_label(context))
     });
-    settings.set_viewer_short_right_click_action(context, action);
+    if action != displayed_action {
+        settings.set_viewer_short_right_click_action(context, action);
+    }
 }
 
 pub(crate) fn gamepad_layout_preview(ui: &mut egui::Ui, context: RingShortcutContext) {

@@ -2136,7 +2136,11 @@ fn painted_row_stride_last_row_and_header_alignment() {
                 state.3 = row_step(ui);
                 egui::ScrollArea::vertical()
                     .max_height(180.0)
-                    .vertical_scroll_offset(if state.0 { 100000.0 } else { 0.0 })
+                    .vertical_scroll_offset(if state.0 {
+                        (row_step(ui) * 100.0 - ui.spacing().item_spacing.y - 180.0).max(0.0)
+                    } else {
+                        0.0
+                    })
                     .show_rows(ui, ROW_HEIGHT, 100, |ui, range| {
                         for i in range {
                             let response = table_row(
@@ -2319,7 +2323,7 @@ fn confirmation_heading_change_and_actions_are_visible_at_both_sizes() {
 }
 
 #[test]
-fn clear_restores_every_operation_filter() {
+fn clear_empties_only_the_search_texts() {
     use egui_kittest::kittest::Queryable;
     let mut s = state();
     s.command_filter = "コピー".into();
@@ -2342,8 +2346,156 @@ fn clear_restores_every_operation_filter() {
     h.run();
     assert!(h.state().command_filter.is_empty());
     assert!(h.state().command_key_filter.is_empty());
-    assert!(h.state().operation_view.filter_screen.is_none());
-    assert!(h.state().operation_view.category.is_empty());
-    assert_eq!(h.state().operation_view.input_filter, 0);
-    assert!(h.state().command_assignment_filter == CommandAssignmentFilter::All);
+    assert_eq!(h.state().operation_view.filter_screen, Some(Screen::Grid));
+    assert_eq!(h.state().operation_view.category, "ファイル");
+    assert_eq!(h.state().operation_view.input_filter, 2);
+    assert!(h.state().command_assignment_filter == CommandAssignmentFilter::Assigned);
+}
+
+#[test]
+fn drawing_each_tab_preserves_settings_and_cancel_closes_without_discard() {
+    use egui_kittest::kittest::Queryable;
+    for legacy_ring_enabled in [false, true] {
+        let mut settings = Settings::default();
+        if legacy_ring_enabled {
+            // Exercise legacy inheritance as well as the unconfigured defaults.
+            let ring = &mut settings.ring_shortcuts;
+            ring.mouse_flick_enabled = true;
+            ring.right_drag_grid = None;
+            ring.right_drag_image = None;
+            ring.right_drag_video = None;
+            ring.right_drag_edit = None;
+        }
+        for tab in [
+            OperationCustomizeTab::Commands,
+            OperationCustomizeTab::Input,
+            OperationCustomizeTab::Settings,
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            *app.settings = settings.clone();
+            app.show_operation_customize = true;
+            let before = serde_json::to_value(&settings).unwrap();
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1093.0, 850.0))
+                .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+            h.run();
+            h.get_by_label(tab.label()).click();
+            h.run();
+            let s = h.state().operation_customize_state.as_ref().unwrap();
+            assert_eq!(s.operation_tab, tab);
+            assert_eq!(
+                serde_json::to_value(&s.settings).unwrap(),
+                before,
+                "{tab:?}"
+            );
+            assert_eq!(serde_json::to_value(&h.state().settings).unwrap(), before);
+            h.get_by_label("キャンセル").click();
+            h.run();
+            assert!(!h.state().show_operation_customize, "{tab:?}");
+            assert!(!h.state().show_operation_customize_discard_confirm);
+            assert!(h.state().operation_customize_state.is_none());
+            assert_eq!(serde_json::to_value(&h.state().settings).unwrap(), before);
+        }
+    }
+}
+
+#[test]
+fn revealing_last_operation_settles_and_keeps_the_last_row_visible() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = actual_dialog!();
+    let name = {
+        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+        let rows = by_operation::build(s);
+        let row = rows.last().unwrap();
+        let context = match &row.target {
+            controls::OperationOverviewTarget::Key(k) => k.context().description(),
+            controls::OperationOverviewTarget::Ring { context, .. } => context.label(),
+        };
+        let name = format!("操作を選ぶ: {} / {}", context, row.label);
+        by_operation::select_targets(s, &row.target);
+        s.operation_view.selected = Some(row.target.clone());
+        s.operation_view.reveal_selected = true;
+        name
+    };
+    // run() fails if the offset keeps requesting immediate repaints.
+    h.run();
+    assert!(
+        !h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_view
+            .reveal_selected
+    );
+    h.get_by_label(&name).click();
+    h.run();
+    assert!(
+        h.ctx
+            .content_rect()
+            .contains_rect(h.get_by_label(&name).rect())
+    );
+}
+
+#[test]
+fn hidden_selection_consumes_reveal_and_leaves_the_list_scrollable() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut h = actual_dialog!();
+    {
+        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+        let target = controls::OperationOverviewTarget::Key(KeyAction::GlobalOpenFolder);
+        by_operation::select_targets(s, &target);
+        s.operation_view.selected = Some(target);
+        s.command_filter = "スクリプト".into();
+        s.operation_view.reveal_selected = true;
+    }
+    h.run_steps(1);
+    assert!(
+        !h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_view
+            .reveal_selected
+    );
+    h.run();
+    assert!(
+        h.query_by_label(&format!(
+            "操作を選ぶ: {} / {}",
+            KeyAction::GlobalOpenFolder.context().description(),
+            crate::keymap::compact_key_action_label(KeyAction::GlobalOpenFolder)
+        ))
+        .is_none()
+    );
+    let first = h.query_all_by_label_contains("操作を選ぶ:").next().unwrap();
+    let first_label = first.accesskit_node().label().unwrap().to_owned();
+    let point = first.rect().center();
+    h.hover_at(point);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -180.0),
+        modifiers: Default::default(),
+    });
+    h.run();
+    let after = h.query_all_by_label_contains("操作を選ぶ:").next().unwrap();
+    assert_ne!(after.accesskit_node().label().unwrap(), first_label);
+    assert!(
+        !h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_view
+            .reveal_selected
+    );
+    assert_eq!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_view
+            .selected,
+        Some(controls::OperationOverviewTarget::Key(
+            KeyAction::GlobalOpenFolder
+        ))
+    );
 }

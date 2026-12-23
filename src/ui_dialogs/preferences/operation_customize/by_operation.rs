@@ -259,26 +259,29 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
             )
         },
     );
+    let list_height = (ui.available_height()
+        - if state.operation_view.selected.is_some() {
+            240.0
+        } else {
+            0.0
+        })
+    .max(64.0);
     let scroll = egui::ScrollArea::vertical()
         .id_salt("operation_virtual_rows")
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-        .max_height(
-            (ui.available_height()
-                - if state.operation_view.selected.is_some() {
-                    240.0
-                } else {
-                    0.0
-                })
-            .max(56.0),
-        );
-    let scroll = if state.operation_view.reveal_selected {
-        scroll.vertical_scroll_offset(
-            visible
-                .iter()
-                .position(|r| state.operation_view.selected.as_ref() == Some(&r.target))
-                .unwrap_or(0) as f32
-                * row_step(ui),
-        )
+        .max_height(list_height);
+    // Consume the request even when filtering hides the selection. Only this
+    // frame owns the explicit offset; subsequent frames belong to the user.
+    let reveal = std::mem::take(&mut state.operation_view.reveal_selected);
+    let scroll = if reveal
+        && let Some(index) = visible
+            .iter()
+            .position(|r| state.operation_view.selected.as_ref() == Some(&r.target))
+    {
+        let content_height =
+            (visible.len() as f32 * row_step(ui) - ui.spacing().item_spacing.y).max(0.0);
+        let max_offset = (content_height - list_height).max(0.0);
+        scroll.vertical_scroll_offset((index as f32 * row_step(ui)).min(max_offset))
     } else {
         scroll
     };
@@ -329,12 +332,6 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                     Cell::new(&ring, 0.18),
                 ],
             );
-            if state.operation_view.reveal_selected
-                && state.operation_view.selected.as_ref() == Some(&r.target)
-            {
-                response.scroll_to_me(Some(egui::Align::Center));
-                state.operation_view.reveal_selected = false;
-            }
             let clicked = response.clicked();
             let hover = match &r.target {
                 Target::Key(k) => controls::key_action_detail_label(*k),
@@ -446,10 +443,6 @@ pub(in crate::ui_dialogs::preferences) fn filters(ui: &mut egui::Ui, state: &mut
         {
             state.command_filter.clear();
             state.command_key_filter.clear();
-            state.operation_view.filter_screen = None;
-            state.operation_view.category.clear();
-            state.operation_view.input_filter = 0;
-            state.command_assignment_filter = CommandAssignmentFilter::All;
         }
     });
     ui.horizontal_top(|ui| {

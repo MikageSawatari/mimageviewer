@@ -83,17 +83,30 @@ pub(super) fn draw_notices(
         });
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CandidateState {
+    Assigned,
+    NeedsReplacement,
+}
+impl CandidateState {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Assigned => "割り当て済み",
+            Self::NeedsReplacement => "置き換えが必要",
+        }
+    }
+}
 pub(super) fn candidate_state(
     keymap: &Keymap,
     action: KeyAction,
     chord: Option<Chord>,
-) -> Option<&'static str> {
+) -> Option<CandidateState> {
     let chord = chord?;
     let values = keymap.effective_chords(action);
     if values.contains(&chord) {
-        Some("割り当て済み")
+        Some(CandidateState::Assigned)
     } else if values.len() >= 3 {
-        Some("置き換えが必要")
+        Some(CandidateState::NeedsReplacement)
     } else {
         None
     }

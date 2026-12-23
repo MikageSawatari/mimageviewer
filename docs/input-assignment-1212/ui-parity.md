@@ -125,12 +125,36 @@
 - 既存19定義に重なりの場面を1つ追加して20定義とし、見本の状態を新しい配置で描く。
   cargoの検査・ビルド・画像生成・実機は今回の指示で実行しない。
 
+## 描画不変・クリア・位置合わせの修正
+
+- 動きの設定の右ドラッグ・右クリック短押しは、表示用の値から利用者が別の値を選んだ場合だけ書き込む。
+  ガイド表示、左クリック、動画ホイールと秒数、ゲームパッド、共有・初期値の部品も確認し、
+  チェック・選択・押下のない描画では設定を書き換えない。秒数は既存の範囲外値を描画時に丸めない。
+  `drawing_each_tab_preserves_settings_and_cancel_closes_without_discard` は既定と旧リング有効・右ドラッグ4か所未設定の
+  2状態で、3タブそれぞれの設定JSON不変と、未編集キャンセルが捨てる確認なしで閉じることを検査する。
+  `bulk_reset_requires_confirmation_and_cancel_does_not_edit` は変更していない。
+- クリアは検索・キーの文字だけを消す。前の「チェックも戻す仕様に変更済み」という記述は誤りだったため訂正した。
+  `clear_restores_every_operation_filter` は `clear_empties_only_the_search_texts` に改名し、
+  画面・分類・入力・割り当てありを保つ検査に直した。
+- 一覧への位置合わせは要求をそのフレームで消費し、選択行が絞り込みで隠れていても要求を残さない。
+  表示領域はScrollAreaの最小64とそろえ、行高・間隔・件数から求めた末尾以内へオフセットを制限する。
+  行からの重複する `scroll_to_me` は削除した。
+  `revealing_last_operation_settles_and_keeps_the_last_row_visible` と
+  `hidden_selection_consumes_reveal_and_leaves_the_list_scrollable` で実ダイアログの収束・末尾・ホイールを検査する。
+  `painted_row_stride_last_row_and_header_alignment` は範囲外の固定値を末尾の位置へ変え、行間隔・末尾の選択・列のそろいの検査を残す。
+- キー候補の状態は `CandidateState::Assigned` / `NeedsReplacement` とし、文言は `label()` で取得する。
+  クリックの判定は型で行い、既存の候補3通りの実画面検査を維持する。
+- キー文字列検査の許可は、消えた案内「例: F11 / Numpad9」の1項目だけ削除した。
+  今回の製品コードには固定キー名の文字列を追加していない。
+- この修正のテスト実行・コンパイル・PNG生成は未実施。cargoは全編集後のfmt1回だけとする。
+
 ## 画像確認後の修正 (fixB-3)
 
 - 行と見出しは同じ列計算とpainter描画を使う。Ui::putを使わず、行送りは行高とitem spacingの和。
   一覧のキーは個別の枠、画面未指定では操作名の横に場所を示す。
 - 編集は全幅の3列を明示配置する。値と×を折り返しの単位にし、題・場所・キーの既定への復帰を上に置く。
-  クリアは検索・キー・画面・分類・入力・割り当てありのすべてを戻す。
+  クリアはリリース版と同じく検索・キーの文字だけを消し、画面・分類・入力・割り当てありは残す。
+  「重なりだけ表示」「相手を開く」は別の操作で、引き続きすべての絞り込みを外す。
 - 確認は両タブで同じ部品に差し替える。変更表だけスクロールし、確定と取消は下に固定する。
   入力側では左枠を残して無効にし、右枠を確認だけにする。狭幅では入力の選択欄を無効にする。
 - 入力側は約250の左枠。画面の行と候補は左寄せ、左枠の短い値だけ右寄せ。
@@ -217,7 +241,7 @@ aは新しい製品経路での検査へ移行、bは同じ検査へ統合、c�
 | `command_assignment_filter_cache_rebuilds_only_after_filter_or_assignments_change` | a | current_catalog_order_and_cache_follow_assignments_without_losing_old_snapshot。フィルターはキャッシュ外で評価する |
 | `command_assignment_filter_keyboard_ignores_non_key_assignments` | a | real_dialog_assigned_checkbox_and_key_search_are_read_only + current_catalog_order_and_cache_follow_assignments_without_losing_old_snapshot |
 | `command_assignment_filter_checkbox_changes_overview_rows_without_editing_settings` | a | real_dialog_assigned_checkbox_and_key_search_are_read_only + current_catalog_order_and_cache_follow_assignments_without_losing_old_snapshot |
-| `command_assignment_filter_clear_preserves_checkbox_and_candidates_ignore_assignment_filter` | a | clear_restores_every_operation_filter + real_dialog_key_candidates_report_assigned_replace_and_free。クリアはチェックも戻す仕様に変更済み |
+| `command_assignment_filter_clear_preserves_checkbox_and_candidates_ignore_assignment_filter` | a | clear_empties_only_the_search_texts + real_dialog_key_candidates_report_assigned_replace_and_free。クリアは検索・キーの文字だけを消し、画面・分類・入力・割り当てありを維持する |
 | `hover811_rows_match_original_overview_and_list_for_all_contexts_and_filters` | a | current_catalog_projects_every_native_key_binding_and_all_input_sources + real_dialog_assigned_checkbox_and_key_search_are_read_only（旧計算との比較を廃止） |
 | `hover811_rows_rebuild_for_each_input_and_preserve_mid_frame_snapshot` | a | current_catalog_order_and_cache_follow_assignments_without_losing_old_snapshot。フィルターはキャッシュ外で評価する |
 | `hover811_width_reuses_and_tracks_actual_font_selection_spacing_and_alignment` | c | 削除した旧列幅キャッシュ/スタンプ固有。新描画の文字幅はcurrent_key_chips_keep_all_five_long_chords_on_one_line |
