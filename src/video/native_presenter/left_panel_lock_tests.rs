@@ -596,9 +596,15 @@ fn scrub_keeps_panels_1253_transient_and_other_suppressors_are_unchanged() {
     }
 }
 
+/// Unlike `draw`, accepts the whole-window HUD region used while a button is
+/// down or a dialog is open.
+fn scrub_keeps_panels_1253_draw(o: &mut NativeEguiOverlayState) {
+    let _ = touch_tap_1247_frame(o);
+}
+
 fn scrub_keeps_panels_1253_preview(o: &mut NativeEguiOverlayState, right: bool) -> egui::Rect {
     for _ in 0..3 {
-        draw(o);
+        scrub_keeps_panels_1253_draw(o);
     }
     let hit = o
         .egui_ctx
@@ -606,7 +612,7 @@ fn scrub_keeps_panels_1253_preview(o: &mut NativeEguiOverlayState, right: bool) 
         .unwrap()
         .rect;
     scrub_keeps_panels_1253_pointer(o, hit.center());
-    draw(o);
+    scrub_keeps_panels_1253_draw(o);
     let pos = egui::pos2(
         if right {
             hit.right() - 1.0
@@ -616,12 +622,25 @@ fn scrub_keeps_panels_1253_preview(o: &mut NativeEguiOverlayState, right: bool) 
         hit.center().y,
     );
     scrub_keeps_panels_1253_pointer(o, pos);
-    draw(o);
+    scrub_keeps_panels_1253_draw(o);
     o.last_drawn_preview_rect.expect("real preview at the edge")
 }
 
 fn scrub_keeps_panels_1253_layer(id: &str) -> egui::LayerId {
     egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(id))
+}
+
+/// Compares the paint order. The preview is painted outside the HUD Area rect,
+/// so `layer_id_at` cannot answer this.
+fn scrub_keeps_panels_1253_above(o: &NativeEguiOverlayState, front: &str, back: &str) -> bool {
+    let layers = o.egui_ctx.memory(|m| m.layer_ids().collect::<Vec<_>>());
+    let index = |id: &str| {
+        layers
+            .iter()
+            .position(|l| *l == scrub_keeps_panels_1253_layer(id))
+            .unwrap_or_else(|| panic!("{id} has no layer"))
+    };
+    index(front) > index(back)
 }
 
 #[test]
@@ -632,13 +651,13 @@ fn scrub_keeps_panels_1253_first_edge_frame_and_pressed_panel_layer_order() {
         for again in [false, true] {
             if again {
                 scrub_keeps_panels_1253_pointer(&mut o, egui::pos2(640.0, 200.0));
-                draw(&mut o);
+                scrub_keeps_panels_1253_draw(&mut o);
                 let panel = native_scroll_panel_rects(egui::vec2(1280.0, 720.0), HUD_BOTTOM_HEIGHT)
                     [usize::from(right)];
                 let pos = panel.min + egui::vec2(80.0, 100.0);
                 for down in [true, false] {
                     scrub_keeps_panels_1253_button(&mut o, pos, down);
-                    draw(&mut o);
+                    scrub_keeps_panels_1253_draw(&mut o);
                 }
             }
             // The tag picker is right-panel content, not a menu above it.
@@ -651,9 +670,14 @@ fn scrub_keeps_panels_1253_first_edge_frame_and_pressed_panel_layer_order() {
             let overlap = rect.intersect(panel);
             assert!(overlap.is_positive());
             // Inspect the first edge frame itself, without a settling draw.
-            assert_eq!(
-                o.egui_ctx.layer_id_at(overlap.center()),
-                Some(scrub_keeps_panels_1253_layer("native_video_seek_hud"))
+            let panel_id = if right {
+                "native_video_metadata_panel"
+            } else {
+                "native_video_jump_panel"
+            };
+            assert!(
+                scrub_keeps_panels_1253_above(&o, "native_video_seek_hud", panel_id),
+                "right={right} pressed={again}"
             );
         }
     }
@@ -662,6 +686,7 @@ fn scrub_keeps_panels_1253_first_edge_frame_and_pressed_panel_layer_order() {
 #[test]
 fn scrub_keeps_panels_1253_dialogs_and_menus_keep_layer_priority() {
     for menu in [
+        "none",
         "bookmark",
         "bulk",
         "help",
@@ -682,7 +707,21 @@ fn scrub_keeps_panels_1253_dialogs_and_menus_keep_layer_priority() {
         o.info_panel_locked = true;
         let preview = scrub_keeps_panels_1253_preview(&mut o, false);
         scrub_keeps_panels_1253_pointer(&mut o, preview.center());
+        // Settle a front-layer witness above the HUD while an open popup blocks the
+        // promotion. Raising both in one pass would keep their old order and hide a bug.
+        let witness = "scrub_1253_front_dialog_witness";
+        egui::Popup::open_id(&o.egui_ctx, egui::Id::unique("scrub_1253_combo"));
+        o.egui_ctx
+            .move_to_top(scrub_keeps_panels_1253_layer(witness));
+        scrub_keeps_panels_1253_draw(&mut o);
+        assert!(scrub_keeps_panels_1253_above(
+            &o,
+            witness,
+            "native_video_seek_hud"
+        ));
+        egui::Popup::close_all(&o.egui_ctx);
         match menu {
+            "none" => {}
             "bookmark" => {
                 o.bookmark_title_edit = Some(NativeBookmarkTitleEdit {
                     id: 1253,
@@ -748,20 +787,11 @@ fn scrub_keeps_panels_1253_dialogs_and_menus_keep_layer_priority() {
             }
             _ => unreachable!(),
         }
-        // A front-layer witness lets us detect HUD promotion even when a menu
-        // closes itself during this pass (e.g. its button moves into overflow).
-        let witness = scrub_keeps_panels_1253_layer("scrub_1253_front_dialog_witness");
-        o.egui_ctx.move_to_top(witness);
-        draw(&mut o);
-        let layers = o.egui_ctx.memory(|m| m.layer_ids().collect::<Vec<_>>());
-        let hud = layers
-            .iter()
-            .position(|l| *l == scrub_keeps_panels_1253_layer("native_video_seek_hud"))
-            .unwrap();
-        let front = layers.iter().position(|l| *l == witness).unwrap();
-        assert!(
-            hud < front,
-            "{menu}: HUD must not be promoted above dialog/menu"
+        scrub_keeps_panels_1253_draw(&mut o);
+        assert_eq!(
+            scrub_keeps_panels_1253_above(&o, witness, "native_video_seek_hud"),
+            menu != "none",
+            "{menu}: only a preview without a dialog/menu may raise the HUD"
         );
     }
 }
@@ -802,16 +832,34 @@ fn scrub_keeps_panels_1253_overlap_actions_and_image_click_routing() {
                         .center()
                 };
                 scrub_keeps_panels_1253_pointer(&mut o, pos);
-                draw(&mut o);
+                scrub_keeps_panels_1253_draw(&mut o);
                 let mut commands = Vec::new();
                 for down in [true, false] {
                     scrub_keeps_panels_1253_button(&mut o, pos, down);
                     if !together || !down {
                         commands.extend(touch_tap_1247_frame(&mut o));
+                        // A button can lie on the part of the preview outside the panel;
+                        // that part keeps its existing route.
+                        let panel =
+                            native_scroll_panel_rects(egui::vec2(1280.0, 720.0), HUD_BOTTOM_HEIGHT)
+                                [usize::from(right)];
                         assert!(
-                            o.input_routing().wants_pointer_input,
-                            "overlap click must not become an App video click"
+                            o.input_routing().wants_pointer_input || !panel.contains(pos),
+                            "right={right} together={together} {action} down={down}: \
+                             overlap click must not become an App video click"
                         );
+                        if action == "image" && down {
+                            assert!(
+                                o.egui_ctx
+                                    .read_response(egui::Id::unique((
+                                        "native_video_preview_panel_overlap",
+                                        usize::from(right)
+                                    )))
+                                    .unwrap()
+                                    .is_pointer_button_down_on(),
+                                "the preview owns the press, not the panel behind it"
+                            );
+                        }
                     }
                 }
                 assert_eq!(
@@ -844,7 +892,7 @@ fn scrub_keeps_panels_1253_overlap_actions_and_image_click_routing() {
     let mut o = fixture();
     o.left_panel_locked = false;
     for _ in 0..3 {
-        draw(&mut o);
+        scrub_keeps_panels_1253_draw(&mut o);
     }
     let hit = o
         .egui_ctx
@@ -852,10 +900,10 @@ fn scrub_keeps_panels_1253_overlap_actions_and_image_click_routing() {
         .unwrap()
         .rect;
     scrub_keeps_panels_1253_pointer(&mut o, hit.center());
-    draw(&mut o);
+    scrub_keeps_panels_1253_draw(&mut o);
     let pos = o.last_drawn_preview_rect.unwrap().center();
     scrub_keeps_panels_1253_pointer(&mut o, pos);
-    draw(&mut o);
+    scrub_keeps_panels_1253_draw(&mut o);
     assert!(!o.pointer_over_scroll_panel(pos));
     assert!(
         o.egui_ctx
@@ -871,7 +919,7 @@ fn scrub_keeps_panels_1253_overlap_actions_and_image_click_routing() {
             o.left_panel_locked = locked;
             o.info_panel_locked = locked;
             for _ in 0..3 {
-                draw(&mut o);
+                scrub_keeps_panels_1253_draw(&mut o);
             }
             let hit = o
                 .egui_ctx
@@ -879,10 +927,10 @@ fn scrub_keeps_panels_1253_overlap_actions_and_image_click_routing() {
                 .unwrap()
                 .rect;
             scrub_keeps_panels_1253_pointer(&mut o, hit.center());
-            draw(&mut o);
+            scrub_keeps_panels_1253_draw(&mut o);
             let pos = o.last_drawn_preview_rect.unwrap().center();
             scrub_keeps_panels_1253_pointer(&mut o, pos);
-            draw(&mut o);
+            scrub_keeps_panels_1253_draw(&mut o);
             for down in [true, false] {
                 scrub_keeps_panels_1253_button(&mut o, pos, down);
                 if !together || !down {
@@ -950,7 +998,7 @@ fn scrub_keeps_panels_1253_wheel_preview_and_strip_use_existing_route() {
             format!("{:?}", o.pending_overlay_commands),
             format!("{:?}", unlocked.pending_overlay_commands)
         );
-        draw(&mut o);
+        scrub_keeps_panels_1253_draw(&mut o);
         assert_eq!(
             offsets(&o),
             before,
@@ -962,12 +1010,12 @@ fn scrub_keeps_panels_1253_wheel_preview_and_strip_use_existing_route() {
         assert!(o.pointer_over_scroll_panel(outside));
         scrub_keeps_panels_1253_pointer(&mut o, outside);
         for _ in 0..3 {
-            draw(&mut o);
+            scrub_keeps_panels_1253_draw(&mut o);
         }
         let before = offsets(&o);
         o.push_native_wheel_event(wheel(outside));
         for _ in 0..4 {
-            draw(&mut o);
+            scrub_keeps_panels_1253_draw(&mut o);
         }
         assert!(
             offsets(&o) > before,
@@ -977,15 +1025,28 @@ fn scrub_keeps_panels_1253_wheel_preview_and_strip_use_existing_route() {
     let mut o = strip_fixture();
     o.left_panel_locked = true;
     for _ in 0..3 {
-        draw(&mut o);
+        scrub_keeps_panels_1253_draw(&mut o);
     }
     let strip = o.seek_strip_layout(egui::vec2(1280.0, 720.0)).rect;
+    let panel = native_scroll_panel_rects(egui::vec2(1280.0, 720.0), 0.0)[0];
+    let press_panel = |o: &mut NativeEguiOverlayState| {
+        for down in [true, false] {
+            scrub_keeps_panels_1253_button(o, panel.min + egui::vec2(80.0, 100.0), down);
+            scrub_keeps_panels_1253_draw(o);
+        }
+    };
+    press_panel(&mut o);
+    assert!(scrub_keeps_panels_1253_above(
+        &o,
+        "native_video_jump_panel",
+        "native_video_seek_strip"
+    ));
     scrub_keeps_panels_1253_pointer(&mut o, strip.center());
-    draw(&mut o);
+    scrub_keeps_panels_1253_draw(&mut o);
     for x in [strip.left() + 20.0, strip.right() - 20.0] {
         let pos = egui::pos2(x, strip.center().y);
         scrub_keeps_panels_1253_pointer(&mut o, pos);
-        draw(&mut o);
+        scrub_keeps_panels_1253_draw(&mut o);
         assert!(o.last_drawn_preview_rect.is_some());
         assert!(!o.pointer_over_scroll_panel(pos));
         o.push_native_wheel_event(wheel(pos));
@@ -996,21 +1057,27 @@ fn scrub_keeps_panels_1253_wheel_preview_and_strip_use_existing_route() {
                 .any(|c| matches!(c, NativeOverlayCommand::StepSeekStripRange { .. }))
         );
     }
-    // Once preview ends, the last pressed Area owns the strip/panel overlap.
+    // Once the preview ends, the panel is in front again without pressing it.
     scrub_keeps_panels_1253_pointer(&mut o, egui::pos2(640.0, 200.0));
-    draw(&mut o);
-    let panel = native_scroll_panel_rects(egui::vec2(1280.0, 720.0), 0.0)[0];
-    let pos = panel.min + egui::vec2(80.0, 100.0);
-    for down in [true, false] {
-        scrub_keeps_panels_1253_button(&mut o, pos, down);
-        draw(&mut o);
-    }
+    scrub_keeps_panels_1253_draw(&mut o);
+    assert!(o.last_drawn_preview_rect.is_none());
     let overlap = panel.intersect(strip).center();
-    assert_ne!(
-        o.egui_ctx.layer_id_at(overlap),
-        Some(scrub_keeps_panels_1253_layer("native_video_seek_strip"))
-    );
-    assert!(o.pointer_over_scroll_panel(overlap));
+    let panel_owns_overlap = |o: &NativeEguiOverlayState| {
+        scrub_keeps_panels_1253_above(o, "native_video_jump_panel", "native_video_seek_strip")
+            && o.pointer_over_scroll_panel(overlap)
+    };
+    assert!(panel_owns_overlap(&o));
+    // A menu open when the preview ends only delays that until it closes.
+    scrub_keeps_panels_1253_pointer(&mut o, strip.center());
+    scrub_keeps_panels_1253_draw(&mut o);
+    assert!(!panel_owns_overlap(&o));
+    egui::Popup::open_id(&o.egui_ctx, egui::Id::unique("scrub_1253_combo"));
+    scrub_keeps_panels_1253_pointer(&mut o, egui::pos2(640.0, 200.0));
+    scrub_keeps_panels_1253_draw(&mut o);
+    assert!(!panel_owns_overlap(&o));
+    egui::Popup::close_all(&o.egui_ctx);
+    scrub_keeps_panels_1253_draw(&mut o);
+    assert!(panel_owns_overlap(&o));
 }
 
 #[test]
@@ -2114,8 +2181,8 @@ fn left_panel_lock_native_seek_hover_keeps_drawn_reach_until_next_frame() {
         overlay.hover_preview_target_secs.is_none(),
         "seek widget ended preview in this draw"
     );
-    assert!(overlay.drawn_panel_reach.bars[0].is_some());
-    assert!(overlay.drawn_panel_reach.handles[0].is_some());
+    assert_eq!(overlay.drawn_panel_reach.bars, [None; 2]);
+    assert_eq!(overlay.drawn_panel_reach.handles, [None; 2]);
     assert_reach_hud_matches_draw(&overlay);
     crate::egui_output::discard_headless_output(output.full_output);
     draw(&mut overlay);

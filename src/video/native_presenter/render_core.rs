@@ -3207,6 +3207,9 @@ struct NativeEguiOverlayState {
     /// 描画 rect (= `target_secs` 起点) とずれて「サムネ画像は固定なのに枠だけ動く」症状になる。
     /// `None` ならサムネ非表示。
     last_drawn_preview_rect: Option<egui::Rect>,
+    /// The seek preview raised the HUD layers above the locked panels (§1.1253).
+    /// Cleared when the panels are put back in front after the preview.
+    preview_raised_over_panels: bool,
     /// 実機修正 (2026-05-12 A): 直近 egui run で描画した VST3 設定パネルの actual rect。
     /// パネルは `egui::Area::movable(true)` でドラッグ可能なので、デフォルト位置 (=
     /// `native_vst3_panel_rect`) からドラッグでずれた場合、region をその実位置に追従させる。
@@ -12517,6 +12520,7 @@ impl NativeEguiOverlayState {
             hover_preview_anchor_x: None,
             hover_preview_pinned: false,
             last_drawn_preview_rect: None,
+            preview_raised_over_panels: false,
             last_drawn_vst3_panel_rect: None,
             last_emitted_vst3_panel_pos: None,
             last_drawn_toast_rect: None,
@@ -17860,10 +17864,11 @@ impl NativeEguiOverlayState {
             // Use this pass's actual preview, including its first visible frame.
             // Keep every dialog/list/menu above the HUD; do not reorder a hidden strip.
             // The tag picker is drawn inside the right panel, so the preview still covers it.
-            if last_drawn_preview_rect.is_some()
-                && !preview_front_blocked_before_draw
+            let preview_over_locked_panel = last_drawn_preview_rect.is_some()
                 && (0..2)
-                    .any(|side| side_panel_frame.reserved[side] && side_panel_frame.visible[side])
+                    .any(|side| side_panel_frame.reserved[side] && side_panel_frame.visible[side]);
+            if (preview_over_locked_panel || self.preview_raised_over_panels)
+                && !preview_front_blocked_before_draw
                 && bookmark_title_edit.is_none()
                 && bulk_bookmark_dialog.is_none()
                 && !shortcut_help_open
@@ -17883,16 +17888,26 @@ impl NativeEguiOverlayState {
                 && !normalize_scanning
                 && !egui::Popup::is_any_open(ctx)
             {
-                if seek_strip_visible {
+                // A panel that hid during the preview used to reappear in front. A locked
+                // panel stays, so put it back in front once the preview is gone.
+                self.preview_raised_over_panels = preview_over_locked_panel;
+                let raise = if preview_over_locked_panel {
+                    [
+                        (seek_strip_visible, "native_video_seek_strip"),
+                        (true, "native_video_seek_hud"),
+                    ]
+                } else {
+                    [
+                        (side_panel_frame.visible[0], "native_video_jump_panel"),
+                        (side_panel_frame.visible[1], "native_video_metadata_panel"),
+                    ]
+                };
+                for (_, id) in raise.into_iter().filter(|(visible, _)| *visible) {
                     ctx.move_to_top(egui::LayerId::new(
                         egui::Order::Foreground,
-                        egui::Id::unique("native_video_seek_strip"),
+                        egui::Id::unique(id),
                     ));
                 }
-                ctx.move_to_top(egui::LayerId::new(
-                    egui::Order::Foreground,
-                    egui::Id::unique("native_video_seek_hud"),
-                ));
             }
             if let Some(snapshot) = &display_color_snapshot {
                 let mut free = full_rect;

@@ -10402,7 +10402,6 @@ PNG の生成・比較とサブ PC2 の実機確認も未実施。Rust の整形
 - `left_panel_lock_native_visibility_and_reservation_share_draw_snapshot`: 見本の開始後も左固定の可視・予約を保つ。
 - `left_panel_lock_native_gate_matrix`: 見本を固定欄の抑止条件から外す。他の抑止条件は維持。
 - `left_panel_lock_native_frame_resolves_both_sides_before_resize_dpi_and_preview`: 狭い窓で右固定の可視・予約を見本中も保つ。
-- `left_panel_lock_native_seek_hover_keeps_drawn_reach_until_next_frame`: 見本終了フレームも右の予約が残るので、反対側の呼び出し口を保つ。
 - `left_panel_lock_native_toast_stays_above_reappearing_and_pressed_panel`: 欄の再出現を作る条件を見本からヘルプへ替える。通知の前後とクリックの期待は変えない。
 
 追加テストは `src/video/native_presenter/left_panel_lock_tests.rs` の `scrub_keeps_panels_1253_*`。
