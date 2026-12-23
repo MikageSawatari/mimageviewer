@@ -1494,8 +1494,16 @@ Esc/viewport close と dialog 自身の×、主一覧と履歴の保持、二重
 本文ありの主/別窓 modal の回帰を追加した。worker transport と段階だけを固定し、
 実際の要求 owner と既存の終端を使う。描画回数は Window の source label を数え、
 loading canvas のパス表示では成功しない形にした。
-利用者の指示で cargo（fmt を含む）・製品起動・ビルド・テスト実行は行っていない。
-コンパイル、RED/GREEN、実機、独立レビューは未確認。
+メインの入力の持ち主も検査する。変換の窓が描かれる viewport と `modal_dialog_block_reason()` の
+`archive_convert` が同時に成り立ち、終わると両方なくなること、別ウィンドウが書庫・EPUB・PDF password の
+どの窓を持つときも、メインの矢印キー・ダブルクリックで開く操作・新しい open が同じように止まることを見る。
+メインの入力の規則は変えていない。
+
+直す前の版の実機の観測（サブ PC2、2026-12-24、master `2e8a711ad` の exe）: 「複数ウィンドウ」で
+未変換の 7z を開くと、確認・変換中・エラーの窓は別ウィンドウにもメインにも出ず「読込中...」のまま。
+Esc と × で閉じられた。その間もメインの1回クリックの選択は効き、ダブルクリックと矢印キーは効かなかった。
+ログは `all keyboard input is now held by a dialog: archive_convert`。パスワードの窓は試していない。
+直した版のテスト・実機・独立レビューは未確認。
 関連 nextest filter は `test(section1259) | test(section1078) | test(section1463) | test(section1936)`。
 
 ### 2026-12-23: §1.1247 動画タッチ中の静止マウス通知 (実機未確認・レビュー待ち)

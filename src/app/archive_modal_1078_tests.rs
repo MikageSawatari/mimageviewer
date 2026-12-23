@@ -144,6 +144,8 @@ mod section1259 {
         fn assert_owner(&self, app: &mut App, owner: egui::ViewportId) {
             self.frame(app); // establish Window geometry
             let root = self.frame(app);
+            // The dialog that holds the keyboard must be the one painted in `owner` below.
+            assert_eq!(app.modal_dialog_block_reason(), Some("archive_convert"));
             // The loading canvas also displays the full path. Count only the dialog's
             // source label, so a placeholder cannot make the pre-fix code pass.
             let count = |paint: &Paint| {
@@ -349,6 +351,8 @@ mod section1259 {
                 assert!(cancel.load(Ordering::Relaxed));
                 assert!(app.archive_convert.is_none());
                 assert!(!app.document_open_modal_admission_blocked());
+                assert_eq!(app.modal_dialog_block_reason(), None);
+                assert!(app.grid_open_from_click_allowed());
                 assert!(app.active_viewer_context_id().is_none());
                 assert!(app.active_detached_session.is_none());
                 assert!(!app.detached_grid_archive_open_owner_is_current(&owner));
@@ -399,6 +403,117 @@ mod section1259 {
             assert!(app.detached_grid_archive_open_owner_is_current(&owner));
             assert!(app.document_open_modal_admission_blocked());
             app.cancel_archive_convert_for_navigation("section1259_cleanup");
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// One ArrowRight through the ordinary main-grid handler, starting from the first item.
+    fn main_right_arrow_moves(app: &mut App) -> bool {
+        app.selected = Some(0);
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::ArrowRight,
+                physical_key: Some(egui::Key::ArrowRight),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        raw.viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .focused = Some(true);
+        ctx.begin_pass(raw);
+        assert!(app.handle_keyboard(&ctx).is_none());
+        ctx.end_pass().drop_without_applying_deltas();
+        app.selected != Some(0)
+    }
+
+    /// The main list must react the same way whichever document dialog a detached window owns.
+    #[test]
+    fn section1259_main_input_matches_epub_and_pdf_dialogs_in_a_detached_window() {
+        std::thread::spawn(|| {
+            for reason in ["archive_convert", "epub_convert", "pdf_password"] {
+                let _input_guard = crate::key_input::lock_test_input();
+                let mut app = setup_app_for_test();
+                let source = app.tmp.path().join("section1259.7z");
+                std::fs::write(&source, b"7z fixture").unwrap();
+                let other = app.tmp.path().join("section1259-other.7z");
+                std::fs::write(&other, b"7z fixture").unwrap();
+                grid(&mut app, source.clone());
+                app.items.push(GridItem::ConvertibleArchive {
+                    path: other,
+                    format: ArchiveFormat::SevenZ,
+                });
+                app.visible_indices = vec![0, 1];
+                app.thumbnails.push(ThumbnailState::Pending);
+                app.image_metas.push(None);
+                // Control: the same key moves the selection while no dialog is open.
+                assert_eq!(app.modal_dialog_block_reason(), None);
+                assert!(app.grid_open_from_click_allowed());
+                assert!(main_right_arrow_moves(&mut app), "{reason}: control");
+                app.selected = Some(0);
+
+                if reason == "archive_convert" {
+                    open(&mut app, &egui::Context::default());
+                } else {
+                    app.build_active_context_for_test(
+                        Some(1259),
+                        DetachedSource::Book,
+                        |viewer| {
+                            viewer.viewer_presentation = ViewerPresentation::DetachedWindow;
+                            if reason == "epub_convert" {
+                                let mut state =
+                                    crate::ui_dialogs::epub_convert::EpubConvertState::completed_for_test(
+                                        source.with_extension("epub"),
+                                        OpenRequestOwner::Navigation,
+                                        crate::epub_cache::PublishOutcome::Published,
+                                        viewer.top_level_grid_view.generation(),
+                                        viewer.smart_folder_transition_sequence,
+                                        StartupListIntent::ExplicitList,
+                                    );
+                                state.phase =
+                                    crate::ui_dialogs::epub_convert::EpubConvertPhase::Error(
+                                        "fixture error".into(),
+                                    );
+                                viewer.epub_convert = Some(state);
+                            } else {
+                                viewer.pdf_password_request = Some(PdfPasswordRequest::legacy(
+                                    source.with_extension("pdf"),
+                                ));
+                            }
+                        },
+                    );
+                    // The owner is the detached window, not the main list.
+                    assert!(app.epub_convert.is_none() && app.pdf_password_request.is_none());
+                }
+
+                assert_eq!(app.modal_dialog_block_reason(), Some(reason));
+                app.note_modal_block_transition();
+                assert_eq!(app.modal_block_reason_logged, Some(reason));
+                // A double click opens nothing, a new open is refused, and the arrow is held.
+                assert!(!app.grid_open_from_click_allowed(), "{reason}");
+                assert!(app.document_open_modal_admission_blocked(), "{reason}");
+                assert!(!main_right_arrow_moves(&mut app), "{reason}");
+
+                match reason {
+                    "archive_convert" => {
+                        app.cancel_archive_convert_for_navigation("section1259_release_input");
+                    }
+                    "epub_convert" => {
+                        app.with_active_viewer_context(|viewer| viewer.epub_convert = None)
+                            .unwrap();
+                    }
+                    _ => assert!(app.cancel_pdf_password_dialog_request()),
+                }
+                app.note_modal_block_transition();
+                assert_eq!(app.modal_block_reason_logged, None);
+                assert!(app.grid_open_from_click_allowed(), "{reason}");
+                assert!(main_right_arrow_moves(&mut app), "{reason}: released");
+            }
         })
         .join()
         .unwrap();
