@@ -4509,7 +4509,7 @@ impl App {
                         ),
                     );
                 });
-                super::measured_footer::MeasuredFooter::record_body(ui, output.inner_rect);
+                super::measured_footer::MeasuredFooter::record_body_end(&right_ui);
                 // ScrollArea clamps its output against the current content and viewport.
                 // Capture before any close path drops the draft; never associate a result
                 // list's offset with the page selected by a click inside that list.
@@ -4933,7 +4933,7 @@ impl App {
                     |ui| {
                         ui.set_max_size(panel_size);
                         ui.spacing_mut().scroll = pref_panel_scroll_style();
-                        let output = egui::ScrollArea::vertical()
+                        egui::ScrollArea::vertical()
                             .scroll_source(egui::scroll_area::ScrollSource {
                                 drag: egui::scroll_area::DragScroll::Always,
                                 ..Default::default()
@@ -4950,7 +4950,7 @@ impl App {
                                 footer_state_tests::body_input(ui, state, true);
                                 draw_operation_customize_page(ui, state, keyboard_capture_blocked);
                             });
-                        super::measured_footer::MeasuredFooter::record_body(ui, output.inner_rect);
+                        super::measured_footer::MeasuredFooter::record_body_end(ui);
                     },
                 );
 

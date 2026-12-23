@@ -30,6 +30,7 @@ impl MeasuredFooter {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn body_height(&self, ui: &egui::Ui) -> f32 {
         self.body_height_at_least(ui, 0.0)
     }
@@ -40,14 +41,20 @@ impl MeasuredFooter {
             .max(minimum)
     }
 
-    /// Observe the real viewport without introducing another UI or changing layout.
+    /// Observe the occupied body without introducing another UI or changing layout.
     pub(crate) fn observe<R>(
         ui: &mut egui::Ui,
         draw: impl FnOnce(&mut egui::Ui) -> egui::scroll_area::ScrollAreaOutput<R>,
     ) -> egui::scroll_area::ScrollAreaOutput<R> {
         let output = draw(ui);
-        Self::record_body(ui, output.inner_rect);
+        Self::record_body_end(ui);
         output
+    }
+
+    pub(crate) fn record_body_end(ui: &egui::Ui) {
+        let mut occupied = ui.min_rect();
+        occupied.max.y = ui.cursor().top() - ui.spacing().item_spacing.y;
+        Self::record_body(ui, occupied);
     }
 
     pub(crate) fn record_body(ui: &egui::Ui, rect: egui::Rect) {
@@ -95,6 +102,15 @@ impl MeasuredFooter {
 mod tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
+
+    pub(super) fn clear_geometry(ctx: &egui::Context) {
+        ctx.data_mut(|data| {
+            data.remove::<Vec<egui::Rect>>(egui::Id::new("measured_footer_bodies"));
+            data.remove::<(egui::Rect, egui::Rect, egui::Rect, f32)>(egui::Id::new(
+                "measured_footer_geometry",
+            ));
+        });
+    }
 
     fn assert_geometry(ctx: &egui::Context, settled: &mut Option<egui::Rect>, pass: usize) {
         let (parent, reserved, painted, body_bottom) = ctx
@@ -160,6 +176,7 @@ mod tests {
                     });
                 let mut settled = None;
                 for pass in 0..40 {
+                    clear_geometry(&harness.ctx);
                     harness.run_steps(1);
                     assert_geometry(&harness.ctx, &mut settled, pass);
                 }
@@ -196,6 +213,7 @@ mod tests {
                     );
                 let mut settled = None;
                 for pass in 0..40 {
+                    clear_geometry(&harness.ctx);
                     harness.run_steps(1);
                     assert_geometry(&harness.ctx, &mut settled, pass);
                 }
@@ -249,6 +267,7 @@ mod tests {
                     );
                 let mut settled: Option<egui::Rect> = None;
                 for pass in 0..40 {
+                    clear_geometry(&harness.ctx);
                     harness.run_steps(1);
                     let rect = harness
                         .ctx

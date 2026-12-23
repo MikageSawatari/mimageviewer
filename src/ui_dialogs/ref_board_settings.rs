@@ -280,9 +280,7 @@ impl crate::app::App {
                             || (keyboard_allowed
                                 && !child_owns_keys
                                 && (ok.clicked_with_keyboard_or_accessibility()
-                                    || (!ui.is_sizing_pass()
-                                        && enter
-                                        && (!child_focused || ok.has_focus()))));
+                                    || (enter && (!child_focused || ok.has_focus()))));
                         cancelled = ui.button("キャンセル").clicked();
                     });
                     (accept, cancelled)

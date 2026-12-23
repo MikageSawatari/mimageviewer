@@ -64,7 +64,10 @@ fn nonwrapping_footer_width_reaches_parent_and_stays_stable_for_forty_passes() {
             },
             Vec::new(),
         );
-    h.run_steps(40);
+    for _ in 0..40 {
+        super::tests::clear_geometry(&h.ctx);
+        h.run_steps(1);
+    }
     let widths = h.state();
     assert!(widths.len() >= 10);
     assert!(widths[8] >= 420.0);
