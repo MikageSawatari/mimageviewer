@@ -240,7 +240,8 @@ pub fn parse_json_with_screens(
     ignored_items += original_override_count.saturating_sub(ordered_overrides.len());
     bundle.keymap.overrides = ordered_overrides;
 
-    let original_ring = bundle.ring_shortcuts.clone();
+    let mut original_ring = bundle.ring_shortcuts.clone();
+    crate::assigned_route::canonicalize_assignments(&mut original_ring, opened);
     bundle.ring_shortcuts.sanitize_with_screens(opened);
     if original_ring != bundle.ring_shortcuts {
         let changed = structured_change_count(&original_ring, &bundle.ring_shortcuts).max(1);

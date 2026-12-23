@@ -11,7 +11,24 @@ fn opened() -> Vec<Screen> {
 }
 /// Frozen v6.5.0 reader: string IDs, original context allowlists, no screens field.
 /// Does not call the new parser, canonicalizer or route table.
-fn legacy_read(mut value: Value) -> Value {
+fn legacy_read(value: Value) -> Value {
+    legacy_try_read(value).unwrap()
+}
+fn legacy_try_read(mut value: Value) -> Result<Value, &'static str> {
+    let ids: Vec<String> = serde_json::from_str(IDS).unwrap();
+    let canonical = |value: &mut Value| -> Result<(), &'static str> {
+        let name = value
+            .as_str()
+            .ok_or("v6.5.0 requires string action IDs")?
+            .trim()
+            .to_ascii_lowercase();
+        *value = json!(if ids.contains(&name) {
+            name
+        } else {
+            "none".into()
+        });
+        Ok(())
+    };
     let valid: Value = serde_json::from_str(VALID).unwrap();
     value.as_object_mut().unwrap().remove("screens");
     for (profile, ctx, buttons) in [
@@ -27,15 +44,20 @@ fn legacy_read(mut value: Value) -> Value {
             if buttons {
                 for name in ["back", "forward", "middle"] {
                     if let Some(a) = p.get_mut(name) {
+                        canonical(a)?;
                         if !allowed.contains(a) {
                             *a = json!("none");
                         }
                     }
                 }
             } else if let Some(slots) = p.get_mut("slots").and_then(Value::as_array_mut) {
+                if slots.iter().any(|action| !action.is_string()) {
+                    return Err("v6.5.0 requires string action IDs");
+                }
                 slots.resize(8, json!("none"));
                 slots.truncate(8);
                 for a in slots {
+                    canonical(a)?;
                     if !allowed.contains(a) {
                         *a = json!("none");
                     }
@@ -54,14 +76,68 @@ fn legacy_read(mut value: Value) -> Value {
             .and_then(|p| p.get_mut("bindings"))
             .and_then(Value::as_array_mut)
         {
-            for row in rows {
+            for row in rows.iter_mut() {
+                if row.get("action").is_none() {
+                    row["action"] = json!("none");
+                }
+                canonical(&mut row["action"])?;
+                let mut pattern = Vec::new();
+                if let Some(raw) = row.get("pattern") {
+                    for direction in raw.as_array().ok_or("pattern must be an array")? {
+                        let name = direction
+                            .as_str()
+                            .ok_or("direction must be a string")?
+                            .trim()
+                            .to_ascii_lowercase();
+                        let d = match name.as_str() {
+                            "u" | "up" | "↑" | "上" => Some("up"),
+                            "d" | "down" | "↓" | "下" => Some("down"),
+                            "l" | "left" | "←" | "左" => Some("left"),
+                            "r" | "right" | "→" | "右" => Some("right"),
+                            _ => None,
+                        };
+                        if let Some(d) = d {
+                            if pattern.last() != Some(&json!(d)) {
+                                pattern.push(json!(d));
+                            }
+                        }
+                    }
+                }
+                row["pattern"] = json!(pattern);
                 if !valid[ctx].as_array().unwrap().contains(&row["action"]) {
                     row["action"] = json!("none");
                 }
             }
+            rows.retain(|row| {
+                row["pattern"]
+                    .as_array()
+                    .is_some_and(|p| !p.is_empty() && p.len() <= 4)
+            });
         }
     }
-    value
+    if let Some(pair) = value
+        .get("mouse_back_forward_action")
+        .and_then(Value::as_str)
+    {
+        let pair = pair.trim().to_ascii_lowercase();
+        let actions = match pair.as_str() {
+            "folder_history_prev_next" => Some(("grid_history_back", "grid_history_forward")),
+            "tree_folder_prev_next" => Some(("tree_folder_prev", "tree_folder_next")),
+            _ => None,
+        };
+        if let Some((back, forward)) = actions {
+            for name in [
+                "mouse_buttons_grid",
+                "mouse_buttons_image",
+                "mouse_buttons_video",
+            ] {
+                value[name] = json!({"back":back,"forward":forward,"middle":"none"});
+            }
+            value["mouse_nav_prompt_done"] = json!(true);
+        }
+        value["mouse_back_forward_action"] = json!("none");
+    }
+    Ok(value)
 }
 #[test]
 fn input_assignment_1212_shipped_ids_unknown_and_validity() {
@@ -361,7 +437,11 @@ fn input_assignment_1212_v650_fixtures_and_old_reader() {
     assert_eq!(imported.bundle.ring_shortcuts, b.ring_shortcuts);
     let mut old_bundle: Value = serde_json::from_str(&text).unwrap();
     old_bundle["ring_shortcuts"] = legacy_read(old_bundle["ring_shortcuts"].clone());
-    assert!(old_bundle["ring_shortcuts"].get("screens").is_none());
+    let mut expected = serde_json::to_value(&b).unwrap();
+    expected["ring_shortcuts"] = after;
+    expected["ring_shortcuts"]["mouse_buttons_image"]["back"] = json!("none");
+    expected["ring_shortcuts"]["mouse_buttons_image"]["forward"] = json!("none");
+    assert_eq!(old_bundle, expected);
 }
 
 #[test]
@@ -604,7 +684,6 @@ fn input_assignment_1212_canonical_preserves_every_destination() {
     }
     for (key, screen) in [
         (KeyAction::FsToggleMetadata, Screen::Video),
-        (KeyAction::FsPageOverviewToggle, Screen::Video),
         (KeyAction::ToggleDetachedViewerMode, Screen::Grid),
     ] {
         for input in AssignmentInput::all() {
@@ -712,6 +791,239 @@ fn input_assignment_1212_own_fields_inheritance_and_connections() {
                 )
                 .execution,
                 Err(Unavailable::Unknown)
+            );
+        }
+    }
+}
+
+#[test]
+fn input_assignment_1212_ring_only_inventory() {
+    let ids: Vec<String> = serde_json::from_str(IDS).unwrap();
+    let missing: std::collections::BTreeSet<_> = ids
+        .into_iter()
+        .filter(|id| {
+            let a = RingActionId::from_str(id).unwrap();
+            a != RingActionId::None && Screen::all().all(|s| row_key(&a, s).is_none())
+        })
+        .collect();
+    let expected = [
+        "minimize_window",
+        "close_main_window",
+        "quit_application",
+        "cycle_favorite",
+        "grid_toggle_snapshot_lock",
+        "grid_scroll_top",
+        "grid_scroll_bottom",
+        "image_zoom_mode",
+        "image_open_folder",
+    ]
+    .map(str::to_string)
+    .into_iter()
+    .collect();
+    assert_eq!(missing, expected);
+}
+#[test]
+fn input_assignment_1212_screens_reading_and_warning_compatibility() {
+    let baseline: Value = serde_json::from_str(SETTINGS).unwrap();
+    let mut plain: RingShortcutSettings = serde_json::from_value(baseline.clone()).unwrap();
+    plain.sanitize();
+    let base_bundle: Value = serde_json::from_str(SHARE).unwrap();
+    let base = crate::operation_customize_share::parse_json(SHARE).unwrap();
+    for screens in [
+        json!({"erase":{"back":"none"}}),
+        json!({"future":{"back":42}}),
+        json!({"erase":{"back":42}}),
+        json!(42),
+    ] {
+        let mut settings = baseline.clone();
+        settings["screens"] = screens.clone();
+        let mut full = serde_json::to_value(crate::settings::Settings::default()).unwrap();
+        full["ring_shortcuts"] = settings.clone();
+        let mut loaded: crate::settings::Settings = serde_json::from_value(full).unwrap();
+        loaded.ring_shortcuts.sanitize();
+        assert_eq!(loaded.ring_shortcuts, plain);
+        let mut parsed: RingShortcutSettings = serde_json::from_value(settings).unwrap();
+        parsed.sanitize();
+        assert_eq!(parsed, plain);
+        let mut bundle = base_bundle.clone();
+        bundle["ring_shortcuts"]["screens"] = screens;
+        let parsed = crate::operation_customize_share::parse_json(&bundle.to_string()).unwrap();
+        assert_eq!(parsed.bundle, base.bundle);
+        assert_eq!(parsed.ignored_items, base.ignored_items);
+        assert_eq!(parsed.warnings, base.warnings);
+    }
+    let mut mixed = baseline;
+    mixed["screens"] = json!({"erase":{"back":"none"},"text":{"back":42},"future":42});
+    let parsed: RingShortcutSettings = serde_json::from_value(mixed).unwrap();
+    assert_eq!(parsed.screens.len(), 1);
+    assert!(parsed.screens.contains_key("erase"));
+}
+#[test]
+fn input_assignment_1212_edit_common_and_alias_warnings() {
+    let mut bundle: Value = serde_json::from_str(SHARE).unwrap();
+    bundle["ring_shortcuts"]["mouse_gestures_edit"] =
+        json!({"bindings":[{"pattern":["up"],"action":"key:FsCopyImage"}]});
+    bundle["ring_shortcuts"]["mouse_buttons_grid"]["back"] = json!("key:GridMoveFirst");
+    let parsed =
+        crate::operation_customize_share::parse_json_with_screens(&bundle.to_string(), &opened())
+            .unwrap();
+    assert_eq!(parsed.ignored_items, 0);
+    assert!(
+        !parsed
+            .warnings
+            .iter()
+            .any(|s| s.contains("標準値へ置き換え"))
+    );
+    assert_eq!(
+        parsed.bundle.ring_shortcuts.mouse_gestures_edit.bindings[0].action,
+        RingActionId::ImageCopyToClipboard
+    );
+    assert_eq!(
+        parsed.bundle.ring_shortcuts.mouse_buttons_grid.back,
+        RingActionId::GridMoveFirst
+    );
+}
+#[test]
+fn input_assignment_1212_legacy_reader_types_and_normalization() {
+    for action in [json!(42), json!({"key":"VideoPlayPause"}), Value::Null] {
+        assert!(legacy_try_read(json!({"image":{"slots":[action.clone()]}})).is_err());
+        assert!(
+            legacy_try_read(
+                json!({"mouse_gestures_edit":{"bindings":[{"pattern":["up"],"action":action}]}})
+            )
+            .is_err()
+        );
+    }
+    let result=legacy_try_read(json!({"image":{"slots":[" IMAGE_HOME "]},"mouse_gestures_edit":{"bindings":[{"pattern":[" U ","up","bad","下"],"action":" COPY_FILES "},{"pattern":[],"action":"none"}]}})).unwrap();
+    assert_eq!(result["image"]["slots"][0], "image_home");
+    assert_eq!(
+        result["mouse_gestures_edit"]["bindings"],
+        json!([{"pattern":["up","down"],"action":"copy_files"}])
+    );
+}
+#[test]
+fn input_assignment_1212_key_inheritance_and_conditions() {
+    let open = opened();
+    for screen in Screen::all().filter(|s| s.is_added()) {
+        for key in [
+            KeyAction::HelpShowContextShortcuts,
+            KeyAction::ToggleAlwaysOnTop,
+            KeyAction::FsCopyImage,
+        ] {
+            assert_eq!(
+                inherited_route(
+                    &RingActionId::Key(key),
+                    screen,
+                    AssignmentInput::Gesture,
+                    &open
+                )
+                .execution,
+                Err(if screen.is_edit() {
+                    Unavailable::Editing
+                } else {
+                    Unavailable::PageOverview
+                })
+            );
+        }
+    }
+    assert_eq!(
+        inherited_route(
+            &RingActionId::ImagePageOverview,
+            Screen::Erase,
+            AssignmentInput::Gesture,
+            &open
+        )
+        .execution,
+        Err(Unavailable::Editing)
+    );
+    assert!(
+        inherited_route(
+            &RingActionId::ImagePageOverview,
+            Screen::Erase,
+            AssignmentInput::Gesture,
+            &open
+        )
+        .retain
+    );
+    assert_eq!(
+        assigned_route(
+            &RingActionId::Key(KeyAction::UndoLastAction),
+            Screen::Video,
+            AssignmentInput::Gesture,
+            &open
+        )
+        .execution
+        .unwrap()
+        .condition,
+        Condition::MusicOnly
+    );
+    for key in [
+        KeyAction::VideoTileMode,
+        KeyAction::VideoRotateCw,
+        KeyAction::VideoRotateCcw,
+        KeyAction::VideoSeekStripToggle,
+    ] {
+        assert_eq!(
+            assigned_route(
+                &RingActionId::Key(key),
+                Screen::Video,
+                AssignmentInput::Gesture,
+                &open
+            )
+            .execution
+            .unwrap()
+            .condition,
+            Condition::VideoOnly
+        );
+    }
+}
+
+#[test]
+fn input_assignment_1212_own_key_screens_and_new_aliases() {
+    assert_eq!(action_screens(KeyAction::GridScriptSlot1), &[Screen::Grid]);
+    assert_eq!(action_screens(KeyAction::FsCopyFiles), &[Screen::Image]);
+    assert_eq!(
+        action_screens(KeyAction::GridOpenFavorite1),
+        &[Screen::Grid]
+    );
+    for (key, id, screen) in [
+        (
+            KeyAction::GridMoveFirst,
+            RingActionId::GridMoveFirst,
+            Screen::Grid,
+        ),
+        (
+            KeyAction::GridMoveLast,
+            RingActionId::GridMoveLast,
+            Screen::Grid,
+        ),
+        (
+            KeyAction::GridHistoryBack,
+            RingActionId::GridHistoryBack,
+            Screen::Grid,
+        ),
+        (
+            KeyAction::GridHistoryForward,
+            RingActionId::GridHistoryForward,
+            Screen::Grid,
+        ),
+        (
+            KeyAction::FsJumpFirst,
+            RingActionId::ImageHome,
+            Screen::Image,
+        ),
+        (KeyAction::FsJumpLast, RingActionId::ImageEnd, Screen::Image),
+    ] {
+        for input in AssignmentInput::all() {
+            assert_eq!(canonical(RingActionId::Key(key), screen, input), id);
+        }
+        assert_eq!(row_key(&id, screen), Some(key));
+    }
+    for key in [KeyAction::FsJumpFirst, KeyAction::FsJumpLast] {
+        for input in AssignmentInput::all() {
+            assert_eq!(
+                canonical(RingActionId::Key(key), Screen::Video, input),
+                RingActionId::Key(key)
             );
         }
     }

@@ -171,6 +171,7 @@ impl Slot {
 }
 
 impl Slot {
+    #[cfg(test)]
     fn all() -> Vec<Self> {
         Self::all_with_screens(NEW_ASSIGNMENT_SCREENS)
     }
@@ -386,6 +387,7 @@ impl Slot {
         }
     }
 
+    #[cfg(test)]
     fn choices(self) -> Vec<OperationChoice> {
         self.choices_with_screens(NEW_ASSIGNMENT_SCREENS)
     }
@@ -508,6 +510,7 @@ impl Slot {
         }
     }
 
+    #[cfg(test)]
     fn assign(
         self,
         bundle: &mut OperationCustomizeBundle,
@@ -525,17 +528,12 @@ impl Slot {
             if opened.contains(&s) {
                 let mut binding_actions = Vec::new();
                 let inherit = value.as_str() == Some("inherit");
+                if inherit && !matches!(self, Self::Screen(..)) {
+                    return Err(bad("この欄には元の動作の指定はありません"));
+                }
                 if i == AssignmentInput::Gesture && !inherit {
-                    for entry in value
-                        .as_array()
-                        .ok_or_else(|| bad("ジェスチャーの並びを指定してください"))?
-                    {
-                        let pattern = entry
-                            .get("pattern")
-                            .and_then(Value::as_str)
-                            .and_then(parse_pattern)
-                            .ok_or_else(|| bad("不明なジェスチャーです"))?;
-                        let a = self.checked_action(&entry["action"], opened)?;
+                    for (pattern, action) in gesture_rows(value)? {
+                        let a = self.checked_action(&json!(action), opened)?;
                         binding_actions.push(MouseGestureBinding::new(pattern, a));
                     }
                 }
@@ -621,22 +619,12 @@ impl Slot {
                 } = action;
             }
             Self::Gesture(context) => {
-                let entries = value.as_array().ok_or_else(invalid)?;
                 let mut bindings = Vec::new();
-                for entry in entries {
-                    let object = entry.as_object().ok_or_else(invalid)?;
-                    if object.len() != 2 {
-                        return Err(invalid());
+                for (pattern, mut action) in gesture_rows(value).map_err(|_| invalid())? {
+                    if context == RightDragContext::EditMode && opened.iter().any(|s| s.is_edit()) {
+                        action = assigned_route::edit_common_action(action)
+                            .map_err(|r| bad(r.message()))?;
                     }
-                    let pattern = object
-                        .get("pattern")
-                        .and_then(Value::as_str)
-                        .and_then(parse_pattern)
-                        .ok_or_else(invalid)?;
-                    let action = object
-                        .get("action")
-                        .and_then(ring_action)
-                        .ok_or_else(invalid)?;
                     if !action.is_valid_for_right_drag_context(context) {
                         return Err(invalid());
                     }
@@ -698,6 +686,31 @@ impl Slot {
     }
 }
 
+fn gesture_rows(
+    value: &Value,
+) -> Result<Vec<(Vec<MouseGestureDirection>, RingActionId)>, AgentError> {
+    value
+        .as_array()
+        .ok_or_else(|| bad("ジェスチャーの並びを指定してください"))?
+        .iter()
+        .map(|entry| {
+            let object = entry
+                .as_object()
+                .filter(|o| o.len() == 2)
+                .ok_or_else(|| bad("ジェスチャーの行には pattern と action を指定してください"))?;
+            let pattern = object
+                .get("pattern")
+                .and_then(Value::as_str)
+                .and_then(parse_pattern)
+                .ok_or_else(|| bad("不明なジェスチャーです"))?;
+            let action = object
+                .get("action")
+                .and_then(ring_action)
+                .ok_or_else(|| bad("不明な操作です"))?;
+            Ok((pattern, action))
+        })
+        .collect()
+}
 fn ring_action(value: &Value) -> Option<RingActionId> {
     let text = value.as_str()?;
     RingActionId::from_str(text)
@@ -943,7 +956,10 @@ fn prepare_edits_with_screens(
             name: name.clone(),
             label: slot.label(),
             before: slot.value(before),
-            after: if slot.assignment().is_some_and(|(s, _)| opened.contains(&s)) {
+            after: if slot.assignment().is_some_and(|(s, _)| opened.contains(&s))
+                || (matches!(slot, Slot::Gesture(RightDragContext::EditMode))
+                    && opened.iter().any(|s| s.is_edit()))
+            {
                 slot.value(&validated)
             } else {
                 target
@@ -1359,6 +1375,66 @@ mod input_assignment_1212_agent {
         )
         .unwrap();
         assert!(prepare_edits_with_screens(&b, &edit, &open).is_err());
+    }
+    #[test]
+    fn input_assignment_1212_open_gesture_structure_and_edit_common() {
+        let open: Vec<_> = OperationScreenId::all().collect();
+        let before = OperationCustomizeBundle::defaults();
+        for slot in [
+            "gesture.image",
+            "gesture.grid",
+            "gesture.video",
+            "gesture.screen.erase",
+            "gesture.edit",
+        ] {
+            for value in [
+                json!([{"pattern":"U","action":"none","extra":true}]),
+                json!([{"pattern":"U"}]),
+                json!([42]),
+                json!({}),
+                json!(42),
+            ] {
+                let edit: OperationEdits =
+                    serde_json::from_value(json!({"inputs":{(slot):value}})).unwrap();
+                assert!(
+                    prepare_edits_with_screens(&before, &edit, &open).is_err(),
+                    "{slot}"
+                );
+            }
+        }
+        for slot in [
+            "gesture.image",
+            "gesture.grid",
+            "gesture.video",
+            "gesture.edit",
+        ] {
+            let edit: OperationEdits =
+                serde_json::from_value(json!({"inputs":{(slot):"inherit"}})).unwrap();
+            assert!(prepare_edits_with_screens(&before, &edit, &open).is_err());
+        }
+        let edit: OperationEdits = serde_json::from_value(
+            json!({"inputs":{"gesture.edit":[{"pattern":"U","action":"key:FsCopyImage"}]}}),
+        )
+        .unwrap();
+        let (after, result) = prepare_edits_with_screens(&before, &edit, &open).unwrap();
+        assert_eq!(
+            after.ring_shortcuts.mouse_gestures_edit.bindings[0].action,
+            RingActionId::ImageCopyToClipboard
+        );
+        assert_eq!(
+            result.changed[0].after,
+            json!([{"pattern":"U","action":"image_copy_to_clipboard"}])
+        );
+        let edit: OperationEdits = serde_json::from_value(
+            json!({"inputs":{"gesture.edit":[{"pattern":"U","action":"key:EraseConfirm"}]}}),
+        )
+        .unwrap();
+        assert!(
+            prepare_edits_with_screens(&before, &edit, &open)
+                .unwrap_err()
+                .message
+                .contains("画面ごとの欄")
+        );
     }
     #[test]
     fn input_assignment_1212_closed_slots_and_choices() {
