@@ -1,6 +1,6 @@
 # §1.1211 音楽画面の表示領域のクリックを再生・一時停止にする
 
-- 状態: 実装済み (6849e08cb)、設計・実装とも独立レビュー ACCEPT、関連テスト成功、実機は未確認 (2026-12-23)。設計・作業指示・検収は ClaudeCode Opus 5.6、実装は Codex (gpt-6.1-sol / high)、独立レビューは Astra (gpt-6.3-astra / high)。
+- 状態: 実装済み (6849e08cb)、設計・実装とも独立レビュー ACCEPT、関連テスト成功。実機はサブ PC の Claude が期待どおりと確認 (2026-12-23、タッチは未確認。[記録](release-verification-records.md))。設計・作業指示・検収は ClaudeCode Opus 5.6、実装は Codex (gpt-6.1-sol / high)、独立レビューは Astra (gpt-6.3-astra / high)。
 - 発端: 5ch >>241 の報告者「音楽画面で鍵盤のクリックがファイル移動になり、意図しない移動をした。再生・停止の場所が見つからない」。利用者が 2026-12-23 に着手を決定。
 - バックログ: [next-release-backlog.md §1.1211](next-release-backlog.md)。前の設計: [video-click-play-pause-1147-plan.md](video-click-play-pause-1147-plan.md)。
 
