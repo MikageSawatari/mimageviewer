@@ -6698,7 +6698,7 @@ fn phase_a2_content_restore_keeps_virtual_owner_and_reloads_saved_edit() {
         .unwrap()
         .set(&key, &[true], &[], 1, 1)
         .unwrap();
-    app.finish_content_identity_restore(Vec::new());
+    app.finish_content_identity_restore(Vec::new(), &Default::default());
     phase_a2_wait_for_mask(&mut app);
     assert!(app.page_edit_snapshot.as_ref().unwrap().mask.contains(&key));
 }
@@ -6717,7 +6717,7 @@ fn phase_a2_unrelated_restore_does_not_clear_virtual_projection() {
         .unwrap();
     phase_a2_install_virtual_page(&mut app, &image);
     let order = std::sync::Arc::clone(&app.page_edit_snapshot.as_ref().unwrap().order);
-    app.finish_content_identity_restore(Vec::new());
+    app.finish_content_identity_restore(Vec::new(), &Default::default());
     assert!(app.mask_pages.contains(&0));
     assert!(std::sync::Arc::ptr_eq(
         &order,
@@ -86652,7 +86652,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         // These paths also run after completion and after a drag's deferred rebuild.
         // They must not invalidate tags again, including unrelated local cache values.
         app.rehydrate_mounted_context_after_rename();
-        app.apply_converted_archive_rename_completion(&pairs);
+        app.apply_converted_archive_rename_completion_with_memory_adoption(&pairs, false);
         assert_eq!(crate::tags_db::read_operations_for_test() - before, 2);
         assert_tags(app);
         app.with_window_viewer_context_state(1227, assert_tags)

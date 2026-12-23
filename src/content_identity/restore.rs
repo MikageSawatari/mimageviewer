@@ -36,6 +36,8 @@ pub(crate) struct RestorePresence {
 #[derive(Default)]
 pub(crate) struct ContentRestoreReport {
     pub(crate) requested_restores: usize,
+    /// All requested physical destinations, including copies whose ledger promotion failed.
+    pub(crate) destination_tag_keys: std::collections::HashSet<String>,
     pub(crate) requested_declines: usize,
     pub(crate) rows: usize,
     pub(crate) committed_thumbnail_pins: usize,
@@ -181,6 +183,10 @@ pub(crate) fn restore_candidates_at_with_progress(
                 ));
                 return ContentRestoreReport {
                     requested_restores: selected.len(),
+                    destination_tag_keys: selected
+                        .iter()
+                        .map(|s| crate::tags_db::item_key_for_path(&s.candidate.target_path))
+                        .collect(),
                     requested_declines: declined.len(),
                     errors: vec![format!("store maintenance: {error}")],
                     ..Default::default()
@@ -255,6 +261,10 @@ fn restore_candidates_with_maintenance(
     );
     let mut report = ContentRestoreReport {
         requested_restores: selected.len(),
+        destination_tag_keys: selected
+            .iter()
+            .map(|s| crate::tags_db::item_key_for_path(&s.candidate.target_path))
+            .collect(),
         requested_declines: declined.len(),
         rows: copied.rows,
         committed_thumbnail_pins: copied.committed_thumbnail_pins,
@@ -2530,7 +2540,7 @@ mod tests {
     }
 
     #[test]
-    fn restore_reports_pin_commits_even_when_ledger_promotion_fails() {
+    fn rename1227_restore_reports_destinations_even_when_ledger_promotion_fails() {
         let data = tempfile::tempdir().unwrap();
         let source_path = data.path().join("source.zip");
         let target_path = data.path().join("target.zip");
@@ -2551,6 +2561,11 @@ mod tests {
         // No source ledger row: the pin store commits before promotion fails.
         let report = restore_candidates_at(data.path(), &selected, &[], false);
         assert!(!report.errors.is_empty());
+        assert!(report.ledger_entries.is_empty());
+        assert_eq!(
+            report.destination_tag_keys,
+            [crate::tags_db::item_key_for_path(&target_path)].into()
+        );
         assert_eq!(report.committed_thumbnail_pins, 1);
         let restored_pin = pins.lookup(&target_path).unwrap();
         assert_eq!(restored_pin.source, source_pin);
@@ -2758,7 +2773,7 @@ mod tests {
         assert!(report.presence.rotations.contains_key(&target_key));
 
         app.apply_content_restore_presence(report.presence);
-        app.finish_content_identity_restore(report.errors);
+        app.finish_content_identity_restore(report.errors, &report.destination_tag_keys);
 
         assert!(
             !app.comic_docs.contains_key(&target_key),

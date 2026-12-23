@@ -57585,26 +57585,11 @@ impl App {
         new_path: std::path::PathBuf,
         scope: crate::collection_store::CollectionSourceMigrationScope,
     ) {
-        self.spawn_rename_key_migration_with_converted_archives(
-            old_path,
-            new_path,
-            scope,
-            Vec::new(),
-        );
-    }
-
-    pub(crate) fn spawn_rename_key_migration_with_converted_archives(
-        &mut self,
-        old_path: std::path::PathBuf,
-        new_path: std::path::PathBuf,
-        scope: crate::collection_store::CollectionSourceMigrationScope,
-        converted_archive_rels: Vec<std::path::PathBuf>,
-    ) {
         self.spawn_rename_key_migration_with_memory_adoption(
             old_path,
             new_path,
             scope,
-            converted_archive_rels,
+            Vec::new(),
             false,
         );
     }
@@ -61976,7 +61961,6 @@ impl App {
     fn finish_book_page_edit_mapping_after_idx_refresh(&mut self, op: &str, errors: Vec<String>) {
         self.rating_cache.clear();
         self.invalidate_rating_counts_cache();
-        self.clear_tags_cache();
         self.report_book_page_edit_mapping_errors(op, errors);
     }
 
