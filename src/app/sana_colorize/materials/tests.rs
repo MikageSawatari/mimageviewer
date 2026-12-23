@@ -1882,7 +1882,16 @@ fn ai_colorize_standard_change_leaves_individual_current_unmarked() {
 #[test]
 fn ai_colorize_retention_classifies_normal_hash_once_with_upscale_preparing_and_bypass() {
     use crate::ai::model_catalog::{UpscaleModelRef, UserModelId};
-    for (preparing, standard) in [(false, false), (false, true), (true, false), (true, true)] {
+    for (preparing, standard, exact) in [
+        (false, false, false),
+        (false, false, true),
+        (false, true, false),
+        (false, true, true),
+        (true, false, false),
+        (true, false, true),
+        (true, true, false),
+        (true, true, true),
+    ] {
         let ctx = egui::Context::default();
         let (mut app, _service, _) = fixture(&ctx);
         if preparing {
@@ -1927,6 +1936,15 @@ fn ai_colorize_retention_classifies_normal_hash_once_with_upscale_preparing_and_
             .get_mut(&normal_key)
             .unwrap()
             .colorize_input_only = true;
+        if !exact {
+            app.final_composite_cache.remove(&normal_key);
+        }
+        let fallback_key = *app
+            .final_composite_cache
+            .iter()
+            .find(|(_, entry)| !entry.colorize_input_only)
+            .unwrap()
+            .0;
         app.post_filter_bypassed = true;
         let conditions = AiColorizeConditions::from_params(app.effective_params(0));
         let before = HashMap::from([(0, app.effective_params(0).clone())]);
@@ -1940,9 +1958,326 @@ fn ai_colorize_retention_classifies_normal_hash_once_with_upscale_preparing_and_
             super::super::AI_COLORIZE_PARAMS_HASH_CALLS.with(|calls| calls.get()),
             1
         );
-        assert_eq!(app.final_composite_cache.len(), 129);
-        for (key, entry) in app.final_composite_cache.iter() {
-            assert_eq!(entry.colorize_input_only, *key != normal_key);
+        assert_eq!(app.final_composite_cache.len(), 1);
+        let expected_key = if exact { normal_key } else { fallback_key };
+        assert_eq!(
+            app.final_composite_cache[&expected_key].colorize_input_only,
+            !exact
+        );
+    }
+}
+
+fn set_standard_in_memory(
+    app: &mut App,
+    favorite: Option<uuid::Uuid>,
+    params: crate::adjustment::AdjustParams,
+) {
+    if let Some(id) = favorite {
+        app.adjustment_favorite_params.insert(id, params);
+    } else {
+        app.settings.global_preset = params;
+    }
+}
+
+fn drag_value(params: &mut crate::adjustment::AdjustParams, mix: bool, step: u8) {
+    if mix {
+        params.colorize.ai_mix = 10 + step * 10;
+    } else {
+        params.brightness = f32::from(step) * 5.0;
+    }
+}
+
+fn standard_drag_release_case(exact: bool, upscale: bool) {
+    for favorite in [false, true] {
+        for mix in [false, true] {
+            let ctx = egui::Context::default();
+            let (mut app, _service, _) = fixture(&ctx);
+            if upscale {
+                app.settings.global_preset.upscale_model = Some("realesr_general_v3".into());
+            }
+            let id = colorize_standard_fixture(&mut app, favorite);
+            install_thumbnail(&mut app, &ctx);
+            let inferred = result([220, 110, 50]);
+            let mut params = app.effective_params(0).clone();
+            let mut last_key = None;
+            let mut ai_keys = Vec::new();
+            for step in 0..5 {
+                drag_value(&mut params, mix, step);
+                set_standard_in_memory(&mut app, id, params.clone());
+                if upscale {
+                    let ai_key = app
+                        .final_ai_key_for_pixels(app.current_edit_result_key(0), [80, 120], &params)
+                        .unwrap();
+                    app.final_ai_cache.insert(
+                        ai_key,
+                        FinalAiEntry {
+                            diagnostic_metadata: None,
+                            sana_input: None,
+                            canonical_dims: None,
+                            source_size: [80, 120],
+                            pixels: Arc::new(egui::ColorImage::filled(
+                                [160, 240],
+                                egui::Color32::GRAY,
+                            )),
+                            used_upscale: true,
+                            info: Default::default(),
+                        },
+                    );
+                    ai_keys.push(ai_key);
+                }
+                let (key, _, _) = install_final(
+                    &mut app,
+                    &ctx,
+                    EntryAiColorize::Applied(inferred.clone()),
+                    egui::Color32::from_rgb(200 + step, 100, 50),
+                );
+                if upscale {
+                    let pixels = Arc::new(egui::ColorImage::filled([160, 240], egui::Color32::RED));
+                    let texture = ctx.load_texture(
+                        "scaled-final",
+                        pixels.clone(),
+                        DISPLAY_IMAGE_TEXTURE_OPTIONS,
+                    );
+                    app.bind_display_texture_identity(&texture, app.item_id(0));
+                    let mut entry = FinalCompositeEntry::raster(
+                        None,
+                        [80, 120],
+                        pixels,
+                        texture,
+                        DISPLAY_IMAGE_TEXTURE_OPTIONS,
+                        true,
+                    );
+                    entry.ai_colorize_conditions = AiColorizeConditions::from_params(&params);
+                    entry.ai_colorize = EntryAiColorize::Applied(inferred.clone());
+                    entry.ai_applied = Some(FinalAiStages {
+                        upscale: true,
+                        ..Default::default()
+                    });
+                    app.final_composite_cache.insert(key, entry);
+                }
+                last_key = Some(key);
+            }
+            assert_eq!(app.final_composite_cache.len(), 5);
+            let last_key = last_key.unwrap();
+            let (target, expected_texture) = if exact {
+                let target = params.clone();
+                let texture = app.final_composite_cache[&last_key].texture.id();
+                // Restore the previous value, as standard drag commit does.
+                drag_value(&mut params, mix, 3);
+                set_standard_in_memory(&mut app, id, params.clone());
+                (target, texture)
+            } else {
+                drag_value(&mut params, mix, 5);
+                set_standard_in_memory(&mut app, id, params.clone());
+                let texture = app
+                    .display_final_composite_entry(0, true, None)
+                    .unwrap()
+                    .1
+                    .texture
+                    .id();
+                let target = params.clone();
+                drag_value(&mut params, mix, 4);
+                set_standard_in_memory(&mut app, id, params.clone());
+                (target, texture)
+            };
+            persist_colorize_standard(&mut app, id, target);
+            assert_eq!(app.final_composite_cache.len(), 1);
+            let (&held_key, held) = app.final_composite_cache.iter().next().unwrap();
+            assert_eq!(held.texture.id(), expected_texture);
+            assert_eq!(held.colorize_input_only, !exact);
+            if upscale {
+                for key in ai_keys {
+                    assert_eq!(app.final_ai_cache.contains_key(&key), mix);
+                }
+                assert_eq!(held.pixels.resolution(), [160, 240]);
+            }
+            if exact {
+                assert_eq!(held_key, last_key);
+                assert_eq!(
+                    app.current_final_composite_material(0)
+                        .unwrap()
+                        .source_texture_id(),
+                    expected_texture
+                );
+            } else {
+                assert_colored_proxy(&mut app, &ctx, &inferred, "standard drag release");
+                let (new_key, new, _) = install_final(
+                    &mut app,
+                    &ctx,
+                    EntryAiColorize::Applied(inferred.clone()),
+                    egui::Color32::BLUE,
+                );
+                assert_ne!(new_key, held_key);
+                assert_eq!(app.final_composite_cache.len(), 1);
+                assert_eq!(
+                    app.final_composite_cache[&new_key].texture.id(),
+                    new.source_texture_id()
+                );
+                assert!(!app.final_composite_cache[&new_key].colorize_input_only);
+            }
         }
     }
+}
+
+#[test]
+fn ai_colorize_standard_drag_release_keeps_only_exact_final() {
+    standard_drag_release_case(true, false);
+}
+
+#[test]
+fn ai_colorize_standard_drag_release_keeps_displayed_input_until_publication() {
+    standard_drag_release_case(false, false);
+}
+
+#[test]
+fn ai_colorize_upscaled_standard_drag_release_keeps_one_and_preserves_ai_policy() {
+    standard_drag_release_case(true, true);
+    standard_drag_release_case(false, true);
+}
+
+#[test]
+fn ai_colorize_duplicate_page_drag_release_prunes_sibling_slot() {
+    use crate::app::AdjustmentDragSession;
+    for exact in [false, true] {
+        let ctx = egui::Context::default();
+        let (mut app, _service, _) = fixture(&ctx);
+        app.items[1] = app.items[0].clone();
+        app.page_edit_snapshot = Some(Box::new(crate::app::page_edit_snapshot::PageEditSnapshot {
+            order: Arc::new(
+                crate::app::page_edit_snapshot::PageKeyOrder::from_items(&app.items).unwrap(),
+            ),
+            ..Default::default()
+        }));
+        let before = app.effective_params(0).clone();
+        let owner = app.capture_page_edit_owner(0).unwrap();
+        assert!(owner.slots.contains(&1));
+        app.adjustment_drag_session = Some(Box::new(AdjustmentDragSession {
+            fs_idx: 0,
+            owner,
+            draft: Some(before.clone()),
+            before: Some(before),
+        }));
+        let inferred = result([220, 110, 50]);
+        for step in 0..5 {
+            let mut params = app.effective_params(0).clone();
+            drag_value(&mut params, true, step);
+            app.adjustment_drag_session.as_mut().unwrap().draft = Some(params);
+            app.project_adjustment_page_edit_document();
+            let (key, _, pixels) = install_final(
+                &mut app,
+                &ctx,
+                EntryAiColorize::Applied(inferred.clone()),
+                egui::Color32::RED,
+            );
+            let texture = ctx.load_texture(
+                "sibling-final",
+                pixels.clone(),
+                DISPLAY_IMAGE_TEXTURE_OPTIONS,
+            );
+            app.bind_display_texture_identity(&texture, app.item_id(1));
+            let mut sibling = FinalCompositeEntry::raster(
+                None,
+                [80, 120],
+                pixels,
+                texture,
+                DISPLAY_IMAGE_TEXTURE_OPTIONS,
+                true,
+            );
+            sibling.ai_colorize = EntryAiColorize::Applied(inferred.clone());
+            sibling.ai_colorize_conditions =
+                AiColorizeConditions::from_params(app.effective_params(1));
+            let sibling_key = FinalCompositeKey {
+                edit_key: app.current_edit_result_key(1),
+                ..key
+            };
+            app.final_composite_cache.insert(sibling_key, sibling);
+        }
+        assert_eq!(
+            app.final_composite_cache
+                .iter()
+                .filter(|(key, _)| key.edit_key.idx == 1)
+                .count(),
+            5
+        );
+        if !exact {
+            let mut params = app.effective_params(0).clone();
+            drag_value(&mut params, true, 5);
+            app.adjustment_drag_session.as_mut().unwrap().draft = Some(params);
+            app.project_adjustment_page_edit_document();
+        }
+        let expected = app
+            .display_final_composite_entry(1, true, None)
+            .unwrap()
+            .1
+            .texture
+            .id();
+        let session = app.adjustment_drag_session.take().unwrap();
+        app.commit_adjustment_page_edit_session(*session);
+        let entries: Vec<_> = app
+            .final_composite_cache
+            .iter()
+            .filter(|(key, _)| key.edit_key.idx == 1)
+            .collect();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].1.colorize_input_only, !exact);
+        assert_eq!(entries[0].1.texture.id(), expected);
+    }
+}
+
+#[test]
+fn lut_standard_drag_release_removes_all_old_finals() {
+    for favorite in [false, true] {
+        for mix in [false, true] {
+            let ctx = egui::Context::default();
+            let (mut app, _service, _) = fixture(&ctx);
+            app.settings.global_preset.colorize.method = ColorizeMethod::Lut;
+            let id = colorize_standard_fixture(&mut app, favorite);
+            let mut params = app.effective_params(0).clone();
+            for step in 0..5 {
+                drag_value(&mut params, mix, step);
+                set_standard_in_memory(&mut app, id, params.clone());
+                install_final(
+                    &mut app,
+                    &ctx,
+                    EntryAiColorize::NotApplicable,
+                    egui::Color32::RED,
+                );
+            }
+            assert_eq!(app.final_composite_cache.len(), 5);
+            persist_colorize_standard(&mut app, id, params);
+            assert!(app.final_composite_cache.is_empty());
+        }
+    }
+}
+
+#[test]
+fn ai_colorize_release_with_only_marked_inputs_keeps_minimum_reusable_key() {
+    let ctx = egui::Context::default();
+    let (mut app, _service, _) = fixture(&ctx);
+    install_thumbnail(&mut app, &ctx);
+    let inferred = result([220, 110, 50]);
+    for step in 0..5 {
+        drag_value(app.adjustment_page_params.get_mut(&0).unwrap(), true, step);
+        install_final(
+            &mut app,
+            &ctx,
+            EntryAiColorize::Applied(inferred.clone()),
+            egui::Color32::RED,
+        );
+    }
+    // Mark after publication so insert cannot retire earlier candidates.
+    for entry in app.final_composite_cache.values_mut() {
+        entry.colorize_input_only = true;
+    }
+    drag_value(app.adjustment_page_params.get_mut(&0).unwrap(), true, 5);
+    let expected = *app
+        .final_composite_cache
+        .keys()
+        .min_by_key(|key| (key.params_hash, key.bg))
+        .unwrap();
+    let conditions = AiColorizeConditions::from_params(app.effective_params(0));
+    app.clear_final_stage_only_caches(0, conditions);
+    assert_eq!(app.final_composite_cache.len(), 1);
+    assert!(app.final_composite_cache[&expected].colorize_input_only);
+    assert_colored_proxy(&mut app, &ctx, &inferred, "minimum marked input");
 }

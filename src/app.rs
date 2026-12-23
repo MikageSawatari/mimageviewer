@@ -13033,6 +13033,11 @@ pub(crate) enum DisplayedFinalAiState {
     NotApplied(NotAppliedReason),
 }
 
+struct RetainedColorizeInput {
+    key: FinalCompositeKey,
+    current: bool,
+}
+
 pub(crate) struct FinalCompositeEntry {
     /// Retained inference input whose key differs from the current normal
     /// rendition. Reclassified on every final-stage parameter change/save.
@@ -13105,19 +13110,6 @@ fn material_sampler_size(pixels: [usize; 2]) -> [usize; 2] {
 }
 
 impl FinalCompositeEntry {
-    fn classify_retained_colorize_input(
-        &mut self,
-        key: &FinalCompositeKey,
-        conditions: Option<sana_colorize::AiColorizeConditions>,
-        current_normal: &std::collections::HashSet<FinalCompositeKey>,
-    ) -> bool {
-        if !self.retains_ai_colorize_input(conditions) {
-            return false;
-        }
-        self.colorize_input_only = !current_normal.contains(key);
-        true
-    }
-
     fn retains_ai_colorize_input(
         &self,
         conditions: Option<sana_colorize::AiColorizeConditions>,
@@ -105834,58 +105826,56 @@ impl App {
         self.compare_view_mode = CompareViewMode::Off;
     }
 
-    /// Classify against the already-updated effective params of the normal
-    /// rendition, even while an editing tool bypasses post filters. Hash once
-    /// per page, including the preparing-upscale suffix used by display keys.
-    fn current_normal_final_keys(
+    /// Select one usable Applied input per page against normal (non-bypass)
+    /// params: exact, first unmarked display fallback, then minimum marked key.
+    fn select_retained_colorize_inputs(
         &self,
         pages: impl IntoIterator<Item = (usize, Option<sana_colorize::AiColorizeConditions>)>,
-    ) -> std::collections::HashSet<FinalCompositeKey> {
-        // Avoid hashing or interning pages that have no retainable Applied input.
-        let candidates: HashMap<_, _> = pages
-            .into_iter()
-            .filter(|(_, conditions)| conditions.is_some())
-            .collect();
-        let retained_pages: std::collections::HashSet<_> = self
-            .final_composite_cache
-            .iter()
-            .filter_map(|(key, entry)| {
-                let conditions = *candidates.get(&key.edit_key.idx)?;
-                entry
-                    .retains_ai_colorize_input(conditions)
-                    .then_some(key.edit_key.idx)
-            })
-            .collect();
-        let identities: HashMap<_, _> = retained_pages
-            .into_iter()
-            .map(|idx| {
-                let params = self.effective_params(idx);
-                (
-                    idx,
-                    (
-                        self.current_edit_result_key(idx),
-                        self.final_composite_params_hash_for_page_with_bypass(idx, params, false),
-                    ),
-                )
-            })
-            .collect();
-        self.final_composite_cache
-            .iter()
-            .filter_map(|(key, entry)| {
-                let &(edit_key, params_hash) = identities.get(&key.edit_key.idx)?;
-                (key.edit_key == edit_key
-                    && key.params_hash == params_hash
-                    && key.bg
-                        == self
-                            .final_ai_background_for_pixels(
-                                key.edit_key.idx,
-                                entry.source_size,
-                                self.effective_params(key.edit_key.idx),
-                            )
-                            .unwrap_or(0))
-                .then_some(*key)
-            })
-            .collect()
+    ) -> HashMap<usize, RetainedColorizeInput> {
+        let conditions: HashMap<_, _> = pages.into_iter().collect();
+        let mut hashes = HashMap::new();
+        let mut selected: HashMap<usize, RetainedColorizeInput> = HashMap::new();
+        // No cache mutation occurs between this scan and retain, preserving the
+        // iteration order used by the display fallback for unmarked candidates.
+        for (key, entry) in self.final_composite_cache.iter() {
+            let idx = key.edit_key.idx;
+            let Some(&conditions) = conditions.get(&idx) else {
+                continue;
+            };
+            if !entry.retains_ai_colorize_input(conditions) {
+                continue;
+            }
+            let params = self.effective_params(idx);
+            if key.edit_key != self.current_edit_result_key(idx)
+                || key.bg > u8::from(self.fs_transparent_bg_mode == 1)
+                || key.bg
+                    != self
+                        .final_ai_background_for_pixels(idx, entry.source_size, params)
+                        .unwrap_or(0)
+                || !self.display_texture_matches_page(&entry.texture, idx)
+            {
+                continue;
+            }
+            let normal_hash = *hashes.entry(idx).or_insert_with(|| {
+                self.final_composite_params_hash_for_page_with_bypass(idx, params, false)
+            });
+            let current = key.params_hash == normal_hash;
+            let replace = selected.get(&idx).is_none_or(|held| {
+                if current != held.current {
+                    return current;
+                }
+                let held_entry = &self.final_composite_cache[&held.key];
+                if entry.colorize_input_only != held_entry.colorize_input_only {
+                    return !entry.colorize_input_only;
+                }
+                entry.colorize_input_only
+                    && (key.params_hash, key.bg) < (held.key.params_hash, held.key.bg)
+            });
+            if replace {
+                selected.insert(idx, RetainedColorizeInput { key: *key, current });
+            }
+        }
+        selected
     }
 
     /// final 専用フィールド (post_filter / smart_sharpen) **だけ** が
@@ -105907,7 +105897,7 @@ impl App {
         idx: usize,
         conditions: Option<sana_colorize::AiColorizeConditions>,
     ) {
-        let current_normal = self.current_normal_final_keys([(idx, conditions)]);
+        let retained = self.select_retained_colorize_inputs([(idx, conditions)]);
         self.adjustment_cache.remove(&idx);
         self.invalidate_compare_prepared_for_idx(idx);
         self.cancel_final_effects_for_idx_with_reason(
@@ -105922,7 +105912,13 @@ impl App {
                 if key.edit_key.idx != idx {
                     return true;
                 }
-                entry.classify_retained_colorize_input(key, conditions, &current_normal)
+                retained.get(&idx).is_some_and(|selected| {
+                    if selected.key != *key {
+                        return false;
+                    }
+                    entry.colorize_input_only = !selected.current;
+                    true
+                })
             },
         );
         // comic は final composite を下地にするので連動破棄 + 進行中 bake も cancel
@@ -106082,7 +106078,7 @@ impl App {
                 self.continuous_page_transitions.remove(&idx);
             }
         }
-        let current_normal = self.current_normal_final_keys(
+        let retained = self.select_retained_colorize_inputs(
             policies
                 .iter()
                 .filter_map(|(&idx, &(only, conditions, _, _))| only.then_some((idx, conditions))),
@@ -106099,16 +106095,13 @@ impl App {
         ));
         self.final_composite_cache
             .retain_with_drop_reason("standard_change", |key, entry| {
-                policies
-                    .get(&key.edit_key.idx)
-                    .is_some_and(|(only, conditions, _, _)| {
-                        *only
-                            && entry.classify_retained_colorize_input(
-                                key,
-                                *conditions,
-                                &current_normal,
-                            )
-                    })
+                retained.get(&key.edit_key.idx).is_some_and(|selected| {
+                    if selected.key != *key {
+                        return false;
+                    }
+                    entry.colorize_input_only = !selected.current;
+                    true
+                })
             });
         self.retain_final_ai_for_pages(keep_ai);
         self.comic_cache.clear();
