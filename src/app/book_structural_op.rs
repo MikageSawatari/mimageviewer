@@ -875,7 +875,8 @@ mod tests {
             state.thumb_tx = Some(tx.clone());
             state.thumb_rx = Some(rx);
             let mut harness = crate::test_ui::builder()
-                .with_size(egui::vec2(1000.0, 800.0))
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1500.0, 1000.0))
                 .build_ui_state(
                     |ui, app: &mut AppTestEnvForTest| app.draw_book_reorder(ui.ctx()),
                     app,
