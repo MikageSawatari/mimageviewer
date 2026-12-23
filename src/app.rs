@@ -105653,6 +105653,9 @@ impl App {
     /// `thumb_adjust_tex` もサムネに final 専用項目が乗らないため触らない。
     /// NEAREST/LINEAR サンプラー切替 (needs_nearest_sampler) は final composite の
     /// 再生成時に新テクスチャへ反映されるのでここでの追加処理は不要。
+    ///
+    /// 色調の変更でも final composite の clear に使う (§1.1222)。色調は final AI の
+    /// 入力なので、ドラッグ中の経路では呼び出し側が final AI とサムネ補正も落とす。
     pub(crate) fn clear_final_stage_only_caches(
         &mut self,
         idx: usize,
@@ -105735,7 +105738,10 @@ impl App {
     /// - AI 設定が変わった → `clear_all_adjustment_and_ai_caches`
     /// - final 専用項目 (post_filter / シャープ化) だけ変わった →
     ///   `clear_final_stage_only_caches` (final AI 保持)
-    /// - それ以外 (色調) → `clear_adjustment_caches`
+    /// - 色調 (+ final 専用) だけ変わった → 同じ clear に加え、色調を入力に含む
+    ///   final AI とサムネ補正も落とす。着色済みの entry は推論入力の供給元として残る
+    ///   (AI 着色でないページでは条件が None なので全部消える)
+    /// - それ以外 → `clear_adjustment_caches`
     pub(crate) fn clear_caches_for_param_change(
         &mut self,
         idx: usize,
@@ -105750,6 +105756,14 @@ impl App {
                 idx,
                 sana_colorize::AiColorizeConditions::from_params(new),
             );
+        } else if old.differs_only_after_colorize_input(new) {
+            self.clear_final_stage_only_caches(
+                idx,
+                sana_colorize::AiColorizeConditions::from_params(new),
+            );
+            self.thumb_adjust_tex.remove(&idx);
+            self.retain_final_ai_for_pages(|other| other != idx);
+            self.clear_retained_final_ai_for_idx(idx);
         } else {
             self.clear_adjustment_caches(idx);
         }
@@ -105809,7 +105823,7 @@ impl App {
                 (
                     idx,
                     (
-                        final_only,
+                        old.differs_only_after_colorize_input(new),
                         conditions,
                         ai_same,
                         sana_colorize::AiColorizeConditions::from_params(old) != conditions,

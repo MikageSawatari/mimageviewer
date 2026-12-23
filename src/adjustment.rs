@@ -956,6 +956,25 @@ impl AdjustParams {
         probe.output_settings_eq(other)
     }
 
+    /// other との差分が、AI 着色の推論入力 (色調補正より前の編集結果) より後段の項目
+    /// (色調 + final 専用) だけか。推論をやり直さないので、着色済みの final composite を
+    /// 推論結果の供給元として残せる。final AI の入力は色調を含むため、final AI の
+    /// 保持には使わない (`differs_only_in_final_stage` を使う)。モデル・タグの一致は
+    /// `AiColorizeConditions` が見る。ここに無い項目の差分は「残さない」になる。
+    pub fn differs_only_after_colorize_input(&self, other: &Self) -> bool {
+        let mut probe = self.clone();
+        probe.brightness = other.brightness;
+        probe.contrast = other.contrast;
+        probe.gamma = other.gamma;
+        probe.saturation = other.saturation;
+        probe.temperature = other.temperature;
+        probe.black_point = other.black_point;
+        probe.white_point = other.white_point;
+        probe.midtone = other.midtone;
+        probe.auto_mode = other.auto_mode;
+        probe.differs_only_in_final_stage(other)
+    }
+
     /// 最終合成で実際に使うシャープ化強度を解決する。
     /// `output_is_ai_upscaled` = 合成ベースが AI アップスケール出力 (元よりサイズの
     /// 大きい AI 結果) のとき true。アップスケール出力には常に 0 (= スキップ、
@@ -1762,6 +1781,37 @@ mod tests {
         let mut with_ai = pf_only.clone();
         with_ai.upscale_model = Some("auto".into());
         assert!(!base.differs_only_in_final_stage(&with_ai));
+    }
+
+    #[test]
+    fn differs_only_after_colorize_input_accepts_tone_but_not_ai() {
+        let base = AdjustParams::default();
+        assert!(base.differs_only_after_colorize_input(&base));
+        for change in [
+            (|p| p.brightness = 5.0) as fn(&mut AdjustParams),
+            |p| p.contrast = 5.0,
+            |p| p.gamma = 1.5,
+            |p| p.saturation = 5.0,
+            |p| p.temperature = 5.0,
+            |p| p.black_point = 5,
+            |p| p.white_point = 250,
+            |p| p.midtone = 1.5,
+            |p| p.auto_mode = Some(AutoMode::Auto),
+        ] {
+            let mut tone = base.clone();
+            change(&mut tone);
+            assert!(!base.color_settings_eq(&tone));
+            assert!(base.differs_only_after_colorize_input(&tone));
+            assert!(!base.differs_only_in_final_stage(&tone));
+            tone.colorize.ai_mix = 60;
+            tone.smart_sharpen = 60;
+            assert!(base.differs_only_after_colorize_input(&tone));
+            tone.upscale_model = Some("auto".into());
+            assert!(!base.differs_only_after_colorize_input(&tone));
+        }
+        let mut denoise = base.clone();
+        denoise.denoise_model = Some("denoise".into());
+        assert!(!base.differs_only_after_colorize_input(&denoise));
     }
 
     #[test]

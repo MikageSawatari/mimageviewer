@@ -1283,7 +1283,7 @@ Ready で受付確定後に着色なしとなった出力は今回の受け渡�
 
 | 変更された内容 | `edit_result_cache` | `final_ai_cache` / `final_composite_cache` | `thumb_adjust_tex` | pending |
 | --- | --- | --- | --- | --- |
-| 色系パラメータ変更* (ページ個別) | 残す | 該当 idx の final cache をクリア | 該当 idx のみクリア | final AI は該当 idx をキャンセル |
+| 色系パラメータ変更* (ページ個別) | 残す | 該当 idx の final cache をクリア。AI 着色済みの composite だけは、推論結果の供給元として残す (表示の current にはしない。[ai-colorize-1020-plan.md](ai-colorize-1020-plan.md) §15.8) | 該当 idx のみクリア | final AI は該当 idx をキャンセル |
 | **final 専用項目 (ポストフィルタ / シャープ化) のみ変更** (ページ個別。パネル / T キー循環 / スロット / 見開きコピー) | 残す | 該当 idx の final **composite** のみクリア (`clear_final_stage_only_caches`)。**final AI cache / pending は保持** (AI 入力不変、Codex P1/P3 2026-06-10) | 触らない (サムネ非対象、`is_color_identity` にも不参加) | final AI は触らない |
 | AI 着色のタグ・混ぜ具合のみ変更 | 残す | 該当 idx の final composite を再生成。final AI は保持。Sana の結果は内容アドレスで失効せず、タグ変更は別鍵、混ぜ具合は同じ結果を再合成 | 触らない | 該当 final-effect を取消し、entry の ticket を解放。共有推論は他の購読者がいれば継続 |
 | AI 着色の利用可否・受付変更 | 残す | AI 方式の final composite の `(kind, revision)` が変化。旧 Pending を再利用しない。Sana の結果は保持 | 触らない | サービスが受付を止め、待ち行列・実行中を既存の取消境界で終端 |
@@ -1391,7 +1391,9 @@ fn clear_final_pipeline_caches_for_idx(&mut self, idx: usize)
 fn clear_final_stage_only_caches(&mut self, idx: usize)
     // final composite (+ post_filter 用 legacy adjustment_cache / comic) のみクリア、final AI は保持。
     // post_filter / smart_sharpen のような final 専用項目だけが変わったとき用
-    // (clear_caches_for_param_change が differs_only_in_final_stage で振り分ける)
+    // (clear_caches_for_param_change が differs_only_in_final_stage で振り分ける)。
+    // 色調の変更でも同じ clear を使い、続けて final AI とサムネ補正を落とす
+    // (differs_only_after_colorize_input)
 
 fn clear_all_final_pipeline_caches(&mut self)
     // final AI pending をキャンセルし、final AI / final composite を全クリア
