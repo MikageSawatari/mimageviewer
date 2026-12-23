@@ -40,6 +40,17 @@
 
 ## 1. 優先候補
 
+### 1.1240 AI 文字起こしが「Multiple Vulkan devices have the requested LUID」で始まらない — 5ch >>243 (2026-12-23)
+
+- 観測者: 5ch の報告者 (RTX 4090、モデルは導入済み、実行するとすぐ失敗)。ログ: `[ASR] job: ASR worker: Worker { code: "model_load", message: "Multiple Vulkan devices have the requested LUID" }`。開発側では未再現。
+- コードで分かったこと: 選んだ GPU の番号 (LUID) と同じ番号の Vulkan の装置が 2 つ以上あると、選べないとして必ず止まる
+  (`crates/vlm-worker/src/device_selection.h:20`)。v5.3.0 の出荷時から同じ。LUID は GPU ごとに違うので、CPU 内蔵の GPU があるだけでは起きない。**同じ RTX 4090 が 2 つの Vulkan ドライバから見えている**場合に起きる。
+- 有力な候補 (報告者の PC では未確認): Microsoft の Direct3D 12 上の Vulkan ドライバ (Mesa Dozen、名前は「Microsoft Direct3D12 (GPU 名)」)。NVIDIA のドライバと並んで同じ GPU を出すことは llama.cpp #16689 で報告・対処済み。
+  mIV は `GGML_VK_VISIBLE_DEVICES` で装置を 1 つに決めてから渡すので、llama.cpp 側の重複の除去は働かない。
+- 直し方の案: 装置の一覧で `VkPhysicalDeviceDriverProperties::driverID` も読み、同じ LUID が複数あるときは、GPU メーカーのドライバを選び Dozen を外す。それでも複数なら、PCI の番号まで同じものは同じ GPU として 1 つ目を使う。
+  説明文・AI に質問も同じ選択の関数を使うので一緒に直る (LUID を指定したときは同じ失敗になる)。見つかった装置の名前・ドライバの種類をログに出す。テストは `crates/vlm-worker/tests/asr.cpp` の一覧の試験に足す。
+- worker のソースが変わるので、`mimageviewer-vlm.exe` の作り直しと、`vendor/vlm-worker/`・バックアップの差し替えが要る。
+
 ### 1.1239 動画・音楽のマニュアルとの食い違いと、分かりにくい所 (版は未定) (2026-12-23)
 
 - 観測者: サブ PC2 の Claude (v6.5.0、通し確認 R8)。報告書: `C:\home\mimageviewer-subpc\fullcheck650\results\R8\report.md`。原因はどれも未調査。しおり・チャプター・再生位置の消失、落ちる・固まる、元ファイルの変化は、見た範囲では無かった。
@@ -293,6 +304,9 @@
   ページ一覧と編集 6 種の画面も含めて 1 つの版で出すのが目標。範囲を分けるかは進捗を見て利用者が判断する。
 - **設定の画面 (利用者の決定 12-23)**: 案 1 (「操作から探す」「入力から決める」の 2 つのタブ)。設計書は
   `docs/input-assignment-unify-1212-plan.md` (ブランチ `claude/mouse-assign-1212-2dacdf`)。master へは v6.6 の公開後に部分ごとに入れる。
+- **追加の要望 (5ch >>243、12-23)**: (1) 再生・停止がキー以外で選べない、(2) 全画面・別ウィンドウの切り替えがキーの側で選べない (薄く表示される)、
+  (3) 矢印キーを画像・動画の画面の操作 (音量など) に割り当てると、固定のナビゲーションとの競合の警告が消せない (動作は問題なさそう、と報告者)、
+  (4) エクスプローラーで開くなど、細かいメニューの操作も選べるとよい。(1) と (4) の一部は今の設計に入っている。(2) はどの欄のことかをコードで確かめる。(3) は対象外にしていた所で、扱いを決める。
 - 段階 1: 再生・停止、音量、速度、A-B リピートなど。段階 2: 残りの操作を 1 つずつ足さずにまとめて対応。
   段階 3 (左右クリック、修飾キー付きホイール (§4.1)、Esc・矢印の固定の解除) は見送り、具体的な要望を聞いてから。
 
