@@ -66,7 +66,7 @@
 - **公開 (2026-12-23 未明、公開日の表記は利用者の判断で 12-22 のまま)**: タグ `v6.5.0` と `main` を 1 回の push で `863f2ef7b` へ (`a2053c3b7` の後は記録の docs の 1 コミットだけ)。push 前の検査 (fmt) は通過。GitHub Release v6.5.0 を公開し、latest。本文は CHANGELOG の v6.5.0 (5,534 バイト)。添付 4 点の大きさは成果物と一致。`releases/latest/download/` の DL 3 点は 200 で大きさ一致。
 - **mikage.to**: `htdocs/mimageviewer/sozai/` に、どのページにも使っていない元のスクリーンショット 15 枚が入っていて、deploy-site が新しいファイルとして上げようとした。上げずに、git の HEAD を書き出した場所 (15 枚を除く) から `deploy-site.ps1 -Apply` を流した (28 ファイル、サーバ側の SHA-256 一致)。`verify-site.py` は 432 件中 431 件 OK (`.htaccess` の 403 は想定どおり)。15 枚は利用者の判断 (「もう不要なファイルです」) で repo から消した (`40b2d02bc`)。
 - **Microsoft Store**: 6.5.0 を申請する (利用者「MS Store も前のレビューが通っていたので更新したいとおもいます」)。Store 用 setup.exe を R2 `https://dl.mikage.jp/mimageviewer/v6.5.0/mImageViewer_setup.exe` に配置 (200・大きさ一致・配信 sha256 一致)。Windows Sandbox での起動確認をサブ PC に依頼した。
-- **Vector**: `mImageViewer_installer_v6.5.0.zip` (176 MB、200 MB 以下なので直接アップロード) を利用者がアップロードする (12-23 未明は Vector がメンテナンス中のため、後日)。
+- **Vector**: `mImageViewer_installer_v6.5.0.zip` (176 MB、200 MB 以下なので直接アップロード) を利用者がアップロードする (12-23 未明は Vector がメンテナンス中のため、後日)。**申請済み (利用者、2026-12-23 夜「Vectorの申請が終わりました」)**。
 
 ## v6.4.0 (公開作業 2026-12-20)
 
