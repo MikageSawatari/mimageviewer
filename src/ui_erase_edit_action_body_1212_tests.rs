@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::ConcealTool;
+use crate::conceal::ConcealTool;
 use crate::keymap::{KeyContext, KeyTrigger};
 
 type Apply = fn(&mut App, &egui::Context, usize, KeyAction) -> EditActionBodyOutcome;
@@ -393,7 +393,7 @@ fn refuse_mutations(
     let receipt = BookAppendUndoReceipt {
         files: builder.finish().unwrap(),
         operation_id: 1,
-        source_context: app.projected_viewer_context_id(),
+        source_context: crate::app::ViewerContextId::for_test(1),
         accepted_revision: app.book_append_undo_revision,
     };
     let (tx, rx) = mpsc::channel();
