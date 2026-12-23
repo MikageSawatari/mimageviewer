@@ -73,6 +73,40 @@ pub(super) struct SavedGroupOpenTransition {
     phase: SavedGroupOpenPhase,
 }
 
+#[cfg(test)]
+impl App {
+    /// Construct a connected, inert scan at the navigation owner without starting a book scan.
+    pub(crate) fn dialog_stability_saved_group(&mut self, ctx: &egui::Context) {
+        self.current_folder = Some(crate::data_dir::get());
+        let source = self
+            .smart_folder_source_lease()
+            .expect("fixture source lease");
+        let (tx, receiver) = mpsc::channel();
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("late_saved_group_sender"),
+                Arc::new(std::sync::Mutex::new(tx)),
+            )
+        });
+        self.saved_group_open = Some(Box::new(SavedGroupOpenTransition {
+            id: 1,
+            action: KeyAction::GridBookNext,
+            source: SavedGroupOpenSource::Plain(source),
+            current_book: None,
+            current_collection: None,
+            requested_collection_target: None,
+            lease: crate::collection_store::CollectionReadLease::dormant(
+                crate::collection_store::CollectionReadScope::app_global("dialog_stability"),
+            ),
+            phase: SavedGroupOpenPhase::ScanningBook {
+                path: crate::data_dir::get().join("検証用の本"),
+                receiver,
+                cancel: Arc::new(AtomicBool::new(false)),
+            },
+        }));
+    }
+}
+
 impl Drop for SavedGroupOpenTransition {
     fn drop(&mut self) {
         if let SavedGroupOpenPhase::ScanningBook { cancel, .. } = &self.phase {

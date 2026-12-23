@@ -35,6 +35,61 @@ struct Session {
     export_options: LoopAnimExportOptions,
 }
 
+#[cfg(test)]
+impl App {
+    pub(crate) fn dialog_stability_loop_draft(&mut self) {
+        let path = crate::data_dir::get().join("dialog-loop.png");
+        let source = LoopAnimSource {
+            source: CombineSourceRef::File { path: path.clone() },
+            composition_identity: None,
+            annotation_space: None,
+        };
+        self.loop_anim = Some(LoopAnimSession(Box::new(Session {
+            phase: LoopAnimPhase::ChooseDraft {
+                reason: "固定の構成エラー".into(),
+                plan: LoadPlan {
+                    request: OpenRequest {
+                        source,
+                        index: None,
+                        long_edge: 1280,
+                    },
+                    candidate: None,
+                    replace_draft: false,
+                    origin: LoopAnimOrigin::New,
+                    export_options: None,
+                    snapshot: opening::Snapshot::Capture(
+                        crate::ui_dialogs::image_combine::resolver::SourcePreparation {
+                            page_key: path.display().to_string(),
+                            page_params: None,
+                        },
+                    ),
+                },
+            },
+            ui: LoopAnimUiState {
+                selected_layer: None,
+                camera_settings_open: false,
+                pending_settings_scroll: None,
+                playback: Playback::Paused(0.),
+                aspect: AspectRatio::Source,
+                canvas_mode: CanvasMode::Effect,
+                zoom: 1.,
+                pan: egui::Vec2::ZERO,
+                path: vec![],
+                line_input: None,
+                ripple_drag: None,
+                short_space: None,
+                mask: MaskUi::default(),
+                view_drag: None,
+            },
+            underlay: [20, 30, 40],
+            uploaded_frame: None,
+            autosave: None,
+            origin: LoopAnimOrigin::New,
+            export_options: LoopAnimExportOptions::default(),
+        })));
+    }
+}
+
 #[derive(Clone)]
 enum LoopAnimOrigin {
     New,

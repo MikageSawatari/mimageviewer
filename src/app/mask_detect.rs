@@ -162,6 +162,38 @@ pub(crate) struct MaskDetectPending {
     rx: mpsc::Receiver<Result<MaskDetectOutput, MaskDetectError>>,
 }
 
+#[cfg(test)]
+impl App {
+    /// Fixed progress receiver; never captures a live detector or initializes inference.
+    pub(crate) fn dialog_stability_mask_detect_progress(&mut self, ctx: &egui::Context) {
+        let (tx, rx) = mpsc::channel();
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("mask_detect_inert_worker"),
+                Arc::new(std::sync::Mutex::new(tx)),
+            )
+        });
+        self.mask_detect.catalog = DetectorCatalogState::Ready(Ok(vec![]));
+        self.mask_detect.context.dialog = None;
+        self.mask_detect.context.pending = Some(Box::new(MaskDetectPending {
+            request: MaskDetectRequest {
+                context: self.projected_viewer_context_id(),
+                page_key: self.page_path_key(0).expect("fixed viewer page"),
+                items_generation: self.items_generation,
+                target: MaskDetectTarget::Erase {
+                    session: self.mask_detect.context.erase_session,
+                },
+                source: Arc::new(egui::ColorImage::filled([32, 32], egui::Color32::WHITE)),
+                mask_size: [32, 32],
+                options: self.settings.mask_detect.as_ref().clone(),
+                detectors: vec![],
+            },
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx,
+        }));
+    }
+}
+
 impl Drop for MaskDetectPending {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);

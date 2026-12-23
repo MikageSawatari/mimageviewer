@@ -17,6 +17,10 @@ mod user_upscale;
 
 const DEADLINE: Duration = Duration::from_secs(10);
 
+pub(super) fn source_code_only_for_inventory(source: &str) -> String {
+    inventory::code_only(source)
+}
+
 // Shared runner measurement (2026-11-21), relative to the product open frame 0.
 // Each constant is max(first drawn, first enabled, first focus, first cursor).
 // Temporary Local/Container/Metadata: [0,0,0,1]; pinned: [0,0,1,2].

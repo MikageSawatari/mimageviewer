@@ -7,6 +7,16 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 mod cases_a;
 mod cases_b;
+mod cases_preferences;
+mod cases_stage2_early;
+mod cases_stage2_extra;
+mod cases_stage2_late;
+mod cases_stage2_late_animation;
+mod cases_stage2_late_export;
+mod cases_stage2_late_more;
+mod cases_stage2_late_remaining;
+mod cases_stage2_late_viewer;
+mod construction;
 mod inventory;
 mod known;
 mod probe;
@@ -15,8 +25,10 @@ mod selftest_footer;
 mod selftest_identity;
 mod selftest_order;
 mod selftest_probe;
+mod selftest_stage2;
 
 struct Case {
+    before_frame: Option<fn(&mut App, &egui::Context)>,
     name: &'static str,
     reason: Option<&'static str>,
     area: fn() -> egui::Id,
@@ -34,11 +46,20 @@ struct Choice {
 }
 enum ChoiceAction {
     Click,
+    ClickWitness(&'static str),
     Skip(&'static str),
     NotShown(&'static str),
     Combo(&'static [&'static str]),
 }
 impl Choice {
+    fn click_witness(role: accesskit::Role, text: &'static str, witness: &'static str) -> Self {
+        Self {
+            role,
+            text,
+            occurrence: 0,
+            action: ChoiceAction::ClickWitness(witness),
+        }
+    }
     fn name(&self) -> String {
         format!("{:?}:{}#{}", self.role, self.text, self.occurrence)
     }
@@ -85,10 +106,14 @@ impl ChoiceCoverage {
         for choice in choices {
             let name = choice.name();
             let issue = match &choice.action {
-                ChoiceAction::Click | ChoiceAction::Combo(_) if !self.seen.contains(&name) => {
+                ChoiceAction::Click | ChoiceAction::ClickWitness(_) | ChoiceAction::Combo(_)
+                    if !self.seen.contains(&name) =>
+                {
                     Some("never seen on either screen")
                 }
-                ChoiceAction::Click | ChoiceAction::Combo(_) if !self.pressed.contains(&name) => {
+                ChoiceAction::Click | ChoiceAction::ClickWitness(_) | ChoiceAction::Combo(_)
+                    if !self.pressed.contains(&name) =>
+                {
                     Some("never activated on either screen")
                 }
                 ChoiceAction::NotShown(reason) if reason.trim().is_empty() => {
@@ -124,6 +149,11 @@ fn cases() -> Vec<Case> {
     cases_a::cases()
         .into_iter()
         .chain(cases_b::cases())
+        .chain(cases_stage2_early::cases())
+        .chain(cases_stage2_late::cases())
+        .chain(cases_stage2_extra::cases())
+        .chain(cases_stage2_late_animation::cases())
+        .chain(cases_preferences::cases())
         .collect()
 }
 
@@ -172,6 +202,41 @@ struct Harness {
     last_click_state: Option<String>,
     checked_positions: Vec<Vec<(egui::Id, egui::Vec2)>>,
 }
+// Forward headless callbacks and assemble inert state before each UI pass.
+struct FixtureApp<'a> {
+    app: &'a mut App,
+    prepare: Option<fn(&mut App, &egui::Context)>,
+}
+impl eframe::App for FixtureApp<'_> {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        eframe::App::raw_input_hook(self.app, ctx, input);
+    }
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        eframe::App::logic(self.app, ctx, frame);
+    }
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        instant_accessibility_scroll(ui);
+        if let Some(prepare) = self.prepare {
+            prepare(self.app, ui.ctx());
+        }
+        eframe::App::ui(self.app, ui, frame);
+    }
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        eframe::App::output_hook(self.app, ctx, output);
+    }
+}
+fn instant_accessibility_scroll(ui: &egui::Ui) {
+    if ui.input(|input| {
+        input.events.iter().any(|event| {
+            matches!(event, egui::Event::AccessKitActionRequest(request)
+            if request.action == accesskit::Action::ScrollDown)
+        })
+    }) {
+        // ScrollDown otherwise inherits PassState's 0.1s default animation.
+        // Match ScrollIntoView's instant action and the animation-free harness.
+        ui.scroll_with_delta_animation(egui::Vec2::ZERO, egui::style::ScrollAnimation::none());
+    }
+}
 impl Harness {
     fn new(screen: Screen) -> Self {
         let mut env = super::typing::fixture();
@@ -211,9 +276,13 @@ impl Harness {
     }
     fn tick(&mut self, case: &Case, events: Vec<egui::Event>, report: &mut probe::Report) {
         self.frame += 1;
-        let output = self
-            .backend
-            .update(&mut self.env.app, self.screen.input(events));
+        let output = self.backend.update(
+            &mut FixtureApp {
+                app: &mut self.env.app,
+                prepare: case.before_frame,
+            },
+            self.screen.input(events),
+        );
         self.snapshot = probe::Snapshot::capture(&self.ctx, &output, (case.area)());
         self.popup_widgets.clear();
         self.popup_snapshots.clear();
@@ -291,6 +360,16 @@ impl Harness {
         widget: &probe::Widget,
         tracked: &probe::Widget,
     ) -> bool {
+        self.click_observing(case, report, widget, tracked, tracked)
+    }
+    fn click_observing(
+        &mut self,
+        case: &Case,
+        report: &mut probe::Report,
+        widget: &probe::Widget,
+        tracked: &probe::Widget,
+        observer: &probe::Widget,
+    ) -> bool {
         let part = format!("{:?} / {}", tracked.id, widget.name());
         if !self.clicked_parts.contains(&part) && self.clicked_parts.len() >= 60 {
             self.issue(case, report, "3", "more than 60 components; split case");
@@ -320,7 +399,7 @@ impl Harness {
         for frame in 0..12 {
             self.tick(case, Vec::new(), report);
             if frame == 0 {
-                self.last_click_state = self.snapshot.find(tracked).map(|w| w.state.clone());
+                self.last_click_state = self.snapshot.find(observer).map(|w| w.state.clone());
             }
             self.clicked_position(case, report, tracked);
         }
@@ -482,12 +561,105 @@ impl Harness {
             }
         }
     }
+    fn scroll_remaining(&mut self, case: &Case, report: &mut probe::Report) {
+        // Virtual rows have no off-screen node. Scroll their clipped content Ui.
+        for body in self.snapshot.scroll_bodies() {
+            let mut moved = false;
+            let mut stopped = false;
+            for _ in 0..1024 {
+                // A child's action is processed before ScrollArea::end; the
+                // content Ui itself may be registered only when it is dropped.
+                let Some(target) = self
+                    .snapshot
+                    .widgets
+                    .iter()
+                    .filter(|w| {
+                        w.ancestors.contains(&body.id)
+                            && !w.text.is_empty()
+                            && w.role != accesskit::Role::GenericContainer
+                            && w.interact.is_positive()
+                    })
+                    .max_by(|a, b| a.rect.bottom().total_cmp(&b.rect.bottom()))
+                    .cloned()
+                else {
+                    stopped = true;
+                    break;
+                };
+                let baseline = self.snapshot.clone();
+                let position = baseline.position_key();
+                self.operation = format!("ScrollDown body {:?}", target.id);
+                let event = egui::Event::AccessKitActionRequest(accesskit::ActionRequest {
+                    action: accesskit::Action::ScrollDown,
+                    target_node: target.id.accesskit_id(),
+                    target_tree: accesskit::TreeId::ROOT,
+                    data: None,
+                });
+                self.tick(case, vec![event], report);
+                for frame in 0..=4 {
+                    let roots = baseline.moving_roots(&self.snapshot, &target);
+                    report.stable(
+                        case.name,
+                        &self.screen.label(),
+                        "scroll exterior",
+                        &outside_scroll(&baseline, &roots),
+                        &outside_scroll(&self.snapshot, &roots),
+                        self.frame,
+                        &self.operation,
+                    );
+                    if frame < 4 {
+                        self.tick(case, Vec::new(), report);
+                    }
+                }
+                if same_position(&position, &self.snapshot.position_key()) {
+                    stopped = true;
+                    break;
+                }
+                moved = true;
+            }
+            if !stopped {
+                self.issue(
+                    case,
+                    report,
+                    "choices",
+                    "scroll body did not reach its lower boundary",
+                );
+            }
+            if moved {
+                self.check_position(case, report);
+            }
+            for widget in self.snapshot.widgets.iter().chain(&self.snapshot.invisible) {
+                if widget.selection && !case.choices.iter().any(|c| widget.matches(c)) {
+                    self.issue(
+                        case,
+                        report,
+                        "choices",
+                        &format!("unclassified after scrolling {}", widget.name()),
+                    );
+                }
+            }
+        }
+    }
     fn choices(&mut self, case: &Case, report: &mut probe::Report) {
         let mut visited = HashSet::new();
+        let mut witnessed = HashSet::new();
         let mut previous = HashSet::new();
         let mut attempted_scrolls = HashSet::new();
         loop {
             let mut candidates = Vec::new();
+            // Clipping cannot hide a newly added, unaudited selection control.
+            for widget in &self.snapshot.invisible {
+                if widget.selection
+                    && !case.choices.iter().any(|c| widget.matches(c))
+                    && visited.insert(widget.name())
+                {
+                    self.issue(
+                        case,
+                        report,
+                        "choices",
+                        &format!("unclassified clipped {}", widget.name()),
+                    );
+                }
+            }
             for widget in &self.snapshot.widgets {
                 let choice = case.choices.iter().find(|c| widget.matches(c));
                 if widget.selection && choice.is_none() && visited.insert(widget.name()) {
@@ -506,7 +678,10 @@ impl Harness {
                             self.issue(case, report, "choices", "empty skip reason");
                         }
                         visited.insert(widget.name());
-                    } else if widget.enabled && !visited.contains(&action_key(widget)) {
+                    } else if widget.enabled
+                        && !visited.contains(&action_key(widget))
+                        && !witnessed.contains(&widget.name())
+                    {
                         candidates.push((widget.clone(), choice));
                     }
                 }
@@ -523,12 +698,15 @@ impl Harness {
                         w.enabled
                             && !w.selected
                             && !visited.contains(&action_key(w))
+                            && !witnessed.contains(&w.name())
                             && !attempted_scrolls.contains(&(action_key(w), self.pressed))
                             && case.choices.iter().any(|c| {
                                 w.matches(c)
                                     && matches!(
                                         &c.action,
-                                        ChoiceAction::Click | ChoiceAction::Combo(_)
+                                        ChoiceAction::Click
+                                            | ChoiceAction::ClickWitness(_)
+                                            | ChoiceAction::Combo(_)
                                     )
                             })
                     })
@@ -558,6 +736,45 @@ impl Harness {
             }
             visited.insert(action_key(&widget));
             match &choice.action {
+                ChoiceAction::ClickWitness(text) => {
+                    witnessed.insert(widget.name());
+                    let observer = self
+                        .snapshot
+                        .widgets
+                        .iter()
+                        .chain(&self.snapshot.invisible)
+                        .find(|w| w.role == widget.role && w.text == *text && w.occurrence == 0)
+                        .cloned();
+                    if let Some(observer) = observer {
+                        if self.click_observing(case, report, &widget, &widget, &observer) {
+                            if self
+                                .last_click_state
+                                .as_ref()
+                                .is_some_and(|state| *state != observer.state)
+                            {
+                                self.activated.insert(choice.name());
+                            } else {
+                                self.issue(
+                                    case,
+                                    report,
+                                    "3",
+                                    &format!(
+                                        "selection witness did not change {} -> {}",
+                                        widget.name(),
+                                        observer.name()
+                                    ),
+                                );
+                            }
+                        }
+                    } else {
+                        self.issue(
+                            case,
+                            report,
+                            "choices",
+                            &format!("missing selection witness {text} for {}", widget.name()),
+                        );
+                    }
+                }
                 ChoiceAction::Click => {
                     if self.click(case, report, &widget, &widget) {
                         if self
@@ -814,6 +1031,7 @@ impl Harness {
             if phase.exercise_choices {
                 self.choices(case, report);
             }
+            self.scroll_remaining(case, report);
         }
     }
     fn run(&mut self, case: &Case, report: &mut probe::Report) {
@@ -855,6 +1073,7 @@ impl Harness {
         }
         self.check_position(case, report);
         self.choices(case, report);
+        self.scroll_remaining(case, report);
         self.phases(case, report);
     }
 }

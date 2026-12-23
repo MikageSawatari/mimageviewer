@@ -11,6 +11,7 @@ fn case(
     ready: fn(&App) -> bool,
 ) -> Case {
     Case {
+        before_frame: None,
         name,
         reason: Some(reason),
         area,

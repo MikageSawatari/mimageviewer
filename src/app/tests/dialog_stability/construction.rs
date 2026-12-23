@@ -1,0 +1,248 @@
+//! Product creation sites are keyed by file/function, never source lines.
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+struct Site {
+    file: &'static str,
+    function: &'static str,
+    count: usize,
+    cases: &'static [&'static str],
+    reason: &'static str,
+}
+
+pub(super) fn case_names() -> BTreeSet<&'static str> {
+    SITES
+        .iter()
+        .flat_map(|site| site.cases.iter().copied())
+        .collect()
+}
+
+fn close(code: &[u8], start: usize, left: u8, right: u8) -> usize {
+    let mut depth = 1;
+    let mut end = start + 1;
+    while end < code.len() && depth != 0 {
+        depth += usize::from(code[end] == left);
+        depth -= usize::from(code[end] == right);
+        end += 1;
+    }
+    assert_eq!(depth, 0, "unbalanced source delimiter");
+    end
+}
+
+fn item_end(code: &str, start: usize) -> usize {
+    let bytes = code.as_bytes();
+    let function = regex::Regex::new(
+        r"^(?:pub\s*(?:\([^)]*\))?\s*)?(?:(?:async|unsafe|const|extern)\s+)*fn\b",
+    )
+    .unwrap()
+    .is_match(code[start..].trim_start());
+    let mut at = start;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'[' => at = close(bytes, at, b'[', b']'),
+            b'(' => at = close(bytes, at, b'(', b')'),
+            b'{' => return close(bytes, at, b'{', b'}'),
+            b';' => return at + 1,
+            b',' if !function => return at + 1,
+            b'<' if !function => {
+                if let Some(end) = code[at..].find('>') {
+                    at += end + 1;
+                } else {
+                    at += 1;
+                }
+            }
+            _ => at += 1,
+        }
+    }
+    bytes.len()
+}
+
+fn test_attribute(attribute: &str) -> bool {
+    let compact: String = attribute.chars().filter(|c| !c.is_whitespace()).collect();
+    compact == "#[test]"
+        || compact == "#[cfg(test)]"
+        || (compact.starts_with("#[cfg(all(")
+            && !compact.contains("any(")
+            && regex::Regex::new(r"(?:\(|,)test(?:,|\))")
+                .unwrap()
+                .is_match(&compact)
+            && !compact.contains("not(test)"))
+}
+
+fn production_code(source: &str) -> String {
+    let mut code = super::super::typing::source_code_only_for_inventory(source).into_bytes();
+    let original = String::from_utf8(code.clone()).unwrap();
+    let mut at = 0;
+    while at + 1 < code.len() {
+        if code[at] == b'#' && code[at + 1] == b'[' {
+            let end = close(&code, at + 1, b'[', b']');
+            if test_attribute(&original[at..end]) {
+                let mut body = end;
+                loop {
+                    while body < code.len() && code[body].is_ascii_whitespace() {
+                        body += 1;
+                    }
+                    if code.get(body..body + 2) == Some(b"#[") {
+                        body = close(&code, body + 1, b'[', b']');
+                    } else {
+                        break;
+                    }
+                }
+                let item = item_end(&original, body);
+                for byte in &mut code[at..item] {
+                    if *byte != b'\n' {
+                        *byte = b' ';
+                    }
+                }
+                at = item;
+            } else {
+                at = end;
+            }
+        } else {
+            at += 1;
+        }
+    }
+    String::from_utf8(code).unwrap()
+}
+
+fn calls(source: &str) -> BTreeMap<String, usize> {
+    let code = production_code(source);
+    let constructor = regex::Regex::new(r"\b(?:Window|Modal|ModalWindow)\s*::\s*new\s*\(|\b(?:show_startup_modal|draw_discard_changes_confirm|draw_folder_background_confirm|restore_confirm_modal|show_confirmation|confirmation_dialog)\s*\(|\boperation_script\s*::\s*draw_confirmation\s*\(").unwrap();
+    if !constructor.is_match(&code) {
+        return BTreeMap::new();
+    }
+    let function =
+        regex::Regex::new(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^{};]*>)?\s*\(").unwrap();
+    let mut functions = Vec::new();
+    for found in function.captures_iter(&code) {
+        let start = found.get(0).unwrap().start();
+        functions.push((start, item_end(&code, start), found[1].to_owned()));
+    }
+    let mut calls = BTreeMap::new();
+    for found in constructor.find_iter(&code) {
+        if code[..found.start()].trim_end().ends_with("fn") {
+            continue;
+        }
+        let owner = functions
+            .iter()
+            .filter(|(start, end, _)| *start <= found.start() && found.start() < *end)
+            .max_by_key(|(start, _, _)| *start)
+            .map(|(_, _, name)| name.clone())
+            .unwrap_or_else(|| "<outside-function>".into());
+        *calls.entry(owner).or_insert(0) += 1;
+    }
+    calls
+}
+
+fn test_module(path: &Path, cache: &mut BTreeMap<PathBuf, (String, String)>) -> bool {
+    let Some(directory) = path.parent() else {
+        return false;
+    };
+    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let declaration = regex::Regex::new(&format!(r"\bmod\s+{}\s*;", regex::escape(stem))).unwrap();
+    let parents = [
+        directory.with_extension("rs"),
+        directory.join("mod.rs"),
+        directory.join("lib.rs"),
+        directory.join("main.rs"),
+    ];
+    parents
+        .iter()
+        .filter(|parent| parent.as_path() != path)
+        .any(|parent| {
+            let (original, product) = cache.entry(parent.clone()).or_insert_with(|| {
+                let source = std::fs::read_to_string(parent).unwrap_or_default();
+                (
+                    super::super::typing::source_code_only_for_inventory(&source),
+                    production_code(&source),
+                )
+            });
+            declaration.is_match(original) && !declaration.is_match(product)
+        })
+}
+
+fn collect(dir: &Path, paths: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("source tree") {
+        let entry = entry.unwrap();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if entry.file_type().unwrap().is_dir() {
+            if name != "tests" && name != "test_support" && !name.ends_with("_tests") {
+                collect(&entry.path(), paths);
+            }
+        } else if name.ends_with(".rs")
+            && name != "tests.rs"
+            && !name.ends_with("_tests.rs")
+            && !name.ends_with("_test.rs")
+        {
+            paths.push(entry.path());
+        }
+    }
+}
+
+#[test]
+fn dialog_stability_construction_parser_ignores_tests_and_literals() {
+    let source = r##"
+        fn dialog(values: &[u8; 3]) { Window::new("live"); }
+        #[cfg(test)] mod ignored { fn test() { Modal::new("ignored"); } }
+        fn nested() { let text = r#"Window::new(fake)"#; ModalWindow::new("live"); }
+    "##;
+    assert_eq!(
+        calls(source),
+        BTreeMap::from([("dialog".into(), 1), ("nested".into(), 1)])
+    );
+}
+
+#[test]
+fn dialog_stability_construction_sites_match_source() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut paths = Vec::new();
+    collect(&root.join("src"), &mut paths);
+    let mut actual = BTreeMap::new();
+    let mut module_cache = BTreeMap::new();
+    for path in paths {
+        let source = std::fs::read_to_string(&path).unwrap();
+        if source.lines().any(|line| line.trim() == "#![cfg(test)]") {
+            continue;
+        }
+        let found = calls(&source);
+        if found.is_empty() || test_module(&path, &mut module_cache) {
+            continue;
+        }
+        let file = path
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        for (function, count) in found {
+            actual.insert((file.clone(), function), count);
+        }
+    }
+    let mut expected = BTreeMap::new();
+    let available: BTreeSet<_> = super::cases().into_iter().map(|case| case.name).collect();
+    for site in SITES {
+        assert!(
+            expected
+                .insert((site.file.to_owned(), site.function.to_owned()), site.count)
+                .is_none(),
+            "duplicate site"
+        );
+        assert!(
+            !site.cases.is_empty() || !site.reason.trim().is_empty(),
+            "site needs coverage/reason"
+        );
+        for name in site.cases {
+            assert!(
+                available.contains(name),
+                "missing construction case: {name}"
+            );
+        }
+    }
+    assert_eq!(
+        actual, expected,
+        "product window creation sites changed; audit the new file/function"
+    );
+}
+
+include!("construction_sites.rs");

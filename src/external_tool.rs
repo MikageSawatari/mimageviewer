@@ -7321,3 +7321,76 @@ mod tests {
         assert_eq!(arguments[0].encode_wide().collect::<Vec<_>>(), raw.to_vec());
     }
 }
+
+#[cfg(test)]
+impl crate::app::App {
+    pub(crate) fn dialog_stability_external(&mut self, ctx: &egui::Context, kind: usize) {
+        self.external_tool_modal_viewport = ctx.viewport_id();
+        let owner = self.projected_viewer_context_id();
+        *self.external_tool_operation = match kind {
+            0 => ExternalOperation::Preparing(ExternalPreparing {
+                owner,
+                items_generation: self.items_generation,
+                purpose: ExternalPreparationPurpose::ForPicker(
+                    ExternalToolPickerTargetKind::GridItems,
+                ),
+                input: ExternalPreparationInput::Captured,
+                stage: ExternalPreparationStage::Complete,
+                snapshots: self.external_request_snapshots(),
+                locators: vec![],
+                requests: vec![],
+                page_indices: HashMap::new(),
+                stack_indices: HashMap::new(),
+                capability: Default::default(),
+                validation: Default::default(),
+                has_stack: false,
+                last_frame: Some(self.frame_counter.wrapping_add(1)),
+                scanned_entries: 0,
+            }),
+            1 => ExternalOperation::Confirmation(ExternalLaunchConfirmation {
+                operation: ExternalQueuedOperation::Ready(ExternalLaunchOperation {
+                    tool_name: "fixture".into(),
+                    requests: vec![],
+                    target_count: 3,
+                    target_count_decision: TargetCountDecision::Confirm { target_count: 3 },
+                }),
+                network_executable: None,
+            }),
+            2 => ExternalOperation::Picker(ExternalToolPickerRequest {
+                owner,
+                locators: vec![],
+                capability: Default::default(),
+                has_stack: false,
+                target_kind: ExternalToolPickerTargetKind::GridItems,
+                items_generation: self.items_generation,
+            }),
+            _ => {
+                let (tx, rx) = mpsc::channel();
+                let (boundary, launch_boundary_rx) = mpsc::channel();
+                let (launch_decision_tx, decision_rx) = mpsc::channel();
+                ctx.data_mut(|data| {
+                    data.insert_temp(egui::Id::unique("ds_external_completion"), tx);
+                    data.insert_temp(egui::Id::unique("ds_external_boundary"), boundary);
+                });
+                // A disconnected decision receiver is harmless: no launch-boundary message is sent.
+                drop(decision_rx);
+                ExternalOperation::Materializing(ExternalMaterializePending {
+                    cancel: Arc::new(AtomicBool::new(false)),
+                    rx,
+                    launch_boundary_rx,
+                    launch_decision_tx: Some(launch_decision_tx),
+                    progress: Arc::new(MaterializeProgress::new(3)),
+                    generation: self.external_tool_materializer.begin_generation(),
+                    worker: None,
+                    user_cancelled: false,
+                    launch_ui_checkpoint_passed: false,
+                })
+            }
+        };
+    }
+    pub(crate) fn dialog_stability_hold_external_preparing(&mut self) {
+        if let ExternalOperation::Preparing(preparing) = &mut *self.external_tool_operation {
+            preparing.last_frame = Some(self.frame_counter.wrapping_add(1));
+        }
+    }
+}

@@ -33,6 +33,46 @@ fn snapshot(widgets: Vec<Widget>, invisible: Vec<Widget>) -> Snapshot {
 }
 
 #[test]
+fn dialog_stability_selftest_custom_header_text_is_selection_state() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut frames = Vec::new();
+    for expanded in [false, false, false, false, false, true] {
+        let output = ctx.run_pass(
+            Screen {
+                size: [800.0, 600.0],
+                scale: 1.0,
+            }
+            .input(Vec::new()),
+            |ctx| {
+                egui::Window::new("Header state")
+                    .id(egui::Id::unique("header_state"))
+                    .show(ctx, |ui| {
+                        ui.selectable_label(false, if expanded { "v Group" } else { "> Group" });
+                    });
+            },
+        );
+        frames.push(Snapshot::capture(
+            &ctx,
+            &output,
+            egui::Id::unique("header_state"),
+        ));
+        output.drop_without_applying_deltas();
+    }
+    let before = frames[4]
+        .widgets
+        .iter()
+        .find(|w| w.text == "> Group")
+        .unwrap();
+    let after = frames[5].find(before).unwrap();
+    assert_eq!(before.id, after.id);
+    assert_ne!(
+        before.state, after.state,
+        "custom expansion changes its semantic label"
+    );
+}
+
+#[test]
 fn dialog_stability_selftest_find_prefers_exact_named_id_then_occurrence() {
     let old = widget("first", accesskit::Role::CheckBox, "Target", 0);
     let mut exact = old.clone();

@@ -136,11 +136,12 @@ impl Snapshot {
             let state = node
                 .map(|n| {
                     format!(
-                        "{:?}/{:?}/{:?}/{:?}",
+                        "{:?}/{:?}/{:?}/{:?}/{}",
                         n.toggled(),
                         n.is_selected(),
                         n.is_expanded(),
-                        n.value()
+                        n.value(),
+                        text
                     )
                 })
                 .unwrap_or_default();
@@ -255,6 +256,16 @@ impl Snapshot {
     }
 
     /// Observed content positions, independent of scroll implementation/state.
+    pub fn scroll_bodies(&self) -> Vec<Widget> {
+        self.clipped_containers()
+            .filter(|body| {
+                body.interact.is_positive() && body.rect.height() - body.interact.height() > EPSILON
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Relative positions include the clipped content of virtualized lists.
     pub fn position_key(&self) -> Vec<(egui::Id, egui::Vec2)> {
         let origin = self.rect.map_or(egui::Pos2::ZERO, |rect| rect.min);
         let mut key: Vec<_> = self

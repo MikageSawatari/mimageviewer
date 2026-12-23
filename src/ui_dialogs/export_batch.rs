@@ -726,6 +726,21 @@ pub struct ExportBatchDialogState {
 }
 
 impl ExportBatchDialogState {
+    /// Ready, empty fixed snapshot: all edits remain draft values and Start is disabled.
+    #[cfg(test)]
+    pub(crate) fn dialog_stability_empty() -> Self {
+        Self {
+            items: vec![],
+            pending: Default::default(),
+            total: 0,
+            skipped: 0,
+            options: Default::default(),
+            initial_focus_done: true,
+            error: None,
+            logo_check: None,
+            preset: Default::default(),
+        }
+    }
     pub(crate) fn preparing(&self) -> bool {
         !self.pending.is_empty()
     }

@@ -92,6 +92,15 @@ pub(crate) struct SanaSetup {
     folder_result: Option<mpsc::Receiver<Result<(), String>>>,
 }
 impl SanaSetup {
+    /// Inert UI fixture: no GPU probe, index request, or download is submitted.
+    #[cfg(test)]
+    pub(crate) fn dialog_stability_confirm(&mut self) {
+        self.dialog = Some(Dialog {
+            model: AiColorizeInputKind::Sana,
+            owner: None,
+            phase: Phase::Confirm { bytes: 123_456_789 },
+        });
+    }
     pub(crate) fn modal_open(&self) -> bool {
         self.dialog.as_ref().is_some_and(|d| {
             matches!(

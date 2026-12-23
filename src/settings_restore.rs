@@ -246,6 +246,24 @@ pub(crate) struct SettingsFamilyOperationTask {
 
 impl SettingsFamilyOperationTask {
     #[cfg(test)]
+    pub(crate) fn for_dialog_stability() -> (Self, std::sync::mpsc::Sender<()>) {
+        let (release, parked) = std::sync::mpsc::channel();
+        let (_result, receiver) = std::sync::mpsc::channel();
+        // A pending task requires a live JoinHandle. This worker only owns a
+        // channel wait; dropping the context's sender releases it without I/O.
+        let handle = std::thread::spawn(move || {
+            let _ = parked.recv();
+        });
+        (
+            Self {
+                receiver,
+                handle: Some(handle),
+            },
+            release,
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn waiting_for_release_for_test(
         release: std::sync::mpsc::Receiver<()>,
         finished: std::sync::Arc<std::sync::atomic::AtomicBool>,

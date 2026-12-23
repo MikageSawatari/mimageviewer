@@ -628,3 +628,19 @@ pub(super) fn draw_footer_regression_fixture(ctx: &egui::Context) {
         AddonOperation::None,
     );
 }
+
+// No probe, scan, installation, or deletion is started by these display fixtures.
+#[cfg(test)]
+impl AsrSetup {
+    pub(crate) fn dialog_stability_fixture(&mut self, phase: usize) {
+        self.gpu = Probe::Unchecked;
+        self.dialog = Some(match phase {
+            0 => Dialog::Confirm(TranscriptTargets::default()),
+            1 => Dialog::Unsupported(NO_GPU.into()),
+            2 => Dialog::Downloading(TranscriptTargets::default()),
+            3 => Dialog::Done,
+            4 => Dialog::Error("fixture".into()),
+            _ => Dialog::Cancelled,
+        });
+    }
+}

@@ -43,6 +43,15 @@ pub(crate) struct MangaSetup {
     folder_result: Option<mpsc::Receiver<Result<(), String>>>,
 }
 impl MangaSetup {
+    /// Inert UI fixture: no model scan or install request is submitted.
+    #[cfg(test)]
+    pub(crate) fn dialog_stability_confirm(&mut self) {
+        self.dialog = Some(Dialog {
+            owner: None,
+            target: AddonKind::MangaJaNai,
+            phase: Phase::Confirm { bytes: 475_266_838 },
+        });
+    }
     #[cfg(test)]
     pub(crate) fn confirm_for_test(&mut self) {
         self.phase(Phase::Confirm { bytes: 475_266_838 });

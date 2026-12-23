@@ -1920,3 +1920,25 @@ mod help_new_request_tests {
         }
     }
 }
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn dialog_stability_caption_progress(&mut self, ctx: &egui::Context) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (worker, commands, events) = CaptionWorker::test_channels(cancel.clone());
+        drop(commands); // No queued command; the fixture waits for this in-flight item only.
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("ds_caption_progress"), events));
+        let mut job = CaptionJob::new(worker, cancel);
+        job.in_flight.push_back(CaptionTarget::Image(
+            crate::data_dir::get().join("fixture.png"),
+        ));
+        Arc::make_mut(&mut job.progress).total = 1;
+        self.caption_job = Some(job);
+        self.show_caption_progress = true;
+    }
+    pub(crate) fn dialog_stability_caption_clock(&mut self) {
+        if let Some(job) = &mut self.caption_job {
+            job.started_at = std::time::Instant::now();
+        }
+    }
+}

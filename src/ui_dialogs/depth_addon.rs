@@ -58,6 +58,11 @@ pub(crate) struct DepthPreferencesView {
 }
 
 impl DepthSetup {
+    /// Inert UI fixture: bypasses probing, downloads, and mode entry.
+    #[cfg(test)]
+    pub(crate) fn dialog_stability_confirm(&mut self) {
+        self.dialog = Some(OwnedDialog::preferences(Dialog::Confirm));
+    }
     #[cfg(test)]
     pub(crate) fn for_test(root: PathBuf) -> Self {
         Self {

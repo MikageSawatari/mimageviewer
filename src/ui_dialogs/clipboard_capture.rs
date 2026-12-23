@@ -904,3 +904,48 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn dialog_stability_clipboard(&mut self, ctx: &egui::Context, saving: bool) {
+        let image = FetchedImage::snapshot_preview();
+        let texture = ctx.load_texture(
+            "ds_clipboard",
+            image.thumbnail.clone(),
+            egui::TextureOptions::LINEAR,
+        );
+        self.capture_selection = Some(CaptureSelection {
+            snapshot: Arc::new(SelectionSnapshot {
+                token: 1249,
+                html_epoch: 0,
+                html: crate::clipboard_capture::html::HtmlCapture {
+                    page_url: "https://example.invalid/".into(),
+                    candidates: vec!["https://example.invalid/image.png".into()],
+                    omitted: 0,
+                },
+                intent: CaptureIntent::Manual {
+                    destination: crate::data_dir::get().join("capture"),
+                },
+                timestamp: crate::clipboard_capture::data::CaptureTimestamp::now(),
+            }),
+            session: CaptureFetchSession::dialog_stability_fixture(ctx.clone()),
+            phase: if saving {
+                SelectionPhase::Saving {
+                    completed: 1,
+                    total: 2,
+                }
+            } else {
+                SelectionPhase::Fetching
+            },
+            cells: vec![CaptureCell::Ready {
+                image,
+                texture,
+                selected: true,
+            }],
+            hashes: HashSet::new(),
+            minimum: 0,
+            fetched: 1,
+            fetch_complete: true,
+        });
+    }
+}

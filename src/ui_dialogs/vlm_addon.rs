@@ -66,7 +66,7 @@ pub(crate) struct VlmPreferencesView {
 
 impl VlmSetup {
     #[cfg(test)]
-    pub(super) fn set_confirmation_for_test(&mut self, remove: bool) {
+    pub(crate) fn set_confirmation_for_test(&mut self, remove: bool) {
         self.dialog = Some(if remove {
             Dialog::RemoveConfirm
         } else {

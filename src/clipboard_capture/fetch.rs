@@ -1148,3 +1148,33 @@ fn save_selected(session: &Session, selected: &[FetchedImage]) -> SaveSummary {
 #[cfg(test)]
 #[path = "fetch_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+impl CaptureFetchSession {
+    // No queue, client, network, or file job. Drop owns a fresh temporary directory.
+    pub(crate) fn dialog_stability_fixture(ctx: egui::Context) -> Self {
+        let directory = tempfile::tempdir().unwrap().keep();
+        let (results_tx, results) = bounded(BACKLOG);
+        let (cancel_sender, cancel_receiver) = bounded(0);
+        Self {
+            owner: Arc::new(Session {
+                id: 1249,
+                directory,
+                page_url: "https://example.invalid/".into(),
+                destination: CaptureDestination::Direct(PathBuf::new()),
+                timestamp: CaptureTimestamp::now(),
+                agent: OnceLock::new(),
+                phase: Mutex::new(Phase::Fetching),
+                cancelled: AtomicBool::new(false),
+                cancel_sender: Mutex::new(Some(cancel_sender)),
+                cancel_receiver,
+                results: results_tx,
+                ctx,
+                pending: AtomicUsize::new(1),
+                bytes: AtomicU64::new(0),
+                queue: Weak::new(),
+            }),
+            results,
+        }
+    }
+}

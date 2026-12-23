@@ -21,6 +21,7 @@ fn case(
     choices: Vec<Choice>,
 ) -> Case {
     Case {
+        before_frame: None,
         name,
         reason: Some(name),
         area,

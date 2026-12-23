@@ -860,6 +860,13 @@ fn reuse_proof_apply(
 
 impl SidecarRestoreState {
     #[cfg(test)]
+    pub(crate) fn dialog_stability_fixture_hold(
+        &mut self,
+    ) -> mpsc::Sender<super::file_type_resume::PreparedPageIdentityIndex> {
+        self.common.started_at = std::time::Instant::now() - std::time::Duration::from_secs(10);
+        self.hold_page_index_for_test()
+    }
+    #[cfg(test)]
     pub(super) fn has_live_continuation_for_test(&self) -> bool {
         matches!(&self.common.continuation, ContinuationOwner::Live(_))
     }

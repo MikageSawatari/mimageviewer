@@ -1717,6 +1717,22 @@ fn ready_session_for_test(ctx: &egui::Context, n: usize, now: Instant) -> Sessio
     }
 }
 
+#[cfg(test)]
+impl App {
+    pub(crate) fn dialog_stability_flipbook_export(&mut self, ctx: &egui::Context, gif: bool) {
+        let now = Instant::now();
+        let mut state = ready_session_for_test(ctx, 40, now);
+        state.books_root = crate::data_dir::get().join("books");
+        let mut options = crate::flipbook::export_model::ExportOptions::default();
+        if gif {
+            options.format = crate::flipbook::export_model::ExportFormat::Gif;
+        }
+        self.settings.flipbook_export_options = Some(options);
+        export::open(&mut state, now);
+        self.flipbook = Some(FlipbookSession(Box::new(state)));
+    }
+}
+
 /// Snapshot fixtures share the actual renderer, with no App, I/O or workers.
 #[doc(hidden)]
 pub fn draw_flipbook_snapshot_fixture(ctx: &egui::Context, preparing: bool) {

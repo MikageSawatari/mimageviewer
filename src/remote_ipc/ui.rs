@@ -220,6 +220,14 @@ enum RemoteSessionLogoutState {
     Finished(Result<(), String>),
 }
 
+#[cfg(test)]
+impl crate::app::App {
+    pub(crate) fn dialog_stability_remote_logout(&mut self) {
+        self.open_remote_connection_dialog();
+        self.remote_session_ui.session_logout = RemoteSessionLogoutState::Confirming;
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RemoteSessionLogoutPhase {
     Idle,

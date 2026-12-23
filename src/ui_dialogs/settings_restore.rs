@@ -59,6 +59,85 @@ impl Default for SettingsRestoreState {
 }
 
 impl SettingsRestoreState {
+    #[cfg(test)]
+    pub(crate) fn dialog_stability_running(&mut self) -> std::sync::mpsc::Sender<()> {
+        let (task, release) = settings_restore::SettingsFamilyOperationTask::for_dialog_stability();
+        self.family_operation = SettingsFamilyOperationState::Running {
+            action: PendingAction::FullReset,
+            task,
+            deferred_close: None,
+        };
+        release
+    }
+
+    /// Fixed, worker-free states for real App-frame dialog geometry checks.
+    #[cfg(test)]
+    pub(crate) fn for_dialog_stability(kind: &str) -> Self {
+        let mut state = Self::default();
+        let bundle = crate::operation_customize_share::OperationCustomizeBundle::defaults();
+        state.operation_modal = match kind {
+            "operation_export" => Some(OperationModal::Export {
+                source_label: "検査用の設定".into(),
+                bundle: bundle.clone(),
+                label: String::new(),
+            }),
+            "operation_diff" => Some(OperationModal::Diff {
+                source_label: "検査用の設定".into(),
+                source: BackupSource::Current,
+                bundle: bundle.clone(),
+                current: bundle.clone(),
+                target: DiffCompareTarget::Standard,
+                // The Previous selector must never dispatch begin_previous_operation_load.
+                previous: Some(Ok(("検査用の前世代".into(), bundle.clone()))),
+            }),
+            "operation_import" => Some(OperationModal::Import {
+                source_label: "検査用の設定".into(),
+                bundle,
+                warnings: vec!["検査用の注意".into()],
+                ignored_items: 1,
+            }),
+            "operation_reset" => Some(OperationModal::ResetConfirm),
+            _ => None,
+        };
+        match kind {
+            "operation_list" => state.tab = SettingsRestoreTab::OperationCustomize,
+            "restore_confirm" => {
+                state.pending = Some(PendingAction::Restore(BackupSource::Current))
+            }
+            "reset_confirm" => state.pending = Some(PendingAction::FullReset),
+            "recoverable" => {
+                state.result = Some(ActionResult::FailedRecoverable {
+                    action_label: "設定の復元".into(),
+                    error: "検査用の読み込みエラーです。".into(),
+                })
+            }
+            "terminal" => {
+                state.result = Some(ActionResult::FailedTerminal {
+                    action_label: "設定の復元".into(),
+                    error: "検査用の復元エラーです。".into(),
+                })
+            }
+            "restore_ok" => {
+                state.result = Some(ActionResult::RestoreOk {
+                    source: BackupSource::Bak(1),
+                    report: RestoreReport {
+                        snapshot_paths: vec![PathBuf::from("inert-backup")],
+                    },
+                })
+            }
+            "reset_ok" => {
+                state.result = Some(ActionResult::ResetOk {
+                    report: ResetReport {
+                        snapshot_paths: vec![PathBuf::from("inert-backup")],
+                        deleted: Vec::new(),
+                    },
+                })
+            }
+            _ => {}
+        }
+        state
+    }
+
     fn blocks_parent(&self) -> bool {
         self.preferences_transfer.is_some()
             || self.pending.is_some()
