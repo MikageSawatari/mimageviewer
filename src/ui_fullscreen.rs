@@ -12908,7 +12908,6 @@ impl App {
             || self.local_adjust_mode
             || self.conceal_mode
             || self.sns_split.is_some()
-            || self.adjustment_mode.is_open()
             || self.analysis_mode;
         if original_preview_active || (!self.export_crop_mode && earlier_tool) {
             return None;
@@ -31663,14 +31662,13 @@ impl App {
                             flat_crop.paint();
                             let has_crop = self.export_crop_for_idx(paint_idx, image_size).is_some();
                             // crop はパイプライン最後段。crop の枠 / 暗転は「切り取りツール」
-                            // または「素の通常表示」でのみ出す。各ツールは自分の手前までの
+                            // または通常表示で出す (補正欄の開閉にはよらない)。各ツールは自分の手前までの
                             // 状態を表示する作りなので、crop より手前のツール (消しゴム /
-                            // 補正レイヤー / 隠蔽加工) や 補正 / 分析モード中は出さない。
+                            // 補正レイヤー / 隠蔽加工 / SNS 分割) や分析モード中は出さない。
                             let in_earlier_tool = self.erase_mode
                                 || self.local_adjust_mode
                                 || self.conceal_mode
                                 || self.sns_split.is_some()
-                                || self.adjustment_mode.is_open()
                                 || self.analysis_mode;
                             if !is_spread_double
                                 && !original_preview_visual_active

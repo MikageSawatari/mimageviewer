@@ -559,6 +559,10 @@ $models = @(
     'migan.onnx',
     'face_detection_yunet_2026may.onnx'
 )
+. (Join-Path $PSScriptRoot 'embedded-model-pins.ps1')
+# Unconditional: -SkipBuild must not bypass the bundled model identity gate.
+Assert-MivEmbeddedModelPins -PinsPath (Join-Path $repoRoot 'src\ai\embedded_model_pins.rs') `
+    -ModelsDirectory (Join-Path $repoRoot 'vendor\models') -Models $models
 foreach ($m in $models) {
     $copies += @{ src = "vendor\models\$m"; dst = "models\$m" }
 }

@@ -239,6 +239,8 @@ NMKD 62,126,219 / DeJPG 27,386,678 / MI-GAN 24,542,959 / 高速汎用 2,948,774�
 
 (参考、同梱に残すもの: `realesr_general_x4v3.onnx` 4,871,181 bytes `09b757ac…b76fa4`、`realcugan_4x_conservative.onnx` 5,655,602 bytes `c2b0dce4…5e36741`)
 
+追記 (§1.1210): Real-CUGAN は負の Pad を Slice へ置換した 5,649,435 bytes / `479e71ae…75b8196` へ差し替え。生成・復旧は [native-dependencies.md](native-dependencies.md) を参照。
+
 ### 5.3 置き場所 (2 か所、優先順は固定)
 
 高画質の 4 ファイルは、**1 組 (4 つそろって) 単位**で次の 2 か所のどちらかから使う。2 か所に分けるのは、§7 の「手元のモデルを
