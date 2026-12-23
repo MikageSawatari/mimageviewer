@@ -94,7 +94,7 @@ fn pdf_password_1244_session_failure_and_cancel_preserve_mounted_password() {
 
 #[cfg(windows)]
 #[test]
-fn pdf_password_1244_saved_failure_removes_only_attempted_saved_credential() {
+fn pdf_password_1244_saved_failure_preserves_all_saved_credentials() {
     for entered in [false, true] {
         let mut app = phase_c_support::setup_app();
         let a = app.tmp.path().join("a.pdf");
@@ -124,7 +124,7 @@ fn pdf_password_1244_saved_failure_removes_only_attempted_saved_credential() {
         assert!(app.pdf_password_error.is_some());
         assert!(app.pdf_current_password.as_deref() == Some("mounted-session"));
         assert!(app.pdf_passwords.get(&a).as_deref() == Some("saved-a"));
-        assert_eq!(app.pdf_passwords.get(&b).is_some(), entered);
+        assert!(app.pdf_passwords.get(&b).as_deref() == Some("saved-b"));
     }
 }
 
@@ -255,11 +255,17 @@ fn pdf_password_1244_successful_retry_adopts_and_saves_only_after_success() {
         let _pool = crate::pdf_loader::TestPdfEnumeratePool::new(&b);
         app.current_folder = Some(a);
         app.pdf_current_password = Some("session-a".into());
+        assert_eq!(crate::data_dir::get(), app.tmp.path());
+        app.pdf_passwords.set(&b, "old-b");
+        app.pdf_passwords.save();
         open_candidate(&mut app, &b, None);
+        assert!(app.pdf_enumerate_pending.as_ref().unwrap().1.as_deref() == Some("old-b"));
         fail_candidate(&mut app, &b);
+        assert!(app.pdf_password_error.is_some());
         assert!(app.retry_pdf_password_dialog_request("session-b".into(), save));
         assert!(app.pdf_current_password.as_deref() == Some("session-a"));
-        assert!(app.pdf_passwords.get(&b).is_none());
+        assert!(app.pdf_enumerate_pending.as_ref().unwrap().1.as_deref() == Some("session-b"));
+        assert!(app.pdf_passwords.get(&b).as_deref() == Some("old-b"));
         app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
             crate::pdf_loader::completed_enumerate_handle_for_test(
                 &b,
@@ -282,8 +288,25 @@ fn pdf_password_1244_successful_retry_adopts_and_saves_only_after_success() {
         assert!(app.pdf_password_request.is_none());
         assert!(app.pdf_password_pending_save.is_none());
         assert_eq!(app.pdf_passwords.get(&b).is_some(), save);
+        let restarted = crate::pdf_passwords::PdfPasswordStore::load();
+        if save {
+            assert!(restarted.get(&b).as_deref() == Some("session-b"));
+        } else {
+            assert!(restarted.get(&b).is_none());
+        }
         assert!(
             app.folder_grid_request_for_test(1)
+                .unwrap()
+                .pdf_credential
+                .resolve()
+                .as_deref()
+                == Some("session-b")
+        );
+        // Build the parent's PDF tile after leaving the document scope.
+        app.current_folder = b.parent().map(Path::to_path_buf);
+        app.install_new_items(vec![GridItem::PdfFile(b.clone())], vec![Some((1, 10))]);
+        assert!(
+            app.folder_grid_request_for_test(0)
                 .unwrap()
                 .pdf_credential
                 .resolve()
@@ -316,4 +339,85 @@ fn pdf_password_1244_session_fallback_can_open_another_pdf_without_a_prompt() {
     assert!(app.pdf_password_request.is_none());
     assert_eq!(app.current_folder.as_deref(), Some(b.as_path()));
     assert!(app.pdf_current_password.as_deref() == Some("shared-session"));
+}
+
+#[cfg(windows)]
+#[test]
+fn pdf_password_1244_cancel_reopen_and_repeated_entries_preserve_saved_value() {
+    let mut app = phase_c_support::setup_app();
+    let a = app.tmp.path().join("a.pdf");
+    let b = app.tmp.path().join("stale.pdf");
+    std::fs::write(&b, b"%PDF-1.4\n").unwrap();
+    let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&b);
+    app.current_folder = Some(a);
+    app.pdf_current_password = Some("mounted-session".into());
+    app.pdf_passwords.set(&b, "saved-b");
+    open_candidate(&mut app, &b, None);
+    let first = pool.take();
+    fail_candidate(&mut app, &b);
+    assert!(app.pdf_password_error.is_some());
+    assert!(app.cancel_pdf_password_dialog_request());
+    assert!(app.pdf_current_password.as_deref() == Some("mounted-session"));
+    assert!(app.pdf_passwords.get(&b).as_deref() == Some("saved-b"));
+    open_candidate(&mut app, &b, None);
+    let reopened = pool.take();
+    assert!(app.pdf_enumerate_pending.as_ref().unwrap().1.as_deref() == Some("saved-b"));
+    fail_candidate(&mut app, &b);
+    assert!(app.pdf_enumerate_pending.is_none());
+    for entered in ["wrong-first", "wrong-second"] {
+        assert!(app.retry_pdf_password_dialog_request(entered.into(), false));
+        let attempt = pool.take();
+        assert!(app.pdf_enumerate_pending.as_ref().unwrap().1.as_deref() == Some(entered));
+        fail_candidate(&mut app, &b);
+        assert!(app.pdf_enumerate_pending.is_none());
+        assert!(app.pdf_password_request.is_some());
+        assert!(app.pdf_passwords.get(&b).as_deref() == Some("saved-b"));
+        app.poll_pdf_enumerate();
+        assert!(app.pdf_enumerate_pending.is_none());
+        drop(attempt);
+    }
+    drop((first, reopened));
+}
+
+#[cfg(windows)]
+#[test]
+fn pdf_password_1244_late_failure_cannot_remove_new_saved_value() {
+    let mut app = phase_c_support::setup_app();
+    let b = app.tmp.path().join("late.pdf");
+    std::fs::write(&b, b"%PDF-1.4\n").unwrap();
+    let _pool = crate::pdf_loader::TestPdfEnumeratePool::new(&b);
+    app.pdf_passwords.set(&b, "old-b");
+    open_candidate(&mut app, &b, None);
+    // Another context saves a new credential while the old request is in flight.
+    app.pdf_passwords.set(&b, "new-b");
+    app.pdf_passwords.save();
+    fail_candidate(&mut app, &b);
+    assert!(app.pdf_passwords.get(&b).as_deref() == Some("new-b"));
+    assert!(
+        crate::pdf_passwords::PdfPasswordStore::load()
+            .get(&b)
+            .as_deref()
+            == Some("new-b")
+    );
+}
+
+#[test]
+fn pdf_password_1244_legacy_retry_keeps_modal_admission_and_discards_save() {
+    let mut app = phase_c_support::setup_app();
+    let path = app.tmp.path().join("legacy.pdf");
+    app.pdf_password_request = Some(PdfPasswordRequest::legacy(path));
+    app.epub_convert = Some(
+        crate::ui_dialogs::epub_convert::EpubConvertState::completed_for_test(
+            app.tmp.path().join("other.epub"),
+            OpenRequestOwner::Navigation,
+            crate::epub_cache::PublishOutcome::Published,
+            app.top_level_grid_view.generation(),
+            app.smart_folder_transition_sequence,
+            StartupListIntent::ExplicitList,
+        ),
+    );
+    assert!(!app.retry_pdf_password_dialog_request("entered".into(), true));
+    assert!(app.pdf_password_pending_save.is_none());
+    assert!(app.pdf_enumerate_pending.is_none());
+    assert!(app.epub_convert.is_some());
 }

@@ -5471,9 +5471,6 @@ impl App {
                     None
                 }
                 SmartPhysicalPoll::PasswordRequired { path, origin } => {
-                    if origin == Some(super::PdfPasswordOrigin::Saved) {
-                        self.reject_saved_pdf_password(&path);
-                    }
                     let invalid_password =
                         origin.is_some_and(super::PdfPasswordOrigin::reports_invalid);
                     if !self.pdf_password_request_pending_in_any_context() {
@@ -12533,9 +12530,89 @@ mod tests {
             }
             assert_eq!(app.pdf_password_error.is_some(), origin.reports_invalid());
             assert!(app.pdf_current_password.as_deref() == Some("mounted-session"));
-            assert!(app.pdf_passwords.get(&path).is_none());
+            assert_eq!(
+                app.pdf_passwords.get(&path).is_some(),
+                origin == super::super::PdfPasswordOrigin::Saved
+            );
             assert!(app.cancel_smart_pdf_password_request());
             assert!(app.pdf_current_password.as_deref() == Some("mounted-session"));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pdf_password_1244_smart_and_prepared_dfs_success_remove_stale_saved_value() {
+        use crate::app::collection_navigation::PhysicalHistoryPreflightPayload as Payload;
+        use crate::app::{
+            FolderNavMode, HistoryTrigger, OpenPathKind, PdfFileOpenProof,
+            PhysicalHistoryDfsContinuation, StartupListIntent,
+        };
+        for dfs in [false, true] {
+            let mut app = crate::app::tests::phase_c_support::setup_app();
+            let path = app.tmp.path().join("smart-stale.pdf");
+            std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+            let _pool = crate::pdf_loader::TestPdfEnumeratePool::new(&path);
+            install_proof_grid_418(&mut app, GridItem::PdfFile(path.clone()));
+            app.settings.follow_document_reading_direction = false;
+            app.pdf_passwords.set(&path, "old-value");
+            if dfs {
+                assert!(app.adopt_prepared_smart_dfs(
+                    path.clone(),
+                    path.clone(),
+                    SmartChildKind::Pdf,
+                    Payload::PdfPasswordRequired,
+                    None,
+                    PhysicalHistoryDfsContinuation {
+                        queued_steps: 0,
+                        mode: FolderNavMode::Grid,
+                        history_trigger: HistoryTrigger::UserChosen,
+                        restore_video_tile: false,
+                        resume_slideshow: false,
+                        fullscreen: false,
+                        target: None,
+                    },
+                    StartupListIntent::ExplicitList,
+                ));
+            } else {
+                assert!(app.begin_smart_grid_container_navigation_classified(
+                    0,
+                    path.clone(),
+                    false,
+                    OpenPathKind::PdfFile(PdfFileOpenProof {
+                        warm: None,
+                        want_direction: false
+                    }),
+                    None,
+                    StartupListIntent::ExplicitList,
+                    None,
+                    MainListRequestStage::Admission,
+                ));
+                assert!(app.replace_staged_pdf_enumeration_for_test(
+                    &path,
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        crate::pdf_loader::PdfReadError::PasswordRequired
+                    ))
+                ));
+            }
+            let ctx = egui::Context::default();
+            app.poll_smart_folder(&ctx);
+            assert!(app.pdf_passwords.get(&path).as_deref() == Some("old-value"));
+            assert!(app.retry_smart_pdf_password_request("new-value".into(), false));
+            assert!(app.replace_staged_pdf_enumeration_for_test(
+                &path,
+                Ok(vec![crate::pdf_loader::PdfPageEntry {
+                    page_num: 0,
+                    mtime: 1,
+                    file_size: 10
+                },])
+            ));
+            app.poll_smart_folder(&ctx);
+            app.finish_page_identity_preparation_for_test();
+            app.poll_pdf_enumerate();
+            assert!(app.pdf_current_password.as_deref() == Some("new-value"));
+            assert!(app.pdf_passwords.get(&path).is_none());
+            assert!(app.pdf_password_dialog_path().is_none());
         }
     }
 

@@ -29888,6 +29888,9 @@ mod phase_c_folder_nav_history_tests {
         std::fs::create_dir_all(&saved).unwrap();
         let pdf = app.tmp.path().join("retry-rating-password.pdf");
         std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+        let _pool = crate::pdf_loader::TestPdfEnumeratePool::new(&pdf);
+        #[cfg(windows)]
+        app.pdf_passwords.set(&pdf, "stale-saved");
         app.active_quick_folder_slot = None;
         app.current_folder = Some(saved);
         app.enter_rating_view_from_menu(1);
@@ -29921,7 +29924,13 @@ mod phase_c_folder_nav_history_tests {
         app.poll_collection_history_transition(&egui::Context::default());
 
         assert_eq!(app.current_folder.as_deref(), Some(pdf.as_path()));
-        assert_eq!(app.pdf_current_password.as_deref(), Some("secret"));
+        assert!(app.pdf_current_password.as_deref() == Some("secret"));
+        assert!(app.pdf_passwords.get(&pdf).is_none());
+        assert!(
+            crate::pdf_passwords::PdfPasswordStore::load()
+                .get(&pdf)
+                .is_none()
+        );
         assert!(app.pdf_enumerate_pending.is_none());
         assert!(app.pdf_placeholder_count.is_none());
         assert_eq!(app.rating_view_nav_stack, vec![pdf]);

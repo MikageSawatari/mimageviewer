@@ -46613,13 +46613,6 @@ impl App {
         Some(PdfOpenPassword { value, origin })
     }
 
-    fn reject_saved_pdf_password(&mut self, path: &Path) {
-        self.pdf_passwords.remove(path);
-        self.pdf_passwords.save();
-        self.refresh_similar_index_password_config();
-        self.invalidate_details_pdf_page_count(path);
-    }
-
     #[cfg(test)]
     pub fn load_pdf_as_folder(&mut self, pdf_path: PathBuf) {
         let _ = self.load_pdf_as_folder_owned(
@@ -46844,7 +46837,7 @@ impl App {
             self.record_document_open_modal_refusal("load_pdf");
             return FolderOpenOutcome::Ignored;
         }
-        self.load_pdf_as_folder_owned_with_source_kind(pdf_path, owner, restore_intent, None)
+        self.load_pdf_as_folder_owned_with_source_kind(pdf_path, owner, restore_intent, None, None)
     }
 
     fn load_pdf_as_folder_owned_with_source_kind(
@@ -46853,6 +46846,7 @@ impl App {
         owner: OpenRequestOwner,
         restore_intent: StartupListIntent,
         source_kind: Option<OpenPathKind>,
+        password_override: Option<String>,
     ) -> FolderOpenOutcome {
         if self.document_open_modal_admission_blocked() {
             return FolderOpenOutcome::Ignored;
@@ -46862,7 +46856,7 @@ impl App {
             pdf_path,
             None,
             owner,
-            None,
+            password_override,
             None,
             restore_intent.clone(),
             source_kind,
@@ -48164,6 +48158,20 @@ impl App {
             }
         }
 
+        // A successful open with a different value proves the saved value stale.
+        // A newly saved value above is already equal and must remain untouched.
+        if let Some(used) = password.as_deref()
+            && self
+                .pdf_passwords
+                .get(&pdf_path)
+                .is_some_and(|saved| saved != used)
+        {
+            self.pdf_passwords.remove(&pdf_path);
+            self.pdf_passwords.save();
+            self.refresh_similar_index_password_config();
+            self.invalidate_details_pdf_page_count(&pdf_path);
+        }
+
         // ── PDF メタキャッシュ (v1.0.0) への書き込み ──
         // 確定 page_count を親フォルダ catalog DB に保存。`password_required`
         // 列の決定ルール (Codex P1/P2 follow-up 対応):
@@ -48591,18 +48599,12 @@ impl App {
                             crate::folder_tree::is_pdf_extension(&ext.to_ascii_lowercase())
                         })
                 {
-                    // 保存済みを試して失敗した場合だけ、その保存値を削除する。
-                    // 入力値は再試行の override が優先するので、別の保存値を消す必要はない。
+                    // 入力値は再試行の override として明示して渡すので、保存値を残しても
+                    // 自動的に同じ値を試すループにはならない。失敗では保存値を変更しない。
                     self.pdf_password_pending_save = None;
                     // A cold candidate never owns the mounted document's credential.
                     if matches!(phase, PdfOpenPhase::CommittedVerification { .. }) {
                         self.pdf_current_password = None;
-                    }
-                    if password
-                        .as_ref()
-                        .is_some_and(|password| password.origin == PdfPasswordOrigin::Saved)
-                    {
-                        self.reject_saved_pdf_password(&pdf_path);
                     }
                     self.prepare_deferred_reopen_for_pdf_password_prompt();
                     // PDF メタキャッシュで placeholder grid を立てていた場合、レンダ
@@ -48899,16 +48901,13 @@ impl App {
         self.pdf_password_pending_save =
             save.then(|| (request.path.to_path_buf(), password.clone()));
         self.resume_fs_navigation_sequence_after_password();
-        // A Legacy prompt was produced by enumeration of this file.
-        match self.load_pdf_as_folder_with_prepared_pages_and_restore(
+        // Keep modal admission and scanned-directory classification on Legacy retries.
+        match self.load_pdf_as_folder_owned_with_source_kind(
             request.path.to_path_buf(),
-            None,
             OpenRequestOwner::Navigation,
-            Some(password),
-            None,
             restore_intent,
-            None,
             Some(OpenPathKind::File),
+            Some(password),
         ) {
             FolderOpenOutcome::Loaded
             | FolderOpenOutcome::Classifying
@@ -75724,6 +75723,7 @@ impl App {
                     OpenRequestOwner::Navigation,
                     crate::app::StartupListIntent::ExplicitList,
                     Some(OpenPathKind::File),
+                    None,
                 ),
             ViewerContextDescriptor::BookFolder { path } => {
                 self.start_detached_folder_open(path);

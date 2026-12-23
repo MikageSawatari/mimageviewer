@@ -567,6 +567,7 @@ fn extension_named_directory_proof_wins_on_document_open_418() {
                     OpenRequestOwner::Navigation,
                     StartupListIntent::ExplicitList,
                     Some(OpenPathKind::File),
+                    None,
                 )
             } else {
                 app.load_pdf_as_folder_owned(
@@ -689,6 +690,7 @@ fn assert_pdf_none_f4_open_outcomes(route: PdfNoneF4Route) {
             OpenRequestOwner::Navigation,
             StartupListIntent::ExplicitList,
             None,
+            None,
         ),
         PdfNoneF4Route::Generic => app
             .load_folder_with_scan_owned_outcome_and_effects_classified_with_navigation_at_stage(
@@ -706,6 +708,7 @@ fn assert_pdf_none_f4_open_outcomes(route: PdfNoneF4Route) {
             OpenRequestOwner::Navigation,
             StartupListIntent::ExplicitList,
             Some(OpenPathKind::File),
+            None,
         ),
         PdfNoneF4Route::Restore => {
             // The direct password/conversion continuation carries its admitted

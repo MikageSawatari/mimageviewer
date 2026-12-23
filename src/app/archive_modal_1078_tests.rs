@@ -707,6 +707,7 @@ fn section1078_modal_refusal_automatic_timers_and_continuations_are_silent() {
                     OpenRequestOwner::Navigation,
                     StartupListIntent::ExplicitList,
                     Some(OpenPathKind::File),
+                    None,
                 ),
                 FolderOpenOutcome::Ignored
             );
