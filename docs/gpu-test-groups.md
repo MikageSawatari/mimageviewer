@@ -79,7 +79,7 @@ Linux の WGSL 検査とは分け、Windows の GPU gate で必ず実行する�
 | `depth_view_tests::renderer` / `install_pages` | depth view 38件、`RootDepthViewer::{new,linked}` を使う main-window 9件、setup-entry 8件、export 12件、fullscreen depth / focus 11件、`DepthWaitViewerFixture` の呼び出し元。Windows の `install_pages` はモデル状態によらず device を作る |
 | 深度ダイアログの macro → `RootDepthViewer` | `depth_dialog_owner_scenario!` の12件。helper は grid / linked / independent / parked / export の分岐より前に device を作る。前回期待一覧の macro 生成名の漏れを、今回は展開した完全名で補った |
 | final-prepare / canonical / page-turn の実 renderer | `app::final_prepare_budget::native_tests` の13件、canonical draw-key 3件、backward native handoff 1件、実 native ROI 1件。予算・diagnostics の状態検査・CPU final 登録だけのものは除外 |
-| compare-crop の shader 分岐 | `crop_ready_compare_shader_wipe_affordance_precedes_dim_frame_and_handles` だけ。残り3件は `shader=false` なので state を作らない |
+| compare-crop の shader 分岐 | `crop_ready_compare_shader_wipe_affordance_precedes_dim_frame_and_handles` だけ。残り4件は `shader=false` なので state を作らない |
 | LazyRenderer → WgpuTestRenderer → RenderState → `request_device` | `Harness::render` / `snapshot` / `try_snapshot` と推移的な helper。lib は module / 完全名、UI統合テストは `integration` binary 内の4モジュールのprefixで選ぶ。builder / run / input / query だけでは初期化されない。CPU adapter 優先でも device を作るため含む |
 | shared `ui_harness` の実 renderer テスト | `context_root_fixture_panel_matches_raw_root_without_wrapper_margin`、`render_state_enumerates_only_product_backends` を lib の `test_ui_harness::tests::` で含む。integration では共通supportを1回だけ宣言し、名前は従来どおり `test_ui::tests::`。後者は名前に enumeration とあるが実 device を作る |
 | `D3D11CreateDevice(WARP)` | NIS draw、Anime4K draw、ignored compile benchmark の3件。実 D3D device を使い、件数も少ないため含む（通常2件・ignored 1件） |
