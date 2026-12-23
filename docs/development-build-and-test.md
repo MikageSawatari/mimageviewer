@@ -256,6 +256,16 @@ OS／別threadの到達を待つ期限は従来の20秒とし、未到達は失�
   一覧も source hash の対象なので、変更後は古い成功を再利用しない。HIT 時は list の検査を省く。
 - ②をサブ PC で流す手順 (`subpc-test-pack.ps1`) は今回は変えず、サブ PC では今までどおりの全件を流す。
 
+### ブランチの関連テストをサブ PC でコンパイルして流す (2026-12-23 から)
+
+利用者の許可 (2026-12-23) で、サブ PC (デスクトップ) の `C:\miv-build` にビルドの道具とソースの写しを置いた。Rust 1.100.1・CMake・libclang・
+NASM・cargo-nextest・クレートの写しは全部メイン PC からのコピーで、rustup・PATH・レジストリは変えていない。インターネットは使わない (`CARGO_NET_OFFLINE`)。
+
+- 対象は次の版より後の項目の関連テスト。UI スナップショット・GPU・実測は対象外で、メイン PC で流す。成功の記録 (receipt) にはならない。
+- 出し方は `C:\home\mimageviewer-subpc\build-jobs\README.md`。道具は `C:\home\mimageviewer-subpc\build-kit\` (`setup-build.ps1`・`build-env.ps1`・`run-build-test.ps1`)。
+- 画面の確認と同時に流さない。クレートや vendor が変わったら、`cargo-cache.tar`・`vendor.tar` を作り直して `fetch` からやり直す。
+- 1 回目 (サブ PC の Claude の報告): 空の状態からのコンパイル 894 秒、テスト 6,695 件で 722 秒 (10 本並列)。
+
 ### ②をサブ PC で流す (§1.963、2026-12-02)
 
 ②の全件は、ビルドだけをメイン PC で行い、テストの実行をサブ PC (またはサブ PC2) に回せる。
