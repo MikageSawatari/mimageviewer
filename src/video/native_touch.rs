@@ -431,6 +431,7 @@ pub(crate) struct NativeTouchAdapter {
     primary_id: Option<u32>,
     primary_start_pos: Option<egui::Pos2>,
     primary_pressed: bool,
+    widget_release: Option<egui::Pos2>,
     /// The primary contact began on an inactive presenter, so no synthetic
     /// press is emitted for it. The gesture still runs.
     primary_withholds_press: bool,
@@ -450,6 +451,7 @@ impl Default for NativeTouchAdapter {
             primary_id: None,
             primary_start_pos: None,
             primary_pressed: false,
+            widget_release: None,
             primary_withholds_press: false,
             pending_commands: Vec::new(),
             chrome_latched: false,
@@ -778,6 +780,7 @@ impl NativeTouchAdapter {
         events.push(primary_button_event(pos, false));
         events.push(egui::Event::PointerGone);
         self.primary_pressed = false;
+        self.widget_release = Some(pos);
         NativePointerTermination::Released {
             button: egui::PointerButton::Primary,
             pos,
@@ -802,14 +805,18 @@ impl NativeTouchAdapter {
         let cancel_pos = press_pos + egui::vec2(PRIMARY_CANCEL_DISTANCE_POINTS, 0.0);
         events.push(egui::Event::PointerMoved(cancel_pos));
         self.release_primary_at(cancel_pos, events);
+        self.widget_release = None;
         Some(NativePointerTermination::Cancelled {
             button: Some(egui::PointerButton::Primary),
         })
     }
 
-    /// Commands are destructive-read output. `egui::Context::run` may invoke
-    /// its UI closure for multiple passes, but later passes cannot replay a
-    /// command already taken here.
+    /// Source fact for the next logical pass, retained through PointerGone.
+    pub(crate) fn take_widget_release(&mut self) -> Option<egui::Pos2> {
+        self.widget_release.take()
+    }
+
+    /// Commands are destructive-read output. Later UI passes cannot replay them.
     pub(crate) fn take_commands(&mut self) -> Vec<NativeVideoTouchCommand> {
         std::mem::take(&mut self.pending_commands)
     }
@@ -831,6 +838,7 @@ impl NativeTouchAdapter {
     }
 
     pub(crate) fn reset_for_source_swap(&mut self) -> NativeTouchAdapterReset {
+        self.widget_release = None;
         let changed = self.chrome_latched
             || self.primary_id.is_some()
             || self.primary_pressed

@@ -965,17 +965,17 @@ fn music_click_1211_native_focus_reclaim_mouse_and_touch() {
 }
 
 #[test]
-fn music_click_1211_video_audio_locked_setting_has_no_invisible_panel() {
+fn music_click_1211_video_audio_locked_panel_owns_its_clicks() {
     let _input = crate::key_input::lock_test_input();
     for width in [360.0, 640.0] {
         let (mut app, ctx) = music_click_1211_fixture(true, true);
         let size = egui::vec2(width, 600.0);
         let probe = music_click_1211_frame(&mut app, &ctx, size, vec![]);
-        assert!(probe.panel.is_none());
+        assert!(probe.panel.is_some());
         let before = music_click_1211_state(&app);
         let pos = egui::pos2(width * 0.9, probe.painted_hud.top() - 35.0);
         music_click_1211_click(&mut app, &ctx, size, pos, false);
-        assert_eq!(music_click_1211_state(&app), (!before.0, before.1));
+        assert_eq!(music_click_1211_state(&app), before);
     }
 }
 

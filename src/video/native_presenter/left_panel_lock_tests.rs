@@ -183,9 +183,11 @@ fn left_panel_lock_native_opposite_mouse_callout_remains_reachable() {
     let mut overlay = fixture();
     overlay.info_panel_locked = true;
     overlay.left_panel_locked = false;
+    overlay.adopt_side_panel_frame(overlay.width);
     overlay.pointer_pos = Some(egui::pos2(1.0, 300.0));
     assert!(overlay.side_panel_callout_visibility().0);
     overlay.left_panel_locked = true;
+    overlay.adopt_side_panel_frame(overlay.width);
     assert!(!overlay.side_panel_callout_visibility().0);
     overlay.info_panel_locked = false;
     overlay.pointer_pos = Some(egui::pos2(1279.0, 300.0));
@@ -215,37 +217,7 @@ fn left_panel_lock_native_tile_and_navigation_hide_input_and_reservation() {
 
 #[test]
 fn left_panel_lock_native_strip_reach_geometry_matches_mouse_touch_and_hud() {
-    let mut overlay = fixture();
-    overlay.info_panel_locked = true;
-    overlay.left_panel_locked = false;
-    overlay.bottom_hud_visible = true;
-    overlay.set_seek_strip(
-        Some(NativeOverlaySeekStrip {
-            stamp: crate::video::seek_strip::SeekStripRenderStamp {
-                session_id: crate::video::seek_strip::SeekStripSessionId(1148),
-                layout_revision: crate::video::seek_strip::SeekStripLayoutRevision(1),
-            },
-            span: crate::video::seek_strip_layout::SeekStripSpan::Window,
-            cell_aspect: None,
-            center: crate::video::seek_strip::SeekStripCenter::Thumbnails { center_index: 10.0 },
-            axis: NativeOverlaySeekStripAxis::Ready(Arc::new(
-                crate::video::seek_strip::StripAxis::TimeGrid {
-                    interval_secs: 15.0,
-                    fallback_interval_secs: 15.0,
-                    duration_secs: 600.0,
-                },
-            )),
-            range_value_secs: 15.0,
-            cell_count: 41,
-            cells: Vec::new(),
-            thumbnail_notice: None,
-            wave_image: None,
-            wave_notice: None,
-            waveform_span_secs: 120.0,
-            duration_secs: 600.0,
-        }),
-        crate::video::seek_strip::SeekStripMaterialAvailability::Unknown,
-    );
+    let mut overlay = strip_fixture();
     let height = overlay.side_panel_reach_height();
     assert!(height < 720.0);
     overlay.pointer_pos = Some(egui::pos2(1.0, height * 0.5));
@@ -353,27 +325,37 @@ fn left_panel_lock_native_unlock_keeps_transient_owner_across_policy_sync() {
             }
             let pos = egui::pos2(302.0, 74.0);
             for down in [true, false] {
-                overlay.pointer_pos = Some(pos);
-                overlay.pending_events.push(egui::Event::PointerMoved(pos));
                 if touch {
-                    overlay.pending_events.push(egui::Event::Touch {
-                        device_id: egui::TouchDeviceId(1148),
-                        id: egui::TouchId(1),
-                        phase: if down {
-                            egui::TouchPhase::Start
-                        } else {
-                            egui::TouchPhase::End
+                    overlay.push_native_touch_event(
+                        crate::video::native_touch::NativeVideoTouchEvent {
+                            source: crate::video::native_window::NativeVideoWindowSource::Hud,
+                            pointer_id: 1148,
+                            x: pos.x as i32,
+                            y: pos.y as i32,
+                            phase: if down {
+                                crate::video::native_touch::NativeVideoTouchPhase::Start
+                            } else {
+                                crate::video::native_touch::NativeVideoTouchPhase::End
+                            },
+                            suppress_widget_primary: false,
                         },
+                    );
+                    assert!(
+                        !overlay
+                            .pending_events
+                            .iter()
+                            .any(|e| matches!(e, egui::Event::Touch { .. }))
+                    );
+                } else {
+                    overlay.pointer_pos = Some(pos);
+                    overlay.pending_events.push(egui::Event::PointerMoved(pos));
+                    overlay.pending_events.push(egui::Event::PointerButton {
                         pos,
-                        force: None,
+                        button: egui::PointerButton::Primary,
+                        pressed: down,
+                        modifiers: egui::Modifiers::NONE,
                     });
                 }
-                overlay.pending_events.push(egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: down,
-                    modifiers: egui::Modifiers::NONE,
-                });
                 let output = overlay.render_logical_once(false, true).unwrap();
                 if !down {
                     assert_eq!(
@@ -389,8 +371,10 @@ fn left_panel_lock_native_unlock_keeps_transient_owner_across_policy_sync() {
             }
             let owner = if touch {
                 crate::ui_helpers::MetadataPanelOpenState::ByTouchHandle
-            } else {
+            } else if mode == FsSidePanelMode::ClickToShow {
                 crate::ui_helpers::MetadataPanelOpenState::ByPointer
+            } else {
+                crate::ui_helpers::MetadataPanelOpenState::Closed
             };
             assert_eq!(overlay.left_panel_open, owner);
             overlay.set_chrome_state(crate::video::NativeChromeState {
@@ -404,6 +388,197 @@ fn left_panel_lock_native_unlock_keeps_transient_owner_across_policy_sync() {
             });
             assert_eq!(overlay.left_panel_open, owner);
             assert!(overlay.jump_panel_visible());
+        }
+    }
+}
+
+#[test]
+fn left_panel_lock_native_frame_resolves_both_sides_before_resize_dpi_and_preview() {
+    let mut overlay = fixture();
+    overlay.info_panel_locked = true;
+    assert!(overlay.resize_dimensions(800, 600));
+    assert_eq!(overlay.side_panel_reservations(), [false, true]);
+    for preview in [true, false, true, false] {
+        overlay.hover_preview_target_secs = preview.then_some(20.0);
+        let output = overlay.render_logical_once(false, true).unwrap();
+        assert_eq!(overlay.side_panel_reservations(), [false, !preview]);
+        assert_eq!(output.draw_facts.right_rect.is_some(), !preview);
+        assert!(output.draw_facts.left_rect.is_none());
+        crate::egui_output::discard_headless_output(output.full_output);
+    }
+    overlay.resize_dimensions(1280, 720);
+    assert_eq!(overlay.side_panel_reservations(), [true, true]);
+    overlay.set_os_pixels_per_point(1.25);
+    assert_eq!(overlay.side_panel_reservations(), [false, true]);
+    overlay.set_os_pixels_per_point(1.0);
+    assert_eq!(overlay.side_panel_reservations(), [true, true]);
+    overlay.navigation_preview = Some(NativeOverlayNavigationPreview {
+        file_name: "next.mp4".into(),
+        subtitle: String::new(),
+        thumbnail: None,
+    });
+    let output = overlay.render_logical_once(false, true).unwrap();
+    assert_eq!(overlay.side_panel_reservations(), [false, false]);
+    assert!(output.draw_facts.left_rect.is_none() && output.draw_facts.right_rect.is_none());
+    let media = overlay.video_content_rect_points(1280.0, 720.0);
+    assert_eq!(media.left(), 0.0);
+    assert_eq!(media.right(), 1280.0);
+    crate::egui_output::discard_headless_output(output.full_output);
+}
+
+#[test]
+fn left_panel_lock_native_hidden_explicit_panel_still_consumes_escape() {
+    let mut overlay = fixture();
+    overlay.left_panel_locked = false;
+    overlay.left_panel_open = crate::ui_helpers::MetadataPanelOpenState::ByPointer;
+    overlay.hover_preview_target_secs = Some(10.0);
+    assert!(
+        reduce_native_click_side_panel_escape(
+            FsSidePanelMode::ClickToShow,
+            false,
+            false,
+            overlay.transient_left_open(),
+            crate::ui_helpers::MetadataPanelOpenState::Closed
+        )
+        .is_some()
+    );
+}
+
+fn strip_fixture() -> NativeEguiOverlayState {
+    let mut overlay = fixture();
+    overlay.info_panel_locked = true;
+    overlay.left_panel_locked = false;
+    overlay.bottom_hud_visible = true;
+    overlay.set_seek_strip(
+        Some(NativeOverlaySeekStrip {
+            stamp: crate::video::seek_strip::SeekStripRenderStamp {
+                session_id: crate::video::seek_strip::SeekStripSessionId(1148),
+                layout_revision: crate::video::seek_strip::SeekStripLayoutRevision(1),
+            },
+            span: crate::video::seek_strip_layout::SeekStripSpan::Window,
+            cell_aspect: None,
+            center: crate::video::seek_strip::SeekStripCenter::Thumbnails { center_index: 10.0 },
+            axis: NativeOverlaySeekStripAxis::Ready(Arc::new(
+                crate::video::seek_strip::StripAxis::TimeGrid {
+                    interval_secs: 15.0,
+                    fallback_interval_secs: 15.0,
+                    duration_secs: 600.0,
+                },
+            )),
+            range_value_secs: 15.0,
+            cell_count: 41,
+            cells: Vec::new(),
+            thumbnail_notice: None,
+            wave_image: None,
+            wave_notice: None,
+            waveform_span_secs: 120.0,
+            duration_secs: 600.0,
+        }),
+        crate::video::seek_strip::SeekStripMaterialAvailability::Unknown,
+    );
+    overlay
+}
+
+#[test]
+fn left_panel_lock_native_strip_opposite_panel_opens_from_actual_mouse_and_touch() {
+    for right_fixed in [true, false] {
+        for touch in [false, true] {
+            let mut overlay = strip_fixture();
+            overlay.left_panel_locked = !right_fixed;
+            overlay.info_panel_locked = right_fixed;
+            if touch {
+                overlay.native_touch.show_chrome();
+            }
+            for _ in 0..3 {
+                draw(&mut overlay);
+            }
+            let band = overlay.side_panel_reach_band().unwrap();
+            let pos = if touch {
+                let handles = overlay.touch_panel_handle_rects();
+                handles[usize::from(!right_fixed)]
+                    .expect("opposite handle")
+                    .center()
+            } else {
+                egui::pos2(if right_fixed { 2.0 } else { 1278.0 }, band.center().y)
+            };
+            overlay.pointer_pos = Some(pos);
+            draw(&mut overlay);
+            let mut right_requested = false;
+            for down in [true, false] {
+                if touch {
+                    overlay.push_native_touch_event(
+                        crate::video::native_touch::NativeVideoTouchEvent {
+                            source: crate::video::native_window::NativeVideoWindowSource::Hud,
+                            pointer_id: 42,
+                            x: pos.x as i32,
+                            y: pos.y as i32,
+                            phase: if down {
+                                crate::video::native_touch::NativeVideoTouchPhase::Start
+                            } else {
+                                crate::video::native_touch::NativeVideoTouchPhase::End
+                            },
+                            suppress_widget_primary: false,
+                        },
+                    );
+                } else {
+                    overlay.pending_events.extend([
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: down,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ]);
+                }
+                let output = overlay.render_logical_once(false, true).unwrap();
+                right_requested |= output.commands.iter().any(|c| {
+                    matches!(
+                        c,
+                        NativeOverlayCommand::ToggleClickInfoOpen
+                            | NativeOverlayCommand::OpenTouchInfoPanel
+                    )
+                });
+                crate::egui_output::discard_headless_output(output.full_output);
+            }
+            if right_fixed {
+                assert!(overlay.left_panel_open.is_open());
+            } else {
+                assert!(right_requested);
+                overlay.set_side_panel_state(
+                    FsSidePanelMode::ClickToShow,
+                    if touch {
+                        crate::ui_helpers::MetadataPanelOpenState::ByTouchHandle
+                    } else {
+                        crate::ui_helpers::MetadataPanelOpenState::ByPointer
+                    },
+                    false,
+                );
+                draw(&mut overlay);
+                assert!(overlay.side_panel_frame.visible[1]);
+            }
+        }
+    }
+}
+
+#[test]
+fn left_panel_lock_native_reach_band_excludes_top_bar_and_hides_short_bands() {
+    for height in [80.0, 95.0, 96.0, 150.0] {
+        let band = egui::Rect::from_min_size(
+            egui::pos2(0.0, native_panel_top()),
+            egui::vec2(800.0, height),
+        );
+        for rect in [
+            native_panel_callout_edge_rect(800.0, band.bottom(), true),
+            native_panel_callout_bar_rect(800.0, band.bottom(), true),
+            native_touch_panel_handle_rect(800.0, band.bottom(), 0.0, false),
+        ] {
+            let fitted = native_reach_rect(rect, Some(band));
+            if height < 96.0 {
+                assert!(fitted.is_none());
+            } else {
+                assert!(band.contains_rect(fitted.unwrap()));
+            }
         }
     }
 }

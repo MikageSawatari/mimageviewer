@@ -129,8 +129,10 @@ fn left_panel_lock_music_unlock_preserves_hover_and_touch() {
                 app.music_left_panel_open,
                 if touch {
                     crate::ui_helpers::MetadataPanelOpenState::ByTouchHandle
-                } else {
+                } else if mode == crate::settings::FsSidePanelMode::ClickToShow {
                     crate::ui_helpers::MetadataPanelOpenState::ByPointer
+                } else {
+                    crate::ui_helpers::MetadataPanelOpenState::Closed
                 }
             );
             if !touch && mode == crate::settings::FsSidePanelMode::Hover {
@@ -212,4 +214,104 @@ fn left_panel_lock_music_video_audio_vst_roundtrip_keeps_lock() {
         app.music_side_panel_reserve(egui::Rect::from_min_size(egui::Pos2::ZERO, size), 0),
         before
     );
+}
+
+#[test]
+fn left_panel_lock_music_decode_error_draws_at_full_viewport_center() {
+    let _input = crate::key_input::lock_test_input();
+    let (mut app, ctx) = music_click_1211_fixture(false, true);
+    app.fs_info_panel.left_locked = true;
+    if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&0) {
+        player.set_error_for_test("decode failed".to_owned());
+    }
+    let size = egui::vec2(800.0, 600.0);
+    let full = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    assert_eq!(app.fullscreen_media_rect(full, 0, false), full);
+    let output = ctx.run_pass(
+        egui::RawInput {
+            screen_rect: Some(full),
+            ..Default::default()
+        },
+        |ctx| {
+            ctx.root_ui(|root| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(root, |ui| {
+                        let central = app.fullscreen_media_rect(full, 0, false);
+                        app.draw_fs_music_view(
+                            ui,
+                            ctx,
+                            full,
+                            central,
+                            0.0,
+                            0,
+                            false,
+                            MusicOverflowFrameInput::default(),
+                            false,
+                        );
+                    });
+            });
+        },
+    );
+    let text = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text().contains("decode failed") => Some(text),
+            _ => None,
+        })
+        .expect("actual decode error text");
+    let center = text.pos + text.galley.size() * 0.5;
+    assert!((center - full.center()).length() < 1.0);
+    crate::egui_output::discard_headless_output(output);
+}
+
+#[test]
+fn left_panel_lock_music_right_handle_and_hover_fit_central_gutter() {
+    let _input = crate::key_input::lock_test_input();
+    for width in [800.0, 1280.0] {
+        let (mut app, ctx) = music_click_1211_fixture(false, false);
+        app.fs_info_panel.left_locked = true;
+        app.settings.fullscreen_side_panel_mode = crate::settings::FsSidePanelMode::Hover;
+        let observed_id = music_touch_observed_id(&ctx);
+        ctx.data_mut(|d| d.insert_temp(observed_id, true));
+        let size = egui::vec2(width, 720.0);
+        for _ in 0..3 {
+            music_click_1211_frame(&mut app, &ctx, size, vec![]);
+        }
+        let central = app
+            .music_side_panel_reserve(egui::Rect::from_min_size(egui::Pos2::ZERO, size), 0)
+            .media_rect(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+        let margin = music_visualization_side_margin(central.width());
+        let rect = ctx.memory(|m| {
+            m.area_rect(egui::Id::unique((
+                "music_touch_panel_handle",
+                ctx.viewport_id(),
+                crate::ui_helpers::PanelEdge::Right,
+            )))
+        });
+        if margin < MUSIC_TOUCH_PANEL_HANDLE_MIN_WIDTH_PT {
+            assert!(rect.is_none());
+        } else {
+            let rect = rect.expect("actual right touch handle");
+            assert_eq!(rect.right(), width);
+            assert!(rect.width() <= margin);
+        }
+        if width == 800.0 {
+            music_click_1211_frame(
+                &mut app,
+                &ctx,
+                size,
+                vec![egui::Event::PointerMoved(egui::pos2(770.0, 200.0))],
+            );
+            assert!(!app.music_right_panel_active);
+            music_click_1211_frame(
+                &mut app,
+                &ctx,
+                size,
+                vec![egui::Event::PointerMoved(egui::pos2(799.0, 200.0))],
+            );
+            assert!(app.music_right_panel_active);
+        }
+    }
 }

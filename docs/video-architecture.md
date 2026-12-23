@@ -212,8 +212,11 @@ Remote の音声 decoder は対象3 demuxerの開始時だけ、`InvalidData` �
 `ToggleLeftPanelLock` の往復で変更する。左欄の一時表示は presenter が所有し、解除時だけ
 操作元に応じて復元する。幅は `ui_helpers::side_panel_reserve` を共有し、
 `VideoVisualLayout.side_panels_reserved` から映像・入力・プレビューの左原点と幅へ反映する。
-描画後にプレビュー状態が変わっても、左欄の予約と HUD 入力範囲は描画済みの可視性を使う。
-シークストリップ中の呼び出し口はストリップ上端までに収める。
+`resolve_side_panel_frame` は今の入力と指定幅から左右の可視・予約を一括して求める。
+描画・移動プレビュー・HUD 入力範囲・映像予約は同じフレーム値を使う。
+resize・DPI・初期適用・policy 更新もこの関数を使い、resize の描画後の答えを採用して映像を 1 回更新する。
+タッチ解除の owner は native_touch の widget release から求め、Touch イベントの有無では判定しない。
+シークストリップ中の呼び出し口は上バーの下〜ストリップ上端の共通矩形に収め、取っ手・バー・発火帯・HUD に同じ制約を使う。
 音楽の中央領域も左右予約に対応し、動画の音声モードを動画の予約禁止より先に判定する。
 実装に対する自動検証・実機確認は未実施。正本は [左欄固定の設計](fullscreen-left-panel-lock-plan.md) §5・6・12。
 
