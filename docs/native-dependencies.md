@@ -118,21 +118,25 @@ C:\home\mimageviewer_vendor_backup\
 | 原本 (負の Pad) | 5,655,602 | `c2b0dce466dc845d8953ab3d8a0bb358b6febaa3885a528043f1ae61e5c36741` |
 | 同梱 Slice 版 | 5,649,435 | `479e71ae87f5cdb4510b132e915674f29f4c1170fd40f154c4e5dfe7d75b8196` |
 
-統合時はバックアップの原本を `models/realcugan_4x_conservative.original-pad.onnx` として保持し、
-修正版を `models/realcugan_4x_conservative.onnx` へ配置する。
+統合時は原本を `C:/home/mimageviewer_vendor_backup/models/realcugan_4x_conservative.original-pad.onnx` として保持し、
+修正版を `C:/home/mimageviewer_vendor_backup/models/realcugan_4x_conservative.onnx` へ配置する
+(`MIV_MODEL_BACKUP` 指定時はそのフォルダを使う)。
 復旧は `bash scripts/bootstrap-vendor.sh`。同梱4モデルの固定値は
 `src/ai/embedded_model_pins.rs` が正本で、既存ファイルが違えば検証済みの控えから置き換える。
 控えも違えばコピーせずエラーにする。Real-CUGAN の控えの再作成は次のとおり。
 
 ```bash
-python scripts/patch_realcugan_onnx.py "$MIV_MODEL_BACKUP/realcugan_4x_conservative.original-pad.onnx" "$MIV_MODEL_BACKUP/realcugan_4x_conservative.onnx"
+python scripts/patch_realcugan_onnx.py "${MIV_MODEL_BACKUP:-C:/home/mimageviewer_vendor_backup/models}/realcugan_4x_conservative.original-pad.onnx" "${MIV_MODEL_BACKUP:-C:/home/mimageviewer_vendor_backup/models}/realcugan_4x_conservative.onnx"
+bash scripts/bootstrap-vendor.sh
 python scripts/patch_realcugan_onnx.py --check-pads vendor/models/*.onnx
 ```
 
 `MIV_MODEL_BACKUP` は既定のツリー外バックアップの `models`、または指定した復旧元を使う。
 固定値更新前には必ず `--check-pads <file>` で計算された Pad 幅を CPU 評価する。
 旧インストールのモデルはサイズが異なるため、既存の展開処理で置き換わる。
-TensorRT の配布済みエンジンは再作成不要 (§1.1210 担当の計測)。
+TensorRT の既存エンジンの計測はプロセス内経路だけで、worker 経路は未確認 (§1.1210 担当)。
+`build_trt_pack` は埋め込み ONNX のハッシュを記録するため、今後 Real-CUGAN を含むパックを
+作り直す際は新モデルからエンジンを再作成し、`trt_engine_table` も更新する。
 
 ### 前提環境変数 / ツール
 
@@ -142,6 +146,7 @@ TensorRT の配布済みエンジンは再作成不要 (§1.1210 担当の計測
   管理」節に詳細)
 - `cmake` + Visual Studio 2026 (18) BuildTools + NASM — TurboJPEG / vst3-host ビルド
 - `unzip`, `tar`, `curl` — setup スクリプト群が使う
+- `python` — bootstrap のモデル固定値表の読み取り、モデル修正・検査に必要
 
 ### Windows SDK FXC (ビルド時の shader コンパイラ)
 
@@ -268,8 +273,8 @@ Rust / Python ソースを対象とする。vendor / target / build、仮想環�
 
 別の Python ORT を使う開発用スクリプトも、各 `import onnxruntime as ort` の直後に
 `ort.disable_telemetry_events()` を呼び、セッション生成前に停止する。
-対象は scripts/autotag-eval の 1 本、tools/detector_probe の 1 本、tools/mangajanai_model の 1 本、
-tools/depth_spike の 4 本、tools/depth_model の 1 本 (8 ファイル・9 import・直接の session 生成 7 箇所)。
+対象は scripts/ の 2 本 (autotag-eval/run_tagger.py と patch_realcugan_onnx.py)、tools/detector_probe の 1 本、tools/mangajanai_model の 1 本、
+tools/depth_spike の 4 本、tools/depth_model の 1 本 (9 ファイル・10 import・直接の session 生成 8 箇所)。
 直接 session を作らず run_compare 経由で使うスクリプトも含め、各停止を外す改変をソース検査が拒否する。
 これは ORT の telemetry events の設定であり、DirectML 自体や OS・他の依存物を含めた
 すべての通信の不在を検証したものではない。`privacy.html` の変更判断は統括に残す。

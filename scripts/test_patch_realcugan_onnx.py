@@ -5,6 +5,7 @@ import io
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import onnx
@@ -27,6 +28,56 @@ def pad_model(width):
 
 
 class PatchGateTests(unittest.TestCase):
+    def test_pad_subgraph_and_function_are_refused(self):
+        model = pad_model(1)
+        branch = helper.make_graph([], "branch", [], [])
+        model.graph.node.append(helper.make_node("If", ["condition"], ["branch_output"],
+                                                 then_branch=branch, else_branch=branch))
+        with self.assertRaisesRegex(ValueError, "graph attributes"):
+            patcher.check_pads(model)
+        model = pad_model(1)
+        model.functions.append(helper.make_function("test", "local", [], [], [], []))
+        with self.assertRaisesRegex(ValueError, "model functions"):
+            patcher.check_pads(model)
+
+    def test_initializer_pads_are_checked_without_runtime(self):
+        for width in (1, -1):
+            model = pad_model(width)
+            value = model.graph.node[0].attribute[0].t
+            value.name = "pads"
+            model.graph.initializer.append(value)
+            del model.graph.node[0]
+            with patch.object(patcher, "cpu_session", side_effect=AssertionError("runtime used")):
+                if width < 0:
+                    with self.assertRaisesRegex(ValueError, "negative Pad"):
+                        patcher.check_pads(model)
+                else:
+                    patcher.check_pads(model)
+
+    def test_attribute_pads_are_checked(self):
+        for opset in (2, 10):
+            for width in (1, -1):
+                model = pad_model(width)
+                del model.graph.node[:]
+                model.opset_import[0].version = opset
+                model.graph.node.append(helper.make_node(
+                    "Pad", ["image"], ["output"], pads=[0, 0, width, width, 0, 0, width, width]))
+                if width < 0:
+                    with self.assertRaisesRegex(ValueError, "negative Pad"):
+                        patcher.check_pads(model)
+                else:
+                    patcher.check_pads(model)
+
+    def test_dynamic_pad_samples_both_product_sizes_and_zero_dimensions(self):
+        model = pad_model(1)
+        model.graph.input[0].type.tensor_type.shape.dim[2].dim_value = 0
+        self.assertEqual(patcher.sample_inputs(model, 192, 192)["image"].shape,
+                         (1, 4, 192, 192))
+        with patch.object(patcher, "sample_inputs", wraps=patcher.sample_inputs) as samples:
+            patcher.check_pads(model)
+            self.assertEqual([(call.args[1], call.args[2]) for call in samples.call_args_list],
+                             [(192, 192), (256, 256)])
+
     def test_computed_pad_and_multiple_non_rgb_inputs(self):
         model = pad_model(1)
         inputs = patcher.sample_inputs(model)

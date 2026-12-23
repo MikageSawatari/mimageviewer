@@ -107,7 +107,7 @@ MODELS_NEEDED=(
 mkdir -p vendor/models
 missing_models=()
 # One pin table shared with build.rs and the Rust tests. Reject malformed tables.
-pin_rows=$(python - "$REPO_ROOT/src/ai/embedded_model_pins.rs" <<'PY' | tr -d '\r'
+pin_rows=$(python - "src/ai/embedded_model_pins.rs" <<'PY' | tr -d '\r'
 import re
 import sys
 from pathlib import Path
@@ -147,6 +147,13 @@ for m in "${MODELS_NEEDED[@]}"; do
         echo "  copied: $m"
     else
         missing_models+=("$m")
+        if [[ -n "${MODEL_PINS[$m]:-}" ]] && {
+            [[ ! -f "vendor/models/$m" ]] ||
+            ! echo "${MODEL_PINS[$m]}  vendor/models/$m" | sha256sum --check --status -;
+        }; then
+            echo "  ERROR: pinned model unavailable: $m (no matching vendor file or backup)" >&2
+            model_errors=1
+        fi
     fi
 done
 if [[ ${#missing_models[@]} -gt 0 ]]; then
@@ -195,10 +202,9 @@ else
 fi
 
 echo "============================================================"
-echo "完了。残っている警告があれば対応した上で:"
-echo "  bash scripts/build-release.sh   (または PowerShell scripts/build-release.ps1)"
-
 if [[ $model_errors -ne 0 ]]; then
-    echo "ERROR: model backup pin mismatch; see docs/native-dependencies.md." >&2
+    echo "ERROR: pinned model recovery failed; see docs/native-dependencies.md." >&2
     exit 1
 fi
+echo "完了。残っている警告があれば対応した上で:"
+echo "  bash scripts/build-release.sh   (または PowerShell scripts/build-release.ps1)"

@@ -41,7 +41,7 @@ def sample_inputs(model, height=256, width=256):
         if not tensor.HasField("shape"):
             raise ValueError(f"Unknown input rank: {item.name}")
         dims = tensor.shape.dim
-        shape = [d.dim_value if d.HasField("dim_value") else
+        shape = [d.dim_value if d.HasField("dim_value") and d.dim_value > 0 else
                  (height if i == len(dims) - 2 else
                   width if i == len(dims) - 1 else 1)
                  for i, d in enumerate(dims)]
@@ -51,25 +51,58 @@ def sample_inputs(model, height=256, width=256):
 
 
 def check_pads(model):
-    """Evaluate computed pad widths on CPU, never silently skip a Pad."""
+    """Check static widths directly and computed widths on CPU at 192/256 square.
+
+    Only evaluated sizes are covered; fixed graph dimensions remain fixed.
+    Subgraphs and local functions are unsupported and refused, never skipped.
+    """
+    if model.functions or any(
+            attr.type in (onnx.AttributeProto.GRAPH, onnx.AttributeProto.GRAPHS)
+            for node in model.graph.node for attr in node.attribute):
+        raise ValueError("Pad check refuses graph attributes and model functions")
     probe = copy.deepcopy(model)
+    # ORT otherwise treats an explicit zero as a fixed empty dimension.
+    for item in probe.graph.input:
+        for dim in item.type.tensor_type.shape.dim:
+            if dim.HasField("dim_value") and dim.dim_value == 0:
+                dim.ClearField("dim_value")
+    initializers = {item.name: item for item in probe.graph.initializer}
+    opset = next((item.version for item in model.opset_import
+                  if item.domain in ("", "ai.onnx")), 1)
     pads = []
+    pad_count = 0
+
+    def validate(name, value):
+        if not np.issubdtype(value.dtype, np.integer) or np.any(value < 0):
+            raise ValueError(f"Invalid/negative Pad widths {name}: {value}")
+
     for node in probe.graph.node:
         if node.op_type == "Pad":
+            pad_count += 1
+            if opset <= 10:
+                attribute = next((attr for attr in node.attribute if attr.name == "pads"), None)
+                if attribute is None or attribute.type != onnx.AttributeProto.INTS:
+                    raise ValueError(f"Cannot evaluate Pad attribute: {node.name}")
+                validate(node.name, np.asarray(attribute.ints, dtype=np.int64))
+                continue
             if len(node.input) < 2 or not node.input[1]:
                 raise ValueError(f"Cannot evaluate Pad inputs: {node.name}")
-            pads.append(node.input[1])
+            name = node.input[1]
+            if name in initializers:
+                validate(name, numpy_helper.to_array(initializers[name]))
+            else:
+                pads.append(name)
     if pads:
         del probe.graph.output[:]
         for name in dict.fromkeys(pads):
             probe.graph.output.append(
                 helper.make_tensor_value_info(name, TensorProto.INT64, [None]))
         session = cpu_session(probe)
-        values = session.run(None, sample_inputs(model))
-        for output, value in zip(session.get_outputs(), values):
-            if not np.issubdtype(value.dtype, np.integer) or np.any(value < 0):
-                raise ValueError(f"Invalid/negative Pad widths {output.name}: {value}")
-    print(f"Pad check OK: {len(pads)} Pad nodes", flush=True)
+        for size in (192, 256):
+            values = session.run(None, sample_inputs(model, size, size))
+            for output, value in zip(session.get_outputs(), values):
+                validate(output.name, value)
+    print(f"Pad check OK: {pad_count} Pad nodes", flush=True)
 
 
 def patch(model):
