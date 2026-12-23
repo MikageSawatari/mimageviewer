@@ -291,8 +291,8 @@ fn left_panel_lock_music_right_handle_and_hover_fit_central_gutter() {
             assert!(rect.is_none());
         } else {
             let rect = rect.expect("actual right touch handle");
-            assert_eq!(rect.right(), width);
-            // The egui Area rounds its origin to a whole pixel (one point at 100%).
+            // The egui Area rounds its origin and size to its own grids (under one point).
+            assert!((rect.right() - width).abs() < 1.0);
             assert!(rect.width() < margin + 1.0);
         }
         if width == 800.0 {
