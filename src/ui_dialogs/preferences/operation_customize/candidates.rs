@@ -1,0 +1,343 @@
+use super::*;
+use crate::assigned_route::{AssignmentInput, Unavailable};
+use std::sync::Arc;
+pub(crate) struct Cache {
+    screen: Screen,
+    input: AssignmentInput,
+    opened: &'static [Screen],
+    grouped: bool,
+    edit_common: bool,
+    rows: Arc<Vec<(RingActionId, Result<String, Unavailable>)>>,
+}
+pub const CATEGORIES: &[&str] = &[
+    "移動",
+    "表示",
+    "見開き",
+    "再生",
+    "補正",
+    "ファイル",
+    "タグと評価",
+    "本とコレクション",
+    "場所",
+    "窓",
+    "編集",
+    "スクリプト",
+];
+pub fn category(action: &RingActionId, screen: Screen) -> &'static str {
+    if let RingActionId::Key(k) = action {
+        return k.assignment_category();
+    }
+    route::row_key(action, screen)
+        .map(|k| k.assignment_category())
+        .unwrap_or_else(|| action.assignment_category())
+}
+pub fn category_filter(ui: &mut egui::Ui, value: &mut String, id: &str) {
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(if value.is_empty() {
+            "分類: すべて"
+        } else {
+            value.as_str()
+        })
+        .show_ui(ui, |ui| {
+            ui.selectable_value(value, String::new(), "すべて");
+            for &c in CATEGORIES {
+                ui.selectable_value(value, c.into(), c);
+            }
+        });
+}
+pub fn inventory(
+    screen: Screen,
+    input: AssignmentInput,
+    opened: &[Screen],
+) -> Vec<(RingActionId, Result<String, Unavailable>)> {
+    let context = route::legacy_context(screen);
+    let mut actions = RingActionId::available_for_context(context);
+    actions.extend(
+        KeyAction::all()
+            .iter()
+            .copied()
+            .filter(|k| k.is_user_facing())
+            .map(RingActionId::Key),
+    );
+    let mut result = Vec::new();
+    for action in actions {
+        let action = route::canonical(action, screen, input);
+        if result.iter().any(|(a, _)| *a == action) {
+            continue;
+        }
+        let r = route::assigned_route(&action, screen, input, opened);
+        if matches!(
+            r.selectable,
+            Err(Unavailable::Unconnected | Unavailable::Unknown)
+        ) {
+            continue;
+        }
+        let reason = r.selectable.map(|()| {
+            r.execution
+                .map(|r| r.condition.message().to_owned())
+                .unwrap_or_else(|r| r.message())
+        });
+        result.push((action, reason));
+    }
+    result
+}
+pub fn draw(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    screen: Screen,
+    input: &Input,
+    current: Option<&RingActionId>,
+    inherit: Option<String>,
+) -> Option<Option<RingActionId>> {
+    ui.horizontal_wrapped(|ui| {
+        let response = crate::ime_focus::add_singleline(
+            ui,
+            &mut state.operation_view.candidate_search,
+            None,
+            |edit| edit.desired_width(190.0).hint_text("操作の名前で検索"),
+        );
+        access(&response, "割り当て候補を検索");
+        category_filter(
+            ui,
+            &mut state.operation_view.candidate_category,
+            "assignment_candidate_category",
+        );
+    });
+    let mut selected = None;
+    if let Some(label) = inherit {
+        if ui.button(format!("元の動作 ({label})")).clicked() {
+            selected = Some(None);
+        }
+    }
+    if ui
+        .selectable_label(current == Some(&RingActionId::None), "なし")
+        .clicked()
+    {
+        selected = Some(Some(RingActionId::None));
+    }
+    let keymap = state.command_keymap();
+    let query = state.operation_view.candidate_search.trim().to_lowercase();
+    let category_query = &state.operation_view.candidate_category;
+    let edit_common = *input == Input::EditCommon;
+    let grouped = !edit_common
+        && state.operation_tab == OperationCustomizeTab::Input
+        && state.operation_view.screen.is_none();
+    let cached = state.operation_view.candidates.as_ref().filter(|c| {
+        c.screen == screen
+            && c.input == input.kind()
+            && c.opened == state.assignment_screens
+            && c.grouped == grouped
+            && c.edit_common == edit_common
+    });
+    let candidates = if let Some(c) = cached {
+        Arc::clone(&c.rows)
+    } else {
+        let mut values = inventory(screen, input.kind(), state.assignment_screens);
+        if edit_common {
+            let legacy = RingActionId::available_for_right_drag_context(RightDragContext::EditMode);
+            values.retain(|(a, _)| legacy.contains(a));
+            for (a, result) in &mut values {
+                if result.is_ok() {
+                    let r = route::inherited_route(
+                        a,
+                        Screen::Erase,
+                        route::AssignmentInput::Gesture,
+                        state.assignment_screens,
+                    );
+                    if let Err(reason) = r.execution {
+                        if reason != Unavailable::Unconnected {
+                            *result = Ok(reason.message());
+                        }
+                    }
+                }
+            }
+        }
+        if grouped {
+            for &s in model::PRIMARY {
+                for (a, result) in inventory(s, input.kind(), state.assignment_screens) {
+                    if result.is_ok() {
+                        if let Some((_, old)) = values.iter_mut().find(|(old, _)| *old == a) {
+                            *old = result;
+                        } else {
+                            values.push((a, result));
+                        }
+                    }
+                }
+            }
+        }
+        let rows = Arc::new(values);
+        state.operation_view.candidates = Some(Cache {
+            screen,
+            input: input.kind(),
+            opened: state.assignment_screens,
+            grouped,
+            edit_common,
+            rows: Arc::clone(&rows),
+        });
+        rows
+    };
+    let matches = |a: &RingActionId| {
+        a.label_for_context(route::legacy_context(screen))
+            .to_lowercase()
+            .contains(&query)
+            && (category_query.is_empty() || category(a, screen) == category_query)
+    };
+    let available: Vec<_> = candidates
+        .iter()
+        .filter(|(a, r)| *a != RingActionId::None && r.is_ok() && matches(a))
+        .collect();
+    egui::ScrollArea::vertical()
+        .id_salt(("assignment_candidates", screen.name()))
+        .max_height(190.0)
+        .show_rows(ui, 24.0, available.len(), |ui, range| {
+            for index in range {
+                let (action, reason) = available[index];
+                let condition = reason.as_ref().unwrap();
+                let name = action.label_for_context(route::legacy_context(screen));
+                let name = if condition.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{name} ({condition})")
+                };
+                ui.horizontal(|ui| {
+                    let width = ui.available_width();
+                    let response = ui
+                        .add_sized(
+                            [width * 0.58, 22.0],
+                            egui::Button::new(&name)
+                                .selected(current == Some(action))
+                                .truncate(),
+                        )
+                        .on_hover_text(&name);
+                    access(
+                        &response,
+                        format!(
+                            "{}に割り当てる: {}",
+                            screen.label(),
+                            action.label_for_context(route::legacy_context(screen))
+                        ),
+                    );
+                    if response.clicked() {
+                        selected = Some(Some(action.clone()));
+                    }
+                    ui.add_sized(
+                        [width * 0.18, 22.0],
+                        egui::Label::new(egui::RichText::new(category(action, screen)).weak())
+                            .truncate(),
+                    );
+                    if let Some(key) = route::row_key(action, screen) {
+                        ui.add_sized(
+                            [width * 0.20, 22.0],
+                            egui::Label::new(keymap.keymap.chord_labels(key).join(" / "))
+                                .truncate(),
+                        );
+                    }
+                });
+            }
+        });
+    ui.collapsing("選べない操作と理由", |ui| {
+        for (action, result) in candidates.iter().filter(|(a, r)| r.is_err() && matches(a)) {
+            if let Err(reason) = result {
+                ui.weak(format!(
+                    "{}: {}",
+                    action.label_for_context(route::legacy_context(screen)),
+                    reason.message()
+                ));
+            }
+        }
+    });
+    selected
+}
+
+pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyAction> {
+    ui.horizontal_wrapped(|ui| {
+        let response = crate::ime_focus::add_singleline(
+            ui,
+            &mut state.operation_view.candidate_search,
+            None,
+            |e| e.desired_width(190.0).hint_text("操作の名前で検索"),
+        );
+        access(&response, "キーに追加する操作を検索");
+        category_filter(
+            ui,
+            &mut state.operation_view.candidate_category,
+            "key_candidate_category",
+        );
+        let label = ui.label("場所:");
+        egui::ComboBox::from_id_salt("key_candidate_context")
+            .selected_text(operation_keyboard_context_filter_label(
+                state.operation_assignment_keyboard_context,
+            ))
+            .show_ui(ui, |ui| {
+                for c in controls::key_assignment_context_filters() {
+                    ui.selectable_value(
+                        &mut state.operation_assignment_keyboard_context,
+                        c,
+                        operation_keyboard_context_filter_label(c),
+                    );
+                }
+            })
+            .response
+            .labelled_by(label.id);
+    });
+    let cache = state.command_keymap();
+    let query = state.operation_view.candidate_search.to_lowercase();
+    let actions: Vec<_> = KeyAction::all()
+        .iter()
+        .copied()
+        .filter(|a| {
+            a.is_user_facing()
+                && operation_keyboard_context_filter_matches(
+                    state.operation_assignment_keyboard_context,
+                    a.context(),
+                )
+                && (state.operation_view.candidate_category.is_empty()
+                    || a.assignment_category() == state.operation_view.candidate_category)
+                && (crate::keymap::compact_key_action_label(*a)
+                    .to_lowercase()
+                    .contains(&query)
+                    || a.description().to_lowercase().contains(&query))
+        })
+        .collect();
+    let mut selected = None;
+    egui::ScrollArea::vertical()
+        .id_salt("key_candidates")
+        .max_height(190.0)
+        .show_rows(ui, 26.0, actions.len(), |ui, range| {
+            for index in range {
+                let a = actions[index];
+                ui.horizontal(|ui| {
+                    let width = ui.available_width();
+                    let name = format!(
+                        "{} / {}",
+                        a.context().description(),
+                        crate::keymap::compact_key_action_label(a)
+                    );
+                    let response = ui
+                        .add_sized([width * 0.58, 24.0], egui::Button::new(&name).truncate())
+                        .on_hover_text(&name);
+                    access(
+                        &response,
+                        format!(
+                            "キーに追加: {} / {}",
+                            a.context().description(),
+                            crate::keymap::compact_key_action_label(a)
+                        ),
+                    );
+                    if response.clicked() {
+                        selected = Some(a);
+                    }
+                    ui.add_sized(
+                        [width * 0.18, 24.0],
+                        egui::Label::new(egui::RichText::new(a.assignment_category()).weak())
+                            .truncate(),
+                    );
+                    ui.add_sized(
+                        [width * 0.20, 24.0],
+                        egui::Label::new(cache.keymap.chord_labels(a).join(" / ")).truncate(),
+                    );
+                });
+            }
+        });
+    selected
+}

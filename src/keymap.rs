@@ -43,12 +43,12 @@ impl KeyContext {
     pub fn description(self) -> &'static str {
         match self {
             KeyContext::Global => "全体共通",
-            KeyContext::Grid => "サムネイル一覧",
+            KeyContext::Grid => OperationScreenId::Grid.label(),
             KeyContext::FsCommon => "フルスクリーン共通",
             KeyContext::FsPageOverview => "ページ一覧",
             KeyContext::Rating => "レーティング",
-            KeyContext::FsImage => "画像フルスクリーン",
-            KeyContext::FsVideo => "動画フルスクリーン",
+            KeyContext::FsImage => OperationScreenId::Image.label(),
+            KeyContext::FsVideo => OperationScreenId::Video.label(),
             KeyContext::Erase => "消しゴムモード",
             KeyContext::Conceal => "隠蔽加工モード",
             KeyContext::Crop => "切り取りモード",
@@ -4406,6 +4406,663 @@ fn display_rating_family(container: bool) -> RatingTargetFamily {
 }
 
 impl KeyAction {
+    /// 操作一覧と割り当て候補で共用する分類。
+    pub fn assignment_category(self) -> &'static str {
+        use KeyAction::*;
+        match self {
+            GlobalLocalSearch
+            | GlobalFavSearch
+            | GlobalMetadataSearch
+            | GlobalEverythingSearch
+            | GlobalOpenFolder
+            | GridFavoritePrev
+            | GridFavoriteNext
+            | GridManageFavorites
+            | GridOpenFavorite1
+            | GridOpenFavorite2
+            | GridOpenFavorite3
+            | GridOpenFavorite4
+            | GridOpenFavorite5
+            | GridOpenFavorite6
+            | GridOpenFavorite7
+            | GridOpenFavorite8
+            | GridOpenFavorite9
+            | GridOpenFavorite10
+            | GridOpenFavorite11
+            | GridOpenFavorite12
+            | GridOpenFavorite13
+            | GridOpenFavorite14
+            | GridOpenFavorite15
+            | GridOpenFavorite16
+            | GridOpenFavorite17
+            | GridOpenFavorite18
+            | GridOpenFavorite19
+            | GridOpenFavorite20
+            | GridOpenDriveC
+            | GridOpenDriveD
+            | GridOpenDriveE
+            | GridOpenDriveF
+            | GridOpenDriveG
+            | GridOpenDriveH
+            | GridOpenDriveI
+            | GridOpenDriveJ
+            | GridOpenDriveK
+            | GridOpenDriveL
+            | GridOpenDriveM
+            | GridOpenDriveN
+            | GridOpenDriveO
+            | GridOpenDriveP
+            | GridOpenDriveQ
+            | GridOpenDriveR
+            | GridOpenDriveS
+            | GridOpenDriveT
+            | GridOpenDriveU
+            | GridOpenDriveV
+            | GridOpenDriveW
+            | GridOpenDriveX
+            | GridOpenDriveY
+            | GridOpenDriveZ
+            | GridOpenCurrentDriveRoot
+            | GridSwitchDriveC
+            | GridSwitchDriveD
+            | GridSwitchDriveE
+            | GridSwitchDriveF
+            | GridSwitchDriveG
+            | GridSwitchDriveH
+            | GridSwitchDriveI
+            | GridSwitchDriveJ
+            | GridSwitchDriveK
+            | GridSwitchDriveL
+            | GridSwitchDriveM
+            | GridSwitchDriveN
+            | GridSwitchDriveO
+            | GridSwitchDriveP
+            | GridSwitchDriveQ
+            | GridSwitchDriveR
+            | GridSwitchDriveS
+            | GridSwitchDriveT
+            | GridSwitchDriveU
+            | GridSwitchDriveV
+            | GridSwitchDriveW
+            | GridSwitchDriveX
+            | GridSwitchDriveY
+            | GridSwitchDriveZ
+            | GridOpenLocationDriveList
+            | GridOpenLocationReadingHistory
+            | GridOpenLocationRating1
+            | GridOpenLocationRating2
+            | GridOpenLocationRating3
+            | GridOpenLocationRating4
+            | GridOpenLocationRating5
+            | GridOpenLocationBooksRoot
+            | GridOpenLocationDesktop
+            | GridOpenLocationPictures
+            | GridOpenLocationDownloads
+            | GridClearRecentFolders
+            | GridClearSearchInputHistory
+            | GridClearReadingHistory
+            | GridClearQuickFolderSlots
+            | GridSearchNameEverything
+            | GridSearchNameMetadata
+            | GridSearchNameLocal
+            | GridParentFolder
+            | GridPhysicalParentFolder
+            | GridHistoryBack
+            | GridHistoryForward
+            | GridTreeFolderPrev
+            | GridTreeFolderNext
+            | GridSiblingFolderPrev
+            | GridSiblingFolderNext
+            | GridToggleFolderTreePane
+            | GridEnterFolderManualOrder
+            | FsPostFilterMegaDrive
+            | FsPostFilterComboMegaDriveCrt
+            | FsAdjustCopyGlobalDefaultToFavorite => "場所",
+            ToggleDetachedViewerMode
+            | ToggleAlwaysOnTop
+            | HelpShowContextShortcuts
+            | GridHelpAskManual
+            | GridToggleMaximize
+            | GridOpenPreferences
+            | GridOpenOperationCustomize
+            | FsClose
+            | FsToggleWindowMode
+            | VideoCloseFullscreen => "窓",
+            ViewCvdSimToggle
+            | ViewCvdSimCycle
+            | ViewCvdSimProtan
+            | ViewCvdSimDeutan
+            | ViewCvdSimTritan
+            | ViewCvdSimAchromat
+            | ExternalToolPicker
+            | ExternalTool1
+            | ExternalTool2
+            | ExternalTool3
+            | ExternalTool4
+            | ExternalTool5
+            | ExternalTool6
+            | ExternalTool7
+            | ExternalTool8
+            | ExternalTool9
+            | ExternalTool10
+            | ExternalToolForContainer
+            | GridSelectAll
+            | GridDeselect
+            | GridUseNamePart
+            | GridRefBoardPlaceImage
+            | GridToggleCheck
+            | GridReload
+            | GridOpenSelected
+            | GridOpenSelectedAsList
+            | GridToggleStackMode
+            | GridConvertEpubToPdf
+            | GridRotateCw
+            | GridRotateCcw
+            | GridPin
+            | GridComparePin
+            | GridCombineSelection
+            | GridFlipbook
+            | GridCombineReopen
+            | GridColumnCount1
+            | GridColumnCount2
+            | GridColumnCount3
+            | GridColumnCount4
+            | GridColumnCount5
+            | GridColumnCount6
+            | GridColumnCount7
+            | GridColumnCount8
+            | GridColumnCount9
+            | GridColumnCount10
+            | GridColumnCount11
+            | GridColumnCount12
+            | GridColumnCount13
+            | GridColumnCount14
+            | GridColumnCount15
+            | GridColumnCount16
+            | GridColumnCount17
+            | GridColumnCount18
+            | GridColumnCount19
+            | GridColumnCount20
+            | GridToggleDetailsView
+            | GridApplyErase1
+            | GridApplyErase2
+            | GridApplyConceal1
+            | GridApplyConceal2
+            | FsToggleMetadata
+            | FsBackToList
+            | FsDisplayMirrorToggle
+            | FsSlideshow
+            | FsSpaceCheck
+            | FsCapture
+            | FsRefBoardPlaceImage
+            | FsCompareToggle
+            | FsCompareCycle
+            | FsCompareWipe
+            | FsCompareDiff
+            | FsRotateCw
+            | FsRotateCcw
+            | FsImageAnalysis
+            | FsZoomMode
+            | FsScrubZoomHold
+            | FsPanorama
+            | FsPanoramaProjection
+            | FsDepthParallax
+            | FsFisheyeIn
+            | FsFisheyeOut
+            | FsPlaneTiltReset
+            | FsNavigatorToggle
+            | FsNavigatorHold
+            | FsPixelGrid
+            | FsLoupeLockToggle
+            | FsLoupeHold
+            | FsEraseMode
+            | FsConcealMode
+            | FsTextMode
+            | FsSnsSplitMode
+            | FsBgCycle
+            | FsPin
+            | FsViewLandscapeSplit
+            | FsFitModeCycle
+            | FsZoomIn
+            | FsZoomOut
+            | FsAiModelReset
+            | FsMangaScopeCycle
+            | FsMangaScaleCycle
+            | FsAiModelAuto
+            | FsAiModelRealEsrganX4Plus
+            | FsAiModelRealEsrganAnime6B
+            | FsAiModelRealCugan4x
+            | FsAiModelNmkdSiax4x
+            | FsAiModelRealEsrGeneralV3
+            | FsDenoiseCycle
+            | FsPostFilterReset
+            | FsPostFilterNearest
+            | FsPostFilterUpscaleSharp
+            | FsPostFilterUpscaleAnime
+            | FsPostFilterUpscalePixelArt
+            | FsPostFilterCrtSimple
+            | FsPostFilterCrtFull
+            | FsPostFilterCrtArcade
+            | FsPostFilterDither1bit
+            | FsPostFilterGameBoy
+            | FsPostFilterPc98
+            | FsPostFilterGameGear
+            | FsPostFilterFamicom
+            | FsPostFilterMsx2Plus
+            | FsPostFilterSfc
+            | FsPostFilterComboFamicomCrt
+            | FsPostFilterComboPc98Crt
+            | FsPostFilterComboMsx2PlusCrt
+            | FsPostFilterComboSfcCrt
+            | FsPostFilterSepia
+            | FsPostFilterMonoNeutral
+            | FsPostFilterMonoCool
+            | FsPostFilterMonoWarm
+            | FsPostFilterWarmTone
+            | FsPostFilterCoolTone
+            | FsPostFilterTealOrange
+            | FsPostFilterKodakPortra
+            | FsPostFilterFujiVelvia
+            | FsPostFilterBleachBypass
+            | FsPostFilterCrossProcess
+            | FsPostFilterVintage
+            | FsPostFilterFilmGrain
+            | FsPostFilterVignette
+            | FsPostFilterLightLeak
+            | FsPostFilterSoftFocus
+            | FsPostFilterHalftone
+            | FsPostFilterOilPaint
+            | FsPostFilterSketch
+            | FsPostFilterPseudoColor4
+            | FsPostFilterPseudoColorSkin
+            | FsPostFilterSharpen
+            | FsApplyErase1
+            | FsApplyErase2
+            | FsApplyConceal1
+            | FsApplyConceal2 => "表示",
+            ClearVideoMediaMemory
+            | GridOpenExternalPlayer
+            | VideoExternalPlayer
+            | VideoPlayPause
+            | VideoSeekBackSmall
+            | VideoSeekForwardSmall
+            | VideoSeekBackMedium
+            | VideoSeekForwardMedium
+            | VideoSeekBackLarge
+            | VideoSeekForwardLarge
+            | VideoFrameStepBack
+            | VideoFrameStepForward
+            | VideoVolumeUp
+            | VideoVolumeDown
+            | VideoMute
+            | VideoAudioEffectsToggle
+            | VideoLoop
+            | VideoAbRepeat
+            | VideoAbRepeatSetEnd
+            | VideoAbRepeatClear
+            | VideoSpeedUp
+            | VideoSpeedDown
+            | VideoSpeedReset
+            | VideoSpeedCycle
+            | VideoRotateCw
+            | VideoRotateCcw
+            | VideoMarkerPrev
+            | VideoMarkerNext
+            | VideoPin
+            | VideoPerfOverlay
+            | VideoTileMode
+            | VideoSeekStripCycle
+            | VideoSeekStripToggle
+            | VideoSeekStripNone
+            | VideoSeekStripThumbnails
+            | VideoSeekStripWaveform
+            | VideoScaleFilterNext
+            | VideoAnime4kRemeasure
+            | VideoCapture
+            | VideoCompareToggle
+            | VideoCompareCycle
+            | VideoCompareWipe
+            | VideoCompareDiff
+            | VideoToggleAudioMode
+            | VideoNextAudioTrack => "再生",
+            ClearBookResumePositions
+            | GridBookPrev
+            | GridBookNext
+            | GridOpenActiveBook
+            | GridManageBooks
+            | GridCollectionPrev
+            | GridCollectionNext
+            | GridOpenCollectionTarget
+            | GridManageCollections
+            | GridOpenBook1
+            | GridOpenBook2
+            | GridOpenBook3
+            | GridOpenBook4
+            | GridOpenBook5
+            | GridOpenBook6
+            | GridOpenBook7
+            | GridOpenBook8
+            | GridOpenBook9
+            | GridOpenBook10
+            | GridOpenBook11
+            | GridOpenBook12
+            | GridOpenBook13
+            | GridOpenBook14
+            | GridOpenBook15
+            | GridOpenBook16
+            | GridOpenBook17
+            | GridOpenBook18
+            | GridOpenBook19
+            | GridOpenBook20
+            | GridOpenCollection1
+            | GridOpenCollection2
+            | GridOpenCollection3
+            | GridOpenCollection4
+            | GridOpenCollection5
+            | GridOpenCollection6
+            | GridOpenCollection7
+            | GridOpenCollection8
+            | GridOpenCollection9
+            | GridOpenCollection10
+            | GridOpenCollection11
+            | GridOpenCollection12
+            | GridOpenCollection13
+            | GridOpenCollection14
+            | GridOpenCollection15
+            | GridOpenCollection16
+            | GridOpenCollection17
+            | GridOpenCollection18
+            | GridOpenCollection19
+            | GridOpenCollection20
+            | GridAddToActiveBook
+            | GridAddToCollectionTarget
+            | RatingBookPreferred1
+            | RatingBookPreferred2
+            | RatingBookPreferred3
+            | RatingBookPreferred4
+            | RatingBookPreferred5
+            | RatingBookPreferredClear
+            | RatingBookPreferredStepUp
+            | RatingBookPreferredStepDown
+            | FsAddToActiveBook
+            | FsAddToCollectionTarget
+            | FsBookBookmark
+            | VideoBookmark
+            | VideoAddToActiveBook
+            | VideoAddToCollectionTarget => "本とコレクション",
+            UndoLastAction
+            | EraseConfirm
+            | EraseConfirmPolygon
+            | EraseRedo
+            | EraseUndo
+            | EraseDeleteShape
+            | EraseToolSelect
+            | EraseToolBrush
+            | EraseToolBucket
+            | EraseToolLasso
+            | EraseToolPolygon
+            | EraseToolVLine
+            | EraseToolHLine
+            | EraseToolLine
+            | EraseToolRect
+            | EraseToolEllipse
+            | ErasePaintMode
+            | EraseEraseMode
+            | EraseSpacePan
+            | EraseScrubZoomHold
+            | ErasePreviewHold
+            | ConcealExit
+            | ConcealConfirmPolygon
+            | ConcealRedo
+            | ConcealUndo
+            | ConcealDeleteShape
+            | ConcealPixelGrid
+            | ConcealTypeCycle
+            | ConcealPreset1
+            | ConcealPreset2
+            | ConcealPreset3
+            | ConcealPreset4
+            | ConcealPaintMode
+            | ConcealEraseMode
+            | ConcealToolSelect
+            | ConcealToolBrush
+            | ConcealToolBucket
+            | ConcealToolLasso
+            | ConcealToolPolygon
+            | ConcealToolLine
+            | ConcealToolVLine
+            | ConcealToolHLine
+            | ConcealToolRect
+            | ConcealToolEllipse
+            | ConcealSpacePan
+            | ConcealScrubZoomHold
+            | ConcealPreviewHold
+            | CropForceCreateHold
+            | CropSpacePan
+            | CropScrubZoomHold
+            | CropExecute
+            | SnsSplitExecute
+            | TextConfirm
+            | TextRedo
+            | TextUndo
+            | TextSpacePan
+            | TextScrubZoomHold
+            | LaShowSource
+            | LaShowMask
+            | LaPaintAdd
+            | LaPaintErase
+            | LaToolBrush
+            | LaToolBucket
+            | LaToolEdgeBrush
+            | LaToolGapFill
+            | LaToolLasso
+            | LaToolPolygon
+            | LaToolSelect
+            | LaToolLine
+            | LaToolVLine
+            | LaToolHLine
+            | LaToolRect
+            | LaToolEllipse
+            | LaConfirmPolygon
+            | LaDeleteShape
+            | LaSpacePan
+            | LaScrubZoomHold => "編集",
+            ScriptSlot1 | ScriptSlot2 | ScriptSlot3 | ScriptSlot4 | ScriptSlot5 | ScriptSlot6
+            | ScriptSlot7 | ScriptSlot8 | ScriptSlot9 | ScriptSlot10 | ScriptSlot11
+            | ScriptSlot12 | ScriptSlot13 | ScriptSlot14 | ScriptSlot15 | ScriptSlot16
+            | ScriptSlot17 | ScriptSlot18 | ScriptSlot19 | ScriptSlot20 | GridScriptSlot1
+            | GridScriptSlot2 | GridScriptSlot3 | GridScriptSlot4 | GridScriptSlot5
+            | GridScriptSlot6 | GridScriptSlot7 | GridScriptSlot8 | GridScriptSlot9
+            | GridScriptSlot10 | GridScriptSlot11 | GridScriptSlot12 | GridScriptSlot13
+            | GridScriptSlot14 | GridScriptSlot15 | GridScriptSlot16 | GridScriptSlot17
+            | GridScriptSlot18 | GridScriptSlot19 | GridScriptSlot20 | FsImageScriptSlot1
+            | FsImageScriptSlot2 | FsImageScriptSlot3 | FsImageScriptSlot4 | FsImageScriptSlot5
+            | FsImageScriptSlot6 | FsImageScriptSlot7 | FsImageScriptSlot8 | FsImageScriptSlot9
+            | FsImageScriptSlot10 | FsImageScriptSlot11 | FsImageScriptSlot12
+            | FsImageScriptSlot13 | FsImageScriptSlot14 | FsImageScriptSlot15
+            | FsImageScriptSlot16 | FsImageScriptSlot17 | FsImageScriptSlot18
+            | FsImageScriptSlot19 | FsImageScriptSlot20 | FsVideoScriptSlot1
+            | FsVideoScriptSlot2 | FsVideoScriptSlot3 | FsVideoScriptSlot4 | FsVideoScriptSlot5
+            | FsVideoScriptSlot6 | FsVideoScriptSlot7 | FsVideoScriptSlot8 | FsVideoScriptSlot9
+            | FsVideoScriptSlot10 | FsVideoScriptSlot11 | FsVideoScriptSlot12
+            | FsVideoScriptSlot13 | FsVideoScriptSlot14 | FsVideoScriptSlot15
+            | FsVideoScriptSlot16 | FsVideoScriptSlot17 | FsVideoScriptSlot18
+            | FsVideoScriptSlot19 | FsVideoScriptSlot20 => "スクリプト",
+            GridTogglePinnedTag1
+            | GridTogglePinnedTag2
+            | GridTogglePinnedTag3
+            | GridTogglePinnedTag4
+            | GridTogglePinnedTag5
+            | GridTogglePinnedTag6
+            | GridTogglePinnedTag7
+            | GridTogglePinnedTag8
+            | GridTogglePinnedTag9
+            | GridTogglePinnedTag10
+            | GridTogglePinnedTag11
+            | GridTogglePinnedTag12
+            | GridTogglePinnedTag13
+            | GridTogglePinnedTag14
+            | GridTogglePinnedTag15
+            | GridTogglePinnedTag16
+            | GridTogglePinnedTag17
+            | GridTogglePinnedTag18
+            | GridTogglePinnedTag19
+            | GridTogglePinnedTag20
+            | GridTagApply
+            | GridTagView
+            | RatingItem1
+            | RatingItem2
+            | RatingItem3
+            | RatingItem4
+            | RatingItem5
+            | RatingItemClear
+            | RatingItemStepUp
+            | RatingItemStepDown
+            | RatingContainer1
+            | RatingContainer2
+            | RatingContainer3
+            | RatingContainer4
+            | RatingContainer5
+            | RatingContainerClear
+            | RatingContainerStepUp
+            | RatingContainerStepDown
+            | VideoSeekStart
+            | VideoAbRepeatSetStart => "タグと評価",
+            GridCutFiles
+            | GridCopyFiles
+            | GridCopyPath
+            | GridCopyFileName
+            | GridCopyImage
+            | GridCopyEditedImage
+            | GridOrganizeFiles
+            | GridDelete
+            | GridRename
+            | GridExportSelection
+            | GridDeleteEraseMask
+            | GridDeleteConcealMask
+            | FsExport
+            | FsCopyEditedImage
+            | FsCopyFiles
+            | FsCopyPath
+            | FsCopyFileName
+            | FsCopyImage
+            | FsCopyExif
+            | FsDeleteEraseMask
+            | FsDeleteConcealMask
+            | VideoNextFile
+            | VideoPrevFile => "ファイル",
+            GridOpenSelectedAsPage
+            | GridMoveFirst
+            | GridMoveLast
+            | GridPagePrev
+            | GridPageNext
+            | FsPageOverviewToggle
+            | FsPageOverviewConfirm
+            | FsPageOverviewPagePrev
+            | FsPageOverviewPageNext
+            | FsPageOverviewFirst
+            | FsPageOverviewLast
+            | FsPageOverviewColumnsLess
+            | FsPageOverviewColumnsMore
+            | FsJumpFirst
+            | FsJumpLast
+            | FsCtrlNavPrev
+            | FsCtrlNavNext
+            | FsListOrderPrev
+            | FsListOrderNext
+            | FsSiblingPrev
+            | FsSiblingNext
+            | FsSiblingPrevLast
+            | FsListOrderPrevLast
+            | FsPagePrev
+            | FsPageNext
+            | FsFixedJumpPrev
+            | FsFixedJumpNext
+            | FsFixedJumpPrevNoRtl
+            | FsFixedJumpNextNoRtl
+            | FsStackJumpPrev
+            | FsStackJumpNext
+            | FsContinuousScrollForward
+            | FsContinuousScrollBack
+            | FsTogglePageAfterCoverAlone
+            | FsToggleLastPageAlone
+            | FsSeekStripToggle
+            | FsPageTurnAnimationToggle
+            | FsOriginalPreviewHold
+            | FsPageNScrollNext
+            | FsPageNScrollPrev
+            | FsPageScrollUp
+            | FsPageScrollDown
+            | FsPageScrollLeft
+            | FsPageScrollRight
+            | FsPageScrollOrTurnNext
+            | FsPageScrollOrTurnPrev
+            | FsAiModelNext
+            | FsAiModelPrev
+            | FsPostFilterNext
+            | FsPostFilterPrev => "移動",
+            GridAdjustSlot1
+            | GridAdjustSlot2
+            | GridAdjustSlot3
+            | GridAdjustSlot4
+            | GridAdjustSlot5
+            | GridAdjustSlot6
+            | GridAdjustSlot7
+            | GridAdjustSlot8
+            | GridAdjustSlot9
+            | GridAdjustSlot10
+            | GridClearAdjust
+            | FsLocalAdjustMode
+            | FsAdjustSlot1
+            | FsAdjustSlot2
+            | FsAdjustSlot3
+            | FsAdjustSlot4
+            | FsAdjustSlot5
+            | FsAdjustSlot6
+            | FsAdjustSlot7
+            | FsAdjustSlot8
+            | FsAdjustSlot9
+            | FsAdjustSlot10
+            | FsAdjustSlotDefault1
+            | FsAdjustSlotDefault2
+            | FsAdjustSlotDefault3
+            | FsAdjustSlotDefault4
+            | FsAdjustSlotDefault5
+            | FsAdjustSlotDefault6
+            | FsAdjustSlotDefault7
+            | FsAdjustSlotDefault8
+            | FsAdjustSlotDefault9
+            | FsAdjustSlotDefault10
+            | FsClearAdjust
+            | VideoAdjustSlot1
+            | VideoAdjustSlot2
+            | VideoAdjustSlot3
+            | VideoAdjustSlot4
+            | VideoAdjustSlot5
+            | VideoAdjustSlot6
+            | VideoAdjustSlot7
+            | VideoAdjustSlot8
+            | VideoAdjustSlot9
+            | VideoAdjustSlot10 => "補正",
+            FsSpreadShiftLeft
+            | FsSpreadShiftRight
+            | FsSpreadShiftPrev
+            | FsSpreadShiftNext
+            | FsSpreadStepPrev
+            | FsSpreadStepNext
+            | FsSpreadSingle
+            | FsViewSpread
+            | FsSpreadLtr
+            | FsSpreadLtrCover
+            | FsSpreadRtl
+            | FsSpreadRtlCover
+            | FsSpreadSplitLtr
+            | FsSpreadSplitRtl
+            | FsReadingFlowCycle
+            | FsReadingDirectionToggle => "見開き",
+        }
+    }
+
     pub fn all() -> &'static [KeyAction] {
         ALL_ACTIONS
     }
@@ -8875,19 +9532,19 @@ pub(crate) const OPERATION_SCREENS: &[OperationScreen] = &[
     OperationScreen {
         id: OperationScreenId::Grid,
         name: "grid",
-        label: "サムネイル一覧",
+        label: "一覧",
         scopes: GRID_ACTIVE_SCOPES,
     },
     OperationScreen {
         id: OperationScreenId::Image,
         name: "image_fullscreen",
-        label: "画像フルスクリーン",
+        label: "画像",
         scopes: FS_IMAGE_ACTIVE_SCOPES,
     },
     OperationScreen {
         id: OperationScreenId::Video,
         name: "video_fullscreen",
-        label: "動画フルスクリーン",
+        label: "動画・音声",
         scopes: FS_VIDEO_ACTIVE_SCOPES,
     },
     OperationScreen {

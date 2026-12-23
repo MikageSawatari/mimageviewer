@@ -1,0 +1,203 @@
+//! Static scenarios use the production draft and renderers, without App or workers.
+use super::*;
+use crate::keymap::{Chord, KeyName};
+use crate::ring_shortcut::{MouseGestureBinding, MouseGestureDirection as D};
+pub const ALL_SCREENS: &[Screen] = &[
+    Screen::Grid,
+    Screen::Image,
+    Screen::Video,
+    Screen::PageOverview,
+    Screen::Erase,
+    Screen::Conceal,
+    Screen::Crop,
+    Screen::SnsSplit,
+    Screen::Text,
+    Screen::LocalAdjust,
+];
+pub struct OperationCustomizeSnapshot {
+    state: PreferencesState,
+}
+impl OperationCustomizeSnapshot {
+    pub fn new(scene: &str) -> Self {
+        let mut state = PreferencesState::from_settings(
+            &Settings::default(),
+            crate::external_tool::LaunchTarget::None,
+            None,
+            crate::ai::trt_worker_lifecycle::TrtWorkerLifecycleOwner::new().snapshot(),
+            false,
+            0,
+            0,
+            0,
+        );
+        state.assignment_screens = ALL_SCREENS;
+        state.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
+            KeyAction::GridCopyFiles,
+        ));
+        state.operation_view.targets = vec![Screen::Grid];
+        match scene {
+            "unassigned" | "closed" => {
+                for s in model::screens(state.assignment_screens) {
+                    for b in [
+                        MouseButtonSlot::Back,
+                        MouseButtonSlot::Forward,
+                        MouseButtonSlot::Middle,
+                    ] {
+                        model::write(
+                            &mut state.settings.ring_shortcuts,
+                            s,
+                            &Input::Button(b),
+                            Some(RingActionId::None),
+                        );
+                    }
+                    for &d in RingDirection::all() {
+                        model::write(
+                            &mut state.settings.ring_shortcuts,
+                            s,
+                            &Input::Ring(d),
+                            Some(RingActionId::None),
+                        );
+                    }
+                }
+                for &c in RightDragContext::all() {
+                    state
+                        .settings
+                        .ring_shortcuts
+                        .mouse_gesture_profile_mut(c)
+                        .bindings
+                        .clear();
+                }
+                if scene == "closed" {
+                    state.assignment_screens = &[];
+                }
+            }
+            "many" => {
+                for s in model::screens(state.assignment_screens) {
+                    for b in [
+                        MouseButtonSlot::Back,
+                        MouseButtonSlot::Forward,
+                        MouseButtonSlot::Middle,
+                    ] {
+                        model::write(
+                            &mut state.settings.ring_shortcuts,
+                            s,
+                            &Input::Button(b),
+                            Some(RingActionId::CopyFiles),
+                        );
+                    }
+                }
+            }
+            "replace" => {
+                state.operation_view.pending = Some(model::Proposal::new(
+                    &state.settings.ring_shortcuts,
+                    Input::Button(MouseButtonSlot::Back),
+                    RingActionId::CopyFiles,
+                    &[Screen::Grid],
+                    state.assignment_screens,
+                    false,
+                ));
+            }
+            "behavior" => {
+                state.operation_tab = OperationCustomizeTab::Settings;
+            }
+            _ => {
+                state.operation_tab = OperationCustomizeTab::Input;
+                if scene == "different" {
+                    state.operation_view.expanded_screens = true;
+                    model::write(
+                        &mut state.settings.ring_shortcuts,
+                        Screen::Image,
+                        &Input::Button(MouseButtonSlot::Back),
+                        Some(RingActionId::ImageSlideshow),
+                    );
+                    model::write(
+                        &mut state.settings.ring_shortcuts,
+                        Screen::Video,
+                        &Input::Button(MouseButtonSlot::Back),
+                        Some(RingActionId::None),
+                    );
+                    model::write(
+                        &mut state.settings.ring_shortcuts,
+                        Screen::Erase,
+                        &Input::Button(MouseButtonSlot::Back),
+                        Some(RingActionId::None),
+                    );
+                    model::write(
+                        &mut state.settings.ring_shortcuts,
+                        Screen::Crop,
+                        &Input::Button(MouseButtonSlot::Back),
+                        Some(RingActionId::Key(KeyAction::CropExecute)),
+                    );
+                    state.operation_view.screen = Some(Screen::Image);
+                }
+                if scene == "grouped" {
+                    state.operation_view.input = Input::Button(MouseButtonSlot::Middle);
+                    state.operation_view.pending = Some(model::Proposal::new(
+                        &state.settings.ring_shortcuts,
+                        Input::Button(MouseButtonSlot::Middle),
+                        RingActionId::CopyFiles,
+                        model::PRIMARY,
+                        state.assignment_screens,
+                        true,
+                    ));
+                }
+                if scene == "ring" {
+                    state.operation_view.input = Input::Ring(RingDirection::all()[0]);
+                }
+                if scene == "gestures" {
+                    state.operation_view.expanded_gestures = true;
+                    let pattern = vec![D::Left, D::Down];
+                    state
+                        .settings
+                        .ring_shortcuts
+                        .mouse_gestures_image
+                        .bindings
+                        .extend((0..10).map(|_| {
+                            MouseGestureBinding::new(pattern.clone(), RingActionId::CopyFiles)
+                        }));
+                    state.operation_view.input = Input::Gesture(pattern);
+                    state.operation_view.screen = Some(Screen::Image);
+                }
+                if scene == "keys" {
+                    for a in [
+                        KeyAction::GridCopyFiles,
+                        KeyAction::GridCopyPath,
+                        KeyAction::ScriptSlot1,
+                        KeyAction::GridScriptSlot1,
+                    ] {
+                        state
+                            .settings
+                            .keymap
+                            .set_override_chords(a, vec![Chord::key(KeyName::F13)]);
+                    }
+                    state.operation_view.input = Input::Keyboard;
+                    state.command_key_filter = "F13".into();
+                }
+            }
+        }
+        Self { state }
+    }
+    pub fn draw(&mut self, ctx: &egui::Context) {
+        let safe = ctx.content_rect().shrink2(egui::vec2(24.0, 32.0));
+        egui::Window::new("操作カスタマイズ")
+            .id(egui::Id::new("operation_customize_snapshot"))
+            .collapsible(false)
+            .fixed_pos(safe.min)
+            .fixed_size(egui::vec2(1100.0, 760.0).min(safe.size()))
+            .show(ctx, |ui| {
+                tabs(ui, &mut self.state);
+                ui.separator();
+                confirmation(ui, &mut self.state);
+                let height = (ui.available_height() - 48.0).max(80.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("operation_snapshot_body")
+                    .max_height(height)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| draw(ui, &mut self.state, true));
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let _ = ui.button("  OK  ");
+                    let _ = ui.button("キャンセル");
+                });
+            });
+    }
+}

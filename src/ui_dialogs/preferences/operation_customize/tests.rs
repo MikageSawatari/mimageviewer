@@ -1,0 +1,425 @@
+use super::*;
+use crate::keymap::{Chord, KeyName, Keymap};
+use crate::ring_shortcut::{MouseGestureBinding, MouseGestureDirection as D, RingShortcutSettings};
+use snapshots::ALL_SCREENS;
+fn state() -> PreferencesState {
+    super::super::tests::preferences_state_for_test(&Settings::default())
+}
+
+#[test]
+fn closed_screens_preserve_legacy_candidates_and_draft() {
+    let state = state();
+    let before = serde_json::to_value(&state.settings).unwrap();
+    assert!(state.assignment_screens.is_empty());
+    assert_eq!(model::screens(&[]), model::PRIMARY);
+    for &c in RingShortcutContext::all() {
+        let s = route::screen_for_context(c);
+        for input in route::AssignmentInput::all() {
+            let actual: Vec<_> = candidates::inventory(s, input, &[])
+                .into_iter()
+                .filter(|(_, r)| r.is_ok())
+                .map(|(a, _)| a)
+                .collect();
+            let expected = match input {
+                route::AssignmentInput::Ring => RingActionId::available_for_context(c),
+                route::AssignmentInput::MouseButton => {
+                    RingActionId::available_for_mouse_button_context(c)
+                }
+                route::AssignmentInput::Gesture => RingActionId::available_for_right_drag_context(
+                    controls::right_drag_context_for_ring_context(c),
+                ),
+            };
+            assert_eq!(actual.len(), expected.len());
+            for a in expected {
+                assert!(actual.contains(&a), "missing {a:?}");
+            }
+        }
+    }
+    assert_eq!(serde_json::to_value(&state.settings).unwrap(), before);
+}
+#[test]
+fn unedited_ok_with_closed_screens_keeps_saved_operation_values() {
+    let mut app = crate::app::setup_app_for_test();
+    app.settings.ring_shortcuts.sanitize();
+    let before =
+        crate::operation_customize_share::OperationCustomizeBundle::from_settings(&app.settings);
+    let draft = super::super::tests::preferences_state_for_test(&app.settings);
+    assert!(draft.assignment_screens.is_empty());
+    app.apply_operation_customize_state(Box::new(draft));
+    assert!(before.settings_eq(
+        &crate::operation_customize_share::OperationCustomizeBundle::from_settings(&app.settings)
+    ));
+    let db = crate::settings_db::SettingsDb::open(app.tmp.path()).unwrap();
+    assert!(before.settings_eq(
+        &crate::operation_customize_share::OperationCustomizeBundle::from_settings(
+            &db.load_into_settings().unwrap()
+        )
+    ));
+}
+#[test]
+fn behavior_and_edit_common_controls_remain_reachable_from_real_renderers() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut s = state();
+    s.operation_tab = OperationCustomizeTab::Settings;
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1400.0, 1600.0))
+        .build_ui_state(|ui, s| draw(ui, s, true), s);
+    h.run();
+    for name in [
+        "右ドラッグのリングショートカットガイドを表示する",
+        "マウスジェスチャの登録一覧 / 入力中表示を表示する",
+        "マウスジェスチャ実行後の通知を表示する",
+        "ファイル上で右ドラッグを始めたとき、そのファイルを選択",
+        "クリックでページを送る (既定)",
+        "クリックでは送らず、ダブルクリックで閉じる",
+        "ゲームパッドの操作を受け付ける",
+        "共有ファイルの読み書き・比較",
+        "すべてのキーを既定に戻す",
+        "操作の設定をすべて既定に戻す",
+    ] {
+        h.get_by_label(name);
+    }
+    let p = vec![D::Left, D::Down];
+    {
+        let s = h.state_mut();
+        s.operation_tab = OperationCustomizeTab::Input;
+        s.operation_view.input = Input::EditCommon;
+        s.settings.ring_shortcuts.mouse_gestures_edit.bindings = vec![
+            MouseGestureBinding::new(p.clone(), RingActionId::CopyFiles),
+            MouseGestureBinding::new(p.clone(), RingActionId::None),
+        ];
+    }
+    h.run();
+    h.get_by_label("重複: 先頭の設定が働きます");
+    h.get_all_by_label("下へ").next().unwrap().click();
+    h.run();
+    assert_eq!(
+        h.state()
+            .settings
+            .ring_shortcuts
+            .mouse_gestures_edit
+            .bindings[0]
+            .action,
+        RingActionId::None
+    );
+    h.get_all_by_label("描き直し").next().unwrap().click();
+    h.run();
+    let recorder = h.state().operation_mouse_gesture_recorder.as_ref().unwrap();
+    assert_eq!(recorder.context(), RightDragContext::EditMode);
+    assert_eq!(recorder.replace_index, Some(0));
+    let name = format!(
+        "{}のジェスチャ1を削除: {}",
+        RightDragContext::EditMode.label(),
+        crate::ring_shortcut::format_mouse_gesture_pattern(&p)
+    );
+    h.get_by_label(&name).click();
+    h.run();
+    assert_eq!(
+        h.state()
+            .settings
+            .ring_shortcuts
+            .mouse_gestures_edit
+            .bindings
+            .len(),
+        1
+    );
+}
+#[test]
+fn proposal_does_not_edit_until_accepted_and_cancel_preserves_every_field() {
+    let mut s = state();
+    s.assignment_screens = ALL_SCREENS;
+    let before = serde_json::to_value(&s.settings).unwrap();
+    propose(
+        &mut s,
+        Input::Button(MouseButtonSlot::Back),
+        RingActionId::CopyFiles,
+        &[Screen::Grid],
+        false,
+    );
+    assert!(s.operation_view.pending.is_some());
+    assert_eq!(serde_json::to_value(&s.settings).unwrap(), before);
+    s.operation_view.pending = None;
+    assert_eq!(serde_json::to_value(&s.settings).unwrap(), before);
+    propose(
+        &mut s,
+        Input::Button(MouseButtonSlot::Back),
+        RingActionId::CopyFiles,
+        &[Screen::Grid],
+        false,
+    );
+    let image = s.settings.ring_shortcuts.mouse_buttons_image.clone();
+    let video = s.settings.ring_shortcuts.mouse_buttons_video.clone();
+    s.operation_view
+        .pending
+        .take()
+        .unwrap()
+        .apply(&mut s.settings.ring_shortcuts);
+    assert_eq!(
+        s.settings.ring_shortcuts.mouse_buttons_grid.back,
+        RingActionId::CopyFiles
+    );
+    assert_eq!(s.settings.ring_shortcuts.mouse_buttons_image, image);
+    assert_eq!(s.settings.ring_shortcuts.mouse_buttons_video, video);
+}
+#[test]
+fn grouped_admission_preserves_unusable_screens_and_predicts_image_inheritance() {
+    let mut settings = RingShortcutSettings::default();
+    let input = Input::Button(MouseButtonSlot::Middle);
+    let proposal = model::Proposal::new(
+        &settings,
+        input.clone(),
+        RingActionId::ImageSlideshow,
+        model::PRIMARY,
+        ALL_SCREENS,
+        true,
+    );
+    assert!(!proposal.unchanged.is_empty());
+    assert!(proposal.inherited.contains(&Screen::PageOverview));
+    let untouched: Vec<_> = proposal
+        .unchanged
+        .iter()
+        .map(|(s, _)| (*s, model::resolved(&settings, *s, &input, ALL_SCREENS)))
+        .collect();
+    proposal.apply(&mut settings);
+    for (s, before) in untouched {
+        assert_eq!(model::resolved(&settings, s, &input, ALL_SCREENS), before);
+    }
+}
+#[test]
+fn common_values_use_canonical_meanings_and_detect_differences() {
+    let mut settings = RingShortcutSettings::default();
+    let input = Input::Button(MouseButtonSlot::Back);
+    for &s in model::PRIMARY {
+        model::write(&mut settings, s, &input, Some(RingActionId::CopyFiles));
+    }
+    assert_eq!(
+        model::common(&settings, &input, ALL_SCREENS),
+        Some(RingActionId::CopyFiles)
+    );
+    model::write(
+        &mut settings,
+        Screen::Video,
+        &input,
+        Some(RingActionId::None),
+    );
+    assert!(model::common(&settings, &input, ALL_SCREENS).is_none());
+}
+#[test]
+fn inheritance_explicit_none_and_own_value_round_trip_through_settings_db() {
+    let mut settings = Settings::default();
+    let input = Input::Button(MouseButtonSlot::Middle);
+    model::write(
+        &mut settings.ring_shortcuts,
+        Screen::Erase,
+        &input,
+        Some(RingActionId::None),
+    );
+    model::write(
+        &mut settings.ring_shortcuts,
+        Screen::Crop,
+        &input,
+        Some(RingActionId::CopyFiles),
+    );
+    let descriptions: Vec<_> = [Screen::PageOverview, Screen::Erase, Screen::Crop]
+        .iter()
+        .map(|&s| model::description(&settings.ring_shortcuts, s, &input, ALL_SCREENS))
+        .collect();
+    assert!(descriptions[0].starts_with("画像と同じ"));
+    assert!(descriptions[1].contains("この画面では使わない"));
+    assert!(descriptions[2].contains("この画面の設定"));
+    let temp = tempfile::tempdir().unwrap();
+    let db = crate::settings_db::SettingsDb::create_new(temp.path()).unwrap();
+    db.save_full(&settings).unwrap();
+    drop(db);
+    let db = crate::settings_db::SettingsDb::open(temp.path()).unwrap();
+    let loaded = db.load_into_settings().unwrap();
+    for (i, s) in [Screen::PageOverview, Screen::Erase, Screen::Crop]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(
+            model::description(&loaded.ring_shortcuts, *s, &input, ALL_SCREENS),
+            descriptions[i]
+        );
+    }
+}
+#[test]
+fn all_actions_have_known_categories_and_hidden_reasons_stay_hidden() {
+    for &k in KeyAction::all() {
+        assert!(candidates::CATEGORIES.contains(&k.assignment_category()));
+    }
+    for s in Screen::all() {
+        for kind in route::AssignmentInput::all() {
+            for (a, result) in candidates::inventory(s, kind, ALL_SCREENS) {
+                assert!(candidates::CATEGORIES.contains(&candidates::category(&a, s)));
+                assert!(!matches!(
+                    result,
+                    Err(route::Unavailable::Unconnected | route::Unavailable::Unknown)
+                ));
+            }
+        }
+    }
+}
+#[test]
+fn every_action_on_a_conflicting_key_and_each_script_scope_remains_independent() {
+    let mut s = state();
+    let chord = Chord::key(KeyName::F13);
+    let actions = [
+        KeyAction::ScriptSlot1,
+        KeyAction::GridScriptSlot1,
+        KeyAction::FsImageScriptSlot1,
+        KeyAction::FsVideoScriptSlot1,
+    ];
+    for a in actions {
+        s.settings.keymap.set_override_chords(a, vec![chord]);
+    }
+    let keymap = Keymap::from_settings(&s.settings.keymap);
+    for a in actions {
+        assert!(controls::actions_for_chord(&keymap, chord, None).contains(&a));
+    }
+    s.settings.keymap.disable_action(KeyAction::GridScriptSlot1);
+    let keymap = Keymap::from_settings(&s.settings.keymap);
+    assert!(
+        !controls::actions_for_chord(&keymap, chord, None).contains(&KeyAction::GridScriptSlot1)
+    );
+    for a in [
+        KeyAction::ScriptSlot1,
+        KeyAction::FsImageScriptSlot1,
+        KeyAction::FsVideoScriptSlot1,
+    ] {
+        assert!(controls::actions_for_chord(&keymap, chord, None).contains(&a));
+    }
+}
+#[test]
+fn all_twenty_script_slots_in_four_scopes_are_individually_editable() {
+    let mut s = state();
+    let chord = Chord::key(KeyName::F13);
+    let mut actions = Vec::new();
+    for slot in 1..=20 {
+        for prefix in [
+            "ScriptSlot",
+            "GridScriptSlot",
+            "FsImageScriptSlot",
+            "FsVideoScriptSlot",
+        ] {
+            let a = KeyAction::parse_ini_name(&format!("{prefix}{slot}")).unwrap();
+            s.settings.keymap.set_override_chords(a, vec![chord]);
+            actions.push(a);
+        }
+    }
+    for &target in &actions {
+        let mut changed = s.settings.keymap.clone();
+        changed.disable_action(target);
+        let map = Keymap::from_settings(&changed);
+        for &a in &actions {
+            assert_eq!(
+                map.effective_chords(a).contains(&chord),
+                a != target,
+                "{a:?} after changing {target:?}"
+            );
+        }
+    }
+}
+#[test]
+fn gesture_duplicate_first_match_and_scoped_reset_preserve_other_inputs() {
+    let mut settings = RingShortcutSettings::default();
+    let p = vec![D::Left, D::Down];
+    settings.mouse_gestures_edit.bindings = vec![
+        MouseGestureBinding::new(p.clone(), RingActionId::CopyFiles),
+        MouseGestureBinding::new(p.clone(), RingActionId::None),
+    ];
+    assert!(
+        controls::mouse_gesture_duplicate_label(&settings, RightDragContext::EditMode, &p)
+            .is_some()
+    );
+    assert_eq!(
+        settings.mouse_gestures_edit.action_for_pattern(&p),
+        RingActionId::CopyFiles
+    );
+    settings.mouse_gestures_edit.bindings.swap(0, 1);
+    assert_eq!(
+        settings.mouse_gestures_edit.action_for_pattern(&p),
+        RingActionId::None
+    );
+    let edit = settings.mouse_gestures_edit.clone();
+    let ring = settings.image.clone();
+    model::write(
+        &mut settings,
+        Screen::Erase,
+        &Input::Button(MouseButtonSlot::Back),
+        Some(RingActionId::None),
+    );
+    model::reset_input(
+        &mut settings,
+        &Input::Button(MouseButtonSlot::Back),
+        ALL_SCREENS,
+    );
+    assert_eq!(settings.mouse_gestures_edit, edit);
+    assert_eq!(settings.image, ring);
+    assert!(!settings.screens.contains_key(Screen::Erase.name()));
+}
+#[test]
+fn clicking_search_add_replace_ok_reloads_db_and_cancel_prompts() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut app = crate::app::setup_app_for_test();
+    app.show_operation_customize = true;
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1400.0, 1000.0))
+        .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+    h.run();
+    let name = crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles);
+    h.get_by_label("操作を検索").type_text(&name);
+    h.run();
+    h.get_by_label(&format!("操作を選ぶ: 一覧 / {name}"))
+        .click();
+    h.run();
+    let add = format!(
+        "戻るボタンに{}を追加",
+        RingActionId::Key(KeyAction::GridCopyFiles)
+            .label_for_context(RingShortcutContext::ImageFullscreen)
+    );
+    h.get_by_label(&add).scroll_to_me();
+    h.run();
+    h.get_by_label(&add).click();
+    h.run();
+    assert_ne!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .settings
+            .ring_shortcuts
+            .mouse_buttons_grid
+            .back,
+        RingActionId::CopyFiles
+    );
+    h.get_by_label("入れ替える").click();
+    h.run();
+    h.get_by_label("  OK  ").click();
+    h.run();
+    let db = crate::settings_db::SettingsDb::open(h.state().tmp.path()).unwrap();
+    assert_eq!(
+        db.load_into_settings()
+            .unwrap()
+            .ring_shortcuts
+            .mouse_buttons_grid
+            .back,
+        RingActionId::CopyFiles
+    );
+    drop(db);
+    h.state_mut().show_operation_customize = true;
+    h.run();
+    h.get_by_label("動きの設定").click();
+    h.run();
+    h.get_by_label("クリックでは送らず、ダブルクリックで閉じる")
+        .scroll_to_me();
+    h.run();
+    h.get_by_label("クリックでは送らず、ダブルクリックで閉じる")
+        .click();
+    h.run();
+    h.get_by_label("キャンセル").click();
+    h.run();
+    assert!(h.state().show_operation_customize_discard_confirm);
+}
