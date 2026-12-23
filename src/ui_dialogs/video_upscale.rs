@@ -1380,7 +1380,7 @@ mod tests {
         let ctx = egui::Context::default();
         let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let received = Arc::clone(&wakes);
-        ctx.set_request_repaint_callback(move |info| {
+        ctx.set_repaint_observer(move |info| {
             if info.delay.is_zero() {
                 received.fetch_add(1, Ordering::Relaxed);
             }
