@@ -74,8 +74,8 @@ pub(crate) fn draw(
                 action
             };
             let footer = crate::ui_dialogs::measured_footer::MeasuredFooter::new(ui, draw_footer);
-            let body_height = footer.body_height(ui);
-            egui::ScrollArea::vertical()
+            let body_height = footer.body_height_at_least(ui, 64.0);
+            egui::ScrollArea::vertical().min_scrolled_height(0.0)
                 .scroll_source(egui::scroll_area::ScrollSource {
                     drag: egui::scroll_area::DragScroll::Always,
                     ..Default::default()

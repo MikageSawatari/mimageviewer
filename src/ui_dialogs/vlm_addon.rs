@@ -618,8 +618,8 @@ fn draw_dialog(
                 action
             };
             let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
-            egui::ScrollArea::vertical().auto_shrink([false, true])
-                .max_height(footer.body_height(ui))
+            egui::ScrollArea::vertical().min_scrolled_height(0.0).auto_shrink([false, true])
+                .max_height(footer.body_height_at_least(ui, 64.0))
                 .show(ui, |ui| {
                     let scroll = &mut ui.style_mut().spacing.scroll;
                     scroll.floating_allocated_width = scroll.bar_inner_margin + scroll.bar_width;

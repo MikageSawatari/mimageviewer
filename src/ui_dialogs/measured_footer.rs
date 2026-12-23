@@ -8,6 +8,13 @@ pub(crate) struct MeasuredFooter {
 
 impl MeasuredFooter {
     pub(crate) fn new<R>(ui: &mut egui::Ui, draw: impl FnOnce(&mut egui::Ui) -> R) -> Self {
+        #[cfg(test)]
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(
+                egui::Id::new("measured_footer_bodies"),
+                Vec::<egui::Rect>::new(),
+            )
+        });
         let mut measure = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt("footer_measure")
@@ -24,16 +31,72 @@ impl MeasuredFooter {
     }
 
     pub(crate) fn body_height(&self, ui: &egui::Ui) -> f32 {
+        self.body_height_at_least(ui, 0.0)
+    }
+
+    pub(crate) fn body_height_at_least(&self, ui: &egui::Ui, minimum: f32) -> f32 {
         let ppp = ui.ctx().pixels_per_point();
-        ((ui.available_height() - ui.spacing().item_spacing.y - self.height) * ppp)
-            .floor()
-            .max(0.0)
-            / ppp
+        let reserve = ui.spacing().item_spacing.y + self.height;
+        let frame = egui::Frame::window(ui.style());
+        let title_height = ui
+            .text_style_height(&egui::TextStyle::Heading)
+            .max(ui.spacing().interact_size.y)
+            + frame.inner_margin.sum().y;
+        let header_height = (ui.cursor().top() - ui.max_rect().top()).max(0.0);
+        // The minimum depends on screen size, not on the user's window position.
+        let screen_capacity = (ui.ctx().content_rect().height()
+            - header_height
+            - title_height
+            - frame.total_margin().sum().y
+            - reserve)
+            .max(0.0);
+        let height = (ui.available_height() - reserve)
+            .max(minimum.min(screen_capacity))
+            .min(screen_capacity);
+        (height * ppp).floor().max(0.0) / ppp
+    }
+
+    /// Scroll the entire column when its fixed controls alone exceed the body.
+    pub(crate) fn column<R>(
+        ui: &mut egui::Ui,
+        id: &str,
+        height: f32,
+        draw: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> egui::scroll_area::ScrollAreaOutput<R> {
+        let output = egui::ScrollArea::vertical()
+            .id_salt(id)
+            .min_scrolled_height(0.0)
+            .max_height(height)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.set_max_height(height);
+                draw(ui)
+            });
+        Self::record_body(ui, output.inner_rect);
+        output
+    }
+
+    pub(crate) fn record_body(ui: &egui::Ui, rect: egui::Rect) {
+        #[cfg(test)]
+        ui.ctx().data_mut(|data| {
+            let id = egui::Id::new("measured_footer_bodies");
+            let mut bodies = data.get_temp::<Vec<egui::Rect>>(id).unwrap_or_default();
+            bodies.push(rect);
+            data.insert_temp(id, bodies);
+        });
+        #[cfg(not(test))]
+        let _ = (ui, rect);
     }
 
     pub(crate) fn show<R>(self, ui: &mut egui::Ui, draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
         #[cfg(test)]
-        let body_bottom = ui.cursor().top() - ui.spacing().item_spacing.y;
+        let body_bottom = ui.ctx().data(|data| {
+            data.get_temp::<Vec<egui::Rect>>(egui::Id::new("measured_footer_bodies"))
+                .unwrap_or_default()
+                .iter()
+                .map(|rect| rect.bottom())
+                .fold(f32::NEG_INFINITY, f32::max)
+        });
         let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), self.height));
         let mut footer = ui.new_child(
             egui::UiBuilder::new()
@@ -42,6 +105,7 @@ impl MeasuredFooter {
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         let result = draw(&mut footer);
+        ui.expand_to_include_rect(footer.min_rect());
         #[cfg(test)]
         ui.ctx().data_mut(|data| {
             data.insert_temp(
@@ -302,3 +366,7 @@ mod fixed_reserve_regression {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "measured_footer_review_tests.rs"]
+mod review_tests;

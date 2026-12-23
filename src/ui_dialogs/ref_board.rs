@@ -285,8 +285,9 @@ fn draw_manager(
                             (create, close)
                         };
                         let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
-                        let body_height = footer.body_height(ui);
+                        let body_height = footer.body_height_at_least(ui, 64.0);
                         egui::ScrollArea::vertical()
+                            .min_scrolled_height(0.0)
                             .id_salt("ref_board_list")
                             .max_height(body_height)
                             .auto_shrink([false, true])
@@ -439,6 +440,14 @@ mod tests;
 pub(super) fn draw_footer_regression_fixture(ctx: &egui::Context) {
     let snapshot = RefBoardSnapshot {
         availability: Availability::Available,
+        workspaces: (0..100)
+            .map(|index| crate::ref_board::model::Workspace {
+                id: WorkspaceId(index),
+                name: format!("Board {index}"),
+                sort_order: index,
+                topmost: false,
+            })
+            .collect(),
         ..Default::default()
     };
     let _ = draw_manager(ctx, &mut ManagerState::List, &snapshot, false, false);

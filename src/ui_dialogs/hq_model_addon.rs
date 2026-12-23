@@ -298,7 +298,8 @@ fn draw_dialog(ctx: &egui::Context, phase: &Phase, progress: &InstallProgress) -
             ui.style_mut().spacing.scroll =
                 super::non_overlapping_dialog_scroll_style(ui.style().spacing.scroll);
             egui::ScrollArea::vertical()
-                .max_height(footer.body_height(ui))
+                .min_scrolled_height(0.0)
+                .max_height(footer.body_height_at_least(ui, 64.0))
                 .auto_shrink([false, true])
                 .show(ui, |ui| match phase {
                     Phase::Confirm => {

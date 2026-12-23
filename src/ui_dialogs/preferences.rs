@@ -4372,72 +4372,18 @@ impl App {
                 }
 
                 // ── メインエリア: 左ツリー + 右パネル ──
-                let font_ready = state.ui_font_apply_ready();
-                let lut_ready = state.creative_lut_import_rx.is_none();
-                let clipboard_folder_ready = state.clipboard_capture_folder_apply_ready();
-                let organize_validation = crate::settings::validate_file_organize_destinations(
-                    &state.settings.file_organize_destinations,
-                );
-                let valid_name_colors = state.settings.details_name_colors.valid_standard_custom();
-                let hex_ready = name_colors::hex_input_ready(ctx);
-                let draw_footer = |ui: &mut egui::Ui| {
-                    let mut apply = false;
-                    let mut cancel = false;
-                    ui.add_space(4.0);
-                    ui.separator();
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        let ok = ui.add_enabled(
-                            font_ready
-                                && lut_ready
-                                && clipboard_folder_ready
-                                && organize_validation.is_ok()
-                                && !collection_reorder_open
-                                && valid_name_colors
-                                && hex_ready,
-                            egui::Button::new("  OK  "),
-                        );
-                        #[cfg(all(windows, feature = "test-script"))]
-                        if !ui.is_sizing_pass() {
-                            crate::test_script::register_clickable_widget("OK", &ok);
-                        }
-                        if ok.clicked() {
-                            apply = true;
-                            // (note: 「TRT 全エンジンビルド」ボタンのフラグは下のブロックで処理する)
-                        }
-                        if ui
-                            .add_enabled(!transfer_dialog_open, egui::Button::new("キャンセル"))
-                            .clicked()
-                        {
-                            cancel = true;
-                        }
-                        if transfer_dialog_open {
-                            ui.small("設定ファイルのダイアログを閉じると操作できます。");
-                        } else if !font_ready {
-                            ui.small("フォントの準備完了後に適用できます。");
-                        } else if !lut_ready {
-                            ui.small("LUTのコピー完了後に適用できます。");
-                        } else if !clipboard_folder_ready {
-                            ui.small("保存先フォルダの操作完了後に適用できます。");
-                        } else if let Err(error) = &organize_validation {
-                            ui.colored_label(ui.visuals().error_fg_color, error);
-                        } else if !hex_ready {
-                            ui.colored_label(
-                                ui.visuals().error_fg_color,
-                                "色: HEX は6桁で指定してください",
-                            );
-                        } else if !valid_name_colors {
-                            ui.colored_label(
-                                ui.visuals().error_fg_color,
-                                "名前色: 通常行は3:1以上の色を指定してください",
-                            );
-                        }
-                    });
-                    (apply, cancel)
+                let draw_footer = |ui: &mut egui::Ui, state: &PreferencesState| {
+                    draw_preferences_footer(
+                        ui,
+                        state,
+                        collection_reorder_open,
+                        transfer_dialog_open,
+                    )
                 };
-                let footer = super::measured_footer::MeasuredFooter::new(ui, &draw_footer);
+                let footer =
+                    super::measured_footer::MeasuredFooter::new(ui, |ui| draw_footer(ui, state));
                 let available = ui.available_size();
-                let main_height = footer.body_height(ui);
+                let main_height = footer.body_height_at_least(ui, 200.0);
                 let tree_width = 180.0;
 
                 // StripBuilder の代わりに手動で左右分割
@@ -4460,20 +4406,30 @@ impl App {
                         .layout(egui::Layout::top_down(egui::Align::Min)),
                 );
                 let selected_before_tree = state.selected;
-                let search_field = draw_preference_search(&mut left_ui, state);
-                let tree_height = left_ui.available_height().max(0.0);
-                egui::ScrollArea::vertical()
-                    .scroll_source(egui::scroll_area::ScrollSource {
-                        drag: egui::scroll_area::DragScroll::Always,
-                        ..Default::default()
-                    })
-                    .id_salt("pref_tree")
-                    .max_height(tree_height)
-                    .auto_shrink([false, false])
-                    .show(&mut left_ui, |ui| {
-                        ui.set_min_width(tree_width - 12.0);
-                        draw_tree(ui, state);
-                    });
+                let search_field = super::measured_footer::MeasuredFooter::column(
+                    &mut left_ui,
+                    "preferences_left_column",
+                    main_height,
+                    |left_ui| {
+                        let search_field = draw_preference_search(left_ui, state);
+                        let tree_height = left_ui.available_height().max(0.0);
+                        egui::ScrollArea::vertical()
+                            .scroll_source(egui::scroll_area::ScrollSource {
+                                drag: egui::scroll_area::DragScroll::Always,
+                                ..Default::default()
+                            })
+                            .id_salt("pref_tree")
+                            .min_scrolled_height(0.0)
+                            .max_height(tree_height)
+                            .auto_shrink([false, false])
+                            .show(left_ui, |ui| {
+                                ui.set_min_width(tree_width - 12.0);
+                                draw_tree(ui, state);
+                            });
+                        search_field
+                    },
+                )
+                .inner;
                 advance_preferences_scroll_generation(
                     selected_before_tree,
                     state.selected,
@@ -4528,6 +4484,7 @@ impl App {
                         egui::containers::scroll_area::ScrollBarVisibility::AlwaysVisible,
                     )
                     .auto_shrink([false, false])
+                    .min_scrolled_height(0.0)
                     .max_height(main_height);
                 if let Some(scroll_y) = restore_scroll_y {
                     scroll = scroll.vertical_scroll_offset(scroll_y);
@@ -4560,6 +4517,7 @@ impl App {
                         ),
                     );
                 });
+                super::measured_footer::MeasuredFooter::record_body(ui, output.inner_rect);
                 // ScrollArea clamps its output against the current content and viewport.
                 // Capture before any close path drops the draft; never associate a result
                 // list's offset with the page selected by a click inside that list.
@@ -4596,17 +4554,8 @@ impl App {
                     }
                 }
 
-                let intent = footer.show(ui, draw_footer);
-                apply |= intent.0
-                    && state.ui_font_apply_ready()
-                    && state.creative_lut_import_rx.is_none()
-                    && state.clipboard_capture_folder_apply_ready()
-                    && crate::settings::validate_file_organize_destinations(
-                        &state.settings.file_organize_destinations,
-                    )
-                    .is_ok()
-                    && state.settings.details_name_colors.valid_standard_custom()
-                    && name_colors::hex_input_ready(ctx);
+                let intent = footer.show(ui, |ui| draw_footer(ui, state));
+                apply |= intent.0;
                 cancel |= intent.1;
             });
 
@@ -4980,31 +4929,11 @@ impl App {
                 draw_operation_customize_tabs(ui, state);
                 ui.separator();
 
-                let capture_waiting = state.command_capture_slot.is_some();
-                let draw_footer = |ui: &mut egui::Ui| {
-                    let mut apply = false;
-                    let mut cancel = false;
-                    ui.add_space(4.0);
-                    ui.separator();
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("  OK  ").clicked() {
-                            apply = true;
-                        }
-                        if ui.button("キャンセル").clicked() {
-                            cancel = true;
-                        }
-                        if capture_waiting {
-                            ui.small(
-                                "キー入力待ち中です。Esc で入力待ちだけをキャンセルできます。",
-                            );
-                        }
-                    });
-                    (apply, cancel)
-                };
-                let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
+                let footer = super::measured_footer::MeasuredFooter::new(ui, |ui| {
+                    draw_operation_customize_footer(ui, state)
+                });
                 let available = ui.available_size();
-                let main_height = footer.body_height(ui);
+                let main_height = footer.body_height_at_least(ui, 140.0);
                 let panel_size = egui::vec2(available.x, main_height);
                 ui.allocate_ui_with_layout(
                     panel_size,
@@ -5012,7 +4941,7 @@ impl App {
                     |ui| {
                         ui.set_max_size(panel_size);
                         ui.spacing_mut().scroll = pref_panel_scroll_style();
-                        egui::ScrollArea::vertical()
+                        let output = egui::ScrollArea::vertical()
                             .scroll_source(egui::scroll_area::ScrollSource {
                                 drag: egui::scroll_area::DragScroll::Always,
                                 ..Default::default()
@@ -5022,15 +4951,17 @@ impl App {
                                 egui::containers::scroll_area::ScrollBarVisibility::AlwaysVisible,
                             )
                             .auto_shrink([false, false])
+                            .min_scrolled_height(0.0)
                             .max_height(main_height)
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 draw_operation_customize_page(ui, state, keyboard_capture_blocked);
                             });
+                        super::measured_footer::MeasuredFooter::record_body(ui, output.inner_rect);
                     },
                 );
 
-                let intent = footer.show(ui, draw_footer);
+                let intent = footer.show(ui, |ui| draw_operation_customize_footer(ui, state));
                 apply |= intent.0;
                 cancel |= intent.1;
             });
@@ -15345,3 +15276,112 @@ pub(crate) mod addon_confirmation_test_support;
 #[cfg(test)]
 #[path = "preferences/child_confirmation_tests.rs"]
 mod child_confirmation_tests;
+
+fn draw_preferences_footer(
+    ui: &mut egui::Ui,
+    state: &PreferencesState,
+    collection_reorder_open: bool,
+    transfer_dialog_open: bool,
+) -> (bool, bool) {
+    let font_ready = state.ui_font_apply_ready();
+    let lut_ready = state.creative_lut_import_rx.is_none();
+    let clipboard_folder_ready = state.clipboard_capture_folder_apply_ready();
+    let organize_validation = crate::settings::validate_file_organize_destinations(
+        &state.settings.file_organize_destinations,
+    );
+    let valid_name_colors = state.settings.details_name_colors.valid_standard_custom();
+    let hex_ready = name_colors::hex_input_ready(ui.ctx());
+    let mut apply = false;
+    let mut cancel = false;
+    ui.add_space(4.0);
+    ui.separator();
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let ok = ui.add_enabled(
+            font_ready
+                && lut_ready
+                && clipboard_folder_ready
+                && organize_validation.is_ok()
+                && !collection_reorder_open
+                && valid_name_colors
+                && hex_ready,
+            egui::Button::new("  OK  "),
+        );
+        #[cfg(test)]
+        if !ui.is_sizing_pass() {
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(egui::Id::new("preferences_footer_ok_enabled"), ok.enabled())
+            });
+        }
+        #[cfg(all(windows, feature = "test-script"))]
+        if !ui.is_sizing_pass() {
+            crate::test_script::register_clickable_widget("OK", &ok);
+        }
+        if ok.clicked() {
+            apply = true;
+            // (note: 「TRT 全エンジンビルド」ボタンのフラグは下のブロックで処理する)
+        }
+        if ui
+            .add_enabled(!transfer_dialog_open, egui::Button::new("キャンセル"))
+            .clicked()
+        {
+            cancel = true;
+        }
+        if transfer_dialog_open {
+            ui.small("設定ファイルのダイアログを閉じると操作できます。");
+        } else if !font_ready {
+            ui.small("フォントの準備完了後に適用できます。");
+        } else if !lut_ready {
+            ui.small("LUTのコピー完了後に適用できます。");
+        } else if !clipboard_folder_ready {
+            ui.small("保存先フォルダの操作完了後に適用できます。");
+        } else if let Err(error) = &organize_validation {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        } else if !hex_ready {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                "色: HEX は6桁で指定してください",
+            );
+        } else if !valid_name_colors {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                "名前色: 通常行は3:1以上の色を指定してください",
+            );
+        }
+    });
+    (apply, cancel)
+}
+
+fn draw_operation_customize_footer(ui: &mut egui::Ui, state: &PreferencesState) -> (bool, bool) {
+    let capture_waiting = state.command_capture_slot.is_some();
+    #[cfg(test)]
+    if !ui.is_sizing_pass() {
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(
+                egui::Id::new("operation_footer_capture_waiting"),
+                capture_waiting,
+            )
+        });
+    }
+    let mut apply = false;
+    let mut cancel = false;
+    ui.add_space(4.0);
+    ui.separator();
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        if ui.button("  OK  ").clicked() {
+            apply = true;
+        }
+        if ui.button("キャンセル").clicked() {
+            cancel = true;
+        }
+        if capture_waiting {
+            ui.small("キー入力待ち中です。Esc で入力待ちだけをキャンセルできます。");
+        }
+    });
+    (apply, cancel)
+}
+
+#[cfg(test)]
+#[path = "preferences/footer_state_tests.rs"]
+mod footer_state_tests;

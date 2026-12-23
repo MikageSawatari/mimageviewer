@@ -289,8 +289,9 @@ impl crate::app::App {
                 };
                 let footer =
                     super::measured_footer::MeasuredFooter::new(ui, |ui| draw_footer(ui, false));
-                let height = footer.body_height(ui);
+                let height = footer.body_height_at_least(ui, 64.0);
                 egui::ScrollArea::vertical()
+                    .min_scrolled_height(0.0)
                     .auto_shrink([false, true])
                     .max_height(height)
                     .show(ui, |ui| {

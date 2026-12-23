@@ -539,15 +539,17 @@ fn draw_dialog(
                     if ui.add_enabled(can_save, egui::Button::new(save_label)).clicked() { action = DialogAction::Save; }
                     let cancel = ui.add_enabled(!saving, egui::Button::new("キャンセル"));
                     #[cfg(test)]
-                    crate::ime_focus::typing_probe::target("user-upscale-cancel", &cancel);
+                    if !ui.is_sizing_pass() {
+                        crate::ime_focus::typing_probe::target("user-upscale-cancel", &cancel);
+                    }
                     if cancel.clicked() { action = DialogAction::Cancel; }
                 });
                 action
             };
             let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
             ui.style_mut().spacing.scroll = super::non_overlapping_dialog_scroll_style(ui.style().spacing.scroll);
-            egui::ScrollArea::vertical().auto_shrink([false, false])
-                .max_height(footer.body_height(ui)).show(ui, |ui| {
+            egui::ScrollArea::vertical().min_scrolled_height(0.0).auto_shrink([false, false])
+                .max_height(footer.body_height_at_least(ui, 64.0)).show(ui, |ui| {
                 match &*dialog {
                     Dialog::Add(_) => {
                         ui.label(TRUST); ui.label(FORMAT);

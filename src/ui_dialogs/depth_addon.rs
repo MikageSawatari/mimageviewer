@@ -461,10 +461,11 @@ fn draw_dialog(
                 action
             };
             let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
-            let body_height = footer.body_height(ui);
+            let body_height = footer.body_height_at_least(ui, 64.0);
             ui.style_mut().spacing.scroll =
                 super::non_overlapping_dialog_scroll_style(ui.style().spacing.scroll);
             egui::ScrollArea::vertical()
+                .min_scrolled_height(0.0)
                 .max_height(body_height)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {

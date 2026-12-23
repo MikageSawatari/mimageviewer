@@ -90,8 +90,9 @@
   renderer は描画と操作 intent の返却だけにし、保存・取得開始などは `show` の戻り値で行う。
   実測は invisible + sizing_pass の別 ID の child で行い、入力・フォーカス・Tab 順へ参加させない。
   生の Enter 等や test-script 登録も sizing pass では反応させない。
-  本文で変わる案内・検証結果は同じ pass の実測と描画で同じ snapshot を使う。
-  適用の受付は描画後の現役の状態で改めて検査する。
+  本文で変わる有効状態・案内・キー入力待ちは、実測には本文前、表示には本文後に
+  取り直した状態を同じ renderer の引数で渡す。表示を古い状態へ固定しない。
+  子の実際の矩形を親へ伝え、折り返さない操作行の幅も窓の最小幅へ反映する。
 - **背面への wheel / key 伝播防止**: モーダル相当の表示状態は `App::common_modal_dialog_open`
   へ追加し、main / fullscreen で別々の一覧を持たない。`App::process_scroll` は描画済みの
   `Order::Middle` / `Foreground` layer がポインタ直下にある場合も背面グリッドの wheel を

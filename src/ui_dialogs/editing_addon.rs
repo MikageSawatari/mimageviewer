@@ -351,10 +351,11 @@ fn draw_confirm_phase(
         (download, skip)
     };
     let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
-    let body_height = footer.body_height(ui);
+    let body_height = footer.body_height_at_least(ui, 64.0);
     ui.style_mut().spacing.scroll =
         super::non_overlapping_dialog_scroll_style(ui.style().spacing.scroll);
     let output = egui::ScrollArea::vertical()
+        .min_scrolled_height(0.0)
         .max_height(body_height)
         .auto_shrink([false, true])
         .show(ui, |ui| {
@@ -584,6 +585,7 @@ mod confirmation_input_tests {
 #[cfg(test)]
 pub(super) fn draw_footer_regression_fixture(ctx: &egui::Context) {
     let _ = editing_addon_window(ctx).show(ctx, |ui| {
+        ui.spacing_mut().item_spacing.y = 10.0;
         draw_confirm_phase(ui, &mut EditingAddonInstallState::new(), &mut false);
     });
 }
