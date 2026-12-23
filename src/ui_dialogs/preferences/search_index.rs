@@ -507,6 +507,8 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         Thumbnail,
         "選択方式:",
         [
+            "一覧のクリック選択",
+            "クリック選択",
             "クリック",
             "チェック",
             "エクスプローラー",
@@ -3216,6 +3218,18 @@ mod tests {
                     .any(|entry| entry.page == PreferencesPage::Thumbnail
                         && entry.anchor == "thumbnail/details-name-colors"),
                 "missing name-color result: {query}"
+            );
+        }
+    }
+
+    #[test]
+    fn click_selection_search_terms_find_selection_mode() {
+        for query in ["一覧のクリック選択", "クリック選択"] {
+            assert!(
+                search_preferences(query, test_tree_position)
+                    .iter()
+                    .any(|entry| entry.anchor == "thumbnail/click-selection"
+                        && entry.page == PreferencesPage::Thumbnail)
             );
         }
     }
