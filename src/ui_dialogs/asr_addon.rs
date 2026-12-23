@@ -281,56 +281,57 @@ fn draw_dialog(
                 action
             };
             let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
-            egui::ScrollArea::vertical()
-                .min_scrolled_height(0.0)
-                .auto_shrink([false, true])
-                .max_height(footer.body_height_at_least(ui, 64.0))
-                .show(ui, |ui| {
-                    let scroll = &mut ui.style_mut().spacing.scroll;
-                    scroll.floating_allocated_width = scroll.bar_inner_margin + scroll.bar_width;
-                    match dialog {
-                        Dialog::Checking(_) => {
-                            ui.label("モデルと GPU を確認中...");
-                        }
-                        Dialog::Confirm(targets) => {
-                            ui.label(
-                                "動画や音声ファイルの音声を、PC 内の AI が日本語の文字にします。",
-                            );
-                            ui.label(
-                                "音声は PC の外へ出ません。聞き違いや抜けがあることがあります。",
-                            );
-                            ui.separator();
-                            ui.label("取得するもの: whisper large-v3-turbo Q5_0 (約 574 MB)");
-                            crate::ai::model_footprint::draw_addon(
-                                ui,
-                                crate::ai::model_footprint::AddonKind::Asr,
-                            );
-                            ui.label("取得元: mImageViewer の GitHub Releases");
-                            ui.label("ライセンス: MIT (LICENSE と NOTICE を同時に取得)");
-                            ui.label("中断しても次回は続きから取得できます。");
-                            if targets.unsupported > 0 {
-                                ui.label(format!("対象外: {} 件", targets.unsupported));
+            super::measured_footer::MeasuredFooter::observe(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, true])
+                    .max_height(footer.body_height_at_least(ui, 20.0))
+                    .show(ui, |ui| {
+                        let scroll = &mut ui.style_mut().spacing.scroll;
+                        scroll.floating_allocated_width = scroll.bar_inner_margin + scroll.bar_width;
+                        match dialog {
+                            Dialog::Checking(_) => {
+                                ui.label("モデルと GPU を確認中...");
+                            }
+                            Dialog::Confirm(targets) => {
+                                ui.label(
+                                    "動画や音声ファイルの音声を、PC 内の AI が日本語の文字にします。",
+                                );
+                                ui.label(
+                                    "音声は PC の外へ出ません。聞き違いや抜けがあることがあります。",
+                                );
+                                ui.separator();
+                                ui.label("取得するもの: whisper large-v3-turbo Q5_0 (約 574 MB)");
+                                crate::ai::model_footprint::draw_addon(
+                                    ui,
+                                    crate::ai::model_footprint::AddonKind::Asr,
+                                );
+                                ui.label("取得元: mImageViewer の GitHub Releases");
+                                ui.label("ライセンス: MIT (LICENSE と NOTICE を同時に取得)");
+                                ui.label("中断しても次回は続きから取得できます。");
+                                if targets.unsupported > 0 {
+                                    ui.label(format!("対象外: {} 件", targets.unsupported));
+                                }
+                            }
+                            Dialog::Downloading(_) => {
+                                super::model_addon::draw_download_status(ui, progress, operation)
+                            }
+                            Dialog::Unsupported(reason) => {
+                                ui.label(reason);
+                            }
+                            Dialog::Done => {
+                                ui.label("モデルのダウンロードが完了しました。");
+                            }
+                            Dialog::Cancelled => super::model_addon::draw_download_cancelled(ui),
+                            Dialog::Error(error) => {
+                                ui.colored_label(
+                                    ui.visuals().error_fg_color,
+                                    "モデルの準備に失敗しました",
+                                );
+                                ui.label(error);
                             }
                         }
-                        Dialog::Downloading(_) => {
-                            super::model_addon::draw_download_status(ui, progress, operation)
-                        }
-                        Dialog::Unsupported(reason) => {
-                            ui.label(reason);
-                        }
-                        Dialog::Done => {
-                            ui.label("モデルのダウンロードが完了しました。");
-                        }
-                        Dialog::Cancelled => super::model_addon::draw_download_cancelled(ui),
-                        Dialog::Error(error) => {
-                            ui.colored_label(
-                                ui.visuals().error_fg_color,
-                                "モデルの準備に失敗しました",
-                            );
-                            ui.label(error);
-                        }
-                    }
-                });
+                    })
+            });
             action = footer.show(ui, draw_footer);
         });
     if !open {

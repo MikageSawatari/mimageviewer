@@ -649,44 +649,46 @@ fn draw_dialog_for(
                 action
             };
             let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
-            let body_height = footer.body_height_at_least(ui, 64.0);
+            let body_height = footer.body_height_at_least(ui, 20.0);
             ui.style_mut().spacing.scroll = super::non_overlapping_dialog_scroll_style(ui.style().spacing.scroll);
-            egui::ScrollArea::vertical().min_scrolled_height(0.0).max_height(body_height).auto_shrink([false, true]).show(ui, |ui| {
-                match phase {
-                    Phase::Checking => { ui.label("モデルを確認中..."); },
-                    Phase::Index { .. } => { ui.label("配布一覧を取得中..."); },
-                    Phase::Confirm { bytes } => {
-                        #[cfg(not(test))]
-                        crate::ai::runtime::directml::request_adapter_display(ctx);
-                        ui.label(match model {
-                            AiColorizeInputKind::Sana => "漫画向けの AI 着色モデル Sana を追加します。",
-                            AiColorizeInputKind::LightV6 => "漫画向けの AI 着色モデル V6 を追加します。",
-                        });
-                        draw_mode_guide_for(ui, mode, model);
-                        crate::ui_sana_colorize::draw_gpu_memory_note_for(ui, model);
-                        match model {
-                            AiColorizeInputKind::Sana => { ui.label(format!("大きさ: {:.2} GB", *bytes as f64 / 1e9)); }
-                            AiColorizeInputKind::LightV6 => { ui.label(format!("大きさ: 約 {:.0} MB", *bytes as f64 / 1e6)); }
-                        }
-                        crate::ai::model_footprint::draw_addon(ui, footprint_kind(model));
-                        draw_credits(ui, model);
-                        ui.label("取得元: mImageViewer の GitHub Releases");
-                    },
-                    Phase::ReaddConfirm => { ui.label("削除予約を取り消して、既存の AI 着色モデルを確認し直します。モデルの再ダウンロードは行いません。"); },
-                    Phase::RemoveConfirm => {
-                        ui.label("AI 着色モデルを削除しますか？");
-                        ui.label("次回起動時に削除します。再起動するまでディスクの空きは戻りません。");
-                    },
-                    Phase::Running => super::model_addon::draw_download_status(ui, progress, operation),
-                    Phase::Done => { ui.label(completed_message_for(mode, model)); },
-                    Phase::Cancelled => super::model_addon::draw_download_cancelled(ui),
-                    Phase::Error(error) => {
-                        ui.colored_label(ui.visuals().error_fg_color, "モデルの処理に失敗しました。もう一度追加してください。");
-                        ui.label(error);
-                    },
-                }
-                ui.add_space(8.0);
-                ui.label(format!("保存先: {}", root.display()));
+            super::measured_footer::MeasuredFooter::observe(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(body_height).auto_shrink([false, true]).show(ui, |ui| {
+                    match phase {
+                        Phase::Checking => { ui.label("モデルを確認中..."); },
+                        Phase::Index { .. } => { ui.label("配布一覧を取得中..."); },
+                        Phase::Confirm { bytes } => {
+                            #[cfg(not(test))]
+                            crate::ai::runtime::directml::request_adapter_display(ctx);
+                            ui.label(match model {
+                                AiColorizeInputKind::Sana => "漫画向けの AI 着色モデル Sana を追加します。",
+                                AiColorizeInputKind::LightV6 => "漫画向けの AI 着色モデル V6 を追加します。",
+                            });
+                            draw_mode_guide_for(ui, mode, model);
+                            crate::ui_sana_colorize::draw_gpu_memory_note_for(ui, model);
+                            match model {
+                                AiColorizeInputKind::Sana => { ui.label(format!("大きさ: {:.2} GB", *bytes as f64 / 1e9)); }
+                                AiColorizeInputKind::LightV6 => { ui.label(format!("大きさ: 約 {:.0} MB", *bytes as f64 / 1e6)); }
+                            }
+                            crate::ai::model_footprint::draw_addon(ui, footprint_kind(model));
+                            draw_credits(ui, model);
+                            ui.label("取得元: mImageViewer の GitHub Releases");
+                        },
+                        Phase::ReaddConfirm => { ui.label("削除予約を取り消して、既存の AI 着色モデルを確認し直します。モデルの再ダウンロードは行いません。"); },
+                        Phase::RemoveConfirm => {
+                            ui.label("AI 着色モデルを削除しますか？");
+                            ui.label("次回起動時に削除します。再起動するまでディスクの空きは戻りません。");
+                        },
+                        Phase::Running => super::model_addon::draw_download_status(ui, progress, operation),
+                        Phase::Done => { ui.label(completed_message_for(mode, model)); },
+                        Phase::Cancelled => super::model_addon::draw_download_cancelled(ui),
+                        Phase::Error(error) => {
+                            ui.colored_label(ui.visuals().error_fg_color, "モデルの処理に失敗しました。もう一度追加してください。");
+                            ui.label(error);
+                        },
+                    }
+                    ui.add_space(8.0);
+                    ui.label(format!("保存先: {}", root.display()));
+                })
             });
             action = footer.show(ui, draw_footer);
         });

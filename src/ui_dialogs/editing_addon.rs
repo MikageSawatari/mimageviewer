@@ -351,31 +351,32 @@ fn draw_confirm_phase(
         (download, skip)
     };
     let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
-    let body_height = footer.body_height_at_least(ui, 64.0);
+    let body_height = footer.body_height_at_least(ui, 20.0);
     ui.style_mut().spacing.scroll =
         super::non_overlapping_dialog_scroll_style(ui.style().spacing.scroll);
-    let output = egui::ScrollArea::vertical()
-        .min_scrolled_height(0.0)
-        .max_height(body_height)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            ui.label("追加の編集用フォント・AI モデルをダウンロードしますか？");
-            ui.add_space(2.0);
-            ui.indent("editing_addon_summary", |ui| {
-                ui.label("• オノマトペ / テキスト向けの日本語フォント");
-                ui.label("• 被写体分離 (人物などの切り抜き) 用 AI モデル");
-                ui.label(format!("• ダウンロードサイズ: 約 {APPROX_SIZE_MB} MB"));
-            });
-            crate::ai::model_footprint::draw_addon(
-                ui,
-                crate::ai::model_footprint::AddonKind::Editing,
-            );
-            ui.add(egui::Separator::default().spacing(separator_height));
-            ui.label(
-                "追加ファイルが無くても基本的なテキスト編集はシステムフォントで利用できます。\
-         ダウンロードは中断・再開でき、後で環境設定からも導入できます。",
-            );
-        });
+    let output = super::measured_footer::MeasuredFooter::observe(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .max_height(body_height)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.label("追加の編集用フォント・AI モデルをダウンロードしますか？");
+                ui.add_space(2.0);
+                ui.indent("editing_addon_summary", |ui| {
+                    ui.label("• オノマトペ / テキスト向けの日本語フォント");
+                    ui.label("• 被写体分離 (人物などの切り抜き) 用 AI モデル");
+                    ui.label(format!("• ダウンロードサイズ: 約 {APPROX_SIZE_MB} MB"));
+                });
+                crate::ai::model_footprint::draw_addon(
+                    ui,
+                    crate::ai::model_footprint::AddonKind::Editing,
+                );
+                ui.add(egui::Separator::default().spacing(separator_height));
+                ui.label(
+                    "追加ファイルが無くても基本的なテキスト編集はシステムフォントで利用できます。\
+             ダウンロードは中断・再開でき、後で環境設定からも導入できます。",
+                );
+            })
+    });
     let (download, skip) = footer.show(ui, draw_footer);
     if download {
         state.start();

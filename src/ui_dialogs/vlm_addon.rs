@@ -618,35 +618,37 @@ fn draw_dialog(
                 action
             };
             let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
-            egui::ScrollArea::vertical().min_scrolled_height(0.0).auto_shrink([false, true])
-                .max_height(footer.body_height_at_least(ui, 64.0))
-                .show(ui, |ui| {
-                    let scroll = &mut ui.style_mut().spacing.scroll;
-                    scroll.floating_allocated_width = scroll.bar_inner_margin + scroll.bar_width;
-                    match dialog {
-                        Dialog::Checking(_) => { ui.label("モデルと GPU を確認中..."); }
-                        Dialog::Unsupported(reason) => { ui.label(reason); }
-                        Dialog::Confirm(_) => {
-                            ui.label("画像の内容と画像内の文字を、PC 内の AI が文章と検索語にします。");
-                            ui.label("画像は PC の外へ出ません。説明文や書き写した文字は正確とは限りません。");
-                            ui.separator();
-                            ui.label("取得するもの: Qwen3.5-4B のモデル (約 3.4 GB)");
-                            crate::ai::model_footprint::draw_addon(ui, crate::ai::model_footprint::AddonKind::Vlm);
-                            ui.label("取得元: mImageViewer の GitHub Releases");
-                            ui.label("ライセンス: Apache License 2.0 (LICENSE と NOTICE を同時に取得)");
-                            ui.label("取得中は約 7 GB の空き容量が必要です。中断しても次回は続きから取得できます。");
-                            if warning { ui.colored_label(ui.visuals().warn_fg_color, "AI 補正と同時に使うと遅くなることがあります。快適に使うには AI 補正を『軽量』にして、mIV を再起動してください。"); }
+            super::measured_footer::MeasuredFooter::observe(ui, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, true])
+                    .max_height(footer.body_height_at_least(ui, 20.0))
+                    .show(ui, |ui| {
+                        let scroll = &mut ui.style_mut().spacing.scroll;
+                        scroll.floating_allocated_width = scroll.bar_inner_margin + scroll.bar_width;
+                        match dialog {
+                            Dialog::Checking(_) => { ui.label("モデルと GPU を確認中..."); }
+                            Dialog::Unsupported(reason) => { ui.label(reason); }
+                            Dialog::Confirm(_) => {
+                                ui.label("画像の内容と画像内の文字を、PC 内の AI が文章と検索語にします。");
+                                ui.label("画像は PC の外へ出ません。説明文や書き写した文字は正確とは限りません。");
+                                ui.separator();
+                                ui.label("取得するもの: Qwen3.5-4B のモデル (約 3.4 GB)");
+                                crate::ai::model_footprint::draw_addon(ui, crate::ai::model_footprint::AddonKind::Vlm);
+                                ui.label("取得元: mImageViewer の GitHub Releases");
+                                ui.label("ライセンス: Apache License 2.0 (LICENSE と NOTICE を同時に取得)");
+                                ui.label("取得中は約 7 GB の空き容量が必要です。中断しても次回は続きから取得できます。");
+                                if warning { ui.colored_label(ui.visuals().warn_fg_color, "AI 補正と同時に使うと遅くなることがあります。快適に使うには AI 補正を『軽量』にして、mIV を再起動してください。"); }
+                            }
+                            Dialog::Running(_) => {
+                                super::model_addon::draw_download_status(ui, progress, operation);
+                            }
+                            Dialog::Done => { ui.label("モデルのダウンロードが完了しました。"); }
+                            Dialog::Cancelled => { super::model_addon::draw_download_cancelled(ui); }
+                            Dialog::Error(message) => { ui.colored_label(ui.visuals().error_fg_color, "モデルの処理に失敗しました"); ui.label(message); }
+                            Dialog::GpuError(message) => { ui.colored_label(ui.visuals().error_fg_color, "GPU の確認に失敗しました"); ui.label(message); ui.label("mIV を再起動してからもう一度お試しください。"); }
+                            Dialog::RemoveConfirm => { ui.label("AI 説明文のモデルを削除しますか？"); ui.label("保存済みの説明文は消えません。必要になったら再ダウンロードできます。"); }
                         }
-                        Dialog::Running(_) => {
-                            super::model_addon::draw_download_status(ui, progress, operation);
-                        }
-                        Dialog::Done => { ui.label("モデルのダウンロードが完了しました。"); }
-                        Dialog::Cancelled => { super::model_addon::draw_download_cancelled(ui); }
-                        Dialog::Error(message) => { ui.colored_label(ui.visuals().error_fg_color, "モデルの処理に失敗しました"); ui.label(message); }
-                        Dialog::GpuError(message) => { ui.colored_label(ui.visuals().error_fg_color, "GPU の確認に失敗しました"); ui.label(message); ui.label("mIV を再起動してからもう一度お試しください。"); }
-                        Dialog::RemoveConfirm => { ui.label("AI 説明文のモデルを削除しますか？"); ui.label("保存済みの説明文は消えません。必要になったら再ダウンロードできます。"); }
-                    }
-                });
+                    })
+            });
             action = footer.show(ui, draw_footer);
         });
     if !open {

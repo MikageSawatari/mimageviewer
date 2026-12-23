@@ -297,39 +297,40 @@ fn draw_dialog(ctx: &egui::Context, phase: &Phase, progress: &InstallProgress) -
             let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
             ui.style_mut().spacing.scroll =
                 super::non_overlapping_dialog_scroll_style(ui.style().spacing.scroll);
-            egui::ScrollArea::vertical()
-                .min_scrolled_height(0.0)
-                .max_height(footer.body_height_at_least(ui, 64.0))
-                .auto_shrink([false, true])
-                .show(ui, |ui| match phase {
-                    Phase::Confirm => {
-                        ui.label(
-                            "写真・イラストの拡大と JPEG ノイズ除去の追加モデルを取得します。",
-                        );
-                        ui.label(format!("取得する大きさ: {}", hq::download_size_label()));
-                        ui.label("取得元: mImageViewer の GitHub Releases");
-                        ui.label(
-                            "LICENSE と NOTICE も一緒に取得します。画像は PC の外へ出ません。",
-                        );
-                        ui.label(
-                            "取得後に「高画質にする」を選ぶと、高画質モードへ切り替わります。",
-                        );
-                    }
-                    Phase::Running => super::model_addon::draw_progress(ui, progress),
-                    Phase::Done => {
-                        ui.label("高画質モードを選べるようになりました。");
-                    }
-                    Phase::Cancelled => {
-                        ui.label("取得をキャンセルしました。AI の設定は変わっていません。");
-                    }
-                    Phase::Error(message) => {
-                        ui.colored_label(
-                            ui.visuals().error_fg_color,
-                            "追加モデルを取得できませんでした",
-                        );
-                        ui.label(message);
-                    }
-                });
+            super::measured_footer::MeasuredFooter::observe(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(footer.body_height_at_least(ui, 20.0))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| match phase {
+                        Phase::Confirm => {
+                            ui.label(
+                                "写真・イラストの拡大と JPEG ノイズ除去の追加モデルを取得します。",
+                            );
+                            ui.label(format!("取得する大きさ: {}", hq::download_size_label()));
+                            ui.label("取得元: mImageViewer の GitHub Releases");
+                            ui.label(
+                                "LICENSE と NOTICE も一緒に取得します。画像は PC の外へ出ません。",
+                            );
+                            ui.label(
+                                "取得後に「高画質にする」を選ぶと、高画質モードへ切り替わります。",
+                            );
+                        }
+                        Phase::Running => super::model_addon::draw_progress(ui, progress),
+                        Phase::Done => {
+                            ui.label("高画質モードを選べるようになりました。");
+                        }
+                        Phase::Cancelled => {
+                            ui.label("取得をキャンセルしました。AI の設定は変わっていません。");
+                        }
+                        Phase::Error(message) => {
+                            ui.colored_label(
+                                ui.visuals().error_fg_color,
+                                "追加モデルを取得できませんでした",
+                            );
+                            ui.label(message);
+                        }
+                    })
+            });
             action = footer.show(ui, draw_footer);
         });
     if !open {

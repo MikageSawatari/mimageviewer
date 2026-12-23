@@ -289,21 +289,22 @@ impl crate::app::App {
                 };
                 let footer =
                     super::measured_footer::MeasuredFooter::new(ui, |ui| draw_footer(ui, false));
-                let height = footer.body_height_at_least(ui, 64.0);
-                egui::ScrollArea::vertical()
-                    .min_scrolled_height(0.0)
-                    .auto_shrink([false, true])
-                    .max_height(height)
-                    .show(ui, |ui| {
-                        child_owns_keys = draw_settings(ui, &mut draft.hotkeys, &snapshot);
-                        draw_appearance(ui, draft);
-                        draw_history(
-                            ui,
-                            draft,
-                            crate::ref_board::image_history::default_destination(),
-                            folder,
-                        );
-                    });
+                let height = footer.body_height_at_least(ui, 40.0);
+                super::measured_footer::MeasuredFooter::observe(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, true])
+                        .max_height(height)
+                        .show(ui, |ui| {
+                            child_owns_keys = draw_settings(ui, &mut draft.hotkeys, &snapshot);
+                            draw_appearance(ui, draft);
+                            draw_history(
+                                ui,
+                                draft,
+                                crate::ref_board::image_history::default_destination(),
+                                folder,
+                            );
+                        })
+                });
                 (accept, cancelled) = footer.show(ui, |ui| draw_footer(ui, child_owns_keys));
             });
         if !open || cancelled || (escape && !popup_open_before) {

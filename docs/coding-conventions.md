@@ -85,14 +85,11 @@
   親を止める条件は 1 つの述語にまとめ、キー・中身・×・移動・リサイズ・描画後の結果に共用する。
   親より先に描く窓は、受けたキーの press をその pass で消費し、後ろの窓へ渡さない。
   一覧の下の操作行は固定の余白を引かず、現在の幅で実測して先に領域を確保する。
-  `ui_dialogs::measured_footer::MeasuredFooter` の `new` で同じ renderer を実測し、
-  `body_height` を本文の上限に渡し、`show` で操作行を一度だけ確保する。
-  renderer は描画と操作 intent の返却だけにし、保存・取得開始などは `show` の戻り値で行う。
-  実測は invisible + sizing_pass の別 ID の child で行い、入力・フォーカス・Tab 順へ参加させない。
-  生の Enter 等や test-script 登録も sizing pass では反応させない。
-  本文で変わる有効状態・案内・キー入力待ちは、実測には本文前、表示には本文後に
-  取り直した状態を同じ renderer の引数で渡す。表示を古い状態へ固定しない。
-  子の実際の矩形を親へ伝え、折り返さない操作行の幅も窓の最小幅へ反映する。
+  `MeasuredFooter` で操作行を実測し、残りの本文高には既存の下限を使う。
+  ScrollArea・列構成・窓の最小サイズは実測化に合わせて変更しない。
+  同じ renderer に、実測時は本文前、表示時は本文後の状態を渡す。
+  計測は入力・フォーカス・Tab・probe に参加させず、副作用は表示時の intent だけで実行する。
+  操作行の実矩形は親へ伝え、折り返さない行の幅も窓へ反映する。
 - **背面への wheel / key 伝播防止**: モーダル相当の表示状態は `App::common_modal_dialog_open`
   へ追加し、main / fullscreen で別々の一覧を持たない。`App::process_scroll` は描画済みの
   `Order::Middle` / `Foreground` layer がポインタ直下にある場合も背面グリッドの wheel を

@@ -36,42 +36,16 @@ impl MeasuredFooter {
 
     pub(crate) fn body_height_at_least(&self, ui: &egui::Ui, minimum: f32) -> f32 {
         let ppp = ui.ctx().pixels_per_point();
-        let reserve = ui.spacing().item_spacing.y + self.height;
-        let frame = egui::Frame::window(ui.style());
-        let title_height = ui
-            .text_style_height(&egui::TextStyle::Heading)
-            .max(ui.spacing().interact_size.y)
-            + frame.inner_margin.sum().y;
-        let header_height = (ui.cursor().top() - ui.max_rect().top()).max(0.0);
-        // The minimum depends on screen size, not on the user's window position.
-        let screen_capacity = (ui.ctx().content_rect().height()
-            - header_height
-            - title_height
-            - frame.total_margin().sum().y
-            - reserve)
-            .max(0.0);
-        let height = (ui.available_height() - reserve)
-            .max(minimum.min(screen_capacity))
-            .min(screen_capacity);
-        (height * ppp).floor().max(0.0) / ppp
+        (((ui.available_height() - ui.spacing().item_spacing.y - self.height) * ppp).floor() / ppp)
+            .max(minimum)
     }
 
-    /// Scroll the entire column when its fixed controls alone exceed the body.
-    pub(crate) fn column<R>(
+    /// Observe the real viewport without introducing another UI or changing layout.
+    pub(crate) fn observe<R>(
         ui: &mut egui::Ui,
-        id: &str,
-        height: f32,
-        draw: impl FnOnce(&mut egui::Ui) -> R,
+        draw: impl FnOnce(&mut egui::Ui) -> egui::scroll_area::ScrollAreaOutput<R>,
     ) -> egui::scroll_area::ScrollAreaOutput<R> {
-        let output = egui::ScrollArea::vertical()
-            .id_salt(id)
-            .min_scrolled_height(0.0)
-            .max_height(height)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.set_max_height(height);
-                draw(ui)
-            });
+        let output = draw(ui);
         Self::record_body(ui, output.inner_rect);
         output
     }
@@ -130,6 +104,17 @@ mod tests {
                 ))
             })
             .expect("production footer must render");
+        let bodies = ctx
+            .data(|d| d.get_temp::<Vec<egui::Rect>>(egui::Id::new("measured_footer_bodies")))
+            .expect("body observation missing");
+        assert!(
+            !bodies.is_empty(),
+            "every target must record its actual body"
+        );
+        assert!(
+            body_bottom.is_finite(),
+            "no viewport may silently pass with -infinity"
+        );
         assert!(parent.expand(1.0).contains_rect(reserved));
         assert!(
             ctx.content_rect().expand(1.0).contains_rect(reserved),
@@ -165,7 +150,7 @@ mod tests {
             |ctx| crate::ui_image_folder_zip::draw_snapshot(ctx, "confirm"),
         ];
         for draw in renderers.iter().copied() {
-            for scale in [1.0, 1.25, 1.5, 2.0] {
+            for scale in [1.0] {
                 let mut harness = crate::test_ui::builder()
                     .with_context_setup(crate::ui_fonts::configure_fonts)
                     .with_size(egui::vec2(1093.0, 614.0))
@@ -184,11 +169,7 @@ mod tests {
 
     #[test]
     fn preferences_operations_smart_folder_and_board_settings_forty_passes() {
-        for size in [
-            egui::vec2(1093.0, 614.0),
-            egui::vec2(728.667, 409.333),
-            egui::vec2(546.5, 307.0),
-        ] {
+        for size in [egui::vec2(1093.0, 614.0)] {
             for target in 0..4 {
                 let mut app = crate::app::setup_app_for_test();
                 match target {

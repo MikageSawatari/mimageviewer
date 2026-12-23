@@ -4406,30 +4406,21 @@ impl App {
                         .layout(egui::Layout::top_down(egui::Align::Min)),
                 );
                 let selected_before_tree = state.selected;
-                let search_field = super::measured_footer::MeasuredFooter::column(
-                    &mut left_ui,
-                    "preferences_left_column",
-                    main_height,
-                    |left_ui| {
-                        let search_field = draw_preference_search(left_ui, state);
-                        let tree_height = left_ui.available_height().max(0.0);
-                        egui::ScrollArea::vertical()
-                            .scroll_source(egui::scroll_area::ScrollSource {
-                                drag: egui::scroll_area::DragScroll::Always,
-                                ..Default::default()
-                            })
-                            .id_salt("pref_tree")
-                            .min_scrolled_height(0.0)
-                            .max_height(tree_height)
-                            .auto_shrink([false, false])
-                            .show(left_ui, |ui| {
-                                ui.set_min_width(tree_width - 12.0);
-                                draw_tree(ui, state);
-                            });
-                        search_field
-                    },
-                )
-                .inner;
+                let search_field = draw_preference_search(&mut left_ui, state);
+                let tree_height = left_ui.available_height().max(0.0);
+                egui::ScrollArea::vertical()
+                    .scroll_source(egui::scroll_area::ScrollSource {
+                        drag: egui::scroll_area::DragScroll::Always,
+                        ..Default::default()
+                    })
+                    .id_salt("pref_tree")
+                    .max_height(tree_height)
+                    .auto_shrink([false, false])
+                    .show(&mut left_ui, |ui| {
+                        ui.set_min_width(tree_width - 12.0);
+                        draw_tree(ui, state);
+                    });
+                super::measured_footer::MeasuredFooter::record_body(ui, left_ui.min_rect());
                 advance_preferences_scroll_generation(
                     selected_before_tree,
                     state.selected,
@@ -4484,13 +4475,14 @@ impl App {
                         egui::containers::scroll_area::ScrollBarVisibility::AlwaysVisible,
                     )
                     .auto_shrink([false, false])
-                    .min_scrolled_height(0.0)
                     .max_height(main_height);
                 if let Some(scroll_y) = restore_scroll_y {
                     scroll = scroll.vertical_scroll_offset(scroll_y);
                 }
                 let output = scroll.show(&mut right_ui, |ui| {
                     ui.set_width(ui.available_width());
+                    #[cfg(test)]
+                    footer_state_tests::body_input(ui, state, false);
                     command_capture_waiting = state.command_capture_slot.is_some();
                     if state.showing_results {
                         let query = state.search_query.clone();
@@ -4951,10 +4943,11 @@ impl App {
                                 egui::containers::scroll_area::ScrollBarVisibility::AlwaysVisible,
                             )
                             .auto_shrink([false, false])
-                            .min_scrolled_height(0.0)
                             .max_height(main_height)
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
+                                #[cfg(test)]
+                                footer_state_tests::body_input(ui, state, true);
                                 draw_operation_customize_page(ui, state, keyboard_capture_blocked);
                             });
                         super::measured_footer::MeasuredFooter::record_body(ui, output.inner_rect);

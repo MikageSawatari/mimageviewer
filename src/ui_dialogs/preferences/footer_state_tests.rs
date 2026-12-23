@@ -1,121 +1,90 @@
 use super::*;
 use egui_kittest::kittest::Queryable;
 
-#[test]
-fn preferences_footer_ok_and_guidance_change_in_the_body_input_pass() {
+// Enabled only by these tests. The mutation occurs inside the real Window's
+// body, between its measurement and visible footer; it cannot affect production.
+pub(super) fn body_input(ui: &mut egui::Ui, state: &mut PreferencesState, operation: bool) {
+    if !ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(egui::Id::new("test_footer_body_input")))
+        .unwrap_or(false)
+    {
+        return;
+    }
+    if ui.button("Change state in body").clicked() {
+        if operation {
+            state.command_capture_slot = Some(0);
+        } else {
+            let (_, rx) = std::sync::mpsc::channel();
+            state.creative_lut_import_rx = Some(rx);
+        }
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::new("test_footer_body_changed"), true));
+    }
+}
+
+fn actual_window_body_change(operation: bool) {
     let mut app = crate::app::setup_app_for_test();
-    let settings = app.settings.preferences_snapshot();
-    app.install_headless_preferences_state(settings);
+    if operation {
+        app.show_operation_customize = true;
+    } else {
+        let settings = app.settings.preferences_snapshot();
+        app.install_headless_preferences_state(settings);
+        app.show_preferences = true;
+    }
     let mut h = crate::test_ui::builder()
         .with_context_setup(crate::ui_fonts::configure_fonts)
-        .with_size(egui::vec2(700.0, 500.0))
+        .with_size(egui::vec2(1093.0, 850.0))
         .build_ui_state(
-            |ui, state: &mut (crate::app::AppTestEnvForTest, usize)| {
-                let pref = state.0.pref_state.as_mut().unwrap();
-                let footer = super::super::measured_footer::MeasuredFooter::new(ui, |ui| {
-                    draw_preferences_footer(ui, pref, false, false)
+            move |ui, state: &mut (crate::app::AppTestEnvForTest, usize)| {
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(egui::Id::new("test_footer_body_input"), true);
+                    d.insert_temp(egui::Id::new("test_footer_body_changed"), false);
                 });
-                let changed = ui.button("Toggle preparation in body").clicked();
-                if changed {
-                    if pref.creative_lut_import_rx.is_some() {
-                        pref.creative_lut_import_rx = None;
-                    } else {
-                        let (_, rx) = std::sync::mpsc::channel();
-                        pref.creative_lut_import_rx = Some(rx);
-                    }
-                    state.1 += 1;
+                if operation {
+                    state.0.show_operation_customize_dialog(ui.ctx());
+                } else {
+                    state.0.show_preferences_dialog(ui.ctx());
                 }
-                footer.show(ui, |ui| draw_preferences_footer(ui, pref, false, false));
-                if changed {
-                    let enabled = ui
-                        .ctx()
-                        .data(|data| {
-                            data.get_temp::<bool>(egui::Id::new("preferences_footer_ok_enabled"))
-                        })
-                        .unwrap();
-                    assert_eq!(
-                        enabled,
-                        pref.creative_lut_import_rx.is_none(),
-                        "visible OK must use the state produced in this very pass"
-                    );
+                if ui
+                    .ctx()
+                    .data(|d| d.get_temp::<bool>(egui::Id::new("test_footer_body_changed")))
+                    .unwrap()
+                {
+                    state.1 += 1;
+                    if operation {
+                        assert!(
+                            ui.ctx()
+                                .data(|d| d.get_temp::<bool>(egui::Id::new(
+                                    "operation_footer_capture_waiting"
+                                )))
+                                .unwrap()
+                        );
+                    } else {
+                        assert!(
+                            !ui.ctx()
+                                .data(|d| d.get_temp::<bool>(egui::Id::new(
+                                    "preferences_footer_ok_enabled"
+                                )))
+                                .unwrap()
+                        );
+                    }
                 }
             },
             (app, 0),
         );
-    h.run_steps(3);
-    for _ in 0..2 {
-        h.get_by_label("Toggle preparation in body").click();
-        h.run_steps(1);
-        let blocked = h
-            .state()
-            .0
-            .pref_state
-            .as_ref()
-            .unwrap()
-            .creative_lut_import_rx
-            .is_some();
-        assert_eq!(
-            h.query_by_label("LUTのコピー完了後に適用できます。")
-                .is_some(),
-            blocked
-        );
-    }
-    assert_eq!(h.state().1, 2);
+    h.run_steps(4);
+    h.get_by_label("Change state in body").click();
+    h.run_steps(1);
+    assert!(h.state().1 >= 1);
 }
 
 #[test]
-fn operation_footer_capture_guidance_changes_in_the_body_input_pass() {
-    let mut app = crate::app::setup_app_for_test();
-    let settings = app.settings.preferences_snapshot();
-    app.install_headless_preferences_state(settings);
-    let mut h = crate::test_ui::builder()
-        .with_context_setup(crate::ui_fonts::configure_fonts)
-        .with_size(egui::vec2(700.0, 500.0))
-        .build_ui_state(
-            |ui, state: &mut (crate::app::AppTestEnvForTest, usize)| {
-                let pref = state.0.pref_state.as_mut().unwrap();
-                let footer = super::super::measured_footer::MeasuredFooter::new(ui, |ui| {
-                    draw_operation_customize_footer(ui, pref)
-                });
-                let changed = ui.button("Toggle capture in body").clicked();
-                if changed {
-                    pref.command_capture_slot = if pref.command_capture_slot.is_some() {
-                        None
-                    } else {
-                        Some(0)
-                    };
-                    state.1 += 1;
-                }
-                footer.show(ui, |ui| draw_operation_customize_footer(ui, pref));
-                if changed {
-                    let waiting = ui
-                        .ctx()
-                        .data(|data| {
-                            data.get_temp::<bool>(egui::Id::new("operation_footer_capture_waiting"))
-                        })
-                        .unwrap();
-                    assert_eq!(waiting, pref.command_capture_slot.is_some());
-                }
-            },
-            (app, 0),
-        );
-    h.run_steps(3);
-    for _ in 0..2 {
-        h.get_by_label("Toggle capture in body").click();
-        h.run_steps(1);
-        let waiting = h
-            .state()
-            .0
-            .pref_state
-            .as_ref()
-            .unwrap()
-            .command_capture_slot
-            .is_some();
-        assert_eq!(
-            h.query_by_label("キー入力待ち中です。Esc で入力待ちだけをキャンセルできます。")
-                .is_some(),
-            waiting
-        );
-    }
-    assert_eq!(h.state().1, 2);
+fn preferences_footer_changes_in_body_pass_through_real_window() {
+    actual_window_body_change(false);
+}
+
+#[test]
+fn operation_footer_changes_in_body_pass_through_real_window() {
+    actual_window_body_change(true);
 }

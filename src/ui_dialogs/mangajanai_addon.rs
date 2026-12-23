@@ -792,29 +792,31 @@ fn draw_dialog_for_kind(
                 action
             };
             let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
-            let body_height = footer.body_height_at_least(ui, 64.0);
+            let body_height = footer.body_height_at_least(ui, 20.0);
             ui.style_mut().spacing.scroll = super::non_overlapping_dialog_scroll_style(ui.style().spacing.scroll);
-            egui::ScrollArea::vertical().min_scrolled_height(0.0).max_height(body_height).auto_shrink([false, true]).show(ui, |ui| {
-                match phase {
-                    Phase::Checking => { ui.label(if engine { "エンジンを確認中..." } else { "モデルを確認中..." }); },
-                    Phase::Index { .. } => { ui.label("配布一覧を取得中..."); },
-                    Phase::Confirm { bytes } => {
-                        ui.label(if engine { "白黒漫画モデル用の TensorRT エンジンを追加します。" } else { "漫画向けの高画質化モデル MangaJaNai を追加します。" });
-                        ui.label(format!("大きさ: {:.2} GB", *bytes as f64 / 1e9));
-                        if !engine { crate::ai::model_footprint::draw_addon(ui, crate::ai::model_footprint::AddonKind::MangaJaNai); }
-                        ui.label("このモデルは mImageViewer とは別のライセンスで提供されています。");
-                        if engine { crate::ui_mangajanai::draw_trt_credits(ui); } else { crate::ui_mangajanai::draw_credits(ui); }
-                        ui.label("取得元: mImageViewer の GitHub Releases");
-                    },
-                    Phase::RemoveConfirm => { ui.label(if engine { "TensorRT 用のエンジンを削除しますか？" } else { "白黒漫画モデルを削除しますか？" }); ui.label("次回起動時に削除します。再起動するまでディスクの空きは戻りません。"); if !engine { ui.label("TensorRT 用のエンジンも次回起動時に削除します。"); } },
-                    Phase::ReaddConfirm => { ui.label(if engine { "削除予約を取り消して、既存のエンジンを確認し直します。再ダウンロードは行いません。" } else { "削除予約を取り消して、既存の白黒漫画モデルを確認し直します。モデルの再ダウンロードは行いません。" }); },
-                    Phase::Running => super::model_addon::draw_download_status(ui, progress, operation),
-                    Phase::Done => { ui.label(if engine { "TensorRT 用のエンジンを追加しました。次の処理から使えます。" } else { COMPLETED }); },
-                    Phase::Cancelled => super::model_addon::draw_download_cancelled(ui),
-                    Phase::Error(error) => { ui.colored_label(ui.visuals().error_fg_color, "モデルの処理に失敗しました。もう一度追加してください。"); ui.label(error); },
-                }
-                ui.add_space(8.0);
-                ui.label(format!("保存先: {}", root.display()));
+            super::measured_footer::MeasuredFooter::observe(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(body_height).auto_shrink([false, true]).show(ui, |ui| {
+                    match phase {
+                        Phase::Checking => { ui.label(if engine { "エンジンを確認中..." } else { "モデルを確認中..." }); },
+                        Phase::Index { .. } => { ui.label("配布一覧を取得中..."); },
+                        Phase::Confirm { bytes } => {
+                            ui.label(if engine { "白黒漫画モデル用の TensorRT エンジンを追加します。" } else { "漫画向けの高画質化モデル MangaJaNai を追加します。" });
+                            ui.label(format!("大きさ: {:.2} GB", *bytes as f64 / 1e9));
+                            if !engine { crate::ai::model_footprint::draw_addon(ui, crate::ai::model_footprint::AddonKind::MangaJaNai); }
+                            ui.label("このモデルは mImageViewer とは別のライセンスで提供されています。");
+                            if engine { crate::ui_mangajanai::draw_trt_credits(ui); } else { crate::ui_mangajanai::draw_credits(ui); }
+                            ui.label("取得元: mImageViewer の GitHub Releases");
+                        },
+                        Phase::RemoveConfirm => { ui.label(if engine { "TensorRT 用のエンジンを削除しますか？" } else { "白黒漫画モデルを削除しますか？" }); ui.label("次回起動時に削除します。再起動するまでディスクの空きは戻りません。"); if !engine { ui.label("TensorRT 用のエンジンも次回起動時に削除します。"); } },
+                        Phase::ReaddConfirm => { ui.label(if engine { "削除予約を取り消して、既存のエンジンを確認し直します。再ダウンロードは行いません。" } else { "削除予約を取り消して、既存の白黒漫画モデルを確認し直します。モデルの再ダウンロードは行いません。" }); },
+                        Phase::Running => super::model_addon::draw_download_status(ui, progress, operation),
+                        Phase::Done => { ui.label(if engine { "TensorRT 用のエンジンを追加しました。次の処理から使えます。" } else { COMPLETED }); },
+                        Phase::Cancelled => super::model_addon::draw_download_cancelled(ui),
+                        Phase::Error(error) => { ui.colored_label(ui.visuals().error_fg_color, "モデルの処理に失敗しました。もう一度追加してください。"); ui.label(error); },
+                    }
+                    ui.add_space(8.0);
+                    ui.label(format!("保存先: {}", root.display()));
+                })
             });
             action = footer.show(ui, draw_footer);
         });

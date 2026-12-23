@@ -548,31 +548,33 @@ fn draw_dialog(
             };
             let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
             ui.style_mut().spacing.scroll = super::non_overlapping_dialog_scroll_style(ui.style().spacing.scroll);
-            egui::ScrollArea::vertical().min_scrolled_height(0.0).auto_shrink([false, false])
-                .max_height(footer.body_height_at_least(ui, 64.0)).show(ui, |ui| {
-                match &*dialog {
-                    Dialog::Add(_) => {
-                        ui.label(TRUST); ui.label(FORMAT);
-                        ui.label("色や明るさがおかしいモデル、固有の余白処理が必要なモデルには対応しません。追加したモデルは端末内に写して使い、再配布しません。");
-                        if !busy && !review && ui.button("ONNX ファイルを選ぶ…").clicked() { action = DialogAction::Pick; }
-                        if let RegistryOperation::Review(model) = &snapshot.operation {
-                            ui.label(format!("検査済み: {} 倍 / タイル {} px / {}", model.tensors.scale, model.tensors.tile_size, crate::ui_helpers::format_bytes(model.size)));
+            super::measured_footer::MeasuredFooter::observe(ui, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false])
+                    .max_height(footer.body_height_at_least(ui, 20.0)).show(ui, |ui| {
+                    match &*dialog {
+                        Dialog::Add(_) => {
+                            ui.label(TRUST); ui.label(FORMAT);
+                            ui.label("色や明るさがおかしいモデル、固有の余白処理が必要なモデルには対応しません。追加したモデルは端末内に写して使い、再配布しません。");
+                            if !busy && !review && ui.button("ONNX ファイルを選ぶ…").clicked() { action = DialogAction::Pick; }
+                            if let RegistryOperation::Review(model) = &snapshot.operation {
+                                ui.label(format!("検査済み: {} 倍 / タイル {} px / {}", model.tensors.scale, model.tensors.tile_size, crate::ui_helpers::format_bytes(model.size)));
+                            }
+                        }
+                        Dialog::Delete(_) => {
+                            ui.label("このモデルを選んでいるページ・標準・選択の型の枠では拡大しなくなり、理由が表示されます。");
+                            ui.label("削除しても次の起動まで容量は空きません。同じファイルを追加し直しても、以前の選択には戻りません。");
+                        }
+                        Dialog::Rename(..) => {}
+                    }
+                    if !busy && (review || matches!(dialog, Dialog::Rename(..))) {
+                        match dialog {
+                            Dialog::Add(name_dialog) | Dialog::Rename(_, name_dialog) => draw_metadata_fields(ui, name, memo, name_dialog),
+                            Dialog::Delete(_) => {}
                         }
                     }
-                    Dialog::Delete(_) => {
-                        ui.label("このモデルを選んでいるページ・標準・選択の型の枠では拡大しなくなり、理由が表示されます。");
-                        ui.label("削除しても次の起動まで容量は空きません。同じファイルを追加し直しても、以前の選択には戻りません。");
-                    }
-                    Dialog::Rename(..) => {}
-                }
-                if !busy && (review || matches!(dialog, Dialog::Rename(..))) {
-                    match dialog {
-                        Dialog::Add(name_dialog) | Dialog::Rename(_, name_dialog) => draw_metadata_fields(ui, name, memo, name_dialog),
-                        Dialog::Delete(_) => {}
-                    }
-                }
-                if busy { ui.spinner(); ui.label(if saving { "保存中…" } else { "検査中… (取消後は処理の終了を待つ場合があります)" }); }
-                if let Some(error) = error { ui.colored_label(ui.visuals().error_fg_color, error); }
+                    if busy { ui.spinner(); ui.label(if saving { "保存中…" } else { "検査中… (取消後は処理の終了を待つ場合があります)" }); }
+                    if let Some(error) = error { ui.colored_label(ui.visuals().error_fg_color, error); }
+                })
             });
             let footer_action = footer.show(ui, draw_footer);
             if !matches!(footer_action, DialogAction::None) {

@@ -461,64 +461,65 @@ fn draw_dialog(
                 action
             };
             let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
-            let body_height = footer.body_height_at_least(ui, 64.0);
+            let body_height = footer.body_height_at_least(ui, 20.0);
             ui.style_mut().spacing.scroll =
                 super::non_overlapping_dialog_scroll_style(ui.style().spacing.scroll);
-            egui::ScrollArea::vertical()
-                .min_scrolled_height(0.0)
-                .max_height(body_height)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    match dialog {
-                        Dialog::Checking => {
-                            ui.label("モデルを確認中...");
-                        }
-                        Dialog::Confirm => {
-                            ui.label(
-                                "写真やイラストの奥行きを PC 内で計算する追加モデルを取得します。",
-                            );
-                            ui.label("取得するもの: DA3 Mono-Large (約 0.67 GB)");
-                            crate::ai::model_footprint::draw_addon(
-                                ui,
-                                crate::ai::model_footprint::AddonKind::Depth,
-                            );
-                            ui.label(
-                                "ライセンス: Apache License 2.0 (LICENSE と NOTICE を同時に取得)",
-                            );
-                            ui.label("取得元: mImageViewer の GitHub Releases (depth-model-v1)");
-                            ui.label("画像は PC の外へ出ません。");
-                        }
-                        Dialog::Running => {
-                            if matches!(
-                                operation,
-                                AddonOperation::Cancelling | AddonOperation::Removing
-                            ) {
-                                ui.label("前の処理を片付けています");
-                            } else {
-                                super::model_addon::draw_progress(ui, progress);
+            super::measured_footer::MeasuredFooter::observe(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(body_height)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        match dialog {
+                            Dialog::Checking => {
+                                ui.label("モデルを確認中...");
+                            }
+                            Dialog::Confirm => {
+                                ui.label(
+                                    "写真やイラストの奥行きを PC 内で計算する追加モデルを取得します。",
+                                );
+                                ui.label("取得するもの: DA3 Mono-Large (約 0.67 GB)");
+                                crate::ai::model_footprint::draw_addon(
+                                    ui,
+                                    crate::ai::model_footprint::AddonKind::Depth,
+                                );
+                                ui.label(
+                                    "ライセンス: Apache License 2.0 (LICENSE と NOTICE を同時に取得)",
+                                );
+                                ui.label("取得元: mImageViewer の GitHub Releases (depth-model-v1)");
+                                ui.label("画像は PC の外へ出ません。");
+                            }
+                            Dialog::Running => {
+                                if matches!(
+                                    operation,
+                                    AddonOperation::Cancelling | AddonOperation::Removing
+                                ) {
+                                    ui.label("前の処理を片付けています");
+                                } else {
+                                    super::model_addon::draw_progress(ui, progress);
+                                }
+                            }
+                            Dialog::RemoveConfirm => {
+                                ui.label("3D 写真の追加モデルを削除しますか？");
+                                ui.label("必要になったら再ダウンロードできます。");
+                            }
+                            Dialog::Done => {
+                                ui.label(completion_message);
+                            }
+                            Dialog::Cancelled => {
+                                ui.label("ダウンロードをキャンセルしました。");
+                            }
+                            Dialog::Error(error) => {
+                                ui.colored_label(
+                                    ui.visuals().error_fg_color,
+                                    "モデルの処理に失敗しました",
+                                );
+                                ui.label(error);
                             }
                         }
-                        Dialog::RemoveConfirm => {
-                            ui.label("3D 写真の追加モデルを削除しますか？");
-                            ui.label("必要になったら再ダウンロードできます。");
-                        }
-                        Dialog::Done => {
-                            ui.label(completion_message);
-                        }
-                        Dialog::Cancelled => {
-                            ui.label("ダウンロードをキャンセルしました。");
-                        }
-                        Dialog::Error(error) => {
-                            ui.colored_label(
-                                ui.visuals().error_fg_color,
-                                "モデルの処理に失敗しました",
-                            );
-                            ui.label(error);
-                        }
-                    }
-                    ui.add_space(8.0);
-                    ui.label(format!("保存先: {}", root.display()));
-                });
+                        ui.add_space(8.0);
+                        ui.label(format!("保存先: {}", root.display()));
+                    })
+            });
             action = footer.show(ui, draw_footer);
         });
     if !open {
