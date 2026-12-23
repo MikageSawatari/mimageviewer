@@ -258,6 +258,7 @@ fn still_left_unlocked_transient() {
 
 #[cfg(windows)]
 fn music_snapshot(name: &str, size: egui::Vec2, scale: f32, left: bool, right: bool) {
+    let edge_hint = name == "music_left_locked_edge_hint";
     let _input = crate::key_input::lock_test_input();
     let (mut app, _) = super::music_full_width_hud_tests::music_click_1211_fixture(false, right);
     let path = app.tmp.path().join("Evening piano.flac");
@@ -343,6 +344,21 @@ fn music_snapshot(name: &str, size: egui::Vec2, scale: f32, left: bool, right: b
                         MusicOverflowFrameInput::default(),
                         false,
                     );
+                    if edge_hint {
+                        app.fs_boundary_hint = Some(FsBoundaryHint::Edge {
+                            scope: FsBoundaryEdgeScope::Page,
+                            at_end: true,
+                            at: std::time::Instant::now(),
+                        });
+                        app.draw_viewer_shared_overlays(
+                            ui,
+                            full,
+                            &ctx,
+                            FsProgressStyle::Standard,
+                            &mut FsProgressLine::Empty,
+                            None,
+                        );
+                    }
                     let reserve = app.music_side_panel_reserve(full, 0);
                     assert_eq!(state.left_panel_visible, !left || reserve.left > 0.0);
                     assert_eq!(state.right_panel_visible, right);
@@ -442,6 +458,18 @@ fn music_left_unlocked_transient() {
         egui::vec2(1280.0, 720.0),
         1.0,
         false,
+        false,
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn music_left_locked_edge_hint() {
+    music_snapshot(
+        "music_left_locked_edge_hint",
+        egui::vec2(807.0, 840.0),
+        1.0,
+        true,
         false,
     );
 }

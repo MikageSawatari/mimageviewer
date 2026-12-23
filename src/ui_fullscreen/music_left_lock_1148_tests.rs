@@ -426,3 +426,91 @@ fn left_panel_lock_music_video_audio_right_lock_survives_pointer_leave_and_mode_
         }
     }
 }
+
+// Inspect the completed paint output, never last-pass widget responses.
+fn notice_shape_matches(shape: &egui::Shape, predicate: &dyn Fn(&egui::Shape) -> bool) -> bool {
+    predicate(shape) || matches!(shape, egui::Shape::Vec(shapes) if shapes.iter().any(|s| notice_shape_matches(s, predicate)))
+}
+
+#[test]
+fn left_panel_lock_music_passive_notices_paint_above_panel() {
+    let _input = crate::key_input::lock_test_input();
+    for (left, right) in [(true, false), (false, true), (false, false)] {
+        let (mut app, ctx) = music_click_1211_fixture(false, right);
+        app.fs_info_panel.left_locked = left;
+        app.music_left_panel_open = crate::ui_helpers::MetadataPanelOpenState::ByPointer;
+        app.settings.fullscreen_boundary_notice_visible = true;
+        let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(807.0, 840.0));
+        let mut flick = crate::ring_shortcut::MouseFlickState::new(
+            crate::ring_shortcut::RightDragOwner::Root,
+            crate::ring_shortcut::RingShortcutContext::VideoFullscreen,
+            std::time::Instant::now(), full.center(),
+        );
+        flick.armed = true;
+        app.mouse_ring_flick = Some(flick);
+        app.settings.ring_shortcuts.set_right_drag_mode(
+            crate::ring_shortcut::RightDragContext::VideoFullscreen,
+            crate::ring_shortcut::RightDragMode::RingShortcut,
+        );
+        app.settings.ring_shortcuts.mouse_ring_help_visible = true;
+        for pass in 0..3 {
+            app.fs_boundary_hint = Some(FsBoundaryHint::Edge {
+                scope: FsBoundaryEdgeScope::Page, at_end: true, at: std::time::Instant::now(),
+            });
+            let output = ctx.run_pass(egui::RawInput { screen_rect: Some(full), ..Default::default() }, |ctx| {
+                ctx.root_ui(|root| {
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(root, |ui| {
+                        app.draw_fs_music_view(ui, ctx, full, 0, false, MusicOverflowFrameInput::default(), false);
+                        app.draw_viewer_shared_overlays(ui, full, ctx, FsProgressStyle::Standard, &mut FsProgressLine::Empty, None);
+                        let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("music_passive_viewer_overlays"));
+                        ctx.graphics(|g| {
+                            let shapes = g.get(layer).expect("passive layer");
+                            assert!(shapes.all_entries().any(|s| notice_shape_matches(&s.shape, &|s| matches!(s, egui::Shape::Text(t) if t.galley.text() == "末尾です"))));
+                            assert!(shapes.all_entries().any(|s| notice_shape_matches(&s.shape, &|s| matches!(s, egui::Shape::Path(_) | egui::Shape::Circle(_) | egui::Shape::Mesh(_)))), "ring guide uses the same layer");
+                        });
+                    });
+                });
+            });
+            let panel = output.shapes.iter().position(|s| notice_shape_matches(&s.shape, &|s| matches!(s, egui::Shape::Rect(r) if r.fill == egui::Color32::from_rgba_premultiplied(16, 16, 20, 235))));
+            let hint = output.shapes.iter().position(|s| notice_shape_matches(&s.shape, &|s| matches!(s, egui::Shape::Text(t) if t.galley.text() == "末尾です")));
+            // The first pass may only size an Area.
+            if pass == 2 {
+                let panel = panel.expect("actual left panel");
+                assert!(hint.expect("boundary hint") > panel);
+                let ring = output.shapes.iter().position(|s| notice_shape_matches(&s.shape, &|s| matches!(s, egui::Shape::Path(p) if p.fill == egui::Color32::from_rgba_unmultiplied(0, 0, 0, 118))))
+                    .expect("actual ring guide segment");
+                assert!(ring > panel);
+            }
+            crate::egui_output::discard_headless_output(output);
+        }
+    }
+}
+
+#[test]
+fn left_panel_lock_still_shared_notices_keep_original_layer() {
+    let _input = crate::key_input::lock_test_input();
+    let (mut app, ctx) = music_click_1211_fixture(false, false);
+    app.items[0] = GridItem::Image(app.tmp.path().join("still.png"));
+    app.fs_cache.remove(&0);
+    assert!(!app.fs_music_view_active(0));
+    app.settings.fullscreen_boundary_notice_visible = true;
+    app.fs_boundary_hint = Some(FsBoundaryHint::Edge {
+        scope: FsBoundaryEdgeScope::Page, at_end: true, at: std::time::Instant::now(),
+    });
+    let output = ctx.run_pass(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(807.0, 840.0))), ..Default::default() }, |ctx| ctx.root_ui(|root| {
+        egui::CentralPanel::default().show(root, |ui| {
+            let full = ui.max_rect();
+            app.draw_adjustment_panel_with_presentation(
+                ui, egui::Rect::from_min_size(full.min, egui::vec2(292.0, 600.0)),
+                Some((320, 240)), FsFrontPointerFrameInput::default(),
+                crate::ui_helpers::LeftPanelPresentation::Locked,
+            );
+            app.draw_viewer_shared_overlays(ui, full, ctx, FsProgressStyle::Standard, &mut FsProgressLine::Empty, None);
+            ctx.graphics(|g| assert!(g.get(ui.layer_id()).unwrap().all_entries().any(|s| notice_shape_matches(&s.shape, &|s| matches!(s, egui::Shape::Text(t) if t.galley.text() == "末尾です")))));
+        });
+    }));
+    let background = output.shapes.iter().position(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == egui::Color32::from_rgba_unmultiplied(20, 20, 20, 230))).unwrap();
+    let hint = output.shapes.iter().position(|s| notice_shape_matches(&s.shape, &|s| matches!(s, egui::Shape::Text(t) if t.galley.text() == "末尾です"))).unwrap();
+    assert!(hint > background);
+    crate::egui_output::discard_headless_output(output);
+}

@@ -15268,10 +15268,10 @@ impl NativeEguiOverlayState {
                 "シーク中...".to_owned()
             };
             let status_rect = super::overlay_draw::native_center_status_rect(
-                width_points,
                 height_points,
+                self.video_content_rect_points(width_points, height_points),
                 &title,
-                has_body,
+                self.video_error.as_deref(),
             );
             regions.push(rect_to_px(status_rect));
         }
@@ -16801,8 +16801,8 @@ impl NativeEguiOverlayState {
                 if let Some(error) = video_error.as_deref() {
                     draw_native_center_status(
                         ctx,
-                        overlay_width_points,
                         overlay_height_points,
+                        navigation_preview_content_rect,
                         "動画を再生できません",
                         Some(error),
                         true,
@@ -16815,8 +16815,8 @@ impl NativeEguiOverlayState {
                         crate::video::avio_progress::build_preparing_message(preparing_status);
                     draw_native_center_status(
                         ctx,
-                        overlay_width_points,
                         overlay_height_points,
+                        navigation_preview_content_rect,
                         &title,
                         None,
                         false,
@@ -16824,8 +16824,8 @@ impl NativeEguiOverlayState {
                 } else if seek_status_visible {
                     draw_native_center_status(
                         ctx,
-                        overlay_width_points,
                         overlay_height_points,
+                        navigation_preview_content_rect,
                         "シーク中...",
                         None,
                         false,
@@ -24603,10 +24603,10 @@ mod chrome_suppression_interaction_tests {
         let width = overlay.width as f32 / overlay.pixels_per_point;
         let height = overlay.height as f32 / overlay.pixels_per_point;
         let center = crate::video::native_presenter::overlay_draw::native_center_status_rect(
-            width,
             height,
+            overlay.video_content_rect_points(width, height),
             "シーク中...",
-            false,
+            None,
         );
         let contains = |predicate: &dyn Fn(&egui::Shape) -> bool| {
             output
@@ -30014,8 +30014,8 @@ let ctx = &root_ui.ctx().clone();
                         Passive::CenterStatus => {
                             crate::video::native_presenter::overlay_draw::draw_native_center_status(
                                 ctx,
-                                overlay_size.x,
                                 overlay_size.y,
+                                egui::Rect::from_min_size(egui::Pos2::ZERO, overlay_size),
                                 "読み込み中",
                                 None,
                                 false,

@@ -1119,3 +1119,166 @@ fn left_panel_lock_native_early_branches_clear_drawn_reach() {
         crate::egui_output::discard_headless_output(output.full_output);
     }
 }
+
+fn notice_shapes<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
+    if let egui::Shape::Vec(shapes) = shape {
+        for shape in shapes {
+            notice_shapes(shape, out);
+        }
+    } else {
+        out.push(shape);
+    }
+}
+
+fn notice_region_matches(region: &RECT, rect: egui::Rect) -> bool {
+    region.left == rect.left().floor() as i32
+        && region.right == rect.right().ceil() as i32
+        && region.top == rect.top().floor() as i32
+        && region.bottom == rect.bottom().ceil() as i32
+}
+
+#[test]
+fn left_panel_lock_native_center_status_uses_video_horizontal_extent_and_shared_hud_rect() {
+    for (left, right) in [(false, false), (true, false), (false, true), (true, true)] {
+        for body in [
+            None,
+            Some("short error".to_owned()),
+            Some("動画を再生できません。ファイルの内容を確認してください。".repeat(10)),
+        ] {
+            let mut overlay = fixture();
+            overlay.left_panel_locked = left;
+            overlay.info_panel_locked = right;
+            overlay.video_error = body.clone();
+            overlay.first_frame_presented = body.is_some();
+            for _ in 0..3 {
+                draw(&mut overlay);
+            }
+            let output = overlay.render_logical_once(false, true).unwrap();
+            let content = overlay.video_content_rect_points(1280.0, 720.0);
+            let mut shapes = Vec::new();
+            for shape in &output.full_output.shapes {
+                notice_shapes(&shape.shape, &mut shapes);
+            }
+            let rect = shapes
+                .iter()
+                .find_map(|shape| match shape {
+                    egui::Shape::Rect(r)
+                        if r.fill == egui::Color32::from_rgba_unmultiplied(0, 0, 0, 214) =>
+                    {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .expect("drawn center status box");
+            assert!(rect.left() >= content.left() && rect.right() <= content.right());
+            assert_eq!(rect.center().y, 360.0);
+            assert!(
+                overlay
+                    .compute_hud_regions()
+                    .iter()
+                    .any(|r| notice_region_matches(r, rect))
+            );
+            if let Some(body) = &body {
+                let text = shapes
+                    .iter()
+                    .find_map(|shape| match shape {
+                        egui::Shape::Text(t) if t.galley.text() == body.as_str() => Some(t),
+                        _ => None,
+                    })
+                    .expect("actual wrapped body text");
+                let text_rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+                assert!(
+                    rect.contains_rect(text_rect),
+                    "{rect:?} must contain {text_rect:?}"
+                );
+                if body == "short error" {
+                    assert_eq!(rect.height(), 132.0);
+                } else {
+                    assert!(rect.height() > 132.0);
+                }
+            }
+            if !left && !right {
+                let title = if body.is_some() {
+                    "動画を再生できません".to_owned()
+                } else {
+                    crate::video::avio_progress::build_preparing_message(overlay.preparing_status)
+                };
+                let width = if body.is_some() {
+                    720.0
+                } else {
+                    (title.chars().count() as f32 * 18.0 + 72.0).clamp(180.0, 420.0)
+                };
+                assert_eq!(rect.center(), egui::pos2(640.0, 360.0));
+                assert_eq!(rect.width(), width);
+                if body.is_none() {
+                    assert_eq!(rect.height(), 62.0);
+                }
+            }
+            crate::egui_output::discard_headless_output(output.full_output);
+        }
+    }
+}
+
+#[test]
+fn left_panel_lock_native_toast_stays_above_reappearing_and_pressed_panel() {
+    let mut overlay = fixture();
+    overlay.toast = Some(NativeOverlayToast::for_test("passive notice"));
+    for _ in 0..3 {
+        draw(&mut overlay);
+    }
+    overlay.hover_preview_target_secs = Some(20.0);
+    draw(&mut overlay);
+    assert!(!overlay.jump_panel_visible);
+    overlay.hover_preview_target_secs = None;
+    for pressed in [false, true, false] {
+        let pos = egui::pos2(100.0, 180.0);
+        overlay.pointer_pos = Some(pos);
+        overlay.pending_events.extend([
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        overlay.toast.as_mut().unwrap().started_at = Instant::now();
+        let output = overlay.render_logical_once(false, true).unwrap();
+        let panel = output.full_output.shapes.iter().position(|s| {
+            let mut shapes = Vec::new(); notice_shapes(&s.shape, &mut shapes);
+            shapes.iter().any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == egui::Color32::from_rgba_unmultiplied(14, 14, 18, 232)))
+        }).expect("left panel reappeared");
+        let toast = output
+            .full_output
+            .shapes
+            .iter()
+            .position(|s| {
+                let mut shapes = Vec::new();
+                notice_shapes(&s.shape, &mut shapes);
+                shapes.iter().any(
+                    |s| matches!(s, egui::Shape::Text(t) if t.galley.text() == "passive notice"),
+                )
+            })
+            .expect("toast text");
+        assert!(toast > panel);
+        let rect = overlay.last_drawn_toast_rect.unwrap();
+        let layer =
+            egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("native_video_toast"));
+        assert!(
+            overlay
+                .egui_ctx
+                .memory(|m| m.areas().visible_layer_ids().contains(&layer))
+        );
+        // Area positions are pixel-rounded; its region can differ from the
+        // explicit toast region by up to a pixel. Both still cover the toast.
+        let area = egui::AreaState::load(&overlay.egui_ctx, layer.id)
+            .unwrap()
+            .rect();
+        assert!((area.min - rect.min).length() <= 1.0);
+        assert!((area.max - rect.max).length() <= 1.0);
+        let regions = overlay.compute_hud_regions();
+        assert!(regions.iter().any(|r| notice_region_matches(r, rect)));
+        assert!(regions.iter().any(|r| notice_region_matches(r, area)));
+        crate::egui_output::discard_headless_output(output.full_output);
+    }
+}

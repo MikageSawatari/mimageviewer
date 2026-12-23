@@ -69237,7 +69237,14 @@ impl App {
         // 上の music_modal_open で背後操作は抑止済み。
         #[cfg(windows)]
         if self.music_normalize_modal_active(fs_idx) {
-            self.draw_music_normalize_modal(ui, ctx, full_rect, fs_idx, navigation_rects);
+            self.draw_music_normalize_modal(
+                ui,
+                ctx,
+                full_rect,
+                fs_idx,
+                navigation_rects,
+                content_rect,
+            );
         }
 
         // 再生中は毎フレーム再描画して位置/シークバーを更新する。

@@ -3572,29 +3572,41 @@ pub(super) fn draw_native_checkmark(ctx: &egui::Context, overlay_width_points: f
 /// 片方だけ変えると HUD region < 描画 box でテキスト端が clip されていた
 /// (Codex P2 / T28、2026-05-16)。
 pub(super) fn native_center_status_rect(
-    overlay_width_points: f32,
     overlay_height_points: f32,
+    content_rect: egui::Rect,
     title: &str,
-    has_body: bool,
+    body: Option<&str>,
 ) -> egui::Rect {
-    let available_w = (overlay_width_points - 48.0).max(120.0);
-    let box_w = if has_body {
-        overlay_width_points.clamp(360.0, 720.0).min(available_w)
+    let available_w = (content_rect.width() - 48.0).max(120.0);
+    let box_w = if body.is_some() {
+        content_rect.width().clamp(360.0, 720.0).min(available_w)
     } else {
         let text_w = title.chars().count() as f32 * 18.0 + 72.0;
         text_w.clamp(180.0, 420.0).min(available_w)
     };
-    let box_h = if has_body { 132.0 } else { 62.0 };
+    let box_h = if let Some(body) = body {
+        // Conservatively estimate wrapped 14pt text, including explicit line breaks.
+        let columns = ((box_w - 44.0) / 14.0).floor().max(1.0) as usize;
+        let lines: usize = body
+            .split('\n')
+            .map(|line| line.chars().count().max(1).div_ceil(columns))
+            .sum();
+        (66.0 + lines as f32 * 22.0)
+            .max(132.0)
+            .min((overlay_height_points - 48.0).max(0.0))
+    } else {
+        62.0
+    };
     egui::Rect::from_center_size(
-        egui::pos2(overlay_width_points * 0.5, overlay_height_points * 0.5),
+        egui::pos2(content_rect.center().x, overlay_height_points * 0.5),
         egui::vec2(box_w, box_h),
     )
 }
 
 pub(super) fn draw_native_center_status(
     ctx: &egui::Context,
-    overlay_width_points: f32,
     overlay_height_points: f32,
+    content_rect: egui::Rect,
     title: &str,
     body: Option<&str>,
     is_error: bool,
@@ -3605,12 +3617,7 @@ pub(super) fn draw_native_center_status(
     // HUD button under it unclickable while it shows. Same defect as the toast; see
     // `draw_native_toast`. `interactable(false)` stays: it also keeps the box itself from eating
     // the right-click release that closes a broken video.
-    let rect = native_center_status_rect(
-        overlay_width_points,
-        overlay_height_points,
-        title,
-        body.is_some(),
-    );
+    let rect = native_center_status_rect(overlay_height_points, content_rect, title, body);
     let area = egui::Area::new(egui::Id::unique("native_video_center_status"))
         .order(egui::Order::Foreground)
         .fixed_pos(rect.min)
@@ -3714,7 +3721,7 @@ pub(super) fn draw_native_toast(
     };
     let area_rect = rect.expand(4.0);
     egui::Area::new(egui::Id::unique("native_video_toast"))
-        .order(egui::Order::Foreground)
+        .order(egui::Order::Tooltip)
         .fixed_pos(area_rect.min)
         .interactable(false)
         .show(ctx, |ui| {
