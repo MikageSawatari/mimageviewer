@@ -1,12 +1,102 @@
 # §1.1249 段2 実装引継ぎ (2026-12-24)
 
-正本は [設計](dialog-stability-test-plan.md)。基点は `68cef573a`。
+正本は [設計](dialog-stability-test-plan.md)。段2追加時の基点は `68cef573a`。今回の修正基点は `8fce3f6a3`。
 製品挙動・配色・文言・配置、共通0.5ptの許容差、KNOWN / ALLOWEDの照合条件は変更していない。
-KNOWNの説明用の量は、下記の利用者提供t1249dログに合わせて更新した。
+KNOWNの説明用の量は、利用者提供t1249dと、下記のサブPCのt1249f出力に合わせて更新した。
 ソースとvendor APIの照合のみ。cargo・テスト・ビルド・fmt・commit・製品起動は未実施。
-合否と実行時間は未確認。実行成功や独立レビューの記録ではない。
+今回の修正後の合否と実行時間は未確認。以下の受領結果はサブPCの出力であり、今回の実行記録ではない。
 
-## 最新のログ受領と候補の順序修正
+## t1249f の受領と今回の修正 (A〜I)
+
+サブPCの `8fce3f6a3` の出力は481件中339成功・140失敗・2時間切れ。
+読み取り対象は `C:/home/mimageviewer-subpc/build-results/t1249f/err.log` と `target/ds/f.json`。
+ログを書き換えていない。以下は製品ソースとの照合に基づく検査側の修正で、再実行結果はまだない。
+
+### 原因、根拠、先に流す代表テスト
+
+テスト名はすべて `dialog_stability_` で始まる。表では接頭辞も含めて記す。
+
+| 依頼 | 原因とソースの根拠 | 変更 | 代表テスト |
+| --- | --- | --- | --- |
+| A1 | `vendor/egui/src/containers/window.rs:104` は `Atoms::text()` のOptionをhashする。直接の題名文字列とは別ID | 題名由来を共通 `window()` へ統一。残った日本語の直接IDは `ui_dialogs/thumb_quality.rs:760` の明示IDであるサムネイル画質だけ | `dialog_stability_preferences_general`, `dialog_stability_settings_restore_list`, `dialog_stability_thumb_quality` |
+| A2 transcript / tray | `ui_dialogs/transcript_job.rs:465` は明示ID `transcript_job_progress`。`ui_dialogs/tray_integration.rs:650` のボタンは「OK」 | 明示IDと目印を修正。閉じるボタンは押さない | `dialog_stability_transcript_progress`, `dialog_stability_tray_enabled_notice` |
+| A2 editing add-on / user model | `ui_dialogs/editing_addon.rs:324` は `editing_addon_dialog`。`preferences.rs:4348` の表示gateより後の `:4755` でuser-model子窓を描く。親の理由は `app.rs:26315` のpreferences | 明示IDを修正。既存cfg(test)組立関数で親PreferencesStateと表示要求も作る | `dialog_stability_editing_addon_install`, `dialog_stability_user_upscale_rename`, `dialog_stability_user_upscale_delete` |
+| A2 assignment / recorder | `preferences/pages.rs::draw_operation_assignment_editor_dialog/body` は題名由来IDとタブ別本文。`draw_mouse_gesture_recorder_dialog` の本文は「記録:」 | 実際の所有stateをreadyで確認し、タブ別本文と記録本文を目印にする | `dialog_stability_operation_customize_assignment`, `dialog_stability_operation_customize_assignment_ring`, `dialog_stability_operation_customize_mouse_recorder` |
+| A3 | 10秒待ちでは誤ったIDごとに時間を消費する | 開く時と段階切替の待機を120コマで打切り。要求ID・area/markerの有無、観測したAccessKit Windowの題名とArea IDを報告 | `dialog_stability_preferences_general`, `dialog_stability_transcript_progress` |
+| B | `lib.rs:2400` の実起動時の登録がHarnessに無い。`ui_fullscreen.rs:4035` はbegin-passへ実際の追跡を登録 | 同じ `install_fs_navigator_input_tracking` をContext作成時に1回呼ぶ。追跡済みの偽値は入れない | `dialog_stability_context_shortcuts_help`, `dialog_stability_external_tool_launch_confirmation`, `dialog_stability_ref_board_settings` |
+| C | `ui_main.rs:25710` はitemsとthumbnailsを同じidxで読む。seed_itemはitemsだけを作っていた | 対応するFailed thumbnail・画像寸法・visible_indicesを作り、details_orderを再構築 | `dialog_stability_name_part`, `dialog_stability_tag_apply` |
+| D previous run | `ui_previous_run_notice.rs:135` はCollapsingHeader | choicesの役割をDisclosureTriangleへ | `dialog_stability_previous_run_notice` |
+| D ref board | `ui_dialogs/ref_board_settings.rs:487` は提案する修飾キーの組合せをvalidateして無効化する。`ref_board/hotkey.rs:96` は無修飾のFキーを許す | キーのサンプルを製品Key::ALLにあるF1/F2へ。無効だった最後の修飾キーが有効になってから優先押下される。Skipにしない | `dialog_stability_ref_board_settings` |
+| D preferences | read-only Parallelism段階をchoices監査が後から走査する。復元段階の目印はGeneral上端で、下端に送ったままだった | read-only radiosを明示分類し、auto_thread_countを固定。下書き復元時は `preferences.rs:4398` の実ページ要求でGeneral・scroll0へ戻す | `dialog_stability_preferences`, `dialog_stability_preferences_parallelism` |
+| D TRT | `ui_dialogs/trt_install.rs:357` でConfirmとRunningのlayer orderが違う。固定Runningで1コマ非描画になる分岐は確認できない | 目印とarea、前段階に存在したWindow/Dialogの可視ノードがそろってから基準を取る。記憶されたarea_rectだけで判断しない (`vendor/egui/src/containers/window.rs:700`) | `dialog_stability_trt_install` |
+| D timeout | Commands/Keyboardは大きな全行Gridを描く (`preferences/pages.rs::page_command_overview/page_command_list`) | 各48のスクロール区間ケースを追加。全ケースで製品の全行を描く。selectorは元ケースで押す。行cacheの切詰め・製品描画の変更はしない | `dialog_stability_operation_customize_commands`, `dialog_stability_operation_customize_commands_rows24`, `dialog_stability_operation_customize_keyboard_rows48` |
+| D construction | `construction.rs::item_end/test_attribute/calls` がRegexを繰り返し構築。親module確認もsourceを再読込 | RegexをOnceLockで共有。constructor語の無いファイルは字句解析せず、本文を親module検査と共有。対象構文と全作成箇所の期待表は維持 | `dialog_stability_construction_parser_ignores_tests_and_literals`, `dialog_stability_construction_sites_match_source` |
+| E | `vendor/egui/src/containers/scroll_area.rs:1242,1710` の内容Uiは親の鎖と切り取り矩形に残る。末尾補正は `:2271` | 内容の移動・高さ・見える高さ・末尾と、上方部品の増減/高さ差を最大5件出す。3条件を満たすscroll-endだけ規則3の位置差から除き、操作ごとの一覧と件数を必ず残す | `dialog_stability_scroll_end_matching`, `dialog_stability_operation_pad_grid`, `dialog_stability_export_batch_file_time` |
+| F | image_combineの空の指定先は検証エラーをfooterへ出す (`ui_dialogs/image_combine.rs::footer_error`)。本文が縮み、選択部品が切り取られる | invisibleからも状態を読み、押下成功を記録。隠れた問題を `pressed control became hidden` の規則3・元部品名1行にまとめ、missing/未変化/never activatedへ分裂させない | `dialog_stability_selftest_clipped_pressed_control_retains_state`, `dialog_stability_image_combine_row`, `dialog_stability_image_combine_grid` |
+| G | 従来の集計にコマ数・種類別秒数が無い | 操作境界の実時間を分類。準備・開くまで・静止・ホバー・押下・送る・段階の秒/コマ数、押下回数、累積の検査位置数を `timing case=... screen=...` 固定行へ | `dialog_stability_preferences`, `dialog_stability_operation_customize_commands_rows24` |
+| H | 今回指定されたサブPCの実測移動 | 下記のKNOWNだけ追加。照合はケース・規則・部品・任意screenのまま。量の照合、0.5pt変更、包括的例外は追加しない | `dialog_stability_image_combine_grid`, `dialog_stability_clipboard_capture_selection`, `dialog_stability_preferences_transfer_exporting` |
+
+### 測り方と時間の分割
+
+`movement.rs` は押下部品の親の鎖にある、縦に切り取られた内容の全体矩形を調べる。
+小さい行コンテナだけが偶然条件に合ったことを採用せず、最大の内容範囲を測る。
+(a)部品と入れ物のdx/dyがそれぞれ0.5pt以内、(b)内容高が0.5pt超短縮、(c)操作後の内容末尾と切り取り末尾が0.5pt以内、
+のすべてを要求する。データが無い場合もlayoutのまま失敗する。規則1/2/opening/4にはこの除外を使わない。
+4自己テストは一致例と、短くならない・末尾でない・移動が一致しない3例。
+`settled` 各行に同じ説明を付け、規則3の移動/隠れにもframeと操作付き説明を出す。
+scroll-end一覧はコマ数ではなく操作番号・部品でまとめる。
+
+分割は内容高を48の連続区間に分け、既に描かれている実在の子ノードへScrollIntoViewする。
+区間が1画面より長ければ、実際の切り取り範囲が区間を覆うまで追加で送る。
+送り中の窓・外側の比較、4コマの待機、送った後の60コマ・全ホバー点を維持する。
+selectorを押す元ケースでは、初期位置に加え、絞り込みで変わった状態の下端の静止・ホバーも維持する。
+区間の隙間・目標/内容の消失・下端へ到達不能は失敗。
+`dialog_stability_scroll_partitions_cover_full_content` が全区間の無欠落を検査する。
+Appは各ケース・各画面で新しく作る。各ケース60秒以内という目標と全体時間は再実行待ち。
+
+TensorRTのレイヤー切替に関して、`vendor/egui/src/widget_rect.rs:168` は空になったlayerのキーを残す。
+同じArea IDを持つ古いForegroundと現在のMiddleから、最初のキーだけを選ぶと空の層を読む可能性がある。
+probeは現在のWidgetRectがある層を選び、診断にもorder・部品数を残す。
+これは検査側の読み先の修正で、製品が1コマ非描画になったという確定ではない。
+`dialog_stability_selftest_window_layer_transition` は同一IDのForeground→Middleを描き、共通probeをWindowのResponseとも照合する。
+
+### KNOWNの範囲と未登録部分
+
+- export_batchの5ケースとflipbook_exportの2ケースの「元と同じフォルダ」。指定先の行が消える上方向の移動。
+- image_combineの5ケースの形式(JPEG注意行)、gridの全体比率(セル比率行)、5ケースの指定フォルダが隠れる問題。
+- 指定された6ケースのopening。clipboard_capture_selectionとimage_combine_reopen_missingの継続する静止/ホバーの伸びは、ログに部品名があるものだけ登録。
+- auto_tag_remove/transcript_delete/epub_convertのキャンセル行、preferences_transfer_exportingの状態切替。
+- WebP→PNGの+52をKNOWNに入れていない。scroll-endの3条件で判定する。
+
+reopen_missingの静止/ホバーは、受領した両方のログが「ほか19個」で部品名を省略している。
+その19件の名前は復元できず、推測した名前や`*`をKNOWNへ追加していない。未登録の差は失敗のまま残る。
+指定に無い移動もKNOWNへ追加していない。KNOWNのstale検査も維持する。
+次回は省略表とは別に `unregistered-components` の1行へ未登録の全識別名を出し、同じ省略で再調査を繰り返さずに済むようにする。
+
+### 原因未確定の移動
+
+- operation_pad: `preferences/pages.rs:2807` は編集前の割当でプレビューを描き、`:7587` の104×42・wrap付きボタンは次のコマに文字が変わる。
+  `vendor/egui/src/ui.rs:1576,1797` のadd_sizedは内容を切り捨てず、`grid.rs:279` は実際の高さを採用するため、長い割当で上のプレビューが伸びることが第一候補。
+  編集Gridの可変文字ComboBox (`pages.rs:7803`) もある。サブPCの出力ではgrid/videoのsettledは+16/+14、imageはpeak -16/-14だがsettledは小画面-7のみ。
+  全量がどの部品由来かは今回追加した上方部品・内容原点の出力で確認する。KNOWNに入れない。
+- export_batch_file_time: 割合の入力行 (`export_batch.rs:471`) はリサイズComboBox (`:448`) より下なので、その追加だけでは上の欄の+21を説明できない。
+  窓の原点は不変で、高さだけ+1.5。画面/親サイズで決まる本文の高さ (`ui_dialogs/mod.rs:267`) とeguiのoffset補正が候補。
+  内容の高さ・原点・末尾を今回の出力で確認する。原因を確定せずKNOWNへ入れない。
+
+### 変更ファイルと製品側の入口
+
+- 共通: `mod.rs`, `probe.rs`, 新規`movement.rs`, `construction.rs`, `selftest_identity.rs`, `known.rs`。
+- ケース: `cases_a.rs`, `cases_b.rs`, `cases_stage2_early.rs`, `cases_stage2_late.rs`, `cases_stage2_late_export.rs`, `cases_stage2_late_more.rs`, `cases_stage2_late_viewer.rs`, `cases_stage2_extra.rs`。
+- 環境設定: `cases_preferences.rs`、`cases_preferences/assignments.rs`, `backend.rs`, `children.rs`, `operation.rs`, `operation_controls.rs`, `partition.rs`, `structured.rs`、新規`command_rows.rs`。
+- 製品側: `src/ui_dialogs/user_upscale_models.rs` の既存cfg(test)組立関数 `dialog_stability_user_model` のみ。親PreferencesStateと表示要求を作る6行を追加。観測用入口や通常の可視性変更は無い。
+- 文書: この引継ぎ書。設計書の既存のt1249fm追記はそのまま保持。
+
+ソースとvendor API、差分の静的照合のみ実施。cargo・テスト・ビルド・fmt・commit・製品起動は実施していない。
+`git diff --check` は問題なし。代表テスト名の存在、各48区間の宣言の重複/欠落が無いことをソースから照合した。
+製品側ファイルは、既存cfg(test)関数内の追加6行を除くとHEADの本文と一致する。
+コンパイル、全件再実行、KNOWNの一致とstale、E/Fの実測説明、分割後の所要時間は未確認。
+
+## これまでのログ受領と候補の順序修正
 
 利用者提供 `C:/home/mimageviewer-subpc/build-results/t1249d/settled.txt` を読み、
 段1の[実測表](dialog-stability-stage1-implementation.md)と`known.rs`の説明量を更新した。
@@ -25,14 +115,14 @@ ScrollIntoViewでは更新しない。`selftest_order.rs`にBの有効化・追�
 
 追加修正の利用者報告は、段1の `68cef573a` が205件中201成功・4失敗。今回の変更後の結果ではない。
 openingはready完了前も含む最初の可視描画を基準とし、続く4フレームまで窓外形を比較する。
-最初の4件の寸法出力も維持する。段2で新たに出るopeningの変化は未実行のため未判定で、例外を追加していない。
+最初の4件の寸法出力も維持する。段2のopeningは上記t1249fの指定範囲をKNOWNへ追加した。それ以外は未登録のまま検出する。
 
 `cases_stage2_early.rs`、`cases_stage2_late*.rs`、`cases_stage2_extra.rs` に残りの窓、
 子の確認窓、理由のない進捗窓・通知・アニメーション書き出しを追加した。
 `cases_preferences.rs` と同名ディレクトリはExplorerIntegrationを除く41ページ、
 操作カスタマイズ、割当編集・ジェスチャ記録・復元・転送の子窓を扱う。
 長いEXIF・メニュー・詳細設定はケースを分ける。ページ名はPreferencesPageのソースと照合する。
-ソース上の登録はAppケース計283件 (段1の17件を含む)。環境設定関連は130件。
+段2追加時の登録はAppケース計283件 (段1の17件を含む)、環境設定関連130件。今回さらに全行スクロールの分割96ケースを追加した。
 これは実行件数の記録ではなく、ケース参照とテスト識別子をソースから照合した数。
 
 理由114件を103件Cases・10件NotWindow・1件Unavailableへ分類した。

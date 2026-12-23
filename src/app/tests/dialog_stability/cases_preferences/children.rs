@@ -225,6 +225,7 @@ pub(super) fn cases() -> Vec<Case> {
     result.push(make(
         "settings_restore_ok",
         "settings_restore",
+        // settings_restore.rs::show_settings_restore_result_dialog passes this explicit startup-modal ID.
         || egui::Id::unique("settings_restore_result_modal"),
         "復元が完了しました",
         restore_ok,
@@ -232,6 +233,7 @@ pub(super) fn cases() -> Vec<Case> {
     result.push(make(
         "settings_reset_ok",
         "settings_restore",
+        // settings_restore.rs::show_settings_restore_result_dialog passes this explicit startup-modal ID.
         || egui::Id::unique("settings_restore_result_modal"),
         "リセットが完了しました",
         reset_ok,
@@ -239,6 +241,7 @@ pub(super) fn cases() -> Vec<Case> {
     result.push(make(
         "preferences_transfer_importing",
         "settings_restore",
+        // preferences/transfer.rs::show_preferences_transfer_dialog constructs Modal::new with this ID.
         || egui::Id::unique("preferences_transfer_dialog"),
         "環境設定の取り込み",
         importing,
@@ -246,6 +249,7 @@ pub(super) fn cases() -> Vec<Case> {
     result.push(make(
         "preferences_transfer_exporting",
         "settings_restore",
+        // preferences/transfer.rs::show_preferences_transfer_dialog constructs Modal::new with this ID.
         || egui::Id::unique("preferences_transfer_dialog"),
         "環境設定の書き出し",
         exporting,
@@ -253,6 +257,7 @@ pub(super) fn cases() -> Vec<Case> {
     result.push(make(
         "settings_restore_family_running",
         "settings_restore",
+        // settings_restore.rs::show_settings_family_running_dialog passes this explicit startup-modal ID.
         || egui::Id::unique("settings_family_operation_modal"),
         "設定ファイルを準備しています…",
         family_running,
@@ -261,6 +266,7 @@ pub(super) fn cases() -> Vec<Case> {
         let case = make(
             "preferences_folder_background",
             "preferences",
+            // preferences.rs::draw_folder_background_confirm / pages.rs::draw_confirmations uses this explicit Modal/ModalWindow ID.
             || egui::Id::unique("folder_background_confirm"),
             "フォルダの背景色の確認",
             preferences_folder_background,
@@ -271,6 +277,7 @@ pub(super) fn cases() -> Vec<Case> {
         let case = make(
             "preferences_script_enable",
             "preferences",
+            // preferences/operation_script.rs::draw_confirmation constructs Modal::new with this ID.
             || egui::Id::unique("operation_script_confirmation"),
             "操作のスクリプトを使いますか？",
             preferences_script_enable,
@@ -281,6 +288,7 @@ pub(super) fn cases() -> Vec<Case> {
         let case = make(
             "preferences_script_reset",
             "preferences",
+            // preferences/operation_script.rs::draw_confirmation constructs Modal::new with this ID.
             || egui::Id::unique("operation_script_confirmation"),
             "スクリプトを既定に戻しますか？",
             preferences_script_reset,
@@ -291,6 +299,7 @@ pub(super) fn cases() -> Vec<Case> {
         let case = make(
             "preferences_trt_delete",
             "preferences",
+            // preferences.rs::draw_folder_background_confirm / pages.rs::draw_confirmations uses this explicit Modal/ModalWindow ID.
             || egui::Id::unique("preferences_trt_cache_delete_confirm_open"),
             "TensorRT パック削除の確認",
             preferences_trt_delete,
@@ -301,6 +310,7 @@ pub(super) fn cases() -> Vec<Case> {
         let case = make(
             "preferences_editing_delete",
             "preferences",
+            // preferences.rs::draw_folder_background_confirm / pages.rs::draw_confirmations uses this explicit Modal/ModalWindow ID.
             || egui::Id::unique("preferences_editing_addon_delete_confirm_open"),
             "編集用追加ファイル削除の確認",
             preferences_editing_delete,
@@ -311,6 +321,7 @@ pub(super) fn cases() -> Vec<Case> {
         let case = make(
             "preferences_audio_clear",
             "preferences",
+            // preferences.rs::draw_folder_background_confirm / pages.rs::draw_confirmations uses this explicit Modal/ModalWindow ID.
             || egui::Id::unique("preferences_audio_normalize_clear_confirm_open"),
             "音量ノーマライズ測定値のクリア",
             preferences_audio_clear,
@@ -321,6 +332,7 @@ pub(super) fn cases() -> Vec<Case> {
         let case = make(
             "preferences_favorite_clear",
             "preferences",
+            // preferences.rs::draw_folder_background_confirm / pages.rs::draw_confirmations uses this explicit Modal/ModalWindow ID.
             || egui::Id::unique("favorite_view_state_clear_confirm"),
             "お気に入りの表示状態をすべてクリアしますか？",
             preferences_favorite_clear,
@@ -331,6 +343,7 @@ pub(super) fn cases() -> Vec<Case> {
         let case = make(
             "preferences_discard",
             "preferences",
+            // preferences.rs::draw_discard_changes_confirm receives this explicit Modal ID from its owner.
             || egui::Id::unique("preferences_discard_changes_confirm"),
             "環境設定の変更を破棄しますか？",
             discard,
@@ -341,6 +354,7 @@ pub(super) fn cases() -> Vec<Case> {
         let case = make(
             "preferences_hq_confirm",
             "preferences",
+            // hq_model_addon.rs::draw_dialog explicitly sets .id("hq_model_dialog").
             || egui::Id::unique("hq_model_dialog"),
             "高画質モードの追加モデル",
             hq,
@@ -351,7 +365,7 @@ pub(super) fn cases() -> Vec<Case> {
         let mut case = make(
             "settings_restore_list",
             "settings_restore",
-            || egui::Id::unique("設定の復元"),
+            || super::super::window("設定の復元"),
             "設定の復元",
             settings_restore_list,
         );
@@ -366,7 +380,7 @@ pub(super) fn cases() -> Vec<Case> {
         let mut case = make(
             "settings_restore_operation_list",
             "settings_restore",
-            || egui::Id::unique("設定の復元"),
+            || super::super::window("設定の復元"),
             "操作カスタマイズ",
             settings_restore_operation_list,
         );
@@ -381,6 +395,7 @@ pub(super) fn cases() -> Vec<Case> {
         let case = make(
             "settings_restore_restore_confirm",
             "settings_restore",
+            // settings_restore.rs uses ModalWindow::new with this explicit tuple ID.
             || egui::Id::unique(("settings_restore_confirm_window", "設定を復元")),
             "設定を復元",
             settings_restore_restore_confirm,
@@ -391,6 +406,7 @@ pub(super) fn cases() -> Vec<Case> {
         let case = make(
             "settings_restore_reset_confirm",
             "settings_restore",
+            // settings_restore.rs uses ModalWindow::new with this explicit tuple ID.
             || egui::Id::unique(("settings_restore_confirm_window", "設定を完全リセット")),
             "設定を完全リセット",
             settings_restore_reset_confirm,
@@ -401,6 +417,7 @@ pub(super) fn cases() -> Vec<Case> {
         let case = make(
             "settings_restore_recoverable",
             "settings_restore",
+            // settings_restore.rs::show_settings_restore_result_dialog passes this explicit startup-modal ID.
             || egui::Id::unique("settings_restore_result_modal"),
             "エラー",
             settings_restore_recoverable,
@@ -411,6 +428,7 @@ pub(super) fn cases() -> Vec<Case> {
         let case = make(
             "settings_restore_terminal",
             "settings_restore",
+            // settings_restore.rs::show_settings_restore_result_dialog passes this explicit startup-modal ID.
             || egui::Id::unique("settings_restore_result_modal"),
             "致命的なエラー",
             settings_restore_terminal,
@@ -496,6 +514,7 @@ pub(super) fn cases() -> Vec<Case> {
         let case = make(
             "preferences_transfer_import",
             "settings_restore",
+            // preferences/transfer.rs::show_preferences_transfer_dialog constructs Modal::new with this ID.
             || egui::Id::unique("preferences_transfer_dialog"),
             "環境設定の取り込み",
             preferences_transfer_import,
@@ -506,6 +525,7 @@ pub(super) fn cases() -> Vec<Case> {
         let case = make(
             "preferences_transfer_export",
             "settings_restore",
+            // preferences/transfer.rs::show_preferences_transfer_dialog constructs Modal::new with this ID.
             || egui::Id::unique("preferences_transfer_dialog"),
             "環境設定の書き出し",
             preferences_transfer_export,
@@ -516,6 +536,7 @@ pub(super) fn cases() -> Vec<Case> {
         let case = make(
             "preferences_transfer_exported",
             "settings_restore",
+            // preferences/transfer.rs::show_preferences_transfer_dialog constructs Modal::new with this ID.
             || egui::Id::unique("preferences_transfer_dialog"),
             "環境設定の書き出し",
             preferences_transfer_exported,

@@ -56,6 +56,14 @@ pub(crate) struct UserUpscaleUi {
 impl App {
     #[cfg(all(test, windows))]
     pub(crate) fn dialog_stability_user_model(&mut self, kind: u8) {
+        // The product draws this child only from show_preferences_dialog, after its visibility gate.
+        self.pref_state = Some(Box::new(
+            super::preferences::PreferencesState::for_dialog_stability(
+                &self.settings,
+                super::preferences::PreferencesPage::General,
+            ),
+        ));
+        self.open_preferences_page(super::preferences::PreferencesPage::General);
         let mut snapshot = crate::ai::user_upscale_registry::snapshot_for_test("検証用モデル");
         let id = snapshot.items[0].id;
         if kind == 0 {

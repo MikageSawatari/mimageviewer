@@ -3,6 +3,7 @@ use super::*;
 mod assignments;
 mod backend;
 mod children;
+mod command_rows;
 mod controls;
 mod operation;
 mod operation_controls;
@@ -29,6 +30,7 @@ fn make(
         choices: Vec::new(),
         phases: Vec::new(),
         before_frame: None,
+        scroll_partition: None,
     }
 }
 fn preferences(app: &mut App, page: PreferencesPage) {
@@ -120,7 +122,7 @@ fn preferences_general_case() -> Case {
     let mut case = make(
         "preferences_general",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "全体設定",
         preferences_general,
     );
@@ -239,7 +241,7 @@ fn preferences_font_case() -> Case {
     let mut case = make(
         "preferences_font",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "フォント",
         preferences_font,
     );
@@ -260,7 +262,7 @@ fn preferences_startup_case() -> Case {
     let mut case = make(
         "preferences_startup",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "起動時の動作",
         preferences_startup,
     );
@@ -306,7 +308,7 @@ fn preferences_external_tools_case() -> Case {
     let mut case = make(
         "preferences_external_tools",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "外部ツール",
         preferences_external_tools,
     );
@@ -334,7 +336,7 @@ fn preferences_thumbnail_case() -> Case {
     let mut case = make(
         "preferences_thumbnail",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "サムネイル",
         preferences_thumbnail,
     );
@@ -618,7 +620,7 @@ fn preferences_slideshow_case() -> Case {
     let mut case = make(
         "preferences_slideshow",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "スライドショー",
         preferences_slideshow,
     );
@@ -643,7 +645,7 @@ fn preferences_capture_case() -> Case {
     let mut case = make(
         "preferences_capture",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "キャプチャ保存",
         preferences_capture,
     );
@@ -665,7 +667,7 @@ fn preferences_clipboard_capture_case() -> Case {
     let mut case = make(
         "preferences_clipboard_capture",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "クリップボード取り込み",
         preferences_clipboard_capture,
     );
@@ -696,7 +698,7 @@ fn preferences_browser_integration_case() -> Case {
     let mut case = make(
         "preferences_browser_integration",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "ブラウザ連携",
         preferences_browser_integration,
     );
@@ -717,7 +719,7 @@ fn preferences_bake_stage_case() -> Case {
     let mut case = make(
         "preferences_bake_stage",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "書き出しの焼き込み",
         preferences_bake_stage,
     );
@@ -733,7 +735,7 @@ fn preferences_creative_lut_case() -> Case {
     let mut case = make(
         "preferences_creative_lut",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "LUT",
         preferences_creative_lut,
     );
@@ -749,7 +751,7 @@ fn preferences_menu_layout_case() -> Case {
     let mut case = make(
         "preferences_menu_layout",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "通常メニュー",
         preferences_menu_layout,
     );
@@ -765,7 +767,7 @@ fn preferences_context_menu_layout_case() -> Case {
     let mut case = make(
         "preferences_context_menu_layout",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "右クリックメニュー",
         preferences_context_menu_layout,
     );
@@ -781,7 +783,7 @@ fn preferences_parallelism_case() -> Case {
     let mut case = make(
         "preferences_parallelism",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "並列読み込み",
         preferences_parallelism,
     );
@@ -821,7 +823,7 @@ fn preferences_prefetch_case() -> Case {
     let mut case = make(
         "preferences_prefetch",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "先読み",
         preferences_prefetch,
     );
@@ -837,7 +839,7 @@ fn preferences_gpu_memory_case() -> Case {
     let mut case = make(
         "preferences_gpu_memory",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "GPUメモリ",
         preferences_gpu_memory,
     );
@@ -853,7 +855,7 @@ fn preferences_ai_backend_case() -> Case {
     let mut case = make(
         "preferences_ai_backend",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "AI バックエンド",
         preferences_ai_backend,
     );
@@ -875,7 +877,7 @@ fn preferences_ai_caption_case() -> Case {
     let mut case = make(
         "preferences_ai_caption",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "AI 説明文",
         preferences_ai_caption,
     );
@@ -891,7 +893,7 @@ fn preferences_ai_tagging_case() -> Case {
     let mut case = make(
         "preferences_ai_tagging",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "AI タグ付け",
         preferences_ai_tagging,
     );
@@ -925,7 +927,7 @@ fn preferences_depth_addon_case() -> Case {
     let mut case = make(
         "preferences_depth_addon",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "3D 写真の追加モデル",
         preferences_depth_addon,
     );
@@ -941,7 +943,7 @@ fn preferences_manga_addon_case() -> Case {
     let mut case = make(
         "preferences_manga_addon",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "白黒漫画モデル",
         preferences_manga_addon,
     );
@@ -957,7 +959,7 @@ fn preferences_sana_colorize_addon_case() -> Case {
     let mut case = make(
         "preferences_sana_colorize_addon",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "AI 着色モデル",
         preferences_sana_colorize_addon,
     );
@@ -973,7 +975,7 @@ fn preferences_cache_case() -> Case {
     let mut case = make(
         "preferences_cache",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "キャッシュ",
         preferences_cache,
     );
@@ -1064,7 +1066,7 @@ fn preferences_folder_case() -> Case {
     let mut case = make(
         "preferences_folder",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "フォルダ・ファイル",
         preferences_folder,
     );
@@ -1146,7 +1148,7 @@ fn preferences_book_case() -> Case {
     let mut case = make(
         "preferences_book",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "製本",
         preferences_book,
     );
@@ -1162,7 +1164,7 @@ fn preferences_duplicate_files_case() -> Case {
     let mut case = make(
         "preferences_duplicate_files",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "同名ファイル",
         preferences_duplicate_files,
     );
@@ -1229,7 +1231,7 @@ fn preferences_file_type_visibility_case() -> Case {
     let mut case = make(
         "preferences_file_type_visibility",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "表示するファイル種類",
         preferences_file_type_visibility,
     );
@@ -1245,7 +1247,7 @@ fn preferences_exif_display_case() -> Case {
     let mut case = make(
         "preferences_exif_display",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "EXIF表示",
         preferences_exif_display,
     );
@@ -1261,7 +1263,7 @@ fn preferences_spread_mode_case() -> Case {
     let mut case = make(
         "preferences_spread_mode",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "閲覧表示",
         preferences_spread_mode,
     );
@@ -1665,7 +1667,7 @@ fn preferences_playback_resume_case() -> Case {
     let mut case = make(
         "preferences_playback_resume",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "履歴と復元",
         preferences_playback_resume,
     );
@@ -1696,7 +1698,7 @@ fn preferences_susie_plugins_case() -> Case {
     let mut case = make(
         "preferences_susie_plugins",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "Susie プラグイン",
         preferences_susie_plugins,
     );
@@ -1724,7 +1726,7 @@ fn preferences_raw_develop_case() -> Case {
     let mut case = make(
         "preferences_raw_develop",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "RAW 現像",
         preferences_raw_develop,
     );
@@ -1745,7 +1747,7 @@ fn preferences_indexer_speed_case() -> Case {
     let mut case = make(
         "preferences_indexer_speed",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "検索インデックス",
         preferences_indexer_speed,
     );
@@ -1779,7 +1781,7 @@ fn preferences_tray_residency_case() -> Case {
     let mut case = make(
         "preferences_tray_residency",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "タスクトレイ常駐",
         preferences_tray_residency,
     );
@@ -1810,7 +1812,7 @@ fn preferences_rating_case() -> Case {
     let mut case = make(
         "preferences_rating",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "レーティング",
         preferences_rating,
     );
@@ -1832,7 +1834,7 @@ fn preferences_update_check_case() -> Case {
     let mut case = make(
         "preferences_update_check",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "更新確認",
         preferences_update_check,
     );
@@ -1854,7 +1856,7 @@ fn preferences_video_case() -> Case {
     let mut case = make(
         "preferences_video",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "動画",
         preferences_video,
     );
@@ -1999,7 +2001,7 @@ fn preferences_vst3_case() -> Case {
     let mut case = make(
         "preferences_vst3",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "VST3 プラグイン",
         preferences_vst3,
     );
@@ -2027,7 +2029,7 @@ fn preferences_editing_addon_case() -> Case {
     let mut case = make(
         "preferences_editing_addon",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "編集用追加ファイル",
         preferences_editing_addon,
     );
@@ -2043,7 +2045,7 @@ fn preferences_operation_script_case() -> Case {
     let mut case = make(
         "preferences_operation_script",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "操作のスクリプト",
         preferences_operation_script,
     );
@@ -2062,7 +2064,7 @@ fn preferences_developer_case() -> Case {
     let mut case = make(
         "preferences_developer",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::window("環境設定"),
         "開発者",
         preferences_developer,
     );
@@ -2123,6 +2125,7 @@ pub(super) fn cases() -> Vec<Case> {
     ];
     result.extend(children::cases());
     result.extend(operation::cases());
+    result.extend(command_rows::cases());
     result.extend(structured::cases());
     result.push(structured::scenario_case());
     result.push(structured::expansion_case());
@@ -2278,6 +2281,102 @@ pub(super) const COVERAGE: &[(&str, &[&str])] = &[
     (
         "operation_customize",
         &[
+            "operation_customize_commands_rows01",
+            "operation_customize_commands_rows02",
+            "operation_customize_commands_rows03",
+            "operation_customize_commands_rows04",
+            "operation_customize_commands_rows05",
+            "operation_customize_commands_rows06",
+            "operation_customize_commands_rows07",
+            "operation_customize_commands_rows08",
+            "operation_customize_commands_rows09",
+            "operation_customize_commands_rows10",
+            "operation_customize_commands_rows11",
+            "operation_customize_commands_rows12",
+            "operation_customize_commands_rows13",
+            "operation_customize_commands_rows14",
+            "operation_customize_commands_rows15",
+            "operation_customize_commands_rows16",
+            "operation_customize_commands_rows17",
+            "operation_customize_commands_rows18",
+            "operation_customize_commands_rows19",
+            "operation_customize_commands_rows20",
+            "operation_customize_commands_rows21",
+            "operation_customize_commands_rows22",
+            "operation_customize_commands_rows23",
+            "operation_customize_commands_rows24",
+            "operation_customize_commands_rows25",
+            "operation_customize_commands_rows26",
+            "operation_customize_commands_rows27",
+            "operation_customize_commands_rows28",
+            "operation_customize_commands_rows29",
+            "operation_customize_commands_rows30",
+            "operation_customize_commands_rows31",
+            "operation_customize_commands_rows32",
+            "operation_customize_commands_rows33",
+            "operation_customize_commands_rows34",
+            "operation_customize_commands_rows35",
+            "operation_customize_commands_rows36",
+            "operation_customize_commands_rows37",
+            "operation_customize_commands_rows38",
+            "operation_customize_commands_rows39",
+            "operation_customize_commands_rows40",
+            "operation_customize_commands_rows41",
+            "operation_customize_commands_rows42",
+            "operation_customize_commands_rows43",
+            "operation_customize_commands_rows44",
+            "operation_customize_commands_rows45",
+            "operation_customize_commands_rows46",
+            "operation_customize_commands_rows47",
+            "operation_customize_commands_rows48",
+            "operation_customize_keyboard_rows01",
+            "operation_customize_keyboard_rows02",
+            "operation_customize_keyboard_rows03",
+            "operation_customize_keyboard_rows04",
+            "operation_customize_keyboard_rows05",
+            "operation_customize_keyboard_rows06",
+            "operation_customize_keyboard_rows07",
+            "operation_customize_keyboard_rows08",
+            "operation_customize_keyboard_rows09",
+            "operation_customize_keyboard_rows10",
+            "operation_customize_keyboard_rows11",
+            "operation_customize_keyboard_rows12",
+            "operation_customize_keyboard_rows13",
+            "operation_customize_keyboard_rows14",
+            "operation_customize_keyboard_rows15",
+            "operation_customize_keyboard_rows16",
+            "operation_customize_keyboard_rows17",
+            "operation_customize_keyboard_rows18",
+            "operation_customize_keyboard_rows19",
+            "operation_customize_keyboard_rows20",
+            "operation_customize_keyboard_rows21",
+            "operation_customize_keyboard_rows22",
+            "operation_customize_keyboard_rows23",
+            "operation_customize_keyboard_rows24",
+            "operation_customize_keyboard_rows25",
+            "operation_customize_keyboard_rows26",
+            "operation_customize_keyboard_rows27",
+            "operation_customize_keyboard_rows28",
+            "operation_customize_keyboard_rows29",
+            "operation_customize_keyboard_rows30",
+            "operation_customize_keyboard_rows31",
+            "operation_customize_keyboard_rows32",
+            "operation_customize_keyboard_rows33",
+            "operation_customize_keyboard_rows34",
+            "operation_customize_keyboard_rows35",
+            "operation_customize_keyboard_rows36",
+            "operation_customize_keyboard_rows37",
+            "operation_customize_keyboard_rows38",
+            "operation_customize_keyboard_rows39",
+            "operation_customize_keyboard_rows40",
+            "operation_customize_keyboard_rows41",
+            "operation_customize_keyboard_rows42",
+            "operation_customize_keyboard_rows43",
+            "operation_customize_keyboard_rows44",
+            "operation_customize_keyboard_rows45",
+            "operation_customize_keyboard_rows46",
+            "operation_customize_keyboard_rows47",
+            "operation_customize_keyboard_rows48",
             "operation_ring_grid",
             "operation_ring_image",
             "operation_ring_video",

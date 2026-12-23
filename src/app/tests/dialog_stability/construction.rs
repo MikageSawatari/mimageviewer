@@ -1,6 +1,11 @@
 //! Product creation sites are keyed by file/function, never source lines.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+fn cached_regex(slot: &'static OnceLock<regex::Regex>, pattern: &str) -> &'static regex::Regex {
+    slot.get_or_init(|| regex::Regex::new(pattern).unwrap())
+}
 
 struct Site {
     file: &'static str,
@@ -31,10 +36,11 @@ fn close(code: &[u8], start: usize, left: u8, right: u8) -> usize {
 
 fn item_end(code: &str, start: usize) -> usize {
     let bytes = code.as_bytes();
-    let function = regex::Regex::new(
+    static FUNCTION: OnceLock<regex::Regex> = OnceLock::new();
+    let function = cached_regex(
+        &FUNCTION,
         r"^(?:pub\s*(?:\([^)]*\))?\s*)?(?:(?:async|unsafe|const|extern)\s+)*fn\b",
     )
-    .unwrap()
     .is_match(code[start..].trim_start());
     let mut at = start;
     while at < bytes.len() {
@@ -58,14 +64,13 @@ fn item_end(code: &str, start: usize) -> usize {
 }
 
 fn test_attribute(attribute: &str) -> bool {
+    static TEST: OnceLock<regex::Regex> = OnceLock::new();
     let compact: String = attribute.chars().filter(|c| !c.is_whitespace()).collect();
     compact == "#[test]"
         || compact == "#[cfg(test)]"
         || (compact.starts_with("#[cfg(all(")
             && !compact.contains("any(")
-            && regex::Regex::new(r"(?:\(|,)test(?:,|\))")
-                .unwrap()
-                .is_match(&compact)
+            && cached_regex(&TEST, r"(?:\(|,)test(?:,|\))").is_match(&compact)
             && !compact.contains("not(test)"))
 }
 
@@ -106,13 +111,37 @@ fn production_code(source: &str) -> String {
 }
 
 fn calls(source: &str) -> BTreeMap<String, usize> {
+    // Conservative prefilter; comments may pass, but every constructor still passes.
+    if ![
+        "Window",
+        "Modal",
+        "show_startup_modal",
+        "draw_discard_changes_confirm",
+        "draw_folder_background_confirm",
+        "restore_confirm_modal",
+        "show_confirmation",
+        "confirmation_dialog",
+        "draw_confirmation",
+    ]
+    .iter()
+    .any(|word| source.contains(word))
+    {
+        return BTreeMap::new();
+    }
+    static CONSTRUCTOR: OnceLock<regex::Regex> = OnceLock::new();
+    static FUNCTION: OnceLock<regex::Regex> = OnceLock::new();
     let code = production_code(source);
-    let constructor = regex::Regex::new(r"\b(?:Window|Modal|ModalWindow)\s*::\s*new\s*\(|\b(?:show_startup_modal|draw_discard_changes_confirm|draw_folder_background_confirm|restore_confirm_modal|show_confirmation|confirmation_dialog)\s*\(|\boperation_script\s*::\s*draw_confirmation\s*\(").unwrap();
+    let constructor = cached_regex(
+        &CONSTRUCTOR,
+        r"\b(?:Window|Modal|ModalWindow)\s*::\s*new\s*\(|\b(?:show_startup_modal|draw_discard_changes_confirm|draw_folder_background_confirm|restore_confirm_modal|show_confirmation|confirmation_dialog)\s*\(|\boperation_script\s*::\s*draw_confirmation\s*\(",
+    );
     if !constructor.is_match(&code) {
         return BTreeMap::new();
     }
-    let function =
-        regex::Regex::new(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^{};]*>)?\s*\(").unwrap();
+    let function = cached_regex(
+        &FUNCTION,
+        r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^{};]*>)?\s*\(",
+    );
     let mut functions = Vec::new();
     for found in function.captures_iter(&code) {
         let start = found.get(0).unwrap().start();
@@ -134,7 +163,11 @@ fn calls(source: &str) -> BTreeMap<String, usize> {
     calls
 }
 
-fn test_module(path: &Path, cache: &mut BTreeMap<PathBuf, (String, String)>) -> bool {
+fn test_module(
+    path: &Path,
+    cache: &mut BTreeMap<PathBuf, (String, String)>,
+    sources: &mut BTreeMap<PathBuf, String>,
+) -> bool {
     let Some(directory) = path.parent() else {
         return false;
     };
@@ -153,7 +186,9 @@ fn test_module(path: &Path, cache: &mut BTreeMap<PathBuf, (String, String)>) -> 
         .filter(|parent| parent.as_path() != path)
         .any(|parent| {
             let (original, product) = cache.entry(parent.clone()).or_insert_with(|| {
-                let source = std::fs::read_to_string(parent).unwrap_or_default();
+                let source = sources
+                    .entry(parent.clone())
+                    .or_insert_with(|| std::fs::read_to_string(parent).unwrap_or_default());
                 (
                     super::super::typing::source_code_only_for_inventory(&source),
                     production_code(&source),
@@ -201,13 +236,16 @@ fn dialog_stability_construction_sites_match_source() {
     collect(&root.join("src"), &mut paths);
     let mut actual = BTreeMap::new();
     let mut module_cache = BTreeMap::new();
+    let mut sources = BTreeMap::new();
     for path in paths {
-        let source = std::fs::read_to_string(&path).unwrap();
+        let source = sources
+            .entry(path.clone())
+            .or_insert_with(|| std::fs::read_to_string(&path).unwrap());
         if source.lines().any(|line| line.trim() == "#![cfg(test)]") {
             continue;
         }
         let found = calls(&source);
-        if found.is_empty() || test_module(&path, &mut module_cache) {
+        if found.is_empty() || test_module(&path, &mut module_cache, &mut sources) {
             continue;
         }
         let file = path

@@ -248,3 +248,71 @@ fn dialog_stability_selftest_combo_names_ignore_value_labels_and_prioritize_labe
         assert_eq!(after.find(&shifted).unwrap().name(), combo.name());
     }
 }
+
+#[test]
+fn dialog_stability_selftest_clipped_pressed_control_retains_state() {
+    let mut previous = widget("pressed", accesskit::Role::RadioButton, "Destination", 0);
+    previous.state = "unchecked".into();
+    let mut clipped = previous.clone();
+    clipped.interact = egui::Rect::NOTHING;
+    clipped.state = "checked".into();
+    clipped.clipped = true;
+    let current = snapshot(Vec::new(), vec![clipped]);
+    assert!(current.find(&previous).is_none());
+    assert_eq!(current.find_any(&previous).unwrap().state, "checked");
+}
+
+#[test]
+fn dialog_stability_selftest_window_layer_transition() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let area = egui::Id::unique("layer_transition");
+    for order in [egui::Order::Foreground, egui::Order::Middle] {
+        let mut last = None;
+        for _ in 0..6 {
+            let mut actual = None;
+            let output = ctx.run_pass(
+                Screen {
+                    size: [800.0, 600.0],
+                    scale: 1.0,
+                }
+                .input(Vec::new()),
+                |ctx| {
+                    actual = egui::Window::new("Layer transition")
+                        .id(area)
+                        .order(order)
+                        .resizable(false)
+                        .collapsible(false)
+                        .show(ctx, |ui| {
+                            ui.label("Layer body");
+                        })
+                        .map(|shown| shown.response.rect);
+                },
+            );
+            let snapshot = Snapshot::capture(&ctx, &output, area);
+            if snapshot.marker("Layer body") {
+                let observed = snapshot.rect.unwrap();
+                let actual = actual.unwrap();
+                for difference in [
+                    observed.left() - actual.left(),
+                    observed.top() - actual.top(),
+                    observed.width() - actual.width(),
+                    observed.height() - actual.height(),
+                ] {
+                    assert!(difference.abs() <= probe::EPSILON);
+                }
+                assert!(
+                    snapshot
+                        .widgets
+                        .iter()
+                        .all(|w| w.layer == egui::LayerId::new(order, area))
+                );
+            }
+            last = Some(snapshot);
+        }
+        assert!(
+            last.unwrap().marker("Layer body"),
+            "current Window layer must be observed"
+        );
+    }
+}

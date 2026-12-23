@@ -1,5 +1,5 @@
 //! Batch/combine drafts never dispatch output, workers or native pickers.
-use super::cases_stage2_late::{case, window};
+use super::cases_stage2_late::case;
 use super::*;
 use egui::accesskit::Role;
 

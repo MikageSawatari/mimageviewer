@@ -130,6 +130,7 @@ macro_rules! contexts {
         $(fn $open(app: &mut App, _: &egui::Context) { open(app, $gamepad, RingShortcutContext::$context); }
         #[test] fn $test() { super::super::run($name); })*
         pub(super) fn cases() -> Vec<Case> { vec![$({
+            // preferences.rs::show_operation_customize_dialog explicitly sets .id("operation_customize_dialog_v2").
             let mut case = make($name, "operation_customize", || egui::Id::unique("operation_customize_dialog_v2"), "操作カスタマイズ", $open);
             case.choices = super::operation::tabs();
             for context in RingShortcutContext::all() { case.choices.push(Choice::skip(Role::Button, context.label(), "Context selector has base-page click coverage")); }

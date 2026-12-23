@@ -3,10 +3,6 @@ use super::*;
 use egui::accesskit::Role;
 use std::sync::{Arc, atomic::AtomicBool, mpsc};
 
-pub(super) fn window(title: &str) -> egui::Id {
-    // vendor/egui/src/containers/window.rs: Window::new hashes its title text.
-    egui::Id::unique(egui::Atoms::new(title).text())
-}
 pub(super) fn live<T: Send + 'static>(ctx: &egui::Context, key: &'static str) -> mpsc::Receiver<T> {
     let (tx, rx) = mpsc::channel();
     // Keep the sender alive without a thread: polling always returns Empty.
@@ -24,6 +20,7 @@ pub(super) fn case(
 ) -> Case {
     Case {
         before_frame: None,
+        scroll_partition: None,
         name,
         reason: Some(name),
         marker,
@@ -161,7 +158,8 @@ pub(super) fn cases() -> Vec<Case> {
         ),
         case(
             "tray_enabled_notice",
-            "閉じる",
+            // tray_integration.rs::show_tray_enabled_notice_dialog has only the "OK" button.
+            "OK",
             || window("タスクトレイ常駐を有効にしました"),
             |app, _| app.show_tray_enabled_notice = true,
             vec![],
@@ -322,7 +320,8 @@ pub(super) fn cases() -> Vec<Case> {
         case(
             "editing_addon_install",
             "ダウンロード",
-            || window("編集用追加ファイルのダウンロード"),
+            // editing_addon.rs::editing_addon_window supplies this explicit ID.
+            || egui::Id::unique("editing_addon_dialog"),
             |app, _| {
                 app.editing_addon_install_state =
                     Some(crate::ui_dialogs::editing_addon::EditingAddonInstallState::new())

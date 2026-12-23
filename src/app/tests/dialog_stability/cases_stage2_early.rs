@@ -1,9 +1,6 @@
 //! Stage 2 early reasons; real App frames, inert audited state only.
 use super::*;
 use egui::accesskit::Role;
-fn window(title: &str) -> egui::Id {
-    egui::Id::unique(egui::Atoms::new(title).text())
-}
 fn case(
     name: &'static str,
     reason: &'static str,
@@ -21,6 +18,7 @@ fn case(
         choices: vec![],
         phases: vec![],
         before_frame: None,
+        scroll_partition: None,
     }
 }
 fn hold<T: Clone + Send + Sync + 'static>(ctx: &egui::Context, key: &str, value: T) {
@@ -87,8 +85,13 @@ fn seed_item(app: &mut App) {
     app.items = vec![crate::grid_item::GridItem::Image(
         crate::data_dir::get().join("fixture.png"),
     )];
+    // ui_main.rs:25710 indexes thumbnails alongside items. Failed is a fixed
+    // display state, so this synthetic item never queues a nonexistent file.
+    app.thumbnails = vec![crate::grid_item::ThumbnailState::Failed];
+    app.image_metas = vec![Some((2, 2))];
     app.visible_indices = vec![0];
     app.selected = Some(0);
+    app.rebuild_details_order();
 }
 fn sidecar(app: &mut App, ctx: &egui::Context) {
     let _messages = app.activate_live_sidecar_restore_for_test(crate::data_dir::get());
@@ -741,9 +744,11 @@ fn extra_cases() -> Vec<Case> {
                 .push(Choice::click(Role::CheckBox, label(modifier)));
         }
         // ref_board_settings.rs:509: draft key only, no service call until OK.
+        // ref_board/hotkey.rs:96 accepts unmodified F1; F1/F2 let
+        // the remaining Alt checkbox be turned off after Ctrl and Shift.
         board
             .choices
-            .push(Choice::combo(label("キー"), &["A", "B"]));
+            .push(Choice::combo(label("キー"), &["F1", "F2"]));
     }
     // ref_board_settings.rs:399: local appearance draft only, never published.
     board
@@ -1346,7 +1351,8 @@ fn reasonless_cases() -> Vec<Case> {
     let mut transcript = case(
         "transcript_progress",
         "",
-        || window("文字起こしを作成"),
+        // transcript_job.rs:464 has an explicit ID, independent of its title.
+        || egui::Id::unique("transcript_job_progress"),
         "0 / 1 件",
         |app, ctx| app.dialog_stability_transcript_progress(ctx),
     );
@@ -1443,7 +1449,7 @@ fn previous_run_case() -> Case {
     // ui_previous_run_notice.rs:143: toggles local collapse memory; Copy/Close never clicked.
     notice
         .choices
-        .push(Choice::click(Role::Button, "詳細（報告用）"));
+        .push(Choice::click(Role::DisclosureTriangle, "詳細（報告用）"));
     notice
 }
 #[test]

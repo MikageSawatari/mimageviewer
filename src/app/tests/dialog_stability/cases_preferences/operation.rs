@@ -4,6 +4,7 @@ fn open(app: &mut App, tab: OperationCustomizeTab, settings: OperationSettingsTa
     let mut state = PreferencesState::for_dialog_stability(&app.settings, PreferencesPage::General);
     state.operation_tab = tab;
     state.operation_settings_tab = settings;
+
     app.operation_customize_state = Some(Box::new(state));
     app.show_operation_customize = true;
 }
@@ -100,6 +101,7 @@ pub(super) fn cases() -> Vec<Case> {
         let mut case = make(
             "operation_customize_behavior",
             "operation_customize",
+            // preferences.rs::show_operation_customize_dialog explicitly sets .id("operation_customize_dialog_v2").
             || egui::Id::unique("operation_customize_dialog_v2"),
             "操作カスタマイズ",
             behavior,
@@ -139,6 +141,7 @@ pub(super) fn cases() -> Vec<Case> {
         let mut case = make(
             "operation_customize_right_drag",
             "operation_customize",
+            // preferences.rs::show_operation_customize_dialog explicitly sets .id("operation_customize_dialog_v2").
             || egui::Id::unique("operation_customize_dialog_v2"),
             "操作カスタマイズ",
             right_drag,
@@ -168,6 +171,7 @@ pub(super) fn cases() -> Vec<Case> {
         let mut case = make(
             "operation_customize_mouse_buttons",
             "operation_customize",
+            // preferences.rs::show_operation_customize_dialog explicitly sets .id("operation_customize_dialog_v2").
             || egui::Id::unique("operation_customize_dialog_v2"),
             "操作カスタマイズ",
             mouse_buttons,
@@ -202,6 +206,7 @@ pub(super) fn cases() -> Vec<Case> {
         let mut case = make(
             "operation_customize_gamepad_device",
             "operation_customize",
+            // preferences.rs::show_operation_customize_dialog explicitly sets .id("operation_customize_dialog_v2").
             || egui::Id::unique("operation_customize_dialog_v2"),
             "操作カスタマイズ",
             gamepad_device,
@@ -231,6 +236,7 @@ pub(super) fn cases() -> Vec<Case> {
         let mut case = make(
             "operation_customize_commands",
             "operation_customize",
+            // preferences.rs::show_operation_customize_dialog explicitly sets .id("operation_customize_dialog_v2").
             || egui::Id::unique("operation_customize_dialog_v2"),
             "操作カスタマイズ",
             commands,
@@ -242,6 +248,7 @@ pub(super) fn cases() -> Vec<Case> {
         let mut case = make(
             "operation_customize_ring",
             "operation_customize",
+            // preferences.rs::show_operation_customize_dialog explicitly sets .id("operation_customize_dialog_v2").
             || egui::Id::unique("operation_customize_dialog_v2"),
             "操作カスタマイズ",
             ring,
@@ -258,6 +265,7 @@ pub(super) fn cases() -> Vec<Case> {
         let mut case = make(
             "operation_customize_keyboard",
             "operation_customize",
+            // preferences.rs::show_operation_customize_dialog explicitly sets .id("operation_customize_dialog_v2").
             || egui::Id::unique("operation_customize_dialog_v2"),
             "操作カスタマイズ",
             keyboard,
@@ -269,6 +277,7 @@ pub(super) fn cases() -> Vec<Case> {
         let mut case = make(
             "operation_customize_mouse_gesture",
             "operation_customize",
+            // preferences.rs::show_operation_customize_dialog explicitly sets .id("operation_customize_dialog_v2").
             || egui::Id::unique("operation_customize_dialog_v2"),
             "操作カスタマイズ",
             mouse_gesture,
@@ -285,6 +294,7 @@ pub(super) fn cases() -> Vec<Case> {
         let mut case = make(
             "operation_customize_gamepad",
             "operation_customize",
+            // preferences.rs::show_operation_customize_dialog explicitly sets .id("operation_customize_dialog_v2").
             || egui::Id::unique("operation_customize_dialog_v2"),
             "操作カスタマイズ",
             gamepad,
@@ -300,12 +310,21 @@ pub(super) fn cases() -> Vec<Case> {
     result.push(make(
         "operation_customize_discard",
         "operation_customize",
+        // preferences.rs::draw_discard_changes_confirm receives this explicit Modal ID from its owner.
         || egui::Id::unique("operation_customize_discard_changes_confirm"),
         "操作カスタマイズの変更を破棄しますか？",
         discard,
     ));
     for case in &mut result {
         super::operation_controls::augment(case);
+        if matches!(
+            case.name,
+            "operation_customize_commands" | "operation_customize_keyboard"
+        ) {
+            // Keep every selector interaction and every product row. The row
+            // cases own the remaining idle/hover scroll intervals.
+            case.scroll_partition = Some((0, 48));
+        }
     }
     result
 }

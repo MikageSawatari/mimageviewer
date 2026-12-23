@@ -1,5 +1,5 @@
 //! Export draft and saved navigation: external actions are never pressed.
-use super::cases_stage2_late::{case, window};
+use super::cases_stage2_late::case;
 use super::*;
 use egui::accesskit::Role;
 

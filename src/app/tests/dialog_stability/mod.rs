@@ -3,8 +3,8 @@
 use super::phase_c_support::AppTestEnv;
 use super::*;
 use egui::accesskit;
-use std::collections::HashSet;
-use std::time::{Duration, Instant};
+use std::collections::{BTreeMap, HashSet};
+use std::time::Instant;
 mod cases_a;
 mod cases_b;
 mod cases_preferences;
@@ -19,6 +19,7 @@ mod cases_stage2_late_viewer;
 mod construction;
 mod inventory;
 mod known;
+mod movement;
 mod probe;
 mod selftest;
 mod selftest_footer;
@@ -28,8 +29,15 @@ mod selftest_order;
 mod selftest_probe;
 mod selftest_stage2;
 
+// vendor/egui/src/containers/window.rs:104 hashes title.text(), an Option.
+fn window(title: &str) -> egui::Id {
+    egui::Id::unique(egui::Atoms::new(title).text())
+}
+
 struct Case {
     before_frame: Option<fn(&mut App, &egui::Context)>,
+    /// Disjoint scroll ranges; all product rows remain rendered.
+    scroll_partition: Option<(usize, usize)>,
     name: &'static str,
     reason: Option<&'static str>,
     area: fn() -> egui::Id,
@@ -204,6 +212,15 @@ struct Harness {
     opening_remaining: usize,
     last_click_state: Option<String>,
     checked_positions: Vec<Vec<(egui::Id, egui::Vec2)>>,
+    diagnostics: Vec<String>,
+    click_baseline: Option<probe::Snapshot>,
+    hidden_in_click: bool,
+    scroll_ends: BTreeMap<(usize, String), String>,
+    timing: [(u64, f64); 6],
+    setup_s: f64,
+    positions_checked: usize,
+    timing_started: Instant,
+    timing_kind: usize,
 }
 // Forward headless callbacks and assemble inert state before each UI pass.
 struct FixtureApp<'a> {
@@ -242,11 +259,14 @@ fn instant_accessibility_scroll(ui: &egui::Ui) {
 }
 impl Harness {
     fn new(screen: Screen) -> Self {
+        let setup_started = Instant::now();
         let mut env = super::typing::fixture();
         env.settings.ui_theme = crate::settings::UiTheme::Light;
         let ctx = egui::Context::default();
         crate::ui_fonts::configure_fonts(&ctx);
         crate::ime_focus::install_ime_input_policy(&ctx);
+        // Same begin-pass hook as App startup (lib.rs:2400).
+        crate::ui_fullscreen::install_fs_navigator_input_tracking(&ctx);
         ctx.set_theme(egui::Theme::Light);
         ctx.all_styles_mut(|s| s.animation_time = 0.0);
         ctx.enable_accesskit();
@@ -277,7 +297,34 @@ impl Harness {
             opening_remaining: 5,
             last_click_state: None,
             checked_positions: Vec::new(),
+            diagnostics: Vec::new(),
+            click_baseline: None,
+            hidden_in_click: false,
+            scroll_ends: BTreeMap::new(),
+            timing: [(0, 0.0); 6],
+            setup_s: setup_started.elapsed().as_secs_f64(),
+            positions_checked: 0,
+            timing_started: Instant::now(),
+            timing_kind: 0,
         }
+    }
+    fn set_operation(&mut self, operation: String) {
+        self.timing[self.timing_kind].1 += self.timing_started.elapsed().as_secs_f64();
+        self.timing_started = Instant::now();
+        self.timing_kind = if operation.starts_with("phase") {
+            5
+        } else if operation.contains("Scroll") {
+            4
+        } else if operation.starts_with("click") {
+            3
+        } else if operation == "idle" {
+            1
+        } else if operation.starts_with("pointer") {
+            2
+        } else {
+            0
+        };
+        self.operation = operation;
     }
     fn tick(&mut self, case: &Case, events: Vec<egui::Event>, report: &mut probe::Report) {
         self.frame += 1;
@@ -289,6 +336,35 @@ impl Harness {
             self.screen.input(events),
         );
         self.snapshot = probe::Snapshot::capture(&self.ctx, &output, (case.area)());
+        self.diagnostics = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .map(|update| {
+                update
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| node.role() == accesskit::Role::Window)
+                    .map(|(id, node)| {
+                        format!("Window {:?} {:?}", id, node.label().or(node.value()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.diagnostics.extend(self.ctx.viewport(|v| {
+            v.prev_pass
+                .widgets
+                .layer_ids()
+                .map(|layer| {
+                    format!(
+                        "Area {:?} order={:?} widgets={}",
+                        layer.id,
+                        layer.order,
+                        v.prev_pass.widgets.get_layer(layer).count()
+                    )
+                })
+                .collect::<Vec<_>>()
+        }));
         if self.opening_remaining > 0
             && self.snapshot.rect.is_some()
             && self
@@ -326,6 +402,7 @@ impl Harness {
             self.popup_widgets.extend(snapshot.widgets.iter().cloned());
             self.popup_snapshots.push((layer, snapshot));
         }
+        self.timing[self.timing_kind].0 += 1;
         output.drop_without_applying_deltas();
         if (self.ctx.pixels_per_point() - self.screen.scale).abs() > 0.001 {
             self.issue(case, report, "input", "native_pixels_per_point not applied");
@@ -365,8 +442,69 @@ impl Harness {
             &self.operation,
         );
     }
-    fn clicked_position(&self, case: &Case, report: &mut probe::Report, old: &probe::Widget) {
-        if let Some(now) = self.snapshot.find(old) {
+    fn clicked_position(&mut self, case: &Case, report: &mut probe::Report, old: &probe::Widget) {
+        if let Some(now) = self.snapshot.find_any(old).cloned() {
+            let mut operation = self.operation.clone();
+            if !self.snapshot.widgets.iter().any(|w| w.id == now.id) {
+                if !self.hidden_in_click {
+                    report.issue(
+                        case.name,
+                        &self.screen.label(),
+                        "3",
+                        &old.name(),
+                        self.frame,
+                        "pressed control became hidden",
+                    );
+                    eprintln!(
+                        "movement rule=3 case={} screen={} component={} operation=pressed control became hidden frame={} {}",
+                        case.name,
+                        self.screen.label(),
+                        old.name(),
+                        self.frame,
+                        movement::explain(
+                            self.click_baseline.as_ref().unwrap(),
+                            &self.snapshot,
+                            old,
+                            &now
+                        )
+                        .1
+                    );
+                    self.hidden_in_click = true;
+                }
+            }
+            let shift = now.rect.min - old.rect.min;
+            if shift.x.abs() > probe::EPSILON || shift.y.abs() > probe::EPSILON {
+                let (scroll_end, explanation) = movement::explain(
+                    self.click_baseline.as_ref().unwrap(),
+                    &self.snapshot,
+                    old,
+                    &now,
+                );
+                eprintln!(
+                    "movement rule=3 case={} screen={} component={} operation={} frame={} {}",
+                    case.name,
+                    self.screen.label(),
+                    old.name(),
+                    self.operation,
+                    self.frame,
+                    explanation
+                );
+                if scroll_end {
+                    self.scroll_ends.insert(
+                        (self.pressed, old.name()),
+                        format!(
+                            "{} / {} / shift=({:.2},{:.2}) / {}",
+                            old.name(),
+                            self.operation,
+                            shift.x,
+                            shift.y,
+                            explanation
+                        ),
+                    );
+                    return;
+                }
+                operation = format!("{} / {}", self.operation, explanation);
+            }
             report.compare(
                 case.name,
                 &self.screen.label(),
@@ -376,7 +514,7 @@ impl Harness {
                 now.rect,
                 true,
                 self.frame,
-                &self.operation,
+                &operation,
             );
         } else {
             self.issue(case, report, "3", &format!("missing {}", old.name()));
@@ -418,7 +556,9 @@ impl Harness {
             return false;
         }
         let old_window = self.snapshot.rect;
-        self.operation = format!("click {}", widget.name());
+        self.click_baseline = Some(self.snapshot.clone());
+        self.hidden_in_click = false;
+        self.set_operation(format!("click {}", widget.name()));
         self.tick(case, vec![egui::Event::PointerMoved(pos)], report);
         self.clicked_position(case, report, tracked);
         self.tick(case, vec![pointer(pos, true)], report);
@@ -429,11 +569,18 @@ impl Harness {
         for frame in 0..12 {
             self.tick(case, Vec::new(), report);
             if frame == 0 {
-                self.last_click_state = self.snapshot.find(observer).map(|w| w.state.clone());
+                self.last_click_state = self.snapshot.find_any(observer).map(|w| w.state.clone());
             }
             self.clicked_position(case, report, tracked);
         }
-        if let Some(after) = self.snapshot.find(tracked) {
+        if let Some(after) = self.snapshot.find_any(tracked) {
+            let explanation = movement::explain(
+                self.click_baseline.as_ref().unwrap(),
+                &self.snapshot,
+                tracked,
+                after,
+            )
+            .1;
             report.settled(
                 case.name,
                 &self.screen.label(),
@@ -442,6 +589,7 @@ impl Harness {
                 after,
                 old_window,
                 self.snapshot.rect,
+                &explanation,
             );
         }
         self.pressed += 1;
@@ -476,7 +624,7 @@ impl Harness {
             self.issue(case, report, "choices", "missing popup for ScrollIntoView");
             return;
         };
-        self.operation = format!("popup ScrollIntoView {}", target.name());
+        self.set_operation(format!("popup ScrollIntoView {}", target.name()));
         self.tick(case, vec![scroll_event(target.id)], report);
         for frame in 0..=4 {
             report.stable(
@@ -514,7 +662,7 @@ impl Harness {
     }
     fn scroll_to(&mut self, case: &Case, report: &mut probe::Report, target: &probe::Widget) {
         let baseline = self.snapshot.clone();
-        self.operation = format!("ScrollIntoView {}", target.name());
+        self.set_operation(format!("ScrollIntoView {}", target.name()));
         let event = egui::Event::AccessKitActionRequest(accesskit::ActionRequest {
             action: accesskit::Action::ScrollIntoView,
             target_node: target.id.accesskit_id(),
@@ -564,8 +712,9 @@ impl Harness {
             return;
         }
         self.checked_positions.push(position);
+        self.positions_checked += 1;
         let baseline = self.snapshot.clone();
-        self.operation = "idle".into();
+        self.set_operation("idle".into());
         for _ in 0..60 {
             self.stable_tick(case, report, &baseline, "1", Vec::new());
         }
@@ -589,7 +738,7 @@ impl Harness {
                 .chain(std::iter::once(egui::pos2(1.0, 1.0)))
                 .collect::<Vec<_>>();
             for point in points {
-                self.operation = format!("pointer {point:?}");
+                self.set_operation(format!("pointer {point:?}"));
                 for _ in 0..2 {
                     self.stable_tick(
                         case,
@@ -603,6 +752,24 @@ impl Harness {
         }
     }
     fn scroll_remaining(&mut self, case: &Case, report: &mut probe::Report) {
+        if let Some((part, parts)) = case.scroll_partition {
+            self.scroll_partition(case, report, part, parts);
+            // Selector changes may filter the list. Retain that state's original
+            // lower-boundary idle/hover check as well as the initial position.
+            if part != parts - 1
+                && case.choices.iter().any(|choice| {
+                    matches!(
+                        choice.action,
+                        ChoiceAction::Click
+                            | ChoiceAction::ClickWitness(_)
+                            | ChoiceAction::Combo(_)
+                    )
+                })
+            {
+                self.scroll_partition(case, report, parts - 1, parts);
+            }
+            return;
+        }
         // Virtual rows have no off-screen node. Scroll their clipped content Ui.
         for body in self.snapshot.scroll_bodies() {
             let mut moved = false;
@@ -628,7 +795,7 @@ impl Harness {
                 };
                 let baseline = self.snapshot.clone();
                 let position = baseline.position_key();
-                self.operation = format!("ScrollDown body {:?}", target.id);
+                self.set_operation(format!("ScrollDown body {:?}", target.id));
                 let event = egui::Event::AccessKitActionRequest(accesskit::ActionRequest {
                     action: accesskit::Action::ScrollDown,
                     target_node: target.id.accesskit_id(),
@@ -678,6 +845,101 @@ impl Harness {
                     );
                 }
             }
+        }
+    }
+    fn scroll_partition(
+        &mut self,
+        case: &Case,
+        report: &mut probe::Report,
+        part: usize,
+        parts: usize,
+    ) {
+        assert!(part < parts);
+        let initial = self.snapshot.clone();
+        let mut bodies = initial.scroll_bodies();
+        bodies.sort_by(|a, b| b.rect.height().total_cmp(&a.rect.height()));
+        let mut handled: Vec<probe::Widget> = Vec::new();
+        for body in bodies {
+            // Wrapper Uis inside the same content share its scrolling range.
+            if handled
+                .iter()
+                .any(|outer| body.ancestors.contains(&outer.id))
+            {
+                continue;
+            }
+            handled.push(body.clone());
+            let (start, end) = scroll_range(body.rect.height(), part, parts);
+            let rows: Vec<_> = initial
+                .widgets
+                .iter()
+                .chain(&initial.invisible)
+                .filter(|w| {
+                    w.ancestors.contains(&body.id)
+                        && w.role != accesskit::Role::GenericContainer
+                        && !w.text.is_empty()
+                })
+                .collect();
+            let mut covered = start;
+            for step in 0..1024 {
+                let visible = body.interact.height();
+                let desired = if step == 0 {
+                    start
+                } else {
+                    (covered + visible * 0.4).min(end)
+                };
+                let Some(target) = rows.iter().min_by(|a, b| {
+                    let distance =
+                        |w: &probe::Widget| (w.rect.center().y - body.rect.top() - desired).abs();
+                    distance(a).total_cmp(&distance(b))
+                }) else {
+                    self.issue(
+                        case,
+                        report,
+                        "choices",
+                        "scroll partition has no named target",
+                    );
+                    break;
+                };
+                let target = self.snapshot.find_any(target).cloned();
+                let Some(target) = target else {
+                    self.issue(
+                        case,
+                        report,
+                        "choices",
+                        "scroll partition target disappeared",
+                    );
+                    break;
+                };
+                // Uses the same exterior checks, four settling frames and probe.
+                self.scroll_to(case, report, &target);
+                let Some(now) = self.snapshot.find_any(&body) else {
+                    self.issue(case, report, "choices", "scroll partition body disappeared");
+                    break;
+                };
+                let low = now.interact.top() - now.rect.top();
+                let high = now.interact.bottom() - now.rect.top();
+                if low > covered + probe::EPSILON {
+                    self.issue(case, report, "choices", "gap in scroll partition coverage");
+                    break;
+                }
+                if high >= end - probe::EPSILON {
+                    break;
+                }
+                if high <= covered + probe::EPSILON || step == 1023 {
+                    self.issue(
+                        case,
+                        report,
+                        "choices",
+                        "scroll partition did not reach its boundary",
+                    );
+                    break;
+                }
+                covered = high;
+            }
+        }
+        // A non-scrolling window is still checked once.
+        if handled.is_empty() {
+            self.check_position(case, report);
         }
     }
     fn combo_samples(
@@ -1016,21 +1278,33 @@ impl Harness {
         for phase in &case.phases {
             self.checked_positions.clear();
             let baseline = self.snapshot.clone();
+            // window.rs:700 exports the visible Area as Window; its remembered
+            // rect alone can survive a phase's layer-order change.
+            let window_role = baseline
+                .widgets
+                .iter()
+                .find(|w| matches!(w.role, accesskit::Role::Window | accesskit::Role::Dialog))
+                .map(|w| w.role);
             history.push(baseline.clone());
-            self.operation = format!("phase {}", phase.name);
+            self.set_operation(format!("phase {}", phase.name));
             (phase.apply)(&mut self.env, &self.ctx);
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = self.frame + 120;
             loop {
                 self.tick(case, Vec::new(), report);
-                if self.snapshot.marker(phase.marker) {
+                let window_present = window_role
+                    .is_none_or(|role| self.snapshot.widgets.iter().any(|w| w.role == role));
+                if self.snapshot.rect.is_some()
+                    && window_present
+                    && self.snapshot.marker(phase.marker)
+                {
                     break;
                 }
-                if Instant::now() >= deadline {
+                if self.frame >= deadline {
                     self.issue(
                         case,
                         report,
                         "4",
-                        &format!("phase marker missing {}", phase.marker),
+                        &format!("phase area/marker missing {}; requested={:?} area_present={} window_present={} marker_present={}; observed={:?}", phase.marker, (case.area)(), self.snapshot.rect.is_some(), window_present, self.snapshot.marker(phase.marker), self.diagnostics),
                     );
                     break;
                 }
@@ -1127,7 +1401,7 @@ impl Harness {
             }
             if phase.idle_frames != 0 {
                 let baseline = self.snapshot.clone();
-                self.operation = format!("phase {} idle", phase.name);
+                self.set_operation(format!("phase {} idle", phase.name));
                 for _ in 0..phase.idle_frames {
                     self.stable_tick(case, report, &baseline, "1", Vec::new());
                     if let Some(text) = phase.expect_disabled {
@@ -1157,8 +1431,9 @@ impl Harness {
         }
     }
     fn run(&mut self, case: &Case, report: &mut probe::Report) {
+        self.set_operation("open".into());
         (case.open)(&mut self.env, &self.ctx);
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = self.frame + 120;
         loop {
             self.tick(case, Vec::new(), report);
             if (case.ready)(&self.env)
@@ -1167,12 +1442,12 @@ impl Harness {
             {
                 break;
             }
-            if Instant::now() >= deadline {
+            if self.frame >= deadline {
                 self.issue(
                     case,
                     report,
                     "ready",
-                    &format!("missing ready/area/marker {}", case.marker),
+                    &format!("missing ready/area/marker {}; requested={:?} area_present={} marker_present={}; observed={:?}", case.marker, (case.area)(), self.snapshot.rect.is_some(), self.snapshot.marker(case.marker), self.diagnostics),
                 );
                 return;
             }
@@ -1192,10 +1467,57 @@ impl Harness {
         for _ in 0..4 {
             self.tick(case, Vec::new(), report);
         }
-        self.check_position(case, report);
+        if case.scroll_partition.is_none_or(|(part, _)| part == 0) {
+            self.check_position(case, report);
+        }
         self.choices(case, report);
         self.scroll_remaining(case, report);
         self.phases(case, report);
+    }
+}
+
+fn scroll_range(height: f32, part: usize, parts: usize) -> (f32, f32) {
+    assert!(parts > 0 && part < parts);
+    (
+        height * part as f32 / parts as f32,
+        height * (part + 1) as f32 / parts as f32,
+    )
+}
+
+#[test]
+fn dialog_stability_scroll_partitions_cover_full_content() {
+    let registered = cases();
+    for prefix in [
+        "operation_customize_commands_rows",
+        "operation_customize_keyboard_rows",
+    ] {
+        let partitions: Vec<_> = registered
+            .iter()
+            .filter(|case| case.name.starts_with(prefix))
+            .map(|case| {
+                case.scroll_partition
+                    .expect("row case needs a scroll range")
+            })
+            .collect();
+        assert_eq!(partitions.len(), 48);
+        assert!(partitions.iter().all(|(_, parts)| *parts == 48));
+        assert_eq!(
+            partitions
+                .iter()
+                .map(|(part, _)| *part)
+                .collect::<std::collections::BTreeSet<_>>(),
+            (0..48).collect::<std::collections::BTreeSet<_>>()
+        );
+    }
+    for height in [500.0, 23741.0] {
+        let mut boundary = 0.0;
+        for part in 0..48 {
+            let (start, end) = scroll_range(height, part, 48);
+            assert_eq!(start, boundary);
+            assert!(end > start);
+            boundary = end;
+        }
+        assert_eq!(boundary, height);
     }
 }
 
@@ -1307,6 +1629,35 @@ fn run(name: &str) {
     ] {
         let mut harness = Harness::new(screen);
         harness.run(&case, &mut report);
+        harness.set_operation(harness.operation.clone());
+        let t = &harness.timing;
+        eprintln!(
+            "timing case={} screen={} setup_s={:.6} setup_frames=0 open_frames={} open_s={:.6} idle_frames={} idle_s={:.6} hover_frames={} hover_s={:.6} press_frames={} press_s={:.6} scroll_frames={} scroll_s={:.6} phase_frames={} phase_s={:.6} presses={} positions={}",
+            case.name,
+            screen.label(),
+            harness.setup_s,
+            t[0].0,
+            t[0].1,
+            t[1].0,
+            t[1].1,
+            t[2].0,
+            t[2].1,
+            t[3].0,
+            t[3].1,
+            t[4].0,
+            t[4].1,
+            t[5].0,
+            t[5].1,
+            harness.pressed,
+            harness.positions_checked
+        );
+        eprintln!(
+            "scroll-end case={} screen={} count={} {:?}",
+            case.name,
+            screen.label(),
+            harness.scroll_ends.len(),
+            harness.scroll_ends
+        );
         coverage.seen.extend(harness.seen.iter().cloned());
         coverage.pressed.extend(harness.activated.iter().cloned());
         let unseen_choices = case

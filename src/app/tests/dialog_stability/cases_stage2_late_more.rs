@@ -1,5 +1,5 @@
 //! Additional worker-free stage 2 owners.
-use super::cases_stage2_late::{case, live, window};
+use super::cases_stage2_late::{case, live};
 use super::*;
 use egui::accesskit::Role;
 use std::sync::{Arc, atomic::AtomicBool};
@@ -145,8 +145,13 @@ pub(super) fn cases() -> Vec<Case> {
             },
             vec![],
         );
-        c.reason = Some("user_upscale_models");
+        // app.rs::modal_dialog_block_reason_filtered reports the visible preferences parent.
+        c.reason = Some("preferences");
         out.push(c);
+    }
+    for c in out.iter_mut().filter(|c| c.name == "user_upscale_models") {
+        // preferences.rs::show_preferences_dialog owns this child; the parent owns the overlay reason.
+        c.reason = Some("preferences");
     }
     out.extend(super::cases_stage2_late_viewer::cases());
     out

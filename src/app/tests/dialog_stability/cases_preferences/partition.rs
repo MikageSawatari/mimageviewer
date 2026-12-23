@@ -143,6 +143,7 @@ pub(super) fn cases(input: Vec<Case>) -> Vec<Case> {
                 choices,
                 phases: Vec::new(),
                 before_frame: case.before_frame,
+                scroll_partition: case.scroll_partition,
             });
         }
     }

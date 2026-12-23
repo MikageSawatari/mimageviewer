@@ -3,11 +3,6 @@ use super::*;
 use crate::ui_dialogs::preferences::{PreferencesPage, PreferencesState};
 use egui::accesskit::Role;
 
-fn window(title: &str) -> egui::Id {
-    // vendor/egui/src/containers/window.rs: Window::new hashes Atoms::text().
-    egui::Id::unique(egui::Atoms::new(title).text())
-}
-
 fn label(text: String) -> &'static str {
     // Bounded fixture strings, never user data; Case retains static widget locators.
     Box::leak(text.into_boxed_str())
@@ -22,6 +17,7 @@ fn case(
 ) -> Case {
     Case {
         before_frame: None,
+        scroll_partition: None,
         name,
         reason: Some(name),
         area,
@@ -70,6 +66,8 @@ fn preferences_open(app: &mut App, _: &egui::Context) {
     );
     // preferences.rs:2603: commit-only constructor avoids display probes/font enumeration.
     app.pref_state = Some(Box::new(PreferencesState::for_trt_ui_test(&app.settings)));
+    // Read-only Parallelism phase uses this fixed constructor value in its label.
+    app.pref_state.as_mut().unwrap().auto_thread_count = 1;
     app.open_preferences_page(PreferencesPage::General);
 }
 
@@ -113,6 +111,22 @@ fn preferences_choices() -> Vec<Choice> {
     ] {
         choices.push(Choice::skip(Role::Button, text,
             "Page selectors are measured in the audited read-only phase; do not enter unaudited pages"));
+    }
+    // pages.rs:7959..8060: these copied draft radios are visible during the
+    // read-only Parallelism phase; interaction is covered by preferences_parallelism.
+    for text in ["自動（CPUコア数の半分: 1 スレッド）", "手動"] {
+        choices.push(Choice::skip(
+            Role::RadioButton,
+            text,
+            "Read-only phase; choices are exercised by preferences_parallelism",
+        ));
+    }
+    for &mode in crate::settings::MusicBassAnalysis::all() {
+        choices.push(Choice::skip(
+            Role::RadioButton,
+            mode.label(),
+            "Read-only phase; choices are exercised by preferences_parallelism",
+        ));
     }
     // preferences/pages.rs:294: local draft radios; no Apply/OK is clicked.
     for value in [
@@ -206,6 +220,10 @@ fn preferences_restore_destinations(app: &mut App, ctx: &egui::Context) {
         .unwrap()
         .settings
         .file_organize_destinations = original;
+    // The invalid-footer phase also surveys scroll positions. Reuse the normal
+    // page-open path to restore General at scroll 0 before checking its marker.
+    // preferences.rs:4398 consumes this request and resets restore_scroll_y.
+    app.open_preferences_page(PreferencesPage::General);
 }
 
 fn favorites_open(app: &mut App, ctx: &egui::Context) {

@@ -12,6 +12,7 @@ fn case(
 ) -> Case {
     Case {
         before_frame: None,
+        scroll_partition: None,
         name,
         reason: Some(reason),
         area,
@@ -301,7 +302,8 @@ pub(super) fn cases() -> Vec<Case> {
     let mut caption = case(
         "caption_delete",
         "caption_delete",
-        || egui::Id::unique(egui::Atoms::new("AI 説明文の削除").text()),
+        // caption_delete.rs:249 uses the Window title without an explicit ID.
+        || window("AI 説明文の削除"),
         "AI 説明文を数えています…",
         caption_open,
         |app| app.caption_delete.is_some(),
@@ -370,6 +372,7 @@ pub(super) fn cases() -> Vec<Case> {
     let thumb = case(
         "thumb_quality",
         "thumb_quality",
+        // ui_dialogs/thumb_quality.rs:760-761 explicitly hashes this title string.
         || egui::Id::unique("サムネイル画質設定"),
         "サムネイル画質設定",
         thumb_open,

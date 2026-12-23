@@ -1,5 +1,5 @@
 //! Viewer-owned dialogs use an in-memory raster; no decoder or GPU is constructed.
-use super::cases_stage2_late::{case, window};
+use super::cases_stage2_late::case;
 use super::*;
 use egui::accesskit::Role;
 use std::sync::Arc;

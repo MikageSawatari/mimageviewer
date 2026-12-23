@@ -74,7 +74,7 @@ fn switch_case() -> Case {
     let mut case = make(
         "preferences_upscale_rule_kind",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::super::window("環境設定"),
         "AI バックエンド",
         switch,
     );
@@ -119,7 +119,7 @@ macro_rules! slots {
         $(fn $open(app: &mut App, _: &egui::Context) { slot(app, $index, $image); }
         #[test] fn $test() { super::super::run($name); })*
         pub(super) fn cases() -> Vec<Case> { let mut cases = vec![$({
-            let mut case = make($name, "preferences", || egui::Id::unique("環境設定"), "AI バックエンド", $open);
+            let mut case = make($name, "preferences", || super::super::window("環境設定"), "AI バックエンド", $open);
             case.choices = navigation();
             case.choices.extend(rule_choices(Some($image)));
             // Gates/backend/caps are clicked in the base-page case. Keep this rule present.

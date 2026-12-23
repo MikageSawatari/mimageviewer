@@ -119,7 +119,7 @@ pub(super) fn scenario_case() -> Case {
     let mut case = make(
         "preferences_context_scenario",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::super::window("環境設定"),
         "右クリックメニュー",
         scenario_open,
     );
@@ -150,7 +150,7 @@ pub(super) fn expansion_case() -> Case {
     let mut case = make(
         "preferences_context_expansion",
         "preferences",
-        || egui::Id::unique("環境設定"),
+        || super::super::window("環境設定"),
         "右クリックメニュー",
         scenario_open,
     );
@@ -191,7 +191,7 @@ macro_rules! group_cases {
         $(fn $open(app: &mut App, _: &egui::Context) { grouped(app, PreferencesPage::$page, $kind, $index); }
         #[test] fn $test() { super::super::run($name); })*
         pub(super) fn cases() -> Vec<Case> { vec![$({
-            let mut case = make($name, "preferences", || egui::Id::unique("環境設定"), "環境設定", $open);
+            let mut case = make($name, "preferences", || super::super::window("環境設定"), "環境設定", $open);
             case.choices = navigation(); case.choices.extend($choices); case
         }),*] }
     }

@@ -45,7 +45,15 @@ pub(super) struct Snapshot {
 impl Snapshot {
     pub fn capture(ctx: &egui::Context, output: &egui::FullOutput, area: egui::Id) -> Self {
         let layer = ctx
-            .viewport(|v| v.prev_pass.widgets.layer_ids().find(|l| l.id == area))
+            .viewport(|v| {
+                // widget_rect.rs:168 retains empty layer keys. A Window's
+                // phase can change order while keeping the same Area id.
+                v.prev_pass
+                    .widgets
+                    .layer_ids()
+                    .filter(|l| l.id == area)
+                    .max_by_key(|l| v.prev_pass.widgets.get_layer(*l).count())
+            })
             .unwrap_or_else(|| egui::LayerId::new(egui::Order::Middle, area));
         Self::capture_layer(ctx, output, layer)
     }
@@ -242,6 +250,22 @@ impl Snapshot {
             })
     }
 
+    pub fn find_any(&self, previous: &Widget) -> Option<&Widget> {
+        self.find(previous)
+            .or_else(|| {
+                self.invisible.iter().find(|w| {
+                    w.id == previous.id && w.role == previous.role && w.text == previous.text
+                })
+            })
+            .or_else(|| {
+                self.invisible.iter().find(|w| {
+                    w.role == previous.role
+                        && w.text == previous.text
+                        && w.occurrence == previous.occurrence
+                })
+            })
+    }
+
     fn clipped_containers(&self) -> impl Iterator<Item = &Widget> {
         self.widgets
             .iter()
@@ -346,6 +370,7 @@ impl Report {
         after: &Widget,
         old_window: Option<egui::Rect>,
         new_window: Option<egui::Rect>,
+        explanation: &str,
     ) {
         let a = before.rect;
         let b = after.rect;
@@ -375,7 +400,7 @@ impl Report {
             };
             let clean = |s: String| s.replace('|', "\\|").replace('\n', "<br>");
             eprintln!(
-                "settled: case | screen | component | operation | before | after | dx | dy | dw | window before | window after\n--- | --- | --- | --- | --- | --- | --- | --- | --- | --- | ---\n{} | {} | {} | {} | {} | {} | {:+.2} | {:+.2} | {:+.2} | {:?} | {:?}",
+                "settled: case | screen | component | operation | before | after | dx | dy | dw | window before | window after | movement\n--- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | ---\n{} | {} | {} | {} | {} | {} | {:+.2} | {:+.2} | {:+.2} | {:?} | {:?} | {}",
                 case,
                 screen,
                 clean(before.name()),
@@ -386,7 +411,8 @@ impl Report {
                 delta[1],
                 delta[2],
                 old_window,
-                new_window
+                new_window,
+                clean(explanation.into())
             );
         }
     }
