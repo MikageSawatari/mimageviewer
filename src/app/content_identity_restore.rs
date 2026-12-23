@@ -82,15 +82,45 @@ impl ContentRestorePrompt {
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| candidate.target_path.display().to_string());
+            let display_paths: Vec<_> = candidate
+                .sources
+                .iter()
+                .map(|source| {
+                    (!source.source_exists)
+                        .then(|| {
+                            crate::rename_key_migration::stale_destination_original_path(
+                                &source.path,
+                            )
+                        })
+                        .flatten()
+                        .unwrap_or_else(|| source.path.clone())
+                })
+                .collect();
+            let mut display_counts = std::collections::HashMap::new();
+            let mut original_counts = std::collections::HashMap::new();
+            for (source, display) in candidate.sources.iter().zip(&display_paths) {
+                *display_counts
+                    .entry(crate::path_key::normalize_keep_drive(display))
+                    .or_insert(0usize) += 1;
+                *original_counts
+                    .entry(crate::path_key::normalize_keep_drive(&source.path))
+                    .or_insert(0usize) += 1;
+            }
             let sources = candidate
                 .sources
                 .iter()
-                .map(
-                    |source| crate::ui_dialogs::content_restore::ContentRestoreUiSource {
-                        path: source.path.display().to_string(),
+                .zip(&display_paths)
+                .map(|(source, display)| {
+                    let key = crate::path_key::normalize_keep_drive(display);
+                    let changed = display != &source.path;
+                    let collision =
+                        display_counts[&key] > 1 || (changed && original_counts.contains_key(&key));
+                    let path = if collision { &source.path } else { display };
+                    crate::ui_dialogs::content_restore::ContentRestoreUiSource {
+                        path: path.display().to_string(),
                         source_exists: source.source_exists,
-                    },
-                )
+                    }
+                })
                 .collect();
             ui_rows.push(crate::ui_dialogs::content_restore::ContentRestoreUiRow {
                 file_name,
@@ -469,7 +499,7 @@ impl App {
         self.apply_content_restore_sidecar_mirrors(report.sidecar_mirrors, report.sidecar_bases);
         self.apply_content_restore_presence(report.presence);
         if report.requested_restores > 0 {
-            self.finish_content_identity_restore(report.errors);
+            self.finish_content_identity_restore(report.errors, &report.destination_tag_keys);
         } else if !report.errors.is_empty() {
             self.show_feedback_error(format!(
                 "確認結果の保存に失敗しました ({} 件)",
@@ -553,7 +583,11 @@ impl App {
 
     /// 復元完了後の idx-keyed edit state と rating / tag cache の共通 invalidation。
     /// A3b は worker report の sidecar / presence を適用した後にこの関数を呼ぶ。
-    pub(crate) fn finish_content_identity_restore(&mut self, errors: Vec<String>) {
+    pub(crate) fn finish_content_identity_restore(
+        &mut self,
+        errors: Vec<String>,
+        destination_tag_keys: &std::collections::HashSet<String>,
+    ) {
         // Detection / prompt は通常の物理フォルダ一覧だけで始まる。ただし restore worker の
         // 完了までに view が変わる可能性もあるため、完了時にも同じ authoritative predicate で
         // search / snapshot 等を除外する。prefix は rename 完了と同じく current_folder を使う。
@@ -572,6 +606,7 @@ impl App {
             self.clear_page_edit_state();
         }
         self.finish_book_page_edit_mapping_after_idx_refresh("restore", errors);
+        self.refresh_tags_matching_for_contexts(&|key| destination_tag_keys.contains(key));
     }
 }
 
@@ -753,6 +788,145 @@ mod tests {
             assert!(app.content_restore_window_visible());
             assert_eq!(app.content_restore_prompt.as_ref().unwrap().ui_rows, rows);
         }
+    }
+
+    #[test]
+    fn rename1227_restore_prompt_changes_only_missing_source_display() {
+        for exists in [false, true] {
+            let mut row = candidate("target");
+            let path = crate::rename_key_migration::stale_destination_parked_path(
+                Path::new("C:/original/b.jpg"),
+                "20261224-002017",
+            );
+            row.sources[0].path = path.clone();
+            row.sources[0].file_key = crate::path_key::normalize_keep_drive(&path);
+            row.sources[0].source_exists = exists;
+            let source = row.sources[0].clone();
+            let prompt = ContentRestorePrompt::from_candidates(vec![row]).unwrap();
+            let expected = if exists {
+                path.as_path()
+            } else {
+                Path::new("C:/original/b.jpg")
+            };
+            assert_eq!(
+                prompt.ui_rows[0].sources[0].path,
+                expected.display().to_string()
+            );
+            let ContentRestorePromptDecision::Restore { selected, .. } =
+                prompt.decide(ContentRestorePromptAction::Restore)
+            else {
+                panic!("restore must select the source");
+            };
+            assert_eq!(selected[0].source.path, source.path);
+            assert_eq!(selected[0].source.file_key, source.file_key);
+        }
+    }
+
+    #[test]
+    fn rename1227_restore_prompt_keeps_colliding_parked_names() {
+        for existing_original in [false, true] {
+            let mut row = candidate("target");
+            let mut first = row.sources[0].clone();
+            first.path = PathBuf::from("C:/original/b (前の項目 20261224-002017).jpg");
+            first.source_exists = false;
+            let mut second = first.clone();
+            second.path = if existing_original {
+                PathBuf::from(r"c:\ORIGINAL\B.JPG")
+            } else {
+                PathBuf::from(r"c:\ORIGINAL\B (前の項目 20261224-002018).JPG")
+            };
+            second.source_exists = existing_original;
+            row.sources = vec![first, second];
+            let prompt = ContentRestorePrompt::from_candidates(vec![row]).unwrap();
+            for (source, ui) in prompt.candidates[0]
+                .sources
+                .iter()
+                .zip(&prompt.ui_rows[0].sources)
+            {
+                assert_eq!(ui.path, source.path.display().to_string());
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn check_restore_tag_completion(other_context: bool) {
+        use crate::grid_item::GridItem;
+        let mut env = crate::app::tests::phase_c_support::setup_app();
+        let paths: Vec<_> = ["target.jpg", "untouched.jpg", "empty.jpg", "target.jpg.bak"]
+            .iter()
+            .map(|name| env.tmp.path().join(name))
+            .collect();
+        let app = &mut env.app;
+        for index in [1, 3] {
+            app.tags_db
+                .as_mut()
+                .unwrap()
+                .set_item_tags(
+                    &crate::tags_db::item_key_for_path(&paths[index]),
+                    [format!("old{index}")],
+                    crate::tags_db::source::EDIT,
+                )
+                .unwrap();
+        }
+        let install = |owner: &mut App| {
+            owner.items = paths.iter().cloned().map(GridItem::Image).collect();
+            owner.items[1] = GridItem::Folder(paths[1].clone());
+            owner.hydrate_tags_cache_for_paths(&paths);
+        };
+        install(app);
+        if other_context {
+            app.build_window_context_for_test(122705, install);
+        }
+        assert!(app.tags_cache[&crate::tags_db::item_key_for_path(&paths[0])].is_empty());
+        app.tags_db
+            .as_mut()
+            .unwrap()
+            .set_item_tags(
+                &crate::tags_db::item_key_for_path(&paths[0]),
+                ["restored"],
+                crate::tags_db::source::EDIT,
+            )
+            .unwrap();
+        let (tx, rx) = mpsc::channel();
+        // DB copy succeeded but ledger promotion failed: no ledger_entries.
+        tx.send(crate::content_identity::ContentRestoreReport {
+            requested_restores: 1,
+            destination_tag_keys: [crate::tags_db::item_key_for_path(&paths[0])].into(),
+            errors: vec!["ledger promotion failed".into()],
+            ..Default::default()
+        })
+        .unwrap();
+        app.content_identity_restore_pending = Some(ContentIdentityRestorePending { rx });
+        app.poll_content_identity_restore(&egui::Context::default());
+        let assert_tags = |owner: &mut App| {
+            for (index, expected) in [vec!["#restored"], vec!["#old1"], vec![], vec!["#old3"]]
+                .iter()
+                .enumerate()
+            {
+                let actual = owner
+                    .tags_cache
+                    .get(&crate::tags_db::item_key_for_path(&paths[index]))
+                    .expect("all cached items must remain present");
+                assert_eq!(actual, expected);
+            }
+        };
+        assert_tags(app);
+        if other_context {
+            app.with_window_viewer_context_state(122705, assert_tags)
+                .unwrap();
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn rename1227_restore_completion_reloads_target_tags_and_preserves_other_items() {
+        check_restore_tag_completion(false);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn rename1227_restore_completion_refreshes_all_viewer_contexts() {
+        check_restore_tag_completion(true);
     }
 
     #[test]
@@ -1128,7 +1302,7 @@ mod tests {
         presence.conceals.insert(key.clone());
         presence.crops.insert(key.clone());
         app.apply_content_restore_presence(presence);
-        app.finish_content_identity_restore(Vec::new());
+        app.finish_content_identity_restore(Vec::new(), &Default::default());
 
         let has_source_edits = app.local_adjust_pages.contains(&0)
             || app.mask_pages.contains(&0)
@@ -1175,7 +1349,7 @@ mod tests {
         app.conceal_pages.insert(0);
         app.export_crop_pages.insert(0);
 
-        app.finish_content_identity_restore(Vec::new());
+        app.finish_content_identity_restore(Vec::new(), &Default::default());
 
         assert!(app.local_adjust_pages.is_empty());
         assert!(app.conceal_pages.is_empty());

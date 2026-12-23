@@ -6696,7 +6696,7 @@ fn phase_a2_content_restore_keeps_virtual_owner_and_reloads_saved_edit() {
         .unwrap()
         .set(&key, &[true], &[], 1, 1)
         .unwrap();
-    app.finish_content_identity_restore(Vec::new());
+    app.finish_content_identity_restore(Vec::new(), &Default::default());
     phase_a2_wait_for_mask(&mut app);
     assert!(app.page_edit_snapshot.as_ref().unwrap().mask.contains(&key));
 }
@@ -6715,7 +6715,7 @@ fn phase_a2_unrelated_restore_does_not_clear_virtual_projection() {
         .unwrap();
     phase_a2_install_virtual_page(&mut app, &image);
     let order = std::sync::Arc::clone(&app.page_edit_snapshot.as_ref().unwrap().order);
-    app.finish_content_identity_restore(Vec::new());
+    app.finish_content_identity_restore(Vec::new(), &Default::default());
     assert!(app.mask_pages.contains(&0));
     assert!(std::sync::Arc::ptr_eq(
         &order,
