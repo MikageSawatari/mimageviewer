@@ -28468,6 +28468,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     fn draw_fullscreen_seek_overlay_with_geometry(
         &mut self,
         ui: &mut egui::Ui,

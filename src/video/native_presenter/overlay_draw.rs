@@ -3592,7 +3592,7 @@ pub(super) fn draw_native_center_status(
     } else {
         egui::Color32::from_rgb(238, 238, 238)
     };
-    let body_color = ctx.style().visuals.text_color();
+    let body_color = ctx.global_style().visuals.text_color();
     let (title_galley, body_galley) = ctx.fonts_mut(|fonts| {
         let mut job = egui::text::LayoutJob::simple(
             title.to_owned(),

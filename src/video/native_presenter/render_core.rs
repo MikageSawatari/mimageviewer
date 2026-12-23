@@ -15800,6 +15800,7 @@ impl NativeEguiOverlayState {
     /// 占めるのは固定中だけ。ホバーや明示 open は従来どおり映像へ重ねる。パネルを出せない
     /// 状況 (ヘルプ / 360 / VST / メタデータ無し等) では固定していても占めない — 占めると
     /// 右に空白の帯だけが残る (backlog §1.158)。
+    #[cfg(test)]
     pub(super) fn right_panel_reserves_space(&self) -> bool {
         self.resolve_side_panel_frame(self.width).reserved[1]
     }
