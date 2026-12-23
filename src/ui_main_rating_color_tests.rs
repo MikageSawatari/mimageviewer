@@ -209,6 +209,16 @@ fn content_category_fixture(buckets: &[Option<usize>]) -> AppTestEnvForTest {
     app.seed_content_categories_for_test(buckets);
     app.rating_cache.extend([(0, 5), (1, 5), (2, 3)]);
     app.settings.content_category_filter = [true, true, false, false, false];
+    app.settings.save();
+    let saved = crate::settings_db::SettingsDb::open(app.tmp.path())
+        .unwrap()
+        .load_into_settings()
+        .unwrap();
+    assert_eq!(
+        saved.content_category_filter,
+        app.settings.content_category_filter
+    );
+    assert_ne!(saved.content_category_filter, [true; 5]);
     app.auto_tag_listing_filter_changed();
     app
 }
@@ -246,6 +256,12 @@ fn content_category_clear_all_category_only() {
 fn content_category_clear_all_empty_selection() {
     let mut app = content_category_fixture(&[Some(1), Some(2), Some(1)]);
     app.settings.content_category_filter = [false; 5];
+    app.settings.save();
+    let saved = crate::settings_db::SettingsDb::open(app.tmp.path())
+        .unwrap()
+        .load_into_settings()
+        .unwrap();
+    assert_eq!(saved.content_category_filter, [false; 5]);
     app.auto_tag_listing_filter_changed();
     assert!(app.visible_indices.is_empty());
     let mut harness = filter_bar_harness(app, FilterBar::Facet);
@@ -316,6 +332,79 @@ fn content_category_clear_all_book_keeps_saved_selection() {
             harness.state().app.settings.content_category_filter,
             selection
         );
+    }
+}
+
+#[test]
+fn content_category_clear_all_bookmark_duplicate_rows_keep_selection_and_shift_anchor() {
+    use crate::bookmark_browser::{BookmarkBrowserRow, BookmarkRowSource, MediaFilter};
+    for selected in [0, 1] {
+        let mut app = setup_app_for_test();
+        let root = app.tmp.path().to_path_buf();
+        let video = root.join("same.mp4");
+        let audio = root.join("other.mp3");
+        app.current_folder = Some(root);
+        app.items = vec![
+            GridItem::Video(video.clone()),
+            GridItem::Video(video.clone()),
+            GridItem::Video(video),
+            GridItem::Audio(audio),
+        ];
+        app.seed_content_categories_for_test(&[None; 4]);
+        app.bookmark_browser_rows = app
+            .items
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| {
+                let (path, is_audio) = match item {
+                    GridItem::Video(path) => (path.clone(), false),
+                    GridItem::Audio(path) => (path.clone(), true),
+                    _ => unreachable!(),
+                };
+                BookmarkBrowserRow {
+                    source: BookmarkRowSource::Media {
+                        id: idx as i64 + 1,
+                        path,
+                        pts_secs: (idx + 1) as f64 * 10.0,
+                        title: None,
+                        is_audio,
+                    },
+                    item: item.clone(),
+                    relative_page_provenance: None,
+                    image_meta: None,
+                    marker_thumbnail: None,
+                    created_at_ms: idx as i64,
+                    missing: false,
+                }
+            })
+            .collect();
+        app.items_are_bookmark_view = true;
+        app.bookmark_media_filter = MediaFilter::Video;
+        app.settings.content_category_filter = [true, false, false, false, false];
+        app.auto_tag_listing_filter_changed();
+        assert_eq!(app.visible_indices, vec![0, 1, 2]);
+        let shift = 1 - selected;
+        app.selected = Some(selected);
+        app.grid_click_selection_anchor = Some(crate::app::GridClickSelectionAnchor::new(
+            shift,
+            app.items_generation,
+        ));
+        let mut harness = filter_bar_harness(app, FilterBar::Facet);
+        assert!(harness.query_by_label("区分:未判定").is_some());
+        click_in_single_pass_steps(&mut harness, "全解除");
+        let app = &harness.state().app;
+        assert_eq!(app.selected, Some(selected));
+        assert_eq!(
+            app.grid_click_selection_anchor
+                .and_then(|anchor| anchor.index_for_generation(app.items_generation)),
+            Some(shift)
+        );
+        assert_eq!(app.visible_indices, vec![0, 1, 2, 3]);
+        assert_eq!(app.bookmark_media_filter, MediaFilter::All);
+        assert_eq!(app.settings.content_category_filter, [true; 5]);
+        harness.step();
+        assert!(harness.query_by_label("全解除").is_none());
+        assert!(harness.query_by_label("区分:未判定").is_none());
     }
 }
 

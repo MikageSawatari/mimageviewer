@@ -321,6 +321,26 @@ fn rating_origin_survives_two_edits_and_items_reorder() {
 }
 
 #[test]
+fn duplicate_keys_keep_selected_shift_anchor_and_open_page_on_their_rows() {
+    for selected in [0, 1] {
+        let mut app = images(&["same", "same", "same", "other"]);
+        let shift = 1 - selected;
+        app.selected = Some(selected);
+        app.fullscreen_idx = Some(shift);
+        app.grid_click_selection_anchor =
+            Some(GridClickSelectionAnchor::new(shift, app.items_generation));
+        assert_eq!(key(&app, 0), key(&app, 2));
+        app.visible_indices = vec![0, 1, 2];
+        let old = app.capture_rating_membership_for_filter_change();
+        app.visible_indices = vec![0, 1, 2, 3];
+        app.adopt_rating_membership(old, RatingAdoptionIntent::Reconcile);
+        assert_eq!(app.selected, Some(selected));
+        assert_eq!(anchor(&app), Some(shift));
+        assert_eq!(app.fullscreen_idx, Some(shift));
+    }
+}
+
+#[test]
 fn identity_keep_remaps_distinct_shift_anchor_without_navigation_in_both_grid_modes() {
     for mode in [
         crate::settings::GridViewMode::Thumbnail,
