@@ -3637,12 +3637,8 @@ pub(super) fn draw_native_center_status(
             .max(132.0)
             .min((overlay_height_points - 48.0).max(132.0))
     } else {
-        // One or two 20pt rows retain the existing 62pt box.
-        if title_galley.rows.len() <= 2 {
-            62.0
-        } else {
-            title_galley.size().y + 12.0
-        }
+        // One row retains the 62pt box; row heights depend on the font.
+        (title_galley.size().y + 12.0).max(62.0)
     };
     // T28: decide once during paint; the HUD region uses this returned rectangle.
     let rect = egui::Rect::from_center_size(
