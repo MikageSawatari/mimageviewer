@@ -8873,14 +8873,21 @@ impl MusicViewFrameUiState {
         right_open_state: crate::ui_helpers::MetadataPanelOpenState,
         modal_open: bool,
         right_locked: bool,
+        left_locked: bool,
     ) -> Self {
         Self {
-            left_panel_visible: music_left_panel_visible_from_inputs(
-                mode,
-                left_hover_active,
-                left_open_state,
-                modal_open,
-            ),
+            left_panel_visible: crate::ui_helpers::resolve_left_panel_presentation(
+                !modal_open,
+                left_locked,
+                false,
+                true,
+                music_left_panel_visible_from_inputs(
+                    mode,
+                    left_hover_active,
+                    left_open_state,
+                    modal_open,
+                ),
+            ) != crate::ui_helpers::LeftPanelPresentation::Hidden,
             right_panel_visible: music_right_panel_visible_from_inputs(
                 mode,
                 right_hover_active,
@@ -22427,13 +22434,19 @@ pub fn draw_music_panel_reach_snapshot_fixture(
         left_panel_open,
         right_panel_open,
         false,
+        false,
     );
 }
 
 /// Visual-only music layout fixture sharing production HUD and reserved-band geometry.
 #[doc(hidden)]
 pub fn draw_music_locked_panel_snapshot_fixture(ui: &mut egui::Ui) {
-    draw_music_layout_snapshot_fixture(ui, false, false, true, true);
+    draw_music_layout_snapshot_fixture(ui, false, false, true, true, false);
+}
+
+#[doc(hidden)]
+pub fn draw_music_left_lock_snapshot_fixture(ui: &mut egui::Ui, both: bool) {
+    draw_music_layout_snapshot_fixture(ui, false, false, both, both, true);
 }
 
 fn draw_music_layout_snapshot_fixture(
@@ -22442,15 +22455,18 @@ fn draw_music_layout_snapshot_fixture(
     left_panel_open: bool,
     right_panel_open: bool,
     right_panel_locked: bool,
+    left_panel_locked: bool,
 ) {
     let full_rect = ui.max_rect();
-    let reserved = if right_panel_locked {
-        crate::ui_music_panels::MUSIC_RIGHT_PANEL_WIDTH.min(full_rect.width() * 0.5)
-    } else {
-        0.0
-    };
-    let content_rect =
-        egui::Rect::from_min_max(full_rect.min, full_rect.max - egui::vec2(reserved, 0.0));
+    let reserve = crate::ui_helpers::side_panel_reserve(
+        full_rect.width(),
+        crate::ui_music_panels::MUSIC_LEFT_PANEL_WIDTH,
+        crate::ui_music_panels::MUSIC_RIGHT_PANEL_WIDTH,
+        [left_panel_locked, right_panel_locked],
+    );
+    let reserved = reserve.right;
+    let content_rect = reserve.media_rect(full_rect);
+    let left_panel_open = left_panel_open || reserve.left > 0.0;
     let painter = ui.painter();
     painter.rect_filled(full_rect, 0.0, crate::ui_music_timeline::MUSIC_VIEW_BG);
     let [top_rect, hud_rect] = music_hud_rects(full_rect);
@@ -22481,6 +22497,12 @@ fn draw_music_layout_snapshot_fixture(
             ),
         );
         painter.rect_filled(panel_rect, 0.0, egui::Color32::from_rgb(30, 30, 34));
+        draw_icons::draw_seek_lock_icon(
+            painter,
+            panel_rect.right_top() + egui::vec2(-18.0, 18.0),
+            8.0,
+            left_panel_locked,
+        );
         painter.text(
             panel_rect.left_top() + egui::vec2(16.0, 16.0),
             egui::Align2::LEFT_TOP,
@@ -22490,7 +22512,10 @@ fn draw_music_layout_snapshot_fixture(
         );
     }
     if right_panel_locked {
-        let (_, right, width) = music_right_panel_band(content_rect, reserved);
+        let (_, right, width) = music_right_panel_band(
+            egui::Rect::from_min_max(full_rect.min, full_rect.max - egui::vec2(reserved, 0.0)),
+            reserved,
+        );
         let panel = egui::Rect::from_min_max(
             egui::pos2(right - width, top_rect.bottom()),
             egui::pos2(right, hud_rect.top()),
@@ -24194,6 +24219,7 @@ impl App {
         touch_observed: bool,
         left_panel_visible: bool,
         right_panel_visible: bool,
+        left_locked: bool,
     ) {
         if !enabled {
             return;
@@ -24207,7 +24233,11 @@ impl App {
         // A sticky touch observation is not an input-mode switch: mouse callouts must keep
         // working. Suppress a callout only on the same edge as a positive handle rect, where
         // drawing both hit targets would let one mouse click open and toggle the panel.
-        let callout_enabled_edges = music_panel_callout_edges_without_touch_handles(handle_rects);
+        let mut callout_enabled_edges =
+            music_panel_callout_edges_without_touch_handles(handle_rects);
+        if left_locked {
+            callout_enabled_edges[0] = false;
+        }
         if touch_observed {
             let mut left = None;
             let mut right = None;
@@ -27692,7 +27722,7 @@ impl App {
         still_info_panel_lock_effective(
             true,
             StillInfoPanelLockInputs {
-                is_video,
+                is_video: is_video && !self.fs_music_view_active(fs_idx),
                 video_tile_active: self.video_tile_mode_running(),
                 local_adjust_active: self.local_adjust_mode,
                 sns_split_active: self.sns_split.is_some(),
@@ -38517,7 +38547,10 @@ impl App {
             self.deactivate_compare_view();
             self.show_feedback_toast("[比較: Normal]".to_string());
         } else if self.fs_exclusive_view_active(fs_idx).is_none()
-            && self.close_click_side_panels_with_left_transient(adjustment_open_before_escape)
+            && self.close_click_side_panels_with_presentations(
+                adjustment_open_before_escape,
+                self.music_side_panel_reserve(full_rect, fs_idx).left == 0.0,
+            )
         {
             // ClickToShow の明示オープンは Esc で先に閉じる。
             if adjustment_open_before_escape {
@@ -45448,12 +45481,15 @@ impl App {
             && (self.music_bookmark_modal_open()
                 || panel_fs_idx.is_some_and(|idx| self.music_normalize_modal_active(idx)));
         let music_left_panel_visible = music_view_active
-            && music_left_panel_visible_from_inputs(
-                self.settings.fullscreen_side_panel_mode,
-                self.music_left_panel_active,
-                self.music_left_panel_open,
-                music_modal_open,
-            );
+            && !music_modal_open
+            && (panel_fs_idx
+                .is_some_and(|idx| self.music_side_panel_reserve(full_rect, idx).left > 0.0)
+                || music_left_panel_visible_from_inputs(
+                    self.settings.fullscreen_side_panel_mode,
+                    self.music_left_panel_active,
+                    self.music_left_panel_open,
+                    music_modal_open,
+                ));
         let music_right_panel_visible = music_view_active
             && music_right_panel_visible_from_inputs(
                 self.settings.fullscreen_side_panel_mode,
@@ -68372,9 +68408,51 @@ impl App {
     /// headless `VideoPlayer` が音声を再生し、ここでは egui で「音楽アイコン + ファイル名 +
     /// 再生位置/長さ + シークバー + 再生/一時停止ボタン」を描く。タイムライン波形 /
     /// スペクトラム / 左右パネルの作り込みは Inc 3b / Inc 5。native presenter は使わない (D3)。
-    /// `full_rect` owns HUD drawing and input; `content_rect` owns the reserved central content.
-    /// `reserved_info_panel_w` is the width actually removed by `fullscreen_media_rect`.
-    /// It is zero when the effective info lock is off; never infer it from the shrunken content.
+    /// Resolve music bands from the original viewport, including video in audio mode.
+    /// Modals retain these bands; decode errors draw neither panel nor reservation.
+    pub(crate) fn music_side_panel_reserve(
+        &self,
+        full: egui::Rect,
+        fs_idx: usize,
+    ) -> crate::ui_helpers::SidePanelReserve {
+        if self.fs_cache.get(&fs_idx).is_some_and(|entry| {
+            matches!(entry,
+            FsCacheEntry::Video { player, .. } if player.error().is_some())
+        }) {
+            return crate::ui_helpers::SidePanelReserve::default();
+        }
+        let right = if self.still_info_panel_lock_effective_for_idx(
+            fs_idx,
+            matches!(self.items.get(fs_idx), Some(GridItem::Video(_))),
+        ) {
+            crate::ui_music_panels::MUSIC_RIGHT_PANEL_WIDTH.min(full.width() * 0.5)
+        } else {
+            0.0
+        };
+        self.music_side_panel_reserve_with_right(full, right)
+    }
+
+    fn music_side_panel_reserve_with_right(
+        &self,
+        full: egui::Rect,
+        right: f32,
+    ) -> crate::ui_helpers::SidePanelReserve {
+        let suppressed = self.viewer_chrome_surface().is_f11_fullscreen()
+            && self.settings.fullscreen_chrome_suppression.info;
+        crate::ui_helpers::SidePanelReserve {
+            left: if self.fs_info_panel.left_locked && !suppressed {
+                crate::ui_helpers::left_panel_reserved_width(
+                    full.width(),
+                    crate::ui_music_panels::MUSIC_LEFT_PANEL_WIDTH,
+                    right,
+                )
+            } else {
+                0.0
+            },
+            right,
+        }
+    }
+
     pub(crate) fn draw_fs_music_view(
         &mut self,
         ui: &mut egui::Ui,
@@ -68508,6 +68586,13 @@ impl App {
         // shrink for a locked right panel; unlocked side panels overlay the middle band.
         // 上バー高さは動画 native 上バー (draw_top_bar_background = 54px) に合わせる。これで
         // 音楽ビューと VST 画面 (native シェル) でボタン / タイトルの縦位置が揃う (ユーザー要望)。
+        // Resolve both bands from the viewport; modal overlays retain these reservations.
+        let reserve = self.music_side_panel_reserve_with_right(full_rect, reserved_info_panel_w);
+        let content_rect = reserve.media_rect(full_rect);
+        let painter = ui.painter_at(content_rect);
+        let right = reserve.right;
+        let left_locked = reserve.left > 0.0;
+
         let hud_top = hud_rect.top();
         let panel_band_top = top_rect.bottom();
         let panel_band_bottom = hud_top;
@@ -68577,8 +68662,10 @@ impl App {
         // 固定中は `fullscreen_media_rect` が既に右を空けている。パネルはその**空けた帯**へ
         // 置くので、右端は縮める前の位置に戻す。縮んだ `content_rect` の右端に置くと、確保した帯が
         // そのまま空白として残る (backlog §1.158)。
-        let (panel_reserved_w, panel_right_edge, right_w) =
-            music_right_panel_band(content_rect, reserved_info_panel_w);
+        let (panel_reserved_w, panel_right_edge, right_w) = music_right_panel_band(
+            egui::Rect::from_min_max(full_rect.min, full_rect.max - egui::vec2(right, 0.0)),
+            right,
+        );
         // 改名 / 一括登録の中央モーダル、または再生前ノーマライズスキャンのモーダルを開いて
         // いる間は端ホバーのパネルを出さず、timeline seek も抑止し、HUD も非操作にする
         // (背後クリック漏れ防止 + モーダルへ集中、Inc 5c-A / Norm系)。
@@ -68607,12 +68694,13 @@ impl App {
         //  ラッチ state は music_left/right_panel_active。ClickToShow / モーダル中は両方 OFF。
         // ClickToShow の実効表示は左右とも current-file runtime state から解決する。
         let in_band = |p: egui::Pos2| p.y >= panel_band_top && p.y <= panel_band_bottom;
-        let trigger_w = crate::ui_helpers::panel_edge_trigger_px(content_rect.width())
-            .min(content_rect.width().max(0.0));
-        let sustain_margin = crate::ui_helpers::panel_hover_sustain_px(content_rect.width());
+        let panel_hover_width = full_rect.width() - right;
+        let trigger_w = crate::ui_helpers::panel_edge_trigger_px(panel_hover_width)
+            .min(panel_hover_width.max(0.0));
+        let sustain_margin = crate::ui_helpers::panel_hover_sustain_px(panel_hover_width);
         let left_panel_rect = egui::Rect::from_min_max(
-            egui::pos2(content_rect.left(), panel_band_top),
-            egui::pos2(content_rect.left() + left_w, panel_band_bottom),
+            egui::pos2(full_rect.left(), panel_band_top),
+            egui::pos2(full_rect.left() + left_w, panel_band_bottom),
         );
         let right_panel_rect = egui::Rect::from_min_max(
             egui::pos2(panel_right_edge - right_w, panel_band_top),
@@ -68620,8 +68708,8 @@ impl App {
         );
         let side_panel_mode = self.settings.fullscreen_side_panel_mode.normalized();
         if side_panel_mode == crate::settings::FsSidePanelMode::Hover && !music_modal_open {
-            let left_open = panel_hover_pos
-                .is_some_and(|p| p.x <= content_rect.left() + trigger_w && in_band(p));
+            let left_open =
+                panel_hover_pos.is_some_and(|p| p.x <= full_rect.left() + trigger_w && in_band(p));
             let right_open =
                 panel_hover_pos.is_some_and(|p| p.x >= panel_right_edge - trigger_w && in_band(p));
             let left_sustain = self.music_left_panel_active
@@ -68644,6 +68732,7 @@ impl App {
             self.fs_info_panel.open,
             music_modal_open,
             panel_reserved_w > 0.0,
+            left_locked,
         );
         let left_hover = frame_ui.left_panel_visible;
         let right_hover = frame_ui.right_panel_visible;
@@ -69007,13 +69096,20 @@ impl App {
         // は開いている間常に描く (draw_music_bookmark_ui 内で分岐)。動画のジャンプ/ブックマーク
         // パネルと同一コードを共有 (Inc 5c-A)。
         // パネル矩形は上のホバー判定で使ったものを再利用する (発火/維持と描画のずれ防止)。
-        self.draw_music_bookmark_ui(ctx, left_panel_rect, full_rect, fs_idx, left_hover);
+        self.draw_music_bookmark_ui(
+            ctx,
+            left_panel_rect,
+            full_rect,
+            fs_idx,
+            left_hover,
+            left_locked,
+        );
         if right_hover {
             self.draw_fs_music_right_panel(ui, ctx, right_panel_rect, fs_idx);
         }
         self.draw_music_panel_callouts(
             ctx,
-            content_rect,
+            egui::Rect::from_min_max(full_rect.min, full_rect.max - egui::vec2(right, 0.0)),
             panel_band_top,
             panel_band_bottom,
             fs_idx,
@@ -69021,6 +69117,7 @@ impl App {
             touch_observed,
             left_hover,
             right_hover,
+            left_locked,
         );
 
         // 上情報バー (常時): ファイル名 (左) + Row ステッパー (中央、timeline 時) +
@@ -69144,6 +69241,7 @@ mod music_full_width_hud_tests {
     use super::*;
 
     include!("ui_fullscreen/music_click_1211_tests.rs");
+    include!("ui_fullscreen/music_left_lock_1148_tests.rs");
 
     #[test]
     fn playback_overflow_music_real_more_mouse_touch_child_and_resize() {
@@ -92529,6 +92627,7 @@ mod tests {
             Closed,
             false,
             false,
+            false,
         );
         assert!(!idle.blocks_cursor_auto_hide());
 
@@ -92538,6 +92637,7 @@ mod tests {
             false,
             Closed,
             Closed,
+            false,
             false,
             false,
         );
@@ -92552,6 +92652,7 @@ mod tests {
             ByPointer,
             false,
             false,
+            false,
         );
         assert!(click_right.right_panel_visible);
         assert!(click_right.blocks_cursor_auto_hide());
@@ -92563,6 +92664,7 @@ mod tests {
             Closed,
             Closed,
             true,
+            false,
             false,
         );
         assert!(!modal.left_panel_visible);

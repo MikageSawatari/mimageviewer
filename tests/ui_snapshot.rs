@@ -7459,3 +7459,36 @@ fn help_ask_chat_small_screen() {
     assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0,614.0)).contains_rect(input));
     h.snapshot("help_ask_chat_small_screen");
 }
+
+#[test]
+fn music_left_panel_lock_only_dark() {
+    snapshot_with_theme_at_size(
+        "music_left_panel_lock_only_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(1280.0, 720.0),
+        None,
+        |ui| mimageviewer::draw_music_left_lock_snapshot_fixture(ui, false),
+    );
+}
+
+#[test]
+fn music_left_panel_lock_both_dark() {
+    snapshot_with_theme_at_size(
+        "music_left_panel_lock_both_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(1280.0, 720.0),
+        None,
+        |ui| mimageviewer::draw_music_left_lock_snapshot_fixture(ui, true),
+    );
+}
+
+#[test]
+fn music_left_panel_lock_narrow_dark() {
+    snapshot_with_theme_at_size(
+        "music_left_panel_lock_narrow_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(800.0, 600.0),
+        None,
+        |ui| mimageviewer::draw_music_left_lock_snapshot_fixture(ui, true),
+    );
+}

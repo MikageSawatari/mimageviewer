@@ -1056,6 +1056,31 @@ pub(crate) fn left_panel_reserved_width(
     }
 }
 
+/// Shared point widths for the native video panels.
+pub(crate) const VIDEO_LEFT_PANEL_WIDTH: f32 = 320.0;
+pub(crate) const VIDEO_RIGHT_PANEL_WIDTH: f32 = 430.0;
+
+pub(crate) fn side_panel_reserve(
+    full_width: f32,
+    left_width: f32,
+    right_width: f32,
+    locked: [bool; 2],
+) -> SidePanelReserve {
+    let right = if locked[1] {
+        right_width.min(full_width.max(0.0) * 0.5)
+    } else {
+        0.0
+    };
+    SidePanelReserve {
+        left: if locked[0] {
+            left_panel_reserved_width(full_width, left_width, right)
+        } else {
+            0.0
+        },
+        right,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct SidePanelReserve {
     pub(crate) left: f32,

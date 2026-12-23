@@ -208,6 +208,15 @@ Remote の音声 decoder は対象3 demuxerの開始時だけ、`InvalidData` �
 
 ## 採用アーキテクチャ: native presenter (独立 HWND + D3D11 swap chain) 必須
 
+§1.1148 の左欄固定は `NativeChromePolicy.left_locked` を viewer context から投影し、
+`ToggleLeftPanelLock` の往復で変更する。左欄の一時表示は presenter が所有し、解除時だけ
+操作元に応じて復元する。幅は `ui_helpers::side_panel_reserve` を共有し、
+`VideoVisualLayout.side_panels_reserved` から映像・入力・プレビューの左原点と幅へ反映する。
+描画後にプレビュー状態が変わっても、左欄の予約と HUD 入力範囲は描画済みの可視性を使う。
+シークストリップ中の呼び出し口はストリップ上端までに収める。
+音楽の中央領域も左右予約に対応し、動画の音声モードを動画の予約禁止より先に判定する。
+実装に対する自動検証・実機確認は未実施。正本は [左欄固定の設計](fullscreen-left-panel-lock-plan.md) §5・6・12。
+
 §1.1046 (実装済み・統括のテストとレビュー待ち): 次の書庫の直接読み判定・変換結果は、
 `render_update_before_frame` の `service_archive_convert` で回収・採用し、native backdrop の
 早期 return に依存させない。EPUB/PDF の文書ダイアログは静止画全画面 callback に描く既存経路があるが、

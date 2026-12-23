@@ -103563,12 +103563,19 @@ impl App {
 
     #[cfg(test)]
     pub(crate) fn close_click_side_panels(&mut self) -> bool {
-        self.close_click_side_panels_with_left_transient(self.still_adjustment_is_transient())
+        let music_transient = !(self.fs_info_panel.left_locked
+            && !(self.viewer_chrome_surface().is_f11_fullscreen()
+                && self.settings.fullscreen_chrome_suppression.info));
+        self.close_click_side_panels_with_presentations(
+            self.still_adjustment_is_transient(),
+            music_transient,
+        )
     }
 
-    pub(crate) fn close_click_side_panels_with_left_transient(
+    pub(crate) fn close_click_side_panels_with_presentations(
         &mut self,
         left_transient: bool,
+        music_transient: bool,
     ) -> bool {
         if self.settings.fullscreen_side_panel_mode.normalized()
             != crate::settings::FsSidePanelMode::ClickToShow
@@ -103579,6 +103586,7 @@ impl App {
         let close_music_left = self
             .fullscreen_idx
             .is_some_and(|idx| self.fs_music_view_active(idx))
+            && music_transient
             && self.music_left_panel_open.is_open();
         let close_left = left_transient && self.adjustment_mode.is_open();
         let closed = close_left || close_music_left || close_right;

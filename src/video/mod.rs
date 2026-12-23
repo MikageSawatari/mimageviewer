@@ -665,6 +665,7 @@ pub struct NativeChromePolicy {
     pub side_panel_mode: crate::settings::FsSidePanelMode,
     pub(crate) info_open: crate::ui_helpers::MetadataPanelOpenState,
     pub info_locked: bool,
+    pub left_locked: bool,
     pub suppression: crate::settings::FullscreenChromeSuppression,
     pub notification_duration: crate::settings::NotificationDuration,
 }
@@ -1279,6 +1280,7 @@ pub enum NativeVideoOutputEvent {
     ToggleClickInfoOpen,
     CloseInfoPanel,
     ToggleInfoPanelLock,
+    ToggleLeftPanelLock,
     OpenTouchInfoPanel,
     DismissTouchSidePanels,
     ToggleVst3Gui,
@@ -5919,6 +5921,7 @@ fn send_native_overlay_command(
         },
         Command::ToggleClickInfoOpen => NativeVideoOutputEvent::ToggleClickInfoOpen,
         Command::CloseInfoPanel => NativeVideoOutputEvent::CloseInfoPanel,
+        Command::ToggleLeftPanelLock => NativeVideoOutputEvent::ToggleLeftPanelLock,
         Command::ToggleInfoPanelLock => NativeVideoOutputEvent::ToggleInfoPanelLock,
         Command::OpenTouchInfoPanel => NativeVideoOutputEvent::OpenTouchInfoPanel,
         Command::DismissTouchSidePanels => NativeVideoOutputEvent::DismissTouchSidePanels,
@@ -10620,6 +10623,9 @@ fn run_native_video_output(
                                 }
                                 crate::video::native_presenter::NativeOverlayCommand::CloseInfoPanel => {
                                     send_native_output_event(&ui_event_tx, event_epoch, NativeVideoOutputEvent::CloseInfoPanel);
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::ToggleLeftPanelLock => {
+                                    send_native_output_event(&ui_event_tx, event_epoch, NativeVideoOutputEvent::ToggleLeftPanelLock);
                                 }
                                 crate::video::native_presenter::NativeOverlayCommand::ToggleInfoPanelLock => {
                                     send_native_output_event(
