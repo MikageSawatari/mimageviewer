@@ -4,6 +4,7 @@ use egui_kittest::kittest::Queryable;
 #[test]
 fn footer_tab_order_visits_each_visible_button_once() {
     let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
         .with_size(egui::vec2(600.0, 400.0))
         .build_ui_state(
             |ui, ids: &mut Vec<egui::Id>| {

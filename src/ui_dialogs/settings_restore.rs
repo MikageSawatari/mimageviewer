@@ -3331,6 +3331,10 @@ mod settings_restore_modal_input_tests {
     }
 
     #[test]
+    #[expect(
+        deprecated,
+        reason = "egui-winit still emits ImeEvent::Enabled/Disabled; tests mirror real input"
+    )]
     fn settings_restore_child_keys_require_top_modal_and_respect_ime_and_popup() {
         for variant in 0..6 {
             for mode in 0..3 {
