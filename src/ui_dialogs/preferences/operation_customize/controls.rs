@@ -190,7 +190,7 @@ pub(crate) fn command_filter_controls(
             crate::ime_focus::add_singleline(ui, &mut state.command_filter, None, |edit| {
                 edit.desired_width(220.0).hint_text("操作名 / 説明 / 場所")
             });
-        crate::ui_helpers::set_accessibility_label_with(&search, || "操作を検索".into());
+        crate::ui_helpers::set_accessibility_label_with(&search, || "操作を検索");
         ui.label("キー");
         ui.add(
             egui::TextEdit::singleline(&mut state.command_key_filter)
