@@ -2436,7 +2436,7 @@ impl PdfPasswordOrigin {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct PdfOpenPassword {
     value: String,
     origin: PdfPasswordOrigin,
