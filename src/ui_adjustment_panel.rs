@@ -8908,7 +8908,11 @@ fn draw_left_panel_close_button(ui: &mut egui::Ui, rect: egui::Rect) -> egui::Re
 }
 
 /// The frame's resolved presentation owns the close button, while the glyph shows the raw lock.
-fn left_panel_lock_hint(raw_locked: bool, suppressed: bool, lock_effective: bool) -> String {
+pub(crate) fn left_panel_lock_hint(
+    raw_locked: bool,
+    suppressed: bool,
+    lock_effective: bool,
+) -> String {
     let hint = if raw_locked {
         "固定を解除 (画像へ重ねる一時表示に戻す)"
     } else {

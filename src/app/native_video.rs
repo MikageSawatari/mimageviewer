@@ -5979,6 +5979,7 @@ impl App {
             | Ev::ToggleSeekStripLock { .. }
             | Ev::ToggleClickInfoOpen
             | Ev::CloseInfoPanel
+            | Ev::ToggleLeftPanelLock
             | Ev::ToggleInfoPanelLock
             | Ev::OpenTouchInfoPanel
             | Ev::DismissTouchSidePanels
@@ -6520,6 +6521,7 @@ impl App {
                     | crate::video::NativeVideoOutputEvent::ToggleBarLock { .. }
                     | crate::video::NativeVideoOutputEvent::ToggleClickInfoOpen
                     | crate::video::NativeVideoOutputEvent::CloseInfoPanel
+                    | crate::video::NativeVideoOutputEvent::ToggleLeftPanelLock
                     | crate::video::NativeVideoOutputEvent::ToggleInfoPanelLock
                     | crate::video::NativeVideoOutputEvent::OpenTouchInfoPanel
                     | crate::video::NativeVideoOutputEvent::DismissTouchSidePanels
@@ -7132,6 +7134,11 @@ impl App {
                 crate::ime_focus::record_side_panel_close(ctx, "native_video:explicit_info_close");
                 self.close_fullscreen_info_panel();
                 self.sync_native_video_metadata(fs_idx);
+                self.mark_native_video_hud_activity(ctx);
+            }
+            crate::video::NativeVideoOutputEvent::ToggleLeftPanelLock => {
+                self.fs_info_panel.left_locked = !self.fs_info_panel.left_locked;
+                self.sync_mounted_native_chrome_policy();
                 self.mark_native_video_hud_activity(ctx);
             }
             crate::video::NativeVideoOutputEvent::ToggleInfoPanelLock => {
@@ -10148,6 +10155,7 @@ impl App {
                 side_panel_mode: self.settings.fullscreen_side_panel_mode,
                 info_open: self.fs_info_panel.open,
                 info_locked: self.fs_info_panel.locked,
+                left_locked: self.fs_info_panel.left_locked,
                 suppression: self.settings.fullscreen_chrome_suppression,
                 notification_duration: self.settings.notification_duration,
                 progress_style: self.settings.fullscreen_progress_style.normalized(),
@@ -15491,7 +15499,8 @@ impl App {
                 | Ev::ToggleBarLock { .. }
                 | Ev::ToggleClickInfoOpen
                 | Ev::CloseInfoPanel
-                | Ev::ToggleInfoPanelLock
+                | Ev::ToggleLeftPanelLock
+            | Ev::ToggleInfoPanelLock
                 | Ev::SetVst3PanelVisible { .. }
                 | Ev::SetVst3PanelPos { .. }
                 | Ev::Vst3ShowSlotGui { .. }
