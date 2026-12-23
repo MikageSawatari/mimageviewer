@@ -61,6 +61,23 @@ fn seed(app: &mut App, values: Vec<Option<ListingRow>>) {
     app.main_auto_tag_listing.reader.seed_for_test(stamp, rows);
 }
 
+impl App {
+    /// Install confirmed category rows for real filter-bar rendering tests.
+    #[cfg(test)]
+    pub(crate) fn seed_content_categories_for_test(&mut self, buckets: &[Option<usize>]) {
+        assert_eq!(self.items.len(), buckets.len());
+        let items = self.items.clone();
+        install(self, items);
+        seed(
+            self,
+            buckets
+                .iter()
+                .map(|bucket| bucket.map(|b| row(b, &[])))
+                .collect(),
+        );
+    }
+}
+
 fn images(app: &mut App, root: &Path, count: usize) {
     app.current_folder = Some(root.to_path_buf());
     install(
