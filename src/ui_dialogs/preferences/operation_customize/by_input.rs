@@ -146,7 +146,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                         .id_salt("input_right")
                         .max_height(height - 16.0)
                         .auto_shrink([false, false])
-                        .show(ui, |ui| right(ui, state, blocked))
+                        .show(ui, |ui| right(ui, state, blocked));
                 });
             },
         );
