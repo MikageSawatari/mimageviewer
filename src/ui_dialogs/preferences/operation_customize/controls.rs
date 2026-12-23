@@ -391,7 +391,6 @@ pub(crate) struct OperationOverviewRow {
     pub(crate) target: OperationOverviewTarget,
 }
 
-#[cfg(test)]
 pub(crate) fn assignments_have_values(groups: &[(&str, Vec<String>)]) -> bool {
     groups.iter().any(|(_, values)| !values.is_empty())
 }

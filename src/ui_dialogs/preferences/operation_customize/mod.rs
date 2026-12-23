@@ -220,7 +220,7 @@ pub(crate) fn change_tab(state: &mut PreferencesState, tab: OperationCustomizeTa
 /// One hit target and one selection background for all cells of a row.
 fn table_row(
     ui: &mut egui::Ui,
-    id: impl std::hash::Hash,
+    id: impl std::hash::Hash + std::fmt::Debug,
     name: &str,
     selected: bool,
     stripe: bool,
