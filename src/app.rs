@@ -604,6 +604,8 @@ mod detached_activation;
 pub(crate) mod detached_activation_gesture;
 #[cfg(windows)]
 mod detached_close;
+pub(crate) mod rename_stale_destination;
+mod rename_tags;
 #[cfg(windows)]
 use browser_presentation::DetachedWindowSeed;
 #[cfg(all(test, windows))]
@@ -49918,7 +49920,7 @@ impl App {
             && (self.settings.sidecar_backup_enabled || self.settings.tag_sidecar_backup_enabled);
         if !detached_physical && !sidecar_restore_candidate {
             self.flush_all_sidecars();
-            self.sidecars.clear();
+            self.retain_rename_sidecars();
         }
         if crate::perf::is_enabled() {
             crate::perf::event(
@@ -55370,11 +55372,50 @@ impl App {
         &mut self,
         removed: &[std::path::PathBuf],
     ) {
+        self.purge_video_resume_positions_for_rename_scope(removed, true, false);
+    }
+
+    fn purge_video_resume_positions_for_rename_destination(
+        &mut self,
+        removed: &[PathBuf],
+        include_shared: bool,
+    ) {
+        self.purge_video_resume_positions_for_rename_scope(removed, include_shared, true);
+    }
+
+    fn purge_video_resume_positions_for_rename_scope(
+        &mut self,
+        removed: &[PathBuf],
+        include_shared: bool,
+        file_only: bool,
+    ) {
         if removed.is_empty() {
             return;
         }
-        self.book_resume_meters.remove_scopes(removed);
-        let matches_key = removed_path_key_matcher(removed);
+        if include_shared {
+            if file_only {
+                self.book_resume_meters.remove_file_scopes(removed);
+            } else {
+                self.book_resume_meters.remove_scopes(removed);
+            }
+        }
+        let tree_matches = removed_path_key_matcher(removed);
+        let roots: Vec<_> = removed
+            .iter()
+            .map(|path| crate::adjustment_db::normalize_path(path))
+            .collect();
+        let matches_key = |key: &str| {
+            if file_only {
+                roots.iter().any(|root| {
+                    key == root
+                        || key
+                            .strip_prefix(root)
+                            .is_some_and(|tail| tail.starts_with("::"))
+                })
+            } else {
+                tree_matches(key)
+            }
+        };
         self.settings
             .video_resume_positions
             .retain(|key, _| !matches_key(key));
@@ -55433,7 +55474,50 @@ impl App {
         removed: &[std::path::PathBuf],
         purged_pdf_password_paths: &[std::path::PathBuf],
     ) {
-        let matches_key = removed_path_key_matcher(removed);
+        self.purge_shared_metadata_for_rename_scope(
+            removed,
+            purged_pdf_password_paths,
+            true,
+            true,
+            false,
+        );
+    }
+
+    fn purge_shared_metadata_for_rename_destination(
+        &mut self,
+        removed: &[PathBuf],
+        include_shared: bool,
+    ) {
+        // Exact and virtual sidecar roots were parked before this boundary. Never purge
+        // slash descendants belonging to an older directory with the same name.
+        self.purge_shared_metadata_for_rename_scope(removed, &[], include_shared, false, true);
+    }
+
+    fn purge_shared_metadata_for_rename_scope(
+        &mut self,
+        removed: &[PathBuf],
+        purged_pdf_password_paths: &[PathBuf],
+        include_shared: bool,
+        sidecars: bool,
+        file_only: bool,
+    ) {
+        let tree_matches = removed_path_key_matcher(removed);
+        let roots: Vec<_> = removed
+            .iter()
+            .map(|path| crate::adjustment_db::normalize_path(path))
+            .collect();
+        let matches_key = |key: &str| {
+            if file_only {
+                roots.iter().any(|root| {
+                    key == root
+                        || key
+                            .strip_prefix(root)
+                            .is_some_and(|tail| tail.starts_with("::"))
+                })
+            } else {
+                tree_matches(key)
+            }
+        };
         self.invalidate_rating_counts_cache();
         self.reset_folder_rating_counts();
         self.rating_session_writes
@@ -55461,14 +55545,19 @@ impl App {
             .collect::<Vec<_>>();
         self.update_rotation_page_owner(removed_rotations);
 
-        if self
-            .last_book_resume
-            .as_ref()
-            .is_some_and(|(key, _, _, _)| {
-                removed
-                    .iter()
-                    .any(|path| key.matches_source_family(path, true))
-            })
+        if include_shared
+            && self
+                .last_book_resume
+                .as_ref()
+                .is_some_and(|(key, _, _, _)| {
+                    removed.iter().any(|path| {
+                        if file_only {
+                            key.matches_file_family(path)
+                        } else {
+                            key.matches_source_family(path, true)
+                        }
+                    })
+                })
         {
             self.last_book_resume = None;
         }
@@ -55485,9 +55574,13 @@ impl App {
             self.pdf_passwords.remove(path);
         }
         self.refresh_similar_index_password_config();
-        self.purge_loaded_sidecar_roots(removed);
-        self.sidecars
-            .retain(|folder, _| !matches_key(&crate::adjustment_db::normalize_path(folder)));
+        if sidecars {
+            self.purge_loaded_sidecar_roots(removed);
+        }
+        if !file_only {
+            self.sidecars
+                .retain(|folder, _| !matches_key(&crate::adjustment_db::normalize_path(folder)));
+        }
         self.invalidate_tag_apply_suggestions();
     }
 
@@ -57776,7 +57869,10 @@ impl App {
                         // ★ / タグの path-keyed 表示キャッシュはグローバルに引き直す (安全)。
                         self.rating_cache.clear();
                         self.invalidate_rating_counts_cache();
-                        self.clear_tags_cache();
+                        self.refresh_tags_cache_after_rename(Some(&[
+                            mapping.old_path.clone(),
+                            mapping.new_path.clone(),
+                        ]));
                         // rename 直後の folder reload が DB migration より先に完了すると、
                         // 新 key で preview miss した raw thumbnail が Loaded のまま残る。
                         // 移行対象の preview identity を持つセルだけ Evicted に戻し、移行済み
@@ -57919,7 +58015,7 @@ impl App {
             {
                 self.rename_rehydrate_main_deferred = true;
             } else {
-                self.rehydrate_mounted_context_after_rename();
+                self.rehydrate_mounted_context_after_rename_scoped(Some(&removed));
             }
         }
 
@@ -57935,7 +58031,7 @@ impl App {
             });
             if active_matches {
                 self.with_active_viewer_context(|app| {
-                    app.rehydrate_mounted_context_after_rename();
+                    app.rehydrate_mounted_context_after_rename_scoped(Some(&removed));
                 });
             }
             let window_ids: Vec<u64> = self
@@ -57956,7 +58052,7 @@ impl App {
                 .collect();
             for window_id in window_ids {
                 self.with_window_viewer_context(window_id, |app| {
-                    app.rehydrate_mounted_context_after_rename();
+                    app.rehydrate_mounted_context_after_rename_scoped(Some(&removed));
                 })
                 .unwrap_or_else(|error| {
                     panic!("rename rehydrate context {window_id} failed to mount: {error:?}")
@@ -57969,6 +58065,11 @@ impl App {
     /// 再構築する。`rehydrate_page_edit_state_for_current_items` は移行後の DB を読むので
     /// 値は正しくなる。
     fn rehydrate_mounted_context_after_rename(&mut self) {
+        self.rehydrate_mounted_context_after_rename_scoped(None);
+    }
+
+    fn rehydrate_mounted_context_after_rename_scoped(&mut self, scopes: Option<&[PathBuf]>) {
+        self.refresh_tags_cache_after_rename(scopes);
         let Some(folder) = self.current_folder.clone() else {
             return;
         };
@@ -57979,7 +58080,6 @@ impl App {
         }
         self.rating_cache.clear();
         self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
-        self.clear_tags_cache();
     }
 
     /// rename DB migration より先に raw thumbnail が着地した場合の対象限定 refresh。

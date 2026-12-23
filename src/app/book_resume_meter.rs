@@ -11,7 +11,7 @@ use crate::keymap::KeyAction;
 #[derive(Clone)]
 enum Delta {
     Record(String, Option<ReadingMeterValue>),
-    RemoveScopes(Vec<PathBuf>),
+    RemoveScopes(Vec<PathBuf>, bool),
     RemoveConvertedRoots(HashSet<String>),
     Clear,
 }
@@ -22,11 +22,15 @@ impl Delta {
             Self::Record(key, value) => {
                 rows.insert(key.clone(), *value);
             }
-            Self::RemoveScopes(scopes) => rows.retain(|key, _| {
+            Self::RemoveScopes(scopes, tree) => rows.retain(|key, _| {
                 !BookResumeKey::from_storage_key(key).is_ok_and(|key| {
-                    scopes
-                        .iter()
-                        .any(|scope| key.matches_source_family(scope, true))
+                    scopes.iter().any(|scope| {
+                        if *tree {
+                            key.matches_source_family(scope, true)
+                        } else {
+                            key.matches_file_family(scope)
+                        }
+                    })
                 })
             }),
             Self::RemoveConvertedRoots(roots) => {
@@ -109,7 +113,12 @@ impl BookResumeMeters {
     }
 
     pub(crate) fn remove_scopes(&mut self, paths: &[PathBuf]) {
-        self.update(Delta::RemoveScopes(paths.to_vec()));
+        self.update(Delta::RemoveScopes(paths.to_vec(), true));
+        self.keys.clear();
+    }
+
+    pub(crate) fn remove_file_scopes(&mut self, paths: &[PathBuf]) {
+        self.update(Delta::RemoveScopes(paths.to_vec(), false));
         self.keys.clear();
     }
 

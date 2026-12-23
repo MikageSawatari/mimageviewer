@@ -10,8 +10,42 @@ use crate::native_name_dialog::{NameInputRequest, NamePromptOutcome};
 
 pub(crate) type RenameResult = crate::shell_file_ops::ShellRenameResult;
 pub(crate) type RenameReceiver = mpsc::Receiver<RenameResult>;
+#[cfg(test)]
+thread_local! {
+    pub(crate) static RENAME_SHELL_STARTER: std::cell::RefCell<Option<Box<dyn Fn(Option<isize>, PathBuf, String) -> RenameReceiver>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn start_shell_rename(owner: Option<isize>, target: PathBuf, name: String) -> RenameReceiver {
+    #[cfg(test)]
+    if let Some(rx) = RENAME_SHELL_STARTER.with(|starter| {
+        starter
+            .borrow()
+            .as_ref()
+            .map(|starter| starter(owner, target.clone(), name.clone()))
+    }) {
+        return rx;
+    }
+    crate::shell_file_ops::rename_item_async(owner, target, name)
+}
+pub(crate) enum RenamePhase {
+    Parking(crate::app::rename_stale_destination::ParkingPending),
+    Shell {
+        rx: RenameReceiver,
+        parents: Vec<PathBuf>,
+    },
+}
+
+impl From<RenameReceiver> for RenamePhase {
+    fn from(rx: RenameReceiver) -> Self {
+        Self::Shell {
+            rx,
+            parents: Vec::new(),
+        }
+    }
+}
+
 pub(crate) struct RenamePending {
-    pub(crate) rx: RenameReceiver,
+    pub(crate) rx: RenamePhase,
     pub(crate) collection_scope: crate::collection_store::CollectionSourceMigrationScope,
 }
 
@@ -157,7 +191,17 @@ impl App {
         };
         self.clear_rename_dialog_state();
         self.rename_pending = Some(RenamePending {
-            rx: crate::shell_file_ops::rename_item_async(owner, target, name),
+            rx: if target_is_file {
+                match self.start_stale_destination_parking(ctx, owner, target, name) {
+                    Ok(pending) => RenamePhase::Parking(pending),
+                    Err(message) => {
+                        self.report_rename_worker_warning(&message);
+                        return;
+                    }
+                }
+            } else {
+                start_shell_rename(owner, target, name).into()
+            },
             collection_scope,
         });
         ctx.request_repaint();
@@ -167,7 +211,41 @@ impl App {
         let Some(pending) = self.rename_pending.take() else {
             return;
         };
-        match pending.rx.try_recv() {
+        let (rx, parents) = match pending.rx {
+            RenamePhase::Parking(parking) => {
+                match parking.rx.try_recv() {
+                    Ok(result) => {
+                        if result.report.migration.panicked {
+                            self.report_rename_worker_warning(
+                                "名前変更の準備 worker が終了しました",
+                            );
+                            return;
+                        }
+                        self.adopt_stale_destination_parking(&parking.destination, result);
+                        self.rename_pending = Some(RenamePending {
+                            rx: RenamePhase::Shell {
+                                rx: start_shell_rename(parking.owner, parking.target, parking.name),
+                                parents: parking.parents,
+                            },
+                            collection_scope: pending.collection_scope,
+                        });
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {
+                        self.rename_pending = Some(RenamePending {
+                            rx: RenamePhase::Parking(parking),
+                            collection_scope: pending.collection_scope,
+                        });
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.report_rename_worker_warning("名前変更の準備 worker が終了しました");
+                    }
+                }
+                ctx.request_repaint();
+                return;
+            }
+            RenamePhase::Shell { rx, parents } => (rx, parents),
+        };
+        match rx.try_recv() {
             Ok(Ok(outcome)) => {
                 self.clear_rename_dialog_state();
                 if let Some(notice) = outcome.operation.notice(true) {
@@ -245,7 +323,10 @@ impl App {
                 self.report_rename_worker_warning(&message);
             }
             Err(mpsc::TryRecvError::Empty) => {
-                self.rename_pending = Some(pending);
+                self.rename_pending = Some(RenamePending {
+                    rx: RenamePhase::Shell { rx, parents },
+                    collection_scope: pending.collection_scope,
+                });
                 ctx.request_repaint();
             }
             Err(mpsc::TryRecvError::Disconnected) => {

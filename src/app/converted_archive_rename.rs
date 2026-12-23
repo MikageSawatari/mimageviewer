@@ -1,4 +1,4 @@
-//! §1.886: batched cache-key adoption. No filesystem or database reads on the UI thread.
+//! §1.886: batched cache-key adoption. Tag badges use the existing warm DB reader.
 use super::App;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -210,7 +210,8 @@ impl App {
         }
         self.rating_cache.clear();
         self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
-        self.clear_tags_cache();
+        let scopes: Vec<_> = keys.roots.iter().map(PathBuf::from).collect();
+        self.refresh_tags_cache_after_rename(Some(&scopes));
     }
 }
 

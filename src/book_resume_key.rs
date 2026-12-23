@@ -88,6 +88,20 @@ impl BookResumeKey {
         Ok(result)
     }
 
+    /// File-only retirement includes virtual pages, never an old directory's children.
+    pub(crate) fn matches_file_family(&self, path: &Path) -> bool {
+        match self {
+            Self::LegacyPath(key) => {
+                let root = crate::path_key::normalize(path);
+                key == &root
+                    || key
+                        .strip_prefix(&root)
+                        .is_some_and(|tail| tail.starts_with("::"))
+            }
+            Self::ArchiveLevel { .. } => self.matches_source_family(path, false),
+        }
+    }
+
     /// Existing physical-key semantics stay drive-stripped; archive sources retain drives.
     pub fn matches_source_family(&self, path: &Path, tree: bool) -> bool {
         let (source, root) = match self {

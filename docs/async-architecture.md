@@ -1,5 +1,21 @@
 # 非同期・並列アーキテクチャ
 
+## ファイル改名の変更先退避 (§1.1227)
+
+単体ファイルは `RenamePending` の `Parking` → `Shell` の順に進む。
+UI 確定時に DB 段が残る移行元をドライブを省いたキーで照合し、worker は残存行を
+読み取りだけで確認後、完全一致と `::` の行を「前の項目」へ移す。
+実物・別表記・固定ドライブの保護範囲を結果に含め、UI のメモリ失効も同じ範囲にする。
+通常の移行の衝突規則と journal、フォルダ改名は変えない。
+
+worker は未読親の `mimageviewer.dat` を読むだけ。UI は採用時点の読み込み済み内容を
+優先して変更先の控えだけを改名し、既存 writer へ積んで直ちに Shell worker を始める。
+待機中は対象の親と予測変換キャッシュの親の owner を一覧切り替えでも保持する。
+バックアップ両 OFF では控えを読まず、書かず、削除しない。
+準備 worker の起動失敗・異常終了では Shell を始めず、部分失敗は既存の警告とログに載せる。
+計測は `rename/park_stale_destination`。移行完了後のタグ失効は対象範囲を外して各 context の
+現在一覧を再取得し、XMP の先読みには触らない。詳細は [設計 v7](rename-stale-destination-plan.md)。
+
 ## AI 着色サービス (§1.1020)
 
 App の process 共通 holder は Sana / LightV6 ごとに独立した `SanaColorizeService` を持つ。

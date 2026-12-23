@@ -105,6 +105,26 @@ pub struct SidecarEntry {
 }
 
 impl SidecarEntry {
+    /// Preserve each value already stored at the destination, including empty values.
+    fn fill_missing_from(&mut self, source: Self) {
+        let Self {
+            adjust,
+            mask,
+            conceal,
+            local_adjust_layers,
+            export_crop,
+            comic,
+            tags,
+        } = source;
+        self.adjust = self.adjust.take().or(adjust);
+        self.mask = self.mask.take().or(mask);
+        self.conceal = self.conceal.take().or(conceal);
+        self.local_adjust_layers = self.local_adjust_layers.take().or(local_adjust_layers);
+        self.export_crop = self.export_crop.take().or(export_crop);
+        self.comic = self.comic.take().or(comic);
+        self.tags = self.tags.take().or(tags);
+    }
+
     fn is_empty(&self) -> bool {
         self.adjust.is_none()
             && self.mask.is_none()
@@ -759,6 +779,13 @@ impl SidecarFile {
         self.dirty
     }
 
+    /// A differently spelled cache owner must not later overwrite the one writer
+    /// selected for a rename, even when this alias had no matching root itself.
+    pub(crate) fn suppress_duplicate_rename_writer(&mut self) {
+        self.dirty = false;
+        self.dirty_since = None;
+    }
+
     /// A read-only import proof may share the parsed tree, never a writable owner state.
     pub(crate) fn clone_clean_import_snapshot(&self) -> Option<Self> {
         if self.dirty || self.disabled {
@@ -983,6 +1010,58 @@ impl SidecarFile {
         }
     }
 
+    /// File backups use exact names and `::` page suffixes, never folder descendants.
+    pub(crate) fn has_stale_root(&self, name: &str) -> bool {
+        let name = name.to_lowercase();
+        let prefix = format!("{name}::");
+        self.items
+            .keys()
+            .any(|key| key == &name || key.starts_with(&prefix))
+    }
+
+    /// Park only the former destination's backup. The rename source stays untouched.
+    /// All spelling aliases are updated, but only the selected UI owner may flush.
+    pub(crate) fn rename_stale_root(
+        &mut self,
+        old_name: &str,
+        parked_name: &str,
+        write_owner: bool,
+    ) -> bool {
+        let old_name = old_name.to_lowercase();
+        let parked_name = parked_name.to_lowercase();
+        if old_name == parked_name {
+            return false;
+        }
+        let prefix = format!("{old_name}::");
+        let keys = self
+            .items
+            .keys()
+            .filter(|key| *key == &old_name || key.starts_with(&prefix))
+            .cloned()
+            .collect::<Vec<_>>();
+        if keys.is_empty() {
+            return false;
+        }
+        for key in keys {
+            let value = self
+                .items_mut()
+                .remove(&key)
+                .expect("collected sidecar key");
+            let target = format!("{parked_name}{}", &key[old_name.len()..]);
+            self.items_mut()
+                .entry(target)
+                .or_default()
+                .fill_missing_from(value);
+        }
+        if write_owner {
+            self.mark_dirty();
+        } else {
+            self.dirty = false;
+            self.dirty_since = None;
+        }
+        true
+    }
+
     /// 複数エントリの adjust を一括セット (「全画像に適用」用)。
     pub fn set_adjust_bulk<I>(&mut self, iter: I, params: &AdjustParams)
     where
@@ -1140,6 +1219,16 @@ impl SidecarFlushReservations {
         result: Result<SidecarFlushReport, String>,
         evict_verified_clean: bool,
     ) -> Result<SidecarFlushReport, String> {
+        self.resolve_in_place_retaining(sidecars, result, evict_verified_clean, &[])
+    }
+
+    pub(crate) fn resolve_in_place_retaining(
+        self,
+        sidecars: &mut HashMap<PathBuf, SidecarFile>,
+        result: Result<SidecarFlushReport, String>,
+        evict_verified_clean: bool,
+        retained_parents: &[PathBuf],
+    ) -> Result<SidecarFlushReport, String> {
         let report = validate_flush_result(&self.identity, self.expected_flushes, result)?;
         let mut evict = Vec::new();
         for reservation in self.owners {
@@ -1155,7 +1244,12 @@ impl SidecarFlushReservations {
                 current.dirty = false;
                 current.dirty_since = None;
             }
-            if evict_verified_clean && !current.dirty {
+            if evict_verified_clean
+                && !current.dirty
+                && !retained_parents
+                    .iter()
+                    .any(|parent| crate::path_key::eq_keep_drive(parent, &reservation.folder))
+            {
                 evict.push(reservation.folder);
             }
         }
@@ -2081,6 +2175,115 @@ mod tests {
     }
 
     #[test]
+    fn rename1227_sidecar_parks_all_fields_with_destination_values_winning() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut sidecar = SidecarFile::new(temp.path().to_path_buf());
+        let source = SidecarEntry {
+            adjust: Some(sample_params()),
+            mask: Some(SidecarMask {
+                w: 1,
+                h: 1,
+                data: "mask".into(),
+                vectors: vec![],
+            }),
+            conceal: Some(SidecarMask {
+                w: 2,
+                h: 2,
+                data: "conceal".into(),
+                vectors: vec![],
+            }),
+            local_adjust_layers: Some(vec![sample_local_adjust_layer("old")].into()),
+            export_crop: Some(sample_export_crop()),
+            comic: Some(vec![]),
+            tags: Some(vec!["former owner".into()]),
+        };
+        let source_json = serde_json::to_value(&source).unwrap();
+        for key in ["b.zip::page.jpg", "b.zip", "b.zip/child.jpg", "b.zip.bak"] {
+            sidecar.items_mut().insert(key.into(), source.clone());
+        }
+        sidecar.items_mut().insert("a.zip".into(), source);
+        sidecar.items_mut().insert(
+            "park.zip".into(),
+            SidecarEntry {
+                tags: Some(vec![]),
+                adjust: Some(AdjustParams::default()),
+                ..Default::default()
+            },
+        );
+        assert!(sidecar.has_stale_root("B.ZIP"));
+        assert!(sidecar.rename_stale_root("B.ZIP", "PARK.ZIP", true));
+        assert!(sidecar.is_dirty());
+        assert!(!sidecar.has_stale_root("b.zip"));
+        assert_eq!(
+            serde_json::to_value(&sidecar.items()["park.zip::page.jpg"]).unwrap(),
+            source_json
+        );
+        let mut expected = source_json.clone();
+        expected["tags"] = serde_json::json!([]);
+        expected["adjust"] = serde_json::to_value(AdjustParams::default()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&sidecar.items()["park.zip"]).unwrap(),
+            expected
+        );
+        for unchanged in ["a.zip", "b.zip/child.jpg", "b.zip.bak"] {
+            assert_eq!(
+                serde_json::to_value(&sidecar.items()[unchanged]).unwrap(),
+                source_json
+            );
+        }
+        assert!(!sidecar.rename_stale_root("b.zip", "other.zip", true));
+        assert!(sidecar.flush_blocking());
+        let reloaded = SidecarFile::load(temp.path());
+        assert!(!reloaded.has_stale_root("b.zip"));
+        assert_eq!(
+            serde_json::to_value(&reloaded.items()["park.zip"]).unwrap(),
+            expected
+        );
+        assert_eq!(
+            serde_json::to_value(&reloaded.items()["a.zip"]).unwrap(),
+            source_json
+        );
+    }
+
+    #[test]
+    fn rename1227_sidecar_alias_updates_memory_without_becoming_another_writer() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut sidecar = SidecarFile::new(temp.path().to_path_buf());
+        sidecar.set_adjust("b.jpg", sample_params());
+        assert!(sidecar.rename_stale_root("b.jpg", "park.jpg", false));
+        assert!(!sidecar.is_dirty());
+        assert!(sidecar.dirty_since().is_none());
+        assert_eq!(
+            sidecar.items()["park.jpg"]
+                .adjust
+                .as_ref()
+                .unwrap()
+                .brightness,
+            10.0
+        );
+        assert!(!temp.path().join(SIDECAR_FILENAME).exists());
+    }
+
+    #[test]
+    fn rename1227_sidecar_empty_and_same_name_are_read_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut sidecar = SidecarFile::new(temp.path().to_path_buf());
+        sidecar.items_mut().insert(
+            "a.jpg".into(),
+            SidecarEntry {
+                tags: Some(vec!["kept".into()]),
+                ..Default::default()
+            },
+        );
+        assert!(!sidecar.has_stale_root("absent.jpg"));
+        assert!(!sidecar.rename_stale_root("absent.jpg", "park.jpg", true));
+        assert!(!sidecar.rename_stale_root("a.jpg", "A.JPG", true));
+        assert!(!sidecar.is_dirty());
+        assert_eq!(sidecar.items()["a.jpg"].tags, Some(vec!["kept".into()]));
+        assert_eq!(sidecar.items().len(), 1);
+    }
+
+    #[test]
     fn worker_flush_batch_runs_disconnected_writer_fallback_off_the_owner_thread() {
         let dir = tempfile::tempdir().unwrap();
         let mut sidecar = SidecarFile::new(dir.path().to_path_buf());
@@ -2289,6 +2492,25 @@ mod tests {
             identity: Arc::clone(&reservations.identity),
             flushed_folders: reservations.expected_flushes,
         })
+    }
+
+    #[test]
+    fn rename1227_flush_retains_pending_parent_and_evicts_other_clean_owner() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("parent");
+        let other = root.path().join("other");
+        let mut cache = HashMap::from([
+            (parent.clone(), SidecarFile::new(parent.clone())),
+            (other.clone(), SidecarFile::new(other.clone())),
+        ]);
+        let (reservations, _batch) = prepare_worker_flush_in_place(cache.values());
+        let result = reservation_success(&reservations);
+        reservations
+            .resolve_in_place_retaining(&mut cache, result, true, &[parent.clone()])
+            .unwrap();
+        assert!(cache.contains_key(&parent));
+        assert!(!cache.contains_key(&other));
+        assert!(!cache[&parent].is_dirty());
     }
 
     #[test]
