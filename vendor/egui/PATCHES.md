@@ -10,6 +10,23 @@
 採否を変える箇所は明記する。旧版の設計・実行結果・レビュー・準備 graph の記述は履歴として残す。
 それらを0.38での成功・合意へ読み替えない。今回の cargo・製品起動・実機検証は未実施。
 
+## §1.1202: 再表示の窓を同じ pass の押下より上に置く (2026-12-23)
+
+目的: 子を閉じて親を押した後、押下と再表示が同じ pass に入ると、以前の親が上という順が
+安定ソートで残っていた。`src/memory/mod.rs` の `Areas` に一時集合 `touched` を追加し、
+`(Order, 段)` で安定ソートする。段2は既存の `wants_to_be_on_top`、段1は `touched`。
+両集合は pass 終了時に消す。`src/containers/area.rs` は、新しく見えた
+`Window | Modal | Popup | Menu` だけ段2、押下・ドラッグとそれ以外の再表示は段1へ送る。
+公開 `move_to_top` の署名・可視化・明示昇格の意味、Order 境界、サブレイヤー処理は維持。
+`wants_to_be_on_top` の名前と serde 形式は保持し、`touched` は serde(skip) とする。
+
+上流への復帰・更新時は `containers/section1202_tests.rs` と `memory/section1202_tests.rs` を比較する。
+同時押下/離し・別 pass・タップによる窓の再表示と入力到達、種類別優先度、明示要求との合成、
+HUD 再表示中のパネル操作、Foreground ComboBox の sizing 後の選択、discard 後の順序、
+別 viewport、旧 serde 形式 (`--features persistence`) が保たれることを確認してから差分を外す。
+本体の `section1202` と自動検出・modal_backdrop の回帰も対象。
+fade 中の即再表示と本の構成エディタの frame 単位の二重描画抑止は対象外。
+
 ## §1.1115: focus が続く1行欄の押下と入力を届いた順に処理する (2026-12-16)
 
 0.38.0 判定: 実装。上流の TextEdit は pass 全体の入力を押下より先に処理するため、
