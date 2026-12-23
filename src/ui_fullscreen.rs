@@ -64563,6 +64563,14 @@ impl App {
         if video_bytes > BOOK_VIDEO_CONFIRM_BYTES {
             if self.dialog_entry_allowed() {
                 self.book_video_append_confirmation = Some(request);
+                // Retire the calling grid menu, then use the existing modal
+                // transition to close its popup/submenu owners in this pass.
+                self.context_menu_idx = None;
+                self.note_main_chrome_pointer_block_transition(ctx);
+            } else {
+                self.show_feedback_warning(
+                    "別の画面を閉じてから、本への追加をやり直してください".into(),
+                );
             }
             return;
         }
@@ -95372,6 +95380,50 @@ mod tests {
         assert!(app.book_video_append_confirmation.is_none());
         assert!(app.book_op_pending.is_none());
         assert!(!root.exists());
+    }
+
+    #[test]
+    fn grid_ring_book_add_with_context_menu_visible_opens_large_video_confirmation() {
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.book_root = Some(app.tmp.path().join("books"));
+        app.items = vec![GridItem::Video(app.tmp.path().join("movie.mp4"))];
+        app.image_metas = vec![Some((0, 1_000_000_001))];
+        app.selected = Some(0);
+        app.context_menu_idx = Some(app.capture_grid_context_menu_owner(0));
+        assert!(
+            app.dialog_entry_allowed(),
+            "calling menu is excluded from dialog admission"
+        );
+        app.apply_ring_action(
+            &egui::Context::default(),
+            crate::ring_shortcut::RingShortcutContext::Grid,
+            crate::ring_shortcut::RingActionId::AddToBook,
+            "book-confirmation-menu-visible",
+        );
+        assert!(app.book_video_append_confirmation.is_some());
+        assert!(app.book_op_pending.is_none());
+        assert!(app.context_menu_idx.is_none());
+        assert_eq!(
+            app.modal_dialog_block_reason(),
+            Some("book_video_append_confirm")
+        );
+    }
+
+    #[test]
+    fn large_video_confirmation_reports_an_unrelated_dialog_blocker() {
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.book_root = Some(app.tmp.path().join("books"));
+        app.items = vec![GridItem::Video(app.tmp.path().join("movie.mp4"))];
+        app.image_metas = vec![Some((0, 1_000_000_001))];
+        app.selected = Some(0);
+        app.show_about_dialog = true;
+        app.add_grid_selection_to_active_book(&egui::Context::default());
+        assert!(app.book_video_append_confirmation.is_none());
+        assert!(app.book_op_pending.is_none());
+        assert_eq!(
+            app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
+            Some("別の画面を閉じてから、本への追加をやり直してください")
+        );
     }
 
     #[test]

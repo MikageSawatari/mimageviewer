@@ -527,14 +527,6 @@ impl App {
     }
 
     fn register_current_video_upscale_task(&mut self) {
-        if let Some(source) = self
-            .video_upscale
-            .as_ref()
-            .map(|state| state.source_path.clone())
-            && self.reject_compiled_video_upscale(&source)
-        {
-            return;
-        }
         if self.video_upscale_queue_lock.is_none() {
             if let Some(state) = self.video_upscale.as_mut() {
                 state.phase = VideoUpscalePhase::Error {
@@ -591,27 +583,19 @@ impl App {
         }
     }
 
-    fn start_next_video_upscale_task(&mut self) {
-        if !self.video_upscale_delete_pending.is_empty()
-            || self.video_upscale_queue.paused
-            || self.video_upscale_queue_lock.is_none()
-        {
-            return;
-        }
-        let Some(task) = self
+    /// Resolve a concrete queued task after AI preparation; no worker is started here.
+    fn prepare_next_video_upscale_task(
+        &mut self,
+    ) -> Option<(
+        crate::video::upscale::queue::VideoUpscaleTask,
+        Arc<crate::ai::runtime::AiRuntime>,
+    )> {
+        let task = self
             .video_upscale_queue
             .tasks
             .iter()
             .find(|task| task.state == TaskState::Queued)
-            .cloned()
-        else {
-            return;
-        };
-
-        if self.reject_compiled_video_upscale(&task.source_path) {
-            return;
-        }
-        self.ensure_ai_runtime();
+            .cloned()?;
         let runtime = match self.ai_runtime_init.snapshot() {
             crate::ai::runtime::AiRuntimeInitSnapshot::Ready(runtime) => runtime,
             crate::ai::runtime::AiRuntimeInitSnapshot::Failed(err) => {
@@ -623,10 +607,40 @@ impl App {
                     Some(detail),
                 );
                 self.save_video_upscale_queue();
-                return;
+                return None;
             }
             crate::ai::runtime::AiRuntimeInitSnapshot::Dormant
-            | crate::ai::runtime::AiRuntimeInitSnapshot::Initializing => return,
+            | crate::ai::runtime::AiRuntimeInitSnapshot::Initializing => return None,
+        };
+        if let Some(reason) =
+            book_video_upscale_rejection(&self.book_root_path(), &task.source_path)
+        {
+            self.video_upscale_queue.mark_failed_with_detail(
+                task.task_id,
+                FailureReason::Io,
+                Some(reason.to_owned()),
+            );
+            self.save_video_upscale_queue();
+            return None;
+        }
+        Some((task, runtime))
+    }
+
+    fn start_next_video_upscale_task(&mut self) {
+        if !self.video_upscale_delete_pending.is_empty()
+            || self.video_upscale_queue.paused
+            || self.video_upscale_queue_lock.is_none()
+            || !self
+                .video_upscale_queue
+                .tasks
+                .iter()
+                .any(|task| task.state == TaskState::Queued)
+        {
+            return;
+        }
+        self.ensure_ai_runtime();
+        let Some((task, runtime)) = self.prepare_next_video_upscale_task() else {
+            return;
         };
         let model_manager = self.ai_model_manager.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -1356,7 +1370,7 @@ mod tests {
     }
 
     #[test]
-    fn compiled_video_upscale_admission_registration_retry_start_and_delete_preserve_queue() {
+    fn compiled_video_upscale_explicit_registration_retry_and_delete_preserve_queue() {
         let (mut app, dir, id) = queued_failure_app();
         let source = dir.path().join("movie.mkv");
         let output = derived_video_path_for(&source);
@@ -1364,22 +1378,36 @@ mod tests {
         std::fs::write(&output, b"book page with derivative-looking name").unwrap();
         app.settings.book_root = Some(dir.path().parent().unwrap().to_owned());
         let before = app.video_upscale_queue.clone();
+        crate::app::main_drop::take_books_root_resolutions_for_test();
         app.request_video_upscale(source.clone());
+        assert_eq!(
+            crate::app::main_drop::take_books_root_resolutions_for_test(),
+            1
+        );
         assert!(app.video_upscale.is_none());
         assert_eq!(app.video_upscale_queue, before);
-        configured_source(&mut app, &source);
+        configured_source(&mut app, &dir.path().join("not-queued.mkv"));
         app.register_current_video_upscale_task();
+        assert_eq!(
+            crate::app::main_drop::take_books_root_resolutions_for_test(),
+            1
+        );
         assert_eq!(app.video_upscale_queue, before);
         assert!(app.video_upscale.is_some());
-        app.start_next_video_upscale_task();
-        assert_eq!(app.video_upscale_queue, before);
-        assert!(app.video_upscale_running.is_none());
         app.video_upscale_queue.mark_state(id, TaskState::Failed);
         let failed = app.video_upscale_queue.clone();
         app.apply_video_upscale_task_action(TaskUiAction::Retry(id));
+        assert_eq!(
+            crate::app::main_drop::take_books_root_resolutions_for_test(),
+            1
+        );
         assert_eq!(app.video_upscale_queue, failed);
         for path in [&source, &output] {
             app.request_video_upscale_artifact_delete(path.to_path_buf());
+            assert_eq!(
+                crate::app::main_drop::take_books_root_resolutions_for_test(),
+                1
+            );
             assert_eq!(app.video_upscale_queue, failed);
             assert!(app.video_upscale_delete_pending.is_empty());
         }
@@ -1392,6 +1420,95 @@ mod tests {
         assert_eq!(
             app.video_upscale_menu_disabled_reason(&source),
             Some("本の中の動画はアップスケールできません")
+        );
+    }
+
+    #[test]
+    fn queued_compiled_video_fails_once_before_next_ordinary_start_candidate() {
+        let (mut app, dir, id) = queued_failure_app();
+        let source = dir.path().join("movie.mkv");
+        std::fs::write(&source, b"unchanged book video").unwrap();
+        app.settings.book_root = Some(dir.path().parent().unwrap().to_owned());
+        let ordinary_dir = tempfile::tempdir().unwrap();
+        // A nested directory is outside direct book membership.
+        let ordinary = ordinary_dir.path().join("nested").join("ordinary.mkv");
+        let ordinary_id = app.video_upscale_queue.push_task(
+            ordinary.clone(),
+            manifest_path_for(&ordinary),
+            VideoUpscaleOptions::default(),
+        );
+        app.ai_runtime_init = crate::ai::runtime::AiRuntimeInitOwner::ready_for_test(Arc::new(
+            crate::ai::runtime::AiRuntime::empty_for_test(),
+        ));
+        app.fs_feedback_toast = None;
+        crate::app::main_drop::take_books_root_resolutions_for_test();
+        app.start_next_video_upscale_task();
+        assert_eq!(
+            crate::app::main_drop::take_books_root_resolutions_for_test(),
+            1
+        );
+        assert!(
+            app.fs_feedback_toast.is_none(),
+            "the task list owns the failure detail"
+        );
+        assert!(app.video_upscale_running.is_none());
+        let failed = app
+            .video_upscale_queue
+            .tasks
+            .iter()
+            .find(|task| task.task_id == id)
+            .unwrap();
+        assert_eq!(failed.state, TaskState::Failed);
+        assert_eq!(failed.failure_reason, Some(FailureReason::Io));
+        assert_eq!(
+            failed.failure_detail.as_deref(),
+            Some("本の中の動画はアップスケールできません")
+        );
+        assert_eq!(
+            TaskQueue::load(&app.video_upscale_queue_path).unwrap(),
+            app.video_upscale_queue
+        );
+        // Use the exact production preparation boundary, without launching a decoder/AI worker.
+        let (next, _) = app.prepare_next_video_upscale_task().unwrap();
+        assert_eq!(next.task_id, ordinary_id);
+        assert_eq!(next.source_path, ordinary);
+        assert_eq!(
+            crate::app::main_drop::take_books_root_resolutions_for_test(),
+            1
+        );
+        assert_eq!(std::fs::read(&source).unwrap(), b"unchanged book video");
+    }
+
+    #[test]
+    fn video_upscale_start_preparation_does_not_resolve_root_while_ai_is_unready() {
+        let (mut app, _dir, _) = queued_failure_app();
+        app.ai_runtime_init = crate::ai::runtime::AiRuntimeInitOwner::new();
+        crate::app::main_drop::take_books_root_resolutions_for_test();
+        for _ in 0..3 {
+            assert!(app.prepare_next_video_upscale_task().is_none());
+        }
+        assert_eq!(
+            crate::app::main_drop::take_books_root_resolutions_for_test(),
+            0
+        );
+        let (release, wait) = mpsc::channel::<()>();
+        assert!(app.ai_runtime_init.start_for_test(move || {
+            let _ = wait.recv();
+            Ok(crate::ai::runtime::AiRuntime::empty_for_test())
+        }));
+        for _ in 0..3 {
+            assert!(app.prepare_next_video_upscale_task().is_none());
+        }
+        assert_eq!(
+            crate::app::main_drop::take_books_root_resolutions_for_test(),
+            0
+        );
+        drop(release);
+        app.video_upscale_queue.tasks.clear();
+        assert!(app.prepare_next_video_upscale_task().is_none());
+        assert_eq!(
+            crate::app::main_drop::take_books_root_resolutions_for_test(),
+            0
         );
     }
 
