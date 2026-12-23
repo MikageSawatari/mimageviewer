@@ -934,3 +934,115 @@ fn still_left_lock_capture_uses_the_frame_panel_after_hover_latch_changes() {
     )
     .drop_without_applying_deltas();
 }
+
+#[test]
+fn still_left_lock_analysis_counts_the_final_cover_as_a_displayed_page() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
+    let ctx = egui::Context::default();
+    crate::ui_fonts::configure_fonts(&ctx);
+    page_turn::install(&ctx);
+    install_fs_navigator_input_tracking(&ctx);
+    let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::LtrCover);
+    app.current_folder = Some(PathBuf::from("c:/page-turn"));
+    app.top_level_grid_view
+        .replace_surface(crate::app::top_level_grid_view::TopLevelGridSurface::Folder);
+    app.settings.final_cover_spread_enabled = true;
+    app.final_cover_spread_preference = crate::settings::FinalCoverSpreadPreference::FollowGlobal;
+    app.fullscreen_idx = Some(3);
+    app.fs_info_panel.left_locked = true;
+    app.analysis_mode = true;
+    app.settings.still_seek_strip_visible = false;
+    app.settings.touch_still_chrome_learned = true;
+    #[cfg(windows)]
+    {
+        app.native_video_in_window_active = true;
+    }
+    let composition = app.spread_display_composition_for_anchor(3);
+    assert!(
+        composition
+            .pages_in_reading_order()
+            .iter()
+            .any(|page| page.role == SpreadPageRole::FrontCoverSupplement)
+    );
+    assert!(matches!(
+        app.peek_display_spread_pair(3),
+        Some(SpreadPair::Double { .. })
+    ));
+    assert!(app.still_left_panel_eligible(3, false));
+    assert!(!app.still_adjustment_is_transient());
+    let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+    let expected = app.still_side_panel_layout(full, 3, false, true, StillSeekGeometry::bar_only());
+    assert_eq!(expected.left, Presentation::Locked);
+    let output = crate::test_ui::headless_paint_output(ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(full),
+            ..Default::default()
+        },
+        |ui| app.render_fullscreen_viewport(ui),
+    ));
+    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Rect(rect) if rect.fill == egui::Color32::from_rgba_unmultiplied(20, 20, 20, 230)
+            && rect.rect.width() == 292.0)));
+    assert!(app.fullscreen_page_layout.spread_occurrences().is_some());
+    output.drop_without_applying_deltas();
+}
+
+#[test]
+fn still_left_lock_touch_unlock_on_opposite_edit_page_consumes_outside_page_tap() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
+    use crate::ui_adjustment_panel::left_panel_lock_1148_tests::{click_lock, draw_frame};
+    let ctx = egui::Context::default();
+    crate::ui_fonts::configure_fonts(&ctx);
+    page_turn::install(&ctx);
+    install_fs_navigator_input_tracking(&ctx);
+    let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::Ltr);
+    app.settings.touch_still_chrome_learned = true;
+    app.settings.still_seek_strip_visible = false;
+    app.settings.fullscreen_side_panel_mode = crate::settings::FsSidePanelMode::ClickToShow;
+    app.fs_info_panel.left_locked = true;
+    app.adjustment_mode = Open::Closed;
+    app.adjust_spread_target = Some(crate::app::AdjustSpreadTarget::Right);
+    #[cfg(windows)]
+    {
+        app.native_video_in_window_active = true;
+    }
+    let pages = app.resolve_visible_spread_edit_pages(0).unwrap();
+    assert_ne!(pages.target_idx(crate::app::AdjustSpreadTarget::Right), 0);
+    let opened = app.fullscreen_opened_at();
+    toggle_still_touch_chrome_latch(&ctx, 0, opened);
+    draw_frame(&ctx, &mut app, Presentation::Locked, vec![]);
+    click_lock(&ctx, &mut app, Presentation::Locked);
+    assert!(!app.fs_info_panel.left_locked);
+    assert_eq!(app.adjustment_mode, Open::ByTouchHandle);
+    let pos = egui::pos2(1100.0, 400.0); // PageSide, outside both panels and bars.
+    for phase in [egui::TouchPhase::Start, egui::TouchPhase::End] {
+        app.frame_counter += 1;
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 800.0),
+                )),
+                events: vec![egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1148),
+                    id: egui::TouchId(1),
+                    phase,
+                    pos,
+                    force: None,
+                }],
+                ..Default::default()
+            },
+            |ui| app.render_fullscreen_viewport(ui),
+        )
+        .drop_without_applying_deltas();
+    }
+    assert_eq!(app.adjustment_mode, Open::Closed);
+    assert_eq!(
+        app.fullscreen_idx,
+        Some(0),
+        "the dismissal tap must not turn the spread"
+    );
+    assert!(app.fs_nav_holdover_for_draw().is_none());
+}

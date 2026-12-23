@@ -84,8 +84,8 @@ impl Slot {
 #[derive(Default)]
 pub(super) struct BookmarkThumbnailRetention {
     pub(super) generation: u64,
-    pub(super) container: String,
-    pub(super) only_pages: HashSet<usize>,
+    pub(super) container: std::path::PathBuf,
+    pub(super) pages: HashSet<usize>,
 }
 
 #[derive(Default)]

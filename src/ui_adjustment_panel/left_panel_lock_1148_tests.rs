@@ -80,7 +80,7 @@ fn left_panel_lock_1148_tooltip_distinguishes_f11_and_narrow_window() {
     assert!(!left_panel_lock_hint(false, true, false).contains("自動表示"));
 }
 
-fn draw_frame(
+pub(crate) fn draw_frame(
     ctx: &egui::Context,
     app: &mut App,
     presentation: LeftPanelPresentation,
@@ -113,7 +113,7 @@ fn draw_frame(
         .drop_without_applying_deltas();
 }
 
-fn click_lock(ctx: &egui::Context, app: &mut App, presentation: LeftPanelPresentation) {
+pub(crate) fn click_lock(ctx: &egui::Context, app: &mut App, presentation: LeftPanelPresentation) {
     let header_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(292.0, HEADER_H));
     let click_to_show = app.settings.fullscreen_side_panel_mode.normalized()
         == crate::settings::FsSidePanelMode::ClickToShow;
@@ -422,7 +422,10 @@ fn left_panel_lock_1148_tab_click_withdraws_the_bookmark_consumer() {
         app.settings.fullscreen_left_panel_tab,
         crate::settings::FullscreenLeftPanelTab::Adjustment
     );
-    assert!(!app.keep_set.contains(&0));
+    #[cfg(windows)]
+    assert!(!crate::app::left_panel_lock_tests::render_boundary(
+        &mut app, &ctx
+    ));
 }
 
 #[test]

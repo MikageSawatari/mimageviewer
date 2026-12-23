@@ -30120,6 +30120,7 @@ impl App {
         &mut self,
         root_ui: &mut egui::Ui,
     ) -> FullscreenViewerPassOutcome {
+        self.reconcile_bookmark_thumbnail_retention();
         let mut outcome = FullscreenViewerPassOutcome::default();
         let ctx = &root_ui.ctx().clone();
         let mut fs_render_perf = fs_render_perf_start_with(
@@ -36361,6 +36362,14 @@ impl App {
         } else {
             self.resolve_visible_spread_pair(idx)
         }
+    }
+
+    /// Display composition includes the final front-cover supplement. Unlike
+    /// sticky-note admission, every painted occurrence counts as a page here.
+    /// This only peeks installed topology; it never reads the rotation DB.
+    pub(crate) fn peek_display_spread_pair(&self, idx: usize) -> Option<SpreadPair> {
+        self.peek_spread_display_composition_for_anchor(idx)
+            .map(|composition| composition.spread_pair(self.spread_mode))
     }
 
     /// Sticky-note admission reads only the displayed layout or validated,
@@ -45659,9 +45668,6 @@ impl App {
                     self.persist_pending_view_trim_state();
                 }
                 self.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::Closed;
-                if !self.fs_info_panel.left_locked {
-                    self.release_bookmark_thumbnail_retention();
-                }
             }
         }
 
