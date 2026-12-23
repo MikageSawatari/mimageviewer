@@ -61854,10 +61854,17 @@ impl App {
                     crate::books::BookTransferKind::Copy => "コピー",
                     crate::books::BookTransferKind::Move => "移動",
                 };
-                self.show_feedback_toast(format!(
+                let mut message = format!(
                     "「{}」へ {} ページ{}しました",
                     summary.target_book_name, summary.pages, verb
-                ));
+                );
+                if summary.hidden_pages > 0 {
+                    message.push_str(&format!(
+                        " (元の本の一覧に出ていない {} ページはそのまま残しました)",
+                        summary.hidden_pages
+                    ));
+                }
+                self.show_feedback_toast(message);
             }
             #[cfg(test)]
             Ok(crate::books::BookOpResult::List(rows)) => {
@@ -61973,6 +61980,7 @@ impl App {
             Ok(crate::books::BookOpResult::Reordered {
                 folder,
                 count,
+                hidden_pages,
                 edit_moves,
                 bookmark_migration_journal_id,
                 metadata,
@@ -61993,7 +62001,13 @@ impl App {
                 {
                     self.pending_reload = true;
                 }
-                self.show_feedback_toast(format!("ページ順を保存しました: {count} ページ"));
+                let mut message = format!("ページ順を保存しました: {count} ページ");
+                if hidden_pages > 0 {
+                    message.push_str(&format!(
+                        " (一覧に出ていない {hidden_pages} ページは元の順番のままです)"
+                    ));
+                }
+                self.show_feedback_toast(message);
             }
             Err(err) => {
                 if matches!(intent, crate::books::BookOpIntent::ShelfOrder) {
