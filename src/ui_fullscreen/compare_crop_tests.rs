@@ -2,7 +2,12 @@
 use super::*;
 use crate::export_crop::{CropAspectMode, CropRect, CropSettings};
 
-fn assert_ready_compare_crop(editing: bool, oversized_legacy: bool, shader: bool) {
+fn assert_ready_compare_crop(
+    editing: bool,
+    oversized_legacy: bool,
+    shader: bool,
+    transient_adjustment: bool,
+) {
     #[cfg(windows)]
     let _input = crate::key_input::lock_test_input();
     let gpu = shader.then(|| {
@@ -17,6 +22,11 @@ fn assert_ready_compare_crop(editing: bool, oversized_legacy: bool, shader: bool
         crate::app::CompareViewMode::wipe(0.43),
         crate::app::CompareViewMode::Diff,
     ] {
+        // Wipe closes the adjustment panel in the existing input path. Keep
+        // testing that route below with the ordinary (closed-panel) cases.
+        if transient_adjustment && matches!(mode, crate::app::CompareViewMode::Wipe { .. }) {
+            continue;
+        }
         for zoom in [1.0, 1.7] {
             let ctx = egui::Context::default();
             crate::ui_fonts::configure_fonts(&ctx);
@@ -30,6 +40,11 @@ fn assert_ready_compare_crop(editing: bool, oversized_legacy: bool, shader: bool
             app.settings.fullscreen_navigator_visible = false;
             app.settings.still_seek_strip_visible = false;
             app.settings.touch_still_chrome_learned = true;
+            if transient_adjustment {
+                app.settings.fullscreen_side_panel_mode =
+                    crate::settings::FsSidePanelMode::ClickToShow;
+                app.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::ByPointer;
+            }
             app.fs_zoom = zoom;
             app.fs_pan = egui::vec2(13.0, -7.0);
             app.export_crop_mode = editing;
@@ -133,6 +148,9 @@ fn assert_ready_compare_crop(editing: bool, oversized_legacy: bool, shader: bool
                     "comparison must stay ready"
                 );
                 assert_eq!(app.compare_view_mode, mode, "crop must not exit comparison");
+                if transient_adjustment {
+                    assert!(app.adjustment_mode.is_open());
+                }
                 let pair = app.compare_preparation.prepared_pair().unwrap();
                 let compare_textures: Vec<_> = if use_shader {
                     vec![]
@@ -301,23 +319,28 @@ fn assert_ready_compare_crop(editing: bool, oversized_legacy: bool, shader: bool
 
 #[test]
 fn crop_ready_compare_browsing_paints_dim_and_border_once() {
-    assert_ready_compare_crop(false, false, false);
+    assert_ready_compare_crop(false, false, false, false);
+}
+
+#[test]
+fn crop_ready_compare_transient_adjustment_paints_dim_and_border_once() {
+    assert_ready_compare_crop(false, false, false, true);
 }
 
 #[test]
 fn crop_ready_compare_editing_paints_dim_and_border_once_with_handles() {
-    assert_ready_compare_crop(true, false, false);
+    assert_ready_compare_crop(true, false, false, false);
 }
 
 #[test]
 fn crop_ready_compare_oversized_legacy_uses_source_coordinates_for_frame_and_handles() {
-    assert_ready_compare_crop(false, true, false);
-    assert_ready_compare_crop(true, true, false);
+    assert_ready_compare_crop(false, true, false, false);
+    assert_ready_compare_crop(true, true, false, false);
 }
 
 #[test]
 #[cfg(windows)]
 fn crop_ready_compare_shader_wipe_affordance_precedes_dim_frame_and_handles() {
-    assert_ready_compare_crop(false, false, true);
-    assert_ready_compare_crop(true, false, true);
+    assert_ready_compare_crop(false, false, true, false);
+    assert_ready_compare_crop(true, false, true, false);
 }
