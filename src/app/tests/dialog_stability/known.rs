@@ -1,47 +1,75 @@
 //! Exceptions must have a current witness; stale exceptions fail the suite.
-use super::probe::{EPSILON, Finding, Report};
+use super::probe::{Finding, Report};
 
 pub(super) struct Exception {
     pub case: &'static str,
     pub rule: &'static str,
     pub component: &'static str,
-    pub delta: [f32; 4],
+    pub screen: Option<&'static str>,
+    pub amount: &'static str,
+    pub operation: &'static str,
+    pub backlog: &'static str,
     pub reason: &'static str,
 }
 
 pub(super) const KNOWN: &[Exception] = &[];
 pub(super) const ALLOWED: &[Exception] = &[];
 
-fn matches(e: &Exception, f: &Finding) -> bool {
+pub(super) fn matches(e: &Exception, f: &Finding) -> bool {
     e.case == f.case
         && e.rule == f.rule
-        && e.component == f.component
-        && e.delta
-            .iter()
-            .zip(f.delta)
-            .all(|(a, b)| (a - b).abs() <= EPSILON)
+        && (e.component == "*" || e.component == f.component)
+        && e.screen.is_none_or(|screen| screen == f.screen)
 }
 
-pub(super) fn finish(report: &Report, cases: &[&str]) {
+pub(super) fn classify(
+    report: &Report,
+    cases: &[&str],
+    known: &[Exception],
+    allowed: &[Exception],
+) -> Report {
     let mut unexpected = Report::default();
+    let mut expected = Report::default();
+    for e in allowed.iter().filter(|e| e.component == "*") {
+        unexpected.issue(
+            e.case,
+            "all",
+            "invalid exception",
+            "ALLOWED wildcard",
+            0,
+            e.reason,
+        );
+    }
     for finding in &report.findings {
-        if let Some(e) = KNOWN.iter().chain(ALLOWED).find(|e| matches(e, finding)) {
-            eprintln!("known/allowed: {finding:?}: {}", e.reason);
+        if known
+            .iter()
+            .chain(allowed.iter().filter(|e| e.component != "*"))
+            .any(|e| matches(e, finding))
+        {
+            expected.findings.push(finding.clone());
         } else {
             unexpected.findings.push(finding.clone());
         }
     }
-    for (kind, list) in [("KNOWN", KNOWN), ("ALLOWED", ALLOWED)] {
+    if !expected.findings.is_empty() {
+        eprintln!("known/allowed:\n{}", expected.table());
+    }
+    for (kind, list) in [("KNOWN", known), ("ALLOWED", allowed)] {
         eprintln!("{kind}: {} entries", list.len());
         for e in list.iter().filter(|e| cases.contains(&e.case)) {
             eprintln!(
-                "{kind}: {} / {} / {} / {:?} / {}",
-                e.case, e.rule, e.component, e.delta, e.reason
+                "{kind}: {} / {} / {} / screen={:?} / amount={} / operation={} / backlog={} / {}",
+                e.case, e.rule, e.component, e.screen, e.amount, e.operation, e.backlog, e.reason
             );
             if !report.findings.iter().any(|f| matches(e, f)) {
                 unexpected.issue(e.case, "all", "stale exception", e.component, 0, e.reason);
             }
         }
     }
+    unexpected
+}
+
+pub(super) fn finish(report: &Report, cases: &[&str]) {
+    let unexpected = classify(report, cases, KNOWN, ALLOWED);
     assert!(unexpected.findings.is_empty(), "\n{}", unexpected.table());
 }

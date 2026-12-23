@@ -200,6 +200,13 @@ pub(super) struct Report {
     pub findings: Vec<Finding>,
 }
 
+pub(super) struct Summary {
+    pub first: Finding,
+    pub peak: [f32; 4],
+    pub frames: usize,
+    order: usize,
+}
+
 impl Report {
     pub fn issue(
         &mut self,
@@ -309,6 +316,61 @@ impl Report {
         }
     }
 
+    pub fn summaries(&self) -> Vec<Summary> {
+        let mut groups = std::collections::BTreeMap::new();
+        for (order, f) in self.findings.iter().enumerate() {
+            let key = (
+                f.case.clone(),
+                f.screen.clone(),
+                f.rule.clone(),
+                f.component != "window",
+                f.component.clone(),
+            );
+            let (summary, frames) = groups.entry(key).or_insert_with(|| {
+                (
+                    Summary {
+                        first: f.clone(),
+                        peak: f.delta,
+                        frames: 0,
+                        order,
+                    },
+                    std::collections::BTreeSet::new(),
+                )
+            });
+            if f.frame < summary.first.frame {
+                summary.first = f.clone();
+                summary.order = order;
+            }
+            for (peak, value) in summary.peak.iter_mut().zip(f.delta) {
+                if value.abs() > peak.abs() || !value.is_finite() {
+                    *peak = value;
+                }
+            }
+            frames.insert(f.frame);
+            summary.frames = frames.len();
+        }
+        let mut summaries: Vec<_> = groups.into_values().map(|(summary, _)| summary).collect();
+        summaries.sort_by(|a, b| {
+            (
+                &a.first.case,
+                &a.first.screen,
+                &a.first.rule,
+                a.first.component != "window",
+                a.first.frame,
+                a.order,
+            )
+                .cmp(&(
+                    &b.first.case,
+                    &b.first.screen,
+                    &b.first.rule,
+                    b.first.component != "window",
+                    b.first.frame,
+                    b.order,
+                ))
+        });
+        summaries
+    }
+
     pub fn table(&self) -> String {
         fn cell(text: &str) -> String {
             text.replace('|', "\\|")
@@ -316,19 +378,49 @@ impl Report {
                 .replace('\n', "<br>")
         }
         let mut text = String::from(
-            "case | screen | rule | component | (dx, dy, dw, dh) | frame | previous operation\n--- | --- | --- | --- | --- | --- | ---\n",
+            "case | screen | rule | component | peak (dx, dy, dw, dh) | first frame | previous operation | affected frames\n--- | --- | --- | --- | --- | --- | --- | ---\n",
         );
-        for f in &self.findings {
-            text.push_str(&format!(
-                "{} | {} | {} | {} | {:?} | {} | {}\n",
-                cell(&f.case),
-                cell(&f.screen),
-                cell(&f.rule),
-                cell(&f.component),
-                f.delta,
-                f.frame,
-                cell(&f.operation)
-            ));
+        let summaries = self.summaries();
+        let mut groups = std::collections::BTreeMap::new();
+        for summary in &summaries {
+            let f = &summary.first;
+            groups
+                .entry((&f.case, &f.screen, &f.rule))
+                .or_insert_with(Vec::new)
+                .push(summary);
+        }
+        for ((case, screen, rule), rows) in groups {
+            let mut shown = 0;
+            let mut omitted = 0;
+            for summary in rows {
+                let f = &summary.first;
+                if f.component != "window" {
+                    if shown >= 5 {
+                        omitted += 1;
+                        continue;
+                    }
+                    shown += 1;
+                }
+                text.push_str(&format!(
+                    "{} | {} | {} | {} | {:?} | {} | {} | {}\n",
+                    cell(&f.case),
+                    cell(&f.screen),
+                    cell(&f.rule),
+                    cell(&f.component),
+                    summary.peak,
+                    f.frame,
+                    cell(&f.operation),
+                    summary.frames
+                ));
+            }
+            if omitted != 0 {
+                text.push_str(&format!(
+                    "{} | {} | {} | ほか {omitted} 個 | — | — | — | —\n",
+                    cell(case),
+                    cell(screen),
+                    cell(rule)
+                ));
+            }
         }
         text
     }

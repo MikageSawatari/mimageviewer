@@ -239,12 +239,14 @@ pub(super) fn cases() -> Vec<Case> {
     preferences.phases = vec![
         Phase {
             name: "read-only parallelism page",
+            exercise_choices: false,
             marker: "PDF の同時処理数",
             apply: |app, _| app.open_preferences_page(PreferencesPage::Parallelism),
             anchors: vec![Anchor::Footer("キャンセル")],
         },
         Phase {
             name: "return to first page",
+            exercise_choices: false,
             marker: "文字のコントラスト",
             apply: |app, _| app.open_preferences_page(PreferencesPage::General),
             anchors: vec![Anchor::Footer("キャンセル")],
@@ -409,6 +411,7 @@ pub(super) fn cases() -> Vec<Case> {
         ],
     );
     metadata.phases = vec![Phase {
+        exercise_choices: true,
         name: "synthetic export result",
         marker: "固定のテスト結果",
         apply: |app, _| {
@@ -436,7 +439,7 @@ pub(super) fn cases() -> Vec<Case> {
                 Role::CheckBox,
                 "アイテム索引 (画像・PDF・動画をファイル名 / タグ / EXIF 等で検索)",
             ),
-            // fav_add.rs:230: only a form flag, if the product capability later exposes it.
+            // fav_add.rs:201: the enabled fixture exposes this form flag; Add is never clicked.
             Choice::click(
                 Role::CheckBox,
                 "別バージョン索引 (表示中の画像と同じ絵の別バージョンを検索)",

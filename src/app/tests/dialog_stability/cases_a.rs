@@ -187,6 +187,7 @@ pub(super) fn cases() -> Vec<Case> {
     help.phases = vec![
         Phase {
             name: "Thinking",
+            exercise_choices: true,
             marker: "マニュアルから答えを作っています…",
             apply: help_thinking,
             anchors: vec![
@@ -196,6 +197,7 @@ pub(super) fn cases() -> Vec<Case> {
         },
         Phase {
             name: "Answer",
+            exercise_choices: true,
             marker: "検査用の回答です。マニュアルを参照してください。",
             apply: help_answer,
             anchors: vec![
@@ -282,6 +284,7 @@ pub(super) fn cases() -> Vec<Case> {
         |app| app.folder_target_request.is_some(),
     );
     folder.phases = vec![Phase {
+        exercise_choices: true,
         name: "Confirm",
         marker: "既にタグがある画像は飛ばします。動画・音声は対象外です。",
         apply: folder_confirm,
@@ -299,6 +302,7 @@ pub(super) fn cases() -> Vec<Case> {
         |app| app.caption_delete.is_some(),
     );
     caption.phases = vec![Phase {
+        exercise_choices: true,
         name: "Confirm",
         marker: "AI 説明文を 1 件削除します。この操作は元に戻せません。",
         apply: caption_confirm,
@@ -314,6 +318,7 @@ pub(super) fn cases() -> Vec<Case> {
         |app| app.video_upscale.is_some(),
     );
     video.phases = vec![Phase {
+        exercise_choices: true,
         name: "Configure",
         marker: "音声は最終出力時に元動画からコピーします。",
         apply: video_configure,

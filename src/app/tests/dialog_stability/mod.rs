@@ -31,6 +31,7 @@ struct Choice {
 enum ChoiceAction {
     Click,
     Skip(&'static str),
+    NotShown(&'static str),
     Combo(&'static [&'static str]),
 }
 impl Choice {
@@ -61,12 +62,51 @@ impl Choice {
             action: ChoiceAction::Combo(items),
         }
     }
+    fn not_shown(role: accesskit::Role, text: &'static str, reason: &'static str) -> Self {
+        Self {
+            role,
+            text,
+            occurrence: 0,
+            action: ChoiceAction::NotShown(reason),
+        }
+    }
+}
+#[derive(Default)]
+struct ChoiceCoverage {
+    seen: HashSet<String>,
+    pressed: HashSet<String>,
+}
+impl ChoiceCoverage {
+    fn validate(&self, case: &str, choices: &[Choice], report: &mut probe::Report) {
+        for choice in choices {
+            let name = choice.name();
+            let issue = match &choice.action {
+                ChoiceAction::Click | ChoiceAction::Combo(_) if !self.seen.contains(&name) => {
+                    Some("never seen on either screen")
+                }
+                ChoiceAction::Click | ChoiceAction::Combo(_) if !self.pressed.contains(&name) => {
+                    Some("never activated on either screen")
+                }
+                ChoiceAction::NotShown(reason) if reason.trim().is_empty() => {
+                    Some("NotShown requires a reason")
+                }
+                ChoiceAction::NotShown(_) if self.seen.contains(&name) => {
+                    Some("NotShown was visible")
+                }
+                _ => None,
+            };
+            if let Some(issue) = issue {
+                report.issue(case, "both screens", "choices", &name, 0, issue);
+            }
+        }
+    }
 }
 struct Phase {
     name: &'static str,
     marker: &'static str,
     apply: fn(&mut App, &egui::Context),
     anchors: Vec<Anchor>,
+    exercise_choices: bool,
 }
 enum Anchor {
     Widget(&'static str),
@@ -116,6 +156,7 @@ struct Harness {
     popup_widgets: Vec<probe::Widget>,
     measured: HashSet<egui::Id>,
     seen: HashSet<String>,
+    activated: HashSet<String>,
     hidden: usize,
     pressed: usize,
     clicked_parts: HashSet<String>,
@@ -148,6 +189,7 @@ impl Harness {
             popup_widgets: Vec::new(),
             measured: HashSet::new(),
             seen: HashSet::new(),
+            activated: HashSet::new(),
             hidden: 0,
             pressed: 0,
             clicked_parts: HashSet::new(),
@@ -298,7 +340,9 @@ impl Harness {
                     );
                 }
                 if let Some(choice) = choice {
-                    if let ChoiceAction::Skip(reason) = &choice.action {
+                    if let ChoiceAction::Skip(reason) | ChoiceAction::NotShown(reason) =
+                        &choice.action
+                    {
                         if reason.trim().is_empty() {
                             self.issue(case, report, "choices", "empty skip reason");
                         }
@@ -326,18 +370,21 @@ impl Harness {
             visited.insert(widget.name());
             match &choice.action {
                 ChoiceAction::Click => {
-                    if self.click(case, report, &widget, &widget)
-                        && self
+                    if self.click(case, report, &widget, &widget) {
+                        if self
                             .last_click_state
                             .as_ref()
                             .is_none_or(|state| *state == widget.state)
-                    {
-                        self.issue(
-                            case,
-                            report,
-                            "3",
-                            &format!("selection did not change {}", widget.name()),
-                        );
+                        {
+                            self.issue(
+                                case,
+                                report,
+                                "3",
+                                &format!("selection did not change {}", widget.name()),
+                            );
+                        } else {
+                            self.activated.insert(choice.name());
+                        }
                     }
                 }
                 ChoiceAction::Combo(items) => {
@@ -374,7 +421,7 @@ impl Harness {
                             })
                             .cloned();
                         if let Some(option) = option {
-                            self.click(case, report, &option, &body);
+                            let clicked = self.click(case, report, &option, &body);
                             if self
                                 .last_click_state
                                 .as_ref()
@@ -389,6 +436,13 @@ impl Harness {
                             }
                             if self.ctx.any_popup_open() {
                                 self.issue(case, report, "3", "combo popup did not close");
+                            } else if clicked
+                                && self
+                                    .last_click_state
+                                    .as_ref()
+                                    .is_some_and(|state| *state != body.state)
+                            {
+                                self.activated.insert(choice.name());
                             }
                         } else {
                             self.issue(case, report, "3", &format!("missing combo item {item}"));
@@ -399,7 +453,7 @@ impl Harness {
                         visited.insert(now.name());
                     }
                 }
-                ChoiceAction::Skip(_) => {}
+                ChoiceAction::Skip(_) | ChoiceAction::NotShown(_) => {}
             }
         }
     }
@@ -475,8 +529,7 @@ impl Harness {
                 }
                 self.tick(case, Vec::new(), report);
             }
-            // Other preferences pages are deliberately read-only in stage 1.
-            if case.name != "preferences" {
+            if phase.exercise_choices {
                 self.choices(case, report);
             }
         }
@@ -566,6 +619,7 @@ fn run(name: &str) {
         .find(|c| c.name == name)
         .expect("registered case");
     let mut report = probe::Report::default();
+    let mut coverage = ChoiceCoverage::default();
     for screen in [
         Screen {
             size: [1600.0, 900.0],
@@ -578,6 +632,8 @@ fn run(name: &str) {
     ] {
         let mut harness = Harness::new(screen);
         harness.run(&case, &mut report);
+        coverage.seen.extend(harness.seen.iter().cloned());
+        coverage.pressed.extend(harness.activated.iter().cloned());
         let unseen_choices = case
             .choices
             .iter()
@@ -594,6 +650,7 @@ fn run(name: &str) {
             harness.opening
         );
     }
+    coverage.validate(case.name, &case.choices, &mut report);
     known::finish(&report, &[case.name]);
 }
 macro_rules! case_tests {

@@ -405,3 +405,219 @@ fn dialog_stability_selftest_subthreshold_steps_accumulate_against_baseline() {
     assert_eq!(cumulative.findings.len(), 2);
     assert_eq!(cumulative.findings[0].delta[0], 0.75);
 }
+
+fn finding(component: &str, frame: u64, delta: [f32; 4]) -> super::probe::Finding {
+    super::probe::Finding {
+        case: CASE.into(),
+        screen: SCREEN.into(),
+        rule: "1".into(),
+        component: component.into(),
+        delta,
+        frame,
+        operation: format!("operation {frame}"),
+    }
+}
+
+fn exception(component: &'static str) -> super::known::Exception {
+    super::known::Exception {
+        case: CASE,
+        screen: None,
+        rule: "1",
+        component,
+        amount: "grows every frame",
+        operation: "redraw",
+        backlog: "§1.1249",
+        reason: "Deliberate selftest fault",
+    }
+}
+
+#[test]
+fn dialog_stability_selftest_exception_ignores_amount_and_operation() {
+    let report = Report {
+        findings: (1..=60)
+            .map(|frame| finding("window", frame, [0.0, 0.0, 0.0, frame as f32 * 3.0]))
+            .collect(),
+    };
+    let known = [exception("window")];
+    assert!(
+        super::known::classify(&report, &[CASE], &known, &[])
+            .findings
+            .is_empty()
+    );
+    let allowed = [exception("window")];
+    assert!(
+        super::known::classify(&report, &[CASE], &[], &allowed)
+            .findings
+            .is_empty()
+    );
+    let mut different = finding("window", 1, [900.0; 4]);
+    different.operation = "another operation".into();
+    assert!(super::known::matches(&known[0], &different));
+    different.component = "window child".into();
+    assert!(!super::known::matches(&known[0], &different));
+    different.component = "window".into();
+    different.case = "another case".into();
+    assert!(!super::known::matches(&known[0], &different));
+    different.case = CASE.into();
+    different.rule = "2".into();
+    assert!(!super::known::matches(&known[0], &different));
+}
+
+#[test]
+fn dialog_stability_selftest_exception_wildcard_screen_and_allowed_policy() {
+    let mut wildcard = exception("*");
+    let f = finding("checkbox", 7, [-10.0; 4]);
+    assert!(super::known::matches(&wildcard, &f));
+    wildcard.screen = Some("other screen");
+    assert!(!super::known::matches(&wildcard, &f));
+    wildcard.screen = Some(SCREEN);
+    assert!(super::known::matches(&wildcard, &f));
+    let report = Report { findings: vec![f] };
+    assert!(
+        super::known::classify(&report, &[CASE], &[wildcard], &[])
+            .findings
+            .is_empty()
+    );
+    let rejected = super::known::classify(&report, &[CASE], &[], &[exception("*")]);
+    assert!(
+        rejected
+            .findings
+            .iter()
+            .any(|f| f.rule == "invalid exception")
+    );
+    assert!(rejected.findings.iter().any(|f| f.component == "checkbox"));
+}
+
+#[test]
+fn dialog_stability_selftest_stale_known_and_allowed_fail() {
+    let result = super::known::classify(
+        &Report::default(),
+        &[CASE],
+        &[exception("window")],
+        &[exception("footer")],
+    );
+    assert_eq!(result.findings.len(), 2);
+    assert!(result.findings.iter().all(|f| f.rule == "stale exception"));
+    let mut wrong_screen = exception("window");
+    wrong_screen.screen = Some("other screen");
+    let result = super::known::classify(
+        &Report {
+            findings: vec![finding("window", 1, [1.0; 4])],
+        },
+        &[CASE],
+        &[wrong_screen],
+        &[],
+    );
+    assert!(result.findings.iter().any(|f| f.rule == "stale exception"));
+}
+
+#[test]
+fn dialog_stability_selftest_report_aggregates_first_peak_and_distinct_frames() {
+    let mut report = Report {
+        findings: vec![
+            finding("window", 9, [1.0, -8.0, 2.0, 0.0]),
+            finding("window", 3, [-4.0, 2.0, 1.0, 0.0]),
+            finding("window", 9, [0.0; 4]),
+        ],
+    };
+    let mut other = finding("window", 4, [30.0; 4]);
+    other.screen = "other screen".into();
+    report.findings.push(other);
+    let summaries = report.summaries();
+    assert_eq!(summaries.len(), 2);
+    let summary = summaries.iter().find(|s| s.first.screen == SCREEN).unwrap();
+    assert_eq!(summary.first.frame, 3);
+    assert_eq!(summary.first.operation, "operation 3");
+    assert_eq!(summary.peak, [-4.0, -8.0, 2.0, 0.0]);
+    assert_eq!(summary.frames, 2);
+    assert_eq!(report.findings.len(), 4);
+}
+
+#[test]
+fn dialog_stability_selftest_report_limits_display_without_losing_failures() {
+    let mut report = Report::default();
+    for frame in 1..=60 {
+        for index in 0..8 {
+            report
+                .findings
+                .push(finding(&format!("part-{index}"), frame, [frame as f32; 4]));
+        }
+        report
+            .findings
+            .push(finding("window", frame, [frame as f32; 4]));
+    }
+    let table = report.table();
+    assert_eq!(table.lines().count(), 9); // Header, divider, window, five parts, remainder.
+    assert!(table.lines().nth(2).unwrap().contains("| window |"));
+    assert!(table.contains("ほか 3 個"));
+    assert!(!table.contains("part-7"));
+    assert_eq!(report.findings.len(), 540);
+    let known = [
+        exception("window"),
+        exception("part-0"),
+        exception("part-1"),
+        exception("part-2"),
+        exception("part-3"),
+        exception("part-4"),
+    ];
+    let unexpected = super::known::classify(&report, &[CASE], &known, &[]);
+    assert_eq!(unexpected.findings.len(), 180);
+    assert!(unexpected.findings.iter().any(|f| f.component == "part-7"));
+}
+
+#[test]
+fn dialog_stability_selftest_choices_require_seen_and_activated_across_screens() {
+    let choices = [
+        Choice::click(accesskit::Role::CheckBox, "Expand"),
+        Choice::combo("Mode", &["A", "B"]),
+    ];
+    let mut coverage = ChoiceCoverage::default();
+    let mut report = Report::default();
+    coverage.validate(CASE, &choices, &mut report);
+    assert_eq!(report.findings.len(), 2);
+    // A visible but disabled/no-op choice must still fail.
+    coverage.seen.extend(choices.iter().map(Choice::name));
+    let mut report = Report::default();
+    coverage.validate(CASE, &choices, &mut report);
+    assert_eq!(report.findings.len(), 2);
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| f.operation.contains("never activated"))
+    );
+    // Only the large screen contributed observations; the small one may be empty.
+    coverage.pressed.extend(choices.iter().map(Choice::name));
+    let mut report = Report::default();
+    coverage.validate(CASE, &choices, &mut report);
+    assert!(report.findings.is_empty());
+}
+
+#[test]
+fn dialog_stability_selftest_not_shown_rejects_actual_visible_control() {
+    let mut fixture = WindowFixture::new(Behavior::Stable);
+    let baseline = fixture.baseline();
+    let choices = [Choice::not_shown(
+        accesskit::Role::CheckBox,
+        "Expand",
+        "Deliberate stale declaration",
+    )];
+    let mut coverage = ChoiceCoverage::default();
+    let mut report = Report::default();
+    coverage.validate(CASE, &choices, &mut report);
+    assert!(report.findings.is_empty());
+    coverage
+        .seen
+        .extend(baseline.widgets.iter().map(Widget::name));
+    coverage.validate(CASE, &choices, &mut report);
+    assert_eq!(report.findings.len(), 1);
+    assert_eq!(report.findings[0].operation, "NotShown was visible");
+    assert!(!fixture.expanded, "NotShown never authorizes a click");
+    let mut report = Report::default();
+    ChoiceCoverage::default().validate(
+        CASE,
+        &[Choice::not_shown(accesskit::Role::CheckBox, "Missing", "")],
+        &mut report,
+    );
+    assert_eq!(report.findings[0].operation, "NotShown requires a reason");
+}
