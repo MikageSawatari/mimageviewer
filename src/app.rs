@@ -43227,7 +43227,11 @@ impl App {
                 pages,
                 password,
             } => {
-                self.prepare_pdf_visible_adoption(&source, token.install_boundary);
+                self.prepare_pdf_visible_adoption(
+                    &source,
+                    password.clone(),
+                    token.install_boundary,
+                );
                 let mut hydration = self.install_loading_items_inner(
                     path,
                     items,
@@ -46824,6 +46828,7 @@ impl App {
     fn prepare_pdf_visible_adoption(
         &mut self,
         logical_location: &crate::pdf_loader::LeasedEpubPath,
+        password: Option<String>,
         boundary: MainListInstallBoundary,
     ) {
         if !self.smart_folder_session_owns_load(logical_location.as_path()) {
@@ -46832,6 +46837,7 @@ impl App {
         if boundary.uses_installer_boundary() {
             self.change_main_context_for_visible_grid(false);
         }
+        self.pdf_current_password = password;
         crate::zip_loader::clear_nested_cache();
         self.zip_nav = None;
         self.cancel_token.store(true, Ordering::Relaxed);
@@ -46988,8 +46994,7 @@ impl App {
             if let OpenRequestOwner::Bookmark(owner) = owner {
                 app.begin_bookmark_page_wait(owner);
             }
-            app.prepare_pdf_visible_adoption(source, boundary);
-            app.pdf_current_password = password;
+            app.prepare_pdf_visible_adoption(source, password, boundary);
             let mut hydration = app.install_loading_items_inner(
                 path.to_path_buf(),
                 items,
@@ -47257,9 +47262,12 @@ impl App {
             "=== load_pdf_as_folder: {} ===",
             pdf_path.display()
         ));
+        // Resolve once against the departing session, before adoption can replace its context.
+        let password = password_override.or_else(|| self.pdf_open_password(&pdf_path));
         if prepared_pages.is_some() {
             self.prepare_pdf_visible_adoption(
                 &candidate_source,
+                password.clone(),
                 MainListInstallBoundary::UseInstallerBoundary,
             );
         }
@@ -47304,10 +47312,6 @@ impl App {
             });
         }
 
-        // Password resolution stays on the existing per-book/session path; the result remains
-        // unadopted until enumeration succeeds.
-        let password: Option<String> =
-            password_override.or_else(|| self.pdf_open_password(&pdf_path));
         if previous_pdf_enumerate
             .as_deref()
             .is_some_and(|(_, previous_password, _, _, _, _, _)| previous_password != &password)

@@ -172,3 +172,78 @@ fn pdf_password_1230_fullscreen_load_and_rerender_resolve_document_password() {
         assert!(!body.contains("self.pdf_current_password.clone()"));
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn pdf_password_1230_production_priority_keep_and_idle_queues_use_document_credentials() {
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
+    let ctx = egui::Context::default();
+    for route in ["priority", "keep", "idle"] {
+        let mut env = phase_c_support::setup_app();
+        let a = env.tmp.path().join("queue-a.pdf");
+        let b = env.tmp.path().join("queue-b.pdf");
+        let app = &mut env.app;
+        app.current_folder = Some(a.clone());
+        app.pdf_current_password = Some("session-a".into());
+        app.pdf_passwords.set(&b, "saved-b");
+        app.items = vec![page(&a), page(&b)];
+        app.image_metas = vec![Some((10, 20)); 2];
+        app.thumbnails = vec![ThumbnailState::Pending; 2];
+        app.visible_indices = vec![0, 1];
+        app.keep_set.extend(0..2);
+        app.keep_range = (0, 2);
+        app.last_vis_range = (0, 2);
+        app.keep_start_shared.store(0, Ordering::Relaxed);
+        app.keep_end_shared.store(2, Ordering::Relaxed);
+        app.settings.grid_cols = 1;
+        app.last_cell_size = 120.0;
+        app.last_cell_h = 120.0;
+        app.last_viewport_h = 240.0;
+        app.last_scroll_change_time = Instant::now() - Duration::from_secs(2);
+        app.last_input_at = Some(Instant::now() - Duration::from_secs(2));
+        // As in the existing queue fixtures, install queues without starting consumers.
+        app.reload_queue = Some(Arc::new((Mutex::new(Vec::new()), Condvar::new())));
+        app.heavy_io_queue = Some(Arc::new((Mutex::new(Vec::new()), Condvar::new())));
+        match route {
+            "priority" => {
+                for idx in 0..2 {
+                    assert_eq!(
+                        app.enqueue_priority_thumbnail(idx),
+                        PriorityThumbnailAdmission::Enqueued
+                    );
+                }
+            }
+            "keep" => app.update_keep_range_and_requests(&ctx, Instant::now()),
+            "idle" => {
+                app.settings.thumb_idle_upgrade = true;
+                app.display_px_shared.store(120, Ordering::Relaxed);
+                let loaded = ThumbnailState::loaded_raster(
+                    ctx.load_texture(
+                        "pdf-password-queue",
+                        egui::ColorImage::filled([32, 32], egui::Color32::WHITE),
+                        Default::default(),
+                    ),
+                    crate::thumb_loader::ThumbLoadOrigin::UpgradeableCache,
+                    false,
+                    32,
+                    crate::source_coverage::SourceCoverage::FullSource,
+                    Some((100, 100)),
+                    None,
+                );
+                app.thumbnails.fill(loaded);
+                app.enqueue_idle_upgrades();
+            }
+            _ => unreachable!(),
+        }
+        let queue = app.reload_queue.as_ref().unwrap().0.lock().unwrap();
+        assert_eq!(queue.len(), 2, "{route}");
+        for (idx, expected) in [(0, "session-a"), (1, "saved-b")] {
+            let request = queue.iter().find(|request| request.idx == idx).unwrap();
+            assert!(
+                request.pdf_password.as_deref() == Some(expected),
+                "{route}, idx={idx}"
+            );
+        }
+    }
+}
