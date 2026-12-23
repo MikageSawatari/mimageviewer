@@ -18,7 +18,9 @@ use crate::seek_strip_menu::{
 };
 
 use serde_json::Value;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, RECT, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{
+    CloseHandle, HANDLE, RECT, WAIT_EVENT, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
 };
@@ -3015,6 +3017,17 @@ fn wait_for_surface_draw(
     limit_ms: u32,
     check_device: impl FnOnce() -> Result<(), String>,
 ) -> Result<(SurfaceDrawWait, Option<String>), String> {
+    wait_for_surface_draw_using(register, limit_ms, check_device, |event, limit| unsafe {
+        WaitForSingleObject(event, limit)
+    })
+}
+
+fn wait_for_surface_draw_using(
+    register: impl FnOnce(HANDLE) -> Result<(), String>,
+    limit_ms: u32,
+    check_device: impl FnOnce() -> Result<(), String>,
+    wait_event: impl FnOnce(HANDLE, u32) -> WAIT_EVENT,
+) -> Result<(SurfaceDrawWait, Option<String>), String> {
     let wait = (|| {
         let handle = match unsafe { CreateEventW(None, true, false, None) } {
             Ok(handle) => handle,
@@ -3036,7 +3049,7 @@ fn wait_for_surface_draw(
             );
         }
         event.state = SurfaceDrawEventState::Registered;
-        match unsafe { WaitForSingleObject(handle, limit_ms) } {
+        match wait_event(handle, limit_ms) {
             WAIT_OBJECT_0 => {
                 event.state = SurfaceDrawEventState::Signaled;
                 (SurfaceDrawWait::Done, None)
@@ -4184,7 +4197,176 @@ fn finish_native_frame_display(
 mod surface_draw_wait_tests {
     use super::*;
     use std::cell::Cell;
+    use windows::Win32::Foundation::WAIT_FAILED;
     use windows::Win32::System::Threading::SetEvent;
+
+    #[test]
+    fn surface_swap_attach_error_is_returned_unchanged() {
+        let mut calls = Vec::new();
+        let error = "injected attach failure 0x80004005";
+        let result = run_surface_swap(
+            &mut calls,
+            |calls| {
+                calls.push("wait");
+                Ok(SurfaceDrawWait::Done)
+            },
+            |calls| {
+                calls.push("present");
+                Ok(())
+            },
+            |calls| {
+                calls.push("attach");
+                Err::<(), _>(error.to_string())
+            },
+        );
+        assert_eq!(calls, ["wait", "present", "attach"]);
+        assert_eq!(result.unwrap_err(), error);
+    }
+
+    #[test]
+    fn surface_draw_wait_failed_after_registration_retains_event() {
+        for device_lost in [false, true] {
+            let retained = Cell::new(HANDLE::default());
+            let checks = Cell::new(0);
+            let waits = Cell::new(0);
+            let result = wait_for_surface_draw_using(
+                |event| {
+                    retained.set(event);
+                    Ok(())
+                },
+                1,
+                || {
+                    checks.set(checks.get() + 1);
+                    assert_eq!(waits.get(), 1);
+                    if device_lost {
+                        Err("injected device loss".into())
+                    } else {
+                        Ok(())
+                    }
+                },
+                |event, limit| {
+                    assert_eq!(event, retained.get());
+                    assert_eq!(limit, 1);
+                    assert_eq!(checks.get(), 0);
+                    waits.set(waits.get() + 1);
+                    WAIT_FAILED
+                },
+            );
+            unsafe {
+                SetEvent(retained.get()).expect("WAIT_FAILED must retain the registered event");
+                CloseHandle(retained.get()).expect("close retained event after signaling");
+            }
+            assert_eq!(checks.get(), 1);
+            assert_eq!(waits.get(), 1);
+            if device_lost {
+                assert_eq!(result.unwrap_err(), "injected device loss");
+            } else {
+                let (outcome, detail) = result.unwrap();
+                assert_eq!(outcome, SurfaceDrawWait::Unavailable);
+                assert!(detail.unwrap().starts_with("WaitForSingleObject:"));
+            }
+        }
+    }
+
+    // 括弧内の引数を切り出す。文字列中の括弧・カンマは数えない。
+    fn source_call_arguments(source: &str, start: usize) -> (usize, Vec<&str>) {
+        let mut depth = 0;
+        let mut nested = 0;
+        let mut quoted = false;
+        let mut escaped = false;
+        let mut argument_start = start;
+        let mut arguments = Vec::new();
+        for (offset, ch) in source[start..].char_indices() {
+            let index = start + offset;
+            if quoted {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    quoted = false;
+                }
+                continue;
+            }
+            match ch {
+                '"' => quoted = true,
+                '(' => {
+                    if depth == 0 {
+                        argument_start = index + 1;
+                    }
+                    depth += 1;
+                }
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        if argument_start < index {
+                            arguments.push(&source[argument_start..index]);
+                        }
+                        return (index + 1, arguments);
+                    }
+                }
+                '{' | '[' => nested += 1,
+                '}' | ']' => nested -= 1,
+                ',' if depth == 1 && nested == 0 => {
+                    arguments.push(&source[argument_start..index]);
+                    argument_start = index + 1;
+                }
+                _ => {}
+            }
+        }
+        panic!("surface swap call has no closing parenthesis");
+    }
+
+    #[test]
+    fn surface_swap_production_path_uses_ordered_wait_and_propagates_error() {
+        let source = include_str!("render_core.rs");
+        let function = source
+            .split_once("\n    fn present_with_surface_swap(")
+            .expect("production surface swap function")
+            .1
+            .split_once("\n    fn ")
+            .expect("next production function must delimit surface swap")
+            .0;
+        let body = function.split_once('{').expect("surface swap body").1;
+        let code: String = body
+            .lines()
+            .flat_map(|line| line.split_once("//").map_or(line, |(code, _)| code).chars())
+            .filter(|ch| !ch.is_whitespace())
+            .collect();
+        let copy = "copy_frame_into_backbuffer(";
+        let ordered = "run_surface_swap(";
+        let advance = "self.surface_width=new_w;";
+        for token in [copy, ordered, advance] {
+            assert_eq!(code.matches(token).count(), 1, "expected one {token}");
+        }
+        let copy_start = code.find(copy).unwrap();
+        let ordered_start = code.find(ordered).unwrap();
+        let advance_start = code.find(advance).unwrap();
+        assert!(copy_start < ordered_start && ordered_start < advance_start);
+
+        let (ordered_end, arguments) = source_call_arguments(&code, ordered_start);
+        assert!(ordered_end < advance_start);
+        assert!(
+            code[ordered_end..].starts_with("?;"),
+            "propagate swap error"
+        );
+        assert_eq!(arguments.len(), 4, "context, wait, present, attach");
+        assert!(arguments[1].starts_with("|core|{"));
+        assert_eq!(arguments[1].matches("wait_for_surface_draw(").count(), 1);
+        assert_eq!(code.matches("wait_for_surface_draw(").count(), 1);
+        assert!(arguments[2].contains(".Present("));
+        assert!(arguments[3].contains(".Commit()"));
+        for outside in [&code[..ordered_start], &code[ordered_end..]] {
+            assert!(
+                !outside.contains("Present("),
+                "Present bypasses ordered swap"
+            );
+            assert!(
+                !outside.contains(".Commit()"),
+                "Commit bypasses ordered swap"
+            );
+        }
+    }
 
     #[test]
     fn surface_swap_wait_present_attach_order_and_results() {
@@ -9855,6 +10037,8 @@ impl NativeRenderCore {
                 },
                 |core| {
                     // 4. content + transform を一度に Commit。self.* は手順 6 まで旧面のまま。
+                    // 先に進めると、失敗時に surface_* だけ新サイズになり、次の present が
+                    // present_reusing_surface へ誤って入って固着する。
                     let (transform_sar_num, transform_sar_den, transform_orientation) =
                         transform_geometry_for_surface(new_content, new_sar_num, new_sar_den);
                     let new_surface_revision = core.surface_swap_count.saturating_add(1);
