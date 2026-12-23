@@ -480,7 +480,7 @@ fn content_category_clear_all_review_images() {
                 .save(dir.join(format!("content_category_clear_all_{scenario}_{name}.png")))
                 .unwrap();
             assert_eq!(
-                harness.ctx.style().visuals.dark_mode,
+                harness.ctx.global_style().visuals.dark_mode,
                 theme == crate::os_theme::ResolvedTheme::Dark,
                 "scenario={scenario}, theme={name}"
             );
