@@ -24,7 +24,11 @@ fn still_left_lock_800_panel_receives_slider_and_wheel_in_the_real_renderer() {
         .build_ui_state(
             |ui, app: &mut crate::app::AppTestEnvForTest| {
                 if app.items.is_empty() {
-                    *app = page_turn_submission_tests::ready_app(ui.ctx(), SpreadMode::Single);
+                    page_turn_submission_tests::install_ready_pages(
+                        app,
+                        ui.ctx(),
+                        SpreadMode::Single,
+                    );
                     #[cfg(windows)]
                     {
                         app.native_video_in_window_active = true;

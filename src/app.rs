@@ -59154,14 +59154,13 @@ impl App {
         self.book_bookmark_pending_requests.insert(request_id);
     }
 
-    /// Returns whether the rows are confirmed for this book, context and generation.
-    pub(crate) fn ensure_current_book_bookmarks_loaded(&mut self, idx: usize) -> bool {
+    pub(crate) fn ensure_current_book_bookmarks_loaded(&mut self, idx: usize) {
         let Some(entry) = self.current_book_bookmark_draft(idx) else {
             self.current_book_bookmarks.clear();
             self.current_book_bookmarks_key = None;
             self.current_book_bookmarks_request = None;
             self.clear_book_bookmark_title_edit();
-            return false;
+            return;
         };
         let key = BookBookmarkProjectionKey {
             container_key: crate::book_bookmarks::container_key(&entry.container_path),
@@ -59179,7 +59178,7 @@ impl App {
             })
         {
             self.current_book_bookmarks_key = Some(key);
-            return true;
+            return;
         }
         if self
             .current_book_bookmarks_request
@@ -59189,7 +59188,7 @@ impl App {
                     && self.book_bookmark_projection_current(&pending.key)
             })
         {
-            return false;
+            return;
         }
         self.current_book_bookmarks.clear();
         self.current_book_bookmarks_key = None;
@@ -59205,7 +59204,6 @@ impl App {
             });
             self.book_bookmark_pending_requests.insert(request_id);
         }
-        false
     }
 
     fn invalidate_current_book_bookmark_edit(&mut self, id: i64) {
@@ -59900,6 +59898,14 @@ impl App {
         else {
             return Vec::new();
         };
+        // A pinned consumer owns its accumulated pages until the render boundary
+        // withdraws it, independently of bookmark-list invalidation or reload.
+        if let Some(owner) = self.requested.bookmark_retention.as_ref()
+            && owner.generation == self.items_generation
+            && owner.container == container_path
+        {
+            return owner.pages.iter().copied().collect();
+        }
         let container_key = crate::book_bookmarks::container_key(&container_path);
         if !self.current_book_bookmarks_key.as_ref().is_some_and(|key| {
             key.container_key == container_key
@@ -59966,19 +59972,9 @@ impl App {
         if owner.generation != self.items_generation {
             return;
         }
-        // Other consumers own protected pages after this consumer departs.
-        let _ = self.release_bookmark_thumbnail_pages(owner.pages);
-    }
-
-    /// Shared retirement for closing a retained list and removing rows from it.
-    fn release_bookmark_thumbnail_pages(
-        &mut self,
-        pages: impl IntoIterator<Item = usize>,
-    ) -> HashSet<usize> {
         if self.projected_context_owns_grid_thumbnail_band() {
-            return HashSet::new();
+            return;
         }
-        let mut retained = HashSet::new();
         let navigation: HashSet<_> = self
             .current_navigation_thumbnail_pages()
             .into_iter()
@@ -59987,7 +59983,7 @@ impl App {
             .fullscreen_idx
             .map(|idx| (idx, self.peek_display_spread_pair(idx)));
         let painted: HashSet<_> = self.fullscreen_page_layout.page_indices().collect();
-        for idx in pages {
+        for idx in owner.pages {
             if painted.contains(&idx)
                 || displayed.is_some_and(|(anchor, pair)| {
                     anchor == idx
@@ -59999,7 +59995,6 @@ impl App {
                 || self.details_hover_thumb_idx == Some(idx)
                 || self.still_seek_thumbnail_pages.contains(&idx)
             {
-                retained.insert(idx);
                 continue;
             }
             self.keep_set.remove(&idx);
@@ -60027,7 +60022,6 @@ impl App {
             .store(self.keep_range.0, Ordering::Relaxed);
         self.keep_end_shared
             .store(self.keep_range.1, Ordering::Relaxed);
-        retained
     }
 
     pub(crate) fn ensure_bookmark_panel_thumbnails(&mut self, indices: &[usize]) {
@@ -60040,35 +60034,34 @@ impl App {
         valid_indices.dedup();
         // Only drawing a locked bookmark list creates this owner, even for an
         // empty list. Transient-only display keeps the released lifecycle.
-        if self.fs_info_panel.left_locked
-            && self.settings.fullscreen_left_panel_tab
-                == crate::settings::FullscreenLeftPanelTab::Bookmarks
+        if self.settings.fullscreen_left_panel_tab
+            == crate::settings::FullscreenLeftPanelTab::Bookmarks
             && let Some((container, _)) = self
                 .fullscreen_idx
                 .and_then(|idx| self.current_book_identity(idx))
         {
             let generation = self.items_generation;
-            let owner = self.requested.bookmark_retention.get_or_insert_with(|| {
-                thumbnail_requests::BookmarkThumbnailRetention {
-                    generation,
-                    container,
-                    pages: HashSet::new(),
-                }
-            });
-            if owner.pages.len() != valid_indices.len()
-                || !valid_indices.iter().all(|idx| owner.pages.contains(idx))
-            {
-                let pages = valid_indices.iter().copied().collect::<HashSet<_>>();
-                let removed = owner.pages.difference(&pages).copied().collect::<Vec<_>>();
-                owner.pages = pages;
-                if !removed.is_empty() {
-                    let retained = self.release_bookmark_thumbnail_pages(removed);
-                    self.requested
-                        .bookmark_retention
-                        .as_mut()
-                        .unwrap()
-                        .pages
-                        .extend(retained);
+            let retained = self
+                .requested
+                .bookmark_retention
+                .as_ref()
+                .is_some_and(|owner| {
+                    owner.generation == generation && owner.container == container
+                });
+            // Unlocking leaves this consumer alive until its transient panel closes.
+            // Only a raw lock may create an owner; a matching owner may grow.
+            if self.fs_info_panel.left_locked || retained {
+                let owner = self.requested.bookmark_retention.get_or_insert_with(|| {
+                    thumbnail_requests::BookmarkThumbnailRetention {
+                        generation,
+                        container,
+                        pages: HashSet::new(),
+                    }
+                });
+                for &idx in &valid_indices {
+                    if !owner.pages.contains(&idx) {
+                        owner.pages.insert(idx);
+                    }
                 }
             }
         }
