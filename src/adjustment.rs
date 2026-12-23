@@ -1797,6 +1797,7 @@ mod tests {
             |p| p.white_point = 250,
             |p| p.midtone = 1.5,
             |p| p.auto_mode = Some(AutoMode::Auto),
+            |p| p.auto_mode = Some(AutoMode::MangaCleanup),
         ] {
             let mut tone = base.clone();
             change(&mut tone);
@@ -1812,6 +1813,9 @@ mod tests {
         let mut denoise = base.clone();
         denoise.denoise_model = Some("denoise".into());
         assert!(!base.differs_only_after_colorize_input(&denoise));
+        let mut manga = base.clone();
+        manga.manga_upscale = Some("manga".into());
+        assert!(!base.differs_only_after_colorize_input(&manga));
     }
 
     #[test]

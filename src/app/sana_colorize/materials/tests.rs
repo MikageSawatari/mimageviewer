@@ -901,6 +901,81 @@ fn ai_colorize_tone_rebuild_reuses_inference_and_retires_old_full() {
     assert!(!app.final_composite_cache.contains_key(&old_key));
 }
 
+/// Tone can move a page in or out of the monochrome-only target. The retained
+/// inference must not decide that: the stand-in and the full output both do.
+#[test]
+fn ai_colorize_tone_change_across_monochrome_target_follows_the_new_tone() {
+    fn colorful(size: [usize; 2]) -> Arc<egui::ColorImage> {
+        let colors = [
+            egui::Color32::from_rgb(230, 40, 40),
+            egui::Color32::from_rgb(40, 200, 60),
+            egui::Color32::from_rgb(50, 70, 220),
+        ];
+        let pixels = (0..size[0] * size[1])
+            .map(|i| colors[i / size[0] * colors.len() / size[1]])
+            .collect();
+        Arc::new(egui::ColorImage::new(size, pixels))
+    }
+    let ctx = egui::Context::default();
+    let (mut app, _service, _) = fixture(&ctx);
+    let pixels = colorful([80, 120]);
+    let tex = ctx.load_texture("colorful", pixels.clone(), egui::TextureOptions::LINEAR);
+    app.bind_display_texture_identity(&tex, app.item_id(0));
+    app.fs_cache.insert(
+        0,
+        crate::fs_animation::FsCacheEntry::Static {
+            pdf_rerender_failures: Vec::new(),
+            pdf_metadata: None,
+            tex,
+            pixels,
+            source_dims: Some([80, 120]),
+            load_seq: 1,
+            animation: crate::fs_animation::StaticAnimationState::Still,
+        },
+    );
+    install_thumbnail(&mut app, &ctx);
+    app.thumb_pixels.insert(0, colorful([4, 6]));
+    let params = app.adjustment_page_params.get_mut(&0).unwrap();
+    params.colorize.mode = ColorizeMode::MonochromeOnly;
+    params.saturation = -100.0;
+    let inferred = result([220, 110, 50]);
+    let (old_key, ..) = install_final(
+        &mut app,
+        &ctx,
+        EntryAiColorize::Applied(inferred.clone()),
+        egui::Color32::RED,
+    );
+    change_final_stage(&mut app, |p| p.brightness = 10.0);
+    assert_colored_proxy(&mut app, &ctx, &inferred, "gray tone");
+
+    // The original colours are visible again, so the page is out of the target.
+    change_final_stage(&mut app, |p| p.saturation = 0.0);
+    assert!(app.final_composite_cache[&old_key].colorize_input_only);
+    app.ensure_passthrough_material(&ctx, 0).unwrap();
+    let mut plain = app.effective_params(0).clone();
+    plain.colorize.mode = ColorizeMode::Disabled;
+    assert_eq!(
+        app.current_passthrough_rendition_pixels_for_test(0)
+            .unwrap()
+            .as_ref(),
+        &crate::adjustment::apply_adjustments_fast(&app.thumb_pixels[&0], &plain)
+    );
+
+    // Going back before the full output is ready colours the page again.
+    change_final_stage(&mut app, |p| p.saturation = -100.0);
+    assert_colored_proxy(&mut app, &ctx, &inferred, "back to gray tone");
+
+    change_final_stage(&mut app, |p| p.saturation = 0.0);
+    assert!(crate::app::final_prepare::tests::start(&mut app, &ctx, 0));
+    let key = crate::app::final_prepare::tests::wait_ready(&mut app, 0);
+    app.ensure_final_composite_texture(&ctx, 0).unwrap();
+    let entry = &app.final_composite_cache[&key];
+    assert!(entry.complete);
+    assert!(matches!(entry.ai_colorize, EntryAiColorize::NotApplicable));
+    assert!(!entry.colorize_applicability.unwrap().applies);
+    assert!(!app.final_composite_cache.contains_key(&old_key));
+}
+
 #[test]
 fn ai_colorize_tone_change_keeps_dropping_uncolored_and_other_model_material() {
     let lut: ToneChange = |p| p.colorize.method = ColorizeMethod::Lut;
@@ -1221,12 +1296,17 @@ fn ai_colorize_tone_change_drops_upscaled_result_but_keeps_colored_proxy() {
             if with_mix {
                 new.colorize.ai_mix = 60;
             }
+            let thumb = app.final_composite_cache[&full].texture.clone();
+            app.thumb_adjust_tex.insert(0, thumb);
+            let retained_epoch = app.retained_final_ai_epoch;
             if standard {
                 app.copy_params_to_global(new);
             } else {
                 app.adjustment_page_params.insert(0, new.clone());
                 app.clear_caches_for_param_change(0, &old, &new);
+                assert_ne!(app.retained_final_ai_epoch, retained_epoch);
             }
+            assert!(!app.thumb_adjust_tex.contains_key(&0));
             // Upscaling reads the toned page, so its old result must not survive.
             assert!(cancel.load(Ordering::Relaxed));
             assert!(!app.final_ai_pending.contains_key(&key));

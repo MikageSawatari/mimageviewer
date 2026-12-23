@@ -1499,12 +1499,16 @@ v6.5 へ一度取り込んだが、本体 lib の全件で既存の 9 件が失�
 | 対象 (全画像 / 白黒のみ)・許容量 | 変えない | 変える | 残す | 残す |
 | スマートシャープ | 変えない | 変え得る | 残す | 残す |
 | Creative LUT・ポストフィルタ | 変えない | 変えない (判定より後段) | 残す | 残す |
-| 着色のモデル (Sana / V6)・タグ・入切・LUT 方式 | 変える、または使わない | - | 捨てる (`AiColorizeConditions` の不一致) | モデルを変えたら捨てる |
+| 着色のモデル (Sana / V6)・入切・LUT 方式 | 変える、または使わない | - | 捨てる (`AiColorizeConditions` の不一致) | モデルを変えたら捨てる |
+| タグ | Sana は推論の鍵を変える。V6 は使わない (鍵の上では既定値に揃える) | 変えない | 捨てる (`AiColorizeConditions` はモデルを問わずタグを比べる) | 残す |
 | 拡大・漫画の拡大・ノイズ除去のモデル | 変えない | 変え得る | 捨てる (従来どおり) | 捨てる |
 
 - 対象の判定は残す・捨てるに使わない。残すのは推論結果で、判定は代役と新しい合成がそれぞれ今の値で行う (許容量の変更と同じ)。対象外になれば、どちらも着色しない。
   代役は縮小画像で判定するので、許容量の境目のページでは本番と割れ得る。判定の規則は変えていない。
-- 判定の関数は知っている項目だけを揃えて残りを比べるので、将来項目が増えたときは「残さない」側になる。
+- 判定の関数は知っている項目だけを揃えて残りを `AdjustParams` の比較に任せるので、将来項目が増えたときは「残さない」側になる。
+  その比較 (`PartialEq`) は手書きなので、項目を足すときにそこへ足すことが前提。
+- 色調で対象の判定をまたぐとき: 対象外になった完成品ができると、残していた着色済みの entry は退去する。その後で対象へ戻すと、本番の合成
+  (推論結果の LRU に当たる) ができるまで代役は白黒になる。許容量で対象をまたぐ場合と同じ。
 - ページ個別の保存 (`reflect_page_param_plan`) は、従来どおり final AI を消さない (key が変わるので使われない)。
 - AI 着色でないページ (OFF・LUT 方式・未着色) は条件が合わないので、従来どおり全部消える。
 - 残した範囲の外: 「全画像を揃える」の全消去、別ウィンドウへの個別設定の反映 (`viewer_context_registry.rs`、凍結の範囲)。
@@ -1550,6 +1554,7 @@ v6.5 へ一度取り込んだが、本体 lib の全件で既存の 9 件が失�
 - 色調 (§1.1222): `ai_colorize_brightness_drag_release_keeps_colored_proxy_in_every_scope` (実パネルのドラッグと放したとき、ページ個別・共通・お気に入り)、
   `ai_colorize_tone_changes_keep_colored_proxy_for_page_drag_and_save`・`ai_colorize_tone_changes_keep_colored_proxy_for_standard_save` (色調の 9 項目)、
   `ai_colorize_tone_change_drops_upscaled_result_but_keeps_colored_proxy` (拡大の結果は捨てる)、`ai_colorize_tone_rebuild_reuses_inference_and_retires_old_full`、
+  `ai_colorize_tone_change_across_monochrome_target_follows_the_new_tone` (彩度で「白黒ページのみ」の対象をまたぐ)、
   `ai_colorize_tone_change_keeps_dropping_uncolored_and_other_model_material` (AI 着色でないページ・モデル・タグ・OFF)、
   `continuous_colorize_tone_change_never_draws_gray_and_replaces_every_page` (横・縦、単ページ・見開きの連結)、`differs_only_after_colorize_input_accepts_tone_but_not_ai`。
   期待を変えたのは `ai_colorize_standard_tone_change_discards_old_final_material` だけで、上の標準の保存のテストに置き換えた

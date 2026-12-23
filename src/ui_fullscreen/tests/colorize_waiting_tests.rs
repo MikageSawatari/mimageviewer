@@ -638,6 +638,15 @@ fn continuous_colorize_tone_change_never_draws_gray_and_replaces_every_page() {
                     let drawn = texture(&sources, idx);
                     if app.current_final_composite_is_complete(idx) {
                         assert_ne!(drawn, old[idx]);
+                        assert!(app.final_composite_cache.iter().any(|(key, entry)| {
+                            key.edit_key.idx == idx
+                                && !entry.colorize_input_only
+                                && matches!(
+                                    &entry.ai_colorize,
+                                    crate::app::sana_colorize::EntryAiColorize::Applied(actual)
+                                        if Arc::ptr_eq(actual, &inferred)
+                                )
+                        }));
                         replaced.insert(idx);
                     } else {
                         // Either the previous colour, or a stand-in made from
