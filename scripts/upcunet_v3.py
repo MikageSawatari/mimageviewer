@@ -1,3 +1,4 @@
+# Modified for mIV: negative F.pad crops use equivalent slicing for DirectML.
 '''
 cache_mode:
 0:使用cache缓存必要参数
@@ -95,7 +96,7 @@ class UNet1(nn.Module):
     def forward(self, x):
         x1 = self.conv1(x)
         x2 = self.conv1_down(x1)
-        x1 = F.pad(x1, (-4, -4, -4, -4))
+        x1 = x1[:, :, 4:-4, 4:-4]
         x2 = F.leaky_relu(x2, 0.1, inplace=True)
         x2 = self.conv2(x2)
         x2 = self.conv2_up(x2)
@@ -108,7 +109,7 @@ class UNet1(nn.Module):
     def forward_a(self, x):
         x1 = self.conv1(x)
         x2 = self.conv1_down(x1)
-        x1 = F.pad(x1, (-4, -4, -4, -4))
+        x1 = x1[:, :, 4:-4, 4:-4]
         x2 = F.leaky_relu(x2, 0.1, inplace=True)
         x2 = self.conv2.conv(x2)
         return x1,x2
@@ -145,7 +146,7 @@ class UNet1x3(nn.Module):
     def forward(self, x):
         x1 = self.conv1(x)
         x2 = self.conv1_down(x1)
-        x1 = F.pad(x1, (-4, -4, -4, -4))
+        x1 = x1[:, :, 4:-4, 4:-4]
         x2 = F.leaky_relu(x2, 0.1, inplace=True)
         x2 = self.conv2(x2)
         x2 = self.conv2_up(x2)
@@ -158,7 +159,7 @@ class UNet1x3(nn.Module):
     def forward_a(self, x):
         x1 = self.conv1(x)
         x2 = self.conv1_down(x1)
-        x1 = F.pad(x1, (-4, -4, -4, -4))
+        x1 = x1[:, :, 4:-4, 4:-4]
         x2 = F.leaky_relu(x2, 0.1, inplace=True)
         x2 = self.conv2.conv(x2)
         return x1,x2
@@ -200,11 +201,11 @@ class UNet2(nn.Module):
     def forward(self, x,alpha=1):
         x1 = self.conv1(x)
         x2 = self.conv1_down(x1)
-        x1 = F.pad(x1, (-16, -16, -16, -16))
+        x1 = x1[:, :, 16:-16, 16:-16]
         x2 = F.leaky_relu(x2, 0.1, inplace=True)
         x2 = self.conv2(x2)
         x3 = self.conv2_down(x2)
-        x2 = F.pad(x2, (-4, -4, -4, -4))
+        x2 = x2[:, :, 4:-4, 4:-4]
         x3 = F.leaky_relu(x3, 0.1, inplace=True)
         x3 = self.conv3(x3)
         x3 = self.conv3_up(x3)
@@ -221,14 +222,14 @@ class UNet2(nn.Module):
     def forward_a(self, x):#conv234结尾有se
         x1 = self.conv1(x)
         x2 = self.conv1_down(x1)
-        x1 = F.pad(x1, (-16, -16, -16, -16))
+        x1 = x1[:, :, 16:-16, 16:-16]
         x2 = F.leaky_relu(x2, 0.1, inplace=True)
         x2 = self.conv2.conv(x2)
         return x1,x2
 
     def forward_b(self, x2):  # conv234结尾有se
         x3 = self.conv2_down(x2)
-        x2 = F.pad(x2, (-4, -4, -4, -4))
+        x2 = x2[:, :, 4:-4, 4:-4]
         x3 = F.leaky_relu(x3, 0.1, inplace=True)
         x3 = self.conv3.conv(x3)
         return x2,x3
@@ -262,7 +263,7 @@ class UpCunet2x(nn.Module):
             x = F.pad(x, (18, 18 + pw - w0, 18, 18 + ph - h0), 'reflect')  # 需要保证被2整除
             x = self.unet1.forward(x)
             x0 = self.unet2.forward(x,alpha)
-            x = F.pad(x, (-20, -20, -20, -20))
+            x = x[:, :, 20:-20, 20:-20]
             x = torch.add(x0, x)
             if (w0 != pw or h0 != ph): x = x[:, :, :h0 * 2, :w0 * 2]
             if(pro):
@@ -315,7 +316,7 @@ class UpCunet2x(nn.Module):
                 x_crop=self.unet1.conv2.seblock.forward_mean(x_crop,se_mean0)
                 opt_unet1=self.unet1.forward_b(tmp0,x_crop)
                 tmp_x1,tmp_x2 = self.unet2.forward_a(opt_unet1)
-                opt_unet1 = F.pad(opt_unet1,(-20,-20,-20,-20))
+                opt_unet1 = opt_unet1[:, :, 20:-20, 20:-20]
                 if(cache_mode):opt_unet1,tmp_x1=q(opt_unet1,cache_mode), q(tmp_x1,cache_mode)
                 if(if_half):  # torch.HalfTensor/torch.cuda.HalfTensor
                     tmp_se_mean = torch.mean(tmp_x2.float(), dim=(2, 3),keepdim=True).half()
@@ -388,7 +389,7 @@ class UpCunet2x(nn.Module):
             x = F.pad(x, (18, 18 + pw - w0, 18, 18 + ph - h0), 'reflect')  # 需要保证被2整除
             x = self.unet1.forward(x)
             x0 = self.unet2.forward(x,alpha)
-            x = F.pad(x, (-20, -20, -20, -20))
+            x = x[:, :, 20:-20, 20:-20]
             x = torch.add(x0, x)
             if (w0 != pw or h0 != ph): x = x[:, :, :h0 * 2, :w0 * 2]
             if(pro):
@@ -490,7 +491,7 @@ class UpCunet2x(nn.Module):
                 x_crop=self.unet1.conv2.seblock.forward_mean(x_crop,se_mean0)
                 x_crop=self.unet1.forward_b(tmp0,x_crop)
                 tmp_x1,tmp_x2 = self.unet2.forward_a(x_crop)
-                x_crop = F.pad(x_crop,(-20,-20,-20,-20))
+                x_crop = x_crop[:, :, 20:-20, 20:-20]
                 tmp_x2=self.unet2.conv2.seblock.forward_mean(tmp_x2,se_mean1)
                 tmp_x2, tmp_x3 = self.unet2.forward_b(tmp_x2)
                 tmp_x3=self.unet2.conv3.seblock.forward_mean(tmp_x3,se_mean2)
@@ -560,7 +561,7 @@ class UpCunet2x(nn.Module):
                 x_crop=self.unet1.conv2.seblock.forward_mean(x_crop,se_mean0/n_patch)
                 x_crop=self.unet1.forward_b(tmp0,x_crop)
                 tmp_x1,tmp_x2 = self.unet2.forward_a(x_crop)
-                x_crop = F.pad(x_crop,(-20,-20,-20,-20))
+                x_crop = x_crop[:, :, 20:-20, 20:-20]
                 tmp_x2=self.unet2.conv2.seblock.forward_mean(tmp_x2,se_mean1/n_patch)
                 tmp_x2, tmp_x3 = self.unet2.forward_b(tmp_x2)
                 tmp_x3=self.unet2.conv3.seblock.forward_mean(tmp_x3,se_mean2/n_patch)
@@ -590,7 +591,7 @@ class UpCunet3x(nn.Module):
             x = F.pad(x, (14, 14 + pw - w0, 14, 14 + ph - h0), 'reflect')  # 需要保证被2整除
             x = self.unet1.forward(x)
             x0 = self.unet2.forward(x,alpha)
-            x = F.pad(x, (-20, -20, -20, -20))
+            x = x[:, :, 20:-20, 20:-20]
             x = torch.add(x0, x)
             if (w0 != pw or h0 != ph): x = x[:, :, :h0 * 3, :w0 * 3]
             if(pro):
@@ -642,7 +643,7 @@ class UpCunet3x(nn.Module):
                 x_crop=self.unet1.conv2.seblock.forward_mean(x_crop,se_mean0)
                 opt_unet1=self.unet1.forward_b(tmp0,x_crop)
                 tmp_x1,tmp_x2 = self.unet2.forward_a(opt_unet1)
-                opt_unet1 = F.pad(opt_unet1,(-20,-20,-20,-20))
+                opt_unet1 = opt_unet1[:, :, 20:-20, 20:-20]
                 if(cache_mode):opt_unet1,tmp_x1=q(opt_unet1,cache_mode), q(tmp_x1,cache_mode)
                 if(if_half):  # torch.HalfTensor/torch.cuda.HalfTensor
                     tmp_se_mean = torch.mean(tmp_x2.float(), dim=(2, 3),keepdim=True).half()
@@ -715,7 +716,7 @@ class UpCunet3x(nn.Module):
             x = F.pad(x, (14, 14 + pw - w0, 14, 14 + ph - h0), 'reflect')  # 需要保证被2整除
             x = self.unet1.forward(x)
             x0 = self.unet2.forward(x,alpha)
-            x = F.pad(x, (-20, -20, -20, -20))
+            x = x[:, :, 20:-20, 20:-20]
             x = torch.add(x0, x)
             if (w0 != pw or h0 != ph): x = x[:, :, :h0 * 3, :w0 * 3]
             if(pro):
@@ -815,7 +816,7 @@ class UpCunet3x(nn.Module):
                 x_crop=self.unet1.conv2.seblock.forward_mean(x_crop,se_mean0)
                 x_crop=self.unet1.forward_b(tmp0,x_crop)
                 tmp_x1,tmp_x2 = self.unet2.forward_a(x_crop)
-                x_crop = F.pad(x_crop,(-20,-20,-20,-20))
+                x_crop = x_crop[:, :, 20:-20, 20:-20]
                 tmp_x2=self.unet2.conv2.seblock.forward_mean(tmp_x2,se_mean1)
                 tmp_x2, tmp_x3 = self.unet2.forward_b(tmp_x2)
                 tmp_x3=self.unet2.conv3.seblock.forward_mean(tmp_x3,se_mean2)
@@ -885,7 +886,7 @@ class UpCunet3x(nn.Module):
                 x_crop=self.unet1.conv2.seblock.forward_mean(x_crop,se_mean0/n_patch)
                 x_crop=self.unet1.forward_b(tmp0,x_crop)
                 tmp_x1,tmp_x2 = self.unet2.forward_a(x_crop)
-                x_crop = F.pad(x_crop,(-20,-20,-20,-20))
+                x_crop = x_crop[:, :, 20:-20, 20:-20]
                 tmp_x2=self.unet2.conv2.seblock.forward_mean(tmp_x2,se_mean1/n_patch)
                 tmp_x2, tmp_x3 = self.unet2.forward_b(tmp_x2)
                 tmp_x3=self.unet2.conv3.seblock.forward_mean(tmp_x3,se_mean2/n_patch)
@@ -918,10 +919,10 @@ class UpCunet4x(nn.Module):
             x = F.pad(x, (19, 19 + pw - w0, 19, 19 + ph - h0), 'reflect')  # 需要保证被2整除
             x = self.unet1.forward(x)
             x0 = self.unet2.forward(x,alpha)
-            x1 = F.pad(x, (-20, -20, -20, -20))
+            x1 = x[:, :, 20:-20, 20:-20]
             x = torch.add(x0, x1)
             x=self.conv_final(x)
-            x=F.pad(x,(-1,-1,-1,-1))
+            x=x[:, :, 1:-1, 1:-1]
             x=self.ps(x)
             if (w0 != pw or h0 != ph): x = x[:, :, :h0 * 4, :w0 * 4]
             x+=F.interpolate(x00, scale_factor=4, mode='nearest')
@@ -974,7 +975,7 @@ class UpCunet4x(nn.Module):
                 x_crop=self.unet1.conv2.seblock.forward_mean(x_crop,se_mean0)
                 opt_unet1=self.unet1.forward_b(tmp0,x_crop)
                 tmp_x1,tmp_x2 = self.unet2.forward_a(opt_unet1)
-                opt_unet1 = F.pad(opt_unet1,(-20,-20,-20,-20))
+                opt_unet1 = opt_unet1[:, :, 20:-20, 20:-20]
                 if(cache_mode):opt_unet1,tmp_x1=q(opt_unet1,cache_mode), q(tmp_x1,cache_mode)
                 if(if_half):  # torch.HalfTensor/torch.cuda.HalfTensor
                     tmp_se_mean = torch.mean(tmp_x2.float(), dim=(2, 3),keepdim=True).half()
@@ -1031,7 +1032,7 @@ class UpCunet4x(nn.Module):
                 del tmp_dict[i][j]
                 x = torch.add(x0, x)#x0是unet2的最终输出
                 x=self.conv_final(x)
-                x = F.pad(x, (-1, -1, -1, -1))
+                x = x[:, :, 1:-1, 1:-1]
                 x=self.ps(x)
                 x00_crop=x00[:, :, i:i + h1 - 38, j:j + w1 - 38]
                 _,_,h2,w2=x00_crop.shape
@@ -1055,10 +1056,10 @@ class UpCunet4x(nn.Module):
             x = F.pad(x, (19, 19 + pw - w0, 19, 19 + ph - h0), 'reflect')  # 需要保证被2整除
             x = self.unet1.forward(x)
             x0 = self.unet2.forward(x,alpha)
-            x1 = F.pad(x, (-20, -20, -20, -20))
+            x1 = x[:, :, 20:-20, 20:-20]
             x = torch.add(x0, x1)
             x=self.conv_final(x)
-            x=F.pad(x,(-1,-1,-1,-1))
+            x=x[:, :, 1:-1, 1:-1]
             x=self.ps(x)
             if (w0 != pw or h0 != ph): x = x[:, :, :h0 * 4, :w0 * 4]
             x+=F.interpolate(x00, scale_factor=4, mode='nearest')
@@ -1159,7 +1160,7 @@ class UpCunet4x(nn.Module):
                 x_crop=self.unet1.conv2.seblock.forward_mean(x_crop,se_mean0)
                 x_crop=self.unet1.forward_b(tmp0,x_crop)
                 tmp_x1,tmp_x2 = self.unet2.forward_a(x_crop)
-                x_crop = F.pad(x_crop,(-20,-20,-20,-20))
+                x_crop = x_crop[:, :, 20:-20, 20:-20]
                 tmp_x2=self.unet2.conv2.seblock.forward_mean(tmp_x2,se_mean1)
                 tmp_x2, tmp_x3 = self.unet2.forward_b(tmp_x2)
                 tmp_x3=self.unet2.conv3.seblock.forward_mean(tmp_x3,se_mean2)
@@ -1168,7 +1169,7 @@ class UpCunet4x(nn.Module):
                 x0=self.unet2.forward_d(tmp_x1,tmp_x4)
                 x_crop = torch.add(x0, x_crop)
                 x_crop=self.conv_final(x_crop)
-                x_crop = F.pad(x_crop, (-1, -1, -1, -1))
+                x_crop = x_crop[:, :, 1:-1, 1:-1]
                 x_crop=self.ps(x_crop)
                 x00_crop=x00[:, :, i:i + h1 - 38, j:j + w1 - 38]
                 _,_,h2,w2=x00_crop.shape
@@ -1236,7 +1237,7 @@ class UpCunet4x(nn.Module):
                 x_crop=self.unet1.conv2.seblock.forward_mean(x_crop,se_mean0/n_patch)
                 x_crop=self.unet1.forward_b(tmp0,x_crop)
                 tmp_x1,tmp_x2 = self.unet2.forward_a(x_crop)
-                x_crop = F.pad(x_crop,(-20,-20,-20,-20))
+                x_crop = x_crop[:, :, 20:-20, 20:-20]
                 tmp_x2=self.unet2.conv2.seblock.forward_mean(tmp_x2,se_mean1/n_patch)
                 tmp_x2, tmp_x3 = self.unet2.forward_b(tmp_x2)
                 tmp_x3=self.unet2.conv3.seblock.forward_mean(tmp_x3,se_mean2/n_patch)
@@ -1245,7 +1246,7 @@ class UpCunet4x(nn.Module):
                 x0=self.unet2.forward_d(tmp_x1,tmp_x4)
                 x_crop = torch.add(x0, x_crop)
                 x_crop=self.conv_final(x_crop)
-                x_crop = F.pad(x_crop, (-1, -1, -1, -1))
+                x_crop = x_crop[:, :, 1:-1, 1:-1]
                 x_crop=self.ps(x_crop)
                 x00_crop=x00[:, :, i:i + h1 - 38, j:j + w1 - 38]
                 _,_,h2,w2=x00_crop.shape

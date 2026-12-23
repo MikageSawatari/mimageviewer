@@ -3992,7 +3992,7 @@ Ctrl+F / Ctrl+G の全文検索にも投影しない。旧Tantivy STORED tagsの
 |---------|------|--------------|--------|-----------|
 | realesrgan-x4plus | アップスケール「写真・CG (ノイズ除去強)」 | Real-ESRGAN | ~33MB | BSD-3-Clause |
 | realesrgan-x4plus-anime | アップスケール「イラスト・アニメ」 | Real-ESRGAN (6B 軽量版) | ~18MB | BSD-3-Clause |
-| realcugan-x4-conservative | アップスケール「漫画 (トーン保持)」 | Real-CUGAN | ~5.4MB | MIT |
+| realcugan-x4-conservative | アップスケール「漫画 (トーン保持)」 | Real-CUGAN 改変版 (負の Pad を Slice へ置換、重みは同じ) | ~5.4MB | MIT |
 | 4x_NMKD-Siax_200k | アップスケール「写真 (質感保持)」 | ESRGAN 派生 | ~69MB | WTFPL (public domain) |
 | realesr-general-x4v3 | アップスケール「高速汎用」 | SRVGGNetCompact | ~4.7MB | BSD-3-Clause |
 | mi-gan-512 | 消しゴムツール inpainting | MI-GAN | — | MIT |

@@ -1,5 +1,8 @@
 """
 Real-CUGAN 4x を PyTorch (.pth) から ONNX に変換するスクリプト。
+負の F.pad は DirectML に対応する同じ働きのスライスへ変更済み。
+出荷ファイルはこのスクリプトからは作らない (.pth は保管されていない)。
+出荷用の唯一の生成経路は patch_realcugan_onnx.py による固定原本の修正。
 
 使い方:
   python scripts/convert_realcugan_to_onnx.py
@@ -41,10 +44,10 @@ class UpCunet4xForExport(nn.Module):
         x = F.pad(x, (19, 19 + pw - w0, 19, 19 + ph - h0), 'reflect')
         x = self.unet1.forward(x)
         x0 = self.unet2.forward(x, alpha=1.0)
-        x1 = F.pad(x, (-20, -20, -20, -20))
+        x1 = x[:, :, 20:-20, 20:-20]
         x = torch.add(x0, x1)
         x = self.conv_final(x)
-        x = F.pad(x, (-1, -1, -1, -1))
+        x = x[:, :, 1:-1, 1:-1]
         x = self.ps(x)
         if w0 != pw or h0 != ph:
             x = x[:, :, :h0 * 4, :w0 * 4]
