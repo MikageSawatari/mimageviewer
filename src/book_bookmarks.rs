@@ -821,6 +821,15 @@ impl BookBookmarkDb {
         mappings: &[(PathBuf, PathBuf)],
         journal_id: Option<&str>,
     ) -> Result<(usize, Vec<usize>), rusqlite::Error> {
+        self.migrate_paths_scoped(mappings, journal_id, false)
+    }
+
+    fn migrate_paths_scoped(
+        &mut self,
+        mappings: &[(PathBuf, PathBuf)],
+        journal_id: Option<&str>,
+        file_only: bool,
+    ) -> Result<(usize, Vec<usize>), rusqlite::Error> {
         if mappings.is_empty() && journal_id.is_none() {
             return Ok((0, Vec::new()));
         }
@@ -852,7 +861,8 @@ impl BookBookmarkDb {
         } else {
             None
         };
-        let mappings = PathMappingIndex::new(journal_mappings.as_deref().unwrap_or(mappings));
+        let mut mappings = PathMappingIndex::new(journal_mappings.as_deref().unwrap_or(mappings));
+        mappings.file_only = file_only;
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -1259,6 +1269,7 @@ struct PathMappingIndex {
     /// 製本の全ページ並べ替えでも bookmark × mapping の全走査をしない。exact は O(1)、
     /// フォルダ rename は path の ancestor (通常は数段) だけを調べる。
     by_from: HashMap<String, (usize, PathBuf, usize)>,
+    file_only: bool,
 }
 
 impl PathMappingIndex {
@@ -1269,10 +1280,19 @@ impl PathMappingIndex {
                 .entry(crate::path_key::normalize_keep_drive(from))
                 .or_insert_with(|| (from.components().count(), to.clone(), index));
         }
-        Self { by_from }
+        Self {
+            by_from,
+            file_only: false,
+        }
     }
 
     fn mapping_index(&self, path: &Path) -> Option<usize> {
+        if self.file_only {
+            let key = crate::path_key::normalize_keep_drive(path);
+            return self.by_from.iter().find_map(|(source, (_, _, index))| {
+                (key == *source || key.starts_with(&format!("{source}::"))).then_some(*index)
+            });
+        }
         path.ancestors().find_map(|candidate| {
             self.by_from
                 .get(&crate::path_key::normalize_keep_drive(candidate))
@@ -1281,6 +1301,25 @@ impl PathMappingIndex {
     }
 
     fn map_path(&self, path: &Path) -> (PathBuf, bool) {
+        if self.file_only {
+            let key = crate::path_key::normalize_keep_drive(path);
+            for (source, (_, destination, _)) in &self.by_from {
+                if key == *source {
+                    return (destination.clone(), true);
+                }
+                if key.starts_with(&format!("{source}::")) {
+                    return (
+                        PathBuf::from(format!(
+                            "{}{}",
+                            destination.to_string_lossy(),
+                            &key[source.len()..]
+                        )),
+                        true,
+                    );
+                }
+            }
+            return (path.to_path_buf(), false);
+        }
         for candidate in path.ancestors() {
             let key = crate::path_key::normalize_keep_drive(candidate);
             let Some((component_count, to, _)) = self.by_from.get(&key) else {
@@ -1602,6 +1641,13 @@ pub(crate) fn migrate_paths_with_changed_at(
     mappings: &[(PathBuf, PathBuf)],
 ) -> Result<(usize, Vec<usize>), rusqlite::Error> {
     BookBookmarkDb::open_at(db_path)?.migrate_paths_with_effects(mappings, None)
+}
+
+pub(crate) fn migrate_file_paths_with_changed_at(
+    db_path: &Path,
+    mappings: &[(PathBuf, PathBuf)],
+) -> Result<(usize, Vec<usize>), rusqlite::Error> {
+    BookBookmarkDb::open_at(db_path)?.migrate_paths_scoped(mappings, None, true)
 }
 
 pub fn migrate_paths_at(

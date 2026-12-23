@@ -47817,7 +47817,7 @@ mod favorite_adjustment_defaults_tests {
         app.rename_migration_journal_admission = RenameMigrationJournalAdmission::Durable;
         let (tx, rx) = std::sync::mpsc::channel();
         app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
-            rx,
+            rx: rx.into(),
             collection_scope: crate::collection_store::CollectionSourceMigrationScope::Exact,
         });
         app.rename_target_is_file = true;
@@ -47871,7 +47871,7 @@ mod favorite_adjustment_defaults_tests {
         app.rename_migration_journal_admission = RenameMigrationJournalAdmission::Durable;
         let (tx, rx) = std::sync::mpsc::channel();
         app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
-            rx,
+            rx: rx.into(),
             collection_scope: crate::collection_store::CollectionSourceMigrationScope::Tree,
         });
         app.rename_target_is_file = true; // The dialog field must not override captured scope.
@@ -47903,7 +47903,7 @@ mod favorite_adjustment_defaults_tests {
         ] {
             let (tx, rx) = std::sync::mpsc::channel();
             app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
-                rx,
+                rx: rx.into(),
                 collection_scope: crate::collection_store::CollectionSourceMigrationScope::Exact,
             });
             tx.send(result).unwrap();
@@ -47945,7 +47945,7 @@ mod favorite_adjustment_defaults_tests {
             let mut app = setup_app();
             let (tx, rx) = std::sync::mpsc::channel();
             app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
-                rx,
+                rx: rx.into(),
                 collection_scope: crate::collection_store::CollectionSourceMigrationScope::Exact,
             });
             tx.send(Ok(crate::shell_file_ops::ShellRenameOutcome {
@@ -86520,6 +86520,159 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
     }
 
     #[test]
+    fn rename1227_tag_badges_survive_reload_before_migration_completion() {
+        let mut env = setup_app();
+        let data = env.tmp.path().to_path_buf();
+        let app = &mut env.app;
+        let old = data.join("before.jpg");
+        let new = data.join("after.jpg");
+        let unchanged = data.join("unchanged.jpg");
+        let old_key = crate::tags_db::item_key_for_path(&old);
+        let new_key = crate::tags_db::item_key_for_path(&new);
+        let unchanged_key = crate::tags_db::item_key_for_path(&unchanged);
+        for (key, tag) in [(&old_key, "renamed"), (&unchanged_key, "unchanged")] {
+            app.tags_db
+                .as_mut()
+                .unwrap()
+                .set_item_tags(key, [tag], crate::tags_db::source::EDIT)
+                .unwrap();
+        }
+        app.current_folder = Some(data.clone());
+        app.items = vec![GridItem::Image(new.clone()), GridItem::Image(unchanged)];
+        app.settings.write_rating_to_xmp = false;
+        app.prewarm_grid_tags();
+        assert_eq!(app.tags_cache.get(&new_key), Some(&Vec::<String>::new()));
+        assert_eq!(
+            app.tags_cache.get(&unchanged_key),
+            Some(&vec!["#unchanged".into()])
+        );
+
+        app.rename_migration_data_dir_override = Some(data.clone());
+        app.rename_migration_journal_admission = RenameMigrationJournalAdmission::Durable;
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.rename_migration_in_flight = Some(RenameMigrationInFlight::Generic {
+            job: crate::rename_key_migration::PathMigrationJob::shell_rename(
+                old.clone(),
+                new.clone(),
+                false,
+            ),
+            rx,
+        });
+        let report = crate::rename_key_migration::run_at(&data, &old, &new);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        tx.send(report).unwrap();
+        app.poll_rename_migration_pending(&egui::Context::default());
+
+        assert_eq!(app.tags_cache.get(&new_key), Some(&vec!["#renamed".into()]));
+        assert_eq!(
+            app.tags_cache.get(&unchanged_key),
+            Some(&vec!["#unchanged".into()])
+        );
+        assert!(app.tag_prewarm_pending.is_none());
+    }
+
+    #[test]
+    fn rename1227_completion_refreshes_each_context_once_without_rehydrate_or_converted_rereads() {
+        let mut env = setup_app();
+        let data = env.tmp.path().to_path_buf();
+        let app = &mut env.app;
+        let old = data.join("before.jpg");
+        let new = data.join("after.jpg");
+        let old_cache = data.join("before-cache.jpg");
+        let new_cache = data.join("after-cache.jpg");
+        let sibling = data.join("sibling.jpg");
+        let new_key = crate::tags_db::item_key_for_path(&new);
+        let cache_key = crate::tags_db::item_key_for_path(&new_cache);
+        let sibling_key = crate::tags_db::item_key_for_path(&sibling);
+        for (key, tag) in [
+            (&new_key, "renamed"),
+            (&cache_key, "cache"),
+            (&sibling_key, "database-sibling"),
+        ] {
+            app.tags_db
+                .as_mut()
+                .unwrap()
+                .set_item_tags(key, [tag], crate::tags_db::source::EDIT)
+                .unwrap();
+        }
+        let install = |owner: &mut App| {
+            owner.current_folder = None;
+            owner.items = vec![
+                GridItem::Image(new.clone()),
+                GridItem::Image(new_cache.clone()),
+                GridItem::Image(sibling.clone()),
+            ];
+            owner.set_tags_cache_entry(new_key.clone(), vec!["#old".to_owned()]);
+            owner.set_tags_cache_entry(cache_key.clone(), vec!["#old-cache".to_owned()]);
+            owner.set_tags_cache_entry(sibling_key.clone(), vec!["#kept-local".to_owned()]);
+        };
+        install(app);
+        app.build_window_context_for_test(1227, install);
+        let pairs = [(old_cache, new_cache.clone())];
+        let before = crate::tags_db::read_operations_for_test();
+        app.refresh_rename_tags_for_contexts(&old, &new, &pairs);
+        assert_eq!(crate::tags_db::read_operations_for_test() - before, 2);
+        let assert_tags = |owner: &mut App| {
+            assert_eq!(
+                owner.tags_cache.get(&new_key),
+                Some(&vec!["#renamed".to_owned()])
+            );
+            assert_eq!(
+                owner.tags_cache.get(&cache_key),
+                Some(&vec!["#cache".to_owned()])
+            );
+            assert_eq!(
+                owner.tags_cache.get(&sibling_key),
+                Some(&vec!["#kept-local".to_owned()])
+            );
+        };
+        assert_tags(app);
+        app.with_window_viewer_context_state(1227, assert_tags)
+            .unwrap();
+        // These paths also run after completion and after a drag's deferred rebuild.
+        // They must not invalidate tags again, including unrelated local cache values.
+        app.rehydrate_mounted_context_after_rename();
+        app.apply_converted_archive_rename_completion(&pairs);
+        assert_eq!(crate::tags_db::read_operations_for_test() - before, 2);
+        assert_tags(app);
+        app.with_window_viewer_context_state(1227, assert_tags)
+            .unwrap();
+    }
+
+    #[test]
+    fn rename1227_scoped_tag_refresh_preserves_siblings_and_delimiter_boundaries() {
+        let mut app = setup_app();
+        let root = PathBuf::from(r"D:\pics\book.zip");
+        let page = PathBuf::from(r"D:\pics\book.zip::01.jpg");
+        let child = PathBuf::from(r"D:\pics\book.zip\child.jpg");
+        let neighbor = PathBuf::from(r"D:\pics\book.zip.bak");
+        let paths = [&root, &page, &child, &neighbor];
+        app.items = paths
+            .iter()
+            .map(|path| GridItem::Image((*path).clone()))
+            .collect();
+        for (index, path) in paths.iter().enumerate() {
+            let key = crate::tags_db::item_key_for_path(path);
+            app.tags_db
+                .as_mut()
+                .unwrap()
+                .set_item_tags(&key, [format!("new{index}")], crate::tags_db::source::EDIT)
+                .unwrap();
+            app.set_tags_cache_entry(key, vec![format!("#old{index}")]);
+        }
+        app.refresh_rename_tags_for_contexts(&root, &root, &[]);
+        for (index, path) in paths.iter().enumerate() {
+            assert_eq!(
+                app.tags_cache.get(&crate::tags_db::item_key_for_path(path)),
+                Some(&vec![format!(
+                    "#{}{index}",
+                    if index == 3 { "old" } else { "new" }
+                )]),
+            );
+        }
+    }
+
+    #[test]
     fn rename_completion_preserves_unrelated_edit_state() {
         // 角度⑦ P1: 無関係なフォルダを表示・編集中に、別フォルダのリネーム移行が完了しても
         // mounted 文脈の idx キー編集 state を吹き飛ばさない (旧実装は全消しで、ドラッグ中の
@@ -86671,6 +86824,134 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.poll_rename_migration_pending(&ctx);
 
         app.with_window_viewer_context(91, |rehydrated| {
+            assert!(
+                rehydrated.local_adjust_pages.is_empty(),
+                "改名アイテムの親フォルダを持つ parked bundle は再構築される (stale presence が消える)"
+            );
+        })
+        .expect("bundle は温存される");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn rename1227_parked_tag_badges_survive_reload_before_migration_completion() {
+        // 角度⑦ P2: 移行ギャップ中に hydrate した parked bundle の stale なページ編集
+        // state が、移行完了時に一時 mount で再構築される。
+        let mut app = setup_app();
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        app.rename_migration_data_dir_override = Some(dir.path().to_path_buf());
+        app.rename_migration_journal_admission = RenameMigrationJournalAdmission::Durable;
+
+        let old = PathBuf::from(r"D:\pics\a.jpg");
+        let new = PathBuf::from(r"D:\pics\b.jpg");
+        let unchanged = PathBuf::from(r"D:\pics\unchanged.jpg");
+        let new_key = crate::tags_db::item_key_for_path(&new);
+        let unchanged_key = crate::tags_db::item_key_for_path(&unchanged);
+        for (path, tag) in [(&old, "renamed"), (&unchanged, "unchanged")] {
+            app.tags_db
+                .as_mut()
+                .unwrap()
+                .set_item_tags(
+                    &crate::tags_db::item_key_for_path(path),
+                    [tag],
+                    crate::tags_db::source::EDIT,
+                )
+                .unwrap();
+        }
+        app.settings.write_rating_to_xmp = false;
+
+        let media_tex = ctx.load_texture(
+            "rehydrate_parked",
+            egui::ColorImage::new([1, 1], vec![egui::Color32::BLACK]),
+            egui::TextureOptions::LINEAR,
+        );
+        app.detached_image_windows
+            .push(DetachedImageWindowSnapshot {
+                mirror_x: false,
+                id: 91,
+                display: (crate::gpu_lanczos::FullscreenPaintResource::direct(media_tex)).into(),
+                title: "parked".to_owned(),
+                location_display: "parked".to_owned(),
+                location_full_path: "parked".to_owned(),
+                image_dims: None,
+                rotation: crate::rotation_db::Rotation::None,
+                zoom_pan: None,
+                automatic_initial_view: None,
+                free_rotation: 0.0,
+                image_rect_norm: egui::Rect::from_min_max(
+                    egui::pos2(0.0, 0.0),
+                    egui::pos2(1.0, 1.0),
+                ),
+                image_content_bbox: None,
+                image_underlay: DetachedImageWindowUnderlay::Solid(egui::Color32::BLACK),
+                frozen_continuous_pages: Vec::new(),
+                reopen_descriptor: None,
+                reopen_sync_stamp: None,
+                reopen_collection_root: None,
+                activation_ready_frame: 0,
+                activation_armed: true,
+                focused_last_frame: false,
+                initial_placement_applied: true,
+            });
+        app.build_window_context_for_test(91, |context| {
+            context.current_folder = Some(std::path::PathBuf::from(r"D:\pics"));
+            context.items = vec![
+                GridItem::Image(new.clone()),
+                GridItem::Image(unchanged.clone()),
+            ];
+            context.local_adjust_pages.insert(0); // 移行前 DB 由来の stale presence
+        });
+        app.transition_detached_window_state(91, DetachedWindowState::Parked, "test_setup");
+
+        app.with_window_viewer_context(91, |mounted| {
+            mounted.prewarm_grid_tags();
+            assert_eq!(
+                mounted.tags_cache.get(&new_key),
+                Some(&Vec::<String>::new())
+            );
+            assert_eq!(
+                mounted.tags_cache.get(&unchanged_key),
+                Some(&vec!["#unchanged".into()])
+            );
+        })
+        .unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.rename_migration_in_flight = Some(RenameMigrationInFlight::Generic {
+            job: crate::rename_key_migration::PathMigrationJob::shell_rename(
+                std::path::PathBuf::from(r"D:\pics\a.jpg"),
+                std::path::PathBuf::from(r"D:\pics\b.jpg"),
+                false,
+            ),
+            rx,
+        });
+        // Publish the completed worker's tag values before delivering its report.
+        app.tags_db
+            .as_mut()
+            .unwrap()
+            .set_item_tags(&new_key, ["renamed"], crate::tags_db::source::EDIT)
+            .unwrap();
+        tx.send(crate::rename_key_migration::RenameMigrationReport {
+            converted_cache_pairs: Vec::new(),
+            rows: 1,
+            errors: Vec::new(),
+            store_mutations: Default::default(),
+            panicked: false,
+        })
+        .unwrap();
+        app.poll_rename_migration_pending(&ctx);
+
+        app.with_window_viewer_context(91, |rehydrated| {
+            assert_eq!(
+                rehydrated.tags_cache.get(&new_key),
+                Some(&vec!["#renamed".into()])
+            );
+            assert_eq!(
+                rehydrated.tags_cache.get(&unchanged_key),
+                Some(&vec!["#unchanged".into()])
+            );
+            assert!(rehydrated.tag_prewarm_pending.is_none());
             assert!(
                 rehydrated.local_adjust_pages.is_empty(),
                 "改名アイテムの親フォルダを持つ parked bundle は再構築される (stale presence が消える)"

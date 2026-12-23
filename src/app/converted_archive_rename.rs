@@ -1,4 +1,4 @@
-//! §1.886: batched cache-key adoption. No filesystem or database reads on the UI thread.
+//! §1.886: batched cache-key adoption. Tags are adopted once by generic completion.
 use super::App;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -9,15 +9,15 @@ thread_local! {
     static LAST_BATCH_VISITS: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((0, 0, 0)) };
 }
 
-struct CacheKeyMappings {
+pub(super) struct CacheKeyMappings {
     moves: HashMap<String, String>,
     roots: HashSet<String>,
     #[cfg(test)]
-    visits: std::cell::Cell<usize>,
+    pub(super) visits: std::cell::Cell<usize>,
 }
 
 impl CacheKeyMappings {
-    fn new(pairs: &[(PathBuf, PathBuf)]) -> Self {
+    pub(super) fn new(pairs: &[(PathBuf, PathBuf)]) -> Self {
         let mut moves = HashMap::with_capacity(pairs.len());
         let mut roots = HashSet::with_capacity(pairs.len() * 2);
         for (old, new) in pairs {
@@ -50,7 +50,7 @@ impl CacheKeyMappings {
             .map(|new| format!("{new}{}", &key[root.len()..]))
     }
 
-    fn contains(&self, key: &str) -> bool {
+    pub(super) fn contains(&self, key: &str) -> bool {
         self.roots.contains(self.root(key))
     }
 
@@ -116,11 +116,21 @@ impl App {
         &mut self,
         pairs: &[(PathBuf, PathBuf)],
     ) {
+        self.apply_converted_archive_rename_completion_with_memory_adoption(pairs, false);
+    }
+
+    pub(super) fn apply_converted_archive_rename_completion_with_memory_adoption(
+        &mut self,
+        pairs: &[(PathBuf, PathBuf)],
+        shell_memory_adopted: bool,
+    ) {
         if pairs.is_empty() {
             return;
         }
         let keys = CacheKeyMappings::new(pairs);
-        self.rewrite_converted_archive_presence_with_map(&keys);
+        if !shell_memory_adopted {
+            self.rewrite_converted_archive_presence_with_map(&keys);
+        }
         #[cfg(test)]
         let presence_visits = keys.visits.get();
         keys.rewrite_map(&mut self.rating_session_writes);
@@ -210,7 +220,6 @@ impl App {
         }
         self.rating_cache.clear();
         self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
-        self.clear_tags_cache();
     }
 }
 
