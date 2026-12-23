@@ -588,7 +588,93 @@ fn rename1227_shell_starts_only_after_parking_and_failure_keeps_source_values() 
 }
 
 #[test]
-fn rename1227_sidecar_adoption_prefers_loaded_values_and_writes_one_alias() {
+fn rename1227_clean_sidecar_aliases_rename_memory_without_rewriting_saved_backup() {
+    let mut env = setup_app();
+    env.settings.sidecar_backup_enabled = true;
+    let parent = env.tmp.path().join("Parent");
+    let alias = env.tmp.path().join("parent");
+    std::fs::create_dir_all(&parent).unwrap();
+    std::fs::create_dir_all(&alias).unwrap();
+    let mut exact = crate::sidecar::SidecarFile::new(parent.clone());
+    exact.set_adjust(
+        "destination.jpg",
+        crate::adjustment::AdjustParams {
+            brightness: 11.0,
+            ..Default::default()
+        },
+    );
+    assert!(exact.flush_blocking());
+    let mut latest = crate::sidecar::SidecarFile::new(alias.clone());
+    latest.set_adjust(
+        "destination.jpg",
+        crate::adjustment::AdjustParams {
+            brightness: 11.0,
+            ..Default::default()
+        },
+    );
+    latest.set_adjust(
+        "unrelated.jpg",
+        crate::adjustment::AdjustParams {
+            brightness: 37.0,
+            ..Default::default()
+        },
+    );
+    assert!(latest.flush_blocking());
+    let exact_file = parent.join("mimageviewer.dat");
+    let alias_file = alias.join("mimageviewer.dat");
+    let before = std::fs::read(&alias_file).unwrap();
+    // On case-sensitive test filesystems, mirror the same saved file into both
+    // spellings. The exact owner's older in-memory snapshot stays unchanged.
+    std::fs::write(&exact_file, &before).unwrap();
+    assert!(!exact.is_dirty());
+    assert!(!latest.is_dirty());
+    assert!(!exact.items().contains_key("unrelated.jpg"));
+    env.sidecars.insert(parent.clone(), exact);
+    env.sidecars.insert(alias.clone(), latest);
+    let destination = parent.join("destination.jpg");
+    let mut parked = result(&destination, StaleDestinationScope::All);
+    let parked_name = parked
+        .report
+        .parked_path
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .to_lowercase();
+    parked
+        .sidecar_pairs
+        .push((destination.clone(), parked.report.parked_path.clone()));
+    env.adopt_stale_destination_parking(&destination, parked);
+    crate::sidecar::wait_for_pending_writes();
+    assert_eq!(std::fs::read(&exact_file).unwrap(), before);
+    assert_eq!(std::fs::read(&alias_file).unwrap(), before);
+    for folder in [&parent, &alias] {
+        let memory = &env.sidecars[folder];
+        assert!(!memory.is_dirty());
+        assert!(!memory.items().contains_key("destination.jpg"));
+        assert_eq!(
+            memory.items()[&parked_name]
+                .adjust
+                .as_ref()
+                .unwrap()
+                .brightness,
+            11.0
+        );
+        let reloaded = crate::sidecar::SidecarFile::load(folder);
+        assert_eq!(
+            reloaded.items()["unrelated.jpg"]
+                .adjust
+                .as_ref()
+                .unwrap()
+                .brightness,
+            37.0
+        );
+        assert!(reloaded.items().contains_key("destination.jpg"));
+        assert!(!reloaded.items().contains_key(&parked_name));
+    }
+}
+
+#[test]
+fn rename1227_sidecar_adoption_prefers_loaded_values_and_flushes_existing_dirty_alias() {
     let mut env = setup_app();
     env.settings.sidecar_backup_enabled = true;
     let parent = env.tmp.path().join("Parent");

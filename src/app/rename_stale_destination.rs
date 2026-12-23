@@ -57,21 +57,20 @@ impl App {
                     self.sidecars.insert(parent.to_path_buf(), sidecar);
                 }
             }
-            let mut owners: Vec<_> = self
+            let owners: Vec<_> = self
                 .sidecars
                 .keys()
                 .filter(|folder| crate::path_key::eq_keep_drive(folder, parent))
                 .cloned()
                 .collect();
-            owners.sort();
-            let writer = owners
-                .iter()
-                .find(|folder| self.sidecars[*folder].is_dirty())
-                .or_else(|| owners.iter().find(|folder| folder.as_path() == parent))
-                .or_else(|| owners.first())
-                .cloned();
+            let write_owner = owners.len() == 1;
+            if owners.len() > 1 {
+                crate::logger::log(format!(
+                    "[RENAME-PARK] multiple sidecar owners for {}; renamed memory only, existing dirty state preserved",
+                    parent.display()
+                ));
+            }
             for folder in owners {
-                let write_owner = writer.as_ref() == Some(&folder);
                 let sidecar = self.sidecars.get_mut(&folder).unwrap();
                 sidecar.rename_stale_root(
                     &old_name.to_string_lossy(),
