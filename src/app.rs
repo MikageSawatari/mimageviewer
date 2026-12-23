@@ -1041,8 +1041,8 @@ pub(crate) use grid_paint::{
     ThumbnailHitAreas, draw_cell, draw_cell_with_display_image_and_video_preview,
     draw_cell_with_hit_areas, draw_cell_with_hit_areas_and_display_image_and_video_preview,
     draw_cut_badge, draw_drop_hover_snapshot_cells, draw_grid_drop_target, draw_spread_pair_cursor,
-    grid_tag_badge_hit_rect, layout_cell_overlays, layout_cell_overlays_with_books_root,
-    overlay_books_root_for_item, primary_grid_tag_for_badge, tq_draw_preview,
+    grid_tag_badge_hit_rect, layout_cell_overlays, layout_cell_overlays_with_settings,
+    primary_grid_tag_for_badge, tq_draw_preview,
 };
 pub(crate) use grid_paint::{audio_thumbnail_indicator_parts, paint_audio_thumbnail_indicator};
 use metadata_ops::{
@@ -68959,10 +68959,12 @@ impl App {
 
     fn grid_items_are_image_only_folder_pages(&self, items: &[GridItem]) -> bool {
         use crate::file_type_visibility::FileTypeCategory;
-        let compiled = self
-            .current_folder
-            .as_deref()
-            .is_some_and(|path| crate::books::is_direct_book_folder(&self.book_root_path(), path));
+        let compiled = self.current_folder.as_deref().is_some_and(|path| {
+            crate::books::is_direct_book_folder(
+                crate::books::books_root_for_display(&self.settings),
+                path,
+            )
+        });
         crate::books::folder_is_image_book(
             compiled,
             items.iter().any(|item| {
@@ -68990,7 +68992,10 @@ impl App {
     fn scanned_folder_is_image_book(&self, path: &Path, scan: &ScannedDir) -> bool {
         use crate::file_type_visibility::FileTypeCategory;
         crate::books::folder_is_image_book(
-            crate::books::is_direct_book_folder(&self.book_root_path(), path),
+            crate::books::is_direct_book_folder(
+                crate::books::books_root_for_display(&self.settings),
+                path,
+            ),
             !scan.folders.is_empty(),
             scan.all_media.iter().map(|entry| match entry.kind {
                 folder_scan::ScanMediaKind::Image => FileTypeCategory::Image,
@@ -87936,10 +87941,6 @@ impl App {
             if idx >= self.items.len() {
                 continue;
             }
-            if self.idx_is_compiled_book_page(idx) {
-                self.tag_prewarm_queued.insert(idx);
-                continue;
-            }
             // idx ベースで dedup: 処理済み idx は cache_key 文字列を組み立てずスキップ。
             if self.tag_prewarm_queued.contains(&idx) {
                 continue;
@@ -87952,6 +87953,16 @@ impl App {
                     continue;
                 }
             };
+            // This read-only display hydration can use the process-cached default.
+            // Mutation eligibility continues through idx_is_compiled_book_page.
+            if crate::books::is_compiled_book_page(
+                crate::books::books_root_for_display(&self.settings),
+                p,
+                crate::file_type_visibility::FileTypeCategory::Image,
+            ) {
+                self.tag_prewarm_queued.insert(idx);
+                continue;
+            }
             if !crate::xmp_writer::is_writable_format(p) {
                 self.tag_prewarm_queued.insert(idx);
                 continue;

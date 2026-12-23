@@ -435,15 +435,6 @@ pub(crate) fn bottom_left_content<'a>(
     }
 }
 
-pub(crate) fn overlay_books_root_for_item<'a>(
-    settings: &crate::settings::Settings,
-    item: &GridItem,
-    root: &'a std::cell::OnceCell<std::path::PathBuf>,
-) -> Option<&'a std::path::Path> {
-    matches!(item, GridItem::Video(path) if is_miv_upscaled_derivative(path))
-        .then(|| root.get_or_init(|| settings.books_root_path()).as_path())
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn layout_cell_overlays(
     painter: &egui::Painter,
@@ -467,7 +458,7 @@ pub(crate) fn layout_cell_overlays(
     show_type_icon: bool,
     _is_cut: bool,
 ) -> ThumbnailOverlayLayout {
-    layout_cell_overlays_with_books_root(
+    layout_cell_overlays_with_settings(
         painter,
         rect,
         edit_badges,
@@ -493,7 +484,7 @@ pub(crate) fn layout_cell_overlays(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn layout_cell_overlays_with_books_root(
+pub(crate) fn layout_cell_overlays_with_settings(
     painter: &egui::Painter,
     rect: egui::Rect,
     edit_badges: EditBadgeFlags,
@@ -514,7 +505,7 @@ pub(crate) fn layout_cell_overlays_with_books_root(
     name_style: crate::thumb_overlay_layout::ThumbnailNameStyle,
     show_type_icon: bool,
     _is_cut: bool,
-    books_root: Option<&std::path::Path>,
+    settings: Option<&crate::settings::Settings>,
 ) -> ThumbnailOverlayLayout {
     let inner = rect.shrink(4.0);
     let item_name = match item {
@@ -569,7 +560,8 @@ pub(crate) fn layout_cell_overlays_with_books_root(
         .map(|(kind, label)| BottomContainerInput { kind, label });
     let upscaled_video = matches!(item, GridItem::Video(path)
         if is_miv_upscaled_derivative(path)
-            && !books_root.is_some_and(|root| crate::books::is_compiled_book_page(root, path,
+            && !settings.is_some_and(|settings| crate::books::is_compiled_book_page(
+                crate::books::books_root_for_display(settings), path,
                 crate::file_type_visibility::FileTypeCategory::Video)));
 
     layout_thumbnail_overlays(
@@ -1459,56 +1451,52 @@ mod video_preview_paint_tests {
     use crate::rotation_db::Rotation;
 
     #[test]
-    fn compiled_video_filename_does_not_show_upscaled_badge_and_root_is_lazy() {
+    fn compiled_video_filename_badge_rechecks_live_bookshelf_override_each_frame() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("custom-books");
         let mut settings = crate::settings::Settings::default();
-        settings.book_root = Some(root.clone());
-        let cached_root = std::cell::OnceCell::new();
-        assert!(
-            overlay_books_root_for_item(
-                &settings,
-                &GridItem::Image("page.jpg".into()),
-                &cached_root
-            )
-            .is_none()
-        );
-        assert!(cached_root.get().is_none());
         let ctx = egui::Context::default();
-        let _ = ctx.run_pass(Default::default(), |ctx| {
-            let painter = ctx.layer_painter(egui::LayerId::background());
-            for (path, expected) in [
-                (root.join("one/page.miv.mkv"), false),
-                (temp.path().join("page.miv.mkv"), true),
-            ] {
-                let item = GridItem::Video(path);
-                let books_root = overlay_books_root_for_item(&settings, &item, &cached_root);
-                let layout = layout_cell_overlays_with_books_root(
-                    &painter,
-                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 240.0)),
-                    EditBadgeFlags::default(),
-                    0,
-                    &item,
-                    &ThumbnailState::Pending,
-                    &[],
-                    None,
-                    None,
-                    false,
-                    VideoThumbnailIndicator::default(),
-                    AudioThumbnailIndicator::default(),
-                    false,
-                    None,
-                    None,
-                    None,
-                    false,
-                    Default::default(),
-                    false,
-                    false,
-                    books_root,
-                );
-                assert_eq!(layout.top_left.upscaled_video.is_some(), expected);
-            }
-        });
+        for frame in 0..3 {
+            settings.book_root = Some(if frame == 2 {
+                temp.path().join("another-books")
+            } else {
+                root.clone()
+            });
+            let output = ctx.run_pass(Default::default(), |ctx| {
+                let painter = ctx.layer_painter(egui::LayerId::background());
+                for (path, expected) in [
+                    (root.join("one/page.miv.mkv"), frame == 2),
+                    (temp.path().join("page.miv.mkv"), true),
+                ] {
+                    let item = GridItem::Video(path);
+                    let layout = layout_cell_overlays_with_settings(
+                        &painter,
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 240.0)),
+                        EditBadgeFlags::default(),
+                        0,
+                        &item,
+                        &ThumbnailState::Pending,
+                        &[],
+                        None,
+                        None,
+                        false,
+                        VideoThumbnailIndicator::default(),
+                        AudioThumbnailIndicator::default(),
+                        false,
+                        None,
+                        None,
+                        None,
+                        false,
+                        Default::default(),
+                        false,
+                        false,
+                        Some(&settings),
+                    );
+                    assert_eq!(layout.top_left.upscaled_video.is_some(), expected);
+                }
+            });
+            drop(crate::test_ui::headless_paint_output(output));
+        }
     }
 
     #[test]

@@ -1085,14 +1085,14 @@ mod tests {
                 let listing = local_listing(&book, &settings);
                 assert_eq!(
                     listing_names(&listing),
-                    ["1_page.png", "2_page.mp4", "10_page.jpg", "bonus.mov"]
+                    ["bonus.mov", "1_page.png", "2_page.mp4", "10_page.jpg"]
                 );
                 assert_eq!(listing.folder_count, 0);
                 assert_eq!(listing.media_count, 4);
                 assert_eq!(listing.folder_sort, SortOrder::Numeric);
                 assert_eq!(listing.items.len(), listing.metas.len());
                 assert_eq!(listing.items.len(), listing.sort_metas.len());
-                assert!(matches!(listing.items[1], GridItem::Video(_)));
+                assert!(matches!(listing.items[2], GridItem::Video(_)));
                 assert_eq!(
                     ProjectionRecipe::for_physical(
                         &settings,

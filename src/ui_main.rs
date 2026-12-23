@@ -21728,12 +21728,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         });
     }
 
-    fn repaint_grid_cell_after_input(
-        &mut self,
-        ctx: &egui::Context,
-        cell: &GridCellInput,
-        overlay_books_root: &std::cell::OnceCell<std::path::PathBuf>,
-    ) {
+    fn repaint_grid_cell_after_input(&mut self, ctx: &egui::Context, cell: &GridCellInput) {
         let idx = cell.index;
         if cell.selected == (self.selected == Some(idx))
             && cell.checked == self.checked.contains(&idx)
@@ -21792,7 +21787,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 let is_cut = self.items[idx]
                     .drag_source_path()
                     .is_some_and(|path| self.cut_clipboard.contains(path));
-                let overlay = crate::app::layout_cell_overlays_with_books_root(
+                let overlay = crate::app::layout_cell_overlays_with_settings(
                     ui.painter(),
                     rect,
                     crate::thumb_overlay_layout::EditBadgeFlags {
@@ -21825,11 +21820,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     crate::thumb_overlay_layout::ThumbnailNameStyle::from_settings(&self.settings),
                     self.settings.thumb_show_type_icon,
                     is_cut,
-                    crate::app::overlay_books_root_for_item(
-                        &self.settings,
-                        &self.items[idx],
-                        &overlay_books_root,
-                    ),
+                    Some(&self.settings),
                 );
                 let rotation = self.grid_tile_rotation(idx);
                 let resume = self.thumbnail_resume_meter(idx);
@@ -22390,7 +22381,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         use crate::app::{
             GridBackgroundClickContext, GridClickSource, GridPressTarget, GridPrimaryInput,
         };
-        let overlay_books_root = std::cell::OnceCell::new();
         let frame = ctx.cumulative_frame_nr();
         let id = egui::Id::unique("grid_background_primary_frame");
         let frame_owner = ctx.data(|data| data.get_temp::<GridPrimaryInputFrame>(id));
@@ -22733,7 +22723,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             == GridRightDragPrimarySuppression::Idle,
                     );
                 }
-                self.repaint_grid_cell_after_input(ctx, cell, &overlay_books_root);
+                self.repaint_grid_cell_after_input(ctx, cell);
             }
         }
         nav
@@ -24885,7 +24875,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         root_ui: &mut egui::Ui,
         now: std::time::Instant,
     ) -> Option<AddressBarNav> {
-        let overlay_books_root = std::cell::OnceCell::new();
         let ctx = &root_ui.ctx().clone();
         let folder_drag_end = self.take_folder_order_drag_end(ctx);
         self.begin_grid_click_input_frame(ctx);
@@ -25673,7 +25662,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                 let is_cut = self.items[idx].drag_source_path()
                                     .is_some_and(|path| self.cut_clipboard.contains(path));
                                 let initially_cut = is_cut;
-                                let mut overlay_layout = crate::app::layout_cell_overlays_with_books_root(
+                                let mut overlay_layout = crate::app::layout_cell_overlays_with_settings(
                                     ui.painter(),
                                     cell_rect,
                                     edit_flags,
@@ -25698,7 +25687,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                     crate::thumb_overlay_layout::ThumbnailNameStyle::from_settings(&self.settings),
                                     self.settings.thumb_show_type_icon,
                                     is_cut,
-                                    crate::app::overlay_books_root_for_item(&self.settings, &self.items[idx], &overlay_books_root),
+                                    Some(&self.settings),
                                 );
 
                                 let selected_before = self.selected == Some(idx);
@@ -25810,7 +25799,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                 let is_cut = self.items[idx].drag_source_path()
                                     .is_some_and(|path| self.cut_clipboard.contains(path));
                                 if self.checked.contains(&idx) != is_checked || is_cut != initially_cut {
-                                    overlay_layout = crate::app::layout_cell_overlays_with_books_root(
+                                    overlay_layout = crate::app::layout_cell_overlays_with_settings(
                                         ui.painter(),
                                         cell_rect,
                                         edit_flags,
@@ -25835,7 +25824,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                         crate::thumb_overlay_layout::ThumbnailNameStyle::from_settings(&self.settings),
                                         self.settings.thumb_show_type_icon,
                                         is_cut,
-                                        crate::app::overlay_books_root_for_item(&self.settings, &self.items[idx], &overlay_books_root),
+                                        Some(&self.settings),
                                     );
                                 }
 

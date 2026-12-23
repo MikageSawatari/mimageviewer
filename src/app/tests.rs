@@ -46911,24 +46911,24 @@ mod favorite_adjustment_defaults_tests {
         assert_eq!(
             names,
             vec![
+                "bonus.mp4",
                 "2_page.jpg",
                 "3_page.jpg",
                 "3_page.miv.mkv",
-                "10_page.jpg",
-                "bonus.mp4"
+                "10_page.jpg"
             ]
         );
         app.select_after_load = Some("3_page.miv.mkv".into());
         app.load_folder_and_finish_for_test(book);
         assert_eq!(
             app.selected,
-            Some(2),
+            Some(3),
             "cursor resolves in the same mixed numeric page list"
         );
     }
 
     #[test]
-    fn compiled_video_uses_page_adjustments_and_db_only_tags_but_can_rotate() {
+    fn compiled_video_keeps_fixed_standard_scope_and_db_only_tags_but_can_rotate() {
         let mut app = setup_app();
         let root = app.tmp.path().join("books");
         let book = root.join("sample");
@@ -46956,7 +46956,7 @@ mod favorite_adjustment_defaults_tests {
                 .tag_sidecar
                 .is_none()
         );
-        // Native video edits retain their separate persistence route.
+        // Video color/LUT settings remain shared by all videos, not page overrides.
         assert!(app.page_adjustment_target_for_idx(1).is_none());
         assert!(
             app.set_image_rotation(0, crate::rotation_db::Rotation::Cw90)

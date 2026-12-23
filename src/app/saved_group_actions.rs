@@ -253,7 +253,6 @@ impl App {
         let include_epub = !self.settings.epub_file_handling_ignores_epub();
         let show_hidden = self.settings.show_hidden_files;
         let books_root = self.settings.book_root.clone();
-        let file_type_visibility = self.settings.file_type_visibility.clone();
         let (sender, receiver) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
@@ -266,7 +265,8 @@ impl App {
                     include_convertible,
                     include_epub,
                     show_hidden,
-                    &file_type_visibility,
+                    // Preserve the legacy entrance inventory; display visibility is applied later.
+                    &Default::default(),
                     super::folder_scan::FolderFilenamePolicy::with_root(
                         &worker_path,
                         &books_root.unwrap_or_else(crate::books::default_books_root),
@@ -929,6 +929,58 @@ mod tests {
             !fixtures.contains(concat!("std::thread::", "sleep(")),
             "saved-group fixtures must receive worker completion before polling"
         );
+    }
+
+    #[test]
+    fn saved_book_worker_keeps_hidden_video_in_ordinary_entrance_inventory() {
+        let mut app = crate::app::setup_app_for_test();
+        let folder = app.tmp.path().join("ordinary");
+        std::fs::create_dir(&folder).unwrap();
+        let image = folder.join("page.png");
+        std::fs::write(&image, b"image").unwrap();
+        std::fs::write(folder.join("clip.mp4"), b"video").unwrap();
+        app.settings.book_root = Some(app.tmp.path().join("books"));
+        app.settings
+            .file_type_visibility
+            .excluded_extensions
+            .insert("mp4".into());
+        let lease = crate::collection_store::CollectionReadLease::new(
+            crate::collection_store::CollectionReadScope::viewer(
+                "saved_group",
+                app.collection_grid_context_id().serial(),
+                app.top_level_grid_view.generation(),
+            ),
+            Instant::now(),
+            "book_list",
+        );
+        let mut transition = super::SavedGroupOpenTransition {
+            id: 1,
+            action: KeyAction::GridOpenBook1,
+            source: super::SavedGroupOpenSource::Plain(app.smart_folder_source_lease().unwrap()),
+            current_book: None,
+            current_collection: None,
+            requested_collection_target: None,
+            lease,
+            phase: SavedGroupOpenPhase::WaitingBookList,
+        };
+        app.start_saved_book_scan(&mut transition, folder.clone())
+            .unwrap();
+        let SavedGroupOpenPhase::ScanningBook { receiver, .. } = &transition.phase else {
+            panic!("saved-book scan worker")
+        };
+        let scan = receiver
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        assert_eq!(scan.all_media.len(), 2);
+        assert!(!app.scanned_folder_is_image_book(&folder, &scan));
+        let listing = super::super::folder_scan::materialize_local_folder_listing(
+            &folder,
+            scan,
+            &app.settings,
+            crate::folder_order::FolderOrderListingInput::from_read(Ok(None)),
+        );
+        assert_eq!(listing.items, [crate::grid_item::GridItem::Image(image)]);
     }
 
     #[test]

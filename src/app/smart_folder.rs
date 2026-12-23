@@ -4750,7 +4750,6 @@ impl App {
                 let include_epub = !self.settings.epub_file_handling_ignores_epub();
                 let show_hidden = self.settings.show_hidden_files;
                 let books_root = self.settings.book_root.clone();
-                let file_type_visibility = self.settings.file_type_visibility.clone();
                 let (tx, rx) = mpsc::channel();
                 std::thread::Builder::new()
                     .name("smart-folder-child-scan".into())
@@ -4760,7 +4759,8 @@ impl App {
                             include_convertible,
                             include_epub,
                             show_hidden,
-                            &file_type_visibility,
+                            // Preserve the legacy entrance inventory; display visibility is applied later.
+                            &Default::default(),
                             super::folder_scan::FolderFilenamePolicy::with_root(
                                 &worker_path,
                                 &books_root.unwrap_or_else(crate::books::default_books_root),
@@ -15331,6 +15331,42 @@ mod tests {
             &keys[0].relative_parent,
             &keys[1].relative_parent
         ));
+    }
+
+    #[test]
+    fn smart_child_worker_keeps_hidden_video_in_ordinary_entrance_inventory() {
+        let mut app = crate::app::setup_app_for_test();
+        let folder = app.tmp.path().join("ordinary");
+        std::fs::create_dir(&folder).unwrap();
+        let image = folder.join("page.png");
+        std::fs::write(&image, b"image").unwrap();
+        std::fs::write(folder.join("clip.mp4"), b"video").unwrap();
+        app.settings.book_root = Some(app.tmp.path().join("books"));
+        app.settings
+            .file_type_visibility
+            .excluded_extensions
+            .insert("mp4".into());
+        let source = SmartChildSource::try_new(folder.clone(), folder.clone()).unwrap();
+        let pending = app
+            .begin_smart_child_preflight_with_source_kind(
+                &source,
+                SmartChildKind::Folder,
+                Some(super::super::OpenPathKind::Directory),
+            )
+            .unwrap();
+        let SmartPhysicalPreflight::Folder { rx, .. } = &pending else {
+            panic!("folder worker")
+        };
+        let scan = rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        assert_eq!(scan.all_media.len(), 2);
+        assert!(!app.scanned_folder_is_image_book(&folder, &scan));
+        let listing = super::super::folder_scan::materialize_local_folder_listing(
+            &folder,
+            scan,
+            &app.settings,
+            crate::folder_order::FolderOrderListingInput::from_read(Ok(None)),
+        );
+        assert_eq!(listing.items, [GridItem::Image(image)]);
     }
 
     #[test]

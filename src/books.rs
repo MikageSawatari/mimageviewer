@@ -1056,6 +1056,66 @@ pub fn settings_books_root(settings: &crate::settings::Settings) -> PathBuf {
         .unwrap_or_else(default_books_root)
 }
 
+/// DISPLAY ONLY: reuse the OS Pictures location for this process. Explicit settings
+/// overrides remain live. Saving, destination validation and other mutations must
+/// continue using `settings_books_root` / `books_root_path` instead.
+pub(crate) fn books_root_for_display(settings: &crate::settings::Settings) -> &Path {
+    static DEFAULT_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    books_root_for_display_with_cache(settings, &DEFAULT_ROOT, default_books_root)
+}
+
+fn books_root_for_display_with_cache<'a>(
+    settings: &'a crate::settings::Settings,
+    default_root: &'a std::sync::OnceLock<PathBuf>,
+    resolve: impl FnOnce() -> PathBuf,
+) -> &'a Path {
+    settings
+        .book_root
+        .as_deref()
+        .unwrap_or_else(|| default_root.get_or_init(resolve).as_path())
+}
+
+#[cfg(test)]
+mod display_root_tests {
+    use super::*;
+
+    #[test]
+    fn display_root_resolves_default_once_and_keeps_explicit_overrides_live() {
+        let root = std::sync::OnceLock::new();
+        let resolutions = std::cell::Cell::new(0);
+        let mut settings = crate::settings::Settings::default();
+        let resolve = || {
+            resolutions.set(resolutions.get() + 1);
+            PathBuf::from("default-books")
+        };
+        settings.book_root = Some(PathBuf::from("custom-books"));
+        assert_eq!(
+            books_root_for_display_with_cache(&settings, &root, resolve),
+            Path::new("custom-books")
+        );
+        assert!(root.get().is_none());
+        settings.book_root = None;
+        for _ in 0..3 {
+            assert_eq!(
+                books_root_for_display_with_cache(&settings, &root, resolve),
+                Path::new("default-books")
+            );
+        }
+        assert_eq!(resolutions.get(), 1);
+        settings.book_root = Some(PathBuf::from("another-books"));
+        assert_eq!(
+            books_root_for_display_with_cache(&settings, &root, resolve),
+            Path::new("another-books")
+        );
+        settings.book_root = None;
+        assert_eq!(
+            books_root_for_display_with_cache(&settings, &root, resolve),
+            Path::new("default-books")
+        );
+        assert_eq!(resolutions.get(), 1);
+    }
+}
+
 /// Whether an output directory is the bookshelf root or one of its descendants.
 /// Lexically absolutize both paths with `std::path::absolute` before comparing
 /// components (no disk I/O or junction resolution; §24.12).
