@@ -122767,7 +122767,7 @@ fn bookmark_completion_restores_address_for_empty_unchanged_and_failed_builds() 
         app.items = rows.iter().map(|row| row.item.clone()).collect();
         app.bookmark_browser_rows = rows.clone();
         app.items_are_bookmark_view = true;
-        app.address = "loading".into();
+        app.address = BOOKMARK_LOADING_ADDRESS.into();
         let generation = app.items_generation;
         let (tx, rx) = std::sync::mpsc::channel();
         let result = if case == 2 {
@@ -122817,4 +122817,51 @@ fn stale_bookmark_completion_does_not_replace_folder_address() {
     app.poll_bookmark_browser(&egui::Context::default());
     assert_eq!(app.address, "another-folder");
     assert!(app.bookmark_browser_pending.is_none());
+}
+
+#[test]
+fn bookmark_completion_preserves_typed_address_for_same_changed_and_failed_rows() {
+    for case in 0..3 {
+        let mut app = phase_c_support::setup_app();
+        let row = bookmark_grid_test_row(7);
+        app.items = vec![row.item.clone()];
+        app.bookmark_browser_rows = vec![row.clone()];
+        app.items_are_bookmark_view = true;
+        app.address = "C:/typing/unfinished".into();
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(if case == 2 {
+            Err("injected".into())
+        } else {
+            Ok(crate::bookmark_browser::BookmarkBrowserBuildResult {
+                visibility_notice: None,
+                registered_total: 1,
+                rows: vec![if case == 1 {
+                    bookmark_grid_test_row(8)
+                } else {
+                    row
+                }],
+                video_thumb_overrides: app.video_thumb_overrides.clone(),
+            })
+        })
+        .unwrap();
+        app.bookmark_browser_pending = Some(Box::new(BookmarkBrowserBuild {
+            source: app.smart_folder_source_lease().unwrap(),
+            switch_sequence: app.quick_folder_switch_sequence,
+            worker: crate::bookmark_browser::BookmarkBrowserPending {
+                cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                rx,
+            },
+        }));
+        app.poll_bookmark_browser(&egui::Context::default());
+        assert_eq!(app.address, "C:/typing/unfinished", "case={case}");
+    }
+}
+
+#[test]
+fn bookmark_install_from_another_surface_sets_bookmark_address() {
+    let mut app = phase_c_support::setup_app();
+    app.items_are_bookmark_view = false;
+    app.address = "C:/old-folder".into();
+    assert!(app.install_bookmark_view_rows_with_sources(vec![], None));
+    assert_eq!(app.address, "ブックマーク");
 }
