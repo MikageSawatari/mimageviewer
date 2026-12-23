@@ -1130,6 +1130,9 @@ mod everything_close_return;
 mod everything_select_1691;
 
 #[cfg(windows)]
+#[path = "tests/dialog_stability/mod.rs"]
+mod dialog_stability;
+#[cfg(windows)]
 #[path = "tests/typing/mod.rs"]
 mod typing;
 
