@@ -409,6 +409,7 @@ pub(crate) enum SubfolderInstallPurpose {
     /// Only sort refreshes retain stack intent, with the lifetime of this adoption.
     SortRefreshStack {
         target: Option<crate::filename_stack_ui::StackSelectionTarget>,
+        origin: crate::filename_stack_ui::StackGroupingOrigin,
     },
 }
 
@@ -2416,17 +2417,21 @@ impl App {
         let purpose = if self.stack_mode_requested {
             // Provisional rows have an automatic cursor of their own. Preserve the
             // current request's target (including explicit Clear/None) across supersession.
-            let target = if let Some(target) = self.pending_subfolder_stack_selection_target() {
-                target
-            } else if let Some(SubfolderInstallPurpose::SortRefreshStack { target }) =
-                self.pending_subfolder_stack_sort_purpose()
-            {
-                target.clone()
-            } else {
-                self.current_selected_representative_path()
-                    .map(crate::filename_stack_ui::StackSelectionTarget::MemberPath)
-            };
-            SubfolderInstallPurpose::SortRefreshStack { target }
+            let (target, origin) =
+                if let Some(request) = self.pending_subfolder_stack_selection_request() {
+                    request
+                } else if let Some(SubfolderInstallPurpose::SortRefreshStack { target, origin }) =
+                    self.pending_subfolder_stack_sort_purpose()
+                {
+                    (target.clone(), *origin)
+                } else {
+                    (
+                        self.current_selected_representative_path()
+                            .map(crate::filename_stack_ui::StackSelectionTarget::MemberPath),
+                        crate::filename_stack_ui::StackGroupingOrigin::ListingRefresh,
+                    )
+                };
+            SubfolderInstallPurpose::SortRefreshStack { target, origin }
         } else {
             SubfolderInstallPurpose::New
         };
@@ -2801,10 +2806,12 @@ impl App {
                         owned.purpose,
                     )
                 });
-            if adopted && let SubfolderInstallPurpose::SortRefreshStack { target } = purpose {
-                self.start_subfolder_stack_grouping(
+            if adopted && let SubfolderInstallPurpose::SortRefreshStack { target, origin } = purpose
+            {
+                self.start_subfolder_stack_grouping_with_origin(
                     target,
                     crate::app::StartupListIntent::InternalInstall,
+                    origin,
                 );
             }
         } else {
@@ -3454,7 +3461,7 @@ mod tests {
         app.settings.sort_order = crate::settings::SortOrder::DateDesc;
         app.apply_sort_change_reload();
         assert!(matches!(app.pending_subfolder_stack_sort_purpose(),
-            Some(SubfolderInstallPurpose::SortRefreshStack { target }) if target == &expected));
+            Some(SubfolderInstallPurpose::SortRefreshStack { target, .. }) if target == &expected));
         app.finish_subfolder_expansion_prepare_for_test();
         finish_followup_stack(&mut app);
         assert_eq!(

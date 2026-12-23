@@ -2053,11 +2053,11 @@ impl crate::app::App {
         };
     }
 
-    /// Outer None means no current subfolder grouping owns a selection request.
-    /// Inner None is that request's deliberate lack of a selection hint.
-    pub(crate) fn pending_subfolder_stack_selection_target(
+    /// Only an unfinished, current grouping owns selection and feedback intent.
+    /// The target's None is that request's deliberate lack of a selection hint.
+    pub(crate) fn pending_subfolder_stack_selection_request(
         &self,
-    ) -> Option<Option<StackSelectionTarget>> {
+    ) -> Option<(Option<StackSelectionTarget>, StackGroupingOrigin)> {
         if !self.items_are_subfolder_expansion_view
             || !self.stack_mode_requested
             || self.stack_showing_flat
@@ -2116,7 +2116,7 @@ impl crate::app::App {
         {
             return None;
         }
-        Some(self.stack_selection_target.clone())
+        Some((self.stack_selection_target.clone(), source.origin))
     }
 
     /// 現在カーソル位置 (selected) のセルの代表画像/動画パス。スタックトグルで被写体を保つため。
@@ -2264,7 +2264,7 @@ impl crate::app::App {
         );
     }
 
-    fn start_subfolder_stack_grouping_with_origin(
+    pub(crate) fn start_subfolder_stack_grouping_with_origin(
         &mut self,
         target: Option<StackSelectionTarget>,
         intent: crate::app::StartupListIntent,
@@ -2829,6 +2829,8 @@ mod tests {
     }
 
     fn settle_stack_1206(app: &mut crate::app::App, ctx: &egui::Context) {
+        // Toggle reloads use staged physical history, in addition to direct navigation.
+        app.finish_physical_navigation_for_test();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             app.poll_main_navigation_without_input_for_test(ctx);
@@ -2905,6 +2907,8 @@ mod tests {
         app.load_folder_and_finish_for_test(first);
         finish_list_hydration_for_test(&mut app, &ctx);
         app.toggle_stack_mode();
+        // Complete listing adoption without polling grouping: extraction must still own ON.
+        app.finish_physical_navigation_for_test();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let cancel = loop {
             app.poll_main_navigation_without_input_for_test(&ctx);
@@ -2959,6 +2963,60 @@ mod tests {
                 .0
                 .contains("まとめられるスタックがありません")
         );
+    }
+
+    fn assert_subfolder_sort_empty_feedback_1206(sort_while_pending: bool) {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let folder = single_image_folder_1206(app.tmp.path(), "subfolder-sort");
+        app.settings.stack_script_enabled = false;
+        app.start_subfolder_expansion_scan_roots(folder.clone(), vec![folder]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app.items_are_subfolder_expansion_view {
+            app.poll_subfolder_expansion(&ctx);
+            app.poll_sidecar_restore(&ctx);
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        finish_list_hydration_for_test(&mut app, &ctx);
+        app.toggle_stack_mode();
+        assert!(app.stack_script_pending.is_some());
+        if !sort_while_pending {
+            settle_stack_1206(&mut app, &ctx);
+        }
+        app.fs_feedback_toast = None;
+        app.settings.sort_order = SortOrder::FileNameDesc;
+        app.apply_sort_change_reload();
+        // Supersede the prepare owner too, before either sort has installed its rows.
+        app.settings.sort_order = SortOrder::FileName;
+        app.apply_sort_change_reload();
+        app.finish_subfolder_expansion_prepare_for_test();
+        assert!(app.stack_view.is_none());
+        assert!(app.fs_feedback_toast.is_none());
+        settle_stack_1206(&mut app, &ctx);
+        assert!(!app.stack_view.as_ref().unwrap().has_collapsible_stack());
+        if sort_while_pending {
+            assert!(
+                app.fs_feedback_toast
+                    .as_ref()
+                    .unwrap()
+                    .0
+                    .contains("まとめられるスタックがありません")
+            );
+        } else {
+            assert!(app.fs_feedback_toast.is_none());
+        }
+    }
+
+    #[test]
+    fn stack_1206_subfolder_pending_on_sort_preserves_empty_notice() {
+        assert_subfolder_sort_empty_feedback_1206(true);
+    }
+
+    #[test]
+    fn stack_1206_subfolder_completed_on_sort_has_no_empty_notice() {
+        assert_subfolder_sort_empty_feedback_1206(false);
     }
 
     #[test]
