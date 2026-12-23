@@ -69,7 +69,7 @@ fn folder_fixture_with_dims(
                 pdf_metadata: None,
                 tex,
                 pixels,
-                source_dims: Some(dims),
+                source_dims: Some(dims.map(|value| value as usize)),
                 load_seq: 1,
                 animation: crate::fs_animation::StaticAnimationState::Still,
             },
@@ -357,6 +357,33 @@ fn expected_continuous_pages(
         .collect()
 }
 
+fn install_continuous_thumbnails(app: &mut App, ctx: &egui::Context, dims: [u32; 2]) {
+    let mut a = dims[0];
+    let mut b = dims[1];
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    let size = [(dims[0] / a) as usize, (dims[1] / a) as usize];
+    let pixels = Arc::new(egui::ColorImage::filled(size, egui::Color32::GREEN));
+    let tex = ctx.load_texture(
+        "continuous-thumbnail",
+        pixels.clone(),
+        egui::TextureOptions::LINEAR,
+    );
+    for idx in 0..app.items.len() {
+        app.thumbnails[idx] = ThumbnailState::loaded_raster(
+            tex.clone(),
+            crate::thumb_loader::ThumbLoadOrigin::UpgradeableCache,
+            false,
+            size[0].max(size[1]) as u32,
+            crate::source_coverage::SourceCoverage::FullSource,
+            Some((dims[0], dims[1])),
+            None,
+        );
+        app.thumb_pixels.insert(idx, pixels.clone());
+    }
+}
+
 fn continuous_navigation_case(
     flow: ReadingFlow,
     direction: ReadingDirection,
@@ -373,6 +400,7 @@ fn continuous_navigation_case(
     let ctx = egui::Context::default();
     let (mut app, owner) = folder_fixture_with_dims(&ctx, mode, false, true, count, dims);
     configure_continuous(&mut app, flow, fit);
+    install_continuous_thumbnails(&mut app, &ctx, dims);
     app.reading_direction = direction;
     let per_unit = if mode.is_spread() { 2 } else { 1 };
     let viewport = if flow.is_horizontal() { 1920.0 } else { 1200.0 };
@@ -512,185 +540,124 @@ fn plain_folder_continuous_narrow_spreads_page_keys_never_black() {
     );
 }
 
-#[test]
-fn plain_folder_continuous_measurements_rotate_expire_and_relearn_without_permission() {
+#[path = "plain_folder_continuous_measurement_tests.rs"]
+mod plain_folder_continuous_measurement_tests;
+
+fn unavailable_current_page_case(failed: bool) {
+    #[cfg(windows)]
+    let _serial = crate::key_input::lock_test_input();
+    #[cfg(windows)]
+    crate::key_input::clear_test_frame();
     let ctx = egui::Context::default();
     let (mut app, owner) =
         folder_fixture_with_dims(&ctx, SpreadMode::Single, false, true, 9, [800, 1130]);
     configure_continuous(&mut app, ReadingFlow::Horizontal, FullscreenFitMode::Height);
-    let (units, _) = app.continuous_reading_units_and_pos(0).unwrap();
-    assert!(app.presentation_candidate(0).is_none());
-    app.remember_continuous_measurement(&units[0], false);
-    let old = app
-        .retained_continuous_measurement_sources(&units[0])
-        .unwrap();
-    assert_eq!(old[0].size, egui::vec2(800.0, 1130.0));
-    let mut moved_anchor = units[0].clone();
-    moved_anchor.presentation[0].navigation_anchor_idx = 5;
-    assert!(
-        app.retained_continuous_measurement_sources(&moved_anchor)
-            .is_some()
-    );
-    // Same-generation replacement still needs the full path identity proof.
-    app.items.swap(0, 1);
-    assert!(
-        app.retained_continuous_measurement_sources(&units[0])
-            .is_none()
-    );
-    app.items.swap(0, 1);
-    app.items_generation += 1;
-    assert!(
-        app.retained_continuous_measurement_sources(&units[0])
-            .is_none()
-    );
-    app.remember_continuous_measurement(&units[0], false);
-
-    // Retire the remembered page, retaining only its neighbor's image authority.
-    app.retain_book_presentation_demand(&units[1].presentation_demand());
-    let mut projected = units[..2].to_vec();
-    projected[0].presentation.clear();
-    app.rotation_cache
-        .insert(0, crate::rotation_db::Rotation::Cw90);
+    install_continuous_thumbnails(&mut app, &ctx, [800, 1130]);
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1200.0));
-    let (pages, _, offsets, _) = app
-        .continuous_reading_layout_with_canonical(&ctx, rect, &projected, &units[..2], 1, false)
-        .unwrap();
-    let rotated_width = (1130.0_f32 * 1200.0 / 800.0).floor();
-    let ordinary_width = (800.0_f32 * 1200.0 / 1130.0).floor();
-    assert!((offsets[0] + (rotated_width + ordinary_width) * 0.5 + 20.0).abs() < 0.01);
-    assert!(pages.iter().all(|page| page.idx() != 0));
-    assert_eq!(
-        app.book_presentation_allowed(&units[0].presentation_demand()),
-        PresentationDecision::Checking
-    );
-    // Actual production paint also must not resurrect that offscreen image.
-    app.fullscreen_idx = Some(8);
-    app.fs_vertical_scroll = 0.0;
-    frame_with_size(&ctx, Vec::new(), rect.size(), |ui, ctx| {
-        let decision = app.fs_page_turn_decision_for_frame(ctx, 8);
-        let painted = app.draw_fs_continuous_reading(ui, ctx, ui.max_rect(), 8, false, decision);
-        assert!(
-            !app.fullscreen_page_layout
-                .page_indices()
-                .any(|idx| idx == 0)
-        );
-        assert!(painted.pages.iter().all(|page| page.occurrence.idx != 0));
-    });
-    assert!(
-        app.retained_continuous_measurement_sources(&units[0])
-            .is_some()
-    );
-    assert_eq!(
-        app.book_presentation_allowed(&units[0].presentation_demand()),
-        PresentationDecision::Checking
-    );
-
-    // A new resident source on reentry replaces the old unrotated measurement.
-    let GridItem::Image(path) = &app.items[0] else {
-        panic!("folder image")
+    let extent = (800.0_f32 * 1200.0 / 1130.0).floor();
+    // Keep the middle page as the current anchor until the input. It has no material
+    // during the initial visible admission either, so no old basis can mask it.
+    app.fullscreen_idx = Some(4);
+    app.fs_cache.remove(&4);
+    app.thumbnails[4] = if failed {
+        ThumbnailState::Failed
+    } else {
+        ThumbnailState::Pending
     };
-    image::RgbImage::new(400, 1130).save(path).unwrap();
-    let pixels = Arc::new(egui::ColorImage::filled([400, 1130], egui::Color32::BLUE));
-    let tex = ctx.load_texture(
-        "resized-folder-page",
-        pixels.clone(),
-        egui::TextureOptions::LINEAR,
-    );
-    app.fs_cache.insert(
-        0,
-        FsCacheEntry::Static {
-            pdf_rerender_failures: Vec::new(),
-            pdf_metadata: None,
-            tex,
-            pixels,
-            source_dims: Some([400, 1130]),
-            load_seq: 2,
-            animation: crate::fs_animation::StaticAnimationState::Still,
-        },
-    );
-    app.record_page_dims_for_spread(0, (400, 1130));
-    app.record_page_layout_dims_for_spread(0, (400, 1130));
-    app.rotation_cache
-        .insert(0, crate::rotation_db::Rotation::None);
-    app.fullscreen_idx = Some(0);
-    app.fs_vertical_scroll = 0.0;
-    frame_with_size(&ctx, Vec::new(), rect.size(), |ui, ctx| {
-        // Original preview chooses the new raw resident source, avoiding any
-        // previously processed material in this source-replacement fixture.
-        let decision = app.fs_page_turn_decision_for_frame(ctx, 0);
-        app.draw_fs_continuous_reading(ui, ctx, ui.max_rect(), 0, true, decision);
-        assert!(
-            app.fullscreen_page_layout
-                .page_indices()
-                .any(|idx| idx == 0)
-        );
-    });
-    assert_eq!(
-        app.retained_continuous_measurement_sources(&units[0])
-            .unwrap()[0]
-            .size,
-        egui::vec2(400.0, 1130.0)
-    );
+    app.thumb_pixels.remove(&4);
+    if failed {
+        app.fs_cache.insert(4, FsCacheEntry::Failed);
+    }
+    let (base, pos) = app.continuous_reading_units_and_pos(4).unwrap();
+    app.permitted_continuous_reading_layout(&ctx, rect, &base, pos, false)
+        .unwrap();
+    let mut expected_scroll = 4.0 * (extent + 20.0);
+    let end_scroll = 8.0 * (extent + 20.0) - (1920.0 - extent) * 0.5;
+    for press in 1..=3 {
+        expected_scroll = (expected_scroll + 1920.0 * 0.85).min(end_scroll);
+        let expected = expected_continuous_pages(9, 1, extent, 1920.0, expected_scroll);
+        for idle in 0..=1 {
+            let events = if idle == 0 {
+                vec![
+                    key(egui::Key::PageDown, true),
+                    key(egui::Key::PageDown, false),
+                ]
+            } else {
+                Vec::new()
+            };
+            frame_with_size(&ctx, events, rect.size(), |ui, ctx| {
+                continuous_keyboard(&mut app, ctx);
+                let idx = app.fullscreen_idx.unwrap();
+                let (base, pos) = app.continuous_reading_units_and_pos(idx).unwrap();
+                let (_, _, visible, _, _) = app
+                    .permitted_continuous_reading_layout(ctx, rect, &base, pos, false)
+                    .expect("input frame must converge without a resident current page");
+                let actual = visible
+                    .iter()
+                    .flat_map(|&position| base[position].source_indices())
+                    .collect::<Vec<_>>();
+                assert_eq!(actual, expected, "press={press}, idle={idle}");
+                app.draw_fs_continuous_reading(
+                    ui,
+                    ctx,
+                    rect,
+                    idx,
+                    false,
+                    FsPageTurnDecision::normal(),
+                );
+                assert!(
+                    expected
+                        .iter()
+                        .all(|idx| app.fs_vertical_cache_keep_set.contains(idx)),
+                    "prefetch owner must advance"
+                );
+            });
+        }
+    }
     owner.shutdown_and_join();
 }
 
-fn synthetic_large_folder(ctx: &egui::Context) -> crate::app::AppTestEnvForTest {
-    let mut app = crate::app::tests::phase_c_support::setup_app();
-    app.items = (0..10_000).map(|idx| GridItem::Image(PathBuf::from(format!(
-        "C:/計測用の画像フォルダ/長い日本語の作品名と作者名/横連結の測定寸法保持の検証/{idx:05}.jpg"
-    )))).collect();
-    app.thumbnails = vec![ThumbnailState::Pending; app.items.len()];
-    app.spread_mode = SpreadMode::Single;
-    app.fullscreen_idx = Some(0);
-    configure_continuous(&mut app, ReadingFlow::Horizontal, FullscreenFitMode::Height);
-    let pixels = Arc::new(egui::ColorImage::filled([80, 113], egui::Color32::GREEN));
-    let tex = ctx.load_texture(
-        "large-folder-source",
-        pixels.clone(),
-        egui::TextureOptions::LINEAR,
-    );
-    for idx in 0..40 {
-        app.fs_cache.insert(
-            idx,
-            FsCacheEntry::Static {
-                pdf_rerender_failures: Vec::new(),
-                pdf_metadata: None,
-                tex: tex.clone(),
-                pixels: pixels.clone(),
-                source_dims: Some([80, 113]),
-                load_seq: 1,
-                animation: crate::fs_animation::StaticAnimationState::Still,
-            },
-        );
-        app.rotation_cache
-            .insert(idx, crate::rotation_db::Rotation::None);
-    }
-    app
+#[test]
+fn plain_folder_continuous_known_dims_loading_converges_on_input_frame() {
+    unavailable_current_page_case(false);
 }
 
 #[test]
-fn plain_folder_continuous_ten_thousand_offscreen_identity_work_is_bounded() {
+fn plain_folder_continuous_known_dims_failed_converges_on_input_frame() {
+    unavailable_current_page_case(true);
+}
+
+#[test]
+fn plain_folder_continuous_unknown_dims_spread_converges() {
     let ctx = egui::Context::default();
-    let mut app = synthetic_large_folder(&ctx);
-    let (units, _) = app.continuous_reading_units_and_pos(0).unwrap();
-    CONTINUOUS_RETAINED_IDENTITY_BUILDS.with(|count| count.set(0));
-    for unit in &units {
-        assert!(app.retained_continuous_measurement_sources(unit).is_none());
+    let (mut app, owner) =
+        folder_fixture_with_dims(&ctx, SpreadMode::Ltr, false, true, 20, [200, 1200]);
+    configure_continuous(&mut app, ReadingFlow::Horizontal, FullscreenFitMode::Height);
+    install_continuous_thumbnails(&mut app, &ctx, [200, 1200]);
+    app.fs_cache.remove(&0);
+    app.thumbnails[0] = ThumbnailState::Pending;
+    app.thumb_pixels.remove(&0);
+    app.page_dims_cache.clear();
+    for idx in 1..20 {
+        app.record_page_dims_for_spread(idx, (200, 1200));
+        app.record_page_layout_dims_for_spread(idx, (200, 1200));
     }
-    CONTINUOUS_RETAINED_IDENTITY_BUILDS.with(|count| assert_eq!(count.get(), 0));
-    for unit in units.iter().take(40) {
-        app.remember_continuous_measurement(unit, false);
-    }
-    let retained = app.spread_display_units_cache.continuous_measurements.len();
-    assert_eq!(retained, 40);
-    CONTINUOUS_RETAINED_IDENTITY_BUILDS.with(|count| count.set(0));
-    for (idx, unit) in units.iter().enumerate() {
-        assert_eq!(
-            app.retained_continuous_measurement_sources(unit).is_some(),
-            idx < retained
-        );
-    }
-    CONTINUOUS_RETAINED_IDENTITY_BUILDS.with(|count| assert_eq!(count.get(), retained));
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1200.0));
+    let (units, pos) = app.continuous_reading_units_and_pos(0).unwrap();
+    app.permitted_continuous_reading_layout(&ctx, rect, &units, pos, false)
+        .unwrap();
+    app.fs_vertical_scroll = 2780.0;
+    let (_, _, visible, _, _) = app
+        .permitted_continuous_reading_layout(&ctx, rect, &units, pos, false)
+        .expect("unknown source keeps its two-slot fallback extent");
+    let (_, _, next, _, _) = app
+        .permitted_continuous_reading_layout(&ctx, rect, &units, pos, false)
+        .unwrap();
+    // Complete real book: first unit = 1920 fallback + 200 known,
+    // later units = 400, gap = 20. At scroll 2780 units 2..=7 intersect.
+    assert_eq!(visible, vec![2, 3, 4, 5, 6, 7]);
+    assert_eq!(visible, next);
+    owner.shutdown_and_join();
 }
 
 // Keep this benchmark independent of the fix and its test instrumentation, so
@@ -739,31 +706,18 @@ fn plain_folder_continuous_ten_thousand_layout_median() {
             .insert(idx, crate::rotation_db::Rotation::None);
     }
     let (units, current) = app.continuous_reading_units_and_pos(0).unwrap();
-    // Use the existing struct and identity producer without spelling its tuple
-    // type, so this function also compiles before the fix. That baseline has
-    // empty identities for folders, but still starts with 39 cache entries.
-    for unit in units.iter().take(39) {
-        let entry = ContinuousUnitMeasurement {
-            items_generation: app.items_generation,
-            mode: app.spread_mode,
-            composed: app.composed_layout_token(),
-            identities: app
-                .continuous_measurement_identities(unit)
-                .unwrap_or_default(),
-            sources: vec![ContinuousSpecifiedFitReferenceSource {
-                size: egui::vec2(80.0, 113.0),
-                auto_content_bbox: None,
-            }],
-        };
-        app.spread_display_units_cache
-            .continuous_measurements
-            .push_back(entry);
-    }
-    assert_eq!(
-        app.spread_display_units_cache.continuous_measurements.len(),
-        39
-    );
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1200.0));
+    // Visit real layouts to fill the bounded memory through admission, then
+    // return to the measured viewport. No artificial entries or new types.
+    for position in 0..39 {
+        app.fs_vertical_scroll = 0.0;
+        for _ in 0..2 {
+            std::hint::black_box(
+                app.permitted_continuous_reading_layout(&ctx, rect, &units, position, false),
+            );
+        }
+    }
+    app.fs_vertical_scroll = 0.0;
     for _ in 0..4 {
         std::hint::black_box(
             app.permitted_continuous_reading_layout(&ctx, rect, &units, current, false),
@@ -797,98 +751,6 @@ fn plain_folder_continuous_ten_thousand_layout_median() {
         elapsed.len()
     );
     owner.shutdown_and_join();
-}
-
-#[test]
-#[ignore = "diagnostic only: log continuous frames without resident materials"]
-fn plain_folder_continuous_known_dims_without_material_diagnostic() {
-    #[cfg(windows)]
-    let _serial = crate::key_input::lock_test_input();
-    let mut total_black_frames = 0;
-    for known_dims in [true, false] {
-        #[cfg(windows)]
-        crate::key_input::clear_test_frame();
-        let ctx = egui::Context::default();
-        let (mut app, owner) =
-            folder_fixture_with_dims(&ctx, SpreadMode::Single, false, true, 9, [800, 1130]);
-        configure_continuous(&mut app, ReadingFlow::Horizontal, FullscreenFitMode::Height);
-        app.reading_direction = ReadingDirection::Ltr;
-        let mut black_frames = 0;
-        // One initial frame, then each of six input frames and three idle frames.
-        for press in 0..=6 {
-            for after_press in 0..=3 {
-                if press == 0 && after_press != 0 {
-                    continue;
-                }
-                // Recreate an indefinitely unavailable/failed load before every
-                // frame. Keep navigation/admission state so any stall is visible.
-                app.fs_cache.clear();
-                app.fs_pending.clear();
-                app.thumbnails.fill(ThumbnailState::Pending);
-                app.thumb_pixels.clear();
-                app.edit_result_cache.clear();
-                app.final_composite_cache.clear();
-                app.passthrough_rendition_cache.clear();
-                app.fs_holdover_tex = None;
-                app.page_dims_cache.clear();
-                if known_dims {
-                    for idx in 0..app.items.len() {
-                        app.record_page_dims_for_spread(idx, (800, 1130));
-                        app.record_page_layout_dims_for_spread(idx, (800, 1130));
-                    }
-                }
-                let events = if press > 0 && after_press == 0 {
-                    vec![
-                        key(egui::Key::PageDown, true),
-                        key(egui::Key::PageDown, false),
-                    ]
-                } else {
-                    Vec::new()
-                };
-                frame_with_size(&ctx, events, egui::vec2(1920.0, 1200.0), |ui, ctx| {
-                    let from = app.fullscreen_idx.unwrap();
-                    app.begin_page_turn_viewer_frame(ctx, false);
-                    let mut operation = None;
-                    let action =
-                        app.handle_fs_key_input_with_operation(ctx, from, false, &mut operation);
-                    app.handle_fs_navigation_with_operation(
-                        ctx,
-                        action.close,
-                        action.close_to_page_list,
-                        action.ctrl_nav,
-                        action.sibling_nav(),
-                        action.mouse_nav,
-                        action.page_nav,
-                        action.jump_to,
-                        from,
-                        operation,
-                    );
-                    let idx = app.fullscreen_idx.unwrap();
-                    // Use the production continuous draw entry without polling
-                    // completed materials into this deliberately source-less frame.
-                    app.draw_fs_continuous_reading(
-                        ui,
-                        ctx,
-                        ui.max_rect(),
-                        idx,
-                        false,
-                        FsPageTurnDecision::normal(),
-                    );
-                    let page_count = app.fullscreen_page_layout.page_indices().count();
-                    let black = page_count == 0;
-                    black_frames += usize::from(black);
-                    eprintln!(
-                        "known_dims={known_dims} press={press} after_press={after_press}: pages={page_count} empty={black} fullscreen_idx={:?}",
-                        app.fullscreen_idx,
-                    );
-                });
-            }
-        }
-        eprintln!("known_dims={known_dims}: black_frames={black_frames}/25");
-        total_black_frames += black_frames;
-        owner.shutdown_and_join();
-    }
-    eprintln!("total black_frames={total_black_frames}/50");
 }
 
 #[test]
