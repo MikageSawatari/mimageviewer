@@ -92,6 +92,9 @@ fn format_abandoned_recovery_notice(folders: &[PathBuf], remaining_paths: &[Path
         if temporary.len() > 3 {
             message.push_str(&format!("\nほか {} 件", temporary.len() - 3));
         }
+        message.push_str(
+            "\n途中の名前のファイルは、元のページの場合があります。消さずに確認してください。",
+        );
     }
     message
 }
@@ -3359,12 +3362,21 @@ mod tests {
         let (affected, errors) = db.recover_path_migration_journal_report();
         assert_eq!(affected, 0);
         assert_eq!(errors.len(), 2);
-        assert!(errors.iter().any(|error| error.contains("plan is missing")));
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.contains("plan parse failed"))
-        );
+        for error in &errors {
+            assert_eq!(
+                error,
+                "本のフォルダを確認できませんでした。詳しくはログを確認してください。"
+            );
+            for internal in [
+                "plan is missing",
+                "plan parse failed",
+                "filesystem",
+                "missing",
+                "malformed",
+            ] {
+                assert!(!error.contains(internal));
+            }
+        }
         assert_eq!(journal_count(&db.conn), 2);
         assert_eq!(db.recover_path_migration_journal_report(), (0, vec![]));
         assert_eq!(journal_count(&db.conn), 2);
@@ -3468,6 +3480,9 @@ mod tests {
         let message = format_abandoned_recovery_notice(&[PathBuf::from("books/story")], &temporary);
         assert_eq!(message.matches(".miv-book-op-").count(), 3);
         assert!(!message.contains("ほか"));
+        assert!(message.ends_with(
+            "途中の名前のファイルは、元のページの場合があります。消さずに確認してください。"
+        ));
         for path in temporary {
             assert!(message.contains(&path.display().to_string()));
         }

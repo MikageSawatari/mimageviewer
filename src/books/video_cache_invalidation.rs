@@ -76,7 +76,7 @@ fn invalidate_with(
     let mut errors = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for path in paths {
-        if !seen.insert(crate::path_key::normalize_keep_drive(path)) {
+        if !seen.insert(path.clone()) {
             continue;
         }
         if let Some(parent) = path.parent() {
@@ -115,6 +115,107 @@ fn invalidate_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn successive_real_reorders_clear_exact_case_catalog_rows() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let book = temp.path().join("book");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir(&book).unwrap();
+        let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        for (name, bytes) in [
+            ("0001_x.mp4", b"AAAA"),
+            ("0002_x.mp4", b"BBBB"),
+            ("0003_X.mp4", b"CCCC"),
+        ] {
+            let path = book.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(modified))
+                .unwrap();
+        }
+        let catalog = CatalogWork::capture(&data.join("cache"));
+        let db = catalog.open(&book).unwrap();
+        for (before, order, stale) in [
+            (
+                ["0001_x.mp4", "0002_x.mp4", "0003_X.mp4"],
+                ["0001_x.mp4", "0003_X.mp4", "0002_x.mp4"],
+                ["0002_x.mp4", "0002_X.mp4", "0003_x.mp4", "0003_X.mp4"],
+            ),
+            (
+                ["0001_x.mp4", "0002_X.mp4", "0003_x.mp4"],
+                ["0002_X.mp4", "0001_x.mp4", "0003_x.mp4"],
+                ["0001_x.mp4", "0001_X.mp4", "0002_x.mp4", "0002_X.mp4"],
+            ),
+        ] {
+            for name in before {
+                let path = book.join(name);
+                let (mtime, size) = crate::catalog::file_stamp(&std::fs::metadata(&path).unwrap());
+                db.save(
+                    name,
+                    mtime,
+                    size,
+                    1,
+                    1,
+                    Some((1, 1)),
+                    &std::fs::read(&path).unwrap(),
+                    &crate::cover_identity::CoverIdentity::Unrotatable,
+                    crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                )
+                .unwrap();
+                assert!(
+                    db.set_video_meta(
+                        &path,
+                        name,
+                        mtime,
+                        size,
+                        &crate::catalog::VideoMeta::Unreadable,
+                        &std::sync::atomic::AtomicBool::new(false)
+                    )
+                    .unwrap()
+                );
+            }
+            let result = crate::books::flush_reorder_at(
+                &data,
+                book.clone(),
+                order.iter().map(|name| book.join(name)).collect(),
+            )
+            .unwrap();
+            let crate::books::BookOpResult::Reordered { metadata, .. } = result else {
+                panic!("expected reorder");
+            };
+            assert!(metadata.errors.is_empty(), "{:?}", metadata.errors);
+            for name in stale {
+                assert!(
+                    db.load_one(name).unwrap().is_none(),
+                    "stale thumbnail: {name}"
+                );
+                assert!(
+                    db.get_video_meta(name, 1_700_000_000, 4).unwrap().is_none(),
+                    "stale metadata: {name}"
+                );
+            }
+        }
+        for (name, bytes) in [
+            ("0001_X.mp4", b"CCCC"),
+            ("0002_x.mp4", b"AAAA"),
+            ("0003_x.mp4", b"BBBB"),
+        ] {
+            let path = book.join(name);
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            let metadata = std::fs::metadata(path).unwrap();
+            assert_eq!(metadata.len(), 4);
+            assert_eq!(metadata.modified().unwrap(), modified);
+        }
+        assert!(
+            db.load_one("0003_x.mp4").unwrap().is_some(),
+            "unchanged video retains its cache"
+        );
+    }
 
     #[test]
     fn legacy_thumbnail_only_catalog_is_invalidated_without_schema_migration() {
