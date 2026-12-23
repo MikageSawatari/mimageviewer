@@ -54661,15 +54661,42 @@ mod favorite_adjustment_defaults_tests {
     /// ロックだけを context 所有にして open を global に残す案は、この点で成立しない
     /// (Codex の 2026-09-02 レビュー指摘 2)。
     #[test]
+    fn left_panel_lock_media_changes_keep_context_lock_until_exit() {
+        let mut app = setup_app();
+        app.fs_info_panel.left_locked = true;
+        app.fs_info_panel.locked = true;
+        for item in [
+            GridItem::Image(PathBuf::from("a.png")),
+            GridItem::Video(PathBuf::from("a.mp4")),
+            GridItem::Audio(PathBuf::from("a.flac")),
+            GridItem::Image(PathBuf::from("b.png")),
+        ] {
+            app.items = vec![item];
+            app.fullscreen_idx = Some(0);
+            app.reset_fs_side_panel_runtime_for_file_change();
+            assert!(app.fs_info_panel.left_locked && app.fs_info_panel.locked);
+            #[cfg(windows)]
+            {
+                let snapshot = app.native_chrome_snapshot(0);
+                assert!(snapshot.policy.left_locked && snapshot.policy.info_locked);
+            }
+        }
+        app.fs_info_panel.on_fullscreen_exit();
+        assert!(!app.fs_info_panel.left_locked && !app.fs_info_panel.locked);
+    }
+
+    #[test]
     fn the_info_panel_lock_and_open_belong_to_one_viewer_context_each() {
         let mut app = setup_app();
         app.fs_info_panel.locked = true;
+        app.fs_info_panel.left_locked = true;
         app.fs_info_panel.open = crate::ui_helpers::MetadataPanelOpenState::ByPointer;
 
         let original = app.stash_mounted_and_start_fresh("test_info_panel_context");
 
         // 新しい context は素の状態から始まる。
         assert!(!app.fs_info_panel.locked);
+        assert!(!app.fs_info_panel.left_locked);
         assert_eq!(
             app.fs_info_panel.open,
             crate::ui_helpers::MetadataPanelOpenState::Closed
@@ -54680,6 +54707,7 @@ mod favorite_adjustment_defaults_tests {
         app.fs_info_panel.hover_active = true;
 
         app.with_viewer_context(original, |mounted| {
+            assert!(mounted.fs_info_panel.left_locked);
             assert!(
                 mounted.fs_info_panel.locked,
                 "他方の窓の操作でロックが落ちた"

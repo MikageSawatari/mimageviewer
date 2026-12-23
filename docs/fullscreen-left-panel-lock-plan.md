@@ -191,21 +191,28 @@ pub(crate) struct FullscreenInfoPanelState {
 - presenter へ渡すのは「固定がある」と「場所を取る場面か」まで。狭い窓の判定は、右の「幅の半分まで」と同じく**確保幅を求める純関数の中で、渡された幅から**行う。
   大きさを変える途中でも、古い幅で決めた可否を新しい大きさに使わない。
 - 決める順は、場面の可否 → 右の確保幅 → 左の固定が幅で効くか → 左が見えるか。
-- **欄を描いたときの可否を、その描画の映像の確保と HUD の入力範囲にも渡す** (`self.jump_panel_visible` への今の記録を使う)。
+- **描画の始めに左右の可視性と予約を `NativeSidePanelFrame` にまとめて決め、その描画の映像の確保と HUD の入力範囲にも渡す**。
+  `resolve_side_panel_frame` は今の入力と渡された幅を使う。左の可視性だけにタイル・移動プレビューの描画分岐を含め、予約はその分岐を見ない。
+  右の可視性・予約は従来どおり分岐を見ない。
+  前回の `jump_panel_visible` から予約を求めない。resize・DPI・policy・初回適用も同じ関数を通す。
+  resize は overlay の描画後の答えも採用してから映像を 1 回更新する。
   描画の途中でシークのプレビューなどが始まると、今の作りでは描いた後に可否を読み直し、入力範囲と映像だけが先に変わる。
-- `native_jump_panel_visible_from_inputs` に `left_panel_locked` を足す。「場所を取るか」は右と同じく「固定かつ見える」だけで決める。
-  ヘルプ・360 度・V 拡大・VST・速度の一覧・プレビュー中は見えないので、場所も取らない。
+- `native_jump_panel_visible_from_inputs` に `left_panel_locked` を足す。「場所を取るか」は右と同じく「固定が効き、通常の可視条件が許す」で決める。
+  ヘルプ・360 度・V 拡大・VST・速度の一覧・シークプレビュー中は場所も取らない。
 - `VideoVisualLayout` の `info_panel_reserved: bool` を左右の組にする。変えるのは映像の幅だけでなく**左の原点**も。
   `compute_video_visual_target_rect` は今 x が 0 (縮小表示では幅の半分)、`video_content_rect_points` も左端が 0 と決めている。
   入力の範囲・描画先の大きさ・DComp の変換はこの共通の矩形を通るので、ここを直せば追従する。
   `reconcile_info_panel_reservation`・最初の適用・`set_overlay_chrome_snapshot` の 3 か所は、左右をまとめて突き合わせる。映像の作り直しは 1 回で済む。
-- タイル一覧と前後の動画へ移る途中の表示は、可視の関数に入力が無く、描く分岐の側で欄を出さない。
-  左の確保は**実際に描く分岐まで含めた条件**で決め、右の今の動きは変えない。
-- タイル・前後のプレビュー中は、確保だけでなく欄の当たり判定・ホイール・HUD の入力範囲も一緒に外す。
+- タイル一覧と前後の動画へ移る途中は、**場所は右と同じく保ち、欄だけ描かない**。
+  左欄の当たり判定・ホイール・HUD の入力範囲は可視性を見て外す。
+  移動プレビューの最初と2回目のフレームも、移る前後の映像と同じ矩形を使う。
+- Esc の左固定判定は場面の可否を見ず、固定あり・F11 抑制なし・幅が足りることだけで決める。
 - 固定で見えている間は、左の取っ手と呼び出しバーを出さない (`left_panel_open` だけを見ると残る)。
 - **反対側の欄を呼べるようにする**。欄が見えると下の HUD も出続け、シークストリップを使っていると
   「HUD が見えていてストリップがある」で左右の呼び出しバーと取っ手が両方消える (`side_panel_callout_visibility`、`touch_panel_handle_rects`)。
   この条件を「呼び出し口の矩形をストリップの上端までに縮める」に替え、反応する帯・描く矩形・HUD の入力範囲で同じ結果を使う。残る高さが足りないときだけ出さない。
+  ストリップ中は上バーの下からストリップ上端までを共通の矩形とし、取っ手で下バーを二重に引かない。
+  ストリップが無いときは従来の座標を保つ。
 - シークストリップを出していると、欄の下の端とストリップの左の端が重なる。右の固定と同じ今の作りで、この変更では直さない。
   実装後の画像で見せ、気になれば左右まとめて別の項目にする。
 - 動画の欄の中身は別ファイルへ移っても更新される。`reset_side_panel_session` は `left_panel_open` を閉じるだけで、固定に触れない。
@@ -214,14 +221,18 @@ pub(crate) struct FullscreenInfoPanelState {
 ## 6. 音楽
 
 - 上下のバーは全幅のまま (§1.352)。狭めるのは中央の波形とスペクトラムだけ。
+  共通の `fullscreen_media_rect` 系を読む側には、音声項目の既存の上下予約も保つ。
+  右予約は分析中と、動画項目の VST 縮小表示中は従来どおり0。音声項目に VST の設定があるだけでは縮小動画と扱わない。
 - `draw_fs_music_view` は `content_rect.left()` を画面の左端とみなして欄・ホバーの帯・取っ手・呼び出しバーを置いている。
   左を空けたら、これらは画面全体の矩形から置く。縮んだ矩形の左端に置くと、画面の左に空白の帯が残る。
 - `MusicViewFrameUiState::from_panel_inputs` に左の固定を足し、描画とカーソルの判定をそろえる。
-- **波形のクリックは、欄が見えているかではなくカーソルが欄の矩形の中かで止める**。今の `pointer_over_panel` は名前と違い
-  「見えているか」なので、固定すると波形のどこを押しても位置が動かない。右の固定だけの今も、コードの上では同じことが起きる (§8.1)。
+- **波形のクリックは、欄が見えていて、カーソルが欄の矩形の中のときに止める**。
+  §1.1211 で修正済みの `pointer_over_panel` をそのまま使い、左固定でも中央のクリックを通す。
 - 重ねて出す右の欄の幅は、縮んだ中央ではなく画面全体の幅から決める。今の式のままだと、左を固定したときに右の一時の欄が細くなり、入力の範囲とずれる。
 - 動画を音声モードで見ているときは、項目は動画でも画面は音楽ビュー。場面の判定は「音楽ビューか」を「動画か」より先に見る。
 - 再生できないときの早い戻りでは欄を描かないので、場所も取らない。
+  中央矩形を渡す側も描く側も `music_side_panel_reserve` を使い、エラー文を画面全体の中央へ出す。
+  取っ手とホバーの反応幅は狭めた中央領域の余白に収め、位置は画面の端から取る。
 - `music_left_panel_open` / `active` が App 全体の値なのは今の制約で、固定は窓ごと。別の画像の窓の移動や Esc が、音楽の窓で一時的に開いた欄を閉じ得るのも今と同じで、この変更では直さない。
 - 休止中の別の窓の簡易な音楽表示には欄が無い。固定は残り、その窓に戻ると出る。
 - 改名・一括登録・音量の正規化の画面が開いている間は、右と同じく欄を描かず、幅は保つ (背景が暗くなる間に波形を動かさない)。
@@ -335,14 +346,31 @@ pub(crate) struct FullscreenInfoPanelState {
 
 ## 12. 段階 D・E の実装引き継ぎ (2026-12-23)
 
+検収後の設計変更: タイル・移動プレビューでは左右とも予約を保つ。右の可視性・予約は master の分岐非依存に戻し、
+左の可視性だけを分岐で外した。Esc の固定判定は場面非依存。音楽の VST 縮小時の右予約0と共通矩形の上下予約を復元し、
+`draw_fs_music_view` の未使用引数を削除。resize は子 overlay が失敗しても映像更新を1回試し、元の resize エラーを返す。
+追加・更新テストは `left_panel_lock_native_navigation_preview_keeps_first_and_second_frame_position`、
+`left_panel_lock_native_escape_ignores_scene_when_lock_is_effective`、
+`left_panel_lock_music_vst_compact_and_analysis_keep_legacy_right_reservation`、
+`left_panel_lock_music_shared_rect_preserves_legacy_vertical_geometry`。実行・PNG 生成は未実施。
+
+レビュー修正: 左右の可視・予約をフレーム値に統合。解除の owner はクリック表示で ByPointer、
+ホバーで Closed＋保持、タッチで ByTouchHandle とした。動画は native_touch が出した widget release、
+音楽は相関済み primary release から入力元を読む。明示 open の Esc は可視性によって抑止しない。
+鍵の背景と説明を各面の右鍵に合わせ、音楽は暗い説明を使う。
+`left_panel_lock_native_frame_resolves_both_sides_before_resize_dpi_and_preview`、
+`left_panel_lock_native_strip_opposite_panel_opens_from_actual_mouse_and_touch`、
+`left_panel_lock_music_decode_error_draws_at_full_viewport_center` と既存テストの期待を更新。
+テスト実行・PNG 生成・独立レビュー・実機確認は未実施。
+
 動画の policy / command / event に左の固定を通し、映像の確保を左右の組にした。
 共通の `side_panel_reserve` / `left_panel_reserved_width` を使い、描画した左欄の可視性を
-映像の確保と HUD 入力範囲へ渡す。シークストリップがあるときの呼び出し口は、その上端までに収める。
+映像の確保と HUD 入力範囲へ渡す。現在は上記の左右一括フレーム値を使う。シークストリップがあるときの呼び出し口は、その上端までに収める。
 音楽は画面の矩形から左右の幅を求め、波形とスペクトラムだけを狭める。
 §1.1211 の `pointer_over_panel` は変更していない。
 
-右だけの固定の挙動を保つため、音楽のホバー帯の幅と呼び出し口の右端は従来の右予約後の寸法を保つ。
-左原点は常に画面の左端とする。これは §6 の「画面全体から置く」を、右だけの既存動作を変えずに適用したもの。
+右だけの固定では音楽のホバー帯幅と呼び出し口の右端を従来どおり保つ。
+左固定を加えたときはホバー帯幅・取っ手幅を中央の余白に収め、左原点は画面の左端とする。
 
 追加テストは `left_panel_lock_native_` / `left_panel_lock_music_`、音楽の snapshot は
 `music_left_panel_lock_`。動画の snapshot は左欄に本番 renderer、映像と右帯に代用の背景を使う。

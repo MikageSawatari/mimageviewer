@@ -612,6 +612,7 @@ pub(super) fn draw_native_video_left_panel(
                 egui::Id::unique("native_left_lock"),
                 egui::Sense::click(),
             );
+            draw_overlay_button_bg(ui.painter(), lock_rect, response.hovered(), raw_locked);
             crate::ui_fullscreen::draw_icons::draw_seek_lock_icon(
                 ui.painter(),
                 lock_rect.center(),
@@ -619,10 +620,11 @@ pub(super) fn draw_native_video_left_panel(
                 raw_locked,
             );
             if response
-                .on_hover_text(crate::ui_adjustment_panel::left_panel_lock_hint(
+                .on_hover_text(crate::ui_helpers::media_left_panel_lock_hint(
                     raw_locked,
                     suppressed,
                     effective_locked,
+                    true,
                 ))
                 .clicked()
             {
@@ -2965,14 +2967,38 @@ pub(super) fn native_panel_callout_arrow_direction(left: bool, open: bool) -> f3
     if open { -inward } else { inward }
 }
 
+/// Fit the painted widget and its activation/HWND region to the same band.
+pub(super) fn native_reach_rect(rect: egui::Rect, band: Option<egui::Rect>) -> Option<egui::Rect> {
+    let Some(band) = band else {
+        return Some(rect);
+    };
+    if band.height() < 96.0 {
+        return None;
+    }
+    let height = rect.height().min(band.height());
+    Some(egui::Rect::from_min_size(
+        egui::pos2(
+            rect.left(),
+            rect.top().clamp(band.top(), band.bottom() - height),
+        ),
+        egui::vec2(rect.width(), height),
+    ))
+}
+
 pub(super) fn draw_native_panel_callout(
     ctx: &egui::Context,
     overlay_width_points: f32,
     overlay_height_points: f32,
+    band: Option<egui::Rect>,
     left: bool,
     open: bool,
 ) -> bool {
-    let bar = native_panel_callout_bar_rect(overlay_width_points, overlay_height_points, left);
+    let Some(bar) = native_reach_rect(
+        native_panel_callout_bar_rect(overlay_width_points, overlay_height_points, left),
+        band,
+    ) else {
+        return false;
+    };
     let mut clicked = false;
     egui::Area::new(egui::Id::unique(if left {
         "native_left_panel_callout"

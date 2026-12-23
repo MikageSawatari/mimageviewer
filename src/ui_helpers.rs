@@ -5076,3 +5076,22 @@ pub fn mono_tolerance_slider(ui: &mut egui::Ui, value: &mut u8) -> (bool, bool) 
     }
     (changed, response.dragged())
 }
+
+pub(crate) fn media_left_panel_lock_hint(
+    locked: bool,
+    suppressed: bool,
+    effective: bool,
+    video: bool,
+) -> String {
+    let base = match (locked, video) {
+        (true, true) => "固定を解除 (映像へ重ねる一時表示に戻す)",
+        (false, true) => "パネルを固定 (映像に重ねず、前後へ移動しても表示したまま)",
+        (true, false) => "固定を解除 (重ねる一時表示に戻す)",
+        (false, false) => "パネルを固定 (重ねず、前後へ移動しても表示したまま)",
+    };
+    if locked && !suppressed && !effective {
+        format!("{base}\n幅が足りないため自動表示にしています")
+    } else {
+        chrome_lock_hint(base, locked && suppressed)
+    }
+}

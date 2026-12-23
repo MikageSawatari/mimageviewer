@@ -1774,6 +1774,17 @@ impl App {
                         ui.scope_id().with("music_left_lock"),
                         egui::Sense::click(),
                     );
+                    if self.fs_info_panel.left_locked || lock_response.hovered() {
+                        ui.painter().rect_filled(
+                            lock_rect,
+                            4.0,
+                            if self.fs_info_panel.left_locked {
+                                egui::Color32::from_rgba_unmultiplied(90, 110, 150, 220)
+                            } else {
+                                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 28)
+                            },
+                        );
+                    }
                     crate::ui_fullscreen::draw_icons::draw_seek_lock_icon(
                         ui.painter(),
                         lock_rect.center(),
@@ -1781,24 +1792,30 @@ impl App {
                         self.fs_info_panel.left_locked,
                     );
                     if lock_response
-                        .on_hover_text(crate::ui_adjustment_panel::left_panel_lock_hint(
+                        .hover_tip_dark(crate::ui_helpers::media_left_panel_lock_hint(
                             self.fs_info_panel.left_locked,
                             self.viewer_chrome_surface().is_f11_fullscreen()
                                 && self.settings.fullscreen_chrome_suppression.info,
                             left_locked,
+                            false,
                         ))
                         .clicked()
                     {
                         self.fs_info_panel.left_locked = !self.fs_info_panel.left_locked;
                         if !self.fs_info_panel.left_locked {
-                            self.music_left_panel_open = if ctx.input(|i| {
-                                i.events
-                                    .iter()
-                                    .any(|e| matches!(e, egui::Event::Touch { .. }))
-                            }) {
+                            let touch =
+                                crate::touch_correlation::observe_primary_pointer_provenance(ctx);
+                            self.music_left_panel_open = if touch
+                                .correlated_primary_release_positions()
+                                .any(|p| lock_rect.contains(p))
+                            {
                                 crate::ui_helpers::MetadataPanelOpenState::ByTouchHandle
-                            } else {
+                            } else if self.settings.fullscreen_side_panel_mode.normalized()
+                                == crate::settings::FsSidePanelMode::ClickToShow
+                            {
                                 crate::ui_helpers::MetadataPanelOpenState::ByPointer
+                            } else {
+                                crate::ui_helpers::MetadataPanelOpenState::Closed
                             };
                             self.music_left_panel_active = ctx.input(|i| {
                                 i.pointer
