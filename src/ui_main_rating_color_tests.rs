@@ -68,8 +68,14 @@ fn filter_bar_harness_with_size_and_theme(
     app.settings.toolbar_section_order = vec![TS::Rating];
     app.settings.show_toolbar_facet_filter = true;
     app.settings.show_facet_sort = false;
-    crate::test_ui::builder()
-        .with_size(size)
+    let mut builder = crate::test_ui::builder().with_size(size);
+    if let Some(theme) = theme {
+        builder = builder.with_theme(match theme {
+            crate::os_theme::ResolvedTheme::Light => egui::Theme::Light,
+            crate::os_theme::ResolvedTheme::Dark => egui::Theme::Dark,
+        });
+    }
+    builder
         .with_context_setup(move |ctx| {
             crate::ui_fonts::configure_fonts(ctx);
             if let Some(theme) = theme {
@@ -473,6 +479,11 @@ fn content_category_clear_all_review_images() {
                 .unwrap()
                 .save(dir.join(format!("content_category_clear_all_{scenario}_{name}.png")))
                 .unwrap();
+            assert_eq!(
+                harness.ctx.style().visuals.dark_mode,
+                theme == crate::os_theme::ResolvedTheme::Dark,
+                "scenario={scenario}, theme={name}"
+            );
         }
     }
 }
