@@ -7,6 +7,54 @@ fn state() -> PreferencesState {
 }
 
 #[test]
+fn comboboxes_have_role_specific_spoken_names_without_visible_labels() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1600.0, 1600.0))
+        .build_ui_state(
+            |ui, (s, mode)| match mode {
+                0 => by_operation::draw(ui, s, true),
+                1 => {
+                    let _ = candidates::draw_keys(ui, s);
+                }
+                2 => {
+                    let _ = candidates::draw(
+                        ui,
+                        s,
+                        Screen::Image,
+                        &Input::Button(MouseButtonSlot::Back),
+                        None,
+                        None,
+                    );
+                }
+                _ => behavior::draw(ui, s),
+            },
+            (state(), 0usize),
+        );
+    for (mode, names) in [
+        (
+            0,
+            &[
+                "画面で絞り込む",
+                "分類で絞り込む",
+                "キーの場所で絞り込む",
+                "入力の種類で絞り込む",
+            ][..],
+        ),
+        (1, &["分類で絞り込む", "キーを割り当てる場所"][..]),
+        (2, &["分類で絞り込む"][..]),
+        (3, &["動画・音声の通常ホイール"][..]),
+    ] {
+        h.state_mut().1 = mode;
+        h.run();
+        for name in names {
+            h.get_by_role_and_label(egui::accesskit::Role::ComboBox, name);
+        }
+    }
+}
+
+#[test]
 fn closed_screens_preserve_legacy_candidates_and_draft() {
     let state = state();
     let before = serde_json::to_value(&state.settings).unwrap();
@@ -58,7 +106,7 @@ fn unedited_ok_with_closed_screens_keeps_saved_operation_values() {
 }
 #[test]
 fn behavior_and_edit_common_controls_remain_reachable_from_real_renderers() {
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
     let mut s = state();
     s.operation_tab = OperationCustomizeTab::Settings;
     let mut h = crate::test_ui::builder()
@@ -361,7 +409,7 @@ fn gesture_duplicate_first_match_and_scoped_reset_preserve_other_inputs() {
 }
 #[test]
 fn clicking_search_add_replace_ok_reloads_db_and_cancel_prompts() {
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
     let mut app = crate::app::setup_app_for_test();
     app.show_operation_customize = true;
     let mut h = crate::test_ui::builder()

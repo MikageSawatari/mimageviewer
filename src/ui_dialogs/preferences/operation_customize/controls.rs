@@ -1,16 +1,8 @@
 use super::super::*;
-use crate::context_menu_model::{
-    ContextMenuItemId, ContextMenuLayoutSettings, ContextMenuParentId, ContextMenuPreviewItemState,
-    ContextMenuPreviewScenario, ContextMenuSeparatorBefore, context_menu_layout_preview,
-};
-#[cfg(test)]
-use crate::keymap::compact_operation_label_with_suffixes;
 use crate::keymap::{
     BindingConflict, BindingConflictKind, Chord, KeyAction, KeyContext, KeyName, KeyTrigger,
-    Keymap, MenuCommandId, MenuCommandOrderSettings, MenuLayoutSettings, ModKind,
-    ReservedBindingKind, TopMenuId, compact_key_action_label, compact_operation_label,
-    menu_command_can_be_hidden, menu_command_spec, menu_commands_for_parent,
-    parse_chord_for_action, pin_settings_always_on_top_command,
+    Keymap, ModKind, ReservedBindingKind, compact_key_action_label, compact_operation_label,
+    parse_chord_for_action,
 };
 use crate::ring_shortcut::ring_bindings_for_key_action;
 use crate::ring_shortcut::{
@@ -18,17 +10,8 @@ use crate::ring_shortcut::{
     RingShortcutContext, RingShortcutSettings, ViewerShortRightClickAction,
     format_mouse_gesture_pattern, mouse_gesture_direction_from_delta,
 };
-use crate::settings::{
-    self, AiFeatureMode, AppIconColor, ArchiveFileHandling, CachePolicy, FullscreenFitMode,
-    FullscreenHorizontalCursorDirection, FullscreenJumpMode, FullscreenNScrollOrder,
-    FullscreenPageStartPosition, FullscreenSeekDirection, FullscreenUpDownKeyAction,
-    FullscreenWheelAction, FullscreenWheelZoomStep, GridItemDisplayKind, Parallelism,
-    ReadingDirection, ReadingFlow, SortOrder, SpreadMode, StartupFolderMode, StartupWindowState,
-    TextContrast, UI_FONT_VERTICAL_ADJUST_MAX, UI_FONT_VERTICAL_ADJUST_MIN, UiFontSelection,
-    UiTheme,
-};
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 
 pub(crate) fn page_operation_behavior(ui: &mut egui::Ui, state: &mut PreferencesState) {
     let settings = &mut state.settings.ring_shortcuts;
@@ -122,7 +105,7 @@ pub(crate) fn draw_video_normal_wheel_action_settings(
 ) {
     let label = ui.label(egui::RichText::new("動画・音声の通常ホイール").strong());
     let wheel_action = &mut settings.ring_shortcuts.video_normal_wheel_action;
-    egui::ComboBox::from_id_salt("video_normal_wheel_action")
+    let combo = egui::ComboBox::from_id_salt("video_normal_wheel_action")
         .width(260.0)
         .selected_text(wheel_action.label())
         .show_ui(ui, |ui| {
@@ -132,6 +115,9 @@ pub(crate) fn draw_video_normal_wheel_action_settings(
         })
         .response
         .labelled_by(label.id);
+    crate::ui_helpers::set_accessibility_label_with(&combo, || {
+        "動画・音声の通常ホイール".to_owned()
+    });
     if *wheel_action == crate::ring_shortcut::VideoNormalWheelActionId::Seek {
         for (label, seconds) in [
             (
@@ -192,11 +178,12 @@ pub(crate) fn command_filter_controls(
             });
         crate::ui_helpers::set_accessibility_label_with(&search, || "操作を検索");
         ui.label("キー");
-        ui.add(
+        let key_search = ui.add(
             egui::TextEdit::singleline(&mut state.command_key_filter)
                 .desired_width(140.0)
                 .hint_text("例: F11 / Numpad9"),
         );
+        crate::ui_helpers::set_accessibility_label_with(&key_search, || "キーで絞り込む");
         if ui.button("クリア").clicked() {
             state.command_filter.clear();
             state.command_key_filter.clear();
@@ -2992,17 +2979,17 @@ pub(crate) fn gamepad_direction_tooltip(
 ) -> &'static str {
     match context {
         RingShortcutContext::Grid => {
-            "サムネイル一覧ではカーソルを移動します。X を押しながら入力すると X+方向リングになります。"
+            "一覧ではカーソルを移動します。X を押しながら入力すると X+方向リングになります。"
         }
         RingShortcutContext::ImageFullscreen => {
-            "画像フルスクリーンでは前後移動や連続読書スクロールに使います。X を押しながら入力すると X+方向リングになります。"
+            "画像では前後移動や連続読書スクロールに使います。X を押しながら入力すると X+方向リングになります。"
         }
         RingShortcutContext::VideoFullscreen => match direction {
             "左" | "右" => {
-                "動画フルスクリーンではシークに使います。X を押しながら入力すると X+方向リングになります。"
+                "動画・音声ではシークに使います。X を押しながら入力すると X+方向リングになります。"
             }
             _ => {
-                "動画フルスクリーンでは前後ファイル移動に使います。X を押しながら入力すると X+方向リングになります。"
+                "動画・音声では前後ファイル移動に使います。X を押しながら入力すると X+方向リングになります。"
             }
         },
     }
@@ -3026,12 +3013,10 @@ pub(crate) fn gamepad_right_trigger_label(context: RingShortcutContext) -> &'sta
 
 pub(crate) fn gamepad_trigger_tooltip(context: RingShortcutContext, right: bool) -> &'static str {
     match context {
-        RingShortcutContext::Grid => "サムネイル一覧ではスクロールに使います。",
-        RingShortcutContext::ImageFullscreen => "画像フルスクリーンではズームに使います。",
-        RingShortcutContext::VideoFullscreen if right => {
-            "動画フルスクリーンでは右方向シークに使います。"
-        }
-        RingShortcutContext::VideoFullscreen => "動画フルスクリーンでは左方向シークに使います。",
+        RingShortcutContext::Grid => "一覧ではスクロールに使います。",
+        RingShortcutContext::ImageFullscreen => "画像ではズームに使います。",
+        RingShortcutContext::VideoFullscreen if right => "動画・音声では右方向シークに使います。",
+        RingShortcutContext::VideoFullscreen => "動画・音声では左方向シークに使います。",
     }
 }
 
@@ -3109,8 +3094,8 @@ pub(crate) fn gamepad_b_tooltip(context: RingShortcutContext) -> &'static str {
 
 pub(crate) fn gamepad_right_stick_tooltip(context: RingShortcutContext) -> &'static str {
     match context {
-        RingShortcutContext::Grid => "サムネイル一覧では未使用です。",
-        RingShortcutContext::ImageFullscreen => "画像フルスクリーンではズームに使います。",
-        RingShortcutContext::VideoFullscreen => "動画フルスクリーンでは未使用です。",
+        RingShortcutContext::Grid => "一覧では未使用です。",
+        RingShortcutContext::ImageFullscreen => "画像ではズームに使います。",
+        RingShortcutContext::VideoFullscreen => "動画・音声では未使用です。",
     }
 }

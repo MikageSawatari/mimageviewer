@@ -337,10 +337,10 @@ enum ShortcutHelpContext {
 impl ShortcutHelpContext {
     fn title(self) -> &'static str {
         match self {
-            Self::Grid => "サムネイル一覧",
-            Self::FsImage => "画像フルスクリーン",
+            Self::Grid => crate::keymap::OperationScreenId::Grid.label(),
+            Self::FsImage => crate::keymap::OperationScreenId::Image.label(),
             Self::FsPageOverview => "本のページ一覧",
-            Self::FsVideo => "動画フルスクリーン",
+            Self::FsVideo => crate::keymap::OperationScreenId::Video.label(),
             Self::Erase => "消しゴムモード",
             Self::Conceal => "隠蔽加工モード",
             Self::Crop => "切り取りモード",

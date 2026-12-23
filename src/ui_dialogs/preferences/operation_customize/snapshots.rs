@@ -170,7 +170,7 @@ impl OperationCustomizeSnapshot {
                             .set_override_chords(a, vec![Chord::key(KeyName::F13)]);
                     }
                     state.operation_view.input = Input::Keyboard;
-                    state.command_key_filter = "F13".into();
+                    state.command_key_filter = Chord::key(KeyName::F13).display_name();
                 }
             }
         }
@@ -179,7 +179,7 @@ impl OperationCustomizeSnapshot {
     pub fn draw(&mut self, ctx: &egui::Context) {
         let safe = ctx.content_rect().shrink2(egui::vec2(24.0, 32.0));
         egui::Window::new("操作カスタマイズ")
-            .id(egui::Id::new("operation_customize_snapshot"))
+            .id(egui::Id::unique("operation_customize_snapshot"))
             .collapsible(false)
             .fixed_pos(safe.min)
             .fixed_size(egui::vec2(1100.0, 760.0).min(safe.size()))

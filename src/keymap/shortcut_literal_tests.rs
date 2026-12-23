@@ -499,6 +499,14 @@ const SCANNED_FILES: &[&str] = &[
     "src/app.rs",
     "src/global_search_ui.rs",
     "src/app/snapshot_ops.rs",
+    "src/ui_dialogs/preferences/operation_customize/mod.rs",
+    "src/ui_dialogs/preferences/operation_customize/by_operation.rs",
+    "src/ui_dialogs/preferences/operation_customize/by_input.rs",
+    "src/ui_dialogs/preferences/operation_customize/behavior.rs",
+    "src/ui_dialogs/preferences/operation_customize/candidates.rs",
+    "src/ui_dialogs/preferences/operation_customize/controls.rs",
+    "src/ui_dialogs/preferences/operation_customize/model.rs",
+    "src/ui_dialogs/preferences/operation_customize/snapshots.rs",
 ];
 const FIXED_LITERALS: &[(&str, &str, &str, usize)] = &[
     (
@@ -658,37 +666,31 @@ const FIXED_LITERALS: &[(&str, &str, &str, usize)] = &[
         1,
     ),
     (
-        "src/ui_dialogs/preferences/pages.rs",
+        "src/ui_dialogs/preferences/operation_customize/controls.rs",
         r####""Alt+ホイール:""####,
         "固定のマウス修飾・ドラッグ・ホイール操作。変更可能なキーは補間する",
         1,
     ),
     (
-        "src/ui_dialogs/preferences/pages.rs",
+        "src/ui_dialogs/preferences/operation_customize/controls.rs",
         r####""例: F11 / Numpad9""####,
         "割り当て文法の設定例",
         1,
     ),
     (
-        "src/ui_dialogs/preferences/pages.rs",
-        r####""Esc / 修飾なし矢印 / サムネイル一覧の Shift+矢印は解除できない固定操作です。競合をなくすには、割り当てた側を変更または解除してください。""####,
-        "固定 Esc・矢印・一覧の Shift+矢印範囲選択",
-        1,
-    ),
-    (
-        "src/ui_dialogs/preferences/pages.rs",
+        "src/ui_dialogs/preferences/operation_customize/controls.rs",
         r####""PageUp""####,
         "キーボード図のキー寸法分類用の名前。操作案内ではない",
         1,
     ),
     (
-        "src/ui_dialogs/preferences/pages.rs",
+        "src/ui_dialogs/preferences/operation_customize/controls.rs",
         r####""PageDown""####,
         "キーボード図のキー寸法分類用の名前。操作案内ではない",
         1,
     ),
     (
-        "src/ui_dialogs/preferences/pages.rs",
+        "src/ui_dialogs/preferences/operation_customize/controls.rs",
         r####""例: Ctrl+F / F13 / none""####,
         "キー割り当て文法の設定例。実行操作の案内ではない",
         1,

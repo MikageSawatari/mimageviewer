@@ -15358,7 +15358,7 @@ mod tests {
             conflict.action == action || conflict.other_action == Some(action)
         }));
         assert!(Keymap::default_reference_ini().contains(
-            "[Grid] ; サムネイル一覧\n# GlobalEverythingSearch = Ctrl+R ; Everything でファイル名を検索する"
+            "[Grid] ; 一覧\n# GlobalEverythingSearch = Ctrl+R ; Everything でファイル名を検索する"
         ));
         assert_eq!(
             keymap.menu_command_label(MenuCommandId::GlobalEverythingSearch),

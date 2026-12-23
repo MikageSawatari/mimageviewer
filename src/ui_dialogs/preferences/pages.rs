@@ -6,18 +6,16 @@ use crate::context_menu_model::{
 #[cfg(test)]
 use crate::keymap::compact_operation_label_with_suffixes;
 use crate::keymap::{
-    BindingConflict, BindingConflictKind, Chord, KeyAction, KeyContext, KeyName, KeyTrigger,
-    Keymap, MenuCommandId, MenuCommandOrderSettings, MenuLayoutSettings, ModKind,
-    ReservedBindingKind, TopMenuId, compact_key_action_label, compact_operation_label,
+    KeyAction, MenuCommandId, MenuCommandOrderSettings, MenuLayoutSettings, TopMenuId,
     menu_command_can_be_hidden, menu_command_spec, menu_commands_for_parent,
-    parse_chord_for_action, pin_settings_always_on_top_command,
+    pin_settings_always_on_top_command,
 };
+#[cfg(test)]
+use crate::keymap::{compact_key_action_label, compact_operation_label};
+#[cfg(test)]
 use crate::ring_shortcut::ring_bindings_for_key_action;
-use crate::ring_shortcut::{
-    MouseGestureDirection, RightDragContext, RightDragMode, RingActionId, RingDirection,
-    RingShortcutContext, RingShortcutSettings, ViewerShortRightClickAction,
-    format_mouse_gesture_pattern, mouse_gesture_direction_from_delta,
-};
+#[cfg(test)]
+use crate::ring_shortcut::{RingActionId, RingShortcutContext};
 use crate::settings::{
     self, AiFeatureMode, AppIconColor, ArchiveFileHandling, CachePolicy, FullscreenFitMode,
     FullscreenHorizontalCursorDirection, FullscreenJumpMode, FullscreenNScrollOrder,
@@ -27,8 +25,7 @@ use crate::settings::{
     TextContrast, UI_FONT_VERTICAL_ADJUST_MAX, UI_FONT_VERTICAL_ADJUST_MIN, UiFontSelection,
     UiTheme,
 };
-use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 
 #[cfg(test)]
 pub(super) use crate::ui_dialogs::ref_board_settings::draw_hotkey_row as draw_ref_board_hotkey_row;
@@ -11567,9 +11564,9 @@ mod tests {
             let mut labels = HashSet::new();
             for (prefix, place) in [
                 ("ScriptSlot", "全体共通"),
-                ("GridScriptSlot", "サムネイル一覧"),
-                ("FsImageScriptSlot", "画像フルスクリーン"),
-                ("FsVideoScriptSlot", "動画フルスクリーン"),
+                ("GridScriptSlot", "一覧"),
+                ("FsImageScriptSlot", "画像"),
+                ("FsVideoScriptSlot", "動画・音声"),
             ] {
                 let action = KeyAction::from_ini_name(&format!("{prefix}{number}")).unwrap();
                 let label = super::chord_assignment_candidate_label(action, None);
@@ -11659,9 +11656,9 @@ mod tests {
         let label =
             super::command_slot_conflict_label(&conflicts, KeyAction::ScriptSlot1, "F16").unwrap();
         for (action, place) in [
-            (KeyAction::GridScriptSlot1, "サムネイル一覧"),
-            (KeyAction::FsImageScriptSlot1, "画像フルスクリーン"),
-            (KeyAction::FsVideoScriptSlot1, "動画フルスクリーン"),
+            (KeyAction::GridScriptSlot1, "一覧"),
+            (KeyAction::FsImageScriptSlot1, "画像"),
+            (KeyAction::FsVideoScriptSlot1, "動画・音声"),
         ] {
             let expected = format!("スクリプト操作 1 ({place})");
             assert_eq!(super::contextual_key_action_label(action), expected);
@@ -13125,9 +13122,24 @@ mod tests {
                         let descriptions = update
                             .nodes
                             .iter()
-                            .filter_map(|(_, n)| n.description())
+                            // The filter checkbox and assignment-value cells also have
+                            // tooltips. Only operation-selection buttons are rows.
+                            .filter(|(_, n)| {
+                                n.role() == egui::accesskit::Role::Button
+                                    && n.label()
+                                        .is_some_and(|name| name.starts_with("操作を選ぶ: "))
+                            })
+                            .map(|(_, n)| {
+                                n.description()
+                                    .expect("every painted operation row has its detailed name")
+                            })
                             .collect::<Vec<_>>();
                         assert!(!descriptions.is_empty());
+                        assert_eq!(
+                            descriptions.len(),
+                            builds,
+                            "check every painted operation row"
+                        );
                         for description in descriptions {
                             assert!(crate::keymap::KeyAction::all().iter().any(|a|super::key_action_detail_label(*a)==description) || crate::ring_shortcut::RingShortcutContext::all().iter().any(|&c|crate::ring_shortcut::RingActionId::available_for_context(c).iter().any(|a|super::ring_action_detail_label(a,c)==description)));
                         }

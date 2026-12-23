@@ -32,7 +32,7 @@ pub fn category(action: &RingActionId, screen: Screen) -> &'static str {
         .unwrap_or_else(|| action.assignment_category())
 }
 pub fn category_filter(ui: &mut egui::Ui, value: &mut String, id: &str) {
-    egui::ComboBox::from_id_salt(id)
+    let combo = egui::ComboBox::from_id_salt(id)
         .selected_text(if value.is_empty() {
             "分類: すべて"
         } else {
@@ -44,6 +44,9 @@ pub fn category_filter(ui: &mut egui::Ui, value: &mut String, id: &str) {
                 ui.selectable_value(value, c.into(), c);
             }
         });
+    crate::ui_helpers::set_accessibility_label_with(&combo.response, || {
+        "分類で絞り込む".to_owned()
+    });
 }
 pub fn inventory(
     screen: Screen,
@@ -264,7 +267,7 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
             "key_candidate_category",
         );
         let label = ui.label("場所:");
-        egui::ComboBox::from_id_salt("key_candidate_context")
+        let combo = egui::ComboBox::from_id_salt("key_candidate_context")
             .selected_text(operation_keyboard_context_filter_label(
                 state.operation_assignment_keyboard_context,
             ))
@@ -279,6 +282,9 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
             })
             .response
             .labelled_by(label.id);
+        crate::ui_helpers::set_accessibility_label_with(&combo, || {
+            "キーを割り当てる場所".to_owned()
+        });
     });
     let cache = state.command_keymap();
     let query = state.operation_view.candidate_search.to_lowercase();

@@ -534,7 +534,7 @@ fn keyboard(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
     ui.horizontal(|ui| {
         ui.label("キーを押して選ぶ:");
         crate::ime_focus::add_singleline(ui, &mut state.command_key_filter, None, |e| {
-            e.desired_width(180.0).hint_text("例: Ctrl+A")
+            e.desired_width(180.0).hint_text("キーの組み合わせ")
         });
         if ui.button("押して選ぶ").clicked() {
             state.command_capture_slot = Some(0);

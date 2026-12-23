@@ -94,7 +94,7 @@
 # ScriptSlot19 = none ; スクリプト操作 19
 # ScriptSlot20 = none ; スクリプト操作 20
 
-[Grid] ; サムネイル一覧
+[Grid] ; 一覧
 # GlobalEverythingSearch = Ctrl+R ; Everything でファイル名を検索する
 # GridScriptSlot1 = none ; スクリプト操作 1
 # GridScriptSlot2 = none ; スクリプト操作 2
@@ -454,7 +454,7 @@
 # RatingBookPreferredStepUp = none ; 評価を1段階上げる（本を優先）
 # RatingBookPreferredStepDown = none ; 評価を1段階下げる（本を優先）
 
-[FsImage] ; 画像フルスクリーン
+[FsImage] ; 画像
 # FsImageScriptSlot1 = none ; スクリプト操作 1
 # FsImageScriptSlot2 = none ; スクリプト操作 2
 # FsImageScriptSlot3 = none ; スクリプト操作 3
@@ -682,7 +682,7 @@
 # FsDeleteConcealMask.1 = Shift+F9 ; 現在ページの隠蔽マスクを削除する
 # FsDeleteConcealMask.2 = Shift+F10 ; 現在ページの隠蔽マスクを削除する
 
-[FsVideo] ; 動画フルスクリーン
+[FsVideo] ; 動画・音声
 # FsVideoScriptSlot1 = none ; スクリプト操作 1
 # FsVideoScriptSlot2 = none ; スクリプト操作 2
 # FsVideoScriptSlot3 = none ; スクリプト操作 3

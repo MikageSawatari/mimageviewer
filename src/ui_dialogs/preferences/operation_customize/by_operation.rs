@@ -122,7 +122,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
         Some("キー・マウス・ジェスチャ・リングの割り当てがある操作"),
     );
     ui.horizontal_wrapped(|ui| {
-        egui::ComboBox::from_id_salt("assignment_screen_filter")
+        let combo = egui::ComboBox::from_id_salt("assignment_screen_filter")
             .selected_text(
                 state
                     .operation_view
@@ -136,8 +136,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                     ui.selectable_value(&mut state.operation_view.screen, Some(s), s.label());
                 }
             });
+        crate::ui_helpers::set_accessibility_label_with(&combo.response, || {
+            "画面で絞り込む".to_owned()
+        });
         candidates::category_filter(ui, &mut state.operation_view.category, "operation_category");
-        egui::ComboBox::from_id_salt("operation_key_context")
+        let combo = egui::ComboBox::from_id_salt("operation_key_context")
             .selected_text(format!(
                 "キーの場所: {}",
                 operation_keyboard_context_filter_label(state.operation_keyboard_context)
@@ -151,6 +154,9 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                     );
                 }
             });
+        crate::ui_helpers::set_accessibility_label_with(&combo.response, || {
+            "キーの場所で絞り込む".to_owned()
+        });
         let labels = [
             "入力: すべて",
             "キーあり",
@@ -159,13 +165,16 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
             "リングあり",
             "重なりあり",
         ];
-        egui::ComboBox::from_id_salt("assignment_input_filter")
+        let combo = egui::ComboBox::from_id_salt("assignment_input_filter")
             .selected_text(labels[state.operation_view.input_filter])
             .show_ui(ui, |ui| {
                 for (i, label) in labels.iter().enumerate() {
                     ui.selectable_value(&mut state.operation_view.input_filter, i, *label);
                 }
             });
+        crate::ui_helpers::set_accessibility_label_with(&combo.response, || {
+            "入力の種類で絞り込む".to_owned()
+        });
     });
     let rows = build(state);
     let query = state.command_filter.to_lowercase();
