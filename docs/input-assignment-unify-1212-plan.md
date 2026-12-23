@@ -136,7 +136,7 @@
   VK を持たない (戻る・進むの VK を残すと、固定の分岐からもう一度マウスの割り当てに入る。`src/app/native_video.rs:14398`)。
   `resolve_native_video_key_action` と `matches_vk_action` は、割り当てた操作ならそれだけと比べる。
 - 物理キーは、文字入力中・モーダル中には presenter が App へ渡さない (`src/video/native_presenter/render_core.rs:7052`)。その場で渡すと
-  この門を通らないので、**同じ条件を先に判定する**。スクリプトの受け付け (`native_video_script_action_admitted`、`native_video.rs:13334`) が
+  この門を通らないので、**同じ条件を先に判定する**。スクリプトの受け付け の入力の門 (`native_video_script_input_blocked`、`native_video.rs:13325` 付近) が
   使っている presenter の状態を共用する。
 - 閉じる結果 (`DetachedCloseOwner`) は戻り値で受けて、呼び元のイベントの閉じる所有者に合流させる。戻る・進むの Browser キーの経路は
   今 `navigation` しか返していないので、閉じる結果も返すように直す (`src/app/gamepad_input.rs:8552`)。
