@@ -103937,6 +103937,18 @@ impl App {
         }
     }
 
+    pub(crate) fn show_combined_output_feedback(&mut self, text: String) {
+        self.publish_feedback_toast(
+            text,
+            None,
+            crate::feedback::FeedbackKind::Info,
+            crate::feedback::FeedbackTiming::SurfaceSeconds {
+                egui: 4.0,
+                native: 4.0,
+            },
+        );
+    }
+
     pub(crate) fn show_saved_output_feedback(&mut self, text: String) {
         self.publish_feedback_toast(
             text,
